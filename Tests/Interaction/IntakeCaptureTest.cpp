@@ -1,17 +1,20 @@
 /**
  * @file IntakeCaptureTest.cpp
- * @brief Implementation of unit tests for Block 6 Day 4 Intake Traction and Kinematic Capture.
+ * @brief Implementation of unit tests for Block 6 Intake Series Compliance and Ray-Cast Optical Beam Break.
  */
 
 #include "IntakeCaptureTest.h"
-#include "Interaction/IntakeSurfaceModel.h"
-#include "Interaction/Systems/RobotGamePieceSystem.h"
+#include "Interaction/Model/RollerBallContactModel.h"
+#include "Interaction/Systems/RollerContactSystem.h"
 #include "Interaction/Components/GamePieceComponent.h"
-#include "Robot/Sensors/Components/ContactZoneComponent.h"
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
+#include "Robot/Sensors/Systems/SensorSystem.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Robot/RobotAssembler.h"
+#include "Physics/JoltContext.h"
 #include "Physics/Components/RigidBodyComponent.h"
+#include "Physics/Components/ColliderComponent.h"
+#include "Physics/Systems/PhysicsSystem.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 
@@ -21,10 +24,12 @@
 namespace FRCBananaSim::Tests
 {
     using namespace Interaction;
+    using namespace Interaction::Model;
     using namespace Interaction::Systems;
     using namespace Interaction::Components;
     using namespace Robot;
     using namespace Robot::Sensors::Components;
+    using namespace Robot::Sensors::Systems;
     using namespace Robot::Mechanisms::Components;
     using namespace Physics::Components;
     using namespace Core::ECS::Core;
@@ -32,276 +37,254 @@ namespace FRCBananaSim::Tests
 
     void RunIntakeCaptureTest(TestContext& ctx)
     {
-        std::cout << "[RUN ] IntakeCaptureTest (Block 6 Day 4)\n";
+        std::cout << "[RUN ] IntakeCaptureTest (Block 6 Day 4 Rewrite)\n";
         constexpr double tolerance = 1e-4;
 
         // =========================================================================
-        // 1. Zone Overlap Detection Geometry (IC1)
+        // 1. 3D Geometric Roller-Ball Penetration Dynamics (IC1)
         // =========================================================================
         {
-            std::cout << "  -> IC1: Oriented Bounding Volume Overlap Detection\n";
+            std::cout << "  -> IC1: 3D Geometric Roller-Ball Penetration & Contact Boundaries\n";
 
-            glm::vec3 zonePos(0.0f, 0.25f, 0.40f);
-            glm::quat zoneRot(1.0f, 0.0f, 0.0f, 0.0f); // Identity
-            glm::vec3 zoneDims(0.40f, 0.20f, 0.30f);   // 400x200x300 mm
-            double pieceRadius = 0.1778; // 2024 Note radius
+            RollerSpec roller;
+            roller.radiusM = 0.0508;
+            roller.lengthM = 0.3000;
+            roller.isRigidWheel = false; // Intake wheel is compliant
+            roller.complianceK = 40000.0;
+            roller.frictionMu = 0.85;
 
-            // 1. Inside zone
-            glm::vec3 pieceInside(0.0f, 0.25f, 0.40f);
-            bool inside = IntakeSurfaceModel::TestZoneOverlap(pieceInside, pieceRadius, zonePos, zoneRot, zoneDims);
-            TEST_EXPECT_TRUE(ctx, inside);
+            BallSpec ball;
+            ball.radiusM = 0.0800;
+            ball.complianceK = 35000.0;
+            ball.surfaceFriction = 0.70;
 
-            // 2. Far outside zone
-            glm::vec3 pieceFar(2.0f, 0.25f, 0.40f);
-            bool outside = IntakeSurfaceModel::TestZoneOverlap(pieceFar, pieceRadius, zonePos, zoneRot, zoneDims);
-            TEST_EXPECT_FALSE(ctx, outside);
+            RollerKinematics rKin;
+            rKin.center = glm::vec3(0.0f, 0.20f, 0.0f);
+            rKin.axis = glm::vec3(1.0f, 0.0f, 0.0f); // Along X
+            rKin.linearVelocity = glm::vec3(0.0f);
+            rKin.angularVelocityRadS = 200.0;
 
-            // 3. Touching boundary within piece radius margin
-            // Zone half-extents in X: 0.20m. Boundary margin: 0.20 + 0.1778 = 0.3778m
-            glm::vec3 pieceTouching(0.35f, 0.25f, 0.40f);
-            bool touching = IntakeSurfaceModel::TestZoneOverlap(pieceTouching, pieceRadius, zonePos, zoneRot, zoneDims);
-            TEST_EXPECT_TRUE(ctx, touching);
+            BallKinematics bKin;
+            bKin.linearVelocity = glm::vec3(0.0f);
+            bKin.angularVelocity = glm::vec3(0.0f);
 
-            glm::vec3 pieceBeyondMargin(0.40f, 0.25f, 0.40f);
-            bool beyond = IntakeSurfaceModel::TestZoneOverlap(pieceBeyondMargin, pieceRadius, zonePos, zoneRot, zoneDims);
-            TEST_EXPECT_FALSE(ctx, beyond);
+            // 1. Ball penetrating roller by 10 mm
+            bKin.position = glm::vec3(0.0f, 0.20f + roller.radiusM + ball.radiusM - 0.010f, 0.0f);
+            auto respIn = RollerBallContactModel::EvaluateContact(roller, ball, rKin, bKin);
+            TEST_EXPECT_TRUE(ctx, respIn.hasContact);
+            TEST_EXPECT_NEAR(ctx, respIn.penetrationM, 0.010, 1e-4);
+            TEST_EXPECT_TRUE(ctx, respIn.normalForceN > 0.0);
+            TEST_EXPECT_TRUE(ctx, respIn.tractionForceN > 0.0);
+
+            // 2. Ball far outside contact distance (2.0 m away)
+            bKin.position = glm::vec3(0.0f, 2.0f, 0.0f);
+            auto respOut = RollerBallContactModel::EvaluateContact(roller, ball, rKin, bKin);
+            TEST_EXPECT_FALSE(ctx, respOut.hasContact);
+            TEST_EXPECT_EQ(ctx, respOut.penetrationM, 0.0);
+            TEST_EXPECT_EQ(ctx, respOut.normalForceN, 0.0);
+
+            // 3. Ball off the axial end of roller cylinder (|x| > length / 2)
+            bKin.position = glm::vec3(0.25f, 0.20f + roller.radiusM + ball.radiusM - 0.010f, 0.0f); // x = 0.25 > 0.15
+            auto respEnd = RollerBallContactModel::EvaluateContact(roller, ball, rKin, bKin);
+            TEST_EXPECT_FALSE(ctx, respEnd.hasContact);
         }
 
         // =========================================================================
-        // 2. Surface Velocity & Viscous Traction Dynamics (IC2)
+        // 2. Series Compliance on Intake vs Rigid Wheel on Flywheel (IC2)
         // =========================================================================
         {
-            std::cout << "  -> IC2: Surface Velocity & Compliant Traction Drag Dynamics\n";
+            std::cout << "  -> IC2: Series Compliance: Intake (Series) vs Flywheel (Rigid Wheel)\n";
 
-            IntakeParameters params;
-            params.rollerRadiusM = 0.0508;
-            params.frictionMu = 0.70;
-            params.normalForceN = 45.0;
-            params.viscousDampingNsPerM = 8.0;
-            params.maxGripForceN = 120.0;
-            params.centerlineCaptureThresholdM = 0.0;
+            constexpr double kBall = 35000.0;
+            constexpr double kWheel = 40000.0;
 
-            glm::vec3 tanWorld(0.0f, 0.0f, 1.0f); // Inward along +Z
+            // 1. Flywheel: rigid wheel -> k_eff = kBall
+            double kEffFlywheel = RollerBallContactModel::CalculateEffectiveStiffness(kBall, kWheel, true);
+            TEST_EXPECT_NEAR(ctx, kEffFlywheel, kBall, tolerance);
 
-            // 1. Surface velocity calculation with moving chassis
-            double omega = 100.0; // rad/s (~955 RPM)
-            glm::vec3 vParent(0.0f, 0.0f, 1.5f); // Robot driving forward at 1.5 m/s
-            glm::vec3 vRoller = IntakeSurfaceModel::CalculateRollerSurfaceVelocity(omega, params.rollerRadiusM, tanWorld, vParent);
-            // v_roller = (100 * 0.0508) + 1.5 = 5.08 + 1.5 = 6.58 m/s along +Z
-            TEST_EXPECT_NEAR(ctx, vRoller.x, 0.0, tolerance);
-            TEST_EXPECT_NEAR(ctx, vRoller.y, 0.0, tolerance);
-            TEST_EXPECT_NEAR(ctx, vRoller.z, 6.58, tolerance);
+            // 2. Intake: both wheel and game piece compress in series -> 1/k_eff = 1/k_b + 1/k_w
+            // k_eff = (35000 * 40000) / (35000 + 40000) = 1400000000 / 75000 = 18666.6667 N/m^1.5
+            double kEffIntake = RollerBallContactModel::CalculateEffectiveStiffness(kBall, kWheel, false);
+            double kExpectedSeries = (kBall * kWheel) / (kBall + kWheel);
+            TEST_EXPECT_NEAR(ctx, kEffIntake, kExpectedSeries, tolerance);
+            TEST_EXPECT_TRUE(ctx, kEffIntake < kBall);
+            TEST_EXPECT_TRUE(ctx, kEffIntake < kWheel);
 
-            // 2. Relative velocity & traction calculation (Unclamped)
-            glm::vec3 pieceVel(0.0f, 0.0f, 0.0f); // Piece stationary on ground
-            glm::vec3 rollerVel(0.0f, 0.0f, 5.0f); // Roller surface at 5.0 m/s
-            auto traction = IntakeSurfaceModel::CalculateIntakeTraction(params, rollerVel, pieceVel, tanWorld, -0.05);
-
-            // F_coulomb = 0.70 * 45 = 31.5 N
-            // F_viscous = 8.0 * 5.0 = 40.0 N
-            // F_total = 31.5 + 40.0 = 71.5 N along +Z
-            TEST_EXPECT_NEAR(ctx, traction.intakeForceN.z, 71.5, tolerance);
-            // Load torque: tau = 71.5 * 0.0508 = 3.6322 N*m
-            TEST_EXPECT_NEAR(ctx, traction.loadTorqueNm, 3.6322, tolerance);
-            TEST_EXPECT_FALSE(ctx, traction.isPastCenterline);
-
-            // 3. High slip saturation clamp at 120 N
-            glm::vec3 rollerVelHigh(0.0f, 0.0f, 20.0f);
-            auto tractionClamped = IntakeSurfaceModel::CalculateIntakeTraction(params, rollerVelHigh, pieceVel, tanWorld, -0.05);
-            // Raw force: 31.5 + (8.0 * 20.0) = 191.5 N -> Clamped to 120.0 N
-            TEST_EXPECT_NEAR(ctx, tractionClamped.intakeForceN.z, 120.0, tolerance);
-            // Clamped load torque: 120.0 * 0.0508 = 6.096 N*m
-            TEST_EXPECT_NEAR(ctx, tractionClamped.loadTorqueNm, 6.096, tolerance);
+            // 3. Normal force under series compliance is softer than rigid wheel at same penetration
+            double fnSeries = RollerBallContactModel::CalculateHuntCrossleyNormalForce(0.010, 0.0, kEffIntake, 0.30, 5.0);
+            double fnRigid = RollerBallContactModel::CalculateHuntCrossleyNormalForce(0.010, 0.0, kEffFlywheel, 0.30, 5.0);
+            TEST_EXPECT_TRUE(ctx, fnSeries > 0.0);
+            TEST_EXPECT_TRUE(ctx, fnRigid > fnSeries);
         }
 
         // =========================================================================
-        // 3. Intake Pull Dynamics & Reaction Torque on Motor (IC3)
+        // 3. Intake Pull Dynamics & Newton's Third Law Axle Reaction (IC3)
         // =========================================================================
         {
-            std::cout << "  -> IC3: Active Intake Pull & Motor Reaction Torque Coupling\n";
+            std::cout << "  -> IC3: Intake Pull Dynamics & Newton's Third Law Reaction Force\n";
+
+            RollerSpec roller;
+            roller.radiusM = 0.0508;
+            roller.lengthM = 0.3000;
+            roller.isRigidWheel = false;
+            roller.complianceK = 40000.0;
+            roller.frictionMu = 0.85;
+
+            BallSpec ball;
+            ball.radiusM = 0.0800;
+            ball.complianceK = 35000.0;
+            ball.surfaceFriction = 0.70;
+
+            RollerKinematics rKin;
+            rKin.center = glm::vec3(0.0f, 0.12f, 0.0f);
+            rKin.axis = glm::vec3(1.0f, 0.0f, 0.0f);
+            rKin.linearVelocity = glm::vec3(0.0f);
+            rKin.angularVelocityRadS = 250.0; // Spinning to pull piece along +Z
+
+            BallKinematics bKin;
+            bKin.position = glm::vec3(0.0f, 0.12f + roller.radiusM + ball.radiusM - 0.008f, 0.0f);
+            bKin.linearVelocity = glm::vec3(0.0f); // Stationary ball on carpet
+            bKin.angularVelocity = glm::vec3(0.0f);
+
+            auto resp = RollerBallContactModel::EvaluateContact(roller, ball, rKin, bKin);
+            TEST_EXPECT_TRUE(ctx, resp.hasContact);
+
+            // 1. Traction pulls ball along +Z
+            TEST_EXPECT_TRUE(ctx, resp.forceOnBallN.z > 0.0f);
+
+            // 2. Newton's Third Law: reaction force on axle bearing is equal and opposite
+            TEST_EXPECT_NEAR(ctx, resp.forceOnRollerAxleN.x, -resp.forceOnBallN.x, tolerance);
+            TEST_EXPECT_NEAR(ctx, resp.forceOnRollerAxleN.y, -resp.forceOnBallN.y, tolerance);
+            TEST_EXPECT_NEAR(ctx, resp.forceOnRollerAxleN.z, -resp.forceOnBallN.z, tolerance);
+
+            // 3. Signed motor load torque opposes roller spin
+            TEST_EXPECT_TRUE(ctx, resp.loadTorqueOnMotorNm > 0.0);
+            TEST_EXPECT_TRUE(ctx, resp.slipPowerW > 0.0);
+        }
+
+        // =========================================================================
+        // 4. Ray-Cast Optical Beam Break Occlusion & Debouncing (IC4)
+        // =========================================================================
+        {
+            std::cout << "  -> IC4: Optical Beam-Break Ray Cast & Debounce Timing in Jolt\n";
+
+            Physics::JoltContext jolt;
+            TEST_EXPECT_TRUE(ctx, jolt.Initialize());
 
             Scene scene;
-            AssembledRobot robot;
-            robot.scene = &scene;
+            SensorSystem sensorSys(scene, &jolt);
+            Control::SimOutputs outputs;
+            sensorSys.SetOutputs(&outputs);
 
-            // Chassis link
+            // 1. Create a parent link (chassis)
             Entity chassis = scene.CreateEntity();
-            robot.chassisEntity = chassis;
-            TransformComponent tcChassis;
-            tcChassis.position = glm::vec3(0.0f, 0.2f, 0.0f);
-            scene.AddComponent(chassis, tcChassis);
+            WorldTransformComponent wtChassis;
+            wtChassis.worldPosition = glm::vec3(0.0f, 0.0f, 0.0f);
+            wtChassis.worldRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            scene.AddComponent(chassis, wtChassis);
 
-            // Active Intake Roller Mechanism
-            Entity intakeMech = scene.CreateEntity();
-            robot.mechanismEntities["intake_roller"] = intakeMech;
+            RigidBodyComponent rbChassis;
+            rbChassis.motionType = BodyMotionType::Static;
+            scene.AddComponent(chassis, rbChassis);
 
-            FlywheelComponent fwIntake;
-            fwIntake.name = "intake_roller";
-            fwIntake.rollerRadiusM = 0.0508;
-            fwIntake.angularVelocityRadPerSec = 200.0; // Active spinning (~1910 RPM)
-            fwIntake.externalLoadTorqueNm = 0.0;
-            scene.AddComponent(intakeMech, fwIntake);
+            // 2. Create beam break component crossing from x = -0.20 to x = +0.20 at y = 0.15, z = 0.0
+            Entity beamEntity = scene.CreateEntity();
+            BeamBreakComponent bb;
+            bb.name = "intake_throat_sensor";
+            bb.parentLink = chassis;
+            bb.emitterLocalPosM = glm::vec3(-0.20f, 0.15f, 0.0f);
+            bb.receiverLocalPosM = glm::vec3(+0.20f, 0.15f, 0.0f);
+            bb.dioChannel = 3;
+            bb.debounceTimeS = 0.010; // 10 ms debounce
+            bb.normallyClosed = false;
+            scene.AddComponent(beamEntity, bb);
 
-            // Intake Contact Zone
-            Entity czEntity = scene.CreateEntity();
-            robot.contactZoneEntities["intake_zone"] = czEntity;
+            // Step 1: Beam is clear
+            sensorSys.FixedUpdate(0.005);
+            auto* pbb1 = scene.GetComponent<BeamBreakComponent>(beamEntity);
+            TEST_EXPECT_FALSE(ctx, pbb1->isBroken);
+            TEST_EXPECT_FALSE(ctx, pbb1->dioState);
+            TEST_EXPECT_EQ(ctx, outputs.digitalInputs & (1u << 3), 0u);
 
-            ContactZoneComponent cz;
-            cz.name = "intake_zone";
-            cz.role = "intake";
-            cz.parentLink = chassis;
-            cz.tangentAxis = glm::vec3(0.0f, 0.0f, 1.0f); // Inward along +Z
-            cz.dimensions = glm::vec3(0.40f, 0.20f, 0.30f);
-            cz.localOrigin = glm::vec3(0.0f, 0.0f, 0.20f);
-            scene.AddComponent(czEntity, cz);
+            // 3. Spawn a physical rigid body ball blocking the optical laser path at (0, 0.15, 0)
+            Entity ballEntity = scene.CreateEntity();
+            TransformComponent tcBall;
+            tcBall.position = glm::vec3(0.0f, 0.15f, 0.0f);
+            scene.AddComponent(ballEntity, tcBall);
 
-            // Game Piece overlapping intake zone in Free state
-            Entity pieceEntity = scene.CreateEntity();
-            GamePieceComponent piece;
-            piece.state = GamePieceState::Free;
-            piece.spec.massKg = 0.235;
-            piece.linearVelocity = glm::vec3(0.0f);
-            scene.AddComponent(pieceEntity, piece);
+            ColliderComponent colBall;
+            colBall.shape = ColliderShape::Sphere;
+            colBall.radius = 0.080f;
+            scene.AddComponent(ballEntity, colBall);
 
-            TransformComponent tcPiece;
-            tcPiece.position = glm::vec3(0.0f, 0.2f, 0.15f); // Inside intake zone, in front of centerline
-            scene.AddComponent(pieceEntity, tcPiece);
+            RigidBodyComponent rbBall;
+            rbBall.motionType = BodyMotionType::Dynamic;
+            rbBall.mass = 0.235f;
+            scene.AddComponent(ballEntity, rbBall);
 
-            // Step 1: UpdateIntake detects overlap and transitions to Intaking
-            RobotGamePieceSystem::UpdateIntake(scene, robot, 0.005);
+            Physics::Systems::PhysicsSystem physSys(scene, jolt);
+            physSys.FixedUpdate(0.005); // Registers rigid body in Jolt
 
-            auto* postPiece = scene.GetComponent<GamePieceComponent>(pieceEntity);
-            auto* postFw = scene.GetComponent<FlywheelComponent>(intakeMech);
+            // Step 2: Ray-cast detects physical ball occlusion
+            sensorSys.FixedUpdate(0.005);
+            auto* pbb2 = scene.GetComponent<BeamBreakComponent>(beamEntity);
+            TEST_EXPECT_TRUE(ctx, pbb2->isBroken);
+            // After 5 ms, debounce of 10 ms has not expired yet -> dioState still false
+            TEST_EXPECT_FALSE(ctx, pbb2->dioState);
 
-            TEST_EXPECT_TRUE(ctx, postPiece != nullptr);
-            TEST_EXPECT_TRUE(ctx, postFw != nullptr);
-
-            // Piece transitioned to Intaking
-            TEST_EXPECT_EQ(ctx, postPiece->state, GamePieceState::Intaking);
-            TEST_EXPECT_EQ(ctx, postPiece->boundContactZone, czEntity);
-
-            // Piece received inward forward acceleration
-            TEST_EXPECT_TRUE(ctx, postPiece->linearVelocity.z > 0.0f);
-
-            // Intake motor received equal-and-opposite reaction braking torque
-            TEST_EXPECT_TRUE(ctx, postFw->externalLoadTorqueNm > 0.0);
+            // Step 3: Advance past 10 ms debounce threshold
+            sensorSys.FixedUpdate(0.006);
+            auto* pbb3 = scene.GetComponent<BeamBreakComponent>(beamEntity);
+            TEST_EXPECT_TRUE(ctx, pbb3->isBroken);
+            TEST_EXPECT_TRUE(ctx, pbb3->dioState);
+            TEST_EXPECT_TRUE(ctx, (outputs.digitalInputs & (1u << 3)) != 0); // DIO 3 tripped!
         }
 
         // =========================================================================
-        // 4. Centerline Crossing & Kinematic Capture Handoff to STORED (IC4)
+        // 5. Continuous Intake Traction Acceleration (IC5)
         // =========================================================================
         {
-            std::cout << "  -> IC4: Centerline Crossing & Kinematic Capture to STORED\n";
+            std::cout << "  -> IC5: Continuous Intake Traction Acceleration\n";
 
-            Scene scene;
-            AssembledRobot robot;
-            robot.scene = &scene;
+            RollerSpec roller;
+            roller.radiusM = 0.0508;
+            roller.isRigidWheel = false;
+            roller.complianceK = 40000.0;
+            roller.frictionMu = 0.85;
 
-            Entity chassis = scene.CreateEntity();
-            robot.chassisEntity = chassis;
-            TransformComponent tcChassis;
-            scene.AddComponent(chassis, tcChassis);
+            BallSpec ball;
+            ball.massKg = 0.235;
+            ball.radiusM = 0.0800;
+            ball.complianceK = 35000.0;
+            ball.surfaceFriction = 0.70;
 
-            Entity intakeMech = scene.CreateEntity();
-            robot.mechanismEntities["intake_roller"] = intakeMech;
-            FlywheelComponent fwIntake;
-            fwIntake.name = "intake_roller";
-            fwIntake.rollerRadiusM = 0.0508;
-            fwIntake.angularVelocityRadPerSec = 200.0;
-            scene.AddComponent(intakeMech, fwIntake);
+            RollerKinematics rKin;
+            rKin.center = glm::vec3(0.0f, 0.12f, 0.0f);
+            rKin.axis = glm::vec3(1.0f, 0.0f, 0.0f);
+            rKin.angularVelocityRadS = 200.0; // v_roller = 10.16 m/s along +Z
 
-            Entity czEntity = scene.CreateEntity();
-            robot.contactZoneEntities["intake_zone"] = czEntity;
-            ContactZoneComponent cz;
-            cz.name = "intake_zone";
-            cz.role = "intake";
-            cz.parentLink = chassis;
-            cz.tangentAxis = glm::vec3(0.0f, 0.0f, 1.0f);
-            cz.dimensions = glm::vec3(0.40f, 0.20f, 0.30f);
-            cz.localOrigin = glm::vec3(0.0f, 0.0f, 0.20f); // Centerline at z = 0.20
-            scene.AddComponent(czEntity, cz);
+            BallKinematics bKin;
+            bKin.position = glm::vec3(0.0f, 0.12f + roller.radiusM + ball.radiusM - 0.006f, 0.0f);
+            bKin.linearVelocity = glm::vec3(0.0f); // Starts from rest
 
-            // Piece in Intaking state, placed past roller centerline (z = 0.25 > 0.20)
-            Entity pieceEntity = scene.CreateEntity();
-            GamePieceComponent piece;
-            piece.state = GamePieceState::Intaking;
-            piece.boundContactZone = czEntity;
-            scene.AddComponent(pieceEntity, piece);
+            // Intake guide plate / floor constrains ball in Y while roller traction pulls along +Z
+            constexpr double dt = 0.005; // 200 Hz
+            for (int step = 0; step < 20; ++step)
+            {
+                auto resp = RollerBallContactModel::EvaluateContact(roller, ball, rKin, bKin);
+                if (resp.hasContact)
+                {
+                    // Floor/ramp reacts against normal squeeze; traction accelerates ball along +Z
+                    glm::vec3 netForce(0.0f, 0.0f, resp.forceOnBallN.z);
+                    glm::vec3 accel = netForce / static_cast<float>(ball.massKg);
+                    bKin.linearVelocity += accel * static_cast<float>(dt);
+                    bKin.position += bKin.linearVelocity * static_cast<float>(dt);
+                }
+            }
 
-            TransformComponent tcPiece;
-            tcPiece.position = glm::vec3(0.0f, 0.0f, 0.25f); // Past centerline!
-            scene.AddComponent(pieceEntity, tcPiece);
-
-            RigidBodyComponent rbPiece;
-            rbPiece.motionType = BodyMotionType::Dynamic;
-            scene.AddComponent(pieceEntity, rbPiece);
-
-            RobotGamePieceSystem::UpdateIntake(scene, robot, 0.005);
-
-            auto* postPiece = scene.GetComponent<GamePieceComponent>(pieceEntity);
-            auto* postCZ = scene.GetComponent<ContactZoneComponent>(czEntity);
-            auto* postRB = scene.GetComponent<RigidBodyComponent>(pieceEntity);
-
-            // Must transition to Stored
-            TEST_EXPECT_EQ(ctx, postPiece->state, GamePieceState::Stored);
-            // Contact zone engaged asserted (trips beam-break!)
-            TEST_EXPECT_TRUE(ctx, postCZ->isEngaged);
-            // Rigid body switched to Kinematic
-            TEST_EXPECT_EQ(ctx, postRB->motionType, BodyMotionType::Kinematic);
-            // Relative velocity zeroed
-            TEST_EXPECT_NEAR(ctx, postPiece->linearVelocity.z, 0.0, tolerance);
-        }
-
-        // =========================================================================
-        // 5. Feed Handoff from STORED to ENGAGED (IC5)
-        // =========================================================================
-        {
-            std::cout << "  -> IC5: Shooter Feed Handoff (STORED -> ENGAGED)\n";
-
-            Scene scene;
-            AssembledRobot robot;
-            robot.scene = &scene;
-
-            Entity intakeCZ = scene.CreateEntity();
-            robot.contactZoneEntities["intake_zone"] = intakeCZ;
-            ContactZoneComponent czIn;
-            czIn.role = "intake";
-            czIn.isEngaged = true; // Tripped while holding stored piece
-            scene.AddComponent(intakeCZ, czIn);
-
-            Entity shooterCZ = scene.CreateEntity();
-            robot.contactZoneEntities["shooter_zone"] = shooterCZ;
-            ContactZoneComponent czShoot;
-            czShoot.role = "shooter";
-            czShoot.isEngaged = false;
-            scene.AddComponent(shooterCZ, czShoot);
-
-            // Piece in Stored state
-            Entity pieceEntity = scene.CreateEntity();
-            GamePieceComponent piece;
-            piece.state = GamePieceState::Stored;
-            piece.boundContactZone = intakeCZ;
-            scene.AddComponent(pieceEntity, piece);
-
-            // Call TriggerFeedToShooter
-            RobotGamePieceSystem::TriggerFeedToShooter(scene, robot);
-
-            auto* postPiece = scene.GetComponent<GamePieceComponent>(pieceEntity);
-            auto* postCZIn = scene.GetComponent<ContactZoneComponent>(intakeCZ);
-            auto* postCZShoot = scene.GetComponent<ContactZoneComponent>(shooterCZ);
-
-            // Piece transitioned to Engaged
-            TEST_EXPECT_EQ(ctx, postPiece->state, GamePieceState::Engaged);
-            // Bound to shooter zone
-            TEST_EXPECT_EQ(ctx, postPiece->boundContactZone, shooterCZ);
-            // Transit progress initialized to 0.0
-            TEST_EXPECT_NEAR(ctx, postPiece->transitProgressM, 0.0, tolerance);
-            // Positive feed velocity into shooter nip
-            TEST_EXPECT_TRUE(ctx, postPiece->transitVelocityMPerS > 1.0);
-            // Shooter zone asserted engaged
-            TEST_EXPECT_TRUE(ctx, postCZShoot->isEngaged);
-            // Intake zone cleared
-            TEST_EXPECT_FALSE(ctx, postCZIn->isEngaged);
+            // Ball accelerated forward along +Z from intake roller traction
+            TEST_EXPECT_TRUE(ctx, bKin.linearVelocity.z > 1.0f);
+            TEST_EXPECT_TRUE(ctx, bKin.position.z > 0.02f);
         }
 
         std::cout << "[PASS] IntakeCaptureTest Complete\n";

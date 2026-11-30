@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Tools/Configurator/ConfiguratorState.h"
+#include "Core/Units/Units.h"
 #include <imgui/imgui.h>
 #include <string>
 #include <unordered_map>
@@ -101,279 +102,109 @@ namespace FRCBananaSim::Tools::Configurator
     }
 
     /**
-     * @brief Parses a user-typed string with optional unit suffix (e.g. 24", 600mm, 2.5ft, 120lbs, 90deg)
+     * @brief Maps a detected field target unit into its canonical string representation for Units::EvaluateExpression.
+     */
+    inline std::string GetTargetUnitString(FieldTargetUnit target)
+    {
+        switch (target)
+        {
+        case FieldTargetUnit::Meters: return "m";
+        case FieldTargetUnit::Inches: return "in";
+        case FieldTargetUnit::Millimeters: return "mm";
+        case FieldTargetUnit::Centimeters: return "cm";
+        case FieldTargetUnit::Feet: return "ft";
+        case FieldTargetUnit::Kilograms: return "kg";
+        case FieldTargetUnit::Pounds: return "lbs";
+        case FieldTargetUnit::Radians: return "rad";
+        case FieldTargetUnit::Degrees: return "deg";
+        case FieldTargetUnit::NewtonMeters: return "n*m";
+        case FieldTargetUnit::KgCm: return "kg-cm";
+        case FieldTargetUnit::InchLbs: return "in-lb";
+        case FieldTargetUnit::RPM: return "rpm";
+        case FieldTargetUnit::Amperes: return "a";
+        case FieldTargetUnit::Volts: return "v";
+        case FieldTargetUnit::Milliseconds: return "ms";
+        case FieldTargetUnit::Seconds: return "s";
+        case FieldTargetUnit::SecondsPer60Deg: return "s/60";
+        case FieldTargetUnit::Generic:
+        default:
+            return "";
+        }
+    }
+
+    inline std::string s_lastUnitError;
+
+    /**
+     * @brief Parses a user-typed string with optional mixed physical units, fractions,
+     *        constants (pi), and arithmetic (e.g. 1/4rad + 72deg, 0.195m + 2", (12in + 4cm)/2)
      *        and converts it automatically to the field's target unit.
      */
     inline bool ParseUnitExpression(const std::string& inputStr, const char* fieldLabel, float& outVal)
     {
-        // 1. Trim input
-        size_t first = inputStr.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return false;
-        size_t last = inputStr.find_last_not_of(" \t\r\n");
-        std::string str = inputStr.substr(first, last - first + 1);
+        s_lastUnitError.clear();
+        FieldTargetUnit target = DetectTargetUnitFromLabel(fieldLabel);
+        std::string targetUnitStr = GetTargetUnitString(target);
 
-        // 2. Identify start of unit suffix
-        size_t unitStart = std::string::npos;
-        for (size_t i = 0; i < str.size(); ++i)
+        // Special case for bidirectional servo speed <-> RPM inverse conversion (RPM = 10.0 / s_60deg)
+        if (target == FieldTargetUnit::RPM)
         {
-            unsigned char c = static_cast<unsigned char>(str[i]);
-            // Check for exponent in scientific notation: e.g. 1e-3, 2.5E+4
-            if ((c == 'e' || c == 'E') && i > 0 && std::isdigit(static_cast<unsigned char>(str[i - 1])))
+            std::string lowerInput = inputStr;
+            std::transform(lowerInput.begin(), lowerInput.end(), lowerInput.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            size_t s60pos = lowerInput.find("s/60");
+            if (s60pos == std::string::npos) s60pos = lowerInput.find("sec/60");
+            if (s60pos != std::string::npos)
             {
-                if (i + 1 < str.size())
+                std::string numPart = lowerInput.substr(0, s60pos);
+                double rawVal = 0.0;
+                std::string err;
+                if (Core::Units::Units::EvaluateExpression(numPart, "", rawVal, err))
                 {
-                    char next = str[i + 1];
-                    if (std::isdigit(static_cast<unsigned char>(next)) || next == '+' || next == '-')
+                    if (rawVal > 1e-4)
                     {
-                        continue; // part of number
+                        outVal = static_cast<float>(10.0 / rawVal);
+                        return true;
                     }
                 }
             }
-
-            // Unit characters: letters, quotes, hash, or non-ascii (like degree symbol)
-            if (std::isalpha(c) || c == '"' || c == '\'' || c == '#' || c >= 128)
+        }
+        else if (target == FieldTargetUnit::SecondsPer60Deg)
+        {
+            std::string lowerInput = inputStr;
+            std::transform(lowerInput.begin(), lowerInput.end(), lowerInput.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            size_t rpmPos = lowerInput.find("rpm");
+            if (rpmPos != std::string::npos)
             {
-                unitStart = i;
-                break;
-            }
-        }
-
-        std::string exprPart = (unitStart == std::string::npos) ? str : str.substr(0, unitStart);
-        std::string unitPart = (unitStart == std::string::npos) ? "" : str.substr(unitStart);
-
-        // Trim exprPart
-        size_t eFirst = exprPart.find_first_not_of(" \t\r\n");
-        size_t eLast = exprPart.find_last_not_of(" \t\r\n");
-        if (eFirst == std::string::npos)
-        {
-            return false;
-        }
-        exprPart = exprPart.substr(eFirst, eLast - eFirst + 1);
-
-        // Trim and lowercase unitPart
-        size_t uFirst = unitPart.find_first_not_of(" \t\r\n");
-        if (uFirst != std::string::npos)
-        {
-            size_t uLast = unitPart.find_last_not_of(" \t\r\n");
-            unitPart = unitPart.substr(uFirst, uLast - uFirst + 1);
-        }
-        else
-        {
-            unitPart.clear();
-        }
-
-        std::string lowerUnit;
-        lowerUnit.reserve(unitPart.size());
-        for (char uc : unitPart)
-        {
-            lowerUnit.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(uc))));
-        }
-
-        // 3. Evaluate numeric expression in exprPart
-        double rawVal = 0.0;
-        try
-        {
-            size_t slashPos = exprPart.find('/');
-            if (slashPos != std::string::npos)
-            {
-                std::string left = exprPart.substr(0, slashPos);
-                std::string right = exprPart.substr(slashPos + 1);
-                double num = std::stod(left);
-                double den = std::stod(right);
-                if (std::abs(den) < 1e-9) return false;
-                rawVal = num / den;
-            }
-            else
-            {
-                size_t starPos = exprPart.find('*');
-                if (starPos != std::string::npos)
+                std::string numPart = lowerInput.substr(0, rpmPos);
+                double rpmVal = 0.0;
+                std::string err;
+                if (Core::Units::Units::EvaluateExpression(numPart, "", rpmVal, err))
                 {
-                    std::string left = exprPart.substr(0, starPos);
-                    std::string right = exprPart.substr(starPos + 1);
-                    rawVal = std::stod(left) * std::stod(right);
-                }
-                else
-                {
-                    rawVal = std::stod(exprPart);
+                    if (rpmVal > 1e-4)
+                    {
+                        outVal = static_cast<float>(10.0 / rpmVal);
+                        return true;
+                    }
                 }
             }
         }
-        catch (...)
+
+        double evaluatedVal = 0.0;
+        if (!Core::Units::Units::EvaluateExpression(inputStr, targetUnitStr, evaluatedVal, s_lastUnitError))
         {
             return false;
         }
 
-        // 4. Unit Conversion
-        FieldTargetUnit target = DetectTargetUnitFromLabel(fieldLabel);
-
-        if (lowerUnit.empty())
-        {
-            outVal = static_cast<float>(rawVal);
-            return true;
-        }
-
-        bool isInch = (lowerUnit == "\"" || lowerUnit == "in" || lowerUnit == "inch" || lowerUnit == "inches");
-        bool isFoot = (lowerUnit == "'" || lowerUnit == "ft" || lowerUnit == "feet" || lowerUnit == "foot");
-        bool isYard = (lowerUnit == "yd" || lowerUnit == "yard" || lowerUnit == "yards");
-        bool isMm   = (lowerUnit == "mm" || lowerUnit == "millimeter" || lowerUnit == "millimeters");
-        bool isCm   = (lowerUnit == "cm" || lowerUnit == "centimeter" || lowerUnit == "centimeters");
-        bool isM    = (lowerUnit == "m" || lowerUnit == "meter" || lowerUnit == "meters");
-
-        bool isPound = (lowerUnit == "#" || lowerUnit == "lb" || lowerUnit == "lbs" || lowerUnit == "pound" || lowerUnit == "pounds");
-        bool isOunce = (lowerUnit == "oz" || lowerUnit == "ounce" || lowerUnit == "ounces");
-        bool isGram  = (lowerUnit == "g" || lowerUnit == "gram" || lowerUnit == "grams");
-        bool isKg    = (lowerUnit == "kg" || lowerUnit == "kilogram" || lowerUnit == "kilograms");
-
-        bool isDeg  = (lowerUnit == "deg" || lowerUnit == "degree" || lowerUnit == "degrees" || unitPart == "°" || unitPart == "\xc2\xb0");
-        bool isRad  = (lowerUnit == "rad" || lowerUnit == "radian" || lowerUnit == "radians");
-        bool isRev  = (lowerUnit == "rev" || lowerUnit == "rot" || lowerUnit == "revolution" || lowerUnit == "revolutions");
-
-        bool isRpm  = (lowerUnit == "rpm");
-        bool isS60  = (lowerUnit == "s/60" || lowerUnit == "s/60deg" || lowerUnit == "s/60 deg" || lowerUnit == "sec/60");
-
-        bool isNm   = (lowerUnit == "nm" || lowerUnit == "n*m" || lowerUnit == "n-m");
-        bool isKgcm = (lowerUnit == "kgcm" || lowerUnit == "kg*cm" || lowerUnit == "kg-cm");
-        bool isInlb = (lowerUnit == "inlb" || lowerUnit == "in*lb" || lowerUnit == "in-lb" || lowerUnit == "in*lbs" || lowerUnit == "in-lbs");
-        bool isFtlb = (lowerUnit == "ftlb" || lowerUnit == "ft*lb" || lowerUnit == "ft-lb" || lowerUnit == "ft*lbs" || lowerUnit == "ft-lbs");
-
-        bool isMs   = (lowerUnit == "ms" || lowerUnit == "msec" || lowerUnit == "millisecond" || lowerUnit == "milliseconds");
-        bool isS    = (lowerUnit == "s" || lowerUnit == "sec" || lowerUnit == "second" || lowerUnit == "seconds");
-
-        bool isA    = (lowerUnit == "a" || lowerUnit == "amp" || lowerUnit == "amps" || lowerUnit == "ampere" || lowerUnit == "amperes");
-        bool isMa   = (lowerUnit == "ma" || lowerUnit == "milliamp" || lowerUnit == "milliamps");
-
-        bool isV    = (lowerUnit == "v" || lowerUnit == "volt" || lowerUnit == "volts");
-        bool isMv   = (lowerUnit == "mv" || lowerUnit == "millivolt" || lowerUnit == "millivolts");
-
-        constexpr double kPi = 3.14159265358979323846;
-        double converted = rawVal;
-
-        switch (target)
-        {
-        case FieldTargetUnit::Meters:
-            if (isInch) converted = rawVal * 0.0254;
-            else if (isFoot) converted = rawVal * 0.3048;
-            else if (isYard) converted = rawVal * 0.9144;
-            else if (isMm) converted = rawVal * 0.001;
-            else if (isCm) converted = rawVal * 0.01;
-            else if (isM) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::Inches:
-            if (isInch) converted = rawVal;
-            else if (isFoot) converted = rawVal * 12.0;
-            else if (isMm) converted = rawVal / 25.4;
-            else if (isCm) converted = rawVal / 2.54;
-            else if (isM) converted = rawVal / 0.0254;
-            break;
-
-        case FieldTargetUnit::Millimeters:
-            if (isMm) converted = rawVal;
-            else if (isInch) converted = rawVal * 25.4;
-            else if (isFoot) converted = rawVal * 304.8;
-            else if (isCm) converted = rawVal * 10.0;
-            else if (isM) converted = rawVal * 1000.0;
-            break;
-
-        case FieldTargetUnit::Centimeters:
-            if (isCm) converted = rawVal;
-            else if (isMm) converted = rawVal * 0.1;
-            else if (isInch) converted = rawVal * 2.54;
-            else if (isM) converted = rawVal * 100.0;
-            break;
-
-        case FieldTargetUnit::Feet:
-            if (isFoot) converted = rawVal;
-            else if (isInch) converted = rawVal / 12.0;
-            else if (isM) converted = rawVal / 0.3048;
-            break;
-
-        case FieldTargetUnit::Kilograms:
-            if (isPound) converted = rawVal * 0.45359237;
-            else if (isOunce) converted = rawVal * 0.02834952;
-            else if (isGram) converted = rawVal * 0.001;
-            else if (isKg) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::Pounds:
-            if (isPound) converted = rawVal;
-            else if (isKg) converted = rawVal / 0.45359237;
-            else if (isGram) converted = rawVal / 453.59237;
-            else if (isOunce) converted = rawVal / 16.0;
-            break;
-
-        case FieldTargetUnit::Radians:
-            if (isDeg) converted = rawVal * (kPi / 180.0);
-            else if (isRev) converted = rawVal * (2.0 * kPi);
-            else if (isRad) converted = rawVal;
-            else if (isInch) converted = rawVal * 0.0254;
-            else if (isMm) converted = rawVal * 0.001;
-            break;
-
-        case FieldTargetUnit::Degrees:
-            if (isRad) converted = rawVal * (180.0 / kPi);
-            else if (isRev) converted = rawVal * 360.0;
-            else if (isDeg) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::NewtonMeters:
-            if (isKgcm) converted = rawVal * 0.0980665;
-            else if (isInlb) converted = rawVal * 0.112984829;
-            else if (isFtlb) converted = rawVal * 1.355817948;
-            else if (isNm) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::KgCm:
-            if (isNm) converted = rawVal / 0.0980665;
-            else if (isInlb) converted = rawVal * 1.15212462;
-            else if (isKgcm) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::SecondsPer60Deg:
-            if (isRpm && rawVal > 1e-4) converted = 10.0 / rawVal;
-            else if (isS60) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::RPM:
-            if (isS60 && rawVal > 1e-4) converted = 10.0 / rawVal;
-            else if (isRad) converted = rawVal * (60.0 / (2.0 * kPi));
-            else if (isRpm) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::Milliseconds:
-            if (isS) converted = rawVal * 1000.0;
-            else if (isMs) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::Seconds:
-            if (isMs) converted = rawVal * 0.001;
-            else if (isS) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::Amperes:
-            if (isMa) converted = rawVal * 0.001;
-            else if (isA) converted = rawVal;
-            break;
-
-        case FieldTargetUnit::Volts:
-            if (isMv) converted = rawVal * 0.001;
-            else if (isV) converted = rawVal;
-            break;
-
-        default:
-            converted = rawVal;
-            break;
-        }
-
-        outVal = static_cast<float>(converted);
+        outVal = static_cast<float>(evaluatedVal);
         return true;
     }
 
     struct DirectInputState
     {
-        char buffer[64] = { 0 };
+        char buffer[256] = { 0 };
         bool isEditing = false;
         bool focusRequested = false;
+        std::string lastErrorMessage;
+        float errorTooltipTimer = 0.0f;
     };
 
     /**
@@ -381,7 +212,7 @@ namespace FRCBananaSim::Tools::Configurator
      *        - Single compact widget: no redundant side-by-side duplicate numbers.
      *        - Click & drag with mouse to scrub/slide the value.
      *        - Double-click, Ctrl+Click, or Right-click to edit directly in-place.
-     *        - Typing units (e.g. 24", 600mm, 2.5ft, 120lbs, 90deg, 1/9) automatically parses and converts.
+     *        - Typing units (e.g. 1/4rad + 72deg, 0.195m + 2", (12in + 4cm)/2, pi/2 rad) automatically parses and converts.
      */
     inline bool SliderWithDirectInput(const char* label, float* val, float vMin, float vMax,
         const char* format = "%.2f", float sliderWidth = 95.0f, float unusedInputWidth = 0.0f)
@@ -419,6 +250,13 @@ namespace FRCBananaSim::Tools::Configurator
                     }
                     *val = parsedVal;
                     changed = true;
+                    state.lastErrorMessage.clear();
+                    state.errorTooltipTimer = 0.0f;
+                }
+                else
+                {
+                    state.lastErrorMessage = s_lastUnitError.empty() ? "Invalid unit or expression" : s_lastUnitError;
+                    state.errorTooltipTimer = 3.5f;
                 }
             }
             else if (ImGui::IsItemDeactivated() || (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape)))
@@ -460,14 +298,26 @@ namespace FRCBananaSim::Tools::Configurator
 
         ImGui::EndGroup();
 
-        if (ImGui::IsItemHovered())
+        if (state.errorTooltipTimer > 0.0f)
         {
-            ImGui::SetTooltip("Tip: Drag to slide, or Double-click / Ctrl+Click / Right-click to type directly with units\n(e.g. 24\", 600mm, 2.5ft, 120lbs, 90deg, 1/9)");
+            state.errorTooltipTimer -= ImGui::GetIO().DeltaTime;
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_RectOnly) || ImGui::IsItemActive())
+            {
+                ImGui::BeginTooltip();
+                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Calculation Error:");
+                ImGui::TextUnformatted(state.lastErrorMessage.c_str());
+                ImGui::EndTooltip();
+            }
+        }
+        else if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Tip: Drag to slide, or Double-click / Ctrl+Click / Right-click to type calculations with mixed units\n(e.g. 1/4rad + 72deg, 0.195m + 2\", (12in + 4cm)/2, pi/2 rad)");
         }
 
         ImGui::PopID();
         return changed;
     }
+
 
     /**
      * @brief Renders a rich tooltip explaining motor inversion conventions for CTRE vs REV.
@@ -865,19 +715,23 @@ namespace FRCBananaSim::Tools::Configurator
      * @param maxSize Maximum clamped size.
      * @param defaultSize Default position to restore when double-clicked.
      * @param invertDelta True if dragging right/down decreases the size (e.g. right-anchored inspector or bottom-anchored linter).
+     * @param length Optional explicit length/height for the splitter (uses GetContentRegionAvail if 0.0f).
      * @return True if size was modified this frame.
      */
     inline bool Splitter(const char* id, bool vertical, float thickness, float* size,
-        float minSize, float maxSize, float defaultSize, bool invertDelta = false)
+        float minSize, float maxSize, float defaultSize, bool invertDelta = false, float length = 0.0f)
     {
         if (!size) return false;
 
         ImGuiIO& io = ImGui::GetIO();
         ImDrawList* drawList = ImGui::GetWindowDrawList();
 
+        float availLen = (length > 0.0f) ? length :
+            (vertical ? ImGui::GetContentRegionAvail().y : ImGui::GetContentRegionAvail().x);
+
         ImVec2 sizeVec = vertical ?
-            ImVec2(thickness, ImGui::GetContentRegionAvail().y) :
-            ImVec2(ImGui::GetContentRegionAvail().x, thickness);
+            ImVec2(thickness, availLen) :
+            ImVec2(availLen, thickness);
 
         ImGui::InvisibleButton(id, sizeVec);
         bool isHovered = ImGui::IsItemHovered();

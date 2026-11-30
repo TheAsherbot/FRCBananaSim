@@ -50,6 +50,18 @@ namespace FRCBananaSim::Robot::Schema
         return nullptr;
     }
 
+    LinkDefinition* RobotManifest::FindLink(const std::string& linkName)
+    {
+        for (auto& link : links)
+        {
+            if (link.name == linkName)
+            {
+                return &link;
+            }
+        }
+        return nullptr;
+    }
+
     const JointDefinition* RobotManifest::FindJoint(const std::string& jointName) const
     {
         for (const auto& joint : joints)
@@ -57,18 +69,6 @@ namespace FRCBananaSim::Robot::Schema
             if (joint.name == jointName)
             {
                 return &joint;
-            }
-        }
-        return nullptr;
-    }
-
-    const ContactZoneDefinition* RobotManifest::FindContactZone(const std::string& zoneName) const
-    {
-        for (const auto& zone : contactZones)
-        {
-            if (zone.name == zoneName)
-            {
-                return &zone;
             }
         }
         return nullptr;

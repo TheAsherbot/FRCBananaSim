@@ -82,9 +82,16 @@ namespace FRCBananaSim::Interaction::Systems
         for (auto entity : entities)
         {
             auto* piece = scene.GetComponent<GamePieceComponent>(entity);
-            if (!piece || piece->state != GamePieceState::Launched)
+            if (!piece)
             {
                 continue;
+            }
+
+            auto* pieceRb = scene.GetComponent<RigidBodyComponent>(entity);
+            JPH::BodyID actualBodyID = (!piece->bodyID.IsInvalid()) ? piece->bodyID : (pieceRb ? pieceRb->bodyID : JPH::BodyID());
+            if (piece->bodyID.IsInvalid() && !actualBodyID.IsInvalid())
+            {
+                piece->bodyID = actualBodyID;
             }
 
             // 1. Muzzle collision masking countdown (3 ticks = 15 ms at 200 Hz)
@@ -94,16 +101,15 @@ namespace FRCBananaSim::Interaction::Systems
                 if (piece->muzzleCollisionMaskTicks == 0)
                 {
                     // Restore full mutual collision with robot links
-                    if (bi && !piece->bodyID.IsInvalid() && bi->IsAdded(piece->bodyID))
+                    if (bi && !actualBodyID.IsInvalid() && bi->IsAdded(actualBodyID))
                     {
-                        bi->SetCollisionGroup(piece->bodyID, JPH::CollisionGroup());
+                        bi->SetCollisionGroup(actualBodyID, JPH::CollisionGroup());
                     }
 
-                    auto* rb = scene.GetComponent<RigidBodyComponent>(entity);
-                    if (rb)
+                    if (pieceRb)
                     {
-                        rb->collisionGroupID = 0;
-                        rb->collisionSubGroupID = 0;
+                        pieceRb->collisionGroupID = 0;
+                        pieceRb->collisionSubGroupID = 0;
                     }
                 }
             }
@@ -114,12 +120,12 @@ namespace FRCBananaSim::Interaction::Systems
             glm::vec3 worldPos(0.0f);
             bool hasJoltBody = false;
 
-            if (bi && !piece->bodyID.IsInvalid() && bi->IsAdded(piece->bodyID))
+            if (bi && !actualBodyID.IsInvalid() && bi->IsAdded(actualBodyID))
             {
                 hasJoltBody = true;
-                JPH::Vec3 jv = bi->GetLinearVelocity(piece->bodyID);
-                JPH::Vec3 ja = bi->GetAngularVelocity(piece->bodyID);
-                JPH::RVec3 jp = bi->GetPosition(piece->bodyID);
+                JPH::Vec3 jv = bi->GetLinearVelocity(actualBodyID);
+                JPH::Vec3 ja = bi->GetAngularVelocity(actualBodyID);
+                JPH::RVec3 jp = bi->GetPosition(actualBodyID);
 
                 linVel = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
                 angVel = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
@@ -142,22 +148,33 @@ namespace FRCBananaSim::Interaction::Systems
             double area = piece->spec.crossSectionalAreaM2 > 0.0 ? piece->spec.crossSectionalAreaM2 : 0.045;
             double ClAlpha = piece->spec.liftSlopeClAlpha > 0.0 ? piece->spec.liftSlopeClAlpha : 1.20;
             double rPiece = piece->spec.outerRadiusM > 0.0 ? piece->spec.outerRadiusM : 0.1778;
+            double pieceMass = piece->spec.massKg > 0.0 ? piece->spec.massKg : 0.235;
 
             glm::vec3 F_drag = CalculateDragForce(kStandardAirDensity, Cd, area, linVel);
             glm::vec3 F_magnus = CalculateMagnusForce(kStandardAirDensity, ClAlpha, area, rPiece, angVel, linVel);
+
+            // Physical safety clamp: aerodynamic lift cannot exceed 0.45 G of piece weight
+            // This prevents unphysical looping corkscrews while preserving realistic backspin float & drift
+            float magForceLen = glm::length(F_magnus);
+            float maxAeroLift = static_cast<float>(pieceMass * 9.80665 * 0.45);
+            if (magForceLen > maxAeroLift && magForceLen > 1e-4f)
+            {
+                F_magnus = (F_magnus / magForceLen) * maxAeroLift;
+            }
+
             glm::vec3 F_aero = F_drag + F_magnus;
 
             // 4. Apply Forces
             if (hasJoltBody && bi)
             {
-                bi->AddForce(piece->bodyID, JPH::Vec3(F_aero.x, F_aero.y, F_aero.z));
+                bi->AddForce(actualBodyID, JPH::Vec3(F_aero.x, F_aero.y, F_aero.z));
 
-                // Aerodynamic skin-friction spin decay
-                bi->AddTorque(piece->bodyID, JPH::Vec3(-0.00015f * angVel.x, -0.00015f * angVel.y, -0.00015f * angVel.z));
+                // Aerodynamic skin-friction spin decay (realistic spin damping in air)
+                bi->AddTorque(actualBodyID, JPH::Vec3(-0.005f * angVel.x, -0.005f * angVel.y, -0.005f * angVel.z));
             }
             else
             {
-                // Analytical fallback when operating without Jolt
+                // Analytical fallback ONLY when operating without Jolt
                 double mass = piece->spec.massKg > 0.0 ? piece->spec.massKg : 0.235;
                 glm::vec3 gravity(0.0f, -9.80665f, 0.0f);
                 glm::vec3 accel = gravity + (F_aero / static_cast<float>(mass));
@@ -193,17 +210,20 @@ namespace FRCBananaSim::Interaction::Systems
             }
 
             // 5. Rest / Landing Detection -> Transition to Free
-            piece->stateTimer += dt;
-            float speed = glm::length(piece->linearVelocity);
-            float groundRestThreshold = static_cast<float>(piece->spec.thicknessM > 0.01 ? piece->spec.thicknessM * 1.5 : 0.1);
-
-            bool atRestOnGround = (worldPos.y <= groundRestThreshold && speed < 0.1f && piece->stateTimer > 0.15);
-            bool atRestGeneral = (speed < 0.05f && piece->stateTimer > 0.5);
-
-            if (atRestOnGround || atRestGeneral)
+            if (piece->state != GamePieceState::Free)
             {
-                piece->state = GamePieceState::Free;
-                piece->stateTimer = 0.0;
+                piece->stateTimer += dt;
+                float speed = glm::length(piece->linearVelocity);
+                float groundRestThreshold = static_cast<float>(piece->spec.thicknessM > 0.01 ? piece->spec.thicknessM * 1.5 : 0.1);
+
+                bool atRestOnGround = (worldPos.y <= groundRestThreshold && speed < 0.1f && piece->stateTimer > 0.15);
+                bool atRestGeneral = (speed < 0.05f && piece->stateTimer > 0.5);
+
+                if (atRestOnGround || atRestGeneral)
+                {
+                    piece->state = GamePieceState::Free;
+                    piece->stateTimer = 0.0;
+                }
             }
         }
     }

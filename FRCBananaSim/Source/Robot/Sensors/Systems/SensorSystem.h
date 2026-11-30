@@ -13,7 +13,6 @@
 #include "Robot/Sensors/Components/LimitSwitchComponent.h"
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
-#include "Robot/Sensors/Components/ContactZoneComponent.h"
 #include "Physics/JoltContext.h"
 
 namespace FRCBananaSim::Robot::Sensors::Systems
@@ -61,10 +60,24 @@ namespace FRCBananaSim::Robot::Sensors::Systems
          */
         Control::SimOutputs& GetOutputs();
 
+        /**
+         * @brief Registers a robot link entity to be excluded from optical beam-break raycasts (prevent self-occlusion).
+         * @param linkEntity ECS entity handle of the robot link.
+         */
+        void AddRobotLink(Core::ECS::Core::Entity linkEntity) { mRobotLinks.push_back(linkEntity); }
+
+        /**
+         * @brief Sets the list of robot link entities excluded from optical raycasts.
+         * @param links Vector of robot link ECS entities.
+         */
+        void SetRobotLinks(const std::vector<Core::ECS::Core::Entity>& links) { mRobotLinks = links; }
+
     private:
         Physics::JoltContext* joltContext = nullptr;
         Control::SimOutputs* externalOutputs = nullptr;
         Control::SimOutputs currentOutputs;
+
+        std::vector<Core::ECS::Core::Entity> mRobotLinks;
 
         glm::vec3 previousChassisVelocity = { 0.0f, 0.0f, 0.0f };
         bool hasPreviousChassisVelocity = false;

@@ -109,12 +109,23 @@ namespace FRCBananaSim::Tools::Configurator
                     continue;
                 }
 
+                ImGui::BeginGroup();
+
                 bool isSelected = (state.selectedLink == link.name &&
                     state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::CADSelection);
+                bool isHovered = (state.hoveredLink == link.name);
                 std::string label = link.name;
                 if (link.isRoot)
                 {
                     label += " [ROOT]";
+                }
+
+                bool stylePushed = false;
+                if (isHovered && !isSelected)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.92f, 0.15f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.6f, 0.55f, 0.1f, 0.85f));
+                    stylePushed = true;
                 }
 
                 if (ImGui::Selectable(label.c_str(), isSelected))
@@ -123,11 +134,36 @@ namespace FRCBananaSim::Tools::Configurator
                     state.selectedJoint.clear();
                     state.activeInspectorTab = ConfiguratorState::ActiveInspectorTab::CADSelection;
                 }
+                bool isItemHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_NoNavOverride);
+                bool isNavigatedByKey = (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) && ImGui::IsItemFocused();
+                if (isItemHovered || isNavigatedByKey)
+                {
+                    state.SetHoveredLink(link.name);
+                }
+                if (stylePushed)
+                {
+                    ImGui::PopStyleColor(2);
+                }
 
                 ImGui::Indent(14.0f);
-                ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Mass: %.2f kg | Colliders: %zu",
-                    link.massKg, link.colliders.size());
+                size_t extraCount = 0;
+                for (const auto& co : state.sidecar.collisionOverrides)
+                {
+                    if (co.link == link.name) { extraCount = co.extra.size(); break; }
+                }
+                if (extraCount > 0)
+                {
+                    ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.6f, 1.0f), "Mass: %.2f kg | Colliders: %zu (+%zu custom)",
+                        link.massKg, link.colliders.size(), extraCount);
+                }
+                else
+                {
+                    ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Mass: %.2f kg | Colliders: %zu",
+                        link.massKg, link.colliders.size());
+                }
                 ImGui::Unindent(14.0f);
+
+                ImGui::EndGroup();
             }
         }
 
@@ -145,15 +181,36 @@ namespace FRCBananaSim::Tools::Configurator
                     continue;
                 }
 
+                ImGui::BeginGroup();
+
                 bool isSelected = (state.selectedJoint == joint.name &&
                     state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::CADSelection);
+                bool isHovered = (state.hoveredJoint == joint.name);
                 std::string label = joint.name + " (" + joint.type + ")";
+
+                bool jointStylePushed = false;
+                if (isHovered && !isSelected)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.92f, 0.15f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.6f, 0.55f, 0.1f, 0.85f));
+                    jointStylePushed = true;
+                }
 
                 if (ImGui::Selectable(label.c_str(), isSelected))
                 {
                     state.selectedJoint = joint.name;
                     state.selectedLink.clear();
                     state.activeInspectorTab = ConfiguratorState::ActiveInspectorTab::CADSelection;
+                }
+                bool isItemHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_NoNavOverride);
+                bool isNavigatedByKey = (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) && ImGui::IsItemFocused();
+                if (isItemHovered || isNavigatedByKey)
+                {
+                    state.SetHoveredJoint(joint.name);
+                }
+                if (jointStylePushed)
+                {
+                    ImGui::PopStyleColor(2);
                 }
 
                 ImGui::Indent(14.0f);
@@ -187,16 +244,8 @@ namespace FRCBananaSim::Tools::Configurator
                     }
                 }
                 ImGui::Unindent(14.0f);
-            }
-        }
 
-        // 4. Contact Zones Section
-        if (!state.manifest.contactZones.empty() && ImGui::CollapsingHeader("Contact Zones"))
-        {
-            for (const auto& zone : state.manifest.contactZones)
-            {
-                ImGui::BulletText("%s (%s on %s)",
-                    zone.name.c_str(), zone.role.c_str(), zone.parentLink.c_str());
+                ImGui::EndGroup();
             }
         }
     }

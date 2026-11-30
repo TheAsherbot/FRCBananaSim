@@ -241,6 +241,7 @@ namespace FRCBananaSim::Robot::Schema
                     {
                         m["flywheelInertia_kgm2"] = mech.flywheelInertiaKgm2;
                         m["rollerRadius_m"] = mech.rollerRadiusM;
+                        m["rollerLength_m"] = mech.rollerLengthM;
                         m["spinAxis"] = { mech.spinAxis.x, mech.spinAxis.y, mech.spinAxis.z };
                         if (!mech.visualLink.empty())
                         {
@@ -429,9 +430,10 @@ namespace FRCBananaSim::Robot::Schema
                     s["targetJoint"] = sensor.targetJoint;
                 }
 
-                if (!sensor.contactZone.empty())
+                if (glm::length(sensor.emitterM) > 1e-6 || glm::length(sensor.receiverM) > 1e-6)
                 {
-                    s["contactZone"] = sensor.contactZone;
+                    s["emitter_m"] = { sensor.emitterM.x, sensor.emitterM.y, sensor.emitterM.z };
+                    s["receiver_m"] = { sensor.receiverM.x, sensor.receiverM.y, sensor.receiverM.z };
                 }
 
                 if (sensor.attachToControllerCanId > 0)
@@ -607,26 +609,191 @@ namespace FRCBananaSim::Robot::Schema
             root["bumpers"] = bJson;
         }
 
-        // 9. Contact Zones (Intake, Shooter, Indexer Interaction Volumes)
-        if (!sidecar.contactZones.empty())
+        // 9. Rollers (Schema v1.1)
+        if (!sidecar.rollers.empty())
         {
-            nlohmann::json czArray = nlohmann::json::array();
-            for (const auto& cz : sidecar.contactZones)
+            nlohmann::json rArray = nlohmann::json::array();
+            for (const auto& r : sidecar.rollers)
             {
-                nlohmann::json czNode;
-                czNode["name"] = cz.name;
-                czNode["role"] = cz.role;
-                czNode["parentLink"] = cz.parentLink;
-                czNode["shape"] = cz.shape;
-                czNode["origin_m"] = { cz.originM.x, cz.originM.y, cz.originM.z };
-                czNode["rotation_quat"] = { cz.rotationQuat.w, cz.rotationQuat.x, cz.rotationQuat.y, cz.rotationQuat.z };
-                czNode["dimensions_m"] = { cz.dimensionsM.x, cz.dimensionsM.y, cz.dimensionsM.z };
-                czNode["tangentAxis"] = { cz.tangentAxis.x, cz.tangentAxis.y, cz.tangentAxis.z };
-                czNode["compressionAxis"] = { cz.compressionAxis.x, cz.compressionAxis.y, cz.compressionAxis.z };
-                czNode["nominalGap_m"] = cz.nominalGapM;
-                czArray.push_back(czNode);
+                nlohmann::json rJson;
+                rJson["name"] = r.name;
+                rJson["link"] = r.link;
+                rJson["mechanism"] = r.mechanism;
+                if (!r.targetJoint.empty())
+                {
+                    rJson["targetJoint"] = r.targetJoint;
+                }
+                rJson["axisLocal"] = { r.axisLocal.x, r.axisLocal.y, r.axisLocal.z };
+                rJson["centerLocal_m"] = { r.centerLocalM.x, r.centerLocalM.y, r.centerLocalM.z };
+                if (std::abs(r.mountOffsetM.x) > 1e-6 || std::abs(r.mountOffsetM.y) > 1e-6 || std::abs(r.mountOffsetM.z) > 1e-6)
+                {
+                    rJson["mountOffset_m"] = { r.mountOffsetM.x, r.mountOffsetM.y, r.mountOffsetM.z };
+                }
+                rJson["radius_m"] = r.radiusM;
+                rJson["length_m"] = r.lengthM;
+                rJson["surface"] = r.surface;
+                rJson["rigid"] = r.rigid;
+                rJson["complianceK"] = r.complianceK;
+                if (std::abs(r.speedRatio - 1.0) > 1e-4)
+                {
+                    rJson["speedRatio"] = r.speedRatio;
+                }
+                if (r.inverted)
+                {
+                    rJson["inverted"] = true;
+                }
+                rArray.push_back(rJson);
             }
-            root["contactZones"] = czArray;
+            root["rollers"] = rArray;
+        }
+
+        // 10. Collision Overrides (Schema v1.1)
+        if (!sidecar.collisionOverrides.empty())
+        {
+            nlohmann::json coArray = nlohmann::json::array();
+            for (const auto& co : sidecar.collisionOverrides)
+            {
+                nlohmann::json coJson;
+                coJson["link"] = co.link;
+                coJson["mode"] = co.mode;
+                if (!co.excludeBodies.empty())
+                {
+                    coJson["excludeBodies"] = co.excludeBodies;
+                }
+                if (!co.extra.empty())
+                {
+                    nlohmann::json extraArray = nlohmann::json::array();
+                    for (const auto& col : co.extra)
+                    {
+                        nlohmann::json cj;
+                        cj["name"] = col.name;
+                        cj["type"] = col.type;
+                        cj["origin_m"] = { col.originM.x, col.originM.y, col.originM.z };
+                        cj["rotation_quat"] = { col.rotationQuat.w, col.rotationQuat.x, col.rotationQuat.y, col.rotationQuat.z };
+                        cj["dimensions_m"] = { col.dimensionsM.x, col.dimensionsM.y, col.dimensionsM.z };
+                        cj["material"] = col.material;
+                        cj["role"] = col.role;
+                        cj["source"] = col.source;
+                        if (col.type == "arc_ramp" || col.type == "cylinder" || col.type == "capsule")
+                        {
+                            if (col.type == "arc_ramp")
+                            {
+                                cj["radius_m"] = col.radiusM;
+                                cj["sweep_angle_deg"] = col.sweepAngleDeg;
+                                cj["start_angle_deg"] = col.startAngleDeg;
+                                cj["width_m"] = col.widthM;
+                                cj["thickness_m"] = col.thicknessM;
+                            }
+                            cj["axis"] = { col.axis.x, col.axis.y, col.axis.z };
+                        }
+                        if (!col.pointsM.empty())
+                        {
+                            nlohmann::json ptArray = nlohmann::json::array();
+                            for (const auto& pt : col.pointsM)
+                            {
+                                ptArray.push_back({ pt.x, pt.y, pt.z });
+                            }
+                            cj["points_m"] = ptArray;
+                        }
+                        extraArray.push_back(cj);
+                    }
+                    coJson["extra"] = extraArray;
+                }
+                coArray.push_back(coJson);
+            }
+            root["collisionOverrides"] = coArray;
+        }
+
+        // 11. Ball Path (Schema v1.1)
+        if (!sidecar.ballPath.waypointsM.empty())
+        {
+            nlohmann::json bpJson;
+            bpJson["pieceSpec"] = sidecar.ballPath.pieceSpec;
+            nlohmann::json wpArray = nlohmann::json::array();
+            for (const auto& wp : sidecar.ballPath.waypointsM)
+            {
+                wpArray.push_back({ wp.x, wp.y, wp.z });
+            }
+            bpJson["waypoints_m"] = wpArray;
+            bpJson["expectedBeamBreaks"] = sidecar.ballPath.expectedBeamBreaks;
+            bpJson["exitMechanism"] = sidecar.ballPath.exitMechanism;
+            root["ballPath"] = bpJson;
+        }
+
+        // 12. Manifest Overrides (Schema v1.1)
+        if (!sidecar.manifestOverrides.links.empty())
+        {
+            nlohmann::json moJson;
+            nlohmann::json linksArray = nlohmann::json::array();
+            for (const auto& lo : sidecar.manifestOverrides.links)
+            {
+                if (lo.removedColliders.empty() && lo.modifiedColliders.empty())
+                {
+                    continue;
+                }
+                nlohmann::json lj;
+                lj["name"] = lo.name;
+                if (!lo.removedColliders.empty())
+                {
+                    lj["removedColliders"] = lo.removedColliders;
+                }
+                if (!lo.modifiedColliders.empty())
+                {
+                    nlohmann::json mcArray = nlohmann::json::array();
+                    for (const auto& col : lo.modifiedColliders)
+                    {
+                        nlohmann::json cj;
+                        cj["name"] = col.name;
+                        cj["type"] = col.type;
+                        cj["origin_m"] = { col.originM.x, col.originM.y, col.originM.z };
+                        cj["rotation_quat"] = { col.rotationQuat.w, col.rotationQuat.x, col.rotationQuat.y, col.rotationQuat.z };
+                        cj["dimensions_m"] = { col.dimensionsM.x, col.dimensionsM.y, col.dimensionsM.z };
+                        cj["material"] = col.material;
+                        cj["role"] = col.role;
+                        cj["source"] = col.source;
+                        if (col.type == "arc_ramp" || col.type == "cylinder" || col.type == "capsule")
+                        {
+                            if (col.type == "arc_ramp")
+                            {
+                                cj["radius_m"] = col.radiusM;
+                                cj["sweep_angle_deg"] = col.sweepAngleDeg;
+                                cj["start_angle_deg"] = col.startAngleDeg;
+                                cj["width_m"] = col.widthM;
+                                cj["thickness_m"] = col.thicknessM;
+                            }
+                            else if (col.radiusM > 0.0)
+                            {
+                                cj["radius_m"] = col.radiusM;
+                            }
+                            cj["axis"] = { col.axis.x, col.axis.y, col.axis.z };
+                        }
+                        else if (col.type == "sphere")
+                        {
+                            if (col.radiusM > 0.0)
+                            {
+                                cj["radius_m"] = col.radiusM;
+                            }
+                        }
+                        if (!col.pointsM.empty())
+                        {
+                            nlohmann::json ptArray = nlohmann::json::array();
+                            for (const auto& pt : col.pointsM)
+                            {
+                                ptArray.push_back({ pt.x, pt.y, pt.z });
+                            }
+                            cj["points_m"] = ptArray;
+                        }
+                        mcArray.push_back(cj);
+                    }
+                    lj["modifiedColliders"] = mcArray;
+                }
+                linksArray.push_back(lj);
+            }
+            if (!linksArray.empty())
+            {
+                moJson["links"] = linksArray;
+                root["manifestOverrides"] = moJson;
+            }
         }
 
         return root;

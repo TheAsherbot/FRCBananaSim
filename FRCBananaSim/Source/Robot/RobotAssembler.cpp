@@ -4,6 +4,7 @@
  */
 
 #include "Robot/RobotAssembler.h"
+#include "Robot/LinkFrame.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
@@ -14,6 +15,7 @@
 #include "Actuation/Components/ServoComponent.h"
 #include "Robot/Mechanisms/Components/FourBarComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include "Robot/Mechanisms/Components/RollerComponent.h"
 #include "Robot/Mechanisms/Components/CouplingComponent.h"
 #include "Robot/Mechanisms/Components/CompositeMassComponent.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
@@ -22,11 +24,11 @@
 #include "Robot/Sensors/Components/LimitSwitchComponent.h"
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
-#include "Robot/Sensors/Components/ContactZoneComponent.h"
-#include "Interaction/Systems/RobotGamePieceSystem.h"
+#include "Interaction/Systems/RollerContactSystem.h"
 #include "Actuation/Components/BatteryComponent.h"
 #include "Actuation/DCMotorModel.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include <unordered_set>
 #include "Utils/Log.h"
 
 #include <iostream>
@@ -140,11 +142,36 @@ namespace FRCBananaSim::Robot
                 auto pIt = linkPoses.find(mech.parentLink);
                 if (pIt != linkPoses.end() && linkPoses.find(mech.visualLink) == linkPoses.end())
                 {
-                    glm::vec3 mountOffset(0.0f, 0.06f, 0.06f);
+                    glm::vec3 jointOrigin(0.0f);
+                    if (!mech.targetJoint.empty())
+                    {
+                        for (const auto& j : manifest.joints)
+                        {
+                            if (j.name == mech.targetJoint)
+                            {
+                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                                break;
+                            }
+                        }
+                    }
+                    else if (!mech.visualLink.empty())
+                    {
+                        for (const auto& j : manifest.joints)
+                        {
+                            if (j.childLink == mech.visualLink)
+                            {
+                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                                break;
+                            }
+                        }
+                    }
+
+                    glm::vec3 userOffset(0.0f);
                     if (glm::length(mech.mountOffsetM) > 1e-6)
                     {
-                        mountOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.mountOffsetM));
+                        userOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.mountOffsetM));
                     }
+                    glm::vec3 mountOffset = jointOrigin + userOffset;
                     linkPoses[mech.visualLink] = {
                         pIt->second.worldPos + (pIt->second.worldRot * mountOffset),
                         pIt->second.worldRot
@@ -217,10 +244,6 @@ namespace FRCBananaSim::Robot
 
             rb.allowSleeping = false;
             rb.gravityFactor = 0.0f; // Analytic drivetrain and mechanism solvers own gravity
-            if (!link.isRoot)
-            {
-                rb.isSensor = true; // Prevent child mechanism links from colliding with ground/chassis
-            }
 
             // Inertia tensor calculation
             glm::dmat3 inertiaNWU(0.0);
@@ -355,8 +378,6 @@ namespace FRCBananaSim::Robot
                 rb.restitution = static_cast<float>(mat->restitution);
             }
 
-            scene.AddComponent(linkEntity, rb);
-
             // Prepare colliders list, optionally injecting virtual bumper colliders
             std::vector<Schema::ColliderDefinition> effectiveColliders;
             bool isBumperColliderTarget = false;
@@ -369,15 +390,69 @@ namespace FRCBananaSim::Robot
                 }
             }
 
+            const Schema::CollisionOverrideConfig* colOverride = nullptr;
+            for (const auto& co : sidecar.collisionOverrides)
+            {
+                if (co.link == link.name)
+                {
+                    colOverride = &co;
+                    break;
+                }
+            }
+
             for (const auto& cDef : link.colliders)
             {
-                // If virtual bumpers are enabled on this target, ignore any existing CAD bumper box
-                if (isBumperColliderTarget &&
-                    (cDef.name.find("bumper") != std::string::npos || cDef.material == "bumper_fabric"))
+                // Check if removed via manifestOverrides (sidecar.json)
+                if (sidecar.manifestOverrides.IsColliderRemoved(link.name, cDef.name))
                 {
                     continue;
                 }
-                effectiveColliders.push_back(cDef);
+
+                // If virtual bumpers are enabled on this target, ignore any existing CAD bumper colliders
+                if (isBumperColliderTarget &&
+                    (cDef.role == "bumper" ||
+                     cDef.material == "bumper_fabric"))
+                {
+                    continue;
+                }
+
+                if (colOverride)
+                {
+                    if (colOverride->mode == "none")
+                    {
+                        continue;
+                    }
+
+                    bool excluded = false;
+                    for (const auto& eb : colOverride->excludeBodies)
+                    {
+                        if (cDef.name.find(eb) != std::string::npos)
+                        {
+                            excluded = true;
+                            break;
+                        }
+                    }
+                    if (excluded) continue;
+                }
+
+                // Check if modified via manifestOverrides (sidecar.json)
+                const auto* modCol = sidecar.manifestOverrides.FindModifiedCollider(link.name, cDef.name);
+                if (modCol)
+                {
+                    effectiveColliders.push_back(*modCol);
+                }
+                else
+                {
+                    effectiveColliders.push_back(cDef);
+                }
+            }
+
+            if (colOverride && colOverride->mode != "none")
+            {
+                for (const auto& extraCol : colOverride->extra)
+                {
+                    effectiveColliders.push_back(extraCol);
+                }
             }
 
             if (isBumperColliderTarget)
@@ -420,7 +495,7 @@ namespace FRCBananaSim::Robot
                         glm::dvec3(b.offsetM.x + b.widthM * 0.5 - b.thicknessM * 0.5, b.offsetM.y, b.offsetM.z),
                         glm::dvec3(b.thicknessM, b.heightM, sideLen));
                 }
-                else if (b.shape == "u_shape")
+                else if (b.shape == "u_shape" || b.shape == "u_shape_front")
                 {
                     // Back (-Z)
                     addBumperBoxEngine("back",
@@ -450,7 +525,50 @@ namespace FRCBananaSim::Robot
                             glm::dvec3(cornerW, b.heightM, b.thicknessM));
                     }
                 }
+                else if (b.shape == "u_shape_rear" || b.shape == "u_shape_back")
+                {
+                    // Front (+Z)
+                    addBumperBoxEngine("front",
+                        glm::dvec3(b.offsetM.x, b.offsetM.y, b.offsetM.z + b.lengthM * 0.5 - b.thicknessM * 0.5),
+                        glm::dvec3(b.widthM, b.heightM, b.thicknessM));
+                    // Left (-X)
+                    double sideLen = std::max(0.01, b.lengthM - 2.0 * b.thicknessM);
+                    addBumperBoxEngine("left",
+                        glm::dvec3(b.offsetM.x - b.widthM * 0.5 + b.thicknessM * 0.5, b.offsetM.y, b.offsetM.z),
+                        glm::dvec3(b.thicknessM, b.heightM, sideLen));
+                    // Right (+X)
+                    addBumperBoxEngine("right",
+                        glm::dvec3(b.offsetM.x + b.widthM * 0.5 - b.thicknessM * 0.5, b.offsetM.y, b.offsetM.z),
+                        glm::dvec3(b.thicknessM, b.heightM, sideLen));
+                    // Rear corners if cutout is narrower than the inside width
+                    double innerWidth = b.widthM - 2.0 * b.thicknessM;
+                    if (b.cutoutWidthM < innerWidth && innerWidth > 0.02)
+                    {
+                        double cornerW = (innerWidth - b.cutoutWidthM) * 0.5 + b.thicknessM;
+                        // Back-Left (-X, -Z)
+                        addBumperBoxEngine("back_left",
+                            glm::dvec3(b.offsetM.x - (b.widthM - cornerW) * 0.5, b.offsetM.y, b.offsetM.z - b.lengthM * 0.5 + b.thicknessM * 0.5),
+                            glm::dvec3(cornerW, b.heightM, b.thicknessM));
+                        // Back-Right (+X, -Z)
+                        addBumperBoxEngine("back_right",
+                            glm::dvec3(b.offsetM.x + (b.widthM - cornerW) * 0.5, b.offsetM.y, b.offsetM.z - b.lengthM * 0.5 + b.thicknessM * 0.5),
+                            glm::dvec3(cornerW, b.heightM, b.thicknessM));
+                    }
+                }
             }
+
+            // If this link has no physical colliders (e.g. internal shafts, sprockets, visual-only linkages),
+            // flag its rigid body as a sensor so it does not generate ghost collision impulses with the ground or game pieces.
+            if (effectiveColliders.empty())
+            {
+                rb.isSensor = true;
+            }
+            else
+            {
+                rb.isSensor = false;
+            }
+
+            scene.AddComponent(linkEntity, rb);
 
             // Add Colliders if defined (Primary + Sub-colliders for Compound Shape)
             if (!effectiveColliders.empty())
@@ -462,9 +580,28 @@ namespace FRCBananaSim::Robot
                                               glm::vec3& outBoxHalfExtents,
                                               float& outRadius,
                                               float& outHalfHeight,
+                                              std::vector<glm::vec3>& outHullPoints,
+                                              float& outArcRadius,
+                                              float& outArcSweepAngleDeg,
+                                              float& outArcStartAngleDeg,
+                                              float& outArcWidth,
+                                              float& outArcThickness,
+                                              glm::vec3& outArcAxis,
+                                              Physics::Components::ColliderRole& outRole,
+                                              std::string& outMaterial,
                                               glm::vec3& outOffset,
                                               glm::quat& outRot)
                 {
+                    outRole = Physics::Components::StringToColliderRole(def.role);
+                    outMaterial = def.material;
+                    outHullPoints.clear();
+                    outArcRadius = 0.0f;
+                    outArcSweepAngleDeg = 0.0f;
+                    outArcStartAngleDeg = 0.0f;
+                    outArcWidth = 0.0f;
+                    outArcThickness = 0.00635f;
+                    outArcAxis = glm::vec3(0.0f, 1.0f, 0.0f);
+
                     if (def.type == "sphere")
                     {
                         outShape = Physics::Components::ColliderShape::Sphere;
@@ -482,6 +619,27 @@ namespace FRCBananaSim::Robot
                         outRadius = static_cast<float>(def.dimensionsM.x);
                         outHalfHeight = static_cast<float>(def.dimensionsM.y * 0.5);
                     }
+                    else if (def.type == "convex_hull")
+                    {
+                        outShape = Physics::Components::ColliderShape::ConvexHull;
+                        outHullPoints.reserve(def.pointsM.size());
+                        for (const auto& pt : def.pointsM)
+                        {
+                            outHullPoints.push_back(Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(pt)));
+                        }
+                    }
+                    else if (def.type == "arc_ramp")
+                    {
+                        outShape = Physics::Components::ColliderShape::ArcRamp;
+                        outArcRadius = static_cast<float>(def.radiusM > 0.0 ? def.radiusM : def.dimensionsM.x);
+                        outArcSweepAngleDeg = static_cast<float>(def.sweepAngleDeg);
+                        outArcStartAngleDeg = static_cast<float>(def.startAngleDeg);
+                        outArcWidth = static_cast<float>(def.widthM > 0.0 ? def.widthM : def.dimensionsM.y);
+                        outArcThickness = static_cast<float>(def.thicknessM > 0.0 ? def.thicknessM : 0.00635);
+                        outArcAxis = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(def.axis));
+                        outRadius = outArcRadius;
+                        outBoxHalfExtents = glm::vec3(outArcRadius, outArcWidth * 0.5f, outArcRadius);
+                    }
                     else
                     {
                         outShape = Physics::Components::ColliderShape::Box;
@@ -491,6 +649,54 @@ namespace FRCBananaSim::Robot
 
                     outOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(def.originM));
                     outRot = glm::quat(Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(glm::dquat(def.rotationQuat)));
+
+                    if (def.type == "cylinder" || def.type == "capsule")
+                    {
+                        // Jolt CylinderShape and CapsuleShape are aligned along local Y (0, 1, 0) in Engine frame.
+                        // Canonical orientation in Robot Frame is +X (Left-Right), which in Engine frame is (-1, 0, 0).
+                        glm::quat qBase = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+
+                        bool isQuatIdentity = (std::abs(def.rotationQuat.w - 1.0) < 1e-4 &&
+                                               std::abs(def.rotationQuat.x) < 1e-4 &&
+                                               std::abs(def.rotationQuat.y) < 1e-4 &&
+                                               std::abs(def.rotationQuat.z) < 1e-4);
+
+                        if (isQuatIdentity && glm::length(def.axis) > 1e-4)
+                        {
+                            glm::vec3 axisNWU = glm::normalize(glm::vec3(def.axis));
+                            // Check if axis is not canonical Robot +X in NWU (0, -1, 0)
+                            if (glm::distance(axisNWU, glm::vec3(0.0f, -1.0f, 0.0f)) > 1e-3f)
+                            {
+                                // Legacy schema: align from Jolt (0, 1, 0) directly to target axis
+                                glm::vec3 targetAxisEng = glm::normalize(Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(axisNWU));
+                                glm::vec3 canonicalAxis(0.0f, 1.0f, 0.0f);
+                                float dot = glm::dot(canonicalAxis, targetAxisEng);
+                                glm::quat qAlign(1.0f, 0.0f, 0.0f, 0.0f);
+                                if (std::abs(dot - 1.0f) > 1e-4f)
+                                {
+                                    if (std::abs(dot + 1.0f) < 1e-4f)
+                                    {
+                                        qAlign = glm::angleAxis(glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+                                    }
+                                    else
+                                    {
+                                        glm::vec3 rotAxis = glm::normalize(glm::cross(canonicalAxis, targetAxisEng));
+                                        float angle = std::acos(std::clamp(dot, -1.0f, 1.0f));
+                                        qAlign = glm::angleAxis(angle, rotAxis);
+                                    }
+                                }
+                                outRot = qAlign;
+                            }
+                            else
+                            {
+                                outRot = outRot * qBase;
+                            }
+                        }
+                        else
+                        {
+                            outRot = outRot * qBase;
+                        }
+                    }
                 };
 
                 // Populate primary collider
@@ -500,6 +706,15 @@ namespace FRCBananaSim::Robot
                     col.boxHalfExtents,
                     col.radius,
                     col.halfHeight,
+                    col.hullPoints,
+                    col.arcRadius,
+                    col.arcSweepAngleDeg,
+                    col.arcStartAngleDeg,
+                    col.arcWidth,
+                    col.arcThickness,
+                    col.arcAxis,
+                    col.role,
+                    col.materialName,
                     col.localOffset,
                     col.localRotation
                 );
@@ -514,6 +729,15 @@ namespace FRCBananaSim::Robot
                         sub.boxHalfExtents,
                         sub.radius,
                         sub.halfHeight,
+                        sub.hullPoints,
+                        sub.arcRadius,
+                        sub.arcSweepAngleDeg,
+                        sub.arcStartAngleDeg,
+                        sub.arcWidth,
+                        sub.arcThickness,
+                        sub.arcAxis,
+                        sub.role,
+                        sub.materialName,
                         sub.localOffset,
                         sub.localRotation
                     );
@@ -556,12 +780,6 @@ namespace FRCBananaSim::Robot
 
                 const auto& parentPose = linkPoses[joint.parentLink];
                 glm::vec3 axisEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(joint.axis));
-                if (joint.type == "revolute" || joint.type == "continuous")
-                {
-                    // In Schema v1 NWU, +Y [0,1,0] revolute joint angles are defined positive pitching upward (+X toward +Z),
-                    // which corresponds to right-handed rotation about -X (-1,0,0) in Engine coordinates (+Z toward +Y).
-                    axisEngine.x = -axisEngine.x;
-                }
                 glm::vec3 originEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(joint.originM));
                 glm::vec3 worldAnchor = parentPose.worldPos + (parentPose.worldRot * originEngine);
                 glm::vec3 worldAxis = glm::normalize(parentPose.worldRot * axisEngine);
@@ -803,12 +1021,38 @@ namespace FRCBananaSim::Robot
                 {
                     fw.spinAxis = glm::normalize(spinAxisEng);
                 }
-                glm::vec3 mountOffset(0.0f, 0.06f, 0.06f);
+                glm::vec3 jointOrigin(0.0f);
+                if (!mech.targetJoint.empty())
+                {
+                    for (const auto& j : manifest.joints)
+                    {
+                        if (j.name == mech.targetJoint)
+                        {
+                            jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                            break;
+                        }
+                    }
+                }
+                else if (!mech.visualLink.empty())
+                {
+                    for (const auto& j : manifest.joints)
+                    {
+                        if (j.childLink == mech.visualLink)
+                        {
+                            jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                            break;
+                        }
+                    }
+                }
+
+                glm::vec3 userOffset(0.0f);
                 if (glm::length(mech.mountOffsetM) > 1e-6)
                 {
-                    mountOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.mountOffsetM));
+                    userOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.mountOffsetM));
                 }
-                fw.visualLocalOffset = mountOffset;
+                fw.rollerRadiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
+                fw.rollerLengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : 0.0508;
+                fw.visualLocalOffset = jointOrigin + userOffset;
 
                 scene.AddComponent(mechEntity, fw);
             }
@@ -1015,7 +1259,6 @@ namespace FRCBananaSim::Robot
                 fb.closureParentAnchor = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(coup.fourBar.closureParentAnchorM));
                 fb.closureChildAnchor = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(coup.fourBar.closureChildAnchorM));
                 glm::vec3 closureAxisEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(coup.fourBar.closureAxis));
-                closureAxisEngine.x = -closureAxisEngine.x;
                 fb.hingeAxis = closureAxisEngine;
 
                 if (fb.followerEntity != Core::ECS::Core::invalidEntity && fb.couplerEntity != Core::ECS::Core::invalidEntity)
@@ -1055,21 +1298,14 @@ namespace FRCBananaSim::Robot
                         folRb->inertiaTensor[2][2] = std::max(folRb->inertiaTensor[2][2], 0.05f);
                     }
 
-                    // Compute exact local anchors relative to each body's Jolt COM
-                    glm::vec3 com1Pos = followerPose.worldPos;
-                    auto* col1 = scene.GetComponent<Physics::Components::ColliderComponent>(fb.followerEntity);
-                    if (col1)
-                    {
-                        com1Pos += followerPose.worldRot * col1->localOffset;
-                    }
+                    glm::vec3 com1Pos;
+                    glm::quat com1Rot;
+                    LinkFrame::ToBodyPose(scene, fb.followerEntity, followerPose.worldPos, followerPose.worldRot, com1Pos, com1Rot);
                     fb.closureParentAnchor = glm::inverse(followerPose.worldRot) * (worldClosurePivot - com1Pos);
 
-                    glm::vec3 com2Pos = couplerPose.worldPos;
-                    auto* col2 = scene.GetComponent<Physics::Components::ColliderComponent>(fb.couplerEntity);
-                    if (col2)
-                    {
-                        com2Pos += couplerPose.worldRot * col2->localOffset;
-                    }
+                    glm::vec3 com2Pos;
+                    glm::quat com2Rot;
+                    LinkFrame::ToBodyPose(scene, fb.couplerEntity, couplerPose.worldPos, couplerPose.worldRot, com2Pos, com2Rot);
                     fb.closureChildAnchor = glm::inverse(couplerPose.worldRot) * (worldClosurePivot - com2Pos);
                 }
 
@@ -1077,39 +1313,7 @@ namespace FRCBananaSim::Robot
             }
         }
 
-        // 8. Spawn Contact Zones (Spawned before sensors so beam-breaks can bind directly)
-        // Uses sidecar overrides / custom additions over CAD defaults
-        for (const auto& cz : sidecar.GetEffectiveContactZones(manifest))
-        {
-            Core::ECS::Core::Entity cze = scene.CreateEntity();
-            result.contactZoneEntities[cz.name] = cze;
-
-            Sensors::Components::ContactZoneComponent comp;
-            comp.name = cz.name;
-            comp.role = cz.role;
-            auto lIt = result.linkEntities.find(cz.parentLink);
-            if (lIt != result.linkEntities.end())
-            {
-                comp.parentLink = lIt->second;
-            }
-            comp.localOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(cz.originM));
-            comp.localRotation = glm::quat(Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(cz.rotationQuat));
-            comp.dimensions = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(cz.dimensionsM));
-            comp.tangentAxis = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(cz.tangentAxis));
-            if (glm::length(comp.tangentAxis) > 1e-4f)
-            {
-                comp.tangentAxis = glm::normalize(comp.tangentAxis);
-            }
-            comp.compressionAxis = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(cz.compressionAxis));
-            if (glm::length(comp.compressionAxis) > 1e-4f)
-            {
-                comp.compressionAxis = glm::normalize(comp.compressionAxis);
-            }
-            comp.nominalGapM = cz.nominalGapM;
-            scene.AddComponent(cze, comp);
-        }
-
-        // 9. Spawn Sensors (CANcoders, IMUs, Limit Switches, Beam Breaks, Analog Inputs)
+        // 8. Spawn Sensors (CANcoders, IMUs, Limit Switches, Beam Breaks, Analog Inputs)
         for (const auto& s : sidecar.sensors)
         {
             Core::ECS::Core::Entity se = scene.CreateEntity();
@@ -1172,15 +1376,17 @@ namespace FRCBananaSim::Robot
                 bb.dioChannel = s.dioChannel;
                 bb.normallyClosed = s.normallyClosed;
                 bb.debounceTimeS = s.debounceTimeS;
-                auto czIt = result.contactZoneEntities.find(s.contactZone);
-                if (czIt != result.contactZoneEntities.end())
+                auto lIt = result.linkEntities.find(s.parentLink);
+                if (lIt != result.linkEntities.end())
                 {
-                    bb.sensorEntity = czIt->second;
+                    bb.parentLink = lIt->second;
                 }
                 else
                 {
-                    bb.sensorEntity = Core::ECS::Core::invalidEntity;
+                    bb.parentLink = result.chassisEntity != Core::ECS::Core::invalidEntity ? result.chassisEntity : result.rootLinkEntity;
                 }
+                bb.emitterLocalPosM = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(s.emitterM));
+                bb.receiverLocalPosM = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(s.receiverM));
                 scene.AddComponent(se, bb);
             }
             else if (s.type == "analog_input")
@@ -1276,11 +1482,159 @@ namespace FRCBananaSim::Robot
             scene.AddComponent(result.chassisEntity, chassisComp);
         }
 
-        // 11. Configure SimDeviceDispatcher
+        // 11. Configure Declarative Rollers (Schema v1.1)
+        std::unordered_set<std::string> mechsWithExplicitRollers;
+        for (const auto& rConfig : sidecar.rollers)
+        {
+            if (!rConfig.mechanism.empty())
+            {
+                mechsWithExplicitRollers.insert(rConfig.mechanism);
+            }
+
+            auto rollerEntity = scene.CreateEntity();
+            Mechanisms::Components::RollerComponent roller;
+            roller.name = rConfig.name;
+
+            std::string linkName = rConfig.link;
+            if (linkName.empty() && !rConfig.targetJoint.empty())
+            {
+                for (const auto& j : manifest.joints)
+                {
+                    if (j.name == rConfig.targetJoint)
+                    {
+                        linkName = j.parentLink;
+                        break;
+                    }
+                }
+            }
+            if (linkName.empty() && !rConfig.mechanism.empty())
+            {
+                const auto* mech = sidecar.FindMechanism(rConfig.mechanism);
+                if (mech) linkName = mech->parentLink;
+            }
+
+            roller.linkName = linkName;
+            auto lIt = result.linkEntities.find(linkName);
+            if (lIt != result.linkEntities.end())
+            {
+                roller.linkEntity = lIt->second;
+            }
+            else
+            {
+                roller.linkEntity = (result.chassisEntity != Core::ECS::Core::invalidEntity) ? result.chassisEntity : result.rootLinkEntity;
+            }
+
+            roller.driverMechanism = rConfig.mechanism;
+            auto mIt = result.mechanismEntities.find(rConfig.mechanism);
+            if (mIt != result.mechanismEntities.end())
+            {
+                roller.driverEntity = mIt->second;
+            }
+
+            roller.axisLocal = glm::normalize(Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(rConfig.axisLocal)));
+
+            glm::vec3 jointOrigin(0.0f);
+            if (!rConfig.targetJoint.empty())
+            {
+                for (const auto& j : manifest.joints)
+                {
+                    if (j.name == rConfig.targetJoint)
+                    {
+                        jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                        break;
+                    }
+                }
+                roller.centerLocalM = jointOrigin + Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(rConfig.mountOffsetM));
+            }
+            else
+            {
+                roller.centerLocalM = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(rConfig.centerLocalM));
+            }
+
+            roller.radiusM = rConfig.radiusM > 0.001 ? rConfig.radiusM : 0.0508;
+            roller.lengthM = rConfig.lengthM > 0.001 ? rConfig.lengthM : 0.3000;
+            roller.surfaceMaterial = rConfig.surface.empty() ? "silicone_green" : rConfig.surface;
+            roller.rigid = rConfig.rigid;
+            roller.complianceK = rConfig.rigid ? 0.0 : (rConfig.complianceK > 0.0 ? rConfig.complianceK : 25000.0);
+            roller.restitutionE = rConfig.rigid ? 0.30 : 0.20;
+            roller.frictionMu = (roller.surfaceMaterial == "silicone_green") ? 0.85 : 0.80;
+            roller.speedRatio = rConfig.speedRatio > 0.0 ? rConfig.speedRatio : 1.0;
+            roller.inverted = rConfig.inverted;
+
+            scene.AddComponent(rollerEntity, roller);
+            result.rollerEntities[rConfig.name] = rollerEntity;
+        }
+
+        // Backwards compatibility & fallback: synthesize default roller for any flywheel / intake mechanism without explicit rollers
+        for (const auto& mech : sidecar.mechanisms)
+        {
+            if (mechsWithExplicitRollers.find(mech.name) != mechsWithExplicitRollers.end())
+            {
+                continue;
+            }
+                if (mech.role == "flywheel" || mech.role == "intake")
+                {
+                    auto rollerEntity = scene.CreateEntity();
+                    Mechanisms::Components::RollerComponent roller;
+                    roller.name = mech.name;
+                    roller.linkName = mech.parentLink;
+                    auto lIt = result.linkEntities.find(mech.parentLink);
+                    roller.linkEntity = (lIt != result.linkEntities.end()) ? lIt->second : 
+                        (result.chassisEntity != Core::ECS::Core::invalidEntity ? result.chassisEntity : result.rootLinkEntity);
+
+                    roller.driverMechanism = mech.name;
+                    auto mIt = result.mechanismEntities.find(mech.name);
+                    roller.driverEntity = (mIt != result.mechanismEntities.end()) ? mIt->second : Core::ECS::Core::invalidEntity;
+
+                    glm::vec3 jointOrigin(0.0f);
+                    if (!mech.targetJoint.empty())
+                    {
+                        for (const auto& j : manifest.joints)
+                        {
+                            if (j.name == mech.targetJoint)
+                            {
+                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                                break;
+                            }
+                        }
+                    }
+                    else if (!mech.visualLink.empty())
+                    {
+                        for (const auto& j : manifest.joints)
+                        {
+                            if (j.childLink == mech.visualLink)
+                            {
+                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                                break;
+                            }
+                        }
+                    }
+
+                    glm::vec3 userOffset(0.0f);
+                    if (glm::length(mech.mountOffsetM) > 1e-6)
+                    {
+                        userOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.mountOffsetM));
+                    }
+
+                    roller.axisLocal = glm::normalize(Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.spinAxis)));
+                    roller.centerLocalM = jointOrigin + userOffset;
+                    roller.radiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
+                    roller.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : (mech.role == "flywheel" ? 0.0508 : 0.3000);
+                    roller.rigid = (mech.role == "flywheel");
+                    roller.complianceK = roller.rigid ? 0.0 : 35000.0;
+                    roller.restitutionE = roller.rigid ? 0.30 : 0.20;
+                    roller.frictionMu = 0.85;
+
+                    scene.AddComponent(rollerEntity, roller);
+                    result.rollerEntities[mech.name] = rollerEntity;
+                }
+            }
+
+        // 12. Configure SimDeviceDispatcher
         result.dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
         result.dispatcher->ConfigureFromSidecar(sidecar);
 
-        // 12. Instantiate Official 8-Stage Execution Pipeline Systems
+        // 13. Instantiate Official 8-Stage Execution Pipeline Systems
         result.electricalSystem = std::make_shared<Actuation::Systems::ElectricalSystem>(scene, result.swerveSystem.get());
         result.electricalSystem->SetRegulatedRail(
             sidecar.electrical.regulatedRailVoltageV,
@@ -1297,9 +1651,17 @@ namespace FRCBananaSim::Robot
         if (joltContext && joltContext->IsInitialized())
         {
             result.physicsSystem = std::make_shared<Physics::Systems::PhysicsSystem>(scene, *joltContext);
+            result.physicsSystem->FixedUpdate(0.0);
+            result.jointSystem = std::make_shared<Physics::Systems::JointSystem>(scene, *joltContext);
+            result.jointSystem->FixedUpdate(0.0);
+            result.jointSystem->ReadbackTelemetry();
         }
 
         result.sensorSystem = std::make_shared<Sensors::Systems::SensorSystem>(scene, joltContext);
+        for (const auto& [name, entity] : result.linkEntities)
+        {
+            result.sensorSystem->AddRobotLink(entity);
+        }
 
         result.isSuccess = true;
         return result;
@@ -1364,6 +1726,12 @@ namespace FRCBananaSim::Robot
             robot.elevatorSystem->FixedUpdate(dt);
         }
 
+        // Stage 2.5: JointSystem (Instantiate pending Jolt constraints and update motor settings)
+        if (robot.jointSystem)
+        {
+            robot.jointSystem->FixedUpdate(dt);
+        }
+
         // Stage 3: MechanismSystem (Arm hinge torques, Coulomb stick latching, four-bar loop closure, couplings)
         if (robot.mechanismSystem)
         {
@@ -1376,28 +1744,16 @@ namespace FRCBananaSim::Robot
             robot.differentialSystem->FixedUpdate(dt);
         }
 
-        // Stage 3c: RobotGamePieceSystem Pre-Flywheel (Compression squeeze evaluation & load torque injection)
+        // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque)
         if (robot.scene)
         {
-            Interaction::Systems::RobotGamePieceSystem::PreFlywheelUpdate(*robot.scene, robot, dt);
-        }
-
-        // Stage 3d: RobotGamePieceSystem Intake (Active intake compliant drag, capture handoff & motor load)
-        if (robot.scene)
-        {
-            Interaction::Systems::RobotGamePieceSystem::UpdateIntake(*robot.scene, robot, dt);
+            Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, dt);
         }
 
         // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and body reaction recoil)
         if (robot.flywheelSystem)
         {
             robot.flywheelSystem->FixedUpdate(dt);
-        }
-
-        // Stage 4b: RobotGamePieceSystem Post-Flywheel (Muzzle handoff, linear recoil impulse, isEngaged)
-        if (robot.scene)
-        {
-            Interaction::Systems::RobotGamePieceSystem::PostFlywheelUpdate(*robot.scene, robot, dt);
         }
 
         // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model)
@@ -1422,6 +1778,12 @@ namespace FRCBananaSim::Robot
         if (robot.physicsSystem)
         {
             robot.physicsSystem->FixedUpdate(dt);
+        }
+
+        // Stage 7.5: JointSystem Telemetry (Readback live angles, velocities, and deflections into ECS)
+        if (robot.jointSystem)
+        {
+            robot.jointSystem->ReadbackTelemetry();
         }
 
         // Stage 8: SensorSystem (Joint telemetry, noisy IMU, debounce beam breaks -> SimOutputs)
@@ -1569,5 +1931,67 @@ namespace FRCBananaSim::Robot
                 fw->commandedVoltage = inputs.motorCommands[slot].demand;
             }
         }
+    }
+
+    void RobotAssembler::TeardownRobot(AssembledRobot& robot)
+    {
+        // 1. Release all joint constraints in Jolt before rigid bodies are destroyed
+        if (robot.jointSystem)
+        {
+            robot.jointSystem.reset();
+        }
+
+        // 2. Clear robot's internal physicsSystem pointer so it doesn't double-destroy bodies if scene owns one
+        robot.physicsSystem.reset();
+
+        // 3. Reset all mechanism and sensor systems
+        robot.swerveSystem.reset();
+        robot.dispatcher.reset();
+        robot.electricalSystem.reset();
+        robot.elevatorSystem.reset();
+        robot.mechanismSystem.reset();
+        robot.differentialSystem.reset();
+        robot.flywheelSystem.reset();
+        robot.compositeMassSystem.reset();
+        robot.flightAerodynamicsSystem.reset();
+        robot.sensorSystem.reset();
+
+        // 4. Destroy ECS entities
+        if (robot.scene)
+        {
+            for (auto& [name, entity] : robot.rollerEntities)
+            {
+                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
+            }
+            for (auto& [name, entity] : robot.sensorEntities)
+            {
+                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
+            }
+            for (auto& [name, entity] : robot.mechanismEntities)
+            {
+                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
+            }
+            for (auto& [name, entity] : robot.jointEntities)
+            {
+                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
+            }
+            for (auto& [name, entity] : robot.linkEntities)
+            {
+                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
+            }
+            if (robot.chassisEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.chassisEntity); }
+            if (robot.batteryEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.batteryEntity); }
+            if (robot.rootLinkEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.rootLinkEntity); }
+        }
+
+        robot.rollerEntities.clear();
+        robot.sensorEntities.clear();
+        robot.mechanismEntities.clear();
+        robot.jointEntities.clear();
+        robot.linkEntities.clear();
+        robot.chassisEntity = Core::ECS::Core::invalidEntity;
+        robot.batteryEntity = Core::ECS::Core::invalidEntity;
+        robot.rootLinkEntity = Core::ECS::Core::invalidEntity;
+        robot.isSuccess = false;
     }
 }

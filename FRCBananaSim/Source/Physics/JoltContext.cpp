@@ -4,14 +4,18 @@
  */
 
 #include "JoltContext.h"
+#include "Physics/Components/ColliderComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Utils/Log.h"
+#include <iostream>
 
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/IssueReporting.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
 
 #include <cstdarg>
 
@@ -59,6 +63,7 @@ namespace FRCBananaSim::Physics
             objectToBroadPhase[ObjectLayers::NonMoving] = BroadPhaseLayers::NonMoving;
             objectToBroadPhase[ObjectLayers::Moving] = BroadPhaseLayers::Moving;
             objectToBroadPhase[ObjectLayers::Sensor] = BroadPhaseLayers::Sensor;
+            objectToBroadPhase[ObjectLayers::GamePiece] = BroadPhaseLayers::Moving;
         }
 
         virtual JPH::uint GetNumBroadPhaseLayers() const override
@@ -104,7 +109,7 @@ namespace FRCBananaSim::Physics
             switch (inLayer1)
             {
             case ObjectLayers::NonMoving:
-                // Non-moving only collides with moving bodies
+                // Non-moving only collides with moving bodies (including game pieces)
                 return inLayer2 == BroadPhaseLayers::Moving;
 
             case ObjectLayers::Moving:
@@ -112,8 +117,14 @@ namespace FRCBananaSim::Physics
                 return true;
 
             case ObjectLayers::Sensor:
-                // Sensors detect moving objects
+                // Sensors detect moving objects (including game pieces)
                 return inLayer2 == BroadPhaseLayers::Moving;
+
+            case ObjectLayers::GamePiece:
+                // Game pieces collide with static ground/field, dynamic moving bodies, and sensor triggers
+                return inLayer2 == BroadPhaseLayers::NonMoving ||
+                    inLayer2 == BroadPhaseLayers::Moving ||
+                    inLayer2 == BroadPhaseLayers::Sensor;
 
             default:
                 return false;
@@ -133,19 +144,65 @@ namespace FRCBananaSim::Physics
             switch (inLayer1)
             {
             case ObjectLayers::NonMoving:
-                return inLayer2 == ObjectLayers::Moving;
+                return inLayer2 == ObjectLayers::Moving || inLayer2 == ObjectLayers::GamePiece;
 
             case ObjectLayers::Moving:
                 return inLayer2 == ObjectLayers::NonMoving ||
                     inLayer2 == ObjectLayers::Moving ||
-                    inLayer2 == ObjectLayers::Sensor;
+                    inLayer2 == ObjectLayers::Sensor ||
+                    inLayer2 == ObjectLayers::GamePiece;
 
             case ObjectLayers::Sensor:
-                return inLayer2 == ObjectLayers::Moving;
+                return inLayer2 == ObjectLayers::Moving || inLayer2 == ObjectLayers::GamePiece;
+
+            case ObjectLayers::GamePiece:
+                return inLayer2 == ObjectLayers::NonMoving ||
+                    inLayer2 == ObjectLayers::Moving ||
+                    inLayer2 == ObjectLayers::Sensor ||
+                    inLayer2 == ObjectLayers::GamePiece;
 
             default:
                 return false;
             }
+        }
+    };
+
+    /**
+     * @class ContactListenerImpl
+     * @brief Validates contact points to enforce sub-shape role semantics (e.g. ignore_ball).
+     */
+    class ContactListenerImpl final : public JPH::ContactListener
+    {
+    public:
+        virtual JPH::ValidateResult OnContactValidate(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            JPH::RVec3Arg inBaseOffset,
+            const JPH::CollideShapeResult& inCollisionResult) override
+        {
+            bool b1IsGamePiece = (inBody1.GetObjectLayer() == ObjectLayers::GamePiece);
+            bool b2IsGamePiece = (inBody2.GetObjectLayer() == ObjectLayers::GamePiece);
+
+            if (b1IsGamePiece && !b2IsGamePiece)
+            {
+                uint64_t role = inBody2.GetShape()->GetSubShapeUserData(inCollisionResult.mSubShapeID2);
+                if (role == static_cast<uint64_t>(Components::ColliderRole::IgnoreBall) ||
+                    role == static_cast<uint64_t>(Components::ColliderRole::RollerHousing))
+                {
+                    return JPH::ValidateResult::RejectContact;
+                }
+            }
+            else if (b2IsGamePiece && !b1IsGamePiece)
+            {
+                uint64_t role = inBody1.GetShape()->GetSubShapeUserData(inCollisionResult.mSubShapeID1);
+                if (role == static_cast<uint64_t>(Components::ColliderRole::IgnoreBall) ||
+                    role == static_cast<uint64_t>(Components::ColliderRole::RollerHousing))
+                {
+                    return JPH::ValidateResult::RejectContact;
+                }
+            }
+
+            return JPH::ValidateResult::AcceptContact;
         }
     };
 
@@ -209,6 +266,9 @@ namespace FRCBananaSim::Physics
         // 6. Physics world configuration
         physicsSystem->SetGravity(JPH::Vec3(0.0f, -9.80665f, 0.0f));
 
+        contactListener = std::make_unique<ContactListenerImpl>();
+        physicsSystem->SetContactListener(contactListener.get());
+
         JPH::PhysicsSettings settings = physicsSystem->GetPhysicsSettings();
         settings.mNumVelocitySteps = PhysicsConfig::defaultVelocitySteps;
         settings.mNumPositionSteps = PhysicsConfig::defaultPositionSteps;
@@ -230,6 +290,11 @@ namespace FRCBananaSim::Physics
 
         SIM_PROFILE_SCOPE("JoltContext::Shutdown");
 
+        if (physicsSystem)
+        {
+            physicsSystem->SetContactListener(nullptr);
+        }
+        contactListener.reset();
         physicsSystem.reset();
         objectLayerPairFilter.reset();
         objectVsBroadPhaseLayerFilter.reset();

@@ -40,6 +40,10 @@ namespace FRCBananaSim::Tools::Configurator
         selectedLink.clear();
         selectedJoint.clear();
         selectedMechanism.clear();
+        selectedCoupling.clear();
+        selectedSensor.clear();
+        selectedCollider.clear();
+        ClearHoverState();
 
         statusMessage = "Ready. Open a CAD folder or load Reference2026 to begin.";
         linterErrors.clear();
@@ -48,7 +52,8 @@ namespace FRCBananaSim::Tools::Configurator
 
     bool ConfiguratorState::LoadCADFolder(const std::string& folderPath)
     {
-        std::filesystem::path folder(folderPath);
+        std::string resolved = ResolveRobotPath(folderPath);
+        std::filesystem::path folder(resolved.empty() ? folderPath : resolved);
         if (!std::filesystem::exists(folder) || !std::filesystem::is_directory(folder))
         {
             statusMessage = "Error: Folder path does not exist: " + folderPath;
@@ -208,6 +213,276 @@ namespace FRCBananaSim::Tools::Configurator
         }
 
         return ok;
+    }
+
+    void ConfiguratorState::RevertLinkCADColliders(const std::string& linkName)
+    {
+        sidecar.manifestOverrides.RevertLinkCADColliders(linkName);
+        sidecarVersion++;
+        RunLinter();
+        statusMessage = "Reverted all CAD colliders on link '" + linkName + "' to default CAD values.";
+    }
+
+    void ConfiguratorState::RevertCADCollider(const std::string& linkName, const std::string& colliderName)
+    {
+        sidecar.manifestOverrides.RevertCADCollider(linkName, colliderName);
+        sidecarVersion++;
+        RunLinter();
+        statusMessage = "Reverted collider '" + colliderName + "' on link '" + linkName + "' to default CAD values.";
+    }
+
+    void ConfiguratorState::RemoveCADCollider(const std::string& linkName, const std::string& colliderName)
+    {
+        sidecar.manifestOverrides.RemoveCADCollider(linkName, colliderName);
+        sidecarVersion++;
+        RunLinter();
+        statusMessage = "Removed CAD collider '" + colliderName + "' from link '" + linkName + "'.";
+    }
+
+    void ConfiguratorState::RestoreCADCollider(const std::string& linkName, const std::string& colliderName)
+    {
+        sidecar.manifestOverrides.RestoreCADCollider(linkName, colliderName);
+        sidecarVersion++;
+        RunLinter();
+        statusMessage = "Restored CAD collider '" + colliderName + "' on link '" + linkName + "'.";
+    }
+
+    bool ConfiguratorState::IsCADColliderModified(const std::string& linkName, const std::string& colliderName) const
+    {
+        return sidecar.manifestOverrides.FindModifiedCollider(linkName, colliderName) != nullptr;
+    }
+
+    bool ConfiguratorState::IsCADColliderRemoved(const std::string& linkName, const std::string& colliderName) const
+    {
+        return sidecar.manifestOverrides.IsColliderRemoved(linkName, colliderName);
+    }
+
+    bool ConfiguratorState::IsLinkCADModified(const std::string& linkName) const
+    {
+        return sidecar.manifestOverrides.IsLinkModified(linkName);
+    }
+
+    std::unordered_map<std::string, std::pair<glm::dvec3, glm::dquat>> ConfiguratorState::ComputeLinkPosesNWU() const
+    {
+        std::unordered_map<std::string, std::pair<glm::dvec3, glm::dquat>> poses;
+        if (!isCadLoaded)
+        {
+            return poses;
+        }
+
+        std::string rootLinkName = "base_link";
+        for (const auto& link : manifest.links)
+        {
+            if (link.isRoot)
+            {
+                rootLinkName = link.name;
+                break;
+            }
+        }
+        poses[rootLinkName] = { glm::dvec3(0.0), glm::dquat(1.0, 0.0, 0.0, 0.0) };
+
+        bool expanded = true;
+        while (expanded)
+        {
+            expanded = false;
+            for (const auto& joint : manifest.joints)
+            {
+                auto pIt = poses.find(joint.parentLink);
+                if (pIt != poses.end() && poses.find(joint.childLink) == poses.end())
+                {
+                    glm::dvec3 childPos = pIt->second.first + (pIt->second.second * joint.originM);
+                    glm::dquat childRot = pIt->second.second;
+                    poses[joint.childLink] = { childPos, childRot };
+                    expanded = true;
+                }
+            }
+        }
+        for (const auto& link : manifest.links)
+        {
+            if (poses.find(link.name) == poses.end())
+            {
+                poses[link.name] = { glm::dvec3(0.0), glm::dquat(1.0, 0.0, 0.0, 0.0) };
+            }
+        }
+        return poses;
+    }
+
+    bool ConfiguratorState::MoveColliderToLink(const std::string& fromLink, const std::string& toLink, const std::string& colliderName)
+    {
+        if (fromLink.empty() || toLink.empty() || colliderName.empty() || fromLink == toLink)
+        {
+            return false;
+        }
+
+        // 1. Locate source collider definition
+        ColliderDefinition col;
+        bool found = false;
+        bool isCadCol = false;
+        int customColIdx = -1;
+
+        // Check modified CAD colliders
+        const auto* modCol = sidecar.manifestOverrides.FindModifiedCollider(fromLink, colliderName);
+        if (modCol)
+        {
+            col = *modCol;
+            found = true;
+            isCadCol = true;
+        }
+
+        // Check raw CAD colliders
+        if (!found)
+        {
+            for (const auto& l : manifest.links)
+            {
+                if (l.name == fromLink)
+                {
+                    for (const auto& c : l.colliders)
+                    {
+                        if (c.name == colliderName && !sidecar.manifestOverrides.IsColliderRemoved(fromLink, colliderName))
+                        {
+                            col = c;
+                            found = true;
+                            isCadCol = true;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Check custom colliders
+        if (!found)
+        {
+            for (auto& co : sidecar.collisionOverrides)
+            {
+                if (co.link == fromLink)
+                {
+                    for (size_t i = 0; i < co.extra.size(); ++i)
+                    {
+                        if (co.extra[i].name == colliderName)
+                        {
+                            col = co.extra[i];
+                            found = true;
+                            customColIdx = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (!found)
+        {
+            return false;
+        }
+
+        // 2. Transform coordinates from fromLink to toLink
+        auto poses = ComputeLinkPosesNWU();
+        glm::dvec3 pFrom(0.0);
+        glm::dquat qFrom(1.0, 0.0, 0.0, 0.0);
+        auto fIt = poses.find(fromLink);
+        if (fIt != poses.end())
+        {
+            pFrom = fIt->second.first;
+            qFrom = fIt->second.second;
+        }
+
+        glm::dvec3 pTo(0.0);
+        glm::dquat qTo(1.0, 0.0, 0.0, 0.0);
+        auto tIt = poses.find(toLink);
+        if (tIt != poses.end())
+        {
+            pTo = tIt->second.first;
+            qTo = tIt->second.second;
+        }
+
+        // World pose in NWU
+        glm::dvec3 worldPos = pFrom + (qFrom * col.originM);
+        glm::dquat worldRot = qFrom * col.rotationQuat;
+
+        // Transform into toLink local space
+        glm::dquat qToInv = glm::conjugate(qTo);
+        col.originM = qToInv * (worldPos - pTo);
+        col.rotationQuat = glm::normalize(qToInv * worldRot);
+
+        if (col.type == "arc_ramp" && glm::length(col.axis) > 1e-4)
+        {
+            glm::dvec3 worldAxis = qFrom * col.axis;
+            col.axis = glm::normalize(qToInv * worldAxis);
+        }
+
+        // 3. Remove from fromLink
+        if (isCadCol)
+        {
+            sidecar.manifestOverrides.RemoveCADCollider(fromLink, colliderName);
+        }
+        else if (customColIdx >= 0)
+        {
+            for (auto& co : sidecar.collisionOverrides)
+            {
+                if (co.link == fromLink && customColIdx < static_cast<int>(co.extra.size()))
+                {
+                    co.extra.erase(co.extra.begin() + customColIdx);
+                    break;
+                }
+            }
+        }
+
+        // 4. Add to toLink
+        // If it was originally a CAD collider native to toLink that had been removed, restore it:
+        bool isNativeToTarget = false;
+        for (const auto& l : manifest.links)
+        {
+            if (l.name == toLink)
+            {
+                for (const auto& c : l.colliders)
+                {
+                    if (c.name == colliderName)
+                    {
+                        isNativeToTarget = true;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+
+        if (isNativeToTarget && sidecar.manifestOverrides.IsColliderRemoved(toLink, colliderName))
+        {
+            sidecar.manifestOverrides.RestoreCADCollider(toLink, colliderName);
+            sidecar.manifestOverrides.ModifyCADCollider(toLink, col);
+        }
+        else
+        {
+            CollisionOverrideConfig* targetCo = nullptr;
+            for (auto& co : sidecar.collisionOverrides)
+            {
+                if (co.link == toLink)
+                {
+                    targetCo = &co;
+                    break;
+                }
+            }
+            if (!targetCo)
+            {
+                CollisionOverrideConfig newCo;
+                newCo.link = toLink;
+                newCo.mode = "auto_hulls";
+                sidecar.collisionOverrides.push_back(newCo);
+                targetCo = &sidecar.collisionOverrides.back();
+            }
+            targetCo->extra.push_back(col);
+        }
+
+        // 5. Update selection and notify
+        selectedLink = toLink;
+        selectedCollider = col.name;
+        sidecarVersion++;
+        RunLinter();
+        statusMessage = "Moved collider '" + colliderName + "' from '" + fromLink + "' to '" + toLink + "'.";
+        return true;
     }
 
     void ConfiguratorState::AutoGenerateStarterSidecar()
@@ -707,25 +982,6 @@ namespace FRCBananaSim::Tools::Configurator
                     "' targets non-existent parent link '" + sensor.parentLink + "'.");
             }
 
-            // Contact Zone check for beam breaks
-            if (!sensor.contactZone.empty())
-            {
-                bool zoneFound = false;
-                for (const auto& cz : GetEffectiveContactZones())
-                {
-                    if (cz.name == sensor.contactZone)
-                    {
-                        zoneFound = true;
-                        break;
-                    }
-                }
-                if (!zoneFound)
-                {
-                    linterErrors.push_back("Orphan Contact Zone Reference: Sensor '" + sensor.name +
-                        "' references non-existent contact zone '" + sensor.contactZone + "'.");
-                }
-            }
-
             bool isRevI2C = (sensor.type == "rev_through_bore" && (sensor.bus == "i2c_onboard" || sensor.bus == "i2c_mxp"));
 
             // DIO Channel Validation
@@ -899,7 +1155,9 @@ namespace FRCBananaSim::Tools::Configurator
                 linterErrors.push_back("Bumper Dimensions Error: Length, width, and height must be strictly positive.");
             }
 
-            if (sidecar.bumpers.shape == "perimeter" || sidecar.bumpers.shape == "u_shape")
+            if (sidecar.bumpers.shape == "perimeter" || sidecar.bumpers.shape == "u_shape" ||
+                sidecar.bumpers.shape == "u_shape_front" || sidecar.bumpers.shape == "u_shape_rear" ||
+                sidecar.bumpers.shape == "u_shape_back")
             {
                 if (sidecar.bumpers.thicknessM <= 0.0 ||
                     sidecar.bumpers.thicknessM * 2.0 >= sidecar.bumpers.lengthM ||
@@ -909,9 +1167,11 @@ namespace FRCBananaSim::Tools::Configurator
                 }
             }
 
-            if (sidecar.bumpers.shape == "u_shape" && sidecar.bumpers.cutoutWidthM <= 0.0)
+            if ((sidecar.bumpers.shape == "u_shape" || sidecar.bumpers.shape == "u_shape_front" ||
+                 sidecar.bumpers.shape == "u_shape_rear" || sidecar.bumpers.shape == "u_shape_back") &&
+                sidecar.bumpers.cutoutWidthM <= 0.0)
             {
-                linterWarnings.push_back("Bumper Cutout Warning: Front cutout width is zero or negative.");
+                linterWarnings.push_back("Bumper Cutout Warning: Cutout width is zero or negative.");
             }
 
             if (sidecar.bumpers.massKg > 6.804) // > 15 lbs
@@ -925,94 +1185,87 @@ namespace FRCBananaSim::Tools::Configurator
                     std::to_string(static_cast<int>(sidecar.bumpers.heightM * 39.3701)) + " in) is less than standard FRC 5-inch requirement.");
             }
         }
+    }
 
-        // 10. Contact Zone Validation (Intake & Shooter Game-Piece Interaction)
-        auto effectiveZones = GetEffectiveContactZones();
-        bool hasShooterZone = false;
-        for (const auto& cz : effectiveZones)
+    std::string ConfiguratorState::ResolveRobotPath(const std::string& inputPath)
+    {
+        if (inputPath.empty()) return "";
+
+        std::error_code ec;
+
+        // 1. Direct check
+        std::filesystem::path p(inputPath);
+        if (std::filesystem::exists(p, ec) && std::filesystem::is_directory(p, ec))
         {
-            if (cz.name.empty())
+            auto c = std::filesystem::canonical(p, ec);
+            if (!ec) return c.string();
+            auto a = std::filesystem::absolute(p, ec);
+            if (!ec) return a.string();
+            return p.string();
+        }
+
+        // 2. Try relative from parent directories
+        std::filesystem::path p1 = std::filesystem::path("..") / inputPath;
+        if (std::filesystem::exists(p1, ec) && std::filesystem::is_directory(p1, ec))
+        {
+            auto c = std::filesystem::canonical(p1, ec);
+            if (!ec) return c.string();
+            return p1.string();
+        }
+
+        std::filesystem::path p2 = std::filesystem::path("../..") / inputPath;
+        if (std::filesystem::exists(p2, ec) && std::filesystem::is_directory(p2, ec))
+        {
+            auto c = std::filesystem::canonical(p2, ec);
+            if (!ec) return c.string();
+            return p2.string();
+        }
+
+        // 3. Strip leading relative prefixes (../ or ..\) and search known robot directories
+        std::string stripped = inputPath;
+        while (stripped.rfind("../", 0) == 0 || stripped.rfind("..\\", 0) == 0)
+        {
+            stripped = stripped.substr(3);
+        }
+
+        if (!stripped.empty())
+        {
+            std::filesystem::path ps(stripped);
+            if (std::filesystem::exists(ps, ec) && std::filesystem::is_directory(ps, ec))
             {
-                linterErrors.push_back("Contact Zone Error: A contact zone has an empty name.");
-                continue;
+                auto c = std::filesystem::canonical(ps, ec);
+                if (!ec) return c.string();
             }
 
-            if (!cz.parentLink.empty() && !manifest.FindLink(cz.parentLink))
+            std::vector<std::string> searchPrefixes = {
+                "FRCBananaSim/Resources/Robots",
+                "../FRCBananaSim/Resources/Robots",
+                "../../FRCBananaSim/Resources/Robots",
+                "Resources/Robots"
+            };
+            std::string folderName = ps.filename().string();
+            for (const auto& prefix : searchPrefixes)
             {
-                linterErrors.push_back("Contact Zone Error: Zone '" + cz.name + "' references non-existent parentLink '" + cz.parentLink + "'.");
-            }
-
-            if (cz.dimensionsM.x <= 0.0 || cz.dimensionsM.y <= 0.0 || cz.dimensionsM.z <= 0.0)
-            {
-                linterErrors.push_back("Contact Zone Dimensions Error: Zone '" + cz.name + "' dimensions must be strictly positive.");
-            }
-
-            if (cz.nominalGapM <= 0.0)
-            {
-                linterWarnings.push_back("Contact Zone Gap Warning: Zone '" + cz.name + "' nominalGap is zero or negative (" + std::to_string(cz.nominalGapM) + " m).");
-            }
-
-            double tanLen = glm::length(cz.tangentAxis);
-            double compLen = glm::length(cz.compressionAxis);
-            if (tanLen < 1e-4)
-            {
-                linterErrors.push_back("Contact Zone Axis Error: Zone '" + cz.name + "' tangentAxis is degenerate (zero length).");
-            }
-            if (compLen < 1e-4)
-            {
-                linterErrors.push_back("Contact Zone Axis Error: Zone '" + cz.name + "' compressionAxis is degenerate (zero length).");
-            }
-
-            if (tanLen >= 1e-4 && compLen >= 1e-4)
-            {
-                double dotVal = std::abs(glm::dot(cz.tangentAxis / tanLen, cz.compressionAxis / compLen));
-                if (dotVal > 0.15)
+                std::filesystem::path candidate = std::filesystem::path(prefix) / folderName;
+                if (std::filesystem::exists(candidate, ec) && std::filesystem::is_directory(candidate, ec))
                 {
-                    linterWarnings.push_back("Contact Zone Orthogonality Warning: Zone '" + cz.name + "' tangentAxis and compressionAxis are not perpendicular (dot product: " + std::to_string(dotVal) + ").");
+                    auto c = std::filesystem::canonical(candidate, ec);
+                    if (!ec) return c.string();
+                    return candidate.string();
                 }
-            }
-
-            if (cz.role == "shooter")
-            {
-                hasShooterZone = true;
             }
         }
 
-        if (hasShooterZone)
-        {
-            bool hasFlywheel = false;
-            for (const auto& m : sidecar.mechanisms)
-            {
-                if (m.role == "flywheel")
-                {
-                    hasFlywheel = true;
-                    break;
-                }
-            }
-            if (!hasFlywheel)
-            {
-                linterWarnings.push_back("Shooter Flywheel Warning: A shooter contact zone is present, but no mechanism with role 'flywheel' is configured.");
-            }
-        }
+        return inputPath;
     }
 
     bool ConfiguratorState::ArePathsEquivalent(const std::string& a, const std::string& b)
     {
-        if (a == b)
-        {
-            return true;
-        }
+        if (a.empty() && b.empty()) return true;
+        if (a.empty() || b.empty()) return false;
+        if (a == b) return true;
 
-        try
-        {
-            if (std::filesystem::exists(a) && std::filesystem::exists(b))
-            {
-                return std::filesystem::equivalent(a, b);
-            }
-        }
-        catch (...) {}
-
-        // Fallback: normalize slashes and compare case-insensitively on Windows
+        // Fast path: normalize slashes, strip trailing slashes, and compare case-insensitively
         std::string na = a;
         std::string nb = b;
         for (char& c : na) if (c == '\\') c = '/';
@@ -1021,10 +1274,58 @@ namespace FRCBananaSim::Tools::Configurator
         while (!nb.empty() && nb.back() == '/') nb.pop_back();
 
 #ifdef _WIN32
-        return _stricmp(na.c_str(), nb.c_str()) == 0;
+        if (_stricmp(na.c_str(), nb.c_str()) == 0) return true;
 #else
-        return na == nb;
+        if (na == nb) return true;
 #endif
+
+        std::string resA = ResolveRobotPath(na);
+        std::string resB = ResolveRobotPath(nb);
+        if (!resA.empty() && !resB.empty())
+        {
+            std::string nresA = resA;
+            std::string nresB = resB;
+            for (char& c : nresA) if (c == '\\') c = '/';
+            for (char& c : nresB) if (c == '\\') c = '/';
+            while (!nresA.empty() && nresA.back() == '/') nresA.pop_back();
+            while (!nresB.empty() && nresB.back() == '/') nresB.pop_back();
+
+#ifdef _WIN32
+            if (_stricmp(nresA.c_str(), nresB.c_str()) == 0) return true;
+#else
+            if (nresA == nresB) return true;
+#endif
+
+            std::error_code ec;
+            if (std::filesystem::exists(resA, ec) && std::filesystem::exists(resB, ec))
+            {
+                if (std::filesystem::equivalent(resA, resB, ec)) return true;
+            }
+        }
+
+        // Compare folder leaf names if both are robot folders in Resources/Robots
+        std::filesystem::path pa(na);
+        std::filesystem::path pb(nb);
+        std::string stemA = pa.filename().string();
+        std::string stemB = pb.filename().string();
+        if (!stemA.empty() && !stemB.empty())
+        {
+#ifdef _WIN32
+            if (_stricmp(stemA.c_str(), stemB.c_str()) == 0)
+#else
+            if (stemA == stemB)
+#endif
+            {
+                bool isRobA = (na.find("Robots/") != std::string::npos || na.find("Robots\\") != std::string::npos);
+                bool isRobB = (nb.find("Robots/") != std::string::npos || nb.find("Robots\\") != std::string::npos);
+                if (isRobA && isRobB)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     std::string ConfiguratorState::ResolveSettingsPath(const std::string& customPath)
@@ -1041,6 +1342,10 @@ namespace FRCBananaSim::Tools::Configurator
         else if (std::filesystem::exists("../FRCBananaSim/Resources/Config"))
         {
             return "../FRCBananaSim/Resources/Config/configurator_settings.json";
+        }
+        else if (std::filesystem::exists("../../FRCBananaSim/Resources/Config"))
+        {
+            return "../../FRCBananaSim/Resources/Config/configurator_settings.json";
         }
         return "configurator_settings.json";
     }
@@ -1072,10 +1377,11 @@ namespace FRCBananaSim::Tools::Configurator
                             std::string path = item.get<std::string>();
                             if (!path.empty())
                             {
+                                std::string resolved = ResolveRobotPath(path);
                                 bool duplicate = false;
                                 for (const auto& existing : recents)
                                 {
-                                    if (ArePathsEquivalent(existing, path))
+                                    if (ArePathsEquivalent(existing, resolved))
                                     {
                                         duplicate = true;
                                         break;
@@ -1083,7 +1389,7 @@ namespace FRCBananaSim::Tools::Configurator
                                 }
                                 if (!duplicate)
                                 {
-                                    recents.push_back(path);
+                                    recents.push_back(resolved);
                                 }
                                 if (recents.size() >= 3)
                                 {
@@ -1100,7 +1406,7 @@ namespace FRCBananaSim::Tools::Configurator
                     std::string lastPath = j["lastRobotPath"].get<std::string>();
                     if (!lastPath.empty())
                     {
-                        recents.push_back(lastPath);
+                        recents.push_back(ResolveRobotPath(lastPath));
                     }
                 }
             }
@@ -1117,6 +1423,9 @@ namespace FRCBananaSim::Tools::Configurator
             return;
         }
 
+        std::string resolvedPath = ResolveRobotPath(folderPath);
+        if (resolvedPath.empty()) resolvedPath = folderPath;
+
         std::string configPath = ResolveSettingsPath(settingsFilePath);
 
         // Load existing recents
@@ -1124,11 +1433,11 @@ namespace FRCBananaSim::Tools::Configurator
 
         // Build updated list with folderPath at index 0 (max 3 items)
         std::vector<std::string> updated;
-        updated.push_back(folderPath);
+        updated.push_back(resolvedPath);
 
         for (const auto& p : current)
         {
-            if (!ArePathsEquivalent(p, folderPath))
+            if (!ArePathsEquivalent(p, resolvedPath))
             {
                 updated.push_back(p);
             }
@@ -1152,7 +1461,7 @@ namespace FRCBananaSim::Tools::Configurator
             }
 
             j["recentRobots"] = updated;
-            j["lastRobotPath"] = folderPath;
+            j["lastRobotPath"] = resolvedPath;
 
             std::ofstream f(configPath);
             if (f.is_open())
@@ -1161,10 +1470,5 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
         catch (...) {}
-    }
-
-    std::vector<Robot::Schema::ContactZoneDefinition> ConfiguratorState::GetEffectiveContactZones() const
-    {
-        return sidecar.GetEffectiveContactZones(manifest);
     }
 }

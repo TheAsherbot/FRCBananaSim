@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Mechanisms/Systems/MechanismSystem.h"
+#include "Robot/LinkFrame.h"
 #include "Physics/Components/JointComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Core/ECS/Components/TransformComponent.h"
@@ -113,7 +114,22 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         double omega = jointComp->currentVelocity;
         arm.currentAngleRad = theta;
         arm.currentVelocityRadPerSec = omega;
-        // 2b. Servo Actuation Branch
+        // 2b. External Position Servo or Joint Override
+        if (jointComp->motorMode == JointMotorMode::Position && std::abs(arm.commandedVoltage) < 1e-3)
+        {
+            if (std::abs(jointComp->targetAngle - static_cast<float>(arm.lockedAngleRad)) > 1e-4f)
+            {
+                arm.isStickLocked = false;
+                arm.lockedAngleRad = jointComp->targetAngle;
+            }
+            if (!arm.isStickLocked)
+            {
+                arm.lockedAngleRad = jointComp->targetAngle;
+                return;
+            }
+        }
+
+        // 2c. Servo Actuation Branch
         if (arm.actuatorType == Components::ActuatorType::Servo)
         {
             double effInertia = std::max(arm.lumpedEffectiveInertiaKgm2, 0.005);
@@ -357,41 +373,14 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         glm::vec3 worldPoint1{ 0.0f };
         glm::vec3 worldPoint2{ 0.0f };
 
-        if (joltContext && joltContext->IsInitialized())
+        if (fourBar.followerEntity != invalidEntity)
         {
-            JPH::BodyInterface& bi = joltContext->GetBodyInterface();
-
-            if (fourBar.followerEntity != invalidEntity)
-            {
-                auto* rb1 = scene.GetComponent<RigidBodyComponent>(fourBar.followerEntity);
-                if (rb1 && !rb1->bodyID.IsInvalid())
-                {
-                    JPH::RMat44 com1 = bi.GetCenterOfMassTransform(rb1->bodyID);
-                    JPH::RVec3 p1 = com1 * JPH::Vec3(fourBar.closureParentAnchor.x, fourBar.closureParentAnchor.y, fourBar.closureParentAnchor.z);
-                    worldPoint1 = glm::vec3(static_cast<float>(p1.GetX()), static_cast<float>(p1.GetY()), static_cast<float>(p1.GetZ()));
-                }
-            }
-
-            if (fourBar.couplerEntity != invalidEntity)
-            {
-                auto* rb2 = scene.GetComponent<RigidBodyComponent>(fourBar.couplerEntity);
-                if (rb2 && !rb2->bodyID.IsInvalid())
-                {
-                    JPH::RMat44 com2 = bi.GetCenterOfMassTransform(rb2->bodyID);
-                    JPH::RVec3 p2 = com2 * JPH::Vec3(fourBar.closureChildAnchor.x, fourBar.closureChildAnchor.y, fourBar.closureChildAnchor.z);
-                    worldPoint2 = glm::vec3(static_cast<float>(p2.GetX()), static_cast<float>(p2.GetY()), static_cast<float>(p2.GetZ()));
-                }
-            }
+            worldPoint1 = LinkFrame::GetWorld(scene, fourBar.followerEntity, fourBar.closureParentAnchor, joltContext).position;
         }
-        else
+
+        if (fourBar.couplerEntity != invalidEntity)
         {
-            auto* wt1 = scene.GetComponent<WorldTransformComponent>(fourBar.followerEntity);
-            auto* wt2 = scene.GetComponent<WorldTransformComponent>(fourBar.couplerEntity);
-            if (wt1 && wt2)
-            {
-                worldPoint1 = wt1->worldPosition + wt1->worldRotation * fourBar.closureParentAnchor;
-                worldPoint2 = wt2->worldPosition + wt2->worldRotation * fourBar.closureChildAnchor;
-            }
+            worldPoint2 = LinkFrame::GetWorld(scene, fourBar.couplerEntity, fourBar.closureChildAnchor, joltContext).position;
         }
 
         fourBar.loopClosureErrorM = glm::length(worldPoint1 - worldPoint2);

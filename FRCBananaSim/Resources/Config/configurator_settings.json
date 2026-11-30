@@ -1,15 +1,18 @@
 {
-  "cameraDistance": 2.200000047683716,
-  "cameraPitch": 0.0,
+  "bottomHeight": 218.0,
+  "cameraDistance": 1.8000001907348633,
+  "cameraPitch": -28.790042877197266,
   "cameraTarget": [
-    0.0,
-    0.25,
-    0.0
+    0.034058600664138794,
+    0.2827419340610504,
+    0.07505516707897186
   ],
-  "cameraYaw": 180.0,
+  "cameraYaw": 472.799560546875,
   "fovDegrees": 45.0,
+  "hierarchyWidth": 340.0,
+  "inspectorWidth": 490.0,
   "invertOrbitX": false,
-  "invertOrbitY": false,
+  "invertOrbitY": true,
   "invertScrollZoom": true,
   "isOrthographic": true,
   "lastRobotPath": "FRCBananaSim/Resources/Robots\\Robot Comp 2",
@@ -17,8 +20,9 @@
   "panSensitivity": 0.0024999999441206455,
   "preset": 1,
   "recentRobots": [
-    "FRCBananaSim/Resources/Robots\\Robot Comp 2",
-    "FRCBananaSim/Resources/Robots\\Reference2026"
+    "FRCBananaSim/Resources/Robots/Robot Comp 2",
+    "FRCBananaSim/Resources/Robots/Comp 2 Robot EDITED",
+    "FRCBananaSim/Resources/Robots/Reference2026"
   ],
   "zoomSensitivity": 0.20000000298023224
 }

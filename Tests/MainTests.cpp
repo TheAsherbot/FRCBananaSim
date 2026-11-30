@@ -31,6 +31,14 @@
 #include "Interaction/IntakeCaptureTest.h"
 #include "Interaction/PipelineIntegrationTest.h"
 #include "Interaction/GamePieceInteractionTest.h"
+#include "Interaction/NipSandboxTest.h"
+#include "Interaction/RollerContactModelTest.h"
+#include "Robot/PassageClearanceTest.h"
+#include "Interaction/RobotAcceptanceTest.h"
+#include "Robot/LinkFrameParityTest.h"
+#include "Robot/EngineCollisionTest.h"
+#include "Interaction/RollerContactSpikeTest.h"
+#include "Robot/ArcRampTest.h"
 
 #include <iostream>
 #include <string>
@@ -63,6 +71,13 @@ using FRCBananaSim::Tests::RunFlightAerodynamicsTest;
 using FRCBananaSim::Tests::RunIntakeCaptureTest;
 using FRCBananaSim::Tests::RunPipelineIntegrationTest;
 using FRCBananaSim::Tests::RunGamePieceInteractionTest;
+using FRCBananaSim::Tests::RunNipSandboxTest;
+using FRCBananaSim::Tests::RunRollerContactModelTest;
+using FRCBananaSim::Tests::RunPassageClearanceTest;
+using FRCBananaSim::Tests::RunRobotAcceptanceTest;
+using FRCBananaSim::Tests::RunLinkFrameParityTest;
+using FRCBananaSim::Tests::RunEngineCollisionTest;
+using FRCBananaSim::Tests::RunRollerContactSpikeTest;
 
 int main(int argc, char* argv[])
 {
@@ -211,6 +226,46 @@ int main(int argc, char* argv[])
             runAll = false;
             RunGamePieceInteractionTest(ctx);
         }
+        else if (arg == "--nip-sandbox")
+        {
+            runAll = false;
+            RunNipSandboxTest(ctx);
+        }
+        else if (arg == "--roller-contact")
+        {
+            runAll = false;
+            RunRollerContactModelTest(ctx);
+        }
+        else if (arg == "--passage-clearance")
+        {
+            runAll = false;
+            RunPassageClearanceTest(ctx);
+        }
+        else if (arg == "--acceptance")
+        {
+            runAll = false;
+            RunRobotAcceptanceTest(ctx);
+        }
+        else if (arg == "--link-frame")
+        {
+            runAll = false;
+            RunLinkFrameParityTest(ctx);
+        }
+        else if (arg == "--engine-collision")
+        {
+            runAll = false;
+            RunEngineCollisionTest(ctx);
+        }
+        else if (arg == "--roller-spike")
+        {
+            runAll = false;
+            RunRollerContactSpikeTest(ctx);
+        }
+        else if (arg == "--arc-ramp")
+        {
+            runAll = false;
+            RunArcRampTest(ctx);
+        }
 
     }
 
@@ -243,6 +298,11 @@ int main(int argc, char* argv[])
         RunIntakeCaptureTest(ctx);
         RunPipelineIntegrationTest(ctx);
         RunGamePieceInteractionTest(ctx);
+        RunNipSandboxTest(ctx);
+        RunRollerContactModelTest(ctx);
+        RunEngineCollisionTest(ctx);
+        RunRollerContactSpikeTest(ctx);
+        RunArcRampTest(ctx);
     }
 
     std::cout << "======================================\n";

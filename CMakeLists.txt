@@ -49,6 +49,7 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
     FRCBananaSim/Source/Robot/RobotSpawner.cpp
     FRCBananaSim/Source/Robot/RobotAssembler.cpp
+    FRCBananaSim/Source/Robot/LinkFrame.cpp
     FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
     FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
     FRCBananaSim/Source/Robot/Schema/RobotSidecar.cpp
@@ -59,11 +60,10 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Robot/Mechanisms/Systems/MechanismSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/FlywheelSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/DifferentialMechanismSystem.cpp
-    FRCBananaSim/Source/Interaction/ShooterSqueezeModel.cpp
-    FRCBananaSim/Source/Interaction/IntakeSurfaceModel.cpp
-    FRCBananaSim/Source/Interaction/Systems/RobotGamePieceSystem.cpp
     FRCBananaSim/Source/Interaction/Systems/FlightAerodynamicsSystem.cpp
-    FRCBananaSim/Source/Game/BananaGame.cpp
+    FRCBananaSim/Source/Interaction/Model/RollerBallContactModel.cpp
+    FRCBananaSim/Source/Interaction/Model/CompliantSurfaceModel.cpp
+    FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/EncoderSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/IMUSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
@@ -109,6 +109,40 @@ set(ENGINE_SOURCES
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
 )
 
+# Target: Engine Shared Library (.dll & .lib)
+add_library(FRCBananaEngine SHARED
+    ${ENGINE_SOURCES}
+)
+
+set_target_properties(FRCBananaEngine PROPERTIES
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+)
+
+target_include_directories(FRCBananaEngine PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/External
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/nlohmann
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glad/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include/imgui
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/include
+)
+
+target_link_directories(FRCBananaEngine PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
+)
+
+target_link_libraries(FRCBananaEngine PRIVATE
+    glfw3
+    Jolt
+    opengl32
+    gdi32
+    ws2_32
+)
+
 # Target 1: Interactive Simulation Executable
 add_executable(FRCBananaSim
     ${ENGINE_SOURCES}
@@ -150,6 +184,8 @@ target_link_libraries(Playground PRIVATE
 
 # Target 2: Sidecar Configurator GUI Executable
 set(CONFIGURATOR_SOURCES
+    FRCBananaSim/Source/Core/Units/Units.cpp
+    FRCBananaSim/Source/Utils/Log.cpp
     FRCBananaSim/Source/Tools/Configurator/ConfiguratorState.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/CADHierarchyPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/CADViewportPanel.cpp
@@ -160,7 +196,6 @@ set(CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Tools/Configurator/Panels/SensorPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/MassReconciliationPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/BumperPanel.cpp
-    FRCBananaSim/Source/Tools/Configurator/Panels/ContactZonePanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/LinterPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/SidecarConfiguratorApplication.cpp
     FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
@@ -209,6 +244,7 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
     FRCBananaSim/Source/Robot/RobotSpawner.cpp
     FRCBananaSim/Source/Robot/RobotAssembler.cpp
+    FRCBananaSim/Source/Robot/LinkFrame.cpp
     FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
     FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
     FRCBananaSim/Source/Robot/Schema/RobotSidecar.cpp
@@ -219,11 +255,10 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Robot/Mechanisms/Systems/MechanismSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/FlywheelSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/DifferentialMechanismSystem.cpp
-    FRCBananaSim/Source/Interaction/ShooterSqueezeModel.cpp
-    FRCBananaSim/Source/Interaction/IntakeSurfaceModel.cpp
-    FRCBananaSim/Source/Interaction/Systems/RobotGamePieceSystem.cpp
     FRCBananaSim/Source/Interaction/Systems/FlightAerodynamicsSystem.cpp
-    FRCBananaSim/Source/Game/BananaGame.cpp
+    FRCBananaSim/Source/Interaction/Model/RollerBallContactModel.cpp
+    FRCBananaSim/Source/Interaction/Model/CompliantSurfaceModel.cpp
+    FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/EncoderSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/IMUSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
@@ -283,6 +318,14 @@ set(TEST_SOURCES
     Tests/Interaction/IntakeCaptureTest.cpp
     Tests/Interaction/PipelineIntegrationTest.cpp
     Tests/Interaction/GamePieceInteractionTest.cpp
+    Tests/Interaction/NipSandboxTest.cpp
+    Tests/Interaction/RollerContactModelTest.cpp
+    Tests/Robot/PassageClearanceTest.cpp
+    Tests/Interaction/RobotAcceptanceTest.cpp
+    Tests/Robot/LinkFrameParityTest.cpp
+    Tests/Robot/EngineCollisionTest.cpp
+    Tests/Interaction/RollerContactSpikeTest.cpp
+    Tests/Robot/ArcRampTest.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -323,4 +366,12 @@ add_test(NAME ServoMechanismTest COMMAND FRCBananaSim_Tests --servo-mechanism)
 add_test(NAME SchemaSerializationTest COMMAND FRCBananaSim_Tests --schema-serialization)
 add_test(NAME ConfiguratorTest COMMAND FRCBananaSim_Tests --configurator)
 add_test(NAME RoundTripPipelineTest COMMAND FRCBananaSim_Tests --round-trip)
+add_test(NAME EngineCollisionTest COMMAND FRCBananaSim_Tests --engine-collision)
+add_test(NAME RollerContactSpikeTest COMMAND FRCBananaSim_Tests --roller-spike)
+add_test(NAME NipSandboxTest COMMAND FRCBananaSim_Tests --nip-sandbox)
+add_test(NAME RollerContactModelTest COMMAND FRCBananaSim_Tests --roller-contact)
+add_test(NAME PassageClearanceTest COMMAND FRCBananaSim_Tests --passage-clearance)
+add_test(NAME LinkFrameParityTest COMMAND FRCBananaSim_Tests --link-frame)
+add_test(NAME RobotAcceptanceTest COMMAND FRCBananaSim_Tests --acceptance)
+add_test(NAME ArcRampTest COMMAND FRCBananaSim_Tests --arc-ramp)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)

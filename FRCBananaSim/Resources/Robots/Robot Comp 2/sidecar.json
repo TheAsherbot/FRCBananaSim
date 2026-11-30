@@ -16,138 +16,127 @@
     "thickness_m": 0.06984999775886536,
     "width_m": 0.7746999859809875
   },
-  "contactZones": [
+  "collisionOverrides": [
     {
-      "compressionAxis": [
-        0.0,
-        0.0,
-        1.0
-      ],
-      "dimensions_m": [
-        0.5199999809265137,
-        0.5,
-        0.3050000071525574
-      ],
-      "name": "basketZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        -0.17499999701976776,
-        -0.0,
-        0.3700000047683716
-      ],
-      "parentLink": "base_link",
-      "role": "intake",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        1.0,
-        0.0,
-        0.0
-      ]
+      "link": "wheels",
+      "mode": "auto_hulls"
     },
     {
-      "compressionAxis": [
-        0.0,
-        0.0,
-        1.0
-      ],
-      "dimensions_m": [
-        0.2150000035762787,
-        0.6150000095367432,
-        0.36500000953674316
-      ],
-      "name": "IntakeZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        -0.5550000071525574,
-        -0.0,
-        0.20000000298023224
-      ],
-      "parentLink": "base_link",
-      "role": "intake",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        1.0,
-        0.0,
-        0.0
-      ]
+      "link": "2_hex_shaft_36_length_v2_4",
+      "mode": "auto_hulls"
     },
     {
-      "compressionAxis": [
-        0.0,
-        0.0,
-        1.0
-      ],
-      "dimensions_m": [
-        0.22499999403953552,
-        0.19499999284744263,
-        0.22499999403953552
-      ],
-      "name": "FunnelContactZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        0.20000000298023224,
-        -0.0,
-        0.2199999988079071
-      ],
-      "parentLink": "base_link",
-      "role": "intake",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        1.0,
-        0.0,
-        0.0
-      ]
+      "link": "2_hex_shaft_36_length_v2_3",
+      "mode": "auto_hulls"
     },
     {
-      "compressionAxis": [
-        -0.70710678,
-        0.0,
-        0.70710678
+      "link": "2_hex_shaft_36_length_v2_5",
+      "mode": "auto_hulls"
+    },
+    {
+      "link": "2_hex_shaft_36_length_v2_2",
+      "mode": "auto_hulls"
+    },
+    {
+      "link": "2_hex_shaft_36_length_v2_6",
+      "mode": "auto_hulls"
+    },
+    {
+      "link": "25_hub_sprocket_16t_12in_hex_2",
+      "mode": "auto_hulls"
+    },
+    {
+      "link": "25_hub_sprocket_16t_12in_hex",
+      "mode": "auto_hulls"
+    },
+    {
+      "link": "25_hub_sprocket_16t_12in_hex_3",
+      "mode": "auto_hulls"
+    },
+    {
+      "extra": [
+        {
+          "dimensions_m": [
+            0.2159,
+            0.00795,
+            0.100652
+          ],
+          "material": "steel_4140",
+          "name": "Shooter_Left_Plate__ball_guide",
+          "origin_m": [
+            -0.006001000000000006,
+            0.081813,
+            0.050646000000000024
+          ],
+          "role": "ball_guide",
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "source": "cad_proxy",
+          "type": "box"
+        },
+        {
+          "dimensions_m": [
+            0.2159,
+            0.00795,
+            0.100652
+          ],
+          "material": "steel_4140",
+          "name": "Shooter_Right_Plate__ball_guide",
+          "origin_m": [
+            -0.006001000000000006,
+            -0.083401,
+            0.050646000000000024
+          ],
+          "role": "ball_guide",
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "source": "cad_proxy",
+          "type": "box"
+        },
+        {
+          "axis": [
+            8.742277328941905e-08,
+            0.9999999999999925,
+            -8.742277985753128e-08
+          ],
+          "dimensions_m": [
+            0.03014,
+            0.156464,
+            0.107411
+          ],
+          "material": "steel_4140",
+          "name": "Static_Hood__ball_guide",
+          "origin_m": [
+            0.07019899999999998,
+            -0.000406,
+            0.044769999999999976
+          ],
+          "radius_m": 0.1651,
+          "role": "ball_guide",
+          "rotation_quat": [
+            4.3711384734024124e-08,
+            -4.371139183945148e-08,
+            4.371139183945148e-08,
+            0.9999999999999971
+          ],
+          "source": "cad_proxy",
+          "start_angle_deg": 70.01,
+          "sweep_angle_deg": 33.96,
+          "thickness_m": 0.01905,
+          "type": "arc_ramp",
+          "width_m": 0.156464
+        }
       ],
-      "dimensions_m": [
-        0.20999999344348907,
-        0.20999999344348907,
-        0.08500000089406967
-      ],
-      "name": "FlyWHeelZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        0.22499999403953552,
-        -0.0,
-        0.3700000047683716
-      ],
-      "parentLink": "base_link",
-      "role": "shooter",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        0.70710678,
-        0.0,
-        0.70710678
-      ]
+      "link": "gear",
+      "mode": "auto_hulls"
     }
   ],
   "couplings": [
@@ -257,6 +246,293 @@
       "upper": 4.71238899230957
     }
   },
+  "manifestOverrides": {
+    "links": [
+      {
+        "modifiedColliders": [
+          {
+            "axis": [
+              8.742277328942005e-08,
+              -0.9999999999999923,
+              8.742277985753228e-08
+            ],
+            "dimensions_m": [
+              0.205324,
+              0.253351,
+              0.219038
+            ],
+            "material": "steel_4140",
+            "name": "arc_Funnel_Ramp1__ball_guide",
+            "origin_m": [
+              -0.12800000607967377,
+              -0.0,
+              0.28299999237060547
+            ],
+            "radius_m": 0.16905,
+            "role": "ball_guide",
+            "rotation_quat": [
+              -4.371139183945161e-08,
+              -4.371138473402425e-08,
+              1.0,
+              -4.371139183945161e-08
+            ],
+            "source": "cad_proxy",
+            "start_angle_deg": -7.45,
+            "sweep_angle_deg": 107.35,
+            "thickness_m": 0.0127,
+            "type": "arc_ramp",
+            "width_m": 0.155575
+          },
+          {
+            "axis": [
+              8.742277657347603e-08,
+              -0.9999999999999923,
+              -8.742277657347569e-08
+            ],
+            "dimensions_m": [
+              0.01905,
+              0.071087,
+              0.152699
+            ],
+            "material": "steel_4140",
+            "name": "arc_Funnel_Ramp2__ball_guide",
+            "origin_m": [
+              -0.10499999672174454,
+              -0.0,
+              0.09600000083446503
+            ],
+            "radius_m": 0.00635,
+            "role": "ball_guide",
+            "rotation_quat": [
+              1.910685465164705e-15,
+              -4.371138828673793e-08,
+              1.0,
+              4.371138828673793e-08
+            ],
+            "source": "cad_proxy",
+            "start_angle_deg": 180.0,
+            "sweep_angle_deg": 89.77,
+            "thickness_m": 0.0127,
+            "type": "arc_ramp",
+            "width_m": 0.155575
+          },
+          {
+            "dimensions_m": [
+              0.226991,
+              0.206585,
+              0.003175
+            ],
+            "material": "steel_4140",
+            "name": "Left_Plate_Funnel__ball_guide",
+            "origin_m": [
+              -0.20000000298023224,
+              -0.08250000327825546,
+              0.20000000298023224
+            ],
+            "role": "ball_guide",
+            "rotation_quat": [
+              0.7071068286895752,
+              -0.7071067690849304,
+              0.0,
+              0.0
+            ],
+            "source": "cad_proxy",
+            "type": "box"
+          },
+          {
+            "dimensions_m": [
+              0.226991,
+              0.206585,
+              0.003175
+            ],
+            "material": "steel_4140",
+            "name": "Right_Plate_Funnel__ball_guide",
+            "origin_m": [
+              -0.20000000298023224,
+              0.08299999684095383,
+              0.20000000298023224
+            ],
+            "role": "ball_guide",
+            "rotation_quat": [
+              0.7071068286895752,
+              -0.7071067690849304,
+              0.0,
+              0.0
+            ],
+            "source": "cad_proxy",
+            "type": "box"
+          }
+        ],
+        "name": "base_link",
+        "removedColliders": [
+          "Shooter_Left_Plate__ball_guide",
+          "Shooter_Right_Plate__ball_guide",
+          "Static_Hood__ball_guide"
+        ]
+      },
+      {
+        "modifiedColliders": [
+          {
+            "axis": [
+              8.742277328942005e-08,
+              1.000000000000004,
+              -8.742277985753228e-08
+            ],
+            "dimensions_m": [
+              0.03014,
+              0.156464,
+              0.062982
+            ],
+            "material": "steel_4140",
+            "name": "Moveing_Hood__ball_guide",
+            "origin_m": [
+              0.0,
+              0.07587,
+              0.0
+            ],
+            "radius_m": 0.1651,
+            "role": "ball_guide",
+            "rotation_quat": [
+              4.371138473402425e-08,
+              -4.371139183945161e-08,
+              4.371139183945161e-08,
+              1.0
+            ],
+            "source": "cad_proxy",
+            "start_angle_deg": 70.01,
+            "sweep_angle_deg": 19.99,
+            "thickness_m": 0.01905,
+            "type": "arc_ramp",
+            "width_m": 0.156464
+          }
+        ],
+        "name": "moving_hood"
+      },
+      {
+        "name": "2_hex_shaft_36_length_v2_4",
+        "removedColliders": [
+          "2_hex_shaft_36_length_v2_4_auto_box"
+        ]
+      },
+      {
+        "name": "2_hex_shaft_36_length_v2_3",
+        "removedColliders": [
+          "2_hex_shaft_36_length_v2_3_auto_box"
+        ]
+      },
+      {
+        "name": "2_hex_shaft_36_length_v2_5",
+        "removedColliders": [
+          "2_hex_shaft_36_length_v2_5_auto_box"
+        ]
+      },
+      {
+        "name": "2_hex_shaft_36_length_v2_2",
+        "removedColliders": [
+          "2_hex_shaft_36_length_v2_2_auto_box"
+        ]
+      },
+      {
+        "name": "2_hex_shaft_36_length_v2_6",
+        "removedColliders": [
+          "2_hex_shaft_36_length_v2_6_auto_box"
+        ]
+      },
+      {
+        "name": "25_hub_sprocket_16t_12in_hex_2",
+        "removedColliders": [
+          "25_hub_sprocket_16t_12in_hex_2_auto_box"
+        ]
+      },
+      {
+        "name": "25_hub_sprocket_16t_12in_hex",
+        "removedColliders": [
+          "25_hub_sprocket_16t_12in_hex_auto_box"
+        ]
+      },
+      {
+        "name": "25_hub_sprocket_16t_12in_hex_3",
+        "removedColliders": [
+          "25_hub_sprocket_16t_12in_hex_3_auto_box"
+        ]
+      },
+      {
+        "name": "gear",
+        "removedColliders": [
+          "gear_auto_box"
+        ]
+      },
+      {
+        "name": "sidepannel",
+        "removedColliders": [
+          "sidepannel_auto_box"
+        ]
+      },
+      {
+        "modifiedColliders": [
+          {
+            "dimensions_m": [
+              0.253406,
+              0.03175,
+              0.317552
+            ],
+            "material": "steel_4140",
+            "name": "Intake_Right_Plate__ball_guide",
+            "origin_m": [
+              0.192615,
+              -0.008731,
+              -0.044933
+            ],
+            "role": "structure",
+            "rotation_quat": [
+              0.97794,
+              0.0,
+              -0.208887,
+              0.0
+            ],
+            "source": "cad_proxy",
+            "type": "box"
+          },
+          {
+            "dimensions_m": [
+              0.253406,
+              0.03175,
+              0.317552
+            ],
+            "material": "steel_4140",
+            "name": "Intake_Left_Plate__ball_guide",
+            "origin_m": [
+              0.192615,
+              0.526256,
+              -0.044933
+            ],
+            "role": "structure",
+            "rotation_quat": [
+              0.97794,
+              0.0,
+              -0.208887,
+              0.0
+            ],
+            "source": "cad_proxy",
+            "type": "box"
+          }
+        ],
+        "name": "side_plates"
+      },
+      {
+        "name": "wheels",
+        "removedColliders": [
+          "wheels_auto_box"
+        ]
+      },
+      {
+        "name": "2_hex_shaft_36_length_v2",
+        "removedColliders": [
+          "2_hex_shaft_36_length_v2_auto_box"
+        ]
+      }
+    ]
+  },
   "massReconciliation": {
     "linkMassMultiplier": 0.8147802754480997,
     "unmodeledBallast": {
@@ -329,18 +605,11 @@
       ],
       "coulombFriction": 0.0,
       "efficiency": 0.800000011920929,
-      "flywheelInertia_kgm2": 0.0,
       "gearRatio": 81.0,
       "motorPreset": "KrakenX60",
       "name": "IntakePivot",
       "parentLink": "base_link",
       "role": "arm",
-      "rollerRadius_m": 0.0508,
-      "spinAxis": [
-        0.0,
-        1.0,
-        0.0
-      ],
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
       "targetJoint": "intake_1_Revolute 21",
@@ -361,10 +630,16 @@
       "flywheelInertia_kgm2": 0.0032,
       "gearRatio": 1.0,
       "motorPreset": "KrakenX44",
+      "mountOffset_m": [
+        0.0,
+        -0.07620000094175339,
+        0.0
+      ],
       "name": "Flywheel",
       "parentLink": "base_link",
       "role": "flywheel",
-      "rollerRadius_m": 0.0508,
+      "rollerLength_m": 0.1396999955177307,
+      "rollerRadius_m": 0.03175000101327896,
       "spinAxis": [
         0.0,
         1.0,
@@ -391,10 +666,16 @@
       "flywheelInertia_kgm2": 0.0,
       "gearRatio": 4.0,
       "motorPreset": "KrakenX44",
+      "mountOffset_m": [
+        -0.1369314044713974,
+        0.0,
+        0.3009999990463257
+      ],
       "name": "Funnel",
       "parentLink": "base_link",
       "role": "intake",
-      "rollerRadius_m": 0.0508,
+      "rollerLength_m": 0.15240000188350677,
+      "rollerRadius_m": 0.02539999969303608,
       "spinAxis": [
         0.0,
         1.0,
@@ -402,7 +683,6 @@
       ],
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
-      "targetJoint": "turret_feeding_mech_Revolute 11",
       "viscousDamping": 0.0
     },
     {
@@ -423,7 +703,8 @@
       "name": "BottomBasket",
       "parentLink": "sidepannel",
       "role": "intake",
-      "rollerRadius_m": 0.0508,
+      "rollerLength_m": 0.48260000348091125,
+      "rollerRadius_m": 0.01269999984651804,
       "spinAxis": [
         0.0,
         1.0,
@@ -449,10 +730,16 @@
       "flywheelInertia_kgm2": 0.0,
       "gearRatio": 4.0,
       "motorPreset": "KrakenX44",
+      "mountOffset_m": [
+        0.0,
+        0.28575000166893005,
+        0.0
+      ],
       "name": "FrontIntake",
-      "parentLink": "side_plates_2",
+      "parentLink": "side_plates",
       "role": "intake",
-      "rollerRadius_m": 0.0508,
+      "rollerLength_m": 0.48260000348091125,
+      "rollerRadius_m": 0.05079999938607216,
       "spinAxis": [
         0.0,
         1.0,
@@ -478,10 +765,16 @@
       "flywheelInertia_kgm2": 0.0,
       "gearRatio": 4.0,
       "motorPreset": "KrakenX60",
+      "mountOffset_m": [
+        0.0,
+        0.28575000166893005,
+        0.0
+      ],
       "name": "BackIntake",
-      "parentLink": "side_plates_2",
+      "parentLink": "side_plates",
       "role": "intake",
-      "rollerRadius_m": 0.0508,
+      "rollerLength_m": 0.48260000348091125,
+      "rollerRadius_m": 0.02539999969303608,
       "spinAxis": [
         0.0,
         1.0,
@@ -491,6 +784,216 @@
       "supplyCurrentLimit_A": 40.0,
       "targetJoint": "intake_1_Revolute 31",
       "viscousDamping": 0.0
+    }
+  ],
+  "rollers": [
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "side_plates",
+      "mechanism": "FrontIntake",
+      "mountOffset_m": [
+        0.0,
+        0.28575000166893005,
+        0.0
+      ],
+      "name": "FrontIntake_Shaft_1",
+      "radius_m": 0.05079999938607216,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "intake_1_Revolute 29"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "side_plates",
+      "mechanism": "FrontIntake",
+      "mountOffset_m": [
+        0.0,
+        0.28575000166893005,
+        0.0
+      ],
+      "name": "FrontIntake_Shaft_2",
+      "radius_m": 0.02539999969303608,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "intake_1_Revolute 30"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "sidepannel",
+      "mechanism": "BottomBasket",
+      "mountOffset_m": [
+        0.0,
+        0.2540000081062317,
+        0.0
+      ],
+      "name": "BottomBasket_Shaft_1",
+      "radius_m": 0.01269999984651804,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "bottom_basket_1_Revolute 15"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "sidepannel",
+      "mechanism": "BottomBasket",
+      "mountOffset_m": [
+        0.0,
+        0.2540000081062317,
+        0.0
+      ],
+      "name": "BottomBasket_Shaft_2",
+      "radius_m": 0.02539999969303608,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "bottom_basket_1_Revolute 16"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "sidepannel",
+      "mechanism": "BottomBasket",
+      "mountOffset_m": [
+        0.0,
+        0.2540000081062317,
+        0.0
+      ],
+      "name": "BottomBasket_Shaft_3",
+      "radius_m": 0.02539999969303608,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "bottom_basket_1_Revolute 17"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "sidepannel",
+      "mechanism": "BottomBasket",
+      "mountOffset_m": [
+        0.0,
+        0.2540000081062317,
+        0.0
+      ],
+      "name": "BottomBasket_Shaft_4",
+      "radius_m": 0.02539999969303608,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "bottom_basket_1_Revolute 18"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "sidepannel",
+      "mechanism": "BottomBasket",
+      "mountOffset_m": [
+        0.0,
+        0.2540000081062317,
+        0.0
+      ],
+      "name": "BottomBasket_Shaft_5",
+      "radius_m": 0.02539999969303608,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "bottom_basket_1_Revolute 19"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.48260000348091125,
+      "link": "sidepannel",
+      "mechanism": "BottomBasket",
+      "mountOffset_m": [
+        0.0,
+        0.2540000081062317,
+        0.0
+      ],
+      "name": "BottomBasket_Shaft_6",
+      "radius_m": 0.02539999969303608,
+      "rigid": false,
+      "surface": "silicone_green",
+      "targetJoint": "bottom_basket_1_Revolute 20"
     }
   ],
   "schemaVersion": "1.0.0",
@@ -522,20 +1025,22 @@
     },
     {
       "bus": "rio",
-      "contactZone": "IntakeZone",
       "debounceTime_s": 0.01,
       "dioChannel": 2,
       "inverted": true,
+      "limitDirection": "forward",
       "name": "intake_beam_break",
+      "normallyClosed": false,
       "type": "beam_break"
     },
     {
       "bus": "rio",
-      "contactZone": "FlyWHeelZone",
       "debounceTime_s": 0.01,
       "dioChannel": 3,
       "inverted": true,
+      "limitDirection": "forward",
       "name": "shooter_beam_break",
+      "normallyClosed": false,
       "type": "beam_break"
     }
   ],

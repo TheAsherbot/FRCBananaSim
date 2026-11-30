@@ -104,6 +104,22 @@ namespace FRCBananaSim::Core::Units
          * @return True if supported, false otherwise.
          */
         static bool IsValidUnit(const std::string& unitString);
+
+        /**
+         * @brief Evaluates a mathematical expression containing numbers, fractions, constants (pi),
+         *        and mixed physical units (e.g. "1/4rad + 72deg", "0.195m + 2\"", "(12in + 4cm)/2").
+         * @param expression The mathematical expression string.
+         * @param targetUnit The expected target unit of the field (e.g. "m", "deg", "in", "rad").
+         * @param outResult Evaluated numeric result converted into targetUnit.
+         * @param outErrorMessage Detailed error message if evaluation fails.
+         * @return True if successfully parsed and evaluated, false on syntax or dimensional error.
+         */
+        static bool EvaluateExpression(
+            const std::string& expression,
+            const std::string& targetUnit,
+            double& outResult,
+            std::string& outErrorMessage
+        );
     };
 }
 

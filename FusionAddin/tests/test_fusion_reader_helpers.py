@@ -9,8 +9,10 @@ from fusion.fusion_reader import (
     _extract_occ,
     _resolve_joint_occurrences,
     _joint_origin_cm,
+    _process_body_entry,
     ExtractedMotionLink,
 )
+from banana_core.diagnostics import DiagnosticCollector
 
 
 class DummyEntity:
@@ -172,6 +174,42 @@ class TestFusionReaderHelpers(unittest.TestCase):
         self.assertEqual(ml.joint_two_name, "joint_b")
         self.assertEqual(ml.ratio, 2.5)
         self.assertTrue(ml.is_reversed)
+
+    def test_proxy_collider_not_detected_as_arc_without_keyword(self):
+        # A proxy body named COL_Shooter_Left_Plate must not attempt arc ramp detection
+        # even if it's a collider. It should remain a standard collider.
+        body = DummyEntity(
+            name="COL_Shooter_Left_Plate__ball_guide",
+            isLightBulbOn=True,
+            isVisible=True,
+            material=DummyEntity(name="aluminum_6061"),
+            boundingBox=DummyEntity(
+                minPoint=DummyEntity(x=0.0, y=0.0, z=0.0),
+                maxPoint=DummyEntity(x=20.0, y=0.8, z=10.0),
+            ),
+        )
+        structural = []
+        colliders = []
+        zones = []
+        collector = DiagnosticCollector()
+        stats = {"hidden_bodies": 0}
+
+        _process_body_entry(
+            body=body,
+            occ_name="Shooter:1",
+            hidden_proxy_action="include",
+            structural_bodies=structural,
+            collider_bodies=colliders,
+            zone_bodies=zones,
+            collector=collector,
+            hidden_proxy_prompt_cb=None,
+            stats=stats,
+        )
+
+        self.assertEqual(len(colliders), 1)
+        self.assertEqual(colliders[0].name, "COL_Shooter_Left_Plate__ball_guide")
+        self.assertIsNone(colliders[0].arc_props)
+        self.assertEqual(colliders[0].proxy_type, "collider")
 
 
 if __name__ == "__main__":

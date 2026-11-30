@@ -851,7 +851,17 @@ namespace FRCBananaSim::Tools::Configurator
                 auto& mod = swerve.modules[i];
                 ImGui::PushID(static_cast<int>(i));
 
-                ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "[Module %zu: %s]", i, mod.name.c_str());
+                ImGui::BeginGroup();
+
+                bool isModHovered = (state.hoveredSwerveModule == static_cast<int>(i));
+                ImVec4 headerColor = isModHovered ? ImVec4(1.0f, 0.92f, 0.15f, 1.0f) : ImVec4(0.75f, 0.8f, 0.85f, 1.0f);
+                ImGui::TextColored(headerColor, "[Module %zu: %s]", i, mod.name.c_str());
+                bool isHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_NoNavOverride);
+                bool isNavigatedByKey = (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) && ImGui::IsItemFocused();
+                if (isHovered || isNavigatedByKey)
+                {
+                    state.SetHoveredSwerveModule(static_cast<int>(i));
+                }
 
                 // Position Sliders + Direct Input (+X=Right, +Y=Up, +Z=Front)
                 float posX = static_cast<float>(mod.posM.x);
@@ -928,6 +938,9 @@ namespace FRCBananaSim::Tools::Configurator
 
                 ImGui::Spacing();
                 ImGui::Separator();
+
+                ImGui::EndGroup();
+
                 ImGui::PopID();
             }
         }

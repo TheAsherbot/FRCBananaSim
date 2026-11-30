@@ -20,9 +20,10 @@ namespace FRCBananaSim::Physics
     namespace ObjectLayers
     {
         inline constexpr JPH::ObjectLayer NonMoving = 0; ///< Static field elements, floor, obstacles.
-        inline constexpr JPH::ObjectLayer Moving = 1;    ///< Dynamic and kinematic robot bodies, game pieces.
+        inline constexpr JPH::ObjectLayer Moving = 1;    ///< Dynamic and kinematic robot bodies.
         inline constexpr JPH::ObjectLayer Sensor = 2;    ///< Trigger zones, beam breaks, intake capture volumes.
-        inline constexpr JPH::ObjectLayer NumLayers = 3; ///< Total number of object layers.
+        inline constexpr JPH::ObjectLayer GamePiece = 3; ///< Dynamic balls/game pieces.
+        inline constexpr JPH::ObjectLayer NumLayers = 4; ///< Total number of object layers.
     }
 
     /**

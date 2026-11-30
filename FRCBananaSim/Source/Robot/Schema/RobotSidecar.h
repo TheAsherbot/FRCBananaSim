@@ -176,6 +176,7 @@ namespace FRCBananaSim::Robot::Schema
         double efficiency = 1.0;
         double drumRadiusM = 0.0;            ///< Pitch radius for linear spool/sprocket (elevators)
         double rollerRadiusM = 0.0508;       ///< Roller radius for flywheels and active intake rollers
+        double rollerLengthM = 0.3000;       ///< Roller cylinder axial length (m) for flywheels and active intake rollers
         double flywheelInertiaKgm2 = 0.0;    ///< Flywheel rotor mass moment of inertia (flywheels)
         glm::dvec3 spinAxis = { 0.0, 1.0, 0.0 }; ///< Local spin axis (flywheels)
         std::string visualLink;              ///< Visual mesh entity name to rotate with flywheel
@@ -263,7 +264,8 @@ namespace FRCBananaSim::Robot::Schema
         uint32_t attachToControllerCanId = 0; ///< Motor controller CAN ID for hard-wired limit switches or SPARK data port sensors
         std::string parentLink;
         std::string targetJoint;
-        std::string contactZone;
+        glm::dvec3 emitterM = { 0.0, 0.0, 0.0 };        ///< Beam break optical emitter point in parentLink frame (NWU).
+        glm::dvec3 receiverM = { 0.0, 0.0, 0.0 };       ///< Beam break optical receiver point in parentLink frame (NWU).
         std::string limitDirection;     ///< "forward" or "reverse"
         double triggerMin = 0.0;
         double triggerMax = 0.0;
@@ -344,6 +346,86 @@ namespace FRCBananaSim::Robot::Schema
     };
 
     /**
+     * @struct RollerConfig
+     * @brief Declarative dynamic roller specification (Schema v1.1).
+     */
+    struct RollerConfig
+    {
+        std::string name;
+        std::string link;
+        std::string mechanism;
+        std::string targetJoint;
+        glm::dvec3 axisLocal = { 0.0, 1.0, 0.0 };
+        glm::dvec3 centerLocalM = { 0.0, 0.0, 0.0 };
+        glm::dvec3 mountOffsetM = { 0.0, 0.0, 0.0 };
+        double radiusM = 0.0508;
+        double lengthM = 0.3000;
+        std::string surface = "silicone_green";
+        bool rigid = false;
+        double complianceK = 25000.0;
+        double speedRatio = 1.0;
+        bool inverted = false;
+    };
+
+    /**
+     * @struct CollisionOverrideConfig
+     * @brief Per-link collision geometry override (Schema v1.1).
+     */
+    struct CollisionOverrideConfig
+    {
+        std::string link;
+        std::string mode = "auto_hulls"; ///< "auto_hulls", "manual", "box"
+        std::vector<std::string> excludeBodies;
+        std::vector<ColliderDefinition> extra;
+    };
+
+    /**
+     * @struct BallPathConfig
+     * @brief Intake-to-flywheel passage path for geometric clearance validation (Schema v1.1).
+     */
+    struct BallPathConfig
+    {
+        std::string pieceSpec = "Ball6Inch";
+        std::vector<glm::dvec3> waypointsM;
+        std::vector<std::string> expectedBeamBreaks;
+        std::string exitMechanism = "Flywheel";
+    };
+
+    /**
+     * @struct LinkManifestOverride
+     * @brief CAD collider modifications and exclusions for a link (Schema v1.1).
+     */
+    struct LinkManifestOverride
+    {
+        std::string name;
+        std::vector<std::string> removedColliders;
+        std::vector<ColliderDefinition> modifiedColliders;
+    };
+
+    /**
+     * @struct ManifestOverrides
+     * @brief Manifest change list stored in sidecar.json (keeps raw manifest.json untouched).
+     */
+    struct ManifestOverrides
+    {
+        std::vector<LinkManifestOverride> links;
+
+        const LinkManifestOverride* FindLinkOverride(const std::string& linkName) const;
+        LinkManifestOverride* FindLinkOverride(const std::string& linkName);
+
+        bool IsColliderRemoved(const std::string& linkName, const std::string& colliderName) const;
+        const ColliderDefinition* FindModifiedCollider(const std::string& linkName, const std::string& colliderName) const;
+        ColliderDefinition* FindModifiedCollider(const std::string& linkName, const std::string& colliderName);
+
+        void RemoveCADCollider(const std::string& linkName, const std::string& colliderName);
+        void RestoreCADCollider(const std::string& linkName, const std::string& colliderName);
+        void ModifyCADCollider(const std::string& linkName, const ColliderDefinition& col);
+        void RevertCADCollider(const std::string& linkName, const std::string& colliderName);
+        void RevertLinkCADColliders(const std::string& linkName);
+        bool IsLinkModified(const std::string& linkName) const;
+    };
+
+    /**
      * @struct RobotSidecar
      * @brief Complete parsed sidecar.json electromechanical and sensor specification.
      */
@@ -359,22 +441,10 @@ namespace FRCBananaSim::Robot::Schema
         MassReconciliationConfig massReconciliation;
         std::unordered_map<std::string, JointLimitOverride> jointOverrides;
         BumperConfig bumpers;
-        std::vector<ContactZoneDefinition> contactZones;
-
-        /**
-         * @brief Looks up a contact zone configuration by name.
-         * @param zoneName Unique contact zone identifier.
-         * @return Pointer to contact zone config, or nullptr if not found.
-         */
-        const ContactZoneDefinition* FindContactZone(const std::string& zoneName) const;
-        ContactZoneDefinition* FindContactZone(const std::string& zoneName);
-
-        /**
-         * @brief Computes effective contact zones, factoring in sidecar overrides/additions over CAD defaults.
-         * @param manifest Loaded robot CAD manifest.
-         * @return Active effective contact zones.
-         */
-        std::vector<ContactZoneDefinition> GetEffectiveContactZones(const RobotManifest& manifest) const;
+        std::vector<RollerConfig> rollers;
+        std::vector<CollisionOverrideConfig> collisionOverrides;
+        BallPathConfig ballPath;
+        ManifestOverrides manifestOverrides;
 
         /**
          * @brief Looks up a mechanism configuration by name.

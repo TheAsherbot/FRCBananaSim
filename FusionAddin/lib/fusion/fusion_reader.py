@@ -51,6 +51,8 @@ class ExtractedBody:
     bbox_max_cm: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     was_visible: bool = True
     fusion_body: Any = None
+    arc_props: Optional[Dict[str, Any]] = None
+    obb_props: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -1327,6 +1329,285 @@ def read_assembly(
     )
 
 
+def _detect_obb_geometry(body) -> Optional[Dict[str, Any]]:
+    """
+    Computes the Oriented Bounding Box (OBB) of a BRepBody in Fusion 360 world space (cm).
+    Inspects planar faces to find orthogonal candidate normals, projects all vertices onto
+    them to find tightest bounding extents and center.
+    Returns:
+      {
+        "center_cm": (cx, cy, cz),
+        "axes": ((ux, uy, uz), (vx, vy, vz), (wx, wy, wz)), # 3 orthonormal right-handed unit vectors in Fusion world space
+        "extents_cm": (dim_u, dim_v, dim_w), # full lengths along u, v, w in cm
+      }
+      or None if body has no geometry or is degenerate.
+    """
+    if not IN_FUSION or body is None:
+        return None
+    try:
+        import math
+        faces = getattr(body, "faces", None)
+        if not faces or faces.count == 0:
+            return None
+
+        # 1. Collect all planar faces and their unit normals and areas
+        planar_axes: List[Tuple[Tuple[float, float, float], float]] = []
+        for i in range(faces.count):
+            f = faces.item(i)
+            geom = getattr(f, "geometry", None)
+            if geom and hasattr(geom, "surfaceType"):
+                if geom.surfaceType == adsk.core.SurfaceTypes.PlaneSurfaceType:
+                    n = geom.normal
+                    mag = math.sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
+                    if mag > 1e-6:
+                        u_n = (n.x / mag, n.y / mag, n.z / mag)
+                        area = float(getattr(f, "area", 1.0))
+                        planar_axes.append((u_n, area))
+
+        # 2. Collect all vertices of the body
+        verts_obj = getattr(body, "vertices", None)
+        if not verts_obj or verts_obj.count == 0:
+            return None
+
+        verts: List[Tuple[float, float, float]] = []
+        for vi in range(verts_obj.count):
+            pt = verts_obj.item(vi).geometry
+            verts.append((float(pt.x), float(pt.y), float(pt.z)))
+
+        if len(verts) < 4:
+            return None
+
+        # Group candidate normals into unique axes (ignoring sign +/-)
+        unique_axes: List[Tuple[Tuple[float, float, float], float]] = []
+        for n_vec, area in planar_axes:
+            found = False
+            for idx, (ax, total_area) in enumerate(unique_axes):
+                dot = abs(n_vec[0] * ax[0] + n_vec[1] * ax[1] + n_vec[2] * ax[2])
+                if dot > 0.98:
+                    unique_axes[idx] = (ax, total_area + area)
+                    found = True
+                    break
+            if not found:
+                unique_axes.append((n_vec, area))
+
+        # Sort candidate axes by area descending
+        unique_axes.sort(key=lambda item: item[1], reverse=True)
+
+        # 3. Find 3 mutually perpendicular candidate axes
+        chosen_u: Optional[Tuple[float, float, float]] = None
+        chosen_v: Optional[Tuple[float, float, float]] = None
+        chosen_w: Optional[Tuple[float, float, float]] = None
+
+        if len(unique_axes) >= 2:
+            for i in range(len(unique_axes)):
+                u_cand = unique_axes[i][0]
+                for j in range(i + 1, len(unique_axes)):
+                    v_cand = unique_axes[j][0]
+                    dot_uv = u_cand[0] * v_cand[0] + u_cand[1] * v_cand[1] + u_cand[2] * v_cand[2]
+                    if abs(dot_uv) < 0.05:
+                        v_proj = (v_cand[0] - dot_uv * u_cand[0],
+                                  v_cand[1] - dot_uv * u_cand[1],
+                                  v_cand[2] - dot_uv * u_cand[2])
+                        v_mag = math.sqrt(v_proj[0]**2 + v_proj[1]**2 + v_proj[2]**2)
+                        if v_mag > 1e-6:
+                            chosen_u = u_cand
+                            chosen_v = (v_proj[0] / v_mag, v_proj[1] / v_mag, v_proj[2] / v_mag)
+                            chosen_w = (
+                                chosen_u[1] * chosen_v[2] - chosen_u[2] * chosen_v[1],
+                                chosen_u[2] * chosen_v[0] - chosen_u[0] * chosen_v[2],
+                                chosen_u[0] * chosen_v[1] - chosen_u[1] * chosen_v[0]
+                            )
+                            w_mag = math.sqrt(chosen_w[0]**2 + chosen_w[1]**2 + chosen_w[2]**2)
+                            if w_mag > 1e-6:
+                                chosen_w = (chosen_w[0] / w_mag, chosen_w[1] / w_mag, chosen_w[2] / w_mag)
+                                break
+                if chosen_u and chosen_v and chosen_w:
+                    break
+
+        if not chosen_u or not chosen_v or not chosen_w:
+            return None
+
+        # 4. Project all vertices onto (u, v, w)
+        u_dots = [p[0] * chosen_u[0] + p[1] * chosen_u[1] + p[2] * chosen_u[2] for p in verts]
+        v_dots = [p[0] * chosen_v[0] + p[1] * chosen_v[1] + p[2] * chosen_v[2] for p in verts]
+        w_dots = [p[0] * chosen_w[0] + p[1] * chosen_w[1] + p[2] * chosen_w[2] for p in verts]
+
+        min_u, max_u = min(u_dots), max(u_dots)
+        min_v, max_v = min(v_dots), max(v_dots)
+        min_w, max_w = min(w_dots), max(w_dots)
+
+        dim_u = max(0.001, max_u - min_u)
+        dim_v = max(0.001, max_v - min_v)
+        dim_w = max(0.001, max_w - min_w)
+
+        mid_u = 0.5 * (min_u + max_u)
+        mid_v = 0.5 * (min_v + max_v)
+        mid_w = 0.5 * (min_w + max_w)
+
+        cx = mid_u * chosen_u[0] + mid_v * chosen_v[0] + mid_w * chosen_w[0]
+        cy = mid_u * chosen_u[1] + mid_v * chosen_v[1] + mid_w * chosen_w[1]
+        cz = mid_u * chosen_u[2] + mid_v * chosen_v[2] + mid_w * chosen_w[2]
+
+        return {
+            "center_cm": (cx, cy, cz),
+            "axes": (chosen_u, chosen_v, chosen_w),
+            "extents_cm": (dim_u, dim_v, dim_w),
+        }
+    except Exception:
+        return None
+
+
+def _detect_arc_ramp_geometry(body) -> Optional[Dict[str, Any]]:
+    """
+    Inspects a B-Rep body to detect if it forms a cylindrical arc ramp.
+    Returns dict with origin_cm, axis, radius_cm, sweep_angle_deg, start_angle_deg, width_cm, thickness_cm,
+    or None if the body is not an arced ramp.
+    """
+    if not IN_FUSION or body is None:
+        return None
+    try:
+        faces = getattr(body, "faces", None)
+        if not faces or faces.count == 0:
+            return None
+
+        cyl_faces = []
+        for i in range(faces.count):
+            f = faces.item(i)
+            geom = getattr(f, "geometry", None)
+            if geom and hasattr(geom, "surfaceType"):
+                if geom.surfaceType == adsk.core.SurfaceTypes.CylinderSurfaceType:
+                    cyl_faces.append((f, geom))
+
+        if not cyl_faces:
+            return None
+
+        # Pick primary cylindrical face with largest area
+        primary_face, primary_cyl = cyl_faces[0]
+        for f, g in cyl_faces[1:]:
+            if f.area > primary_face.area:
+                primary_face, primary_cyl = f, g
+
+        radius_cm = float(primary_cyl.radius)
+        if radius_cm <= 1e-4:
+            return None
+
+        axis_v = primary_cyl.axis
+        axis = (float(axis_v.x), float(axis_v.y), float(axis_v.z))
+        orig_p = primary_cyl.origin
+        origin_cm = (float(orig_p.x), float(orig_p.y), float(orig_p.z))
+
+        # Detect thickness if multiple cylindrical faces exist
+        thickness_cm = 0.635  # default ~1/4"
+        if len(cyl_faces) >= 2:
+            radii = sorted([float(g.radius) for _, g in cyl_faces])
+            diff = radii[-1] - radii[0]
+            if 0.05 < diff < 5.0:
+                thickness_cm = diff
+                radius_cm = radii[0]
+
+        verts = []
+        try:
+            for vi in range(primary_face.vertices.count):
+                v_pt = primary_face.vertices.item(vi).geometry
+                verts.append((float(v_pt.x), float(v_pt.y), float(v_pt.z)))
+        except Exception:
+            pass
+
+        import math
+        ax, ay, az = axis
+        mag = math.sqrt(ax * ax + ay * ay + az * az)
+        if mag > 1e-6:
+            ax, ay, az = ax / mag, ay / mag, az / mag
+        axis = (ax, ay, az)
+
+        if not verts:
+            bbox = body.boundingBox
+            width_cm = max(abs(bbox.maxPoint.x - bbox.minPoint.x),
+                           abs(bbox.maxPoint.y - bbox.minPoint.y),
+                           abs(bbox.maxPoint.z - bbox.minPoint.z))
+            return {
+                "origin_cm": origin_cm,
+                "axis": axis,
+                "radius_cm": radius_cm,
+                "sweep_angle_deg": 60.0,
+                "start_angle_deg": 0.0,
+                "width_cm": width_cm,
+                "thickness_cm": thickness_cm,
+            }
+
+        # Build orthonormal basis (u, v) perpendicular to axis
+        if abs(ax) < 0.9:
+            ref = (1.0, 0.0, 0.0)
+        else:
+            ref = (0.0, 1.0, 0.0)
+        dot = ref[0] * ax + ref[1] * ay + ref[2] * az
+        ux = ref[0] - dot * ax
+        uy = ref[1] - dot * ay
+        uz = ref[2] - dot * az
+        umag = math.sqrt(ux * ux + uy * uy + uz * uz)
+        ux, uy, uz = ux / umag, uy / umag, uz / umag
+        vx = ay * uz - az * uy
+        vy = az * ux - ax * uz
+        vz = ax * uy - ay * ux
+
+        z_projs = []
+        angles = []
+        for vx_pt, vy_pt, vz_pt in verts:
+            dx = vx_pt - origin_cm[0]
+            dy = vy_pt - origin_cm[1]
+            dz = vz_pt - origin_cm[2]
+            z_proj = dx * ax + dy * ay + dz * az
+            z_projs.append(z_proj)
+
+            pu = dx * ux + dy * uy + dz * uz
+            pv = dx * vx + dy * vy + dz * vz
+            ang = math.atan2(pv, pu)
+            angles.append(ang)
+
+        min_z = min(z_projs)
+        max_z = max(z_projs)
+        width_cm = max(max_z - min_z, 0.1)
+
+        mid_z = (min_z + max_z) * 0.5
+        origin_cm = (
+            origin_cm[0] + mid_z * ax,
+            origin_cm[1] + mid_z * ay,
+            origin_cm[2] + mid_z * az
+        )
+
+        angles = sorted(angles)
+        gaps = []
+        n_ang = len(angles)
+        for i in range(n_ang):
+            next_i = (i + 1) % n_ang
+            diff = (angles[next_i] - angles[i]) % (2 * math.pi)
+            gaps.append((diff, angles[next_i], angles[i]))
+        max_gap, start_ang, end_ang = max(gaps, key=lambda x: x[0])
+        sweep_rad = (2 * math.pi) - max_gap
+        start_angle_deg = math.degrees(start_ang)
+        sweep_angle_deg = math.degrees(sweep_rad)
+
+        # Physical plausibility check for arc ramps:
+        # 1. Ramp throat/channel width must be at least 1.5 cm (~0.6") to avoid misclassifying thin plate edges.
+        if width_cm < 1.5:
+            return None
+        # 2. Sweep angle must be at least 10.0 degrees to constitute a functional curved ramp/guide.
+        if sweep_angle_deg < 10.0:
+            return None
+
+        return {
+            "origin_cm": origin_cm,
+            "axis": axis,
+            "radius_cm": radius_cm,
+            "sweep_angle_deg": sweep_angle_deg,
+            "start_angle_deg": start_angle_deg,
+            "width_cm": width_cm,
+            "thickness_cm": thickness_cm,
+        }
+    except Exception:
+        return None
+
+
 def _process_body_entry(
     body: Any,
     occ_name: str,
@@ -1384,10 +1665,18 @@ def _process_body_entry(
         mat_name = "aluminum_6061"
 
     if is_proxy:
+        arc_p = None
+        if "ARC" in upper or "RAMP" in upper or "HOOD" in upper:
+            arc_p = _detect_arc_ramp_geometry(body)
+
+        obb_p = None
+        if not arc_p:
+            obb_p = _detect_obb_geometry(body)
+
         eb = ExtractedBody(
             name=b_name, occ_name=occ_name, proxy_type="collider" if is_col else "zone",
             material_name=mat_name, bbox_min_cm=bbox_min, bbox_max_cm=bbox_max,
-            was_visible=is_visible, fusion_body=body,
+            was_visible=is_visible, fusion_body=body, arc_props=arc_p, obb_props=obb_p
         )
         if is_visible:
             # Visible proxies carry real (default-material) mass inside Fusion's whole-design total.
@@ -1408,9 +1697,10 @@ def _process_body_entry(
     if mass <= 1e-6:
         collector.warn("W301", f"Body '{b_name}' in '{occ_name}' has zero or negligible mass ({mass:.6f} kg).", target=b_name)
 
+    obb_p = _detect_obb_geometry(body)
     structural_bodies.append(ExtractedBody(
         name=b_name, occ_name=occ_name, proxy_type="structural",
         mass_kg=mass, com_cm=com, inertia_origin_kgcm2=inertia_origin, principal_kgcm2=principal,
         material_name=mat_name, bbox_min_cm=bbox_min, bbox_max_cm=bbox_max,
-        was_visible=True, fusion_body=body,
+        was_visible=True, fusion_body=body, obb_props=obb_p
     ))

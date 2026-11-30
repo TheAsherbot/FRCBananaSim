@@ -52,7 +52,6 @@ namespace FRCBananaSim::Interaction::Components
 
         // Robot Binding (valid only while Intaking, Stored, or Engaged)
         Core::ECS::Core::Entity capturingRobot = Core::ECS::Core::invalidEntity;
-        Core::ECS::Core::Entity boundContactZone = Core::ECS::Core::invalidEntity;
 
         // Kinematics & Recoil
         glm::vec3 linearVelocity = { 0.0f, 0.0f, 0.0f };

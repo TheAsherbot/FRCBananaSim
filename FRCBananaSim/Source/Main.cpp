@@ -19,6 +19,7 @@
 #include "Actuation/BatteryModel.h"
 #include "Actuation/Components/BatteryComponent.h"
 #include "Robot/RobotAssembler.h"
+#include "Robot/LinkFrame.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
 #include "Robot/Drivetrain/Components/SwerveModuleComponent.h"
@@ -35,11 +36,8 @@
 #include "Robot/Sensors/Components/LimitSwitchComponent.h"
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
-#include "Robot/Sensors/Components/ContactZoneComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
-#include "Interaction/Systems/RobotGamePieceSystem.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
-#include "Interaction/ShooterSqueezeModel.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Systems/RenderSystem.h"
@@ -49,7 +47,6 @@
 #include "Telemetry/TelemeteryViewer/ProfilerWindow.h"
 #include "Telemetry/DrivetrainLogger.h"
 #include "Bridge/HALSimWebSocketServer.h"
-#include "Game/BananaGame.h"
 #include "Control/SimControlBoundary.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
@@ -126,7 +123,7 @@ static void DrawOrientedBox(const glm::vec3& center, const glm::quat& orientatio
  * @brief Renders wireframe colliders, contact patches, contact volumes, optical lasers, and trajectory trails.
  */
 static void RenderSceneDebugDraw(Scene& scene, bool showColliders, bool showWheelContacts,
-    bool showContactZones, bool showBeamBreakLasers, bool showTrajectoryTrails, bool alwaysOnTop,
+    bool showBeamBreakLasers, bool showTrajectoryTrails, bool alwaysOnTop,
     const FRCBananaSim::Robot::AssembledRobot& robot,
     const std::unordered_map<Entity, std::vector<glm::vec3>>& trajectoryHistory)
 {
@@ -160,27 +157,9 @@ static void RenderSceneDebugDraw(Scene& scene, bool showColliders, bool showWhee
                 break;
             case ColliderShape::Cylinder:
             case ColliderShape::Capsule:
-                FRCBananaSim::Utils::DebugDraw::Cylinder(center, col->radius, col->halfHeight, color, 16, depthTest);
+                FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, col->radius, col->halfHeight, color, 16, depthTest);
                 break;
             }
-        }
-    }
-
-    if (showContactZones)
-    {
-        auto czEntities = scene.Query<ContactZoneComponent, TransformComponent>();
-        for (Entity e : czEntities)
-        {
-            auto* cz = scene.GetComponent<ContactZoneComponent>(e);
-            auto* t = scene.GetComponent<TransformComponent>(e);
-            if (!cz || !t) continue;
-
-            // Green intake volume / Gold shooter volume (Block 6 Day 7 Specification)
-            glm::vec3 color = (cz->role == "intake")
-                ? glm::vec3(0.1f, 0.95f, 0.3f)   // Emerald Green intake volume
-                : glm::vec3(1.0f, 0.82f, 0.1f);  // Gold / Amber shooter volume
-
-            DrawOrientedBox(t->position, t->rotation, cz->dimensions * 0.5f, color, false);
         }
     }
 
@@ -190,21 +169,30 @@ static void RenderSceneDebugDraw(Scene& scene, bool showColliders, bool showWhee
         for (Entity e : bbEntities)
         {
             auto* bb = scene.GetComponent<BeamBreakComponent>(e);
-            if (!bb || bb->sensorEntity == invalidEntity) continue;
+            if (!bb) continue;
 
-            auto* cz = scene.GetComponent<ContactZoneComponent>(bb->sensorEntity);
-            auto* t = scene.GetComponent<TransformComponent>(bb->sensorEntity);
-            if (!cz || !t) continue;
+            glm::vec3 linkPos(0.0f);
+            glm::quat linkRot(1.0f, 0.0f, 0.0f, 0.0f);
+            if (bb->parentLink != invalidEntity)
+            {
+                auto* wt = scene.GetComponent<WorldTransformComponent>(bb->parentLink);
+                auto* t = scene.GetComponent<TransformComponent>(bb->parentLink);
+                if (wt)
+                {
+                    linkPos = wt->worldPosition;
+                    linkRot = wt->worldRotation;
+                }
+                else if (t)
+                {
+                    linkPos = t->position;
+                    linkRot = t->rotation;
+                }
+            }
 
-            glm::vec3 halfDim = cz->dimensions * 0.5f;
-            glm::vec3 lateralAxis = (glm::length(cz->tangentAxis) > 1e-4f)
-                ? glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), glm::normalize(cz->tangentAxis))
-                : glm::vec3(1.0f, 0.0f, 0.0f);
-            if (glm::length(lateralAxis) < 1e-4f) lateralAxis = glm::vec3(1.0f, 0.0f, 0.0f);
-            lateralAxis = glm::normalize(lateralAxis);
+            glm::vec3 p0 = linkPos + (linkRot * bb->emitterLocalPosM);
+            glm::vec3 p1 = linkPos + (linkRot * bb->receiverLocalPosM);
 
-            glm::vec3 p0 = t->position + (t->rotation * (-lateralAxis * halfDim.x));
-            glm::vec3 p1 = t->position + (t->rotation * (lateralAxis * halfDim.x));
+            if (glm::distance(p0, p1) < 1e-4f) continue;
 
             bool isTripped = bb->isBroken || bb->dioState;
             glm::vec3 laserColor = isTripped
@@ -271,119 +259,8 @@ static void RenderSceneDebugDraw(Scene& scene, bool showColliders, bool showWhee
     }
 }
 
-
-static int RunStandaloneGame()
-{
-    // Initialize Telemetry Subsystem
-    FRCBananaSim::Telemetry::TelemetryManager::Get().Initialize();
-    FRCBananaSim::Telemetry::TelemetryManager::Get().SetMode(FRCBananaSim::Telemetry::TelemetryMode::Minimal);
-
-    // 1. Initialize Hardware Renderer (1600x900 OpenGL 3.3 Core)
-    FRCBananaSim::Renderer::Renderer renderer(1600, 900, "FRC Banana Simulator — Robot Comp 2 Shootout");
-    if (!renderer.IsValid())
-    {
-        SIM_LOG_FATAL("Failed to initialize OpenGL renderer window");
-#ifdef _WIN32
-        MessageBoxW(nullptr,
-            L"Failed to initialize OpenGL 3.3 Core Profile renderer window.\n\n"
-            L"Please verify that your graphics drivers are installed and support OpenGL 3.3+.",
-            L"FRC Banana Simulator - Error",
-            MB_OK | MB_ICONERROR);
-#endif
-        FRCBananaSim::Telemetry::TelemetryManager::Get().Shutdown();
-        return -1;
-    }
-
-    // 2. Initialize Jolt Physics Subsystem
-    FRCBananaSim::Physics::JoltContext joltContext;
-    if (!joltContext.Initialize())
-    {
-        SIM_LOG_FATAL("Failed to initialize Jolt Physics Context");
-#ifdef _WIN32
-        MessageBoxW(nullptr,
-            L"Failed to initialize physics engine (Jolt Physics).",
-            L"FRC Banana Simulator - Error",
-            MB_OK | MB_ICONERROR);
-#endif
-        FRCBananaSim::Telemetry::TelemetryManager::Get().Shutdown();
-        return -1;
-    }
-
-    {
-        // 3. ECS Scene & Core Presentation Systems
-        Scene scene;
-        scene.SetFixedDeltaTime(FRCBananaSim::Physics::PhysicsConfig::fixedDeltaTime);
-
-        scene.AddSystem(std::make_unique<FRCBananaSim::Core::ECS::Systems::TransformPropagationSystem>(scene));
-        scene.AddSystem(std::make_unique<FRCBananaSim::Renderer::Systems::RenderSystem>(scene, renderer));
-
-        // 4. Scoped Game Execution
-        {
-            FRCBananaSim::Game::BananaGame game(scene, joltContext, renderer);
-            if (!game.Initialize())
-            {
-                SIM_LOG_FATAL("Failed to initialize BananaGame with Robot Comp 2");
-#ifdef _WIN32
-                MessageBoxW(nullptr,
-                    L"Failed to initialize BananaGame with Robot Comp 2.",
-                    L"FRC Banana Simulator - Error",
-                    MB_OK | MB_ICONERROR);
-#endif
-                joltContext.Shutdown();
-                FRCBananaSim::Telemetry::TelemetryManager::Get().Shutdown();
-                return -1;
-            }
-
-            FRCBananaSim::Core::Engine engine(200.0, 0.0);
-
-            engine.SetFixedUpdateCallback([&](double dt)
-                {
-                    game.FixedUpdate(dt);
-                });
-
-            engine.SetUpdateCallback([&](double dt)
-                {
-                    if (renderer.ShouldClose() || game.ShouldExit())
-                    {
-                        engine.RequestExit();
-                        return;
-                    }
-
-                    renderer.BeginFrame();
-                    game.Update(dt);
-                });
-
-            engine.SetRenderCallback([&](double alpha)
-                {
-                    game.Render3D();
-                    game.RenderUI();
-
-                    renderer.EndFrame();
-                });
-
-            engine.Run();
-        } // game is destroyed here cleanly, removing all its physics bodies
-
-        scene.Clear();
-    } // scene is destroyed here cleanly before joltContext.Shutdown()
-
-    // 5. Clean teardown in reverse initialization order
-    joltContext.Shutdown();
-    FRCBananaSim::Telemetry::TelemetryManager::Get().Shutdown();
-
-    SIM_LOG_INFO("[FRCBananaSim] Standalone game exited cleanly.");
-    return 0;
-}
-
 int main(int argc, char* argv[])
 {
-    // Boot directly into Robot Comp 2 Shootout Game unless --test-station flag is passed
-    bool runTestStation = (argc > 1 && std::string(argv[1]) == "--test-station");
-    if (!runTestStation)
-    {
-        return RunStandaloneGame();
-    }
-
     // 1. Initialize Telemetry & Profiler Subsystems
     FRCBananaSim::Telemetry::TelemetryManager::Get().Initialize();
     FRCBananaSim::Telemetry::TelemetryManager::Get().SetMode(FRCBananaSim::Telemetry::TelemetryMode::Minimal);
@@ -393,7 +270,7 @@ int main(int argc, char* argv[])
     FRCBananaSim::Telemetry::DrivetrainLogger drivetrainLogger(120000); // 10 min at 200 Hz
 
     // 2. Initialize Hardware Renderer (1600x900 OpenGL 3.3 Core)
-    FRCBananaSim::Renderer::Renderer renderer(1600, 900, "FRC Banana Simulator — Robot Comp 2 Shootout");
+    FRCBananaSim::Renderer::Renderer renderer(1600, 900, "FRC Banana Simulator — 2026 Reference Robot Test Station");
     if (!renderer.IsValid())
     {
         SIM_LOG_FATAL("Failed to initialize OpenGL renderer window");
@@ -598,6 +475,7 @@ int main(int argc, char* argv[])
     // 8. Visual Mesh & Scale Attachment for All Robot Links
     // -------------------------------------------------------------------------
 
+
     auto attachVisualMesh = [&](Entity linkEntity, PrimitiveShape shape, const glm::vec3& color,
         const glm::vec3& fallbackScale = glm::vec3(0.04f),
         const glm::vec3& fallbackOffset = glm::vec3(0.0f),
@@ -638,6 +516,7 @@ int main(int argc, char* argv[])
             TransformComponent visualT;
             visualT.position = visualOffset;
             visualT.rotation = visualRot;
+
             visualT.scale = visualScale;
             scene.AddComponent(visualEntity, visualT);
 
@@ -650,6 +529,7 @@ int main(int argc, char* argv[])
             HierarchyComponent visualH;
             visualH.parent = linkEntity;
             scene.AddComponent(visualEntity, visualH);
+
 
             auto* linkH = scene.GetComponent<HierarchyComponent>(linkEntity);
             if (linkH)
@@ -677,6 +557,7 @@ int main(int argc, char* argv[])
     if (s1It != robot.linkEntities.end())
     {
         attachVisualMesh(s1It->second, PrimitiveShape::Cube, glm::vec3(0.78f, 0.82f, 0.86f)); // Brushed Aluminum Silver
+
     }
 
     auto carrIt = robot.linkEntities.find("elevator_carriage");
@@ -712,6 +593,7 @@ int main(int argc, char* argv[])
             glm::vec3(0.06f, 0.04f, 0.24f), glm::vec3(0.0f, 0.0f, 0.12f));
     }
 
+
     auto ffolIt = robot.linkEntities.find("intake_follower_link");
     if (ffolIt != robot.linkEntities.end())
     {
@@ -726,6 +608,7 @@ int main(int argc, char* argv[])
         attachVisualMesh(fwIt->second, PrimitiveShape::CylinderX, glm::vec3(0.95f, 0.88f, 0.18f),
             glm::vec3(0.10f, 0.12f, 0.12f)); // High-RPM Yellow Flywheel
     }
+
 
     // -------------------------------------------------------------------------
     // 9. Interactive State, Control Demands & Camera Configuration
@@ -779,7 +662,6 @@ int main(int argc, char* argv[])
     // Visual Debug Options
     bool showColliders = true;
     bool showWheelContacts = true;
-    bool showContactZones = true;
     bool showBeamBreakLasers = true;
     bool showTrajectoryTrails = true;
     bool debugDrawAlwaysOnTop = false;
@@ -808,49 +690,37 @@ int main(int argc, char* argv[])
         piece.spec.restitutionE = 0.25;
         piece.spec.surfaceFriction = 0.68;
 
+
         auto* chassisT = scene.GetComponent<TransformComponent>(robot.chassisEntity);
         glm::vec3 cPos = chassisT ? chassisT->position : glm::vec3(0.0f, 0.2f, 0.0f);
         glm::quat cRot = chassisT ? chassisT->rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 
-        if (inShooter)
-        {
-            piece.state = GamePieceState::Engaged;
-            auto czIt = robot.contactZoneEntities.find("shooter_zone");
-            if (czIt != robot.contactZoneEntities.end()) piece.boundContactZone = czIt->second;
-            piece.capturingRobot = robot.chassisEntity;
-            piece.transitProgressM = 0.0;
-            piece.transitVelocityMPerS = 2.0;
+        piece.state = GamePieceState::Free;
+        piece.capturingRobot = invalidEntity;
 
-            TransformComponent tc;
-            tc.position = cPos + (cRot * glm::vec3(0.0f, 0.5f, 0.2f));
-            scene.AddComponent(pieceEntity, tc);
-        }
-        else
-        {
-            piece.state = GamePieceState::Free;
-            piece.capturingRobot = invalidEntity;
+        TransformComponent tc;
+        tc.position = inShooter
+            ? (cPos + (cRot * glm::vec3(0.0f, 0.38f, 0.14f)))
+            : (cPos + (cRot * glm::vec3(0.0f, 0.05f, 0.7f)));
+        scene.AddComponent(pieceEntity, tc);
 
-            TransformComponent tc;
-            tc.position = cPos + (cRot * glm::vec3(0.0f, 0.05f, 0.7f));
-            scene.AddComponent(pieceEntity, tc);
+        RigidBodyComponent rb;
+        rb.mass = static_cast<float>(piece.spec.massKg);
+        rb.motionType = BodyMotionType::Dynamic;
+        rb.friction = 0.70f;
+        rb.restitution = 0.25f;
+        scene.AddComponent(pieceEntity, rb);
 
-            RigidBodyComponent rb;
-            rb.mass = static_cast<float>(piece.spec.massKg);
-            rb.motionType = BodyMotionType::Dynamic;
-            rb.friction = 0.70f;
-            rb.restitution = 0.25f;
-            scene.AddComponent(pieceEntity, rb);
-
-            ColliderComponent col;
-            col.shape = ColliderShape::Sphere;
-            col.radius = static_cast<float>(piece.spec.outerRadiusM);
-            scene.AddComponent(pieceEntity, col);
-        }
+        ColliderComponent col;
+        col.shape = ColliderShape::Sphere;
+        col.radius = static_cast<float>(piece.spec.outerRadiusM);
+        scene.AddComponent(pieceEntity, col);
 
         scene.AddComponent(pieceEntity, piece);
         totalGamePiecesSpawned++;
         return pieceEntity;
     };
+
 
     // Reposition Helper
     auto resetRobot = [&](const glm::vec3& worldPos, const glm::quat& worldRot)
@@ -858,14 +728,9 @@ int main(int argc, char* argv[])
             auto* chassisRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity);
             if (chassisRb && !chassisRb->bodyID.IsInvalid() && joltContext.IsInitialized())
             {
-                glm::vec3 joltTargetPos = worldPos;
-                glm::quat joltTargetRot = worldRot;
-                auto* chassisCol = scene.GetComponent<ColliderComponent>(robot.chassisEntity);
-                if (chassisCol)
-                {
-                    joltTargetPos += worldRot * chassisCol->localOffset;
-                    joltTargetRot = glm::normalize(worldRot * chassisCol->localRotation);
-                }
+                glm::vec3 joltTargetPos;
+                glm::quat joltTargetRot;
+                FRCBananaSim::Robot::LinkFrame::ToBodyPose(scene, robot.chassisEntity, worldPos, worldRot, joltTargetPos, joltTargetRot);
 
                 JPH::BodyInterface& bi = joltContext.GetBodyInterface();
                 bi.SetPositionAndRotation(chassisRb->bodyID,
@@ -881,7 +746,7 @@ int main(int argc, char* argv[])
                 chassisT->position = worldPos;
                 chassisT->rotation = worldRot;
             }
-
+            
             auto* chassisWt = scene.GetComponent<WorldTransformComponent>(robot.chassisEntity);
             if (chassisWt)
             {
@@ -918,6 +783,7 @@ int main(int argc, char* argv[])
     // -------------------------------------------------------------------------
     // 10. Single Fixed-Timestep Simulation Step (200 Hz = 5 ms)
     // -------------------------------------------------------------------------
+
     auto executeSimulationStep = [&](double dt)
         {
             SIM_PROFILE_SCOPE("SimulationStep");
@@ -947,8 +813,10 @@ int main(int argc, char* argv[])
 
                     for (uint32_t i = 0; i < 4; ++i)
                     {
+
                         robotInputs.motorCommands[i].mode = MotorControlMode::Voltage;
                         robotInputs.motorCommands[i].demand = 12.0;
+ 
                         robotInputs.motorCommands[4 + i].mode = MotorControlMode::Voltage;
                         robotInputs.motorCommands[4 + i].demand = 12.0;
                     }
@@ -980,10 +848,13 @@ int main(int argc, char* argv[])
                     double maxModMag = 0.0;
 
                     bool useDirectHeading = (std::abs(cmdVy) < 1e-3 && std::abs(cmdOmega) < 1e-3 && std::abs(manualSteerAngleDeg) > 1e-3f);
-                    if (!useDirectHeading)
-                    {
-                        for (uint32_t i = 0; i < 4; ++i)
-                        {
+                   if (!useDirectHeading)
+ 
+                   {
+                       
+                      for (uint32_t i = 0; i < 4; ++i)
+                      
+                      {
                             modVx[i] = cmdVx - (cmdOmega * modRy[i]);
                             modVy[i] = cmdVy + (cmdOmega * modRx[i]);
                             modMag[i] = std::hypot(modVx[i], modVy[i]);
@@ -991,11 +862,13 @@ int main(int argc, char* argv[])
                         }
                     }
 
+
                     double desaturateScale = (maxModMag > 12.0) ? (12.0 / maxModMag) : 1.0;
 
                     for (uint32_t i = 0; i < 4; ++i)
                     {
-                        double targetAngle = static_cast<double>(glm::radians(manualSteerAngleDeg));
+ 
+                       double targetAngle = static_cast<double>(glm::radians(manualSteerAngleDeg));
                         double driveVolts = cmdVx;
 
                         if (!useDirectHeading)
@@ -1016,6 +889,8 @@ int main(int argc, char* argv[])
                         double curVel = robotOutputs.encoderVelocities[i];
                         double err = targetAngle - curAngle;
 
+                     
+                   
                         while (err > 3.141592653589793) err -= 6.283185307179586;
                         while (err < -3.141592653589793) err += 6.283185307179586;
 
@@ -1444,7 +1319,7 @@ int main(int argc, char* argv[])
             }
 
             // A. Immediate-mode Debug Wireframes
-            RenderSceneDebugDraw(scene, showColliders, showWheelContacts, showContactZones,
+            RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
                 showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
                 projectileTrajectoryHistory);
 
@@ -1751,7 +1626,7 @@ int main(int argc, char* argv[])
                         ImGui::Separator();
 
                         // D. High-RPM Shooter Flywheel
-                        ImGui::TextColored(ImVec4(0.95f, 0.88f, 0.2f, 1.0f), "4. SHOOTER FLYWHEEL (Slot 12, Dual Kraken X60, J = 0.0032)");
+                        ImGui::TextColored(ImVec4(0.95f, 0.88f, 0.2f, 1.0f), "4. SHOOTfER FLYWHEEL (Slot 12, Dual Kraken X60, J = 0.0032)");
                         ImGui::SliderFloat("Flywheel Volts (V)", &manualFlywheelVolts, 0.0f, 12.0f, "%.1f V");
                         if (ImGui::Button("Spin 6000 RPM (12V)")) manualFlywheelVolts = 12.0f; ImGui::SameLine();
                         if (ImGui::Button("Coast (0V)")) manualFlywheelVolts = 0.0f;
@@ -1766,7 +1641,6 @@ int main(int argc, char* argv[])
                             ImGui::Text("Motor Current:     %.1f A | Stator Clamp: 80.0 A", fwComp->statorCurrentA);
                             ImGui::Text("Chassis Recoil:    %.2f Nm (Newton's 3rd Law)", fwComp->recoilTorqueNm);
                         }
-
                         ImGui::EndTabItem();
                     }
 
@@ -1796,6 +1670,7 @@ int main(int argc, char* argv[])
                             autoFeedSoakMode = !autoFeedSoakMode;
                         }
 
+
                         ImGui::Spacing();
                         ImGui::Separator();
 
@@ -1812,10 +1687,11 @@ int main(int argc, char* argv[])
                         {
                             double rollerV = fwCompShooter->angularVelocityRadPerSec * fwCompShooter->rollerRadiusM;
                             ImGui::Text("Shooter Surface Speed:  %.2f m/s (%.0f RPM)", rollerV, fwCompShooter->angularVelocityRpm);
-                            ImGui::Text("Flywheel Load Torque:   %.2f Nm", fwCompShooter->externalLoadTorqueNm);
+                            ImGui::Text("Flywheel Load Tforque:   %.2f Nm", fwCompShooter->externalLoadTorqueNm);                        
                         }
 
                         ImGui::Spacing();
+
                         ImGui::Separator();
 
                         ImGui::TextColored(ImVec4(0.3f, 0.85f, 1.0f, 1.0f), "OPTICAL BEAM-BREAK SENSORS (SimOutputs)");
@@ -1828,14 +1704,12 @@ int main(int argc, char* argv[])
                         ImGui::Separator();
 
                         ImGui::TextColored(ImVec4(0.9f, 0.9f, 0.2f, 1.0f), "OVERLAYS & DIAGNOSTICS");
-                        ImGui::Checkbox("Draw Contact Zones (Green Intake / Gold Shooter)", &showContactZones);
                         ImGui::Checkbox("Draw Optical Beam-Break Lasers", &showBeamBreakLasers);
                         ImGui::Checkbox("Draw Projectile Trajectory Trails", &showTrajectoryTrails);
                         if (ImGui::Button("Clear Trajectory Trails"))
                         {
                             projectileTrajectoryHistory.clear();
                         }
-
                         ImGui::EndTabItem();
                     }
 
@@ -1850,12 +1724,13 @@ int main(int argc, char* argv[])
                         ImGui::Text("Angular Velocity: (%.2f, %.2f, %.2f) rad/s",
                             robotOutputs.gyroAngularVelocityRadPerSec.x, robotOutputs.gyroAngularVelocityRadPerSec.y, robotOutputs.gyroAngularVelocityRadPerSec.z);
                         ImGui::Text("Specific Force:   (%.2f, %.2f, %.2f) m/s^2",
+
                             robotOutputs.accelSpecificForceMetersPerSec2.x, robotOutputs.accelSpecificForceMetersPerSec2.y, robotOutputs.accelSpecificForceMetersPerSec2.z);
 
                         ImGui::Spacing();
                         ImGui::Separator();
 
-                        ImGui::TextColored(ImVec4(0.3f, 0.85f, 1.0f, 1.0f), "DIGITAL I/O & SENSORS (SimOutputs::digitalInputs)");
+                        ImGui::TextColored(ImVec4(0.3f, 0.85f, 1.0f, 1.0f), "DIGITAL I/O & SENORS (SimOutputs::digitalInputs)");
                         bool dio0 = (robotOutputs.digitalInputs & (1 << 0)) != 0; // Elevator Lower Limit
                         bool dio1 = (robotOutputs.digitalInputs & (1 << 1)) != 0; // Elevator Upper Limit
                         bool dio2 = (robotOutputs.digitalInputs & (1 << 2)) != 0; // Optical Beam Break
@@ -1886,6 +1761,7 @@ int main(int argc, char* argv[])
                         {
                             ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.3f, 1.0f),
                                 "● CONNECTED (Packets In: %llu | Out: %llu)", stats.packetsReceived, stats.packetsSent);
+
                         }
                         else
                         {
@@ -1895,6 +1771,7 @@ int main(int argc, char* argv[])
 
                         bool dsEn = wsServer.IsDriverStationEnabled();
                         if (ImGui::Checkbox("DS Enabled", &dsEn)) wsServer.SetDriverStation(dsEn, wsServer.IsAutonomous());
+                        
                         ImGui::SameLine();
                         bool dsAuto = wsServer.IsAutonomous();
                         if (ImGui::Checkbox("Auto Mode", &dsAuto)) wsServer.SetDriverStation(wsServer.IsDriverStationEnabled(), dsAuto);
@@ -1938,8 +1815,7 @@ int main(int argc, char* argv[])
                         ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.85f, 1.0f), "COLLIDER & CONTACT DEBUG DRAW");
                         ImGui::Checkbox("Draw All Colliders (Wireframe OBBs)", &showColliders);
                         ImGui::Checkbox("Draw Wheel Contact Patches & Load Spikes", &showWheelContacts);
-                        ImGui::Checkbox("Draw Mechanism Contact Zones (Intake/Shooter)", &showContactZones);
-                        ImGui::Checkbox("Draw Optical Beam-Break Lasers", &showBeamBreakLasers);
+                        ImGui::Checkbox("Draw Optical Beam-Break Lsers", &showBeamBreakLasers);
                         ImGui::Checkbox("Draw Game Piece Trajectory Trails", &showTrajectoryTrails);
                         ImGui::Checkbox("Always On Top (No Depth Occlusion)", &debugDrawAlwaysOnTop);
 
@@ -1957,7 +1833,7 @@ int main(int argc, char* argv[])
 
                         ImGui::BulletText("Orbit Mode: Hold RMB and drag mouse to swing camera around robot.");
                         ImGui::BulletText("Scroll Wheel: Zoom in and out.");
-                        ImGui::BulletText("Free-Fly: Hold RMB and use WASD to fly camera freely.");
+                        ImGui::BulletText("Free-Fly: Hold RMB and use WASD tofly camera freely.");
                         ImGui::BulletText("F3: Toggle Flame Graph Profiler.");
                         ImGui::BulletText("0..9: Change simulation speed multiplier.");
 
@@ -1973,8 +1849,9 @@ int main(int argc, char* argv[])
             renderer.EndFrame();
         });
 
+
     engine.SetPostRenderCallback([&]()
-        {
+       {
             if (FRCBananaSim::Telemetry::TelemetryManager::Get().GetMode() == FRCBananaSim::Telemetry::TelemetryMode::Full
                 && profilerWindow.IsOpen())
             {
@@ -1992,6 +1869,7 @@ int main(int argc, char* argv[])
         profilerWindow.Close(renderer.GetWindow());
     }
 
+    FRCBananaSim::Robot::RobotAssembler::TeardownRobot(robot);
     scene.Clear();
 
     joltContext.Shutdown();

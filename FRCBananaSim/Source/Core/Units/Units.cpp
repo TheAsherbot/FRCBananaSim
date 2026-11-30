@@ -7,8 +7,12 @@
 #include "Utils/Log.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <numbers>
+#include <sstream>
+#include <string>
+#include <vector>
 
 namespace FRCBananaSim::Core::Units
 {
@@ -25,6 +29,750 @@ namespace FRCBananaSim::Core::Units
                 });
             return result;
         }
+
+        enum class Dimension
+        {
+            Dimensionless,
+            Length,
+            Mass,
+            Angle,
+            Time,
+            LinearVelocity,
+            AngularVelocity,
+            Torque,
+            Force,
+            ElectricalVoltage,
+            ElectricalCurrent
+        };
+
+        const char* DimensionToString(Dimension d)
+        {
+            switch (d)
+            {
+            case Dimension::Dimensionless: return "Dimensionless";
+            case Dimension::Length: return "Length";
+            case Dimension::Mass: return "Mass";
+            case Dimension::Angle: return "Angle";
+            case Dimension::Time: return "Time";
+            case Dimension::LinearVelocity: return "Linear Velocity";
+            case Dimension::AngularVelocity: return "Angular Velocity";
+            case Dimension::Torque: return "Torque";
+            case Dimension::Force: return "Force";
+            case Dimension::ElectricalVoltage: return "Voltage";
+            case Dimension::ElectricalCurrent: return "Current";
+            }
+            return "Unknown";
+        }
+
+        bool ResolveUnitName(const std::string& rawUnit, Dimension& outDim, double& outFactorToSI)
+        {
+            std::string u = ToLower(rawUnit);
+
+            size_t first = u.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                outDim = Dimension::Dimensionless;
+                outFactorToSI = 1.0;
+                return true;
+            }
+            size_t last = u.find_last_not_of(" \t\r\n");
+            u = u.substr(first, last - first + 1);
+
+            if (u.empty() || u == "none" || u == "scalar" || u == "ratio" || u == "count" ||
+                u == "s/60" || u == "s/60deg" || u == "sec/60")
+            {
+                outDim = Dimension::Dimensionless;
+                outFactorToSI = 1.0;
+                return true;
+            }
+
+            // Length (SI: meters)
+            if (u == "m" || u == "meter" || u == "meters")
+            { outDim = Dimension::Length; outFactorToSI = 1.0; return true; }
+            if (u == "cm" || u == "centimeter" || u == "centimeters")
+            { outDim = Dimension::Length; outFactorToSI = 0.01; return true; }
+            if (u == "mm" || u == "millimeter" || u == "millimeters")
+            { outDim = Dimension::Length; outFactorToSI = 0.001; return true; }
+            if (u == "in" || u == "inch" || u == "inches" || u == "\"")
+            { outDim = Dimension::Length; outFactorToSI = 0.0254; return true; }
+            if (u == "ft" || u == "foot" || u == "feet" || u == "'")
+            { outDim = Dimension::Length; outFactorToSI = 0.3048; return true; }
+            if (u == "yd" || u == "yard" || u == "yards")
+            { outDim = Dimension::Length; outFactorToSI = 0.9144; return true; }
+
+            // Angle (SI: radians)
+            if (u == "rad" || u == "radian" || u == "radians")
+            { outDim = Dimension::Angle; outFactorToSI = 1.0; return true; }
+            if (u == "deg" || u == "degree" || u == "degrees" || u == "°" || u == "\xc2\xb0" || u == "\xb0")
+            { outDim = Dimension::Angle; outFactorToSI = pi / 180.0; return true; }
+            if (u == "rot" || u == "rev" || u == "rotation" || u == "rotations" || u == "revolution" || u == "revolutions" || u == "turn" || u == "turns")
+            { outDim = Dimension::Angle; outFactorToSI = 2.0 * pi; return true; }
+
+            // Mass (SI: kilograms)
+            if (u == "kg" || u == "kilogram" || u == "kilograms")
+            { outDim = Dimension::Mass; outFactorToSI = 1.0; return true; }
+            if (u == "g" || u == "gram" || u == "grams")
+            { outDim = Dimension::Mass; outFactorToSI = 0.001; return true; }
+            if (u == "lb" || u == "lbs" || u == "pound" || u == "pounds" || u == "#")
+            { outDim = Dimension::Mass; outFactorToSI = 0.45359237; return true; }
+            if (u == "oz" || u == "ounce" || u == "ounces")
+            { outDim = Dimension::Mass; outFactorToSI = 0.028349523125; return true; }
+
+            // Time (SI: seconds)
+            if (u == "s" || u == "sec" || u == "second" || u == "seconds")
+            { outDim = Dimension::Time; outFactorToSI = 1.0; return true; }
+            if (u == "ms" || u == "msec" || u == "millisecond" || u == "milliseconds")
+            { outDim = Dimension::Time; outFactorToSI = 0.001; return true; }
+            if (u == "min" || u == "minute" || u == "minutes")
+            { outDim = Dimension::Time; outFactorToSI = 60.0; return true; }
+
+            // Linear Velocity (SI: m/s)
+            if (u == "m/s" || u == "mps")
+            { outDim = Dimension::LinearVelocity; outFactorToSI = 1.0; return true; }
+            if (u == "ft/s" || u == "fps")
+            { outDim = Dimension::LinearVelocity; outFactorToSI = 0.3048; return true; }
+            if (u == "in/s" || u == "ips")
+            { outDim = Dimension::LinearVelocity; outFactorToSI = 0.0254; return true; }
+            if (u == "mph")
+            { outDim = Dimension::LinearVelocity; outFactorToSI = 0.44704; return true; }
+
+            // Angular Velocity (SI: rad/s)
+            if (u == "rad/s" || u == "radps")
+            { outDim = Dimension::AngularVelocity; outFactorToSI = 1.0; return true; }
+            if (u == "deg/s" || u == "degps")
+            { outDim = Dimension::AngularVelocity; outFactorToSI = pi / 180.0; return true; }
+            if (u == "rpm")
+            { outDim = Dimension::AngularVelocity; outFactorToSI = 2.0 * pi / 60.0; return true; }
+
+            // Force (SI: Newtons)
+            if (u == "n" || u == "newton" || u == "newtons")
+            { outDim = Dimension::Force; outFactorToSI = 1.0; return true; }
+            if (u == "lbf" || u == "pound-force" || u == "pounds-force")
+            { outDim = Dimension::Force; outFactorToSI = 4.4482216152605; return true; }
+
+            // Torque (SI: N*m)
+            if (u == "n*m" || u == "nm" || u == "n-m" || u == "newton-meter" || u == "newton_meter" || u == "newton-meters")
+            { outDim = Dimension::Torque; outFactorToSI = 1.0; return true; }
+            if (u == "ft*lb" || u == "ft*lbs" || u == "ft*lbf" || u == "ft-lb" || u == "ft-lbs" || u == "ft_lb" || u == "foot-pound" || u == "foot-pounds")
+            { outDim = Dimension::Torque; outFactorToSI = 1.3558179483314; return true; }
+            if (u == "in*lb" || u == "in*lbs" || u == "in-lb" || u == "in-lbs" || u == "in_lb" || u == "inch-pound" || u == "inch-pounds")
+            { outDim = Dimension::Torque; outFactorToSI = 0.112984829; return true; }
+            if (u == "kg*cm" || u == "kgcm" || u == "kg-cm" || u == "kg_cm")
+            { outDim = Dimension::Torque; outFactorToSI = 0.0980665; return true; }
+
+            // Electrical (SI: Volts, Amperes, Ohms, Watts)
+            if (u == "v" || u == "volt" || u == "volts")
+            { outDim = Dimension::ElectricalVoltage; outFactorToSI = 1.0; return true; }
+            if (u == "mv" || u == "millivolt" || u == "millivolts")
+            { outDim = Dimension::ElectricalVoltage; outFactorToSI = 0.001; return true; }
+            if (u == "a" || u == "amp" || u == "amps" || u == "ampere" || u == "amperes")
+            { outDim = Dimension::ElectricalCurrent; outFactorToSI = 1.0; return true; }
+            if (u == "ma" || u == "milliamp" || u == "milliamps" || u == "milliampere")
+            { outDim = Dimension::ElectricalCurrent; outFactorToSI = 0.001; return true; }
+            if (u == "ohm" || u == "ohms")
+            { outDim = Dimension::Dimensionless; outFactorToSI = 1.0; return true; }
+            if (u == "w" || u == "watt" || u == "watts")
+            { outDim = Dimension::Dimensionless; outFactorToSI = 1.0; return true; }
+
+            return false;
+        }
+
+        struct Quantity
+        {
+            double value = 0.0;
+            Dimension dim = Dimension::Dimensionless;
+        };
+
+        enum class TokenType
+        {
+            Number,
+            Identifier,
+            Plus,
+            Minus,
+            Star,
+            Slash,
+            LParen,
+            RParen,
+            EndOfInput
+        };
+
+        struct Token
+        {
+            TokenType type = TokenType::EndOfInput;
+            double numberValue = 0.0;
+            std::string stringValue;
+        };
+
+        static const char* kCompoundUnits[] = {
+            "s/60deg", "s/60", "sec/60",
+            "rad/s", "deg/s", "m/s", "ft/s", "in/s",
+            "radps", "degps", "mps", "fps", "ips",
+            "n*m", "n-m",
+            "ft*lb", "ft*lbs", "ft-lb", "ft-lbs", "ft_lb",
+            "in*lb", "in*lbs", "in-lb", "in-lbs", "in_lb",
+            "kg*cm", "kg-cm", "kgcm", "kg_cm"
+        };
+
+        bool Tokenize(const std::string& input, std::vector<Token>& outTokens, std::string& outError)
+        {
+            outTokens.clear();
+            size_t pos = 0;
+            size_t len = input.size();
+
+            while (pos < len)
+            {
+                char c = input[pos];
+
+                // Skip whitespace
+                if (std::isspace(static_cast<unsigned char>(c)))
+                {
+                    pos++;
+                    continue;
+                }
+
+                // Parentheses and single-char operators
+                if (c == '(')
+                {
+                    outTokens.push_back({ TokenType::LParen, 0.0, "(" });
+                    pos++;
+                    continue;
+                }
+                if (c == ')')
+                {
+                    outTokens.push_back({ TokenType::RParen, 0.0, ")" });
+                    pos++;
+                    continue;
+                }
+                if (c == '+')
+                {
+                    outTokens.push_back({ TokenType::Plus, 0.0, "+" });
+                    pos++;
+                    continue;
+                }
+                if (c == '*')
+                {
+                    outTokens.push_back({ TokenType::Star, 0.0, "*" });
+                    pos++;
+                    continue;
+                }
+
+                // Check for quotes / symbols mapped to units
+                if (c == '"')
+                {
+                    outTokens.push_back({ TokenType::Identifier, 0.0, "in" });
+                    pos++;
+                    continue;
+                }
+                if (c == '\'')
+                {
+                    outTokens.push_back({ TokenType::Identifier, 0.0, "ft" });
+                    pos++;
+                    continue;
+                }
+                if (c == '#')
+                {
+                    outTokens.push_back({ TokenType::Identifier, 0.0, "lb" });
+                    pos++;
+                    continue;
+                }
+
+                // Degree symbol (UTF-8 0xC2 0xB0 or extended ASCII 0xB0)
+                if (static_cast<unsigned char>(c) == 0xC2 && pos + 1 < len && static_cast<unsigned char>(input[pos + 1]) == 0xB0)
+                {
+                    outTokens.push_back({ TokenType::Identifier, 0.0, "deg" });
+                    pos += 2;
+                    continue;
+                }
+                if (static_cast<unsigned char>(c) == 0xB0)
+                {
+                    outTokens.push_back({ TokenType::Identifier, 0.0, "deg" });
+                    pos++;
+                    continue;
+                }
+
+                // Check compound units before general slash, minus, or letters
+                bool matchedCompound = false;
+                for (const char* compound : kCompoundUnits)
+                {
+                    size_t cLen = std::strlen(compound);
+                    if (pos + cLen <= len)
+                    {
+                        std::string sub = input.substr(pos, cLen);
+                        std::transform(sub.begin(), sub.end(), sub.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                        if (sub == compound)
+                        {
+                            // Ensure word boundary: next char cannot be alphanumeric
+                            if (pos + cLen == len || (!std::isalnum(static_cast<unsigned char>(input[pos + cLen])) && input[pos + cLen] != '_'))
+                            {
+                                outTokens.push_back({ TokenType::Identifier, 0.0, sub });
+                                pos += cLen;
+                                matchedCompound = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (matchedCompound)
+                {
+                    continue;
+                }
+
+                // Minus operator
+                if (c == '-')
+                {
+                    outTokens.push_back({ TokenType::Minus, 0.0, "-" });
+                    pos++;
+                    continue;
+                }
+
+                // Slash operator
+                if (c == '/')
+                {
+                    outTokens.push_back({ TokenType::Slash, 0.0, "/" });
+                    pos++;
+                    continue;
+                }
+
+                // Numbers: digits or leading decimal dot followed by digits
+                bool isDigit = std::isdigit(static_cast<unsigned char>(c)) != 0;
+                bool isDot = (c == '.');
+                if (isDigit || (isDot && pos + 1 < len && std::isdigit(static_cast<unsigned char>(input[pos + 1]))))
+                {
+                    size_t start = pos;
+                    bool hasDot = false;
+                    while (pos < len)
+                    {
+                        char ch = input[pos];
+                        if (std::isdigit(static_cast<unsigned char>(ch)))
+                        {
+                            pos++;
+                        }
+                        else if (ch == '.' && !hasDot)
+                        {
+                            hasDot = true;
+                            pos++;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    // Scientific notation: e.g. 1e-3, 2.5E+4
+                    if (pos < len && (input[pos] == 'e' || input[pos] == 'E'))
+                    {
+                        size_t next = pos + 1;
+                        if (next < len && (input[next] == '+' || input[next] == '-'))
+                        {
+                            next++;
+                        }
+                        if (next < len && std::isdigit(static_cast<unsigned char>(input[next])))
+                        {
+                            pos = next + 1;
+                            while (pos < len && std::isdigit(static_cast<unsigned char>(input[pos])))
+                            {
+                                pos++;
+                            }
+                        }
+                    }
+                    std::string numStr = input.substr(start, pos - start);
+                    double val = 0.0;
+                    try
+                    {
+                        val = std::stod(numStr);
+                    }
+                    catch (...)
+                    {
+                        outError = "Invalid number format: " + numStr;
+                        return false;
+                    }
+                    outTokens.push_back({ TokenType::Number, val, numStr });
+                    continue;
+                }
+
+                // Word / Identifier / Unit Name
+                if (std::isalpha(static_cast<unsigned char>(c)) || c == '\\')
+                {
+                    size_t start = pos;
+                    if (c == '\\') pos++; // e.g. \pi
+                    while (pos < len && (std::isalnum(static_cast<unsigned char>(input[pos])) || input[pos] == '_'))
+                    {
+                        pos++;
+                    }
+                    std::string word = input.substr(start, pos - start);
+                    if (!word.empty() && word[0] == '\\')
+                    {
+                        word = word.substr(1);
+                    }
+                    std::transform(word.begin(), word.end(), word.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                    outTokens.push_back({ TokenType::Identifier, 0.0, word });
+                    continue;
+                }
+
+                outError = std::string("Unexpected character: '") + c + "'";
+                return false;
+            }
+
+            outTokens.push_back({ TokenType::EndOfInput, 0.0, "" });
+            return true;
+        }
+
+        class RecursiveDescentParser
+        {
+        public:
+            RecursiveDescentParser(const std::vector<Token>& tokens, Dimension targetDim, double targetFactorToSI)
+                : m_tokens(tokens), m_targetDim(targetDim), m_targetFactorToSI(targetFactorToSI)
+            {
+            }
+
+            Quantity Parse(std::string& outErrorMessage)
+            {
+                Quantity result = ParseAdditive();
+                if (HasError())
+                {
+                    outErrorMessage = m_errorMessage;
+                    return {};
+                }
+
+                if (Peek().type != TokenType::EndOfInput)
+                {
+                    m_errorMessage = "Syntax error: unexpected extra token '" + Peek().stringValue + "' after expression";
+                    outErrorMessage = m_errorMessage;
+                    return {};
+                }
+
+                return result;
+            }
+
+        private:
+            const std::vector<Token>& m_tokens;
+            Dimension m_targetDim;
+            double m_targetFactorToSI;
+            size_t m_pos = 0;
+            std::string m_errorMessage;
+
+            bool HasError() const { return !m_errorMessage.empty(); }
+
+            void SetError(const std::string& err)
+            {
+                if (m_errorMessage.empty())
+                {
+                    m_errorMessage = err;
+                }
+            }
+
+            const Token& Peek() const
+            {
+                if (m_pos < m_tokens.size())
+                {
+                    return m_tokens[m_pos];
+                }
+                return m_tokens.back();
+            }
+
+            const Token& PeekNext() const
+            {
+                if (m_pos + 1 < m_tokens.size())
+                {
+                    return m_tokens[m_pos + 1];
+                }
+                return m_tokens.back();
+            }
+
+            Token Consume()
+            {
+                Token t = Peek();
+                if (m_pos < m_tokens.size())
+                {
+                    m_pos++;
+                }
+                return t;
+            }
+
+            bool Match(TokenType type)
+            {
+                if (Peek().type == type)
+                {
+                    Consume();
+                    return true;
+                }
+                return false;
+            }
+
+            Quantity ParseAdditive()
+            {
+                Quantity left = ParseMultiplicative();
+                if (HasError()) return {};
+
+                while (Peek().type == TokenType::Plus || Peek().type == TokenType::Minus)
+                {
+                    TokenType op = Consume().type;
+                    Quantity right = ParseMultiplicative();
+                    if (HasError()) return {};
+
+                    // Coerce bare dimensionless numbers to target unit if one side has dimension
+                    if (left.dim == Dimension::Dimensionless && right.dim != Dimension::Dimensionless)
+                    {
+                        if (m_targetDim != Dimension::Dimensionless && m_targetDim == right.dim)
+                        {
+                            left.value = left.value * m_targetFactorToSI;
+                            left.dim = right.dim;
+                        }
+                        else
+                        {
+                            SetError("Cannot " + std::string(op == TokenType::Plus ? "add" : "subtract") +
+                                " Dimensionless and " + DimensionToString(right.dim) +
+                                ": dimension does not match target unit (" + DimensionToString(m_targetDim) + ")");
+                            return {};
+                        }
+                    }
+                    else if (left.dim != Dimension::Dimensionless && right.dim == Dimension::Dimensionless)
+                    {
+                        if (m_targetDim != Dimension::Dimensionless && m_targetDim == left.dim)
+                        {
+                            right.value = right.value * m_targetFactorToSI;
+                            right.dim = left.dim;
+                        }
+                        else
+                        {
+                            SetError("Cannot " + std::string(op == TokenType::Plus ? "add" : "subtract") +
+                                " " + DimensionToString(left.dim) + " and Dimensionless" +
+                                ": dimension does not match target unit (" + DimensionToString(m_targetDim) + ")");
+                            return {};
+                        }
+                    }
+                    else if (left.dim != right.dim)
+                    {
+                        SetError("Cannot " + std::string(op == TokenType::Plus ? "add" : "subtract") +
+                            " " + DimensionToString(left.dim) + " and " + DimensionToString(right.dim) +
+                            ": incompatible physical dimensions");
+                        return {};
+                    }
+
+                    if (op == TokenType::Plus)
+                    {
+                        left.value += right.value;
+                    }
+                    else
+                    {
+                        left.value -= right.value;
+                    }
+                }
+
+                return left;
+            }
+
+            Quantity ParseMultiplicative()
+            {
+                Quantity left = ParseUnary();
+                if (HasError()) return {};
+
+                while (Peek().type == TokenType::Star || Peek().type == TokenType::Slash)
+                {
+                    TokenType op = Consume().type;
+                    Quantity right = ParseUnary();
+                    if (HasError()) return {};
+
+                    if (op == TokenType::Star)
+                    {
+                        if (left.dim == Dimension::Dimensionless)
+                        {
+                            left.value = left.value * right.value;
+                            left.dim = right.dim;
+                        }
+                        else if (right.dim == Dimension::Dimensionless)
+                        {
+                            left.value = left.value * right.value;
+                        }
+                        else
+                        {
+                            SetError("Multiplication of two dimensional quantities (" +
+                                std::string(DimensionToString(left.dim)) + " * " +
+                                std::string(DimensionToString(right.dim)) +
+                                ") is not supported; use a scalar multiplier (e.g. 2 * 3in)");
+                            return {};
+                        }
+                    }
+                    else // Slash
+                    {
+                        if (std::abs(right.value) < 1e-15)
+                        {
+                            SetError("Division by zero");
+                            return {};
+                        }
+                        if (right.dim == Dimension::Dimensionless)
+                        {
+                            left.value = left.value / right.value;
+                        }
+                        else if (left.dim == right.dim)
+                        {
+                            // Dimensions cancel: ratio e.g. 10in / 2in = 5.0
+                            left.value = left.value / right.value;
+                            left.dim = Dimension::Dimensionless;
+                        }
+                        else
+                        {
+                            SetError("Cannot divide " + std::string(DimensionToString(left.dim)) +
+                                " by " + std::string(DimensionToString(right.dim)));
+                            return {};
+                        }
+                    }
+                }
+
+                return left;
+            }
+
+            Quantity ParseUnary()
+            {
+                if (Match(TokenType::Plus))
+                {
+                    return ParseUnary();
+                }
+                if (Match(TokenType::Minus))
+                {
+                    Quantity q = ParseUnary();
+                    q.value = -q.value;
+                    return q;
+                }
+                return ParsePrimary();
+            }
+
+            Quantity ParsePrimary()
+            {
+                if (Match(TokenType::LParen))
+                {
+                    Quantity q = ParseAdditive();
+                    if (HasError()) return {};
+
+                    if (!Match(TokenType::RParen))
+                    {
+                        SetError("Syntax error: missing closing ')'");
+                        return {};
+                    }
+
+                    // Check for optional unit identifier following parenthesized group: e.g. "(12 + 4) in"
+                    if (Peek().type == TokenType::Identifier)
+                    {
+                        std::string id = Peek().stringValue;
+                        Dimension uDim;
+                        double uFactor = 1.0;
+                        if (id != "pi" && ResolveUnitName(id, uDim, uFactor))
+                        {
+                            Consume();
+                            if (q.dim != Dimension::Dimensionless && q.dim != uDim)
+                            {
+                                SetError("Cannot apply unit '" + id + "' to quantity with dimension " + DimensionToString(q.dim));
+                                return {};
+                            }
+                            q.value = q.value * uFactor;
+                            q.dim = uDim;
+                        }
+                    }
+                    return q;
+                }
+
+                if (Peek().type == TokenType::Identifier && Peek().stringValue == "pi")
+                {
+                    Consume();
+                    double val = pi;
+                    Dimension dim = Dimension::Dimensionless;
+
+                    // Check for fraction like pi / 2
+                    if (Peek().type == TokenType::Slash && PeekNext().type == TokenType::Number)
+                    {
+                        Consume(); // Slash
+                        double denom = Consume().numberValue;
+                        if (std::abs(denom) < 1e-15)
+                        {
+                            SetError("Division by zero");
+                            return {};
+                        }
+                        val = val / denom;
+                    }
+
+                    // Check for attached or following unit: e.g. "pi rad", "pi/2 rad", "pi/4 deg"
+                    if (Peek().type == TokenType::Identifier)
+                    {
+                        std::string id = Peek().stringValue;
+                        Dimension uDim;
+                        double uFactor = 1.0;
+                        if (id != "pi" && ResolveUnitName(id, uDim, uFactor))
+                        {
+                            Consume();
+                            val = val * uFactor;
+                            dim = uDim;
+                        }
+                    }
+
+                    return Quantity{ val, dim };
+                }
+
+                if (Peek().type == TokenType::Number)
+                {
+                    double val = Consume().numberValue;
+                    Dimension dim = Dimension::Dimensionless;
+
+                    // Check if next token is a unit directly attached/following, e.g. "24in", "600 mm", "2\""
+                    if (Peek().type == TokenType::Identifier)
+                    {
+                        std::string id = Peek().stringValue;
+                        Dimension uDim;
+                        double uFactor = 1.0;
+                        if (id != "pi" && ResolveUnitName(id, uDim, uFactor))
+                        {
+                            Consume();
+                            val = val * uFactor;
+                            dim = uDim;
+                            return Quantity{ val, dim };
+                        }
+                    }
+
+                    // Check for fraction: e.g. 1/4rad, 3/8", 1/9
+                    if (Peek().type == TokenType::Slash && PeekNext().type == TokenType::Number)
+                    {
+                        Consume(); // Slash
+                        double denom = Consume().numberValue;
+                        if (std::abs(denom) < 1e-15)
+                        {
+                            SetError("Division by zero");
+                            return {};
+                        }
+                        val = val / denom;
+
+                        // Check if fraction has an attached or following unit, e.g. "1/4rad", "3/8\"", "1/4 rad"
+                        if (Peek().type == TokenType::Identifier)
+                        {
+                            std::string id = Peek().stringValue;
+                            Dimension uDim;
+                            double uFactor = 1.0;
+                            if (id != "pi" && ResolveUnitName(id, uDim, uFactor))
+                            {
+                                Consume();
+                                val = val * uFactor;
+                                dim = uDim;
+                            }
+                        }
+                        return Quantity{ val, dim };
+                    }
+
+                    return Quantity{ val, dim };
+                }
+
+                if (Peek().type == TokenType::Identifier)
+                {
+                    SetError("Unexpected identifier or unit without preceding number: '" + Peek().stringValue + "'");
+                    return {};
+                }
+
+                if (Peek().type == TokenType::EndOfInput)
+                {
+                    SetError("Unexpected end of expression");
+                    return {};
+                }
+
+                SetError("Syntax error: unexpected token '" + Peek().stringValue + "'");
+                return {};
+            }
+        };
     }
 
     // Length
@@ -75,59 +823,12 @@ namespace FRCBananaSim::Core::Units
 
     double Units::ToSI(double value, const std::string& unitString)
     {
-        std::string unit = ToLower(unitString);
-
-        // Dimensionless / None
-        if (unit.empty() || unit == "none" || unit == "scalar" || unit == "ratio" || unit == "count")
+        Dimension dim = Dimension::Dimensionless;
+        double factor = 1.0;
+        if (ResolveUnitName(unitString, dim, factor))
         {
-            return value;
+            return value * factor;
         }
-
-        // Length
-        if (unit == "m" || unit == "meter" || unit == "meters") return Meters(value);
-        if (unit == "cm" || unit == "centimeter" || unit == "centimeters") return Centimeters(value);
-        if (unit == "mm" || unit == "millimeter" || unit == "millimeters") return Millimeters(value);
-        if (unit == "in" || unit == "inch" || unit == "inches") return Inches(value);
-        if (unit == "ft" || unit == "foot" || unit == "feet") return Feet(value);
-
-        // Mass
-        if (unit == "kg" || unit == "kilogram" || unit == "kilograms") return Kilograms(value);
-        if (unit == "g" || unit == "gram" || unit == "grams") return Grams(value);
-        if (unit == "lb" || unit == "lbs" || unit == "pound" || unit == "pounds") return Pounds(value);
-        if (unit == "oz" || unit == "ounce" || unit == "ounces") return Ounces(value);
-
-        // Angle
-        if (unit == "rad" || unit == "radian" || unit == "radians") return Radians(value);
-        if (unit == "deg" || unit == "degree" || unit == "degrees") return Degrees(value);
-        if (unit == "rot" || unit == "rev" || unit == "rotation" || unit == "revolution" || unit == "rotations") return Rotations(value);
-
-        // Time
-        if (unit == "s" || unit == "sec" || unit == "second" || unit == "seconds") return Seconds(value);
-        if (unit == "ms" || unit == "millisecond" || unit == "milliseconds") return Milliseconds(value);
-        if (unit == "min" || unit == "minute" || unit == "minutes") return Minutes(value);
-
-        // Velocity
-        if (unit == "m/s" || unit == "mps") return MetersPerSecond(value);
-        if (unit == "ft/s" || unit == "fps") return FeetPerSecond(value);
-        if (unit == "in/s" || unit == "ips") return InchesPerSecond(value);
-        if (unit == "mph") return MilesPerHour(value);
-
-        // Angular Velocity
-        if (unit == "rad/s" || unit == "radps") return RadiansPerSecond(value);
-        if (unit == "deg/s" || unit == "degps") return DegreesPerSecond(value);
-        if (unit == "rpm") return RPM(value);
-
-        // Force & Torque
-        if (unit == "n" || unit == "newton" || unit == "newtons") return Newtons(value);
-        if (unit == "lbf") return PoundForce(value);
-        if (unit == "n*m" || unit == "nm" || unit == "newton-meter" || unit == "newton_meter") return NewtonMeters(value);
-        if (unit == "ft*lb" || unit == "ft*lbf" || unit == "ft-lb" || unit == "ft_lb" || unit == "ft-lbs") return FootPounds(value);
-
-        // Electrical
-        if (unit == "v" || unit == "volt" || unit == "volts") return Volts(value);
-        if (unit == "a" || unit == "amp" || unit == "amps" || unit == "ampere") return Amperes(value);
-        if (unit == "ohm" || unit == "ohms") return Ohms(value);
-        if (unit == "w" || unit == "watt" || unit == "watts") return Watts(value);
 
         SIM_LOG_WARN("Unrecognized unit string '" << unitString.c_str() << "'. Returning raw value.");
         return value;
@@ -135,55 +836,15 @@ namespace FRCBananaSim::Core::Units
 
     double Units::FromSI(double siValue, const std::string& unitString)
     {
-        std::string unit = ToLower(unitString);
-
-        if (unit.empty() || unit == "none" || unit == "scalar" || unit == "ratio") return siValue;
-
-        // Length
-        if (unit == "m" || unit == "meter" || unit == "meters") return siValue;
-        if (unit == "cm" || unit == "centimeter") return siValue / 0.01;
-        if (unit == "mm" || unit == "millimeter") return siValue / 0.001;
-        if (unit == "in" || unit == "inch" || unit == "inches") return siValue / 0.0254;
-        if (unit == "ft" || unit == "foot" || unit == "feet") return siValue / 0.3048;
-
-        // Mass
-        if (unit == "kg" || unit == "kilogram") return siValue;
-        if (unit == "g" || unit == "gram") return siValue / 0.001;
-        if (unit == "lb" || unit == "lbs" || unit == "pound") return siValue / 0.45359237;
-        if (unit == "oz" || unit == "ounce") return siValue / 0.028349523125;
-
-        // Angle
-        if (unit == "rad" || unit == "radian") return siValue;
-        if (unit == "deg" || unit == "degree") return siValue * (180.0 / pi);
-        if (unit == "rot" || unit == "rev") return siValue / (2.0 * pi);
-
-        // Time
-        if (unit == "s" || unit == "second") return siValue;
-        if (unit == "ms" || unit == "millisecond") return siValue / 0.001;
-        if (unit == "min" || unit == "minute") return siValue / 60.0;
-
-        // Velocity
-        if (unit == "m/s" || unit == "mps") return siValue;
-        if (unit == "ft/s" || unit == "fps") return siValue / 0.3048;
-        if (unit == "in/s" || unit == "ips") return siValue / 0.0254;
-        if (unit == "mph") return siValue / 0.44704;
-
-        // Angular Velocity
-        if (unit == "rad/s") return siValue;
-        if (unit == "deg/s") return siValue * (180.0 / pi);
-        if (unit == "rpm") return siValue * (60.0 / (2.0 * pi));
-
-        // Force & Torque
-        if (unit == "n" || unit == "newton") return siValue;
-        if (unit == "lbf") return siValue / 4.4482216152605;
-        if (unit == "n*m" || unit == "nm") return siValue;
-        if (unit == "ft*lb" || unit == "ft*lbf" || unit == "ft-lbs") return siValue / 1.3558179483314;
-
-        // Electrical
-        if (unit == "v") return siValue;
-        if (unit == "a") return siValue;
-        if (unit == "ohm") return siValue;
-        if (unit == "w") return siValue;
+        Dimension dim = Dimension::Dimensionless;
+        double factor = 1.0;
+        if (ResolveUnitName(unitString, dim, factor))
+        {
+            if (std::abs(factor) > 1e-15)
+            {
+                return siValue / factor;
+            }
+        }
 
         SIM_LOG_WARN("Unrecognized unit string '" << unitString.c_str() << "' in FromSI. Returning SI value.");
         return siValue;
@@ -197,15 +858,89 @@ namespace FRCBananaSim::Core::Units
 
     bool Units::IsValidUnit(const std::string& unitString)
     {
-        std::string u = ToLower(unitString);
-        return (u.empty() || u == "none" || u == "scalar" || u == "ratio" || u == "count" ||
-            u == "m" || u == "cm" || u == "mm" || u == "in" || u == "ft" ||
-            u == "kg" || u == "g" || u == "lb" || u == "lbs" || u == "oz" ||
-            u == "rad" || u == "deg" || u == "rot" || u == "rev" ||
-            u == "s" || u == "sec" || u == "ms" || u == "min" ||
-            u == "m/s" || u == "ft/s" || u == "in/s" || u == "mph" ||
-            u == "rad/s" || u == "deg/s" || u == "rpm" ||
-            u == "n" || u == "lbf" || u == "n*m" || u == "nm" || u == "ft*lb" || u == "ft*lbf" || u == "ft-lbs" ||
-            u == "v" || u == "a" || u == "ohm" || u == "w");
+        Dimension d = Dimension::Dimensionless;
+        double f = 1.0;
+        return ResolveUnitName(unitString, d, f);
+    }
+
+    bool Units::EvaluateExpression(
+        const std::string& expression,
+        const std::string& targetUnit,
+        double& outResult,
+        std::string& outErrorMessage)
+    {
+        outResult = 0.0;
+        outErrorMessage.clear();
+
+        // 1. Trim input
+        size_t first = expression.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos)
+        {
+            outErrorMessage = "Empty expression";
+            return false;
+        }
+        size_t last = expression.find_last_not_of(" \t\r\n");
+        std::string trimmed = expression.substr(first, last - first + 1);
+
+        // 2. Resolve target unit and dimension
+        Dimension targetDim = Dimension::Dimensionless;
+        double targetFactorToSI = 1.0;
+        if (!targetUnit.empty())
+        {
+            if (!ResolveUnitName(targetUnit, targetDim, targetFactorToSI))
+            {
+                targetDim = Dimension::Dimensionless;
+                targetFactorToSI = 1.0;
+            }
+        }
+
+        // 3. Tokenize
+        std::vector<Token> tokens;
+        if (!Tokenize(trimmed, tokens, outErrorMessage))
+        {
+            return false;
+        }
+
+        // 4. Parse & Evaluate Expression
+        RecursiveDescentParser parser(tokens, targetDim, targetFactorToSI);
+        Quantity result = parser.Parse(outErrorMessage);
+        if (!outErrorMessage.empty())
+        {
+            return false;
+        }
+
+        // 5. Result conversion into target unit
+        if (result.dim == Dimension::Dimensionless)
+        {
+            // Bare number expression inherits target unit directly
+            outResult = result.value;
+            return true;
+        }
+
+        // Result has a physical dimension
+        if (targetDim == Dimension::Dimensionless)
+        {
+            // Generic field with no target unit: return SI base value
+            outResult = result.value;
+            return true;
+        }
+
+        if (result.dim != targetDim)
+        {
+            outErrorMessage = "Dimension mismatch: result is " +
+                std::string(DimensionToString(result.dim)) +
+                ", but target field is " + std::string(DimensionToString(targetDim)) +
+                " (" + targetUnit + ")";
+            return false;
+        }
+
+        if (std::abs(targetFactorToSI) < 1e-15)
+        {
+            outErrorMessage = "Internal error: invalid target unit conversion factor";
+            return false;
+        }
+
+        outResult = result.value / targetFactorToSI;
+        return true;
     }
 }

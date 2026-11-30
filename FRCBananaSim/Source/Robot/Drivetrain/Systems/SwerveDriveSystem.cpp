@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
+#include "Robot/LinkFrame.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
 #include "Robot/Drivetrain/Components/SwerveModuleComponent.h"
 #include "Robot/Mechanisms/Components/CompositeMassComponent.h"
@@ -175,24 +176,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 bodyInterface.SetMotionType(chassisRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::Activate);
             }
 
-            JPH::RVec3 joltPos = bodyInterface.GetPosition(chassisRb->bodyID);
-            JPH::Quat joltRot = bodyInterface.GetRotation(chassisRb->bodyID);
-            JPH::Vec3 joltLinVel = bodyInterface.GetLinearVelocity(chassisRb->bodyID);
-            JPH::Vec3 joltAngVel = bodyInterface.GetAngularVelocity(chassisRb->bodyID);
-
-            // Canonical conversion: Engine -> NWU
-            glm::vec3 posEngine(static_cast<float>(joltPos.GetX()), static_cast<float>(joltPos.GetY()), static_cast<float>(joltPos.GetZ()));
-            glm::dquat rotEngine(joltRot.GetW(), joltRot.GetX(), joltRot.GetY(), joltRot.GetZ());
-            glm::vec3 linVelEngine(joltLinVel.GetX(), joltLinVel.GetY(), joltLinVel.GetZ());
-            glm::vec3 angVelEngine(joltAngVel.GetX(), joltAngVel.GetY(), joltAngVel.GetZ());
-
-            if (collider && !collider->IsCompound() && (!chassisRb || !chassisRb->hasCustomCenterOfMass))
-            {
-                rotEngine = rotEngine * glm::inverse(glm::dquat(collider->localRotation));
-                glm::vec3 worldOffset = glm::quat(rotEngine) * collider->localOffset;
-                posEngine -= worldOffset;
-                linVelEngine -= glm::cross(angVelEngine, worldOffset);
-            }
+            LinkTransform linkPose = LinkFrame::GetWorld(scene, chassisEntity, joltContext);
+            glm::vec3 posEngine = linkPose.position;
+            glm::dquat rotEngine(linkPose.rotation.w, linkPose.rotation.x, linkPose.rotation.y, linkPose.rotation.z);
+            glm::vec3 linVelEngine = linkPose.linearVelocity;
+            glm::vec3 angVelEngine = linkPose.angularVelocity;
 
             glm::vec3 posNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(posEngine);
             glm::quat rotNWU = glm::quat(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(rotEngine));
@@ -226,15 +214,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             // Convert NWU -> Jolt Engine
             glm::vec3 midLinVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midLinVelNWU);
             glm::vec3 midAngVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midAngVelNWU);
-
-            if (collider && !collider->IsCompound() && (!chassisRb || !chassisRb->hasCustomCenterOfMass))
-            {
-                JPH::Quat joltRot = bodyInterface.GetRotation(chassisRb->bodyID);
-                glm::dquat rotEngine(joltRot.GetW(), joltRot.GetX(), joltRot.GetY(), joltRot.GetZ());
-                rotEngine = rotEngine * glm::inverse(glm::dquat(collider->localRotation));
-                glm::vec3 worldOffset = glm::quat(rotEngine) * collider->localOffset;
-                midLinVelEng += glm::cross(midAngVelEng, worldOffset);
-            }
+            midLinVelEng = LinkFrame::ToBodyLinearVelocity(scene, chassisEntity, midLinVelEng, midAngVelEng);
 
             if (std::isfinite(midLinVelEng.x) && std::isfinite(midLinVelEng.y) && std::isfinite(midLinVelEng.z) &&
                 std::isfinite(midAngVelEng.x) && std::isfinite(midAngVelEng.y) && std::isfinite(midAngVelEng.z))

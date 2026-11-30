@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
+#include "Robot/LinkFrame.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Core/ECS/Components/TransformComponent.h"
@@ -72,18 +73,16 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
             if (flywheel->parentEntity != invalidEntity)
             {
-                auto* parentT = scene.GetComponent<TransformComponent>(flywheel->parentEntity);
-                if (parentT)
-                {
-                    glm::vec3 worldPos = parentT->position + (parentT->rotation * flywheel->visualLocalOffset);
-                    glm::quat worldRot = glm::normalize(parentT->rotation * spinQuat);
+                auto linkPose = LinkFrame::GetWorld(scene, flywheel->parentEntity, joltContext);
+                glm::vec3 worldPos = linkPose.position + (linkPose.rotation * flywheel->visualLocalOffset);
+                glm::quat worldRot = glm::normalize(linkPose.rotation * spinQuat);
 
-                    auto* t = scene.GetComponent<TransformComponent>(flywheel->visualEntity);
-                    if (t)
-                    {
-                        t->position = worldPos;
-                        t->rotation = worldRot;
-                    }
+                auto* t = scene.GetComponent<TransformComponent>(flywheel->visualEntity);
+                if (t)
+                {
+                    t->position = worldPos;
+                    t->rotation = worldRot;
+                }
 
                     auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel->visualEntity);
                     if (wt)
@@ -107,7 +106,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                             }
                         }
                     }
-                }
             }
             else
             {
@@ -222,58 +220,28 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             if (parentRb && !parentRb->bodyID.IsInvalid() && std::abs(recoilTorque) > 1e-4)
             {
                 JPH::BodyInterface& bi = joltContext->GetBodyInterface();
-                JPH::RMat44 com = bi.GetCenterOfMassTransform(parentRb->bodyID);
+                if (bi.GetMotionType(parentRb->bodyID) == JPH::EMotionType::Dynamic)
+                {
+                    JPH::RMat44 com = bi.GetCenterOfMassTransform(parentRb->bodyID);
 
-                // Transform spin axis from parent local space to world space
-                glm::vec3 localAxis = glm::normalize(flywheel.spinAxis);
-                JPH::Vec3 worldAxis = com.Multiply3x3(JPH::Vec3(localAxis.x, localAxis.y, localAxis.z)).Normalized();
-                JPH::Vec3 recoilTorqueVec = worldAxis * static_cast<float>(recoilTorque);
+                    // Transform spin axis from parent local space to world space
+                    glm::vec3 localAxis = glm::normalize(flywheel.spinAxis);
+                    JPH::Vec3 worldAxis = com.Multiply3x3(JPH::Vec3(localAxis.x, localAxis.y, localAxis.z)).Normalized();
+                    JPH::Vec3 recoilTorqueVec = worldAxis * static_cast<float>(recoilTorque);
 
-                bi.AddTorque(parentRb->bodyID, recoilTorqueVec);
-                bi.ActivateBody(parentRb->bodyID);
+                    bi.AddTorque(parentRb->bodyID, recoilTorqueVec);
+                    bi.ActivateBody(parentRb->bodyID);
+                }
             }
         }
 
         // 7. Synchronize Visual Link Pose with Parent Body
         if (flywheel.visualEntity != invalidEntity && flywheel.parentEntity != invalidEntity)
         {
-            glm::vec3 parentPos{ 0.0f };
-            glm::quat parentRot{ 1.0f, 0.0f, 0.0f, 0.0f };
-            bool hasParentPose = false;
+            auto linkPose = LinkFrame::GetWorld(scene, flywheel.parentEntity, joltContext);
+            glm::vec3 parentPos = linkPose.position;
+            glm::quat parentRot = linkPose.rotation;
 
-            if (joltContext && joltContext->IsInitialized())
-            {
-                auto* parentRb = scene.GetComponent<RigidBodyComponent>(flywheel.parentEntity);
-                if (parentRb && !parentRb->bodyID.IsInvalid())
-                {
-                    JPH::BodyInterface& bi = joltContext->GetBodyInterface();
-                    JPH::RVec3 jPos = bi.GetPosition(parentRb->bodyID);
-                    JPH::Quat jRot = bi.GetRotation(parentRb->bodyID);
-                    parentPos = glm::vec3(static_cast<float>(jPos.GetX()), static_cast<float>(jPos.GetY()), static_cast<float>(jPos.GetZ()));
-                    parentRot = glm::quat(jRot.GetW(), jRot.GetX(), jRot.GetY(), jRot.GetZ());
-
-                    auto* parentCol = scene.GetComponent<ColliderComponent>(flywheel.parentEntity);
-                    if (parentCol && !parentCol->IsCompound() && !parentRb->hasCustomCenterOfMass)
-                    {
-                        parentRot = glm::normalize(parentRot * glm::inverse(parentCol->localRotation));
-                        parentPos -= parentRot * parentCol->localOffset;
-                    }
-                    hasParentPose = true;
-                }
-            }
-
-            if (!hasParentPose)
-            {
-                auto* parentT = scene.GetComponent<TransformComponent>(flywheel.parentEntity);
-                if (parentT)
-                {
-                    parentPos = parentT->position;
-                    parentRot = parentT->rotation;
-                    hasParentPose = true;
-                }
-            }
-
-            if (hasParentPose)
             {
                 glm::vec3 axis = glm::normalize(flywheel.spinAxis);
                 glm::quat spinQuat = glm::angleAxis(static_cast<float>(flywheel.angularPositionRad), axis);

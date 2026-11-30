@@ -13,8 +13,11 @@
 #include "Robot/Mechanisms/Systems/DifferentialMechanismSystem.h"
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
 #include "Robot/Sensors/Systems/SensorSystem.h"
-#include "Interaction/ShooterSqueezeModel.h"
+#include "Robot/RobotAssembler.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
+#include "Interaction/Model/RollerBallContactModel.h"
 #include "Interaction/Components/GamePieceComponent.h"
+#include "Interaction/Systems/FlightAerodynamicsSystem.h"
 #include "Renderer/Camera.h"
 
 #include <memory>
@@ -30,9 +33,11 @@ namespace FRCBananaSim::Playground
      */
     enum class PlaygroundSceneType : int
     {
-        BallShooterHood = 0,   ///< Dedicated Ball Shooter with Curved Polycarbonate Hood
-        NoteShooterDual = 1,   ///< Dedicated 2024 Note Shooter with Dual Counter-Rotating Flywheels
-        DifferentialWrist = 2  ///< Dedicated 2-DOF Differential Wrist Mechanism
+        Block6Showcase = 0,    ///< Dedicated Block 6 Pure Physical Interaction Showcase (Zero Zones / Pure Jolt Dynamics)
+        Comp2Runthrough = 1,   ///< Dedicated Robot Comp 2 Full 6" Ball Intake-to-Shooter Runthrough
+        BallShooterHood = 2,   ///< Dedicated Ball Shooter with Curved Polycarbonate Hood
+        NoteShooterDual = 3,   ///< Dedicated 2024 Note Shooter with Dual Counter-Rotating Flywheels
+        DifferentialWrist = 4  ///< Dedicated 2-DOF Differential Wrist Mechanism
     };
 
     /**
@@ -103,6 +108,11 @@ namespace FRCBananaSim::Playground
         void RenderUI();
 
         /**
+         * @brief Submits 3D immediate-mode wireframe diagnostics (physics colliders, contact rollers, trajectory trails, and beam breaks).
+         */
+        void RenderDebugVisuals();
+
+        /**
          * @brief Fires a game piece into the shooter compression zone.
          */
         void FireGamePiece();
@@ -138,6 +148,23 @@ namespace FRCBananaSim::Playground
         float cameraFocusDistance = 2.4f;
 
     private:
+        void SpawnBlock6ShowcaseRig();
+        void LaunchBlock6Piece(bool isNote, bool rollFromGround, bool reverseIntake = false);
+        void UpdateBlock6Physics(double dt);
+        void RenderBlock6ShowcaseUI();
+        struct Comp2IntakePart
+        {
+            Core::ECS::Core::Entity entity;
+            glm::vec3 localOffset;
+            glm::vec3 scale;
+            glm::quat localRot;
+        };
+
+        void SpawnComp2RunthroughRig();
+        void LaunchComp2Ball(int approachPreset = 0);
+        void UpdateComp2IntakeGeometry(double dt);
+        void UpdateComp2Physics(double dt);
+        void RenderComp2RunthroughUI();
         void SpawnBallShooterHoodRig();
         void SpawnNoteShooterDualRig();
         void SpawnDifferentialWristRig();
@@ -147,6 +174,7 @@ namespace FRCBananaSim::Playground
         void DrawOrientedBox(const glm::vec3& center, const glm::quat& rot, const glm::vec3& halfExtents, const glm::vec3& color);
         void RenderDistanceFieldHUD();
         void RenderBallisticOracleHUD(bool isBallShooter);
+        void RenderPhysicsVerificationTestSuite();
 
         Core::ECS::Core::Scene* activeScene;
         Physics::JoltContext* activeJolt;
@@ -167,12 +195,11 @@ namespace FRCBananaSim::Playground
         Core::ECS::Core::Entity shooterStandEntity;
         Core::ECS::Core::Entity topFlywheelEntity;
         Core::ECS::Core::Entity bottomFlywheelEntity;
-        Core::ECS::Core::Entity contactZoneEntity;
         Core::ECS::Core::Entity beamBreakEntity;
+        Core::ECS::Core::Entity feederRampEntity;
 
         // Active Intake Rig Entities & State
         Core::ECS::Core::Entity intakeRollerEntity;
-        Core::ECS::Core::Entity intakeZoneEntity;
         Core::ECS::Core::Entity intakeBeamBreakEntity;
         float intakeVoltage;
         float intakeRollerRadiusM;
@@ -205,6 +232,7 @@ namespace FRCBananaSim::Playground
         std::unique_ptr<Robot::Mechanisms::Systems::DifferentialMechanismSystem> diffSystem;
         std::unique_ptr<Robot::Mechanisms::Systems::FlywheelSystem> flywheelSystem;
         std::unique_ptr<Robot::Sensors::Systems::SensorSystem> sensorSystem;
+        std::unique_ptr<Interaction::Systems::FlightAerodynamicsSystem> aeroSystem;
 
         // Differential Wrist State
         PlaygroundControlMode controlMode;
@@ -280,9 +308,47 @@ namespace FRCBananaSim::Playground
         // Visual Overlays & Diagnostic Toggles
         bool showTrajectoryTrails = true;
         bool showBeamBreakLasers = true;
-        bool showContactZones = true;
+        bool showPhysicsColliders = true;
+        bool showActiveRollers = true;
+        bool hideSyntheticVisuals = false;
+
+        // Interactive Block 6 Demonstration Presets
+        int selectedTestPreset = -1;
+        std::string testPresetStatusMessage;
         bool showGamePieceStateBadges = true;
         bool showAeroForceVectors = true;
+        bool isNotePieceMode = false;
+        bool autoCycleEnabled = false;
+        double autoCycleTimer = 0.0;
+        int rapidBurstRemaining = 0;
+        double rapidBurstTimer = 0.0;
+        double lastEnergyErrorPct = 0.0;
+        bool lastOraclePassed = false;
+
+        // Robot Comp 2 6" Ball Transit State
+        Robot::AssembledRobot comp2Robot;
+        std::vector<Core::ECS::Core::Entity> comp2VisualEntities;
+        std::vector<Comp2IntakePart> comp2IntakeParts;
+        glm::vec3 comp2IntakePivotPos{ 0.0f, 0.22f, -0.36f };
+        float comp2IntakeFoldAngleDeg = 68.0f; // 0=stowed/folded in, 68=deployed/folded out
+        float comp2IntakeTargetFoldAngleDeg = 68.0f;
+        float comp2IntakeFoldSpeedDegPerS = 140.0f;
+        bool comp2IntakeDeployed = true;
+        int comp2RunthroughStage = 0; // 0=idle, 1=ground approach, 2=intake throat, 3=basket conveyance, 4=funnel lift, 5=flywheel launch, 6=free flight, 7=landed
+        double comp2StageTimer = 0.0;
+        bool comp2AutoCycle = false;
+        double comp2AutoCycleTimer = 0.0;
+        int comp2BurstRemaining = 0;
+        double comp2BurstTimer = 0.0;
+        float comp2IntakeVoltage = 10.0f;
+        float comp2BasketVoltage = 10.0f;
+        float comp2FunnelVoltage = 10.0f;
+        float comp2FlywheelTargetRPM = 5500.0f;
+        float comp2HoodAngleDeg = 45.0f;
+        bool comp2FollowBallCam = false;
+        glm::vec3 comp2BallCurrentPos{ 0.0f };
+        double comp2BallCurrentSpeed = 0.0;
+        int comp2ActiveBallIdx = 0;
 
         // Ballistic Shot Oracle & Theoretical Energy Metrics
         double lastTheoreticalExitSpeedMPerS = 0.0;

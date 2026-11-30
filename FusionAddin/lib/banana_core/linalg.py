@@ -246,3 +246,50 @@ def symmetric_eigenvalues(m: Mat3) -> Tuple[float, float, float]:
     res = [eig1, eig2, eig3]
     res.sort(reverse=True)
     return (res[0], res[1], res[2])
+
+
+def mat3_to_quat(m: Mat3) -> Tuple[float, float, float, float]:
+    """
+    Converts a 3x3 orthonormal rotation matrix into a unit quaternion (w, x, y, z).
+    Uses Shepperd's algorithm for numerical stability across all angles.
+    Always returns canonical quaternion with w >= 0.
+    """
+    r00, r01, r02 = float(m[0][0]), float(m[0][1]), float(m[0][2])
+    r10, r11, r12 = float(m[1][0]), float(m[1][1]), float(m[1][2])
+    r20, r21, r22 = float(m[2][0]), float(m[2][1]), float(m[2][2])
+
+    trace = r00 + r11 + r22
+
+    if trace > 0.0:
+        s = 2.0 * math.sqrt(1.0 + trace)
+        w = 0.25 * s
+        x = (r21 - r12) / s
+        y = (r02 - r20) / s
+        z = (r10 - r01) / s
+    elif r00 > r11 and r00 > r22:
+        s = 2.0 * math.sqrt(max(1e-12, 1.0 + r00 - r11 - r22))
+        w = (r21 - r12) / s
+        x = 0.25 * s
+        y = (r01 + r10) / s
+        z = (r02 + r20) / s
+    elif r11 > r22:
+        s = 2.0 * math.sqrt(max(1e-12, 1.0 + r11 - r00 - r22))
+        w = (r02 - r20) / s
+        x = (r01 + r10) / s
+        y = 0.25 * s
+        z = (r12 + r21) / s
+    else:
+        s = 2.0 * math.sqrt(max(1e-12, 1.0 + r22 - r00 - r11))
+        w = (r10 - r01) / s
+        x = (r02 + r20) / s
+        y = (r12 + r21) / s
+        z = 0.25 * s
+
+    mag = math.sqrt(w * w + x * x + y * y + z * z)
+    if mag > 1e-12:
+        w, x, y, z = w / mag, x / mag, y / mag, z / mag
+
+    if w < 0.0:
+        w, x, y, z = -w, -x, -y, -z
+
+    return (w, x, y, z)

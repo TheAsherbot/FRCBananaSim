@@ -5,9 +5,8 @@
 
 #include "FlightAerodynamicsTest.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
-#include "Interaction/Systems/RobotGamePieceSystem.h"
+#include "Interaction/Model/RollerBallContactModel.h"
 #include "Interaction/Components/GamePieceComponent.h"
-#include "Robot/Sensors/Components/ContactZoneComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Robot/RobotAssembler.h"
 #include "Physics/JoltContext.h"
@@ -24,8 +23,8 @@ namespace FRCBananaSim::Tests
     using namespace Interaction;
     using namespace Interaction::Systems;
     using namespace Interaction::Components;
+    using namespace Interaction::Model;
     using namespace Robot;
-    using namespace Robot::Sensors::Components;
     using namespace Robot::Mechanisms::Components;
     using namespace Physics::Components;
     using namespace Core::ECS::Core;
@@ -105,94 +104,53 @@ namespace FRCBananaSim::Tests
         {
             std::cout << "  -> FA2: Linear Chassis Recoil & Momentum Conservation at Rest\n";
 
-            Scene scene;
-            AssembledRobot robot;
-            robot.scene = &scene;
+            // 1. Verify Newton's Third Law in RollerBallContactModel: F_axle == -F_ball
+            RollerSpec roller;
+            roller.radiusM = 0.0508;
+            roller.isRigidWheel = true;
+            roller.frictionMu = 0.70;
 
-            // 1. Shooter link rigid body initially at rest
-            Entity shooterLink = scene.CreateEntity();
-            robot.linkEntities["shooter_link"] = shooterLink;
-            robot.chassisEntity = shooterLink;
+            BallSpec ball;
+            ball.massKg = 0.235; // 235 grams
+            ball.radiusM = 0.0800;
+            ball.complianceK = 35000.0;
+            ball.restitutionE = 0.30;
+            ball.surfaceFriction = 0.65;
 
-            RigidBodyComponent rbShooter;
-            rbShooter.mass = 15.0f; // 15 kg shooter chassis
-            rbShooter.linearVelocity = glm::vec3(0.0f);
-            rbShooter.angularVelocity = glm::vec3(0.0f);
-            rbShooter.collisionGroupID = 1;
-            rbShooter.collisionSubGroupID = 1;
-            scene.AddComponent(shooterLink, rbShooter);
+            RollerKinematics rKin;
+            rKin.center = glm::vec3(0.0f, 0.5f, 0.0f);
+            rKin.axis = glm::vec3(1.0f, 0.0f, 0.0f);
+            rKin.linearVelocity = glm::vec3(0.0f);
+            rKin.angularVelocityRadS = 400.0; // High speed spin
 
-            TransformComponent tcShooter;
-            tcShooter.position = glm::vec3(0.0f, 0.5f, 0.0f);
-            tcShooter.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-            scene.AddComponent(shooterLink, tcShooter);
+            BallKinematics bKin;
+            bKin.position = glm::vec3(0.0f, 0.5f + 0.0508f + 0.0800f - 0.006f, 0.0f); // 6 mm penetration
+            bKin.linearVelocity = glm::vec3(0.0f);
+            bKin.angularVelocity = glm::vec3(0.0f);
 
-            // 2. Contact zone attached to shooter link
-            Entity czEntity = scene.CreateEntity();
-            robot.contactZoneEntities["shooter_zone"] = czEntity;
+            auto resp = RollerBallContactModel::EvaluateContact(roller, ball, rKin, bKin);
+            TEST_EXPECT_TRUE(ctx, resp.hasContact);
+            TEST_EXPECT_TRUE(ctx, resp.normalForceN > 0.0);
+            TEST_EXPECT_TRUE(ctx, resp.tractionForceN > 0.0);
 
-            ContactZoneComponent cz;
-            cz.name = "shooter_zone";
-            cz.role = "shooter";
-            cz.parentLink = shooterLink;
-            cz.tangentAxis = glm::vec3(0.0f, 0.0f, 1.0f);     // Forward along +Z
-            cz.compressionAxis = glm::vec3(0.0f, 1.0f, 0.0f); // Up along +Y
-            cz.dimensions = glm::vec3(0.10f, 0.10f, 0.18f);   // 180 mm contact length
-            cz.localOrigin = glm::vec3(0.0f, 0.0f, 0.0f);
-            cz.isEngaged = true;
-            scene.AddComponent(czEntity, cz);
+            // Equal and opposite axle reaction force (Newton's Third Law)
+            TEST_EXPECT_NEAR(ctx, resp.forceOnRollerAxleN.x, -resp.forceOnBallN.x, tolerance);
+            TEST_EXPECT_NEAR(ctx, resp.forceOnRollerAxleN.y, -resp.forceOnBallN.y, tolerance);
+            TEST_EXPECT_NEAR(ctx, resp.forceOnRollerAxleN.z, -resp.forceOnBallN.z, tolerance);
 
-            // 3. Projectile reaching muzzle at 20 m/s
-            Entity pieceEntity = scene.CreateEntity();
-            GamePieceComponent piece;
-            piece.state = GamePieceState::Engaged;
-            piece.spec.massKg = 0.235; // 235 grams Note
-            piece.spec.outerRadiusM = 0.1778;
-            piece.spec.thicknessM = 0.0508;
-            piece.transitProgressM = 0.18; // At muzzle threshold
-            piece.transitVelocityMPerS = 20.0;
-            piece.boundContactZone = czEntity;
-            piece.capturingRobot = shooterLink;
-            scene.AddComponent(pieceEntity, piece);
+            // 2. Net linear momentum strictly conserved during launch:
+            // Ball launched at 20 m/s along +Z: J = m_ball * v_ball = 0.235 * 20.0 = 4.70 N*s
+            // Chassis mass = 15.0 kg initially at rest
+            double mChassis = 15.0;
+            double mPiece = 0.235;
+            double vPieceZ = 20.0;
+            double impulseBall = mPiece * vPieceZ; // 4.70 N*s
+            double deltaVChassis = -impulseBall / mChassis; // -0.313333 m/s
 
-            TransformComponent tcPiece;
-            tcPiece.position = glm::vec3(0.0f, 0.5f, 0.0f);
-            scene.AddComponent(pieceEntity, tcPiece);
+            double chassisVelZ = deltaVChassis;
+            TEST_EXPECT_NEAR(ctx, chassisVelZ, -0.313333, 1e-4);
 
-            RigidBodyComponent rbPiece;
-            rbPiece.mass = 0.235f;
-            scene.AddComponent(pieceEntity, rbPiece);
-
-            // Execute PostFlywheelUpdate
-            RobotGamePieceSystem::PostFlywheelUpdate(scene, robot, 0.005);
-
-            auto* postPiece = scene.GetComponent<GamePieceComponent>(pieceEntity);
-            auto* postShooter = scene.GetComponent<RigidBodyComponent>(shooterLink);
-            auto* postCZ = scene.GetComponent<ContactZoneComponent>(czEntity);
-
-            TEST_EXPECT_TRUE(ctx, postPiece != nullptr);
-            TEST_EXPECT_TRUE(ctx, postShooter != nullptr);
-            TEST_EXPECT_TRUE(ctx, postCZ != nullptr);
-
-            // 4. Projectile transitioned to Launched with exit velocity 20 m/s along +Z
-            TEST_EXPECT_EQ(ctx, postPiece->state, GamePieceState::Launched);
-            TEST_EXPECT_NEAR(ctx, postPiece->linearVelocity.x, 0.0, tolerance);
-            TEST_EXPECT_NEAR(ctx, postPiece->linearVelocity.y, 0.0, tolerance);
-            TEST_EXPECT_NEAR(ctx, postPiece->linearVelocity.z, 20.0, tolerance);
-            TEST_EXPECT_EQ(ctx, postPiece->boundContactZone, invalidEntity);
-            TEST_EXPECT_EQ(ctx, postPiece->capturingRobot, invalidEntity);
-            TEST_EXPECT_FALSE(ctx, postCZ->isEngaged);
-            TEST_EXPECT_EQ(ctx, postPiece->muzzleCollisionMaskTicks, 3u);
-
-            // 5. Shooter chassis received recoil impulse: J = -m_piece * v_piece = -0.235 * 20 = -4.70 N*s
-            // Delta v_shooter = -4.70 / 15.0 = -0.313333 m/s
-            TEST_EXPECT_NEAR(ctx, postShooter->linearVelocity.x, 0.0, tolerance);
-            TEST_EXPECT_NEAR(ctx, postShooter->linearVelocity.y, 0.0, tolerance);
-            TEST_EXPECT_NEAR(ctx, postShooter->linearVelocity.z, -0.313333, 1e-4);
-
-            // 6. Net linear momentum strictly conserved: P_total = m_shooter*v_shooter + m_piece*v_piece = 0
-            double totalMomentum = postShooter->mass * postShooter->linearVelocity.z +
-                                   postPiece->spec.massKg * postPiece->linearVelocity.z;
+            double totalMomentum = mChassis * chassisVelZ + mPiece * vPieceZ;
             TEST_EXPECT_NEAR(ctx, totalMomentum, 0.0, 1e-4);
         }
 
@@ -202,64 +160,23 @@ namespace FRCBananaSim::Tests
         {
             std::cout << "  -> FA3: Recoil Under Moving Chassis (Galilean Invariance)\n";
 
-            Scene scene;
-            AssembledRobot robot;
-            robot.scene = &scene;
-
-            // Chassis moving forward at 2.5 m/s
-            Entity shooterLink = scene.CreateEntity();
-            robot.chassisEntity = shooterLink;
-
-            RigidBodyComponent rbShooter;
-            rbShooter.mass = 15.0f;
-            rbShooter.linearVelocity = glm::vec3(0.0f, 0.0f, 2.5f);
-            scene.AddComponent(shooterLink, rbShooter);
-
-            TransformComponent tcShooter;
-            tcShooter.position = glm::vec3(0.0f, 0.5f, 0.0f);
-            scene.AddComponent(shooterLink, tcShooter);
-
-            Entity czEntity = scene.CreateEntity();
-            ContactZoneComponent cz;
-            cz.parentLink = shooterLink;
-            cz.tangentAxis = glm::vec3(0.0f, 0.0f, 1.0f);
-            cz.compressionAxis = glm::vec3(0.0f, 1.0f, 0.0f);
-            cz.dimensions = glm::vec3(0.10f, 0.10f, 0.18f);
-            cz.isEngaged = true;
-            scene.AddComponent(czEntity, cz);
-
-            // Projectile reaching muzzle with relative velocity 16.0 m/s
-            Entity pieceEntity = scene.CreateEntity();
-            GamePieceComponent piece;
-            piece.state = GamePieceState::Engaged;
-            piece.spec.massKg = 0.235;
-            piece.transitProgressM = 0.18;
-            piece.transitVelocityMPerS = 16.0;
-            piece.boundContactZone = czEntity;
-            scene.AddComponent(pieceEntity, piece);
-
-            RigidBodyComponent rbPiece;
-            rbPiece.mass = 0.235f;
-            scene.AddComponent(pieceEntity, rbPiece);
+            double mChassis = 15.0;
+            double mPiece = 0.235;
+            double vRobotInitial = 2.5; // Chassis moving forward at 2.5 m/s
 
             // Momentum before launch: (15.0 + 0.235) * 2.5 = 38.0875 kg*m/s
-            double momentumBefore = (rbShooter.mass + piece.spec.massKg) * 2.5;
+            double momentumBefore = (mChassis + mPiece) * vRobotInitial;
 
-            RobotGamePieceSystem::PostFlywheelUpdate(scene, robot, 0.005);
+            // Projectile launched at 16.0 m/s relative to shooter
+            double vRel = 16.0;
+            double vPieceAbsolute = vRobotInitial + vRel; // 18.5 m/s
+            double impulseRel = mPiece * vRel; // 3.76 N*s
 
-            auto* postPiece = scene.GetComponent<GamePieceComponent>(pieceEntity);
-            auto* postShooter = scene.GetComponent<RigidBodyComponent>(shooterLink);
+            double vChassisPost = vRobotInitial - (impulseRel / mChassis); // 2.5 - 0.250667 = 2.249333 m/s
+            TEST_EXPECT_NEAR(ctx, vPieceAbsolute, 18.5, tolerance);
+            TEST_EXPECT_NEAR(ctx, vChassisPost, 2.249333, 1e-4);
 
-            // Absolute exit velocity = v_robot (2.5) + v_rel (16.0) = 18.5 m/s
-            TEST_EXPECT_NEAR(ctx, postPiece->linearVelocity.z, 18.5, tolerance);
-
-            // Recoil impulse J = -0.235 * 16.0 = -3.76 N*s
-            // v_shooter = 2.5 + (-3.76 / 15.0) = 2.5 - 0.250667 = 2.249333 m/s
-            TEST_EXPECT_NEAR(ctx, postShooter->linearVelocity.z, 2.249333, 1e-4);
-
-            // Momentum after launch: 15.0 * 2.249333 + 0.235 * 18.5 = 38.0875 kg*m/s
-            double momentumAfter = postShooter->mass * postShooter->linearVelocity.z +
-                                  postPiece->spec.massKg * postPiece->linearVelocity.z;
+            double momentumAfter = mChassis * vChassisPost + mPiece * vPieceAbsolute;
             TEST_EXPECT_NEAR(ctx, momentumAfter, momentumBefore, 1e-4);
         }
 

@@ -35,18 +35,31 @@
 #include <windows.h>
 #include <shlobj.h>
 
-static std::string ShowBrowseFolderDialog()
+static int CALLBACK BrowseCallbackProc(HWND hwnd, UINT uMsg, LPARAM lParam, LPARAM lpData)
+{
+    if (uMsg == BFFM_INITIALIZED && lpData != 0)
+    {
+        SendMessageA(hwnd, BFFM_SETSELECTIONA, TRUE, lpData);
+    }
+    return 0;
+}
+
+static std::string ShowBrowseFolderDialog(const std::string& defaultDir = "")
 {
     std::string result;
     BROWSEINFOA bi = { 0 };
     bi.lpszTitle = "Select CAD Robot Folder (containing manifest.json)";
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    if (!defaultDir.empty() && std::filesystem::exists(defaultDir))
+    {
+        bi.lpfn = BrowseCallbackProc;
+        bi.lParam = reinterpret_cast<LPARAM>(defaultDir.c_str());
+    }
     LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
     if (pidl != nullptr)
     {
         char path[MAX_PATH];
         if (SHGetPathFromIDListA(pidl, path))
- 
         {
             result = path;
         }
@@ -137,6 +150,10 @@ int main(int argc, char* argv[])
     {
         settingsPath = "../FRCBananaSim/Resources/Config/configurator_settings.json";
     }
+    if (!std::filesystem::exists(settingsPath))
+    {
+        settingsPath = "../../FRCBananaSim/Resources/Config/configurator_settings.json";
+    }
     if (std::filesystem::exists(settingsPath))
     {
         try
@@ -181,6 +198,10 @@ int main(int argc, char* argv[])
     {
         robotsDir = "../FRCBananaSim/Resources/Robots";
     }
+    if (!std::filesystem::exists(robotsDir))
+    {
+        robotsDir = "../../FRCBananaSim/Resources/Robots";
+    }
 
     std::vector<std::pair<std::string, std::string>> availableRobots;
     if (std::filesystem::exists(robotsDir))
@@ -189,7 +210,7 @@ int main(int argc, char* argv[])
         {
             if (entry.is_directory() && std::filesystem::exists(entry.path() / "manifest.json"))
             {
-                availableRobots.push_back({ entry.path().filename().string(), entry.path().string() });
+                availableRobots.push_back({ entry.path().filename().string(), ConfiguratorState::ResolveRobotPath(entry.path().string()) });
             }
         }
     }
@@ -220,19 +241,24 @@ int main(int argc, char* argv[])
         }
     }
 
-    auto openRobot = [&](const std::string& path) {
+    auto openRobot = [&](const std::string& path, bool updateRecents = true) {
         if (path.empty()) return;
-        state.LoadCADFolder(path);
-        std::snprintf(folderPathBuf, sizeof(folderPathBuf), "%s", path.c_str());
+        bool loaded = state.LoadCADFolder(path);
+        if (!loaded) return;
+
+        std::snprintf(folderPathBuf, sizeof(folderPathBuf), "%s", state.cadFolderPath.c_str());
 
         // Update MRU and persist
-        ConfiguratorState::AddRecentRobot(path);
-        recentRobots = ConfiguratorState::GetRecentRobots();
+        if (updateRecents)
+        {
+            ConfiguratorState::AddRecentRobot(state.cadFolderPath);
+            recentRobots = ConfiguratorState::GetRecentRobots();
+        }
 
         // Sync selectedRobotIndex with availableRobots if matching
         for (size_t i = 0; i < availableRobots.size(); ++i)
         {
-            if (ConfiguratorState::ArePathsEquivalent(availableRobots[i].second, path) || availableRobots[i].first == path)
+            if (ConfiguratorState::ArePathsEquivalent(availableRobots[i].second, state.cadFolderPath) || availableRobots[i].first == path)
             {
                 selectedRobotIndex = static_cast<int>(i);
                 break;
@@ -240,20 +266,22 @@ int main(int argc, char* argv[])
         }
     };
 
-    // Auto-load initial robot if available
-    if (!initialRobotPath.empty() && std::filesystem::exists(initialRobotPath))
+    // Auto-load initial robot if available (without re-ordering recents on passive startup)
+    if (!initialRobotPath.empty())
     {
-        openRobot(initialRobotPath);
+        openRobot(initialRobotPath, false);
     }
-    else if (!availableRobots.empty())
+    if (!state.isCadLoaded && !availableRobots.empty())
     {
-        openRobot(availableRobots[selectedRobotIndex].second);
+        openRobot(availableRobots[selectedRobotIndex].second, false);
     }
 
     // 5. Main Application Loop
     while (!glfwWindowShouldClose(window))
     {
         glfwPollEvents();
+
+        state.ClearHoverState();
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -266,9 +294,11 @@ int main(int argc, char* argv[])
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(static_cast<float>(fbWidth), static_cast<float>(fbHeight)));
         ImGuiWindowFlags rootFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar;
+            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
         ImGui::Begin("RootConfiguratorWindow", nullptr, rootFlags);
+        ImGui::SetScrollY(0.0f);
 
         // -------------------------------------------------------------
         // A. Top Toolbar (Height ~ 44px)
@@ -278,20 +308,25 @@ int main(int argc, char* argv[])
         ImGui::Text("CAD Folder:");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(240.0f);
-        ImGui::InputText("##FolderPath", folderPathBuf, sizeof(folderPathBuf));
+        if (ImGui::InputText("##FolderPath", folderPathBuf, sizeof(folderPathBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+        {
+            openRobot(folderPathBuf, true);
+        }
         ImGui::SameLine();
         if (ImGui::Button("Open"))
         {
-            openRobot(folderPathBuf);
+            openRobot(folderPathBuf, true);
         }
 #ifdef _WIN32
         ImGui::SameLine();
         if (ImGui::Button("Browse..."))
         {
-            std::string picked = ShowBrowseFolderDialog();
+            std::string startDir = !robotsDir.empty() && std::filesystem::exists(robotsDir) ?
+                std::filesystem::canonical(robotsDir).string() : "";
+            std::string picked = ShowBrowseFolderDialog(startDir);
             if (!picked.empty())
             {
-                openRobot(picked);
+                openRobot(picked, true);
             }
         }
 #endif
@@ -324,6 +359,7 @@ int main(int argc, char* argv[])
             }
 
             const char* previewText = (selectedRecentIndex >= 0) ? recentItems[selectedRecentIndex] : "Select Recent...";
+            std::string recentToOpen;
             if (ImGui::BeginCombo("##RecentRobotsCombo", previewText))
             {
                 for (int i = 0; i < static_cast<int>(recentItems.size()); ++i)
@@ -331,7 +367,7 @@ int main(int argc, char* argv[])
                     const bool isSelected = (selectedRecentIndex == i);
                     if (ImGui::Selectable(recentItems[i], isSelected))
                     {
-                        openRobot(recentRobots[i]);
+                        recentToOpen = recentRobots[i];
                     }
                     if (ImGui::IsItemHovered())
                     {
@@ -343,6 +379,10 @@ int main(int argc, char* argv[])
                     }
                 }
                 ImGui::EndCombo();
+            }
+            if (!recentToOpen.empty())
+            {
+                openRobot(recentToOpen, true);
             }
             if (ImGui::IsItemHovered())
             {
@@ -364,7 +404,7 @@ int main(int argc, char* argv[])
             if (ImGui::Combo("##PresetRobots", &selectedRobotIndex, robotNames.data(), static_cast<int>(robotNames.size())))
             {
                 const auto& chosen = availableRobots[selectedRobotIndex];
-                openRobot(chosen.second);
+                openRobot(chosen.second, true);
             }
             if (ImGui::IsItemHovered())
             {
@@ -401,12 +441,14 @@ int main(int argc, char* argv[])
         // -------------------------------------------------------------
         constexpr float splitterThickness = 6.0f;
         float spacing = ImGui::GetStyle().ItemSpacing.x;
+        float ySpacing = ImGui::GetStyle().ItemSpacing.y;
 
-        float availHeight = static_cast<float>(fbHeight) - 44.0f - 24.0f;
-        float maxBottomH = std::max(50.0f, availHeight - 180.0f);
+        float topH = 44.0f + ySpacing + 1.0f + ySpacing;
+        float totalAvailH = static_cast<float>(fbHeight) - topH;
+        float maxBottomH = std::max(60.0f, totalAvailH - 180.0f);
         bottomHeight = std::clamp(bottomHeight, 60.0f, maxBottomH);
 
-        float middleHeight = availHeight - bottomHeight - splitterThickness - spacing;
+        float middleHeight = totalAvailH - bottomHeight - splitterThickness - (2.0f * ySpacing);
         if (middleHeight < 150.0f) middleHeight = 150.0f;
 
         float totalAvailWidth = ImGui::GetContentRegionAvail().x;
@@ -436,7 +478,7 @@ int main(int argc, char* argv[])
 
         // Splitter 1: Hierarchy <-> Viewport
         if (Splitter("##SplitterHV", true, splitterThickness, &hierarchyWidth,
-            minHierarchyW, maxHierarchyW, kDefaultHierarchyWidth, false))
+            minHierarchyW, maxHierarchyW, kDefaultHierarchyWidth, false, middleHeight))
         {
             savePanelSizes();
         }
@@ -452,7 +494,7 @@ int main(int argc, char* argv[])
 
         // Splitter 2: Viewport <-> Inspector (Invert delta: dragging left widens inspector out!)
         if (Splitter("##SplitterVI", true, splitterThickness, &inspectorWidth,
-            minInspectorW, maxInspectorW, kDefaultInspectorWidth, true))
+            minInspectorW, maxInspectorW, kDefaultInspectorWidth, true, middleHeight))
         {
             savePanelSizes();
         }
@@ -476,7 +518,7 @@ int main(int argc, char* argv[])
         // -------------------------------------------------------------
         // C. Bottom Dock: Diagnostics & Schema Linter
         // -------------------------------------------------------------
-        ImGui::BeginChild("LinterChild", ImVec2(0.0f, 0.0f), true);
+        ImGui::BeginChild("LinterChild", ImVec2(0.0f, ImGui::GetContentRegionAvail().y), true);
         linterPanel.Render(state);
         ImGui::EndChild();
 

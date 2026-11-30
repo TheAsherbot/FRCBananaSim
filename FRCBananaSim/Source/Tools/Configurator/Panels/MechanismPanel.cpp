@@ -5,6 +5,7 @@
 
 #include "Tools/Configurator/Panels/MechanismPanel.h"
 #include "Tools/Configurator/ConfiguratorState.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
 
 #include <imgui/imgui.h>
 #include "ConfiguratorWidgets.h"
@@ -64,6 +65,472 @@ namespace FRCBananaSim::Tools::Configurator
     static const char* kControllerRoles[] = {
         "leader", "follower"
     };
+
+    struct JointLocalBasis
+    {
+        glm::dvec3 anchorNWU = { 0.0, 0.0, 0.0 };
+        glm::dvec3 eAxial = { 0.0, 1.0, 0.0 }; // Default Left (+Y NWU)
+        glm::dvec3 eRad1 = { 0.0, 0.0, 1.0 };  // Default Up (+Z NWU)
+        glm::dvec3 eRad2 = { 1.0, 0.0, 0.0 };  // Default Front (+X NWU)
+        std::string jointName;
+        bool hasJoint = false;
+    };
+
+    static JointLocalBasis ComputeJointLocalBasisForJoint(const ConfiguratorState& state, const std::string& jointName, const glm::dvec3& defaultAxis)
+    {
+        JointLocalBasis b;
+        const auto* jPtr = state.manifest.FindJoint(jointName);
+        if (jPtr)
+        {
+            b.hasJoint = true;
+            b.jointName = jPtr->name;
+            b.anchorNWU = jPtr->originM;
+            if (glm::length(jPtr->axis) > 1e-4)
+            {
+                b.eAxial = glm::normalize(jPtr->axis);
+            }
+            else if (glm::length(defaultAxis) > 1e-4)
+            {
+                b.eAxial = glm::normalize(defaultAxis);
+            }
+        }
+        else if (glm::length(defaultAxis) > 1e-4)
+        {
+            b.eAxial = glm::normalize(defaultAxis);
+        }
+
+        // Build orthonormal radial directions:
+        // If eAxial is not nearly vertical (along NWU +Z = [0,0,1]), use +Z as ref for Rad1 (Height)
+        glm::dvec3 vRef = (std::abs(b.eAxial.z) < 0.9) ? glm::dvec3(0.0, 0.0, 1.0) : glm::dvec3(1.0, 0.0, 0.0);
+        glm::dvec3 perp = vRef - glm::dot(vRef, b.eAxial) * b.eAxial;
+        if (glm::length(perp) > 1e-4)
+        {
+            b.eRad1 = glm::normalize(perp);
+        }
+        b.eRad2 = glm::normalize(glm::cross(b.eAxial, b.eRad1));
+        return b;
+    }
+
+    static JointLocalBasis ComputeJointLocalBasis(const ConfiguratorState& state, const Robot::Schema::MechanismConfig& mech)
+    {
+        return ComputeJointLocalBasisForJoint(state, mech.targetJoint, mech.spinAxis);
+    }
+
+    static void RenderJointLocalMountOffsetGenericUI(ConfiguratorState& state, const std::string& targetJoint, const std::string& parentLink, const glm::dvec3& defaultAxis, glm::dvec3& mountOffsetM, const char* idSuffix)
+    {
+        JointLocalBasis b = ComputeJointLocalBasisForJoint(state, targetJoint, defaultAxis);
+        if (b.hasJoint)
+        {
+            glm::dvec3 anchorRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(b.anchorNWU);
+            ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Anchor Joint: '%s'", b.jointName.c_str());
+            ImGui::TextDisabled("  Joint Center: X=%.3f, Y=%.3f, Z=%.3f m (in %s)",
+                anchorRob.x, anchorRob.y, anchorRob.z, parentLink.c_str());
+        }
+        else
+        {
+            ImGui::TextDisabled("Anchor: Link Origin (0,0,0) of '%s' (No target joint assigned)", parentLink.c_str());
+        }
+
+        float offAxial = static_cast<float>(glm::dot(mountOffsetM, b.eAxial));
+        float offRad1  = static_cast<float>(glm::dot(mountOffsetM, b.eRad1));
+        float offRad2  = static_cast<float>(glm::dot(mountOffsetM, b.eRad2));
+
+        bool offsetChanged = false;
+        ImGui::TextDisabled("Joint-Local Mount Offsets (m):");
+
+        std::string axialId = std::string("Axial (Along Shaft) (m)##") + idSuffix + "Axial";
+        std::string rad1Id  = std::string("Radial 1 (Height) (m)##") + idSuffix + "Rad1";
+        std::string rad2Id  = std::string("Radial 2 (Depth) (m)##") + idSuffix + "Rad2";
+
+        if (SliderWithDirectInput(axialId.c_str(), &offAxial, -0.5f, 0.5f, "%.3f", 75.0f, 50.0f)) offsetChanged = true;
+        if (SliderWithDirectInput(rad1Id.c_str(), &offRad1, -0.5f, 0.5f, "%.3f", 75.0f, 50.0f)) offsetChanged = true;
+        if (SliderWithDirectInput(rad2Id.c_str(), &offRad2, -0.5f, 0.5f, "%.3f", 75.0f, 50.0f)) offsetChanged = true;
+
+        if (offsetChanged)
+        {
+            mountOffsetM = (static_cast<double>(offAxial) * b.eAxial) +
+                           (static_cast<double>(offRad1) * b.eRad1) +
+                           (static_cast<double>(offRad2) * b.eRad2);
+            state.sidecarVersion++;
+            state.RunLinter();
+        }
+
+        if (std::abs(offAxial) > 1e-4f || std::abs(offRad1) > 1e-4f || std::abs(offRad2) > 1e-4f)
+        {
+            std::string resetBtnId = std::string("Reset Offset to Joint Center (0, 0, 0)##ResetOff_") + idSuffix;
+            if (ImGui::Button(resetBtnId.c_str()))
+            {
+                mountOffsetM = glm::dvec3(0.0);
+                state.sidecarVersion++;
+                state.RunLinter();
+            }
+        }
+    }
+
+    static void RenderJointLocalMountOffsetUI(ConfiguratorState& state, Robot::Schema::MechanismConfig& mech, const char* idSuffix)
+    {
+        RenderJointLocalMountOffsetGenericUI(state, mech.targetJoint, mech.parentLink, mech.spinAxis, mech.mountOffsetM, idSuffix);
+    }
+
+    static void RenderMechanismRollersUI(ConfiguratorState& state, Robot::Schema::MechanismConfig& mech, const std::vector<const char*>& /*allLinkNames*/)
+    {
+        // 1. Gather all roller indices matching this mechanism
+        std::vector<size_t> rollerIndices;
+        for (size_t i = 0; i < state.sidecar.rollers.size(); ++i)
+        {
+            if (state.sidecar.rollers[i].mechanism == mech.name)
+            {
+                rollerIndices.push_back(i);
+            }
+        }
+
+        // Cache revolute/continuous joints for dropdowns
+        std::vector<const char*> revJointNames;
+        for (const auto& j : state.manifest.joints)
+        {
+            if (j.type == "revolute" || j.type == "continuous" || state.manifest.joints.size() <= 4)
+            {
+                revJointNames.push_back(j.name.c_str());
+            }
+        }
+
+        if (rollerIndices.empty())
+        {
+            // Single default roller mode (Schema v1.0 fallback)
+            float diamM = static_cast<float>(mech.rollerRadiusM * 2.0);
+            if (diamM < 0.001f) diamM = 0.0508f * 2.0f;
+            std::string diamId = (mech.role == "flywheel") ? "Flywheel Diameter (m)##FlywheelDiam" : "Roller Diameter (m)##IntakeDiam";
+            if (SliderWithDirectInput(diamId.c_str(), &diamM, 0.010f, 0.400f, "%.4f m"))
+            {
+                mech.rollerRadiusM = static_cast<double>(diamM * 0.5f);
+                state.sidecarVersion++;
+                state.RunLinter();
+            }
+            double diamInches = (mech.rollerRadiusM * 2.0) / 0.0254;
+            double radInches = mech.rollerRadiusM / 0.0254;
+            ImGui::TextDisabled("  Diameter: %.3f in (%.1f mm) | Radius: %.3f in (%.1f mm)",
+                diamInches, diamInches * 25.4, radInches, radInches * 25.4);
+
+            float lenM = static_cast<float>(mech.rollerLengthM);
+            if (lenM < 0.001f) lenM = (mech.role == "flywheel" ? 0.0508f : 0.3000f);
+            std::string lenId = (mech.role == "flywheel") ? "Flywheel Length / Width (m)##FlywheelLen" : "Roller Length (m)##IntakeLen";
+            if (SliderWithDirectInput(lenId.c_str(), &lenM, 0.005f, 1.500f, "%.4f m"))
+            {
+                mech.rollerLengthM = static_cast<double>(lenM);
+                state.sidecarVersion++;
+                state.RunLinter();
+            }
+            double lenInches = mech.rollerLengthM / 0.0254;
+            ImGui::TextDisabled("  Length: %.3f in (%.1f mm)", lenInches, lenInches * 25.4);
+
+            // Joint-local offset
+            RenderJointLocalMountOffsetUI(state, mech, mech.role == "flywheel" ? "Flywheel" : "Intake");
+
+            // Spin Axis
+            const char* axisNames[] = { "Left-Right (+X Robot / +Y NWU)", "Up-Down (+Y Robot / +Z NWU)", "Front-Back (+Z Robot / +X NWU)", "Custom" };
+            int curAxisIdx = 3;
+            if (std::abs(mech.spinAxis.y - 1.0) < 1e-4 && std::abs(mech.spinAxis.x) < 1e-4 && std::abs(mech.spinAxis.z) < 1e-4) curAxisIdx = 0;
+            else if (std::abs(mech.spinAxis.z - 1.0) < 1e-4 && std::abs(mech.spinAxis.x) < 1e-4 && std::abs(mech.spinAxis.y) < 1e-4) curAxisIdx = 1;
+            else if (std::abs(mech.spinAxis.x - 1.0) < 1e-4 && std::abs(mech.spinAxis.y) < 1e-4 && std::abs(mech.spinAxis.z) < 1e-4) curAxisIdx = 2;
+
+            std::string spinComboId = std::string("Spin Axis##") + (mech.role == "flywheel" ? "FlywheelSpinCombo" : "IntakeSpinCombo");
+            if (ImGui::Combo(spinComboId.c_str(), &curAxisIdx, axisNames, 4))
+            {
+                if (curAxisIdx == 0) mech.spinAxis = glm::dvec3(0.0, 1.0, 0.0);
+                else if (curAxisIdx == 1) mech.spinAxis = glm::dvec3(0.0, 0.0, 1.0);
+                else if (curAxisIdx == 2) mech.spinAxis = glm::dvec3(1.0, 0.0, 0.0);
+                state.sidecarVersion++;
+                state.RunLinter();
+            }
+            if (curAxisIdx == 3)
+            {
+                float axisX = static_cast<float>(mech.spinAxis.x);
+                float axisY = static_cast<float>(mech.spinAxis.y);
+                float axisZ = static_cast<float>(mech.spinAxis.z);
+                ImGui::TextDisabled("Custom Spin Axis (NWU: +X=Front, +Y=Left, +Z=Up):");
+                std::string sX = std::string("Axis X (Front)##") + mech.name;
+                std::string sY = std::string("Axis Y (Left)##") + mech.name;
+                std::string sZ = std::string("Axis Z (Up)##") + mech.name;
+                SliderWithDirectInput(sX.c_str(), &axisX, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
+                SliderWithDirectInput(sY.c_str(), &axisY, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
+                SliderWithDirectInput(sZ.c_str(), &axisZ, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
+                double len = std::sqrt(axisX * axisX + axisY * axisY + axisZ * axisZ);
+                if (len > 1e-4)
+                {
+                    mech.spinAxis = { axisX / len, axisY / len, axisZ / len };
+                    state.sidecarVersion++;
+                    state.RunLinter();
+                }
+            }
+
+            ImGui::Spacing();
+            std::string addBtnText = "+ Add Another Shaft / Roller Driven by " + mech.name;
+            if (ImGui::Button(addBtnText.c_str()))
+            {
+                // Convert to multi-shaft mode: seed Shaft 1 from current mech, plus add Shaft 2
+                Robot::Schema::RollerConfig s1;
+                s1.name = mech.name + "_Shaft_1";
+                s1.mechanism = mech.name;
+                s1.link = mech.parentLink;
+                s1.targetJoint = mech.targetJoint;
+                s1.axisLocal = mech.spinAxis;
+                s1.mountOffsetM = mech.mountOffsetM;
+                s1.radiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
+                s1.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : (mech.role == "flywheel" ? 0.0508 : 0.3000);
+                s1.speedRatio = 1.0;
+                s1.inverted = false;
+                s1.surface = (mech.role == "flywheel") ? "neoprene_black" : "silicone_green";
+                s1.rigid = (mech.role == "flywheel");
+
+                Robot::Schema::RollerConfig s2 = s1;
+                s2.name = mech.name + "_Shaft_2";
+
+                state.sidecar.rollers.push_back(s1);
+                state.sidecar.rollers.push_back(s2);
+                state.sidecarVersion++;
+                state.RunLinter();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("(Link multiple driven shafts to this motor)");
+        }
+        else
+        {
+            // Multi-shaft mode (Schema v1.1)
+            ImGui::Spacing();
+            ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Driven Rollers & Shafts (%zu shafts driven by %s):", rollerIndices.size(), mech.name.c_str());
+
+            int shaftToDelete = -1;
+            for (size_t k = 0; k < rollerIndices.size(); ++k)
+            {
+                size_t rIdx = rollerIndices[k];
+                auto& r = state.sidecar.rollers[rIdx];
+
+                std::string headerLabel = "Shaft #" + std::to_string(k + 1) + ": " + r.name;
+                if (!r.targetJoint.empty())
+                {
+                    headerLabel += " [Joint: " + r.targetJoint + "]";
+                }
+                headerLabel += "###RollerHeader_" + std::to_string(rIdx);
+
+                bool isSelected = (state.selectedRoller == r.name);
+                if (isSelected)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.1f, 0.4f, 0.7f, 1.0f));
+                }
+
+                bool open = ImGui::CollapsingHeader(headerLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+                if (ImGui::IsItemHovered())
+                {
+                    state.SetHoveredRoller(r.name);
+                    state.SetHoveredMechanism(mech.name);
+                }
+                if (ImGui::IsItemClicked())
+                {
+                    state.selectedRoller = r.name;
+                }
+
+                if (isSelected)
+                {
+                    ImGui::PopStyleColor();
+                }
+
+                if (open)
+                {
+                    ImGui::PushID(static_cast<int>(rIdx));
+
+                    // 1. Shaft Name
+                    char nameBuf[64];
+                    std::snprintf(nameBuf, sizeof(nameBuf), "%s", r.name.c_str());
+                    ImGui::SetNextItemWidth(220.0f);
+                    if (ImGui::InputText("Shaft Name", nameBuf, sizeof(nameBuf)))
+                    {
+                        r.name = nameBuf;
+                        state.sidecarVersion++;
+                    }
+
+                    // 2. Target CAD Joint
+                    int curJointIdx = -1;
+                    for (size_t j = 0; j < revJointNames.size(); ++j)
+                    {
+                        if (r.targetJoint == revJointNames[j])
+                        {
+                            curJointIdx = static_cast<int>(j);
+                            break;
+                        }
+                    }
+                    if (!revJointNames.empty())
+                    {
+                        ImGui::SetNextItemWidth(220.0f);
+                        if (ImGui::Combo("Target Joint", &curJointIdx, revJointNames.data(), static_cast<int>(revJointNames.size())))
+                        {
+                            if (curJointIdx >= 0 && curJointIdx < static_cast<int>(revJointNames.size()))
+                            {
+                                r.targetJoint = revJointNames[curJointIdx];
+                                const auto* jPtr = state.manifest.FindJoint(r.targetJoint);
+                                if (jPtr)
+                                {
+                                    if (!jPtr->parentLink.empty()) r.link = jPtr->parentLink;
+                                    if (glm::length(jPtr->axis) > 1e-4) r.axisLocal = glm::normalize(jPtr->axis);
+                                }
+                                state.sidecarVersion++;
+                                state.RunLinter();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        char jointBuf[64];
+                        std::snprintf(jointBuf, sizeof(jointBuf), "%s", r.targetJoint.c_str());
+                        ImGui::SetNextItemWidth(220.0f);
+                        if (ImGui::InputText("Target Joint", jointBuf, sizeof(jointBuf)))
+                        {
+                            r.targetJoint = jointBuf;
+                            state.sidecarVersion++;
+                        }
+                    }
+
+                    // 3. Diameter & Length
+                    float diamM = static_cast<float>(r.radiusM * 2.0);
+                    if (diamM < 0.001f) diamM = 0.0508f * 2.0f;
+                    if (SliderWithDirectInput("Diameter (m)##ShaftDiam", &diamM, 0.010f, 0.400f, "%.4f m"))
+                    {
+                        r.radiusM = static_cast<double>(diamM * 0.5f);
+                        state.sidecarVersion++;
+                    }
+                    double diamInches = (r.radiusM * 2.0) / 0.0254;
+                    double radInches = r.radiusM / 0.0254;
+                    ImGui::TextDisabled("  Diameter: %.3f in (%.1f mm) | Radius: %.3f in (%.1f mm)",
+                        diamInches, diamInches * 25.4, radInches, radInches * 25.4);
+
+                    float lenM = static_cast<float>(r.lengthM);
+                    if (lenM < 0.001f) lenM = 0.3000f;
+                    if (SliderWithDirectInput("Length (m)##ShaftLen", &lenM, 0.005f, 1.500f, "%.4f m"))
+                    {
+                        r.lengthM = static_cast<double>(lenM);
+                        state.sidecarVersion++;
+                    }
+                    double lenInches = r.lengthM / 0.0254;
+                    ImGui::TextDisabled("  Length: %.3f in (%.1f mm)", lenInches, lenInches * 25.4);
+
+                    // 4. Joint-Local Mount Offsets
+                    RenderJointLocalMountOffsetGenericUI(state, r.targetJoint, r.link, r.axisLocal, r.mountOffsetM, ("Shaft_" + std::to_string(rIdx)).c_str());
+
+                    // 5. Transmission Gearing & Speed Ratio
+                    float speedRatio = static_cast<float>(r.speedRatio > 0.0 ? r.speedRatio : 1.0);
+                    if (SliderWithDirectInput("Speed Ratio##ShaftSpeedRatio", &speedRatio, 0.05f, 10.0f, "%.3fx"))
+                    {
+                        r.speedRatio = static_cast<double>(speedRatio);
+                        state.sidecarVersion++;
+                    }
+                    ImGui::TextDisabled("  1.0 = 1:1 direct drive, 0.5 = 2:1 reduction, 1.5 = 1.5x overdrive");
+
+                    if (ImGui::Checkbox("Invert Rotation Direction (Counter-Rotating)##ShaftInv", &r.inverted))
+                    {
+                        state.sidecarVersion++;
+                    }
+
+                    // 6. Surface Material
+                    static const char* kSurfaces[] = { "silicone_green", "neoprene_black", "polycarbonate", "custom" };
+                    int curSurfIdx = 0;
+                    if (r.surface == "neoprene_black") curSurfIdx = 1;
+                    else if (r.surface == "polycarbonate") curSurfIdx = 2;
+                    else if (r.surface != "silicone_green") curSurfIdx = 3;
+
+                    ImGui::SetNextItemWidth(180.0f);
+                    if (ImGui::Combo("Surface Material##ShaftSurf", &curSurfIdx, kSurfaces, 4))
+                    {
+                        if (curSurfIdx == 0) r.surface = "silicone_green";
+                        else if (curSurfIdx == 1) r.surface = "neoprene_black";
+                        else if (curSurfIdx == 2) r.surface = "polycarbonate";
+                        state.sidecarVersion++;
+                    }
+
+                    if (ImGui::Checkbox("Rigid Roller (Infinite Surface Stiffness)##ShaftRigid", &r.rigid))
+                    {
+                        state.sidecarVersion++;
+                    }
+
+                    // 7. Delete Shaft Button
+                    ImGui::Spacing();
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
+                    if (ImGui::Button(("Delete Shaft##DelShaft_" + std::to_string(rIdx)).c_str()))
+                    {
+                        shaftToDelete = static_cast<int>(rIdx);
+                    }
+                    ImGui::PopStyleColor();
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("Removes this shaft from %s", mech.name.c_str());
+
+                    ImGui::PopID();
+                    ImGui::Separator();
+                }
+            }
+
+            if (shaftToDelete >= 0 && shaftToDelete < static_cast<int>(state.sidecar.rollers.size()))
+            {
+                state.sidecar.rollers.erase(state.sidecar.rollers.begin() + shaftToDelete);
+                state.sidecarVersion++;
+                state.RunLinter();
+            }
+
+            // Button to append another shaft
+            ImGui::Spacing();
+            std::string addAnotherBtn = "+ Add Another Shaft / Roller to " + mech.name;
+            if (ImGui::Button(addAnotherBtn.c_str()))
+            {
+                Robot::Schema::RollerConfig newShaft;
+                size_t count = 0;
+                for (const auto& ro : state.sidecar.rollers)
+                {
+                    if (ro.mechanism == mech.name) count++;
+                }
+
+                newShaft.name = mech.name + "_Shaft_" + std::to_string(count + 1);
+                newShaft.mechanism = mech.name;
+
+                if (!state.sidecar.rollers.empty())
+                {
+                    for (auto rit = state.sidecar.rollers.rbegin(); rit != state.sidecar.rollers.rend(); ++rit)
+                    {
+                        if (rit->mechanism == mech.name)
+                        {
+                            newShaft.link = rit->link;
+                            newShaft.targetJoint = rit->targetJoint;
+                            newShaft.axisLocal = rit->axisLocal;
+                            newShaft.radiusM = rit->radiusM;
+                            newShaft.lengthM = rit->lengthM;
+                            newShaft.surface = rit->surface;
+                            newShaft.rigid = rit->rigid;
+                            newShaft.mountOffsetM = rit->mountOffsetM;
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    newShaft.link = mech.parentLink;
+                    newShaft.targetJoint = mech.targetJoint;
+                    newShaft.axisLocal = mech.spinAxis;
+                    newShaft.radiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
+                    newShaft.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : 0.3000;
+                    newShaft.surface = "silicone_green";
+                }
+
+                newShaft.speedRatio = 1.0;
+                newShaft.inverted = false;
+                state.sidecar.rollers.push_back(newShaft);
+                state.sidecarVersion++;
+                state.RunLinter();
+            }
+
+            // Keep primary shaft synced to mechanism for backwards compatibility
+            if (!rollerIndices.empty() && rollerIndices[0] < state.sidecar.rollers.size())
+            {
+                mech.rollerRadiusM = state.sidecar.rollers[rollerIndices[0]].radiusM;
+                mech.rollerLengthM = state.sidecar.rollers[rollerIndices[0]].lengthM;
+            }
+        }
+    }
 
     void MechanismPanel::Render(ConfiguratorState& state)
     {
@@ -161,7 +628,9 @@ namespace FRCBananaSim::Tools::Configurator
                 {
                     newMech.gearRatio = 1.0;
                     newMech.flywheelInertiaKgm2 = 0.0025;
-                    newMech.spinAxis = { 1.0, 0.0, 0.0 };
+                    newMech.rollerRadiusM = 0.0508;
+                    newMech.rollerLengthM = 0.0508;
+                    newMech.spinAxis = { 0.0, 1.0, 0.0 }; // Default lateral roller axis in NWU (+Y NWU / +X Robot)
                     newMech.motorPreset = "KrakenX60";
                     if (!state.manifest.links.empty())
                     {
@@ -171,6 +640,8 @@ namespace FRCBananaSim::Tools::Configurator
                 else if (newMech.role == "intake")
                 {
                     newMech.gearRatio = 3.0;
+                    newMech.rollerRadiusM = 0.0508;
+                    newMech.rollerLengthM = 0.3000;
                     newMech.motorPreset = "KrakenX44";
                     for (const auto& j : state.manifest.joints)
                     {
@@ -269,27 +740,47 @@ namespace FRCBananaSim::Tools::Configurator
         // -------------------------------------------------------------
         int mechToDelete = -1;
 
+        if (state.selectedMechanism.empty() && !mechanisms.empty())
+        {
+            state.selectedMechanism = mechanisms[0].name;
+        }
+
         for (size_t i = 0; i < mechanisms.size(); ++i)
         {
             auto& mech = mechanisms[i];
             ImGui::PushID(static_cast<int>(i));
 
+            ImGui::BeginGroup();
+
+            bool isMechHovered = (!state.hoveredMechanism.empty() && state.hoveredMechanism == mech.name);
+            bool isMechSelected = (!state.selectedMechanism.empty() && state.selectedMechanism == mech.name);
+
+            int mechStylePushed = 0;
+            if (isMechHovered && !isMechSelected)
+            {
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.6f, 0.55f, 0.1f, 0.85f));
+                ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.45f, 0.40f, 0.08f, 0.70f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.92f, 0.15f, 1.0f));
+                mechStylePushed = 3;
+            }
+
             std::string headerLabel = "[" + mech.role + "] " + mech.name + "##CardHeader";
             bool isCardOpen = ImGui::CollapsingHeader(headerLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
-            bool isFocused = ImGui::IsItemActive() || ImGui::IsItemClicked() || ImGui::IsItemHovered();
-            if (isCardOpen && (isFocused || state.selectedMechanism.empty() || state.selectedMechanism == mech.name))
+            if (mechStylePushed > 0)
+            {
+                ImGui::PopStyleColor(mechStylePushed);
+            }
+
+            bool isHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_NoNavOverride);
+            bool isNavigatedByKey = (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) && ImGui::IsItemFocused();
+            if (isHovered || isNavigatedByKey)
+            {
+                state.SetHoveredMechanism(mech.name);
+            }
+
+            if (ImGui::IsItemClicked())
             {
                 state.selectedMechanism = mech.name;
-                state.selectedJoint = mech.targetJoint;
-                const auto* boundJ = state.manifest.FindJoint(mech.targetJoint);
-                if (boundJ && !boundJ->childLink.empty())
-                {
-                    state.selectedLink = boundJ->childLink;
-                }
-                else
-                {
-                    state.selectedLink = mech.visualLink.empty() ? mech.parentLink : mech.visualLink;
-                }
             }
 
             if (isCardOpen)
@@ -472,10 +963,18 @@ namespace FRCBananaSim::Tools::Configurator
                             {
                                 mech.targetJoint = filteredJointNames[selectedJointIdx];
                                 const auto* jPtr = state.manifest.FindJoint(mech.targetJoint);
-                                if (jPtr && !jPtr->parentLink.empty())
+                                if (jPtr)
                                 {
-                                    mech.parentLink = jPtr->parentLink;
+                                    if (!jPtr->parentLink.empty())
+                                    {
+                                        mech.parentLink = jPtr->parentLink;
+                                    }
+                                    if ((mech.role == "flywheel" || mech.role == "intake") && glm::length(jPtr->axis) > 1e-4)
+                                    {
+                                        mech.spinAxis = glm::normalize(jPtr->axis);
+                                    }
                                 }
+                                state.sidecarVersion++;
                                 state.RunLinter();
                             }
                         }
@@ -488,6 +987,19 @@ namespace FRCBananaSim::Tools::Configurator
                         if (ImGui::InputText("Target Joint", targetJointBuf, sizeof(targetJointBuf)))
                         {
                             mech.targetJoint = targetJointBuf;
+                            const auto* jPtr = state.manifest.FindJoint(mech.targetJoint);
+                            if (jPtr)
+                            {
+                                if (!jPtr->parentLink.empty())
+                                {
+                                    mech.parentLink = jPtr->parentLink;
+                                }
+                                if ((mech.role == "flywheel" || mech.role == "intake") && glm::length(jPtr->axis) > 1e-4)
+                                {
+                                    mech.spinAxis = glm::normalize(jPtr->axis);
+                                }
+                            }
+                            state.sidecarVersion++;
                             state.RunLinter();
                         }
                     }
@@ -1297,10 +1809,14 @@ namespace FRCBananaSim::Tools::Configurator
                     }
                     ImGui::TextDisabled("  Counterbalance Force: %.1f lbf", mech.springAssist.forceN / 4.44822);
                 }
+                else if (mech.role == "intake")
+                {
+                    RenderMechanismRollersUI(state, mech, allLinkNames);
+                }
                 else if (mech.role == "flywheel")
                 {
                     ImGui::Spacing();
-                    ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Flywheel Rotor & Dynamic Mount Offset (Fixing Q4):");
+                    ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Flywheel Inertia & Visual Link:");
 
                     float inertia = static_cast<float>(mech.flywheelInertiaKgm2);
                     if (SliderWithDirectInput("Inertia (kg*m^2)##FlywheelInertia", &inertia, 0.0001f, 0.0500f, "%.5f"))
@@ -1330,41 +1846,13 @@ namespace FRCBananaSim::Tools::Configurator
                         }
                     }
 
-                    // Spin Axis
-                    float axisX = static_cast<float>(mech.spinAxis.x);
-                    float axisY = static_cast<float>(mech.spinAxis.y);
-                    float axisZ = static_cast<float>(mech.spinAxis.z);
-                    ImGui::TextDisabled("Spin Axis (+X=Right, +Y=Up, +Z=Front):");
-                    SliderWithDirectInput("Axis X##Spin", &axisX, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
-                    SliderWithDirectInput("Axis Y##Spin", &axisY, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
-                    SliderWithDirectInput("Axis Z##Spin", &axisZ, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
-                    double len = std::sqrt(axisX * axisX + axisY * axisY + axisZ * axisZ);
-                    if (len > 1e-4)
-                    {
-                        mech.spinAxis = { axisX / len, axisY / len, axisZ / len };
-                    }
-
-                    // Dynamic Mount Offset (Addressing Q4!)
-                    float offX = static_cast<float>(mech.mountOffsetM.x);
-                    float offY = static_cast<float>(mech.mountOffsetM.y);
-                    float offZ = static_cast<float>(mech.mountOffsetM.z);
-                    ImGui::TextDisabled("Dynamic Mount Offset (+X=Right, +Y=Up, +Z=Front) (m):");
-                    if (SliderWithDirectInput("Mount X (Right [+]) (m)##Flywheel", &offX, -0.5f, 0.5f, "%.3f", 75.0f, 50.0f))
-                    {
-                        mech.mountOffsetM.x = static_cast<double>(offX);
-                    }
-                    if (SliderWithDirectInput("Mount Y (Up [+]) (m)##Flywheel", &offY, -0.5f, 0.5f, "%.3f", 75.0f, 50.0f))
-                    {
-                        mech.mountOffsetM.y = static_cast<double>(offY);
-                    }
-                    if (SliderWithDirectInput("Mount Z (Front [+]) (m)##Flywheel", &offZ, -0.5f, 0.5f, "%.3f", 75.0f, 50.0f))
-                    {
-                        mech.mountOffsetM.z = static_cast<double>(offZ);
-                    }
+                    RenderMechanismRollersUI(state, mech, allLinkNames);
                 }
 
                 ImGui::Spacing();
             }
+
+            ImGui::EndGroup();
 
             ImGui::PopID();
         }
@@ -1377,7 +1865,13 @@ namespace FRCBananaSim::Tools::Configurator
                 state.selectedJoint.clear();
                 state.selectedLink.clear();
             }
+            std::string deletedMechName = mechanisms[mechToDelete].name;
             mechanisms.erase(mechanisms.begin() + mechToDelete);
+            state.sidecar.rollers.erase(
+                std::remove_if(state.sidecar.rollers.begin(), state.sidecar.rollers.end(),
+                    [&](const Robot::Schema::RollerConfig& r) { return r.mechanism == deletedMechName; }),
+                state.sidecar.rollers.end());
+            state.sidecarVersion++;
             state.RunLinter();
         }
     }

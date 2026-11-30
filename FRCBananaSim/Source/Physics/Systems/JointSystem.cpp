@@ -344,6 +344,15 @@ namespace FRCBananaSim::Physics::Systems
             {
                 auto* slider = static_cast<JPH::SliderConstraint*>(joint->constraint.GetPtr());
 
+                if (joint->hasLimits)
+                {
+                    slider->SetLimits(joint->minLimit, joint->maxLimit);
+                }
+                else
+                {
+                    slider->SetLimits(-FLT_MAX, FLT_MAX);
+                }
+
                 switch (joint->motorMode)
                 {
                 case JointMotorMode::Off:
@@ -427,6 +436,15 @@ namespace FRCBananaSim::Physics::Systems
             else // JointType::Hinge
             {
                 auto* hinge = static_cast<JPH::HingeConstraint*>(joint->constraint.GetPtr());
+
+                if (joint->hasLimits)
+                {
+                    hinge->SetLimits(joint->minLimit, joint->maxLimit);
+                }
+                else
+                {
+                    hinge->SetLimits(-JPH::JPH_PI, JPH::JPH_PI);
+                }
 
                 // If an Actuation::MotorComponent exists on the same entity, sync torque limits
                 auto* motorComp = scene.GetComponent<MotorComponent>(entity);

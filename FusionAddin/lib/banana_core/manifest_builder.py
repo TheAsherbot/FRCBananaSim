@@ -15,7 +15,7 @@ from .inertia import (
     aggregate_link_mass_props,
     origin_to_com_tensor,
 )
-from .linalg import vec3_norm, vec3_sub
+from .linalg import mat3_to_quat, vec3_norm, vec3_sub
 
 VALID_ZONE_ROLES = ("intake", "shooter", "indexer")
 
@@ -56,6 +56,75 @@ def _aabb_nwu(
     return center, dims
 
 
+def _obb_nwu(
+    frame_conv: FrameConverter,
+    obb_props: Dict[str, Any],
+    origin_point_m: Optional[Tuple[float, float, float]],
+) -> Tuple[Tuple[float, float, float], List[float], List[float]]:
+    """
+    Transforms OBB properties (center_cm, axes, extents_cm) in Fusion world space (cm)
+    into NWU frame (meters).
+    Returns:
+      (center_nwu, dimensions_m, rotation_quat_nwu)
+    where rotation_quat is [w, x, y, z] and dimensions_m is [dx, dy, dz].
+    """
+    center_cm = obb_props["center_cm"]
+    u_f, v_f, w_f = obb_props["axes"]
+    ext_cm = obb_props["extents_cm"]
+
+    center_nwu = frame_conv.fusion_to_nwu_point(center_cm, origin_fusion_m=origin_point_m)
+
+    u_n = frame_conv.fusion_to_nwu_vector(u_f)
+    v_n = frame_conv.fusion_to_nwu_vector(v_f)
+    w_n = frame_conv.fusion_to_nwu_vector(w_f)
+
+    lu_m = ext_cm[0] * 0.01
+    lv_m = ext_cm[1] * 0.01
+    lw_m = ext_cm[2] * 0.01
+
+    candidates = [
+        (u_n, lu_m),
+        ((-u_n[0], -u_n[1], -u_n[2]), lu_m),
+        (v_n, lv_m),
+        ((-v_n[0], -v_n[1], -v_n[2]), lv_m),
+        (w_n, lw_m),
+        ((-w_n[0], -w_n[1], -w_n[2]), lw_m),
+    ]
+
+    best_e1 = max(candidates, key=lambda c: c[0][0])
+    e1_vec, dx = best_e1
+
+    rem_candidates = [
+        c for c in candidates
+        if abs(c[0][0] * e1_vec[0] + c[0][1] * e1_vec[1] + c[0][2] * e1_vec[2]) < 0.1
+    ]
+
+    best_e2 = max(rem_candidates, key=lambda c: c[0][1])
+    e2_vec, dy = best_e2
+
+    e3_vec = (
+        e1_vec[1] * e2_vec[2] - e1_vec[2] * e2_vec[1],
+        e1_vec[2] * e2_vec[0] - e1_vec[0] * e2_vec[2],
+        e1_vec[0] * e2_vec[1] - e1_vec[1] * e2_vec[0],
+    )
+    all_lens = [lu_m, lv_m, lw_m]
+    for val in (dx, dy):
+        for idx, l in enumerate(all_lens):
+            if abs(l - val) < 1e-6:
+                all_lens.pop(idx)
+                break
+    dz = all_lens[0] if all_lens else lw_m
+
+    R_mat = (
+        (e1_vec[0], e2_vec[0], e3_vec[0]),
+        (e1_vec[1], e2_vec[1], e3_vec[1]),
+        (e1_vec[2], e2_vec[2], e3_vec[2]),
+    )
+
+    quat = mat3_to_quat(R_mat)
+    return (center_nwu, [dx, dy, dz], list(quat))
+
+
 def build_manifest_data(
     graph_res: KinematicGraphResult,
     assembly_bodies: Dict[str, Any],  # 'structural', 'collider', 'zone'
@@ -70,11 +139,9 @@ def build_manifest_data(
     revolute_shim = config.get("revoluteAxisSignShim", True)
     no_collider_links = set(config.get("noCollider", []))
     joint_overrides = config.get("jointOverrides", {})
-    zone_configs = config.get("contactZones", {})
 
     structural_bodies = assembly_bodies.get("structural", [])
     collider_bodies = assembly_bodies.get("collider", [])
-    zone_bodies = assembly_bodies.get("zone", [])
 
     link_structural: Dict[str, List[Any]] = {lname: [] for lname in graph_res.links}
     link_colliders: Dict[str, List[Any]] = {lname: [] for lname in graph_res.links}
@@ -202,22 +269,77 @@ def build_manifest_data(
         if material_weights:
             chosen_material = max(material_weights.items(), key=lambda item: item[1])[0]
 
+        # Schema v1.1 Per-body records
+        bodies_json: List[Dict[str, Any]] = []
+        for b in bodies:
+            b_min = frame_conv.fusion_to_nwu_point(b.bbox_min_cm, origin_fusion_m=origin_point_m)
+            b_max = frame_conv.fusion_to_nwu_point(b.bbox_max_cm, origin_fusion_m=origin_point_m)
+            lo = (min(b_min[0], b_max[0]), min(b_min[1], b_max[1]), min(b_min[2], b_max[2]))
+            hi = (max(b_min[0], b_max[0]), max(b_min[1], b_max[1]), max(b_min[2], b_max[2]))
+            sanitized_name = b.name.replace(":", "_")
+            bodies_json.append({
+                "name": b.name,
+                "occurrence": getattr(b, "occ_name", ""),
+                "material": material_map.get(b.material_name, chosen_material),
+                "mass_kg": round(b.mass_kg, 6),
+                "aabb_m": [_r6(lo), _r6(hi)],
+                "meshNode": f"{lname}/{sanitized_name}",
+                "isProxy": False,
+            })
+
         # Colliders (§6.5)
         colliders_json: List[Dict[str, Any]] = []
         if lname not in no_collider_links:
             col_proxies = link_colliders[lname]
             if col_proxies:
                 for cp in col_proxies:
-                    center, dims = _aabb_nwu(frame_conv, cp.bbox_min_cm, cp.bbox_max_cm, origin_point_m)
+                    use_obb = hasattr(cp, "obb_props") and cp.obb_props is not None
+                    if use_obb:
+                        center, dims, quat = _obb_nwu(frame_conv, cp.obb_props, origin_point_m)
+                    else:
+                        center, dims = _aabb_nwu(frame_conv, cp.bbox_min_cm, cp.bbox_max_cm, origin_point_m)
+                        quat = [1.0, 0.0, 0.0, 0.0]
+
                     local_center = (center[0] - p_L[0], center[1] - p_L[1], center[2] - p_L[2])
-                    colliders_json.append({
+                    role = "structure"
+                    cp_name_lower = cp.name.lower()
+                    if "ballguide" in cp_name_lower or "ball_guide" in cp_name_lower or "ramp" in cp_name_lower or "guide" in cp_name_lower:
+                        role = "ball_guide"
+                    elif "ignoreball" in cp_name_lower or "ignore_ball" in cp_name_lower:
+                        role = "ignore_ball"
+                    elif "rollerhousing" in cp_name_lower or "roller_housing" in cp_name_lower:
+                        role = "roller_housing"
+                    elif "bumper" in cp_name_lower:
+                        role = "bumper"
+
+                    col_entry = {
                         "name": split_collider_name(cp.name),
                         "type": "box",
                         "origin_m": _r6(local_center),
-                        "rotation_quat": [1.0, 0.0, 0.0, 0.0],
+                        "rotation_quat": [round(q, 6) for q in quat],
                         "dimensions_m": _r6(dims),
                         "material": material_map.get(cp.material_name, chosen_material),
-                    })
+                        "role": role,
+                        "source": "cad_proxy",
+                    }
+                    if hasattr(cp, "arc_props") and cp.arc_props:
+                        ap = cp.arc_props
+                        arc_orig_nwu = frame_conv.fusion_to_nwu_point(ap["origin_cm"], origin_fusion_m=origin_point_m)
+                        arc_local_orig = (arc_orig_nwu[0] - p_L[0], arc_orig_nwu[1] - p_L[1], arc_orig_nwu[2] - p_L[2])
+                        arc_axis_nwu = frame_conv.fusion_to_nwu_vector(ap["axis"])
+
+                        col_entry["type"] = "arc_ramp"
+                        col_entry["origin_m"] = _r6(arc_local_orig)
+                        col_entry["axis"] = _r6(arc_axis_nwu)
+                        col_entry["radius_m"] = round(ap["radius_cm"] * 0.01, 6)
+                        col_entry["sweep_angle_deg"] = round(ap["sweep_angle_deg"], 2)
+                        col_entry["start_angle_deg"] = round(ap["start_angle_deg"], 2)
+                        col_entry["width_m"] = round(ap["width_cm"] * 0.01, 6)
+                        col_entry["thickness_m"] = round(ap["thickness_cm"] * 0.01, 6)
+                    elif hasattr(cp, "points_m") and cp.points_m:
+                        col_entry["type"] = "convex_hull"
+                        col_entry["points_m"] = [_r6(pt) for pt in cp.points_m]
+                    colliders_json.append(col_entry)
             elif bodies:
                 corners = []
                 for b in bodies:
@@ -227,14 +349,27 @@ def build_manifest_data(
                 hi = (max(c[0] for c in corners), max(c[1] for c in corners), max(c[2] for c in corners))
                 center = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5)
                 dims = (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+                quat = [1.0, 0.0, 0.0, 0.0]
+
+                if len(bodies) == 1 and hasattr(bodies[0], "obb_props") and bodies[0].obb_props:
+                    obb_center, obb_dims, obb_quat = _obb_nwu(frame_conv, bodies[0].obb_props, origin_point_m)
+                    aabb_vol = max(1e-9, dims[0] * dims[1] * dims[2])
+                    obb_vol = max(1e-9, obb_dims[0] * obb_dims[1] * obb_dims[2])
+                    if obb_vol < 0.95 * aabb_vol:
+                        center = obb_center
+                        dims = obb_dims
+                        quat = obb_quat
+
                 local_center = (center[0] - p_L[0], center[1] - p_L[1], center[2] - p_L[2])
                 colliders_json.append({
                     "name": f"{lname}_auto_box",
                     "type": "box",
                     "origin_m": _r6(local_center),
-                    "rotation_quat": [1.0, 0.0, 0.0, 0.0],
+                    "rotation_quat": [round(q, 6) for q in quat],
                     "dimensions_m": _r6(dims),
                     "material": chosen_material,
+                    "role": "structure",
+                    "source": "auto_box",
                 })
 
         if colliders_json:
@@ -250,7 +385,9 @@ def build_manifest_data(
             "inertiaTensor_kgm2": I_L_N.to_dict(digits=9),
             "material": chosen_material,
             "visualMesh": f"Meshes/{lname}.glb",
+            "bodies": bodies_json,
             "colliders": colliders_json,
+            "collisionGeometry": colliders_json,
         })
 
     # ------------------------------------------------------------------
@@ -292,48 +429,6 @@ def build_manifest_data(
         })
 
     # ------------------------------------------------------------------
-    # 4. Contact zones (§6.6)
-    # ------------------------------------------------------------------
-    manifest_zones: List[Dict[str, Any]] = []
-    for zb in sorted(zone_bodies, key=lambda z: z.name):
-        lname = graph_res.occ_to_link.get(zb.occ_name)
-        if not lname:
-            continue
-        p_L = link_frame_origins[lname]
-        zone_name, role = split_zone_name(zb.name)
-        if role not in VALID_ZONE_ROLES:
-            collector.warn(
-                "W261",
-                f"Zone '{zb.name}' has unknown role '{role}' (expected one of {VALID_ZONE_ROLES}); using 'intake'.",
-                target=zb.name,
-            )
-            role = "intake"
-
-        center, dims = _aabb_nwu(frame_conv, zb.bbox_min_cm, zb.bbox_max_cm, origin_point_m)
-        local_center = (center[0] - p_L[0], center[1] - p_L[1], center[2] - p_L[2])
-
-        z_conf = zone_configs.get(zone_name) or zone_configs.get(zb.name) or {}
-        if not z_conf:
-            collector.warn(
-                "W260",
-                f"Contact zone '{zone_name}' has no metadata in exporter_config 'contactZones'; using default axes.",
-                target=zone_name,
-            )
-
-        manifest_zones.append({
-            "name": zone_name,
-            "role": role,
-            "parentLink": lname,
-            "shape": "box",
-            "origin_m": _r6(local_center),
-            "rotation_quat": [1.0, 0.0, 0.0, 0.0],
-            "dimensions_m": _r6(dims),
-            "tangentAxis": z_conf.get("tangentAxis", [1.0, 0.0, 0.0]),
-            "compressionAxis": z_conf.get("compressionAxis", [0.0, 0.0, 1.0]),
-            "nominalGap_m": z_conf.get("nominalGap_m", round(min(dims), 4)),
-        })
-
-    # ------------------------------------------------------------------
     # 5. Whole-robot summary + frame sanity (§5.1)
     # ------------------------------------------------------------------
     total_mass = 0.0
@@ -352,7 +447,7 @@ def build_manifest_data(
             )
 
     manifest_dict = {
-        "schemaVersion": "1.0.0",
+        "schemaVersion": config.get("schemaVersion", "1.0.0"),
         "robotName": robot_name,
         "units": "SI",
         "coordinateSystem": "NWU",
@@ -362,7 +457,6 @@ def build_manifest_data(
         },
         "links": manifest_links,
         "joints": manifest_joints,
-        "contactZones": manifest_zones,
     }
 
     return {
