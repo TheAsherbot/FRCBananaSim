@@ -180,8 +180,20 @@ namespace FRCBananaSim::Physics::Systems
         {
             const auto& lockInterface = joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
             JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
-            for (const auto& bodyID : createdBodies)
+            for (const auto& [entity, bodyID] : createdBodies)
             {
+                // Bodies belonging to entities that are still alive (e.g. the
+                // ground, created by whichever PhysicsSystem stepped first)
+                // must survive this system: destroying them leaves the entity
+                // marked isCreated with a dead body that is never recreated.
+                if (scene.IsEntityValid(entity))
+                {
+                    const auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
+                    if (rigidBody && rigidBody->isCreated && rigidBody->bodyID == bodyID)
+                    {
+                        continue;
+                    }
+                }
                 if (!bodyID.IsInvalid())
                 {
                     if (lockInterface.TryGetBody(bodyID) != nullptr)
@@ -248,7 +260,8 @@ namespace FRCBananaSim::Physics::Systems
             }
         }
 
-        auto it = std::find(createdBodies.begin(), createdBodies.end(), id);
+        auto it = std::find_if(createdBodies.begin(), createdBodies.end(),
+            [id](const auto& entry) { return entry.second == id; });
         if (it != createdBodies.end())
         {
             createdBodies.erase(it);
@@ -531,7 +544,7 @@ namespace FRCBananaSim::Physics::Systems
             }
             bodyInterface.AddBody(rigidBody->bodyID, JPH::EActivation::Activate);
             rigidBody->isCreated = true;
-            createdBodies.push_back(rigidBody->bodyID);
+            createdBodies.emplace_back(entity, rigidBody->bodyID);
         }
     }
 

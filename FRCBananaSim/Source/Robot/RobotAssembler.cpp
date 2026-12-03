@@ -2153,10 +2153,7 @@ namespace FRCBananaSim::Robot
             robot.jointSystem.reset();
         }
 
-        // 2. Clear robot's internal physicsSystem pointer so it doesn't double-destroy bodies if scene owns one
-        robot.physicsSystem.reset();
-
-        // 3. Reset all mechanism and sensor systems
+        // 2. Reset all mechanism and sensor systems
         robot.swerveSystem.reset();
         robot.dispatcher.reset();
         robot.electricalSystem.reset();
@@ -2195,6 +2192,11 @@ namespace FRCBananaSim::Robot
             if (robot.batteryEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.batteryEntity); }
             if (robot.rootLinkEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.rootLinkEntity); }
         }
+
+        // 5. Now that robot entities are gone, release the physics system:
+        // its destructor destroys bodies of dead entities and leaves
+        // still-alive scene bodies (e.g. the ground) intact.
+        robot.physicsSystem.reset();
 
         robot.rollerEntities.clear();
         robot.sensorEntities.clear();
