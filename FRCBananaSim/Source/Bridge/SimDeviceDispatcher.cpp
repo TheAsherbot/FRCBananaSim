@@ -41,7 +41,8 @@ namespace FRCBananaSim::Bridge
             RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus, false);
 
             // Drive Motor -> Motor Slot 4 + i
-            RegisterMotor(mod.driveCanId, static_cast<uint32_t>(4 + i), "talonfx", mod.canBus, false);
+            RegisterMotor(mod.driveCanId, static_cast<uint32_t>(4 + i), "talonfx", mod.canBus,
+                sidecar.swerve.driveMotorInverted);
 
             // CANcoder -> CANcoder Slot i
             RegisterCANcoder(mod.cancoderId, static_cast<uint32_t>(i), mod.canBus);

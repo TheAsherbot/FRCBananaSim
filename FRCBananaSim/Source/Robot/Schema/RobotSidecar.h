@@ -90,6 +90,7 @@ namespace FRCBananaSim::Robot::Schema
         std::string steerActuatorType = "motor"; ///< "motor" or "servo"
         std::string driveMotorPreset = "KrakenX60";
         std::string steerMotorPreset = "KrakenX44";
+        bool driveMotorInverted = false; ///< Invert all swerve drive motors (command + rotor feedback sign).
         std::string driveServoPreset = "GoBildaSpeed";
         std::string steerServoPreset = "GoBildaTorque";
         CustomMotorSpec customDriveMotor;

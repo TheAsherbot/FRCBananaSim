@@ -421,6 +421,12 @@ namespace FRCBananaSim::Tools::Configurator
                     state.RunLinter();
                 }
 
+                ImGui::Checkbox("Invert Drive Motors", &swerve.driveMotorInverted);
+                if (ImGui::IsItemHovered())
+                {
+                    ShowMotorInvertTooltip(swerve.driveMotorPreset, swerve.driveMotorInverted);
+                }
+
                 if (isDriveMotorCustom)
                 {
                     ImGui::Spacing();

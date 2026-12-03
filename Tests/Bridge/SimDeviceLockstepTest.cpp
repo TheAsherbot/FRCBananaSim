@@ -123,6 +123,42 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, sparkJ["data"]["<Velocity"].get<double>(), 3000.0, 1e-2); // 50 RPS * 60 = 3000 RPM
         }
 
+        void TestSwerveDriveMotorInverted(TestContext& ctx)
+        {
+            std::cout << "[TEST] SimDeviceLockstepTest SD1b: Swerve Drive Motor Inversion\n";
+
+            Robot::Schema::RobotSidecar sidecar;
+            sidecar.swerve.driveMotorInverted = true;
+            Robot::Schema::SwerveModuleConfig mod;
+            mod.name = "FL";
+            mod.driveCanId = 2;
+            mod.steerCanId = 1;
+            mod.cancoderId = 3;
+            sidecar.swerve.modules.push_back(mod);
+
+            Bridge::SimDeviceDispatcher dispatcher;
+            dispatcher.ConfigureFromSidecar(sidecar);
+
+            // Drive motor (CAN 2 -> slot 4): +6 V command must reach the sim as -6 V.
+            Control::SimInputs inputs;
+            std::string driveIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[2]\",\"data\":{\">motorVoltage\":6.0}}";
+            TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFrame(driveIn, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, -6.0, 1e-4);
+
+            // Steer motor (CAN 1 -> slot 0) is not inverted.
+            std::string steerIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[1]\",\"data\":{\">motorVoltage\":6.0}}";
+            TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFrame(steerIn, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, 6.0, 1e-4);
+
+            // Drive rotor feedback is reported in the inverted frame too.
+            Control::SimOutputs outputs;
+            outputs.rotorPositionsRot[4] = 10.0;
+            outputs.rotorVelocitiesRps[4] = 20.0;
+            auto driveJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", outputs));
+            TEST_EXPECT_NEAR(ctx, driveJ["data"]["<rawRotorPosition"].get<double>(), -10.0, 1e-3);
+            TEST_EXPECT_NEAR(ctx, driveJ["data"]["<rotorVelocity"].get<double>(), -20.0, 1e-3);
+        }
+
         void TestFollowerPropagation(TestContext& ctx)
         {
             std::cout << "[TEST] SimDeviceLockstepTest SD2: Follower Controller Propagation\n";
@@ -533,6 +569,7 @@ namespace FRCBananaSim::Tests
         std::cout << "========================================\n";
 
         TestVendorFrameDispatch(ctx);
+        TestSwerveDriveMotorInverted(ctx);
         TestFollowerPropagation(ctx);
         TestLockstepBarrierCoordinator(ctx);
         TestLockstepPIDDeterminism1xVs10x(ctx);
