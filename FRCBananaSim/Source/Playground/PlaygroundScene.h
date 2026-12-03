@@ -379,6 +379,21 @@ namespace FRCBananaSim::Playground
         Control::SimOutputs comp2Outputs{};
         bool comp2RobotEnabled = true;
         bool comp2Autonomous = false;
+        // Playground-only keyboard swerve drive (robot-centric IK, see SwerveIk.h)
+        bool comp2SwerveDriveEnabled = true;
+        bool comp2CameraFollowsRobot = true;
+        bool comp2KeyForward = false;
+        bool comp2KeyBack = false;
+        bool comp2KeyLeft = false;
+        bool comp2KeyRight = false;
+        bool comp2KeyRotateCcw = false;
+        bool comp2KeyRotateCw = false;
+        bool comp2KeySlow = false;
+        bool comp2KeyBoost = false;
+        double comp2DriveVxMps = 0.0;
+        double comp2DriveVyMps = 0.0;
+        double comp2DriveOmegaRadPerSec = 0.0;
+        double comp2DriveSpeedTierMps = 3.0;
         float comp2BallSpawnSpeedMPerS = 2.5f;
         float comp2BallSpawnOffsetXM = 0.0f;
         float comp2BallComplianceK = 45000.0f;

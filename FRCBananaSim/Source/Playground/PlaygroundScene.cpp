@@ -4,6 +4,7 @@
  */
 
 #include "Playground/PlaygroundScene.h"
+#include "Playground/SwerveIk.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Core/ECS/Components/HierarchyComponent.h"
 #include "Renderer/Components/MeshComponent.h"
@@ -3918,24 +3919,8 @@ namespace FRCBananaSim::Playground
             return;
         }
 
-        // 2. Pin chassis stationary on test bench (Kinematic base_link, no swerve driving in this scene)
-        comp2Robot.swerveSystem.reset();
-        if (comp2Robot.electricalSystem)
-        {
-            comp2Robot.electricalSystem->SetSwerveSystem(nullptr);
-        }
-        if (comp2Robot.chassisEntity != invalidEntity)
-        {
-            auto* baseRb = scene.GetComponent<RigidBodyComponent>(comp2Robot.chassisEntity);
-            if (baseRb && !baseRb->bodyID.IsInvalid())
-            {
-                baseRb->motionType = BodyMotionType::Kinematic;
-                JPH::BodyInterface& bi = activeJolt->GetBodyInterface();
-                bi.SetMotionType(baseRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
-                bi.SetLinearVelocity(baseRb->bodyID, JPH::Vec3::sZero());
-                bi.SetAngularVelocity(baseRb->bodyID, JPH::Vec3::sZero());
-            }
-        }
+        // 2. Chassis stays unpinned: the swerve drivetrain drives it, either from
+        //    WPILib robot code over HALSim or from playground keyboard IK below.
 
         // 3. Bind official SimControlBoundary outputs
         comp2Inputs = Control::SimInputs{};
@@ -4255,6 +4240,83 @@ namespace FRCBananaSim::Playground
                     }
                 }
             }
+
+            // Playground keyboard swerve drive (robot-centric IK, separate from engine).
+            // WASD translates, K/L rotate CCW/CW. Speed tiers: Ctrl = 1 m/s,
+            // plain = 3 m/s, Shift = 5 m/s; rotation scales with the tier.
+            comp2DriveVxMps = 0.0;
+            comp2DriveVyMps = 0.0;
+            comp2DriveOmegaRadPerSec = 0.0;
+            comp2DriveSpeedTierMps = comp2KeySlow ? 1.0 : (comp2KeyBoost ? 5.0 : 3.0);
+            if (comp2SwerveDriveEnabled && comp2Sidecar.swerve.modules.size() == 4)
+            {
+                const double tier = comp2DriveSpeedTierMps;
+                double vx = (comp2KeyForward ? tier : 0.0) - (comp2KeyBack ? tier : 0.0);
+                double vy = (comp2KeyLeft ? tier : 0.0) - (comp2KeyRight ? tier : 0.0);
+                const double transMag = std::hypot(vx, vy);
+                if (transMag > tier)
+                {
+                    vx *= tier / transMag;
+                    vy *= tier / transMag;
+                }
+                const double omegaTier = 3.14159265358979323846 * (tier / 3.0); // 180 deg/s at 3 m/s tier
+                const double omega = (comp2KeyRotateCcw ? omegaTier : 0.0) -
+                    (comp2KeyRotateCw ? omegaTier : 0.0);
+                comp2DriveVxMps = vx;
+                comp2DriveVyMps = vy;
+                comp2DriveOmegaRadPerSec = omega;
+
+                std::array<SwerveIkModuleLocation, 4> locations{};
+                std::array<double, 4> currentAngles{};
+                auto* swerveModel = comp2Robot.swerveSystem ? comp2Robot.swerveSystem->GetModel() : nullptr;
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    const auto& mod = comp2Sidecar.swerve.modules[i];
+                    // Same frame conversion RobotAssembler uses for module placement.
+                    if (std::abs(mod.posM.y) < 1e-4 && (std::abs(mod.posM.x) > 1e-4 || std::abs(mod.posM.z) > 1e-4))
+                    {
+                        locations[i] = { mod.posM.z, -mod.posM.x };
+                    }
+                    else
+                    {
+                        locations[i] = { mod.posM.x, mod.posM.y };
+                    }
+                    currentAngles[i] = swerveModel
+                        ? swerveModel->GetModule(static_cast<uint32_t>(i)).GetState().steerAngle
+                        : comp2Outputs.encoderPositions[i];
+                }
+
+                const auto states = ComputeSwerveIk(
+                    SwerveIkChassisSpeeds{ vx, vy, omega }, locations, currentAngles, tier);
+
+                const double steerGear = comp2Sidecar.swerve.steerGearRatio > 0.1
+                    ? comp2Sidecar.swerve.steerGearRatio : 26.0909;
+                const double driveGear = comp2Sidecar.swerve.driveGearRatio > 0.1
+                    ? comp2Sidecar.swerve.driveGearRatio : 5.27;
+                const double wheelRadius = comp2Sidecar.swerve.wheelRadiusM > 0.001
+                    ? comp2Sidecar.swerve.wheelRadiusM : 0.0508;
+
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    const double currentUnwrapped = swerveModel
+                        ? swerveModel->GetModule(static_cast<uint32_t>(i)).GetState().unwrappedSteerAngle
+                        : comp2Outputs.encoderPositions[i];
+                    const double targetUnwrapped = currentUnwrapped +
+                        WrapAnglePi(states[i].angleRad - currentAngles[i]);
+
+                    auto& steerCmd = comp2Inputs.motorCommands[i];
+                    steerCmd.mode = Control::MotorControlMode::PositionVoltage;
+                    steerCmd.demand = (targetUnwrapped / kTwoPi) * steerGear;
+                    steerCmd.gains = Control::ClosedLoopGains{ 6.0, 0.0, 0.05, 0.1, 0.0, 0.0, 0.0 };
+                    steerCmd.neutralMode = Control::NeutralMode::Brake;
+
+                    auto& driveCmd = comp2Inputs.motorCommands[4 + i];
+                    driveCmd.mode = Control::MotorControlMode::VelocityVoltage;
+                    driveCmd.demand = (states[i].speedMps / wheelRadius / kTwoPi) * driveGear;
+                    driveCmd.gains = Control::ClosedLoopGains{ 0.05, 0.0, 0.0, 0.1, 0.12, 0.0, 0.0 };
+                    driveCmd.neutralMode = Control::NeutralMode::Brake;
+                }
+            }
         }
 
         // 3. Enforce DriverStation Enable & NeutralMode on a working input copy before dispatch
@@ -4305,6 +4367,40 @@ namespace FRCBananaSim::Playground
         }
         Robot::RobotAssembler::ApplyInputs(comp2Robot, effectiveInputs, scene);
         Robot::RobotAssembler::StepPipeline(comp2Robot, dt);
+
+        // Merge swerve feedback into SimOutputs (closed-loop PID + HALSim broadcast)
+        if (comp2Robot.swerveSystem)
+        {
+            const auto& swerveOut = comp2Robot.swerveSystem->GetOutputs();
+            for (uint32_t i = 0; i < 8; ++i)
+            {
+                comp2Outputs.encoderPositions[i] = swerveOut.encoderPositions[i];
+                comp2Outputs.encoderVelocities[i] = swerveOut.encoderVelocities[i];
+                comp2Outputs.rotorPositionsRot[i] = swerveOut.rotorPositionsRot[i];
+                comp2Outputs.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
+                comp2Outputs.motorCurrents[i] = swerveOut.motorCurrents[i];
+                comp2Outputs.motorSupplyCurrents[i] = swerveOut.motorSupplyCurrents[i];
+            }
+            for (uint32_t i = 0; i < 4; ++i)
+            {
+                comp2Outputs.cancoderPositionsRot[i] = swerveOut.cancoderPositionsRot[i];
+                comp2Outputs.cancoderVelocitiesRps[i] = swerveOut.cancoderVelocitiesRps[i];
+            }
+            comp2Outputs.gyroYaw = swerveOut.gyroYaw;
+            comp2Outputs.gyroPitch = swerveOut.gyroPitch;
+            comp2Outputs.gyroRoll = swerveOut.gyroRoll;
+            comp2Outputs.gyroYawRate = swerveOut.gyroYawRate;
+        }
+
+        if (comp2CameraFollowsRobot && comp2Robot.chassisEntity != invalidEntity)
+        {
+            if (auto* chassisTransform = scene.GetComponent<TransformComponent>(comp2Robot.chassisEntity))
+            {
+                cameraFocusRequested = true;
+                cameraFocusTarget = chassisTransform->position + glm::vec3(0.0f, 0.25f, 0.0f);
+                cameraFocusDistance = 2.4f;
+            }
+        }
 
         // 5. Visual-only roller spin sync (driven from real FlywheelComponent::angularPositionRad)
         for (const auto& rv : comp2RollerVisuals)
@@ -4476,6 +4572,34 @@ namespace FRCBananaSim::Playground
                 cameraFocusTarget = glm::vec3(0.0f, 0.25f, 0.0f);
                 cameraFocusDistance = 2.4f;
             }
+        }
+
+        // Capture keyboard drive state for FixedUpdate (ignore while typing in UI
+        // or while right-mouse camera control owns WASD).
+        {
+            const ImGuiIO& io = ImGui::GetIO();
+            const bool driveKeysActive = !io.WantCaptureKeyboard &&
+                !ImGui::IsMouseDown(ImGuiMouseButton_Right);
+            comp2KeyForward = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_W);
+            comp2KeyBack = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_S);
+            comp2KeyLeft = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_A);
+            comp2KeyRight = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_D);
+            comp2KeyRotateCcw = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_K);
+            comp2KeyRotateCw = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_L);
+            comp2KeySlow = driveKeysActive && io.KeyCtrl;
+            comp2KeyBoost = driveKeysActive && io.KeyShift;
+        }
+
+        // Playground keyboard swerve drive (robot-centric IK)
+        if (ImGui::CollapsingHeader("Swerve Drive (Playground IK)", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::Checkbox("Keyboard Drive Enabled", &comp2SwerveDriveEnabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Camera Follows Robot", &comp2CameraFollowsRobot);
+            ImGui::TextDisabled("WASD: translate (robot-centric)   K/L: rotate CCW/CW");
+            ImGui::TextDisabled("Ctrl: 1 m/s   Plain: 3 m/s   Shift: 5 m/s");
+            ImGui::Text("Commanded: vx %.2f m/s, vy %.2f m/s, omega %.2f rad/s (tier %.0f m/s)",
+                comp2DriveVxMps, comp2DriveVyMps, comp2DriveOmegaRadPerSec, comp2DriveSpeedTierMps);
         }
 
         // WPILib HALSim WebSocket Bridge & DriverStation

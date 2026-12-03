@@ -7,6 +7,7 @@
 #include "Support/TestTerrain.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Control/SimControlBoundary.h"
+#include "Playground/SwerveIk.h"
 #include <iostream>
 #include <cmath>
 #include <algorithm>
@@ -320,6 +321,61 @@ namespace FRCBananaSim::Tests
 
             TEST_EXPECT_NEAR(ctx, model.GetChassisState().position.z, equilibriumZ, 0.002);
             TEST_EXPECT_NEAR(ctx, model.GetChassisState().linearVelocity.z, 0.0, 0.02);
+        }
+
+        // -------------------------------------------------------------
+        // T19. Playground Swerve IK (robot-centric, separate from engine)
+        // -------------------------------------------------------------
+        {
+            using namespace Playground;
+            const std::array<SwerveIkModuleLocation, 4> locs{{
+                { 0.3, 0.3 }, { 0.3, -0.3 }, { -0.3, 0.3 }, { -0.3, -0.3 } }};
+            const std::array<double, 4> zeros{ 0.0, 0.0, 0.0, 0.0 };
+            constexpr double kPi = 3.14159265358979323846;
+
+            // Pure forward: all modules straight, same speed.
+            auto fwd = ComputeSwerveIk({ 3.0, 0.0, 0.0 }, locs, zeros, 5.0);
+            for (const auto& st : fwd)
+            {
+                TEST_EXPECT_NEAR(ctx, st.angleRad, 0.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, st.speedMps, 3.0, 1e-9);
+            }
+
+            // Pure strafe left: modules at +90 deg (optimized flip keeps speed +).
+            auto left = ComputeSwerveIk({ 0.0, 2.0, 0.0 }, locs, zeros, 5.0);
+            for (const auto& st : left)
+            {
+                TEST_EXPECT_NEAR(ctx, std::abs(st.angleRad), kPi / 2.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, std::abs(st.speedMps), 2.0, 1e-9);
+            }
+
+            // Pure CCW rotation: FL module velocity is (-omega*y, +omega*x) =
+            // (-0.3, +0.3), optimized to -45 deg with negated speed from 0 deg.
+            auto rot = ComputeSwerveIk({ 0.0, 0.0, 1.0 }, locs, zeros, 5.0);
+            TEST_EXPECT_NEAR(ctx, rot[0].speedMps, -std::hypot(0.3, 0.3), 1e-9);
+            TEST_EXPECT_NEAR(ctx, rot[0].angleRad, -kPi / 4.0, 1e-9);
+
+            // Optimization: target 170 deg from current 0 flips to -10 deg, speed negated.
+            const double a170 = 170.0 * kPi / 180.0;
+            auto opt = ComputeSwerveIk(
+                { std::cos(a170), std::sin(a170), 0.0 }, locs, zeros, 5.0);
+            TEST_EXPECT_NEAR(ctx, opt[0].angleRad, -10.0 * kPi / 180.0, 1e-9);
+            TEST_EXPECT_NEAR(ctx, opt[0].speedMps, -1.0, 1e-9);
+
+            // Desaturation: combined translation + rotation capped at tier speed.
+            auto sat = ComputeSwerveIk({ 5.0, 0.0, 3.0 }, locs, zeros, 5.0);
+            double maxSpeed = 0.0;
+            for (const auto& st : sat) maxSpeed = std::max(maxSpeed, std::abs(st.speedMps));
+            TEST_EXPECT_NEAR(ctx, maxSpeed, 5.0, 1e-9);
+
+            // Idle holds current angles at zero speed.
+            const std::array<double, 4> held{ 0.5, -0.5, 1.0, -1.0 };
+            auto idle = ComputeSwerveIk({ 0.0, 0.0, 0.0 }, locs, held, 3.0);
+            for (size_t i = 0; i < 4; ++i)
+            {
+                TEST_EXPECT_NEAR(ctx, idle[i].angleRad, held[i], 1e-9);
+                TEST_EXPECT_NEAR(ctx, idle[i].speedMps, 0.0, 1e-9);
+            }
         }
 
         std::cout << "[DONE] SwerveModelTest\n";
