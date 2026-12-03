@@ -195,6 +195,23 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, steerRotorJ["data"]["<rawRotorPosition"].get<double>(), expectedWrapped, 1e-3);
             auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", rotorOutputs));
             TEST_EXPECT_NEAR(ctx, driveRotorJ["data"]["<rawRotorPosition"].get<double>(), -100.0, 1e-3);
+
+            // Per-module drive inversion XORs with the global flag, and the
+            // per-module CANcoder offset is subtracted from raw position.
+            Robot::Schema::RobotSidecar modSidecar;
+            Robot::Schema::SwerveModuleConfig modCfg = mod;
+            modCfg.driveMotorInverted = true;
+            modCfg.cancoderOffsetRot = -0.43603515625;
+            modSidecar.swerve.modules.push_back(modCfg);
+            Bridge::SimDeviceDispatcher modDispatcher;
+            modDispatcher.ConfigureFromSidecar(modSidecar);
+            Control::SimInputs modInputs;
+            TEST_EXPECT_TRUE(ctx, modDispatcher.DispatchIncomingFrame(driveIn, modInputs));
+            TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[4].demand, -6.0, 1e-4);
+            Control::SimOutputs modOutputs;
+            modOutputs.cancoderPositionsRot[0] = 0.0;
+            auto modCcJ = nlohmann::json::parse(modDispatcher.SerializeDeviceState("CANcoder[3]", modOutputs));
+            TEST_EXPECT_NEAR(ctx, modCcJ["data"]["<rawPosition"].get<double>(), 0.43603515625, 1e-6);
         }
 
         void TestFollowerPropagation(TestContext& ctx)

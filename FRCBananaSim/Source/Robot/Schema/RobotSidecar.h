@@ -50,6 +50,8 @@ namespace FRCBananaSim::Robot::Schema
         std::string canBus = "rio";
         uint32_t drivePwmChannel = 0; ///< For servo-driven drive wheel
         uint32_t steerPwmChannel = 0; ///< For servo-driven steer azimuth
+        bool driveMotorInverted = false; ///< Per-module drive inversion (XOR with global), e.g. mirrored right-side modules.
+        double cancoderOffsetRot = 0.0; ///< Robot-code CANcoder magnet offset (rotations); subtracted from raw CANcoder position sent to HALSim.
     };
 
     /**

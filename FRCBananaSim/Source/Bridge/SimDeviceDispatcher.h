@@ -58,6 +58,7 @@ namespace FRCBananaSim::Bridge
         uint32_t cancoderSlot = 0;
         std::string canBus = "rio";
         bool inverted = false;
+        double offsetRot = 0.0; ///< Subtracted from raw position (robot-code magnet offset).
     };
 
     /**
@@ -130,7 +131,7 @@ namespace FRCBananaSim::Bridge
          * @param bus CAN bus name ("rio", "canivore").
          */
         void RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot, const std::string& bus = "rio",
-            bool inverted = false);
+            bool inverted = false, double offsetRot = 0.0);
 
         /**
          * @brief Registers an IMU sensor binding manually.

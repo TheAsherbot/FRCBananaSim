@@ -187,6 +187,8 @@ namespace FRCBananaSim::Robot::Schema
                 m["steerCanId"] = mod.steerCanId;
                 m["cancoderId"] = mod.cancoderId;
                 m["canBus"] = mod.canBus.empty() ? "rio" : mod.canBus;
+                m["driveMotorInverted"] = mod.driveMotorInverted;
+                m["cancoderOffsetRot"] = mod.cancoderOffsetRot;
 
                 if (sidecar.swerve.driveActuatorType == "servo" || mod.drivePwmChannel > 0)
                 {

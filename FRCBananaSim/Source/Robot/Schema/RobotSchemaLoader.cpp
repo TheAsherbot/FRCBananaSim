@@ -500,6 +500,8 @@ namespace FRCBananaSim::Robot::Schema
                     mod.canBus = mNode.value("canBus", "rio");
                     mod.drivePwmChannel = mNode.value("drivePwmChannel", 0);
                     mod.steerPwmChannel = mNode.value("steerPwmChannel", 0);
+                    mod.driveMotorInverted = mNode.value("driveMotorInverted", false);
+                    mod.cancoderOffsetRot = mNode.value("cancoderOffsetRot", 0.0);
                     sidecar.swerve.modules.push_back(mod);
                 }
             }

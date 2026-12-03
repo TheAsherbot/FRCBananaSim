@@ -928,6 +928,26 @@ namespace FRCBananaSim::Tools::Configurator
                     state.RunLinter();
                 }
 
+                // Per-module drive inversion (mirrored right-side modules) and
+                // CANcoder magnet offset from robot code (TunerConstants, rotations)
+                ImGui::Checkbox("Invert Drive Motor (this module)", &mod.driveMotorInverted);
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("Flip this module's drive command + rotor feedback.\n"
+                        "Use for mirrored right-side modules when robot code inverts that side.");
+                }
+                float ccOffset = static_cast<float>(mod.cancoderOffsetRot);
+                ImGui::SetNextItemWidth(90.0f);
+                if (ImGui::InputFloat("CANcoder Offset (rot)", &ccOffset, 0.0f, 0.0f, "%.6f"))
+                {
+                    mod.cancoderOffsetRot = ccOffset;
+                }
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("Magnet offset from robot code (e.g. TunerConstants EncoderOffset, rotations).\n"
+                        "Subtracted from the raw CANcoder position sent to robot code.");
+                }
+
                 // PWM channels if servo swerve
                 if (swerve.driveActuatorType == "servo" || swerve.steerActuatorType == "servo")
                 {

@@ -43,14 +43,16 @@ namespace FRCBananaSim::Bridge
             RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus,
                 sidecar.swerve.steerMotorInverted, sidecar.swerve.steerGearRatio);
 
-            // Drive Motor -> Motor Slot 4 + i
+            // Drive Motor -> Motor Slot 4 + i (per-module inversion XORs with
+            // the global flag, for mirrored right-side modules)
             RegisterMotor(mod.driveCanId, static_cast<uint32_t>(4 + i), "talonfx", mod.canBus,
-                sidecar.swerve.driveMotorInverted);
+                sidecar.swerve.driveMotorInverted != mod.driveMotorInverted);
 
             // CANcoder -> CANcoder Slot i (sign follows steer inversion so fused
-            // feedback stays consistent with the flipped steer command/rotor)
+            // feedback stays consistent with the flipped steer command/rotor;
+            // offset carries the robot code's magnet offset)
             RegisterCANcoder(mod.cancoderId, static_cast<uint32_t>(i), mod.canBus,
-                sidecar.swerve.steerMotorInverted);
+                sidecar.swerve.steerMotorInverted, mod.cancoderOffsetRot);
         }
 
         // 2. Mechanisms Controllers Mapping
@@ -203,13 +205,14 @@ namespace FRCBananaSim::Bridge
     }
 
     void SimDeviceDispatcher::RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot, const std::string& bus,
-        bool inverted)
+        bool inverted, double offsetRot)
     {
         CANcoderBinding binding;
         binding.canId = canId;
         binding.cancoderSlot = cancoderSlot;
         binding.canBus = bus;
         binding.inverted = inverted;
+        binding.offsetRot = offsetRot;
         cancodersByCanId[canId] = binding;
     }
 
@@ -709,7 +712,7 @@ namespace FRCBananaSim::Bridge
             uint32_t slot = it->second.cancoderSlot;
             const double sign = it->second.inverted ? -1.0 : 1.0;
             data["<supplyVoltage"] = outputs.batteryTerminalVoltage;
-            data["<rawPosition"] = WrapCancoderPosition(sign * outputs.cancoderPositionsRot[slot]);
+            data["<rawPosition"] = WrapCancoderPosition(sign * outputs.cancoderPositionsRot[slot] - it->second.offsetRot);
             data["<velocity"] = sign * outputs.cancoderVelocitiesRps[slot];
         }
         else if (type == DeviceType::Pigeon2)
@@ -861,7 +864,7 @@ namespace FRCBananaSim::Bridge
                 continue;
             }
             const double sign = binding.inverted ? -1.0 : 1.0;
-            const double posRot = WrapCancoderPosition(sign * outputs.cancoderPositionsRot[binding.cancoderSlot]);
+            const double posRot = WrapCancoderPosition(sign * outputs.cancoderPositionsRot[binding.cancoderSlot] - binding.offsetRot);
             const double velRps = sign * outputs.cancoderVelocitiesRps[binding.cancoderSlot];
             nlohmann::json msg = {
                 { "type", "CANEncoder" },
