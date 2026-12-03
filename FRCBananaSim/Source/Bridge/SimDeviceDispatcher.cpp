@@ -37,9 +37,11 @@ namespace FRCBananaSim::Bridge
         {
             const auto& mod = sidecar.swerve.modules[i];
 
-            // Steer Motor -> Motor Slot i
+            // Steer Motor -> Motor Slot i. Wrap reported rotor position to one
+            // module turn so Phoenix fused feedback cannot accumulate dozens
+            // of turns of position error against an absolute steer target.
             RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus,
-                sidecar.swerve.steerMotorInverted);
+                sidecar.swerve.steerMotorInverted, sidecar.swerve.steerGearRatio);
 
             // Drive Motor -> Motor Slot 4 + i
             RegisterMotor(mod.driveCanId, static_cast<uint32_t>(4 + i), "talonfx", mod.canBus,
@@ -135,13 +137,15 @@ namespace FRCBananaSim::Bridge
     }
 
     void SimDeviceDispatcher::RegisterMotor(uint32_t canId, uint32_t motorSlot,
-        const std::string& type, const std::string& bus, bool inverted)
+        const std::string& type, const std::string& bus, bool inverted,
+        double wrapRotorPeriodRot)
     {
         MotorBinding binding;
         binding.canId = canId;
         binding.motorSlot = motorSlot;
         binding.canBus = bus;
         binding.inverted = inverted;
+        binding.wrapRotorPeriodRot = wrapRotorPeriodRot;
         binding.isFollower = false;
         binding.leaderCanId = 0;
 
@@ -216,6 +220,15 @@ namespace FRCBananaSim::Bridge
         double WrapCancoderPosition(double rotations)
         {
             return rotations - std::floor(rotations + 0.5);
+        }
+
+        double WrapRotorPosition(double rotations, double periodRot)
+        {
+            if (periodRot <= 0.0)
+            {
+                return rotations;
+            }
+            return rotations - periodRot * std::floor(rotations / periodRot + 0.5);
         }
     }
 
@@ -676,7 +689,8 @@ namespace FRCBananaSim::Bridge
             double sign = binding.inverted ? -1.0 : 1.0;
 
             data["<supplyVoltage"] = outputs.batteryTerminalVoltage;
-            data["<rawRotorPosition"] = sign * outputs.rotorPositionsRot[slot];
+            data["<rawRotorPosition"] = WrapRotorPosition(sign * outputs.rotorPositionsRot[slot],
+                binding.wrapRotorPeriodRot);
             data["<rotorVelocity"] = sign * outputs.rotorVelocitiesRps[slot];
             data["<rotorAcceleration"] = 0.0;
             data["<torqueCurrent"] = outputs.motorCurrents[slot];
@@ -818,7 +832,8 @@ namespace FRCBananaSim::Bridge
                 continue;
             }
             const double sign = binding.inverted ? -1.0 : 1.0;
-            const double posRot = sign * outputs.rotorPositionsRot[binding.motorSlot];
+            const double posRot = WrapRotorPosition(sign * outputs.rotorPositionsRot[binding.motorSlot],
+                binding.wrapRotorPeriodRot);
             const double velRps = sign * outputs.rotorVelocitiesRps[binding.motorSlot];
 
             nlohmann::json motorSupplyMsg = {

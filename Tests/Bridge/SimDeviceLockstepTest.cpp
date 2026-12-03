@@ -183,6 +183,18 @@ namespace FRCBananaSim::Tests
             auto ccInvJ = nlohmann::json::parse(steerDispatcher.SerializeDeviceState("CANcoder[3]", ccOutputs));
             TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<rawPosition"].get<double>(), -0.25, 1e-3);
             TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<velocity"].get<double>(), -2.0, 1e-3);
+
+            // Steer rotor position wraps to one module turn (gear ratio period),
+            // drive rotor position stays continuous.
+            Control::SimOutputs rotorOutputs;
+            rotorOutputs.rotorPositionsRot[0] = 100.0;
+            rotorOutputs.rotorPositionsRot[4] = 100.0;
+            const double period = steerSidecar.swerve.steerGearRatio;
+            const double expectedWrapped = 100.0 - period * std::floor(100.0 / period + 0.5);
+            auto steerRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[1]", rotorOutputs));
+            TEST_EXPECT_NEAR(ctx, steerRotorJ["data"]["<rawRotorPosition"].get<double>(), expectedWrapped, 1e-3);
+            auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", rotorOutputs));
+            TEST_EXPECT_NEAR(ctx, driveRotorJ["data"]["<rawRotorPosition"].get<double>(), -100.0, 1e-3);
         }
 
         void TestFollowerPropagation(TestContext& ctx)
