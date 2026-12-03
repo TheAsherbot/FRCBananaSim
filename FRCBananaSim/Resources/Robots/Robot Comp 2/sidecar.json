@@ -1104,7 +1104,7 @@
     ],
     "steerEfficiency": 0.92,
     "steerGearRatio": 26.091,
-    "steerMotorInverted": false,
+    "steerMotorInverted": true,
     "steerMotorPreset": "KrakenX44",
     "steerStatorLimit_A": 40.0,
     "steerSupplyLimit_A": 30.0,
