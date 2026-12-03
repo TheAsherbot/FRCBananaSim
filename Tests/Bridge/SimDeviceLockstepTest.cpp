@@ -157,6 +157,20 @@ namespace FRCBananaSim::Tests
             auto driveJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", outputs));
             TEST_EXPECT_NEAR(ctx, driveJ["data"]["<rawRotorPosition"].get<double>(), -10.0, 1e-3);
             TEST_EXPECT_NEAR(ctx, driveJ["data"]["<rotorVelocity"].get<double>(), -20.0, 1e-3);
+
+            // Steer inversion is independent: with only steerMotorInverted set,
+            // the steer command flips and the drive command does not.
+            Robot::Schema::RobotSidecar steerSidecar;
+            steerSidecar.swerve.steerMotorInverted = true;
+            steerSidecar.swerve.modules.push_back(mod);
+            Bridge::SimDeviceDispatcher steerDispatcher;
+            steerDispatcher.ConfigureFromSidecar(steerSidecar);
+
+            Control::SimInputs steerInputs;
+            TEST_EXPECT_TRUE(ctx, steerDispatcher.DispatchIncomingFrame(steerIn, steerInputs));
+            TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[0].demand, -6.0, 1e-4);
+            TEST_EXPECT_TRUE(ctx, steerDispatcher.DispatchIncomingFrame(driveIn, steerInputs));
+            TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[4].demand, 6.0, 1e-4);
         }
 
         void TestFollowerPropagation(TestContext& ctx)

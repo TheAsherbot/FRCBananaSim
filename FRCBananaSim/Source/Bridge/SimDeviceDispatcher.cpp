@@ -38,7 +38,8 @@ namespace FRCBananaSim::Bridge
             const auto& mod = sidecar.swerve.modules[i];
 
             // Steer Motor -> Motor Slot i
-            RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus, false);
+            RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus,
+                sidecar.swerve.steerMotorInverted);
 
             // Drive Motor -> Motor Slot 4 + i
             RegisterMotor(mod.driveCanId, static_cast<uint32_t>(4 + i), "talonfx", mod.canBus,

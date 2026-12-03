@@ -434,6 +434,7 @@ namespace FRCBananaSim::Robot::Schema
             sidecar.swerve.driveMotorPreset = sw.value("driveMotorPreset", "KrakenX60");
             sidecar.swerve.steerMotorPreset = sw.value("steerMotorPreset", "KrakenX44");
             sidecar.swerve.driveMotorInverted = sw.value("driveMotorInverted", false);
+            sidecar.swerve.steerMotorInverted = sw.value("steerMotorInverted", false);
             sidecar.swerve.driveGearRatio = sw.value("driveGearRatio", 5.27);
             sidecar.swerve.steerGearRatio = sw.value("steerGearRatio", 26.0909);
             sidecar.swerve.driveEfficiency = sw.value("driveEfficiency", 0.96);

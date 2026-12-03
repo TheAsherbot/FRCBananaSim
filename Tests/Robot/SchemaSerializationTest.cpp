@@ -325,6 +325,7 @@ namespace FRCBananaSim::Tests
             sidecar.swerve.driveActuatorType = "motor";
             sidecar.swerve.driveMotorPreset = "Custom";
             sidecar.swerve.driveMotorInverted = true;
+            sidecar.swerve.steerMotorInverted = true;
             sidecar.swerve.customDriveMotor.nominalVoltageV = 14.8;
             sidecar.swerve.customDriveMotor.stallTorqueNm = 4.25;
             sidecar.swerve.customDriveMotor.freeSpeedRpm = 7200.0;
@@ -348,6 +349,7 @@ namespace FRCBananaSim::Tests
             const auto& loadedSwerve = loader.GetSidecar().swerve;
             TEST_EXPECT_EQ(ctx, loadedSwerve.driveMotorPreset, "Custom");
             TEST_EXPECT_TRUE(ctx, loadedSwerve.driveMotorInverted);
+            TEST_EXPECT_TRUE(ctx, loadedSwerve.steerMotorInverted);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.nominalVoltageV, 14.8, tolerance);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.stallTorqueNm, 4.25, tolerance);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.freeSpeedRpm, 7200.0, tolerance);

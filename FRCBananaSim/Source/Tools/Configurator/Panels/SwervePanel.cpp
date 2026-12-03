@@ -600,6 +600,12 @@ namespace FRCBananaSim::Tools::Configurator
                     state.RunLinter();
                 }
 
+                ImGui::Checkbox("Invert Steer Motors", &swerve.steerMotorInverted);
+                if (ImGui::IsItemHovered())
+                {
+                    ShowMotorInvertTooltip(swerve.steerMotorPreset, swerve.steerMotorInverted);
+                }
+
                 if (isSteerMotorCustom)
                 {
                     ImGui::Spacing();

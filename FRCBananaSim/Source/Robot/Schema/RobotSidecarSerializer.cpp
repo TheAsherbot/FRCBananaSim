@@ -106,6 +106,7 @@ namespace FRCBananaSim::Robot::Schema
             sw["driveMotorPreset"] = sidecar.swerve.driveMotorPreset;
             sw["steerMotorPreset"] = sidecar.swerve.steerMotorPreset;
             sw["driveMotorInverted"] = sidecar.swerve.driveMotorInverted;
+            sw["steerMotorInverted"] = sidecar.swerve.steerMotorInverted;
             sw["driveGearRatio"] = sidecar.swerve.driveGearRatio;
             sw["steerGearRatio"] = sidecar.swerve.steerGearRatio;
             sw["driveEfficiency"] = sidecar.swerve.driveEfficiency;
