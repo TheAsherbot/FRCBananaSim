@@ -44,7 +44,7 @@ When launched in standalone swerve mode, `RobotSpawner::SpawnFromJsonFile` and `
 
 ### B. Block 3 Full-Robot Schema v1.0.0 (`manifest.json`, `sidecar.json`, `materials.json`)
 For complete multi-mechanism robots, configuration data is partitioned into three modular JSON files loaded by `RobotSchemaLoader` and assembled by `RobotAssembler::AssembleFromFiles`:
-* 📁 [`FRCBananaSim/Resources/Robots/Reference2026/manifest.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots/Reference2026/manifest.json) — Physical CAD hierarchy (links, masses, CoMs, full $3 \times 3$ inertia tensors, colliders, joints, and sensor contact zones).
+* 📁 [`FRCBananaSim/Resources/Robots/Reference2026/manifest.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots/Reference2026/manifest.json) — Physical CAD hierarchy (links, masses, CoMs, full $3 \times 3$ inertia tensors, colliders, joints, and optical beam-break sensors).
 * 📁 [`FRCBananaSim/Resources/Robots/Reference2026/sidecar.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots/Reference2026/sidecar.json) — Electromechanical actuation, swerve parameters, mechanism controllers, kinematic couplings, differential transmissions, and hardware sensors.
 * 📁 [`FRCBananaSim/Resources/Config/materials.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Config/materials.json) — Surface friction, restitution, density, and pairwise contact overrides.
 * 📁 [`FRCBananaSim/Resources/Config/simdevice_keymap.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Config/simdevice_keymap.json) — Configurable vendor property key aliases for `SimDeviceDispatcher`.
@@ -223,33 +223,94 @@ Planetary gearboxes (e.g., MAXPlanetary, VersaPlanetary) are often followed by e
 
 ---
 
-### J. Custom Colliders (`COL_*`) & Curved Ramps / Half-Pipes
+### J. Custom Colliders (`COL_*`), Semantic Roles, & Native Arced Ramps (`COL_arc_*` / `COL_ramp_*`)
 
-By default, the exporter creates a simple bounding box around each moving link. If a link has a complex shape (like a bumper frame, curved intake plate, or shooter ramp):
+By default, the exporter creates bounding boxes or convex hulls around moving links. If a link has a complex shape (like a bumper frame, curved intake plate, ball funnel, or shooter hood) or components that should not collide with game pieces:
 
 1. Inside that component, model a simplified solid body for collisions.
-2. Name the body starting with **`COL_`** (e.g. `COL_bumper_box`, `COL_intake_guard`).
-3. The exporter will use this shape for physics, and **automatically exclude it from the robot's mass and visual rendering** so it won't double-count weight.
-4. **How to handle curved ramps and half-pipes:**
-   * In 3D physics engines, moving collision bodies must be **convex** (no hollow bowls or indented curves in a single piece).
-   * To model a curved ramp or half-pipe: create **2 to 4 flat tangent boxes** along the curve (like facets of an arc) named `COL_ramp_seg1`, `COL_ramp_seg2`, `COL_ramp_seg3`.
-   * Game pieces will roll smoothly along the faceted boxes without physics lag or glitches.
-5. **Visibility Rule for Colliders:**
-   * **If visible (eye/lightbulb ON):** Exported immediately **without question**.
-   * **If invisible / hidden (eye/lightbulb OFF):** Designers often hide collision proxy bodies during assembly so they don't obstruct view of motors, shafts, or gearboxes. When exporting, if the exporter finds a hidden `COL_*` body inside an active component, it will **explicitly ask you if it should be exported**. If you say yes, it's included as an active collider override; if you say no, it's skipped.
+2. Name the body starting with **`COL_`** (e.g. `COL_bumper_box`, `COL_intake_guard`). Multiple `COL_*` bodies are supported per component and automatically merged into a compound collider.
+3. The exporter uses this shape for physics, and **automatically excludes it from the robot's mass and visual rendering** so it won't double-count weight.
+
+#### Semantic Collision Roles & Naming Conventions
+
+When naming your `COL_*` collision bodies in CAD, BananaSim inspects keywords in the body name to assign a **Semantic Role** in Jolt physics. These roles govern how the part collides with game pieces (notes, balls, cones, etc.) versus other robots and the field:
+
+| Semantic Role | CAD Keyword in Body Name | Collision Behavior | Typical Use Case |
+| :--- | :--- | :--- | :--- |
+| **`structure`** (default) | *(default if no keyword)* | Solid to everything: game pieces, robots, field barriers. | Chassis tubes, structural uprights, crossmembers. |
+| **`ball_guide`** | `ballguide`, `ball_guide`, `ramp`, `hood`, `arc` | Solid to game pieces with low-friction continuous collision detection (CCD). | Polycarbonate intake ramps, feeder chutes, shooter hoods, funnels. |
+| **`roller_housing`** | `rollerhousing`, `roller_housing` | **Ignored by game pieces** (passes straight through in Jolt); solid to other robots & field. | Intake roller shafts, flywheel hubs, cheek plates around spinning rollers (allows BananaSim's mathematical contact solver to handle roller squeeze forces without Jolt rigid jamming). |
+| **`ignore_ball`** | `ignoreball`, `ignore_ball` | **Ignored by game pieces** (passes straight through in Jolt); solid to other robots & field. | Turret base mounting plates with ball pass-through holes, inner gearbox covers, internal bracketry that game pieces should pass through. |
+| **`bumper`** | `bumper` | Solid to game pieces, robots, and field with bumper compliance. | Outer robot bumper perimeter. |
+
+> [!NOTE]
+> All game piece types (balls, Crescendo notes, cones, etc.) share the game piece layer in Jolt physics. Therefore, `roller_housing` and `ignore_ball` pass-through filters apply to **all** game elements, not just balls.
+
+#### Completely Disabling Collision for a Body or Link
+* **In CAD:** Any body without a `COL_` prefix does not generate dedicated proxy collision geometry.
+* **In the Sidecar Configurator:** Select the link in the CAD Hierarchy panel and set **Collision Mode** to **`none`** to disable all collision on that link entirely.
+
+#### Native Arced Ramps (`arc_ramp`) — No Manual Faceting Required!
+In earlier versions, CADders had to manually slice curved ramps into multiple angled flat boxes. **BananaSim now natively detects and simulates true circular arced ramps!**
 
 ```
-       Curved Intake / Shooter Ramp:
+       Curved Shooter Hood / Intake Ramp (Analytic Arc):
        
-             Segment 3 ┌──────┐
-                      /      /
-          Segment 2  ┌──────┐
-                    /      /
-        Segment 1  ┌──────┐
-                   │      │
-       ────────────┴──────┴──────────── Floor
-       (Approximated with 3 simple convex boxes)
+                     ▲ +Y (Up)
+                     │       _--"""--_   Arc Sweep (e.g. 75°)
+                     │    .-"         "-.  Thickness T (e.g. 6.35 mm)
+                     │  .'               '.
+                     │ /     Radius R      \
+                     │/  (e.g. 0.40 m)      \
+       ──────────────┼───────────────────────► +Z (Forward)
+                  Center / Axis
 ```
+
+* **Contract for CAD Modeling:**
+  * Model the ramp using **circular arcs** (extruded arc sketch, cylindrical shell, fillet, or revolve).
+  * **Do NOT use non-uniform splines** — as long as the curvature uses constant-radius circular arcs, the exporter will mathematically extract the exact cylinder parameters!
+  * Name the body with **`COL_arc_*`** or **`COL_ramp_*`** (or `COL_hood_*`).
+* **What the Exporter Automatically Detects:**
+  * **Cylindrical B-Rep Face:** Detects `CylinderSurfaceType` geometry.
+  * **Axis Vector:** Curvature rotation axis (e.g., lateral pitch axis $[0, 1, 0]$ in NWU / $[1, 0, 0]$ in Robot frame).
+  * **Radius ($R$):** Exact cylinder radius in meters.
+  * **Arc Thickness ($T$):** Sheet metal / polycarbonate material thickness.
+  * **Width ($W$):** Lateral width across the ramp throat.
+  * **Start Angle & Sweep Angle ($\theta_{\text{start}}, \Delta\theta$):** Angular span bounding the arc.
+  * Emits `"type": "arc_ramp"` and `"role": "ball_guide"` into `manifest.json`.
+
+* **Universal Pitch, Yaw, and Roll Rotation in Sidecar Configurator:**
+  * **Unified Euler Controls:** Every collider (`box`, `cylinder`, `capsule`, `arc_ramp`) and sensor (`andymark_lidar3`, `laser_can`, `imu_pigeon2`, `imu_navx`) is configured using human-intuitive **Pitch, Yaw, and Roll sliders in degrees** ($[-180.0^\circ, +180.0^\circ]$) with direct numeric typing via `SliderWithDirectInput`.
+  * **Robot Coordinate Frame Reference:**
+    * **Pitch (X) (deg):** Rotation about $+X$ (Robot Right). Tilts hoods, intake rollers, or sensors up/down.
+    * **Yaw (Y) (deg):** Rotation about $+Y$ (Robot Up). Steers turrets, angled funnels, or horizontal sensor aiming left/right.
+    * **Roll (Z) (deg):** Rotation about $+Z$ (Robot Front). Banks chutes, centering guides, or roller tilts.
+  * **Canonical $0^\circ, 0^\circ, 0^\circ$ Defaults:**
+    * **Cylinders & Capsules:** Axle / height axis aligned with **$+X$ (Robot Left-Right)** by default (matching standard horizontal intake rollers, shooter wheels, and cross-shafts).
+    * **Arc Ramps:** Curvature axis aligned with **$+X$ (Robot Left-Right)** by default (curling in the $Y-Z$ vertical plane from floor up towards shooter).
+    * **Boxes:** Aligned with Robot coordinate axes ($+X$ Right, $+Y$ Up, $+Z$ Front).
+    * **Sensors:** Laser beam / emitter pointing along **$+Z$ (Robot Front)** by default.
+  * **Backward Compatibility:** When adjusting Pitch, Yaw, and Roll, the Configurator automatically updates the underlying NWU quaternion (`rotationQuat` / `mountRotationQuat`) and derives `col.axis` so legacy files and external scripts remain 100% interoperable.
+
+* **Multi-Unit Mathematical Expression Calculator in Numeric Sliders:**
+  * **Direct In-Place Evaluation:** Every numeric slider throughout the Sidecar Configurator (CAD Inspector, Swerve, Mechanisms, Couplings, Sensors, Bumpers, Mass Reconciliation) supports multi-unit compound mathematical calculations.
+  * **Interaction:** Double-click, Ctrl+Click, or Right-click any slider to enter direct typing mode.
+  * **Compound Mixed-Unit Arithmetic:** Enter expressions with mixed physical units, fractions, and parentheses in a single calculation:
+    * `1/4rad + 72deg`: Adds $0.25\text{ rad}$ ($14.32^\circ$) and $72^\circ \to 86.32^\circ$.
+    * `0.195m + 2"`: Adds $0.195\text{ m}$ and $2\text{ in} (0.0508\text{ m}) \to 0.2458\text{ m}$.
+    * `(12in + 4cm)/2`: Evaluates parentheses first, adds $12" + 4\text{ cm}$, divides by scalar $2 \to 6.787"$.
+    * `pi/2 rad`: Supports constants `pi` / `PI` and evaluates $(\pi / 2)\text{ rad} \to 90.0^\circ$.
+    * `2 * 3in`: Scalar multiplication with dimensional quantities $\to 6"$.
+    * `3/8"` or `1' + 6"`: Shop fractions and standard quotation symbols (`"` for inches, `'` for feet, `#` for pounds, `°` for degrees).
+  * **Bare Number Field Inheritance:** In additive expressions, bare numbers automatically inherit the target field's native unit (e.g. entering `0.195 + 2"` into a meter field treats `0.195` as meters). In multiplication and division, bare numbers act as pure dimensionless scalars.
+  * **Error Trapping & Explanatory Tooltips:** If an invalid calculation is entered (e.g. dimensional mismatch like `2m + 90deg`, division by zero `1/0 in`, or syntax error `(2in + 3`), the edit is cleanly cancelled, the previous valid value is preserved, and a red explanatory tooltip appears showing the exact error.
+* **Physics Engine Execution (Zero Force Injection):**
+  * Jolt Physics requires convex shapes for moving articulated links.
+  * The BananaSim engine internally discretizes the analytic arc into **$N=16$ overlapping tangential convex boxes** wrapped in a compound collider.
+  * **Precision:** Geometric chord sagitta error is **less than $0.16\text{ mm}$**, creating an ultra-smooth contact surface for balls and game pieces with continuous collision detection (CCD) and zero seam jamming.
+* **Visibility Rule for Colliders:**
+  * **If visible (eye ON):** Exported immediately **without question**.
+  * **If hidden (eye OFF):** The exporter will **prompt you during export** to confirm whether to include it, preventing accidental exclusion of hidden collision geometry.
 
 ---
 
@@ -1025,71 +1086,16 @@ Use this cheat sheet to choose how to configure any mechanism:
 
 ---
 
-### K. Hybrid Game-Piece Interaction Volumes & Contact Zones (`contactZones`)
+### K. Physical Compliant Roller Mechanics & Ray-Cast Sensors
 
-Block 6 introduces high-fidelity game-piece dynamics (continuous roller intake grip, shooter nip compression, and aerodynamic projectile flight). Rather than relying on discrete multi-body mesh collisions that glitch or tunnel at high RPM, BananaSim models active intake rollers and high-speed shooters via continuous **Contact Zones** (`ContactZoneDefinition`).
-
-#### 1. Architecture: Manifest CAD Zones vs Sidecar Overrides
-Contact zones can be authored in two complementary ways:
-* **CAD Exporter (`manifest.json`):** CAD designers create simplified trigger solids named `ZONE_intake_<name>` or `ZONE_shooter_<name>`. The exporter places these in `manifest.json["contactZones"]`.
-* **Sidecar Configurator (`sidecar.json`):** Programmers and drive coaches can define new contact zones or adjust existing ones directly in `sidecar.json["contactZones"]` without touching the CAD model or running an export.
-
-At runtime, `sidecar.GetEffectiveContactZones(manifest)` reconciles the two lists:
-1. Every contact zone defined in `sidecar.json` is loaded. If its `name` matches a zone in `manifest.json`, the sidecar definition **completely overrides** the CAD defaults (useful for tuning nip clearances or switching parent links).
-2. Any CAD zones from `manifest.json` that are *not* redefined in `sidecar.json` are retained as fallbacks.
-
-#### 2. Contact Zone JSON Specification
-```json
-{
-  "contactZones": [
-    {
-      "name": "zone_intake_roller",
-      "parentLink": "intake_arm",
-      "role": "intake",
-      "origin_m": [0.35, 0.0, 0.12],
-      "dimensions_m": [0.22, 0.45, 0.14],
-      "tangentAxis": [0.0, 0.0, 1.0],
-      "compressionAxis": [1.0, 0.0, 0.0],
-      "nominalGap_m": 0.038
-    },
-    {
-      "name": "zone_shooter_nip",
-      "parentLink": "turret_hood",
-      "role": "shooter",
-      "origin_m": [0.0, 0.0, 0.28],
-      "dimensions_m": [0.18, 0.32, 0.16],
-      "tangentAxis": [0.0, 0.7071, 0.7071],
-      "compressionAxis": [1.0, 0.0, 0.0],
-      "nominalGap_m": 0.025
-    }
-  ]
-}
-```
-
-#### 3. Field Definitions & Physics Meaning
-* **`name`** (`string`): Unique identifier for the interaction volume.
-* **`parentLink`** (`string`): Name of the link in `manifest.json` to which this zone is rigidly attached. The zone automatically moves and pitches in 3D space with the parent link (e.g. as an intake pivots or elevator extends).
-* **`role`** (`string`): Interaction mode:
-  * `"intake"`: Compliant roller intake. Ingests overlapping game pieces at tangential surface speed along `tangentAxis`, exerting inward tractive grip and motor back-EMF drag torque.
-  * `"shooter"`: Dual-roller or flywheel+hood nip accelerator. Computes nonlinear compressive depth $\delta = \max(0, D_{\text{piece}} - \text{nominalGap})$, applies normal squeeze force $F_N = k_1 \delta + k_2 \delta^2$, and accelerates the piece into aerodynamic ballistics upon exiting the volume.
-* **`origin_m`** (`[X, Y, Z]`): Center position of the contact volume in parent link coordinate space (meters NWU).
-* **`dimensions_m`** (`[X, Y, Z]`): Bounding dimensions (extents) of the box trigger volume in parent link coordinate space (meters). Must be strictly positive ($> 0$).
-* **`tangentAxis`** (`[X, Y, Z]` unit vector): Direction vector along which game pieces are fed/accelerated (tangential transit velocity).
-* **`compressionAxis`** (`[X, Y, Z]` unit vector): Normal direction along which foam/rubber deformation and nip clamping forces act. Must be orthogonal to `tangentAxis` ($|\text{tangent} \cdot \text{compression}| < 0.15$).
-* **`nominalGap_m`** (`float`): The physical gap clearance (meters) between the two opposing roller surfaces (or roller and fixed backing plate/hood).
-
-#### 4. Beam Break Sensor Quick-Binding
-Optical beam break sensors configured under `"sensors"` can directly bind to any contact zone via:
-```json
-{
-  "name": "intake_entry_sensor",
-  "type": "beam_break",
-  "bus": "dio_pwm",
-  "dioChannel": 2,
-  "contactZone": "zone_intake_roller"
-}
-```
-When a game piece penetrates into `"zone_intake_roller"`, the simulated digital input automatically trips to `true` (or `false` if `normallyClosed`), updating the WPILib HAL `SimDevice` in real time with zero CPU overhead.
+BananaSim models active intake rollers, flywheel shooters, and indexers using true physics compliance rather than artificial trigger boxes:
+* **Dynamic Jolt Rigid Bodies:** Game elements remain dynamic rigid bodies inside Jolt Physics at all times.
+* **Hunt-Crossley Compliant Contact (`RollerContactSystem`):** Penetration between rotating roller cylinders and game elements is resolved using Hunt-Crossley nonlinear spring-damper compliance:
+  $$F_n = k_{\text{eff}} \delta^n (1 + \frac{3(1-e)}{2} \frac{\dot{\delta}}{v_{\text{app}}})$$
+  * **Flywheels:** Treated with rigid wheels ($k_{\text{wheel}} = \infty$), so only the game piece foam/rubber compresses: $k_{\text{eff}} = k_{\text{piece}}$.
+  * **Intakes:** Treated with compliant wheels in series with the game piece: $k_{\text{eff}} = \frac{k_{\text{piece}} k_{\text{wheel}}}{k_{\text{piece}} + k_{\text{wheel}}}$.
+* **Newton's Third Law & Signed Motor Torques:** Normal and tangential forces exert equal and opposite reactions on the parent link body in Jolt, while the tangential grip force exerts a signed reaction load torque $\tau_{\text{load}} = ((\mathbf{R} \times \mathbf{F}_t) \cdot \hat{\mathbf{u}})$ on the mechanism motor.
+* **Optical Ray-Cast Beam Breaks:** Optical beam break sensors cast true physical rays between `emitter_m` and `receiver_m` in Jolt Physics (`NarrowPhaseQuery::CastRay`) with 10 ms debouncing.
 
 ---
 
@@ -1167,7 +1173,6 @@ This table lists every single property read by `RobotSpawner` and `SwerveDrivetr
 | **`joints[i].origin_m`** | `JointDef::origin_m` | $\text{m}$ | Joint anchor in parent link frame. |
 | **`joints[i].axis`** | `JointDef::axis` | unit vec | Joint axis in NWU (`[0,0,1]` vertical slider, `[0,1,0]` pitching hinge). |
 | **`joints[i].limits`** | `JointLimitsDef` | $\text{m}$ or $\text{rad}$ | `lower`, `upper`, `springFrequency_Hz` ($40\text{ Hz}$), `springDampingRatio` ($1.0$). |
-| **`contactZones[i]`** | `ContactZoneDef` | $\text{m}$ | Sensor trigger volume (`ObjectLayers::SENSOR`) for beam breaks, intakes, and shooters. |
 
 ### B. [`sidecar.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots/Reference2026/sidecar.json) Keys
 
@@ -1214,11 +1219,3 @@ This table lists every single property read by `RobotSpawner` and `SwerveDrivetr
 | **`bumpers.mass_kg`** | `BumperSidecarConfig::mass_kg` | $\text{kg}$ | Total bumper assembly mass (FRC max limit: $15.0\text{ lbs} \approx 6.804\text{ kg}$). |
 | **`bumpers.material`** | `BumperSidecarConfig::material` | string | Surface contact material key in `materials.json` (e.g. `"bumper_fabric"`). |
 | **`bumpers.color`** | `BumperSidecarConfig::color` | string | Viewport visualization wireframe color (`"blue"`, `"red"`, `"black"`). |
-| **`contactZones[i].name`** | `ContactZoneDefinition::name` | string | Unique contact zone identifier (e.g. `"zone_intake_roller"`). Overrides matching manifest CAD zone. |
-| **`contactZones[i].role`** | `ContactZoneDefinition::role` | string | Interaction role: `"intake"` (surface transit) or `"shooter"` (nip compression & ballistic launch). |
-| **`contactZones[i].parentLink`** | `ContactZoneDefinition::parentLink` | string | Target link in `manifest.json` carrying the zone (e.g. `"intake_arm"`, `"turret_hood"`). |
-| **`contactZones[i].origin_m`** | `ContactZoneDefinition::originM` | $\text{m}$ | Local `[X, Y, Z]` box centroid offset relative to parent link origin. |
-| **`contactZones[i].dimensions_m`** | `ContactZoneDefinition::dimensionsM` | $\text{m}$ | Strictly positive `[X, Y, Z]` bounding dimensions of the interaction volume. |
-| **`contactZones[i].tangentAxis`** | `ContactZoneDefinition::tangentAxis` | unit vec | Unit feeding vector in parent link frame along which transit surface velocity acts. |
-| **`contactZones[i].compressionAxis`** | `ContactZoneDefinition::compressionAxis` | unit vec | Unit squeeze vector orthogonal to tangentAxis along which normal nip compression acts. |
-| **`contactZones[i].nominalGap_m`** | `ContactZoneDefinition::nominalGapM` | $\text{m}$ | Uncompressed gap between roller surfaces (or roller & hood) determining squeeze depth $\delta$. |

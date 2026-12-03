@@ -74,7 +74,6 @@ def write_export_reports(
         f"- **Total Mass:** {summary.get('totalMass_kg', 0.0):.4f} kg ({summary.get('totalMass_kg', 0.0)*2.20462:.2f} lbs)",
         f"- **Links Exported:** {summary.get('linkCount', 0)}",
         f"- **Kinematic Joints:** {summary.get('jointCount', 0)} ({summary.get('treeJointCount', 0)} tree, {summary.get('closureCount', 0)} loop closures, {summary.get('foldedCount', 0)} folded swerve)",
-        f"- **Contact Zones:** {summary.get('zoneCount', 0)}",
         f"- **Total Triangles:** {summary.get('totalTriangles', 0):,}",
         "",
         "---",

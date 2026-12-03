@@ -22,13 +22,6 @@
       "springDampingRatio": 1.0
     }
   },
-  "contactZones": {
-    "intake_capture_zone": {
-      "tangentAxis": [-1.0, 0.0, 0.0],
-      "compressionAxis": [0.0, 0.0, 1.0],
-      "nominalGap_m": 0.11
-    }
-  },
   "meshQuality": "normal",
   "meshExclude": ["*Screw*", "*Nut*", "*Rivet*", "*Washer*"],
   "hiddenProxyAction": "prompt",

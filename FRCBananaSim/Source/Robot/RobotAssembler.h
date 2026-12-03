@@ -35,6 +35,7 @@
 #include "Robot/Mechanisms/Systems/MechanismSystem.h"
 
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
+#include "Robot/Mechanisms/Components/RollerComponent.h"
 
 #include "Robot/Mechanisms/Systems/DifferentialMechanismSystem.h"
 
@@ -43,6 +44,7 @@
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
 
 #include "Physics/Systems/PhysicsSystem.h"
+#include "Physics/Systems/JointSystem.h"
 
 #include "Robot/Sensors/Systems/SensorSystem.h"
 
@@ -101,9 +103,7 @@ namespace FRCBananaSim::Robot
 
         std::unordered_map<std::string, Core::ECS::Core::Entity> sensorEntities;
 
-        std::unordered_map<std::string, Core::ECS::Core::Entity> contactZoneEntities;
-
-
+        std::unordered_map<std::string, Core::ECS::Core::Entity> rollerEntities;
 
         // Swerve Drivetrain Subsystem
 
@@ -134,6 +134,7 @@ namespace FRCBananaSim::Robot
         std::shared_ptr<Interaction::Systems::FlightAerodynamicsSystem> flightAerodynamicsSystem;
 
         std::shared_ptr<Physics::Systems::PhysicsSystem> physicsSystem;
+        std::shared_ptr<Physics::Systems::JointSystem> jointSystem;
 
         std::shared_ptr<Sensors::Systems::SensorSystem> sensorSystem;
 
@@ -287,6 +288,12 @@ namespace FRCBananaSim::Robot
          */
 
         static void ApplyInputs(AssembledRobot& robot, const Control::SimInputs& inputs, Core::ECS::Core::Scene& scene);
+
+        /**
+         * @brief Safely unloads and tears down an assembled robot, destroying physical constraints, rigid bodies, and ECS entities in proper dependency order.
+         * @param robot Assembled robot to tear down.
+         */
+        static void TeardownRobot(AssembledRobot& robot);
 
 
 

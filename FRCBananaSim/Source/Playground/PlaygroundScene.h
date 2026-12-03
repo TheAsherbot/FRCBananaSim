@@ -13,8 +13,14 @@
 #include "Robot/Mechanisms/Systems/DifferentialMechanismSystem.h"
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
 #include "Robot/Sensors/Systems/SensorSystem.h"
-#include "Interaction/ShooterSqueezeModel.h"
+#include "Robot/RobotAssembler.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
+#include "Robot/Schema/RobotSidecar.h"
+#include "Bridge/HALSimWebSocketServer.h"
+#include "Control/SimControlBoundary.h"
+#include "Interaction/Model/RollerBallContactModel.h"
 #include "Interaction/Components/GamePieceComponent.h"
+#include "Interaction/Systems/FlightAerodynamicsSystem.h"
 #include "Renderer/Camera.h"
 
 #include <memory>
@@ -30,9 +36,11 @@ namespace FRCBananaSim::Playground
      */
     enum class PlaygroundSceneType : int
     {
-        BallShooterHood = 0,   ///< Dedicated Ball Shooter with Curved Polycarbonate Hood
-        NoteShooterDual = 1,   ///< Dedicated 2024 Note Shooter with Dual Counter-Rotating Flywheels
-        DifferentialWrist = 2  ///< Dedicated 2-DOF Differential Wrist Mechanism
+        Block6Showcase = 0,    ///< Dedicated Block 6 Pure Physical Interaction Showcase (Zero Zones / Pure Jolt Dynamics)
+        Comp2Runthrough = 1,   ///< Dedicated Robot Comp 2 Full 6" Ball Intake-to-Shooter Runthrough
+        BallShooterHood = 2,   ///< Dedicated Ball Shooter with Curved Polycarbonate Hood
+        NoteShooterDual = 3,   ///< Dedicated 2024 Note Shooter with Dual Counter-Rotating Flywheels
+        DifferentialWrist = 4  ///< Dedicated 2-DOF Differential Wrist Mechanism
     };
 
     /**
@@ -62,6 +70,7 @@ namespace FRCBananaSim::Playground
         double lifeTimeS{ 0.0 };
         bool hasHitGround{ false };
         glm::vec3 landingPos{ 0.0f };
+        glm::vec3 launchVel{ 0.0f };
         double preImpactSpeedMPerS{ 0.0 };
         double postImpactSpeedMPerS{ 0.0 };
         double spinRadPerSec{ 0.0 };
@@ -103,6 +112,11 @@ namespace FRCBananaSim::Playground
         void RenderUI();
 
         /**
+         * @brief Submits 3D immediate-mode wireframe diagnostics (physics colliders, contact rollers, trajectory trails, and beam breaks).
+         */
+        void RenderDebugVisuals();
+
+        /**
          * @brief Fires a game piece into the shooter compression zone.
          */
         void FireGamePiece();
@@ -138,6 +152,62 @@ namespace FRCBananaSim::Playground
         float cameraFocusDistance = 2.4f;
 
     private:
+        void SpawnBlock6ShowcaseRig();
+        void LaunchBlock6Piece(bool isNote, bool rollFromGround, bool reverseIntake = false);
+        void UpdateBlock6Physics(double dt);
+        void RenderBlock6ShowcaseUI();
+        struct Comp2RollerVisual
+        {
+            Core::ECS::Core::Entity visualEntity{ Core::ECS::Core::invalidEntity };
+            Core::ECS::Core::Entity driverEntity{ Core::ECS::Core::invalidEntity };
+            glm::quat baseLocalRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3 spinAxisLocal{ 1.0f, 0.0f, 0.0f };
+            double speedRatio{ 1.0 };
+            bool inverted{ false };
+        };
+
+        enum class Comp2ControlKind : uint8_t
+        {
+            MotorJoint = 0,
+            ServoPwm = 1,
+            Flywheel = 2
+        };
+
+        struct Comp2MechanismControl
+        {
+            std::string name;
+            std::string role;
+            Comp2ControlKind kind{ Comp2ControlKind::MotorJoint };
+            Core::ECS::Core::Entity mechanismEntity{ Core::ECS::Core::invalidEntity };
+            uint32_t motorSlot{ 0 };
+            uint32_t pwmChannel{ 0 };
+            float commandedVoltage{ 0.0f };
+            float commandedPwmNorm{ 0.5f };
+            bool brakeMode{ true };
+            bool closedLoopEnabled{ false };
+            float targetAngleDeg{ 0.0f };
+            float targetRpm{ 0.0f };
+            double minLimitRad{ -3.14159265 };
+            double maxLimitRad{ 3.14159265 };
+            bool hasLimits{ false };
+            double gearRatio{ 1.0 };
+            double travelRangeDeg{ 180.0 };
+        };
+
+        struct Comp2ShotRecord
+        {
+            double exitSpeedMPerS{ 0.0 };
+            double exitElevDeg{ 0.0 };
+            double exitAzimDeg{ 0.0 };
+            glm::vec3 landPos{ 0.0f };
+        };
+
+        void SpawnComp2RunthroughRig();
+        void BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot);
+        void SpawnComp2Ball(const glm::vec3& pos, const glm::vec3& vel);
+        void ClearComp2Balls();
+        void UpdateComp2Physics(double dt);
+        void RenderComp2RunthroughUI();
         void SpawnBallShooterHoodRig();
         void SpawnNoteShooterDualRig();
         void SpawnDifferentialWristRig();
@@ -147,6 +217,7 @@ namespace FRCBananaSim::Playground
         void DrawOrientedBox(const glm::vec3& center, const glm::quat& rot, const glm::vec3& halfExtents, const glm::vec3& color);
         void RenderDistanceFieldHUD();
         void RenderBallisticOracleHUD(bool isBallShooter);
+        void RenderPhysicsVerificationTestSuite();
 
         Core::ECS::Core::Scene* activeScene;
         Physics::JoltContext* activeJolt;
@@ -167,12 +238,11 @@ namespace FRCBananaSim::Playground
         Core::ECS::Core::Entity shooterStandEntity;
         Core::ECS::Core::Entity topFlywheelEntity;
         Core::ECS::Core::Entity bottomFlywheelEntity;
-        Core::ECS::Core::Entity contactZoneEntity;
         Core::ECS::Core::Entity beamBreakEntity;
+        Core::ECS::Core::Entity feederRampEntity;
 
         // Active Intake Rig Entities & State
         Core::ECS::Core::Entity intakeRollerEntity;
-        Core::ECS::Core::Entity intakeZoneEntity;
         Core::ECS::Core::Entity intakeBeamBreakEntity;
         float intakeVoltage;
         float intakeRollerRadiusM;
@@ -205,6 +275,7 @@ namespace FRCBananaSim::Playground
         std::unique_ptr<Robot::Mechanisms::Systems::DifferentialMechanismSystem> diffSystem;
         std::unique_ptr<Robot::Mechanisms::Systems::FlywheelSystem> flywheelSystem;
         std::unique_ptr<Robot::Sensors::Systems::SensorSystem> sensorSystem;
+        std::unique_ptr<Interaction::Systems::FlightAerodynamicsSystem> aeroSystem;
 
         // Differential Wrist State
         PlaygroundControlMode controlMode;
@@ -280,9 +351,47 @@ namespace FRCBananaSim::Playground
         // Visual Overlays & Diagnostic Toggles
         bool showTrajectoryTrails = true;
         bool showBeamBreakLasers = true;
-        bool showContactZones = true;
+        bool showPhysicsColliders = true;
+        bool showActiveRollers = true;
+        bool hideSyntheticVisuals = false;
+
+        // Interactive Block 6 Demonstration Presets
+        int selectedTestPreset = -1;
+        std::string testPresetStatusMessage;
         bool showGamePieceStateBadges = true;
         bool showAeroForceVectors = true;
+        bool isNotePieceMode = false;
+        bool autoCycleEnabled = false;
+        double autoCycleTimer = 0.0;
+        int rapidBurstRemaining = 0;
+        double rapidBurstTimer = 0.0;
+        double lastEnergyErrorPct = 0.0;
+        bool lastOraclePassed = false;
+
+        // Robot Comp 2 Whole-Robot Runthrough State (Sidecar-Driven / Zero Duct Tape)
+        Robot::AssembledRobot comp2Robot;
+        Robot::Schema::RobotSidecar comp2Sidecar;
+        std::vector<Core::ECS::Core::Entity> comp2VisualEntities;
+        std::vector<Comp2RollerVisual> comp2RollerVisuals;
+        std::vector<Comp2MechanismControl> comp2MechControls;
+        std::unique_ptr<Bridge::HALSimWebSocketServer> comp2WsServer;
+        Control::SimInputs comp2Inputs{};
+        Control::SimOutputs comp2Outputs{};
+        bool comp2RobotEnabled = true;
+        bool comp2Autonomous = false;
+        float comp2BallSpawnSpeedMPerS = 2.5f;
+        float comp2BallSpawnOffsetXM = 0.0f;
+        float comp2BallComplianceK = 45000.0f;
+        float comp2BallRestitution = 0.35f;
+        float comp2BallFriction = 0.85f;
+        float comp2BallMassKg = 0.250f;
+        float comp2BallDiameterIn = 6.0f;
+        int comp2BallSquishPreset = 1; // 0=Soft, 1=Medium, 2=Firm
+        int comp2BurstRemaining = 0;
+        double comp2BurstTimer = 0.0;
+        size_t comp2TelemetryFlywheelIdx = 0;
+        double comp2LastNormalForceN = 0.0;
+        std::vector<Comp2ShotRecord> comp2ShotRecords;
 
         // Ballistic Shot Oracle & Theoretical Energy Metrics
         double lastTheoreticalExitSpeedMPerS = 0.0;

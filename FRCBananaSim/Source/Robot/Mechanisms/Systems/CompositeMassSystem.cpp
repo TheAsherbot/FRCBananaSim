@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Mechanisms/Systems/CompositeMassSystem.h"
+#include "Robot/LinkFrame.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Core/ECS/Components/TransformComponent.h"
@@ -72,43 +73,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        // Retrieve chassis world position and orientation
-        glm::vec3 chassisPos{ 0.0f };
-        glm::quat chassisRot{ 1.0f, 0.0f, 0.0f, 0.0f };
-
-        if (joltContext && joltContext->IsInitialized() && !chassisRb->bodyID.IsInvalid())
-        {
-            JPH::BodyInterface& bi = joltContext->GetBodyInterface();
-            JPH::RVec3 p = bi.GetPosition(chassisRb->bodyID);
-            JPH::Quat q = bi.GetRotation(chassisRb->bodyID);
-            chassisPos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
-            chassisRot = glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ());
-
-            auto* chassisCol = scene.GetComponent<Physics::Components::ColliderComponent>(comp.chassisEntity);
-            if (chassisCol)
-            {
-                chassisRot = chassisRot * glm::inverse(chassisCol->localRotation);
-                chassisPos -= chassisRot * chassisCol->localOffset;
-            }
-        }
-        else
-        {
-            auto* chassisWt = scene.GetComponent<WorldTransformComponent>(comp.chassisEntity);
-            if (chassisWt)
-            {
-                chassisPos = chassisWt->worldPosition;
-                chassisRot = chassisWt->worldRotation;
-            }
-            else
-            {
-                auto* chassisT = scene.GetComponent<TransformComponent>(comp.chassisEntity);
-                if (chassisT)
-                {
-                    chassisPos = chassisT->position;
-                    chassisRot = chassisT->rotation;
-                }
-            }
-        }
+        auto chassisPose = LinkFrame::GetWorld(scene, comp.chassisEntity, joltContext);
+        glm::vec3 chassisPos = chassisPose.position;
+        glm::quat chassisRot = chassisPose.rotation;
 
         glm::mat3 chassisRotInv = glm::transpose(glm::mat3_cast(chassisRot));
 

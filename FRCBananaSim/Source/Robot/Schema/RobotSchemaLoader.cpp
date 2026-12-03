@@ -62,6 +62,63 @@ namespace FRCBananaSim::Robot::Schema
         return defaultValue;
     }
 
+    /**
+     * @brief Parses a single collider JSON node from manifest links, extra overrides, or modifiedColliders.
+     */
+    static ColliderDefinition ParseColliderDefinition(
+        const nlohmann::json& cNode,
+        const std::string& defaultMaterial,
+        const std::string& defaultSource)
+    {
+        ColliderDefinition col;
+        col.name = cNode.value("name", "");
+        col.type = cNode.value("type", "box");
+        col.originM = ParseOptionalVec3(cNode, "origin_m");
+        col.rotationQuat = ParseOptionalQuat(cNode, "rotation_quat");
+        col.dimensionsM = ParseOptionalVec3(cNode, "dimensions_m");
+        col.material = cNode.value("material", defaultMaterial);
+        col.role = cNode.value("role", "structure");
+        col.ignoreGround = cNode.value("ignoreGround", false);
+        col.ignoreField = cNode.value("ignoreField", false);
+        if (cNode.contains("roles") && cNode["roles"].is_array())
+        {
+            for (const auto& rNode : cNode["roles"])
+            {
+                if (rNode.is_string())
+                {
+                    col.roles.push_back(rNode.get<std::string>());
+                }
+            }
+        }
+        col.source = cNode.value("source", defaultSource);
+        col.radiusM = cNode.value("radius_m", 0.0);
+        col.sweepAngleDeg = cNode.value("sweep_angle_deg", 0.0);
+        col.startAngleDeg = cNode.value("start_angle_deg", 0.0);
+        col.widthM = cNode.value("width_m", 0.0);
+        col.thicknessM = cNode.value("thickness_m", 0.00635);
+        if (cNode.contains("axis") && cNode["axis"].is_array() && cNode["axis"].size() >= 3)
+        {
+            col.axis = { cNode["axis"][0].get<double>(), cNode["axis"][1].get<double>(), cNode["axis"][2].get<double>() };
+        }
+        if (cNode.contains("points_m") && cNode["points_m"].is_array())
+        {
+            for (const auto& ptNode : cNode["points_m"])
+            {
+                if (ptNode.is_array() && ptNode.size() >= 3)
+                {
+                    col.pointsM.emplace_back(ptNode[0].get<double>(), ptNode[1].get<double>(), ptNode[2].get<double>());
+                }
+            }
+        }
+        if (!col.roles.empty() || col.ignoreGround || col.ignoreField ||
+            col.role.find('|') != std::string::npos || col.role.find(',') != std::string::npos)
+        {
+            col.roles = col.GetNormalizedFlags();
+            col.SyncRoleFields();
+        }
+        return col;
+    }
+
     static glm::dquat ParseQuat(const nlohmann::json& node, const glm::dquat& defaultValue = { 1.0, 0.0, 0.0, 0.0 })
     {
         if (node.is_array() && node.size() >= 4)
@@ -203,7 +260,14 @@ namespace FRCBananaSim::Robot::Schema
 
         manifest.schemaVersion = json.value("schemaVersion", "1.0.0");
         manifest.robotName = json.value("robotName", "");
-        manifest.units = json.value("units", "SI");
+        if (json.contains("units") && json["units"].is_string())
+        {
+            manifest.units = json["units"].get<std::string>();
+        }
+        else
+        {
+            manifest.units = "SI";
+        }
         manifest.coordinateSystem = json.value("coordinateSystem", "NWU");
 
         if (json.contains("massSummary"))
@@ -237,18 +301,49 @@ namespace FRCBananaSim::Robot::Schema
                     link.inertiaTensor.iyz = it.value("iyz", 0.0);
                 }
 
+                // Schema v1.1 Per-body records
+                if (lNode.contains("bodies") && lNode["bodies"].is_array())
+                {
+                    for (const auto& bNode : lNode["bodies"])
+                    {
+                        BodyDefinition body;
+                        body.name = bNode.value("name", "");
+                        body.occurrence = bNode.value("occurrence", "");
+                        body.material = bNode.value("material", link.material);
+                        body.massKg = bNode.value("mass_kg", 0.0);
+                        body.meshNode = bNode.value("meshNode", "");
+                        body.isProxy = bNode.value("isProxy", false);
+                        if (bNode.contains("aabb_m") && bNode["aabb_m"].is_array() && bNode["aabb_m"].size() >= 2)
+                        {
+                            auto minN = bNode["aabb_m"][0];
+                            auto maxN = bNode["aabb_m"][1];
+                            if (minN.is_array() && minN.size() >= 3 && maxN.is_array() && maxN.size() >= 3)
+                            {
+                                body.aabbM.first = { minN[0].get<double>(), minN[1].get<double>(), minN[2].get<double>() };
+                                body.aabbM.second = { maxN[0].get<double>(), maxN[1].get<double>(), maxN[2].get<double>() };
+                            }
+                        }
+                        link.bodies.push_back(body);
+                    }
+                }
+
+                auto parseColliderNode = [&](const nlohmann::json& cNode)
+                {
+                    link.colliders.push_back(ParseColliderDefinition(cNode, link.material, ""));
+                };
+
                 if (lNode.contains("colliders") && lNode["colliders"].is_array())
                 {
                     for (const auto& cNode : lNode["colliders"])
                     {
-                        ColliderDefinition col;
-                        col.name = cNode.value("name", "");
-                        col.type = cNode.value("type", "box");
-                        col.originM = ParseOptionalVec3(cNode, "origin_m");
-                        col.rotationQuat = ParseOptionalQuat(cNode, "rotation_quat");
-                        col.dimensionsM = ParseOptionalVec3(cNode, "dimensions_m");
-                        col.material = cNode.value("material", link.material);
-                        link.colliders.push_back(col);
+                        parseColliderNode(cNode);
+                    }
+                }
+                else if (lNode.contains("collisionGeometry") && lNode["collisionGeometry"].is_array())
+                {
+                    for (const auto& cNode : lNode["collisionGeometry"])
+                    {
+                        parseColliderNode(cNode);
                     }
                 }
 
@@ -281,26 +376,6 @@ namespace FRCBananaSim::Robot::Schema
                 }
 
                 manifest.joints.push_back(joint);
-            }
-        }
-
-        // Contact Zones
-        if (json.contains("contactZones") && json["contactZones"].is_array())
-        {
-            for (const auto& zNode : json["contactZones"])
-            {
-                ContactZoneDefinition zone;
-                zone.name = zNode.value("name", "");
-                zone.role = zNode.value("role", "intake");
-                zone.parentLink = zNode.value("parentLink", "");
-                zone.shape = zNode.value("shape", "box");
-                zone.originM = ParseOptionalVec3(zNode, "origin_m");
-                zone.rotationQuat = ParseOptionalQuat(zNode, "rotation_quat");
-                zone.dimensionsM = ParseOptionalVec3(zNode, "dimensions_m");
-                zone.tangentAxis = ParseOptionalVec3(zNode, "tangentAxis", glm::dvec3(1.0, 0.0, 0.0));
-                zone.compressionAxis = ParseOptionalVec3(zNode, "compressionAxis", glm::dvec3(0.0, 0.0, 1.0));
-                zone.nominalGapM = zNode.value("nominalGap_m", 0.0);
-                manifest.contactZones.push_back(zone);
             }
         }
 
@@ -446,6 +521,7 @@ namespace FRCBananaSim::Robot::Schema
                 mech.efficiency = mNode.value("efficiency", 1.0);
                 mech.drumRadiusM = mNode.value("drumRadius_m", 0.0);
                 mech.rollerRadiusM = mNode.value("rollerRadius_m", 0.0508);
+                mech.rollerLengthM = mNode.value("rollerLength_m", mech.role == "flywheel" ? 0.0508 : 0.3000);
                 mech.flywheelInertiaKgm2 = mNode.value("flywheelInertia_kgm2", 0.0);
                 mech.spinAxis = ParseOptionalVec3(mNode, "spinAxis", glm::dvec3(0.0, 1.0, 0.0));
                 mech.visualLink = mNode.value("visualLink", "");
@@ -460,7 +536,7 @@ namespace FRCBananaSim::Robot::Schema
                 {
                     mech.viscousDamping = mNode["viscousDamping"].get<double>();
                 }
-                mech.actuatorType = mNode.value("actuatorType", "motor");
+                mech.actuatorType = mNode.value("actuatorType", mNode.contains("servo") ? "servo" : "motor");
                 if (mNode.contains("customMotor") && mNode["customMotor"].is_object())
                 {
                     const auto& cm = mNode["customMotor"];
@@ -693,7 +769,8 @@ namespace FRCBananaSim::Robot::Schema
                 sensor.attachToControllerCanId = sNode.value("attachToControllerCanId", 0);
                 sensor.parentLink = sNode.value("parentLink", "");
                 sensor.targetJoint = sNode.value("targetJoint", "");
-                sensor.contactZone = sNode.value("contactZone", "");
+                sensor.emitterM = ParseOptionalVec3(sNode, "emitter_m");
+                sensor.receiverM = ParseOptionalVec3(sNode, "receiver_m");
                 sensor.limitDirection = sNode.value("limitDirection", "forward");
                 sensor.triggerMin = sNode.value("triggerMin", 0.0);
                 sensor.triggerMax = sNode.value("triggerMax", 0.0);
@@ -760,7 +837,7 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
-        // Joint Overrides (Hardstop Limits & Compliance Springs)
+        // Joint Overrides (Hardstop Limits, Compliance Springs, Parenting & Anchor Origin)
         if (json.contains("jointOverrides") && json["jointOverrides"].is_object())
         {
             for (auto it = json["jointOverrides"].begin(); it != json["jointOverrides"].end(); ++it)
@@ -769,12 +846,24 @@ namespace FRCBananaSim::Robot::Schema
                 {
                     const auto& jo = it.value();
                     JointLimitOverride ov;
+                    ov.hasLimitOverride = jo.contains("hasLimits") || jo.contains("lower") ||
+                                          jo.contains("upper") || jo.contains("unit") ||
+                                          jo.contains("springFrequency_Hz") || jo.contains("springDampingRatio");
                     ov.hasLimits = jo.value("hasLimits", true);
                     ov.lower = jo.value("lower", 0.0);
                     ov.upper = jo.value("upper", 0.0);
                     ov.unit = jo.value("unit", "rad");
                     ov.springFrequencyHz = jo.value("springFrequency_Hz", 40.0);
                     ov.springDampingRatio = jo.value("springDampingRatio", 1.0);
+                    if (jo.contains("parentLink") && jo["parentLink"].is_string())
+                    {
+                        ov.parentLink = jo["parentLink"].get<std::string>();
+                    }
+                    if (jo.contains("origin_m") && jo["origin_m"].is_array() && jo["origin_m"].size() >= 3)
+                    {
+                        ov.hasOriginOverride = true;
+                        ov.originM = ParseOptionalVec3(jo, "origin_m", glm::dvec3(0.0));
+                    }
                     sidecar.jointOverrides[it.key()] = ov;
                 }
             }
@@ -798,24 +887,107 @@ namespace FRCBananaSim::Robot::Schema
             sidecar.bumpers.cutoutWidthM = bj.value("cutoutWidth_m", 0.40);
         }
 
-        // Contact Zones (Intake / Shooter / Indexer Interaction Volumes)
-        if (json.contains("contactZones") && json["contactZones"].is_array())
+        // Schema v1.1: Rollers
+        if (json.contains("rollers") && json["rollers"].is_array())
         {
-            for (const auto& zNode : json["contactZones"])
+            for (const auto& rj : json["rollers"])
             {
-                ContactZoneDefinition zone;
-                zone.name = zNode.value("name", "");
-                zone.role = zNode.value("role", "intake");
-                zone.parentLink = zNode.value("parentLink", "");
-                zone.shape = zNode.value("shape", "box");
-                zone.originM = ParseOptionalVec3(zNode, "origin_m", glm::dvec3(0.0));
-                zone.rotationQuat = ParseOptionalQuat(zNode, "rotation_quat", glm::dquat(1.0, 0.0, 0.0, 0.0));
-                zone.dimensionsM = ParseOptionalVec3(zNode, "dimensions_m", glm::dvec3(0.0));
-                zone.tangentAxis = ParseOptionalVec3(zNode, "tangentAxis", glm::dvec3(1.0, 0.0, 0.0));
-                zone.compressionAxis = ParseOptionalVec3(zNode, "compressionAxis", glm::dvec3(0.0, 0.0, 1.0));
-                zone.nominalGapM = zNode.value("nominalGap_m", 0.0);
+                RollerConfig r;
+                r.name = rj.value("name", "");
+                r.link = rj.value("link", "");
+                r.mechanism = rj.value("mechanism", "");
+                r.targetJoint = rj.value("targetJoint", "");
+                r.axisLocal = ParseOptionalVec3(rj, "axisLocal", glm::dvec3(0.0, 1.0, 0.0));
+                r.centerLocalM = ParseOptionalVec3(rj, "centerLocal_m", glm::dvec3(0.0, 0.0, 0.0));
+                r.mountOffsetM = ParseOptionalVec3(rj, "mountOffset_m", r.centerLocalM);
+                r.radiusM = rj.value("radius_m", 0.0508);
+                r.lengthM = rj.value("length_m", 0.3000);
+                r.surface = rj.value("surface", "silicone_green");
+                r.rigid = rj.value("rigid", false);
+                r.complianceK = rj.value("complianceK", 25000.0);
+                r.speedRatio = rj.value("speedRatio", 1.0);
+                r.inverted = rj.value("inverted", false);
+                sidecar.rollers.push_back(r);
+            }
+        }
 
-                sidecar.contactZones.push_back(zone);
+        // Schema v1.1: Collision Overrides
+        if (json.contains("collisionOverrides") && json["collisionOverrides"].is_array())
+        {
+            for (const auto& coj : json["collisionOverrides"])
+            {
+                CollisionOverrideConfig co;
+                co.link = coj.value("link", "");
+                co.mode = coj.value("mode", "auto_hulls");
+                if (coj.contains("excludeBodies") && coj["excludeBodies"].is_array())
+                {
+                    for (const auto& eb : coj["excludeBodies"])
+                    {
+                        if (eb.is_string()) co.excludeBodies.push_back(eb.get<std::string>());
+                    }
+                }
+                if (coj.contains("extra") && coj["extra"].is_array())
+                {
+                    for (const auto& cNode : coj["extra"])
+                    {
+                        co.extra.push_back(ParseColliderDefinition(cNode, "aluminum_6061", "manual"));
+                    }
+                }
+                sidecar.collisionOverrides.push_back(co);
+            }
+        }
+
+        // Schema v1.1: Ball Path
+        if (json.contains("ballPath") && json["ballPath"].is_object())
+        {
+            const auto& bpj = json["ballPath"];
+            sidecar.ballPath.pieceSpec = bpj.value("pieceSpec", "Ball6Inch");
+            if (bpj.contains("waypoints_m") && bpj["waypoints_m"].is_array())
+            {
+                for (const auto& wp : bpj["waypoints_m"])
+                {
+                    if (wp.is_array() && wp.size() >= 3)
+                    {
+                        sidecar.ballPath.waypointsM.emplace_back(wp[0].get<double>(), wp[1].get<double>(), wp[2].get<double>());
+                    }
+                }
+            }
+            if (bpj.contains("expectedBeamBreaks") && bpj["expectedBeamBreaks"].is_array())
+            {
+                for (const auto& ebb : bpj["expectedBeamBreaks"])
+                {
+                    if (ebb.is_string()) sidecar.ballPath.expectedBeamBreaks.push_back(ebb.get<std::string>());
+                }
+            }
+            sidecar.ballPath.exitMechanism = bpj.value("exitMechanism", "Flywheel");
+        }
+
+        // Schema v1.1: Manifest Overrides (keeps manifest.json untouched)
+        if (json.contains("manifestOverrides") && json["manifestOverrides"].is_object())
+        {
+            const auto& moj = json["manifestOverrides"];
+            if (moj.contains("links") && moj["links"].is_array())
+            {
+                for (const auto& lj : moj["links"])
+                {
+                    LinkManifestOverride lo;
+                    lo.name = lj.value("name", "");
+                    if (lj.contains("removedColliders") && lj["removedColliders"].is_array())
+                    {
+                        for (const auto& rc : lj["removedColliders"])
+                        {
+                            if (rc.is_string()) lo.removedColliders.push_back(rc.get<std::string>());
+                        }
+                    }
+                    if (lj.contains("modifiedColliders") && lj["modifiedColliders"].is_array())
+                    {
+                        for (const auto& mcNode : lj["modifiedColliders"])
+                        {
+                            lo.modifiedColliders.push_back(ParseColliderDefinition(mcNode, "aluminum_6061", "manual"));
+                        }
+                    }
+                    sidecar.manifestOverrides.links.push_back(lo);
+                }
             }
         }
 
@@ -832,15 +1004,15 @@ namespace FRCBananaSim::Robot::Schema
         bool isValid = true;
 
         // 1. Schema Version Enforcement
-        if (manifest.schemaVersion != "1.0.0")
+        if (manifest.schemaVersion != "1.0.0" && manifest.schemaVersion != "1.1.0")
         {
-            errors.push_back("Unsupported manifest schemaVersion: '" + manifest.schemaVersion + "' (Expected '1.0.0')");
+            errors.push_back("Unsupported manifest schemaVersion: '" + manifest.schemaVersion + "' (Expected '1.0.0' or '1.1.0')");
             isValid = false;
         }
 
-        if (!sidecar.targetManifest.empty() && sidecar.schemaVersion != "1.0.0")
+        if (!sidecar.targetManifest.empty() && sidecar.schemaVersion != "1.0.0" && sidecar.schemaVersion != "1.1.0")
         {
-            errors.push_back("Unsupported sidecar schemaVersion: '" + sidecar.schemaVersion + "' (Expected '1.0.0')");
+            errors.push_back("Unsupported sidecar schemaVersion: '" + sidecar.schemaVersion + "' (Expected '1.0.0' or '1.1.0')");
             isValid = false;
         }
 
@@ -897,16 +1069,6 @@ namespace FRCBananaSim::Robot::Schema
             if (!manifest.FindLink(joint.childLink))
             {
                 errors.push_back("Joint '" + joint.name + "' references missing childLink: '" + joint.childLink + "'");
-                isValid = false;
-            }
-        }
-
-        // 4. Contact Zones
-        for (const auto& zone : manifest.contactZones)
-        {
-            if (!manifest.FindLink(zone.parentLink))
-            {
-                errors.push_back("ContactZone '" + zone.name + "' references missing parentLink: '" + zone.parentLink + "'");
                 isValid = false;
             }
         }
@@ -1011,21 +1173,6 @@ namespace FRCBananaSim::Robot::Schema
             if (!sensor.targetJoint.empty() && !manifest.FindJoint(sensor.targetJoint))
             {
                 errors.push_back("Sensor '" + sensor.name + "' references missing targetJoint: '" + sensor.targetJoint + "'");
-                isValid = false;
-            }
-            if (!sensor.contactZone.empty() && !manifest.FindContactZone(sensor.contactZone) && !sidecar.FindContactZone(sensor.contactZone))
-            {
-                errors.push_back("Sensor '" + sensor.name + "' references missing contactZone: '" + sensor.contactZone + "'");
-                isValid = false;
-            }
-        }
-
-        // 9. Sidecar Contact Zones Validation
-        for (const auto& zone : sidecar.contactZones)
-        {
-            if (!zone.parentLink.empty() && !manifest.FindLink(zone.parentLink))
-            {
-                errors.push_back("Sidecar ContactZone '" + zone.name + "' references missing parentLink: '" + zone.parentLink + "'");
                 isValid = false;
             }
         }
@@ -1185,6 +1332,23 @@ namespace FRCBananaSim::Robot::Schema
     glm::quat RobotSchemaLoader::ConvertNWUQuatToRobotFrame(const glm::quat& qNWU)
     {
         return glm::quat(ConvertNWUQuatToRobotFrame(glm::dquat(qNWU)));
+    }
+
+    glm::dquat RobotSchemaLoader::ConvertRobotFrameQuatToNWU(const glm::dquat& qRobot)
+    {
+        glm::dmat3 M(0.0);
+        M[0] = glm::dvec3( 0.0, 0.0, 1.0); // column 0: x_NWU -> z_Robot
+        M[1] = glm::dvec3(-1.0, 0.0, 0.0); // column 1: y_NWU -> -x_Robot
+        M[2] = glm::dvec3( 0.0, 1.0, 0.0); // column 2: z_NWU -> y_Robot
+
+        glm::dmat3 rRobot = glm::mat3_cast(qRobot);
+        glm::dmat3 rNWU = glm::transpose(M) * rRobot * M;
+        return glm::normalize(glm::quat_cast(rNWU));
+    }
+
+    glm::quat RobotSchemaLoader::ConvertRobotFrameQuatToNWU(const glm::quat& qRobot)
+    {
+        return glm::quat(ConvertRobotFrameQuatToNWU(glm::dquat(qRobot)));
     }
 
     glm::dmat3 RobotSchemaLoader::ConvertRobotFrameInertiaToNWU(const glm::dmat3& iRobot)

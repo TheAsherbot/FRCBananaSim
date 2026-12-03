@@ -27,6 +27,7 @@ from banana_core.linalg import (
     mat3_relative_error,
     is_symmetric,
     symmetric_eigenvalues,
+    mat3_to_quat,
 )
 
 class TestLinalg(unittest.TestCase):
@@ -137,6 +138,52 @@ class TestLinalg(unittest.TestCase):
         self.assertAlmostEqual(e1, 4.2, places=12)
         self.assertAlmostEqual(e2, 4.2, places=12)
         self.assertAlmostEqual(e3, 4.2, places=12)
+
+
+    def test_mat3_to_quat(self):
+        # Identity
+        I = mat3_identity()
+        qw, qx, qy, qz = mat3_to_quat(I)
+        self.assertAlmostEqual(qw, 1.0, places=6)
+        self.assertAlmostEqual(qx, 0.0, places=6)
+        self.assertAlmostEqual(qy, 0.0, places=6)
+        self.assertAlmostEqual(qz, 0.0, places=6)
+
+        # 90 deg around X: (cos 45, sin 45, 0, 0)
+        Rx = (
+            (1.0, 0.0, 0.0),
+            (0.0, 0.0, -1.0),
+            (0.0, 1.0, 0.0),
+        )
+        qw, qx, qy, qz = mat3_to_quat(Rx)
+        self.assertAlmostEqual(qw, math.cos(math.pi / 4.0), places=6)
+        self.assertAlmostEqual(qx, math.sin(math.pi / 4.0), places=6)
+        self.assertAlmostEqual(qy, 0.0, places=6)
+        self.assertAlmostEqual(qz, 0.0, places=6)
+
+        # 90 deg around Y: (cos 45, 0, sin 45, 0)
+        Ry = (
+            (0.0, 0.0, 1.0),
+            (0.0, 1.0, 0.0),
+            (-1.0, 0.0, 0.0),
+        )
+        qw, qx, qy, qz = mat3_to_quat(Ry)
+        self.assertAlmostEqual(qw, math.cos(math.pi / 4.0), places=6)
+        self.assertAlmostEqual(qx, 0.0, places=6)
+        self.assertAlmostEqual(qy, math.sin(math.pi / 4.0), places=6)
+        self.assertAlmostEqual(qz, 0.0, places=6)
+
+        # 90 deg around Z: (cos 45, 0, 0, sin 45)
+        Rz = (
+            (0.0, -1.0, 0.0),
+            (1.0, 0.0, 0.0),
+            (0.0, 0.0, 1.0),
+        )
+        qw, qx, qy, qz = mat3_to_quat(Rz)
+        self.assertAlmostEqual(qw, math.cos(math.pi / 4.0), places=6)
+        self.assertAlmostEqual(qx, 0.0, places=6)
+        self.assertAlmostEqual(qy, 0.0, places=6)
+        self.assertAlmostEqual(qz, math.sin(math.pi / 4.0), places=6)
 
 
 if __name__ == "__main__":

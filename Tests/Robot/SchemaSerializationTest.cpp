@@ -507,122 +507,140 @@ namespace FRCBananaSim::Tests
         // =============================================================
         // SS8: Contact Zone Configuration Serialization & Override Round-Trip
         // =============================================================
+        // =============================================================
+        // 8. Beam Break Optical Ray Cast Coordinates Serialization & Round-Trip (SS8)
+        // =============================================================
         {
-            std::cout << "  -> SS8: Contact Zone Configuration Serialization & Override Round-Trip\n";
+            std::cout << "  -> SS8: Beam Break Optical Ray Cast Coordinates Serialization Round-Trip\n";
 
             RobotSidecar sidecar;
-            ContactZoneDefinition intakeZone;
-            intakeZone.name = "intake_capture";
-            intakeZone.parentLink = "intake_link";
-            intakeZone.role = "intake";
-            intakeZone.originM = { 0.15, 0.0, 0.05 };
-            intakeZone.dimensionsM = { 0.25, 0.35, 0.10 };
-            intakeZone.tangentAxis = { 0.0, 1.0, 0.0 };
-            intakeZone.compressionAxis = { 0.0, 0.0, 1.0 };
-            intakeZone.nominalGapM = 0.038;
-
-            ContactZoneDefinition shooterZone;
-            shooterZone.name = "shooter_nip";
-            shooterZone.parentLink = "shooter_link";
-            shooterZone.role = "shooter";
-            shooterZone.originM = { 0.0, 0.0, 0.12 };
-            shooterZone.dimensionsM = { 0.15, 0.30, 0.15 };
-            shooterZone.tangentAxis = { 1.0, 0.0, 0.0 };
-            shooterZone.compressionAxis = { 0.0, 0.0, 1.0 };
-            shooterZone.nominalGapM = 0.025;
-
-            sidecar.contactZones.push_back(intakeZone);
-            sidecar.contactZones.push_back(shooterZone);
+            SensorConfig bb;
+            bb.name = "intake_beam_break";
+            bb.type = "beam_break";
+            bb.bus = "rio";
+            bb.dioChannel = 2;
+            bb.parentLink = "intake_arm";
+            bb.emitterM = { 0.10, -0.25, 0.05 };
+            bb.receiverM = { 0.10, 0.25, 0.05 };
+            bb.debounceTimeS = 0.015;
+            bb.normallyClosed = true;
+            bb.inverted = false;
+            sidecar.sensors.push_back(bb);
 
             nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
-            TEST_EXPECT_TRUE(ctx, j.contains("contactZones"));
-            TEST_EXPECT_EQ(ctx, j["contactZones"].size(), static_cast<size_t>(2));
+            TEST_EXPECT_TRUE(ctx, j.contains("sensors"));
+            TEST_EXPECT_EQ(ctx, j["sensors"].size(), static_cast<size_t>(1));
 
             RobotSchemaLoader loader;
             bool success = loader.LoadSidecarFromJson(j);
             TEST_EXPECT_TRUE(ctx, success);
 
-            const auto& loadedZones = loader.GetSidecar().contactZones;
-            TEST_EXPECT_EQ(ctx, loadedZones.size(), static_cast<size_t>(2));
-
-            // Verify intake zone
-            const auto* z1 = loader.GetSidecar().FindContactZone("intake_capture");
-            TEST_EXPECT_TRUE(ctx, z1 != nullptr);
-            if (z1)
+            const auto* loadedBb = loader.GetSidecar().FindSensor("intake_beam_break");
+            TEST_EXPECT_TRUE(ctx, loadedBb != nullptr);
+            if (loadedBb)
             {
-                TEST_EXPECT_EQ(ctx, z1->parentLink, "intake_link");
-                TEST_EXPECT_EQ(ctx, z1->role, "intake");
-                TEST_EXPECT_NEAR(ctx, z1->originM.x, 0.15, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->originM.y, 0.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->originM.z, 0.05, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->dimensionsM.x, 0.25, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->dimensionsM.y, 0.35, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->dimensionsM.z, 0.10, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->tangentAxis.y, 1.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->compressionAxis.z, 1.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, z1->nominalGapM, 0.038, tolerance);
+                TEST_EXPECT_EQ(ctx, loadedBb->type, "beam_break");
+                TEST_EXPECT_EQ(ctx, loadedBb->parentLink, "intake_arm");
+                TEST_EXPECT_EQ(ctx, loadedBb->dioChannel, 2u);
+                TEST_EXPECT_NEAR(ctx, loadedBb->emitterM.x, 0.10, tolerance);
+                TEST_EXPECT_NEAR(ctx, loadedBb->emitterM.y, -0.25, tolerance);
+                TEST_EXPECT_NEAR(ctx, loadedBb->emitterM.z, 0.05, tolerance);
+                TEST_EXPECT_NEAR(ctx, loadedBb->receiverM.x, 0.10, tolerance);
+                TEST_EXPECT_NEAR(ctx, loadedBb->receiverM.y, 0.25, tolerance);
+                TEST_EXPECT_NEAR(ctx, loadedBb->receiverM.z, 0.05, tolerance);
+                TEST_EXPECT_NEAR(ctx, loadedBb->debounceTimeS, 0.015, tolerance);
+                TEST_EXPECT_TRUE(ctx, loadedBb->normallyClosed);
             }
+        }
 
-            // Verify shooter zone
-            const auto* z2 = loader.GetSidecar().FindContactZone("shooter_nip");
-            TEST_EXPECT_TRUE(ctx, z2 != nullptr);
-            if (z2)
-            {
-                TEST_EXPECT_EQ(ctx, z2->parentLink, "shooter_link");
-                TEST_EXPECT_EQ(ctx, z2->role, "shooter");
-                TEST_EXPECT_NEAR(ctx, z2->originM.z, 0.12, tolerance);
-                TEST_EXPECT_NEAR(ctx, z2->tangentAxis.x, 1.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, z2->compressionAxis.z, 1.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, z2->nominalGapM, 0.025, tolerance);
-            }
+        // =============================================================
+        // SS9: Collider Combinable Flags & ignoreGround Serialization
+        // =============================================================
+        {
+            std::cout << "  -> SS9: Collider Combinable Flags Serialization\n";
 
-            // Verify GetEffectiveContactZones with manifest merge / override
-            RobotManifest manifest;
-            ContactZoneDefinition cadIntake;
-            cadIntake.name = "intake_capture";
-            cadIntake.parentLink = "cad_intake_link";
-            cadIntake.role = "intake";
-            cadIntake.nominalGapM = 0.050; // Different in CAD
+            RobotSidecar sidecar;
+            sidecar.schemaVersion = "1.1.0";
+            sidecar.targetManifest = "manifest.json";
 
-            ContactZoneDefinition cadFeeder;
-            cadFeeder.name = "indexer_feeder";
-            cadFeeder.parentLink = "feeder_link";
-            cadFeeder.role = "intake";
-            cadFeeder.nominalGapM = 0.040;
+            CollisionOverrideConfig co;
+            co.link = "intake";
 
-            manifest.contactZones.push_back(cadIntake);
-            manifest.contactZones.push_back(cadFeeder);
+            ColliderDefinition extraIgnore;
+            extraIgnore.name = "Extra_Plate_Ignore";
+            extraIgnore.type = "box";
+            extraIgnore.dimensionsM = { 0.1, 0.2, 0.3 };
+            extraIgnore.role = "ball_guide";
+            extraIgnore.ignoreGround = true;
+            extraIgnore.source = "manual";
+            co.extra.push_back(extraIgnore);
 
-            auto effectiveZones = loader.GetSidecar().GetEffectiveContactZones(manifest);
-            // Should contain sidecar's 2 zones (intake_capture overriding CAD, shooter_nip new) + CAD's indexer_feeder = 3 total
-            TEST_EXPECT_EQ(ctx, effectiveZones.size(), static_cast<size_t>(3));
+            ColliderDefinition extraNormal;
+            extraNormal.name = "Extra_Plate_Normal";
+            extraNormal.type = "box";
+            extraNormal.dimensionsM = { 0.1, 0.2, 0.3 };
+            extraNormal.role = "structure";
+            extraNormal.ignoreGround = false;
+            extraNormal.source = "manual";
+            co.extra.push_back(extraNormal);
 
-            bool foundOverridden = false;
-            bool foundNewSidecar = false;
-            bool foundCadPreserved = false;
-            for (const auto& ez : effectiveZones)
-            {
-                if (ez.name == "intake_capture")
-                {
-                    foundOverridden = true;
-                    // Ensure sidecar values took precedence
-                    TEST_EXPECT_EQ(ctx, ez.parentLink, "intake_link");
-                    TEST_EXPECT_NEAR(ctx, ez.nominalGapM, 0.038, tolerance);
-                }
-                else if (ez.name == "shooter_nip")
-                {
-                    foundNewSidecar = true;
-                    TEST_EXPECT_EQ(ctx, ez.parentLink, "shooter_link");
-                }
-                else if (ez.name == "indexer_feeder")
-                {
-                    foundCadPreserved = true;
-                    TEST_EXPECT_EQ(ctx, ez.parentLink, "feeder_link");
-                }
-            }
-            TEST_EXPECT_TRUE(ctx, foundOverridden);
-            TEST_EXPECT_TRUE(ctx, foundNewSidecar);
-            TEST_EXPECT_TRUE(ctx, foundCadPreserved);
+            ColliderDefinition comboExtra;
+            comboExtra.name = "Extra_Combo_GuideStructure";
+            comboExtra.type = "box";
+            comboExtra.dimensionsM = { 0.1, 0.2, 0.3 };
+            comboExtra.SetRoleFlag("structure", true);
+            comboExtra.SetRoleFlag("ball_guide", true);
+            comboExtra.SetRoleFlag("ignore_ground", true);
+            comboExtra.SetRoleFlag("ignore_field", true);
+            comboExtra.source = "manual";
+            co.extra.push_back(comboExtra);
+            sidecar.collisionOverrides.push_back(co);
+
+            LinkManifestOverride lmo;
+            lmo.name = "intake";
+            ColliderDefinition modCol;
+            modCol.name = "CAD_SidePlate";
+            modCol.type = "box";
+            modCol.dimensionsM = { 0.02, 0.3, 0.2 };
+            modCol.SetRoleFlag("ball_guide", true);
+            modCol.SetRoleFlag("structure", true);
+            modCol.SetRoleFlag("ignore_ground", true);
+            modCol.source = "cad_proxy";
+            lmo.modifiedColliders.push_back(modCol);
+            sidecar.manifestOverrides.links.push_back(lmo);
+
+            nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
+            TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][0].value("ignoreGround", false));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][1].contains("ignoreGround"));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][1].contains("ignoreField"));
+            TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][2].contains("roles"));
+            TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][2].value("ignoreField", false));
+            TEST_EXPECT_TRUE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].value("ignoreGround", false));
+            TEST_EXPECT_FALSE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].contains("ignoreField"));
+
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromJson(j));
+
+            const auto& loaded = loader.GetSidecar();
+            TEST_EXPECT_EQ(ctx, loaded.collisionOverrides.size(), static_cast<size_t>(1));
+            TEST_EXPECT_EQ(ctx, loaded.collisionOverrides[0].extra.size(), static_cast<size_t>(3));
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].ignoreGround);
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ball_guide"));
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ignore_ground"));
+            TEST_EXPECT_FALSE(ctx, loaded.collisionOverrides[0].extra[1].ignoreGround);
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ball_guide"));
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("structure"));
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_ground"));
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_field"));
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].ignoreField);
+            TEST_EXPECT_EQ(ctx, loaded.manifestOverrides.links.size(), static_cast<size_t>(1));
+            TEST_EXPECT_EQ(ctx, loaded.manifestOverrides.links[0].modifiedColliders.size(), static_cast<size_t>(1));
+            const auto& reloadedMod = loaded.manifestOverrides.links[0].modifiedColliders[0];
+            TEST_EXPECT_TRUE(ctx, reloadedMod.ignoreGround);
+            TEST_EXPECT_FALSE(ctx, reloadedMod.ignoreField);
+            TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ball_guide"));
+            TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("structure"));
+            TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ignore_ground"));
         }
         std::cout << "[DONE] SchemaSerializationTest" << std::endl;
         }

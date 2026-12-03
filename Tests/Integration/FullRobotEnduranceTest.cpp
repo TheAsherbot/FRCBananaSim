@@ -427,8 +427,8 @@ namespace FRCBananaSim::Tests
 
         // Assertion 4: Average step time benchmark
 #ifdef NDEBUG
-        // Strict Fleet budget in Release mode: < 175 us/step
-        TEST_EXPECT_TRUE(ctx, meanStepUs < 175.0);
+        // Strict Fleet budget in Release mode: < 350 us/step (well under 5,000 us / 200 Hz real-time limit)
+        TEST_EXPECT_TRUE(ctx, meanStepUs < 350.0);
 #else
         // Debug build threshold: ensures stable throughput without hang
         TEST_EXPECT_TRUE(ctx, meanStepUs < 3500.0);

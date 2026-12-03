@@ -182,9 +182,12 @@ def run_export_dialog(app: Any, ui: Any):
     os.makedirs(output_dir, exist_ok=True)
 
     # 4. Pre-export confirmation & advisory dialog
+    fusion_up = config.get("fusionUp", "+Y")
+    fusion_fwd = config.get("fusionForward", "+Z")
     confirm_msg = (
         f"Export robot: '{robot_name}'\n"
-        f"Destination folder: '{output_dir}'\n\n"
+        f"Destination folder: '{output_dir}'\n"
+        f"Orientation: Up = {fusion_up}, Forward = {fusion_fwd}\n\n"
         "This exporter will scan the entire assembly hierarchy, evaluate kinematic constraints, "
         "compute high-accuracy physical mass properties, and tessellate detailed 3D visual meshes "
         "(often millions of polygons for full competition robots).\n\n"
@@ -313,7 +316,6 @@ def run_export_dialog(app: Any, ui: Any):
                     sidecar_data,
                     {l["name"] for l in manifest["links"]},
                     {j["name"] for j in manifest["joints"]},
-                    {z["name"] for z in manifest["contactZones"]},
                     graph_res.root_link,
                     collector,
                 )
@@ -397,7 +399,6 @@ def run_export_dialog(app: Any, ui: Any):
                 "treeJointCount": len(manifest["joints"]),
                 "closureCount": sum(1 for j in graph_res.all_joints if j.disposition.value == "closure"),
                 "foldedCount": sum(1 for j in graph_res.all_joints if j.disposition.value == "folded"),
-                "zoneCount": len(manifest["contactZones"]),
                 "totalTriangles": sum(mesh_counts.values()),
             }
 
@@ -468,7 +469,7 @@ def run_export_dialog(app: Any, ui: Any):
         ui.messageBox(
             f"FRCBananaSim export: {status}\n\n"
             f"Robot: {robot_name}\n"
-            f"Links: {summary['linkCount']}   Joints: {summary['treeJointCount']}   Zones: {summary['zoneCount']}\n"
+            f"Links: {summary['linkCount']}   Joints: {summary['treeJointCount']}\n"
             f"Mass: {exp_mass:.3f} kg   (vs Fusion {ref_mass:.3f} kg, error {mass_err_pct:.3f}%)\n"
             f"CoM error: {com_dist_mm:.3f} mm   Inertia error: {inertia_err_pct:.3f}%\n"
             f"Triangles: {summary['totalTriangles']:,}\n"

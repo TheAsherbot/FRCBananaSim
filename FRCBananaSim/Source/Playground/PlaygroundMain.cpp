@@ -26,18 +26,18 @@ int main(int argc, char* argv[])
     FRCBananaSim::Telemetry::TelemetryManager::Get().SetMode(FRCBananaSim::Telemetry::TelemetryMode::Minimal);
 
     // 2. Initialize 3D Hardware Renderer (1600x900 OpenGL 3.3 Core)
-    FRCBananaSim::Renderer::Renderer renderer(1600, 900, "FRC Banana Simulator — Prototyping Playground (Wrist & Shooter Squeeze)");
+    FRCBananaSim::Renderer::Renderer renderer(1600, 900, "FRC Banana Simulator — Block 6 Physical Interaction Playground");
     if (!renderer.IsValid())
     {
         SIM_LOG_FATAL("Failed to initialize OpenGL renderer window");
         return -1;
     }
 
-    // Configure 3D Camera Orbiting Centered between Wrist and Shooter rigs
+    // Configure 3D Camera Orbiting Centered on Block 6 Physical Rig
     auto& camera = renderer.GetCamera();
     camera.SetMode(FRCBananaSim::Renderer::Camera::Mode::Orbit);
-    camera.orbitTarget = glm::vec3(0.0f, 1.0f, 0.2f);
-    camera.orbitDistance = 2.4f;
+    camera.orbitTarget = glm::vec3(0.0f, 0.85f, 0.2f);
+    camera.orbitDistance = 2.6f;
     camera.pitchDegrees = 20.0f;
     camera.yawDegrees = -35.0f;
 
@@ -65,7 +65,7 @@ int main(int argc, char* argv[])
     }
 
     std::cout << "===================================================================\n";
-    std::cout << "  FRC Banana Simulator: Wrist & Shooter Squeeze Playground Ready\n";
+    std::cout << "  FRC Banana Simulator: Block 6 Physical Interaction Playground Ready\n";
     std::cout << "  Orbit Camera: Hold Right Mouse Button + Drag to rotate\n";
     std::cout << "  Zoom: Mouse Scroll Wheel\n";
     std::cout << "===================================================================\n";
@@ -102,7 +102,8 @@ int main(int argc, char* argv[])
             // Render 3D Scene Mesh Hierarchy
             scene.RenderUpdateSystems();
 
-            // Submit 3D Debug Lines (Meters, Aiming Lasers, Spin Seams, Trajectory Arcs)
+            // Submit 3D Debug Lines (Colliders, Rollers, Meters, Aiming Lasers, Trajectory Arcs)
+            playground.RenderDebugVisuals();
             renderer.FlushDebugDraw();
 
             // Render Playground UI Overlay

@@ -46,7 +46,7 @@ namespace FRCBananaSim::Renderer::Systems
         {
             auto* mesh = scene.GetComponent<MeshComponent>(e);
             auto* worldTransform = scene.GetComponent<WorldTransformComponent>(e);
-            if (!mesh || !worldTransform || mesh->alpha >= 0.999f)
+            if (!mesh || !worldTransform || mesh->alpha >= 0.999f || mesh->alpha <= 0.001f)
             {
                 continue;
             }

@@ -22,6 +22,7 @@ The **Sidecar Configurator** is a dedicated graphical application designed for F
 6. [CAD Hierarchy Panel](#6-cad-hierarchy-panel)
 7. [Subsystem Inspector Panels](#7-subsystem-inspector-panels)
    - [Two-Line Segmented Navigation Bar](#two-line-segmented-navigation-bar)
+   - [CAD Selection & Collider Inspector (Boxes, Cylinders, Convex Hulls & Arced Ramps)](#cad-selection--collider-inspector-boxes-cylinders-convex-hulls--arced-ramps)
    - [Swerve Drivetrain Panel](#swerve-drivetrain-panel)
    - [Mechanisms Panel (1-DOF Mechanisms & 2-DOF Differentials)](#mechanisms-panel-1-dof-mechanisms--2-dof-differential-wrists)
    - [Parametric FRC Bumpers Panel](#parametric-frc-bumpers-panel)
@@ -132,7 +133,7 @@ The top toolbar provides complete project loading, discovery, and saving operati
 ### Sample Robots
 - The **Samples:** dropdown lists ready-to-test robot assemblies packaged in `FRCBananaSim/Resources/Robots`:
   - **`Reference2026`**: Complete reference robot featuring a 4-module swerve drivetrain, 2-stage elevator, shoulder arm, intake, and IMU.
-  - **`TestAssembly2026`**: CAD assembly used for stress-testing small component inertia tensors, wheel colliders, and contact zones.
+  - **`TestAssembly2026`**: CAD assembly used for stress-testing small component inertia tensors, wheel colliders, and optical beam-break rays.
 
 ### One-Click Starter Sidecar Bootstrap
 - Clicking **Auto-Generate Starter** analyzes the loaded CAD `manifest.json` and automatically provisions:
@@ -235,11 +236,11 @@ Click **Camera Settings** in the top toolbar to adjust:
   - Bound CAD Target Joint and kinematic type.
   - Bound Parent Link.
 
-### Contact Zone 3D Wireframes & Transit Direction Arrows
-- When viewing mechanisms or authoring contact zones, the 3D viewport renders real-time wireframe volumes representing intake and shooter interaction boundaries:
-  - **Intake Zones**: Rendered in **Emerald Green** (`#32CD32`) with an overlaid directional arrow indicating the inward feeding transit direction (`tangentAxis`).
-  - **Shooter Zones**: Rendered in **Vibrant Gold** (`#FFD700`) with an overlaid directional arrow indicating the projectile ejection trajectory (`tangentAxis`).
-- Volumes move and pitch rigidly in 3D screen space alongside their parent CAD link, allowing instant visual alignment with CAD roller geometries and intake mouths.
+### Optical Beam Break 3D Line-of-Sight Rays
+- When viewing sensors or authoring optical beam breaks, the 3D viewport renders real-time line-of-sight rays between the emitter and receiver:
+  - **Beam Break Ray**: Rendered in **Emerald Green** (`#32CD32`) with endpoint markers (`emitterM` and `receiverM`).
+  - **Occlusion Feedback**: Turns **Vibrant Amber/Gold** (`#FFD700`) when a dynamic game piece intersects the line of sight.
+- Endpoints move and pitch rigidly in 3D screen space alongside their parent CAD link, allowing instant visual alignment with CAD mechanism throats and intake mouths.
 
 ---
 
@@ -290,6 +291,54 @@ Every numeric parameter across all inspector panels uses a **single unified cont
   - Type `1/9` into velocity ratio $\implies$ calculates `0.111111` (9:1 reduction).
   - Type `12 / 60` into gear reductions $\implies$ calculates `0.200`.
   - Type `24/2"` into wheelbase/trackwidth $\implies$ evaluates `12"` and converts to `0.3048 m`.
+
+### CAD Selection & Collider Inspector (Boxes, Cylinders, Convex Hulls & Arced Ramps)
+When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selection ]`** on the top navigation bar, the Inspector presents full physical and collision properties for that link:
+- **Mass Properties**: Mass ($kg$), Center of Mass $[X, Y, Z]$, and $3 \times 3$ Rotational Inertia Tensor ($kg\cdot m^2$).
+- **Collision Shapes**: Displays every attached collision shape (`box`, `cylinder`, `sphere`, `convex_hull`, or `arc_ramp`) exported from CAD.
+- **Interactive Collision Overrides & Custom Colliders (Sidecar)**:
+  - **`[+ Add Arc Ramp Collider]` Button**: Adds a brand-new parametric curved ramp collider directly to the selected link without needing to re-export CAD!
+  - **`[+ Add Box Collider]` Button**: Adds a custom rectangular collider box to the link.
+  - **Collision Mode Dropdown**: Toggle collision behavior for the selected link:
+    - `auto_hulls`: Uses exported CAD colliders + any custom extra colliders.
+    - `custom_proxy`: Ignores CAD colliders and uses custom extra colliders only.
+    - `none`: Completely disables all physics collision on this link (useful for internal mounting plates, electronic decks, or pass-through covers that nothing touches).
+  - **Live 3D Viewport Preview**: Any added arc ramp or box immediately renders in the 3D CAD viewport as an interactive wireframe (highlighted in gold when selected). As you drag sliders or enter values, the wireframe updates in real time!
+  - **Parametric Controls & Semantic Roles**:
+    - **`Semantic Role`**: Dropdown specifying the collision behavior of the shape against game elements:
+      - **`structure`**: Solid to all objects (game pieces, other robots, field elements).
+      - **`ball_guide`**: Low-friction surface designed for guiding game pieces (ramps, funnels, hoods).
+      - **`roller_housing`**: Ignored by game pieces in Jolt so they enter intake/flywheel rollers without rigid jamming, while still colliding with other robots and the field.
+      - **`ignore_ball`**: Completely passes through game pieces (balls, notes, cones) while still being solid to robots and the field (ideal for mounting plates around throat/turret openings).
+      - **`bumper`**: Outer bumper perimeter collision.
+    - **`Material`**: Dropdown specifying physics material (`polycarbonate`, `aluminum_6061`, `steel`, `delrin`, `rubber_nitrile`, `bumper_fabric`).
+    - **`Radius (m)`**, **`Sweep Angle (deg)`**, **`Start Angle (deg)`**, **`Extrusion Width (m)`**, **`Plate Thickness (m)`** (for Arc Ramps).
+    - **`Curvature Axis Preset`**: Dropdown selecting the axis of rotation (`Robot Left-Right / Pitch`, `Robot Up-Down / Yaw`, `Robot Front-Back / Roll`, or custom).
+    - **`Local Offset (+X=Right, +Y=Up, +Z=Front)`**: Position sliders to place the collider anywhere on the robot in intuitive robot coordinates.
+    - **`[Delete Collider]`**: Remove any custom collider with one click.
+  - **Sidecar JSON Persistence (`collisionOverrides.extra`)**: Saved directly to `sidecar.json` upon <kbd>Ctrl+S</kbd>:
+    ```json
+    {
+      "link": "intake_link",
+      "mode": "auto_hulls",
+      "extra": [
+        {
+          "name": "intake_feeder_arc",
+          "type": "arc_ramp",
+          "origin_m": [0.0, 0.40, 0.17],
+          "rotation_quat": [1.0, 0.0, 0.0, 0.0],
+          "radius_m": 0.38,
+          "sweep_angle_deg": 65.0,
+          "start_angle_deg": 15.0,
+          "width_m": 0.28,
+          "thickness_m": 0.00635,
+          "axis": [0.0, 1.0, 0.0],
+          "material": "polycarbonate",
+          "role": "ball_guide"
+        }
+      ]
+    }
+    ```
 
 ### Swerve Drivetrain Panel
 - **Chassis Link Binding**: Dropdown selecting the main robot frame/chassis link from the CAD manifest.
@@ -439,31 +488,7 @@ Dedicated subsystem inspector for mechanical transmissions between joints and ki
   - `jolt_constraint`: Jolt multi-body constraint fallback.
 
 ### Sensor Suite Panel (IMUs, CANcoders, Beam Breaks, Limit Switches, Analog)
-Author and calibrate all sensory instrumentation for autonomous navigation, mechanism feedback, and game piece detection:
-
-### Contact Zones & Interaction Volumes Panel
-Author and tune continuous game-piece interaction zones (`ActiveInspectorTab::ContactZones`) for roller intakes and high-speed shooters:
-- **Left Panel List**:
-  - Displays all active contact zones with role badge (`[INTAKE]` in green, `[SHOOTER]` in gold).
-  - Shows parent link tag and zone dimensions.
-  - `+ Add Contact Zone` and `Delete Zone` controls.
-  - Automatically merges CAD manifest zones and sidecar overrides (`GetEffectiveContactZones()`).
-- **Zone Identity & Role**:
-  - **Zone Name**: Unique identifier for the volume (e.g. `zone_intake_roller`, `zone_shooter_nip`).
-  - **Interaction Role**: Switch between `Intake (Roller Feed)` and `Shooter (Flywheel / Nip Compression)`.
-  - **Parent Link Binding**: Combo dropdown populated directly from CAD manifest links. Rigidly anchors the zone to the selected component.
-- **3D Spatial Geometry & Placement**:
-  - **Center Offset (`originM`)**: Unified $[X, Y, Z]$ sliders in meters relative to parent link frame ($+X=\text{Forward}, +Y=\text{Left}, +Z=\text{Up}$ in NWU).
-  - **Box Dimensions (`dimensionsM`)**: Length ($X$), Width ($Y$), Height ($Z$) bounds sliders (meters). Strictly validated $> 0$.
-- **Kinematic & Force Vectors**:
-  - **Tangent Axis (Transit Direction)**: Unit vector along which intake feeding or shooter launch occurs. Preset buttons: `+X Forward`, `-X Back`, `+Y Left`, `-Y Right`, `+Z Up`, `-Z Down`.
-  - **Compression Axis (Squeeze Direction)**: Unit vector normal to tangentAxis along which foam deformation acts.
-  - **Orthogonality Indicator**: Real-time visual badge confirming tangent and compression axes are strictly perpendicular ($|\mathbf{T} \cdot \mathbf{C}| \approx 0$).
-- **Transit Clearance**:
-  - **Nominal Gap (`nominalGapM`)**: Distance between opposing roller surfaces (or roller and fixed backing plate) in meters, with millimeter tooltip readout.
-- **Beam Break Quick-Binding**:
-  - Shows list of beam break optical sensors attached to this zone.
-  - `+ Bind Beam Break Sensor` button creates a calibrated optical sensor tripped whenever game pieces enter this zone.
+Author and calibrate all sensory instrumentation for autonomous navigation, mechanism feedback, and physical game piece detection:
 - **CTRE Pigeon 2.0 (`imu_pigeon2`)**:
   - 6-axis IMU reporting yaw, pitch, roll, angular rates, and 3-axis linear accelerations.
   - CAN ID and CAN Bus assignment (`roboRIO (rio)` vs `CANivore (canivore)`).
@@ -479,7 +504,8 @@ Author and tune continuous game-piece interaction zones (`ActiveInspectorTab::Co
   - Sensor-to-mechanism gear ratio, absolute magnet offset calibration in radians and degrees, inversion flag, and CPR (4096).
 - **Optical Beam Break (`beam_break`)**:
   - roboRIO Digital I/O (DIO) channel assignment $[0..31]$.
-  - Associative CAD contact zone binding (e.g. `intake_capture_zone`, indexer, hopper) that detects real-time game piece presence.
+  - Physical ray-cast line segment (`emitterM` and `receiverM`) defined relative to parent CAD link frame.
+  - Real-time Jolt narrow-phase optical occlusion query (`NarrowPhaseQuery::CastRay`) against dynamic `GamePiece` bodies.
   - Normally Closed (NC) vs Normally Open (NO) switch logic and debounce filter duration in milliseconds.
 - **Limit Switch (`limit_switch`)**:
   - Hardware connection routing: **roboRIO DIO Channel** $[0..31]$ or **Hard-Wired to Motor Controller CAN ID**.
@@ -509,7 +535,7 @@ Author and tune continuous game-piece interaction zones (`ActiveInspectorTab::Co
   - Real-time detection of duplicate CAN IDs across swerve, mechanisms, and sensors.
   - Real-time detection of duplicate DIO channels across beam breaks, limit switches, LIDAR PWM, and dual-channel REV Through Bore encoders (including Channel A vs Channel B self-collision).
   - Real-time detection of duplicate Analog channels across analog transducers.
-  - Instant validation of target joints, parent links, contact zones, attached motor controller CAN IDs, and LIDAR ranging bounds ($R_{\text{min}} < R_{\text{max}}$).
+  - Instant validation of target joints, parent links, sensor ray endpoints, attached motor controller CAN IDs, and LIDAR ranging bounds ($R_{\text{min}} < R_{\text{max}}$).
 
 ### Mass Reconciliation & Ballast Calibration
 Reconcile the difference between your theoretical CAD model weight and the real-world scale weight without modifying CAD files:
@@ -535,11 +561,8 @@ The bottom dock hosts the continuous schema linter. As you edit parameters, the 
 | 🛑 **Error** | **Orphan Joint Reference** | Mechanism references a target joint that does not exist in `manifest.json`. |
 | 🛑 **Error** | **Orphan Link Reference** | Chassis or ballast references a link missing from `manifest.json`. |
 | 🛑 **Error** | **Differential Joint Invalid** | Differential coupling targets a joint that is not revolute/continuous. |
-| 🛑 **Error** | **Contact Zone Non-Positive Size** | Contact zone dimensions ($X, Y, Z$) must be strictly positive ($> 0$). |
-| 🛑 **Error** | **Contact Zone Missing Parent Link** | Contact zone references a parent link not found in `manifest.json`. |
-| 🛑 **Error** | **Contact Zone Non-Orthogonal Axes** | Tangent feeding axis and compression axis must be perpendicular ($|\mathbf{T} \cdot \mathbf{C}| < 0.05$). |
-| ⚠️ **Warning** | **Contact Zone Missing Flywheel Joint** | Contact zone references a flywheel joint not found in `manifest.json`. |
-| ⚠️ **Warning** | **Duplicate Contact Zone Name** | Multiple contact zones share the exact same identifier. |
+| 🛑 **Error** | **Beam Break Missing Parent Link** | Beam break sensor references a parent link not found in `manifest.json`. |
+| 🛑 **Error** | **Beam Break Zero Length Ray** | Beam break emitter and receiver coordinates are identical ($\|\mathbf{p}_{\text{emitter}} - \mathbf{p}_{\text{receiver}}\| < 1\text{ mm}$). |
 | ⚠️ **Warning** | **High Stator Current** | Aggregate stator limits exceed 400A (potential brownout risk). |
 | ⚠️ **Warning** | **Missing Joint Limits** | Joint targeted by a mechanism has no physical stop limits defined in CAD. |
 

@@ -42,11 +42,17 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         glm::vec3 spinAxis = { 0.0f, 0.0f, 1.0f };          ///< Direction of flywheel rotation in parent link body frame.
         glm::vec3 visualLocalOffset = { 0.0f, 0.06f, 0.06f }; ///< Local mounting offset of visualEntity relative to parentEntity.
         double rollerRadiusM = 0.0508;                        ///< Outer roller radius for surface speed & compression torque (default 2 in = 0.0508 m).
+        double rollerLengthM = 0.3000;                        ///< Axial cylinder length (m).
+        double rollerComplianceK = 0.0;                       ///< Wheel surface compliance (N/m^1.5). 0 = rigid wheel.
+        double rollerRestitutionE = 0.30;                     ///< Surface restitution.
+        double rollerFrictionMu = 0.70;                       ///< Surface Coulomb friction coefficient.
+        bool isRigidWheel = true;                             ///< True if wheel does not compress (flywheel default; false for compliant intake).
 
         // Friction & External Load
         double coulombFrictionNm = 0.02;        ///< Bearing Coulomb friction torque (N*m).
         double viscousDampingNms = 0.0001;      ///< Bearing viscous damping (N*m*s/rad).
         double externalLoadTorqueNm = 0.0;      ///< External disturbance torque (e.g. ball compression) in N*m.
+        double lastExternalLoadTorqueNm = 0.0;  ///< Snapshot of externalLoadTorqueNm applied during the most recent physics tick (N*m).
         double statorCurrentLimitA = 80.0;      ///< Stator current clamp threshold (A).
         bool brakeMode = false;                 ///< Coast mode (false) by default for shooters.
 

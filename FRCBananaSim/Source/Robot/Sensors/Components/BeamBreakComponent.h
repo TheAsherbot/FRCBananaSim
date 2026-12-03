@@ -19,8 +19,10 @@ namespace FRCBananaSim::Robot::Sensors::Components
     {
         std::string name;
 
-        // Collision Volume Binding
-        Core::ECS::Core::Entity sensorEntity = Core::ECS::Core::invalidEntity; ///< Entity holding ColliderComponent (isSensor=true).
+        // Optical Ray Path (Link-Relative)
+        Core::ECS::Core::Entity parentLink = Core::ECS::Core::invalidEntity; ///< Parent mechanism / chassis link entity.
+        glm::vec3 emitterLocalPosM = { 0.0f, 0.0f, 0.0f };  ///< Optical laser/emitter point in parent link frame.
+        glm::vec3 receiverLocalPosM = { 0.0f, 0.0f, 0.0f }; ///< Photodiode/receiver point in parent link frame.
 
         // Channel & Configuration
         uint32_t dioChannel = 0;        ///< Digital I/O channel [0..31] written to SimOutputs::digitalInputs.

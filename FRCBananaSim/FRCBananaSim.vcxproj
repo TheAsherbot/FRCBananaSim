@@ -36,7 +36,7 @@
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v145</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
@@ -49,7 +49,7 @@
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v145</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
@@ -93,14 +93,15 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(SolutionDir)External\glm;$(SolutionDir)External\glfw\include;$(SolutionDir)External\glad\include;$(SolutionDir)External\imgui\include;$(SolutionDir)External\jolt\include;$(SolutionDir)External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)External\glfw\bin\$(Configuration);$(SolutionDir)External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -115,14 +116,15 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(SolutionDir)External\glm;$(SolutionDir)External\glfw\include;$(SolutionDir)External\glad\include;$(SolutionDir)External\imgui\include;$(SolutionDir)External\jolt\include;$(SolutionDir)External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)External\glfw\bin\$(Configuration);$(SolutionDir)External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -135,14 +137,15 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(SolutionDir)External\glm;$(SolutionDir)External\glfw\include;$(SolutionDir)External\glad\include;$(SolutionDir)External\imgui\include;$(SolutionDir)External\jolt\include;$(SolutionDir)External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)External\glfw\bin\$(Configuration);$(SolutionDir)External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -157,14 +160,15 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(SolutionDir)External\glm;$(SolutionDir)External\glfw\include;$(SolutionDir)External\glad\include;$(SolutionDir)External\imgui\include;$(SolutionDir)External\jolt\include;$(SolutionDir)External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann</AdditionalIncludeDirectories>
+      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(SolutionDir)External\glfw\bin\$(Configuration);$(SolutionDir)External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -204,7 +208,6 @@
     <ClCompile Include="Source\Robot\Drivetrain\Model\TireContactModel.cpp" />
     <ClCompile Include="Source\Robot\Drivetrain\Systems\SwerveDriveSystem.cpp" />
     <ClCompile Include="Source\Main.cpp" />
-    <ClCompile Include="Source\Game\BananaGame.cpp" />
     <ClCompile Include="Source\Physics\JoltContext.cpp" />
     <ClCompile Include="Source\Physics\Systems\JointSystem.cpp" />
     <ClCompile Include="Source\Physics\Systems\PhysicsDebugDrawSystem.cpp" />
@@ -220,6 +223,7 @@
     <ClCompile Include="Source\Robot\Mechanisms\Systems\FlywheelSystem.cpp" />
     <ClCompile Include="Source\Robot\Mechanisms\Systems\MechanismSystem.cpp" />
     <ClCompile Include="Source\Robot\RobotAssembler.cpp" />
+    <ClCompile Include="Source\Robot\LinkFrame.cpp" />
     <ClCompile Include="Source\Robot\RobotSpawner.cpp" />
     <ClCompile Include="Source\Robot\Schema\MaterialLibrary.cpp" />
     <ClCompile Include="Source\Robot\Schema\RobotManifest.cpp" />
@@ -229,9 +233,9 @@
     <ClCompile Include="Source\Robot\Sensors\Models\EncoderSensorModel.cpp" />
     <ClCompile Include="Source\Robot\Sensors\Models\IMUSensorModel.cpp" />
     <ClCompile Include="Source\Robot\Sensors\Systems\SensorSystem.cpp" />
-    <ClCompile Include="Source\Interaction\ShooterSqueezeModel.cpp" />
-    <ClCompile Include="Source\Interaction\IntakeSurfaceModel.cpp" />
-    <ClCompile Include="Source\Interaction\Systems\RobotGamePieceSystem.cpp" />
+    <ClCompile Include="Source\Interaction\Model\RollerBallContactModel.cpp" />
+    <ClCompile Include="Source\Interaction\Model\CompliantSurfaceModel.cpp" />
+    <ClCompile Include="Source\Interaction\Systems\RollerContactSystem.cpp" />
     <ClCompile Include="Source\Interaction\Systems\FlightAerodynamicsSystem.cpp" />
     <ClCompile Include="Source\Telemetry\DrivetrainLogger.cpp" />
     <ClCompile Include="Source\Telemetry\TelemeteryViewer\MemoryTracker.cpp" />
@@ -273,12 +277,11 @@
     <ClInclude Include="Source\Core\Parameters\ParameterValue.h" />
     <ClInclude Include="Source\Core\Units\Units.h" />
     <ClInclude Include="Source\Playground\PlaygroundScene.h" />
-    <ClInclude Include="Source\Game\BananaGame.h" />
     <ClInclude Include="Source\Interaction\GamePieceSpec.h" />
     <ClInclude Include="Source\Interaction\Components\GamePieceComponent.h" />
-    <ClInclude Include="Source\Interaction\ShooterSqueezeModel.h" />
-    <ClInclude Include="Source\Interaction\IntakeSurfaceModel.h" />
-    <ClInclude Include="Source\Interaction\Systems\RobotGamePieceSystem.h" />
+    <ClInclude Include="Source\Interaction\Model\RollerBallContactModel.h" />
+    <ClInclude Include="Source\Interaction\Model\CompliantSurfaceModel.h" />
+    <ClInclude Include="Source\Interaction\Systems\RollerContactSystem.h" />
     <ClInclude Include="Source\Interaction\Systems\FlightAerodynamicsSystem.h" />
     <ClInclude Include="Source\Robot\Mechanisms\Components\ArmComponent.h" />
     <ClInclude Include="Source\Robot\Mechanisms\Components\CompositeMassComponent.h" />
@@ -316,6 +319,8 @@
     <ClInclude Include="Source\Robot\Mechanisms\Systems\FlywheelSystem.h" />
     <ClInclude Include="Source\Robot\Mechanisms\Systems\MechanismSystem.h" />
     <ClInclude Include="Source\Robot\RobotAssembler.h" />
+    <ClInclude Include="Source\Robot\LinkFrame.h" />
+    <ClInclude Include="Source\Robot\Mechanisms\Components\RollerComponent.h" />
     <ClInclude Include="Source\Robot\RobotSpawner.h" />
     <ClInclude Include="Source\Robot\Schema\MaterialLibrary.h" />
     <ClInclude Include="Source\Robot\Schema\RobotManifest.h" />
@@ -324,7 +329,6 @@
     <ClInclude Include="Source\Robot\Schema\RobotSidecarSerializer.h" />
     <ClInclude Include="Source\Robot\Sensors\Components\AnalogInputComponent.h" />
     <ClInclude Include="Source\Robot\Sensors\Components\BeamBreakComponent.h" />
-    <ClInclude Include="Source\Robot\Sensors\Components\ContactZoneComponent.h" />
     <ClInclude Include="Source\Robot\Sensors\Components\EncoderComponent.h" />
     <ClInclude Include="Source\Robot\Sensors\Components\IMUComponent.h" />
     <ClInclude Include="Source\Robot\Sensors\Components\LimitSwitchComponent.h" />

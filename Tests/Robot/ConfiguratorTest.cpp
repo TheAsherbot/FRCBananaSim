@@ -9,6 +9,12 @@
 #include "Tools/Configurator/Panels/ConfiguratorWidgets.h"
 #include "Tools/Configurator/Panels/CADViewportPanel.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Robot/Schema/RobotSidecarSerializer.h"
+#include "Core/ECS/Core/Scene.h"
+#include "Physics/JoltContext.h"
+#include "Robot/RobotAssembler.h"
+#include "Robot/Mechanisms/Components/RollerComponent.h"
+#include "Physics/Components/JointComponent.h"
 
 #include <filesystem>
 #include <iostream>
@@ -42,7 +48,6 @@ namespace FRCBananaSim::Tests
 
             TEST_EXPECT_EQ(ctx, state.manifest.links.size(), static_cast<size_t>(9));
             TEST_EXPECT_EQ(ctx, state.manifest.joints.size(), static_cast<size_t>(7));
-            TEST_EXPECT_EQ(ctx, state.manifest.contactZones.size(), static_cast<size_t>(2));
 
             // Reference2026 has zero linter errors
             TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
@@ -529,6 +534,11 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, ConfiguratorState::ArePathsEquivalent(recents[1], "C:/Robots/Robot2"));
             TEST_EXPECT_TRUE(ctx, ConfiguratorState::ArePathsEquivalent(recents[2], "C:/Robots/Robot3"));
 
+            // Real robot paths equivalence with relative prefixes (e.g. ../ and ../../)
+            TEST_EXPECT_TRUE(ctx, ConfiguratorState::ArePathsEquivalent(
+                "FRCBananaSim/Resources/Robots/Reference2026",
+                "../../FRCBananaSim/Resources/Robots/Reference2026"));
+
             // Cleanup
             std::filesystem::remove(tempSettings);
         }
@@ -777,18 +787,18 @@ namespace FRCBananaSim::Tests
             state.RunLinter();
             TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
 
-            // 2. Optical Beam Break with deliberate orphan contact zone
+            // 2. Optical Beam Break with deliberate orphan parent link
             SensorConfig badBeamBreak;
             badBeamBreak.name = "intake_sensor";
             badBeamBreak.type = "beam_break";
             badBeamBreak.dioChannel = 0;
-            badBeamBreak.contactZone = "invalid_zone_404";
+            badBeamBreak.parentLink = "invalid_link_404";
             state.sidecar.sensors.push_back(badBeamBreak);
             state.RunLinter();
-            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty()); // Must fail orphan contact zone check
+            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty()); // Must fail orphan link check
 
-            // Fix contact zone (Reference2026 defines intake_capture_zone)
-            state.sidecar.sensors.back().contactZone = "intake_capture_zone";
+            // Fix parent link (Reference2026 defines intake_coupler_link)
+            state.sidecar.sensors.back().parentLink = "intake_coupler_link";
             state.sidecar.sensors.back().normallyClosed = true;
             state.sidecar.sensors.back().debounceTimeS = 0.015;
             state.RunLinter();
@@ -924,7 +934,7 @@ namespace FRCBananaSim::Tests
             {
                 TEST_EXPECT_EQ(ctx, sBeam->type, std::string("beam_break"));
                 TEST_EXPECT_EQ(ctx, sBeam->dioChannel, 0);
-                TEST_EXPECT_EQ(ctx, sBeam->contactZone, std::string("intake_capture_zone"));
+                TEST_EXPECT_EQ(ctx, sBeam->parentLink, std::string("intake_coupler_link"));
                 TEST_EXPECT_TRUE(ctx, sBeam->normallyClosed);
                 TEST_EXPECT_NEAR(ctx, sBeam->debounceTimeS, 0.015, 1e-6);
             }
@@ -1266,116 +1276,41 @@ namespace FRCBananaSim::Tests
         }
 
         // =============================================================
-        // 11. CF11: Contact Zones Document Model & Linter Diagnostics
+        // 11. CF11: Beam Break Optical Ray Cast Configuration & Coordinates Persistence
         // =============================================================
         {
-            std::cout << "  -> CF11: Contact Zones Document Model & Linter Diagnostics\n";
+            std::cout << "  -> CF11: Beam Break Optical Ray Cast Configuration & Coordinates Persistence\n";
 
             ConfiguratorState state;
             bool ok = state.LoadCADFolder(refPath);
             TEST_EXPECT_TRUE(ctx, ok);
             TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
 
-            // Initially Reference2026 has 2 CAD contact zones in manifest:
-            // "zone_intake_roller" and "zone_shooter_nip"
-            auto initialZones = state.GetEffectiveContactZones();
-            TEST_EXPECT_EQ(ctx, initialZones.size(), static_cast<size_t>(2));
-
-            // 1. Add valid sidecar contact zone
-            ContactZoneDefinition newZone;
-            newZone.name = "indexer_stage1";
-            newZone.parentLink = "base_link";
-            newZone.role = "intake";
-            newZone.dimensionsM = { 0.2, 0.2, 0.1 };
-            newZone.tangentAxis = { 0.0, 1.0, 0.0 };
-            newZone.compressionAxis = { 0.0, 0.0, 1.0 };
-            newZone.nominalGapM = 0.038;
-            state.sidecar.contactZones.push_back(newZone);
-
-            state.RunLinter();
-            TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
-            TEST_EXPECT_EQ(ctx, state.GetEffectiveContactZones().size(), static_cast<size_t>(3));
-
-            // 2. Non-existent parent link error
-            state.sidecar.contactZones.back().parentLink = "non_existent_link_xyz";
-            state.RunLinter();
-            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty());
-            bool foundParentErr = false;
-            for (const auto& err : state.linterErrors)
-            {
-                if (err.find("Contact Zone Error: Zone 'indexer_stage1' references non-existent parentLink") != std::string::npos)
-                {
-                    foundParentErr = true;
-                }
-            }
-            TEST_EXPECT_TRUE(ctx, foundParentErr);
-            state.sidecar.contactZones.back().parentLink = "base_link";
-            state.RunLinter();
-            TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
-
-            // 3. Non-positive size error
-            state.sidecar.contactZones.back().dimensionsM.x = 0.0;
-            state.RunLinter();
-            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty());
-            bool foundSizeErr = false;
-            for (const auto& err : state.linterErrors)
-            {
-                if (err.find("dimensions must be strictly positive") != std::string::npos)
-                {
-                    foundSizeErr = true;
-                }
-            }
-            TEST_EXPECT_TRUE(ctx, foundSizeErr);
-            state.sidecar.contactZones.back().dimensionsM.x = 0.2;
-            state.RunLinter();
-            TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
-
-            // 4. Non-orthogonal tangent and compression axes warning
-            state.sidecar.contactZones.back().tangentAxis = { 1.0, 0.0, 0.0 };
-            state.sidecar.contactZones.back().compressionAxis = { 1.0, 0.0, 0.0 }; // Collinear!
-            state.RunLinter();
-            bool foundOrthWarn = false;
-            for (const auto& w : state.linterWarnings)
-            {
-                if (w.find("tangentAxis and compressionAxis are not perpendicular") != std::string::npos)
-                {
-                    foundOrthWarn = true;
-                }
-            }
-            TEST_EXPECT_TRUE(ctx, foundOrthWarn);
-            state.sidecar.contactZones.back().compressionAxis = { 0.0, 0.0, 1.0 };
-            state.RunLinter();
-
-            // 5. Beam break sensor binding to sidecar contact zone
+            // 1. Add valid optical beam break
             SensorConfig beamBreak;
-            beamBreak.name = "indexer_entry_break";
+            beamBreak.name = "feeder_beam_break";
             beamBreak.type = "beam_break";
-            beamBreak.dioChannel = 15; // unused channel
-            beamBreak.contactZone = "indexer_stage1";
+            beamBreak.dioChannel = 15;
+            beamBreak.parentLink = "base_link";
+            beamBreak.emitterM = { 0.10, -0.20, 0.05 };
+            beamBreak.receiverM = { 0.10, 0.20, 0.05 };
+            beamBreak.debounceTimeS = 0.012;
+            beamBreak.normallyClosed = true;
             state.sidecar.sensors.push_back(beamBreak);
 
             state.RunLinter();
             TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
 
-            // Point beam break to non-existent zone
-            state.sidecar.sensors.back().contactZone = "unknown_zone";
+            // 2. Non-existent parent link error
+            state.sidecar.sensors.back().parentLink = "non_existent_link_xyz";
             state.RunLinter();
             TEST_EXPECT_FALSE(ctx, state.linterErrors.empty());
-            bool foundBreakZoneErr = false;
-            for (const auto& err : state.linterErrors)
-            {
-                if (err.find("Orphan Contact Zone Reference: Sensor 'indexer_entry_break' references non-existent contact zone 'unknown_zone'") != std::string::npos)
-                {
-                    foundBreakZoneErr = true;
-                }
-            }
-            TEST_EXPECT_TRUE(ctx, foundBreakZoneErr);
-            state.sidecar.sensors.back().contactZone = "indexer_stage1";
+            state.sidecar.sensors.back().parentLink = "base_link";
             state.RunLinter();
             TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
 
-            // 6. Save and reload sidecar with contact zones
-            std::string tempSidecar = (std::filesystem::temp_directory_path() / "test_sidecar_contactzones.json").string();
+            // 3. Save and reload sidecar with optical beam break
+            std::string tempSidecar = (std::filesystem::temp_directory_path() / "test_sidecar_beambreak.json").string();
             bool saveOk = state.SaveSidecar(tempSidecar);
             TEST_EXPECT_TRUE(ctx, saveOk);
 
@@ -1384,44 +1319,22 @@ namespace FRCBananaSim::Tests
             reloadState.isCadLoaded = true;
             bool reloadOk = reloadState.LoadSidecar(tempSidecar);
             TEST_EXPECT_TRUE(ctx, reloadOk);
-            TEST_EXPECT_EQ(ctx, reloadState.sidecar.contactZones.size(), static_cast<size_t>(1));
-            TEST_EXPECT_EQ(ctx, reloadState.sidecar.contactZones[0].name, "indexer_stage1");
-            TEST_EXPECT_EQ(ctx, reloadState.sidecar.contactZones[0].parentLink, "base_link");
-            TEST_EXPECT_NEAR(ctx, reloadState.sidecar.contactZones[0].dimensionsM.x, 0.2, 1e-4);
-            TEST_EXPECT_NEAR(ctx, reloadState.sidecar.contactZones[0].dimensionsM.y, 0.2, 1e-4);
-            TEST_EXPECT_NEAR(ctx, reloadState.sidecar.contactZones[0].dimensionsM.z, 0.1, 1e-4);
-            TEST_EXPECT_NEAR(ctx, reloadState.sidecar.contactZones[0].nominalGapM, 0.038, 1e-4);
+            const auto* reloadedBb = reloadState.sidecar.FindSensor("feeder_beam_break");
+            TEST_EXPECT_TRUE(ctx, reloadedBb != nullptr);
+            if (reloadedBb)
+            {
+                TEST_EXPECT_EQ(ctx, reloadedBb->parentLink, "base_link");
+                TEST_EXPECT_NEAR(ctx, reloadedBb->emitterM.x, 0.10, 1e-4);
+                TEST_EXPECT_NEAR(ctx, reloadedBb->emitterM.y, -0.20, 1e-4);
+                TEST_EXPECT_NEAR(ctx, reloadedBb->emitterM.z, 0.05, 1e-4);
+                TEST_EXPECT_NEAR(ctx, reloadedBb->receiverM.x, 0.10, 1e-4);
+                TEST_EXPECT_NEAR(ctx, reloadedBb->receiverM.y, 0.20, 1e-4);
+                TEST_EXPECT_NEAR(ctx, reloadedBb->receiverM.z, 0.05, 1e-4);
+                TEST_EXPECT_NEAR(ctx, reloadedBb->debounceTimeS, 0.012, 1e-4);
+                TEST_EXPECT_TRUE(ctx, reloadedBb->normallyClosed);
+            }
 
             std::filesystem::remove(tempSidecar);
-
-            // 7. Verify deletion of contact zones down to empty without crash
-            ConfiguratorState emptyZoneState;
-            emptyZoneState.manifest.robotName = "TestEmpty";
-            Robot::Schema::ContactZoneDefinition czOnly;
-            czOnly.name = "single_custom_zone";
-            czOnly.parentLink = "base_link";
-            czOnly.role = "intake";
-            czOnly.dimensionsM = { 0.1, 0.1, 0.1 };
-            emptyZoneState.sidecar.contactZones.push_back(czOnly);
-            emptyZoneState.selectedContactZone = czOnly.name;
-
-            TEST_EXPECT_EQ(ctx, emptyZoneState.GetEffectiveContactZones().size(), static_cast<size_t>(1));
-
-            // Simulate deletion of the only contact zone
-            auto it = std::remove_if(emptyZoneState.sidecar.contactZones.begin(), emptyZoneState.sidecar.contactZones.end(),
-                [&](const auto& z) { return z.name == czOnly.name; });
-            emptyZoneState.sidecar.contactZones.erase(it, emptyZoneState.sidecar.contactZones.end());
-            auto remaining = emptyZoneState.GetEffectiveContactZones();
-            emptyZoneState.selectedContactZone = remaining.empty() ? "" : remaining[0].name;
-
-            TEST_EXPECT_TRUE(ctx, emptyZoneState.selectedContactZone.empty());
-            TEST_EXPECT_TRUE(ctx, emptyZoneState.GetEffectiveContactZones().empty());
-
-            // Ensure FindContactZone on empty/deleted name is safely nullptr and doesn't crash
-            TEST_EXPECT_TRUE(ctx, emptyZoneState.sidecar.FindContactZone(emptyZoneState.selectedContactZone) == nullptr);
-            TEST_EXPECT_TRUE(ctx, emptyZoneState.manifest.FindContactZone(emptyZoneState.selectedContactZone) == nullptr);
-            emptyZoneState.RunLinter();
-            TEST_EXPECT_TRUE(ctx, emptyZoneState.linterErrors.empty());
         }
 
         // =============================================================
@@ -1542,6 +1455,723 @@ namespace FRCBananaSim::Tests
             {
                 ImGui::DestroyContext();
             }
+        }
+
+        // =============================================================
+        // 13. CF13: Collision Overrides & Custom Arc Ramp Serialization
+        // =============================================================
+        {
+            std::cout << "  -> CF13: Collision Overrides & Custom Arc Ramp Serialization\n";
+
+            ConfiguratorState state;
+            state.sidecar.schemaVersion = "1.2.0";
+
+            // Add a collision override with an arc ramp and a box
+            CollisionOverrideConfig co;
+            co.link = "intake_link";
+            co.mode = "auto_hulls";
+
+            ColliderDefinition arcCol;
+            arcCol.name = "intake_arc_feeder";
+            arcCol.type = "arc_ramp";
+            arcCol.role = "ball_guide";
+            arcCol.material = "polycarbonate";
+            arcCol.source = "manual";
+            arcCol.originM = glm::dvec3(0.05, 0.0, 0.15);
+            arcCol.radiusM = 0.22;
+            arcCol.sweepAngleDeg = 70.0;
+            arcCol.startAngleDeg = -10.0;
+            arcCol.widthM = 0.35;
+            arcCol.thicknessM = 0.00635;
+            arcCol.axis = glm::dvec3(0.0, 1.0, 0.0);
+            co.extra.push_back(arcCol);
+
+            ColliderDefinition boxCol;
+            boxCol.name = "intake_deflector_plate";
+            boxCol.type = "box";
+            boxCol.role = "structure";
+            boxCol.material = "aluminum_6061";
+            boxCol.source = "manual";
+            boxCol.originM = glm::dvec3(0.10, 0.02, 0.05);
+            boxCol.dimensionsM = glm::dvec3(0.30, 0.005, 0.12);
+            co.extra.push_back(boxCol);
+
+            ColliderDefinition cylCol;
+            cylCol.name = "intake_roller_proxy";
+            cylCol.type = "cylinder";
+            cylCol.role = "structure";
+            cylCol.material = "polycarbonate";
+            cylCol.source = "manual";
+            cylCol.originM = glm::dvec3(0.15, 0.0, 0.10);
+            cylCol.dimensionsM = glm::dvec3(0.05, 0.30, 0.0);
+            cylCol.axis = glm::dvec3(0.0, 1.0, 0.0);
+            co.extra.push_back(cylCol);
+
+            state.sidecar.collisionOverrides.push_back(co);
+
+            // Serialize and Save
+            std::string tempSidecar = (std::filesystem::temp_directory_path() / "test_sidecar_arc_overrides.json").string();
+            bool saved = state.SaveSidecar(tempSidecar);
+            TEST_EXPECT_TRUE(ctx, saved);
+            TEST_EXPECT_TRUE(ctx, std::filesystem::exists(tempSidecar));
+
+            // Reload via SchemaLoader
+            RobotSchemaLoader loader;
+            bool loaded = loader.LoadSidecarFromFile(tempSidecar);
+            TEST_EXPECT_TRUE(ctx, loaded);
+            TEST_EXPECT_EQ(ctx, loader.GetSidecar().collisionOverrides.size(), static_cast<size_t>(1));
+
+            if (!loader.GetSidecar().collisionOverrides.empty())
+            {
+                const auto& loadedCo = loader.GetSidecar().collisionOverrides[0];
+                TEST_EXPECT_EQ(ctx, loadedCo.link, std::string("intake_link"));
+                TEST_EXPECT_EQ(ctx, loadedCo.mode, std::string("auto_hulls"));
+                TEST_EXPECT_EQ(ctx, loadedCo.extra.size(), static_cast<size_t>(3));
+
+                if (loadedCo.extra.size() == 3)
+                {
+                    const auto& a = loadedCo.extra[0];
+                    TEST_EXPECT_EQ(ctx, a.name, std::string("intake_arc_feeder"));
+                    TEST_EXPECT_EQ(ctx, a.type, std::string("arc_ramp"));
+                    TEST_EXPECT_EQ(ctx, a.role, std::string("ball_guide"));
+                    TEST_EXPECT_EQ(ctx, a.material, std::string("polycarbonate"));
+                    TEST_EXPECT_NEAR(ctx, a.radiusM, 0.22, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, a.sweepAngleDeg, 70.0, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, a.startAngleDeg, -10.0, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, a.widthM, 0.35, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, a.thicknessM, 0.00635, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, a.axis.y, 1.0, 1e-6);
+
+                    const auto& b = loadedCo.extra[1];
+                    TEST_EXPECT_EQ(ctx, b.name, std::string("intake_deflector_plate"));
+                    TEST_EXPECT_EQ(ctx, b.type, std::string("box"));
+                    TEST_EXPECT_NEAR(ctx, b.dimensionsM.x, 0.30, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, b.dimensionsM.y, 0.005, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, b.dimensionsM.z, 0.12, 1e-6);
+
+                    const auto& c = loadedCo.extra[2];
+                    TEST_EXPECT_EQ(ctx, c.name, std::string("intake_roller_proxy"));
+                    TEST_EXPECT_EQ(ctx, c.type, std::string("cylinder"));
+                    TEST_EXPECT_NEAR(ctx, c.dimensionsM.x, 0.05, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, c.dimensionsM.y, 0.30, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, c.axis.y, 1.0, 1e-6);
+                }
+            }
+
+            // Cleanup
+            std::filesystem::remove(tempSidecar);
+        }
+
+        // =============================================================
+        // 19. CF19: CAD Collider Editing, Modification Tracking, Reverting, and Manifest Saving
+        // =============================================================
+        {
+            std::cout << "  -> CF19: CAD Collider Editing, Modification Tracking, Reverting, and Manifest Saving\n";
+
+            ConfiguratorState state;
+            bool ok = state.LoadCADFolder(refPath);
+            TEST_EXPECT_TRUE(ctx, ok);
+            TEST_EXPECT_TRUE(ctx, state.isCadLoaded);
+
+            // Find a link with colliders
+            std::string testLinkName;
+            for (const auto& link : state.manifest.links)
+            {
+                if (!link.colliders.empty())
+                {
+                    testLinkName = link.name;
+                    break;
+                }
+            }
+            TEST_EXPECT_FALSE(ctx, testLinkName.empty());
+
+            const auto* link = state.manifest.FindLink(testLinkName);
+            TEST_EXPECT_TRUE(ctx, link != nullptr);
+            const std::string colName = link->colliders[0].name;
+
+            TEST_EXPECT_FALSE(ctx, state.IsLinkCADModified(testLinkName));
+            TEST_EXPECT_FALSE(ctx, state.IsCADColliderModified(testLinkName, colName));
+            TEST_EXPECT_FALSE(ctx, state.IsCADColliderRemoved(testLinkName, colName));
+
+            // Modify collider via manifestOverrides
+            auto modCol = link->colliders[0];
+            modCol.dimensionsM.x += 0.05;
+            state.sidecar.manifestOverrides.ModifyCADCollider(testLinkName, modCol);
+
+            TEST_EXPECT_TRUE(ctx, state.IsCADColliderModified(testLinkName, colName));
+            TEST_EXPECT_TRUE(ctx, state.IsLinkCADModified(testLinkName));
+
+            // Revert single collider
+            state.RevertCADCollider(testLinkName, colName);
+            TEST_EXPECT_FALSE(ctx, state.IsCADColliderModified(testLinkName, colName));
+            TEST_EXPECT_FALSE(ctx, state.IsLinkCADModified(testLinkName));
+
+            // Remove CAD collider
+            state.RemoveCADCollider(testLinkName, colName);
+            TEST_EXPECT_TRUE(ctx, state.IsCADColliderRemoved(testLinkName, colName));
+            TEST_EXPECT_TRUE(ctx, state.IsLinkCADModified(testLinkName));
+
+            // Restore CAD collider
+            state.RestoreCADCollider(testLinkName, colName);
+            TEST_EXPECT_FALSE(ctx, state.IsCADColliderRemoved(testLinkName, colName));
+            TEST_EXPECT_FALSE(ctx, state.IsLinkCADModified(testLinkName));
+
+            // Test multiple removals and restoring to empty
+            if (link->colliders.size() >= 2)
+            {
+                const std::string colName2 = link->colliders[1].name;
+                state.RemoveCADCollider(testLinkName, colName);
+                state.RemoveCADCollider(testLinkName, colName2);
+                TEST_EXPECT_TRUE(ctx, state.IsCADColliderRemoved(testLinkName, colName));
+                TEST_EXPECT_TRUE(ctx, state.IsCADColliderRemoved(testLinkName, colName2));
+
+                state.RestoreCADCollider(testLinkName, colName);
+                TEST_EXPECT_FALSE(ctx, state.IsCADColliderRemoved(testLinkName, colName));
+                TEST_EXPECT_TRUE(ctx, state.IsCADColliderRemoved(testLinkName, colName2));
+
+                state.RestoreCADCollider(testLinkName, colName2);
+                TEST_EXPECT_FALSE(ctx, state.IsCADColliderRemoved(testLinkName, colName2));
+                TEST_EXPECT_FALSE(ctx, state.IsLinkCADModified(testLinkName));
+            }
+
+            // Modify multiple and test RevertLinkCADColliders
+            modCol.originM.y += 0.10;
+            modCol.role = "ball_guide";
+            state.sidecar.manifestOverrides.ModifyCADCollider(testLinkName, modCol);
+            TEST_EXPECT_TRUE(ctx, state.IsLinkCADModified(testLinkName));
+
+            state.RevertLinkCADColliders(testLinkName);
+            TEST_EXPECT_FALSE(ctx, state.IsCADColliderModified(testLinkName, colName));
+            TEST_EXPECT_FALSE(ctx, state.IsLinkCADModified(testLinkName));
+
+            // Test Sidecar Saving with manifestOverrides in temporary file
+            std::string tempSidecar = (std::filesystem::temp_directory_path() / "test_sidecar_manifest_overrides.json").string();
+            modCol.dimensionsM.x = 0.999;
+            state.sidecar.manifestOverrides.ModifyCADCollider(testLinkName, modCol);
+            TEST_EXPECT_TRUE(ctx, state.SaveSidecar(tempSidecar));
+
+            // Reload and verify persisted manifestOverrides in sidecar
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromFile(tempSidecar));
+            const auto& reloadedSidecar = loader.GetSidecar();
+            const auto* reloadedModCol = reloadedSidecar.manifestOverrides.FindModifiedCollider(testLinkName, colName);
+            TEST_EXPECT_TRUE(ctx, reloadedModCol != nullptr);
+            TEST_EXPECT_NEAR(ctx, reloadedModCol->dimensionsM.x, 0.999, 1e-5);
+
+            // Test Collider Selection State
+            state.selectedCollider = link->colliders[0].name;
+            TEST_EXPECT_EQ(ctx, state.selectedCollider, link->colliders[0].name);
+            state.Clear();
+            TEST_EXPECT_TRUE(ctx, state.selectedCollider.empty());
+
+            // Cleanup
+            if (std::filesystem::exists(tempSidecar))
+            {
+                std::filesystem::remove(tempSidecar);
+            }
+        }
+
+        // =============================================================
+        // 27. CF27: Moving Colliders Across Links (MoveColliderToLink)
+        // =============================================================
+        {
+            std::cout << "  -> CF27: Moving Colliders Across Links (MoveColliderToLink)\n";
+
+            ConfiguratorState state;
+            TEST_EXPECT_TRUE(ctx, state.LoadCADFolder(refPath));
+
+            std::string sourceLinkName;
+            for (const auto& l : state.manifest.links)
+            {
+                if (!l.colliders.empty())
+                {
+                    sourceLinkName = l.name;
+                    break;
+                }
+            }
+            TEST_EXPECT_FALSE(ctx, sourceLinkName.empty());
+
+            std::string targetLinkName;
+            for (const auto& l : state.manifest.links)
+            {
+                if (l.name != sourceLinkName)
+                {
+                    targetLinkName = l.name;
+                    break;
+                }
+            }
+            TEST_EXPECT_FALSE(ctx, targetLinkName.empty());
+
+            const auto* srcLink = state.manifest.FindLink(sourceLinkName);
+            TEST_EXPECT_TRUE(ctx, srcLink != nullptr);
+            TEST_EXPECT_TRUE(ctx, !srcLink->colliders.empty());
+
+            std::string sourceColName = srcLink->colliders[0].name;
+            glm::dvec3 origPos = srcLink->colliders[0].originM;
+
+            // Move from sourceLinkName to targetLinkName
+            bool ok = state.MoveColliderToLink(sourceLinkName, targetLinkName, sourceColName);
+            TEST_EXPECT_TRUE(ctx, ok);
+            TEST_EXPECT_TRUE(ctx, state.sidecar.manifestOverrides.IsColliderRemoved(sourceLinkName, sourceColName));
+
+            // Check that targetLink has it in collisionOverrides extra
+            const CollisionOverrideConfig* targetCo = nullptr;
+            for (const auto& co : state.sidecar.collisionOverrides)
+            {
+                if (co.link == targetLinkName) { targetCo = &co; break; }
+            }
+            TEST_EXPECT_TRUE(ctx, targetCo != nullptr);
+            bool foundInTarget = false;
+            for (const auto& extraCol : targetCo->extra)
+            {
+                if (extraCol.name == sourceColName)
+                {
+                    foundInTarget = true;
+                    // Ensure origin was transformed relative to joint pose
+                    auto poses = state.ComputeLinkPosesNWU();
+                    glm::dvec3 srcPosNWU = poses[sourceLinkName].first;
+                    glm::dvec3 targetPosNWU = poses[targetLinkName].first;
+                    glm::dvec3 worldPos = srcPosNWU + origPos;
+                    glm::dvec3 expectedLocal = worldPos - targetPosNWU;
+                    TEST_EXPECT_NEAR(ctx, extraCol.originM.x, expectedLocal.x, 1e-4);
+                    TEST_EXPECT_NEAR(ctx, extraCol.originM.y, expectedLocal.y, 1e-4);
+                    TEST_EXPECT_NEAR(ctx, extraCol.originM.z, expectedLocal.z, 1e-4);
+                    break;
+                }
+            }
+            TEST_EXPECT_TRUE(ctx, foundInTarget);
+
+            // Move back to sourceLinkName
+            bool okBack = state.MoveColliderToLink(targetLinkName, sourceLinkName, sourceColName);
+            TEST_EXPECT_TRUE(ctx, okBack);
+            TEST_EXPECT_FALSE(ctx, state.sidecar.manifestOverrides.IsColliderRemoved(sourceLinkName, sourceColName));
+        }
+
+        // =========================================================================
+        // CF28: Joint-Relative Flywheel & Intake Wheel Placement
+        // =========================================================================
+        {
+            std::cout << "  -> CF28: Joint-Relative Flywheel & Intake Wheel Placement" << std::endl;
+            using namespace FRCBananaSim::Core::ECS::Core;
+            using namespace FRCBananaSim::Robot;
+            using namespace FRCBananaSim::Robot::Mechanisms::Components;
+
+            ConfiguratorState state;
+            TEST_EXPECT_TRUE(ctx, state.LoadCADFolder(refPath));
+
+            // Find a revolute joint from manifest
+            const JointDefinition* revJoint = nullptr;
+            for (const auto& j : state.manifest.joints)
+            {
+                if (j.type == "revolute" || j.type == "continuous")
+                {
+                    revJoint = &j;
+                    break;
+                }
+            }
+            TEST_EXPECT_TRUE(ctx, revJoint != nullptr);
+
+            if (revJoint)
+            {
+                // 1. Mechanism with targetJoint, custom length and zero mountOffsetM
+                MechanismConfig mech;
+                mech.name = "TestRollerJointAnchored";
+                mech.role = "intake";
+                mech.targetJoint = revJoint->name;
+                mech.parentLink = revJoint->parentLink;
+                mech.mountOffsetM = glm::dvec3(0.0, 0.0, 0.0);
+                mech.spinAxis = revJoint->axis;
+                mech.rollerLengthM = 0.4200;
+                state.sidecar.mechanisms.push_back(mech);
+
+                Physics::JoltContext jolt;
+                TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+
+                Scene scene;
+                RobotAssembler assembler(scene, &jolt);
+                auto res = assembler.Assemble(state.manifest, state.sidecar, state.materials);
+
+                auto rIt = res.rollerEntities.find(mech.name);
+                TEST_EXPECT_TRUE(ctx, rIt != res.rollerEntities.end());
+                if (rIt != res.rollerEntities.end())
+                {
+                    auto* roller = scene.GetComponent<RollerComponent>(rIt->second);
+                    TEST_EXPECT_TRUE(ctx, roller != nullptr);
+                    if (roller)
+                    {
+                        glm::vec3 expectedJointOrigin = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(revJoint->originM));
+                        TEST_EXPECT_NEAR(ctx, roller->centerLocalM.x, expectedJointOrigin.x, 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller->centerLocalM.y, expectedJointOrigin.y, 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller->centerLocalM.z, expectedJointOrigin.z, 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller->lengthM, 0.4200, 1e-4);
+                    }
+                }
+
+                // 2. Mechanism with targetJoint and user mountOffsetM
+                glm::dvec3 userOffsetNWU(0.03, -0.02, 0.01);
+                state.sidecar.mechanisms.back().mountOffsetM = userOffsetNWU;
+
+                Scene scene2;
+                RobotAssembler assembler2(scene2, &jolt);
+                auto res2 = assembler2.Assemble(state.manifest, state.sidecar, state.materials);
+                auto rIt2 = res2.rollerEntities.find(mech.name);
+                TEST_EXPECT_TRUE(ctx, rIt2 != res2.rollerEntities.end());
+                if (rIt2 != res2.rollerEntities.end())
+                {
+                    auto* roller2 = scene2.GetComponent<RollerComponent>(rIt2->second);
+                    TEST_EXPECT_TRUE(ctx, roller2 != nullptr);
+                    if (roller2)
+                    {
+                        glm::vec3 expectedOffset = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(revJoint->originM + userOffsetNWU));
+                        TEST_EXPECT_NEAR(ctx, roller2->centerLocalM.x, expectedOffset.x, 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller2->centerLocalM.y, expectedOffset.y, 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller2->centerLocalM.z, expectedOffset.z, 1e-4);
+                    }
+                }
+
+                // 3. Fallback: Mechanism without targetJoint
+                MechanismConfig fallbackMech;
+                fallbackMech.name = "TestRollerFallback";
+                fallbackMech.role = "intake";
+                fallbackMech.targetJoint.clear();
+                fallbackMech.parentLink = revJoint->parentLink;
+                fallbackMech.mountOffsetM = userOffsetNWU;
+                state.sidecar.mechanisms.push_back(fallbackMech);
+
+                Scene scene3;
+                RobotAssembler assembler3(scene3, &jolt);
+                auto res3 = assembler3.Assemble(state.manifest, state.sidecar, state.materials);
+                auto rIt3 = res3.rollerEntities.find(fallbackMech.name);
+                TEST_EXPECT_TRUE(ctx, rIt3 != res3.rollerEntities.end());
+                if (rIt3 != res3.rollerEntities.end())
+                {
+                    auto* roller3 = scene3.GetComponent<RollerComponent>(rIt3->second);
+                    TEST_EXPECT_TRUE(ctx, roller3 != nullptr);
+                    if (roller3)
+                    {
+                        glm::vec3 expectedFallback = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(userOffsetNWU));
+                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.x, expectedFallback.x, 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.y, expectedFallback.y, 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.z, expectedFallback.z, 1e-4);
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
+        // CF29: Multi-Shaft Mechanism Gearing & Declarative Roller Assembly
+        // =========================================================================
+        {
+            std::cout << "  -> CF29: Multi-Shaft Mechanism Gearing & Declarative Roller Assembly" << std::endl;
+            using namespace FRCBananaSim::Core::ECS::Core;
+            using namespace FRCBananaSim::Robot;
+            using namespace FRCBananaSim::Robot::Mechanisms::Components;
+
+            ConfiguratorState state;
+            bool loaded = state.LoadCADFolder(refPath);
+            TEST_EXPECT_TRUE(ctx, loaded);
+
+            Physics::JoltContext jolt;
+            jolt.Initialize();
+
+            // 1. Configure an Intake Mechanism driving 6 interconnected shafts
+            MechanismConfig intakeMech;
+            intakeMech.name = "SixShaftIntake";
+            intakeMech.role = "intake";
+            intakeMech.motorPreset = "KrakenX44";
+            intakeMech.gearRatio = 2.5;
+            state.sidecar.mechanisms.push_back(intakeMech);
+
+            const size_t kNumShafts = 6;
+            for (size_t k = 0; k < kNumShafts; ++k)
+            {
+                RollerConfig shaft;
+                shaft.name = "Intake_Shaft_" + std::to_string(k + 1);
+                shaft.mechanism = "SixShaftIntake";
+                if (!state.manifest.joints.empty())
+                {
+                    shaft.targetJoint = state.manifest.joints[k % state.manifest.joints.size()].name;
+                }
+                shaft.mountOffsetM = glm::dvec3(0.01 * (k + 1), -0.005 * (k + 1), 0.002 * (k + 1));
+                shaft.radiusM = 0.0254 * (1.0 + 0.1 * k);
+                shaft.lengthM = 0.3000 + 0.02 * k;
+                shaft.speedRatio = 1.0 + 0.25 * k; // 1.0, 1.25, 1.5, 1.75, 2.0, 2.25
+                shaft.inverted = (k % 2 == 1);     // Alternating rotation
+                shaft.surface = (k % 2 == 0) ? "silicone_green" : "neoprene_black";
+                shaft.rigid = (k == 5);
+
+                state.sidecar.rollers.push_back(shaft);
+            }
+
+            // 2. Test Round-Trip Serialization to JSON
+            std::string jsonOut = RobotSidecarSerializer::SerializeToString(state.sidecar);
+            nlohmann::json parsedJson = nlohmann::json::parse(jsonOut);
+            RobotSchemaLoader loader;
+            bool sidecarOk = loader.LoadSidecarFromJson(parsedJson);
+            TEST_EXPECT_TRUE(ctx, sidecarOk);
+            const auto& deserializedSidecar = loader.GetSidecar();
+
+            TEST_EXPECT_EQ(ctx, deserializedSidecar.rollers.size(), kNumShafts);
+            for (size_t k = 0; k < kNumShafts; ++k)
+            {
+                const auto& orig = state.sidecar.rollers[k];
+                const auto& parsed = deserializedSidecar.rollers[k];
+                TEST_EXPECT_EQ(ctx, parsed.name, orig.name);
+                TEST_EXPECT_EQ(ctx, parsed.mechanism, orig.mechanism);
+                TEST_EXPECT_EQ(ctx, parsed.targetJoint, orig.targetJoint);
+                TEST_EXPECT_NEAR(ctx, parsed.speedRatio, orig.speedRatio, 1e-4);
+                TEST_EXPECT_EQ(ctx, parsed.inverted, orig.inverted);
+                TEST_EXPECT_NEAR(ctx, parsed.radiusM, orig.radiusM, 1e-4);
+                TEST_EXPECT_NEAR(ctx, parsed.lengthM, orig.lengthM, 1e-4);
+                TEST_EXPECT_NEAR(ctx, parsed.mountOffsetM.x, orig.mountOffsetM.x, 1e-4);
+                TEST_EXPECT_NEAR(ctx, parsed.mountOffsetM.y, orig.mountOffsetM.y, 1e-4);
+                TEST_EXPECT_NEAR(ctx, parsed.mountOffsetM.z, orig.mountOffsetM.z, 1e-4);
+            }
+
+            // 3. Assemble and verify all 6 shaft entities instantiate in scene
+            Scene scene;
+            RobotAssembler assembler(scene, &jolt);
+            auto res = assembler.Assemble(state.manifest, state.sidecar, state.materials);
+
+            auto mechIt = res.mechanismEntities.find("SixShaftIntake");
+            TEST_EXPECT_TRUE(ctx, mechIt != res.mechanismEntities.end());
+            Entity driverEntity = (mechIt != res.mechanismEntities.end()) ? mechIt->second : invalidEntity;
+
+            for (size_t k = 0; k < kNumShafts; ++k)
+            {
+                std::string shaftName = "Intake_Shaft_" + std::to_string(k + 1);
+                auto rIt = res.rollerEntities.find(shaftName);
+                TEST_EXPECT_TRUE(ctx, rIt != res.rollerEntities.end());
+
+                if (rIt != res.rollerEntities.end())
+                {
+                    auto* roller = scene.GetComponent<RollerComponent>(rIt->second);
+                    TEST_EXPECT_TRUE(ctx, roller != nullptr);
+                    if (roller)
+                    {
+                        TEST_EXPECT_EQ(ctx, roller->driverMechanism, "SixShaftIntake");
+                        TEST_EXPECT_EQ(ctx, roller->driverEntity, driverEntity);
+                        TEST_EXPECT_NEAR(ctx, roller->speedRatio, 1.0 + 0.25 * k, 1e-4);
+                        TEST_EXPECT_EQ(ctx, roller->inverted, (k % 2 == 1));
+                        TEST_EXPECT_NEAR(ctx, roller->radiusM, 0.0254 * (1.0 + 0.1 * k), 1e-4);
+                        TEST_EXPECT_NEAR(ctx, roller->lengthM, 0.3000 + 0.02 * k, 1e-4);
+
+                        // Check joint-relative centerLocalM
+                        const auto* jPtr = state.manifest.FindJoint(state.sidecar.rollers[k].targetJoint);
+                        if (jPtr)
+                        {
+                            glm::vec3 expectedCenter = RobotSchemaLoader::ConvertNWUVectorToEngine(
+                                glm::vec3(jPtr->originM + state.sidecar.rollers[k].mountOffsetM));
+                            TEST_EXPECT_NEAR(ctx, roller->centerLocalM.x, expectedCenter.x, 1e-4);
+                            TEST_EXPECT_NEAR(ctx, roller->centerLocalM.y, expectedCenter.y, 1e-4);
+                            TEST_EXPECT_NEAR(ctx, roller->centerLocalM.z, expectedCenter.z, 1e-4);
+                        }
+                    }
+                }
+            }
+        }
+
+        // =============================================================
+        // Preserve World Position When Re-Parenting Mechanisms, Rollers, Sensors
+        // =============================================================
+        {
+            std::cout << "  -> Link Re-Parenting World Position Preservation\n";
+
+            ConfiguratorState state;
+            state.isCadLoaded = true;
+
+            LinkDefinition rootLink;
+            rootLink.name = "base_link";
+            rootLink.isRoot = true;
+
+            LinkDefinition turretLink;
+            turretLink.name = "gear";
+
+            JointDefinition turretJoint;
+            turretJoint.name = "turret_yaw";
+            turretJoint.type = "revolute";
+            turretJoint.parentLink = "base_link";
+            turretJoint.childLink = "gear";
+            turretJoint.originM = glm::dvec3(0.25, -0.10, 0.40);
+            turretJoint.axis = glm::dvec3(0.0, 0.0, 1.0);
+
+            JointDefinition wheelJoint;
+            wheelJoint.name = "flywheel_spin";
+            wheelJoint.type = "continuous";
+            wheelJoint.parentLink = "base_link";
+            wheelJoint.childLink = "flywheel_wheel";
+            wheelJoint.originM = glm::dvec3(0.30, 0.05, 0.55);
+            wheelJoint.axis = glm::dvec3(0.0, 1.0, 0.0);
+
+            state.manifest.links = { rootLink, turretLink };
+            state.manifest.joints = { turretJoint, wheelJoint };
+
+            const auto poses = state.ComputeLinkPosesNWU();
+            const glm::dvec3 basePos = poses.at("base_link").first;
+            const glm::dquat baseRot = poses.at("base_link").second;
+            const glm::dvec3 gearPos = poses.at("gear").first;
+            const glm::dquat gearRot = poses.at("gear").second;
+
+            // 1. Flywheel mechanism with targetJoint + mountOffsetM moved from base_link -> gear -> base_link
+            MechanismConfig flywheel;
+            flywheel.name = "Flywheel";
+            flywheel.role = "flywheel";
+            flywheel.parentLink = "base_link";
+            flywheel.targetJoint = "flywheel_spin";
+            flywheel.mountOffsetM = glm::dvec3(0.01, -0.02, 0.03);
+            flywheel.spinAxis = glm::dvec3(0.0, 1.0, 0.0);
+
+            const glm::dvec3 origWorld = basePos + (baseRot * (wheelJoint.originM + flywheel.mountOffsetM));
+
+            TEST_EXPECT_TRUE(ctx, state.SetMechanismParentLinkPreserveWorld(flywheel, "gear"));
+            TEST_EXPECT_EQ(ctx, flywheel.parentLink, "gear");
+            const glm::dvec3 reparentedWorld = gearPos + (gearRot * (wheelJoint.originM + flywheel.mountOffsetM));
+            TEST_EXPECT_NEAR(ctx, reparentedWorld.x, origWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedWorld.y, origWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedWorld.z, origWorld.z, 1e-6);
+            // Relative mountOffsetM must differ because gear is offset from base_link
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.x, 0.01 - 0.25, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.y, -0.02 + 0.10, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.z, 0.03 - 0.40, 1e-6);
+
+            // Moving back restores original mountOffsetM
+            TEST_EXPECT_TRUE(ctx, state.SetMechanismParentLinkPreserveWorld(flywheel, "base_link"));
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.x, 0.01, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.y, -0.02, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.z, 0.03, 1e-6);
+
+            // 2. Explicit roller moved from base_link -> gear
+            RollerConfig roller;
+            roller.name = "ShooterShaft";
+            roller.mechanism = "Flywheel";
+            roller.link = "base_link";
+            roller.targetJoint = "flywheel_spin";
+            roller.mountOffsetM = glm::dvec3(0.0, 0.04, -0.01);
+            const glm::dvec3 origRollerWorld = basePos + (baseRot * (wheelJoint.originM + roller.mountOffsetM));
+
+            TEST_EXPECT_TRUE(ctx, state.SetRollerParentLinkPreserveWorld(roller, "gear"));
+            TEST_EXPECT_EQ(ctx, roller.link, "gear");
+            const glm::dvec3 reparentedRollerWorld = gearPos + (gearRot * (wheelJoint.originM + roller.mountOffsetM));
+            TEST_EXPECT_NEAR(ctx, reparentedRollerWorld.x, origRollerWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedRollerWorld.y, origRollerWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedRollerWorld.z, origRollerWorld.z, 1e-6);
+
+            // 3. BeamBreak & LaserCAN sensors moved from base_link -> gear
+            SensorConfig beam;
+            beam.name = "FeederBeam";
+            beam.type = "beam_break";
+            beam.parentLink = "base_link";
+            beam.emitterM = glm::dvec3(0.20, -0.05, 0.35);
+            beam.receiverM = glm::dvec3(0.20, 0.05, 0.35);
+            const glm::dvec3 origEmWorld = basePos + (baseRot * beam.emitterM);
+            const glm::dvec3 origRecWorld = basePos + (baseRot * beam.receiverM);
+
+            TEST_EXPECT_TRUE(ctx, state.SetSensorParentLinkPreserveWorld(beam, "gear"));
+            TEST_EXPECT_EQ(ctx, beam.parentLink, "gear");
+            const glm::dvec3 newEmWorld = gearPos + (gearRot * beam.emitterM);
+            const glm::dvec3 newRecWorld = gearPos + (gearRot * beam.receiverM);
+            TEST_EXPECT_NEAR(ctx, newEmWorld.x, origEmWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newEmWorld.y, origEmWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newEmWorld.z, origEmWorld.z, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newRecWorld.x, origRecWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newRecWorld.y, origRecWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newRecWorld.z, origRecWorld.z, 1e-6);
+        }
+
+        // =============================================================
+        // 30. CF30: Sidecar Joint Parent & Origin Overrides (Preserving CAD World Pivot)
+        // =============================================================
+        {
+            std::cout << "  -> CF30: Sidecar Joint Parent & Origin Overrides\n";
+
+            ConfiguratorState state;
+            LinkDefinition baseL, gearL, hoodL;
+            baseL.name = "base_link";
+            baseL.isRoot = true;
+            baseL.massKg = 5.0;
+            gearL.name = "gear";
+            gearL.massKg = 1.0;
+            hoodL.name = "moving_hood";
+            hoodL.massKg = 0.4;
+            state.manifest.links = { baseL, gearL, hoodL };
+
+            JointDefinition turretJ, hoodJ;
+            turretJ.name = "turret_joint";
+            turretJ.type = "revolute";
+            turretJ.parentLink = "base_link";
+            turretJ.childLink = "gear";
+            turretJ.originM = glm::dvec3(-0.22701, 0.0, 0.361848);
+            turretJ.axis = glm::dvec3(0.0, 0.0, 1.0);
+
+            hoodJ.name = "hood_joint";
+            hoodJ.type = "revolute";
+            hoodJ.parentLink = "base_link";
+            hoodJ.childLink = "moving_hood";
+            hoodJ.originM = glm::dvec3(-0.156811, -0.076276, 0.406618);
+            hoodJ.axis = glm::dvec3(0.0, 1.0, 0.0);
+            state.manifest.joints = { turretJ, hoodJ };
+            state.isCadLoaded = true;
+
+            // Compute preserved origin when re-parenting hood_joint from base_link -> gear
+            auto linkWorld = ComputeManifestLinkWorldPositionsNWU(state.manifest);
+            glm::dvec3 cadWorldPivot = linkWorld.at("base_link") + hoodJ.originM;
+            glm::dvec3 gearRelativeOrigin = cadWorldPivot - linkWorld.at("gear");
+
+            JointLimitOverride ov;
+            ov.hasLimitOverride = false;
+            ov.parentLink = "gear";
+            ov.hasOriginOverride = true;
+            ov.originM = gearRelativeOrigin;
+            state.sidecar.jointOverrides["hood_joint"] = ov;
+
+            // Linter accepts valid override
+            state.RunLinter();
+            TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
+
+            // Linter catches missing parentLink & parentLink == childLink
+            state.sidecar.jointOverrides["hood_joint"].parentLink = "non_existent_link";
+            state.RunLinter();
+            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty());
+            state.sidecar.jointOverrides["hood_joint"].parentLink = "moving_hood";
+            state.RunLinter();
+            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty());
+            state.sidecar.jointOverrides["hood_joint"].parentLink = "gear";
+            state.RunLinter();
+            TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
+
+            // Save & Reload round-trip preserves parentLink, origin_m, and CAD defaults when hasLimitOverride == false
+            std::string tempPath = (std::filesystem::temp_directory_path() / "test_sidecar_joint_parent_ov.json").string();
+            TEST_EXPECT_TRUE(ctx, state.SaveSidecar(tempPath));
+
+            ConfiguratorState reloaded;
+            reloaded.manifest = state.manifest;
+            reloaded.isCadLoaded = true;
+            TEST_EXPECT_TRUE(ctx, reloaded.LoadSidecar(tempPath));
+
+            const auto* reloadedOv = reloaded.sidecar.FindJointOverride("hood_joint");
+            TEST_EXPECT_TRUE(ctx, reloadedOv != nullptr);
+            TEST_EXPECT_FALSE(ctx, reloadedOv->hasLimitOverride);
+            TEST_EXPECT_EQ(ctx, reloaded.sidecar.GetEffectiveJointParent("hood_joint", state.manifest), "gear");
+            glm::dvec3 effOrig = reloaded.sidecar.GetEffectiveJointOrigin("hood_joint", state.manifest);
+            TEST_EXPECT_NEAR(ctx, effOrig.x, 0.070199, 1e-6);
+            TEST_EXPECT_NEAR(ctx, effOrig.y, -0.076276, 1e-6);
+            TEST_EXPECT_NEAR(ctx, effOrig.z, 0.044770, 1e-6);
+
+            // Verify RobotAssembler honors sidecar joint parent + origin override cleanly without altering manifest
+            Physics::JoltContext jolt;
+            jolt.Initialize();
+            Core::ECS::Core::Scene scene;
+            Robot::RobotAssembler assembler(scene, &jolt);
+            MaterialLibrary mats;
+            auto assembled = assembler.Assemble(state.manifest, reloaded.sidecar, mats, glm::vec3(0.0f));
+            TEST_EXPECT_TRUE(ctx, assembled.jointEntities.find("hood_joint") != assembled.jointEntities.end());
+            auto jIt = assembled.jointEntities.find("hood_joint");
+            auto* jComp = scene.GetComponent<Physics::Components::JointComponent>(jIt->second);
+            TEST_EXPECT_TRUE(ctx, jComp != nullptr);
+            TEST_EXPECT_TRUE(ctx, jComp->parentEntity == assembled.linkEntities.at("gear"));
+            jolt.Shutdown();
+
+            std::filesystem::remove(tempPath);
         }
     }
 }

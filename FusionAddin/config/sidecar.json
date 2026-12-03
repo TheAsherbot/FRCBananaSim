@@ -308,7 +308,9 @@
       "name": "intake_beam_break",
       "type": "beam_break",
       "bus": "rio",
-      "contactZone": "intake_capture_zone",
+      "parentLink": "intake_coupler_link",
+      "emitter_m": [ 0.08, -0.22, -0.02 ],
+      "receiver_m": [ 0.08, 0.22, -0.02 ],
       "dioChannel": 2,
       "debounceTime_s": 0.010,
       "inverted": true

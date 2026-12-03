@@ -99,6 +99,9 @@ namespace FRCBananaSim::Physics::Components
         JPH::Ref<JPH::Constraint> constraint;        ///< Allocated Jolt constraint handle.
         float currentPosition = 0.0f;                ///< Instantaneous relative position (rad for hinge, m for slider).
         float currentAngle = 0.0f;                   ///< Instantaneous relative rotation angle in radians (Hinge).
+        float unwrappedAngle = 0.0f;                 ///< Continuous multi-turn relative angle in radians (Hinge).
+        float prevWrappedAngle = 0.0f;               ///< Previous wrapped hinge angle for continuous unwrapping.
+        bool hasPrevWrappedAngle = false;            ///< True once prevWrappedAngle has been initialized.
         float currentVelocity = 0.0f;                ///< Instantaneous relative velocity (rad/s for hinge, m/s for slider).
         float currentDeflection = 0.0f;              ///< Joint pivot deflection / constraint separation in meters.
         bool isCreated = false;                      ///< True once instantiated in Jolt PhysicsSystem.

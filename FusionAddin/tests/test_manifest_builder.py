@@ -119,14 +119,7 @@ class TestManifestBuilder(unittest.TestCase):
         config = {
             "robotName": "SyntheticArm",
             "revoluteAxisSignShim": True,
-            "noCollider": [],
-            "contactZones": {
-                "ZONE_intake_capture_zone": {
-                    "tangentAxis": [-1.0, 0.0, 0.0],
-                    "compressionAxis": [0.0, 0.0, 1.0],
-                    "nominalGap_m": 0.10,
-                }
-            }
+            "noCollider": []
         }
 
         res = build_manifest_data(
@@ -180,15 +173,8 @@ class TestManifestBuilder(unittest.TestCase):
         self.assertAlmostEqual(j["axis"][1], -1.0, places=5)
         self.assertAlmostEqual(j["axis"][2], 0.0, places=5)
 
-        # 4. Check Zone: exported name has no ZONE_ prefix, and carries a role (loader defaults to 'intake').
         self.assertEqual(manifest["units"], "SI")
         self.assertEqual(j["limits"]["unit"], "rad")
-        self.assertEqual(len(manifest["contactZones"]), 1)
-        zone = manifest["contactZones"][0]
-        self.assertEqual(zone["name"], "intake_capture_zone")
-        self.assertEqual(zone["role"], "intake")
-        self.assertEqual(zone["parentLink"], "arm_link")
-        self.assertEqual(zone["nominalGap_m"], 0.10)
 
         # 5. Links are written root first
         self.assertEqual([l["name"] for l in manifest["links"]], ["base_link", "arm_link"])
@@ -222,18 +208,15 @@ class TestManifestBuilder(unittest.TestCase):
                             material_name="Aluminum 6061",
                             bbox_min_cm=(-5.0, 0.0, -5.0), bbox_max_cm=(5.0, 10.0, 5.0))
 
-        zone = body("ZONE_shooter_engagement_zone", "Lift:1", 0.0, (0.0, 20.0, 0.0))
         bodies = {
             "structural": [body("Plate", "Chassis:1", 20.0, (0.0, 5.0, 0.0)), body("Rail", "Lift:1", 3.0, (0.0, 15.0, 0.0))],
-            "collider": [], "zone": [zone],
+            "collider": [], "zone": [],
         }
         res = build_manifest_data(graph_res, bodies, frame_conv, {"Aluminum 6061": "aluminum_6061"},
                                   {"revoluteAxisSignShim": True}, collector)
         m = res["manifest"]
         self.assertEqual(m["joints"][0]["limits"]["unit"], "m")
         self.assertEqual(m["joints"][0]["type"], "prismatic")
-        self.assertEqual(m["contactZones"][0]["name"], "shooter_engagement_zone")
-        self.assertEqual(m["contactZones"][0]["role"], "shooter")
 
     def test_empty_link_is_zero_mass_error(self):
         frame_conv = FrameConverter(fusion_up="+Y", fusion_forward="+Z")
@@ -250,6 +233,156 @@ class TestManifestBuilder(unittest.TestCase):
         build_manifest_data(graph_res, {"structural": [chassis], "collider": [], "zone": []},
                             frame_conv, {"Aluminum 6061": "aluminum_6061"}, {}, collector)
         self.assertTrue(any(d.code == "E301" and d.target == "ghost" for d in collector.diagnostics))
+
+
+    def test_schema_v1_1_bodies_and_collision_roles(self):
+        frame_conv = FrameConverter(fusion_up="+Y", fusion_forward="+Z")
+        collector = DiagnosticCollector()
+        graph_res = KinematicGraphResult(
+            links={"base_link": ["Chassis:1"]},
+            occ_to_link={"Chassis:1": "base_link"},
+            root_link="base_link", tree_joints=[], all_joints=[],
+        )
+        chassis = MockBody(name="Ramp:1", occ_name="Chassis:1", mass_kg=12.0, com_cm=(0.0, 5.0, 0.0),
+                           inertia_origin_kgcm2=(50000.0, 50000.0, 50000.0, 0.0, 0.0, 0.0),
+                           material_name="Aluminum 6061",
+                           bbox_min_cm=(-10.0, 0.0, -10.0), bbox_max_cm=(10.0, 10.0, 10.0))
+        col_ramp = MockBody(name="COL_BallGuide_Ramp", occ_name="Chassis:1", mass_kg=0.0, com_cm=(0.0, 5.0, 0.0),
+                            inertia_origin_kgcm2=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                            material_name="Aluminum 6061",
+                            bbox_min_cm=(-8.0, 1.0, -8.0), bbox_max_cm=(8.0, 9.0, 8.0))
+        res = build_manifest_data(
+            graph_res,
+            {"structural": [chassis], "collider": [col_ramp], "zone": []},
+            frame_conv,
+            {"Aluminum 6061": "aluminum_6061"},
+            {"schemaVersion": "1.1.0"},
+            collector,
+        )
+        m = res["manifest"]
+        self.assertEqual(m["schemaVersion"], "1.1.0")
+        link = m["links"][0]
+        self.assertEqual(len(link["bodies"]), 1)
+        self.assertEqual(link["bodies"][0]["name"], "Ramp:1")
+        self.assertEqual(link["bodies"][0]["meshNode"], "base_link/Ramp_1")
+        self.assertFalse(link["bodies"][0]["isProxy"])
+
+        self.assertEqual(len(link["collisionGeometry"]), 1)
+        col = link["collisionGeometry"][0]
+        self.assertEqual(col["name"], "BallGuide_Ramp")
+        self.assertEqual(col["role"], "ball_guide")
+        self.assertEqual(col["source"], "cad_proxy")
+
+    def test_arc_ramp_proxy_export(self):
+        collector = DiagnosticCollector()
+        frame_conv = FrameConverter(fusion_up="+Y", fusion_forward="+Z")
+        graph_res = KinematicGraphResult(
+            links={"base_link": ["Chassis:1"]},
+            occ_to_link={"Chassis:1": "base_link"},
+            root_link="base_link",
+            tree_joints=[],
+            all_joints=[],
+        )
+        chassis = MockBody(name="Chassis:1", occ_name="Chassis:1", mass_kg=10.0, com_cm=(0.0, 0.0, 0.0),
+                           inertia_origin_kgcm2=(10000.0, 10000.0, 10000.0, 0.0, 0.0, 0.0),
+                           material_name="Aluminum 6061",
+                           bbox_min_cm=(-20.0, -20.0, 0.0), bbox_max_cm=(20.0, 20.0, 10.0))
+        col_arc = MockBody(name="COL_arc_PolycarbRamp", occ_name="Chassis:1", mass_kg=0.0, com_cm=(0.0, 10.0, 5.0),
+                            inertia_origin_kgcm2=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                            material_name="Polycarbonate",
+                            bbox_min_cm=(-10.0, 0.0, 0.0), bbox_max_cm=(10.0, 20.0, 15.0))
+        col_arc.arc_props = {
+            "origin_cm": (0.0, 10.0, 5.0),
+            "axis": (1.0, 0.0, 0.0),
+            "radius_cm": 25.0,
+            "sweep_angle_deg": 65.0,
+            "start_angle_deg": -15.0,
+            "width_cm": 40.0,
+            "thickness_cm": 0.635,
+        }
+        res = build_manifest_data(
+            graph_res,
+            {"structural": [chassis], "collider": [col_arc], "zone": []},
+            frame_conv,
+            {"Aluminum 6061": "aluminum_6061", "Polycarbonate": "polycarbonate"},
+            {"schemaVersion": "1.2.0"},
+            collector,
+        )
+        link = res["manifest"]["links"][0]
+        self.assertEqual(len(link["collisionGeometry"]), 1)
+        col = link["collisionGeometry"][0]
+        self.assertEqual(col["name"], "arc_PolycarbRamp")
+        self.assertEqual(col["type"], "arc_ramp")
+        self.assertEqual(col["role"], "ball_guide")
+        self.assertAlmostEqual(col["radius_m"], 0.25, places=4)
+        self.assertAlmostEqual(col["sweep_angle_deg"], 65.0, places=2)
+        self.assertAlmostEqual(col["width_m"], 0.40, places=4)
+        self.assertAlmostEqual(col["thickness_m"], 0.00635, places=4)
+
+    def test_rotated_obb_collider_export(self):
+        # Test rotated box collider proxy export with true OBB
+        import math
+        frame_conv = FrameConverter(fusion_up="+Y", fusion_forward="+Z")
+        collector = DiagnosticCollector()
+
+        graph_res = KinematicGraphResult(
+            links={"base_link": ["Chassis:1"]},
+            occ_to_link={"Chassis:1": "base_link"},
+            root_link="base_link",
+            tree_joints=[],
+            all_joints=[],
+        )
+
+        chassis = MockBody(name="Chassis", occ_name="Chassis:1", mass_kg=10.0, com_cm=(0.0, 0.0, 0.0),
+                           inertia_origin_kgcm2=(1.0, 1.0, 1.0, 0.0, 0.0, 0.0), material_name="Aluminum 6061",
+                           bbox_min_cm=(-20.0, -10.0, -20.0), bbox_max_cm=(20.0, 10.0, 20.0))
+
+        # A 45-degree rotated box collider proxy in Fusion
+        # Size in cm: 50 x 20 x 10
+        theta = math.pi / 4.0
+        cos_t = math.cos(theta)
+        sin_t = math.sin(theta)
+        col_box = MockBody(name="COL_tilted_guide", occ_name="Chassis:1", mass_kg=0.0, com_cm=(0.0, 15.0, 10.0),
+                           inertia_origin_kgcm2=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                           material_name="Polycarbonate",
+                           bbox_min_cm=(-25.0, 0.0, -10.0), bbox_max_cm=(25.0, 30.0, 30.0))
+        col_box.obb_props = {
+            "center_cm": (0.0, 15.0, 10.0),
+            "axes": (
+                (1.0, 0.0, 0.0),
+                (0.0, cos_t, -sin_t),
+                (0.0, sin_t, cos_t),
+            ),
+            "extents_cm": (50.0, 20.0, 10.0),
+        }
+
+        res = build_manifest_data(
+            graph_res,
+            {"structural": [chassis], "collider": [col_box], "zone": []},
+            frame_conv,
+            {"Aluminum 6061": "aluminum_6061", "Polycarbonate": "polycarbonate"},
+            {"schemaVersion": "1.2.0"},
+            collector,
+        )
+
+        link = res["manifest"]["links"][0]
+        self.assertEqual(len(link["colliders"]), 1)
+        col = link["colliders"][0]
+        self.assertEqual(col["name"], "tilted_guide")
+        self.assertEqual(col["type"], "box")
+        self.assertEqual(col["role"], "ball_guide")
+
+        # Dimensions should match true box extents (0.50m, 0.20m, 0.10m), NOT the bloated AABB diagonal!
+        dims = sorted(col["dimensions_m"])
+        self.assertAlmostEqual(dims[0], 0.10, places=4)
+        self.assertAlmostEqual(dims[1], 0.20, places=4)
+        self.assertAlmostEqual(dims[2], 0.50, places=4)
+
+        # Rotation quaternion should reflect the 45-degree rotation, NOT unrotated [1, 0, 0, 0]
+        qw, qx, qy, qz = col["rotation_quat"]
+        self.assertFalse(abs(qw - 1.0) < 1e-4 and abs(qx) < 1e-4 and abs(qy) < 1e-4 and abs(qz) < 1e-4)
+        # Unit quaternion constraint: w^2 + x^2 + y^2 + z^2 == 1.0
+        self.assertAlmostEqual(qw*qw + qx*qx + qy*qy + qz*qz, 1.0, places=5)
 
 
 if __name__ == "__main__":

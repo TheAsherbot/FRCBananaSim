@@ -132,11 +132,11 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       "visualMesh": "Meshes/sidepannel.glb",
       "colliders": [
         {
-          "name": "sidepannel_hopper_col",
+          "name": "hopper_left_panel_col",
           "type": "box",
           "origin_m": [
             -0.1,
-            0.0,
+            -0.23,
             0.06
           ],
           "rotation_quat": [
@@ -147,10 +147,31 @@ namespace FRCBananaSim::Robot::Schema::Embedded
           ],
           "dimensions_m": [
             0.36,
-            0.46,
+            0.03,
             0.12
           ],
-          "material": "polycarbonate"
+          "material": "steel_4140"
+        },
+        {
+          "name": "hopper_right_panel_col",
+          "type": "box",
+          "origin_m": [
+            -0.1,
+            0.23,
+            0.06
+          ],
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.36,
+            0.03,
+            0.12
+          ],
+          "material": "steel_4140"
         }
       ]
     },
@@ -218,11 +239,11 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       "visualMesh": "Meshes/side_plates_2.glb",
       "colliders": [
         {
-          "name": "intake_arms_col",
+          "name": "intake_left_arm_col",
           "type": "box",
           "origin_m": [
             -0.14,
-            0.0,
+            -0.24,
             0.0
           ],
           "rotation_quat": [
@@ -233,7 +254,28 @@ namespace FRCBananaSim::Robot::Schema::Embedded
           ],
           "dimensions_m": [
             0.28,
-            0.5,
+            0.03,
+            0.06
+          ],
+          "material": "aluminum_6061"
+        },
+        {
+          "name": "intake_right_arm_col",
+          "type": "box",
+          "origin_m": [
+            -0.14,
+            0.24,
+            0.0
+          ],
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.28,
+            0.03,
             0.06
           ],
           "material": "aluminum_6061"
@@ -259,29 +301,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "nylon_66",
       "visualMesh": "Meshes/wheels.glb",
-      "colliders": [
-        {
-          "name": "flywheel_rollers_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.05,
-            0.18,
-            0.05
-          ],
-          "material": "nylon_66"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "side_plates",
@@ -304,11 +324,11 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       "visualMesh": "Meshes/side_plates.glb",
       "colliders": [
         {
-          "name": "funnel_col",
+          "name": "funnel_left_cheek_col",
           "type": "box",
           "origin_m": [
             0.0,
-            0.0,
+            -0.1,
             0.0
           ],
           "rotation_quat": [
@@ -319,7 +339,28 @@ namespace FRCBananaSim::Robot::Schema::Embedded
           ],
           "dimensions_m": [
             0.16,
-            0.22,
+            0.02,
+            0.1
+          ],
+          "material": "polycarbonate"
+        },
+        {
+          "name": "funnel_right_cheek_col",
+          "type": "box",
+          "origin_m": [
+            0.0,
+            0.1,
+            0.0
+          ],
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.16,
+            0.02,
             0.1
           ],
           "material": "polycarbonate"
@@ -345,29 +386,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/2_hex_shaft_36_length_v2_3.glb",
-      "colliders": [
-        {
-          "name": "2_hex_shaft_36_length_v2_3_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.015,
-            0.46,
-            0.015
-          ],
-          "material": "steel_4140"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "2_hex_shaft_36_length_v2_4",
@@ -388,29 +407,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/2_hex_shaft_36_length_v2_4.glb",
-      "colliders": [
-        {
-          "name": "2_hex_shaft_36_length_v2_4_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.015,
-            0.46,
-            0.015
-          ],
-          "material": "steel_4140"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "2_hex_shaft_36_length_v2_5",
@@ -431,29 +428,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/2_hex_shaft_36_length_v2_5.glb",
-      "colliders": [
-        {
-          "name": "2_hex_shaft_36_length_v2_5_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.015,
-            0.46,
-            0.015
-          ],
-          "material": "steel_4140"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "2_hex_shaft_36_length_v2_2",
@@ -474,29 +449,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/2_hex_shaft_36_length_v2_2.glb",
-      "colliders": [
-        {
-          "name": "2_hex_shaft_36_length_v2_2_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.015,
-            0.46,
-            0.015
-          ],
-          "material": "steel_4140"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "2_hex_shaft_36_length_v2_6",
@@ -517,29 +470,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/2_hex_shaft_36_length_v2_6.glb",
-      "colliders": [
-        {
-          "name": "2_hex_shaft_36_length_v2_6_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.015,
-            0.46,
-            0.015
-          ],
-          "material": "steel_4140"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "2_hex_shaft_36_length_v2",
@@ -560,29 +491,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/2_hex_shaft_36_length_v2.glb",
-      "colliders": [
-        {
-          "name": "2_hex_shaft_36_length_v2_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.015,
-            0.46,
-            0.015
-          ],
-          "material": "steel_4140"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "25_hub_sprocket_16t_12in_hex_2",
@@ -603,29 +512,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/25_hub_sprocket_16t_12in_hex_2.glb",
-      "colliders": [
-        {
-          "name": "25_hub_sprocket_16t_12in_hex_2_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.025,
-            0.48,
-            0.025
-          ],
-          "material": "polycarbonate"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "25_hub_sprocket_16t_12in_hex",
@@ -646,29 +533,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/25_hub_sprocket_16t_12in_hex.glb",
-      "colliders": [
-        {
-          "name": "25_hub_sprocket_16t_12in_hex_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.025,
-            0.48,
-            0.025
-          ],
-          "material": "polycarbonate"
-        }
-      ]
+      "colliders": []
     },
     {
       "name": "25_hub_sprocket_16t_12in_hex_3",
@@ -689,29 +554,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       },
       "material": "steel_4140",
       "visualMesh": "Meshes/25_hub_sprocket_16t_12in_hex_3.glb",
-      "colliders": [
-        {
-          "name": "25_hub_sprocket_16t_12in_hex_3_col",
-          "type": "cylinder",
-          "origin_m": [
-            0.0,
-            0.0,
-            0.0
-          ],
-          "rotation_quat": [
-            1.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "dimensions_m": [
-            0.025,
-            0.48,
-            0.025
-          ],
-          "material": "polycarbonate"
-        }
-      ]
+      "colliders": []
     }
   ],
   "joints": [
@@ -1084,6 +927,7 @@ namespace FRCBananaSim::Robot::Schema::Embedded
 {
   "bumpers": {
     "color": "red",
+    "cutoutWidthM": 0.52,
     "enabled": true,
     "height_m": 0.127,
     "length_m": 0.88,
@@ -1091,148 +935,15 @@ namespace FRCBananaSim::Robot::Schema::Embedded
     "material": "bumper_fabric",
     "offset_m": [
       0.0,
-      0.0,
-      0.08
+      0.05,
+      0.0
     ],
-    "shape": "perimeter",
+    "shape": "u_shape_back",
     "targetLink": "base_link",
-    "thickness_m": 0.06984999775886536,
+    "thickness_m": 0.07,
     "width_m": 0.88
   },
-  "contactZones": [
-    {
-      "compressionAxis": [
-        0.0,
-        0.0,
-        1.0
-      ],
-      "dimensions_m": [
-        0.5199999809265137,
-        0.5,
-        0.3050000071525574
-      ],
-      "name": "basketZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        -0.17499999701976776,
-        0.0,
-        0.3700000047683716
-      ],
-      "parentLink": "base_link",
-      "role": "intake",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        1.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "compressionAxis": [
-        0.0,
-        0.0,
-        1.0
-      ],
-      "dimensions_m": [
-        0.35,
-        0.55,
-        0.3
-      ],
-      "name": "IntakeZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        -0.45,
-        0.0,
-        0.18
-      ],
-      "parentLink": "base_link",
-      "role": "intake",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        1.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "compressionAxis": [
-        0.0,
-        0.0,
-        1.0
-      ],
-      "dimensions_m": [
-        0.22499999403953552,
-        0.19499999284744263,
-        0.22499999403953552
-      ],
-      "name": "FunnelContactZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        0.20000000298023224,
-        0.0,
-        0.2199999988079071
-      ],
-      "parentLink": "base_link",
-      "role": "intake",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        1.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "compressionAxis": [
-        -0.70710678,
-        0.0,
-        0.70710678
-      ],
-      "dimensions_m": [
-        0.24,
-        0.24,
-        0.24
-      ],
-      "name": "FlyWHeelZone",
-      "nominalGap_m": 0.08,
-      "origin_m": [
-        0.18,
-        0.0,
-        0.42
-      ],
-      "parentLink": "base_link",
-      "role": "shooter",
-      "rotation_quat": [
-        1.0,
-        0.0,
-        0.0,
-        0.0
-      ],
-      "shape": "box",
-      "tangentAxis": [
-        0.70710678,
-        0.0,
-        0.70710678
-      ]
-    }
-  ],
+  "contactZones": [],
   "couplings": [
     {
       "name": "BottomBasket1",
@@ -1534,7 +1245,12 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
       "targetJoint": "bottom_basket_1_Revolute 15",
-      "viscousDamping": 0.0
+      "viscousDamping": 0.0,
+      "mountOffset_m": [
+        -0.2,
+        0.0,
+        0.065538
+      ]
     },
     {
       "controllers": [
@@ -1563,7 +1279,12 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
       "targetJoint": "intake_1_Revolute 29",
-      "viscousDamping": 0.0
+      "viscousDamping": 0.0,
+      "mountOffset_m": [
+        -0.253706,
+        0.0,
+        0.042144
+      ]
     },
     {
       "controllers": [
@@ -1592,7 +1313,12 @@ namespace FRCBananaSim::Robot::Schema::Embedded
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
       "targetJoint": "intake_1_Revolute 31",
-      "viscousDamping": 0.0
+      "viscousDamping": 0.0,
+      "mountOffset_m": [
+        -0.302722,
+        0.0,
+        -0.04685
+      ]
     }
   ],
   "schemaVersion": "1.0.0",
@@ -1624,21 +1350,41 @@ namespace FRCBananaSim::Robot::Schema::Embedded
     },
     {
       "bus": "rio",
-      "contactZone": "IntakeZone",
       "debounceTime_s": 0.01,
       "dioChannel": 2,
       "inverted": true,
       "name": "intake_beam_break",
-      "type": "beam_break"
+      "type": "beam_break",
+      "parentLink": "base_link",
+      "emitter_m": [
+        -0.5,
+        -0.22,
+        0.15
+      ],
+      "receiver_m": [
+        -0.5,
+        0.22,
+        0.15
+      ]
     },
     {
       "bus": "rio",
-      "contactZone": "FlyWHeelZone",
       "debounceTime_s": 0.01,
       "dioChannel": 3,
       "inverted": true,
       "name": "shooter_beam_break",
-      "type": "beam_break"
+      "type": "beam_break",
+      "parentLink": "base_link",
+      "emitter_m": [
+        0.14,
+        -0.1,
+        0.38
+      ],
+      "receiver_m": [
+        0.14,
+        0.1,
+        0.38
+      ]
     }
   ],
   "swerve": {

@@ -10,9 +10,15 @@
 #include "Robot/Sensors/Components/LimitSwitchComponent.h"
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
-#include "Robot/Sensors/Components/ContactZoneComponent.h"
 #include "Physics/Components/JointComponent.h"
+#include "Physics/Components/RigidBodyComponent.h"
+#include "Physics/JoltContext.h"
+#include "Physics/PhysicsConfig.h"
+#include "Core/ECS/Components/TransformComponent.h"
 #include "Core/ECS/Core/Scene.h"
+
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
 
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
@@ -327,24 +333,15 @@ namespace FRCBananaSim::Tests
 
         void TestBeamBreakDebounce(TestContext& ctx)
         {
-            std::cout << "[TEST] SensorSuiteTest TS5: Beam Break Debounce & ContactZone Occlusion\n";
+            std::cout << "[TEST] SensorSuiteTest TS5: Beam Break Debounce Filtering\n";
 
             Core::ECS::Core::Scene scene;
             Robot::Sensors::Systems::SensorSystem sensorSystem(scene);
 
-            // ContactZone entity
-            auto czEntity = scene.CreateEntity();
-            Robot::Sensors::Components::ContactZoneComponent cz;
-            cz.name = "ShooterBreach";
-            cz.role = "shooter";
-            cz.isEngaged = false;
-            scene.AddComponent(czEntity, cz);
-
-            // Beam break bound to contact zone: DIO 2, 10 ms debounce (2 ticks at 200 Hz)
+            // Beam break entity: DIO 2, 10 ms debounce (2 ticks at 200 Hz)
             auto beamEntity = scene.CreateEntity();
             Robot::Sensors::Components::BeamBreakComponent beam;
             beam.name = "BreachBeamBreak";
-            beam.sensorEntity = czEntity;
             beam.dioChannel = 2;
             beam.debounceTimeS = 0.010;
             beam.normallyClosed = false;
@@ -357,9 +354,9 @@ namespace FRCBananaSim::Tests
             auto out = sensorSystem.GetOutputs();
             TEST_EXPECT_TRUE(ctx, (out.digitalInputs & (1u << 2)) == 0);
 
-            // 2. Ball enters contact zone -> isEngaged = true
-            auto* czComp = scene.GetComponent<Robot::Sensors::Components::ContactZoneComponent>(czEntity);
-            czComp->isEngaged = true;
+            // 2. Optical ray occlusion occurs -> isBroken = true
+            auto* bComp = scene.GetComponent<Robot::Sensors::Components::BeamBreakComponent>(beamEntity);
+            bComp->isBroken = true;
 
             // Tick 1 (5 ms < 10 ms debounce): still low
             sensorSystem.FixedUpdate(dt);
@@ -371,8 +368,8 @@ namespace FRCBananaSim::Tests
             out = sensorSystem.GetOutputs();
             TEST_EXPECT_TRUE(ctx, (out.digitalInputs & (1u << 2)) != 0);
 
-            // 3. Ball exits contact zone -> isEngaged = false
-            czComp->isEngaged = false;
+            // 3. Occlusion clears -> isBroken = false
+            bComp->isBroken = false;
 
             // Tick 1 (5 ms < 10 ms falling edge debounce): still high
             sensorSystem.FixedUpdate(dt);
@@ -383,6 +380,81 @@ namespace FRCBananaSim::Tests
             sensorSystem.FixedUpdate(dt);
             out = sensorSystem.GetOutputs();
             TEST_EXPECT_TRUE(ctx, (out.digitalInputs & (1u << 2)) == 0);
+        }
+
+        void TestBeamBreakRayCastWithJolt(TestContext& ctx)
+        {
+            std::cout << "[TEST] SensorSuiteTest TS5b: Physical Optical Ray Cast in Jolt Physics\n";
+
+            Physics::JoltContext jolt;
+            jolt.Initialize();
+
+            Core::ECS::Core::Scene scene;
+            Robot::Sensors::Systems::SensorSystem sensorSystem(scene, &jolt);
+
+            // Parent link at world origin
+            auto linkEntity = scene.CreateEntity();
+            Core::ECS::Components::TransformComponent linkTc;
+            linkTc.position = glm::vec3(0.0f, 1.0f, 0.0f);
+            scene.AddComponent(linkEntity, linkTc);
+
+            // Beam break spanning across X: from (-0.2, 0, 0) to (+0.2, 0, 0) in link space
+            auto beamEntity = scene.CreateEntity();
+            Robot::Sensors::Components::BeamBreakComponent beam;
+            beam.name = "PhysicalBeamBreak";
+            beam.parentLink = linkEntity;
+            beam.emitterLocalPosM = glm::vec3(-0.2f, 0.0f, 0.0f);
+            beam.receiverLocalPosM = glm::vec3(0.2f, 0.0f, 0.0f);
+            beam.dioChannel = 4;
+            beam.debounceTimeS = 0.010;
+            beam.normallyClosed = false;
+            scene.AddComponent(beamEntity, beam);
+
+            constexpr double dt = 0.005;
+
+            // 1. Initially clear (no body along ray)
+            for (int i = 0; i < 3; ++i)
+            {
+                sensorSystem.FixedUpdate(dt);
+            }
+            auto out = sensorSystem.GetOutputs();
+            TEST_EXPECT_TRUE(ctx, (out.digitalInputs & (1u << 4)) == 0);
+
+            // 2. Spawn dynamic sphere directly along ray at (0, 1.0, 0)
+            JPH::SphereShapeSettings sphereSettings(0.05f);
+            JPH::BodyCreationSettings sphereBodySettings(
+                sphereSettings.Create().Get(),
+                JPH::RVec3(0.0, 1.0, 0.0),
+                JPH::Quat::sIdentity(),
+                JPH::EMotionType::Dynamic,
+                Physics::ObjectLayers::Moving
+            );
+            JPH::BodyInterface& bi = jolt.GetBodyInterface();
+            JPH::Body* sphereBody = bi.CreateBody(sphereBodySettings);
+            bi.AddBody(sphereBody->GetID(), JPH::EActivation::Activate);
+
+            // Debounce for 3 ticks (15 ms >= 10 ms debounce)
+            for (int i = 0; i < 3; ++i)
+            {
+                sensorSystem.FixedUpdate(dt);
+            }
+            out = sensorSystem.GetOutputs();
+            TEST_EXPECT_TRUE(ctx, (out.digitalInputs & (1u << 4)) != 0);
+
+            // 3. Move sphere away to (0, 5.0, 0) - clearing the ray
+            bi.SetPosition(sphereBody->GetID(), JPH::RVec3(0.0, 5.0, 0.0), JPH::EActivation::Activate);
+
+            for (int i = 0; i < 3; ++i)
+            {
+                sensorSystem.FixedUpdate(dt);
+            }
+            out = sensorSystem.GetOutputs();
+            TEST_EXPECT_TRUE(ctx, (out.digitalInputs & (1u << 4)) == 0);
+
+            // Clean up Jolt
+            bi.RemoveBody(sphereBody->GetID());
+            bi.DestroyBody(sphereBody->GetID());
+            jolt.Shutdown();
         }
 
         void TestAnalogInputMapping(TestContext& ctx)
@@ -459,6 +531,7 @@ namespace FRCBananaSim::Tests
         TestIMUSpinningCentripetal(ctx);
         TestLimitSwitchesWithHysteresis(ctx);
         TestBeamBreakDebounce(ctx);
+        TestBeamBreakRayCastWithJolt(ctx);
         TestAnalogInputMapping(ctx);
 
         std::cout << "========================================\n\n";

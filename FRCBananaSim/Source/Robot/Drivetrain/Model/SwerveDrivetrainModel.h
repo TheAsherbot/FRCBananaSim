@@ -113,6 +113,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         void RestoreSnapshot(const DrivetrainSnapshot& snapshot);
 
         // Accessors
+        const SwerveDrivetrainConfig& GetConfig() const { return config; }
         const ChassisMotionState& GetChassisState() const;
         ChassisMotionState& GetChassisState();
         const SwerveModuleModel& GetModule(uint32_t index) const;

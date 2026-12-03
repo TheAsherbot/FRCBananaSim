@@ -8,78 +8,33 @@
 [![Tests](https://img.shields.io/badge/Tests-23%2F23%20Passing%20(100%25)-success)](Tests/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-brightgreen?logo=windows)](https://github.com/)
 
-A high-fidelity, high-performance 3D robotics simulation platform and arcade game engine for **FIRST Robotics Competition (FRC)** robots. Built from scratch in modern C++20 on top of **Jolt Physics**, custom Entity-Component-System (ECS) architecture, and the official **WPILib HALSim WebSocket Protocol**.
+A high-fidelity, high-performance 3D robotics simulation platform for **FIRST Robotics Competition (FRC)** robots. Built from scratch in modern C++20 on top of **Jolt Physics**, custom Entity-Component-System (ECS) architecture, and the official **WPILib HALSim WebSocket Protocol**.
 
-Whether you want to test and tune autonomous robot code at blinding speeds (up to 100x+ headless) or jump straight into the driver's seat of an FRC robot in the built-in **Robot Comp 2 Shootout Arcade Game**, FRC Banana Simulator gives you instant, plug-and-play simulation.
+Whether you want to test and tune autonomous robot code at blinding speeds (up to 100x+ headless) or interactively debug mechanisms in the 3D simulation test station, FRC Banana Simulator gives you instant, plug-and-play simulation.
 
 ---
 
 ## 📸 Highlights
 
-- **🍌 Built-in Robot Comp 2 Arcade Shootout**: Jump straight into the driver station with an arcade rush timer, combo multipliers, miss penalty tracking, and persistent high score saves.
 - **⚡ Deterministic 200 Hz Engine**: Fixed-timestep sub-millisecond physics ticks using Jolt Physics, featuring realistic chassis mass distribution, wheel contact patches, tire saturation slip vectors, and ground traction.
 - **🔄 High-Fidelity Swerve Dynamics**: 4-wheel independent steering and driving kinematics, wheel scrub modeling, chassis tilt/roll stabilization, and high-traction carpet physics.
-- **🏀 Realistic Game Piece Pipeline**: 6-inch foam Cargo ball dynamics, conveyor translation velocities, non-uniform staggered hopper basket stacking (up to 22 balls capacity), and dual-roller flywheel shooting with aerodynamic drag and lift.
+- **🏀 Realistic Game Piece Pipeline**: Compliant Hunt-Crossley contact modeling, aerodynamic drag and Magnus lift, surface traction forces, and optical beam-break sensor detection.
 - **🔌 WPILib Driver Station & HALSim Bridge**: Built-in WebSocket server (`:3300/wpilibws`) communicating directly with `./gradlew simulateNative`.
 - **🛠️ Schema v1 CAD Ingestion**: Full pipeline from Autodesk Fusion 360 CAD exports into `manifest.json`, `sidecar.json`, and `materials.json`.
-- **🚀 100% Portable & Self-Contained**: Fallback robot schemas are embedded directly into the binary—download the standalone `.exe` and play immediately anywhere with zero installation!
+- **🚀 100% Portable & Self-Contained**: Fallback robot schemas are embedded directly into the binary—download the standalone `.exe` and run immediately anywhere with zero installation!
 
 ---
 
-## 🎮 Arcade Shootout Game
-
-When launched without flags, the simulator boots directly into the **Robot Comp 2 Arcade Shootout**:
-
-```
-+------------------------------------------------------------------------------------+
-|                                                                                    |
-|   [ MATCH TIME: 00:54 ]        [ SCORE: 48,000 PTS ]        [ x12 COMBO STREAK! ]  |
-|                                                                                    |
-|                                    [ 🎯 TARGET ]                                   |
-|                                      ( 4.8 m )                                     |
-|                                                                                    |
-|                                                                                    |
-|                                     🏀 🏀  (Airborne Shots)                        |
-|                                                                                    |
-|                                   [ ROBOT COMP 2 ]                                 |
-|                               +----------------------+                             |
-|                               | [Flywheel] 7,640 RPM |                             |
-|                               | [Funnel]   Indexing  |                             |
-|                               | [Hoop Basket] 8 / 18 |                             |
-|                               | [Intake Tray] 3 / 3  |                             |
-|                               +----------------------+                             |
-|                                                                                    |
-|   +----------------------------------------------------------------------------+   |
-|   | BALL STORAGE: 11 / 22  |  [SPACE] INTAKE  |  [F/RMB] FUNNEL  |  [LMB] FIRE |   |
-|   +----------------------------------------------------------------------------+   |
-+------------------------------------------------------------------------------------+
-```
-
-### Modes
-1. **Arcade Rush (60s Challenge)**: A timed competition round. Score as many balls as possible into the Alliance Upper Hub goal before time runs out. Stack consecutive hits to build high combo multipliers (up to x10+ points per goal!). If you miss a shot or hit the ground, your combo resets with a dynamic `"COMBO LOST!"` indicator.
-2. **Free Practice**: Unlimited practice time. Drive freely around the arena, test mechanism speeds, practice bank shots, and reset the field at any time with the `R` key.
-
-### Persistent High Scores
-Your record score and best combo streak are automatically saved to disk (`highscore.json`) and displayed on both the title screen and the in-game HUD ribbon.
-
----
-
-## 🕹️ Controls & Keybindings
+## 🕹️ Controls & Navigation
 
 | Key / Input | Action | Description |
 | :--- | :--- | :--- |
-| **`W` / `S`** or **`↑` / `↓`** | Drive Forward / Backward | Field-centric translational drive (+Z / -Z) |
-| **`A` / `D`** or **`←` / `→`** | Strafe Left / Right | Field-centric lateral drive (+X / -X) |
-| **`Q` / `E`** | Rotate / Yaw Robot | Turn robot chassis heading counter-clockwise / clockwise |
-| **`Space`** or **`Left Shift`** | Deploy Intake & Spin Rollers | Lowers the intake pivot and pulls Cargo balls into the front tray |
-| **`F`**, **`Right Click`**, or **`V`** | Run Feeder Funnel | Feeds balls from the hopper basket upward into the flywheel feeder |
-| **`Left Click`** or **`C`** | Spin Flywheel & Shoot | Spins up dual flywheel rollers and launches balls into the goal |
-| **`Z`** | Sprint / Stride Boost | Temporarily boosts chassis drive speed |
-| **`Tab`** | Switch Camera Mode | Toggles between **Follow Robot** and **Free-Fly / Orbit Camera** |
 | **`Right-Click + Mouse Drag`** | Orbit Camera Look | Swing camera freely around the robot |
+| **`W` / `A` / `S` / `D`** | Camera Fly | Move camera in 3D world space (Free-Fly mode) |
 | **`Scroll Wheel`** | Zoom Camera | Zoom camera in and out |
-| **`Esc`** | Pause / Resume | Opens the in-game pause menu |
-| **`R`** | Reset Field | Re-scatters balls around the arena (Free Practice / Menus) |
+| **`Tab`** | Switch Camera Mode | Toggles between **Free-Fly** and **Orbit Robot** camera |
+| **`F3`** | Profiler Window | Toggle Flame Graph Profiler |
+| **`0` .. `9`** | Simulation Speed | Change simulation speed multiplier |
 
 ---
 
@@ -136,7 +91,6 @@ FRCBananaSim/
 │   ├── Bridge/             # WPILib HALSim WebSocket server (:3300/wpilibws)
 │   ├── Control/            # Motor boundaries, PWM servos, driver station inputs
 │   ├── Core/               # Engine loop, fixed-timestep scheduler, ECS Scene & Systems
-│   ├── Game/               # BananaGame arcade state machine, HUD, scoring, audio cues
 │   ├── Interaction/        # Cargo ball physics, aerodynamics (Magnus lift), compression
 │   ├── Physics/            # Jolt Physics context, rigid bodies, colliders, joints
 │   ├── Renderer/           # OpenGL 3.3 Core shaders, camera, procedural primitive meshes
@@ -144,7 +98,7 @@ FRCBananaSim/
 │   ├── Telemetry/          # 200 Hz telemetry recorder, profiler window, CSV/FTC export
 │   └── Utils/              # DebugDraw immediate mode renderer, logger, math helpers
 ├── Resources/
-│   ├── Config/             # materials.json (friction/restitution), highscore.json
+│   ├── Config/             # materials.json (friction/restitution)
 │   └── Robots/             # CAD Schema v1 files (manifest.json, sidecar.json)
 ├── FusionAddin/            # Autodesk Fusion 360 automated robot exporter script
 └── Tests/                  # 23 automated unit and endurance regression test suites

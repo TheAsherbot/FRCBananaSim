@@ -30,14 +30,23 @@ def cross_check_sidecar(
     sidecar: Dict[str, Any],
     exported_link_names: Set[str],
     exported_tree_joint_names: Set[str],
-    exported_zone_names: Set[str],
-    root_link_name: str,
-    collector: DiagnosticCollector,
+    arg4: Any,
+    arg5: Any,
+    arg6: Optional[Any] = None,
 ) -> None:
     """
     Checks all references in sidecar.json against the exported robot structure.
     Emits W501 with close-match suggestions on misses, and I502 on passive joints.
+    Supports both (sidecar, links, joints, root_link, collector) and
+    (sidecar, links, joints, zones, root_link, collector).
     """
+    if arg6 is not None:
+        root_link_name = arg5
+        collector = arg6
+    else:
+        root_link_name = arg4
+        collector = arg5
+
     referenced_joints: Set[str] = set()
 
     def check_link(lname: str, field_path: str):
@@ -60,17 +69,6 @@ def cross_check_sidecar(
                 "W501",
                 f"Joint '{jname}' referenced in {field_path} was not found in exported tree joints.{s_msg}",
                 target=jname,
-                suggestion=suggestion,
-            )
-
-    def check_zone(zname: str, field_path: str):
-        if zname not in exported_zone_names:
-            suggestion = find_close_match(zname, exported_zone_names)
-            s_msg = f" Did you mean '{suggestion}'?" if suggestion else ""
-            collector.warn(
-                "W501",
-                f"Contact zone '{zname}' referenced in {field_path} was not found in exported contact zones.{s_msg}",
-                target=zname,
                 suggestion=suggestion,
             )
 
@@ -182,8 +180,6 @@ def cross_check_sidecar(
             check_link(sens["parentLink"], f"{path}.parentLink")
         if "targetJoint" in sens:
             check_joint(sens["targetJoint"], f"{path}.targetJoint")
-        if "contactZone" in sens:
-            check_zone(sens["contactZone"], f"{path}.contactZone")
 
     # 5. Joint Limit Overrides
     joint_overrides = sidecar.get("jointOverrides", {})

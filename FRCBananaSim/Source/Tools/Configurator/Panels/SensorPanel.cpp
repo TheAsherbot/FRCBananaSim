@@ -5,6 +5,8 @@
 
 #include "Tools/Configurator/Panels/SensorPanel.h"
 #include "Tools/Configurator/ConfiguratorState.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
+#include <glm/gtc/quaternion.hpp>
 
 #include <imgui/imgui.h>
 #include "ConfiguratorWidgets.h"
@@ -128,11 +130,12 @@ namespace FRCBananaSim::Tools::Configurator
                     newSens.dioChannel = 0;
                     newSens.normallyClosed = false;
                     newSens.debounceTimeS = 0.010;
-                    auto effZones = state.GetEffectiveContactZones();
-                    if (!effZones.empty())
+                    if (!state.manifest.links.empty())
                     {
-                        newSens.contactZone = effZones[0].name;
+                        newSens.parentLink = state.manifest.links[0].name;
                     }
+                    newSens.emitterM = glm::dvec3(-0.1, 0.0, 0.0);
+                    newSens.receiverM = glm::dvec3(0.1, 0.0, 0.0);
                 }
                 else if (newSens.type == "limit_switch")
                 {
@@ -227,6 +230,11 @@ namespace FRCBananaSim::Tools::Configurator
         int sensorToDelete = -1;
         int sensorToDuplicate = -1;
 
+        if (state.selectedSensor.empty() && !sensors.empty())
+        {
+            state.selectedSensor = sensors[0].name;
+        }
+
         for (size_t sIdx = 0; sIdx < sensors.size(); ++sIdx)
         {
             auto& sens = sensors[sIdx];
@@ -245,16 +253,39 @@ namespace FRCBananaSim::Tools::Configurator
 
             ImGui::PushID(static_cast<int>(sIdx));
 
+            ImGui::BeginGroup();
+
             char headerBuf[128];
             std::snprintf(headerBuf, sizeof(headerBuf), "[%s] %s##SensorHeader_%zu",
                 sens.type.c_str(), sens.name.c_str(), sIdx);
 
-            bool isCardOpen = ImGui::CollapsingHeader(headerBuf, ImGuiTreeNodeFlags_DefaultOpen);
-            bool isFocused = ImGui::IsItemActive() || ImGui::IsItemClicked() || ImGui::IsItemHovered();
-            if (isCardOpen && isFocused)
+            bool isSensSelected = (!state.selectedSensor.empty() && state.selectedSensor == sens.name);
+            bool isSensHovered = (!state.hoveredSensor.empty() && state.hoveredSensor == sens.name);
+            int sensStylePushed = 0;
+            if (isSensHovered && !isSensSelected)
             {
-                if (!sens.parentLink.empty()) state.selectedLink = sens.parentLink;
-                if (!sens.targetJoint.empty()) state.selectedJoint = sens.targetJoint;
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.6f, 0.55f, 0.1f, 0.85f));
+                ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.45f, 0.40f, 0.08f, 0.70f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.92f, 0.15f, 1.0f));
+                sensStylePushed = 3;
+            }
+
+            bool isCardOpen = ImGui::CollapsingHeader(headerBuf, ImGuiTreeNodeFlags_DefaultOpen);
+            if (sensStylePushed > 0)
+            {
+                ImGui::PopStyleColor(sensStylePushed);
+            }
+
+            bool isHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_NoNavOverride);
+            bool isNavigatedByKey = (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) && ImGui::IsItemFocused();
+            if (isHovered || isNavigatedByKey)
+            {
+                state.SetHoveredSensor(sens.name);
+            }
+
+            if (ImGui::IsItemClicked())
+            {
+                state.selectedSensor = sens.name;
             }
 
             if (isCardOpen)
@@ -376,15 +407,16 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
 
                     // Mount Offset (m)
-                    float offX = static_cast<float>(sens.mountOffsetM.x);
-                    float offY = static_cast<float>(sens.mountOffsetM.y);
-                    float offZ = static_cast<float>(sens.mountOffsetM.z);
+                    glm::dvec3 origRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(sens.mountOffsetM);
+                    float offX = static_cast<float>(origRob.x);
+                    float offY = static_cast<float>(origRob.y);
+                    float offZ = static_cast<float>(origRob.z);
                     ImGui::Text("Mount Offset relative to Link Origin (+X=Right, +Y=Up, +Z=Front) (m):");
                     bool offChanged = false;
                     offChanged |= SliderWithDirectInput("X (Right [+]) (m)##PigeonOff", &offX, -1.0f, 1.0f, "%.3f");
@@ -392,7 +424,27 @@ namespace FRCBananaSim::Tools::Configurator
                     offChanged |= SliderWithDirectInput("Z (Front [+]) (m)##PigeonOff", &offZ, -1.0f, 1.0f, "%.3f");
                     if (offChanged)
                     {
-                        sens.mountOffsetM = glm::dvec3(offX, offY, offZ);
+                        sens.mountOffsetM = Robot::Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(glm::dvec3(offX, offY, offZ));
+                        state.RunLinter();
+                    }
+
+                    // Mount Rotation in Robot Frame
+                    ImGui::Spacing();
+                    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.8f, 1.0f), "Mount Rotation (Robot Frame):");
+                    glm::quat rotRob = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(sens.mountRotationQuat));
+                    glm::vec3 eulerRob = glm::degrees(glm::eulerAngles(rotRob));
+                    float pitchDeg = eulerRob.x;
+                    float yawDeg = eulerRob.y;
+                    float rollDeg = eulerRob.z;
+                    bool rotChanged = false;
+                    if (SliderWithDirectInput("Pitch (X) (deg)##PigeonPitch", &pitchDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Yaw (Y) (deg)##PigeonYaw", &yawDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Roll (Z) (deg)##PigeonRoll", &rollDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (rotChanged)
+                    {
+                        glm::quat newRotRob = glm::quat(glm::radians(glm::vec3(pitchDeg, yawDeg, rollDeg)));
+                        sens.mountRotationQuat = glm::dquat(Robot::Schema::RobotSchemaLoader::ConvertRobotFrameQuatToNWU(newRotRob));
+                        state.RunLinter();
                     }
 
                     // Advanced Noise Calibration
@@ -450,15 +502,16 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
 
                     // Mount Offset (m)
-                    float offX = static_cast<float>(sens.mountOffsetM.x);
-                    float offY = static_cast<float>(sens.mountOffsetM.y);
-                    float offZ = static_cast<float>(sens.mountOffsetM.z);
+                    glm::dvec3 origRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(sens.mountOffsetM);
+                    float offX = static_cast<float>(origRob.x);
+                    float offY = static_cast<float>(origRob.y);
+                    float offZ = static_cast<float>(origRob.z);
                     ImGui::Text("Mount Offset relative to Link Origin (+X=Right, +Y=Up, +Z=Front) (m):");
                     bool offChanged = false;
                     offChanged |= SliderWithDirectInput("X (Right [+]) (m)##NavXOff", &offX, -1.0f, 1.0f, "%.3f");
@@ -466,7 +519,27 @@ namespace FRCBananaSim::Tools::Configurator
                     offChanged |= SliderWithDirectInput("Z (Front [+]) (m)##NavXOff", &offZ, -1.0f, 1.0f, "%.3f");
                     if (offChanged)
                     {
-                        sens.mountOffsetM = glm::dvec3(offX, offY, offZ);
+                        sens.mountOffsetM = Robot::Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(glm::dvec3(offX, offY, offZ));
+                        state.RunLinter();
+                    }
+
+                    // Mount Rotation in Robot Frame
+                    ImGui::Spacing();
+                    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.8f, 1.0f), "Mount Rotation (Robot Frame):");
+                    glm::quat rotRob = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(sens.mountRotationQuat));
+                    glm::vec3 eulerRob = glm::degrees(glm::eulerAngles(rotRob));
+                    float pitchDeg = eulerRob.x;
+                    float yawDeg = eulerRob.y;
+                    float rollDeg = eulerRob.z;
+                    bool rotChanged = false;
+                    if (SliderWithDirectInput("Pitch (X) (deg)##NavXPitch", &pitchDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Yaw (Y) (deg)##NavXYaw", &yawDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Roll (Z) (deg)##NavXRoll", &rollDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (rotChanged)
+                    {
+                        glm::quat newRotRob = glm::quat(glm::radians(glm::vec3(pitchDeg, yawDeg, rollDeg)));
+                        sens.mountRotationQuat = glm::dquat(Robot::Schema::RobotSchemaLoader::ConvertRobotFrameQuatToNWU(newRotRob));
+                        state.RunLinter();
                     }
 
                     // Advanced Noise Calibration
@@ -586,30 +659,53 @@ namespace FRCBananaSim::Tools::Configurator
                         state.RunLinter();
                     }
 
-                    // Contact Zone Picker
-                    auto effZones = state.GetEffectiveContactZones();
-                    std::vector<const char*> zoneNames;
-                    int selectedZoneIdx = -1;
-                    for (size_t z = 0; z < effZones.size(); ++z)
+                    // Parent Link Picker
+                    std::vector<const char*> linkNames;
+                    int selectedLinkIdx = -1;
+                    for (size_t l = 0; l < state.manifest.links.size(); ++l)
                     {
-                        zoneNames.push_back(effZones[z].name.c_str());
-                        if (sens.contactZone == effZones[z].name)
+                        linkNames.push_back(state.manifest.links[l].name.c_str());
+                        if (sens.parentLink == state.manifest.links[l].name)
                         {
-                            selectedZoneIdx = static_cast<int>(z);
+                            selectedLinkIdx = static_cast<int>(l);
                         }
                     }
                     ImGui::SetNextItemWidth(200.0f);
-                    if (ImGui::Combo("Bound Contact Zone##BeamBreak", &selectedZoneIdx, zoneNames.data(), static_cast<int>(zoneNames.size())))
+                    if (ImGui::Combo("Parent Link##BeamBreak", &selectedLinkIdx, linkNames.data(), static_cast<int>(linkNames.size())))
                     {
-                        if (selectedZoneIdx >= 0 && selectedZoneIdx < static_cast<int>(zoneNames.size()))
+                        if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.contactZone = zoneNames[selectedZoneIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
-                    if (effZones.empty())
+
+                    // Optical Ray Emitter Position (NWU)
+                    float emX = static_cast<float>(sens.emitterM.x);
+                    float emY = static_cast<float>(sens.emitterM.y);
+                    float emZ = static_cast<float>(sens.emitterM.z);
+                    ImGui::Text("Optical Emitter Local NWU Offset (m):");
+                    bool emChanged = false;
+                    emChanged |= SliderWithDirectInput("Emitter X (m)##BeamBreak", &emX, -2.0f, 2.0f, "%.3f");
+                    emChanged |= SliderWithDirectInput("Emitter Y (m)##BeamBreak", &emY, -2.0f, 2.0f, "%.3f");
+                    emChanged |= SliderWithDirectInput("Emitter Z (m)##BeamBreak", &emZ, -2.0f, 2.0f, "%.3f");
+                    if (emChanged)
                     {
-                        ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1.0f), "Note: No contact zones defined. Add one in the Contact Zones panel.");
+                        sens.emitterM = glm::dvec3(emX, emY, emZ);
+                    }
+
+                    // Optical Ray Receiver Position (NWU)
+                    float recX = static_cast<float>(sens.receiverM.x);
+                    float recY = static_cast<float>(sens.receiverM.y);
+                    float recZ = static_cast<float>(sens.receiverM.z);
+                    ImGui::Text("Optical Receiver Local NWU Offset (m):");
+                    bool recChanged = false;
+                    recChanged |= SliderWithDirectInput("Receiver X (m)##BeamBreak", &recX, -2.0f, 2.0f, "%.3f");
+                    recChanged |= SliderWithDirectInput("Receiver Y (m)##BeamBreak", &recY, -2.0f, 2.0f, "%.3f");
+                    recChanged |= SliderWithDirectInput("Receiver Z (m)##BeamBreak", &recZ, -2.0f, 2.0f, "%.3f");
+                    if (recChanged)
+                    {
+                        sens.receiverM = glm::dvec3(recX, recY, recZ);
                     }
 
                     // Normally Closed & Debounce
@@ -812,23 +908,44 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
 
                     // Mount Offset (m)
-                    float offX = static_cast<float>(sens.mountOffsetM.x);
-                    float offY = static_cast<float>(sens.mountOffsetM.y);
-                    float offZ = static_cast<float>(sens.mountOffsetM.z);
-                    ImGui::TextDisabled("Mount Offset (+X=Right, +Y=Up, +Z=Front) (m):");
+                    glm::dvec3 origRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(sens.mountOffsetM);
+                    float offX = static_cast<float>(origRob.x);
+                    float offY = static_cast<float>(origRob.y);
+                    float offZ = static_cast<float>(origRob.z);
+                    ImGui::Text("Mount Offset relative to Link Origin (+X=Right, +Y=Up, +Z=Front) (m):");
                     bool offChanged = false;
                     offChanged |= SliderWithDirectInput("Offset X (Right [+]) (m)##LaserCAN", &offX, -1.0f, 1.0f, "%.3f");
                     offChanged |= SliderWithDirectInput("Offset Y (Up [+]) (m)##LaserCAN", &offY, -1.0f, 1.0f, "%.3f");
                     offChanged |= SliderWithDirectInput("Offset Z (Front [+]) (m)##LaserCAN", &offZ, -1.0f, 1.0f, "%.3f");
                     if (offChanged)
                     {
-                        sens.mountOffsetM = glm::dvec3(offX, offY, offZ);
+                        sens.mountOffsetM = Robot::Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(glm::dvec3(offX, offY, offZ));
+                        state.RunLinter();
+                    }
+
+                    // Laser Aim Rotation in Robot Frame
+                    ImGui::Spacing();
+                    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.8f, 1.0f), "Laser Aim Rotation (Robot Frame):");
+                    glm::quat rotRob = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(sens.mountRotationQuat));
+                    glm::vec3 eulerRob = glm::degrees(glm::eulerAngles(rotRob));
+                    float pitchDeg = eulerRob.x;
+                    float yawDeg = eulerRob.y;
+                    float rollDeg = eulerRob.z;
+                    bool rotChanged = false;
+                    if (SliderWithDirectInput("Pitch (X) (deg)##LaserCANPitch", &pitchDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Yaw (Y) (deg)##LaserCANYaw", &yawDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Roll (Z) (deg)##LaserCANRoll", &rollDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (rotChanged)
+                    {
+                        glm::quat newRotRob = glm::quat(glm::radians(glm::vec3(pitchDeg, yawDeg, rollDeg)));
+                        sens.mountRotationQuat = glm::dquat(Robot::Schema::RobotSchemaLoader::ConvertRobotFrameQuatToNWU(newRotRob));
+                        state.RunLinter();
                     }
                 }
                 // CASE H: Color Sensor V3 (REV I2C Color)
@@ -1158,15 +1275,16 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
 
                     // Mount Offset (m) in Robot Frame (+X=Right, +Y=Up, +Z=Front)
-                    float offX = static_cast<float>(sens.mountOffsetM.x);
-                    float offY = static_cast<float>(sens.mountOffsetM.y);
-                    float offZ = static_cast<float>(sens.mountOffsetM.z);
+                    glm::dvec3 origRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(sens.mountOffsetM);
+                    float offX = static_cast<float>(origRob.x);
+                    float offY = static_cast<float>(origRob.y);
+                    float offZ = static_cast<float>(origRob.z);
                     ImGui::Text("Mount Offset relative to Link Origin (+X=Right, +Y=Up, +Z=Front) (m):");
                     bool offChanged = false;
                     offChanged |= SliderWithDirectInput("X (Right [+]) (m)##LidarOff", &offX, -1.0f, 1.0f, "%.3f");
@@ -1174,34 +1292,27 @@ namespace FRCBananaSim::Tools::Configurator
                     offChanged |= SliderWithDirectInput("Z (Front [+]) (m)##LidarOff", &offZ, -1.0f, 1.0f, "%.3f");
                     if (offChanged)
                     {
-                        sens.mountOffsetM = glm::dvec3(offX, offY, offZ);
+                        sens.mountOffsetM = Robot::Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(glm::dvec3(offX, offY, offZ));
+                        state.RunLinter();
                     }
 
-                    // Pointing Direction
-                    ImGui::Text("Laser Pointing Direction:");
-                    if (ImGui::Button("Front (+Z)##LidarDir"))
+                    // Laser Aim Rotation in Robot Frame
+                    ImGui::Spacing();
+                    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.8f, 1.0f), "Laser Aim Rotation (Robot Frame):");
+                    glm::quat rotRob = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(sens.mountRotationQuat));
+                    glm::vec3 eulerRob = glm::degrees(glm::eulerAngles(rotRob));
+                    float pitchDeg = eulerRob.x;
+                    float yawDeg = eulerRob.y;
+                    float rollDeg = eulerRob.z;
+                    bool rotChanged = false;
+                    if (SliderWithDirectInput("Pitch (X) (deg)##LidarPitch", &pitchDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Yaw (Y) (deg)##LidarYaw", &yawDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (SliderWithDirectInput("Roll (Z) (deg)##LidarRoll", &rollDeg, -180.0f, 180.0f, "%.1f deg", 100.0f)) rotChanged = true;
+                    if (rotChanged)
                     {
-                        sens.mountRotationQuat = glm::dquat(1.0, 0.0, 0.0, 0.0);
-                    }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Rear (-Z)##LidarDir"))
-                    {
-                        sens.mountRotationQuat = glm::dquat(0.0, 0.0, 1.0, 0.0); // 180 deg around Y
-                    }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Left (-X)##LidarDir"))
-                    {
-                        sens.mountRotationQuat = glm::dquat(0.7071068, 0.0, -0.7071068, 0.0); // -90 deg around Y
-                    }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Right (+X)##LidarDir"))
-                    {
-                        sens.mountRotationQuat = glm::dquat(0.7071068, 0.0, 0.7071068, 0.0); // +90 deg around Y
-                    }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Down (-Y)##LidarDir"))
-                    {
-                        sens.mountRotationQuat = glm::dquat(0.7071068, 0.7071068, 0.0, 0.0); // 90 deg pitch down
+                        glm::quat newRotRob = glm::quat(glm::radians(glm::vec3(pitchDeg, yawDeg, rollDeg)));
+                        sens.mountRotationQuat = glm::dquat(Robot::Schema::RobotSchemaLoader::ConvertRobotFrameQuatToNWU(newRotRob));
+                        state.RunLinter();
                     }
 
                     // Range Bounds & Noise Calibration
@@ -1294,6 +1405,8 @@ namespace FRCBananaSim::Tools::Configurator
                     }
                 }
             }
+
+            ImGui::EndGroup();
 
             ImGui::PopID();
             ImGui::Spacing();
