@@ -166,7 +166,9 @@ namespace FRCBananaSim::Tests
         bb.name = "intake_beambreak";
         bb.type = "beam_break";
         bb.dioChannel = 0;
-        bb.contactZone = "intake_capture_zone";
+        bb.parentLink = "intake_coupler_link";
+        bb.emitterM = { 0.08, -0.22, -0.02 };
+        bb.receiverM = { 0.08, 0.22, -0.02 };
         bb.normallyClosed = true;
         bb.debounceTimeS = 0.010;
         state.sidecar.sensors.push_back(bb);

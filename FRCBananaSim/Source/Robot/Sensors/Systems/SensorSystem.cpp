@@ -4,14 +4,21 @@
  */
 
 #include "Robot/Sensors/Systems/SensorSystem.h"
+#include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h" 
 #include "Physics/Components/JointComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
+#include "Physics/Components/ColliderComponent.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 
 #include <algorithm>
 #include <cmath>
@@ -209,6 +216,18 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                     out.rotorVelocitiesRps[enc->slot] = enc->model.GetVelocityRps();
                 }
             }
+            else if (enc->bindingType == Components::EncoderBindingType::JointOnly)
+            {
+                if (enc->slot < Control::MAX_DUTY_CYCLE_ENCODERS)
+                {
+                    out.dutyCyclePositionsRot[enc->slot] = enc->model.GetPositionRotations();
+                }
+                // Mirror primary joint-only encoder to DutyCycleEncoder[0] if slot 0 is not explicitly assigned
+                if (enc->slot != 0 && out.dutyCyclePositionsRot[0] == 0.0)
+                {
+                    out.dutyCyclePositionsRot[0] = enc->model.GetPositionRotations();
+                }
+            }
         }
 
         // 5. Process 6-Axis IMUs (Pigeon 2 / navX)
@@ -348,14 +367,52 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 continue;
             }
 
-            if (beam->sensorEntity != Core::ECS::Core::invalidEntity)
+            bool isBroken = beam->isBroken;
+
+            // A. Physical Optical Ray Cast in Jolt Physics
+            if (joltContext && joltContext->IsInitialized())
             {
-                auto* cz = scene.GetComponent<Components::ContactZoneComponent>(beam->sensorEntity);
-                if (cz)
+                JPH::BodyID parentBodyID;
+                if (beam->parentLink != Core::ECS::Core::invalidEntity)
                 {
-                    beam->isBroken = cz->isEngaged;
+                    auto* rb = scene.GetComponent<Physics::Components::RigidBodyComponent>(beam->parentLink);
+                    if (rb && !rb->bodyID.IsInvalid() && joltContext->GetBodyInterface().IsAdded(rb->bodyID))
+                    {
+                        parentBodyID = rb->bodyID;
+                    }
+                }
+
+                auto pEmitter = Robot::LinkFrame::GetWorld(scene, beam->parentLink, beam->emitterLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltContext).position;
+                auto pReceiver = Robot::LinkFrame::GetWorld(scene, beam->parentLink, beam->receiverLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltContext).position;
+                glm::vec3 rayDir = pReceiver - pEmitter;
+                float rayLen = glm::length(rayDir);
+
+                if (rayLen > 1e-4f)
+                {
+                    JPH::RRayCast ray(JPH::RVec3(pEmitter.x, pEmitter.y, pEmitter.z),
+                                      JPH::Vec3(rayDir.x, rayDir.y, rayDir.z));
+                    JPH::RayCastResult hit;
+
+                    JPH::IgnoreMultipleBodiesFilter filter;
+                    if (!parentBodyID.IsInvalid())
+                    {
+                        filter.IgnoreBody(parentBodyID);
+                    }
+                    for (auto linkEnt : mRobotLinks)
+                    {
+                        auto* rbLink = scene.GetComponent<Physics::Components::RigidBodyComponent>(linkEnt);
+                        if (rbLink && !rbLink->bodyID.IsInvalid())
+                        {
+                            filter.IgnoreBody(rbLink->bodyID);
+                        }
+                    }
+
+                    bool isOccluded = joltContext->GetPhysicsSystem().GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter);
+                    isBroken = (isOccluded && hit.mFraction <= 1.0f);
                 }
             }
+
+            beam->isBroken = isBroken;
 
             bool physicalActive = beam->normallyClosed ? !beam->isBroken : beam->isBroken;
 

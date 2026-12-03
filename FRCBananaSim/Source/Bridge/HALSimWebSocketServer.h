@@ -9,6 +9,7 @@
 #include "Bridge/SimDeviceDispatcher.h"
 #include "Bridge/LockstepCoordinator.h"
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -29,7 +30,7 @@ namespace FRCBananaSim::Bridge
     {
         uint16_t port = 3300;                ///< TCP listening port (standard: 3300).
         std::string endpoint = "/wpilibws";  ///< Target WebSocket HTTP URI path.
-        double publishRateHz = 100.0;        ///< Sensory update rate broadcast to robot code (Hz).
+        double publishRateHz = 50.0;         ///< Sensory update rate broadcast to robot code (Hz).
         double heartbeatRateHz = 50.0;       ///< DriverStation heartbeat rate (Hz).
     };
 
@@ -39,11 +40,57 @@ namespace FRCBananaSim::Bridge
      */
     struct BridgeStatistics
     {
-        uint64_t packetsReceived = 0;   ///< Total JSON message frames parsed.
-        uint64_t packetsSent = 0;       ///< Total JSON message frames broadcast.
-        uint64_t bytesReceived = 0;     ///< Total raw network bytes received.
-        uint64_t bytesSent = 0;         ///< Total raw network bytes sent.
-        double lastPacketTime = 0.0;    ///< Timestamp of last packet receipt.
+        uint64_t packetsReceived = 0;        ///< Total JSON message frames parsed.
+        uint64_t packetsSent = 0;            ///< Total JSON message frames broadcast.
+        uint64_t bytesReceived = 0;          ///< Total raw network bytes received.
+        uint64_t bytesSent = 0;              ///< Total raw network bytes sent.
+        double lastPacketTime = 0.0;         ///< Monotonic seconds since server start of last packet receipt.
+        uint64_t driverStationPackets = 0;   ///< Total DriverStation frames received.
+        uint64_t motorPackets = 0;           ///< Total motor command frames routed to SimInputs.
+        uint64_t unmatchedMotorPackets = 0;  ///< CANMotor/SimDevice motor frames with no recognized command key or CAN binding.
+        uint64_t pwmPackets = 0;             ///< Total PWM frames received.
+        uint64_t joystickPackets = 0;        ///< Total Joystick frames received.
+    };
+
+    /**
+     * @struct MotorDiagnosticEntry
+     * @brief Live diagnostic snapshot for a discovered CANMotor / SimDevice motor controller.
+     */
+    struct MotorDiagnosticEntry
+    {
+        std::string deviceName;
+        int canId = -1;
+        int mappedSlot = -1;
+        std::string rawKeysSummary;
+        bool hasActiveCommand = false;
+    };
+
+    /**
+     * @struct BridgeDiagnosticsSnapshot
+     * @brief Thread-safe snapshot of HALSim bridge state for HUD diagnostics.
+     */
+    struct BridgeDiagnosticsSnapshot
+    {
+        bool running = false;
+        bool connected = false;
+        bool dsStateReceived = false;
+        bool dsAttached = false;
+        bool dsEnabled = false;
+        bool dsAutonomous = false;
+        bool dsTest = false;
+        bool dsEstop = false;
+        bool dsFmsAttached = false;
+        bool joystickActive = false;
+        bool motorActivityDetected = false;
+        bool phoenix6Detected = false;
+        bool legacySimDeviceDetected = false;
+        double secondsSinceLastPacket = -1.0;
+        double secondsSinceLastDsPacket = -1.0;
+        double secondsSinceLastMotorPacket = -1.0;
+        size_t discoveredDeviceCount = 0;
+        std::string lastDriverStationJson;
+        std::vector<MotorDiagnosticEntry> motorDevices;
+        BridgeStatistics stats;
     };
 
     /**
@@ -124,10 +171,45 @@ namespace FRCBananaSim::Bridge
         bool IsAutonomous() const;
 
         /**
+         * @brief Gets whether DriverStation is in Test mode.
+         */
+        bool IsTestMode() const;
+
+        /**
+         * @brief Gets whether DriverStation has E-Stopped the robot.
+         */
+        bool IsEStopped() const;
+
+        /**
+         * @brief Gets whether DriverStation reports attached (or DS heartbeats/joysticks are active).
+         */
+        bool IsDriverStationAttached() const;
+
+        /**
+         * @brief Returns true if an explicit DriverStation state packet (enabled/auto/test/estop/ds) has been received.
+         */
+        bool HasReceivedDriverStationState() const;
+
+        /**
+         * @brief Returns true if Joystick packets with active axes/buttons/povs have been received.
+         */
+        bool HasJoystickActivity() const;
+
+        /**
+         * @brief Returns true if non-zero motor commands or motor current telemetry have been observed.
+         */
+        bool HasMotorActivity() const;
+
+        /**
          * @brief Retrieves live network statistics.
          * @return BridgeStatistics struct.
          */
         BridgeStatistics GetStatistics() const;
+
+        /**
+         * @brief Retrieves a complete, thread-safe snapshot of bridge state and discovered motors for HUD display.
+         */
+        BridgeDiagnosticsSnapshot GetDiagnosticsSnapshot() const;
 
         /**
          * @brief Exports all discovered SimDevice JSON tree descriptors to file.
@@ -183,13 +265,36 @@ namespace FRCBananaSim::Bridge
          */
         static bool DecodeFrame(std::vector<uint8_t>& inOutBuffer, std::string& outPayload, uint8_t& outOpcode);
 
+        /**
+         * @brief Decodes RFC 6455 frame with FIN bit and protocol-error reporting for fragmentation support.
+         */
+        static bool DecodeFrameEx(std::vector<uint8_t>& inOutBuffer, std::string& outPayload,
+            uint8_t& outOpcode, bool& outFin, bool& outProtocolError);
+
     private:
+        struct DeviceRegistry;
+
+        void ResetSessionState();
+
         BridgeConfig config;
         std::atomic<bool> isRunning = false;
         std::atomic<bool> isConnected = false;
 
+        std::atomic<bool> dsStateReceived = false;
+        std::atomic<bool> dsAttached = false;
         std::atomic<bool> dsEnabled = false;
         std::atomic<bool> dsAutonomous = false;
+        std::atomic<bool> dsTest = false;
+        std::atomic<bool> dsEstop = false;
+        std::atomic<bool> dsFmsAttached = false;
+        std::atomic<bool> dsUpdatePending = false;
+        std::atomic<bool> joystickActive = false;
+        std::atomic<bool> motorActivityDetected = false;
+        std::atomic<bool> phoenix6Detected = false;
+        std::atomic<bool> legacySimDeviceDetected = false;
+        std::atomic<bool> dutyCycleEncoderDetected = false;
+
+        std::chrono::steady_clock::time_point startTime;
 
         mutable std::mutex inputsMutex;
         Control::SimInputs currentInputs;
@@ -200,10 +305,11 @@ namespace FRCBananaSim::Bridge
 
         mutable std::mutex statsMutex;
         BridgeStatistics stats;
+        double lastDsPacketTime = -1.0;
+        double lastMotorPacketTime = -1.0;
 
         mutable std::mutex devicesMutex;
-        std::unordered_set<std::string> discoveredDevices;
-        std::unordered_map<std::string, std::string> rawDeviceJson;
+        std::unique_ptr<DeviceRegistry> deviceRegistry;
 
         std::thread workerThread;
         uintptr_t listenSocket = ~0ULL; // INVALID_SOCKET

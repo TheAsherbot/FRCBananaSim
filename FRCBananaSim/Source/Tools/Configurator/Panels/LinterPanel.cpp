@@ -20,6 +20,41 @@ namespace FRCBananaSim::Tools::Configurator
             state.RunLinter();
         }
 
+        size_t orphanJointOverrides = 0;
+        if (state.isCadLoaded)
+        {
+            for (const auto& [jName, ov] : state.sidecar.jointOverrides)
+            {
+                (void)ov;
+                if (!state.manifest.FindJoint(jName))
+                {
+                    ++orphanJointOverrides;
+                }
+            }
+        }
+        if (orphanJointOverrides > 0)
+        {
+            ImGui::SameLine(0.0f, 10.0f);
+            std::string label = "Remove Orphan Joint Overrides (" + std::to_string(orphanJointOverrides) + ")";
+            if (ImGui::SmallButton(label.c_str()))
+            {
+                for (auto it = state.sidecar.jointOverrides.begin(); it != state.sidecar.jointOverrides.end();)
+                {
+                    if (!state.manifest.FindJoint(it->first))
+                    {
+                        it = state.sidecar.jointOverrides.erase(it);
+                    }
+                    else
+                    {
+                        ++it;
+                    }
+                }
+                ++state.sidecarVersion;
+                state.statusMessage = "Removed orphan joint overrides from sidecar configuration.";
+                state.RunLinter();
+            }
+        }
+
         ImGui::SameLine(0.0f, 15.0f);
         if (state.linterErrors.empty() && state.linterWarnings.empty())
         {

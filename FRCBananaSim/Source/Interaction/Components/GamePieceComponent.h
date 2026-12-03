@@ -52,7 +52,6 @@ namespace FRCBananaSim::Interaction::Components
 
         // Robot Binding (valid only while Intaking, Stored, or Engaged)
         Core::ECS::Core::Entity capturingRobot = Core::ECS::Core::invalidEntity;
-        Core::ECS::Core::Entity boundContactZone = Core::ECS::Core::invalidEntity;
 
         // Kinematics & Recoil
         glm::vec3 linearVelocity = { 0.0f, 0.0f, 0.0f };
@@ -67,5 +66,13 @@ namespace FRCBananaSim::Interaction::Components
         double currentNormalForceN = 0.0;      ///< Instantaneous Hunt-Crossley normal force (N)
         double currentTractionForceN = 0.0;    ///< Instantaneous tangential traction force (N)
         double cumulativeWorkJ = 0.0;          ///< Cumulative work / energy transferred to piece (J)
+
+        // Internal per-step state for native 200Hz curved-channel velocity continuity across Jolt step
+        bool hasAnalyticChannelState = false;
+        glm::vec3 analyticExpectedPos = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 analyticEndVel = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 analyticEndAngularVel = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 analyticPlaneAxis = { 0.0f, 0.0f, 1.0f };
+        bool hasSinglePlaneAxis = false;
     };
 }

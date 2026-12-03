@@ -6,6 +6,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <vector>
 
 namespace FRCBananaSim::Utils
@@ -59,6 +60,35 @@ namespace FRCBananaSim::Utils
         static void Box(const glm::vec3& center, const glm::vec3& halfExtents, const glm::vec3& color, bool depthTest = true);
 
         /**
+         * @brief Queues an oriented wireframe box (12 edges).
+         * @param center World-space center point.
+         * @param orientation 3D rotation quaternion.
+         * @param halfExtents Half-dimensions along X, Y, Z.
+         * @param color Wireframe RGB color.
+         * @param depthTest True if occluded by depth buffer; false for overlay rendering.
+         */
+        static void OrientedBox(const glm::vec3& center, const glm::quat& orientation, const glm::vec3& halfExtents, const glm::vec3& color, bool depthTest = true);
+
+        /**
+         * @brief Queues a wireframe arced ramp ribbon with inner, outer, and cross-rib segments.
+         * @param center World-space origin of the arc cylinder axis.
+         * @param orientation Orientation quaternion of the arc.
+         * @param radius Arc inner radius in meters.
+         * @param sweepAngleDeg Angular sweep span in degrees.
+         * @param startAngleDeg Starting angle in degrees.
+         * @param width Extrusion width along the cylinder axis.
+         * @param thickness Material thickness of the ramp plate.
+         * @param axis Local cylinder axis vector.
+         * @param color Wireframe RGB color.
+         * @param segments Number of subdivisions along the arc (default: 16).
+         * @param depthTest True if occluded by depth buffer.
+         */
+        static void ArcRamp(const glm::vec3& center, const glm::quat& orientation,
+                            float radius, float sweepAngleDeg, float startAngleDeg,
+                            float width, float thickness, const glm::vec3& axis,
+                            const glm::vec3& color, int segments = 16, bool depthTest = true);
+
+        /**
          * @brief Queues a wireframe sphere drawn as three orthogonal great-circle rings.
          * @param center World-space center point.
          * @param radius Sphere radius.
@@ -67,6 +97,18 @@ namespace FRCBananaSim::Utils
          * @param depthTest True if occluded by depth buffer; false for overlay rendering.
          */
         static void Sphere(const glm::vec3& center, float radius, const glm::vec3& color, int segments = 16, bool depthTest = true);
+
+        /**
+         * @brief Queues an oriented wireframe cylinder drawn as a series of circular rings and vertical lines.
+         * @param center World-space center point.
+         * @param orientation 3D rotation quaternion.
+         * @param radius Cylinder radius.
+         * @param halfHeight Half-height along local Y axis.
+         * @param color Wireframe RGB color.
+         * @param segments Vertex resolution per circle ring (default: 16).
+         * @param depthTest True if occluded by depth buffer; false for overlay rendering.
+         */
+        static void Cylinder(const glm::vec3& center, const glm::quat& orientation, float radius, float halfHeight, const glm::vec3& color, int segments = 16, bool depthTest = true);
 
         /**
          * @brief Queues a wireframe cylinder drawn as a series of circular rings and vertical lines.
@@ -78,6 +120,16 @@ namespace FRCBananaSim::Utils
          * @param depthTest True if occluded by depth buffer; false for overlay rendering.
          */
         static void Cylinder(const glm::vec3& center, float radius, float halfHeight, const glm::vec3& color, int segments = 16, bool depthTest = true);
+
+        /**
+         * @brief Queues a wireframe convex hull from an array of local vertex points.
+         * @param center World-space origin.
+         * @param orientation Orientation quaternion.
+         * @param points Local-space vertices forming the convex hull.
+         * @param color Wireframe RGB color.
+         * @param depthTest True if occluded by depth buffer; false for overlay rendering.
+         */
+        static void ConvexHull(const glm::vec3& center, const glm::quat& orientation, const std::vector<glm::vec3>& points, const glm::vec3& color, bool depthTest = true);
 
         /**
          * @brief Drains and clears all queued debug lines for GPU submission.

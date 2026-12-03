@@ -17,6 +17,11 @@ namespace FRCBananaSim::Tools::Configurator
 {
     void BumperPanel::Render(ConfiguratorState& state)
     {
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows) || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+        {
+            state.SetHoveredBumper(true);
+        }
+
         ImGui::PushTextWrapPos(0.0f);
 
         ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "FRC BUMPER CONFIGURATION & VIRTUAL COLLIDERS");
@@ -172,20 +177,21 @@ namespace FRCBananaSim::Tools::Configurator
         ImGui::Spacing();
         ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Bumper Geometry & Perimeter Shape (+X=Right, +Y=Up, +Z=Front):");
 
-        const char* kShapes[] = { "box", "perimeter", "u_shape" };
+        const char* kShapes[] = { "box", "perimeter", "u_shape", "u_shape_back" };
         const char* kShapeLabels[] = {
             "Solid Box (Enclosed Cuboid)",
             "4-Sided Hollow Perimeter",
-            "U-Shape / Front Cutout (Ground Intake)"
+            "U-Shape / Front Cutout (Ground Intake)",
+            "U-Shape / Rear Cutout (Back Intake)"
         };
         int currentShapeIdx = 0;
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
         {
             if (state.sidecar.bumpers.shape == kShapes[i]) { currentShapeIdx = i; break; }
         }
 
         ImGui::SetNextItemWidth(280.0f);
-        if (ImGui::Combo("Perimeter Shape##BumperShape", &currentShapeIdx, kShapeLabels, 3))
+        if (ImGui::Combo("Perimeter Shape##BumperShape", &currentShapeIdx, kShapeLabels, 4))
         {
             state.sidecar.bumpers.shape = kShapes[currentShapeIdx];
             state.sidecarVersion++;
@@ -235,10 +241,14 @@ namespace FRCBananaSim::Tools::Configurator
             ImGui::TextDisabled("(%.2f in - std 3.25\")", thick * 39.3701f);
         }
 
-        if (state.sidecar.bumpers.shape == "u_shape")
+        if (state.sidecar.bumpers.shape == "u_shape" || state.sidecar.bumpers.shape == "u_shape_front" ||
+            state.sidecar.bumpers.shape == "u_shape_rear" || state.sidecar.bumpers.shape == "u_shape_back")
         {
             float cutoutW = static_cast<float>(state.sidecar.bumpers.cutoutWidthM);
-            if (SliderWithDirectInput("Front Cutout Width (X / Left-Right) (m)##BumperCutout", &cutoutW, 0.05f, 1.20f, "%.3f m", 110.0f))
+            const char* label = (state.sidecar.bumpers.shape == "u_shape_rear" || state.sidecar.bumpers.shape == "u_shape_back")
+                ? "Rear Cutout Width (X / Left-Right) (m)##BumperCutout"
+                : "Front Cutout Width (X / Left-Right) (m)##BumperCutout";
+            if (SliderWithDirectInput(label, &cutoutW, 0.05f, 1.20f, "%.3f m", 110.0f))
             {
                 state.sidecar.bumpers.cutoutWidthM = cutoutW;
                 state.sidecarVersion++;

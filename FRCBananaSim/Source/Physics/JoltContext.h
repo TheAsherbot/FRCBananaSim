@@ -20,6 +20,7 @@ namespace FRCBananaSim::Physics
     class BPLayerInterfaceImpl;
     class ObjectVsBroadPhaseLayerFilterImpl;
     class ObjectLayerPairFilterImpl;
+    class ContactListenerImpl;
 
     /**
      * @class JoltContext
@@ -72,6 +73,8 @@ namespace FRCBananaSim::Physics
          */
         JPH::PhysicsSystem& GetPhysicsSystem();
         const JPH::PhysicsSystem& GetPhysicsSystem() const;
+        JPH::PhysicsSystem* GetPhysicsSystemPtr() { return physicsSystem.get(); }
+        const JPH::PhysicsSystem* GetPhysicsSystemPtr() const { return physicsSystem.get(); }
 
         /**
          * @brief Accesses the body interface for creating and manipulating bodies.
@@ -86,6 +89,13 @@ namespace FRCBananaSim::Physics
          */
         bool IsInitialized() const;
 
+        /**
+         * @brief Controls whether GamePiece contacts against ArcRamp subshapes are suppressed in Jolt
+         *        so the engine's exact analytical curved-arc solver owns those contacts without faceted box bumps.
+         */
+        void SetAnalyticArcRampsEnabled(bool enabled);
+        bool IsAnalyticArcRampsEnabled() const;
+
     private:
         bool isInitialized;
         std::unique_ptr<JPH::TempAllocator> tempAllocator;
@@ -93,6 +103,7 @@ namespace FRCBananaSim::Physics
         std::unique_ptr<BPLayerInterfaceImpl> broadPhaseLayerInterface;
         std::unique_ptr<ObjectVsBroadPhaseLayerFilterImpl> objectVsBroadPhaseLayerFilter;
         std::unique_ptr<ObjectLayerPairFilterImpl> objectLayerPairFilter;
+        std::unique_ptr<ContactListenerImpl> contactListener;
         std::unique_ptr<JPH::PhysicsSystem> physicsSystem;
     };
 }

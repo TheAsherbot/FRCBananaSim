@@ -16,6 +16,7 @@ namespace FRCBananaSim::Control
     constexpr size_t MAX_CANCODER_SLOTS = 12;
     constexpr size_t MAX_ANALOG_INPUTS = 8;  ///< Standard RoboRIO Analog In channels [0..7] (0.0V to 5.0V)
     constexpr size_t MAX_PWM_CHANNELS = 16;  ///< Standard RoboRIO (10) and FTC Control Hub (6..16) PWM channels
+    constexpr size_t MAX_DUTY_CYCLE_ENCODERS = 8; ///< RoboRIO DIO DutyCycleEncoder channels [0..7]
 
     /**
      * @enum MotorControlMode
@@ -127,9 +128,10 @@ namespace FRCBananaSim::Control
         std::array<bool, MAX_MOTOR_SLOTS> forwardLimitTriggered = { false }; ///< Forward hardware limit switch state.
         std::array<bool, MAX_MOTOR_SLOTS> reverseLimitTriggered = { false }; ///< Reverse hardware limit switch state.
 
-        // Standalone Absolute/Relative Encoders (CANcoders)
+        // Standalone Absolute/Relative Encoders (CANcoders & DutyCycleEncoders)
         std::array<double, MAX_CANCODER_SLOTS> cancoderPositionsRot = { 0.0 };  ///< CANcoder raw position (rotations).
         std::array<double, MAX_CANCODER_SLOTS> cancoderVelocitiesRps = { 0.0 }; ///< CANcoder velocity (RPS).
+        std::array<double, MAX_DUTY_CYCLE_ENCODERS> dutyCyclePositionsRot = { 0.0 }; ///< DutyCycleEncoder positions (rotations).
 
         // PWM / Servo Feedback per PWM Channel [0..15]
         std::array<PwmFeedback, MAX_PWM_CHANNELS> pwmFeedbacks = {};

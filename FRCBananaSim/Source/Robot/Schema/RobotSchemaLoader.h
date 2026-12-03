@@ -121,6 +121,8 @@ namespace FRCBananaSim::Robot::Schema
         static glm::vec3 ConvertRobotFrameToNWU(const glm::vec3& vRobot);
         static glm::dquat ConvertNWUQuatToRobotFrame(const glm::dquat& qNWU);
         static glm::quat ConvertNWUQuatToRobotFrame(const glm::quat& qNWU);
+        static glm::dquat ConvertRobotFrameQuatToNWU(const glm::dquat& qRobot);
+        static glm::quat ConvertRobotFrameQuatToNWU(const glm::quat& qRobot);
         static glm::dmat3 ConvertRobotFrameInertiaToNWU(const glm::dmat3& iRobot);
 
     private:

@@ -155,8 +155,11 @@ namespace FRCBananaSim::Tools::Configurator
         bool showCameraSettings{ false };
 
         ImVec2 ProjectToScreen(const glm::vec3& worldPos, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize);
-        void DrawWireframeBox(ImDrawList* drawList, const glm::vec3& center, const glm::vec3& halfExtents, const glm::quat& orientation, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color);
-        void DrawJointAxis(ImDrawList* drawList, const glm::vec3& origin, const glm::vec3& axis, float lowerLimit, float upperLimit, bool hasLimits, bool isRevolute, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize, bool isSelected);
+        void DrawWireframeBox(ImDrawList* drawList, const glm::vec3& center, const glm::vec3& halfExtents, const glm::quat& orientation, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color, float lineThickness = 1.5f);
+        void DrawWireframeCylinder(ImDrawList* drawList, const glm::vec3& center, float radius, float halfHeight, const glm::vec3& inAxis, const glm::quat& orientation, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color, int segments = 16, float lineThickness = 1.5f);
+        void DrawWireframeSphere(ImDrawList* drawList, const glm::vec3& center, float radius, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color, int segments = 16, float lineThickness = 1.5f);
+        void DrawWireframeArcRamp(ImDrawList* drawList, const glm::vec3& center, float radius, float sweepAngleDeg, float startAngleDeg, float width, float thickness, const glm::vec3& axis, const glm::quat& orientation, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color, float lineThickness = 1.5f);
+        void DrawJointAxis(ImDrawList* drawList, const glm::vec3& origin, const glm::vec3& axis, float lowerLimit, float upperLimit, bool hasLimits, bool isRevolute, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize, bool isSelected, bool isHovered = false);
     };
 }
 

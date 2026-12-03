@@ -6,6 +6,7 @@
  */
 
 #include "Tools/Configurator/Panels/CADViewportPanel.h"
+#include "Tools/Configurator/Panels/ConfiguratorWidgets.h"
 #include "Tools/Configurator/ConfiguratorState.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 #include <algorithm>
 #include <cmath>
 
@@ -270,7 +272,7 @@ namespace FRCBananaSim::Tools::Configurator
 
     void CADViewportPanel::DrawWireframeBox(ImDrawList* drawList, const glm::vec3& center,
         const glm::vec3& halfExtents, const glm::quat& orientation, const glm::mat4& viewProj,
-        const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color)
+        const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color, float lineThickness)
     {
         const glm::vec3 localCorners[8] = {
             glm::vec3(-halfExtents.x, -halfExtents.y, -halfExtents.z),
@@ -293,7 +295,7 @@ namespace FRCBananaSim::Tools::Configurator
         auto drawEdge = [&](int i, int j) {
             if (pts[i].x > -5000.0f && pts[j].x > -5000.0f)
             {
-                drawList->AddLine(pts[i], pts[j], color, 1.5f);
+                drawList->AddLine(pts[i], pts[j], color, lineThickness);
             }
         };
 
@@ -305,13 +307,202 @@ namespace FRCBananaSim::Tools::Configurator
         drawEdge(0, 4); drawEdge(1, 5); drawEdge(2, 6); drawEdge(3, 7);
     }
 
+    void CADViewportPanel::DrawWireframeCylinder(ImDrawList* drawList, const glm::vec3& center,
+        float radius, float halfHeight, const glm::vec3& inAxis, const glm::quat& orientation,
+        const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize,
+        ImU32 color, int segments, float lineThickness)
+    {
+        if (radius <= 1e-4f || halfHeight <= 1e-4f) return;
+
+        int N = std::max(8, std::min(32, segments));
+        glm::vec3 axis = glm::length(inAxis) > 1e-5f ? glm::normalize(inAxis) : glm::vec3(1.0f, 0.0f, 0.0f);
+        glm::vec3 ref = (std::abs(axis.y) < 0.9f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
+        glm::vec3 u = glm::normalize(glm::cross(axis, ref));
+        glm::vec3 v = glm::cross(axis, u);
+
+        float step = (2.0f * 3.14159265358979323846f) / static_cast<float>(N);
+        std::vector<ImVec2> topPts(N);
+        std::vector<ImVec2> botPts(N);
+
+        for (int i = 0; i < N; ++i)
+        {
+            float theta = static_cast<float>(i) * step;
+            glm::vec3 radial = radius * (std::cos(theta) * u + std::sin(theta) * v);
+            glm::vec3 pTopWorld = center + orientation * (axis * halfHeight + radial);
+            glm::vec3 pBotWorld = center + orientation * (-axis * halfHeight + radial);
+
+            topPts[i] = ProjectToScreen(pTopWorld, viewProj, viewOrigin, viewSize);
+            botPts[i] = ProjectToScreen(pBotWorld, viewProj, viewOrigin, viewSize);
+        }
+
+        auto drawScreenLine = [&](const ImVec2& p0, const ImVec2& p1) {
+            if (p0.x > -5000.0f && p1.x > -5000.0f)
+            {
+                drawList->AddLine(p0, p1, color, lineThickness);
+            }
+        };
+
+        for (int i = 0; i < N; ++i)
+        {
+            int next = (i + 1) % N;
+            drawScreenLine(topPts[i], topPts[next]);
+            drawScreenLine(botPts[i], botPts[next]);
+            if (i % (N / 4) == 0)
+            {
+                drawScreenLine(topPts[i], botPts[i]);
+            }
+        }
+    }
+
+    void CADViewportPanel::DrawWireframeSphere(ImDrawList* drawList, const glm::vec3& center,
+        float radius, const glm::mat4& viewProj, const ImVec2& viewOrigin, const ImVec2& viewSize,
+        ImU32 color, int segments, float lineThickness)
+    {
+        if (radius <= 1e-4f) return;
+
+        int N = std::max(8, std::min(32, segments));
+        float step = (2.0f * 3.14159265358979323846f) / static_cast<float>(N);
+
+        auto drawCircle = [&](const glm::vec3& u, const glm::vec3& v) {
+            ImVec2 prev;
+            bool hasPrev = false;
+            for (int i = 0; i <= N; ++i)
+            {
+                float theta = static_cast<float>(i) * step;
+                glm::vec3 worldPt = center + radius * (std::cos(theta) * u + std::sin(theta) * v);
+                ImVec2 scr = ProjectToScreen(worldPt, viewProj, viewOrigin, viewSize);
+                if (scr.x > -5000.0f)
+                {
+                    if (hasPrev)
+                    {
+                        drawList->AddLine(prev, scr, color, lineThickness);
+                    }
+                    prev = scr;
+                    hasPrev = true;
+                }
+                else
+                {
+                    hasPrev = false;
+                }
+            }
+        };
+
+        drawCircle(glm::vec3(1, 0, 0), glm::vec3(0, 1, 0)); // XY
+        drawCircle(glm::vec3(1, 0, 0), glm::vec3(0, 0, 1)); // XZ
+        drawCircle(glm::vec3(0, 1, 0), glm::vec3(0, 0, 1)); // YZ
+    }
+
+    void CADViewportPanel::DrawWireframeArcRamp(ImDrawList* drawList, const glm::vec3& center,
+        float radius, float sweepAngleDeg, float startAngleDeg, float width, float thickness,
+        const glm::vec3& inAxis, const glm::quat& orientation, const glm::mat4& viewProj,
+        const ImVec2& viewOrigin, const ImVec2& viewSize, ImU32 color, float lineThickness)
+    {
+        if (radius <= 1e-4f || sweepAngleDeg <= 1e-4f || width <= 1e-4f) return;
+
+        int N = 12;
+        float sweepRad = glm::radians(sweepAngleDeg);
+        float startRad = glm::radians(startAngleDeg);
+        float stepRad = sweepRad / static_cast<float>(N);
+
+        glm::vec3 axis = glm::length(inAxis) > 1e-5f ? glm::normalize(inAxis) : glm::vec3(1.0f, 0.0f, 0.0f);
+        glm::vec3 ref = (std::abs(axis.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+        glm::vec3 u = glm::normalize(ref - glm::dot(ref, axis) * axis);
+        glm::vec3 v = glm::cross(axis, u);
+
+        float rInner = radius;
+        float rOuter = radius + thickness;
+        float halfW = width * 0.5f;
+
+        auto getScreenPt = [&](float r, float theta, float wSign) -> ImVec2
+        {
+            glm::vec3 r_dir = std::cos(theta) * u + std::sin(theta) * v;
+            glm::vec3 worldPt = center + orientation * (r * r_dir + (wSign * halfW) * axis);
+            return ProjectToScreen(worldPt, viewProj, viewOrigin, viewSize);
+        };
+
+        auto drawScreenLine = [&](const ImVec2& p0, const ImVec2& p1) {
+            if (p0.x > -5000.0f && p1.x > -5000.0f)
+            {
+                drawList->AddLine(p0, p1, color, lineThickness);
+            }
+        };
+
+        for (int i = 0; i < N; ++i)
+        {
+            float th0 = startRad + static_cast<float>(i) * stepRad;
+            float th1 = startRad + static_cast<float>(i + 1) * stepRad;
+
+            ImVec2 inL0 = getScreenPt(rInner, th0, -1.0f);
+            ImVec2 inL1 = getScreenPt(rInner, th1, -1.0f);
+            ImVec2 inR0 = getScreenPt(rInner, th0,  1.0f);
+            ImVec2 inR1 = getScreenPt(rInner, th1,  1.0f);
+
+            ImVec2 outL0 = getScreenPt(rOuter, th0, -1.0f);
+            ImVec2 outL1 = getScreenPt(rOuter, th1, -1.0f);
+            ImVec2 outR0 = getScreenPt(rOuter, th0,  1.0f);
+            ImVec2 outR1 = getScreenPt(rOuter, th1,  1.0f);
+
+            drawScreenLine(inL0, inL1);
+            drawScreenLine(inR0, inR1);
+            drawScreenLine(outL0, outL1);
+            drawScreenLine(outR0, outR1);
+
+            if (i == 0 || i == N - 1 || (i % 3 == 0))
+            {
+                drawScreenLine(inL0, inR0);
+                drawScreenLine(outL0, outR0);
+                drawScreenLine(inL0, outL0);
+                drawScreenLine(inR0, outR0);
+            }
+        }
+        float thEnd = startRad + sweepRad;
+        ImVec2 inLend = getScreenPt(rInner, thEnd, -1.0f);
+        ImVec2 inRend = getScreenPt(rInner, thEnd,  1.0f);
+        ImVec2 outLend = getScreenPt(rOuter, thEnd, -1.0f);
+        ImVec2 outRend = getScreenPt(rOuter, thEnd,  1.0f);
+        drawScreenLine(inLend, inRend);
+        drawScreenLine(outLend, outRend);
+        drawScreenLine(inLend, outLend);
+        drawScreenLine(inRend, outRend);
+    }
+
     void CADViewportPanel::DrawJointAxis(ImDrawList* drawList, const glm::vec3& origin,
         const glm::vec3& axis, float lowerLimit, float upperLimit, bool hasLimits,
         bool isRevolute, const glm::mat4& viewProj, const ImVec2& viewOrigin,
-        const ImVec2& viewSize, bool isSelected)
+        const ImVec2& viewSize, bool isSelected, bool isHovered)
     {
-        ImU32 axisColor = isSelected ? IM_COL32(255, 215, 0, 255) : IM_COL32(0, 255, 128, 200);
-        float lineThick = isSelected ? 3.0f : 2.0f;
+        ImU32 axisColor;
+        float lineThick = 1.8f;
+        if (isSelected)
+        {
+            axisColor = IM_COL32(0, 190, 255, 255); // Electric Blue strictly for Selected
+            lineThick = 3.2f;
+        }
+        else if (isHovered)
+        {
+            axisColor = IM_COL32(255, 235, 40, 255); // Electric Yellow for Hover / Arrow Navigation
+            lineThick = 3.0f;
+        }
+        else
+        {
+            axisColor = IM_COL32(0, 220, 120, 180); // Muted Green for unselected joint
+            lineThick = 1.8f;
+        }
+
+        // Outer glow halo if selected or hovered
+        if (isSelected || isHovered)
+        {
+            ImU32 glowCol = isSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95);
+            glm::vec3 normAxis = (glm::length(axis) > 1e-6f) ? glm::normalize(axis) : glm::vec3(0.0f, 1.0f, 0.0f);
+            glm::vec3 axisEnd = origin + normAxis * 0.25f;
+            ImVec2 p0 = ProjectToScreen(origin, viewProj, viewOrigin, viewSize);
+            ImVec2 p1 = ProjectToScreen(axisEnd, viewProj, viewOrigin, viewSize);
+            if (p0.x > -5000.0f && p1.x > -5000.0f)
+            {
+                drawList->AddLine(p0, p1, glowCol, 5.5f);
+                drawList->AddCircleFilled(p0, 6.0f, glowCol);
+            }
+        }
 
         // Draw axis stem
         glm::vec3 normAxis = (glm::length(axis) > 1e-6f) ? glm::normalize(axis) : glm::vec3(0.0f, 1.0f, 0.0f);
@@ -326,8 +517,9 @@ namespace FRCBananaSim::Tools::Configurator
         }
 
         // Draw range of motion arc for revolute joint
-        if (isRevolute && hasLimits && isSelected && p0.x > -5000.0f)
+        if (isRevolute && hasLimits && (isSelected || isHovered) && p0.x > -5000.0f)
         {
+            ImU32 arcColor = isSelected ? IM_COL32(0, 190, 255, 180) : IM_COL32(255, 235, 40, 180);
             // Build reference perpendicular vector to axis
             glm::vec3 ref(0.0f, 1.0f, 0.0f);
             if (std::abs(glm::dot(ref, normAxis)) > 0.9f)
@@ -353,7 +545,7 @@ namespace FRCBananaSim::Tools::Configurator
                 {
                     if (hasPrev)
                     {
-                        drawList->AddLine(prevPt, scr, IM_COL32(255, 215, 0, 180), 2.0f);
+                        drawList->AddLine(prevPt, scr, arcColor, 2.2f);
                     }
                     prevPt = scr;
                     hasPrev = true;
@@ -474,18 +666,24 @@ namespace FRCBananaSim::Tools::Configurator
     void CADViewportPanel::Render(ConfiguratorState& state)
     {
         ImGui::TextDisabled("3D CAD PREVIEW VIEWPORT");
-        ImGui::SameLine();
+
+        float resetViewW = ImGui::CalcTextSize("Reset View").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
+        AutoWrapSameLine(resetViewW);
         if (ImGui::SmallButton("Reset View"))
         {
             ResetCamera();
         }
-        ImGui::SameLine();
+
+        float camSettingsW = ImGui::CalcTextSize("Camera Settings").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
+        AutoWrapSameLine(camSettingsW);
         if (ImGui::SmallButton("Camera Settings"))
         {
             showCameraSettings = !showCameraSettings;
         }
-        ImGui::SameLine();
+
         const char* projBtnLabel = cameraConfig.isOrthographic ? "[Projection: Ortho (O)]" : "[Projection: Perspective (P)]";
+        float projBtnW = ImGui::CalcTextSize(projBtnLabel).x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
+        AutoWrapSameLine(projBtnW);
         if (ImGui::SmallButton(projBtnLabel))
         {
             ToggleOrthographic();
@@ -494,8 +692,11 @@ namespace FRCBananaSim::Tools::Configurator
         {
             ImGui::SetTooltip("Toggle between Perspective and Orthographic projection (Hotkey: O/P)");
         }
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.6f, 0.7f, 0.85f, 1.0f), "|  Axes: +X Right (Red) | +Y Up (Green) | +Z Front (Blue)");
+
+        const char* axesLabel = "Axes: +X Right (Red) | +Y Up (Green) | +Z Front (Blue)";
+        float axesW = ImGui::CalcTextSize(axesLabel).x + 16.0f;
+        AutoWrapSameLine(axesW);
+        ImGui::TextColored(ImVec4(0.6f, 0.7f, 0.85f, 1.0f), "%s", axesLabel);
 
         // Camera Settings Popover / Window
         if (showCameraSettings)
@@ -889,8 +1090,14 @@ namespace FRCBananaSim::Tools::Configurator
                     auto pIt = linkPosesNWU.find(mech.parentLink);
                     if (pIt != linkPosesNWU.end() && linkPosesNWU.find(mech.visualLink) == linkPosesNWU.end())
                     {
+                        glm::dvec3 jointOrigin(0.0);
+                        if (!mech.targetJoint.empty())
+                        {
+                            const auto* j = state.manifest.FindJoint(mech.targetJoint);
+                            if (j) jointOrigin = j->originM;
+                        }
                         linkPosesNWU[mech.visualLink] = {
-                            pIt->second.pos + (pIt->second.rot * mech.mountOffsetM),
+                            pIt->second.pos + (pIt->second.rot * (jointOrigin + mech.mountOffsetM)),
                             pIt->second.rot
                         };
                     }
@@ -905,28 +1112,436 @@ namespace FRCBananaSim::Tools::Configurator
                 }
             }
 
+            // Check for viewport mouse click picking on colliders
+            if (isHovered && !isOverGizmo && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+            {
+                ImVec2 dragDelta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+                if (std::hypot(dragDelta.x, dragDelta.y) < 4.0f)
+                {
+                    float ndcX = ((io.MousePos.x - viewOrigin.x) / viewSize.x) * 2.0f - 1.0f;
+                    float ndcY = 1.0f - ((io.MousePos.y - viewOrigin.y) / viewSize.y) * 2.0f;
+
+                    glm::mat4 invVP = glm::inverse(viewProj);
+                    glm::vec4 pNear = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
+                    glm::vec4 pFar = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+                    if (std::abs(pNear.w) > 1e-6f && std::abs(pFar.w) > 1e-6f)
+                    {
+                        glm::vec3 rayOrig = glm::vec3(pNear / pNear.w);
+                        glm::vec3 rayDir = glm::normalize(glm::vec3(pFar / pFar.w) - rayOrig);
+
+                        float closestHitT = 1e30f;
+                        std::string hitLink;
+                        std::string hitCollider;
+
+                        auto testRayAABB = [](const glm::vec3& rOrig, const glm::vec3& rDir, const glm::vec3& halfExt, float& tHit) -> bool
+                        {
+                            float tMin = 0.0f;
+                            float tMax = 1e30f;
+                            for (int ax = 0; ax < 3; ++ax)
+                            {
+                                float minB = -halfExt[ax];
+                                float maxB =  halfExt[ax];
+                                if (std::abs(rDir[ax]) < 1e-8f)
+                                {
+                                    if (rOrig[ax] < minB || rOrig[ax] > maxB) return false;
+                                }
+                                else
+                                {
+                                    float invD = 1.0f / rDir[ax];
+                                    float t1 = (minB - rOrig[ax]) * invD;
+                                    float t2 = (maxB - rOrig[ax]) * invD;
+                                    if (t1 > t2) std::swap(t1, t2);
+                                    tMin = std::max(tMin, t1);
+                                    tMax = std::min(tMax, t2);
+                                    if (tMin > tMax) return false;
+                                }
+                            }
+                            tHit = tMin;
+                            return true;
+                        };
+
+                        // 1. Test CAD colliders
+                        for (const auto& l : state.manifest.links)
+                        {
+                            auto pIt = linkPosesNWU.find(l.name);
+                            if (pIt == linkPosesNWU.end()) continue;
+                            const auto& lp = pIt->second;
+
+                            for (const auto& rawCol : l.colliders)
+                            {
+                                if (state.sidecar.manifestOverrides.IsColliderRemoved(l.name, rawCol.name))
+                                {
+                                    continue;
+                                }
+
+                                const auto* modCol = state.sidecar.manifestOverrides.FindModifiedCollider(l.name, rawCol.name);
+                                const auto& col = modCol ? *modCol : rawCol;
+
+                                glm::dvec3 colCenterNWU = lp.pos + (lp.rot * col.originM);
+                                glm::dquat colRotNWU = lp.rot * col.rotationQuat;
+                                glm::vec3 worldColCenter = RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(colCenterNWU));
+                                glm::quat worldColRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(colRotNWU));
+
+                                glm::vec3 localRayOrig = glm::inverse(worldColRot) * (rayOrig - worldColCenter);
+                                glm::vec3 localRayDir = glm::inverse(worldColRot) * rayDir;
+
+                                glm::vec3 halfExt(0.05f);
+                                if (col.type == "cylinder" || col.type == "capsule")
+                                {
+                                    float r = static_cast<float>(col.dimensionsM.x);
+                                    float h = static_cast<float>(col.dimensionsM.y * 0.5);
+                                    halfExt = glm::vec3(r, h, r);
+                                }
+                                else if (col.type == "sphere")
+                                {
+                                    float r = static_cast<float>(col.dimensionsM.x);
+                                    halfExt = glm::vec3(r);
+                                }
+                                else if (col.type == "arc_ramp")
+                                {
+                                    float r = static_cast<float>(col.radiusM + col.thicknessM);
+                                    float w = static_cast<float>(col.widthM * 0.5);
+                                    halfExt = glm::vec3(r, r, w);
+                                }
+                                else
+                                {
+                                    halfExt = glm::abs(RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM))) * 0.5f;
+                                }
+                                halfExt = glm::max(halfExt, glm::vec3(0.02f));
+
+                                float tHit = 0.0f;
+                                if (testRayAABB(localRayOrig, localRayDir, halfExt, tHit))
+                                {
+                                    if (tHit < closestHitT)
+                                    {
+                                        closestHitT = tHit;
+                                        hitLink = l.name;
+                                        hitCollider = col.name;
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. Test Custom colliders
+                        for (const auto& co : state.sidecar.collisionOverrides)
+                        {
+                            if (co.mode == "none") continue;
+                            auto pIt = linkPosesNWU.find(co.link);
+                            if (pIt == linkPosesNWU.end()) continue;
+                            const auto& lp = pIt->second;
+
+                            for (const auto& col : co.extra)
+                            {
+                                glm::dvec3 colCenterNWU = lp.pos + (lp.rot * col.originM);
+                                glm::dquat colRotNWU = lp.rot * col.rotationQuat;
+                                glm::vec3 worldColCenter = RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(colCenterNWU));
+                                glm::quat worldColRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(colRotNWU));
+
+                                glm::vec3 localRayOrig = glm::inverse(worldColRot) * (rayOrig - worldColCenter);
+                                glm::vec3 localRayDir = glm::inverse(worldColRot) * rayDir;
+
+                                glm::vec3 halfExt(0.05f);
+                                if (col.type == "cylinder" || col.type == "capsule")
+                                {
+                                    float r = static_cast<float>(col.dimensionsM.x);
+                                    float h = static_cast<float>(col.dimensionsM.y * 0.5);
+                                    halfExt = glm::vec3(r, h, r);
+                                }
+                                else if (col.type == "sphere")
+                                {
+                                    float r = static_cast<float>(col.dimensionsM.x);
+                                    halfExt = glm::vec3(r);
+                                }
+                                else if (col.type == "arc_ramp")
+                                {
+                                    float r = static_cast<float>(col.radiusM + col.thicknessM);
+                                    float w = static_cast<float>(col.widthM * 0.5);
+                                    halfExt = glm::vec3(r, r, w);
+                                }
+                                else
+                                {
+                                    halfExt = glm::abs(RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM))) * 0.5f;
+                                }
+                                halfExt = glm::max(halfExt, glm::vec3(0.02f));
+
+                                float tHit = 0.0f;
+                                if (testRayAABB(localRayOrig, localRayDir, halfExt, tHit))
+                                {
+                                    if (tHit < closestHitT)
+                                    {
+                                        closestHitT = tHit;
+                                        hitLink = co.link;
+                                        hitCollider = col.name;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!hitCollider.empty())
+                        {
+                            state.selectedLink = hitLink;
+                            state.selectedCollider = hitCollider;
+                            state.selectedJoint.clear();
+                            state.activeInspectorTab = ConfiguratorState::ActiveInspectorTab::CADSelection;
+                        }
+                    }
+                }
+            }
+
+            bool isCadTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::CADSelection);
+
             // Render CAD Link Colliders (+X=Right, +Y=Up, +Z=Front)
             for (const auto& link : state.manifest.links)
             {
-                bool isSelected = (state.selectedLink == link.name);
-                ImU32 colColor = isSelected ? IM_COL32(255, 215, 0, 255) : IM_COL32(80, 180, 220, 180);
+                // Check if this link has collisionOverrides mode == "none" or "manual"
+                bool skipCadColliders = false;
+                for (const auto& co : state.sidecar.collisionOverrides)
+                {
+                    if (co.link == link.name && (co.mode == "none" || co.mode == "manual"))
+                    {
+                        skipCadColliders = true;
+                        break;
+                    }
+                }
+                if (skipCadColliders) continue;
+
+                bool isLinkSelected = isCadTabActive && (state.selectedLink == link.name);
+                bool isLinkHovered = (state.hoveredLink == link.name);
                 const auto& lPose = linkPosesNWU[link.name];
 
-                for (const auto& col : link.colliders)
+                for (const auto& rawCol : link.colliders)
                 {
+                    if (state.sidecar.manifestOverrides.IsColliderRemoved(link.name, rawCol.name))
+                    {
+                        continue;
+                    }
+
+                    const auto* modCol = state.sidecar.manifestOverrides.FindModifiedCollider(link.name, rawCol.name);
+                    const auto& col = modCol ? *modCol : rawCol;
+
+                    bool isColSelected = isCadTabActive && (!state.selectedCollider.empty() && col.name == state.selectedCollider);
+                    bool isColHovered = isCadTabActive && (!state.hoveredCollider.empty() && (col.name == state.hoveredCollider || rawCol.name == state.hoveredCollider));
+
+                    ImU32 colColor;
+                    float thickness = 1.5f;
+
+                    if (isColSelected)
+                    {
+                        colColor = IM_COL32(0, 190, 255, 255); // Electric Blue for selected collider
+                        thickness = 3.0f;
+                    }
+                    else if (isColHovered)
+                    {
+                        colColor = IM_COL32(255, 235, 40, 255); // Electric Yellow for hovered collider
+                        thickness = 2.8f;
+                    }
+                    else
+                    {
+                        if (isCadTabActive)
+                        {
+                            colColor = IM_COL32(110, 115, 128, 90); // Muted neutral slate (NOT blue!)
+                            thickness = 1.0f;
+                        }
+                        else
+                        {
+                            colColor = IM_COL32(75, 80, 90, 45); // Faint neutral ghost wireframe when on other tabs
+                            thickness = 0.9f;
+                        }
+                    }
+
                     glm::dvec3 colCenterNWU = lPose.pos + (lPose.rot * col.originM);
                     glm::dquat colRotNWU = lPose.rot * col.rotationQuat;
 
                     glm::vec3 worldColCenter = RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(colCenterNWU));
                     glm::quat worldColRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(colRotNWU));
-                    glm::vec3 dims = glm::abs(RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM)));
-                    glm::vec3 halfExtents = dims * 0.5f;
 
-                    if (halfExtents.x < 0.005f) halfExtents.x = 0.02f;
-                    if (halfExtents.y < 0.005f) halfExtents.y = 0.02f;
-                    if (halfExtents.z < 0.005f) halfExtents.z = 0.02f;
+                    bool isQuatIdentity = (std::abs(col.rotationQuat.w - 1.0) < 1e-4 &&
+                                           std::abs(col.rotationQuat.x) < 1e-4 &&
+                                           std::abs(col.rotationQuat.y) < 1e-4 &&
+                                           std::abs(col.rotationQuat.z) < 1e-4);
+                    glm::vec3 localAxisRob = (isQuatIdentity && glm::length(col.axis) > 1e-5) ?
+                        RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.axis)) :
+                        glm::vec3(1.0f, 0.0f, 0.0f);
 
-                    DrawWireframeBox(drawList, worldColCenter, halfExtents, worldColRot, viewProj, viewOrigin, viewSize, colColor);
+                    // Outer halo glow pass if this collider is selected or hovered
+                    if (isColSelected || isColHovered)
+                    {
+                        ImU32 glowColor = isColSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95);
+                        float glowThick = 5.5f;
+                        if (col.type == "arc_ramp" && (col.radiusM > 0.0 || col.dimensionsM.x > 0.0))
+                        {
+                            float r = static_cast<float>(col.radiusM > 0.0 ? col.radiusM : col.dimensionsM.x);
+                            float sw = static_cast<float>(col.sweepAngleDeg);
+                            float st = static_cast<float>(col.startAngleDeg);
+                            float w = static_cast<float>(col.widthM > 0.0 ? col.widthM : col.dimensionsM.y);
+                            float t = static_cast<float>(col.thicknessM > 0.0 ? col.thicknessM : 0.00635);
+                            DrawWireframeArcRamp(drawList, worldColCenter, r, sw, st, w, t, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, glowColor, glowThick);
+                        }
+                        else if (col.type == "cylinder" || col.type == "capsule")
+                        {
+                            float radius = static_cast<float>(col.dimensionsM.x);
+                            float halfHeight = static_cast<float>(col.dimensionsM.y * 0.5);
+                            DrawWireframeCylinder(drawList, worldColCenter, radius, halfHeight, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, glowColor, 16, glowThick);
+                        }
+                        else if (col.type == "sphere")
+                        {
+                            float radius = static_cast<float>(col.dimensionsM.x);
+                            DrawWireframeSphere(drawList, worldColCenter, radius, viewProj, viewOrigin, viewSize, glowColor, 16, glowThick);
+                        }
+                        else
+                        {
+                            glm::vec3 dims = glm::abs(RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM)));
+                            glm::vec3 halfExtents = glm::max(dims * 0.5f, glm::vec3(0.005f));
+                            DrawWireframeBox(drawList, worldColCenter, halfExtents, worldColRot, viewProj, viewOrigin, viewSize, glowColor, glowThick);
+                        }
+                    }
+
+                    // Main crisp wireframe pass
+                    if (col.type == "arc_ramp" && (col.radiusM > 0.0 || col.dimensionsM.x > 0.0))
+                    {
+                        float r = static_cast<float>(col.radiusM > 0.0 ? col.radiusM : col.dimensionsM.x);
+                        float sw = static_cast<float>(col.sweepAngleDeg);
+                        float st = static_cast<float>(col.startAngleDeg);
+                        float w = static_cast<float>(col.widthM > 0.0 ? col.widthM : col.dimensionsM.y);
+                        float t = static_cast<float>(col.thicknessM > 0.0 ? col.thicknessM : 0.00635);
+                        DrawWireframeArcRamp(drawList, worldColCenter, r, sw, st, w, t, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, colColor, thickness);
+                    }
+                    else if (col.type == "cylinder" || col.type == "capsule")
+                    {
+                        float radius = static_cast<float>(col.dimensionsM.x);
+                        float halfHeight = static_cast<float>(col.dimensionsM.y * 0.5);
+                        DrawWireframeCylinder(drawList, worldColCenter, radius, halfHeight, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, colColor, 16, thickness);
+                    }
+                    else if (col.type == "sphere")
+                    {
+                        float radius = static_cast<float>(col.dimensionsM.x);
+                        DrawWireframeSphere(drawList, worldColCenter, radius, viewProj, viewOrigin, viewSize, colColor, 16, thickness);
+                    }
+                    else
+                    {
+                        glm::vec3 dims = glm::abs(RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM)));
+                        glm::vec3 halfExtents = glm::max(dims * 0.5f, glm::vec3(0.005f));
+                        DrawWireframeBox(drawList, worldColCenter, halfExtents, worldColRot, viewProj, viewOrigin, viewSize, colColor, thickness);
+                    }
+                }
+            }
+
+            // Render Sidecar Custom Extra Colliders (collisionOverrides)
+            for (const auto& co : state.sidecar.collisionOverrides)
+            {
+                if (co.mode == "none") continue;
+                auto poseIt = linkPosesNWU.find(co.link);
+                if (poseIt == linkPosesNWU.end()) continue;
+                const auto& lPose = poseIt->second;
+                bool isLinkSelected = isCadTabActive && (state.selectedLink == co.link);
+                bool isLinkHovered = (state.hoveredLink == co.link);
+
+                for (const auto& col : co.extra)
+                {
+                    bool isColSelected = isCadTabActive && (!state.selectedCollider.empty() && col.name == state.selectedCollider);
+                    bool isColHovered = isCadTabActive && (!state.hoveredCollider.empty() && col.name == state.hoveredCollider);
+
+                    ImU32 colColor;
+                    float thickness = 1.5f;
+
+                    if (isColSelected)
+                    {
+                        colColor = IM_COL32(0, 190, 255, 255); // Electric Blue strictly for Selected
+                        thickness = 3.0f;
+                    }
+                    else if (isColHovered)
+                    {
+                        colColor = IM_COL32(255, 235, 40, 255); // Electric Yellow for Hover / Arrow Navigation
+                        thickness = 2.8f;
+                    }
+                    else
+                    {
+                        if (isCadTabActive)
+                        {
+                            colColor = IM_COL32(90, 120, 105, 90); // Muted neutral sage/gray
+                            thickness = 1.0f;
+                        }
+                        else
+                        {
+                            colColor = IM_COL32(75, 80, 90, 45); // Faint neutral ghost wireframe when on other tabs
+                            thickness = 0.9f;
+                        }
+                    }
+
+                    glm::dvec3 colCenterNWU = lPose.pos + (lPose.rot * col.originM);
+                    glm::dquat colRotNWU = lPose.rot * col.rotationQuat;
+
+                    glm::vec3 worldColCenter = RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(colCenterNWU));
+                    glm::quat worldColRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(colRotNWU));
+
+                    bool isQuatIdentity = (std::abs(col.rotationQuat.w - 1.0) < 1e-4 &&
+                                           std::abs(col.rotationQuat.x) < 1e-4 &&
+                                           std::abs(col.rotationQuat.y) < 1e-4 &&
+                                           std::abs(col.rotationQuat.z) < 1e-4);
+                    glm::vec3 localAxisRob = (isQuatIdentity && glm::length(col.axis) > 1e-5) ?
+                        RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.axis)) :
+                        glm::vec3(1.0f, 0.0f, 0.0f);
+
+                    // Outer halo glow pass if selected or hovered
+                    if (isColSelected || isColHovered)
+                    {
+                        ImU32 glowColor = isColSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95);
+                        float glowThick = 5.5f;
+                        if (col.type == "arc_ramp" && (col.radiusM > 0.0 || col.dimensionsM.x > 0.0))
+                        {
+                            float r = static_cast<float>(col.radiusM > 0.0 ? col.radiusM : col.dimensionsM.x);
+                            float sw = static_cast<float>(col.sweepAngleDeg);
+                            float st = static_cast<float>(col.startAngleDeg);
+                            float w = static_cast<float>(col.widthM > 0.0 ? col.widthM : col.dimensionsM.y);
+                            float t = static_cast<float>(col.thicknessM > 0.0 ? col.thicknessM : 0.00635);
+                            DrawWireframeArcRamp(drawList, worldColCenter, r, sw, st, w, t, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, glowColor, glowThick);
+                        }
+                        else if (col.type == "cylinder" || col.type == "capsule")
+                        {
+                            float radius = static_cast<float>(col.dimensionsM.x);
+                            float halfHeight = static_cast<float>(col.dimensionsM.y * 0.5);
+                            DrawWireframeCylinder(drawList, worldColCenter, radius, halfHeight, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, glowColor, 16, glowThick);
+                        }
+                        else if (col.type == "sphere")
+                        {
+                            float radius = static_cast<float>(col.dimensionsM.x);
+                            DrawWireframeSphere(drawList, worldColCenter, radius, viewProj, viewOrigin, viewSize, glowColor, 16, glowThick);
+                        }
+                        else
+                        {
+                            glm::vec3 dims = glm::abs(RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM)));
+                            glm::vec3 halfExtents = glm::max(dims * 0.5f, glm::vec3(0.005f));
+                            DrawWireframeBox(drawList, worldColCenter, halfExtents, worldColRot, viewProj, viewOrigin, viewSize, glowColor, glowThick);
+                        }
+                    }
+
+                    // Main crisp wireframe pass
+                    if (col.type == "arc_ramp" && (col.radiusM > 0.0 || col.dimensionsM.x > 0.0))
+                    {
+                        float r = static_cast<float>(col.radiusM > 0.0 ? col.radiusM : col.dimensionsM.x);
+                        float sw = static_cast<float>(col.sweepAngleDeg);
+                        float st = static_cast<float>(col.startAngleDeg);
+                        float w = static_cast<float>(col.widthM > 0.0 ? col.widthM : col.dimensionsM.y);
+                        float t = static_cast<float>(col.thicknessM > 0.0 ? col.thicknessM : 0.00635);
+                        DrawWireframeArcRamp(drawList, worldColCenter, r, sw, st, w, t, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, colColor, thickness);
+                    }
+                    else if (col.type == "cylinder" || col.type == "capsule")
+                    {
+                        float radius = static_cast<float>(col.dimensionsM.x);
+                        float halfHeight = static_cast<float>(col.dimensionsM.y * 0.5);
+                        DrawWireframeCylinder(drawList, worldColCenter, radius, halfHeight, localAxisRob, worldColRot, viewProj, viewOrigin, viewSize, colColor, 16, thickness);
+                    }
+                    else if (col.type == "sphere")
+                    {
+                        float radius = static_cast<float>(col.dimensionsM.x);
+                        DrawWireframeSphere(drawList, worldColCenter, radius, viewProj, viewOrigin, viewSize, colColor, 16, thickness);
+                    }
+                    else
+                    {
+                        glm::vec3 dims = glm::abs(RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM)));
+                        glm::vec3 halfExtents = glm::max(dims * 0.5f, glm::vec3(0.005f));
+                        DrawWireframeBox(drawList, worldColCenter, halfExtents, worldColRot, viewProj, viewOrigin, viewSize, colColor, thickness);
+                    }
                 }
             }
 
@@ -958,7 +1573,8 @@ namespace FRCBananaSim::Tools::Configurator
             // 7. Render Kinematic Joints & Motion Arcs (+X=Right, +Y=Up, +Z=Front)
             for (const auto& joint : state.manifest.joints)
             {
-                bool isSelected = (state.selectedJoint == joint.name);
+                bool isJointSelected = isCadTabActive && (state.selectedJoint == joint.name);
+                bool isHovered = (!state.hoveredJoint.empty() && state.hoveredJoint == joint.name);
                 auto pIt = linkPosesNWU.find(joint.parentLink);
                 glm::dvec3 pPos = (pIt != linkPosesNWU.end()) ? pIt->second.pos : glm::dvec3(0.0);
                 glm::dquat pRot = (pIt != linkPosesNWU.end()) ? pIt->second.rot : glm::dquat(1.0, 0.0, 0.0, 0.0);
@@ -975,7 +1591,7 @@ namespace FRCBananaSim::Tools::Configurator
                     static_cast<float>(joint.limits.upper),
                     joint.limits.hasLimits,
                     isRev,
-                    viewProj, viewOrigin, viewSize, isSelected);
+                    viewProj, viewOrigin, viewSize, isJointSelected, isHovered);
             }
         }
 
@@ -986,9 +1602,20 @@ namespace FRCBananaSim::Tools::Configurator
             const auto& b = state.sidecar.bumpers;
             bool isBlue = (b.color == "blue");
             bool isTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Bumpers);
-            ImU32 bumperColor = isTabActive ?
-                (isBlue ? IM_COL32(80, 160, 255, 255) : IM_COL32(255, 80, 80, 255)) :
-                (isBlue ? IM_COL32(40, 120, 240, 220) : IM_COL32(235, 45, 45, 220));
+            bool isBumperHovered = isTabActive && state.hoveredBumper;
+            ImU32 bumperColor;
+            if (isBumperHovered)
+            {
+                bumperColor = IM_COL32(255, 235, 40, 255); // Electric Yellow when hovered
+            }
+            else if (isTabActive)
+            {
+                bumperColor = isBlue ? IM_COL32(80, 160, 255, 255) : IM_COL32(255, 80, 80, 255);
+            }
+            else
+            {
+                bumperColor = isBlue ? IM_COL32(40, 120, 240, 220) : IM_COL32(235, 45, 45, 220);
+            }
 
             std::vector<std::pair<glm::dvec3, glm::dvec3>> renderBoxesRobot;
             auto addBumperBox = [&](const glm::dvec3& origRob, const glm::dvec3& dimsRob)
@@ -1020,7 +1647,7 @@ namespace FRCBananaSim::Tools::Configurator
                     glm::dvec3(b.offsetM.x + b.widthM * 0.5 - b.thicknessM * 0.5, b.offsetM.y, b.offsetM.z),
                     glm::dvec3(b.thicknessM, b.heightM, sideLen));
             }
-            else if (b.shape == "u_shape")
+            else if (b.shape == "u_shape" || b.shape == "u_shape_front")
             {
                 // Back (-Z)
                 addBumperBox(
@@ -1050,6 +1677,36 @@ namespace FRCBananaSim::Tools::Configurator
                         glm::dvec3(cornerW, b.heightM, b.thicknessM));
                 }
             }
+            else if (b.shape == "u_shape_rear" || b.shape == "u_shape_back")
+            {
+                // Front (+Z)
+                addBumperBox(
+                    glm::dvec3(b.offsetM.x, b.offsetM.y, b.offsetM.z + b.lengthM * 0.5 - b.thicknessM * 0.5),
+                    glm::dvec3(b.widthM, b.heightM, b.thicknessM));
+                // Left (-X)
+                double sideLen = std::max(0.01, b.lengthM - 2.0 * b.thicknessM);
+                addBumperBox(
+                    glm::dvec3(b.offsetM.x - b.widthM * 0.5 + b.thicknessM * 0.5, b.offsetM.y, b.offsetM.z),
+                    glm::dvec3(b.thicknessM, b.heightM, sideLen));
+                // Right (+X)
+                addBumperBox(
+                    glm::dvec3(b.offsetM.x + b.widthM * 0.5 - b.thicknessM * 0.5, b.offsetM.y, b.offsetM.z),
+                    glm::dvec3(b.thicknessM, b.heightM, sideLen));
+                // Rear corners if cutout is narrower than the inside width
+                double innerWidth = b.widthM - 2.0 * b.thicknessM;
+                if (b.cutoutWidthM < innerWidth && innerWidth > 0.02)
+                {
+                    double cornerW = (innerWidth - b.cutoutWidthM) * 0.5 + b.thicknessM;
+                    // Back-Left (-X, -Z)
+                    addBumperBox(
+                        glm::dvec3(b.offsetM.x - (b.widthM - cornerW) * 0.5, b.offsetM.y, b.offsetM.z - b.lengthM * 0.5 + b.thicknessM * 0.5),
+                        glm::dvec3(cornerW, b.heightM, b.thicknessM));
+                    // Back-Right (+X, -Z)
+                    addBumperBox(
+                        glm::dvec3(b.offsetM.x + (b.widthM - cornerW) * 0.5, b.offsetM.y, b.offsetM.z - b.lengthM * 0.5 + b.thicknessM * 0.5),
+                        glm::dvec3(cornerW, b.heightM, b.thicknessM));
+                }
+            }
 
             for (const auto& box : renderBoxesRobot)
             {
@@ -1061,71 +1718,333 @@ namespace FRCBananaSim::Tools::Configurator
                 glm::vec3 dims = glm::vec3(box.second);
                 glm::vec3 halfExtents = dims * 0.5f;
 
-                DrawWireframeBox(drawList, worldCenter, halfExtents, worldRot, viewProj, viewOrigin, viewSize, bumperColor);
+                if (isBumperHovered)
+                {
+                    DrawWireframeBox(drawList, worldCenter, halfExtents, worldRot, viewProj, viewOrigin, viewSize, IM_COL32(255, 220, 0, 95), 5.5f);
+                }
+                DrawWireframeBox(drawList, worldCenter, halfExtents, worldRot, viewProj, viewOrigin, viewSize, bumperColor, isBumperHovered ? 2.8f : 1.5f);
             }
         }
 
-        // 7c. Render Game-Piece Contact Zones (Intake / Shooter / Indexer)
-        auto contactZones = state.GetEffectiveContactZones();
-        bool isContactTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::ContactZones);
-
-        for (const auto& cz : contactZones)
+        // 7c. Render Swerve Modules in Viewport (When Swerve Tab is active)
+        bool isSwerveTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::SwerveDrivetrain);
+        if (isSwerveTabActive)
         {
-            glm::dvec3 parentPosRobot(0.0);
-            glm::dquat parentRotRobot(1.0, 0.0, 0.0, 0.0);
+            float wRadius = static_cast<float>(state.sidecar.swerve.wheelRadiusM > 0.005 ? state.sidecar.swerve.wheelRadiusM : 0.0508);
+            float wHalfLen = 0.0254f; // 2" tread width (1" half-length)
 
-            if (!cz.parentLink.empty())
+            for (size_t i = 0; i < state.sidecar.swerve.modules.size(); ++i)
             {
-                auto pIt = linkPosesNWU.find(cz.parentLink);
-                if (pIt != linkPosesNWU.end())
+                const auto& mod = state.sidecar.swerve.modules[i];
+                bool isModHovered = (state.hoveredSwerveModule == static_cast<int>(i));
+
+                // mod.posM is in Robot Frame (+X Right, +Y Up, +Z Front)
+                glm::vec3 modPosRob = glm::vec3(mod.posM);
+                glm::vec3 wheelAxisRob(1.0f, 0.0f, 0.0f); // Lateral axis along Robot X
+                glm::quat identityRot(1.0f, 0.0f, 0.0f, 0.0f);
+
+                ImU32 wheelColor = isModHovered ? IM_COL32(255, 235, 40, 255) : IM_COL32(110, 120, 135, 160);
+                if (isModHovered)
                 {
-                    parentPosRobot = RobotSchemaLoader::ConvertNWUToRobotFrame(pIt->second.pos);
-                    parentRotRobot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(pIt->second.rot);
+                    DrawWireframeCylinder(drawList, modPosRob, wRadius, wHalfLen, wheelAxisRob, identityRot, viewProj, viewOrigin, viewSize, IM_COL32(255, 220, 0, 95), 16, 5.5f);
+                }
+                DrawWireframeCylinder(drawList, modPosRob, wRadius, wHalfLen, wheelAxisRob, identityRot, viewProj, viewOrigin, viewSize, wheelColor, 16, isModHovered ? 3.0f : 1.8f);
+
+                // Small center steer peg & label
+                ImVec2 scr = ProjectToScreen(modPosRob, viewProj, viewOrigin, viewSize);
+                if (scr.x > -5000.0f)
+                {
+                    drawList->AddCircleFilled(scr, isModHovered ? 6.0f : 4.0f, wheelColor);
+                    std::string modLabel = "M" + std::to_string(i) + " (" + mod.name + ")";
+                    drawList->AddText(ImVec2(scr.x + 8.0f, scr.y - 8.0f), wheelColor, modLabel.c_str());
                 }
             }
+        }
 
-            // Convert NWU origin and rotation to Robot frame (+X Right, +Y Up, +Z Front)
-            glm::dvec3 zoneOriginRob = RobotSchemaLoader::ConvertNWUToRobotFrame(cz.originM);
-            glm::dquat zoneRotRob = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(cz.rotationQuat);
+        // 7d. Render Sensors in Viewport (When Sensors tab is active, or a sensor is hovered/selected)
+        bool isSensTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Sensors);
+        for (const auto& sens : state.sidecar.sensors)
+        {
+            bool isSensSelected = isSensTabActive && (!state.selectedSensor.empty() && state.selectedSensor == sens.name);
+            bool isSensHovered = isSensTabActive && (!state.hoveredSensor.empty() && state.hoveredSensor == sens.name);
+            bool drawAlways = isSensTabActive;
 
-            glm::dvec3 worldCenterRob = parentPosRobot + (parentRotRobot * zoneOriginRob);
-            glm::dquat worldRotRob = parentRotRobot * zoneRotRob;
-
-            // Dimensions: X length (fwd in NWU -> Z in Robot), Y width (left in NWU -> X in Robot), Z height (up in NWU -> Y in Robot)
-            glm::dvec3 dimsRob = glm::dvec3(cz.dimensionsM.y, cz.dimensionsM.z, cz.dimensionsM.x);
-
-            glm::vec3 worldCenter = glm::vec3(worldCenterRob);
-            glm::quat worldRot = glm::quat(worldRotRob);
-            glm::vec3 halfExtents = glm::vec3(dimsRob) * 0.5f;
-
-            bool isSelected = (cz.name == state.selectedContactZone);
-
-            ImU32 zoneColor;
-            if (cz.role == "shooter")
+            if (!drawAlways && !isSensSelected && !isSensHovered)
             {
-                zoneColor = isSelected ? IM_COL32(255, 230, 80, 255) : (isContactTabActive ? IM_COL32(240, 180, 40, 220) : IM_COL32(200, 150, 30, 140));
+                continue;
+            }
+
+            // Find parent link pose in NWU
+            std::string pLink = sens.parentLink.empty() ?
+                (!state.manifest.links.empty() ? state.manifest.links[0].name : "") : sens.parentLink;
+            auto lIt = linkPosesNWU.find(pLink);
+            glm::dvec3 linkPosNWU = (lIt != linkPosesNWU.end()) ? lIt->second.pos : glm::dvec3(0.0);
+            glm::dquat linkRotNWU = (lIt != linkPosesNWU.end()) ? lIt->second.rot : glm::dquat(1.0, 0.0, 0.0, 0.0);
+
+            if (sens.type == "beam_break")
+            {
+                glm::dvec3 emWorldNWU = linkPosNWU + (linkRotNWU * sens.emitterM);
+                glm::dvec3 recWorldNWU = linkPosNWU + (linkRotNWU * sens.receiverM);
+                glm::vec3 emRob = RobotSchemaLoader::ConvertNWUToRobotFrame(emWorldNWU);
+                glm::vec3 recRob = RobotSchemaLoader::ConvertNWUToRobotFrame(recWorldNWU);
+
+                ImU32 rayColor = isSensSelected ? IM_COL32(0, 190, 255, 255) :
+                    (isSensHovered ? IM_COL32(255, 235, 40, 255) : IM_COL32(255, 60, 60, 200));
+                float rayThick = (isSensSelected || isSensHovered) ? 3.5f : 1.8f;
+
+                ImVec2 p0 = ProjectToScreen(emRob, viewProj, viewOrigin, viewSize);
+                ImVec2 p1 = ProjectToScreen(recRob, viewProj, viewOrigin, viewSize);
+                if (p0.x > -5000.0f && p1.x > -5000.0f)
+                {
+                    if (isSensSelected || isSensHovered)
+                    {
+                        ImU32 glowCol = isSensSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95);
+                        drawList->AddLine(p0, p1, glowCol, 6.0f);
+                    }
+                    drawList->AddLine(p0, p1, rayColor, rayThick);
+                    drawList->AddCircleFilled(p0, (isSensHovered || isSensSelected) ? 5.5f : 3.5f, IM_COL32(0, 255, 100, 255));
+                    drawList->AddCircleFilled(p1, (isSensHovered || isSensSelected) ? 5.5f : 3.5f, IM_COL32(255, 50, 50, 255));
+                }
+            }
+            else if (sens.type == "laser_can" || sens.type == "andymark_lidar3")
+            {
+                glm::dvec3 posWorldNWU = linkPosNWU + (linkRotNWU * sens.mountOffsetM);
+                glm::vec3 posRob = RobotSchemaLoader::ConvertNWUToRobotFrame(posWorldNWU);
+                glm::dvec3 dirWorldNWU = linkRotNWU * (sens.mountRotationQuat * glm::dvec3(1.0, 0.0, 0.0));
+                glm::vec3 dirRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(dirWorldNWU));
+                float beamLen = (sens.type == "andymark_lidar3") ?
+                    (sens.triggerMax > 0.0 ? static_cast<float>(std::min(sens.triggerMax, 1.5)) : 0.60f) :
+                    0.40f;
+                glm::vec3 targetRob = posRob + dirRob * beamLen;
+
+                ImVec2 p0 = ProjectToScreen(posRob, viewProj, viewOrigin, viewSize);
+                ImVec2 p1 = ProjectToScreen(targetRob, viewProj, viewOrigin, viewSize);
+                if (p0.x > -5000.0f && p1.x > -5000.0f)
+                {
+                    ImU32 col = isSensSelected ? IM_COL32(0, 190, 255, 255) :
+                        (isSensHovered ? IM_COL32(255, 235, 40, 255) : IM_COL32(0, 255, 200, 180));
+                    if (isSensSelected || isSensHovered)
+                    {
+                        drawList->AddLine(p0, p1, isSensSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95), 5.5f);
+                    }
+                    drawList->AddLine(p0, p1, col, (isSensSelected || isSensHovered) ? 3.0f : 1.5f);
+                    drawList->AddCircleFilled(p0, 4.0f, col);
+                }
+            }
+            else if (sens.type == "imu_pigeon2" || sens.type == "imu_navx")
+            {
+                glm::dvec3 posWorldNWU = linkPosNWU + (linkRotNWU * sens.mountOffsetM);
+                glm::vec3 posRob = RobotSchemaLoader::ConvertNWUToRobotFrame(posWorldNWU);
+                glm::dquat rotWorldNWU = linkRotNWU * sens.mountRotationQuat;
+                glm::quat rotRob = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(rotWorldNWU);
+
+                glm::vec3 halfExt(0.025f, 0.015f, 0.025f);
+                ImU32 col = isSensSelected ? IM_COL32(0, 190, 255, 255) :
+                    (isSensHovered ? IM_COL32(255, 235, 40, 255) : IM_COL32(160, 120, 240, 200));
+                if (isSensSelected || isSensHovered)
+                {
+                    DrawWireframeBox(drawList, posRob, halfExt, rotRob, viewProj, viewOrigin, viewSize,
+                        isSensSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95), 5.5f);
+                }
+                DrawWireframeBox(drawList, posRob, halfExt, rotRob, viewProj, viewOrigin, viewSize, col, (isSensSelected || isSensHovered) ? 2.5f : 1.5f);
+            }
+        }
+
+        // 7e. Render Couplings in Viewport (When Couplings tab is active or a coupling is hovered/selected)
+        bool isCoupTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Couplings);
+        for (const auto& coup : state.sidecar.couplings)
+        {
+            bool isCoupSelected = isCoupTabActive && (!state.selectedCoupling.empty() && state.selectedCoupling == coup.name);
+            bool isCoupHovered = isCoupTabActive && (!state.hoveredCoupling.empty() && state.hoveredCoupling == coup.name);
+            bool drawAlways = isCoupTabActive;
+
+            if (!drawAlways && !isCoupSelected && !isCoupHovered)
+            {
+                continue;
+            }
+
+            if (coup.type == "power_coupling")
+            {
+                const auto* j1 = state.manifest.FindJoint(coup.powerCoupling.masterJoint);
+                const auto* j2 = state.manifest.FindJoint(coup.powerCoupling.slaveJoint);
+                if (j1 && j2)
+                {
+                    auto p1It = linkPosesNWU.find(j1->parentLink);
+                    auto p2It = linkPosesNWU.find(j2->parentLink);
+                    glm::dvec3 p1NWU = (p1It != linkPosesNWU.end()) ? (p1It->second.pos + p1It->second.rot * j1->originM) : glm::dvec3(0.0);
+                    glm::dvec3 p2NWU = (p2It != linkPosesNWU.end()) ? (p2It->second.pos + p2It->second.rot * j2->originM) : glm::dvec3(0.0);
+                    glm::vec3 r1 = RobotSchemaLoader::ConvertNWUToRobotFrame(p1NWU);
+                    glm::vec3 r2 = RobotSchemaLoader::ConvertNWUToRobotFrame(p2NWU);
+                    ImVec2 scr1 = ProjectToScreen(r1, viewProj, viewOrigin, viewSize);
+                    ImVec2 scr2 = ProjectToScreen(r2, viewProj, viewOrigin, viewSize);
+                    if (scr1.x > -5000.0f && scr2.x > -5000.0f)
+                    {
+                        ImU32 col = isCoupSelected ? IM_COL32(0, 190, 255, 255) :
+                            (isCoupHovered ? IM_COL32(255, 235, 40, 255) : IM_COL32(240, 160, 40, 200));
+                        if (isCoupSelected || isCoupHovered)
+                        {
+                            drawList->AddLine(scr1, scr2, isCoupSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95), 5.5f);
+                        }
+                        drawList->AddLine(scr1, scr2, col, (isCoupSelected || isCoupHovered) ? 3.0f : 1.8f);
+                        drawList->AddCircleFilled(scr1, (isCoupSelected || isCoupHovered) ? 5.5f : 4.0f, col);
+                        drawList->AddCircleFilled(scr2, (isCoupSelected || isCoupHovered) ? 5.5f : 4.0f, col);
+                    }
+                }
+            }
+        }
+
+        // 7b. Automatically render Flywheel and Intake Rollers as Cylinders
+        bool isMechTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Mechanisms);
+        std::unordered_set<std::string> mechsWithExplicitRollers;
+
+        // 7b-1. Render declarative multi-rollers from sidecar.rollers
+        for (const auto& r : state.sidecar.rollers)
+        {
+            if (!r.mechanism.empty())
+            {
+                mechsWithExplicitRollers.insert(r.mechanism);
+            }
+
+            const auto* driverMech = state.sidecar.FindMechanism(r.mechanism);
+            bool isFlywheel = driverMech ? (driverMech->role == "flywheel") : r.rigid;
+
+            std::string targetLink = r.link;
+            if (targetLink.empty() && !r.targetJoint.empty())
+            {
+                const auto* j = state.manifest.FindJoint(r.targetJoint);
+                if (j) targetLink = j->parentLink;
+            }
+            if (targetLink.empty() && driverMech)
+            {
+                targetLink = driverMech->parentLink;
+            }
+            if (targetLink.empty() && !state.manifest.links.empty())
+            {
+                targetLink = state.manifest.links[0].name;
+            }
+
+            auto lIt = linkPosesNWU.find(targetLink);
+            glm::dvec3 linkPosNWU = (lIt != linkPosesNWU.end()) ? lIt->second.pos : glm::dvec3(0.0);
+            glm::dquat linkRotNWU = (lIt != linkPosesNWU.end()) ? lIt->second.rot : glm::dquat(1.0, 0.0, 0.0, 0.0);
+
+            glm::dvec3 jointOrigin(0.0);
+            if (!r.targetJoint.empty())
+            {
+                const auto* j = state.manifest.FindJoint(r.targetJoint);
+                if (j) jointOrigin = j->originM;
+            }
+
+            glm::dvec3 centerWorldNWU = linkPosNWU + (linkRotNWU * (jointOrigin + r.mountOffsetM));
+            glm::vec3 centerRobot = RobotSchemaLoader::ConvertNWUToRobotFrame(centerWorldNWU);
+
+            glm::vec3 axisNWU = glm::length(r.axisLocal) > 1e-4 ?
+                glm::normalize(glm::vec3(r.axisLocal)) : glm::vec3(0.0f, 1.0f, 0.0f);
+            glm::vec3 localAxisRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(axisNWU));
+            glm::quat worldRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(linkRotNWU);
+
+            float radius = static_cast<float>(r.radiusM > 0.001 ? r.radiusM : 0.0508);
+            float length = static_cast<float>(r.lengthM > 0.001 ? r.lengthM : 0.3000);
+            float halfLength = length * 0.5f;
+
+            bool isSelected = (state.selectedRoller == r.name) ||
+                (isMechTabActive && !state.selectedMechanism.empty() && state.selectedMechanism == r.mechanism);
+            bool isHovered = (state.hoveredRoller == r.name) ||
+                (isMechTabActive && !state.hoveredMechanism.empty() && state.hoveredMechanism == r.mechanism);
+
+            ImU32 cylColor;
+            if (isSelected)
+            {
+                cylColor = IM_COL32(0, 190, 255, 255); // Electric Blue for selected
+            }
+            else if (isHovered)
+            {
+                cylColor = IM_COL32(255, 235, 40, 255); // Electric Yellow for hovered
+            }
+            else if (isFlywheel)
+            {
+                cylColor = IM_COL32(255, 140, 0, 200); // Orange for flywheels
             }
             else
             {
-                zoneColor = isSelected ? IM_COL32(80, 255, 140, 255) : (isContactTabActive ? IM_COL32(40, 220, 100, 220) : IM_COL32(30, 170, 70, 140));
+                cylColor = IM_COL32(0, 230, 160, 200); // Teal / green for intakes
             }
 
-            DrawWireframeBox(drawList, worldCenter, halfExtents, worldRot, viewProj, viewOrigin, viewSize, zoneColor);
-
-            // Draw Tangent Axis Arrow (Transit Direction)
-            if (glm::length(cz.tangentAxis) > 1e-4)
+            if (isSelected || isHovered)
             {
-                glm::dvec3 tanRob = RobotSchemaLoader::ConvertNWUToRobotFrame(glm::normalize(cz.tangentAxis));
-                glm::vec3 tanDirWorld = glm::vec3(parentRotRobot * tanRob);
-                glm::vec3 arrowEnd = worldCenter + tanDirWorld * (halfExtents.z + 0.10f);
+                ImU32 glowCol = isSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95);
+                DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, glowCol, 16, 5.0f);
+            }
 
-                ImVec2 p0_2d = ProjectToScreen(worldCenter, viewProj, viewOrigin, viewSize);
-                ImVec2 p1_2d = ProjectToScreen(arrowEnd, viewProj, viewOrigin, viewSize);
-                if (p0_2d.x > -1000.0f && p1_2d.x > -1000.0f)
+            DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, cylColor, 16, (isSelected || isHovered) ? 3.0f : 1.5f);
+        }
+
+        // 7b-2. Render fallback single cylinder for any flywheel / intake mechanisms without explicit rollers
+        for (const auto& mech : state.sidecar.mechanisms)
+        {
+            if (mechsWithExplicitRollers.find(mech.name) != mechsWithExplicitRollers.end())
+            {
+                continue;
+            }
+
+            if (mech.role == "flywheel" || mech.role == "intake")
+            {
+                std::string targetLink = mech.parentLink.empty() ?
+                    (!state.manifest.links.empty() ? state.manifest.links[0].name : "") :
+                    mech.parentLink;
+
+                auto lIt = linkPosesNWU.find(targetLink);
+                glm::dvec3 linkPosNWU = (lIt != linkPosesNWU.end()) ? lIt->second.pos : glm::dvec3(0.0);
+                glm::dquat linkRotNWU = (lIt != linkPosesNWU.end()) ? lIt->second.rot : glm::dquat(1.0, 0.0, 0.0, 0.0);
+
+                // Mount offset in NWU anchored to target joint (or link origin if no joint assigned)
+                glm::dvec3 jointOrigin(0.0);
+                if (!mech.targetJoint.empty())
                 {
-                    drawList->AddLine(p0_2d, p1_2d, zoneColor, isSelected ? 3.0f : 1.5f);
-                    drawList->AddCircleFilled(p1_2d, isSelected ? 4.5f : 3.0f, zoneColor);
+                    const auto* j = state.manifest.FindJoint(mech.targetJoint);
+                    if (j) jointOrigin = j->originM;
                 }
+                glm::dvec3 centerWorldNWU = linkPosNWU + (linkRotNWU * (jointOrigin + mech.mountOffsetM));
+                glm::vec3 centerRobot = RobotSchemaLoader::ConvertNWUToRobotFrame(centerWorldNWU);
+
+                // Spin axis in NWU -> convert to local Robot frame (lateral roller axis lies along Robot X)
+                glm::vec3 axisNWU = glm::length(mech.spinAxis) > 1e-4 ?
+                    glm::normalize(glm::vec3(mech.spinAxis)) : glm::vec3(0.0f, 1.0f, 0.0f);
+                glm::vec3 localAxisRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(axisNWU));
+
+                glm::quat worldRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(linkRotNWU);
+
+                float radius = static_cast<float>(mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508);
+                float length = static_cast<float>(mech.rollerLengthM > 0.001 ? mech.rollerLengthM : (mech.role == "flywheel" ? 0.0508 : 0.3000));
+                float halfLength = length * 0.5f;
+
+                bool isSelected = isMechTabActive && (!state.selectedMechanism.empty() && state.selectedMechanism == mech.name);
+                bool isHovered = isMechTabActive && (!state.hoveredMechanism.empty() && state.hoveredMechanism == mech.name);
+
+                ImU32 cylColor;
+                if (isSelected)
+                {
+                    cylColor = IM_COL32(0, 190, 255, 255); // Electric Blue for selected
+                }
+                else if (isHovered)
+                {
+                    cylColor = IM_COL32(255, 235, 40, 255); // Electric Yellow for hovered
+                }
+                else if (mech.role == "flywheel")
+                {
+                    cylColor = IM_COL32(255, 140, 0, 200); // Orange for flywheels
+                }
+                else
+                {
+                    cylColor = IM_COL32(0, 230, 160, 200); // Teal / green for intakes
+                }
+
+                if (isSelected || isHovered)
+                {
+                    ImU32 glowCol = isSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95);
+                    DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, glowCol, 16, 5.0f);
+                }
+
+                DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, cylColor, 16, (isSelected || isHovered) ? 3.0f : 1.5f);
             }
         }
 
@@ -1151,25 +2070,120 @@ namespace FRCBananaSim::Tools::Configurator
             IM_COL32(185, 190, 200, 220), navHelp);
 
         float textOffsetY = 44.0f;
-        if (!state.selectedMechanism.empty())
+        if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::CADSelection && !state.hoveredCollider.empty())
+        {
+            std::string hovText = "Hovered Collider: " + state.hoveredCollider;
+            if (!state.hoveredLink.empty()) hovText += " [Link: " + state.hoveredLink + "]";
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Mechanisms && (!state.hoveredMechanism.empty() || !state.hoveredRoller.empty()))
+        {
+            std::string hovText = "Hovered Mechanism: " + (state.hoveredMechanism.empty() ? "(Shaft)" : state.hoveredMechanism);
+            if (!state.hoveredRoller.empty()) hovText += " [Shaft: " + state.hoveredRoller + "]";
+            else if (!state.hoveredJoint.empty()) hovText += " [Joint: " + state.hoveredJoint + "]";
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Couplings && !state.hoveredCoupling.empty())
+        {
+            std::string hovText = "Hovered Coupling: " + state.hoveredCoupling;
+            if (!state.hoveredJoint.empty()) hovText += " [Joint: " + state.hoveredJoint + "]";
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Sensors && !state.hoveredSensor.empty())
+        {
+            std::string hovText = "Hovered Sensor: " + state.hoveredSensor;
+            if (!state.hoveredLink.empty()) hovText += " [Link: " + state.hoveredLink + "]";
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::SwerveDrivetrain && state.hoveredSwerveModule >= 0 && state.hoveredSwerveModule < static_cast<int>(state.sidecar.swerve.modules.size()))
+        {
+            std::string hovText = "Hovered Swerve Module: " + state.sidecar.swerve.modules[state.hoveredSwerveModule].name;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Bumpers && state.hoveredBumper)
+        {
+            std::string hovText = "Hovered Bumpers";
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (!state.hoveredJoint.empty())
+        {
+            std::string hovText = "Hovered Joint: " + state.hoveredJoint;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (!state.hoveredLink.empty())
+        {
+            std::string hovText = "Hovered Link: " + state.hoveredLink;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+
+        // Selected element HUD display - strictly scoped to active tab
+        if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::CADSelection)
+        {
+            if (!state.selectedCollider.empty())
+            {
+                std::string selText = "Selected Collider: " + state.selectedCollider;
+                if (!state.selectedLink.empty()) selText += " [Link: " + state.selectedLink + "]";
+                drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                    IM_COL32(0, 190, 255, 255), selText.c_str());
+            }
+            else if (!state.selectedLink.empty())
+            {
+                std::string selText = "Selected Link: " + state.selectedLink;
+                drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                    IM_COL32(0, 190, 255, 255), selText.c_str());
+            }
+            else if (!state.selectedJoint.empty())
+            {
+                std::string selText = "Selected Joint: " + state.selectedJoint;
+                drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                    IM_COL32(0, 190, 255, 255), selText.c_str());
+            }
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Mechanisms && !state.selectedMechanism.empty())
         {
             std::string selText = "Mechanism: " + state.selectedMechanism;
             if (!state.selectedJoint.empty()) selText += " [Joint: " + state.selectedJoint + "]";
             if (!state.selectedLink.empty()) selText += " [Link: " + state.selectedLink + "]";
             drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
-                IM_COL32(255, 215, 0, 255), selText.c_str());
+                IM_COL32(0, 190, 255, 255), selText.c_str());
         }
-        else if (!state.selectedLink.empty())
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Couplings && !state.selectedCoupling.empty())
         {
-            std::string selText = "Selected Link: " + state.selectedLink;
+            std::string selText = "Coupling: " + state.selectedCoupling;
             drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
-                IM_COL32(255, 215, 0, 255), selText.c_str());
+                IM_COL32(0, 190, 255, 255), selText.c_str());
         }
-        else if (!state.selectedJoint.empty())
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Sensors && !state.selectedSensor.empty())
         {
-            std::string selText = "Selected Joint: " + state.selectedJoint;
+            std::string selText = "Sensor: " + state.selectedSensor;
             drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
-                IM_COL32(255, 215, 0, 255), selText.c_str());
+                IM_COL32(0, 190, 255, 255), selText.c_str());
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::SwerveDrivetrain)
+        {
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(0, 190, 255, 255), "Swerve Drivetrain Active (4 Modules)");
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Bumpers && state.sidecar.bumpers.enabled)
+        {
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(0, 190, 255, 255), "Bumpers: Enabled");
         }
     }
 }

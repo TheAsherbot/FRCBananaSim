@@ -68,8 +68,19 @@ BananaSim calculates weight, CoM ($X, Y, Z$), and tip resistance directly from C
   * If a parent component is hidden (eye/lightbulb toggled **OFF** in Fusion's browser tree), the exporter **skips that entire branch** and will not inspect any of its children, bodies, or joints.
   * Use this to keep test fixtures, prototypes, or field obstacles in your CAD without having them leak into the sim.
 
-### F. Colliders & Sensor Zones
-* **`COL_<name>`:** Solid bodies for collision geometry. Excluded from mass and visuals.
+### F. Colliders, Arced Ramps & Sensor Zones
+* **`COL_<name>`:** Solid bodies for collision geometry (multiple `COL_*` bodies per component allowed; merged into compound colliders). Automatically excluded from mass and visual mesh rendering so weight is never double-counted.
+* **Native Arced Ramps (`COL_arc_*`, `COL_ramp_*`, `COL_hood_*`):**
+  * **No manual facet slicing needed!** Model curved shooter hoods, feeder funnels, and intake guide ramps using circular arcs (fillets, revolves, or extruded arc sketches).
+  * **Rule:** Must be **circular arcs** (constant radius), not non-uniform splines.
+  * The exporter automatically detects cylindrical B-Rep faces (`CylinderSurfaceType`), extracting:
+    * Curvature axis vector (`axis`)
+    * Cylinder radius (`radiusM`)
+    * Sheet thickness (`thicknessM`)
+    * Lateral throat width (`widthM`)
+    * Angular span (`startAngleDeg` and `sweepAngleDeg`)
+  * Emits `"type": "arc_ramp"` and `"role": "ball_guide"` into `manifest.json`.
+  * The physics engine discretizes this into 16 tangential compound convex boxes with $<0.16\text{ mm}$ chord sagitta error for seamless ball transit.
 * **`ZONE_<role>_<name>`:** Non-colliding trigger volumes (beam breaks, intakes, shooters).
 * **Visibility Rule for Proxies:**
   * If visible (eye **ON**): Exported immediately without question.

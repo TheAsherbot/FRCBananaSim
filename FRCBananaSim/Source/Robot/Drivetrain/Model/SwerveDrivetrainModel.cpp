@@ -151,6 +151,28 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             {
 
+                auto resolveModuleVolts = [&](const Control::MotorCommand& cmd,
+                    const Actuation::DCMotorModel& motor, double mechVelRadPerSec) -> double
+                {
+                    switch (cmd.mode)
+                    {
+                    case Control::MotorControlMode::Voltage:
+                        return std::clamp(cmd.demand, -terminalVoltage, terminalVoltage);
+                    case Control::MotorControlMode::DutyCycle:
+                        return std::clamp(cmd.demand, -1.0, 1.0) * terminalVoltage;
+                    case Control::MotorControlMode::TorqueCurrent:
+                    {
+                        double r = motor.GetResistance();
+                        double ke = motor.GetBackEmfConstantKe();
+                        double motorRadps = mechVelRadPerSec * motor.GetGearRatio();
+                        return std::clamp(cmd.demand * r + ke * motorRadps, -terminalVoltage, terminalVoltage);
+                    }
+                    case Control::MotorControlMode::Disabled:
+                    default:
+                        return 0.0;
+                    }
+                };
+
                 for (uint32_t i = 0; i < 4; ++i)
 
                 {
@@ -159,9 +181,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                     {
 
-                        double steerCmdVolts = steerCmds[i].demand;
-
-                        double steerAppliedVolts = std::clamp(steerCmdVolts, -terminalVoltage, terminalVoltage);
+                        double steerAppliedVolts = resolveModuleVolts(
+                            steerCmds[i], modules[i].GetSteerMotor(), modules[i].GetState().steerVelocity);
 
                         double steerCurrent = modules[i].GetSteerMotor().CalculateCurrent(
 
@@ -189,9 +210,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                     {
 
-                        double driveCmdVolts = driveCmds[i].demand;
-
-                        double driveAppliedVolts = std::clamp(driveCmdVolts, -terminalVoltage, terminalVoltage);
+                        double driveAppliedVolts = resolveModuleVolts(
+                            driveCmds[i], modules[i].GetDriveMotor(), modules[i].GetState().wheelVelocity);
 
                         double driveCurrent = modules[i].GetDriveMotor().CalculateCurrent(
 
@@ -455,6 +475,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
     {
 
+        constexpr double kInvTwoPi = 1.0 / 6.28318530717958647692;
+        const double steerRatio = config.steer.motor.GetGearRatio();
+        const double driveRatio = config.drive.motor.GetGearRatio();
+
         for (uint32_t i = 0; i < 4; ++i)
 
         {
@@ -465,6 +489,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             outOutputs.encoderVelocities[i] = modState.steerVelocity;
 
+            outOutputs.rotorPositionsRot[i] = (modState.unwrappedSteerAngle * kInvTwoPi) * steerRatio;
+
+            outOutputs.rotorVelocitiesRps[i] = (modState.steerVelocity * kInvTwoPi) * steerRatio;
+
             outOutputs.motorCurrents[i] = modState.steerStatorCurrent;
 
 
@@ -473,7 +501,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             outOutputs.encoderVelocities[4 + i] = modState.wheelVelocity;
 
+            outOutputs.rotorPositionsRot[4 + i] = (modState.wheelPosition * kInvTwoPi) * driveRatio;
+
+            outOutputs.rotorVelocitiesRps[4 + i] = (modState.wheelVelocity * kInvTwoPi) * driveRatio;
+
             outOutputs.motorCurrents[4 + i] = modState.driveStatorCurrent;
+
+
+
+            outOutputs.cancoderPositionsRot[i] = modState.unwrappedSteerAngle * kInvTwoPi;
+
+            outOutputs.cancoderVelocitiesRps[i] = modState.steerVelocity * kInvTwoPi;
 
         }
 

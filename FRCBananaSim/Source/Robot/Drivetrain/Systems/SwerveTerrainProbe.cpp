@@ -23,7 +23,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         public:
             bool ShouldCollide(JPH::ObjectLayer inLayer) const override
             {
-                return inLayer == Physics::ObjectLayers::NonMoving;
+                return inLayer == Physics::ObjectLayers::NonMoving ||
+                    inLayer == Physics::ObjectLayers::Ground;
             }
         };
 

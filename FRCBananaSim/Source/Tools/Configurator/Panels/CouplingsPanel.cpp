@@ -169,24 +169,47 @@ namespace FRCBananaSim::Tools::Configurator
         // -------------------------------------------------------------
         int coupToDelete = -1;
 
+        if (state.selectedCoupling.empty() && !couplings.empty())
+        {
+            state.selectedCoupling = couplings[0].name;
+        }
+
         for (size_t i = 0; i < couplings.size(); ++i)
         {
             auto& coup = couplings[i];
             ImGui::PushID(static_cast<int>(i));
 
+            ImGui::BeginGroup();
+
+            bool isCoupHovered = (!state.hoveredCoupling.empty() && state.hoveredCoupling == coup.name);
+            bool isCoupSelected = (!state.selectedCoupling.empty() && state.selectedCoupling == coup.name);
+
+            int coupStylePushed = 0;
+            if (isCoupHovered && !isCoupSelected)
+            {
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.6f, 0.55f, 0.1f, 0.85f));
+                ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.45f, 0.40f, 0.08f, 0.70f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.92f, 0.15f, 1.0f));
+                coupStylePushed = 3;
+            }
+
             std::string headerLabel = "[" + coup.type + "] " + coup.name + "##CardHeader";
             bool isCardOpen = ImGui::CollapsingHeader(headerLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
-            bool isFocused = ImGui::IsItemActive() || ImGui::IsItemClicked() || ImGui::IsItemHovered();
-            if (isCardOpen && isFocused)
+            if (coupStylePushed > 0)
             {
-                if (coup.type == "power_coupling")
-                {
-                    state.selectedJoint = coup.powerCoupling.masterJoint;
-                }
-                else if (coup.type == "four_bar_loop")
-                {
-                    state.selectedJoint = coup.fourBar.crankJoint;
-                }
+                ImGui::PopStyleColor(coupStylePushed);
+            }
+
+            bool isHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_NoNavOverride);
+            bool isNavigatedByKey = (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) && ImGui::IsItemFocused();
+            if (isHovered || isNavigatedByKey)
+            {
+                state.SetHoveredCoupling(coup.name);
+            }
+
+            if (ImGui::IsItemClicked())
+            {
+                state.selectedCoupling = coup.name;
             }
 
             if (isCardOpen)
@@ -578,6 +601,8 @@ namespace FRCBananaSim::Tools::Configurator
                     }
                 }
             }
+
+            ImGui::EndGroup();
 
             ImGui::PopID();
             ImGui::Spacing();

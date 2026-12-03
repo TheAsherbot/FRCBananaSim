@@ -94,83 +94,262 @@ namespace FRCBananaSim::Robot::Schema
 
     JointLimitOverride RobotSidecar::GetEffectiveLimits(const std::string& jointName, const RobotManifest& manifest) const
     {
-        auto it = jointOverrides.find(jointName);
-        if (it != jointOverrides.end())
-        {
-            return it->second;
-        }
+        JointLimitOverride eff;
+        eff.hasLimitOverride = false;
 
         const auto* j = manifest.FindJoint(jointName);
         if (j)
         {
-            JointLimitOverride ov;
-            ov.hasLimits = j->limits.hasLimits;
-            ov.lower = j->limits.lower;
-            ov.upper = j->limits.upper;
-            ov.unit = j->limits.unit;
-            ov.springFrequencyHz = (j->limits.springFrequencyHz > 0.0) ? j->limits.springFrequencyHz : 40.0;
-            ov.springDampingRatio = (j->limits.springDampingRatio > 0.0) ? j->limits.springDampingRatio : 1.0;
-            return ov;
+            eff.hasLimits = j->limits.hasLimits;
+            eff.lower = j->limits.lower;
+            eff.upper = j->limits.upper;
+            eff.unit = j->limits.unit;
+            eff.springFrequencyHz = (j->limits.springFrequencyHz > 0.0) ? j->limits.springFrequencyHz : 40.0;
+            eff.springDampingRatio = (j->limits.springDampingRatio > 0.0) ? j->limits.springDampingRatio : 1.0;
+        }
+        else
+        {
+            eff.hasLimits = false;
         }
 
-        JointLimitOverride def;
-        def.hasLimits = false;
-        return def;
+        auto it = jointOverrides.find(jointName);
+        if (it != jointOverrides.end())
+        {
+            const auto& ov = it->second;
+            if (ov.hasLimitOverride)
+            {
+                eff.hasLimitOverride = true;
+                eff.hasLimits = ov.hasLimits;
+                eff.lower = ov.lower;
+                eff.upper = ov.upper;
+                eff.unit = ov.unit;
+                eff.springFrequencyHz = ov.springFrequencyHz;
+                eff.springDampingRatio = ov.springDampingRatio;
+            }
+            if (!ov.parentLink.empty())
+            {
+                eff.parentLink = ov.parentLink;
+            }
+            if (ov.hasOriginOverride)
+            {
+                eff.hasOriginOverride = true;
+                eff.originM = ov.originM;
+            }
+        }
+
+        return eff;
     }
 
-    const ContactZoneDefinition* RobotSidecar::FindContactZone(const std::string& zoneName) const
+    std::string RobotSidecar::GetEffectiveJointParent(const std::string& jointName, const RobotManifest& manifest) const
     {
-        for (const auto& cz : contactZones)
+        auto it = jointOverrides.find(jointName);
+        if (it != jointOverrides.end() && !it->second.parentLink.empty())
         {
-            if (cz.name == zoneName)
+            return it->second.parentLink;
+        }
+        const auto* j = manifest.FindJoint(jointName);
+        return j ? j->parentLink : std::string{};
+    }
+
+    glm::dvec3 RobotSidecar::GetEffectiveJointOrigin(const std::string& jointName, const RobotManifest& manifest) const
+    {
+        auto it = jointOverrides.find(jointName);
+        if (it != jointOverrides.end() && it->second.hasOriginOverride)
+        {
+            return it->second.originM;
+        }
+        const auto* j = manifest.FindJoint(jointName);
+        return j ? j->originM : glm::dvec3(0.0);
+    }
+
+    const LinkManifestOverride* ManifestOverrides::FindLinkOverride(const std::string& linkName) const
+    {
+        for (const auto& lo : links)
+        {
+            if (lo.name == linkName)
             {
-                return &cz;
+                return &lo;
             }
         }
         return nullptr;
     }
 
-    ContactZoneDefinition* RobotSidecar::FindContactZone(const std::string& zoneName)
+    LinkManifestOverride* ManifestOverrides::FindLinkOverride(const std::string& linkName)
     {
-        for (auto& cz : contactZones)
+        for (auto& lo : links)
         {
-            if (cz.name == zoneName)
+            if (lo.name == linkName)
             {
-                return &cz;
+                return &lo;
             }
         }
         return nullptr;
     }
 
-    std::vector<ContactZoneDefinition> RobotSidecar::GetEffectiveContactZones(const RobotManifest& manifest) const
+    bool ManifestOverrides::IsColliderRemoved(const std::string& linkName, const std::string& colliderName) const
     {
-        std::vector<ContactZoneDefinition> result;
-        std::unordered_map<std::string, size_t> zoneIndexMap;
-
-        // 1. Seed with CAD manifest contact zones
-        for (const auto& cz : manifest.contactZones)
+        const auto* lo = FindLinkOverride(linkName);
+        if (!lo) return false;
+        for (const auto& rc : lo->removedColliders)
         {
-            zoneIndexMap[cz.name] = result.size();
-            result.push_back(cz);
+            if (rc == colliderName) return true;
+        }
+        return false;
+    }
+
+    const ColliderDefinition* ManifestOverrides::FindModifiedCollider(const std::string& linkName, const std::string& colliderName) const
+    {
+        const auto* lo = FindLinkOverride(linkName);
+        if (!lo) return nullptr;
+        for (const auto& mc : lo->modifiedColliders)
+        {
+            if (mc.name == colliderName) return &mc;
+        }
+        return nullptr;
+    }
+
+    ColliderDefinition* ManifestOverrides::FindModifiedCollider(const std::string& linkName, const std::string& colliderName)
+    {
+        auto* lo = FindLinkOverride(linkName);
+        if (!lo) return nullptr;
+        for (auto& mc : lo->modifiedColliders)
+        {
+            if (mc.name == colliderName) return &mc;
+        }
+        return nullptr;
+    }
+
+    void ManifestOverrides::RemoveCADCollider(const std::string& linkName, const std::string& colliderName)
+    {
+        auto* lo = FindLinkOverride(linkName);
+        if (!lo)
+        {
+            LinkManifestOverride newLo;
+            newLo.name = linkName;
+            newLo.removedColliders.push_back(colliderName);
+            links.push_back(newLo);
+            return;
         }
 
-        // 2. Apply sidecar overrides or additions
-        for (const auto& cz : contactZones)
+        // Erase from modified if it was modified
+        for (auto it = lo->modifiedColliders.begin(); it != lo->modifiedColliders.end(); ++it)
         {
-            auto it = zoneIndexMap.find(cz.name);
-            if (it != zoneIndexMap.end())
+            if (it->name == colliderName)
             {
-                // Override existing manifest zone with sidecar parameters
-                result[it->second] = cz;
-            }
-            else
-            {
-                // Append new sidecar-defined zone
-                zoneIndexMap[cz.name] = result.size();
-                result.push_back(cz);
+                lo->modifiedColliders.erase(it);
+                break;
             }
         }
 
-        return result;
+        // Add to removedColliders if not already present
+        bool found = false;
+        for (const auto& rc : lo->removedColliders)
+        {
+            if (rc == colliderName) { found = true; break; }
+        }
+        if (!found)
+        {
+            lo->removedColliders.push_back(colliderName);
+        }
+    }
+
+    void ManifestOverrides::RestoreCADCollider(const std::string& linkName, const std::string& colliderName)
+    {
+        auto* lo = FindLinkOverride(linkName);
+        if (!lo) return;
+
+        for (auto it = lo->removedColliders.begin(); it != lo->removedColliders.end(); ++it)
+        {
+            if (*it == colliderName)
+            {
+                lo->removedColliders.erase(it);
+                break;
+            }
+        }
+
+        // Also check if any modified entry exists to clean up
+        for (auto it = lo->modifiedColliders.begin(); it != lo->modifiedColliders.end(); ++it)
+        {
+            if (it->name == colliderName)
+            {
+                lo->modifiedColliders.erase(it);
+                break;
+            }
+        }
+
+        if (lo->removedColliders.empty() && lo->modifiedColliders.empty())
+        {
+            for (auto it = links.begin(); it != links.end(); ++it)
+            {
+                if (it->name == linkName)
+                {
+                    links.erase(it);
+                    break;
+                }
+            }
+        }
+    }
+
+    void ManifestOverrides::ModifyCADCollider(const std::string& linkName, const ColliderDefinition& col)
+    {
+        auto* lo = FindLinkOverride(linkName);
+        if (!lo)
+        {
+            LinkManifestOverride newLo;
+            newLo.name = linkName;
+            newLo.modifiedColliders.push_back(col);
+            links.push_back(newLo);
+            return;
+        }
+
+        // Remove from removedColliders if present
+        for (auto it = lo->removedColliders.begin(); it != lo->removedColliders.end(); ++it)
+        {
+            if (*it == col.name)
+            {
+                lo->removedColliders.erase(it);
+                break;
+            }
+        }
+
+        // Replace or add in modifiedColliders
+        bool found = false;
+        for (auto& mc : lo->modifiedColliders)
+        {
+            if (mc.name == col.name)
+            {
+                mc = col;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            lo->modifiedColliders.push_back(col);
+        }
+    }
+
+    void ManifestOverrides::RevertCADCollider(const std::string& linkName, const std::string& colliderName)
+    {
+        RestoreCADCollider(linkName, colliderName);
+    }
+
+    void ManifestOverrides::RevertLinkCADColliders(const std::string& linkName)
+    {
+        for (auto it = links.begin(); it != links.end(); ++it)
+        {
+            if (it->name == linkName)
+            {
+                links.erase(it);
+                break;
+            }
+        }
+    }
+
+    bool ManifestOverrides::IsLinkModified(const std::string& linkName) const
+    {
+        const auto* lo = FindLinkOverride(linkName);
+        if (!lo) return false;
+        return !lo->removedColliders.empty() || !lo->modifiedColliders.empty();
     }
 }

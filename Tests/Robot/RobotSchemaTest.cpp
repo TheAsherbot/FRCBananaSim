@@ -96,16 +96,6 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, elevSlider->limits.springFrequencyHz, 40.0, tolerance);
             }
 
-            // 2 contact zones
-            TEST_EXPECT_EQ(ctx, manifest.contactZones.size(), static_cast<size_t>(2));
-            const ContactZoneDefinition* intakeZone = manifest.FindContactZone("intake_capture_zone");
-            TEST_EXPECT_TRUE(ctx, intakeZone != nullptr);
-            if (intakeZone)
-            {
-                TEST_EXPECT_EQ(ctx, intakeZone->role, "intake");
-                TEST_EXPECT_EQ(ctx, intakeZone->parentLink, "intake_coupler_link");
-            }
-
             // Sidecar verifications
             const auto& sidecar = loader.GetSidecar();
             TEST_EXPECT_EQ(ctx, sidecar.schemaVersion, "1.0.0");
@@ -414,6 +404,38 @@ namespace FRCBananaSim::Tests
                 bool valid = loader.Validate();
                 TEST_EXPECT_FALSE(ctx, valid);
                 TEST_EXPECT_TRUE(ctx, loader.HasErrors());
+            }
+
+            // 6. Manifest Collider Deduplication Verification (colliders vs collisionGeometry)
+            {
+                nlohmann::json dualColliderJson = {
+                    { "schemaVersion", "1.0.0" },
+                    { "robotName", "DualColliderBot" },
+                    { "links", nlohmann::json::array({
+                        {
+                            { "name", "base_link" },
+                            { "isRoot", true },
+                            { "mass_kg", 10.0 },
+                            { "inertiaTensor_kgm2", { {"ixx", 1.0}, {"iyy", 1.0}, {"izz", 1.0} } },
+                            { "colliders", nlohmann::json::array({
+                                { { "name", "col_1" }, { "type", "box" }, { "dimensions_m", {1.0, 1.0, 1.0} }, { "origin_m", {0,0,0} } }
+                            })},
+                            { "collisionGeometry", nlohmann::json::array({
+                                { { "name", "col_1" }, { "type", "box" }, { "dimensions_m", {1.0, 1.0, 1.0} }, { "origin_m", {0,0,0} } }
+                            })}
+                        }
+                    })}
+                };
+
+                RobotSchemaLoader loader;
+                TEST_EXPECT_TRUE(ctx, loader.LoadManifestFromJson(dualColliderJson));
+                const auto* link = loader.GetManifest().FindLink("base_link");
+                TEST_EXPECT_TRUE(ctx, link != nullptr);
+                if (link)
+                {
+                    // Should only parse 'colliders' once, not duplicate with 'collisionGeometry'
+                    TEST_EXPECT_EQ(ctx, link->colliders.size(), static_cast<size_t>(1));
+                }
             }
         }
 

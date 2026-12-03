@@ -238,7 +238,7 @@ Your **C++ Robot Code** (WPILib GradleRIO) runs unmodified as a native desktop p
   - A flywheel as a motor-driven joint, with no piece interaction yet.
   - **Generic 2-DOF Differential Mechanisms:** Dedicated `DifferentialMechanismSystem` handling coupled dual-motor transmissions (symmetric bevel wrists [pitch/roll], CoreXY/H-Bot gantries, base-driven coupled arms) using pure ECS data components (`DifferentialComponent`), $2\times 2$ semi-implicit velocity-targeted integration with back-EMF damping, dual reflected rotor inertia tensors, dual-motor slot allocation, and isolated visual playground scene.
   - **Universal Servo Actuation System (FTC & FRC hybrid):** Dedicated `ServoModel` supporting both positional (`ServoControlMode::Positional`) and continuous rotation (`ServoControlMode::Continuous`) with standard presets (`GoBildaTorque`, `GoBildaSpeed`, `GenericStandard`, `Custom`). Extends all mechanisms (swerve steer/drive, linear elevators, rotational arms/wrists, and 2-DOF differential wrists) to support servos seamlessly with dedicated 6V regulated power rail, current limiting, voltage sag droop, and HALSim WebSocket PWM 0..15 channel integration while preserving 100% default FRC DC motor operation.
-- **Robot data schema v1:** Links with mass, center of mass and full inertia tensor about the center of mass (kg and m). Joints with type, axis, origin and limits. Gear ratios. Motor presets keyed by name (Kraken X60, Falcon 500, NEO, NEO Vortex), with constants taken from WPILib's `DCMotor` (verify the values). Intake and shooter contact zones. Material names. The **sidecar format** for what CAD can't hold (motors, CAN IDs, gear ratios, roles, differential coupling matrices, servo actuation types, presets, and PWM channels).
+- **Robot data schema v1:** Links with mass, center of mass and full inertia tensor about the center of mass (kg and m). Joints with type, axis, origin and limits. Gear ratios. Motor presets keyed by name (Kraken X60, Falcon 500, NEO, NEO Vortex), with constants taken from WPILib's `DCMotor` (verify the values). Intake and shooter mechanism definitions and optical beam-break sensors. Material names. The **sidecar format** for what CAD can't hold (motors, CAN IDs, gear ratios, roles, differential coupling matrices, servo actuation types, presets, and PWM channels).
 - **Sensors:** encoders (gear scaling, quantization), 6-axis IMU with bias and noise, limit switches, beam breaks, 8-channel Analog inputs ($0\text{--}5\text{ V}$), and custom I²C/SPI/CAN sensors via generic parameter dictionaries.
 - **HALSim `SimDevice` Dispatcher & Lockstep Hook:**
   - Maps CTRE Phoenix 6 (`TalonFXSimState`) and REVLib (`SparkMaxSim`) `SimDevice` messages to the CAN IDs in `sidecar.json` (including dual-controller differential mechanisms).
@@ -266,13 +266,14 @@ Your **C++ Robot Code** (WPILib GradleRIO) runs unmodified as a native desktop p
 - Non-destructive mass reconciliation: stores link scaling and non-colliding ballast in `sidecar.json`.
 - Gate (Nov 15): Configure, reconcile, and drive a raw CAD export via C++ code in under 15 min with zero JSON typing.
 
-### Block 6 (Nov 16-22): Interaction layer
-- Piece state machine: `FREE -> INTAKING -> STORED -> ENGAGED -> LAUNCHED -> FREE`, with abort edges.
-- Intake: math-injected grip force while the piece is still a solver body. Capture attaches the piece to the robot and trips the simulated beam-break DIO in `SimOutputs`.
-- Shooter: math takes over the piece (compression, slip, exit speed, spin, wheel torque). Recoil impulse on the chassis, robot velocity inherited at the shooter point, collision filter against the own robot.
-- Flight: drag and Magnus force each step. The solver handles rim hits and landing.
-- Promote the bake-off 1D oracles to production models.
-- **Done when:** 2,000 randomized shots match the model within 5% exit speed and 10% RPM sag, with no NaNs, and the handoffs conserve momentum.
+### Block 6 (Nov 16-22): Interaction layer (Continuous Physical Mechanics)
+- Continuous contact dynamics: Zero bounding boxes or trigger zones. All game pieces remain fully dynamic Jolt bodies (`ObjectLayers::GamePiece`) with continuous collision detection (`LinearCast` CCD).
+- Mathematical model (`RollerBallContactModel`): Hunt-Crossley series compliance ($1/k_{\text{eff}} = 1/k_{\text{piece}} + 1/k_{\text{wheel}}$), rigid flywheel assumption ($k_{\text{wheel}} = \infty$) vs compliant intake wheels, and 3D Coulomb traction with signed motor load torque reaction ($\tau_{\text{load}}$).
+- Multi-geometry support: Pure mathematical contact kinematics for both spherical foam balls (`EvaluateSphereContact`) and toroidal/planar 2024 Notes (`EvaluateDiskContact`).
+- Physical optical beam breaks: Emitter-to-receiver line segments ray-cast via Jolt narrow-phase query (`NarrowPhaseQuery::CastRay`) with a 10 ms debounce filter driving WPILib `SimOutputs::digitalInputs`.
+- Flight aerodynamics: Scene-level `FlightAerodynamicsSystem` computing quadratic atmospheric drag and rotational Magnus lift across airborne projectiles.
+- Chassis recoil & motor reaction: Newton's 3rd Law equal-and-opposite forces applied to robot links, with reaction torque coupled directly into `FlywheelComponent::externalLoadTorqueNm`.
+- **Done when:** 2,000 randomized shots match the physical oracle within 5% exit speed and 10% RPM sag with zero NaNs, emergence tests pass (reversing roller spits out piece, unpowered roller spins up), teleport guard confirms continuous motion, and 60,000-step soak test passes.
 
 ### Block 7 (Nov 23-27): Parameter store and calibrator
 - Layered parameter files (`defaults -> measured -> calibrated`) with units, uncertainty, source and date.

@@ -22,6 +22,7 @@ The **Sidecar Configurator** is a dedicated graphical application designed for F
 6. [CAD Hierarchy Panel](#6-cad-hierarchy-panel)
 7. [Subsystem Inspector Panels](#7-subsystem-inspector-panels)
    - [Two-Line Segmented Navigation Bar](#two-line-segmented-navigation-bar)
+   - [CAD Selection & Collider Inspector (Boxes, Cylinders, Convex Hulls & Arced Ramps)](#cad-selection--collider-inspector-boxes-cylinders-convex-hulls--arced-ramps)
    - [Swerve Drivetrain Panel](#swerve-drivetrain-panel)
    - [Mechanisms Panel (1-DOF Mechanisms & 2-DOF Differentials)](#mechanisms-panel-1-dof-mechanisms--2-dof-differential-wrists)
    - [Parametric FRC Bumpers Panel](#parametric-frc-bumpers-panel)
@@ -252,6 +253,48 @@ Every numeric parameter across all inspector panels uses a **single unified cont
   - Type `1/9` into velocity ratio $\implies$ calculates `0.111111` (9:1 reduction).
   - Type `12 / 60` into gear reductions $\implies$ calculates `0.200`.
   - Type `24/2"` into wheelbase/trackwidth $\implies$ evaluates `12"` and converts to `0.3048 m`.
+
+### CAD Selection & Collider Inspector (Boxes, Cylinders, Convex Hulls & Arced Ramps)
+When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selection ]`** on the top navigation bar, the Inspector presents full physical and collision properties for that link:
+- **Mass Properties**: Mass ($kg$), Center of Mass $[X, Y, Z]$, and $3 \times 3$ Rotational Inertia Tensor ($kg\cdot m^2$).
+- **Collision Shapes**: Displays every attached collision shape (`box`, `cylinder`, `sphere`, `convex_hull`, or `arc_ramp`) exported from CAD.
+- **Interactive Collision Overrides & Custom Colliders (Sidecar)**:
+  - **`[+ Add Arc Ramp Collider]` Button**: Adds a brand-new parametric curved ramp collider directly to the selected link without needing to re-export CAD!
+  - **`[+ Add Box Collider]` Button**: Adds a custom rectangular collider box to the link.
+  - **Collision Mode Dropdown**: Toggle between `auto_hulls` (CAD colliders + Custom extra), `manual` (Custom extra only, ignore CAD), or `none` (disable collision on this link).
+  - **Live 3D Viewport Preview**: Any added arc ramp or box immediately renders in the 3D CAD viewport as an interactive wireframe (highlighted in gold when selected). As you drag sliders or enter values, the wireframe updates in real time!
+  - **Parametric Arc Controls**:
+    - **`Radius (m)`**: Outer or inner radius of curvature (supports unit entry like `15"`, `380 mm`, or `0.25 m`).
+    - **`Sweep Angle (deg)`**: Total angular arc length (e.g. `65.0 deg`).
+    - **`Start Angle (deg)`**: Initial angular offset around the curvature axis (e.g. `0.0 deg` or `-20.0 deg`).
+    - **`Extrusion Width (m)`**: Lateral span across the mechanism throat (e.g. `0.30 m` or `12"`).
+    - **`Plate Thickness (m)`**: Polycarbonate or sheet metal thickness (defaults to `0.00635 m` / `1/4"`).
+    - **`Curvature Axis Preset`**: Dropdown selecting the axis of rotation:
+      - `Robot Left-Right (X Axis / Pitch, e.g. intake ramp, feeder chute)`
+      - `Robot Up-Down (Y Axis / Yaw, e.g. curved turret wrap)`
+      - `Robot Front-Back (Z Axis / Roll)`
+      - `Custom Axis Vector`
+    - **`Local Offset (+X=Right, +Y=Up, +Z=Front)`**: Position sliders to place the curved ramp anywhere on the robot in intuitive robot coordinates.
+    - **`Semantic Role`**: Dropdown specifying role (`ball_guide`, `structure`, `roller_housing`, `ignore_ball`, `bumper`).
+    - **`Material`**: Dropdown specifying physics material (`polycarbonate`, `aluminum_6061`, `steel`, `delrin`, `rubber_nitrile`, `bumper_fabric`).
+    - **`[Delete Collider]`**: Remove any custom collider with one click.
+  - **Sidecar JSON Persistence (`collisionOverrides.extra`)**: Saved directly to `sidecar.json` upon <kbd>Ctrl+S</kbd>:
+    ```json
+    {
+      "name": "shooter_hood_arc",
+      "type": "arc_ramp",
+      "origin_m": [0.0, 0.40, 0.17],
+      "rotation_quat": [1.0, 0.0, 0.0, 0.0],
+      "radius_m": 0.38,
+      "sweep_angle_deg": 65.0,
+      "start_angle_deg": 15.0,
+      "width_m": 0.28,
+      "thickness_m": 0.00635,
+      "axis": [1.0, 0.0, 0.0],
+      "material": "polycarbonate",
+      "role": "ball_guide"
+    }
+    ```
 
 ### Swerve Drivetrain Panel
 - **Chassis Link Binding**: Dropdown selecting the main robot frame/chassis link from the CAD manifest.

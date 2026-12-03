@@ -137,6 +137,16 @@ namespace FRCBananaSim::Bridge
         void RegisterIMU(uint32_t canId, const std::string& type = "pigeon2", const std::string& bus = "rio");
 
         /**
+         * @struct SimDeviceFrameFields
+         * @brief Pre-parsed numeric and boolean fields extracted from a SimDevice / CANMotor JSON object.
+         */
+        struct SimDeviceFrameFields
+        {
+            std::vector<std::pair<std::string_view, double>> numbers;
+            std::vector<std::pair<std::string_view, bool>> booleans;
+        };
+
+        /**
          * @brief Parses an incoming WebSocket JSON message frame and routes commands to SimInputs.
          * @param jsonStr UTF-8 JSON text received from robot code.
          * @param inputs Mutable reference to SimInputs receiving parsed commands.
@@ -145,11 +155,47 @@ namespace FRCBananaSim::Bridge
         bool DispatchIncomingFrame(std::string_view jsonStr, Control::SimInputs& inputs);
 
         /**
+         * @brief Routes pre-parsed SimDevice / CANMotor fields into SimInputs without re-parsing JSON.
+         * @param frameType WebSocket message "type" (e.g. "CANMotor", "SimDevice").
+         * @param deviceName WebSocket message "device" (e.g. " Talon FX (v6)[0]").
+         * @param fields Pre-extracted numeric and boolean fields from "data".
+         * @param inputs Mutable reference to SimInputs receiving parsed commands.
+         * @return True if a recognized motor command was applied.
+         */
+        bool DispatchIncomingFields(std::string_view frameType, std::string_view deviceName,
+            const SimDeviceFrameFields& fields, Control::SimInputs& inputs);
+
+        /**
+         * @brief Resets per-session runtime command state (voltage/torque mode latches and follower cache)
+         *        without clearing hardware bindings configured from sidecar.json.
+         */
+        void ResetSessionState();
+
+        /**
+         * @brief Looks up a registered motor binding by CAN ID (nullptr if unregistered).
+         */
+        const MotorBinding* FindMotorBinding(uint32_t canId) const;
+
+        /**
+         * @brief Parses a vendor SimDevice or CANMotor device string into DeviceType, CAN ID, and bus name.
+         */
+        static bool ParseDeviceString(std::string_view deviceName, DeviceType& outType,
+            uint32_t& outId, std::string& outBus);
+
+        /**
          * @brief Serializes all dirty or active registered devices into outgoing WebSocket JSON frames.
          * @param outputs Sensory feedback from physical simulation.
          * @return Array of JSON strings ready for WebSocket transmission.
          */
         std::vector<std::string> DispatchOutgoingFrames(const Control::SimOutputs& outputs);
+
+        /**
+         * @brief Serializes registered CTRE Phoenix 6 devices (Talon FX v6, CANcoder v6, Pigeon 2 v6)
+         *        into native HALSim CANEncoder / CANGyro JSON frames.
+         * @param outputs Sensory feedback from physical simulation.
+         * @return Array of JSON strings ready for WebSocket transmission.
+         */
+        std::vector<std::string> DispatchPhoenix6OutgoingFrames(const Control::SimOutputs& outputs) const;
 
         /**
          * @brief Serializes state for an individual device by exact SimDevice name.
@@ -175,10 +221,19 @@ namespace FRCBananaSim::Bridge
         Control::OnControllerPIDModel* GetPIDModel(size_t slot);
 
     private:
-        static bool ParseDeviceString(std::string_view deviceName, DeviceType& outType,
-            uint32_t& outId, std::string& outBus);
+        struct MotorCommandContribution
+        {
+            bool hasCommand = false;
+            Control::MotorControlMode mode = Control::MotorControlMode::Voltage;
+            double signedDemand = 0.0;
+        };
+
+        void ApplySlotContribution(uint32_t canId, const MotorBinding& binding,
+            Control::MotorControlMode mode, double signedDemand, Control::SimInputs& inputs);
 
         std::unordered_map<uint32_t, MotorBinding> motorsByCanId;
+        std::unordered_map<uint32_t, bool> motorHasVoltageCommand;
+        std::unordered_map<uint32_t, MotorCommandContribution> motorContributionsByCanId;
         std::unordered_map<uint32_t, CANcoderBinding> cancodersByCanId;
         std::vector<IMUBinding> imuBindings;
 
