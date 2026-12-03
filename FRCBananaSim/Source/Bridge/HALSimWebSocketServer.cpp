@@ -1737,12 +1737,11 @@ namespace FRCBananaSim::Bridge
                                 double driveWheelRot = out.encoderPositions[4 + i] / k2Pi;
                                 double driveWheelRps = out.encoderVelocities[4 + i] / k2Pi;
                                 nlohmann::json driveMsg = {
-                                    { "type", "CANEncoder" },
-                                    { "device", "Talon FX (v6)[" + std::to_string(driveId) + "]/Rotor Sensor" },
+                                    { "type", "CANMotor" },
+                                    { "device", " Talon FX (v6)[" + std::to_string(driveId) + "]" },
                                     { "data", {
-                                        { ">rawPositionInput", driveWheelRot * 6.12 },
-                                        { ">position", driveWheelRot * 6.12 },
-                                        { ">velocity", driveWheelRps * 6.12 }
+                                        { ">rawRotorPosition", driveWheelRot * 6.12 },
+                                        { ">rotorVelocity", driveWheelRps * 6.12 }
                                     } }
                                 };
                                 if (!sendTextIfChanged("fb:drv:" + std::to_string(i), driveMsg.dump(), forceRefresh)) break;
@@ -1751,12 +1750,11 @@ namespace FRCBananaSim::Bridge
                                 double steerWheelRot = out.encoderPositions[i] / k2Pi;
                                 double steerWheelRps = out.encoderVelocities[i] / k2Pi;
                                 nlohmann::json steerMsg = {
-                                    { "type", "CANEncoder" },
-                                    { "device", "Talon FX (v6)[" + std::to_string(steerId) + "]/Rotor Sensor" },
+                                    { "type", "CANMotor" },
+                                    { "device", " Talon FX (v6)[" + std::to_string(steerId) + "]" },
                                     { "data", {
-                                        { ">rawPositionInput", steerWheelRot * 21.43 },
-                                        { ">position", steerWheelRot * 21.43 },
-                                        { ">velocity", steerWheelRps * 21.43 }
+                                        { ">rawRotorPosition", steerWheelRot * 21.43 },
+                                        { ">rotorVelocity", steerWheelRps * 21.43 }
                                     } }
                                 };
                                 if (!sendTextIfChanged("fb:str:" + std::to_string(i), steerMsg.dump(), forceRefresh)) break;

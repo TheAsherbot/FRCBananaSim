@@ -847,19 +847,10 @@ namespace FRCBananaSim::Bridge
                 } }
             };
             frames.push_back(motorSupplyMsg.dump());
-
-            nlohmann::json msg = {
-                { "type", "CANEncoder" },
-                { "device", "Talon FX (v6)[" + std::to_string(canId) + "]/Rotor Sensor" },
-                { "data", {
-                    { ">rawPositionInput", posRot },
-                    { ">position", posRot },
-                    { ">rawPosition", posRot },
-                    { ">velocity", velRps },
-                    { ">acceleration", 0.0 }
-                } }
-            };
-            frames.push_back(msg.dump());
+            // NOTE: do not also send a "Talon FX (v6)[id]/Rotor Sensor"
+            // CANEncoder frame. Phoenix sim integrates both that and
+            // CANMotor >rawRotorPosition, double-counting rotor motion and
+            // making fused steer feedback run away saturated.
         }
 
         // 2. CANcoder (v6) Absolute Encoders

@@ -458,14 +458,11 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_NEAR(ctx, j["data"][">busVoltage"].get<double>(), 12.4, 1e-3);
                     TEST_EXPECT_NEAR(ctx, j["data"][">rawRotorPosition"].get<double>(), -12.0, 1e-3);
                 }
-                else if (j["device"] == "Talon FX (v6)[15]/Rotor Sensor")
+                else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
                 {
+                    // Duplicate rotor feedback: Phoenix integrates this on top
+                    // of CANMotor >rawRotorPosition and fused feedback runs away.
                     foundFlywheel = true;
-                    TEST_EXPECT_NEAR(ctx, j["data"][">rawPositionInput"].get<double>(), -12.0, 1e-3);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">position"].get<double>(), -12.0, 1e-3);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">rawPosition"].get<double>(), -12.0, 1e-3);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), -80.0, 1e-3);
-                    TEST_EXPECT_FALSE(ctx, j["data"].contains("<position"));
                 }
                 else if (j["device"] == "CANcoder (v6)[22]")
                 {
@@ -486,7 +483,7 @@ namespace FRCBananaSim::Tests
             }
 
             TEST_EXPECT_TRUE(ctx, foundMotorSupply);
-            TEST_EXPECT_TRUE(ctx, foundFlywheel);
+            TEST_EXPECT_FALSE(ctx, foundFlywheel); // no duplicate Rotor Sensor frame
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
         }
