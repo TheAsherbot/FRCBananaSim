@@ -10,6 +10,7 @@
 #include "Physics/JoltContext.h"
 
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
+#include <utility>
 #include <vector>
 
 namespace FRCBananaSim::Physics::Systems
@@ -75,7 +76,7 @@ namespace FRCBananaSim::Physics::Systems
         void PullSimulatedTransforms();
 
         JoltContext& joltContext;
-        std::vector<JPH::BodyID> createdBodies;
+        std::vector<std::pair<Core::ECS::Core::Entity, JPH::BodyID>> createdBodies;
         JPH::Ref<JPH::GroupFilterTable> groupFilterTable;
     };
 }
