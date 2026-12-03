@@ -62,6 +62,63 @@ namespace FRCBananaSim::Robot::Schema
         return defaultValue;
     }
 
+    /**
+     * @brief Parses a single collider JSON node from manifest links, extra overrides, or modifiedColliders.
+     */
+    static ColliderDefinition ParseColliderDefinition(
+        const nlohmann::json& cNode,
+        const std::string& defaultMaterial,
+        const std::string& defaultSource)
+    {
+        ColliderDefinition col;
+        col.name = cNode.value("name", "");
+        col.type = cNode.value("type", "box");
+        col.originM = ParseOptionalVec3(cNode, "origin_m");
+        col.rotationQuat = ParseOptionalQuat(cNode, "rotation_quat");
+        col.dimensionsM = ParseOptionalVec3(cNode, "dimensions_m");
+        col.material = cNode.value("material", defaultMaterial);
+        col.role = cNode.value("role", "structure");
+        col.ignoreGround = cNode.value("ignoreGround", false);
+        col.ignoreField = cNode.value("ignoreField", false);
+        if (cNode.contains("roles") && cNode["roles"].is_array())
+        {
+            for (const auto& rNode : cNode["roles"])
+            {
+                if (rNode.is_string())
+                {
+                    col.roles.push_back(rNode.get<std::string>());
+                }
+            }
+        }
+        col.source = cNode.value("source", defaultSource);
+        col.radiusM = cNode.value("radius_m", 0.0);
+        col.sweepAngleDeg = cNode.value("sweep_angle_deg", 0.0);
+        col.startAngleDeg = cNode.value("start_angle_deg", 0.0);
+        col.widthM = cNode.value("width_m", 0.0);
+        col.thicknessM = cNode.value("thickness_m", 0.00635);
+        if (cNode.contains("axis") && cNode["axis"].is_array() && cNode["axis"].size() >= 3)
+        {
+            col.axis = { cNode["axis"][0].get<double>(), cNode["axis"][1].get<double>(), cNode["axis"][2].get<double>() };
+        }
+        if (cNode.contains("points_m") && cNode["points_m"].is_array())
+        {
+            for (const auto& ptNode : cNode["points_m"])
+            {
+                if (ptNode.is_array() && ptNode.size() >= 3)
+                {
+                    col.pointsM.emplace_back(ptNode[0].get<double>(), ptNode[1].get<double>(), ptNode[2].get<double>());
+                }
+            }
+        }
+        if (!col.roles.empty() || col.ignoreGround || col.ignoreField ||
+            col.role.find('|') != std::string::npos || col.role.find(',') != std::string::npos)
+        {
+            col.roles = col.GetNormalizedFlags();
+            col.SyncRoleFields();
+        }
+        return col;
+    }
+
     static glm::dquat ParseQuat(const nlohmann::json& node, const glm::dquat& defaultValue = { 1.0, 0.0, 0.0, 0.0 })
     {
         if (node.is_array() && node.size() >= 4)
@@ -272,35 +329,7 @@ namespace FRCBananaSim::Robot::Schema
 
                 auto parseColliderNode = [&](const nlohmann::json& cNode)
                 {
-                    ColliderDefinition col;
-                    col.name = cNode.value("name", "");
-                    col.type = cNode.value("type", "box");
-                    col.originM = ParseOptionalVec3(cNode, "origin_m");
-                    col.rotationQuat = ParseOptionalQuat(cNode, "rotation_quat");
-                    col.dimensionsM = ParseOptionalVec3(cNode, "dimensions_m");
-                    col.material = cNode.value("material", link.material);
-                    col.role = cNode.value("role", "structure");
-                    col.source = cNode.value("source", "");
-                    col.radiusM = cNode.value("radius_m", 0.0);
-                    col.sweepAngleDeg = cNode.value("sweep_angle_deg", 0.0);
-                    col.startAngleDeg = cNode.value("start_angle_deg", 0.0);
-                    col.widthM = cNode.value("width_m", 0.0);
-                    col.thicknessM = cNode.value("thickness_m", 0.00635);
-                    if (cNode.contains("axis") && cNode["axis"].is_array() && cNode["axis"].size() >= 3)
-                    {
-                        col.axis = { cNode["axis"][0].get<double>(), cNode["axis"][1].get<double>(), cNode["axis"][2].get<double>() };
-                    }
-                    if (cNode.contains("points_m") && cNode["points_m"].is_array())
-                    {
-                        for (const auto& ptNode : cNode["points_m"])
-                        {
-                            if (ptNode.is_array() && ptNode.size() >= 3)
-                            {
-                                col.pointsM.emplace_back(ptNode[0].get<double>(), ptNode[1].get<double>(), ptNode[2].get<double>());
-                            }
-                        }
-                    }
-                    link.colliders.push_back(col);
+                    link.colliders.push_back(ParseColliderDefinition(cNode, link.material, ""));
                 };
 
                 if (lNode.contains("colliders") && lNode["colliders"].is_array())
@@ -808,7 +837,7 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
-        // Joint Overrides (Hardstop Limits & Compliance Springs)
+        // Joint Overrides (Hardstop Limits, Compliance Springs, Parenting & Anchor Origin)
         if (json.contains("jointOverrides") && json["jointOverrides"].is_object())
         {
             for (auto it = json["jointOverrides"].begin(); it != json["jointOverrides"].end(); ++it)
@@ -817,12 +846,24 @@ namespace FRCBananaSim::Robot::Schema
                 {
                     const auto& jo = it.value();
                     JointLimitOverride ov;
+                    ov.hasLimitOverride = jo.contains("hasLimits") || jo.contains("lower") ||
+                                          jo.contains("upper") || jo.contains("unit") ||
+                                          jo.contains("springFrequency_Hz") || jo.contains("springDampingRatio");
                     ov.hasLimits = jo.value("hasLimits", true);
                     ov.lower = jo.value("lower", 0.0);
                     ov.upper = jo.value("upper", 0.0);
                     ov.unit = jo.value("unit", "rad");
                     ov.springFrequencyHz = jo.value("springFrequency_Hz", 40.0);
                     ov.springDampingRatio = jo.value("springDampingRatio", 1.0);
+                    if (jo.contains("parentLink") && jo["parentLink"].is_string())
+                    {
+                        ov.parentLink = jo["parentLink"].get<std::string>();
+                    }
+                    if (jo.contains("origin_m") && jo["origin_m"].is_array() && jo["origin_m"].size() >= 3)
+                    {
+                        ov.hasOriginOverride = true;
+                        ov.originM = ParseOptionalVec3(jo, "origin_m", glm::dvec3(0.0));
+                    }
                     sidecar.jointOverrides[it.key()] = ov;
                 }
             }
@@ -889,35 +930,7 @@ namespace FRCBananaSim::Robot::Schema
                 {
                     for (const auto& cNode : coj["extra"])
                     {
-                        ColliderDefinition col;
-                        col.name = cNode.value("name", "");
-                        col.type = cNode.value("type", "box");
-                        col.originM = ParseOptionalVec3(cNode, "origin_m");
-                        col.rotationQuat = ParseOptionalQuat(cNode, "rotation_quat");
-                        col.dimensionsM = ParseOptionalVec3(cNode, "dimensions_m");
-                        col.material = cNode.value("material", "aluminum_6061");
-                        col.role = cNode.value("role", "structure");
-                        col.source = cNode.value("source", "manual");
-                        col.radiusM = cNode.value("radius_m", 0.0);
-                        col.sweepAngleDeg = cNode.value("sweep_angle_deg", 0.0);
-                        col.startAngleDeg = cNode.value("start_angle_deg", 0.0);
-                        col.widthM = cNode.value("width_m", 0.0);
-                        col.thicknessM = cNode.value("thickness_m", 0.00635);
-                        if (cNode.contains("axis") && cNode["axis"].is_array() && cNode["axis"].size() >= 3)
-                        {
-                            col.axis = { cNode["axis"][0].get<double>(), cNode["axis"][1].get<double>(), cNode["axis"][2].get<double>() };
-                        }
-                        if (cNode.contains("points_m") && cNode["points_m"].is_array())
-                        {
-                            for (const auto& ptNode : cNode["points_m"])
-                            {
-                                if (ptNode.is_array() && ptNode.size() >= 3)
-                                {
-                                    col.pointsM.emplace_back(ptNode[0].get<double>(), ptNode[1].get<double>(), ptNode[2].get<double>());
-                                }
-                            }
-                        }
-                        co.extra.push_back(col);
+                        co.extra.push_back(ParseColliderDefinition(cNode, "aluminum_6061", "manual"));
                     }
                 }
                 sidecar.collisionOverrides.push_back(co);
@@ -970,32 +983,7 @@ namespace FRCBananaSim::Robot::Schema
                     {
                         for (const auto& mcNode : lj["modifiedColliders"])
                         {
-                            ColliderDefinition col;
-                            col.name = mcNode.value("name", "");
-                            col.type = mcNode.value("type", "box");
-                            col.originM = ParseOptionalVec3(mcNode, "origin_m");
-                            col.rotationQuat = ParseOptionalQuat(mcNode, "rotation_quat");
-                            col.dimensionsM = ParseOptionalVec3(mcNode, "dimensions_m");
-                            col.material = mcNode.value("material", "aluminum_6061");
-                            col.role = mcNode.value("role", "structure");
-                            col.source = mcNode.value("source", "manual");
-                            col.radiusM = mcNode.value("radius_m", 0.0);
-                            col.sweepAngleDeg = mcNode.value("sweep_angle_deg", 0.0);
-                            col.startAngleDeg = mcNode.value("start_angle_deg", 0.0);
-                            col.widthM = mcNode.value("width_m", 0.0);
-                            col.thicknessM = mcNode.value("thickness_m", 0.00635);
-                            col.axis = ParseOptionalVec3(mcNode, "axis");
-                            if (mcNode.contains("points_m") && mcNode["points_m"].is_array())
-                            {
-                                for (const auto& ptNode : mcNode["points_m"])
-                                {
-                                    if (ptNode.is_array() && ptNode.size() >= 3)
-                                    {
-                                        col.pointsM.emplace_back(ptNode[0].get<double>(), ptNode[1].get<double>(), ptNode[2].get<double>());
-                                    }
-                                }
-                            }
-                            lo.modifiedColliders.push_back(col);
+                            lo.modifiedColliders.push_back(ParseColliderDefinition(mcNode, "aluminum_6061", "manual"));
                         }
                     }
                     sidecar.manifestOverrides.links.push_back(lo);

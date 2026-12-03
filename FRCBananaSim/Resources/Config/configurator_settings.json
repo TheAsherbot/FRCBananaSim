@@ -1,16 +1,16 @@
 {
-  "bottomHeight": 218.0,
-  "cameraDistance": 1.8000001907348633,
-  "cameraPitch": -28.790042877197266,
+  "bottomHeight": 60.0,
+  "cameraDistance": 2.200000047683716,
+  "cameraPitch": -29.99998664855957,
   "cameraTarget": [
-    0.034058600664138794,
-    0.2827419340610504,
-    0.07505516707897186
+    0.0,
+    0.25,
+    0.0
   ],
-  "cameraYaw": 472.799560546875,
+  "cameraYaw": 240.39999389648438,
   "fovDegrees": 45.0,
-  "hierarchyWidth": 340.0,
-  "inspectorWidth": 490.0,
+  "hierarchyWidth": 392.0,
+  "inspectorWidth": 518.0,
   "invertOrbitX": false,
   "invertOrbitY": true,
   "invertScrollZoom": true,

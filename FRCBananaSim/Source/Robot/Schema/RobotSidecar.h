@@ -311,16 +311,21 @@ namespace FRCBananaSim::Robot::Schema
 
     /**
      * @struct JointLimitOverride
-     * @brief Override parameters for joint physical hardstops and compliance springs.
+     * @brief Override parameters for joint physical hardstops, compliance springs, parenting, and anchor origin.
      */
     struct JointLimitOverride
     {
+        bool hasLimitOverride = true;
         bool hasLimits = true;
         double lower = 0.0;
         double upper = 0.0;
         std::string unit = "rad"; ///< "rad", "deg", "m"
         double springFrequencyHz = 40.0;
         double springDampingRatio = 1.0;
+
+        std::string parentLink;   ///< Optional parent link override (empty = inherit CAD manifest / mechanism).
+        bool hasOriginOverride = false;
+        glm::dvec3 originM = { 0.0, 0.0, 0.0 }; ///< Optional anchor origin override in effective parent-link NWU frame (m).
     };
 
     /**
@@ -485,5 +490,15 @@ namespace FRCBananaSim::Robot::Schema
          * @return Active effective physical limits.
          */
         JointLimitOverride GetEffectiveLimits(const std::string& jointName, const RobotManifest& manifest) const;
+
+        /**
+         * @brief Resolves effective parent link for a joint from jointOverrides, then CAD manifest default.
+         */
+        std::string GetEffectiveJointParent(const std::string& jointName, const RobotManifest& manifest) const;
+
+        /**
+         * @brief Resolves effective joint anchor origin in NWU coordinates from jointOverrides, then CAD manifest default.
+         */
+        glm::dvec3 GetEffectiveJointOrigin(const std::string& jointName, const RobotManifest& manifest) const;
     };
 }

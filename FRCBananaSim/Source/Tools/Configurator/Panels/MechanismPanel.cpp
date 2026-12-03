@@ -172,7 +172,7 @@ namespace FRCBananaSim::Tools::Configurator
         RenderJointLocalMountOffsetGenericUI(state, mech.targetJoint, mech.parentLink, mech.spinAxis, mech.mountOffsetM, idSuffix);
     }
 
-    static void RenderMechanismRollersUI(ConfiguratorState& state, Robot::Schema::MechanismConfig& mech, const std::vector<const char*>& /*allLinkNames*/)
+    static void RenderMechanismRollersUI(ConfiguratorState& state, Robot::Schema::MechanismConfig& mech, const std::vector<const char*>& allLinkNames)
     {
         // 1. Gather all roller indices matching this mechanism
         std::vector<size_t> rollerIndices;
@@ -386,6 +386,37 @@ namespace FRCBananaSim::Tools::Configurator
                         {
                             r.targetJoint = jointBuf;
                             state.sidecarVersion++;
+                        }
+                    }
+
+                    // 2b. Parent Link (preserves world position when re-parenting shaft)
+                    if (!allLinkNames.empty())
+                    {
+                        std::string effectiveLink = r.link;
+                        if (effectiveLink.empty() && !r.targetJoint.empty())
+                        {
+                            const auto* j = state.manifest.FindJoint(r.targetJoint);
+                            if (j) effectiveLink = j->parentLink;
+                        }
+                        if (effectiveLink.empty()) effectiveLink = mech.parentLink;
+
+                        int curLinkIdx = -1;
+                        for (size_t l = 0; l < allLinkNames.size(); ++l)
+                        {
+                            if (effectiveLink == allLinkNames[l])
+                            {
+                                curLinkIdx = static_cast<int>(l);
+                                break;
+                            }
+                        }
+                        ImGui::SetNextItemWidth(220.0f);
+                        if (ImGui::Combo("Parent Link##ShaftLink", &curLinkIdx, allLinkNames.data(), static_cast<int>(allLinkNames.size())))
+                        {
+                            if (curLinkIdx >= 0 && curLinkIdx < static_cast<int>(allLinkNames.size()))
+                            {
+                                state.SetRollerParentLinkPreserveWorld(r, allLinkNames[curLinkIdx]);
+                                state.RunLinter();
+                            }
                         }
                     }
 
@@ -923,7 +954,7 @@ namespace FRCBananaSim::Tools::Configurator
                         {
                             if (parentLinkIdx >= 0 && parentLinkIdx < static_cast<int>(allLinkNames.size()))
                             {
-                                mech.parentLink = allLinkNames[parentLinkIdx];
+                                state.SetMechanismParentLinkPreserveWorld(mech, allLinkNames[parentLinkIdx]);
                                 state.RunLinter();
                             }
                         }
@@ -1027,7 +1058,7 @@ namespace FRCBananaSim::Tools::Configurator
                         {
                             if (parentLinkIdx >= 0 && parentLinkIdx < static_cast<int>(allLinkNames.size()))
                             {
-                                mech.parentLink = allLinkNames[parentLinkIdx];
+                                state.SetMechanismParentLinkPreserveWorld(mech, allLinkNames[parentLinkIdx]);
                                 state.RunLinter();
                             }
                         }

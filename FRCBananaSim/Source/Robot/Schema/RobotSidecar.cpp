@@ -94,28 +94,72 @@ namespace FRCBananaSim::Robot::Schema
 
     JointLimitOverride RobotSidecar::GetEffectiveLimits(const std::string& jointName, const RobotManifest& manifest) const
     {
-        auto it = jointOverrides.find(jointName);
-        if (it != jointOverrides.end())
-        {
-            return it->second;
-        }
+        JointLimitOverride eff;
+        eff.hasLimitOverride = false;
 
         const auto* j = manifest.FindJoint(jointName);
         if (j)
         {
-            JointLimitOverride ov;
-            ov.hasLimits = j->limits.hasLimits;
-            ov.lower = j->limits.lower;
-            ov.upper = j->limits.upper;
-            ov.unit = j->limits.unit;
-            ov.springFrequencyHz = (j->limits.springFrequencyHz > 0.0) ? j->limits.springFrequencyHz : 40.0;
-            ov.springDampingRatio = (j->limits.springDampingRatio > 0.0) ? j->limits.springDampingRatio : 1.0;
-            return ov;
+            eff.hasLimits = j->limits.hasLimits;
+            eff.lower = j->limits.lower;
+            eff.upper = j->limits.upper;
+            eff.unit = j->limits.unit;
+            eff.springFrequencyHz = (j->limits.springFrequencyHz > 0.0) ? j->limits.springFrequencyHz : 40.0;
+            eff.springDampingRatio = (j->limits.springDampingRatio > 0.0) ? j->limits.springDampingRatio : 1.0;
+        }
+        else
+        {
+            eff.hasLimits = false;
         }
 
-        JointLimitOverride def;
-        def.hasLimits = false;
-        return def;
+        auto it = jointOverrides.find(jointName);
+        if (it != jointOverrides.end())
+        {
+            const auto& ov = it->second;
+            if (ov.hasLimitOverride)
+            {
+                eff.hasLimitOverride = true;
+                eff.hasLimits = ov.hasLimits;
+                eff.lower = ov.lower;
+                eff.upper = ov.upper;
+                eff.unit = ov.unit;
+                eff.springFrequencyHz = ov.springFrequencyHz;
+                eff.springDampingRatio = ov.springDampingRatio;
+            }
+            if (!ov.parentLink.empty())
+            {
+                eff.parentLink = ov.parentLink;
+            }
+            if (ov.hasOriginOverride)
+            {
+                eff.hasOriginOverride = true;
+                eff.originM = ov.originM;
+            }
+        }
+
+        return eff;
+    }
+
+    std::string RobotSidecar::GetEffectiveJointParent(const std::string& jointName, const RobotManifest& manifest) const
+    {
+        auto it = jointOverrides.find(jointName);
+        if (it != jointOverrides.end() && !it->second.parentLink.empty())
+        {
+            return it->second.parentLink;
+        }
+        const auto* j = manifest.FindJoint(jointName);
+        return j ? j->parentLink : std::string{};
+    }
+
+    glm::dvec3 RobotSidecar::GetEffectiveJointOrigin(const std::string& jointName, const RobotManifest& manifest) const
+    {
+        auto it = jointOverrides.find(jointName);
+        if (it != jointOverrides.end() && it->second.hasOriginOverride)
+        {
+            return it->second.originM;
+        }
+        const auto* j = manifest.FindJoint(jointName);
+        return j ? j->originM : glm::dvec3(0.0);
     }
 
     const LinkManifestOverride* ManifestOverrides::FindLinkOverride(const std::string& linkName) const

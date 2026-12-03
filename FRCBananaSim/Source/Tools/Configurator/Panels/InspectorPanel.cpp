@@ -35,6 +35,48 @@ namespace FRCBananaSim::Tools::Configurator
         float angle = std::acos(std::clamp(dot, -1.0f, 1.0f));
         return glm::angleAxis(angle, rotAxis);
     }
+
+    static bool RenderColliderFlagsUI(const char* idPrefix, ColliderDefinition& col)
+    {
+        struct FlagDesc
+        {
+            const char* key;
+            const char* label;
+            const char* tooltip;
+        };
+        static constexpr FlagDesc kFlags[] = {
+            { "ball_guide",     "Ball Guide",     "Guides and collides with game piece balls." },
+            { "structure",      "Structure",      "Structural robot frame or body surface." },
+            { "roller_housing", "Roller Housing", "Roller mount/shroud (ignores game piece balls)." },
+            { "ignore_ball",    "Ignore Ball",    "Ignores game piece ball collisions." },
+            { "bumper",         "Bumper",         "Robot bumper perimeter surface." },
+            { "ignore_ground",  "Ignore Ground",  "Ignores the static floor/carpet plane while keeping field, ball, and dynamic collisions." },
+            { "ignore_field",   "Ignore Field",   "Ignores static field walls and obstacles while keeping floor, ball, and dynamic collisions." }
+        };
+
+        bool modified = false;
+        ImGui::TextDisabled("Collider Flags:");
+        for (int i = 0; i < 7; ++i)
+        {
+            if (i % 2 == 1)
+            {
+                ImGui::SameLine(200.0f);
+            }
+            bool checked = col.HasRoleFlag(kFlags[i].key);
+            std::string checkboxLabel = std::string(kFlags[i].label) + "##" + idPrefix + "_" + kFlags[i].key;
+            if (ImGui::Checkbox(checkboxLabel.c_str(), &checked))
+            {
+                col.SetRoleFlag(kFlags[i].key, checked);
+                modified = true;
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("%s", kFlags[i].tooltip);
+            }
+        }
+        return modified;
+    }
+
     InspectorPanel::InspectorPanel()
         : swervePanel(std::make_unique<SwervePanel>()),
           mechanismPanel(std::make_unique<MechanismPanel>()),
@@ -337,13 +379,9 @@ namespace FRCBananaSim::Tools::Configurator
                             isDirty = true;
                         }
 
-                        // Semantic Role
-                        const char* roleOptions[] = { "ball_guide", "structure", "roller_housing", "ignore_ball", "bumper" };
-                        int curRole = 0;
-                        for (int r = 0; r < 5; ++r) { if (col.role == roleOptions[r]) { curRole = r; break; } }
-                        if (ImGui::Combo("Semantic Role##CADColRole", &curRole, roleOptions, 5))
+                        // Combinable Role & Collision Flags
+                        if (RenderColliderFlagsUI("CADCol", col))
                         {
-                            col.role = roleOptions[curRole];
                             isDirty = true;
                         }
 
@@ -822,13 +860,9 @@ namespace FRCBananaSim::Tools::Configurator
                                 state.RunLinter();
                             }
 
-                            // Role
-                            const char* roleOptions[] = { "ball_guide", "structure", "roller_housing", "ignore_ball", "bumper" };
-                            int curRole = 0;
-                            for (int r = 0; r < 5; ++r) { if (col.role == roleOptions[r]) { curRole = r; break; } }
-                            if (ImGui::Combo("Semantic Role##ColRole", &curRole, roleOptions, 5))
+                            // Combinable Role & Collision Flags
+                            if (RenderColliderFlagsUI("CustomCol", col))
                             {
-                                col.role = roleOptions[curRole];
                                 state.sidecarVersion++;
                                 state.RunLinter();
                             }
@@ -1053,10 +1087,27 @@ namespace FRCBananaSim::Tools::Configurator
                 ImGui::Text("Type:        %s", joint->type.c_str());
                 ImGui::Separator();
 
-                ImGui::Text("Parent Link: %s", joint->parentLink.c_str());
+                const std::string effParent = state.sidecar.GetEffectiveJointParent(joint->name, state.manifest);
+                const glm::dvec3 effOrigin = state.sidecar.GetEffectiveJointOrigin(joint->name, state.manifest);
+                ImGui::Text("Parent Link: %s", effParent.c_str());
+                if (effParent != joint->parentLink)
+                {
+                    ImGui::SameLine();
+                    ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "(CAD: %s)", joint->parentLink.c_str());
+                }
+                for (const auto& mech : state.sidecar.mechanisms)
+                {
+                    if (mech.role != "differential" && mech.targetJoint == joint->name &&
+                        !mech.parentLink.empty() && mech.parentLink != effParent)
+                    {
+                        ImGui::TextColored(ImVec4(0.4f, 0.9f, 1.0f, 1.0f),
+                            "Mechanism Parent: %s (via %s)", mech.parentLink.c_str(), mech.name.c_str());
+                        break;
+                    }
+                }
                 ImGui::Text("Child Link:  %s", joint->childLink.c_str());
 
-                glm::vec3 jOrigRobot = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(joint->originM));
+                glm::vec3 jOrigRobot = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(effOrigin));
                 glm::vec3 jAxisRobot = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(joint->axis));
 
                 ImGui::Spacing();

@@ -280,7 +280,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
         }
 
-        // 8. Reset external load torque disturbance for next physics tick
+        // 8. Latch telemetry snapshot and reset external load torque disturbance for next physics tick
+        flywheel.lastExternalLoadTorqueNm = flywheel.externalLoadTorqueNm;
         flywheel.externalLoadTorqueNm = 0.0;
     }
 }

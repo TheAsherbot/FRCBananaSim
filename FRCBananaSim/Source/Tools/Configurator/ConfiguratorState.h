@@ -121,6 +121,24 @@ namespace FRCBananaSim::Tools::Configurator
         bool MoveColliderToLink(const std::string& fromLink, const std::string& toLink, const std::string& colliderName);
 
         /**
+         * @brief Changes a mechanism's parent link while adjusting mountOffsetM and spinAxis to preserve its NWU world position/axis.
+         * @return True if the mechanism was updated.
+         */
+        bool SetMechanismParentLinkPreserveWorld(Robot::Schema::MechanismConfig& mech, const std::string& newParentLink);
+
+        /**
+         * @brief Changes an explicit roller's parent link while adjusting mountOffsetM and axisLocal to preserve its NWU world position/axis.
+         * @return True if the roller was updated.
+         */
+        bool SetRollerParentLinkPreserveWorld(Robot::Schema::RollerConfig& roller, const std::string& newParentLink);
+
+        /**
+         * @brief Changes a sensor's parent link while adjusting mountOffsetM, mountRotationQuat, and beam endpoints to preserve its NWU world pose.
+         * @return True if the sensor was updated.
+         */
+        bool SetSensorParentLinkPreserveWorld(Robot::Schema::SensorConfig& sensor, const std::string& newParentLink);
+
+        /**
          * @brief One-click bootstrap feature: inspects manifest.json to auto-seed a complete starter sidecar.
          *
          * Generates:

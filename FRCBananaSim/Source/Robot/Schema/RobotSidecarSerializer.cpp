@@ -9,6 +9,74 @@
 
 namespace FRCBananaSim::Robot::Schema
 {
+    /**
+     * @brief Serializes a single ColliderDefinition to JSON for collisionOverrides and manifestOverrides.
+     */
+    static nlohmann::json SerializeColliderDefinition(const ColliderDefinition& col, bool includeOptionalRadius)
+    {
+        nlohmann::json cj;
+        cj["name"] = col.name;
+        cj["type"] = col.type;
+        cj["origin_m"] = { col.originM.x, col.originM.y, col.originM.z };
+        cj["rotation_quat"] = { col.rotationQuat.w, col.rotationQuat.x, col.rotationQuat.y, col.rotationQuat.z };
+        cj["dimensions_m"] = { col.dimensionsM.x, col.dimensionsM.y, col.dimensionsM.z };
+        cj["material"] = col.material;
+        const auto flags = col.GetNormalizedFlags();
+        std::string primaryRole = col.role.empty() ? "structure" : col.role;
+        for (const auto& f : flags)
+        {
+            if (f != "ignore_ground" && f != "ignore_field")
+            {
+                primaryRole = f;
+                break;
+            }
+        }
+        cj["role"] = primaryRole;
+        if (!flags.empty())
+        {
+            cj["roles"] = flags;
+        }
+        if (col.HasRoleFlag("ignore_ground"))
+        {
+            cj["ignoreGround"] = true;
+        }
+        if (col.HasRoleFlag("ignore_field"))
+        {
+            cj["ignoreField"] = true;
+        }
+        cj["source"] = col.source;
+        if (col.type == "arc_ramp" || col.type == "cylinder" || col.type == "capsule")
+        {
+            if (col.type == "arc_ramp")
+            {
+                cj["radius_m"] = col.radiusM;
+                cj["sweep_angle_deg"] = col.sweepAngleDeg;
+                cj["start_angle_deg"] = col.startAngleDeg;
+                cj["width_m"] = col.widthM;
+                cj["thickness_m"] = col.thicknessM;
+            }
+            else if (includeOptionalRadius && col.radiusM > 0.0)
+            {
+                cj["radius_m"] = col.radiusM;
+            }
+            cj["axis"] = { col.axis.x, col.axis.y, col.axis.z };
+        }
+        else if (includeOptionalRadius && col.type == "sphere" && col.radiusM > 0.0)
+        {
+            cj["radius_m"] = col.radiusM;
+        }
+        if (!col.pointsM.empty())
+        {
+            nlohmann::json ptArray = nlohmann::json::array();
+            for (const auto& pt : col.pointsM)
+            {
+                ptArray.push_back({ pt.x, pt.y, pt.z });
+            }
+            cj["points_m"] = ptArray;
+        }
+        return cj;
+    }
+
     nlohmann::json RobotSidecarSerializer::SerializeToJson(const RobotSidecar& sidecar)
     {
         nlohmann::json root;
@@ -562,22 +630,39 @@ namespace FRCBananaSim::Robot::Schema
             root["massReconciliation"] = mr;
         }
 
-        // 7. Joint Overrides (Hardstop Limits & Compliance Springs)
+        // 7. Joint Overrides (Hardstop Limits, Compliance Springs, Parenting & Anchor Origin)
         if (!sidecar.jointOverrides.empty())
         {
             nlohmann::json joJson = nlohmann::json::object();
             for (const auto& [jointName, ov] : sidecar.jointOverrides)
             {
-                nlohmann::json item;
-                item["hasLimits"] = ov.hasLimits;
-                item["lower"] = ov.lower;
-                item["upper"] = ov.upper;
-                item["unit"] = ov.unit;
-                item["springFrequency_Hz"] = ov.springFrequencyHz;
-                item["springDampingRatio"] = ov.springDampingRatio;
-                joJson[jointName] = item;
+                nlohmann::json item = nlohmann::json::object();
+                if (ov.hasLimitOverride)
+                {
+                    item["hasLimits"] = ov.hasLimits;
+                    item["lower"] = ov.lower;
+                    item["upper"] = ov.upper;
+                    item["unit"] = ov.unit;
+                    item["springFrequency_Hz"] = ov.springFrequencyHz;
+                    item["springDampingRatio"] = ov.springDampingRatio;
+                }
+                if (!ov.parentLink.empty())
+                {
+                    item["parentLink"] = ov.parentLink;
+                }
+                if (ov.hasOriginOverride)
+                {
+                    item["origin_m"] = { ov.originM.x, ov.originM.y, ov.originM.z };
+                }
+                if (!item.empty())
+                {
+                    joJson[jointName] = item;
+                }
             }
-            root["jointOverrides"] = joJson;
+            if (!joJson.empty())
+            {
+                root["jointOverrides"] = joJson;
+            }
         }
 
         // 8. Bumpers (Parametric Collision Geometry & Mass)
@@ -665,37 +750,7 @@ namespace FRCBananaSim::Robot::Schema
                     nlohmann::json extraArray = nlohmann::json::array();
                     for (const auto& col : co.extra)
                     {
-                        nlohmann::json cj;
-                        cj["name"] = col.name;
-                        cj["type"] = col.type;
-                        cj["origin_m"] = { col.originM.x, col.originM.y, col.originM.z };
-                        cj["rotation_quat"] = { col.rotationQuat.w, col.rotationQuat.x, col.rotationQuat.y, col.rotationQuat.z };
-                        cj["dimensions_m"] = { col.dimensionsM.x, col.dimensionsM.y, col.dimensionsM.z };
-                        cj["material"] = col.material;
-                        cj["role"] = col.role;
-                        cj["source"] = col.source;
-                        if (col.type == "arc_ramp" || col.type == "cylinder" || col.type == "capsule")
-                        {
-                            if (col.type == "arc_ramp")
-                            {
-                                cj["radius_m"] = col.radiusM;
-                                cj["sweep_angle_deg"] = col.sweepAngleDeg;
-                                cj["start_angle_deg"] = col.startAngleDeg;
-                                cj["width_m"] = col.widthM;
-                                cj["thickness_m"] = col.thicknessM;
-                            }
-                            cj["axis"] = { col.axis.x, col.axis.y, col.axis.z };
-                        }
-                        if (!col.pointsM.empty())
-                        {
-                            nlohmann::json ptArray = nlohmann::json::array();
-                            for (const auto& pt : col.pointsM)
-                            {
-                                ptArray.push_back({ pt.x, pt.y, pt.z });
-                            }
-                            cj["points_m"] = ptArray;
-                        }
-                        extraArray.push_back(cj);
+                        extraArray.push_back(SerializeColliderDefinition(col, false));
                     }
                     coJson["extra"] = extraArray;
                 }
@@ -742,48 +797,7 @@ namespace FRCBananaSim::Robot::Schema
                     nlohmann::json mcArray = nlohmann::json::array();
                     for (const auto& col : lo.modifiedColliders)
                     {
-                        nlohmann::json cj;
-                        cj["name"] = col.name;
-                        cj["type"] = col.type;
-                        cj["origin_m"] = { col.originM.x, col.originM.y, col.originM.z };
-                        cj["rotation_quat"] = { col.rotationQuat.w, col.rotationQuat.x, col.rotationQuat.y, col.rotationQuat.z };
-                        cj["dimensions_m"] = { col.dimensionsM.x, col.dimensionsM.y, col.dimensionsM.z };
-                        cj["material"] = col.material;
-                        cj["role"] = col.role;
-                        cj["source"] = col.source;
-                        if (col.type == "arc_ramp" || col.type == "cylinder" || col.type == "capsule")
-                        {
-                            if (col.type == "arc_ramp")
-                            {
-                                cj["radius_m"] = col.radiusM;
-                                cj["sweep_angle_deg"] = col.sweepAngleDeg;
-                                cj["start_angle_deg"] = col.startAngleDeg;
-                                cj["width_m"] = col.widthM;
-                                cj["thickness_m"] = col.thicknessM;
-                            }
-                            else if (col.radiusM > 0.0)
-                            {
-                                cj["radius_m"] = col.radiusM;
-                            }
-                            cj["axis"] = { col.axis.x, col.axis.y, col.axis.z };
-                        }
-                        else if (col.type == "sphere")
-                        {
-                            if (col.radiusM > 0.0)
-                            {
-                                cj["radius_m"] = col.radiusM;
-                            }
-                        }
-                        if (!col.pointsM.empty())
-                        {
-                            nlohmann::json ptArray = nlohmann::json::array();
-                            for (const auto& pt : col.pointsM)
-                            {
-                                ptArray.push_back({ pt.x, pt.y, pt.z });
-                            }
-                            cj["points_m"] = ptArray;
-                        }
-                        mcArray.push_back(cj);
+                        mcArray.push_back(SerializeColliderDefinition(col, true));
                     }
                     lj["modifiedColliders"] = mcArray;
                 }

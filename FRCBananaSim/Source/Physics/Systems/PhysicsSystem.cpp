@@ -43,7 +43,7 @@ namespace FRCBananaSim::Physics::Systems
             float radius,
             float halfHeight,
             const std::vector<glm::vec3>& hullPoints,
-            ColliderRole role)
+            uint32_t roleFlags)
         {
             JPH::Ref<JPH::ShapeSettings> settings;
             switch (shape)
@@ -85,7 +85,7 @@ namespace FRCBananaSim::Physics::Systems
 
             if (settings)
             {
-                settings->mUserData = static_cast<uint64_t>(role);
+                settings->mUserData = PackSubShapeUserData(roleFlags);
             }
             return settings;
         }
@@ -103,7 +103,7 @@ namespace FRCBananaSim::Physics::Systems
             const glm::vec3& inAxis,
             const glm::vec3& localOffset,
             const glm::quat& localRotation,
-            ColliderRole role,
+            uint32_t roleFlags,
             int numSegments = 16)
         {
             if (radius <= 1e-4f || sweepAngleDeg <= 1e-4f || width <= 1e-4f)
@@ -143,14 +143,15 @@ namespace FRCBananaSim::Physics::Systems
                 glm::vec3 finalPos = localOffset + (localRotation * p_local);
                 glm::quat finalRot = localRotation * q_seg;
 
+                const uint64_t packedUserData = PackSubShapeUserData(roleFlags | ColliderRoleFlags::AnalyticArcRamp);
                 auto segSettings = new JPH::BoxShapeSettings(JPH::Vec3(chordHalf, halfWidth, halfThick));
-                segSettings->mUserData = static_cast<uint64_t>(role);
+                segSettings->mUserData = packedUserData;
 
                 compoundSettings->AddShape(
                     JPH::Vec3(finalPos.x, finalPos.y, finalPos.z),
                     JPH::Quat(finalRot.x, finalRot.y, finalRot.z, finalRot.w),
                     segSettings,
-                    static_cast<uint32_t>(role));
+                    static_cast<uint32_t>(packedUserData));
             }
         }
     }
@@ -288,42 +289,44 @@ namespace FRCBananaSim::Physics::Systems
                 {
                     JPH::Ref<JPH::StaticCompoundShapeSettings> compoundSettings = new JPH::StaticCompoundShapeSettings();
 
+                    const uint32_t primaryFlags = collider->GetEffectiveRoleFlags();
                     if (collider->shape == ColliderShape::ArcRamp)
                     {
                         AddArcRampToCompound(compoundSettings,
                             collider->arcRadius, collider->arcSweepAngleDeg, collider->arcStartAngleDeg,
                             collider->arcWidth, collider->arcThickness, collider->arcAxis,
-                            collider->localOffset, collider->localRotation, collider->role);
+                            collider->localOffset, collider->localRotation, primaryFlags);
                     }
                     else
                     {
                         auto primarySettings = CreatePrimitiveShapeSettings(
-                            collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, collider->role);
+                            collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, primaryFlags);
                         compoundSettings->AddShape(
                             JPH::Vec3(collider->localOffset.x, collider->localOffset.y, collider->localOffset.z),
                             JPH::Quat(collider->localRotation.x, collider->localRotation.y, collider->localRotation.z, collider->localRotation.w),
                             primarySettings,
-                            static_cast<uint32_t>(collider->role));
+                            static_cast<uint32_t>(PackSubShapeUserData(primaryFlags)));
                     }
 
                     for (const auto& sub : collider->subColliders)
                     {
+                        const uint32_t subFlags = sub.GetEffectiveRoleFlags();
                         if (sub.shape == ColliderShape::ArcRamp)
                         {
                             AddArcRampToCompound(compoundSettings,
                                 sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg,
                                 sub.arcWidth, sub.arcThickness, sub.arcAxis,
-                                sub.localOffset, sub.localRotation, sub.role);
+                                sub.localOffset, sub.localRotation, subFlags);
                         }
                         else
                         {
                             auto subSettings = CreatePrimitiveShapeSettings(
-                                sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight, sub.hullPoints, sub.role);
+                                sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight, sub.hullPoints, subFlags);
                             compoundSettings->AddShape(
                                 JPH::Vec3(sub.localOffset.x, sub.localOffset.y, sub.localOffset.z),
                                 JPH::Quat(sub.localRotation.x, sub.localRotation.y, sub.localRotation.z, sub.localRotation.w),
                                 subSettings,
-                                static_cast<uint32_t>(sub.role));
+                                static_cast<uint32_t>(PackSubShapeUserData(subFlags)));
                         }
                     }
 
@@ -336,14 +339,15 @@ namespace FRCBananaSim::Physics::Systems
                 else if (rigidBody->hasCustomCenterOfMass || collider->shape == ColliderShape::ConvexHull)
                 {
                     // Single shape with custom CoM or ConvexHull: wrap with compound shape so localOffset/localRotation is anchored to link frame
+                    const uint32_t primaryFlags = collider->GetEffectiveRoleFlags();
                     JPH::Ref<JPH::StaticCompoundShapeSettings> compoundSettings = new JPH::StaticCompoundShapeSettings();
                     auto primarySettings = CreatePrimitiveShapeSettings(
-                        collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, collider->role);
+                        collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, primaryFlags);
                     compoundSettings->AddShape(
                         JPH::Vec3(collider->localOffset.x, collider->localOffset.y, collider->localOffset.z),
                         JPH::Quat(collider->localRotation.x, collider->localRotation.y, collider->localRotation.z, collider->localRotation.w),
                         primarySettings,
-                        static_cast<uint32_t>(collider->role));
+                        static_cast<uint32_t>(PackSubShapeUserData(primaryFlags)));
 
                     auto result = compoundSettings->Create();
                     if (result.IsValid())
@@ -355,7 +359,7 @@ namespace FRCBananaSim::Physics::Systems
                 {
                     // Legacy single shape without custom CoM
                     auto shapeSettings = CreatePrimitiveShapeSettings(
-                        collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, collider->role);
+                        collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, collider->GetEffectiveRoleFlags());
                     auto result = shapeSettings->Create();
                     if (result.IsValid())
                     {
@@ -441,7 +445,7 @@ namespace FRCBananaSim::Physics::Systems
             }
             else if (motionType == JPH::EMotionType::Static)
             {
-                layer = ObjectLayers::NonMoving;
+                layer = (collider && collider->isGround) ? ObjectLayers::Ground : ObjectLayers::NonMoving;
             }
 
             // Determine spawn position:

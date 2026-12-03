@@ -64,6 +64,7 @@ namespace FRCBananaSim::Physics
             objectToBroadPhase[ObjectLayers::Moving] = BroadPhaseLayers::Moving;
             objectToBroadPhase[ObjectLayers::Sensor] = BroadPhaseLayers::Sensor;
             objectToBroadPhase[ObjectLayers::GamePiece] = BroadPhaseLayers::Moving;
+            objectToBroadPhase[ObjectLayers::Ground] = BroadPhaseLayers::NonMoving;
         }
 
         virtual JPH::uint GetNumBroadPhaseLayers() const override
@@ -109,7 +110,8 @@ namespace FRCBananaSim::Physics
             switch (inLayer1)
             {
             case ObjectLayers::NonMoving:
-                // Non-moving only collides with moving bodies (including game pieces)
+            case ObjectLayers::Ground:
+                // Static field and ground only collide with moving bodies (including game pieces)
                 return inLayer2 == BroadPhaseLayers::Moving;
 
             case ObjectLayers::Moving:
@@ -144,10 +146,12 @@ namespace FRCBananaSim::Physics
             switch (inLayer1)
             {
             case ObjectLayers::NonMoving:
+            case ObjectLayers::Ground:
                 return inLayer2 == ObjectLayers::Moving || inLayer2 == ObjectLayers::GamePiece;
 
             case ObjectLayers::Moving:
                 return inLayer2 == ObjectLayers::NonMoving ||
+                    inLayer2 == ObjectLayers::Ground ||
                     inLayer2 == ObjectLayers::Moving ||
                     inLayer2 == ObjectLayers::Sensor ||
                     inLayer2 == ObjectLayers::GamePiece;
@@ -157,6 +161,7 @@ namespace FRCBananaSim::Physics
 
             case ObjectLayers::GamePiece:
                 return inLayer2 == ObjectLayers::NonMoving ||
+                    inLayer2 == ObjectLayers::Ground ||
                     inLayer2 == ObjectLayers::Moving ||
                     inLayer2 == ObjectLayers::Sensor ||
                     inLayer2 == ObjectLayers::GamePiece;
@@ -174,32 +179,60 @@ namespace FRCBananaSim::Physics
     class ContactListenerImpl final : public JPH::ContactListener
     {
     public:
+        bool analyticArcRampsEnabled = false;
+
         virtual JPH::ValidateResult OnContactValidate(
             const JPH::Body& inBody1,
             const JPH::Body& inBody2,
             JPH::RVec3Arg inBaseOffset,
             const JPH::CollideShapeResult& inCollisionResult) override
         {
+            auto getSubShapeUserData = [&](const JPH::Body& body, const JPH::SubShapeID& subShapeID) -> uint64_t
+            {
+                return body.GetShape()->GetSubShapeUserData(subShapeID);
+            };
+
             bool b1IsGamePiece = (inBody1.GetObjectLayer() == ObjectLayers::GamePiece);
             bool b2IsGamePiece = (inBody2.GetObjectLayer() == ObjectLayers::GamePiece);
 
-            if (b1IsGamePiece && !b2IsGamePiece)
+            if (b1IsGamePiece != b2IsGamePiece)
             {
-                uint64_t role = inBody2.GetShape()->GetSubShapeUserData(inCollisionResult.mSubShapeID2);
-                if (role == static_cast<uint64_t>(Components::ColliderRole::IgnoreBall) ||
-                    role == static_cast<uint64_t>(Components::ColliderRole::RollerHousing))
+                const JPH::Body& otherBody = b1IsGamePiece ? inBody2 : inBody1;
+                const JPH::SubShapeID& otherSubId = b1IsGamePiece ? inCollisionResult.mSubShapeID2 : inCollisionResult.mSubShapeID1;
+                const uint32_t flags = Components::UnpackSubShapeRoleFlags(getSubShapeUserData(otherBody, otherSubId));
+                if ((flags & (Components::ColliderRoleFlags::IgnoreBall | Components::ColliderRoleFlags::RollerHousing)) != 0u)
+                {
+                    return JPH::ValidateResult::RejectContact;
+                }
+                if (analyticArcRampsEnabled && (flags & Components::ColliderRoleFlags::AnalyticArcRamp) != 0u)
                 {
                     return JPH::ValidateResult::RejectContact;
                 }
             }
-            else if (b2IsGamePiece && !b1IsGamePiece)
+
+            auto validateMovingVsStatic = [&](const JPH::Body& staticBody, const JPH::Body& movingBody, const JPH::SubShapeID& movingSubId) -> bool
             {
-                uint64_t role = inBody1.GetShape()->GetSubShapeUserData(inCollisionResult.mSubShapeID1);
-                if (role == static_cast<uint64_t>(Components::ColliderRole::IgnoreBall) ||
-                    role == static_cast<uint64_t>(Components::ColliderRole::RollerHousing))
+                const JPH::ObjectLayer staticLayer = staticBody.GetObjectLayer();
+                if (movingBody.GetObjectLayer() != ObjectLayers::Moving)
                 {
-                    return JPH::ValidateResult::RejectContact;
+                    return true;
                 }
+                const uint64_t userData = getSubShapeUserData(movingBody, movingSubId);
+                if (staticLayer == ObjectLayers::Ground && Components::UnpackSubShapeIgnoreGround(userData))
+                {
+                    return false;
+                }
+                if (staticLayer == ObjectLayers::NonMoving && Components::UnpackSubShapeIgnoreField(userData))
+                {
+                    return false;
+                }
+                return true;
+            };
+
+            if (!validateMovingVsStatic(inBody1, inBody2, inCollisionResult.mSubShapeID2) ||
+                !validateMovingVsStatic(inBody2, inBody1, inCollisionResult.mSubShapeID1))
+            {
+                return JPH::ValidateResult::RejectContact;
             }
 
             return JPH::ValidateResult::AcceptContact;
@@ -353,5 +386,18 @@ namespace FRCBananaSim::Physics
     bool JoltContext::IsInitialized() const
     {
         return isInitialized;
+    }
+
+    void JoltContext::SetAnalyticArcRampsEnabled(bool enabled)
+    {
+        if (contactListener)
+        {
+            contactListener->analyticArcRampsEnabled = enabled;
+        }
+    }
+
+    bool JoltContext::IsAnalyticArcRampsEnabled() const
+    {
+        return contactListener ? contactListener->analyticArcRampsEnabled : false;
     }
 }

@@ -12,8 +12,10 @@
 #include "Core/ECS/Core/Scene.h"
 
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -42,13 +44,18 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        // 1. Articulated Arm Updates
+        // 1. Track joints driven by dedicated mechanisms and update articulated arms
+        std::unordered_set<Core::ECS::Core::Entity> drivenJoints;
         auto armEntities = scene.Query<ArmComponent>();
         for (auto entity : armEntities)
         {
             auto* arm = scene.GetComponent<ArmComponent>(entity);
             if (arm)
             {
+                if (arm->jointEntity != invalidEntity)
+                {
+                    drivenJoints.insert(arm->jointEntity);
+                }
                 UpdateArm(*arm, dt);
             }
         }
@@ -60,12 +67,38 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             auto* fourBar = scene.GetComponent<FourBarComponent>(entity);
             if (fourBar)
             {
+                if (fourBar->crankJoint != invalidEntity) drivenJoints.insert(fourBar->crankJoint);
+                if (fourBar->followerJoint != invalidEntity) drivenJoints.insert(fourBar->followerJoint);
                 UpdateFourBar(*fourBar);
             }
         }
 
-        // 3. Power Coupling Transmission Dispatch
+        // 3. Reset un-driven coupling joint torques once per tick before accumulating chained couplings
         auto couplingEntities = scene.Query<CouplingComponent>();
+        auto clearUndrivenTorque = [&](Core::ECS::Core::Entity jEntity)
+        {
+            if (jEntity == invalidEntity || drivenJoints.count(jEntity) != 0)
+            {
+                return;
+            }
+            if (auto* jc = scene.GetComponent<JointComponent>(jEntity))
+            {
+                if (jc->motorMode == JointMotorMode::Torque || jc->motorMode == JointMotorMode::Off)
+                {
+                    jc->appliedTorque = 0.0f;
+                }
+            }
+        };
+        for (auto entity : couplingEntities)
+        {
+            if (auto* coupling = scene.GetComponent<CouplingComponent>(entity))
+            {
+                clearUndrivenTorque(coupling->masterJoint);
+                clearUndrivenTorque(coupling->slaveJoint);
+            }
+        }
+
+        // 4. Power Coupling Transmission Dispatch
         for (auto entity : couplingEntities)
         {
             auto* coupling = scene.GetComponent<CouplingComponent>(entity);
@@ -109,8 +142,10 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
         arm.lumpedEffectiveInertiaKgm2 = std::max(arm.lumpedEffectiveInertiaKgm2, 0.005);
 
-        // 2. Read Live Angular Kinematics
-        double theta = jointComp->currentAngle;
+        // 2. Read Live Continuous Unwrapped Angular Kinematics
+        double theta = jointComp->hasPrevWrappedAngle
+            ? static_cast<double>(jointComp->unwrappedAngle)
+            : static_cast<double>(jointComp->currentAngle);
         double omega = jointComp->currentVelocity;
         arm.currentAngleRad = theta;
         arm.currentVelocityRadPerSec = omega;
@@ -254,7 +289,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                 jointComp->targetAngle = static_cast<float>(arm.lockedAngleRad);
                 jointComp->targetPosition = jointComp->targetAngle;
                 jointComp->motorMode = JointMotorMode::Position;
-                jointComp->springFrequency = 100.0f;
+                jointComp->springFrequency = static_cast<float>(std::min(40.0, 0.2 / dt));
                 jointComp->springDamping = 1.0f;
                 jointComp->maxMotorTorque = 50000.0f;
                 jointComp->appliedTorque = static_cast<float>(tauDelivered);
@@ -298,49 +333,15 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             auto* followerJc = scene.GetComponent<JointComponent>(fourBar.followerJoint);
             if (crankJc && followerJc)
             {
-                if (crankJc->hasLimits && crankJc->motorMode == JointMotorMode::Torque && std::abs(crankJc->currentVelocity) < 0.25f)
-                {
-                    if (crankJc->currentAngle <= crankJc->minLimit + 0.01f && crankJc->appliedTorque < 0.0f)
-                    {
-                        crankJc->targetAngle = crankJc->minLimit;
-                        crankJc->targetPosition = crankJc->minLimit;
-                        crankJc->motorMode = JointMotorMode::Position;
-                        crankJc->springFrequency = 100.0f;
-                        crankJc->springDamping = 1.0f;
-                        crankJc->maxMotorTorque = 50000.0f;
-                        crankJc->appliedTorque = 0.0f;
-                    }
-                    else if (crankJc->currentAngle >= crankJc->maxLimit - 0.01f && crankJc->appliedTorque > 0.0f)
-                    {
-                        crankJc->targetAngle = crankJc->maxLimit;
-                        crankJc->targetPosition = crankJc->maxLimit;
-                        crankJc->motorMode = JointMotorMode::Position;
-                        crankJc->springFrequency = 100.0f;
-                        crankJc->springDamping = 1.0f;
-                        crankJc->maxMotorTorque = 50000.0f;
-                        crankJc->appliedTorque = 0.0f;
-                    }
-                }
-
                 if (crankJc->motorMode == JointMotorMode::Position)
                 {
                     followerJc->targetAngle = crankJc->targetAngle;
                     followerJc->targetPosition = crankJc->targetAngle;
                     followerJc->motorMode = JointMotorMode::Position;
-                    followerJc->springFrequency = 100.0f;
-                    followerJc->springDamping = 1.0f;
-                    followerJc->maxMotorTorque = 50000.0f;
+                    followerJc->springFrequency = std::min(crankJc->springFrequency, 40.0f);
+                    followerJc->springDamping = crankJc->springDamping;
+                    followerJc->maxMotorTorque = crankJc->maxMotorTorque;
                     followerJc->appliedTorque = 0.0f;
-
-                    if (followerJc->isCreated && followerJc->constraint)
-                    {
-                        auto* followerHinge = static_cast<JPH::HingeConstraint*>(followerJc->constraint.GetPtr());
-                        followerHinge->SetMotorState(JPH::EMotorState::Position);
-                        followerHinge->SetTargetAngle(followerJc->targetAngle);
-                        followerHinge->GetMotorSettings().SetTorqueLimit(followerJc->maxMotorTorque);
-                        followerHinge->GetMotorSettings().mSpringSettings.mFrequency = followerJc->springFrequency;
-                        followerHinge->GetMotorSettings().mSpringSettings.mDamping = followerJc->springDamping;
-                    }
                 }
                 else
                 {
@@ -348,12 +349,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                     float velErr = crankJc->currentVelocity - followerJc->currentVelocity;
                     followerJc->motorMode = JointMotorMode::Torque;
                     followerJc->appliedTorque = (crankJc->appliedTorque * 0.8f) + (angleErr * 150.0f) + (velErr * 8.0f);
-
-                    if (followerJc->isCreated && followerJc->constraint)
-                    {
-                        auto* followerHinge = static_cast<JPH::HingeConstraint*>(followerJc->constraint.GetPtr());
-                        followerHinge->SetMotorState(JPH::EMotorState::Off);
-                    }
                 }
             }
         }
@@ -420,10 +415,14 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        double thetaMaster = masterJointComp->currentAngle;
+        double thetaMaster = masterJointComp->hasPrevWrappedAngle
+            ? masterJointComp->unwrappedAngle
+            : masterJointComp->currentAngle;
         double omegaMaster = masterJointComp->currentVelocity;
 
-        double thetaSlave = slaveJointComp->currentAngle;
+        double thetaSlave = slaveJointComp->hasPrevWrappedAngle
+            ? slaveJointComp->unwrappedAngle
+            : slaveJointComp->currentAngle;
         double omegaSlave = slaveJointComp->currentVelocity;
 
         double s = coupling.inverted ? -1.0 : 1.0;
@@ -441,22 +440,97 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             effectiveError = (error > 0.0) ? (error - halfBacklash) : (error + halfBacklash);
         }
 
-        // Estimate slave link inertia for numerical stability
-        double slaveInertia = 0.05;
-        auto* slaveRb = scene.GetComponent<RigidBodyComponent>(slaveJointComp->childEntity);
-        if (slaveRb && slaveRb->mass > 0.0f)
+        auto computeJointAxisInertia = [&](const JointComponent* jc) -> double
         {
-            slaveInertia = std::max(0.01, static_cast<double>(slaveRb->mass) * 0.05);
+            if (!jc || jc->childEntity == invalidEntity)
+            {
+                return 0.01;
+            }
+            const auto* rb = scene.GetComponent<RigidBodyComponent>(jc->childEntity);
+            if (!rb)
+            {
+                return 0.01;
+            }
+
+            if (joltContext && joltContext->IsInitialized() && !rb->bodyID.IsInvalid())
+            {
+                JPH::BodyLockRead lock(joltContext->GetPhysicsSystem().GetBodyLockInterface(), rb->bodyID);
+                if (lock.Succeeded())
+                {
+                    const JPH::Body& body = lock.GetBody();
+                    if (body.IsDynamic())
+                    {
+                        const JPH::MotionProperties* mp = body.GetMotionProperties();
+                        const float invMass = mp->GetInverseMass();
+                        const double mass = (invMass > 1e-9f) ? (1.0 / static_cast<double>(invMass)) : static_cast<double>(rb->mass);
+                        const JPH::Vec3 invI = mp->GetInverseInertiaDiagonal();
+                        const double ix = (invI.GetX() > 1e-9f) ? (1.0 / static_cast<double>(invI.GetX())) : 1e6;
+                        const double iy = (invI.GetY() > 1e-9f) ? (1.0 / static_cast<double>(invI.GetY())) : 1e6;
+                        const double iz = (invI.GetZ() > 1e-9f) ? (1.0 / static_cast<double>(invI.GetZ())) : 1e6;
+
+                        JPH::Vec3 axisLocal(jc->childAxis.x, jc->childAxis.y, jc->childAxis.z);
+                        JPH::Vec3 pivotLocal(jc->childAnchor.x, jc->childAnchor.y, jc->childAnchor.z);
+                        if (jc->isCreated && jc->constraint && jc->type == Physics::Components::JointType::Hinge)
+                        {
+                            const auto* hinge = static_cast<const JPH::HingeConstraint*>(jc->constraint.GetPtr());
+                            axisLocal = hinge->GetLocalSpaceHingeAxis2();
+                            pivotLocal = hinge->GetLocalSpacePoint2();
+                        }
+                        if (axisLocal.LengthSq() > 1e-8f)
+                        {
+                            axisLocal = axisLocal.Normalized();
+                        }
+                        else
+                        {
+                            axisLocal = JPH::Vec3(0.0f, 1.0f, 0.0f);
+                        }
+
+                        const JPH::Vec3 axisPrincipal = mp->GetInertiaRotation().Conjugated() * axisLocal;
+                        const double iCom =
+                            axisPrincipal.GetX() * axisPrincipal.GetX() * ix +
+                            axisPrincipal.GetY() * axisPrincipal.GetY() * iy +
+                            axisPrincipal.GetZ() * axisPrincipal.GetZ() * iz;
+
+                        const JPH::Vec3 dPerp = pivotLocal - axisLocal * pivotLocal.Dot(axisLocal);
+                        const double iPivot = iCom + mass * static_cast<double>(dPerp.LengthSq());
+                        return std::max(1e-6, iPivot);
+                    }
+                }
+            }
+
+            if (rb->hasCustomInertia)
+            {
+                glm::vec3 a = glm::length(jc->childAxis) > 1e-4f ? glm::normalize(jc->childAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
+                double iCom = static_cast<double>(glm::dot(a, rb->inertiaTensor * a));
+                return std::max(1e-6, iCom);
+            }
+            return std::max(1e-6, static_cast<double>(rb->mass) * 0.005);
+        };
+
+        const double slaveInertia = computeJointAxisInertia(slaveJointComp);
+        const double masterInertia = computeJointAxisInertia(masterJointComp);
+        const double eff = std::clamp(coupling.efficiency, 0.1, 1.0);
+        const double safeRatio = (std::abs(coupling.ratio) > 1e-6) ? coupling.ratio : 1.0;
+
+        // Effective two-body reduced inertia seen across the coupling (treat position/velocity-held master as grounded)
+        double invEffectiveInertia = 1.0 / slaveInertia;
+        const bool masterRigidHeld =
+            (masterJointComp->motorMode == JointMotorMode::Position ||
+             masterJointComp->motorMode == JointMotorMode::Velocity);
+        if (!masterRigidHeld)
+        {
+            invEffectiveInertia += (safeRatio * safeRatio) / (eff * masterInertia);
         }
+        const double effectiveInertia = std::max(1e-6, 1.0 / invEffectiveInertia);
 
-        // Critically damped coupling with stability limit for fixed dt
-        double maxOmegaN = 0.5 / dt; // Stability limit for explicit/semi-implicit stepping
-        double targetOmegaN = std::min(40.0, maxOmegaN);
-        double kStiff = std::min(coupling.couplingStiffness, slaveInertia * targetOmegaN * targetOmegaN);
-        double cDamp = std::min(coupling.couplingDamping, 2.0 * slaveInertia * targetOmegaN);
+        // Critically damped coupling within discrete explicit torque stability limit (omega_n * dt <= 0.25)
+        double maxOmegaN = 0.25 / dt;
+        double targetOmegaN = std::min(35.0, maxOmegaN);
+        double kStiff = std::min(coupling.couplingStiffness, effectiveInertia * targetOmegaN * targetOmegaN);
+        double cDamp = std::min(coupling.couplingDamping, 2.0 * effectiveInertia * targetOmegaN);
 
-        // Semi-implicit penalty torque formulation to prevent forward Euler divergence
-        double denominator = 1.0 + ((cDamp * dt) / slaveInertia);
+        // Semi-implicit penalty torque formulation scaled by true reduced inertia
+        double denominator = 1.0 + ((cDamp * dt) / effectiveInertia);
         double tauCouple = ((kStiff * effectiveError) + cDamp * (targetOmegaSlave - omegaSlave)) / denominator;
 
         // Clamp transmission torque to prevent physical explosion
@@ -472,15 +546,17 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         slaveJointComp->appliedTorque += static_cast<float>(tauCouple);
 
         // Apply Newton's third law reaction torque to master joint with transmission efficiency
-        double eff = std::clamp(coupling.efficiency, 0.1, 1.0);
-        double tauReaction = -s * (1.0 / (coupling.ratio * eff)) * tauCouple;
+        double tauReaction = -s * (1.0 / (safeRatio * eff)) * tauCouple;
 
-        if (masterJointComp->motorMode == JointMotorMode::Off)
+        if (!masterRigidHeld)
         {
-            masterJointComp->motorMode = JointMotorMode::Torque;
-            masterJointComp->appliedTorque = 0.0f;
+            if (masterJointComp->motorMode == JointMotorMode::Off)
+            {
+                masterJointComp->motorMode = JointMotorMode::Torque;
+                masterJointComp->appliedTorque = 0.0f;
+            }
+            masterJointComp->appliedTorque += static_cast<float>(tauReaction);
         }
-        masterJointComp->appliedTorque += static_cast<float>(tauReaction);
 
         coupling.transmittedTorque = tauCouple;
     }

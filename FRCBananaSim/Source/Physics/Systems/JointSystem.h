@@ -57,8 +57,9 @@ namespace FRCBananaSim::Physics::Systems
 
         /**
          * @brief Synchronizes motor velocities, target angles, and torque limits into Jolt constraints.
+         * @param dt Fixed delta time in seconds.
          */
-        void UpdateMotors();
+        void UpdateMotors(double dt = 0.005);
 
         JoltContext& joltContext;
         std::vector<JPH::Ref<JPH::Constraint>> createdConstraints;

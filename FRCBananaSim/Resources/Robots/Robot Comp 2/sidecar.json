@@ -69,6 +69,9 @@
             0.050646000000000024
           ],
           "role": "ball_guide",
+          "roles": [
+            "ball_guide"
+          ],
           "rotation_quat": [
             1.0,
             0.0,
@@ -92,6 +95,9 @@
             0.050646000000000024
           ],
           "role": "ball_guide",
+          "roles": [
+            "ball_guide"
+          ],
           "rotation_quat": [
             1.0,
             0.0,
@@ -121,6 +127,9 @@
           ],
           "radius_m": 0.1651,
           "role": "ball_guide",
+          "roles": [
+            "ball_guide"
+          ],
           "rotation_quat": [
             4.3711384734024124e-08,
             -4.371139183945148e-08,
@@ -137,94 +146,58 @@
       ],
       "link": "gear",
       "mode": "auto_hulls"
+    },
+    {
+      "link": "moving_hood",
+      "mode": "auto_hulls"
+    },
+    {
+      "link": "base_link",
+      "mode": "auto_hulls"
+    },
+    {
+      "link": "2_hex",
+      "mode": "auto_hulls"
+    },
+    {
+      "extra": [
+        {
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.02539999969303608,
+            0.48260000348091125,
+            0.0
+          ],
+          "material": "delrin",
+          "name": "2_hex_wheel_1",
+          "origin_m": [
+            0.5479,
+            0.2555870017404556,
+            -0.091021
+          ],
+          "role": "ball_guide",
+          "roles": [
+            "ball_guide"
+          ],
+          "rotation_quat": [
+            4.371138828673789e-08,
+            0.9999999999999991,
+            0.0,
+            0.0
+          ],
+          "source": "manual",
+          "type": "cylinder"
+        }
+      ],
+      "link": "sidepannel",
+      "mode": "auto_hulls"
     }
   ],
-  "couplings": [
-    {
-      "name": "BottomBasket1",
-      "powerCoupling": {
-        "backlashRad": 0.0,
-        "efficiency": 0.95,
-        "inverted": false,
-        "masterJoint": "bottom_basket_1_Revolute 15",
-        "ratio": 1.0,
-        "slaveJoint": "bottom_basket_1_Revolute 16",
-        "transmissionType": "belt"
-      },
-      "solverMode": "analytic_coupled",
-      "type": "power_coupling"
-    },
-    {
-      "name": "BottomBasket2",
-      "powerCoupling": {
-        "backlashRad": 0.0,
-        "efficiency": 0.95,
-        "inverted": false,
-        "masterJoint": "bottom_basket_1_Revolute 16",
-        "ratio": 1.0,
-        "slaveJoint": "bottom_basket_1_Revolute 17",
-        "transmissionType": "belt"
-      },
-      "solverMode": "analytic_coupled",
-      "type": "power_coupling"
-    },
-    {
-      "name": "BottomBasket3",
-      "powerCoupling": {
-        "backlashRad": 0.0,
-        "efficiency": 0.95,
-        "inverted": false,
-        "masterJoint": "bottom_basket_1_Revolute 17",
-        "ratio": 1.0,
-        "slaveJoint": "bottom_basket_1_Revolute 18",
-        "transmissionType": "belt"
-      },
-      "solverMode": "analytic_coupled",
-      "type": "power_coupling"
-    },
-    {
-      "name": "BottomBasket4",
-      "powerCoupling": {
-        "backlashRad": 0.0,
-        "efficiency": 0.95,
-        "inverted": false,
-        "masterJoint": "bottom_basket_1_Revolute 18",
-        "ratio": 1.0,
-        "slaveJoint": "bottom_basket_1_Revolute 19",
-        "transmissionType": "belt"
-      },
-      "solverMode": "analytic_coupled",
-      "type": "power_coupling"
-    },
-    {
-      "name": "BottomBasket5",
-      "powerCoupling": {
-        "backlashRad": 0.0,
-        "efficiency": 0.95,
-        "inverted": false,
-        "masterJoint": "bottom_basket_1_Revolute 19",
-        "ratio": 1.0,
-        "slaveJoint": "bottom_basket_1_Revolute 20",
-        "transmissionType": "gear"
-      },
-      "solverMode": "analytic_coupled",
-      "type": "power_coupling"
-    },
-    {
-      "name": "FrontIntake",
-      "powerCoupling": {
-        "backlashRad": 0.0,
-        "efficiency": 0.95,
-        "inverted": false,
-        "masterJoint": "intake_1_Revolute 29",
-        "ratio": 1.0,
-        "slaveJoint": "intake_1_Revolute 30",
-        "transmissionType": "chain"
-      },
-      "solverMode": "analytic_coupled",
-      "type": "power_coupling"
-    }
-  ],
+  "couplings": [],
   "electrical": {
     "brownoutRecovery_V": 7.5,
     "brownoutShutoff_V": 6.3,
@@ -244,6 +217,30 @@
       "springFrequency_Hz": 40.0,
       "unit": "rad",
       "upper": 4.71238899230957
+    },
+    "hardware_1_HoodPivotJoint": {
+      "hasLimits": true,
+      "lower": 0.0,
+      "springDampingRatio": 1.0,
+      "springFrequency_Hz": 40.0,
+      "unit": "rad",
+      "upper": 0.2619999945163727
+    },
+    "intake_1_Revolute 21": {
+      "hasLimits": true,
+      "lower": 0.0,
+      "springDampingRatio": 1.0,
+      "springFrequency_Hz": 40.0,
+      "unit": "rad",
+      "upper": 2.7049999237060547
+    },
+    "intake_Revolute 21": {
+      "hasLimits": true,
+      "lower": 0.0,
+      "springDampingRatio": 1.0,
+      "springFrequency_Hz": 40.0,
+      "unit": "rad",
+      "upper": 2.7049999237060547
     }
   },
   "manifestOverrides": {
@@ -270,6 +267,9 @@
             ],
             "radius_m": 0.16905,
             "role": "ball_guide",
+            "roles": [
+              "ball_guide"
+            ],
             "rotation_quat": [
               -4.371139183945161e-08,
               -4.371138473402425e-08,
@@ -303,6 +303,9 @@
             ],
             "radius_m": 0.00635,
             "role": "ball_guide",
+            "roles": [
+              "ball_guide"
+            ],
             "rotation_quat": [
               1.910685465164705e-15,
               -4.371138828673793e-08,
@@ -330,6 +333,9 @@
               0.20000000298023224
             ],
             "role": "ball_guide",
+            "roles": [
+              "ball_guide"
+            ],
             "rotation_quat": [
               0.7071068286895752,
               -0.7071067690849304,
@@ -353,6 +359,9 @@
               0.20000000298023224
             ],
             "role": "ball_guide",
+            "roles": [
+              "ball_guide"
+            ],
             "rotation_quat": [
               0.7071068286895752,
               -0.7071067690849304,
@@ -369,44 +378,6 @@
           "Shooter_Right_Plate__ball_guide",
           "Static_Hood__ball_guide"
         ]
-      },
-      {
-        "modifiedColliders": [
-          {
-            "axis": [
-              8.742277328942005e-08,
-              1.000000000000004,
-              -8.742277985753228e-08
-            ],
-            "dimensions_m": [
-              0.03014,
-              0.156464,
-              0.062982
-            ],
-            "material": "steel_4140",
-            "name": "Moveing_Hood__ball_guide",
-            "origin_m": [
-              0.0,
-              0.07587,
-              0.0
-            ],
-            "radius_m": 0.1651,
-            "role": "ball_guide",
-            "rotation_quat": [
-              4.371138473402425e-08,
-              -4.371139183945161e-08,
-              4.371139183945161e-08,
-              1.0
-            ],
-            "source": "cad_proxy",
-            "start_angle_deg": 70.01,
-            "sweep_angle_deg": 19.99,
-            "thickness_m": 0.01905,
-            "type": "arc_ramp",
-            "width_m": 0.156464
-          }
-        ],
-        "name": "moving_hood"
       },
       {
         "name": "2_hex_shaft_36_length_v2_4",
@@ -439,18 +410,6 @@
         ]
       },
       {
-        "name": "25_hub_sprocket_16t_12in_hex_2",
-        "removedColliders": [
-          "25_hub_sprocket_16t_12in_hex_2_auto_box"
-        ]
-      },
-      {
-        "name": "25_hub_sprocket_16t_12in_hex",
-        "removedColliders": [
-          "25_hub_sprocket_16t_12in_hex_auto_box"
-        ]
-      },
-      {
         "name": "25_hub_sprocket_16t_12in_hex_3",
         "removedColliders": [
           "25_hub_sprocket_16t_12in_hex_3_auto_box"
@@ -476,6 +435,7 @@
               0.03175,
               0.317552
             ],
+            "ignoreGround": true,
             "material": "steel_4140",
             "name": "Intake_Right_Plate__ball_guide",
             "origin_m": [
@@ -484,6 +444,10 @@
               -0.044933
             ],
             "role": "structure",
+            "roles": [
+              "structure",
+              "ignore_ground"
+            ],
             "rotation_quat": [
               0.97794,
               0.0,
@@ -499,6 +463,7 @@
               0.03175,
               0.317552
             ],
+            "ignoreGround": true,
             "material": "steel_4140",
             "name": "Intake_Left_Plate__ball_guide",
             "origin_m": [
@@ -507,6 +472,10 @@
               -0.044933
             ],
             "role": "structure",
+            "roles": [
+              "structure",
+              "ignore_ground"
+            ],
             "rotation_quat": [
               0.97794,
               0.0,
@@ -529,6 +498,65 @@
         "name": "2_hex_shaft_36_length_v2",
         "removedColliders": [
           "2_hex_shaft_36_length_v2_auto_box"
+        ]
+      },
+      {
+        "modifiedColliders": [
+          {
+            "axis": [
+              1.57852960400897e-24,
+              1.000000000000004,
+              -8.742277657347603e-08
+            ],
+            "dimensions_m": [
+              0.03014,
+              0.156464,
+              0.062982
+            ],
+            "material": "steel_4140",
+            "name": "Moveing_Hood__ball_guide",
+            "origin_m": [
+              0.0,
+              0.07587,
+              0.0
+            ],
+            "radius_m": 0.1651,
+            "role": "ball_guide",
+            "roles": [
+              "ball_guide"
+            ],
+            "rotation_quat": [
+              -1.910685465164705e-15,
+              -4.371138828673793e-08,
+              4.371138828673793e-08,
+              1.0
+            ],
+            "source": "cad_proxy",
+            "start_angle_deg": 70.01,
+            "sweep_angle_deg": 19.99,
+            "thickness_m": 0.01905,
+            "type": "arc_ramp",
+            "width_m": 0.156464
+          }
+        ],
+        "name": "moving_hood"
+      },
+      {
+        "name": "25_hub_sprocket_16t_12in_hex",
+        "removedColliders": [
+          "25_hub_sprocket_16t_12in_hex_auto_box"
+        ]
+      },
+      {
+        "name": "25_hub_sprocket_16t_12in_hex_2",
+        "removedColliders": [
+          "25_hub_sprocket_16t_12in_hex_2_auto_box"
+        ]
+      },
+      {
+        "name": "2_hex",
+        "removedColliders": [
+          "2_hex_auto_box"
         ]
       }
     ]
@@ -574,7 +602,7 @@
       "efficiency": 0.95,
       "gearRatio": 9.050000190734863,
       "name": "Hood",
-      "parentLink": "base_link",
+      "parentLink": "gear",
       "role": "arm",
       "servo": {
         "mode": "positional",
@@ -612,7 +640,7 @@
       "role": "arm",
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
-      "targetJoint": "intake_1_Revolute 21",
+      "targetJoint": "intake_Revolute 21",
       "viscousDamping": 0.0
     },
     {
@@ -631,12 +659,12 @@
       "gearRatio": 1.0,
       "motorPreset": "KrakenX44",
       "mountOffset_m": [
-        0.0,
+        0.22701,
         -0.07620000094175339,
-        0.0
+        -0.361848
       ],
       "name": "Flywheel",
-      "parentLink": "base_link",
+      "parentLink": "gear",
       "role": "flywheel",
       "rollerLength_m": 0.1396999955177307,
       "rollerRadius_m": 0.03175000101327896,
@@ -747,7 +775,7 @@
       ],
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
-      "targetJoint": "intake_1_Revolute 29",
+      "targetJoint": "intake_Revolute 29",
       "viscousDamping": 0.0
     },
     {
@@ -767,7 +795,7 @@
       "motorPreset": "KrakenX60",
       "mountOffset_m": [
         0.0,
-        0.28575000166893005,
+        0.26034998893737793,
         0.0
       ],
       "name": "BackIntake",
@@ -782,7 +810,7 @@
       ],
       "statorCurrentLimit_A": 40.0,
       "supplyCurrentLimit_A": 40.0,
-      "targetJoint": "intake_1_Revolute 31",
+      "targetJoint": "intake_Revolute 31",
       "viscousDamping": 0.0
     }
   ],
@@ -803,9 +831,9 @@
       "link": "side_plates",
       "mechanism": "FrontIntake",
       "mountOffset_m": [
-        0.0,
-        0.28575000166893005,
-        0.0
+        0.30300000309944153,
+        0.25999999046325684,
+        -0.04699999839067459
       ],
       "name": "FrontIntake_Shaft_1",
       "radius_m": 0.05079999938607216,
@@ -829,9 +857,9 @@
       "link": "side_plates",
       "mechanism": "FrontIntake",
       "mountOffset_m": [
-        0.0,
-        0.28575000166893005,
-        0.0
+        0.2540000081062317,
+        0.25999999046325684,
+        0.041999999433755875
       ],
       "name": "FrontIntake_Shaft_2",
       "radius_m": 0.02539999969303608,
@@ -1020,28 +1048,8 @@
       "offset_rad": 0.0,
       "secondaryDioChannel": 3,
       "sensorToMechanismRatio": 1.0,
-      "targetJoint": "intake_1_Revolute 21",
+      "targetJoint": "intake_Revolute 21",
       "type": "rev_through_bore"
-    },
-    {
-      "bus": "rio",
-      "debounceTime_s": 0.01,
-      "dioChannel": 2,
-      "inverted": true,
-      "limitDirection": "forward",
-      "name": "intake_beam_break",
-      "normallyClosed": false,
-      "type": "beam_break"
-    },
-    {
-      "bus": "rio",
-      "debounceTime_s": 0.01,
-      "dioChannel": 3,
-      "inverted": true,
-      "limitDirection": "forward",
-      "name": "shooter_beam_break",
-      "normallyClosed": false,
-      "type": "beam_break"
     }
   ],
   "swerve": {
@@ -1058,9 +1066,9 @@
         "driveCanId": 1,
         "name": "FrontLeft",
         "pos_m": [
-          -0.3140000104904175,
+          -0.2508249878883362,
           0.0,
-          0.25099998712539673
+          0.3143250048160553
         ],
         "steerCanId": 0
       },
@@ -1070,9 +1078,9 @@
         "driveCanId": 3,
         "name": "FrontRight",
         "pos_m": [
-          0.3140000104904175,
+          0.25099998712539673,
           0.0,
-          0.25099998712539673
+          0.3140000104904175
         ],
         "steerCanId": 2
       },
@@ -1082,9 +1090,9 @@
         "driveCanId": 5,
         "name": "BackLeft",
         "pos_m": [
-          -0.3140000104904175,
+          -0.25099998712539673,
           0.0,
-          -0.25099998712539673
+          -0.3140000104904175
         ],
         "steerCanId": 4
       },
@@ -1094,9 +1102,9 @@
         "driveCanId": 7,
         "name": "BackRight",
         "pos_m": [
-          0.3140000104904175,
+          0.25099998712539673,
           0.0,
-          -0.25099998712539673
+          -0.3140000104904175
         ],
         "steerCanId": 6
       }

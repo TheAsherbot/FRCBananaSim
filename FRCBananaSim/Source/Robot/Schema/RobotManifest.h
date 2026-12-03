@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <glm/vec3.hpp>
 #include <glm/mat3x3.hpp>
@@ -61,7 +62,10 @@ namespace FRCBananaSim::Robot::Schema
         glm::dquat rotationQuat = { 1.0, 0.0, 0.0, 0.0 };
         glm::dvec3 dimensionsM = { 0.0, 0.0, 0.0 }; ///< Box (dx, dy, dz), Cylinder/Sphere (r, h, 0)
         std::string material;
-        std::string role = "structure"; ///< Schema v1.1: "structure", "ball_guide", "roller_housing", "ignore_ball", "bumper"
+        std::string role = "structure"; ///< Legacy primary role ("structure", "ball_guide", "roller_housing", "ignore_ball", "bumper")
+        std::vector<std::string> roles; ///< Combinable role/collision flags ("ball_guide", "structure", "roller_housing", "ignore_ball", "bumper", "ignore_ground", "ignore_field")
+        bool ignoreGround = false;      ///< When true, collider ignores static Ground floor contacts while keeping field/dynamic collisions
+        bool ignoreField = false;       ///< When true, collider ignores static NonMoving field wall/obstacle contacts while keeping floor/dynamic collisions
         std::string source;             ///< Schema v1.1: "cad_proxy", "auto_hulls", "manual"
         std::vector<glm::dvec3> pointsM; ///< Schema v1.1: vertex points for convex_hull
 
@@ -72,6 +76,15 @@ namespace FRCBananaSim::Robot::Schema
         double widthM = 0.0;            ///< Extrusion width along arc cylinder axis in meters
         double thicknessM = 0.00635;    ///< Material thickness of ramp plate in meters (default ~1/4 inch)
         glm::dvec3 axis = { 0.0, 1.0, 0.0 }; ///< Local cylinder axis direction (default +Y in NWU)
+
+        /// Returns normalized active collider flags in canonical order.
+        std::vector<std::string> GetNormalizedFlags() const;
+        /// Returns true if the specified flag (e.g. "ball_guide", "structure", "ignore_ground") is active.
+        bool HasRoleFlag(std::string_view flag) const;
+        /// Enables or disables a collider flag and synchronizes role, roles, and ignoreGround.
+        void SetRoleFlag(const std::string& flag, bool enabled);
+        /// Synchronizes role and ignoreGround from active flags.
+        void SyncRoleFields();
     };
 
     /**

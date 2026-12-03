@@ -5,13 +5,20 @@
 
 #include "Playground/PlaygroundScene.h"
 #include "Core/ECS/Components/TransformComponent.h"
+#include "Core/ECS/Components/HierarchyComponent.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
+#include "Robot/Sensors/Components/IMUComponent.h"
+#include "Robot/Sensors/Components/EncoderComponent.h"
+#include "Robot/Sensors/Components/LimitSwitchComponent.h"
+#include "Robot/Sensors/Components/AnalogInputComponent.h"
 #include "Robot/RobotAssembler.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/RollerComponent.h"
@@ -20,6 +27,7 @@
 #include "Interaction/Model/RollerBallContactModel.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Utils/DebugDraw.h"
+#include "Utils/Log.h"
 
 #include <imgui/imgui.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -218,6 +226,10 @@ namespace FRCBananaSim::Playground
         {
             if (activeScene->IsEntityValid(entity))
             {
+                if (comp2Robot.physicsSystem)
+                {
+                    comp2Robot.physicsSystem->DestroyBody(entity);
+                }
                 if (physicsSystem)
                 {
                     physicsSystem->DestroyBody(entity);
@@ -262,6 +274,7 @@ namespace FRCBananaSim::Playground
             ColliderComponent col;
             col.shape = ColliderShape::Box;
             col.boxHalfExtents = glm::vec3(10.0f, 0.05f, 20.0f);
+            col.isGround = true;
             scene.AddComponent(groundEntity, col);
         }
 
@@ -316,33 +329,25 @@ namespace FRCBananaSim::Playground
         }
         else if (type == PlaygroundSceneType::Comp2Runthrough)
         {
-            isDualFlywheel = true;
-            targetFlywheelRPM = 5500.0f;
-            comp2FlywheelTargetRPM = 5500.0f;
-            comp2IntakeVoltage = 10.0f;
-            comp2BasketVoltage = 10.0f;
-            comp2FunnelVoltage = 10.0f;
-            comp2RunthroughStage = 0;
-            comp2AutoCycle = false;
             comp2BurstRemaining = 0;
-            isNotePieceMode = false;
-            uncompressedSizeM = 0.1524f; // 6-inch ball diameter
-            nominalGapM = 0.085f;
-            complianceK = 45000.0f;
-            restitutionE = 0.35f;
-            frictionMu = 0.85f;
-            pieceMassKg = 0.250f;
-            enableSpinPhysics = true;
-            ballSpinMultiplier = 1.0f;
+            comp2BurstTimer = 0.0;
+            comp2BallSpawnSpeedMPerS = 2.5f;
+            comp2BallSpawnOffsetXM = 0.0f;
+            comp2RobotEnabled = true;
+            comp2Autonomous = false;
+            comp2LastNormalForceN = 0.0;
             currentFlightSpeedMPerS = 0.0;
             lastExitSpeedMPerS = 0.0;
             hasShotFired = false;
             hasLandingRecorded = false;
-            testPresetStatusMessage = "Robot Comp 2 6-inch ball runthrough active. Ready!";
+            rpmHistory.fill(0.0f);
+            torqueHistory.fill(0.0f);
+            forceHistory.fill(0.0f);
+            historyIndex = 0;
             SpawnComp2RunthroughRig();
             cameraFocusRequested = true;
-            cameraFocusTarget = glm::vec3(0.0f, 0.35f, 0.0f);
-            cameraFocusDistance = 2.4f;
+            cameraFocusTarget = glm::vec3(0.0f, 0.25f, 0.0f);
+            cameraFocusDistance = 2.3f;
         }
         else if (type == PlaygroundSceneType::BallShooterHood)
         {
@@ -386,29 +391,53 @@ namespace FRCBananaSim::Playground
             cameraFocusDistance = 1.8f;
         }
 
-        // Warm up physics constraints
-        if (physicsSystem) { physicsSystem->FixedUpdate(0.005); }
-        if (jointSystem) { jointSystem->FixedUpdate(0.005); }
-        if (flywheelSystem) { flywheelSystem->FixedUpdate(0.005); }
+        // Warm up physics constraints for standalone Playground rigs (Comp2Runthrough owns its own AssembledRobot pipeline)
+        if (type != PlaygroundSceneType::Comp2Runthrough)
+        {
+            if (physicsSystem) { physicsSystem->FixedUpdate(0.005); }
+            if (jointSystem) { jointSystem->FixedUpdate(0.005); }
+            if (flywheelSystem) { flywheelSystem->FixedUpdate(0.005); }
+        }
     }
 
     void PlaygroundScene::UnloadScene()
     {
         if (!activeScene) return;
 
-        // 0b. Unload Robot Comp 2 Entities & Visuals
+        // 0a. Unload Projectile Pool first so physics bodies are cleanly detached before robot teardown
+        for (auto& p : projectilePool)
+        {
+            DestroyTrackedEntity(p.entity);
+            p.active = false;
+            p.inSqueeze = false;
+            p.progressM = 0.0;
+            p.hasHitGround = false;
+            p.trajectoryTrail.clear();
+        }
+        nextProjectileIdx = 0;
+
+        // 0b. Unload Robot Comp 2 Bridge, Visuals, Controls & AssembledRobot
+        if (comp2WsServer)
+        {
+            comp2WsServer->Stop();
+            comp2WsServer.reset();
+        }
+
         for (auto& entity : comp2VisualEntities)
         {
             DestroyTrackedEntity(entity);
         }
         comp2VisualEntities.clear();
-        comp2IntakeParts.clear();
+        comp2RollerVisuals.clear();
+        comp2MechControls.clear();
+        comp2Sidecar = Robot::Schema::RobotSidecar{};
+        comp2Inputs = Control::SimInputs{};
+        comp2Outputs = Control::SimOutputs{};
 
         Robot::RobotAssembler::TeardownRobot(comp2Robot);
 
-        comp2AutoCycle = false;
         comp2BurstRemaining = 0;
-        comp2RunthroughStage = 0;
+        comp2BurstTimer = 0.0;
 
         // 1. Unload Differential Wrist Entities
         DestroyTrackedEntity(mountStandEntity);
@@ -444,17 +473,6 @@ namespace FRCBananaSim::Playground
         }
         hoodSegmentEntities.clear();
 
-        // 4. Unload Projectile Pool
-        for (auto& p : projectilePool)
-        {
-            DestroyTrackedEntity(p.entity);
-            p.active = false;
-            p.inSqueeze = false;
-            p.progressM = 0.0;
-            p.hasHitGround = false;
-            p.trajectoryTrail.clear();
-        }
-        nextProjectileIdx = 0;
         pieceActive = false;
         hasShotFired = false;
         currentFlightSpeedMPerS = 0.0;
@@ -3607,1065 +3625,1209 @@ namespace FRCBananaSim::Playground
     // ROBOT COMP 2: 6" BALL TRANSIT SIMULATION (CAD-ACCURATE + FOLDING INTAKE)
     // =========================================================================
 
+    void PlaygroundScene::BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot)
+    {
+        if (!activeScene) return;
+        Scene& scene = *activeScene;
+
+        const float visAlpha = hideSyntheticVisuals ? 0.0f : 1.0f;
+
+        auto ensureParentHierarchy = [&](Entity parent)
+        {
+            if (!scene.GetComponent<HierarchyComponent>(parent))
+            {
+                HierarchyComponent hc;
+                scene.AddComponent(parent, hc);
+            }
+        };
+
+        auto attachChildVisual = [&](Entity parentLink,
+            Renderer::Components::PrimitiveShape shape,
+            const glm::vec3& localPos,
+            const glm::quat& localRot,
+            const glm::vec3& scale,
+            const glm::vec3& color) -> Entity
+        {
+            if (parentLink == invalidEntity) return invalidEntity;
+
+            ensureParentHierarchy(parentLink);
+
+            Entity vis = scene.CreateEntity();
+
+            TransformComponent tc;
+            tc.position = localPos;
+            tc.rotation = localRot;
+            tc.scale = scale;
+            scene.AddComponent(vis, tc);
+
+            WorldTransformComponent wt;
+            if (auto* pWt = scene.GetComponent<WorldTransformComponent>(parentLink))
+            {
+                wt.worldPosition = pWt->worldPosition + pWt->worldRotation * localPos;
+                wt.worldRotation = pWt->worldRotation * localRot;
+            }
+            else if (auto* pT = scene.GetComponent<TransformComponent>(parentLink))
+            {
+                wt.worldPosition = pT->position + pT->rotation * localPos;
+                wt.worldRotation = pT->rotation * localRot;
+            }
+            wt.worldScale = scale;
+            scene.AddComponent(vis, wt);
+
+            HierarchyComponent childHc;
+            childHc.parent = parentLink;
+            scene.AddComponent(vis, childHc);
+
+            if (auto* parentHc = scene.GetComponent<HierarchyComponent>(parentLink))
+            {
+                parentHc->children.push_back(vis);
+            }
+
+            Renderer::Components::MeshComponent mesh;
+            mesh.shape = shape;
+            mesh.color = color;
+            mesh.alpha = visAlpha;
+            scene.AddComponent(vis, mesh);
+
+            comp2VisualEntities.push_back(vis);
+            return vis;
+        };
+
+        auto colorForCollider = [](uint32_t roleFlags, const std::string& mat, ColliderShape shape) -> glm::vec3
+        {
+            if ((roleFlags & ColliderRoleFlags::Bumper) != 0u || mat.find("bumper") != std::string::npos)
+                return glm::vec3(0.84f, 0.14f, 0.16f);
+            if ((roleFlags & ColliderRoleFlags::IgnoreBall) != 0u)
+                return glm::vec3(0.22f, 0.24f, 0.28f);
+            if ((roleFlags & ColliderRoleFlags::BallGuide) != 0u || shape == ColliderShape::ArcRamp || mat.find("polycarbonate") != std::string::npos)
+                return glm::vec3(0.18f, 0.65f, 0.88f);
+            if (mat.find("aluminum") != std::string::npos)
+                return glm::vec3(0.74f, 0.77f, 0.82f);
+            if (mat.find("steel") != std::string::npos)
+                return glm::vec3(0.42f, 0.45f, 0.50f);
+            return glm::vec3(0.58f, 0.62f, 0.68f);
+        };
+
+        auto emitColliderVisual = [&](Entity linkEntity,
+            ColliderShape shape,
+            const glm::vec3& boxHalfExt,
+            float radius,
+            float halfHeight,
+            const std::vector<glm::vec3>& hullPts,
+            const glm::vec3& offset,
+            const glm::quat& rot,
+            uint32_t roleFlags,
+            const std::string& mat,
+            float arcRadius,
+            float arcSweepDeg,
+            float arcStartDeg,
+            float arcWidth,
+            float arcThickness,
+            const glm::vec3& arcInAxis)
+        {
+            glm::vec3 color = colorForCollider(roleFlags, mat, shape);
+
+            if (shape == ColliderShape::Box)
+            {
+                if (glm::length(boxHalfExt) > 1e-4f)
+                {
+                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cube,
+                        offset, rot, boxHalfExt * 2.0f, color);
+                }
+            }
+            else if (shape == ColliderShape::Sphere)
+            {
+                if (radius > 1e-4f)
+                {
+                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Sphere,
+                        offset, rot, glm::vec3(radius * 2.0f), color);
+                }
+            }
+            else if (shape == ColliderShape::Cylinder || shape == ColliderShape::Capsule)
+            {
+                if (radius > 1e-4f && halfHeight > 1e-4f)
+                {
+                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cylinder,
+                        offset, rot, glm::vec3(radius * 2.0f, halfHeight * 2.0f, radius * 2.0f), color);
+                }
+            }
+            else if (shape == ColliderShape::ConvexHull)
+            {
+                if (!hullPts.empty())
+                {
+                    glm::vec3 minP = hullPts[0];
+                    glm::vec3 maxP = hullPts[0];
+                    for (const auto& pt : hullPts)
+                    {
+                        minP = glm::min(minP, pt);
+                        maxP = glm::max(maxP, pt);
+                    }
+                    glm::vec3 centerLocal = 0.5f * (minP + maxP);
+                    glm::vec3 sizeLocal = glm::max(maxP - minP, glm::vec3(0.01f));
+                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cube,
+                        offset + rot * centerLocal, rot, sizeLocal, color);
+                }
+            }
+            else if (shape == ColliderShape::ArcRamp)
+            {
+                if (arcRadius > 1e-4f && arcSweepDeg > 1e-4f && arcWidth > 1e-4f)
+                {
+                    // Exact match to PhysicsSystem::AddArcRampToCompound
+                    constexpr int N = 12;
+                    float sweepRad = glm::radians(arcSweepDeg);
+                    float startRad = glm::radians(arcStartDeg);
+                    float stepRad = sweepRad / static_cast<float>(N);
+
+                    glm::vec3 axis = glm::length(arcInAxis) > 1e-5f ? glm::normalize(arcInAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
+                    glm::vec3 ref = (std::abs(axis.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+                    glm::vec3 u = glm::normalize(ref - glm::dot(ref, axis) * axis);
+                    glm::vec3 v = glm::cross(axis, u);
+
+                    float midRadius = arcRadius + arcThickness * 0.5f;
+                    float chordHalf = (midRadius + arcThickness * 0.5f) * std::tan(stepRad * 0.5f) * 1.02f;
+
+                    for (int k = 0; k < N; ++k)
+                    {
+                        float theta = startRad + (static_cast<float>(k) + 0.5f) * stepRad;
+                        glm::vec3 r_k = std::cos(theta) * u + std::sin(theta) * v;
+                        glm::vec3 t_k = -std::sin(theta) * u + std::cos(theta) * v;
+
+                        glm::vec3 pLocal = midRadius * r_k;
+                        glm::mat3 rotMat(t_k, axis, r_k);
+                        glm::quat qSeg = glm::quat_cast(rotMat);
+
+                        glm::vec3 finalPos = offset + (rot * pLocal);
+                        glm::quat finalRot = rot * qSeg;
+
+                        attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cube,
+                            finalPos, finalRot, glm::vec3(chordHalf * 2.0f, arcWidth, arcThickness), color);
+                    }
+                }
+            }
+        };
+
+        // 1. Auto-generate solid primitive visuals from every link's real ColliderComponent
+        for (const auto& [linkName, linkEntity] : robot.linkEntities)
+        {
+            auto* col = scene.GetComponent<ColliderComponent>(linkEntity);
+            if (!col) continue;
+
+            emitColliderVisual(linkEntity, col->shape, col->boxHalfExtents, col->radius, col->halfHeight,
+                col->hullPoints, col->localOffset, col->localRotation, col->GetEffectiveRoleFlags(), col->materialName,
+                col->arcRadius, col->arcSweepAngleDeg, col->arcStartAngleDeg, col->arcWidth, col->arcThickness, col->arcAxis);
+
+            for (const auto& sub : col->subColliders)
+            {
+                emitColliderVisual(linkEntity, sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight,
+                    sub.hullPoints, sub.localOffset, sub.localRotation, sub.GetEffectiveRoleFlags(), sub.materialName,
+                    sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg, sub.arcWidth, sub.arcThickness, sub.arcAxis);
+            }
+        }
+
+        // 2. Auto-generate cylindrical visuals for every real RollerComponent, parented to its linkEntity
+        comp2RollerVisuals.clear();
+        for (const auto& [rollerName, rollerEntity] : robot.rollerEntities)
+        {
+            auto* roller = scene.GetComponent<RollerComponent>(rollerEntity);
+            if (!roller) continue;
+
+            Entity parentLink = roller->linkEntity != invalidEntity
+                ? roller->linkEntity
+                : (robot.chassisEntity != invalidEntity ? robot.chassisEntity : robot.rootLinkEntity);
+
+            glm::vec3 localAxis = glm::length(roller->axisLocal) > 1e-4f
+                ? glm::normalize(roller->axisLocal)
+                : glm::vec3(1.0f, 0.0f, 0.0f);
+
+            glm::vec3 uY(0.0f, 1.0f, 0.0f);
+            float dot = glm::dot(uY, localAxis);
+            glm::quat qAlign(1.0f, 0.0f, 0.0f, 0.0f);
+            if (std::abs(dot - 1.0f) > 1e-4f)
+            {
+                if (std::abs(dot + 1.0f) < 1e-4f)
+                {
+                    qAlign = glm::angleAxis(glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+                }
+                else
+                {
+                    glm::vec3 rotAxis = glm::normalize(glm::cross(uY, localAxis));
+                    float angle = std::acos(std::clamp(dot, -1.0f, 1.0f));
+                    qAlign = glm::angleAxis(angle, rotAxis);
+                }
+            }
+
+            float radius = static_cast<float>(roller->radiusM > 0.001 ? roller->radiusM : 0.0508);
+            float length = static_cast<float>(roller->lengthM > 0.001 ? roller->lengthM : 0.300);
+
+            glm::vec3 rollerColor = roller->rigid
+                ? glm::vec3(0.92f, 0.72f, 0.15f)
+                : (roller->surfaceMaterial == "silicone_green"
+                    ? glm::vec3(0.12f, 0.85f, 0.28f)
+                    : glm::vec3(0.25f, 0.72f, 0.85f));
+
+            Entity vis = attachChildVisual(parentLink, Renderer::Components::PrimitiveShape::Cylinder,
+                roller->centerLocalM, qAlign, glm::vec3(radius * 2.0f, length, radius * 2.0f), rollerColor);
+
+            if (vis != invalidEntity)
+            {
+                Comp2RollerVisual rv;
+                rv.visualEntity = vis;
+                rv.driverEntity = roller->driverEntity;
+                rv.baseLocalRot = qAlign;
+                rv.spinAxisLocal = localAxis;
+                rv.speedRatio = roller->speedRatio;
+                rv.inverted = roller->inverted;
+                comp2RollerVisuals.push_back(rv);
+            }
+        }
+    }
+
     void PlaygroundScene::SpawnComp2RunthroughRig()
     {
         if (!activeScene || !activeJolt) return;
         Scene& scene = *activeScene;
 
-        // 1. Load Robot Comp 2 using official SchemaLoader & RobotAssembler
+        // 1. Load Robot Comp 2 using official RobotSchemaLoader & RobotAssembler
         std::string comp2Manifest = "FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
-        std::string comp2Sidecar = "FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
+        std::string comp2SidecarPath = "FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
         std::string materialsPath = "FRCBananaSim/Resources/Config/materials.json";
         if (!std::filesystem::exists(comp2Manifest))
         {
             comp2Manifest = "../FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
-            comp2Sidecar = "../FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
+            comp2SidecarPath = "../FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
             materialsPath = "../FRCBananaSim/Resources/Config/materials.json";
         }
 
         Robot::Schema::RobotSchemaLoader loader;
-        if (loader.LoadRobot(comp2Manifest, comp2Sidecar, materialsPath))
+        if (!loader.LoadRobot(comp2Manifest, comp2SidecarPath, materialsPath))
         {
-            Robot::RobotAssembler assembler(scene, activeJolt);
-            comp2Robot = assembler.Assemble(loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), glm::vec3(0.0f, 0.0508f, 0.0f));
+            SIM_LOG_ERROR("Comp2Runthrough failed to load Robot Comp 2 manifest/sidecar.");
+            for (const auto& err : loader.GetErrors())
+            {
+                SIM_LOG_ERROR("  Schema error: " << err);
+            }
+            return;
         }
 
-        // Configure Low-Profile Bellypan floor collision so the hopper basket volume is open
-        if (comp2Robot.isSuccess && comp2Robot.chassisEntity != invalidEntity)
+        comp2Sidecar = loader.GetSidecar();
+        Robot::RobotAssembler assembler(scene, activeJolt);
+        comp2Robot = assembler.Assemble(loader.GetManifest(), comp2Sidecar, loader.GetMaterials(), glm::vec3(0.0f, 0.0f, 0.0f));
+        if (!comp2Robot.isSuccess)
         {
-            auto* col = scene.GetComponent<ColliderComponent>(comp2Robot.chassisEntity);
-            if (col)
+            SIM_LOG_ERROR("Comp2Runthrough failed to assemble Robot Comp 2: " << comp2Robot.errorMessage);
+            return;
+        }
+
+        // 2. Pin chassis stationary on test bench (Kinematic base_link, no swerve driving in this scene)
+        comp2Robot.swerveSystem.reset();
+        if (comp2Robot.electricalSystem)
+        {
+            comp2Robot.electricalSystem->SetSwerveSystem(nullptr);
+        }
+        if (comp2Robot.chassisEntity != invalidEntity)
+        {
+            auto* baseRb = scene.GetComponent<RigidBodyComponent>(comp2Robot.chassisEntity);
+            if (baseRb && !baseRb->bodyID.IsInvalid())
             {
-                col->boxHalfExtents = glm::vec3(0.35f, 0.015f, 0.40f);
-                col->localOffset = glm::vec3(0.0f, 0.02f, -0.05f);
+                baseRb->motionType = BodyMotionType::Kinematic;
+                JPH::BodyInterface& bi = activeJolt->GetBodyInterface();
+                bi.SetMotionType(baseRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
+                bi.SetLinearVelocity(baseRb->bodyID, JPH::Vec3::sZero());
+                bi.SetAngularVelocity(baseRb->bodyID, JPH::Vec3::sZero());
             }
         }
 
-        float visAlpha = hideSyntheticVisuals ? 0.0f : 1.0f;
-
-        // Helper lambda for spawning static visual boxes
-        auto spawnVisualBox = [&](const glm::vec3& pos, const glm::vec3& dims, const glm::vec3& color,
-            const glm::quat& rot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f), float alpha = 1.0f)
+        // 3. Bind official SimControlBoundary outputs
+        comp2Inputs = Control::SimInputs{};
+        comp2Outputs = Control::SimOutputs{};
+        if (comp2Robot.electricalSystem)
         {
-            Entity e = scene.CreateEntity();
-            AttachTransforms(scene, e, pos, dims, rot);
-            Renderer::Components::MeshComponent mesh;
-            mesh.shape = Renderer::Components::PrimitiveShape::Cube;
-            mesh.color = color;
-            mesh.alpha = hideSyntheticVisuals ? 0.0f : alpha;
-            scene.AddComponent(e, mesh);
-            comp2VisualEntities.push_back(e);
-            return e;
-        };
-
-        // Helper lambda for spawning static visual cylinders
-        auto spawnVisualCylinder = [&](const glm::vec3& pos, const glm::vec3& scale, const glm::vec3& color, bool axisX = true)
+            comp2Robot.electricalSystem->SetOutputs(&comp2Outputs);
+        }
+        if (comp2Robot.sensorSystem)
         {
-            Entity e = scene.CreateEntity();
-            AttachTransforms(scene, e, pos, scale);
-            Renderer::Components::MeshComponent mesh;
-            mesh.shape = axisX ? Renderer::Components::PrimitiveShape::CylinderX : Renderer::Components::PrimitiveShape::Cylinder;
-            mesh.color = color;
-            mesh.alpha = visAlpha;
-            scene.AddComponent(e, mesh);
-            comp2VisualEntities.push_back(e);
-            return e;
-        };
-
-        // Helper lambda for registering articulated folding intake arm parts
-        comp2IntakeParts.clear();
-        auto addIntakePart = [&](const glm::vec3& localOffset, const glm::vec3& scale, const glm::vec3& color,
-            bool isCylinder = false, bool isCylinderX = true, const glm::quat& localRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f))
-        {
-            Entity e = scene.CreateEntity();
-            AttachTransforms(scene, e, comp2IntakePivotPos + localOffset, scale, localRot);
-            Renderer::Components::MeshComponent mesh;
-            if (isCylinder)
-            {
-                mesh.shape = isCylinderX ? Renderer::Components::PrimitiveShape::CylinderX : Renderer::Components::PrimitiveShape::Cylinder;
-            }
-            else
-            {
-                mesh.shape = Renderer::Components::PrimitiveShape::Cube;
-            }
-            mesh.color = color;
-            mesh.alpha = visAlpha;
-            scene.AddComponent(e, mesh);
-
-            comp2VisualEntities.push_back(e);
-            comp2IntakeParts.push_back({ e, localOffset, scale, localRot });
-            return e;
-        };
-
-        // ---------------------------------------------------------------------
-        // A. Chassis Frame & 4 Corner Swerve Modules (MK4n / MK5n)
-        // ---------------------------------------------------------------------
-        const glm::vec3 silverAluminum(0.74f, 0.77f, 0.82f);
-        const glm::vec3 darkChassis(0.18f, 0.20f, 0.23f);
-
-        // Bellypan
-        spawnVisualBox(glm::vec3(0.0f, 0.035f, 0.0f), glm::vec3(0.68f, 0.012f, 0.72f), darkChassis);
-
-        // 2x1 Rectangular Aluminum Chassis Perimeter Tubes
-        spawnVisualBox(glm::vec3(-0.34f, 0.055f, 0.0f), glm::vec3(0.040f, 0.040f, 0.72f), silverAluminum); // Left rail
-        spawnVisualBox(glm::vec3(+0.34f, 0.055f, 0.0f), glm::vec3(0.040f, 0.040f, 0.72f), silverAluminum); // Right rail
-        spawnVisualBox(glm::vec3(0.0f, 0.055f, 0.36f), glm::vec3(0.68f, 0.040f, 0.040f), silverAluminum);  // Rear rail
-        // Front rail with 0.48m intake cutout opening
-        spawnVisualBox(glm::vec3(-0.295f, 0.055f, -0.36f), glm::vec3(0.13f, 0.040f, 0.040f), silverAluminum); // Front Left
-        spawnVisualBox(glm::vec3(+0.295f, 0.055f, -0.36f), glm::vec3(0.13f, 0.040f, 0.040f), silverAluminum); // Front Right
-
-        // 4 Swerve Drive Modules (Billet wheels, steering housing, Kraken drive motors)
-        const glm::vec3 swerveLocs[4] = {
-            { -0.305f, 0.055f, -0.285f }, // Front Left
-            { +0.305f, 0.055f, -0.285f }, // Front Right
-            { -0.305f, 0.055f, +0.285f }, // Back Left
-            { +0.305f, 0.055f, +0.285f }  // Back Right
-        };
-        for (int i = 0; i < 4; ++i)
-        {
-            // Steer housing
-            spawnVisualCylinder(swerveLocs[i] + glm::vec3(0.0f, 0.035f, 0.0f), glm::vec3(0.085f, 0.055f, 0.085f), glm::vec3(0.65f, 0.68f, 0.74f), false);
-            // Drive motor (Kraken X60)
-            spawnVisualCylinder(swerveLocs[i] + glm::vec3(0.0f, 0.080f, 0.0f), glm::vec3(0.060f, 0.075f, 0.060f), glm::vec3(0.10f, 0.10f, 0.12f), false);
-            // 4" Treaded Wheel
-            spawnVisualCylinder(swerveLocs[i], glm::vec3(0.040f, 0.0762f, 0.0762f), glm::vec3(0.12f, 0.12f, 0.14f), true);
+            comp2Robot.sensorSystem->SetOutputs(&comp2Outputs);
         }
 
-        // ---------------------------------------------------------------------
-        // B. Red Fabric Bumpers with 0.52m Front Cutout (u_shape_back)
-        // ---------------------------------------------------------------------
-        const glm::vec3 bumperRed(0.85f, 0.10f, 0.12f);
-        spawnVisualBox(glm::vec3(-0.415f, 0.095f, 0.0f), glm::vec3(0.07f, 0.127f, 0.76f), bumperRed);   // Left
-        spawnVisualBox(glm::vec3(+0.415f, 0.095f, 0.0f), glm::vec3(0.07f, 0.127f, 0.76f), bumperRed);   // Right
-        spawnVisualBox(glm::vec3(0.0f, 0.095f, 0.405f), glm::vec3(0.88f, 0.127f, 0.07f), bumperRed);    // Rear
-        spawnVisualBox(glm::vec3(-0.355f, 0.095f, -0.405f), glm::vec3(0.17f, 0.127f, 0.07f), bumperRed); // Front Left Corner
-        spawnVisualBox(glm::vec3(+0.355f, 0.095f, -0.405f), glm::vec3(0.17f, 0.127f, 0.07f), bumperRed); // Front Right Corner
+        // 4. Auto-generate collider & roller visuals parented to real link entities
+        BuildAutoVisualsForRobot(comp2Robot);
 
-        // ---------------------------------------------------------------------
-        // C. Front Uprights & Intake Pivot Shaft
-        // ---------------------------------------------------------------------
-        comp2IntakePivotPos = glm::vec3(0.0f, 0.22f, -0.36f);
+        // 5. Build dynamic manual controls directly from sidecar mechanisms & assembled ECS components
+        comp2MechControls.clear();
+        comp2TelemetryFlywheelIdx = 0;
+        bool foundTelemetryFlywheel = false;
 
-        // Two vertical 2x1 box tube uprights where the intake arm pivots
-        spawnVisualBox(glm::vec3(-0.270f, 0.20f, -0.36f), glm::vec3(0.038f, 0.32f, 0.038f), silverAluminum);
-        spawnVisualBox(glm::vec3(+0.270f, 0.20f, -0.36f), glm::vec3(0.038f, 0.32f, 0.038f), silverAluminum);
-        // Fixed pivot cross axle
-        spawnVisualCylinder(comp2IntakePivotPos, glm::vec3(0.54f, 0.016f, 0.016f), glm::vec3(0.55f, 0.58f, 0.62f), true);
-
-        // ---------------------------------------------------------------------
-        // D. Articulated Folding Intake Mechanism (Rotates around Pivot Shaft!)
-        // ---------------------------------------------------------------------
-        const glm::vec3 intakePlateColor(0.76f, 0.79f, 0.84f);
-        const glm::vec3 pocketDarkAccent(0.38f, 0.42f, 0.48f);
-        // Signature bright green silicone roller from the robot CAD!
-        const glm::vec3 greenIntakeRoller(0.12f, 0.88f, 0.25f);
-        const glm::vec3 hexSteel(0.68f, 0.72f, 0.78f);
-        const glm::vec3 squishWheelBlack(0.14f, 0.14f, 0.16f);
-
-        // Left & Right Pocketed Intake Cheek Plates (Images 4 & 5 CAD)
-        addIntakePart(glm::vec3(-0.265f, -0.010f, -0.21f), glm::vec3(0.008f, 0.16f, 0.36f), intakePlateColor, false);
-        addIntakePart(glm::vec3(+0.265f, -0.010f, -0.21f), glm::vec3(0.008f, 0.16f, 0.36f), intakePlateColor, false);
-        // Honeycomb pocket cutouts (visual depth contrast)
-        addIntakePart(glm::vec3(-0.270f, -0.010f, -0.21f), glm::vec3(0.004f, 0.11f, 0.28f), pocketDarkAccent, false);
-        addIntakePart(glm::vec3(+0.270f, -0.010f, -0.21f), glm::vec3(0.004f, 0.11f, 0.28f), pocketDarkAccent, false);
-
-        // 1. Bottom Ground Lip Roller: Hex shaft + Black compliant squish wheels (Images 4 & 5 CAD)
-        addIntakePart(glm::vec3(0.0f, -0.065f, -0.34f), glm::vec3(0.53f, 0.014f, 0.014f), hexSteel, true, true);
-        addIntakePart(glm::vec3(0.0f, -0.065f, -0.34f), glm::vec3(0.49f, 0.046f, 0.046f), squishWheelBlack, true, true);
-
-        // 2. Lower-Mid Roller: Hex shaft + Black compliant squish wheels (Images 4 & 5 CAD)
-        addIntakePart(glm::vec3(0.0f, -0.020f, -0.27f), glm::vec3(0.53f, 0.014f, 0.014f), hexSteel, true, true);
-        addIntakePart(glm::vec3(0.0f, -0.020f, -0.27f), glm::vec3(0.49f, 0.046f, 0.046f), squishWheelBlack, true, true);
-
-        // 3. Signature Bright Green Silicone Roller (Images 4 & 5 CAD)
-        addIntakePart(glm::vec3(0.0f, +0.035f, -0.20f), glm::vec3(0.53f, 0.016f, 0.016f), hexSteel, true, true);
-        addIntakePart(glm::vec3(0.0f, +0.035f, -0.20f), glm::vec3(0.49f, 0.054f, 0.054f), greenIntakeRoller, true, true);
-
-        // 4. Upper / Rear Roller: Hex shaft + Black compliant squish wheels (Images 4 & 5 CAD)
-        addIntakePart(glm::vec3(0.0f, +0.070f, -0.08f), glm::vec3(0.53f, 0.014f, 0.014f), hexSteel, true, true);
-        addIntakePart(glm::vec3(0.0f, +0.070f, -0.08f), glm::vec3(0.49f, 0.046f, 0.046f), squishWheelBlack, true, true);
-
-        // Kraken X60 Drive Motors on Intake Cheek Plates (Image 5 CAD)
-        addIntakePart(glm::vec3(+0.295f, 0.070f, -0.08f), glm::vec3(0.055f, 0.080f, 0.055f), darkChassis, true, false);
-        addIntakePart(glm::vec3(-0.295f, 0.035f, -0.20f), glm::vec3(0.055f, 0.080f, 0.055f), darkChassis, true, false);
-
-        // Standoff Tie Bars (Image 5 CAD)
-        addIntakePart(glm::vec3(0.0f, -0.070f, -0.37f), glm::vec3(0.53f, 0.012f, 0.012f), silverAluminum, true, true);
-        addIntakePart(glm::vec3(0.0f, +0.085f, -0.11f), glm::vec3(0.53f, 0.012f, 0.012f), silverAluminum, true, true);
-
-        // ---------------------------------------------------------------------
-        // E. Hopper Basket Floor: 6 Hex Shafts with 24 Star Squish Wheels
-        // ---------------------------------------------------------------------
-        const float basketShaftZs[6] = { -0.32f, -0.25f, -0.17f, -0.09f, -0.01f, +0.06f };
-        const float wheelXs[4] = { -0.18f, -0.06f, +0.06f, +0.18f };
-
-        for (int s = 0; s < 6; ++s)
+        for (const auto& mechCfg : comp2Sidecar.mechanisms)
         {
-            // Hex shaft across width
-            spawnVisualCylinder(glm::vec3(0.0f, 0.065f, basketShaftZs[s]), glm::vec3(0.48f, 0.020f, 0.020f), hexSteel, true);
-            // 4 star squish wheels per shaft
-            for (int w = 0; w < 4; ++w)
+            auto mIt = comp2Robot.mechanismEntities.find(mechCfg.name);
+            if (mIt == comp2Robot.mechanismEntities.end()) continue;
+
+            Entity mechEntity = mIt->second;
+
+            if (auto* arm = scene.GetComponent<ArmComponent>(mechEntity))
             {
-                spawnVisualCylinder(glm::vec3(wheelXs[w], 0.065f, basketShaftZs[s]), glm::vec3(0.025f, 0.0762f, 0.0762f), squishWheelBlack, true);
+                Comp2MechanismControl ctrl;
+                ctrl.name = mechCfg.name;
+                ctrl.role = mechCfg.role;
+                ctrl.mechanismEntity = mechEntity;
+                ctrl.gearRatio = arm->gearRatio;
+                ctrl.brakeMode = arm->brakeMode;
+
+                if (arm->jointEntity != invalidEntity)
+                {
+                    if (auto* jc = scene.GetComponent<JointComponent>(arm->jointEntity))
+                    {
+                        ctrl.hasLimits = jc->hasLimits;
+                        ctrl.minLimitRad = jc->minLimit;
+                        ctrl.maxLimitRad = jc->maxLimit;
+                    }
+                }
+
+                if (arm->actuatorType == ActuatorType::Servo)
+                {
+                    ctrl.kind = Comp2ControlKind::ServoPwm;
+                    ctrl.pwmChannel = arm->pwmChannel;
+                    ctrl.travelRangeDeg = (mechCfg.servo.travelRangeDeg > 1.0) ? mechCfg.servo.travelRangeDeg : 180.0;
+                    double initDeg = ctrl.hasLimits ? glm::degrees(ctrl.maxLimitRad) : 0.0;
+                    ctrl.targetAngleDeg = static_cast<float>(initDeg);
+                    ctrl.commandedPwmNorm = static_cast<float>(std::clamp(0.5 + initDeg / ctrl.travelRangeDeg, 0.0, 1.0));
+                    if (ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
+                    {
+                        comp2Inputs.pwmCommands[ctrl.pwmChannel].isServo = true;
+                        comp2Inputs.pwmCommands[ctrl.pwmChannel].position = ctrl.commandedPwmNorm;
+                    }
+                }
+                else
+                {
+                    ctrl.kind = Comp2ControlKind::MotorJoint;
+                    ctrl.motorSlot = arm->GetPrimaryMotorSlot();
+                    ctrl.commandedVoltage = 0.0f;
+                    if (mechCfg.role == "turret")
+                    {
+                        ctrl.closedLoopEnabled = true;
+                        float minDeg = ctrl.hasLimits ? static_cast<float>(glm::degrees(ctrl.minLimitRad)) : -180.0f;
+                        float maxDeg = ctrl.hasLimits ? static_cast<float>(glm::degrees(ctrl.maxLimitRad)) : 180.0f;
+                        ctrl.targetAngleDeg = std::clamp(90.0f, minDeg, maxDeg);
+                    }
+                    else
+                    {
+                        ctrl.targetAngleDeg = 0.0f;
+                    }
+                }
+
+                comp2MechControls.push_back(ctrl);
+            }
+            else if (auto* elev = scene.GetComponent<ElevatorComponent>(mechEntity))
+            {
+                Comp2MechanismControl ctrl;
+                ctrl.name = mechCfg.name;
+                ctrl.role = mechCfg.role;
+                ctrl.mechanismEntity = mechEntity;
+                ctrl.gearRatio = elev->gearRatio;
+                ctrl.brakeMode = elev->brakeMode;
+
+                if (elev->actuatorType == ActuatorType::Servo)
+                {
+                    ctrl.kind = Comp2ControlKind::ServoPwm;
+                    ctrl.pwmChannel = elev->pwmChannel;
+                    ctrl.commandedPwmNorm = 0.5f;
+                    if (ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
+                    {
+                        comp2Inputs.pwmCommands[ctrl.pwmChannel].isServo = true;
+                        comp2Inputs.pwmCommands[ctrl.pwmChannel].position = 0.5;
+                    }
+                }
+                else
+                {
+                    ctrl.kind = Comp2ControlKind::MotorJoint;
+                    ctrl.motorSlot = elev->GetPrimaryMotorSlot();
+                    ctrl.commandedVoltage = 0.0f;
+                }
+
+                comp2MechControls.push_back(ctrl);
+            }
+            else if (auto* fw = scene.GetComponent<FlywheelComponent>(mechEntity))
+            {
+                Comp2MechanismControl ctrl;
+                ctrl.name = mechCfg.name;
+                ctrl.role = mechCfg.role;
+                ctrl.kind = Comp2ControlKind::Flywheel;
+                ctrl.mechanismEntity = mechEntity;
+                ctrl.motorSlot = fw->GetPrimaryMotorSlot();
+                ctrl.gearRatio = fw->gearRatio;
+                ctrl.brakeMode = fw->brakeMode;
+                ctrl.commandedVoltage = 0.0f;
+                ctrl.targetRpm = 0.0f;
+
+                size_t idx = comp2MechControls.size();
+                comp2MechControls.push_back(ctrl);
+
+                if (!foundTelemetryFlywheel || mechCfg.role == "flywheel")
+                {
+                    comp2TelemetryFlywheelIdx = idx;
+                    foundTelemetryFlywheel = true;
+                }
             }
         }
 
-        // ---------------------------------------------------------------------
-        // F. Hopper Basket High Honeycomb Side Walls
-        // ---------------------------------------------------------------------
-        // Left & Right high walls lining the hopper
-        spawnVisualBox(glm::vec3(-0.255f, 0.22f, -0.14f), glm::vec3(0.008f, 0.28f, 0.44f), silverAluminum);
-        spawnVisualBox(glm::vec3(+0.255f, 0.22f, -0.14f), glm::vec3(0.008f, 0.28f, 0.44f), silverAluminum);
-        // Lattice pattern accents
-        spawnVisualBox(glm::vec3(-0.260f, 0.22f, -0.14f), glm::vec3(0.004f, 0.22f, 0.38f), pocketDarkAccent);
-        spawnVisualBox(glm::vec3(+0.260f, 0.22f, -0.14f), glm::vec3(0.004f, 0.22f, 0.38f), pocketDarkAccent);
-
-        // ---------------------------------------------------------------------
-        // G. Turret Stand Elevated Bridge Deck (4-Leg Stand)
-        // ---------------------------------------------------------------------
-        // 4 Vertical 2x1 tube legs supporting the turret deck at Y = 0.23m
-        const glm::vec3 standLegs[4] = {
-            { -0.16f, 0.14f, 0.08f },
-            { +0.16f, 0.14f, 0.08f },
-            { -0.16f, 0.14f, 0.26f },
-            { +0.16f, 0.14f, 0.26f }
-        };
-        for (int i = 0; i < 4; ++i)
+        // 6. Start WPILib HALSim WebSocket Bridge (:3300/wpilibws) bound to sidecar dispatcher
+        comp2WsServer = std::make_unique<Bridge::HALSimWebSocketServer>();
+        if (comp2Robot.dispatcher)
         {
-            spawnVisualBox(standLegs[i], glm::vec3(0.038f, 0.18f, 0.038f), silverAluminum);
+            comp2WsServer->SetDispatcher(comp2Robot.dispatcher);
         }
-        // Horizontal deck plate
-        spawnVisualBox(glm::vec3(0.0f, 0.23f, 0.17f), glm::vec3(0.36f, 0.012f, 0.24f), silverAluminum);
-        // Under-deck intake/feeder motor and gearbox
-        spawnVisualCylinder(glm::vec3(0.0f, 0.14f, 0.17f), glm::vec3(0.065f, 0.085f, 0.065f), glm::vec3(0.12f, 0.12f, 0.14f), false);
-
-        // Circular Turret Bearing / Gear Ring on top of deck
-        spawnVisualCylinder(glm::vec3(0.0f, 0.245f, 0.17f), glm::vec3(0.26f, 0.020f, 0.26f), glm::vec3(0.15f, 0.16f, 0.18f), false);
-
-        // ---------------------------------------------------------------------
-        // H. Turret Feeder Curved Funnel Ramp & Shooter Assembly (Image 6 CAD)
-        // ---------------------------------------------------------------------
-        // Vertical sheet metal cheek plates flanking the feeder funnel
-        spawnVisualBox(glm::vec3(-0.120f, 0.16f, 0.08f), glm::vec3(0.006f, 0.25f, 0.22f), darkChassis);
-        spawnVisualBox(glm::vec3(+0.120f, 0.16f, 0.08f), glm::vec3(0.006f, 0.25f, 0.22f), darkChassis);
-        // Front vertical mounting flanges with bolt holes (Image 6 CAD)
-        spawnVisualBox(glm::vec3(-0.132f, 0.16f, -0.01f), glm::vec3(0.020f, 0.25f, 0.006f), silverAluminum);
-        spawnVisualBox(glm::vec3(+0.132f, 0.16f, -0.01f), glm::vec3(0.020f, 0.25f, 0.006f), silverAluminum);
-        // Motor mount bracket on right cheek plate (Image 6 CAD)
-        spawnVisualBox(glm::vec3(+0.145f, 0.14f, 0.14f), glm::vec3(0.006f, 0.12f, 0.10f), silverAluminum);
-        spawnVisualCylinder(glm::vec3(+0.185f, 0.14f, 0.14f), glm::vec3(0.070f, 0.038f, 0.038f), hexSteel, true);
-
-        // Smooth 90-Degree Curved Sheet Metal Feeder Ramp (Image 6 CAD):
-        // Sweeps smoothly from horizontal hopper floor (Z=0.00m, Y=0.04m) up to vertical throat (Z=0.13m, Y=0.17m)
-        const float rampR = 0.13f;
-        const float rampCenterY = 0.04f + rampR; // 0.17m
-        const float rampCenterZ = 0.00f;
-        const int rampSegments = 8;
-        const float segArcLength = (3.14159265f / 2.0f / static_cast<float>(rampSegments)) * rampR * 1.08f;
-
-        for (int k = 0; k < rampSegments; ++k)
-        {
-            float theta = glm::radians((static_cast<float>(k) + 0.5f) * (90.0f / static_cast<float>(rampSegments)));
-            float y = rampCenterY - rampR * std::cos(theta);
-            float z = rampCenterZ + rampR * std::sin(theta);
-
-            Entity seg = scene.CreateEntity();
-            glm::quat segRot = glm::angleAxis(-theta, glm::vec3(1.0f, 0.0f, 0.0f));
-            glm::vec3 segDims(0.23f, 0.006f, segArcLength);
-            AttachTransforms(scene, seg, glm::vec3(0.0f, y, z), segDims, segRot);
-
-            Renderer::Components::MeshComponent mesh;
-            mesh.shape = Renderer::Components::PrimitiveShape::Cube;
-            mesh.color = glm::vec3(0.28f, 0.31f, 0.36f); // Sheet metal ramp
-            scene.AddComponent(seg, mesh);
-            comp2VisualEntities.push_back(seg);
-
-            RigidBodyComponent segRb;
-            segRb.motionType = BodyMotionType::Static;
-            segRb.friction = 0.12f;
-            segRb.restitution = 0.08f;
-            scene.AddComponent(seg, segRb);
-
-            ColliderComponent segCol;
-            segCol.shape = ColliderShape::Box;
-            segCol.boxHalfExtents = segDims * 0.5f;
-            scene.AddComponent(seg, segCol);
-
-            if (k == 0) feederRampEntity = seg;
-        }
-
-        // Vertical back wall extension above the curve (from Y=0.17m to Y=0.29m at Z=0.13m)
-        {
-            Entity backWall = scene.CreateEntity();
-            glm::vec3 wallDims(0.23f, 0.12f, 0.006f);
-            AttachTransforms(scene, backWall, glm::vec3(0.0f, 0.23f, 0.13f), wallDims);
-            Renderer::Components::MeshComponent mesh;
-            mesh.shape = Renderer::Components::PrimitiveShape::Cube;
-            mesh.color = glm::vec3(0.28f, 0.31f, 0.36f);
-            scene.AddComponent(backWall, mesh);
-            comp2VisualEntities.push_back(backWall);
-
-            RigidBodyComponent wallRb;
-            wallRb.motionType = BodyMotionType::Static;
-            wallRb.friction = 0.12f;
-            wallRb.restitution = 0.08f;
-            scene.AddComponent(backWall, wallRb);
-
-            ColliderComponent wallCol;
-            wallCol.shape = ColliderShape::Box;
-            wallCol.boxHalfExtents = wallDims * 0.5f;
-            scene.AddComponent(backWall, wallCol);
-        }
-
-        // Top Feeder Roller across throat (Image 6 CAD):
-        // Horizontal hex shaft with packed black compliant squish wheels pulling balls upward
-        spawnVisualCylinder(glm::vec3(0.0f, 0.27f, 0.03f), glm::vec3(0.28f, 0.016f, 0.016f), hexSteel, true);
-        spawnVisualCylinder(glm::vec3(0.0f, 0.27f, 0.03f), glm::vec3(0.22f, 0.0508f, 0.0508f), squishWheelBlack, true);
-
-        // Dual Turret Curved Cheek Plates
-        spawnVisualBox(glm::vec3(-0.10f, 0.35f, 0.17f), glm::vec3(0.008f, 0.20f, 0.22f), silverAluminum);
-        spawnVisualBox(glm::vec3(+0.10f, 0.35f, 0.17f), glm::vec3(0.008f, 0.20f, 0.22f), silverAluminum);
-
-        // Flywheel Shooter Wheel - High-speed flywheel with gold rims (CAD accurate)
-        const glm::vec3 flywheelTread(0.16f, 0.16f, 0.18f);
-        const glm::vec3 flywheelGold(0.92f, 0.72f, 0.15f);
-        spawnVisualCylinder(glm::vec3(0.0f, 0.41f, 0.17f), glm::vec3(0.18f, 0.1016f, 0.1016f), flywheelTread, true);
-        spawnVisualCylinder(glm::vec3(-0.091f, 0.41f, 0.17f), glm::vec3(0.010f, 0.095f, 0.095f), flywheelGold, true);
-        spawnVisualCylinder(glm::vec3(+0.091f, 0.41f, 0.17f), glm::vec3(0.010f, 0.095f, 0.095f), flywheelGold, true);
-
-        // Shooter Backing Plate (Concentric curved guide behind flywheel; NO "little hat" visor)
-        spawnVisualBox(glm::vec3(0.0f, 0.40f, 0.23f), glm::vec3(0.20f, 0.08f, 0.006f), silverAluminum);
-
-        // ---------------------------------------------------------------------
-        // J. 6-Inch Dynamic Sphere Projectile Pool
-        // ---------------------------------------------------------------------
-        for (size_t i = 0; i < kMaxProjectiles; ++i)
-        {
-            auto& p = projectilePool[i];
-            p.active = false;
-            p.inSqueeze = false;
-            p.progressM = 0.0;
-            p.velocityMPerS = 0.0;
-            p.lifeTimeS = 0.0;
-            p.hasHitGround = false;
-            p.trajectoryTrail.clear();
-
-            p.entity = scene.CreateEntity();
-            AttachTransforms(scene, p.entity, glm::vec3(0.0f, -10.0f, 0.0f), glm::vec3(0.1524f)); // 6" ball diameter
-
-            Renderer::Components::MeshComponent mesh;
-            mesh.shape = Renderer::Components::PrimitiveShape::Sphere;
-            mesh.color = glm::vec3(1.00f, 0.50f, 0.05f); // High-visibility FRC yellow-orange
-            scene.AddComponent(p.entity, mesh);
-
-            RigidBodyComponent rb;
-            rb.motionType = BodyMotionType::Dynamic;
-            rb.mass = 0.25f;
-            rb.linearDamping = 0.01f;
-            rb.angularDamping = 0.30f;
-            rb.friction = 0.75f;
-            rb.restitution = 0.35f;
-            rb.allowSleeping = false;
-            scene.AddComponent(p.entity, rb);
-
-            ColliderComponent col;
-            col.shape = ColliderShape::Sphere;
-            col.radius = 0.0762f; // 3.0-inch radius = 6.0-inch ball
-            scene.AddComponent(p.entity, col);
-
-            GamePieceComponent gp;
-            gp.state = GamePieceState::Free;
-            gp.spec.name = "Ball6Inch";
-            gp.spec.outerRadiusM = 0.0762;
-            gp.spec.innerRadiusM = 0.0;
-            gp.spec.thicknessM = 0.1524;
-            gp.spec.massKg = 0.250;
-            gp.spec.crossSectionalAreaM2 = 3.141592653589793 * 0.0762 * 0.0762; // 0.01824 m^2
-            gp.spec.dragCoefficientCd = 0.47;
-            gp.spec.liftSlopeClAlpha = 0.12;
-            gp.spec.complianceK = 45000.0;
-            gp.spec.restitutionE = 0.35;
-            gp.spec.surfaceFriction = 0.85;
-            scene.AddComponent(p.entity, gp);
-        }
-        nextProjectileIdx = 0;
-
-        // Initialize intake fold state to deployed
-        comp2IntakeFoldAngleDeg = 68.0f;
-        comp2IntakeTargetFoldAngleDeg = 68.0f;
-        comp2IntakeDeployed = true;
-        UpdateComp2IntakeGeometry(0.0);
-
-        // Warm up physics
-        if (physicsSystem) { physicsSystem->FixedUpdate(0.005); }
+        comp2WsServer->Start();
     }
 
-    void PlaygroundScene::UpdateComp2IntakeGeometry(double dt)
-    {
-        if (!activeScene) return;
-
-        // Smoothly interpolate current fold angle towards target fold angle
-        float diff = comp2IntakeTargetFoldAngleDeg - comp2IntakeFoldAngleDeg;
-        if (std::abs(diff) > 0.1f)
-        {
-            float step = static_cast<float>(comp2IntakeFoldSpeedDegPerS * dt);
-            if (diff > 0.0f)
-                comp2IntakeFoldAngleDeg = std::min(comp2IntakeFoldAngleDeg + step, comp2IntakeTargetFoldAngleDeg);
-            else
-                comp2IntakeFoldAngleDeg = std::max(comp2IntakeFoldAngleDeg - step, comp2IntakeTargetFoldAngleDeg);
-        }
-        else
-        {
-            comp2IntakeFoldAngleDeg = comp2IntakeTargetFoldAngleDeg;
-        }
-
-        // Angle mapping:
-        // When stowed (0 deg): pitch is -75 deg (arm points upright inside frame perimeter)
-        // When deployed (68 deg): pitch is +18 deg (arm points forward and down towards carpet)
-        float pitchDeg = -75.0f + (comp2IntakeFoldAngleDeg / 68.0f) * 93.0f;
-        glm::quat foldRot = glm::angleAxis(glm::radians(-pitchDeg), glm::vec3(1.0f, 0.0f, 0.0f));
-
-        for (const auto& part : comp2IntakeParts)
-        {
-            auto* t = activeScene->GetComponent<TransformComponent>(part.entity);
-            if (!t) continue;
-
-            t->position = comp2IntakePivotPos + foldRot * part.localOffset;
-            t->rotation = foldRot * part.localRot;
-        }
-    }
-
-    void PlaygroundScene::LaunchComp2Ball(int approachPreset)
+    void PlaygroundScene::SpawnComp2Ball(const glm::vec3& pos, const glm::vec3& vel)
     {
         if (!activeScene || !activeJolt) return;
+        Scene& scene = *activeScene;
 
         size_t idx = nextProjectileIdx;
         nextProjectileIdx = (nextProjectileIdx + 1) % kMaxProjectiles;
-        comp2ActiveBallIdx = static_cast<int>(idx);
 
         auto& p = projectilePool[idx];
+        DestroyTrackedEntity(p.entity);
+
         p.active = true;
         p.inSqueeze = false;
         p.progressM = 0.0;
         p.lifeTimeS = 0.0;
         p.hasHitGround = false;
         p.trajectoryTrail.clear();
+        p.trajectoryTrail.push_back(pos);
 
-        // STRICT PHYSICAL INGESTION: ALL balls spawn on the carpet OUTSIDE in front of the intake!
-        // Never spawn inside the robot!
-        float lateralOffset = 0.0f;
-        float initialVx = 0.0f;
-        float initialVz = 2.50f;
+        const float ballDiaM = comp2BallDiameterIn * 0.0254f;
+        const float ballRadiusM = 0.5f * ballDiaM;
 
-        if (approachPreset == 0) // Center straight approach
-        {
-            lateralOffset = 0.0f;
-            initialVx = 0.0f;
-            initialVz = 2.50f;
-        }
-        else if (approachPreset == 1) // Left angle approach
-        {
-            lateralOffset = -0.10f;
-            initialVx = +0.20f;
-            initialVz = 2.40f;
-        }
-        else if (approachPreset == 2) // Right angle approach
-        {
-            lateralOffset = +0.10f;
-            initialVx = -0.20f;
-            initialVz = 2.40f;
-        }
-        else if (approachPreset == 3) // Rapid stream feed
-        {
-            lateralOffset = 0.0f;
-            initialVx = 0.0f;
-            initialVz = 2.50f;
-        }
-        else // High-speed approach
-        {
-            lateralOffset = 0.0f;
-            initialVx = 0.0f;
-            initialVz = 3.20f;
-        }
+        p.entity = scene.CreateEntity();
+        AttachTransforms(scene, p.entity, pos, glm::vec3(ballDiaM));
 
-        glm::vec3 spawnPos(lateralOffset, 0.0762f + 0.003f, -0.96f);
-        glm::vec3 initialVel(initialVx, 0.0f, initialVz);
-        comp2RunthroughStage = 1; // Stage 1: Ground Carpet Approach
+        WorldTransformComponent wt;
+        wt.worldPosition = pos;
+        wt.worldRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        wt.worldScale = glm::vec3(ballDiaM);
+        scene.AddComponent(p.entity, wt);
 
-        p.trajectoryTrail.push_back(spawnPos);
+        Renderer::Components::MeshComponent mesh;
+        mesh.shape = Renderer::Components::PrimitiveShape::Sphere;
+        mesh.color = glm::vec3(1.00f, 0.50f, 0.05f);
+        scene.AddComponent(p.entity, mesh);
 
-        auto* t = activeScene->GetComponent<TransformComponent>(p.entity);
-        if (t)
+        RigidBodyComponent rb;
+        rb.motionType = BodyMotionType::Dynamic;
+        rb.mass = comp2BallMassKg;
+        rb.gravityFactor = 1.0f;
+        rb.linearDamping = 0.01f;
+        rb.angularDamping = 0.30f;
+        rb.friction = std::min(comp2BallFriction, 0.85f);
+        rb.restitution = comp2BallRestitution;
+        rb.allowSleeping = false;
+        rb.linearVelocity = vel;
+        scene.AddComponent(p.entity, rb);
+
+        ColliderComponent col;
+        col.shape = ColliderShape::Sphere;
+        col.radius = ballRadiusM;
+        scene.AddComponent(p.entity, col);
+
+        GamePieceComponent gp;
+        gp.state = GamePieceState::Free;
+        gp.spec.name = "Ball6Inch";
+        gp.spec.outerRadiusM = static_cast<double>(ballRadiusM);
+        gp.spec.innerRadiusM = 0.0;
+        gp.spec.thicknessM = static_cast<double>(ballDiaM);
+        gp.spec.massKg = static_cast<double>(comp2BallMassKg);
+        gp.spec.crossSectionalAreaM2 = 3.141592653589793 * static_cast<double>(ballRadiusM) * static_cast<double>(ballRadiusM);
+        gp.spec.dragCoefficientCd = 0.47;
+        gp.spec.liftSlopeClAlpha = 0.12;
+        gp.spec.complianceK = static_cast<double>(comp2BallComplianceK);
+        gp.spec.restitutionE = static_cast<double>(comp2BallRestitution);
+        gp.spec.surfaceFriction = static_cast<double>(comp2BallFriction);
+        scene.AddComponent(p.entity, gp);
+    }
+
+    void PlaygroundScene::ClearComp2Balls()
+    {
+        for (auto& p : projectilePool)
         {
-            t->position = spawnPos;
-            t->rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-            t->scale = glm::vec3(0.1524f); // 6" ball
+            DestroyTrackedEntity(p.entity);
+            p.active = false;
+            p.inSqueeze = false;
+            p.progressM = 0.0;
+            p.hasHitGround = false;
+            p.trajectoryTrail.clear();
         }
-
-        auto* rb = activeScene->GetComponent<RigidBodyComponent>(p.entity);
-        if (rb && !rb->bodyID.IsInvalid())
-        {
-            JPH::BodyInterface& bi = activeJolt->GetBodyInterface();
-            bi.SetPositionAndRotation(rb->bodyID,
-                JPH::RVec3(spawnPos.x, spawnPos.y, spawnPos.z),
-                JPH::Quat::sIdentity(),
-                JPH::EActivation::Activate);
-            bi.SetLinearAndAngularVelocity(rb->bodyID,
-                JPH::Vec3(initialVel.x, initialVel.y, initialVel.z),
-                JPH::Vec3(0.0f, 0.0f, 0.0f));
-        }
-
-        pieceActive = true;
-        hasShotFired = false;
-        hasLandingRecorded = false;
-        peakNormalForceN = 0.0;
+        nextProjectileIdx = 0;
+        comp2ShotRecords.clear();
     }
 
     void PlaygroundScene::UpdateComp2Physics(double dt)
     {
-        if (!activeScene || !activeJolt) return;
-        JPH::BodyInterface& bi = activeJolt->GetBodyInterface();
+        if (!activeScene || !activeJolt || !comp2Robot.isSuccess) return;
+        Scene& scene = *activeScene;
 
-        // 1. Smoothly update Articulated Folding Intake Geometry
-        UpdateComp2IntakeGeometry(dt);
-
-        // 2. Motor Drive & Velocity Coupling on Robot Comp 2 Mechanisms
-        FlywheelComponent* fiFw = nullptr;
-        FlywheelComponent* biFw = nullptr;
-        FlywheelComponent* bbFw = nullptr;
-        FlywheelComponent* fnFw = nullptr;
-        FlywheelComponent* flyFw = nullptr;
-
-        auto fiIt = comp2Robot.mechanismEntities.find("FrontIntake");
-        if (fiIt != comp2Robot.mechanismEntities.end()) fiFw = activeScene->GetComponent<FlywheelComponent>(fiIt->second);
-
-        auto biIt = comp2Robot.mechanismEntities.find("BackIntake");
-        if (biIt != comp2Robot.mechanismEntities.end()) biFw = activeScene->GetComponent<FlywheelComponent>(biIt->second);
-
-        auto bbIt = comp2Robot.mechanismEntities.find("BottomBasket");
-        if (bbIt != comp2Robot.mechanismEntities.end()) bbFw = activeScene->GetComponent<FlywheelComponent>(bbIt->second);
-
-        auto fnIt = comp2Robot.mechanismEntities.find("Funnel");
-        if (fnIt != comp2Robot.mechanismEntities.end()) fnFw = activeScene->GetComponent<FlywheelComponent>(fnIt->second);
-
-        auto flyIt = comp2Robot.mechanismEntities.find("Flywheel");
-        if (flyIt != comp2Robot.mechanismEntities.end()) flyFw = activeScene->GetComponent<FlywheelComponent>(flyIt->second);
-
-        // Drive Front Intake Rollers (~2,800 RPM at 12V in ingest direction)
-        // With lateral axis = (-1, 0, 0), positive omega drives lower surface in +Z (inward into robot)
-        if (fiFw)
-        {
-            fiFw->commandedVoltage = comp2IntakeVoltage;
-            fiFw->angularVelocityRadPerSec = (comp2IntakeVoltage / 12.0) * (2800.0 * 2.0 * 3.14159265 / 60.0);
-        }
-
-        // Drive Back / Lower Intake Rollers in tandem
-        if (biFw)
-        {
-            biFw->commandedVoltage = comp2IntakeVoltage;
-            biFw->angularVelocityRadPerSec = (comp2IntakeVoltage / 12.0) * (2800.0 * 2.0 * 3.14159265 / 60.0);
-        }
-
-        // Drive Bottom Basket Hex Shafts (~2,400 RPM at 12V in convey direction)
-        if (bbFw)
-        {
-            bbFw->commandedVoltage = -comp2BasketVoltage;
-            bbFw->angularVelocityRadPerSec = -(comp2BasketVoltage / 12.0) * (2400.0 * 2.0 * 3.14159265 / 60.0);
-        }
-
-        // Drive Funnel Feeder Roller (~2,000 RPM at 12V in feed direction)
-        if (fnFw)
-        {
-            fnFw->commandedVoltage = -comp2FunnelVoltage;
-            fnFw->angularVelocityRadPerSec = -(comp2FunnelVoltage / 12.0) * (2000.0 * 2.0 * 3.14159265 / 60.0);
-        }
-
-        // Drive Flywheel Shooter with closed-loop voltage recovery in launch direction
-        double currentFlywheelRpm = 0.0;
-        if (flyFw)
-        {
-            double targetRadS = -(comp2FlywheelTargetRPM * 2.0 * 3.141592653589793) / 60.0;
-            double error = targetRadS - flyFw->angularVelocityRadPerSec;
-            flyFw->commandedVoltage = static_cast<float>(std::clamp(-12.0 * (std::abs(targetRadS) / (7600.0 * 2.0 * 3.14159 / 60.0)) + 0.08 * error, -12.0, 0.0));
-            flyFw->angularVelocityRadPerSec = targetRadS;
-            currentFlywheelRpm = std::abs(flyFw->angularVelocityRadPerSec) * 60.0 / (2.0 * 3.141592653589793);
-        }
-
-        // 3. Physical Compliant Roller Contact Model Pass (Hunt-Crossley + 3D Traction)
-        Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*activeScene, comp2Robot, dt);
-
-        // 4. Step official pipeline systems
-        if (flywheelSystem) { flywheelSystem->FixedUpdate(dt); }
-        if (physicsSystem) { physicsSystem->FixedUpdate(dt); }
-        if (sensorSystem) { sensorSystem->FixedUpdate(dt); }
-        if (aeroSystem) { aeroSystem->FixedUpdate(dt); }
-
-        // 5. Evaluate Active 6" Ball Dynamics & Stage Progression
-        bool anyActive = false;
-        for (size_t i = 0; i < kMaxProjectiles; ++i)
-        {
-            auto& p = projectilePool[i];
-            if (!p.active) continue;
-
-            auto* rb = activeScene->GetComponent<RigidBodyComponent>(p.entity);
-            if (!rb || rb->bodyID.IsInvalid()) continue;
-
-            anyActive = true;
-            p.lifeTimeS += dt;
-
-            JPH::RVec3 jp = bi.GetPosition(rb->bodyID);
-            JPH::Vec3 jv = bi.GetLinearVelocity(rb->bodyID);
-            glm::vec3 pos(jp.GetX(), jp.GetY(), jp.GetZ());
-            glm::vec3 vel(jv.GetX(), jv.GetY(), jv.GetZ());
-            double speed = glm::length(vel);
-
-            if (static_cast<int>(i) == comp2ActiveBallIdx)
-            {
-                comp2BallCurrentPos = pos;
-                comp2BallCurrentSpeed = speed;
-            }
-
-            p.trajectoryTrail.push_back(pos);
-            if (p.trajectoryTrail.size() > 600)
-            {
-                p.trajectoryTrail.erase(p.trajectoryTrail.begin());
-            }
-
-            // Real-time Stage Identification based on actual physical ball coordinates (pure physics / Zero Zones)
-            if (static_cast<int>(i) == comp2ActiveBallIdx)
-            {
-                if (pos.z < -0.62f)
-                {
-                    comp2RunthroughStage = 1; // 1. Ground carpet approach
-                }
-                else if (pos.z >= -0.62f && pos.z < -0.38f)
-                {
-                    comp2RunthroughStage = 2; // 2. 4-Roller Intake Ingestion (DIO 2)
-                }
-                else if (pos.z >= -0.38f && pos.z < 0.00f && pos.y < 0.22f)
-                {
-                    comp2RunthroughStage = 3; // 3. Basket squish wheel conveyor
-                }
-                else if (pos.z >= 0.00f && pos.z < 0.20f && pos.y < 0.35f)
-                {
-                    comp2RunthroughStage = 4; // 4. Curved funnel feeder vertical lift (DIO 3)
-                }
-                else if (pos.y >= 0.35f && pos.y <= 0.46f && pos.z >= 0.10f && pos.z <= 0.22f)
-                {
-                    comp2RunthroughStage = 5; // 5. Flywheel nip squeeze & launch
-                    hasShotFired = true;
-                    lastExitSpeedMPerS = speed;
-                }
-                else if (pos.y > 0.46f || pos.z > 0.22f)
-                {
-                    if (pos.y <= 0.085f && pos.z > 0.6f)
-                    {
-                        if (!p.hasHitGround)
-                        {
-                            p.hasHitGround = true;
-                            lastLandingPos = pos;
-                            lastShotDistanceM = pos.z;
-                            hasLandingRecorded = true;
-                        }
-                        comp2RunthroughStage = 7; // 7. Landed on field carpet
-                    }
-                    else
-                    {
-                        comp2RunthroughStage = 6; // 6. Ballistic free flight
-                        currentFlightSpeedMPerS = speed;
-                    }
-                }
-            }
-        }
-
-        if (!anyActive)
-        {
-            comp2RunthroughStage = 0;
-        }
-
-        // Optical Beam-Break Sensor Checks
-        bool dio2Active = false; // Intake beam break
-        bool dio3Active = false; // Shooter feeder beam break
-        for (size_t i = 0; i < kMaxProjectiles; ++i)
-        {
-            if (!projectilePool[i].active) continue;
-            auto* rb = activeScene->GetComponent<RigidBodyComponent>(projectilePool[i].entity);
-            if (!rb || rb->bodyID.IsInvalid()) continue;
-            JPH::RVec3 p = bi.GetPosition(rb->bodyID);
-
-            // Intake Beam Break at Z = -0.48m
-            if (std::abs(p.GetZ() - (-0.48f)) < 0.09f && p.GetY() < 0.22f && std::abs(p.GetX()) < 0.24f)
-            {
-                dio2Active = true;
-            }
-            // Shooter Feeder Beam Break at Z = 0.14m, Y = 0.30m
-            if (std::abs(p.GetZ() - 0.14f) < 0.08f && p.GetY() >= 0.22f && p.GetY() <= 0.36f && std::abs(p.GetX()) < 0.14f)
-            {
-                dio3Active = true;
-            }
-        }
-
-        // Draw 3D Optical Beam-Break Raycast Debug Lines
-        glm::vec3 dio2Emit(-0.25f, 0.12f, -0.48f);
-        glm::vec3 dio2Recv(+0.25f, 0.12f, -0.48f);
-        glm::vec3 dio2Color = dio2Active ? glm::vec3(0.0f, 1.0f, 0.2f) : glm::vec3(1.0f, 0.0f, 0.0f);
-        Utils::DebugDraw::Line(dio2Emit, dio2Recv, dio2Color);
-
-        glm::vec3 dio3Emit(-0.11f, 0.30f, 0.14f);
-        glm::vec3 dio3Recv(+0.11f, 0.30f, 0.14f);
-        glm::vec3 dio3Color = dio3Active ? glm::vec3(0.0f, 1.0f, 0.2f) : glm::vec3(1.0f, 0.0f, 0.0f);
-        Utils::DebugDraw::Line(dio3Emit, dio3Recv, dio3Color);
-
-        // Draw trajectory ribbons for all active projectile balls
-        for (size_t i = 0; i < kMaxProjectiles; ++i)
-        {
-            const auto& p = projectilePool[i];
-            if (!p.active || p.trajectoryTrail.size() < 2) continue;
-            glm::vec3 ribbonColor = (static_cast<int>(i) == comp2ActiveBallIdx)
-                ? glm::vec3(1.0f, 0.70f, 0.05f)
-                : glm::vec3(0.40f, 0.85f, 0.95f);
-
-            for (size_t k = 0; k + 1 < p.trajectoryTrail.size(); ++k)
-            {
-                Utils::DebugDraw::Line(p.trajectoryTrail[k], p.trajectoryTrail[k + 1], ribbonColor);
-            }
-        }
-
-        // Record Telemetry Ring Buffers for ImGui Scopes
-        float forceVal = (comp2RunthroughStage == 5) ? 620.0f : 0.0f;
-        rpmHistory[historyIndex] = static_cast<float>(currentFlywheelRpm);
-        torqueHistory[historyIndex] = (flyFw) ? static_cast<float>(flyFw->externalLoadTorqueNm) : 0.0f;
-        forceHistory[historyIndex] = forceVal;
-        historyIndex = (historyIndex + 1) % kHistorySize;
-
-        // Auto-Cycle Continuous Ingestion Stream
-        if (comp2AutoCycle)
-        {
-            comp2AutoCycleTimer += dt;
-            if (comp2AutoCycleTimer >= 2.4)
-            {
-                comp2AutoCycleTimer = 0.0;
-                LaunchComp2Ball(0);
-            }
-        }
-
-        // Rapid 5-Ball Burst Stream
+        // 1. Optional 5-ball burst spawner (spawns on carpet in front of +Z intake)
         if (comp2BurstRemaining > 0)
         {
             comp2BurstTimer += dt;
-            if (comp2BurstTimer >= 0.48)
+            if (comp2BurstTimer >= 0.45)
             {
                 comp2BurstTimer = 0.0;
-                LaunchComp2Ball(3);
+                SpawnComp2Ball(
+                    glm::vec3(comp2BallSpawnOffsetXM, 0.0762f + 0.002f, 1.05f),
+                    glm::vec3(0.0f, 0.0f, -comp2BallSpawnSpeedMPerS));
                 --comp2BurstRemaining;
             }
         }
+
+        // 2. Gather SimInputs: WPILib HALSim WebSocket client overrides manual controls when connected
+        const bool wsConnected = (comp2WsServer && comp2WsServer->IsClientConnected());
+        if (wsConnected)
+        {
+            comp2WsServer->UpdateInputs(comp2Inputs);
+            comp2Inputs.robotEnabled = comp2WsServer->IsDriverStationEnabled();
+            comp2Inputs.isAutonomous = comp2WsServer->IsAutonomous();
+        }
+        else
+        {
+            comp2Inputs.robotEnabled = comp2RobotEnabled;
+            comp2Inputs.isAutonomous = comp2Autonomous;
+
+            constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
+
+            for (const auto& ctrl : comp2MechControls)
+            {
+                if (ctrl.kind == Comp2ControlKind::ServoPwm)
+                {
+                    if (ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
+                    {
+                        comp2Inputs.pwmCommands[ctrl.pwmChannel].isServo = true;
+                        comp2Inputs.pwmCommands[ctrl.pwmChannel].position = static_cast<double>(ctrl.commandedPwmNorm);
+                    }
+                }
+                else if (ctrl.kind == Comp2ControlKind::MotorJoint)
+                {
+                    if (ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+                    {
+                        auto& cmd = comp2Inputs.motorCommands[ctrl.motorSlot];
+                        cmd.neutralMode = ctrl.brakeMode ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
+                        if (ctrl.closedLoopEnabled)
+                        {
+                            cmd.mode = Control::MotorControlMode::PositionVoltage;
+                            cmd.demand = (static_cast<double>(glm::radians(ctrl.targetAngleDeg)) / kTwoPi) * ctrl.gearRatio;
+                            cmd.gains = Control::ClosedLoopGains{ 24.0, 0.0, 1.2, 0.0, 0.0, 0.0, 0.0 };
+                        }
+                        else
+                        {
+                            cmd.mode = Control::MotorControlMode::Voltage;
+                            cmd.demand = static_cast<double>(ctrl.commandedVoltage);
+                        }
+                    }
+                }
+                else if (ctrl.kind == Comp2ControlKind::Flywheel)
+                {
+                    if (ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+                    {
+                        auto& cmd = comp2Inputs.motorCommands[ctrl.motorSlot];
+                        cmd.neutralMode = ctrl.brakeMode ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
+                        if (ctrl.closedLoopEnabled)
+                        {
+                            double freeSpeedRps = 100.0;
+                            if (auto* fw = scene.GetComponent<FlywheelComponent>(ctrl.mechanismEntity))
+                            {
+                                double freeRadS = fw->motorModel.GetFreeSpeed();
+                                if (freeRadS > 1e-3)
+                                {
+                                    freeSpeedRps = (freeRadS / kTwoPi) * std::max(1.0, fw->gearRatio);
+                                }
+                            }
+                            cmd.mode = Control::MotorControlMode::VelocityVoltage;
+                            cmd.demand = (static_cast<double>(ctrl.targetRpm) / 60.0) * ctrl.gearRatio;
+                            cmd.gains = Control::ClosedLoopGains{ 0.15, 0.0, 0.0, 0.15, 12.0 / freeSpeedRps, 0.0, 0.0 };
+                        }
+                        else
+                        {
+                            cmd.mode = Control::MotorControlMode::Voltage;
+                            cmd.demand = static_cast<double>(ctrl.commandedVoltage);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Enforce DriverStation Enable & NeutralMode on a working input copy before dispatch
+        Control::SimInputs effectiveInputs = comp2Inputs;
+        for (size_t s = 0; s < Control::MAX_MOTOR_SLOTS; ++s)
+        {
+            if (!effectiveInputs.robotEnabled || effectiveInputs.motorCommands[s].mode == Control::MotorControlMode::Disabled)
+            {
+                effectiveInputs.motorCommands[s].mode = Control::MotorControlMode::Disabled;
+                effectiveInputs.motorCommands[s].demand = 0.0;
+            }
+        }
+        if (!effectiveInputs.robotEnabled)
+        {
+            for (size_t c = 0; c < Control::MAX_PWM_CHANNELS; ++c)
+            {
+                effectiveInputs.pwmCommands[c].isServo = false;
+            }
+        }
+
+        // Sync NeutralMode -> component brakeMode
+        for (const auto& ctrl : comp2MechControls)
+        {
+            if (ctrl.kind == Comp2ControlKind::MotorJoint && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+            {
+                if (auto* arm = scene.GetComponent<ArmComponent>(ctrl.mechanismEntity))
+                {
+                    arm->brakeMode = (effectiveInputs.motorCommands[ctrl.motorSlot].neutralMode == Control::NeutralMode::Brake);
+                }
+                if (auto* elev = scene.GetComponent<ElevatorComponent>(ctrl.mechanismEntity))
+                {
+                    elev->brakeMode = (effectiveInputs.motorCommands[ctrl.motorSlot].neutralMode == Control::NeutralMode::Brake);
+                }
+            }
+            else if (ctrl.kind == Comp2ControlKind::Flywheel && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+            {
+                if (auto* fw = scene.GetComponent<FlywheelComponent>(ctrl.mechanismEntity))
+                {
+                    fw->brakeMode = (effectiveInputs.motorCommands[ctrl.motorSlot].neutralMode == Control::NeutralMode::Brake);
+                }
+            }
+        }
+
+        // 4. Evaluate sim-side closed-loop PID controllers, apply inputs, and step the official 8-stage pipeline
+        if (comp2Robot.dispatcher)
+        {
+            comp2Robot.dispatcher->StepClosedLoopControllers(effectiveInputs, comp2Outputs, dt);
+        }
+        Robot::RobotAssembler::ApplyInputs(comp2Robot, effectiveInputs, scene);
+        Robot::RobotAssembler::StepPipeline(comp2Robot, dt);
+
+        // 5. Visual-only roller spin sync (driven from real FlywheelComponent::angularPositionRad)
+        for (const auto& rv : comp2RollerVisuals)
+        {
+            if (rv.visualEntity == invalidEntity || rv.driverEntity == invalidEntity) continue;
+            auto* fw = scene.GetComponent<FlywheelComponent>(rv.driverEntity);
+            auto* t = scene.GetComponent<TransformComponent>(rv.visualEntity);
+            if (!fw || !t) continue;
+
+            float spinRad = static_cast<float>(fw->angularPositionRad * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
+            t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
+        }
+
+        // 6. Broadcast genuine SimOutputs over WPILib HALSim WebSocket if connected
+        if (wsConnected)
+        {
+            comp2WsServer->SendOutputs(comp2Outputs);
+        }
+
+        // 7. Record projectile trajectory trails & genuine instantaneous contact forces (zero stage/zone logic)
+        double totalNormalForceN = 0.0;
+        for (auto& p : projectilePool)
+        {
+            if (!p.active || p.entity == invalidEntity || !scene.IsEntityValid(p.entity)) continue;
+            p.lifeTimeS += dt;
+
+            if (auto* t = scene.GetComponent<TransformComponent>(p.entity))
+            {
+                if (p.trajectoryTrail.empty() || glm::distance(p.trajectoryTrail.back(), t->position) > 0.02f)
+                {
+                    p.trajectoryTrail.push_back(t->position);
+                    if (p.trajectoryTrail.size() > 600)
+                    {
+                        p.trajectoryTrail.erase(p.trajectoryTrail.begin());
+                    }
+                }
+            }
+
+            if (auto* gp = scene.GetComponent<GamePieceComponent>(p.entity))
+            {
+                totalNormalForceN += gp->currentNormalForceN;
+            }
+
+            if (auto* rb = scene.GetComponent<RigidBodyComponent>(p.entity); rb && !rb->bodyID.IsInvalid())
+            {
+                JPH::RVec3 jp = activeJolt->GetBodyInterface().GetPosition(rb->bodyID);
+                JPH::Vec3 jv = activeJolt->GetBodyInterface().GetLinearVelocity(rb->bodyID);
+                glm::vec3 pos(static_cast<float>(jp.GetX()), static_cast<float>(jp.GetY()), static_cast<float>(jp.GetZ()));
+                glm::vec3 vel(jv.GetX(), jv.GetY(), jv.GetZ());
+
+                if (!p.inSqueeze && pos.y > 0.72f && glm::length(vel) > 3.0f)
+                {
+                    p.inSqueeze = true;
+                    p.progressM = glm::length(vel);
+                    p.launchVel = vel;
+                }
+                else if (p.inSqueeze && !p.hasHitGround && pos.y <= 0.14f && p.lifeTimeS > 0.35)
+                {
+                    p.hasHitGround = true;
+                    Comp2ShotRecord rec;
+                    rec.exitSpeedMPerS = p.progressM;
+                    rec.exitElevDeg = glm::degrees(std::atan2(p.launchVel.y, std::hypot(p.launchVel.x, p.launchVel.z)));
+                    rec.exitAzimDeg = glm::degrees(std::atan2(p.launchVel.x, p.launchVel.z));
+                    rec.landPos = pos;
+                    comp2ShotRecords.push_back(rec);
+                    if (comp2ShotRecords.size() > 12)
+                    {
+                        comp2ShotRecords.erase(comp2ShotRecords.begin());
+                    }
+                }
+            }
+        }
+        comp2LastNormalForceN = totalNormalForceN;
+
+        // 8. Record genuine real-time flywheel RPM, load torque, and normal force scopes
+        double scopeRpm = 0.0;
+        double scopeTorque = 0.0;
+        if (comp2TelemetryFlywheelIdx < comp2MechControls.size())
+        {
+            Entity fwEntity = comp2MechControls[comp2TelemetryFlywheelIdx].mechanismEntity;
+            if (auto* fw = scene.GetComponent<FlywheelComponent>(fwEntity))
+            {
+                scopeRpm = fw->angularVelocityRpm;
+                scopeTorque = fw->lastExternalLoadTorqueNm;
+            }
+        }
+
+        rpmHistory[historyIndex] = static_cast<float>(scopeRpm);
+        torqueHistory[historyIndex] = static_cast<float>(scopeTorque);
+        forceHistory[historyIndex] = static_cast<float>(totalNormalForceN);
+        historyIndex = (historyIndex + 1) % kHistorySize;
     }
 
     void PlaygroundScene::RenderComp2RunthroughUI()
     {
-        ImGui::SetNextWindowSize(ImVec2(570.0f, 880.0f), ImGuiCond_FirstUseEver);
+        if (!activeScene) return;
+        Scene& scene = *activeScene;
+
+        ImGui::SetNextWindowSize(ImVec2(590.0f, 900.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_FirstUseEver);
 
-        ImGui::Begin("Robot Comp 2 — Physical Transit Sandbox", nullptr, ImGuiWindowFlags_None);
+        ImGui::Begin("Robot Comp 2 — Whole-Robot Test Bench", nullptr, ImGuiWindowFlags_None);
 
         // Top Navigation
-        if (ImGui::Button("❮ Switch Scene", ImVec2(110.0f, 26.0f)))
+        if (ImGui::Button("Switch Scene", ImVec2(110.0f, 26.0f)))
         {
             sceneStarted = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("➔ Block 6 Rig", ImVec2(120.0f, 26.0f)))
+        if (ImGui::Button("Block 6 Rig", ImVec2(110.0f, 26.0f)))
         {
             LoadScene(PlaygroundSceneType::Block6Showcase);
         }
         ImGui::SameLine();
-        if (ImGui::Button("⟲ Reload Robot", ImVec2(120.0f, 26.0f)))
+        if (ImGui::Button("Reload Robot", ImVec2(110.0f, 26.0f)))
         {
             LoadScene(PlaygroundSceneType::Comp2Runthrough);
         }
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.95f, 1.0f), "Robot Comp 2 (CAD Model)");
+        ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.95f, 1.0f), "%s", comp2Robot.robotName.c_str());
 
         ImGui::Separator();
-        ImGui::Spacing();
 
-        // ---------------------------------------------------------------------
-        // TOP: COLLIDERS & WIREFRAME MESH TOGGLES
-        // ---------------------------------------------------------------------
-        ImGui::TextColored(ImVec4(0.30f, 0.90f, 1.0f, 1.0f), "PHYSICS COLLIDERS & WIREFRAME DISPLAY:");
-        ImGui::Checkbox("Render Real Physics Colliders", &showPhysicsColliders);
-        ImGui::SameLine();
-        ImGui::Checkbox("Render Active Rollers", &showActiveRollers);
-        ImGui::SameLine();
-        if (ImGui::Checkbox("Colliders ONLY (Hide Solid Meshes)", &hideSyntheticVisuals))
+        // Display Toggles (single copy)
+        if (ImGui::CollapsingHeader("Display & Physics Debug", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            float alpha = hideSyntheticVisuals ? 0.0f : 1.0f;
-            for (auto entity : comp2VisualEntities)
-            {
-                auto* mesh = activeScene->GetComponent<Renderer::Components::MeshComponent>(entity);
-                if (mesh) mesh->alpha = alpha;
-            }
-        }
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        // ---------------------------------------------------------------------
-        // SECTION 1: ARTICULATED FOLDING INTAKE CONTROLS
-        // ---------------------------------------------------------------------
-        ImGui::TextColored(ImVec4(0.20f, 0.90f, 0.40f, 1.0f), "ARTICULATED FOLDING INTAKE:");
-        {
-            if (comp2IntakeDeployed)
-            {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.65f, 0.25f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                if (ImGui::Button("INTAKE: DEPLOYED (FOLD OUT)  [CLICK TO FOLD IN / STOW]", ImVec2(-1.0f, 32.0f)))
-                {
-                    comp2IntakeDeployed = false;
-                    comp2IntakeTargetFoldAngleDeg = 0.0f;
-                }
-                ImGui::PopStyleColor(2);
-            }
-            else
-            {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.35f, 0.10f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                if (ImGui::Button("INTAKE: STOWED (FOLD IN)  [CLICK TO FOLD OUT / DEPLOY]", ImVec2(-1.0f, 32.0f)))
-                {
-                    comp2IntakeDeployed = true;
-                    comp2IntakeTargetFoldAngleDeg = 68.0f;
-                }
-                ImGui::PopStyleColor(2);
-            }
-
-            ImGui::Spacing();
-            if (ImGui::SliderFloat("Intake Angle", &comp2IntakeTargetFoldAngleDeg, 0.0f, 75.0f, "%.1f deg"))
-            {
-                comp2IntakeDeployed = (comp2IntakeTargetFoldAngleDeg > 20.0f);
-            }
-            ImGui::Text("Current Arm Angle: %.1f deg  |  Status: %s",
-                comp2IntakeFoldAngleDeg,
-                comp2IntakeFoldAngleDeg > 20.0f ? "DEPLOYED (Ready to Ingest)" : "STOWED (Balls Repelled)");
-        }
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        // ---------------------------------------------------------------------
-        // SECTION 2: 5-STAGE PHYSICAL TRANSIT STATUS PIPELINE
-        // ---------------------------------------------------------------------
-        ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.10f, 1.0f), "6-INCH BALL TRANSIT STATUS (100%% PUSHED THROUGH):");
-        {
-            const char* stageLabels[] = {
-                "Ready / Idle",
-                "1. Ground Carpet Approach",
-                "2. 4-Roller Folding Intake Ingestion (DIO 2)",
-                "3. Hopper Basket Conveyance (24 Squish Wheels)",
-                "4. Curved Feeder Funnel Vertical Lift (DIO 3)",
-                "5. Flywheel Nip Squeeze & Launch",
-                "6. Ballistic Free-Flight Trajectory",
-                "7. Landed Downfield on Carpet"
-            };
-
-            int cur = comp2RunthroughStage;
-            if (cur < 0 || cur > 7) cur = 0;
-
-            for (int s = 1; s <= 7; ++s)
-            {
-                bool active = (cur == s);
-                if (active)
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.65f, 0.10f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.05f, 0.05f, 0.05f, 1.0f));
-                }
-                else if (s < cur)
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.50f, 0.25f, 0.8f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.95f, 0.85f, 1.0f));
-                }
-                else
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.22f, 0.26f, 0.7f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.60f, 0.65f, 0.70f, 1.0f));
-                }
-
-                char btnText[80];
-                snprintf(btnText, sizeof(btnText), "%s%s", stageLabels[s], active ? " [ACTIVE]" : (s < cur ? " [DONE]" : ""));
-                ImGui::Button(btnText, ImVec2(-1.0f, 22.0f));
-                ImGui::PopStyleColor(2);
-            }
-        }
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        // ---------------------------------------------------------------------
-        // SECTION 3: PHYSICAL INGESTION FEED TRIGGERS (ALL SPAWN ON CARPET!)
-        // ---------------------------------------------------------------------
-        ImGui::TextColored(ImVec4(0.15f, 0.90f, 0.65f, 1.0f), "BALL FEED CONTROLS (CARPET INGESTION ONLY):");
-        {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.65f, 0.30f, 1.0f));
-            if (ImGui::Button("▶  FEED 6-INCH BALL (CARPET ROLL INTO INTAKE)", ImVec2(-1.0f, 36.0f)))
-            {
-                LaunchComp2Ball(0); // Center approach
-            }
-            ImGui::PopStyleColor();
-
-            ImGui::Spacing();
-            if (ImGui::Button("Feed Left Angle (-14cm)", ImVec2(175.0f, 28.0f)))
-            {
-                LaunchComp2Ball(1);
-            }
+            ImGui::Checkbox("Real Physics Colliders", &showPhysicsColliders);
             ImGui::SameLine();
-            if (ImGui::Button("Feed Right Angle (+14cm)", ImVec2(175.0f, 28.0f)))
-            {
-                LaunchComp2Ball(2);
-            }
+            ImGui::Checkbox("Active Rollers", &showActiveRollers);
             ImGui::SameLine();
-            if (ImGui::Button("Feed High-Speed (2.1 m/s)", ImVec2(-1.0f, 28.0f)))
+            ImGui::Checkbox("Ball Trails", &showTrajectoryTrails);
+
+            if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSyntheticVisuals))
             {
-                LaunchComp2Ball(4);
+                float alpha = hideSyntheticVisuals ? 0.0f : 1.0f;
+                for (auto entity : comp2VisualEntities)
+                {
+                    if (auto* mesh = scene.GetComponent<Renderer::Components::MeshComponent>(entity))
+                    {
+                        mesh->alpha = alpha;
+                    }
+                }
             }
 
-            if (ImGui::Button("Stream 5 Balls (Carpet Roll)", ImVec2(270.0f, 28.0f)))
-            {
-                comp2BurstRemaining = 5;
-                comp2BurstTimer = 0.4;
-            }
-            ImGui::SameLine();
-            if (ImGui::Checkbox("Auto-Cycle Stream (Every 2.4s)", &comp2AutoCycle))
-            {
-                if (comp2AutoCycle) LaunchComp2Ball(0);
-            }
-        }
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        // ---------------------------------------------------------------------
-        // SECTION 4: MECHANISM VOLTAGE & TARGET RPM SLIDERS
-        // ---------------------------------------------------------------------
-        ImGui::TextColored(ImVec4(0.85f, 0.70f, 0.95f, 1.0f), "MECHANISM VELOCITIES & VOLTAGES:");
-        {
-            ImGui::SliderFloat("Front Intake Voltage (V)", &comp2IntakeVoltage, 0.0f, 12.0f, "%.1f V");
-            ImGui::SliderFloat("Hopper Basket Voltage (V)", &comp2BasketVoltage, 0.0f, 12.0f, "%.1f V");
-            ImGui::SliderFloat("Feeder Funnel Voltage (V)", &comp2FunnelVoltage, 0.0f, 12.0f, "%.1f V");
-            ImGui::SliderFloat("Flywheel Target RPM", &comp2FlywheelTargetRPM, 2000.0f, 7000.0f, "%.0f RPM");
-            ImGui::SliderFloat("Hood Angle (deg)", &comp2HoodAngleDeg, 25.0f, 75.0f, "%.1f deg");
-        }
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        // ---------------------------------------------------------------------
-        // SECTION 5: LIVE TELEMETRY & BEAM BREAK INDICATORS
-        // ---------------------------------------------------------------------
-        ImGui::TextColored(ImVec4(0.90f, 0.85f, 0.20f, 1.0f), "LIVE TELEMETRY & OPTICAL SENSORS:");
-        {
-            bool dio2 = (comp2RunthroughStage == 2);
-            bool dio3 = (comp2RunthroughStage == 4);
-
-            ImGui::Text("DIO 2 (Intake Throat): ");
-            ImGui::SameLine();
-            if (dio2)
-            {
-                ImGui::TextColored(ImVec4(0.1f, 1.0f, 0.2f, 1.0f), "[TRIPPED / BEAM BROKEN]");
-            }
-            else
-            {
-                ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "[CLEAR]");
-            }
-
-            ImGui::Text("DIO 3 (Shooter Funnel): ");
-            ImGui::SameLine();
-            if (dio3)
-            {
-                ImGui::TextColored(ImVec4(0.1f, 1.0f, 0.2f, 1.0f), "[TRIPPED / BEAM BROKEN]");
-            }
-            else
-            {
-                ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "[CLEAR]");
-            }
-
-            ImGui::Spacing();
-            ImGui::Text("Ball Position: (X: %.2f, Y: %.2f, Z: %.2f) m",
-                comp2BallCurrentPos.x, comp2BallCurrentPos.y, comp2BallCurrentPos.z);
-            ImGui::Text("Ball Speed: %.2f m/s (%.1f ft/s)", comp2BallCurrentSpeed, comp2BallCurrentSpeed * 3.28084);
-            if (hasShotFired)
-            {
-                ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.4f, 1.0f), "Last Exit Speed: %.2f m/s | Distance: %.2f m",
-                    lastExitSpeedMPerS, lastShotDistanceM);
-            }
-        }
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        // ---------------------------------------------------------------------
-        // SECTION 6: REAL-TIME SCOPES (RPM SAG & NORMAL FORCE)
-        // ---------------------------------------------------------------------
-        ImGui::TextColored(ImVec4(0.95f, 0.50f, 0.20f, 1.0f), "DYNAMIC SCOPES (MOTOR SAG & SQUEEZE):");
-        {
-            ImGui::PlotLines("Flywheel RPM", rpmHistory.data(), static_cast<int>(kHistorySize),
-                static_cast<int>(historyIndex), "RPM Sag Scope", 0.0f, 7500.0f, ImVec2(-1.0f, 65.0f));
-            ImGui::PlotLines("Normal Squeeze Force (N)", forceHistory.data(), static_cast<int>(kHistorySize),
-                static_cast<int>(historyIndex), "Squeeze Force Scope (Hunt-Crossley)", 0.0f, 1000.0f, ImVec2(-1.0f, 65.0f));
-        }
-
-        ImGui::Spacing();
-        ImGui::Separator();
-
-        // Camera Navigation Shortcuts
-        ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "CAMERA VIEWS:");
-        {
-            if (ImGui::Button("Intake View", ImVec2(100.0f, 24.0f)))
+            if (ImGui::Button("Front Intake (+Z)", ImVec2(128.0f, 24.0f)))
             {
                 cameraFocusRequested = true;
-                cameraFocusTarget = glm::vec3(0.0f, 0.22f, -0.45f);
+                cameraFocusTarget = glm::vec3(0.0f, 0.22f, 0.45f);
+                cameraFocusDistance = 1.5f;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Hopper / Center", ImVec2(128.0f, 24.0f)))
+            {
+                cameraFocusRequested = true;
+                cameraFocusTarget = glm::vec3(0.0f, 0.22f, 0.0f);
+                cameraFocusDistance = 1.8f;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Turret / Shooter (-Z)", ImVec2(142.0f, 24.0f)))
+            {
+                cameraFocusRequested = true;
+                cameraFocusTarget = glm::vec3(0.0f, 0.40f, -0.18f);
                 cameraFocusDistance = 1.4f;
-                comp2FollowBallCam = false;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Basket View", ImVec2(100.0f, 24.0f)))
-            {
-                cameraFocusRequested = true;
-                cameraFocusTarget = glm::vec3(0.0f, 0.22f, -0.15f);
-                cameraFocusDistance = 1.6f;
-                comp2FollowBallCam = false;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Shooter View", ImVec2(100.0f, 24.0f)))
-            {
-                cameraFocusRequested = true;
-                cameraFocusTarget = glm::vec3(0.0f, 0.38f, 0.18f);
-                cameraFocusDistance = 1.4f;
-                comp2FollowBallCam = false;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Side Profile", ImVec2(100.0f, 24.0f)))
+            if (ImGui::Button("Side Profile", ImVec2(105.0f, 24.0f)))
             {
                 cameraFocusRequested = true;
                 cameraFocusTarget = glm::vec3(0.0f, 0.25f, 0.0f);
                 cameraFocusDistance = 2.4f;
-                comp2FollowBallCam = false;
             }
-            ImGui::SameLine();
-            ImGui::Checkbox("Follow Ball", &comp2FollowBallCam);
         }
 
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.30f, 0.90f, 1.0f, 1.0f), "PHYSICS COLLIDERS & WIREFRAME MESHES:");
-        ImGui::Checkbox("Render Real Physics Colliders (Wireframes)", &showPhysicsColliders);
-        ImGui::SameLine();
-        ImGui::Checkbox("Render Active Contact Rollers", &showActiveRollers);
-        if (ImGui::Checkbox("Hide Synthetic Mesh Visuals (Colliders Only)", &hideSyntheticVisuals))
+        // WPILib HALSim WebSocket Bridge & DriverStation
+        const bool wsRunning = (comp2WsServer && comp2WsServer->IsRunning());
+        const bool wsConnected = (comp2WsServer && comp2WsServer->IsClientConnected());
+        if (ImGui::CollapsingHeader("Control Source & WPILib HALSim Bridge (:3300)", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            float alpha = hideSyntheticVisuals ? 0.0f : 1.0f;
-            for (auto entity : comp2VisualEntities)
+            if (wsConnected)
             {
-                auto* mesh = activeScene->GetComponent<Renderer::Components::MeshComponent>(entity);
-                if (mesh) mesh->alpha = alpha;
+                ImGui::TextColored(ImVec4(0.15f, 0.95f, 0.35f, 1.0f),
+                    "HALSim Bridge: CONNECTED (WPILib Robot Code Override Active)");
+            }
+            else if (wsRunning)
+            {
+                ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.20f, 1.0f),
+                    "HALSim Bridge: Listening on ws://127.0.0.1:3300/wpilibws (Manual Control Active)");
+            }
+            else
+            {
+                ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.25f, 1.0f),
+                    "HALSim Bridge: Not Listening (Port 3300 busy — Manual Control Active)");
+            }
+
+            if (wsConnected)
+            {
+                bool dsEn = comp2WsServer->IsDriverStationEnabled();
+                bool dsAuto = comp2WsServer->IsAutonomous();
+                if (ImGui::Checkbox("DS Enabled", &dsEn))
+                {
+                    comp2WsServer->SetDriverStation(dsEn, dsAuto);
+                }
+                ImGui::SameLine();
+                if (ImGui::Checkbox("Autonomous", &dsAuto))
+                {
+                    comp2WsServer->SetDriverStation(dsEn, dsAuto);
+                }
+                auto stats = comp2WsServer->GetStatistics();
+                ImGui::SameLine();
+                ImGui::TextDisabled("RX: %llu | TX: %llu",
+                    static_cast<unsigned long long>(stats.packetsReceived),
+                    static_cast<unsigned long long>(stats.packetsSent));
+            }
+            else
+            {
+                ImGui::Checkbox("Robot Enabled", &comp2RobotEnabled);
+                ImGui::SameLine();
+                ImGui::Checkbox("Autonomous Mode", &comp2Autonomous);
+            }
+        }
+
+        // Physical 6" Ball Spawner (+Z Front Intake Carpet) & Solid-Foam Properties
+        if (ImGui::CollapsingHeader("Solid-Foam Ball Properties & Carpet Spawner", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (ImGui::SmallButton("Soft Foam"))
+            {
+                comp2BallSquishPreset = 0;
+                comp2BallComplianceK = 22000.0f;
+                comp2BallRestitution = 0.25f;
+                comp2BallMassKg = 0.210f;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Medium Foam (Default)"))
+            {
+                comp2BallSquishPreset = 1;
+                comp2BallComplianceK = 45000.0f;
+                comp2BallRestitution = 0.35f;
+                comp2BallMassKg = 0.250f;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Firm Foam"))
+            {
+                comp2BallSquishPreset = 2;
+                comp2BallComplianceK = 80000.0f;
+                comp2BallRestitution = 0.42f;
+                comp2BallMassKg = 0.270f;
+            }
+
+            ImGui::SliderFloat("Ball Squishiness K (N/m^1.5)", &comp2BallComplianceK, 10000.0f, 150000.0f, "%.0f");
+            const double force05InLbf = (static_cast<double>(comp2BallComplianceK) * std::pow(0.0127, 1.5)) / 4.44822;
+            const double force075InLbf = (static_cast<double>(comp2BallComplianceK) * std::pow(0.01905, 1.5)) / 4.44822;
+            ImGui::TextDisabled("  Static Squeeze Force: %.1f lbf @ 0.50\" | %.1f lbf @ 0.75\"", force05InLbf, force075InLbf);
+
+            ImGui::SliderFloat("Mass (kg)", &comp2BallMassKg, 0.15f, 0.40f, "%.3f kg");
+            ImGui::SliderFloat("Restitution", &comp2BallRestitution, 0.05f, 0.80f, "%.2f");
+            ImGui::SliderFloat("Surface Friction", &comp2BallFriction, 0.30f, 1.25f, "%.2f");
+
+            ImGui::Separator();
+            ImGui::SliderFloat("Approach Speed (m/s)", &comp2BallSpawnSpeedMPerS, 0.5f, 4.5f, "%.2f m/s");
+            ImGui::SliderFloat("Lateral Offset X (m)", &comp2BallSpawnOffsetXM, -0.20f, 0.20f, "%.3f m");
+
+            if (ImGui::Button("Roll Ball into +Z Intake", ImVec2(190.0f, 30.0f)))
+            {
+                SpawnComp2Ball(
+                    glm::vec3(comp2BallSpawnOffsetXM, 0.0762f + 0.002f, 1.05f),
+                    glm::vec3(0.0f, 0.0f, -comp2BallSpawnSpeedMPerS));
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Drop Stationary Ball", ImVec2(145.0f, 30.0f)))
+            {
+                SpawnComp2Ball(
+                    glm::vec3(comp2BallSpawnOffsetXM, 0.20f, 0.90f),
+                    glm::vec3(0.0f, 0.0f, 0.0f));
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Stream 5 Balls", ImVec2(110.0f, 30.0f)))
+            {
+                comp2BurstRemaining = 5;
+                comp2BurstTimer = 0.45;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear Balls", ImVec2(95.0f, 30.0f)))
+            {
+                ClearComp2Balls();
+                comp2BurstRemaining = 0;
+            }
+        }
+
+        // Dynamic Sidecar-Driven Mechanisms Panel
+        if (ImGui::CollapsingHeader("Mechanisms (Sidecar-Driven)", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (wsConnected)
+            {
+                ImGui::TextDisabled("Manual sliders locked while WPILib client is connected.");
+            }
+
+            ImGui::BeginDisabled(wsConnected);
+            for (size_t i = 0; i < comp2MechControls.size(); ++i)
+            {
+                auto& ctrl = comp2MechControls[i];
+                ImGui::PushID(static_cast<int>(i));
+
+                if (ctrl.kind == Comp2ControlKind::ServoPwm)
+                {
+                    auto* arm = scene.GetComponent<ArmComponent>(ctrl.mechanismEntity);
+                    double curDeg = arm ? glm::degrees(arm->currentAngleRad) : 0.0;
+                    double curI = arm ? arm->statorCurrentA : 0.0;
+                    double railV = comp2Outputs.regulatedRailVoltageV;
+
+                    ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
+                        "%s [%s | PWM %u]  Angle: %.1f deg | Rail: %.2f V | I: %.2f A",
+                        ctrl.name.c_str(), ctrl.role.c_str(), ctrl.pwmChannel, curDeg, railV, curI);
+
+                    if (wsConnected && ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
+                    {
+                        float liveNorm = static_cast<float>(comp2Inputs.pwmCommands[ctrl.pwmChannel].position);
+                        ImGui::SliderFloat("PWM Norm (0..1)", &liveNorm, 0.0f, 1.0f, "%.3f");
+                    }
+                    else
+                    {
+                        float minDeg = ctrl.hasLimits ? static_cast<float>(glm::degrees(ctrl.minLimitRad)) : static_cast<float>(-0.5 * ctrl.travelRangeDeg);
+                        float maxDeg = ctrl.hasLimits ? static_cast<float>(glm::degrees(ctrl.maxLimitRad)) : static_cast<float>(0.5 * ctrl.travelRangeDeg);
+                        if (ImGui::SliderFloat("Target Angle (deg)", &ctrl.targetAngleDeg, minDeg, maxDeg, "%.1f deg"))
+                        {
+                            ctrl.commandedPwmNorm = static_cast<float>(std::clamp(0.5 + ctrl.targetAngleDeg / ctrl.travelRangeDeg, 0.0, 1.0));
+                        }
+                        if (ImGui::SliderFloat("PWM Norm (0..1)", &ctrl.commandedPwmNorm, 0.0f, 1.0f, "%.3f"))
+                        {
+                            ctrl.targetAngleDeg = static_cast<float>((ctrl.commandedPwmNorm - 0.5) * ctrl.travelRangeDeg);
+                        }
+                    }
+                }
+                else if (ctrl.kind == Comp2ControlKind::MotorJoint)
+                {
+                    auto* arm = scene.GetComponent<ArmComponent>(ctrl.mechanismEntity);
+                    double curDeg = arm ? glm::degrees(arm->currentAngleRad) : 0.0;
+                    double velDegS = arm ? glm::degrees(arm->currentVelocityRadPerSec) : 0.0;
+                    double curI = arm ? arm->statorCurrentA : 0.0;
+                    double appV = arm ? arm->appliedVoltage : 0.0;
+
+                    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.25f, 1.0f),
+                        "%s [%s | Slot %u]  Angle: %.1f deg | Vel: %.1f deg/s | V: %.1f | I: %.1f A",
+                        ctrl.name.c_str(), ctrl.role.c_str(), ctrl.motorSlot, curDeg, velDegS, appV, curI);
+
+                    ImGui::Checkbox("Hold Target Angle (PID)", &ctrl.closedLoopEnabled);
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Brake Mode", &ctrl.brakeMode);
+
+                    if (ctrl.closedLoopEnabled)
+                    {
+                        float minDeg = ctrl.hasLimits ? static_cast<float>(glm::degrees(ctrl.minLimitRad)) : -180.0f;
+                        float maxDeg = ctrl.hasLimits ? static_cast<float>(glm::degrees(ctrl.maxLimitRad)) : 180.0f;
+                        ImGui::SliderFloat("Target Angle (deg)", &ctrl.targetAngleDeg, minDeg, maxDeg, "%.1f deg");
+                    }
+                    else
+                    {
+                        float liveV = (wsConnected && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+                            ? static_cast<float>(comp2Inputs.motorCommands[ctrl.motorSlot].demand)
+                            : ctrl.commandedVoltage;
+                        if (ImGui::SliderFloat("Voltage (V)", &liveV, -12.0f, 12.0f, "%.1f V") && !wsConnected)
+                        {
+                            ctrl.commandedVoltage = liveV;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("0V"))
+                        {
+                            ctrl.commandedVoltage = 0.0f;
+                        }
+                    }
+                }
+                else if (ctrl.kind == Comp2ControlKind::Flywheel)
+                {
+                    auto* fw = scene.GetComponent<FlywheelComponent>(ctrl.mechanismEntity);
+                    double rpm = fw ? fw->angularVelocityRpm : 0.0;
+                    double curI = fw ? fw->statorCurrentA : 0.0;
+                    double loadNm = fw ? fw->lastExternalLoadTorqueNm : 0.0;
+
+                    ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f),
+                        "%s [%s | Slot %u]  RPM: %.0f | I: %.1f A | Load: %.2f N*m",
+                        ctrl.name.c_str(), ctrl.role.c_str(), ctrl.motorSlot, rpm, curI, loadNm);
+
+                    ImGui::Checkbox("Closed-Loop RPM", &ctrl.closedLoopEnabled);
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Brake Mode", &ctrl.brakeMode);
+
+                    if (ctrl.closedLoopEnabled)
+                    {
+                        ImGui::SliderFloat("Target RPM", &ctrl.targetRpm, -7500.0f, 7500.0f, "%.0f RPM");
+                        ImGui::SameLine();
+                        if (ImGui::Button("Stop"))
+                        {
+                            ctrl.targetRpm = 0.0f;
+                        }
+                    }
+                    else
+                    {
+                        float liveV = (wsConnected && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+                            ? static_cast<float>(comp2Inputs.motorCommands[ctrl.motorSlot].demand)
+                            : ctrl.commandedVoltage;
+                        if (ImGui::SliderFloat("Voltage (V)", &liveV, -12.0f, 12.0f, "%.1f V") && !wsConnected)
+                        {
+                            ctrl.commandedVoltage = liveV;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("0V"))
+                        {
+                            ctrl.commandedVoltage = 0.0f;
+                        }
+                    }
+                }
+
+                ImGui::Separator();
+                ImGui::PopID();
+            }
+            ImGui::EndDisabled();
+        }
+
+        // Electrical & Sidecar-Only Sensors Panel
+        if (ImGui::CollapsingHeader("Electrical & Sidecar Sensors", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::Text("Battery: %.2f V | Total Bus Current: %.1f A | %s",
+                comp2Outputs.batteryTerminalVoltage,
+                comp2Outputs.totalBusCurrent,
+                comp2Outputs.isBrownedOut ? "BROWNOUT ACTIVE" : "Nominal");
+            ImGui::Text("6V Servo Rail: %.2f V | Current: %.2f A | %s",
+                comp2Outputs.regulatedRailVoltageV,
+                comp2Outputs.regulatedRailCurrentA,
+                comp2Outputs.isRegulatedRailBrownedOut ? "RAIL BROWNOUT" : "Nominal");
+
+            ImGui::Separator();
+
+            if (comp2Robot.sensorEntities.empty())
+            {
+                ImGui::TextDisabled("No sensors defined in sidecar.json.");
+            }
+            else
+            {
+                for (const auto& [sensorName, sensorEntity] : comp2Robot.sensorEntities)
+                {
+                    if (auto* imu = scene.GetComponent<IMUComponent>(sensorEntity))
+                    {
+                        ImGui::BulletText("IMU [%s]: Yaw=%.1f deg | Pitch=%.1f deg | Roll=%.1f deg | YawRate=%.1f deg/s",
+                            sensorName.c_str(),
+                            glm::degrees(comp2Outputs.gyroYaw),
+                            glm::degrees(comp2Outputs.gyroPitch),
+                            glm::degrees(comp2Outputs.gyroRoll),
+                            glm::degrees(comp2Outputs.gyroYawRate));
+                    }
+                    else if (auto* enc = scene.GetComponent<EncoderComponent>(sensorEntity))
+                    {
+                        double posRot = enc->model.GetPositionRotations();
+                        double velRps = enc->model.GetVelocityRps();
+                        ImGui::BulletText("Encoder [%s]: %.4f rot (%.1f deg) | Vel=%.3f rps",
+                            sensorName.c_str(), posRot, posRot * 360.0, velRps);
+                    }
+                    else if (auto* bb = scene.GetComponent<BeamBreakComponent>(sensorEntity))
+                    {
+                        ImGui::BulletText("BeamBreak [%s | DIO %u]: %s",
+                            sensorName.c_str(), bb->dioChannel, bb->dioState ? "BROKEN" : "CLEAR");
+                    }
+                    else if (auto* lim = scene.GetComponent<LimitSwitchComponent>(sensorEntity))
+                    {
+                        ImGui::BulletText("LimitSwitch [%s | DIO %u]: %s",
+                            sensorName.c_str(), lim->dioChannel, lim->isTriggered ? "TRIGGERED" : "OPEN");
+                    }
+                    else if (auto* ai = scene.GetComponent<AnalogInputComponent>(sensorEntity))
+                    {
+                        ImGui::BulletText("AnalogIn [%s | AI %u]: %.3f V",
+                            sensorName.c_str(), ai->analogChannel, ai->voltage);
+                    }
+                }
+            }
+        }
+
+        // Real-Time Physics Telemetry Scopes
+        if (ImGui::CollapsingHeader("Real-Time Physics Scopes", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (!comp2MechControls.empty())
+            {
+                const char* preview = comp2TelemetryFlywheelIdx < comp2MechControls.size()
+                    ? comp2MechControls[comp2TelemetryFlywheelIdx].name.c_str()
+                    : "None";
+                if (ImGui::BeginCombo("Scope Mechanism", preview))
+                {
+                    for (size_t i = 0; i < comp2MechControls.size(); ++i)
+                    {
+                        if (comp2MechControls[i].kind != Comp2ControlKind::Flywheel) continue;
+                        bool selected = (i == comp2TelemetryFlywheelIdx);
+                        if (ImGui::Selectable(comp2MechControls[i].name.c_str(), selected))
+                        {
+                            comp2TelemetryFlywheelIdx = i;
+                        }
+                        if (selected) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+            }
+
+            ImGui::PlotLines("RPM", rpmHistory.data(), static_cast<int>(kHistorySize),
+                static_cast<int>(historyIndex), "Real Flywheel RPM (ODE)", -8000.0f, 8000.0f, ImVec2(-1.0f, 60.0f));
+            ImGui::PlotLines("Load Torque (N*m)", torqueHistory.data(), static_cast<int>(kHistorySize),
+                static_cast<int>(historyIndex), "External Load Torque (N*m)", -10.0f, 10.0f, ImVec2(-1.0f, 60.0f));
+            ImGui::PlotLines("Contact Force (N)", forceHistory.data(), static_cast<int>(kHistorySize),
+                static_cast<int>(historyIndex), "Roller Contact Normal Force (N)", 0.0f, 1000.0f, ImVec2(-1.0f, 60.0f));
+
+            if (!comp2ShotRecords.empty())
+            {
+                double minX = comp2ShotRecords[0].landPos.x, maxX = minX;
+                double minZ = comp2ShotRecords[0].landPos.z, maxZ = minZ;
+                for (const auto& r : comp2ShotRecords)
+                {
+                    minX = std::min(minX, static_cast<double>(r.landPos.x));
+                    maxX = std::max(maxX, static_cast<double>(r.landPos.x));
+                    minZ = std::min(minZ, static_cast<double>(r.landPos.z));
+                    maxZ = std::max(maxZ, static_cast<double>(r.landPos.z));
+                }
+                const auto& last = comp2ShotRecords.back();
+                ImGui::Separator();
+                ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.65f, 1.0f),
+                    "Shot Spread (%zu shots): dX = %.2f ft | dZ = %.2f ft",
+                    comp2ShotRecords.size(), (maxX - minX) * 3.28084, (maxZ - minZ) * 3.28084);
+                ImGui::Text("Last Shot: |v| = %.2f m/s | Elev = %.1f deg | Azim = %.1f deg | Land = (%.2f, %.2f) m",
+                    last.exitSpeedMPerS, last.exitElevDeg, last.exitAzimDeg, last.landPos.x, last.landPos.z);
             }
         }
 
@@ -4723,12 +4885,12 @@ namespace FRCBananaSim::Playground
             }
             else if (selectedScene == PlaygroundSceneType::Comp2Runthrough)
             {
-                ImGui::BulletText("★ ROBOT COMP 2 FULL RUNTHROUGH: Complete physical runthrough of a 6\" foam ball.");
-                ImGui::BulletText("Assembled directly from CAD manifest & sidecar schema with 16 links, 15 joints, and 8 mechanisms.");
-                ImGui::BulletText("Physical 5-stage transit: Ground pickup ➔ Intake throat ➔ 6-shaft hopper conveyor ➔ Feeder funnel ➔ Dual flywheel hood launch.");
-                ImGui::BulletText("Live DIO 2 (Intake) and DIO 3 (Shooter) optical ray-cast beam-break sensor trip events.");
-                ImGui::BulletText("Real-time flywheel motor load torque, RPM sag, normal squeeze force scope, and ballistic trajectory downfield.");
-                ImGui::BulletText("Interactive stage buttons, voltage sliders, auto-cycle continuous flow, and camera tracking.");
+                ImGui::BulletText("★ ROBOT COMP 2 WHOLE-ROBOT TEST BENCH: Pure RobotAssembler pipeline (zero duct tape).");
+                ImGui::BulletText("Assembled directly from CAD manifest & sidecar schema with real joints, couplings, and rollers.");
+                ImGui::BulletText("Full 8-stage execution: Electrical, Joints, Arms/Servos, Power Couplings, RollerContact, Flywheel ODE, Aero, Jolt.");
+                ImGui::BulletText("Dual control: dynamic sidecar-driven manual sliders or live WPILib HALSim WebSocket (:3300/wpilibws).");
+                ImGui::BulletText("Strictly sidecar-defined sensors (IMU & PivotEncoder) and genuine physics telemetry scopes.");
+                ImGui::BulletText("Link-parented primitive visuals auto-generated directly from real colliders and rollers.");
             }
             else if (selectedScene == PlaygroundSceneType::BallShooterHood)
             {
@@ -5574,6 +5736,37 @@ namespace FRCBananaSim::Playground
                 Utils::DebugDraw::Line(rollerPose.position - worldAxis * halfLength,
                                        rollerPose.position + worldAxis * halfLength,
                                        glm::vec3(1.0f, 1.0f, 0.2f), true);
+            }
+        }
+
+        // 3. Comp2Runthrough: Ball trajectory ribbons & real sidecar BeamBreakComponent rays (if any)
+        if (activeSceneType == PlaygroundSceneType::Comp2Runthrough)
+        {
+            if (showTrajectoryTrails)
+            {
+                for (const auto& p : projectilePool)
+                {
+                    if (!p.active || p.trajectoryTrail.size() < 2) continue;
+                    glm::vec3 ribbonColor(1.0f, 0.70f, 0.05f);
+                    for (size_t k = 0; k + 1 < p.trajectoryTrail.size(); ++k)
+                    {
+                        Utils::DebugDraw::Line(p.trajectoryTrail[k], p.trajectoryTrail[k + 1], ribbonColor, true);
+                    }
+                }
+            }
+
+            if (showBeamBreakLasers)
+            {
+                auto bbEntities = activeScene->Query<BeamBreakComponent>();
+                for (auto bbEnt : bbEntities)
+                {
+                    auto* bb = activeScene->GetComponent<BeamBreakComponent>(bbEnt);
+                    if (!bb) continue;
+                    auto p0 = Robot::LinkFrame::GetWorld(*activeScene, bb->parentLink, bb->emitterLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), activeJolt).position;
+                    auto p1 = Robot::LinkFrame::GetWorld(*activeScene, bb->parentLink, bb->receiverLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), activeJolt).position;
+                    glm::vec3 col = bb->dioState ? glm::vec3(0.0f, 1.0f, 0.2f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                    Utils::DebugDraw::Line(p0, p1, col, true);
+                }
             }
         }
     }

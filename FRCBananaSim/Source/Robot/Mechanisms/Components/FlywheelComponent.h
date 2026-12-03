@@ -52,6 +52,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double coulombFrictionNm = 0.02;        ///< Bearing Coulomb friction torque (N*m).
         double viscousDampingNms = 0.0001;      ///< Bearing viscous damping (N*m*s/rad).
         double externalLoadTorqueNm = 0.0;      ///< External disturbance torque (e.g. ball compression) in N*m.
+        double lastExternalLoadTorqueNm = 0.0;  ///< Snapshot of externalLoadTorqueNm applied during the most recent physics tick (N*m).
         double statorCurrentLimitA = 80.0;      ///< Stator current clamp threshold (A).
         bool brakeMode = false;                 ///< Coast mode (false) by default for shooters.
 

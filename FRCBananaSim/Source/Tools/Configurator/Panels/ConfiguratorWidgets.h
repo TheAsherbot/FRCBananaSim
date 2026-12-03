@@ -381,11 +381,47 @@ namespace FRCBananaSim::Tools::Configurator
         }
     }
 
+    /// Computes CAD rest world positions (NWU) for each link from the manifest joint tree.
+    inline std::unordered_map<std::string, glm::dvec3> ComputeManifestLinkWorldPositionsNWU(const Robot::Schema::RobotManifest& manifest)
+    {
+        std::unordered_map<std::string, glm::dvec3> linkPos;
+        std::string rootLink = "base_link";
+        for (const auto& l : manifest.links)
+        {
+            if (l.isRoot)
+            {
+                rootLink = l.name;
+                break;
+            }
+        }
+        linkPos[rootLink] = glm::dvec3(0.0);
+
+        bool expanded = true;
+        while (expanded)
+        {
+            expanded = false;
+            for (const auto& j : manifest.joints)
+            {
+                auto pIt = linkPos.find(j.parentLink);
+                if (pIt != linkPos.end() && linkPos.find(j.childLink) == linkPos.end())
+                {
+                    linkPos[j.childLink] = pIt->second + j.originM;
+                    expanded = true;
+                }
+            }
+        }
+        for (const auto& l : manifest.links)
+        {
+            if (linkPos.find(l.name) == linkPos.end())
+            {
+                linkPos[l.name] = glm::dvec3(0.0);
+            }
+        }
+        return linkPos;
+    }
+
     /**
-     * @brief Renders an interactive editor for joint physical hardstops/limits.
-     *        Allows enabling/disabling limits, adjusting lower/upper ranges (with automatic
-     *        degree/inch live readouts and unit expressions), compliance spring tuning,
-     *        and one-click revert to CAD defaults.
+     * @brief Renders an interactive editor for joint physical hardstops/limits, parenting, and anchor origin overrides.
      */
     inline bool RenderJointLimitEditor(ConfiguratorState& state, const std::string& jointName, const char* idPrefix = "")
     {
@@ -400,32 +436,217 @@ namespace FRCBananaSim::Tools::Configurator
         const char* defaultUnit = isPrismatic ? "m" : "rad";
 
         Robot::Schema::JointLimitOverride eff = state.sidecar.GetEffectiveLimits(jointName, state.manifest);
-        const Robot::Schema::JointLimitOverride* existingOverride = state.sidecar.FindJointOverride(jointName);
-        bool isOverridden = (existingOverride != nullptr);
+        Robot::Schema::JointLimitOverride* existingOverride = state.sidecar.FindJointOverride(jointName);
+        bool hasLimitsOverride = (existingOverride && existingOverride->hasLimitOverride);
 
         bool modified = false;
+
+        auto pruneEmptyOverride = [&]()
+        {
+            auto it = state.sidecar.jointOverrides.find(jointName);
+            if (it != state.sidecar.jointOverrides.end())
+            {
+                const auto& ov = it->second;
+                if (!ov.hasLimitOverride && ov.parentLink.empty() && !ov.hasOriginOverride)
+                {
+                    state.sidecar.jointOverrides.erase(it);
+                }
+            }
+        };
+
+        auto commitLimitsOverride = [&](auto&& mutator)
+        {
+            auto& ov = state.sidecar.jointOverrides[jointName];
+            const std::string savedParent = ov.parentLink;
+            const bool savedHasOrigin = ov.hasOriginOverride;
+            const glm::dvec3 savedOrigin = ov.originM;
+
+            ov = eff;
+            ov.hasLimitOverride = true;
+            ov.parentLink = savedParent;
+            ov.hasOriginOverride = savedHasOrigin;
+            ov.originM = savedOrigin;
+            mutator(ov);
+
+            state.sidecarVersion++;
+            state.RunLinter();
+            modified = true;
+        };
+
+        auto resetLimitsOnly = [&]()
+        {
+            if (auto* ov = state.sidecar.FindJointOverride(jointName))
+            {
+                ov->hasLimitOverride = false;
+                pruneEmptyOverride();
+                state.sidecarVersion++;
+                state.RunLinter();
+                eff = state.sidecar.GetEffectiveLimits(jointName, state.manifest);
+                existingOverride = state.sidecar.FindJointOverride(jointName);
+                hasLimitsOverride = false;
+                modified = true;
+            }
+        };
 
         ImGui::PushID(idPrefix);
         ImGui::PushID(jointName.c_str());
 
         ImGui::BeginGroup();
 
+        // Joint Parent Link & Anchor Origin Override (keeps manifest.json completely untouched)
+        if (joint)
+        {
+            static bool preserveWorldPivot = true;
+            const std::string currentParentOverride = existingOverride ? existingOverride->parentLink : std::string{};
+            const std::string activeParent = !currentParentOverride.empty() ? currentParentOverride : joint->parentLink;
+            const bool hasOriginOv = (existingOverride && existingOverride->hasOriginOverride);
+            const glm::dvec3 activeOriginNWU = hasOriginOv ? existingOverride->originM : joint->originM;
+
+            ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Joint Parent & Anchor Override (Sidecar):");
+            if (!currentParentOverride.empty() || hasOriginOv)
+            {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "[Override Active]");
+            }
+
+            auto computeOriginInParentFrame = [&](const std::string& targetParentLink) -> glm::dvec3
+            {
+                auto linkPos = ComputeManifestLinkWorldPositionsNWU(state.manifest);
+                glm::dvec3 cadParentPos = linkPos.count(joint->parentLink) ? linkPos[joint->parentLink] : glm::dvec3(0.0);
+                glm::dvec3 targetParentPos = linkPos.count(targetParentLink) ? linkPos[targetParentLink] : glm::dvec3(0.0);
+                glm::dvec3 cadWorldPivot = cadParentPos + joint->originM;
+                return cadWorldPivot - targetParentPos;
+            };
+
+            const std::string parentPreview = currentParentOverride.empty()
+                ? ("<CAD Default: " + joint->parentLink + ">")
+                : (currentParentOverride + " [Override]");
+            ImGui::SetNextItemWidth(240.0f);
+            if (ImGui::BeginCombo("Parent Link##JointParentCombo", parentPreview.c_str()))
+            {
+                const std::string cadLabel = "<CAD Default: " + joint->parentLink + ">";
+                if (ImGui::Selectable(cadLabel.c_str(), currentParentOverride.empty()))
+                {
+                    auto& ov = state.sidecar.jointOverrides[jointName];
+                    if (auto* prev = state.sidecar.FindJointOverride(jointName); !prev || !prev->hasLimitOverride)
+                    {
+                        ov = eff;
+                        ov.hasLimitOverride = (existingOverride && existingOverride->hasLimitOverride);
+                    }
+                    ov.parentLink.clear();
+                    if (preserveWorldPivot)
+                    {
+                        ov.hasOriginOverride = false;
+                        ov.originM = glm::dvec3(0.0);
+                    }
+                    pruneEmptyOverride();
+                    state.sidecarVersion++;
+                    state.RunLinter();
+                    modified = true;
+                }
+                for (const auto& link : state.manifest.links)
+                {
+                    if (link.name == joint->childLink) continue;
+                    bool selected = (currentParentOverride == link.name);
+                    if (ImGui::Selectable(link.name.c_str(), selected))
+                    {
+                        auto& ov = state.sidecar.jointOverrides[jointName];
+                        if (!existingOverride || !existingOverride->hasLimitOverride)
+                        {
+                            ov = eff;
+                            ov.hasLimitOverride = (existingOverride && existingOverride->hasLimitOverride);
+                        }
+                        ov.parentLink = (link.name == joint->parentLink) ? std::string{} : link.name;
+                        if (preserveWorldPivot)
+                        {
+                            if (!ov.parentLink.empty())
+                            {
+                                ov.hasOriginOverride = true;
+                                ov.originM = computeOriginInParentFrame(ov.parentLink);
+                            }
+                            else
+                            {
+                                ov.hasOriginOverride = false;
+                                ov.originM = glm::dvec3(0.0);
+                            }
+                        }
+                        pruneEmptyOverride();
+                        state.sidecarVersion++;
+                        state.RunLinter();
+                        modified = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            ImGui::Checkbox("Preserve CAD World Pivot when changing Parent##PreservePivot", &preserveWorldPivot);
+
+            float origArr[3] = {
+                static_cast<float>(activeOriginNWU.x),
+                static_cast<float>(activeOriginNWU.y),
+                static_cast<float>(activeOriginNWU.z)
+            };
+            ImGui::SetNextItemWidth(240.0f);
+            if (ImGui::InputFloat3("Anchor Origin NWU (m)##JointOriginInput", origArr, "%.5f"))
+            {
+                auto& ov = state.sidecar.jointOverrides[jointName];
+                if (!existingOverride || !existingOverride->hasLimitOverride)
+                {
+                    ov = eff;
+                    ov.hasLimitOverride = (existingOverride && existingOverride->hasLimitOverride);
+                }
+                ov.hasOriginOverride = true;
+                ov.originM = glm::dvec3(origArr[0], origArr[1], origArr[2]);
+                state.sidecarVersion++;
+                state.RunLinter();
+                modified = true;
+            }
+            if (ImGui::SmallButton("Recompute Origin to Keep CAD World Pivot##RecomputePivotBtn"))
+            {
+                auto& ov = state.sidecar.jointOverrides[jointName];
+                if (!existingOverride || !existingOverride->hasLimitOverride)
+                {
+                    ov = eff;
+                    ov.hasLimitOverride = (existingOverride && existingOverride->hasLimitOverride);
+                }
+                ov.hasOriginOverride = true;
+                ov.originM = computeOriginInParentFrame(activeParent);
+                state.sidecarVersion++;
+                state.RunLinter();
+                modified = true;
+            }
+            if (!currentParentOverride.empty() || hasOriginOv)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Reset Parent/Origin##ResetParentBtn"))
+                {
+                    if (auto* ov = state.sidecar.FindJointOverride(jointName))
+                    {
+                        ov->parentLink.clear();
+                        ov->hasOriginOverride = false;
+                        ov->originM = glm::dvec3(0.0);
+                        pruneEmptyOverride();
+                        state.sidecarVersion++;
+                        state.RunLinter();
+                        modified = true;
+                    }
+                }
+            }
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+        }
+
         // Header line: Title, Status Badge, and Revert Button
         ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Joint Hardstop Limits & Motion Range:");
         ImGui::SameLine();
-        if (isOverridden)
+        if (hasLimitsOverride)
         {
             ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "[Override Active]");
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset to CAD##HeaderReset"))
             {
-                state.sidecar.jointOverrides.erase(jointName);
-                state.sidecarVersion++;
-                state.RunLinter();
-                eff = state.sidecar.GetEffectiveLimits(jointName, state.manifest);
-                existingOverride = state.sidecar.FindJointOverride(jointName);
-                isOverridden = false;
-                modified = true;
+                resetLimitsOnly();
             }
             if (ImGui::IsItemHovered())
             {
@@ -441,26 +662,24 @@ namespace FRCBananaSim::Tools::Configurator
         bool limitsEnabled = eff.hasLimits;
         if (ImGui::Checkbox("Enable Hardstops##LimitsEnabled", &limitsEnabled))
         {
-            auto& ov = state.sidecar.jointOverrides[jointName];
-            ov = eff;
-            ov.hasLimits = limitsEnabled;
-            if (ov.unit.empty()) ov.unit = defaultUnit;
-            if (limitsEnabled && std::abs(ov.lower - ov.upper) < 1e-6)
+            commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
             {
-                if (isPrismatic)
+                ov.hasLimits = limitsEnabled;
+                if (ov.unit.empty()) ov.unit = defaultUnit;
+                if (limitsEnabled && std::abs(ov.lower - ov.upper) < 1e-6)
                 {
-                    ov.lower = 0.0;
-                    ov.upper = 1.0;
+                    if (isPrismatic)
+                    {
+                        ov.lower = 0.0;
+                        ov.upper = 1.0;
+                    }
+                    else
+                    {
+                        ov.lower = -3.14159;
+                        ov.upper = 3.14159;
+                    }
                 }
-                else
-                {
-                    ov.lower = -3.14159;
-                    ov.upper = 3.14159;
-                }
-            }
-            state.sidecarVersion++;
-            state.RunLinter();
-            modified = true;
+            });
         }
 
         if (limitsEnabled)
@@ -476,28 +695,24 @@ namespace FRCBananaSim::Tools::Configurator
 
                 if (SliderWithDirectInput("Lower Limit (m)##LowerLim", &lowerVal, sMin, sMax, "%.3f m", 90.0f))
                 {
-                    auto& ov = state.sidecar.jointOverrides[jointName];
-                    ov = eff;
-                    ov.hasLimits = true;
-                    ov.lower = lowerVal;
-                    ov.unit = "m";
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
+                    {
+                        ov.hasLimits = true;
+                        ov.lower = lowerVal;
+                        ov.unit = "m";
+                    });
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("(%.2f in)", lowerVal / 0.0254f);
 
                 if (SliderWithDirectInput("Upper Limit (m)##UpperLim", &upperVal, sMin, sMax, "%.3f m", 90.0f))
                 {
-                    auto& ov = state.sidecar.jointOverrides[jointName];
-                    ov = eff;
-                    ov.hasLimits = true;
-                    ov.upper = upperVal;
-                    ov.unit = "m";
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
+                    {
+                        ov.hasLimits = true;
+                        ov.upper = upperVal;
+                        ov.unit = "m";
+                    });
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("(%.2f in)", upperVal / 0.0254f);
@@ -511,28 +726,24 @@ namespace FRCBananaSim::Tools::Configurator
 
                 if (SliderWithDirectInput("Lower Limit (rad)##LowerLim", &lowerVal, sMin, sMax, "%.3f rad", 90.0f))
                 {
-                    auto& ov = state.sidecar.jointOverrides[jointName];
-                    ov = eff;
-                    ov.hasLimits = true;
-                    ov.lower = lowerVal;
-                    ov.unit = "rad";
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
+                    {
+                        ov.hasLimits = true;
+                        ov.lower = lowerVal;
+                        ov.unit = "rad";
+                    });
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("(%.1f deg)", lowerVal * kRadToDeg);
 
                 if (SliderWithDirectInput("Upper Limit (rad)##UpperLim", &upperVal, sMin, sMax, "%.3f rad", 90.0f))
                 {
-                    auto& ov = state.sidecar.jointOverrides[jointName];
-                    ov = eff;
-                    ov.hasLimits = true;
-                    ov.upper = upperVal;
-                    ov.unit = "rad";
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
+                    {
+                        ov.hasLimits = true;
+                        ov.upper = upperVal;
+                        ov.unit = "rad";
+                    });
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("(%.1f deg)", upperVal * kRadToDeg);
@@ -571,16 +782,13 @@ namespace FRCBananaSim::Tools::Configurator
                         "CAD Value: Continuous / Unbounded (no physical stops in CAD)");
                 }
 
-                if (isOverridden)
+                if (hasLimitsOverride)
                 {
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.45f, 0.75f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.55f, 0.88f, 1.0f));
                     if (ImGui::Button("Reset to CAD Values##ResetLimitsBtn", ImVec2(180.0f, 24.0f)))
                     {
-                        state.sidecar.jointOverrides.erase(jointName);
-                        state.sidecarVersion++;
-                        state.RunLinter();
-                        modified = true;
+                        resetLimitsOnly();
                     }
                     ImGui::PopStyleColor(2);
                     if (ImGui::IsItemHovered())
@@ -608,23 +816,19 @@ namespace FRCBananaSim::Tools::Configurator
                 float freqVal = static_cast<float>(eff.springFrequencyHz);
                 if (SliderWithDirectInput("Spring Freq (Hz)##SpringFreq", &freqVal, 0.0f, 100.0f, "%.1f Hz", 90.0f))
                 {
-                    auto& ov = state.sidecar.jointOverrides[jointName];
-                    ov = eff;
-                    ov.springFrequencyHz = freqVal;
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
+                    {
+                        ov.springFrequencyHz = freqVal;
+                    });
                 }
 
                 float dampVal = static_cast<float>(eff.springDampingRatio);
                 if (SliderWithDirectInput("Damping Ratio##SpringDamp", &dampVal, 0.0f, 5.0f, "%.2f", 90.0f))
                 {
-                    auto& ov = state.sidecar.jointOverrides[jointName];
-                    ov = eff;
-                    ov.springDampingRatio = dampVal;
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
+                    {
+                        ov.springDampingRatio = dampVal;
+                    });
                 }
                 ImGui::TreePop();
             }
@@ -639,10 +843,7 @@ namespace FRCBananaSim::Tools::Configurator
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.55f, 0.88f, 1.0f));
                 if (ImGui::Button("Reset to CAD Limits##ResetUnboundedToCAD"))
                 {
-                    state.sidecar.jointOverrides.erase(jointName);
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    resetLimitsOnly();
                 }
                 ImGui::PopStyleColor(2);
                 if (ImGui::IsItemHovered())
@@ -650,15 +851,12 @@ namespace FRCBananaSim::Tools::Configurator
                     ImGui::SetTooltip("Restores the original physical hardstops configured in the CAD model.");
                 }
             }
-            else if (isOverridden)
+            else if (hasLimitsOverride)
             {
                 ImGui::SameLine();
                 if (ImGui::Button("Reset to CAD Values##ResetUnboundedOverride"))
                 {
-                    state.sidecar.jointOverrides.erase(jointName);
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                    modified = true;
+                    resetLimitsOnly();
                 }
             }
         }

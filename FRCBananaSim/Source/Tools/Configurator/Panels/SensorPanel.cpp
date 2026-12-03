@@ -407,7 +407,7 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
@@ -502,7 +502,7 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
@@ -675,7 +675,7 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
@@ -908,7 +908,7 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }
@@ -1275,7 +1275,7 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         if (selectedLinkIdx >= 0 && selectedLinkIdx < static_cast<int>(linkNames.size()))
                         {
-                            sens.parentLink = linkNames[selectedLinkIdx];
+                            state.SetSensorParentLinkPreserveWorld(sens, linkNames[selectedLinkIdx]);
                             state.RunLinter();
                         }
                     }

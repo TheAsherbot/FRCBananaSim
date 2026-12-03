@@ -423,6 +423,292 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_EQ(ctx, serializedSidecar["ballPath"]["waypoints_m"].size(), 3ull);
         }
 
+        // =============================================================
+        // EC5: Sub-shape ignoreGround clips static ground while hitting GamePiece
+        // =============================================================
+        {
+            std::cout << "  -> EC5: Sub-shape ignoreGround filtering\n";
+
+            JoltContext jolt;
+            jolt.Initialize();
+
+            Scene scene;
+            PhysicsSystem physics(scene, jolt);
+
+            // Thin static floor slab occupying y in [-0.05, 0.0]
+            Entity floor = scene.CreateEntity();
+            TransformComponent floorTf;
+            floorTf.position = glm::vec3(0.0f, -0.025f, 0.0f);
+            scene.AddComponent(floor, floorTf);
+
+            RigidBodyComponent floorRb;
+            floorRb.motionType = BodyMotionType::Static;
+            scene.AddComponent(floor, floorRb);
+
+            ColliderComponent floorCol;
+            floorCol.shape = ColliderShape::Box;
+            floorCol.boxHalfExtents = glm::vec3(10.0f, 0.025f, 10.0f);
+            floorCol.isGround = true;
+            scene.AddComponent(floor, floorCol);
+
+            // Compound Moving body:
+            // - Primary chassis box: halfHeight = 0.1 at localOffset y = 0, ignoreGround = false (rests at robot.y = 0.1)
+            // - Hanging plate: halfHeight = 0.15 at localOffset y = -0.25, role = BallGuide, ignoreGround = true
+            //   (when robot.y = 0.1, plate spans y in [-0.30, 0.0], clipping cleanly through floor y in [-0.05, 0.0])
+            Entity robot = scene.CreateEntity();
+            TransformComponent robotTf;
+            robotTf.position = glm::vec3(0.0f, 0.6f, 0.0f);
+            scene.AddComponent(robot, robotTf);
+
+            RigidBodyComponent robotRb;
+            robotRb.motionType = BodyMotionType::Dynamic;
+            robotRb.mass = 20.0f;
+            scene.AddComponent(robot, robotRb);
+
+            ColliderComponent robotCol;
+            robotCol.shape = ColliderShape::Box;
+            robotCol.boxHalfExtents = glm::vec3(0.3f, 0.1f, 0.3f);
+            robotCol.role = ColliderRole::Structure;
+            robotCol.ignoreGround = false;
+
+            ColliderPrimitive hangingPlate;
+            hangingPlate.shape = ColliderShape::Box;
+            hangingPlate.boxHalfExtents = glm::vec3(0.1f, 0.15f, 0.3f);
+            hangingPlate.localOffset = glm::vec3(0.0f, -0.25f, 0.0f);
+            hangingPlate.role = ColliderRole::BallGuide;
+            hangingPlate.ignoreGround = true;
+            robotCol.subColliders.push_back(hangingPlate);
+            scene.AddComponent(robot, robotCol);
+
+            // Ball flying horizontally at y = -0.20 (clear below floor slab, hits hangingPlate after robot settles)
+            Entity ball = scene.CreateEntity();
+            TransformComponent ballTf;
+            ballTf.position = glm::vec3(-1.8f, -0.20f, 0.0f);
+            scene.AddComponent(ball, ballTf);
+
+            RigidBodyComponent ballRb;
+            ballRb.motionType = BodyMotionType::Dynamic;
+            ballRb.mass = 0.235f;
+            ballRb.gravityFactor = 0.0f;
+            ballRb.linearVelocity = glm::vec3(4.0f, 0.0f, 0.0f);
+            scene.AddComponent(ball, ballRb);
+
+            ColliderComponent ballCol;
+            ballCol.shape = ColliderShape::Sphere;
+            ballCol.radius = 0.0762f;
+            scene.AddComponent(ball, ballCol);
+
+            Interaction::Components::GamePieceComponent gp;
+            scene.AddComponent(ball, gp);
+
+            constexpr double dt = PhysicsConfig::fixedDeltaTime;
+            for (int i = 0; i < 120; ++i)
+            {
+                physics.FixedUpdate(dt);
+            }
+
+            auto* finalRobotTf = scene.GetComponent<TransformComponent>(robot);
+            auto* finalBallRb = scene.GetComponent<RigidBodyComponent>(ball);
+
+            // Chassis landed on floor at y ~ 0.1 instead of being propped up at y ~ 0.5 by the hanging plate
+            TEST_EXPECT_TRUE(ctx, finalRobotTf->position.y < 0.15f);
+            TEST_EXPECT_TRUE(ctx, finalRobotTf->position.y > 0.05f);
+
+            // Hanging plate still collided with the GamePiece even though ignoreGround = true
+            TEST_EXPECT_TRUE(ctx, finalBallRb->linearVelocity.x < 0.0f);
+        }
+
+        // =============================================================
+        // EC6: Combinable roleFlags (BallGuide|Structure|IgnoreGround vs Structure|IgnoreBall)
+        // =============================================================
+        {
+            std::cout << "  -> EC6: Combinable roleFlags filtering\n";
+
+            JoltContext jolt;
+            jolt.Initialize();
+
+            Scene scene;
+            PhysicsSystem physics(scene, jolt);
+
+            // Thin static floor slab occupying y in [-0.05, 0.0]
+            Entity floor = scene.CreateEntity();
+            TransformComponent floorTf;
+            floorTf.position = glm::vec3(0.0f, -0.025f, 0.0f);
+            scene.AddComponent(floor, floorTf);
+            RigidBodyComponent floorRb;
+            floorRb.motionType = BodyMotionType::Static;
+            scene.AddComponent(floor, floorRb);
+            ColliderComponent floorCol;
+            floorCol.shape = ColliderShape::Box;
+            floorCol.boxHalfExtents = glm::vec3(10.0f, 0.025f, 10.0f);
+            floorCol.isGround = true;
+            scene.AddComponent(floor, floorCol);
+
+            // Body with balanced compound sub-shapes using roleFlags:
+            // - Base rests on floor (Structure)
+            // - Plate A (z=-0.20): BallGuide | Structure | IgnoreGround (clips floor, collides with ball)
+            // - Plate B (z=+0.20): Structure | IgnoreBall | IgnoreGround (clips floor, lets ball pass through)
+            Entity body = scene.CreateEntity();
+            TransformComponent bodyTf;
+            bodyTf.position = glm::vec3(0.0f, 0.6f, 0.0f);
+            scene.AddComponent(body, bodyTf);
+
+            RigidBodyComponent bodyRb;
+            bodyRb.motionType = BodyMotionType::Dynamic;
+            bodyRb.mass = 20.0f;
+            scene.AddComponent(body, bodyRb);
+
+            ColliderComponent bodyCol;
+            bodyCol.shape = ColliderShape::Box;
+            bodyCol.boxHalfExtents = glm::vec3(0.3f, 0.1f, 0.35f);
+            bodyCol.roleFlags = ColliderRoleFlags::Structure;
+
+            ColliderPrimitive guidePlate;
+            guidePlate.shape = ColliderShape::Box;
+            guidePlate.boxHalfExtents = glm::vec3(0.1f, 0.15f, 0.12f);
+            guidePlate.localOffset = glm::vec3(0.0f, -0.25f, -0.20f);
+            guidePlate.roleFlags = ColliderRoleFlags::BallGuide | ColliderRoleFlags::Structure | ColliderRoleFlags::IgnoreGround;
+            bodyCol.subColliders.push_back(guidePlate);
+
+            ColliderPrimitive ignoreBallPlate;
+            ignoreBallPlate.shape = ColliderShape::Box;
+            ignoreBallPlate.boxHalfExtents = glm::vec3(0.1f, 0.15f, 0.12f);
+            ignoreBallPlate.localOffset = glm::vec3(0.0f, -0.25f, 0.20f);
+            ignoreBallPlate.roleFlags = ColliderRoleFlags::Structure | ColliderRoleFlags::IgnoreBall | ColliderRoleFlags::IgnoreGround;
+            bodyCol.subColliders.push_back(ignoreBallPlate);
+
+            scene.AddComponent(body, bodyCol);
+
+            auto makeBall = [&](float zPos) -> Entity
+            {
+                Entity b = scene.CreateEntity();
+                TransformComponent bTf;
+                bTf.position = glm::vec3(-1.8f, -0.20f, zPos);
+                scene.AddComponent(b, bTf);
+                RigidBodyComponent bRb;
+                bRb.motionType = BodyMotionType::Dynamic;
+                bRb.mass = 0.235f;
+                bRb.gravityFactor = 0.0f;
+                bRb.linearVelocity = glm::vec3(4.0f, 0.0f, 0.0f);
+                scene.AddComponent(b, bRb);
+                ColliderComponent bCol;
+                bCol.shape = ColliderShape::Sphere;
+                bCol.radius = 0.0762f;
+                scene.AddComponent(b, bCol);
+                Interaction::Components::GamePieceComponent gp;
+                scene.AddComponent(b, gp);
+                return b;
+            };
+
+            Entity ballHit = makeBall(-0.20f);
+            Entity ballPass = makeBall(0.20f);
+
+            constexpr double dt = PhysicsConfig::fixedDeltaTime;
+            for (int i = 0; i < 120; ++i)
+            {
+                physics.FixedUpdate(dt);
+            }
+
+            auto* resBodyTf = scene.GetComponent<TransformComponent>(body);
+            auto* resHitRb = scene.GetComponent<RigidBodyComponent>(ballHit);
+            auto* resPassTf = scene.GetComponent<TransformComponent>(ballPass);
+            auto* resPassRb = scene.GetComponent<RigidBodyComponent>(ballPass);
+
+            TEST_EXPECT_TRUE(ctx, resBodyTf->position.y < 0.15f && resBodyTf->position.y > 0.05f);
+            TEST_EXPECT_TRUE(ctx, resHitRb->linearVelocity.x < 0.0f);
+            TEST_EXPECT_TRUE(ctx, resPassTf->position.x > 0.2f);
+            TEST_EXPECT_TRUE(ctx, resPassRb->linearVelocity.x > 3.5f);
+        }
+
+        // =============================================================
+        // EC7: Separate ignoreGround vs ignoreField filtering
+        // =============================================================
+        {
+            std::cout << "  -> EC7: Separate ignoreGround vs ignoreField filtering\n";
+
+            JoltContext jolt;
+            jolt.Initialize();
+
+            Scene scene;
+            PhysicsSystem physics(scene, jolt);
+
+            // Static Ground plane (isGround = true -> ObjectLayers::Ground)
+            Entity floor = scene.CreateEntity();
+            TransformComponent floorTf;
+            floorTf.position = glm::vec3(0.0f, -0.05f, 0.0f);
+            scene.AddComponent(floor, floorTf);
+            RigidBodyComponent floorRb;
+            floorRb.motionType = BodyMotionType::Static;
+            scene.AddComponent(floor, floorRb);
+            ColliderComponent floorCol;
+            floorCol.shape = ColliderShape::Box;
+            floorCol.boxHalfExtents = glm::vec3(10.0f, 0.05f, 10.0f);
+            floorCol.isGround = true;
+            scene.AddComponent(floor, floorCol);
+
+            // Static Field wall at x = 0 (isGround = false -> ObjectLayers::NonMoving)
+            Entity wall = scene.CreateEntity();
+            TransformComponent wallTf;
+            wallTf.position = glm::vec3(0.0f, 0.0f, 0.0f);
+            scene.AddComponent(wall, wallTf);
+            RigidBodyComponent wallRb;
+            wallRb.motionType = BodyMotionType::Static;
+            scene.AddComponent(wall, wallRb);
+            ColliderComponent wallCol;
+            wallCol.shape = ColliderShape::Box;
+            wallCol.boxHalfExtents = glm::vec3(0.05f, 1.0f, 5.0f);
+            wallCol.isGround = false;
+            scene.AddComponent(wall, wallCol);
+
+            // Body A: IgnoreGround ONLY -> falls through Ground (y < -0.1) but stops at Field wall (x < 0)
+            Entity bodyIgnoreGround = scene.CreateEntity();
+            TransformComponent tfA;
+            tfA.position = glm::vec3(-0.8f, 0.5f, -1.0f);
+            scene.AddComponent(bodyIgnoreGround, tfA);
+            RigidBodyComponent rbA;
+            rbA.motionType = BodyMotionType::Dynamic;
+            rbA.mass = 5.0f;
+            rbA.linearVelocity = glm::vec3(3.0f, 0.0f, 0.0f);
+            scene.AddComponent(bodyIgnoreGround, rbA);
+            ColliderComponent colA;
+            colA.shape = ColliderShape::Box;
+            colA.boxHalfExtents = glm::vec3(0.1f, 0.1f, 0.1f);
+            colA.roleFlags = ColliderRoleFlags::Structure | ColliderRoleFlags::IgnoreGround;
+            scene.AddComponent(bodyIgnoreGround, colA);
+
+            // Body B: IgnoreField ONLY -> stops on Ground (y > 0.05) and passes through Field wall (x > 0.3)
+            Entity bodyIgnoreField = scene.CreateEntity();
+            TransformComponent tfB;
+            tfB.position = glm::vec3(-0.8f, 0.25f, 1.0f);
+            scene.AddComponent(bodyIgnoreField, tfB);
+            RigidBodyComponent rbB;
+            rbB.motionType = BodyMotionType::Dynamic;
+            rbB.mass = 5.0f;
+            rbB.friction = 0.0f;
+            rbB.linearVelocity = glm::vec3(3.0f, 0.0f, 0.0f);
+            scene.AddComponent(bodyIgnoreField, rbB);
+            ColliderComponent colB;
+            colB.shape = ColliderShape::Box;
+            colB.boxHalfExtents = glm::vec3(0.1f, 0.1f, 0.1f);
+            colB.roleFlags = ColliderRoleFlags::Structure | ColliderRoleFlags::IgnoreField;
+            scene.AddComponent(bodyIgnoreField, colB);
+
+            constexpr double dt = PhysicsConfig::fixedDeltaTime;
+            for (int i = 0; i < 120; ++i)
+            {
+                physics.FixedUpdate(dt);
+            }
+
+            auto* resA = scene.GetComponent<TransformComponent>(bodyIgnoreGround);
+            auto* resB = scene.GetComponent<TransformComponent>(bodyIgnoreField);
+
+            TEST_EXPECT_TRUE(ctx, resA->position.y < -0.1f);
+            TEST_EXPECT_TRUE(ctx, resA->position.x < 0.0f);
+
+            TEST_EXPECT_TRUE(ctx, resB->position.y > 0.05f && resB->position.y < 0.15f);
+            TEST_EXPECT_TRUE(ctx, resB->position.x > 0.3f);
+        }
+
         std::cout << "[PASS] EngineCollisionTest Complete\n";
     }
 }

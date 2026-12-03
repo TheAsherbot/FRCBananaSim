@@ -14,6 +14,7 @@
 #include "Physics/JoltContext.h"
 #include "Robot/RobotAssembler.h"
 #include "Robot/Mechanisms/Components/RollerComponent.h"
+#include "Physics/Components/JointComponent.h"
 
 #include <filesystem>
 #include <iostream>
@@ -1968,6 +1969,209 @@ namespace FRCBananaSim::Tests
                     }
                 }
             }
+        }
+
+        // =============================================================
+        // Preserve World Position When Re-Parenting Mechanisms, Rollers, Sensors
+        // =============================================================
+        {
+            std::cout << "  -> Link Re-Parenting World Position Preservation\n";
+
+            ConfiguratorState state;
+            state.isCadLoaded = true;
+
+            LinkDefinition rootLink;
+            rootLink.name = "base_link";
+            rootLink.isRoot = true;
+
+            LinkDefinition turretLink;
+            turretLink.name = "gear";
+
+            JointDefinition turretJoint;
+            turretJoint.name = "turret_yaw";
+            turretJoint.type = "revolute";
+            turretJoint.parentLink = "base_link";
+            turretJoint.childLink = "gear";
+            turretJoint.originM = glm::dvec3(0.25, -0.10, 0.40);
+            turretJoint.axis = glm::dvec3(0.0, 0.0, 1.0);
+
+            JointDefinition wheelJoint;
+            wheelJoint.name = "flywheel_spin";
+            wheelJoint.type = "continuous";
+            wheelJoint.parentLink = "base_link";
+            wheelJoint.childLink = "flywheel_wheel";
+            wheelJoint.originM = glm::dvec3(0.30, 0.05, 0.55);
+            wheelJoint.axis = glm::dvec3(0.0, 1.0, 0.0);
+
+            state.manifest.links = { rootLink, turretLink };
+            state.manifest.joints = { turretJoint, wheelJoint };
+
+            const auto poses = state.ComputeLinkPosesNWU();
+            const glm::dvec3 basePos = poses.at("base_link").first;
+            const glm::dquat baseRot = poses.at("base_link").second;
+            const glm::dvec3 gearPos = poses.at("gear").first;
+            const glm::dquat gearRot = poses.at("gear").second;
+
+            // 1. Flywheel mechanism with targetJoint + mountOffsetM moved from base_link -> gear -> base_link
+            MechanismConfig flywheel;
+            flywheel.name = "Flywheel";
+            flywheel.role = "flywheel";
+            flywheel.parentLink = "base_link";
+            flywheel.targetJoint = "flywheel_spin";
+            flywheel.mountOffsetM = glm::dvec3(0.01, -0.02, 0.03);
+            flywheel.spinAxis = glm::dvec3(0.0, 1.0, 0.0);
+
+            const glm::dvec3 origWorld = basePos + (baseRot * (wheelJoint.originM + flywheel.mountOffsetM));
+
+            TEST_EXPECT_TRUE(ctx, state.SetMechanismParentLinkPreserveWorld(flywheel, "gear"));
+            TEST_EXPECT_EQ(ctx, flywheel.parentLink, "gear");
+            const glm::dvec3 reparentedWorld = gearPos + (gearRot * (wheelJoint.originM + flywheel.mountOffsetM));
+            TEST_EXPECT_NEAR(ctx, reparentedWorld.x, origWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedWorld.y, origWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedWorld.z, origWorld.z, 1e-6);
+            // Relative mountOffsetM must differ because gear is offset from base_link
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.x, 0.01 - 0.25, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.y, -0.02 + 0.10, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.z, 0.03 - 0.40, 1e-6);
+
+            // Moving back restores original mountOffsetM
+            TEST_EXPECT_TRUE(ctx, state.SetMechanismParentLinkPreserveWorld(flywheel, "base_link"));
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.x, 0.01, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.y, -0.02, 1e-6);
+            TEST_EXPECT_NEAR(ctx, flywheel.mountOffsetM.z, 0.03, 1e-6);
+
+            // 2. Explicit roller moved from base_link -> gear
+            RollerConfig roller;
+            roller.name = "ShooterShaft";
+            roller.mechanism = "Flywheel";
+            roller.link = "base_link";
+            roller.targetJoint = "flywheel_spin";
+            roller.mountOffsetM = glm::dvec3(0.0, 0.04, -0.01);
+            const glm::dvec3 origRollerWorld = basePos + (baseRot * (wheelJoint.originM + roller.mountOffsetM));
+
+            TEST_EXPECT_TRUE(ctx, state.SetRollerParentLinkPreserveWorld(roller, "gear"));
+            TEST_EXPECT_EQ(ctx, roller.link, "gear");
+            const glm::dvec3 reparentedRollerWorld = gearPos + (gearRot * (wheelJoint.originM + roller.mountOffsetM));
+            TEST_EXPECT_NEAR(ctx, reparentedRollerWorld.x, origRollerWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedRollerWorld.y, origRollerWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, reparentedRollerWorld.z, origRollerWorld.z, 1e-6);
+
+            // 3. BeamBreak & LaserCAN sensors moved from base_link -> gear
+            SensorConfig beam;
+            beam.name = "FeederBeam";
+            beam.type = "beam_break";
+            beam.parentLink = "base_link";
+            beam.emitterM = glm::dvec3(0.20, -0.05, 0.35);
+            beam.receiverM = glm::dvec3(0.20, 0.05, 0.35);
+            const glm::dvec3 origEmWorld = basePos + (baseRot * beam.emitterM);
+            const glm::dvec3 origRecWorld = basePos + (baseRot * beam.receiverM);
+
+            TEST_EXPECT_TRUE(ctx, state.SetSensorParentLinkPreserveWorld(beam, "gear"));
+            TEST_EXPECT_EQ(ctx, beam.parentLink, "gear");
+            const glm::dvec3 newEmWorld = gearPos + (gearRot * beam.emitterM);
+            const glm::dvec3 newRecWorld = gearPos + (gearRot * beam.receiverM);
+            TEST_EXPECT_NEAR(ctx, newEmWorld.x, origEmWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newEmWorld.y, origEmWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newEmWorld.z, origEmWorld.z, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newRecWorld.x, origRecWorld.x, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newRecWorld.y, origRecWorld.y, 1e-6);
+            TEST_EXPECT_NEAR(ctx, newRecWorld.z, origRecWorld.z, 1e-6);
+        }
+
+        // =============================================================
+        // 30. CF30: Sidecar Joint Parent & Origin Overrides (Preserving CAD World Pivot)
+        // =============================================================
+        {
+            std::cout << "  -> CF30: Sidecar Joint Parent & Origin Overrides\n";
+
+            ConfiguratorState state;
+            LinkDefinition baseL, gearL, hoodL;
+            baseL.name = "base_link";
+            baseL.isRoot = true;
+            baseL.massKg = 5.0;
+            gearL.name = "gear";
+            gearL.massKg = 1.0;
+            hoodL.name = "moving_hood";
+            hoodL.massKg = 0.4;
+            state.manifest.links = { baseL, gearL, hoodL };
+
+            JointDefinition turretJ, hoodJ;
+            turretJ.name = "turret_joint";
+            turretJ.type = "revolute";
+            turretJ.parentLink = "base_link";
+            turretJ.childLink = "gear";
+            turretJ.originM = glm::dvec3(-0.22701, 0.0, 0.361848);
+            turretJ.axis = glm::dvec3(0.0, 0.0, 1.0);
+
+            hoodJ.name = "hood_joint";
+            hoodJ.type = "revolute";
+            hoodJ.parentLink = "base_link";
+            hoodJ.childLink = "moving_hood";
+            hoodJ.originM = glm::dvec3(-0.156811, -0.076276, 0.406618);
+            hoodJ.axis = glm::dvec3(0.0, 1.0, 0.0);
+            state.manifest.joints = { turretJ, hoodJ };
+            state.isCadLoaded = true;
+
+            // Compute preserved origin when re-parenting hood_joint from base_link -> gear
+            auto linkWorld = ComputeManifestLinkWorldPositionsNWU(state.manifest);
+            glm::dvec3 cadWorldPivot = linkWorld.at("base_link") + hoodJ.originM;
+            glm::dvec3 gearRelativeOrigin = cadWorldPivot - linkWorld.at("gear");
+
+            JointLimitOverride ov;
+            ov.hasLimitOverride = false;
+            ov.parentLink = "gear";
+            ov.hasOriginOverride = true;
+            ov.originM = gearRelativeOrigin;
+            state.sidecar.jointOverrides["hood_joint"] = ov;
+
+            // Linter accepts valid override
+            state.RunLinter();
+            TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
+
+            // Linter catches missing parentLink & parentLink == childLink
+            state.sidecar.jointOverrides["hood_joint"].parentLink = "non_existent_link";
+            state.RunLinter();
+            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty());
+            state.sidecar.jointOverrides["hood_joint"].parentLink = "moving_hood";
+            state.RunLinter();
+            TEST_EXPECT_FALSE(ctx, state.linterErrors.empty());
+            state.sidecar.jointOverrides["hood_joint"].parentLink = "gear";
+            state.RunLinter();
+            TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
+
+            // Save & Reload round-trip preserves parentLink, origin_m, and CAD defaults when hasLimitOverride == false
+            std::string tempPath = (std::filesystem::temp_directory_path() / "test_sidecar_joint_parent_ov.json").string();
+            TEST_EXPECT_TRUE(ctx, state.SaveSidecar(tempPath));
+
+            ConfiguratorState reloaded;
+            reloaded.manifest = state.manifest;
+            reloaded.isCadLoaded = true;
+            TEST_EXPECT_TRUE(ctx, reloaded.LoadSidecar(tempPath));
+
+            const auto* reloadedOv = reloaded.sidecar.FindJointOverride("hood_joint");
+            TEST_EXPECT_TRUE(ctx, reloadedOv != nullptr);
+            TEST_EXPECT_FALSE(ctx, reloadedOv->hasLimitOverride);
+            TEST_EXPECT_EQ(ctx, reloaded.sidecar.GetEffectiveJointParent("hood_joint", state.manifest), "gear");
+            glm::dvec3 effOrig = reloaded.sidecar.GetEffectiveJointOrigin("hood_joint", state.manifest);
+            TEST_EXPECT_NEAR(ctx, effOrig.x, 0.070199, 1e-6);
+            TEST_EXPECT_NEAR(ctx, effOrig.y, -0.076276, 1e-6);
+            TEST_EXPECT_NEAR(ctx, effOrig.z, 0.044770, 1e-6);
+
+            // Verify RobotAssembler honors sidecar joint parent + origin override cleanly without altering manifest
+            Physics::JoltContext jolt;
+            jolt.Initialize();
+            Core::ECS::Core::Scene scene;
+            Robot::RobotAssembler assembler(scene, &jolt);
+            MaterialLibrary mats;
+            auto assembled = assembler.Assemble(state.manifest, reloaded.sidecar, mats, glm::vec3(0.0f));
+            TEST_EXPECT_TRUE(ctx, assembled.jointEntities.find("hood_joint") != assembled.jointEntities.end());
+            auto jIt = assembled.jointEntities.find("hood_joint");
+            auto* jComp = scene.GetComponent<Physics::Components::JointComponent>(jIt->second);
+            TEST_EXPECT_TRUE(ctx, jComp != nullptr);
+            TEST_EXPECT_TRUE(ctx, jComp->parentEntity == assembled.linkEntities.at("gear"));
+            jolt.Shutdown();
+
+            std::filesystem::remove(tempPath);
         }
     }
 }

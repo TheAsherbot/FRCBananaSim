@@ -105,7 +105,7 @@ namespace FRCBananaSim::Tests
                 for (const auto& col : link.colliders)
                 {
                     // Ignore shapes explicitly tagged to not collide with the ball or driven rollers
-                    if (col.role == "ignore_ball" || col.role == "roller_housing")
+                    if (col.HasRoleFlag("ignore_ball") || col.HasRoleFlag("roller_housing"))
                     {
                         continue;
                     }

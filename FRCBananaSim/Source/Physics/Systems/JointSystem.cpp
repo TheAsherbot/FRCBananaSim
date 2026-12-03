@@ -11,10 +11,129 @@
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Utils/Log.h"
 
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Body/BodyLockMulti.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <glm/geometric.hpp>
+#include <algorithm>
+#include <cmath>
+
+namespace FRCBananaSim::Physics::Systems
+{
+    namespace
+    {
+        bool FitsNativeJoltHingeLimits(const Components::JointComponent& joint)
+        {
+            if (!joint.hasLimits)
+            {
+                return true;
+            }
+            // Jolt HingeConstraint requires mLimitsMin in [-pi, 0] and mLimitsMax in [0, pi].
+            constexpr float kPiEps = JPH::JPH_PI + 1e-4f;
+            return joint.minLimit >= -kPiEps && joint.minLimit <= 1e-4f &&
+                   joint.maxLimit >= -1e-4f && joint.maxLimit <= kPiEps &&
+                   joint.minLimit <= joint.maxLimit;
+        }
+
+        double ComputeUnwrappedHingePenetration(const Components::JointComponent& joint)
+        {
+            if (!joint.hasLimits || FitsNativeJoltHingeLimits(joint))
+            {
+                return 0.0;
+            }
+
+            const double ang = joint.hasPrevWrappedAngle
+                ? static_cast<double>(joint.unwrappedAngle)
+                : static_cast<double>(joint.currentAngle);
+
+            if (ang < static_cast<double>(joint.minLimit))
+            {
+                return static_cast<double>(joint.minLimit) - ang; // > 0
+            }
+            if (ang > static_cast<double>(joint.maxLimit))
+            {
+                return static_cast<double>(joint.maxLimit) - ang; // < 0
+            }
+            return 0.0;
+        }
+
+        double ComputeReducedPivotInertia(
+            const JPH::PhysicsSystem& physicsSystem,
+            JPH::BodyID parentBodyID,
+            JPH::BodyID childBodyID,
+            const JPH::HingeConstraint* hinge)
+        {
+            double totalInvI = 0.0;
+            auto accumulateBody = [&](JPH::BodyID id, const JPH::Vec3& localAxis, const JPH::Vec3& localAnchor) {
+                if (id.IsInvalid())
+                {
+                    return;
+                }
+                JPH::BodyLockRead lock(physicsSystem.GetBodyLockInterface(), id);
+                if (!lock.Succeeded())
+                {
+                    return;
+                }
+                const JPH::Body& b = lock.GetBody();
+                if (!b.IsDynamic() || b.GetMotionProperties() == nullptr)
+                {
+                    return;
+                }
+                const JPH::MotionProperties* mp = b.GetMotionProperties();
+                const JPH::Vec3 axLocal = localAxis.Normalized();
+                const JPH::Vec3 axPrincipal = mp->GetInertiaRotation().Conjugated() * axLocal;
+                const JPH::Vec3 invI = mp->GetInverseInertiaDiagonal();
+                const double invIAxis = static_cast<double>(invI.Dot(axPrincipal * axPrincipal));
+                const double iCom = (invIAxis > 1e-6) ? (1.0 / invIAxis) : 0.02;
+                const double mass = (mp->GetInverseMass() > 1e-6f) ? (1.0 / static_cast<double>(mp->GetInverseMass())) : 0.0;
+                const double rPerpSq = static_cast<double>(localAnchor.Cross(axLocal).LengthSq());
+                const double iPivot = std::max(0.002, iCom + mass * rPerpSq);
+                totalInvI += 1.0 / iPivot;
+            };
+
+            accumulateBody(childBodyID, hinge->GetLocalSpaceHingeAxis2(), hinge->GetLocalSpacePoint2());
+            accumulateBody(parentBodyID, hinge->GetLocalSpaceHingeAxis1(), hinge->GetLocalSpacePoint1());
+
+            return (totalInvI > 1e-6) ? (1.0 / totalInvI) : 0.02;
+        }
+
+        double ComputeUnwrappedHingeLimitTorque(
+            const Components::JointComponent& joint,
+            const JPH::PhysicsSystem& physicsSystem,
+            JPH::BodyID parentBodyID,
+            JPH::BodyID childBodyID,
+            const JPH::HingeConstraint* hinge,
+            double pen,
+            double dt)
+        {
+            if (dt <= 0.0 || pen == 0.0 || childBodyID.IsInvalid() || !hinge)
+            {
+                return 0.0;
+            }
+
+            const double vel = static_cast<double>(joint.currentVelocity);
+            const double iEff = ComputeReducedPivotInertia(physicsSystem, parentBodyID, childBodyID, hinge);
+            const double safeDt = std::clamp(dt, 1e-4, 0.05);
+
+            // Discrete-time stable critically damped law (uniform across all penetration magnitudes):
+            // tau = iEff * (2*zeta*omega) * (vDesired - vel), with vDesired = clamp(pen * omega / (2*zeta), +-12 rad/s).
+            // Bounding omega*dt <= 0.45 and 2*zeta*omega*dt <= 0.70 prevents explicit-step ringing/instability.
+            const double reqFreqHz = std::clamp(static_cast<double>(joint.limitSpringFrequency), 5.0, 40.0);
+            const double zeta = std::clamp(static_cast<double>(joint.limitSpringDamping), 0.85, 1.5);
+            const double omegaMax = std::min(0.45 / safeDt, 0.70 / (2.0 * zeta * safeDt));
+            const double omega = std::min(2.0 * static_cast<double>(JPH::JPH_PI) * reqFreqHz, omegaMax);
+            const double gainV = 2.0 * zeta * omega;
+
+            constexpr double kMaxBringInSpeedRadPerSec = 12.0;
+            const double vDesired = std::clamp(pen * (omega / (2.0 * zeta)), -kMaxBringInSpeedRadPerSec, kMaxBringInSpeedRadPerSec);
+            const double tau = iEff * gainV * (vDesired - vel);
+
+            // Unilateral hardstop: never pull the joint deeper into the limit wall
+            return (pen > 0.0) ? std::max(0.0, tau) : std::min(0.0, tau);
+        }
+    }
+}
 
 namespace FRCBananaSim::Physics::Components
 {
@@ -114,7 +233,7 @@ namespace FRCBananaSim::Physics::Systems
         createdConstraints.clear();
     }
 
-    void JointSystem::FixedUpdate(double /*dt*/)
+    void JointSystem::FixedUpdate(double dt)
     {
         SIM_PROFILE_SCOPE("JointSystem::FixedUpdate");
 
@@ -122,7 +241,7 @@ namespace FRCBananaSim::Physics::Systems
         CreatePendingJoints();
 
         // 2. Synchronize motor targets and torque limits
-        UpdateMotors();
+        UpdateMotors(dt);
 
         // 3. Read back live angle, angular velocity, and deflection telemetry
         ReadbackTelemetry();
@@ -259,10 +378,10 @@ namespace FRCBananaSim::Physics::Systems
                 settings.mNormalAxis1 = JPH::Vec3(joint->parentNormal.x, joint->parentNormal.y, joint->parentNormal.z);
                 settings.mNormalAxis2 = JPH::Vec3(joint->childNormal.x, joint->childNormal.y, joint->childNormal.z);
 
-                if (joint->hasLimits)
+                if (joint->hasLimits && FitsNativeJoltHingeLimits(*joint))
                 {
-                    settings.mLimitsMin = joint->minLimit;
-                    settings.mLimitsMax = joint->maxLimit;
+                    settings.mLimitsMin = std::clamp(joint->minLimit, -JPH::JPH_PI, 0.0f);
+                    settings.mLimitsMax = std::clamp(joint->maxLimit, 0.0f, JPH::JPH_PI);
 
                     if (joint->hasLimitSpring)
                     {
@@ -273,6 +392,8 @@ namespace FRCBananaSim::Physics::Systems
                 }
                 else
                 {
+                    // Multi-turn or offset limit intervals (e.g. [90 deg, 270 deg]) are enforced
+                    // continuously against joint->unwrappedAngle in UpdateMotors().
                     settings.mLimitsMin = -JPH::JPH_PI;
                     settings.mLimitsMax = JPH::JPH_PI;
                 }
@@ -317,7 +438,7 @@ namespace FRCBananaSim::Physics::Systems
         }
     }
 
-    void JointSystem::UpdateMotors()
+    void JointSystem::UpdateMotors(double dt)
     {
         JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
         auto entities = scene.Query<JointComponent>();
@@ -437,9 +558,12 @@ namespace FRCBananaSim::Physics::Systems
             {
                 auto* hinge = static_cast<JPH::HingeConstraint*>(joint->constraint.GetPtr());
 
-                if (joint->hasLimits)
+                const bool nativeJoltLimits = FitsNativeJoltHingeLimits(*joint);
+                if (joint->hasLimits && nativeJoltLimits)
                 {
-                    hinge->SetLimits(joint->minLimit, joint->maxLimit);
+                    hinge->SetLimits(
+                        std::clamp(joint->minLimit, -JPH::JPH_PI, 0.0f),
+                        std::clamp(joint->maxLimit, 0.0f, JPH::JPH_PI));
                 }
                 else
                 {
@@ -453,6 +577,30 @@ namespace FRCBananaSim::Physics::Systems
                     joint->maxMotorTorque = static_cast<float>(std::abs(motorComp->outputTorque));
                 }
 
+                auto* childRb = scene.GetComponent<RigidBodyComponent>(joint->childEntity);
+                const JPH::BodyID childBodyID = (childRb && childRb->isCreated) ? childRb->bodyID : JPH::BodyID();
+                JPH::BodyID parentBodyID;
+                if (joint->parentEntity != invalidEntity)
+                {
+                    auto* parentRb = scene.GetComponent<RigidBodyComponent>(joint->parentEntity);
+                    if (parentRb && parentRb->isCreated)
+                    {
+                        parentBodyID = parentRb->bodyID;
+                    }
+                }
+
+                const double unwrappedPen = ComputeUnwrappedHingePenetration(*joint);
+                const float limitTorque = static_cast<float>(
+                    ComputeUnwrappedHingeLimitTorque(
+                        *joint,
+                        joltContext.GetPhysicsSystem(),
+                        parentBodyID,
+                        childBodyID,
+                        hinge,
+                        unwrappedPen,
+                        dt));
+
+                float directTorque = limitTorque;
                 switch (joint->motorMode)
                 {
                 case JointMotorMode::Off:
@@ -460,45 +608,67 @@ namespace FRCBananaSim::Physics::Systems
                     break;
 
                 case JointMotorMode::Velocity:
+                {
                     hinge->SetMotorState(JPH::EMotorState::Velocity);
-                    hinge->SetTargetAngularVelocity(joint->targetVelocity);
+                    float targetVel = joint->targetVelocity;
+                    if ((unwrappedPen > 0.0 && targetVel < 0.0f) ||
+                        (unwrappedPen < 0.0 && targetVel > 0.0f))
+                    {
+                        targetVel = 0.0f;
+                    }
+                    hinge->SetTargetAngularVelocity(targetVel);
                     hinge->GetMotorSettings().SetTorqueLimit(joint->maxMotorTorque);
                     break;
+                }
 
                 case JointMotorMode::Position:
+                {
                     hinge->SetMotorState(JPH::EMotorState::Position);
-                    hinge->SetTargetAngle(joint->targetAngle);
+                    float targetAng = joint->targetAngle;
+                    if (joint->hasLimits && !nativeJoltLimits)
+                    {
+                        targetAng = std::clamp(targetAng, joint->minLimit, joint->maxLimit);
+                    }
+                    hinge->SetTargetAngle(std::remainder(targetAng, 2.0f * JPH::JPH_PI));
                     hinge->GetMotorSettings().SetTorqueLimit(joint->maxMotorTorque);
                     hinge->GetMotorSettings().mSpringSettings.mFrequency = joint->springFrequency;
                     hinge->GetMotorSettings().mSpringSettings.mDamping = joint->springDamping;
                     break;
+                }
 
                 case JointMotorMode::Torque:
+                {
                     hinge->SetMotorState(JPH::EMotorState::Off);
-                    if (std::abs(joint->appliedTorque) > 1e-5f)
+                    // Rigid mechanical hardstop normal reaction opposes motor torque pushing past the stop.
+                    float motorTorque = joint->appliedTorque;
+                    if ((unwrappedPen > 0.0 && motorTorque < 0.0f) ||
+                        (unwrappedPen < 0.0 && motorTorque > 0.0f))
                     {
-                        auto* childRb = scene.GetComponent<RigidBodyComponent>(joint->childEntity);
-                        if (childRb && childRb->isCreated && !childRb->bodyID.IsInvalid())
-                        {
-                            JPH::RMat44 com2 = bodyInterface.GetCenterOfMassTransform(childRb->bodyID);
-                            JPH::Vec3 worldHingeAxis = com2.Multiply3x3(hinge->GetLocalSpaceHingeAxis2()).Normalized();
-                            JPH::Vec3 torqueVec = worldHingeAxis * joint->appliedTorque;
-
-                            bodyInterface.AddTorque(childRb->bodyID, torqueVec);
-                            bodyInterface.ActivateBody(childRb->bodyID);
-
-                            if (joint->parentEntity != invalidEntity)
-                            {
-                                auto* parentRb = scene.GetComponent<RigidBodyComponent>(joint->parentEntity);
-                                if (parentRb && parentRb->isCreated && !parentRb->bodyID.IsInvalid())
-                                {
-                                    bodyInterface.AddTorque(parentRb->bodyID, -torqueVec);
-                                    bodyInterface.ActivateBody(parentRb->bodyID);
-                                }
-                            }
-                        }
+                        motorTorque = 0.0f;
                     }
+                    directTorque += motorTorque;
                     break;
+                }
+                }
+
+                if (dt > 0.0 && std::abs(directTorque) > 1e-5f && !childBodyID.IsInvalid())
+                {
+                    JPH::RMat44 com2 = bodyInterface.GetCenterOfMassTransform(childBodyID);
+                    JPH::Vec3 worldHingeAxis = com2.Multiply3x3(hinge->GetLocalSpaceHingeAxis2()).Normalized();
+                    JPH::Vec3 torqueVec = worldHingeAxis * directTorque;
+
+                    if (bodyInterface.GetMotionType(childBodyID) == JPH::EMotionType::Dynamic)
+                    {
+                        bodyInterface.AddTorque(childBodyID, torqueVec);
+                        bodyInterface.ActivateBody(childBodyID);
+                    }
+
+                    if (!parentBodyID.IsInvalid() &&
+                        bodyInterface.GetMotionType(parentBodyID) == JPH::EMotionType::Dynamic)
+                    {
+                        bodyInterface.AddTorque(parentBodyID, -torqueVec);
+                        bodyInterface.ActivateBody(parentBodyID);
+                    }
                 }
             }
         }
@@ -570,9 +740,23 @@ namespace FRCBananaSim::Physics::Systems
             {
                 auto* hinge = static_cast<JPH::HingeConstraint*>(joint->constraint.GetPtr());
 
-                // Relative rotation angle
+                // Relative rotation angle (wrapped in [-pi, pi] by Jolt) and continuous unwrapped angle
                 joint->currentAngle = hinge->GetCurrentAngle();
                 joint->currentPosition = joint->currentAngle;
+                if (!joint->hasPrevWrappedAngle)
+                {
+                    joint->prevWrappedAngle = joint->currentAngle;
+                    joint->unwrappedAngle = joint->currentAngle;
+                    joint->hasPrevWrappedAngle = true;
+                }
+                else
+                {
+                    const float wrappedDelta = std::remainder(
+                        joint->currentAngle - joint->prevWrappedAngle,
+                        2.0f * JPH::JPH_PI);
+                    joint->unwrappedAngle += wrappedDelta;
+                    joint->prevWrappedAngle = joint->currentAngle;
+                }
 
                 // Transform local hinge axis into world coordinates
                 JPH::Vec3 worldHingeAxis = com2.Multiply3x3(hinge->GetLocalSpaceHingeAxis2()).Normalized();

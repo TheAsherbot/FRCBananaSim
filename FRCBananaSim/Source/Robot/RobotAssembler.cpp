@@ -56,6 +56,71 @@ namespace
         if (preset == "Minion")      return DCMotorModel::Minion(gearRatio, efficiency);
         return DCMotorModel::KrakenX60(gearRatio, efficiency);
     }
+
+    /**
+     * @brief Resolves the effective parent link name for a CAD joint, honoring explicit jointOverrides
+     *        first, then sidecar mechanism parentLink overrides.
+     */
+    std::string ResolveEffectiveJointParentLink(
+        const FRCBananaSim::Robot::Schema::JointDefinition& joint,
+        const FRCBananaSim::Robot::Schema::RobotSidecar& sidecar,
+        const std::unordered_map<std::string, FRCBananaSim::Core::ECS::Core::Entity>& linkEntities)
+    {
+        if (const auto* ov = sidecar.FindJointOverride(joint.name))
+        {
+            if (!ov->parentLink.empty() &&
+                ov->parentLink != joint.childLink &&
+                linkEntities.find(ov->parentLink) != linkEntities.end())
+            {
+                return ov->parentLink;
+            }
+        }
+
+        const FRCBananaSim::Robot::Schema::MechanismConfig* fallbackMatch = nullptr;
+        for (const auto& mech : sidecar.mechanisms)
+        {
+            if (mech.role == "differential" || mech.targetJoint != joint.name || mech.parentLink.empty())
+            {
+                continue;
+            }
+            if (mech.parentLink == joint.childLink || linkEntities.find(mech.parentLink) == linkEntities.end())
+            {
+                continue;
+            }
+
+            const bool isArticulated = (mech.role == "arm" || mech.role == "wrist" ||
+                                        mech.role == "turret" || mech.role == "elevator" ||
+                                        mech.role == "four_bar");
+            if (isArticulated)
+            {
+                return mech.parentLink;
+            }
+            if (!fallbackMatch)
+            {
+                fallbackMatch = &mech;
+            }
+        }
+        return fallbackMatch ? fallbackMatch->parentLink : joint.parentLink;
+    }
+
+    /**
+     * @brief Returns true if a flywheel/intake mechanism owns this joint's child link kinematically as visualLink.
+     */
+    bool IsFlywheelVisualLinkJoint(
+        const FRCBananaSim::Robot::Schema::JointDefinition& joint,
+        const FRCBananaSim::Robot::Schema::RobotSidecar& sidecar)
+    {
+        for (const auto& mech : sidecar.mechanisms)
+        {
+            if ((mech.role == "flywheel" || mech.role == "intake") &&
+                !mech.visualLink.empty() &&
+                mech.visualLink == joint.childLink)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 }
 
 namespace FRCBananaSim::Robot
@@ -122,10 +187,17 @@ namespace FRCBananaSim::Robot
             expanded = false;
             for (const auto& joint : manifest.joints)
             {
-                auto pIt = linkPoses.find(joint.parentLink);
+                const auto* ov = sidecar.FindJointOverride(joint.name);
+                const bool useOverrideOrigin = (ov && ov->hasOriginOverride);
+                const std::string& treeParent = (useOverrideOrigin && !ov->parentLink.empty() && ov->parentLink != joint.childLink)
+                    ? ov->parentLink
+                    : joint.parentLink;
+                const glm::dvec3& treeOriginM = useOverrideOrigin ? ov->originM : joint.originM;
+
+                auto pIt = linkPoses.find(treeParent);
                 if (pIt != linkPoses.end() && linkPoses.find(joint.childLink) == linkPoses.end())
                 {
-                    glm::vec3 originEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(joint.originM));
+                    glm::vec3 originEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(treeOriginM));
                     glm::vec3 childWorldPos = pIt->second.worldPos + (pIt->second.worldRot * originEngine);
                     glm::quat childWorldRot = pIt->second.worldRot;
                     linkPoses[joint.childLink] = { childWorldPos, childWorldRot };
@@ -149,7 +221,8 @@ namespace FRCBananaSim::Robot
                         {
                             if (j.name == mech.targetJoint)
                             {
-                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(
+                                    glm::vec3(sidecar.GetEffectiveJointOrigin(j.name, manifest)));
                                 break;
                             }
                         }
@@ -575,7 +648,7 @@ namespace FRCBananaSim::Robot
             {
                 Physics::Components::ColliderComponent col;
 
-                auto populateColliderDef = [](const Schema::ColliderDefinition& def,
+                auto populateColliderDef = [&materials, &link](const Schema::ColliderDefinition& def,
                                               Physics::Components::ColliderShape& outShape,
                                               glm::vec3& outBoxHalfExtents,
                                               float& outRadius,
@@ -587,13 +660,59 @@ namespace FRCBananaSim::Robot
                                               float& outArcWidth,
                                               float& outArcThickness,
                                               glm::vec3& outArcAxis,
+                                              float& outArcFriction,
+                                              float& outArcRestitution,
                                               Physics::Components::ColliderRole& outRole,
+                                              uint32_t& outRoleFlags,
+                                              bool& outIgnoreGround,
+                                              bool& outIgnoreField,
                                               std::string& outMaterial,
                                               glm::vec3& outOffset,
                                               glm::quat& outRot)
                 {
-                    outRole = Physics::Components::StringToColliderRole(def.role);
+                    uint32_t parsedFlags = Physics::Components::ColliderRoleFlags::None;
+                    for (const auto& flagToken : def.GetNormalizedFlags())
+                    {
+                        parsedFlags |= Physics::Components::StringToColliderRoleFlag(flagToken);
+                    }
+                    if ((parsedFlags & (Physics::Components::ColliderRoleFlags::Structure |
+                                        Physics::Components::ColliderRoleFlags::BallGuide |
+                                        Physics::Components::ColliderRoleFlags::RollerHousing |
+                                        Physics::Components::ColliderRoleFlags::IgnoreBall |
+                                        Physics::Components::ColliderRoleFlags::Bumper)) == 0u)
+                    {
+                        parsedFlags |= Physics::Components::ColliderRoleToFlag(
+                            Physics::Components::StringToColliderRole(def.role));
+                    }
+                    outIgnoreGround = def.HasRoleFlag("ignore_ground") ||
+                        ((parsedFlags & Physics::Components::ColliderRoleFlags::IgnoreGround) != 0u);
+                    outIgnoreField = def.HasRoleFlag("ignore_field") ||
+                        ((parsedFlags & Physics::Components::ColliderRoleFlags::IgnoreField) != 0u);
+                    if (outIgnoreGround)
+                    {
+                        parsedFlags |= Physics::Components::ColliderRoleFlags::IgnoreGround;
+                    }
+                    if (outIgnoreField)
+                    {
+                        parsedFlags |= Physics::Components::ColliderRoleFlags::IgnoreField;
+                    }
+                    outRoleFlags = parsedFlags;
+                    if ((parsedFlags & Physics::Components::ColliderRoleFlags::Bumper) != 0u)
+                        outRole = Physics::Components::ColliderRole::Bumper;
+                    else if ((parsedFlags & Physics::Components::ColliderRoleFlags::IgnoreBall) != 0u)
+                        outRole = Physics::Components::ColliderRole::IgnoreBall;
+                    else if ((parsedFlags & Physics::Components::ColliderRoleFlags::RollerHousing) != 0u)
+                        outRole = Physics::Components::ColliderRole::RollerHousing;
+                    else if ((parsedFlags & Physics::Components::ColliderRoleFlags::BallGuide) != 0u)
+                        outRole = Physics::Components::ColliderRole::BallGuide;
+                    else
+                        outRole = Physics::Components::ColliderRole::Structure;
                     outMaterial = def.material;
+                    const auto* colMat = !def.material.empty()
+                        ? materials.GetMaterial(def.material)
+                        : materials.GetMaterial(link.material);
+                    outArcFriction = colMat ? static_cast<float>(colMat->friction) : -1.0f;
+                    outArcRestitution = colMat ? static_cast<float>(colMat->restitution) : -1.0f;
                     outHullPoints.clear();
                     outArcRadius = 0.0f;
                     outArcSweepAngleDeg = 0.0f;
@@ -636,7 +755,22 @@ namespace FRCBananaSim::Robot
                         outArcStartAngleDeg = static_cast<float>(def.startAngleDeg);
                         outArcWidth = static_cast<float>(def.widthM > 0.0 ? def.widthM : def.dimensionsM.y);
                         outArcThickness = static_cast<float>(def.thicknessM > 0.0 ? def.thicknessM : 0.00635);
-                        outArcAxis = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(def.axis));
+
+                        const bool isQuatIdentity = (std::abs(def.rotationQuat.w - 1.0) < 1e-4 &&
+                                                     std::abs(def.rotationQuat.x) < 1e-4 &&
+                                                     std::abs(def.rotationQuat.y) < 1e-4 &&
+                                                     std::abs(def.rotationQuat.z) < 1e-4);
+                        if (isQuatIdentity && glm::length(def.axis) > 1e-4)
+                        {
+                            outArcAxis = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(def.axis));
+                        }
+                        else
+                        {
+                            // When rotationQuat is non-identity (edited in Sidecar Configurator),
+                            // rotationQuat encodes the full orientation from canonical local axis (+1, 0, 0).
+                            outArcAxis = glm::vec3(1.0f, 0.0f, 0.0f);
+                        }
+
                         outRadius = outArcRadius;
                         outBoxHalfExtents = glm::vec3(outArcRadius, outArcWidth * 0.5f, outArcRadius);
                     }
@@ -713,7 +847,12 @@ namespace FRCBananaSim::Robot
                     col.arcWidth,
                     col.arcThickness,
                     col.arcAxis,
+                    col.arcFriction,
+                    col.arcRestitution,
                     col.role,
+                    col.roleFlags,
+                    col.ignoreGround,
+                    col.ignoreField,
                     col.materialName,
                     col.localOffset,
                     col.localRotation
@@ -736,7 +875,12 @@ namespace FRCBananaSim::Robot
                         sub.arcWidth,
                         sub.arcThickness,
                         sub.arcAxis,
+                        sub.arcFriction,
+                        sub.arcRestitution,
                         sub.role,
+                        sub.roleFlags,
+                        sub.ignoreGround,
+                        sub.ignoreField,
                         sub.materialName,
                         sub.localOffset,
                         sub.localRotation
@@ -769,7 +913,15 @@ namespace FRCBananaSim::Robot
             Core::ECS::Core::Entity jointEntity = scene.CreateEntity();
             result.jointEntities[joint.name] = jointEntity;
 
-            auto pIt = result.linkEntities.find(joint.parentLink);
+            // FlywheelSystem kinematically drives visualLink transforms relative to mech.parentLink;
+            // spawning a Jolt hinge on that same body fights spin/offset transforms.
+            if (IsFlywheelVisualLinkJoint(joint, sidecar))
+            {
+                continue;
+            }
+
+            const std::string effectiveParentLink = ResolveEffectiveJointParentLink(joint, sidecar, result.linkEntities);
+            auto pIt = result.linkEntities.find(effectiveParentLink);
             auto cIt = result.linkEntities.find(joint.childLink);
 
             if (pIt != result.linkEntities.end() && cIt != result.linkEntities.end())
@@ -778,13 +930,17 @@ namespace FRCBananaSim::Robot
                 jc.parentEntity = pIt->second;
                 jc.childEntity = cIt->second;
 
-                const auto& parentPose = linkPoses[joint.parentLink];
-                glm::vec3 axisEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(joint.axis));
-                glm::vec3 originEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(joint.originM));
-                glm::vec3 worldAnchor = parentPose.worldPos + (parentPose.worldRot * originEngine);
-                glm::vec3 worldAxis = glm::normalize(parentPose.worldRot * axisEngine);
-
                 Schema::JointLimitOverride effLimits = sidecar.GetEffectiveLimits(joint.name, manifest);
+
+                // Use effective parent frame when an explicit sidecar origin_m override is active;
+                // otherwise honor CAD rest frame origin authored in joint.parentLink.
+                const std::string& anchorRefLink = effLimits.hasOriginOverride ? effectiveParentLink : joint.parentLink;
+                const auto& anchorParentPose = linkPoses[anchorRefLink];
+                const glm::dvec3& effectiveOriginNWU = effLimits.hasOriginOverride ? effLimits.originM : joint.originM;
+                glm::vec3 axisEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(joint.axis));
+                glm::vec3 originEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(effectiveOriginNWU));
+                glm::vec3 worldAnchor = anchorParentPose.worldPos + (anchorParentPose.worldRot * originEngine);
+                glm::vec3 worldAxis = glm::normalize(linkPoses[joint.parentLink].worldRot * axisEngine);
 
                 if (joint.type == "revolute" || joint.type == "continuous")
                 {
@@ -956,9 +1112,12 @@ namespace FRCBananaSim::Robot
                     {
                         arm.linkMassKg = lDef->massKg;
                         arm.centerOfMassDistanceM = glm::length(lDef->centerOfMassM);
-                        arm.springType = Mechanisms::Components::ArmSpringType::GasStrut;
-                        arm.springPreloadTorqueNm = arm.linkMassKg * 9.80665 * arm.centerOfMassDistanceM;
-                        arm.springRestAngleRad = 0.0;
+                        if (mech.role != "turret")
+                        {
+                            arm.springType = Mechanisms::Components::ArmSpringType::GasStrut;
+                            arm.springPreloadTorqueNm = arm.linkMassKg * 9.80665 * arm.centerOfMassDistanceM;
+                            arm.springRestAngleRad = 0.0;
+                        }
 
                         if (arm.linkEntity != Core::ECS::Core::invalidEntity)
                         {
@@ -1028,7 +1187,8 @@ namespace FRCBananaSim::Robot
                     {
                         if (j.name == mech.targetJoint)
                         {
-                            jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                            jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(
+                                glm::vec3(sidecar.GetEffectiveJointOrigin(j.name, manifest)));
                             break;
                         }
                     }
@@ -1420,6 +1580,13 @@ namespace FRCBananaSim::Robot
             Drivetrain::Model::SwerveDrivetrainConfig swerveCfg = Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference();
             swerveCfg.chassis.mass = chassisComp.chassisMass;
 
+            // If chassis is spawned at ground level (e.g. Robot Comp 2 at Y ~ 0.0 m),
+            // wheel hubs sit at +wheelRadius relative to base_link origin (centerOfMassHeight = 0).
+            if (worldSpawnPosition.y < 0.05f)
+            {
+                swerveCfg.chassis.centerOfMassHeight = 0.0;
+            }
+
             if (sidecar.swerve.steerActuatorType == "servo")
             {
                 swerveCfg.steer.actuatorType = Drivetrain::Model::ModuleActuatorType::Servo;
@@ -1593,7 +1760,8 @@ namespace FRCBananaSim::Robot
                         {
                             if (j.name == mech.targetJoint)
                             {
-                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
+                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(
+                                    glm::vec3(sidecar.GetEffectiveJointOrigin(j.name, manifest)));
                                 break;
                             }
                         }
@@ -1650,6 +1818,7 @@ namespace FRCBananaSim::Robot
 
         if (joltContext && joltContext->IsInitialized())
         {
+            joltContext->SetAnalyticArcRampsEnabled(true);
             result.physicsSystem = std::make_shared<Physics::Systems::PhysicsSystem>(scene, *joltContext);
             result.physicsSystem->FixedUpdate(0.0);
             result.jointSystem = std::make_shared<Physics::Systems::JointSystem>(scene, *joltContext);
@@ -1726,12 +1895,6 @@ namespace FRCBananaSim::Robot
             robot.elevatorSystem->FixedUpdate(dt);
         }
 
-        // Stage 2.5: JointSystem (Instantiate pending Jolt constraints and update motor settings)
-        if (robot.jointSystem)
-        {
-            robot.jointSystem->FixedUpdate(dt);
-        }
-
         // Stage 3: MechanismSystem (Arm hinge torques, Coulomb stick latching, four-bar loop closure, couplings)
         if (robot.mechanismSystem)
         {
@@ -1742,6 +1905,12 @@ namespace FRCBananaSim::Robot
         if (robot.differentialSystem)
         {
             robot.differentialSystem->FixedUpdate(dt);
+        }
+
+        // Stage 3c: JointSystem (Instantiate pending constraints and push freshly computed motor/coupling torques to Jolt)
+        if (robot.jointSystem)
+        {
+            robot.jointSystem->FixedUpdate(dt);
         }
 
         // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque)
@@ -1780,6 +1949,12 @@ namespace FRCBananaSim::Robot
             robot.physicsSystem->FixedUpdate(dt);
         }
 
+        // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
+        if (robot.scene)
+        {
+            Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
+        }
+
         // Stage 7.5: JointSystem Telemetry (Readback live angles, velocities, and deflections into ECS)
         if (robot.jointSystem)
         {
@@ -1796,6 +1971,32 @@ namespace FRCBananaSim::Robot
     void RobotAssembler::ApplyInputs(AssembledRobot& robot, const Control::SimInputs& inputs, Core::ECS::Core::Scene& scene)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::ApplyInputs");
+
+        const double busVoltage = (robot.electricalSystem && robot.electricalSystem->GetTerminalVoltage() > 1.0)
+            ? robot.electricalSystem->GetTerminalVoltage()
+            : 12.6;
+
+        auto resolveCommandVoltage = [&](const Control::MotorCommand& cmd,
+            const Actuation::DCMotorModel& motor, double rotorRadPerSec) -> double
+        {
+            switch (cmd.mode)
+            {
+            case Control::MotorControlMode::Voltage:
+                return std::clamp(cmd.demand, -busVoltage, busVoltage);
+            case Control::MotorControlMode::DutyCycle:
+                return std::clamp(cmd.demand, -1.0, 1.0) * busVoltage;
+            case Control::MotorControlMode::TorqueCurrent:
+            {
+                double r = motor.GetResistance();
+                double ke = motor.GetBackEmfConstantKe();
+                return std::clamp(cmd.demand * r + ke * rotorRadPerSec, -busVoltage, busVoltage);
+            }
+            case Control::MotorControlMode::Disabled:
+                return 0.0;
+            default:
+                return std::clamp(cmd.demand, -busVoltage, busVoltage);
+            }
+        };
 
         // 1. Forward to Swerve Drivetrain System
         if (robot.swerveSystem)
@@ -1830,7 +2031,10 @@ namespace FRCBananaSim::Robot
                 uint32_t slot = elev->GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    elev->commandedVoltage = inputs.motorCommands[slot].demand;
+                    double drumRadS = elev->totalCarriageVelocityMps / std::max(1e-4, elev->drumRadiusM);
+                    double rotorRadS = drumRadS * elev->gearRatio;
+                    elev->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], elev->motorModel, rotorRadS);
+                    elev->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
                 }
             }
         }
@@ -1862,7 +2066,9 @@ namespace FRCBananaSim::Robot
                 uint32_t slot = arm->GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    arm->commandedVoltage = inputs.motorCommands[slot].demand;
+                    double rotorRadS = arm->currentVelocityRadPerSec * arm->gearRatio;
+                    arm->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], arm->motorModel, rotorRadS);
+                    arm->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
                 }
             }
         }
@@ -1889,11 +2095,15 @@ namespace FRCBananaSim::Robot
             {
                 if (diff->motorSlotA < Control::MAX_MOTOR_SLOTS)
                 {
-                    diff->commandedVoltageA = inputs.motorCommands[diff->motorSlotA].demand;
+                    diff->commandedVoltageA = resolveCommandVoltage(
+                        inputs.motorCommands[diff->motorSlotA], diff->motorModelA, diff->motorRotorSpeedsRadS.x);
+                    diff->brakeModeA = (inputs.motorCommands[diff->motorSlotA].neutralMode == Control::NeutralMode::Brake);
                 }
                 if (diff->motorSlotB < Control::MAX_MOTOR_SLOTS)
                 {
-                    diff->commandedVoltageB = inputs.motorCommands[diff->motorSlotB].demand;
+                    diff->commandedVoltageB = resolveCommandVoltage(
+                        inputs.motorCommands[diff->motorSlotB], diff->motorModelB, diff->motorRotorSpeedsRadS.y);
+                    diff->brakeModeB = (inputs.motorCommands[diff->motorSlotB].neutralMode == Control::NeutralMode::Brake);
                 }
             }
         }
@@ -1928,7 +2138,9 @@ namespace FRCBananaSim::Robot
             uint32_t slot = fw->GetPrimaryMotorSlot();
             if (slot < Control::MAX_MOTOR_SLOTS)
             {
-                fw->commandedVoltage = inputs.motorCommands[slot].demand;
+                double rotorRadS = fw->angularVelocityRadPerSec * fw->gearRatio;
+                fw->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], fw->motorModel, rotorRadS);
+                fw->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
             }
         }
     }

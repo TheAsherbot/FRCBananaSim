@@ -89,6 +89,13 @@ namespace FRCBananaSim::Physics
          */
         bool IsInitialized() const;
 
+        /**
+         * @brief Controls whether GamePiece contacts against ArcRamp subshapes are suppressed in Jolt
+         *        so the engine's exact analytical curved-arc solver owns those contacts without faceted box bumps.
+         */
+        void SetAnalyticArcRampsEnabled(bool enabled);
+        bool IsAnalyticArcRampsEnabled() const;
+
     private:
         bool isInitialized;
         std::unique_ptr<JPH::TempAllocator> tempAllocator;

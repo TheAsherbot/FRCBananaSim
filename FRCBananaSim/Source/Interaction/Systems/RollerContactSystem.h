@@ -27,5 +27,11 @@ namespace FRCBananaSim::Interaction::Systems
          * @param dt Physics timestep duration (s).
          */
         static void UpdateRollerContacts(Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot, double dt);
+
+        /**
+         * @brief Restores exact end-of-step planar tangent velocity & spin after Jolt advances curved-channel balls,
+         *        preserving any orthogonal sideplate or ball-to-ball collisions resolved by Jolt.
+         */
+        static void FinalizeAnalyticContacts(Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot);
     };
 }

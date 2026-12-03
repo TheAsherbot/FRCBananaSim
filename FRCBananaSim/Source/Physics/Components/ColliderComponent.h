@@ -64,6 +64,84 @@ namespace FRCBananaSim::Physics::Components
         return ColliderRole::Structure;
     }
 
+    namespace ColliderRoleFlags
+    {
+        inline constexpr uint32_t None          = 0;
+        inline constexpr uint32_t Structure     = 1u << 0;
+        inline constexpr uint32_t BallGuide     = 1u << 1;
+        inline constexpr uint32_t RollerHousing = 1u << 2;
+        inline constexpr uint32_t IgnoreBall    = 1u << 3;
+        inline constexpr uint32_t Bumper        = 1u << 4;
+        inline constexpr uint32_t IgnoreGround    = 1u << 5;
+        inline constexpr uint32_t IgnoreField     = 1u << 6;
+        inline constexpr uint32_t AnalyticArcRamp = 1u << 7; ///< Internal engine bitflag: Jolt boxes bypassed for GamePieces in favor of exact curved ArcRamp solver.
+    }
+
+    inline constexpr uint32_t ColliderRoleToFlag(ColliderRole role)
+    {
+        switch (role)
+        {
+        case ColliderRole::Structure:     return ColliderRoleFlags::Structure;
+        case ColliderRole::BallGuide:     return ColliderRoleFlags::BallGuide;
+        case ColliderRole::RollerHousing: return ColliderRoleFlags::RollerHousing;
+        case ColliderRole::IgnoreBall:    return ColliderRoleFlags::IgnoreBall;
+        case ColliderRole::Bumper:        return ColliderRoleFlags::Bumper;
+        default:                          return ColliderRoleFlags::Structure;
+        }
+    }
+
+    inline uint32_t StringToColliderRoleFlag(std::string_view str)
+    {
+        if (str == "structure")      return ColliderRoleFlags::Structure;
+        if (str == "ball_guide")     return ColliderRoleFlags::BallGuide;
+        if (str == "roller_housing") return ColliderRoleFlags::RollerHousing;
+        if (str == "ignore_ball")    return ColliderRoleFlags::IgnoreBall;
+        if (str == "bumper")         return ColliderRoleFlags::Bumper;
+        if (str == "ignore_ground" || str == "ignoreGround") return ColliderRoleFlags::IgnoreGround;
+        if (str == "ignore_field" || str == "ignoreField")   return ColliderRoleFlags::IgnoreField;
+        return ColliderRoleFlags::None;
+    }
+
+    /// Resolves effective bitmask from explicit roleFlags or legacy (role, ignoreGround, ignoreField) fields.
+    inline uint32_t ResolveColliderRoleFlags(uint32_t roleFlags, ColliderRole fallbackRole, bool ignoreGround, bool ignoreField = false)
+    {
+        uint32_t flags = (roleFlags != ColliderRoleFlags::None) ? roleFlags : ColliderRoleToFlag(fallbackRole);
+        if (ignoreGround)
+        {
+            flags |= ColliderRoleFlags::IgnoreGround;
+        }
+        if (ignoreField)
+        {
+            flags |= ColliderRoleFlags::IgnoreField;
+        }
+        return flags;
+    }
+
+    inline uint64_t PackSubShapeUserData(uint32_t roleFlags)
+    {
+        return static_cast<uint64_t>(roleFlags);
+    }
+
+    inline uint64_t PackSubShapeUserData(ColliderRole role, bool ignoreGround, bool ignoreField = false)
+    {
+        return PackSubShapeUserData(ResolveColliderRoleFlags(ColliderRoleFlags::None, role, ignoreGround, ignoreField));
+    }
+
+    inline uint32_t UnpackSubShapeRoleFlags(uint64_t userData)
+    {
+        return static_cast<uint32_t>(userData & 0xFFFFFFFFULL);
+    }
+
+    inline bool UnpackSubShapeIgnoreGround(uint64_t userData)
+    {
+        return (UnpackSubShapeRoleFlags(userData) & ColliderRoleFlags::IgnoreGround) != 0u;
+    }
+
+    inline bool UnpackSubShapeIgnoreField(uint64_t userData)
+    {
+        return (UnpackSubShapeRoleFlags(userData) & ColliderRoleFlags::IgnoreField) != 0u;
+    }
+
     /**
      * @struct ColliderPrimitive
      * @brief Individual collision sub-shape descriptor used in compound collision structures.
@@ -78,6 +156,9 @@ namespace FRCBananaSim::Physics::Components
         glm::vec3 localOffset{ 0.0f, 0.0f, 0.0f };             ///< Translation relative to entity TransformComponent.
         glm::quat localRotation{ 1.0f, 0.0f, 0.0f, 0.0f };     ///< Orientation relative to entity TransformComponent.
         ColliderRole role{ ColliderRole::Structure };          ///< Semantic collision role.
+        uint32_t roleFlags{ ColliderRoleFlags::None };         ///< Optional combinable role/collision bitmask; derived from role+ignore flags when None.
+        bool ignoreGround{ false };                            ///< When true, ignore static Ground floor contacts.
+        bool ignoreField{ false };                             ///< When true, ignore static NonMoving field wall/obstacle contacts.
         std::string materialName;                              ///< Material identifier (falls back to link material if empty).
 
         // Arc ramp parameters (used when shape == ArcRamp)
@@ -87,6 +168,13 @@ namespace FRCBananaSim::Physics::Components
         float arcWidth{ 0.0f };
         float arcThickness{ 0.00635f };
         glm::vec3 arcAxis{ 0.0f, 1.0f, 0.0f };
+        float arcFriction{ -1.0f };       ///< Optional resolved material friction for analytic solver (<0 inherits RigidBody).
+        float arcRestitution{ -1.0f };    ///< Optional resolved material restitution for analytic solver (<0 inherits RigidBody).
+
+        uint32_t GetEffectiveRoleFlags() const
+        {
+            return ResolveColliderRoleFlags(roleFlags, role, ignoreGround, ignoreField);
+        }
     };
 
     /**
@@ -103,6 +191,10 @@ namespace FRCBananaSim::Physics::Components
         glm::vec3 localOffset{ 0.0f, 0.0f, 0.0f };             ///< Translation relative to entity TransformComponent.
         glm::quat localRotation{ 1.0f, 0.0f, 0.0f, 0.0f };     ///< Orientation relative to entity TransformComponent.
         ColliderRole role{ ColliderRole::Structure };          ///< Semantic collision role.
+        uint32_t roleFlags{ ColliderRoleFlags::None };         ///< Optional combinable role/collision bitmask; derived from role+ignore flags when None.
+        bool ignoreGround{ false };                            ///< When true, ignore static Ground floor contacts.
+        bool ignoreField{ false };                             ///< When true, ignore static NonMoving field wall/obstacle contacts.
+        bool isGround{ false };                                ///< Marks static floor/ground bodies so Jolt routes them to ObjectLayers::Ground.
         std::string materialName;                              ///< Material identifier (falls back to link material if empty).
 
         // Arc ramp parameters (used when shape == ArcRamp)
@@ -112,8 +204,15 @@ namespace FRCBananaSim::Physics::Components
         float arcWidth{ 0.0f };
         float arcThickness{ 0.00635f };
         glm::vec3 arcAxis{ 0.0f, 1.0f, 0.0f };
+        float arcFriction{ -1.0f };       ///< Optional resolved material friction for analytic solver (<0 inherits RigidBody).
+        float arcRestitution{ -1.0f };    ///< Optional resolved material restitution for analytic solver (<0 inherits RigidBody).
 
         std::vector<ColliderPrimitive> subColliders;           ///< Additional sub-colliders forming a compound collision shape.
+
+        uint32_t GetEffectiveRoleFlags() const
+        {
+            return ResolveColliderRoleFlags(roleFlags, role, ignoreGround, ignoreField);
+        }
 
         /**
          * @brief Queries whether this collider contains multiple compound primitives.

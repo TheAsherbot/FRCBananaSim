@@ -5,7 +5,18 @@
 
 #include "SimDeviceLockstepTest.h"
 #include "Bridge/SimDeviceDispatcher.h"
+#include "Bridge/HALSimWebSocketServer.h"
 #include "Bridge/LockstepCoordinator.h"
+#include "Core/ECS/Core/Scene.h"
+#include "Core/ECS/Components/TransformComponent.h"
+#include "Physics/JoltContext.h"
+#include "Physics/Components/RigidBodyComponent.h"
+#include "Physics/Components/ColliderComponent.h"
+#include "Robot/RobotAssembler.h"
+#include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
+#include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include <filesystem>
 #include "Control/OnControllerPIDModel.h"
 #include "Control/SimControlBoundary.h"
 
@@ -131,11 +142,22 @@ namespace FRCBananaSim::Tests
             dispatcher.DispatchIncomingFrame(leaderIn, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
-            // 2. Commanded input to Follower: 6.0 V (with inverted = true, adds -6.0 V)
+            // 2. Commanded input to Follower: 6.0 V (with inverted = true, contributes -6.0 V -> average = 0.0 V)
             std::string followerIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[11]\",\"data\":{\">motorVoltage\":6.0}}";
             dispatcher.DispatchIncomingFrame(followerIn, inputs);
-            // 6.0 + (-1.0 * 6.0) = 0.0 V
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
+
+            // 2b. Repeated frames from the same follower CAN ID must NOT accumulate unboundedly
+            for (int r = 0; r < 10; ++r)
+            {
+                dispatcher.DispatchIncomingFrame(followerIn, inputs);
+            }
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
+
+            // 2c. Opposed follower matching real IntakePivot (leader +6V, inverted follower -6V -> average +6V)
+            std::string opposedFollowerIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[11]\",\"data\":{\">motorVoltage\":-6.0}}";
+            dispatcher.DispatchIncomingFrame(opposedFollowerIn, inputs);
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
             // 3. Telemetry Mirroring: slot 8 has position = 15.0 rot, velocity = 30.0 RPS
             Control::SimOutputs outputs;
@@ -284,6 +306,224 @@ namespace FRCBananaSim::Tests
             double finalPos = run1x.back();
             TEST_EXPECT_NEAR(ctx, finalPos, 10.0, 0.02);
         }
+
+        void TestPhoenix6Comp2Routing(TestContext& ctx)
+        {
+            std::cout << "[TEST] SimDeviceLockstepTest SD5: Phoenix 6 Comp 2 CANMotor / CANEncoder / CANGyro Routing\n";
+
+            auto dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
+            dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false);  // FL Steer (even CAN ID)
+            dispatcher->RegisterMotor(1, 4, "talonfx", "canivore", false);  // FL Drive (odd CAN ID)
+            dispatcher->RegisterMotor(4, 2, "talonfx", "canivore", false);  // BL Steer (TorqueCurrentFOC)
+            dispatcher->RegisterMotor(15, 8, "talonfx", "canivore", true);  // Flywheel (inverted)
+            dispatcher->RegisterCANcoder(22, 0, "canivore");                // FL CANcoder
+            dispatcher->RegisterIMU(24, "pigeon2", "canivore");
+
+            Bridge::HALSimWebSocketServer server;
+            server.SetDispatcher(dispatcher);
+
+            // 1. Leading-space Phoenix 6 CANMotor frame for CAN 0 must route to Steer slot 0 (not legacy Drive slot 4)
+            //    Test '<', '>', and '<torqueCurrent' (both telemetry safety and TorqueCurrentFOC-only).
+            std::string steerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[0]\",\"data\":{\"<motorVoltage\":7.25}}";
+            TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(steerIn));
+
+            // Subsequent telemetry <torqueCurrent on voltage-driven CAN 0 must NOT clobber 7.25V
+            std::string steerTelemIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[0]\",\"data\":{\"<torqueCurrent\":15.0}}";
+            server.DispatchIncomingJson(steerTelemIn);
+
+            std::string driveIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\"<dutyCycle\":0.8333333}}";
+            TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(driveIn));
+
+            // TorqueCurrentFOC-only motor (CAN 4) receiving 0.0 percentOutput alongside -40.2 torqueCurrent in same frame
+            std::string blSteerTorqueIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<percentOutput\":0.0,\"<torqueCurrent\":-40.2}}";
+            TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(blSteerTorqueIn));
+
+            // ParseDeviceString must also accept "CANMotor: Talon FX (v6)[15]" prefix form
+            Bridge::DeviceType parsedDevType = Bridge::DeviceType::Unknown;
+            uint32_t parsedCanId = 0;
+            std::string parsedBus;
+            TEST_EXPECT_TRUE(ctx, Bridge::SimDeviceDispatcher::ParseDeviceString("CANMotor: Talon FX (v6)[15]", parsedDevType, parsedCanId, parsedBus));
+            TEST_EXPECT_EQ(ctx, static_cast<int>(parsedDevType), static_cast<int>(Bridge::DeviceType::TalonFX));
+            TEST_EXPECT_EQ(ctx, parsedCanId, 15u);
+
+            // Batched array mixing CANMotor + PWM
+            std::string batchedIn = "[{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[15]\",\"data\":{\">motorVoltage\":8.0}},{\"type\":\"PWM\",\"device\":\"9\",\"data\":{\">position\":0.75}}]";
+            TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(batchedIn));
+
+            Control::SimInputs inputs;
+            TEST_EXPECT_TRUE(ctx, server.UpdateInputs(inputs));
+            TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[0].mode), static_cast<int>(Control::MotorControlMode::Voltage));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, 7.25, 1e-4);
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, 10.0, 1e-3);
+            TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[2].mode), static_cast<int>(Control::MotorControlMode::TorqueCurrent));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[2].demand, -40.2, 1e-3);
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, -8.0, 1e-4);
+            TEST_EXPECT_NEAR(ctx, inputs.pwmCommands[9].position, 0.75, 1e-4);
+
+            // 2. Outgoing Phoenix 6 frames (must include '>' input keys for halsim_ws_client)
+            Control::SimOutputs outputs;
+            outputs.batteryTerminalVoltage = 12.4;
+            outputs.rotorPositionsRot[8] = 12.0;
+            outputs.rotorVelocitiesRps[8] = 80.0;
+            outputs.cancoderPositionsRot[0] = 0.25;
+            outputs.gyroYaw = std::numbers::pi * 0.5;
+
+            auto frames = dispatcher->DispatchPhoenix6OutgoingFrames(outputs);
+            bool foundMotorSupply = false;
+            bool foundFlywheel = false;
+            bool foundCanCoder = false;
+            bool foundPigeon = false;
+
+            for (const auto& f : frames)
+            {
+                auto j = nlohmann::json::parse(f);
+                if (j["type"] == "CANMotor" && j["device"] == " Talon FX (v6)[15]")
+                {
+                    foundMotorSupply = true;
+                    TEST_EXPECT_NEAR(ctx, j["data"][">supplyVoltage"].get<double>(), 12.4, 1e-3);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">busVoltage"].get<double>(), 12.4, 1e-3);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">rawRotorPosition"].get<double>(), -12.0, 1e-3);
+                }
+                else if (j["device"] == "Talon FX (v6)[15]/Rotor Sensor")
+                {
+                    foundFlywheel = true;
+                    TEST_EXPECT_NEAR(ctx, j["data"][">rawPositionInput"].get<double>(), -12.0, 1e-3);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">position"].get<double>(), -12.0, 1e-3);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">rawPosition"].get<double>(), -12.0, 1e-3);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), -80.0, 1e-3);
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains("<position"));
+                }
+                else if (j["device"] == "CANcoder (v6)[22]")
+                {
+                    foundCanCoder = true;
+                    TEST_EXPECT_NEAR(ctx, j["data"][">rawPositionInput"].get<double>(), 0.25, 1e-3);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">position"].get<double>(), 0.25, 1e-3);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">rawPosition"].get<double>(), 0.25, 1e-3);
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains("<position"));
+                }
+                else if (j["device"] == "Pigeon 2 (v6)[24]")
+                {
+                    foundPigeon = true;
+                    TEST_EXPECT_NEAR(ctx, j["data"][">rawYawInput"].get<double>(), 90.0, 1e-2);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">yaw"].get<double>(), 90.0, 1e-2);
+                    TEST_EXPECT_NEAR(ctx, j["data"][">rawYaw"].get<double>(), 90.0, 1e-2);
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains("<yaw"));
+                }
+            }
+
+            TEST_EXPECT_TRUE(ctx, foundMotorSupply);
+            TEST_EXPECT_TRUE(ctx, foundFlywheel);
+            TEST_EXPECT_TRUE(ctx, foundCanCoder);
+            TEST_EXPECT_TRUE(ctx, foundPigeon);
+        }
+
+        void TestComp2SwervePhysicsDrive(TestContext& ctx)
+        {
+            std::cout << "[TEST] SimDeviceLockstepTest SD6: Robot Comp 2 Swerve Physics Drive Check\n";
+
+            std::string manifestPath = "FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
+            std::string sidecarPath = "FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
+            std::string materialsPath = "FRCBananaSim/Resources/Config/materials.json";
+            if (!std::filesystem::exists(manifestPath))
+            {
+                manifestPath = "../FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
+                sidecarPath = "../FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
+                materialsPath = "../FRCBananaSim/Resources/Config/materials.json";
+            }
+
+            Physics::JoltContext jolt;
+            TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+
+            Core::ECS::Core::Scene scene;
+            scene.SetFixedDeltaTime(0.005);
+
+            auto ground = scene.CreateEntity();
+            {
+                Core::ECS::Components::TransformComponent t;
+                t.position = glm::vec3(0.0f, -0.05f, 0.0f);
+                t.scale = glm::vec3(28.0f, 0.10f, 18.0f);
+                scene.AddComponent(ground, t);
+                Physics::Components::RigidBodyComponent rb;
+                rb.motionType = Physics::Components::BodyMotionType::Static;
+                rb.friction = 0.85f;
+                scene.AddComponent(ground, rb);
+                Physics::Components::ColliderComponent col;
+                col.shape = Physics::Components::ColliderShape::Box;
+                col.boxHalfExtents = glm::vec3(14.0f, 0.05f, 9.0f);
+                col.isGround = true;
+                scene.AddComponent(ground, col);
+            }
+
+            Robot::RobotAssembler assembler(scene, &jolt);
+            auto robot = assembler.AssembleFromFiles(manifestPath, sidecarPath, materialsPath, glm::vec3(0.0f, 0.002f, 0.0f));
+            TEST_EXPECT_TRUE(ctx, robot.isSuccess);
+            TEST_EXPECT_TRUE(ctx, robot.swerveSystem != nullptr);
+
+            Control::SimInputs inputs;
+            inputs.robotEnabled = true;
+            for (int i = 0; i < 4; ++i)
+            {
+                inputs.motorCommands[i].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[i].demand = 0.0;
+                inputs.motorCommands[4 + i].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[4 + i].demand = 8.0;
+            }
+
+            for (int step = 0; step < 100; ++step)
+            {
+                Robot::RobotAssembler::ApplyInputs(robot, inputs, scene);
+                Robot::RobotAssembler::StepPipeline(robot, 0.005);
+            }
+
+            auto* ct = scene.GetComponent<Core::ECS::Components::TransformComponent>(robot.chassisEntity);
+            auto* model = robot.swerveSystem ? robot.swerveSystem->GetModel() : nullptr;
+            if (ct && model)
+            {
+                std::cout << "  [SD6] After 0.5s @ 8V: chassisPos=(" << ct->position.x << ", " << ct->position.y << ", " << ct->position.z
+                          << "), FL_N=" << model->GetModule(0).GetState().contactState.normalForce
+                          << ", FL_wheelVel=" << model->GetModule(0).GetState().wheelVelocity << "\n";
+                TEST_EXPECT_TRUE(ctx, model->GetModule(0).GetState().contactState.normalForce > 10.0);
+                TEST_EXPECT_TRUE(ctx, std::abs(ct->position.z) > 0.05f);
+            }
+
+            // SD7 check: TorqueCurrentFOC commands on swerve steer & mechanism slots convert Amps -> Voltage cleanly
+            Control::SimInputs torqueInputs;
+            torqueInputs.robotEnabled = true;
+            for (int i = 0; i < 4; ++i)
+            {
+                torqueInputs.motorCommands[i].mode = Control::MotorControlMode::TorqueCurrent;
+                torqueInputs.motorCommands[i].demand = -40.0;
+                torqueInputs.motorCommands[4 + i].mode = Control::MotorControlMode::TorqueCurrent;
+                torqueInputs.motorCommands[4 + i].demand = 0.0;
+            }
+            // Slot 8 = Turret (ArmComponent), Slot 11 = Flywheel (FlywheelComponent)
+            torqueInputs.motorCommands[8].mode = Control::MotorControlMode::TorqueCurrent;
+            torqueInputs.motorCommands[8].demand = 25.0;
+            torqueInputs.motorCommands[11].mode = Control::MotorControlMode::DutyCycle;
+            torqueInputs.motorCommands[11].demand = 0.5;
+
+            Robot::RobotAssembler::ApplyInputs(robot, torqueInputs, scene);
+            Robot::RobotAssembler::StepPipeline(robot, 0.005);
+
+            if (auto itTurret = robot.mechanismEntities.find("Turret"); itTurret != robot.mechanismEntities.end())
+            {
+                if (auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(itTurret->second))
+                {
+                    // 25 A * R_KrakenX44 (~0.043 Ohm) ~= 1.1 V (must NOT be raw 25.0 V!)
+                    TEST_EXPECT_TRUE(ctx, arm->commandedVoltage > 0.2 && arm->commandedVoltage < 5.0);
+                }
+            }
+            if (auto itFw = robot.mechanismEntities.find("Flywheel"); itFw != robot.mechanismEntities.end())
+            {
+                if (auto* fw = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(itFw->second))
+                {
+                    // DutyCycle 0.5 * ~12.5 V ~= 6.25 V (must NOT be raw 0.5 V!)
+                    TEST_EXPECT_TRUE(ctx, fw->commandedVoltage > 5.0 && fw->commandedVoltage < 7.0);
+                }
+            }
+
+            Robot::RobotAssembler::TeardownRobot(robot);
+        }
     }
 
     void RunSimDeviceLockstepTest(TestContext& ctx)
@@ -296,6 +536,8 @@ namespace FRCBananaSim::Tests
         TestFollowerPropagation(ctx);
         TestLockstepBarrierCoordinator(ctx);
         TestLockstepPIDDeterminism1xVs10x(ctx);
+        TestPhoenix6Comp2Routing(ctx);
+        TestComp2SwervePhysicsDrive(ctx);
 
         std::cout << "========================================\n\n";
     }

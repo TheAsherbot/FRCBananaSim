@@ -521,5 +521,141 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, compOut->compositeCenterOfMassEngine.z, 0.10, 1e-3);
             TEST_EXPECT_NEAR(ctx, compOut->compositeCenterOfMassNWU.x, 0.10, 1e-3); // NWU +X is Forward!
         }
+
+        // -------------------------------------------------------------
+        // 5. Chained Low-Inertia & Multi-Turn Power Coupling Stability (TA5)
+        // -------------------------------------------------------------
+        {
+            JoltContext context;
+            TEST_EXPECT_TRUE(ctx, context.Initialize());
+
+            Scene scene;
+            constexpr double dt = PhysicsConfig::fixedDeltaTime;
+            scene.SetFixedDeltaTime(dt);
+
+            PhysicsSystem physicsSystem(scene, context);
+            JointSystem jointSystem(scene, context);
+            MechanismSystem mechanismSystem(scene, &context);
+
+            // Carrier flap on [0, 1] rad hinge
+            Entity carrier = scene.CreateEntity();
+            {
+                TransformComponent tf;
+                tf.position = glm::vec3(0.0f, 0.30f, 0.0f);
+                scene.AddComponent(carrier, tf);
+
+                RigidBodyComponent rb;
+                rb.motionType = BodyMotionType::Dynamic;
+                rb.mass = 0.8f;
+                rb.isSensor = true;
+                rb.hasCustomInertia = true;
+                rb.inertiaTensor = glm::mat3(
+                    0.04f, 0.0f, 0.0f,
+                    0.0f, 0.03f, 0.0f,
+                    0.0f, 0.0f, 0.015f);
+                scene.AddComponent(carrier, rb);
+            }
+
+            Entity carrierJoint = scene.CreateEntity();
+            {
+                JointComponent jc;
+                jc.type = JointType::Hinge;
+                jc.parentEntity = invalidEntity;
+                jc.childEntity = carrier;
+                jc.SetWorldSpace(glm::vec3(0.0f, 0.30f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+                jc.hasLimits = true;
+                jc.minLimit = 0.0f;
+                jc.maxLimit = 1.0f;
+                scene.AddComponent(carrierJoint, jc);
+            }
+
+            // Three chained thin hex shafts (true spin inertia = 1.2e-5 kg*m^2)
+            Entity shaftJoints[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                Entity shaft = scene.CreateEntity();
+                TransformComponent stf;
+                stf.position = glm::vec3(0.0f, 0.30f, 0.05f * (k + 1));
+                scene.AddComponent(shaft, stf);
+
+                RigidBodyComponent srb;
+                srb.motionType = BodyMotionType::Dynamic;
+                srb.mass = 0.45f;
+                srb.isSensor = true;
+                srb.hasCustomInertia = true;
+                srb.inertiaTensor = glm::mat3(
+                    1.2e-5f, 0.0f, 0.0f,
+                    0.0f, 0.01f, 0.0f,
+                    0.0f, 0.0f, 0.01f);
+                scene.AddComponent(shaft, srb);
+
+                shaftJoints[k] = scene.CreateEntity();
+                JointComponent sjc;
+                sjc.type = JointType::Hinge;
+                sjc.parentEntity = carrier;
+                sjc.childEntity = shaft;
+                sjc.SetWorldSpace(stf.position, glm::vec3(1.0f, 0.0f, 0.0f));
+                sjc.hasLimits = false;
+                scene.AddComponent(shaftJoints[k], sjc);
+            }
+
+            for (int k = 0; k < 2; ++k)
+            {
+                Entity ce = scene.CreateEntity();
+                CouplingComponent coup;
+                coup.name = "Chain_" + std::to_string(k);
+                coup.masterJoint = shaftJoints[k];
+                coup.slaveJoint = shaftJoints[k + 1];
+                coup.ratio = 1.0;
+                coup.efficiency = 0.95;
+                scene.AddComponent(ce, coup);
+            }
+
+            // Initialize Jolt bodies and constraints
+            physicsSystem.FixedUpdate(0.0);
+            jointSystem.FixedUpdate(0.0);
+            jointSystem.ReadbackTelemetry();
+
+            // Phase A: Idle coupled chain must not self-excite or shake carrier
+            for (int i = 0; i < 200; ++i)
+            {
+                mechanismSystem.FixedUpdate(dt);
+                jointSystem.FixedUpdate(dt);
+                physicsSystem.FixedUpdate(dt);
+                jointSystem.ReadbackTelemetry();
+            }
+
+            auto* carrierJc = scene.GetComponent<JointComponent>(carrierJoint);
+            TEST_EXPECT_TRUE(ctx, carrierJc != nullptr);
+            TEST_EXPECT_TRUE(ctx, carrierJc->currentDeflection < 0.002f);
+            TEST_EXPECT_TRUE(ctx, std::abs(carrierJc->currentVelocity) < 0.25f);
+            for (int k = 0; k < 3; ++k)
+            {
+                auto* sj = scene.GetComponent<JointComponent>(shaftJoints[k]);
+                TEST_EXPECT_TRUE(ctx, sj != nullptr);
+                TEST_EXPECT_TRUE(ctx, std::abs(sj->appliedTorque) < 0.05f);
+            }
+
+            // Phase B: Drive master shaft past +/- pi (12 rad/s for 1.0s = ~12 rad)
+            auto* j0 = scene.GetComponent<JointComponent>(shaftJoints[0]);
+            j0->motorMode = JointMotorMode::Velocity;
+            j0->targetVelocity = 12.0f;
+            j0->maxMotorTorque = 20.0f;
+
+            for (int i = 0; i < 200; ++i)
+            {
+                mechanismSystem.FixedUpdate(dt);
+                jointSystem.FixedUpdate(dt);
+                physicsSystem.FixedUpdate(dt);
+                jointSystem.ReadbackTelemetry();
+            }
+
+            auto* j1 = scene.GetComponent<JointComponent>(shaftJoints[1]);
+            auto* j2 = scene.GetComponent<JointComponent>(shaftJoints[2]);
+            TEST_EXPECT_TRUE(ctx, j0->unwrappedAngle > 9.0f);
+            TEST_EXPECT_NEAR(ctx, j1->unwrappedAngle, j0->unwrappedAngle, 0.25);
+            TEST_EXPECT_NEAR(ctx, j2->unwrappedAngle, j0->unwrappedAngle, 0.35);
+            TEST_EXPECT_TRUE(ctx, carrierJc->currentDeflection < 0.005f);
+        }
     }
 }

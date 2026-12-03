@@ -6,6 +6,7 @@
 #include "RobotAssemblerTest.h"
 #include "TestFramework.h"
 #include "Robot/RobotAssembler.h"
+#include "Robot/LinkFrame.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
@@ -1215,6 +1216,20 @@ namespace FRCBananaSim::Tests
             std::cout << "  -> Comp 2 Assembly Stats:\n";
             std::cout << "     Links: " << robot.linkEntities.size() << "\n";
             std::cout << "     Joints: " << robot.jointEntities.size() << "\n";
+
+            // Verify sidecar mechanism parentLink re-parents Hood joint onto gear
+            auto hoodJIt = robot.jointEntities.find("hardware_1_HoodPivotJoint");
+            TEST_EXPECT_TRUE(ctx, hoodJIt != robot.jointEntities.end());
+            if (hoodJIt != robot.jointEntities.end())
+            {
+                auto* hoodJc = scene.GetComponent<Physics::Components::JointComponent>(hoodJIt->second);
+                TEST_EXPECT_TRUE(ctx, hoodJc != nullptr);
+                if (hoodJc)
+                {
+                    TEST_EXPECT_EQ(ctx, hoodJc->parentEntity, robot.linkEntities["gear"]);
+                    TEST_EXPECT_EQ(ctx, hoodJc->childEntity, robot.linkEntities["moving_hood"]);
+                }
+            }
             std::cout << "     Mechanisms: " << robot.mechanismEntities.size() << "\n";
             std::cout << "     Sensors: " << robot.sensorEntities.size() << "\n";
         }
@@ -1316,6 +1331,143 @@ namespace FRCBananaSim::Tests
             // Minimum Z reached by the ball center must be >= front bumper face (~0.44m + 0.0762m ball radius = ~0.516m)
             TEST_EXPECT_TRUE(ctx, minZ >= 0.45f);
             std::cout << "     Ball min Z reached before bounce: " << minZ << " m (Front bumper barrier hold: SUCCESS)\n";
+        }
+
+        // =============================================================
+        // 15. Mechanism parentLink Re-Parenting of Articulated CAD Joint (RA15)
+        // =============================================================
+        {
+            std::cout << "  -> RA15: Mechanism parentLink Attaches Hood Joint to Rotating Turret\n";
+
+            RobotManifest m;
+            m.robotName = "TurretHoodTest";
+
+            LinkDefinition baseLink;
+            baseLink.name = "base_link";
+            baseLink.isRoot = true;
+            baseLink.massKg = 15.0;
+            baseLink.inertiaTensor.ixx = 2.0;
+            baseLink.inertiaTensor.iyy = 2.0;
+            baseLink.inertiaTensor.izz = 2.0;
+            ColliderDefinition baseBox;
+            baseBox.name = "base_box";
+            baseBox.type = "box";
+            baseBox.dimensionsM = glm::dvec3(0.6, 0.6, 0.1);
+            baseLink.colliders.push_back(baseBox);
+
+            LinkDefinition gearLink;
+            gearLink.name = "gear";
+            gearLink.massKg = 2.0;
+            gearLink.inertiaTensor.ixx = 0.2;
+            gearLink.inertiaTensor.iyy = 0.2;
+            gearLink.inertiaTensor.izz = 0.2;
+            ColliderDefinition gearBox;
+            gearBox.name = "gear_box";
+            gearBox.type = "box";
+            gearBox.dimensionsM = glm::dvec3(0.2, 0.2, 0.05);
+            gearLink.colliders.push_back(gearBox);
+
+            LinkDefinition hoodLink;
+            hoodLink.name = "moving_hood";
+            hoodLink.massKg = 0.5;
+            hoodLink.inertiaTensor.ixx = 0.05;
+            hoodLink.inertiaTensor.iyy = 0.05;
+            hoodLink.inertiaTensor.izz = 0.05;
+            ColliderDefinition hoodBox;
+            hoodBox.name = "hood_box";
+            hoodBox.type = "box";
+            hoodBox.dimensionsM = glm::dvec3(0.1, 0.1, 0.05);
+            hoodLink.colliders.push_back(hoodBox);
+
+            // Both CAD joints exported under base_link
+            JointDefinition turretJoint;
+            turretJoint.name = "turret_yaw";
+            turretJoint.type = "revolute";
+            turretJoint.parentLink = "base_link";
+            turretJoint.childLink = "gear";
+            turretJoint.originM = glm::dvec3(-0.20, 0.0, 0.35);
+            turretJoint.axis = glm::dvec3(0.0, 0.0, 1.0); // NWU +Z Up
+            turretJoint.limits.hasLimits = true;
+            turretJoint.limits.lower = 1.5707963; // +90 deg
+            turretJoint.limits.upper = 1.5707963;
+
+            JointDefinition hoodJoint;
+            hoodJoint.name = "hood_pitch";
+            hoodJoint.type = "revolute";
+            hoodJoint.parentLink = "base_link";
+            hoodJoint.childLink = "moving_hood";
+            hoodJoint.originM = glm::dvec3(-0.10, -0.05, 0.42); // offset from turret pivot!
+            hoodJoint.axis = glm::dvec3(0.0, 1.0, 0.0); // NWU +Y Left
+            hoodJoint.limits.hasLimits = true;
+            hoodJoint.limits.lower = 0.0;
+            hoodJoint.limits.upper = 0.5;
+
+            m.links = { baseLink, gearLink, hoodLink };
+            m.joints = { turretJoint, hoodJoint };
+
+            RobotSidecar s;
+            MechanismConfig turretMech;
+            turretMech.name = "Turret";
+            turretMech.role = "turret";
+            turretMech.parentLink = "base_link";
+            turretMech.targetJoint = "turret_yaw";
+
+            MechanismConfig hoodMech;
+            hoodMech.name = "Hood";
+            hoodMech.role = "arm";
+            hoodMech.parentLink = "gear"; // Re-parented to turret in sidecar!
+            hoodMech.targetJoint = "hood_pitch";
+
+            s.mechanisms = { turretMech, hoodMech };
+
+            MaterialLibrary matLib;
+            Physics::JoltContext jolt;
+            TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+
+            Scene scene;
+            RobotAssembler assembler(scene, &jolt);
+            auto robot = assembler.Assemble(m, s, matLib, glm::vec3(0.0f, 0.5f, 0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            TEST_EXPECT_TRUE(ctx, robot.isSuccess);
+
+            auto hoodJointIt = robot.jointEntities.find("hood_pitch");
+            TEST_EXPECT_TRUE(ctx, hoodJointIt != robot.jointEntities.end());
+            auto* hoodJc = scene.GetComponent<Physics::Components::JointComponent>(hoodJointIt->second);
+            TEST_EXPECT_TRUE(ctx, hoodJc != nullptr);
+            if (hoodJc)
+            {
+                TEST_EXPECT_EQ(ctx, hoodJc->parentEntity, robot.linkEntities["gear"]);
+                TEST_EXPECT_EQ(ctx, hoodJc->childEntity, robot.linkEntities["moving_hood"]);
+            }
+
+            // Pin base_link kinematically and step physics so turret settles to +90 deg
+            robot.physicsSystem->FixedUpdate(0.005);
+            auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.linkEntities["base_link"]);
+            TEST_EXPECT_TRUE(ctx, baseRb && !baseRb->bodyID.IsInvalid());
+            if (baseRb && !baseRb->bodyID.IsInvalid())
+            {
+                jolt.GetBodyInterface().SetMotionType(baseRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::Activate);
+            }
+
+            for (int step = 0; step < 120; ++step)
+            {
+                robot.jointSystem->FixedUpdate(0.005);
+                robot.physicsSystem->FixedUpdate(0.005);
+            }
+
+            const Robot::LinkTransform gearPose = Robot::LinkFrame::GetWorld(scene, robot.linkEntities["gear"], &jolt);
+            const Robot::LinkTransform hoodPose = Robot::LinkFrame::GetWorld(scene, robot.linkEntities["moving_hood"], &jolt);
+
+            // Relative offset between moving_hood and gear at CAD rest pose is hoodJoint.originM - turretJoint.originM
+            const glm::vec3 restRelEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(
+                glm::vec3(hoodJoint.originM - turretJoint.originM));
+            const glm::vec3 expectedHoodPos = gearPose.position + (gearPose.rotation * restRelEngine);
+
+            // Verify turret actually rotated (~90 deg) AND carried moving_hood rigidly with it
+            const glm::vec3 gearForward = gearPose.rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+            TEST_EXPECT_TRUE(ctx, std::abs(gearForward.z) < 0.25f);
+            TEST_EXPECT_NEAR(ctx, hoodPose.position.x, expectedHoodPos.x, 0.015f);
+            TEST_EXPECT_NEAR(ctx, hoodPose.position.y, expectedHoodPos.y, 0.015f);
+            TEST_EXPECT_NEAR(ctx, hoodPose.position.z, expectedHoodPos.z, 0.015f);
         }
     }
 }

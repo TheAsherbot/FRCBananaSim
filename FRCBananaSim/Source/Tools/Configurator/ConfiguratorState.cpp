@@ -485,6 +485,189 @@ namespace FRCBananaSim::Tools::Configurator
         return true;
     }
 
+    namespace
+    {
+        struct LinkPoseNWU
+        {
+            glm::dvec3 pos{ 0.0 };
+            glm::dquat rot{ 1.0, 0.0, 0.0, 0.0 };
+        };
+
+        LinkPoseNWU LookupLinkPoseNWU(
+            const std::unordered_map<std::string, std::pair<glm::dvec3, glm::dquat>>& poses,
+            const std::string& linkName)
+        {
+            auto it = poses.find(linkName);
+            if (it == poses.end())
+            {
+                return {};
+            }
+            return { it->second.first, it->second.second };
+        }
+
+        glm::dvec3 LookupJointOriginNWU(const Robot::Schema::RobotManifest& manifest, const std::string& jointName)
+        {
+            if (jointName.empty())
+            {
+                return glm::dvec3(0.0);
+            }
+            const auto* j = manifest.FindJoint(jointName);
+            return j ? j->originM : glm::dvec3(0.0);
+        }
+
+        void ReanchorOffsetAndAxis(
+            const LinkPoseNWU& fromPose,
+            const LinkPoseNWU& toPose,
+            const glm::dvec3& jointOrigin,
+            glm::dvec3& mountOffsetM,
+            glm::dvec3* localAxis)
+        {
+            // Keep worldPos = linkPos + linkRot * (jointOrigin + mountOffsetM) invariant across link re-parenting.
+            const glm::dvec3 worldPos = fromPose.pos + (fromPose.rot * (jointOrigin + mountOffsetM));
+            const glm::dquat qToInv = glm::conjugate(toPose.rot);
+            mountOffsetM = qToInv * (worldPos - toPose.pos) - jointOrigin;
+
+            if (localAxis && glm::length(*localAxis) > 1e-4)
+            {
+                const glm::dvec3 worldAxis = fromPose.rot * (*localAxis);
+                *localAxis = glm::normalize(qToInv * worldAxis);
+            }
+        }
+    }
+
+    bool ConfiguratorState::SetMechanismParentLinkPreserveWorld(Robot::Schema::MechanismConfig& mech, const std::string& newParentLink)
+    {
+        if (newParentLink.empty())
+        {
+            return false;
+        }
+
+        const std::string defaultRoot = !manifest.links.empty() ? manifest.links[0].name : std::string();
+        const std::string oldParent = mech.parentLink.empty() ? defaultRoot : mech.parentLink;
+        if (oldParent == newParentLink)
+        {
+            if (mech.parentLink != newParentLink)
+            {
+                mech.parentLink = newParentLink;
+                sidecarVersion++;
+                return true;
+            }
+            return false;
+        }
+
+        if (mech.role == "flywheel" || mech.role == "intake")
+        {
+            const auto poses = ComputeLinkPosesNWU();
+            const LinkPoseNWU fromPose = LookupLinkPoseNWU(poses, oldParent);
+            const LinkPoseNWU toPose = LookupLinkPoseNWU(poses, newParentLink);
+            const glm::dvec3 jointOrigin = LookupJointOriginNWU(manifest, mech.targetJoint);
+
+            ReanchorOffsetAndAxis(fromPose, toPose, jointOrigin, mech.mountOffsetM, &mech.spinAxis);
+
+            // Explicit rollers with no link or targetJoint inherit driverMech->parentLink in CADViewportPanel and RobotAssembler.
+            for (auto& r : sidecar.rollers)
+            {
+                if (r.mechanism == mech.name && r.link.empty() && r.targetJoint.empty())
+                {
+                    ReanchorOffsetAndAxis(fromPose, toPose, glm::dvec3(0.0), r.mountOffsetM, &r.axisLocal);
+                }
+            }
+        }
+
+        mech.parentLink = newParentLink;
+        sidecarVersion++;
+        return true;
+    }
+
+    bool ConfiguratorState::SetRollerParentLinkPreserveWorld(Robot::Schema::RollerConfig& roller, const std::string& newParentLink)
+    {
+        if (newParentLink.empty())
+        {
+            return false;
+        }
+
+        std::string oldParent = roller.link;
+        if (oldParent.empty() && !roller.targetJoint.empty())
+        {
+            const auto* j = manifest.FindJoint(roller.targetJoint);
+            if (j) oldParent = j->parentLink;
+        }
+        if (oldParent.empty())
+        {
+            const auto* driverMech = sidecar.FindMechanism(roller.mechanism);
+            if (driverMech) oldParent = driverMech->parentLink;
+        }
+        if (oldParent.empty() && !manifest.links.empty())
+        {
+            oldParent = manifest.links[0].name;
+        }
+
+        if (oldParent == newParentLink)
+        {
+            if (roller.link != newParentLink)
+            {
+                roller.link = newParentLink;
+                sidecarVersion++;
+                return true;
+            }
+            return false;
+        }
+
+        const auto poses = ComputeLinkPosesNWU();
+        const LinkPoseNWU fromPose = LookupLinkPoseNWU(poses, oldParent);
+        const LinkPoseNWU toPose = LookupLinkPoseNWU(poses, newParentLink);
+        const glm::dvec3 jointOrigin = LookupJointOriginNWU(manifest, roller.targetJoint);
+
+        ReanchorOffsetAndAxis(fromPose, toPose, jointOrigin, roller.mountOffsetM, &roller.axisLocal);
+        roller.link = newParentLink;
+        sidecarVersion++;
+        return true;
+    }
+
+    bool ConfiguratorState::SetSensorParentLinkPreserveWorld(Robot::Schema::SensorConfig& sensor, const std::string& newParentLink)
+    {
+        if (newParentLink.empty())
+        {
+            return false;
+        }
+
+        const std::string defaultRoot = !manifest.links.empty() ? manifest.links[0].name : std::string();
+        const std::string oldParent = sensor.parentLink.empty() ? defaultRoot : sensor.parentLink;
+        if (oldParent == newParentLink)
+        {
+            if (sensor.parentLink != newParentLink)
+            {
+                sensor.parentLink = newParentLink;
+                sidecarVersion++;
+                return true;
+            }
+            return false;
+        }
+
+        const auto poses = ComputeLinkPosesNWU();
+        const LinkPoseNWU fromPose = LookupLinkPoseNWU(poses, oldParent);
+        const LinkPoseNWU toPose = LookupLinkPoseNWU(poses, newParentLink);
+        const glm::dquat qToInv = glm::conjugate(toPose.rot);
+
+        const glm::dvec3 worldMountPos = fromPose.pos + (fromPose.rot * sensor.mountOffsetM);
+        sensor.mountOffsetM = qToInv * (worldMountPos - toPose.pos);
+
+        const glm::dquat worldMountRot = fromPose.rot * sensor.mountRotationQuat;
+        sensor.mountRotationQuat = glm::normalize(qToInv * worldMountRot);
+
+        if (sensor.type == "beam_break")
+        {
+            const glm::dvec3 worldEm = fromPose.pos + (fromPose.rot * sensor.emitterM);
+            const glm::dvec3 worldRec = fromPose.pos + (fromPose.rot * sensor.receiverM);
+            sensor.emitterM = qToInv * (worldEm - toPose.pos);
+            sensor.receiverM = qToInv * (worldRec - toPose.pos);
+        }
+
+        sensor.parentLink = newParentLink;
+        sidecarVersion++;
+        return true;
+    }
+
     void ConfiguratorState::AutoGenerateStarterSidecar()
     {
         if (!isCadLoaded)
@@ -734,13 +917,22 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
-        // 3. Orphan Joint References
+        // 3. Orphan Joint References & Self-Parenting Check
         for (const auto& mech : sidecar.mechanisms)
         {
-            if (!mech.targetJoint.empty() && !manifest.FindJoint(mech.targetJoint))
+            if (!mech.targetJoint.empty())
             {
-                linterErrors.push_back("Orphan Joint Reference: Mechanism '" + mech.name +
-                    "' targets non-existent joint '" + mech.targetJoint + "'.");
+                const auto* j = manifest.FindJoint(mech.targetJoint);
+                if (!j)
+                {
+                    linterErrors.push_back("Orphan Joint Reference: Mechanism '" + mech.name +
+                        "' targets non-existent joint '" + mech.targetJoint + "'.");
+                }
+                else if (mech.role != "differential" && !mech.parentLink.empty() && mech.parentLink == j->childLink)
+                {
+                    linterErrors.push_back("Self-Parented Mechanism: Mechanism '" + mech.name +
+                        "' cannot attach joint '" + mech.targetJoint + "' to its own child link '" + j->childLink + "'.");
+                }
             }
 
             if (mech.role == "differential")
@@ -815,19 +1007,36 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
-        // 4b. Joint Limit Overrides Validation
+        // 4b. Joint Overrides Validation (Limits, Parenting, & Origins)
         for (const auto& [jointName, ov] : sidecar.jointOverrides)
         {
-            if (!manifest.FindJoint(jointName))
+            const auto* jDef = manifest.FindJoint(jointName);
+            if (!jDef)
             {
                 linterErrors.push_back("Orphan Joint Override: Joint '" + jointName +
                     "' referenced in jointOverrides does not exist in CAD manifest.");
             }
-            else if (ov.hasLimits && ov.lower > ov.upper)
+            else
             {
-                linterErrors.push_back("Joint Limits Error: Joint '" + jointName +
-                    "' lower limit (" + std::to_string(ov.lower) + ") cannot be greater than upper limit (" +
-                    std::to_string(ov.upper) + ").");
+                if (ov.hasLimitOverride && ov.hasLimits && ov.lower > ov.upper)
+                {
+                    linterErrors.push_back("Joint Limits Error: Joint '" + jointName +
+                        "' lower limit (" + std::to_string(ov.lower) + ") cannot be greater than upper limit (" +
+                        std::to_string(ov.upper) + ").");
+                }
+                if (!ov.parentLink.empty())
+                {
+                    if (!manifest.FindLink(ov.parentLink))
+                    {
+                        linterErrors.push_back("Joint Parent Override Error: Joint '" + jointName +
+                            "' references missing parentLink '" + ov.parentLink + "'.");
+                    }
+                    else if (ov.parentLink == jDef->childLink)
+                    {
+                        linterErrors.push_back("Joint Parent Override Error: Joint '" + jointName +
+                            "' parentLink cannot equal childLink '" + jDef->childLink + "'.");
+                    }
+                }
             }
         }
 

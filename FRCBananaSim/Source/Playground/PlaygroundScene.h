@@ -15,6 +15,9 @@
 #include "Robot/Sensors/Systems/SensorSystem.h"
 #include "Robot/RobotAssembler.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Robot/Schema/RobotSidecar.h"
+#include "Bridge/HALSimWebSocketServer.h"
+#include "Control/SimControlBoundary.h"
 #include "Interaction/Model/RollerBallContactModel.h"
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
@@ -67,6 +70,7 @@ namespace FRCBananaSim::Playground
         double lifeTimeS{ 0.0 };
         bool hasHitGround{ false };
         glm::vec3 landingPos{ 0.0f };
+        glm::vec3 launchVel{ 0.0f };
         double preImpactSpeedMPerS{ 0.0 };
         double postImpactSpeedMPerS{ 0.0 };
         double spinRadPerSec{ 0.0 };
@@ -152,17 +156,56 @@ namespace FRCBananaSim::Playground
         void LaunchBlock6Piece(bool isNote, bool rollFromGround, bool reverseIntake = false);
         void UpdateBlock6Physics(double dt);
         void RenderBlock6ShowcaseUI();
-        struct Comp2IntakePart
+        struct Comp2RollerVisual
         {
-            Core::ECS::Core::Entity entity;
-            glm::vec3 localOffset;
-            glm::vec3 scale;
-            glm::quat localRot;
+            Core::ECS::Core::Entity visualEntity{ Core::ECS::Core::invalidEntity };
+            Core::ECS::Core::Entity driverEntity{ Core::ECS::Core::invalidEntity };
+            glm::quat baseLocalRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3 spinAxisLocal{ 1.0f, 0.0f, 0.0f };
+            double speedRatio{ 1.0 };
+            bool inverted{ false };
+        };
+
+        enum class Comp2ControlKind : uint8_t
+        {
+            MotorJoint = 0,
+            ServoPwm = 1,
+            Flywheel = 2
+        };
+
+        struct Comp2MechanismControl
+        {
+            std::string name;
+            std::string role;
+            Comp2ControlKind kind{ Comp2ControlKind::MotorJoint };
+            Core::ECS::Core::Entity mechanismEntity{ Core::ECS::Core::invalidEntity };
+            uint32_t motorSlot{ 0 };
+            uint32_t pwmChannel{ 0 };
+            float commandedVoltage{ 0.0f };
+            float commandedPwmNorm{ 0.5f };
+            bool brakeMode{ true };
+            bool closedLoopEnabled{ false };
+            float targetAngleDeg{ 0.0f };
+            float targetRpm{ 0.0f };
+            double minLimitRad{ -3.14159265 };
+            double maxLimitRad{ 3.14159265 };
+            bool hasLimits{ false };
+            double gearRatio{ 1.0 };
+            double travelRangeDeg{ 180.0 };
+        };
+
+        struct Comp2ShotRecord
+        {
+            double exitSpeedMPerS{ 0.0 };
+            double exitElevDeg{ 0.0 };
+            double exitAzimDeg{ 0.0 };
+            glm::vec3 landPos{ 0.0f };
         };
 
         void SpawnComp2RunthroughRig();
-        void LaunchComp2Ball(int approachPreset = 0);
-        void UpdateComp2IntakeGeometry(double dt);
+        void BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot);
+        void SpawnComp2Ball(const glm::vec3& pos, const glm::vec3& vel);
+        void ClearComp2Balls();
         void UpdateComp2Physics(double dt);
         void RenderComp2RunthroughUI();
         void SpawnBallShooterHoodRig();
@@ -325,30 +368,30 @@ namespace FRCBananaSim::Playground
         double lastEnergyErrorPct = 0.0;
         bool lastOraclePassed = false;
 
-        // Robot Comp 2 6" Ball Transit State
+        // Robot Comp 2 Whole-Robot Runthrough State (Sidecar-Driven / Zero Duct Tape)
         Robot::AssembledRobot comp2Robot;
+        Robot::Schema::RobotSidecar comp2Sidecar;
         std::vector<Core::ECS::Core::Entity> comp2VisualEntities;
-        std::vector<Comp2IntakePart> comp2IntakeParts;
-        glm::vec3 comp2IntakePivotPos{ 0.0f, 0.22f, -0.36f };
-        float comp2IntakeFoldAngleDeg = 68.0f; // 0=stowed/folded in, 68=deployed/folded out
-        float comp2IntakeTargetFoldAngleDeg = 68.0f;
-        float comp2IntakeFoldSpeedDegPerS = 140.0f;
-        bool comp2IntakeDeployed = true;
-        int comp2RunthroughStage = 0; // 0=idle, 1=ground approach, 2=intake throat, 3=basket conveyance, 4=funnel lift, 5=flywheel launch, 6=free flight, 7=landed
-        double comp2StageTimer = 0.0;
-        bool comp2AutoCycle = false;
-        double comp2AutoCycleTimer = 0.0;
+        std::vector<Comp2RollerVisual> comp2RollerVisuals;
+        std::vector<Comp2MechanismControl> comp2MechControls;
+        std::unique_ptr<Bridge::HALSimWebSocketServer> comp2WsServer;
+        Control::SimInputs comp2Inputs{};
+        Control::SimOutputs comp2Outputs{};
+        bool comp2RobotEnabled = true;
+        bool comp2Autonomous = false;
+        float comp2BallSpawnSpeedMPerS = 2.5f;
+        float comp2BallSpawnOffsetXM = 0.0f;
+        float comp2BallComplianceK = 45000.0f;
+        float comp2BallRestitution = 0.35f;
+        float comp2BallFriction = 0.85f;
+        float comp2BallMassKg = 0.250f;
+        float comp2BallDiameterIn = 6.0f;
+        int comp2BallSquishPreset = 1; // 0=Soft, 1=Medium, 2=Firm
         int comp2BurstRemaining = 0;
         double comp2BurstTimer = 0.0;
-        float comp2IntakeVoltage = 10.0f;
-        float comp2BasketVoltage = 10.0f;
-        float comp2FunnelVoltage = 10.0f;
-        float comp2FlywheelTargetRPM = 5500.0f;
-        float comp2HoodAngleDeg = 45.0f;
-        bool comp2FollowBallCam = false;
-        glm::vec3 comp2BallCurrentPos{ 0.0f };
-        double comp2BallCurrentSpeed = 0.0;
-        int comp2ActiveBallIdx = 0;
+        size_t comp2TelemetryFlywheelIdx = 0;
+        double comp2LastNormalForceN = 0.0;
+        std::vector<Comp2ShotRecord> comp2ShotRecords;
 
         // Ballistic Shot Oracle & Theoretical Energy Metrics
         double lastTheoreticalExitSpeedMPerS = 0.0;

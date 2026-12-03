@@ -216,6 +216,18 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                     out.rotorVelocitiesRps[enc->slot] = enc->model.GetVelocityRps();
                 }
             }
+            else if (enc->bindingType == Components::EncoderBindingType::JointOnly)
+            {
+                if (enc->slot < Control::MAX_DUTY_CYCLE_ENCODERS)
+                {
+                    out.dutyCyclePositionsRot[enc->slot] = enc->model.GetPositionRotations();
+                }
+                // Mirror primary joint-only encoder to DutyCycleEncoder[0] if slot 0 is not explicitly assigned
+                if (enc->slot != 0 && out.dutyCyclePositionsRot[0] == 0.0)
+                {
+                    out.dutyCyclePositionsRot[0] = enc->model.GetPositionRotations();
+                }
+            }
         }
 
         // 5. Process 6-Axis IMUs (Pigeon 2 / navX)
