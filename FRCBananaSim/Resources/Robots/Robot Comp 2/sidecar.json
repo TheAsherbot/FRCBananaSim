@@ -226,14 +226,6 @@
       "unit": "rad",
       "upper": 0.2619999945163727
     },
-    "intake_1_Revolute 21": {
-      "hasLimits": true,
-      "lower": 0.0,
-      "springDampingRatio": 1.0,
-      "springFrequency_Hz": 40.0,
-      "unit": "rad",
-      "upper": 2.7049999237060547
-    },
     "intake_Revolute 21": {
       "hasLimits": true,
       "lower": 0.0,
@@ -1055,7 +1047,8 @@
   "swerve": {
     "chassisLink": "base_link",
     "driveEfficiency": 0.96,
-    "driveGearRatio": 6.03,
+    "driveGearRatio": 5.27,
+    "driveMotorInverted": false,
     "driveMotorPreset": "KrakenX60",
     "driveStatorLimit_A": 60.0,
     "driveSupplyLimit_A": 40.0,
@@ -1111,6 +1104,7 @@
     ],
     "steerEfficiency": 0.92,
     "steerGearRatio": 26.091,
+    "steerMotorInverted": false,
     "steerMotorPreset": "KrakenX44",
     "steerStatorLimit_A": 40.0,
     "steerSupplyLimit_A": 30.0,
