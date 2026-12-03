@@ -56,6 +56,7 @@ namespace FRCBananaSim::Bridge
         uint32_t canId = 0;
         uint32_t cancoderSlot = 0;
         std::string canBus = "rio";
+        bool inverted = false;
     };
 
     /**
@@ -126,7 +127,8 @@ namespace FRCBananaSim::Bridge
          * @param cancoderSlot SimControlBoundary CANcoder slot index [0..11].
          * @param bus CAN bus name ("rio", "canivore").
          */
-        void RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot, const std::string& bus = "rio");
+        void RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot, const std::string& bus = "rio",
+            bool inverted = false);
 
         /**
          * @brief Registers an IMU sensor binding manually.

@@ -171,6 +171,18 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[0].demand, -6.0, 1e-4);
             TEST_EXPECT_TRUE(ctx, steerDispatcher.DispatchIncomingFrame(driveIn, steerInputs));
             TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[4].demand, 6.0, 1e-4);
+
+            // CANcoder feedback wraps to [-0.5, +0.5) rotations (absolute encoder),
+            // and its sign follows steer inversion so fused feedback cannot run away.
+            Control::SimOutputs ccOutputs;
+            ccOutputs.cancoderPositionsRot[0] = 10.25;
+            ccOutputs.cancoderVelocitiesRps[0] = 2.0;
+            auto ccJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("CANcoder[3]", ccOutputs));
+            TEST_EXPECT_NEAR(ctx, ccJ["data"]["<rawPosition"].get<double>(), 0.25, 1e-3);
+            TEST_EXPECT_NEAR(ctx, ccJ["data"]["<velocity"].get<double>(), 2.0, 1e-3);
+            auto ccInvJ = nlohmann::json::parse(steerDispatcher.SerializeDeviceState("CANcoder[3]", ccOutputs));
+            TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<rawPosition"].get<double>(), -0.25, 1e-3);
+            TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<velocity"].get<double>(), -2.0, 1e-3);
         }
 
         void TestFollowerPropagation(TestContext& ctx)
