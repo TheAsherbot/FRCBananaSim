@@ -635,6 +635,8 @@ Verify that the CAN IDs in [`robot_swerve.json`](file:///C:/Game%20Dev/C++/Proje
 | Vendor Device | `SimDevice` Pattern | Robot $\to$ Sim Keys (`<`) | Sim $\to$ Robot Keys (`>`) |
 | :--- | :--- | :--- | :--- |
 | **CTRE `TalonFX`** | `"TalonFX[<id>]"`, `"Talon FX[<id>]"`, `"TalonFX:<bus>[<id>]"` | `"<motorVoltage"` | `">supplyVoltage"` on CANMotor; `">rawPositionInput"`, `">velocity"` on the Rotor Sensor subdevice |
+> **Non-X60 TalonFX motors:** Phoenix sim defaults every TalonFX to Kraken X60 and exposes no HALSim MotorType key. If a sidecar preset is KrakenX44/Falcon500, robot code must call `GetSimState().SetMotorType(...)` in simulation, or Phoenix current limiting will accelerate instead of brake. BananaSim logs a startup warning for these presets.
+
 | **CTRE `CANcoder`** | `"CANcoder[<id>]"`, `"CANcoder:<bus>[<id>]"` | *(none)* | `">supplyVoltage"`, `">rawPositionInput"` (rot), `">velocity"` (RPS) |
 | **CTRE `Pigeon2`** | `"Pigeon2[<id>]"`, `"Pigeon 2[<id>]"`, `"Pigeon2:<bus>[<id>]"` | *(none)* | `">supplyVoltage"`, `">rawYawInput"` (deg), `">pitch"` (deg), `">roll"` (deg), `">angularVelZ"` (deg/s) |
 | **REV `SparkMax` / `SparkFlex`** | `"SPARK MAX [<id>]"`, `"SPARK Flex [<id>]"` | `"<Applied Output"` | `">Bus Voltage"`, `">Motor Current"`, `">Position"` (rot), `">Velocity"` (RPM) |

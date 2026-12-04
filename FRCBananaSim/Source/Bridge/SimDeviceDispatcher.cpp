@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <numbers>
+#include <iostream>
 
 namespace FRCBananaSim::Bridge
 {
@@ -48,6 +49,8 @@ namespace FRCBananaSim::Bridge
         const FRCBananaSim::Robot::Schema::RobotSidecar& sidecar)
     {
         auto built = Robot::DeviceSlotMap::Build(sidecar);
+        for (const auto& w : built.warnings)
+            std::cerr << "[FRCBananaSim] Warning: " << w << "\n";
         if (!built.ok())
         {
             motorsByKey.clear();
@@ -74,7 +77,6 @@ namespace FRCBananaSim::Bridge
             binding.type = VendorType(a.vendor);
             binding.canBus = a.canBus;
             binding.frame.inverted = a.inverted;
-            binding.feedbackPolicy = a.feedbackPolicy;
             binding.isFollower = a.isFollower;
             binding.leaderCanId = a.leaderCanId;
             binding.statorCurrentLimitA = a.statorCurrentLimitA;
@@ -125,15 +127,13 @@ namespace FRCBananaSim::Bridge
     }
 
     void SimDeviceDispatcher::RegisterMotor(uint32_t canId, uint32_t motorSlot,
-        const std::string& type, const std::string& bus, bool inverted,
-        FeedbackPolicy feedbackPolicy)
+        const std::string& type, const std::string& bus, bool inverted)
     {
         MotorBinding binding;
         binding.canId = canId;
         binding.motorSlot = motorSlot;
         binding.canBus = bus;
         binding.frame.inverted = inverted;
-        binding.feedbackPolicy = feedbackPolicy;
         binding.type = VendorType(type);
         const std::string key = DeviceKey(bus, binding.type, canId);
         motorsByKey[key] = binding;
@@ -141,7 +141,7 @@ namespace FRCBananaSim::Bridge
     }
 
     void SimDeviceDispatcher::RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId,
-        bool inverted, std::optional<FeedbackPolicy> feedbackPolicy)
+        bool inverted)
     {
         const MotorBinding* leader = FindMotorBinding(leaderCanId);
         MotorBinding binding;
@@ -152,9 +152,6 @@ namespace FRCBananaSim::Bridge
         binding.frame.inverted = inverted;
         binding.isFollower = true;
         binding.leaderCanId = leaderCanId;
-        // Followers inherit the leader's feedback policy unless declared.
-        binding.feedbackPolicy = feedbackPolicy.value_or(
-            leader ? leader->feedbackPolicy : FeedbackPolicy::RotorVelocity);
         if (leader)
         {
             binding.statorCurrentLimitA = leader->statorCurrentLimitA;
@@ -682,13 +679,15 @@ namespace FRCBananaSim::Bridge
             if (type == DeviceType::TalonFX &&
                 deviceName.find("/Rotor Sensor") != std::string::npos)
             {
-                // Phoenix's TalonFX SimDevice takes raw rotor position on
-                // the Rotor Sensor subdevice, not on CANMotor. Every Talon
-                // gets it; FeedbackPolicy only gates rotor velocity.
+                // Phoenix's TalonFX SimDevice takes raw rotor position and
+                // velocity on the Rotor Sensor subdevice, not on CANMotor.
+                // Every Talon gets both, like the real integrated sensor.
+                // Robot code must SetMotorType for non-X60 motors in sim:
+                // Phoenix defaults to Kraken X60 and its current limiter
+                // otherwise accelerates instead of braking.
                 root["type"] = "CANEncoder";
                 data[">rawPositionInput"] = fb.rotorPositionRot;
-                if (binding->feedbackPolicy == FeedbackPolicy::RotorVelocity)
-                    data[">velocity"] = fb.rotorVelocityRps;
+                data[">velocity"] = fb.rotorVelocityRps;
             }
             else if (type == DeviceType::TalonFX)
             {

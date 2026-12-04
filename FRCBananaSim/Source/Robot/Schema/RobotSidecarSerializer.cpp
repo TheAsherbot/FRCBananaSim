@@ -83,10 +83,6 @@ namespace FRCBananaSim::Robot::Schema
             sw["chassisLink"] = sidecar.swerve.chassisLink;
             sw["driveMotorPreset"] = sidecar.swerve.driveMotorPreset;
             sw["steerMotorPreset"] = sidecar.swerve.steerMotorPreset;
-            sw["steerFeedbackPolicy"] = sidecar.swerve.steerFeedbackPolicy == Control::FeedbackPolicy::FusedPosition
-                ? "fused_position" : "rotor_velocity";
-            sw["driveFeedbackPolicy"] = sidecar.swerve.driveFeedbackPolicy == Control::FeedbackPolicy::FusedPosition
-                ? "fused_position" : "rotor_velocity";
             sw["driveGearRatio"] = sidecar.swerve.driveGearRatio;
             sw["steerGearRatio"] = sidecar.swerve.steerGearRatio;
             sw["driveEfficiency"] = sidecar.swerve.driveEfficiency;
@@ -360,11 +356,6 @@ namespace FRCBananaSim::Robot::Schema
                             c["canBus"] = ctrl.canBus.empty() ? "rio" : ctrl.canBus;
                             c["inverted"] = ctrl.inverted;
                             c["role"] = ctrl.role.empty() ? "leader" : ctrl.role;
-                            if (ctrl.feedbackPolicy.has_value())
-                            {
-                                c["feedbackPolicy"] = *ctrl.feedbackPolicy == Control::FeedbackPolicy::FusedPosition
-                                    ? "fused_position" : "rotor_velocity";
-                            }
                             cArray.push_back(c);
                         }
                         m["controllers"] = cArray;

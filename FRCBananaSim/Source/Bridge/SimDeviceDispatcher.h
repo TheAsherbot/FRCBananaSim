@@ -39,8 +39,6 @@ namespace FRCBananaSim::Bridge
      * @struct MotorBinding
      * @brief Hardware mapping for an individual motor controller.
      */
-    using FeedbackPolicy = Control::FeedbackPolicy;
-
     struct OutgoingFrame
     {
         std::string cacheKey; ///< Stable type:device key for change filtering.
@@ -54,7 +52,6 @@ namespace FRCBananaSim::Bridge
         DeviceType type = DeviceType::TalonFX;
         std::string canBus = "rio";
         MotorDeviceFrame frame;
-        FeedbackPolicy feedbackPolicy = FeedbackPolicy::RotorVelocity;
         bool isFollower = false;
         uint32_t leaderCanId = 0;
         double statorCurrentLimitA = 60.0;
@@ -121,8 +118,7 @@ namespace FRCBananaSim::Bridge
         void RegisterMotor(uint32_t canId, uint32_t motorSlot,
             const std::string& type = "talonfx",
             const std::string& bus = "rio",
-            bool inverted = false,
-            FeedbackPolicy feedbackPolicy = FeedbackPolicy::RotorVelocity);
+            bool inverted = false);
 
         /**
          * @brief Registers a follower motor controller referencing a leader CAN ID.
@@ -130,8 +126,7 @@ namespace FRCBananaSim::Bridge
          * @param leaderCanId CAN ID of the leader motor.
          * @param inverted Follower inversion flag relative to leader.
          */
-        void RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId, bool inverted = false,
-            std::optional<FeedbackPolicy> feedbackPolicy = std::nullopt);
+        void RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId, bool inverted = false);
 
         /**
          * @brief Registers a standalone CANcoder binding manually.

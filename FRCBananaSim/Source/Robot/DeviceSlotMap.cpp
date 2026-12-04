@@ -51,6 +51,31 @@ namespace FRCBananaSim::Robot
             }
         };
 
+        // Phoenix sim defaults every TalonFX to Kraken X60 and exposes no
+        // HALSim MotorType key. A non-X60 preset without robot-code
+        // SetMotorType makes Phoenix's current limiter accelerate instead
+        // of brake, so warn once per preset/role at startup.
+        auto warnNonX60 = [&](const std::string& preset, const std::string& role) {
+            if (preset.empty() || preset == "KrakenX60" || preset == "KrakenX60FOC" ||
+                preset == "Custom")
+                return;
+            warnings.push_back(role + " uses TalonFX preset '" + preset +
+                "': robot code must call GetSimState().SetMotorType(...) in "
+                "simulation (Phoenix defaults to Kraken X60).");
+        };
+        if (!modules.empty())
+        {
+            warnNonX60(sidecar.swerve.steerMotorPreset, "Swerve steer");
+            warnNonX60(sidecar.swerve.driveMotorPreset, "Swerve drive");
+        }
+        for (const auto& mech : sidecar.mechanisms)
+        {
+            bool talon = false;
+            for (const auto& ctrl : mech.controllers)
+                if (Lower(ctrl.vendor).find("spark") == std::string::npos) talon = true;
+            if (talon) warnNonX60(mech.motorPreset, "Mechanism '" + mech.name + "'");
+        }
+
         // Swerve: steer i, drive 4+i, CANcoder i. Mechanism base is always 8.
         for (size_t i = 0; i < modules.size() && i < Control::SWERVE_MODULE_COUNT; ++i)
         {
@@ -60,7 +85,6 @@ namespace FRCBananaSim::Robot
             steer.ownerName = mod.name + " steer";
             steer.slot = static_cast<uint32_t>(i);
             steer.inverted = mod.steerMotorInverted;
-            steer.feedbackPolicy = sidecar.swerve.steerFeedbackPolicy;
             steer.statorCurrentLimitA = sidecar.swerve.steerStatorLimitA;
             steer.supplyCurrentLimitA = sidecar.swerve.steerSupplyLimitA;
             claimDevice(steer.canBus, "motor", steer.canId, steer.ownerName);
@@ -71,7 +95,6 @@ namespace FRCBananaSim::Robot
             drive.ownerName = mod.name + " drive";
             drive.slot = static_cast<uint32_t>(4 + i);
             drive.inverted = mod.driveMotorInverted;
-            drive.feedbackPolicy = sidecar.swerve.driveFeedbackPolicy;
             drive.statorCurrentLimitA = sidecar.swerve.driveStatorLimitA;
             drive.supplyCurrentLimitA = sidecar.swerve.driveSupplyLimitA;
             claimDevice(drive.canBus, "motor", drive.canId, drive.ownerName);
@@ -129,8 +152,6 @@ namespace FRCBananaSim::Robot
                     a.ownerName = mech.name;
                     a.slot = assign.motorSlots[ci];
                     a.inverted = ctrl.inverted;
-                    a.feedbackPolicy = ctrl.feedbackPolicy.value_or(
-                        Control::FeedbackPolicy::RotorVelocity);
                     a.statorCurrentLimitA = ci < mech.statorCurrentLimits.size()
                         ? mech.statorCurrentLimits[ci] : mech.statorCurrentLimitA;
                     a.supplyCurrentLimitA = ci < mech.supplyCurrentLimits.size()
@@ -156,10 +177,6 @@ namespace FRCBananaSim::Robot
                 if (leaderIdx == mech.controllers.size() && !mech.controllers.empty())
                     leaderIdx = 0;
 
-                Control::FeedbackPolicy leaderPolicy = Control::FeedbackPolicy::RotorVelocity;
-                if (leaderIdx < mech.controllers.size())
-                    leaderPolicy = mech.controllers[leaderIdx].feedbackPolicy.value_or(leaderPolicy);
-
                 for (size_t ci = 0; ci < mech.controllers.size(); ++ci)
                 {
                     const auto& ctrl = mech.controllers[ci];
@@ -170,7 +187,6 @@ namespace FRCBananaSim::Robot
                     a.inverted = ctrl.inverted;
                     a.isFollower = (ci != leaderIdx);
                     a.leaderCanId = a.isFollower ? mech.controllers[leaderIdx].canId : 0;
-                    a.feedbackPolicy = ctrl.feedbackPolicy.value_or(leaderPolicy);
                     a.statorCurrentLimitA = mech.statorCurrentLimitA;
                     a.supplyCurrentLimitA = mech.supplyCurrentLimitA;
                     claimDevice(a.canBus, "motor", a.canId, a.ownerName);

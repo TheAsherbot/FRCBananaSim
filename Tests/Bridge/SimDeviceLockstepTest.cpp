@@ -369,8 +369,7 @@ namespace FRCBananaSim::Tests
             std::cout << "[TEST] SimDeviceLockstepTest SD5: Phoenix 6 Comp 2 CANMotor / CANEncoder / CANGyro Routing\n";
 
             auto dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
-            dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false,
-                Bridge::FeedbackPolicy::FusedPosition);  // FL Steer
+            dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false);  // FL Steer
             dispatcher->RegisterMotor(1, 4, "talonfx", "canivore", false);  // FL Drive (odd CAN ID)
             dispatcher->RegisterMotor(4, 2, "talonfx", "canivore", false);  // BL Steer (TorqueCurrentFOC)
             dispatcher->RegisterMotor(15, 8, "talonfx", "canivore", true);  // Flywheel (inverted)
@@ -448,11 +447,8 @@ namespace FRCBananaSim::Tests
                 }
                 else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
                 {
-                    // Every Talon gets Rotor Sensor rawPositionInput.
-                    // RotorVelocity-policy motors also get velocity
-                    // (Phoenix current limiting needs it); fused-position
-                    // steer motors must not, because Phoenix sim velocity
-                    // integration cancels fused position feedback.
+                    // Every Talon gets Rotor Sensor rawPositionInput and
+                    // velocity, like the real integrated sensor.
                     if (j["device"] == "Talon FX (v6)[1]/Rotor Sensor")
                     {
                         foundDriveRotorVel = true;
@@ -464,7 +460,7 @@ namespace FRCBananaSim::Tests
                     {
                         foundSteerRotorRaw = true;
                         TEST_EXPECT_TRUE(ctx, j["data"].contains(">rawPositionInput"));
-                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">velocity"));
+                        TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), 7.0, 1e-3);
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
                     }
                     else if (j["device"] == "Talon FX (v6)[15]/Rotor Sensor")
@@ -498,7 +494,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, foundMotorSupply);
             TEST_EXPECT_TRUE(ctx, foundFlywheel); // mechanism motors also need rotor velocity
             TEST_EXPECT_TRUE(ctx, foundDriveRotorVel);
-            TEST_EXPECT_TRUE(ctx, foundSteerRotorRaw); // steer gets raw position, no velocity
+            TEST_EXPECT_TRUE(ctx, foundSteerRotorRaw); // steer gets raw position and velocity
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
         }

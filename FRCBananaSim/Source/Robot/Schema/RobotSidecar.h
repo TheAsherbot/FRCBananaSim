@@ -107,8 +107,6 @@ namespace FRCBananaSim::Robot::Schema
         std::string steerActuatorType = "motor"; ///< "motor" or "servo"
         std::string driveMotorPreset = "KrakenX60";
         std::string steerMotorPreset = "KrakenX44";
-        Control::FeedbackPolicy steerFeedbackPolicy = Control::FeedbackPolicy::FusedPosition;
-        Control::FeedbackPolicy driveFeedbackPolicy = Control::FeedbackPolicy::RotorVelocity;
         std::string driveServoPreset = "GoBildaSpeed";
         std::string steerServoPreset = "GoBildaTorque";
         CustomMotorSpec customDriveMotor;
@@ -148,7 +146,6 @@ namespace FRCBananaSim::Robot::Schema
         std::string canBus = "rio";
         bool inverted = false;
         std::string role = "leader"; ///< "leader" or "follower"
-        std::optional<Control::FeedbackPolicy> feedbackPolicy; ///< Absent = inherit leader / default RotorVelocity.
     };
 
     /**

@@ -37,26 +37,6 @@ namespace FRCBananaSim::Control
     };
 
     /**
-     * @enum FeedbackPolicy
-     * @brief Whether a TalonFX also receives Rotor Sensor >velocity.
-     * Every TalonFX receives Rotor Sensor >rawPositionInput. In the direct
-     * HALSim path, Phoenix sim integrates >velocity into fused rotor
-     * position with the opposite sign to raw-position deltas, cancelling
-     * fused position feedback at correct velocity scale (re-verified in
-     * harness with rawPositionInput on the Rotor Sensor subdevice; sending
-     * velocity to fused steer motors saturates and spins them). Motors
-     * closing a Phoenix position loop on fused/remote feedback therefore
-     * get raw position only; other motors get velocity so Phoenix current
-     * limiting sees back-EMF. Declared in the sidecar, never inferred from
-     * slot number.
-     */
-    enum class FeedbackPolicy
-    {
-        RotorVelocity,
-        FusedPosition
-    };
-
-    /**
      * @enum NeutralMode
      * @brief Neutral behavior when commanded voltage is zero or motor is disabled.
      */

@@ -427,15 +427,6 @@ namespace FRCBananaSim::Tools::Configurator
                     for (auto& m : swerve.modules) m.driveMotorInverted = !m.driveMotorInverted;
                     state.RunLinter();
                 }
-                {
-                    int policy = swerve.driveFeedbackPolicy == Control::FeedbackPolicy::FusedPosition ? 1 : 0;
-                    const char* items[] = {"Rotor Velocity (current limiting)", "Fused Position (raw only)"};
-                    if (ImGui::Combo("Drive Feedback Policy", &policy, items, 2))
-                    {
-                        swerve.driveFeedbackPolicy = policy == 1 ? Control::FeedbackPolicy::FusedPosition
-                                                                  : Control::FeedbackPolicy::RotorVelocity;
-                    }
-                }
 
                 if (isDriveMotorCustom)
                 {
@@ -614,18 +605,6 @@ namespace FRCBananaSim::Tools::Configurator
                 {
                     for (auto& m : swerve.modules) m.steerMotorInverted = !m.steerMotorInverted;
                     state.RunLinter();
-                }
-                {
-                    int policy = swerve.steerFeedbackPolicy == Control::FeedbackPolicy::FusedPosition ? 1 : 0;
-                    const char* items[] = {"Rotor Velocity (current limiting)", "Fused Position (raw only)"};
-                    if (ImGui::Combo("Steer Feedback Policy", &policy, items, 2))
-                    {
-                        swerve.steerFeedbackPolicy = policy == 1 ? Control::FeedbackPolicy::FusedPosition
-                                                                  : Control::FeedbackPolicy::RotorVelocity;
-                    }
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("FusedCANcoder steer must use Fused Position: Phoenix sim\n"
-                                          "integrates rotor velocity into fused position and cancels feedback.");
                 }
 
                 if (isSteerMotorCustom)

@@ -426,19 +426,6 @@ namespace FRCBananaSim::Robot::Schema
             sidecar.swerve.chassisLink = sw.value("chassisLink", "base_link");
             sidecar.swerve.driveMotorPreset = sw.value("driveMotorPreset", "KrakenX60");
             sidecar.swerve.steerMotorPreset = sw.value("steerMotorPreset", "KrakenX44");
-            auto parsePolicy = [this](const nlohmann::json& node, const char* key,
-                Control::FeedbackPolicy fallback) {
-                if (!node.contains(key)) return fallback;
-                const std::string v = node.value(key, std::string());
-                if (v == "fused_position") return Control::FeedbackPolicy::FusedPosition;
-                if (v == "rotor_velocity") return Control::FeedbackPolicy::RotorVelocity;
-                errors.push_back(std::string("Unknown feedbackPolicy '") + v + "' for " + key);
-                return fallback;
-            };
-            sidecar.swerve.steerFeedbackPolicy = parsePolicy(sw, "steerFeedbackPolicy",
-                Control::FeedbackPolicy::FusedPosition);
-            sidecar.swerve.driveFeedbackPolicy = parsePolicy(sw, "driveFeedbackPolicy",
-                Control::FeedbackPolicy::RotorVelocity);
             sidecar.swerve.driveGearRatio = sw.value("driveGearRatio", 5.27);
             sidecar.swerve.steerGearRatio = sw.value("steerGearRatio", 26.0909);
             sidecar.swerve.driveEfficiency = sw.value("driveEfficiency", 0.96);
@@ -704,14 +691,6 @@ namespace FRCBananaSim::Robot::Schema
                         ctrl.canBus = cNode.value("canBus", "rio");
                         ctrl.inverted = cNode.value("inverted", false);
                         ctrl.role = cNode.value("role", "leader");
-                        if (cNode.contains("feedbackPolicy"))
-                        {
-                            const std::string v = cNode.value("feedbackPolicy", std::string());
-                            if (v == "fused_position") ctrl.feedbackPolicy = Control::FeedbackPolicy::FusedPosition;
-                            else if (v == "rotor_velocity") ctrl.feedbackPolicy = Control::FeedbackPolicy::RotorVelocity;
-                            else errors.push_back("Unknown feedbackPolicy '" + v + "' for controller CAN " +
-                                std::to_string(ctrl.canId));
-                        }
                         mech.controllers.push_back(ctrl);
                     }
                 }

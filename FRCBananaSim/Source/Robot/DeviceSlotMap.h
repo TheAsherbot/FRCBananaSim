@@ -29,7 +29,6 @@ namespace FRCBananaSim::Robot
         bool inverted = false;
         bool isFollower = false;
         uint32_t leaderCanId = 0;
-        Control::FeedbackPolicy feedbackPolicy = Control::FeedbackPolicy::RotorVelocity;
         double statorCurrentLimitA = 60.0;
         double supplyCurrentLimitA = 40.0;
     };
