@@ -218,14 +218,19 @@ namespace FRCBananaSim::Robot::Sensors::Systems
             }
             else if (enc->bindingType == Components::EncoderBindingType::JointOnly)
             {
+                // Duty-cycle encoders report absolute position in [0, 1) rotations.
+                const double posRot = enc->model.GetPositionRotations();
+                const double wrappedRot = posRot - std::floor(posRot);
                 if (enc->slot < Control::MAX_DUTY_CYCLE_ENCODERS)
                 {
-                    out.dutyCyclePositionsRot[enc->slot] = enc->model.GetPositionRotations();
+                    out.dutyCyclePositionsRot[enc->slot] = wrappedRot;
                 }
-                // Mirror primary joint-only encoder to DutyCycleEncoder[0] if slot 0 is not explicitly assigned
-                if (enc->slot != 0 && out.dutyCyclePositionsRot[0] == 0.0)
+                // Mirror to DutyCycleEncoder[0] every tick: HALSim only
+                // broadcasts channel 0, and outputs persist between ticks,
+                // so a conditional mirror freezes feedback after tick one.
+                if (enc->slot != 0)
                 {
-                    out.dutyCyclePositionsRot[0] = enc->model.GetPositionRotations();
+                    out.dutyCyclePositionsRot[0] = wrappedRot;
                 }
             }
         }
