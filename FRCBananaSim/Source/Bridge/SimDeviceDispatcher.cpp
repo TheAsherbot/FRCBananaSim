@@ -697,11 +697,13 @@ namespace FRCBananaSim::Bridge
             }
             else
             {
+                // REV SimDevice values are inputs to robot code, so
+                // they carry the ">" prefix like every other feedback key.
                 root["type"] = "SimDevice";
-                data["<Bus Voltage"] = outputs.batteryTerminalVoltage;
-                data["<Motor Current"] = fb.torqueCurrentA;
-                data["<Position"] = fb.rotorPositionRot;
-                data["<Velocity"] = fb.rotorVelocityRps * 60.0; // RPS -> RPM
+                data[">Bus Voltage"] = outputs.batteryTerminalVoltage;
+                data[">Motor Current"] = fb.torqueCurrentA;
+                data[">Position"] = fb.rotorPositionRot;
+                data[">Velocity"] = fb.rotorVelocityRps * 60.0; // RPS -> RPM
             }
         }
         else if (type == DeviceType::CANcoder)
@@ -710,6 +712,7 @@ namespace FRCBananaSim::Bridge
             if (!binding || binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS)
                 return "";
             root["type"] = "CANEncoder";
+            data[">supplyVoltage"] = outputs.batteryTerminalVoltage;
             data[">rawPositionInput"] = binding->frame.PositionRot(
                 outputs.cancoderPositionsRot[binding->cancoderSlot]);
             data[">velocity"] = binding->frame.VelocityRps(
@@ -718,6 +721,7 @@ namespace FRCBananaSim::Bridge
         else if (type == DeviceType::Pigeon2)
         {
             root["type"] = "CANGyro";
+            data[">supplyVoltage"] = outputs.batteryTerminalVoltage;
             data[">rawYawInput"] = outputs.gyroYaw * radToDeg;
             data[">pitch"] = outputs.gyroPitch * radToDeg;
             data[">roll"] = outputs.gyroRoll * radToDeg;
@@ -725,13 +729,18 @@ namespace FRCBananaSim::Bridge
         }
         else if (type == DeviceType::NavX)
         {
+            // navX SimDevice variables are capitalized inputs to robot
+            // code; linear accel is in g, yaw/rate are CW-positive.
             root["type"] = "SimDevice";
-            data["<yaw"] = -outputs.gyroYaw * radToDeg; // navX CW+ = -yaw_NWU
-            data["<pitch"] = outputs.gyroPitch * radToDeg;
-            data["<roll"] = outputs.gyroRoll * radToDeg;
-            data["<LinearWorldAccelX"] = outputs.accelSpecificForceMetersPerSec2.x;
-            data["<LinearWorldAccelY"] = outputs.accelSpecificForceMetersPerSec2.y;
-            data["<LinearWorldAccelZ"] = outputs.accelSpecificForceMetersPerSec2.z - 9.80665;
+            data[">Connected"] = true;
+            data[">Yaw"] = -outputs.gyroYaw * radToDeg;
+            data[">Pitch"] = outputs.gyroPitch * radToDeg;
+            data[">Roll"] = outputs.gyroRoll * radToDeg;
+            data[">Rate"] = -outputs.gyroYawRate * radToDeg;
+            data[">LinearWorldAccelX"] = outputs.accelSpecificForceMetersPerSec2.x / 9.80665;
+            data[">LinearWorldAccelY"] = outputs.accelSpecificForceMetersPerSec2.y / 9.80665;
+            data[">LinearWorldAccelZ"] =
+                (outputs.accelSpecificForceMetersPerSec2.z - 9.80665) / 9.80665;
         }
         else
         {

@@ -632,13 +632,13 @@ Verify that the CAN IDs in [`robot_swerve.json`](file:///C:/Game%20Dev/C++/Proje
 ### C. Vendor `SimDevice` Mapping Table (`SimDeviceDispatcher`)
 `SimDeviceDispatcher` translates WPILib HALSim WebSocket `SimDevice` frames using [`simdevice_keymap.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Config/simdevice_keymap.json):
 
-| Vendor Device | `SimDevice` Pattern | Robot $\to$ Sim Keys (`>`) | Sim $\to$ Robot Keys (`<`) |
+| Vendor Device | `SimDevice` Pattern | Robot $\to$ Sim Keys (`<`) | Sim $\to$ Robot Keys (`>`) |
 | :--- | :--- | :--- | :--- |
-| **CTRE `TalonFX`** | `"TalonFX[<id>]"`, `"Talon FX[<id>]"`, `"TalonFX:<bus>[<id>]"` | `">motorVoltage"`, `">motorOutputLead"`, `">BridgeOutput"` | `">supplyVoltage"` on CANMotor; `">rawPositionInput"`, `">velocity"` on the Rotor Sensor subdevice |
-| **CTRE `CANcoder`** | `"CANcoder[<id>]"`, `"CANcoder:<bus>[<id>]"` | *(none)* | `"<supplyVoltage"`, `"<rawPosition"` (rot), `"<velocity"` (RPS) |
-| **CTRE `Pigeon2`** | `"Pigeon2[<id>]"`, `"Pigeon 2[<id>]"`, `"Pigeon2:<bus>[<id>]"` | *(none)* | `"<supplyVoltage"`, `"<rawYaw"` (deg), `"<pitch"` (deg), `"<roll"` (deg), `"<angularVelocityX/Y/Z"` (deg/s), `"<accelX/Y/Z"` ($g$) |
-| **REV `SparkMax` / `SparkFlex`** | `"SPARK MAX [<id>]"`, `"SPARK Flex [<id>]"` | `">Applied Output"` | `"<Bus Voltage"`, `"<Motor Current"`, `"<Position"` (rot), `"<Velocity"` (RPM) |
-| **Kauai Labs `navX`** | `"navX-Sensor[0]"` | *(none)* | `"<yaw"` (deg, CW+), `"<pitch"`, `"<roll"`, `"<LinearWorldAccelX/Y/Z"` |
+| **CTRE `TalonFX`** | `"TalonFX[<id>]"`, `"Talon FX[<id>]"`, `"TalonFX:<bus>[<id>]"` | `"<motorVoltage"` | `">supplyVoltage"` on CANMotor; `">rawPositionInput"`, `">velocity"` on the Rotor Sensor subdevice |
+| **CTRE `CANcoder`** | `"CANcoder[<id>]"`, `"CANcoder:<bus>[<id>]"` | *(none)* | `">supplyVoltage"`, `">rawPositionInput"` (rot), `">velocity"` (RPS) |
+| **CTRE `Pigeon2`** | `"Pigeon2[<id>]"`, `"Pigeon 2[<id>]"`, `"Pigeon2:<bus>[<id>]"` | *(none)* | `">supplyVoltage"`, `">rawYawInput"` (deg), `">pitch"` (deg), `">roll"` (deg), `">angularVelZ"` (deg/s) |
+| **REV `SparkMax` / `SparkFlex`** | `"SPARK MAX [<id>]"`, `"SPARK Flex [<id>]"` | `"<Applied Output"` | `">Bus Voltage"`, `">Motor Current"`, `">Position"` (rot), `">Velocity"` (RPM) |
+| **Kauai Labs `navX`** | `"navX-Sensor[0]"` | *(none)* | `">Connected"`, `">Yaw"` (deg, CW+), `">Pitch"`, `">Roll"`, `">Rate"` (deg/s, CW+), `">LinearWorldAccelX/Y/Z"` ($g$) |
 
 ### D. PWM Servo Mapping & Regulated Power Rail (FRC / FTC)
 `FRCBananaSim` supports standard RC and smart servos across PWM channels `0` through `15` using the WPILib HALSim WebSocket `/wpilibws` protocol. Both FRC and FTC control topologies route through this unified bridge interface:

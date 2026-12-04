@@ -53,7 +53,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 9.5, 1e-4);
 
             // 3. Test Incoming SPARK MAX Applied Output command (duty cycle 0.5 * 12.0 = 6.0 V)
-            std::string sparkIn = "{\"type\":\"SimDevice\",\"device\":\"SPARK MAX [13]\",\"data\":{\">Applied Output\":0.5}}";
+            std::string sparkIn = "{\"type\":\"SimDevice\",\"device\":\"SPARK MAX [13]\",\"data\":{\"<Applied Output\":0.5}}";
             bool sparkParsed = dispatcher.DispatchIncomingFrame(sparkIn, inputs);
             TEST_EXPECT_TRUE(ctx, sparkParsed);
             TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[9].mode),
@@ -102,6 +102,7 @@ namespace FRCBananaSim::Tests
             std::string cancoderJsonStr = dispatcher.SerializeDeviceState("CANcoder (v6)[12]", outputs);
             TEST_EXPECT_FALSE(ctx, cancoderJsonStr.empty());
             auto ccJ = nlohmann::json::parse(cancoderJsonStr);
+            TEST_EXPECT_NEAR(ctx, ccJ["data"][">supplyVoltage"].get<double>(), 12.45, 1e-3);
             TEST_EXPECT_NEAR(ctx, ccJ["data"][">rawPositionInput"].get<double>(), -0.15, 1e-3);
             TEST_EXPECT_NEAR(ctx, ccJ["data"][">velocity"].get<double>(), 2.5, 1e-3);
 
@@ -109,6 +110,7 @@ namespace FRCBananaSim::Tests
             std::string pigeonJsonStr = dispatcher.SerializeDeviceState("Pigeon 2 (v6)[24]", outputs);
             TEST_EXPECT_FALSE(ctx, pigeonJsonStr.empty());
             auto pigJ = nlohmann::json::parse(pigeonJsonStr);
+            TEST_EXPECT_NEAR(ctx, pigJ["data"][">supplyVoltage"].get<double>(), 12.45, 1e-3);
             TEST_EXPECT_NEAR(ctx, pigJ["data"][">rawYawInput"].get<double>(), 45.0, 1e-2);
             TEST_EXPECT_NEAR(ctx, pigJ["data"][">pitch"].get<double>(), 10.0, 1e-2);
 
@@ -116,8 +118,20 @@ namespace FRCBananaSim::Tests
             std::string sparkJsonStr = dispatcher.SerializeDeviceState("SPARK MAX [13]", outputs);
             TEST_EXPECT_FALSE(ctx, sparkJsonStr.empty());
             auto sparkJ = nlohmann::json::parse(sparkJsonStr);
-            TEST_EXPECT_NEAR(ctx, sparkJ["data"]["<Position"].get<double>(), 10.0, 1e-3);
-            TEST_EXPECT_NEAR(ctx, sparkJ["data"]["<Velocity"].get<double>(), 3000.0, 1e-2); // 50 RPS * 60 = 3000 RPM
+            TEST_EXPECT_NEAR(ctx, sparkJ["data"][">Bus Voltage"].get<double>(), 12.45, 1e-3);
+            TEST_EXPECT_NEAR(ctx, sparkJ["data"][">Position"].get<double>(), 10.0, 1e-3);
+            TEST_EXPECT_NEAR(ctx, sparkJ["data"][">Velocity"].get<double>(), 3000.0, 1e-2); // 50 RPS * 60 = 3000 RPM
+            TEST_EXPECT_FALSE(ctx, sparkJ["data"].contains("<Position"));
+
+            // Verify navX outgoing frame: capitalized input keys, CW+ yaw.
+            dispatcher.RegisterIMU(0, "navx", "rio");
+            auto navxJ = nlohmann::json::parse(
+                dispatcher.SerializeDeviceState("navX-Sensor[0]", outputs));
+            TEST_EXPECT_TRUE(ctx, navxJ["data"][">Connected"].get<bool>());
+            TEST_EXPECT_NEAR(ctx, navxJ["data"][">Yaw"].get<double>(), -45.0, 1e-2);
+            TEST_EXPECT_NEAR(ctx, navxJ["data"][">Pitch"].get<double>(), 10.0, 1e-2);
+            TEST_EXPECT_NEAR(ctx, navxJ["data"][">LinearWorldAccelZ"].get<double>(), 0.0, 1e-3);
+            TEST_EXPECT_FALSE(ctx, navxJ["data"].contains("<yaw"));
         }
 
         void TestSwerveDriveMotorInverted(TestContext& ctx)
