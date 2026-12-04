@@ -37,12 +37,10 @@ namespace FRCBananaSim::Bridge
         {
             const auto& mod = sidecar.swerve.modules[i];
 
-            // Steer Motor -> Motor Slot i. Wrap reported rotor position to one
-            // module turn so Phoenix fused feedback cannot accumulate dozens
-            // of turns of position error against an absolute steer target.
+            // Steer Motor -> Motor Slot i
             const bool steerInverted = sidecar.swerve.steerMotorInverted != mod.steerMotorInverted;
             RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus,
-                steerInverted, sidecar.swerve.steerGearRatio);
+                steerInverted);
 
             // Drive Motor -> Motor Slot 4 + i (per-module inversion XORs with
             // the global flag, for mirrored right-side modules)
@@ -140,15 +138,13 @@ namespace FRCBananaSim::Bridge
     }
 
     void SimDeviceDispatcher::RegisterMotor(uint32_t canId, uint32_t motorSlot,
-        const std::string& type, const std::string& bus, bool inverted,
-        double wrapRotorPeriodRot)
+        const std::string& type, const std::string& bus, bool inverted)
     {
         MotorBinding binding;
         binding.canId = canId;
         binding.motorSlot = motorSlot;
         binding.canBus = bus;
         binding.inverted = inverted;
-        binding.wrapRotorPeriodRot = wrapRotorPeriodRot;
         binding.isFollower = false;
         binding.leaderCanId = 0;
 
@@ -226,14 +222,6 @@ namespace FRCBananaSim::Bridge
             return rotations - std::floor(rotations + 0.5);
         }
 
-        double WrapRotorPosition(double rotations, double periodRot)
-        {
-            if (periodRot <= 0.0)
-            {
-                return rotations;
-            }
-            return rotations - periodRot * std::floor(rotations / periodRot + 0.5);
-        }
     }
 
     void SimDeviceDispatcher::RegisterIMU(uint32_t canId, const std::string& type, const std::string& bus)
@@ -693,8 +681,7 @@ namespace FRCBananaSim::Bridge
             double sign = binding.inverted ? -1.0 : 1.0;
 
             data["<supplyVoltage"] = outputs.batteryTerminalVoltage;
-            data["<rawRotorPosition"] = WrapRotorPosition(sign * outputs.rotorPositionsRot[slot],
-                binding.wrapRotorPeriodRot);
+            data["<rawRotorPosition"] = sign * outputs.rotorPositionsRot[slot];
             data["<rotorVelocity"] = sign * outputs.rotorVelocitiesRps[slot];
             data["<rotorAcceleration"] = 0.0;
             data["<torqueCurrent"] = outputs.motorCurrents[slot];
@@ -836,8 +823,7 @@ namespace FRCBananaSim::Bridge
                 continue;
             }
             const double sign = binding.inverted ? -1.0 : 1.0;
-            const double posRot = WrapRotorPosition(sign * outputs.rotorPositionsRot[binding.motorSlot],
-                binding.wrapRotorPeriodRot);
+            const double posRot = sign * outputs.rotorPositionsRot[binding.motorSlot];
             const double velRps = sign * outputs.rotorVelocitiesRps[binding.motorSlot];
 
             nlohmann::json motorSupplyMsg = {
@@ -846,30 +832,23 @@ namespace FRCBananaSim::Bridge
                 { "data", {
                     { ">supplyVoltage", outputs.batteryTerminalVoltage },
                     { ">busVoltage", outputs.batteryTerminalVoltage },
-                    { ">rawRotorPosition", posRot },
-                    { ">rotorVelocity", velRps }
+                    { ">rawRotorPosition", posRot }
                 } }
             };
             frames.push_back(motorSupplyMsg.dump());
-            // Drive and mechanism motors (slots 4+): Phoenix sim current
-            // limiting reads rotor velocity only from the Rotor Sensor
-            // subdevice >velocity input; without it Phoenix assumes ~0
-            // velocity and caps voltage at current-limit x resistance
-            // (~1.5 V on drive, even less on 30 A mechanism motors).
+            // Every TalonFX gets the same feedback frame set. Phoenix sim
+            // current limiting reads rotor velocity only from the Rotor
+            // Sensor subdevice >velocity input; without it Phoenix assumes
+            // ~0 velocity and caps voltage at current-limit x resistance.
             // Send velocity ONLY: position keys here would double-count
             // against CANMotor >rawRotorPosition and run feedback away.
-            // Steer motors (slots 0-3) are excluded: their fused CANcoder
-            // loop already works and steer velocity frames caused runaway
-            // in harness testing.
-            if (binding.motorSlot >= 4)
-            {
-                nlohmann::json rotorVelMsg = {
-                    { "type", "CANEncoder" },
-                    { "device", "Talon FX (v6)[" + std::to_string(canId) + "]/Rotor Sensor" },
-                    { "data", { { ">velocity", velRps } } }
-                };
-                frames.push_back(rotorVelMsg.dump());
-            }
+            // Rotor position is continuous multi-turn for every motor.
+            nlohmann::json rotorVelMsg = {
+                { "type", "CANEncoder" },
+                { "device", "Talon FX (v6)[" + std::to_string(canId) + "]/Rotor Sensor" },
+                { "data", { { ">velocity", velRps } } }
+            };
+            frames.push_back(rotorVelMsg.dump());
         }
 
         // 2. CANcoder (v6) Absolute Encoders

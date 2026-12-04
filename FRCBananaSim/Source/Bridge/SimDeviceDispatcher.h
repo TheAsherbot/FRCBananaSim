@@ -43,7 +43,6 @@ namespace FRCBananaSim::Bridge
         DeviceType type = DeviceType::TalonFX;
         std::string canBus = "rio";
         bool inverted = false;
-        double wrapRotorPeriodRot = 0.0; // >0: wrap reported rotor position to +/- period/2
         bool isFollower = false;
         uint32_t leaderCanId = 0;
     };
@@ -113,8 +112,7 @@ namespace FRCBananaSim::Bridge
         void RegisterMotor(uint32_t canId, uint32_t motorSlot,
             const std::string& type = "talonfx",
             const std::string& bus = "rio",
-            bool inverted = false,
-            double wrapRotorPeriodRot = 0.0);
+            bool inverted = false);
 
         /**
          * @brief Registers a follower motor controller referencing a leader CAN ID.

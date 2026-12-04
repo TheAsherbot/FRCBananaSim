@@ -184,15 +184,13 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<rawPosition"].get<double>(), -0.25, 1e-3);
             TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<velocity"].get<double>(), -2.0, 1e-3);
 
-            // Steer rotor position wraps to one module turn (gear ratio period),
-            // drive rotor position stays continuous.
+            // Rotor position is continuous multi-turn for every motor,
+            // steer included; only absolute CANcoders wrap.
             Control::SimOutputs rotorOutputs;
             rotorOutputs.rotorPositionsRot[0] = 100.0;
             rotorOutputs.rotorPositionsRot[4] = 100.0;
-            const double period = steerSidecar.swerve.steerGearRatio;
-            const double expectedWrapped = 100.0 - period * std::floor(100.0 / period + 0.5);
             auto steerRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[1]", rotorOutputs));
-            TEST_EXPECT_NEAR(ctx, steerRotorJ["data"]["<rawRotorPosition"].get<double>(), expectedWrapped, 1e-3);
+            TEST_EXPECT_NEAR(ctx, steerRotorJ["data"]["<rawRotorPosition"].get<double>(), 100.0, 1e-3);
             auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", rotorOutputs));
             TEST_EXPECT_NEAR(ctx, driveRotorJ["data"]["<rawRotorPosition"].get<double>(), -100.0, 1e-3);
 
@@ -460,6 +458,7 @@ namespace FRCBananaSim::Tests
             outputs.rotorPositionsRot[8] = 12.0;
             outputs.rotorVelocitiesRps[8] = 80.0;
             outputs.rotorVelocitiesRps[4] = 42.0; // FL drive rotor velocity
+            outputs.rotorVelocitiesRps[0] = 7.0;  // FL steer rotor velocity
             outputs.cancoderPositionsRot[0] = 0.25;
             outputs.gyroYaw = std::numbers::pi * 0.5;
 
@@ -467,6 +466,7 @@ namespace FRCBananaSim::Tests
             bool foundMotorSupply = false;
             bool foundFlywheel = false;
             bool foundDriveRotorVel = false;
+            bool foundSteerRotorVel = false;
             bool foundCanCoder = false;
             bool foundPigeon = false;
 
@@ -482,13 +482,20 @@ namespace FRCBananaSim::Tests
                 }
                 else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
                 {
-                    // Drive and mechanism motors get a velocity-only Rotor
-                    // Sensor frame (Phoenix current limiting needs it);
-                    // position keys would double-count rotor feedback.
+                    // Every TalonFX gets a velocity-only Rotor Sensor
+                    // frame (Phoenix current limiting needs it); position
+                    // keys would double-count rotor feedback.
                     if (j["device"] == "Talon FX (v6)[1]/Rotor Sensor")
                     {
                         foundDriveRotorVel = true;
                         TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), 42.0, 1e-3);
+                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
+                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
+                    }
+                    else if (j["device"] == "Talon FX (v6)[0]/Rotor Sensor")
+                    {
+                        foundSteerRotorVel = true;
+                        TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), 7.0, 1e-3);
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
                     }
@@ -522,6 +529,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, foundMotorSupply);
             TEST_EXPECT_TRUE(ctx, foundFlywheel); // mechanism motors also need rotor velocity
             TEST_EXPECT_TRUE(ctx, foundDriveRotorVel);
+            TEST_EXPECT_TRUE(ctx, foundSteerRotorVel);
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
         }
