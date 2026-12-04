@@ -1245,16 +1245,15 @@ namespace FRCBananaSim::Bridge
             std::unordered_map<std::string, std::string> lastSentByKey;
             const SimDeviceDispatcher* lastDispatcherPtr = nullptr;
 
-            auto lastPublish = std::chrono::steady_clock::now();
+            auto nextPublish = std::chrono::steady_clock::now();
+            std::vector<uint8_t> pendingSend; // coalesced per-iteration sends
             auto lastFullRefresh = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 
             auto sendFrameChecked = [&](const std::vector<uint8_t>& frame, bool countStat) -> bool
             {
-                if (!SendAll(clientSock, frame.data(), frame.size(), isRunning))
-                {
-                    clientAlive = false;
-                    return false;
-                }
+                // Coalesce: one send() per loop iteration instead of one
+                // per frame (~33 syscalls per publish).
+                pendingSend.insert(pendingSend.end(), frame.begin(), frame.end());
                 if (countStat)
                 {
                     std::lock_guard<std::mutex> sLock(statsMutex);
@@ -1286,7 +1285,14 @@ namespace FRCBananaSim::Bridge
                 FD_ZERO(&cFds);
                 FD_SET(clientSock, &cFds);
 
-                timeval cTv = { 0, 5000 }; // 5 ms poll slice
+                // Wake at the publish deadline, not on a fixed 5 ms grid:
+                // poll quantization was adding up to 5 ms phase error to
+                // feedback, amplifying the Phoenix fused-steer limit cycle.
+                const double toPublish = std::chrono::duration<double>(
+                    nextPublish - std::chrono::steady_clock::now()).count();
+                const long sliceUs = static_cast<long>(
+                    std::clamp(toPublish * 1e6, 0.0, 5000.0));
+                timeval cTv = { 0, sliceUs };
                 int cAct = select(0, &cFds, nullptr, nullptr, &cTv);
 
                 if (cAct < 0)
@@ -1382,7 +1388,7 @@ namespace FRCBananaSim::Bridge
                             readBuffer.erase(readBuffer.begin(), readBuffer.begin() + static_cast<ptrdiff_t>(headerEnd + 4));
                             handshaked = true;
                             isConnected = true;
-                            lastPublish = std::chrono::steady_clock::now();
+                            nextPublish = std::chrono::steady_clock::now();
                             SIM_LOG_INFO("WPILib robot code client connected successfully.");
 
                             std::shared_ptr<LockstepCoordinator> lc;
@@ -1546,10 +1552,14 @@ namespace FRCBananaSim::Bridge
 
                     // 4. Send Sensory Outputs (change-filtered + 2 Hz refresh, protocol-aware)
                     const double pubInterval = (config.publishRateHz > 0.0) ? (1.0 / config.publishRateHz) : 0.02;
-                    double pubElapsed = std::chrono::duration<double>(now - lastPublish).count();
-                    if (pubElapsed >= pubInterval)
+                    if (now >= nextPublish)
                     {
-                        lastPublish = now;
+                        // Deadline scheduling: phase does not drift late.
+                        nextPublish += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(pubInterval));
+                        if (nextPublish < now)
+                            nextPublish = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                std::chrono::duration<double>(pubInterval));
                         const bool forceRefresh =
                             std::chrono::duration<double>(now - lastFullRefresh).count() >= 0.5;
                         if (forceRefresh)
@@ -1630,6 +1640,13 @@ namespace FRCBananaSim::Bridge
                             lc->NotifyBarrierDispatched();
                         }
                     }
+                }
+
+                if (!pendingSend.empty())
+                {
+                    if (!SendAll(clientSock, pendingSend.data(), pendingSend.size(), isRunning))
+                        clientAlive = false;
+                    pendingSend.clear();
                 }
             }
 
