@@ -137,8 +137,8 @@ namespace FRCBananaSim::Control
      * @brief Sensory feedback read back from the physical simulation core.
      * Frame contract: every rotor/CANcoder/current/limit field is in the
      * PHYSICAL frame. The dispatcher's device-frame transform is the single
-     * place inversion/offset/wrap is applied for the wire. Gyro fields are
-     * produced solely by SensorSystem's primary IMU model (continuous yaw).
+     * place inversion/offset/wrap is applied for the wire. Gyro yaw/pitch/roll/rate come from the swerve plant when a
+     * swerve drivetrain is present, else SensorSystem's primary IMU.
      * Sent to WPILib HALSim client or recorded by TelemetryLogger.
      */
     struct SimOutputs
@@ -161,7 +161,7 @@ namespace FRCBananaSim::Control
         std::array<PwmFeedback, MAX_PWM_CHANNELS> pwmFeedbacks = {};
 
         // CTRE Pigeon 2 / navX IMU (WPILib NWU Standard)
-        double gyroYaw = 0.0;                                                ///< Continuous CCW-positive yaw (rad).
+        double gyroYaw = 0.0;                                                ///< CCW-positive yaw (rad); wrapped [-pi,pi] from plant, continuous from IMU.
         double gyroPitch = 0.0;                                              ///< Pitch (rad).
         double gyroRoll = 0.0;                                               ///< Roll (rad).
         double gyroYawRate = 0.0;                                            ///< Yaw angular rate around vertical (rad/s).

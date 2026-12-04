@@ -201,7 +201,6 @@
     <ClCompile Include="Source\Bridge\SimDeviceDispatcher.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Source\Bridge\LockstepCoordinator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\Actuation\Systems\ElectricalSystem.cpp">
@@ -476,7 +475,6 @@
     <ClInclude Include="Source\Bridge\SimDeviceDispatcher.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Source\Bridge\LockstepCoordinator.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Actuation\Systems\ElectricalSystem.h">

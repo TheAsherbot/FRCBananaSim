@@ -70,7 +70,6 @@ namespace FRCBananaSim::Robot::Sensors::Systems
          * @brief Sets the list of robot link entities excluded from optical raycasts.
          * @param links Vector of robot link ECS entities.
          */
-        void SetRobotLinks(const std::vector<Core::ECS::Core::Entity>& links) { mRobotLinks = links; }
 
     private:
         Physics::JoltContext* joltContext = nullptr;

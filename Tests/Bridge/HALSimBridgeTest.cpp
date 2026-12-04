@@ -141,37 +141,14 @@ namespace FRCBananaSim::Tests
             Control::SimInputs inputs;
             bool hasInputs = server.UpdateInputs(inputs);
             TEST_EXPECT_TRUE(ctx, hasInputs);
-            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, 9.0, 0.01);
+            TEST_EXPECT_NEAR(ctx, inputs.pwmCommands[4].speed, 0.75, 0.01);
         }
 
-        // 5. Inbound SimDevice (Talon FX) JSON Dispatching
+        // 5. Motor frame with no dispatcher: no hardcoded fallback.
         {
             HALSimWebSocketServer server;
-            // Talon FX[0] = FrontLeft Drive (Index 4)
-            std::string talonJson = "{\"type\":\"SimDevice\",\"device\":\"Talon FX[0]\",\"data\":{\">motorVoltage\":10.5}}";
-            bool handled = server.DispatchIncomingJson(talonJson);
-
-            TEST_EXPECT_TRUE(ctx, handled);
-
-            Control::SimInputs inputs;
-            bool hasInputs = server.UpdateInputs(inputs);
-            TEST_EXPECT_TRUE(ctx, hasInputs);
-            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, 10.5, 0.01);
-        }
-
-        // 6. Inbound SimDevice (Steer Talon FX) Dispatching
-        {
-            HALSimWebSocketServer server;
-            // Talon FX[1] = FrontLeft Steer (Index 0)
-            std::string steerJson = "{\"type\":\"SimDevice\",\"device\":\"Talon FX[1]\",\"data\":{\">motorOutputLead\":-0.5}}";
-            bool handled = server.DispatchIncomingJson(steerJson);
-
-            TEST_EXPECT_TRUE(ctx, handled);
-
-            Control::SimInputs inputs;
-            bool hasInputs = server.UpdateInputs(inputs);
-            TEST_EXPECT_TRUE(ctx, hasInputs);
-            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, -6.0, 0.01);
+            std::string talonJson = "{\"type\":\"SimDevice\",\"device\":\"Talon FX (v6)[0]\",\"data\":{\">motorVoltage\":10.5}}";
+            TEST_EXPECT_FALSE(ctx, server.DispatchIncomingJson(talonJson));
         }
 
         // 7. DriverStation Detection (bool, numeric 0/1, E-Stop, Test, Joystick presence)

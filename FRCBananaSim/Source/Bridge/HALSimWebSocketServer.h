@@ -7,7 +7,6 @@
 
 #include "Control/SimControlBoundary.h"
 #include "Bridge/SimDeviceDispatcher.h"
-#include "Bridge/LockstepCoordinator.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -31,9 +30,7 @@ namespace FRCBananaSim::Bridge
     struct BridgeConfig
     {
         uint16_t port = 3300;                ///< TCP listening port (standard: 3300).
-        std::string endpoint = "/wpilibws";  ///< Target WebSocket HTTP URI path.
         double publishRateHz = 50.0; ///< Sensory update rate broadcast to robot code (Hz). 200 Hz quadrupled echo traffic through the single HALSim loop and staled feedback (regression vs 64c7b6a).
-        double heartbeatRateHz = 50.0;       ///< DriverStation heartbeat rate (Hz).
     };
 
     /**
@@ -230,17 +227,6 @@ namespace FRCBananaSim::Bridge
          */
         std::shared_ptr<SimDeviceDispatcher> GetDispatcher() const;
 
-        /**
-         * @brief Sets LockstepCoordinator for 4-tick (20 ms) lockstep synchronization.
-         * @param coordinator Shared pointer to coordinator.
-         */
-        void SetLockstepCoordinator(std::shared_ptr<LockstepCoordinator> coordinator);
-
-        /**
-         * @brief Gets current LockstepCoordinator.
-         * @return Shared pointer to coordinator.
-         */
-        std::shared_ptr<LockstepCoordinator> GetLockstepCoordinator() const;
 
         /**
          * @brief Dispatches raw incoming JSON payload (public for unit testing without live network sockets).
@@ -314,7 +300,6 @@ namespace FRCBananaSim::Bridge
         uintptr_t listenSocket = ~0ULL; // INVALID_SOCKET
 
         std::shared_ptr<SimDeviceDispatcher> simDispatcher;
-        std::shared_ptr<LockstepCoordinator> lockstepCoordinator;
 
         void RunServerLoop();
     };

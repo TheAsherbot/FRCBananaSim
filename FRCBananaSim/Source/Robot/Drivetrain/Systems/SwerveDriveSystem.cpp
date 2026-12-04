@@ -232,10 +232,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         // 5. Populate feedback telemetry
         chassis->drivetrainModel->PopulateOutputs(currentOutputs);
 
-        chassis->gyroYaw = currentOutputs.gyroYaw;
-        chassis->gyroPitch = currentOutputs.gyroPitch;
-        chassis->gyroRoll = currentOutputs.gyroRoll;
-        chassis->gyroYawRate = currentOutputs.gyroYawRate;
 
         // Synchronize module telemetry
         for (uint32_t i = 0; i < 4; ++i)

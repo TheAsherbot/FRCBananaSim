@@ -46,9 +46,5 @@ namespace FRCBananaSim::Robot::Drivetrain::Components
         std::shared_ptr<Model::SwerveDrivetrainModel> drivetrainModel;
 
         // Runtime IMU Telemetry (CTRE Pigeon 2 in NWU)
-        double gyroYaw = 0.0_rad;
-        double gyroPitch = 0.0_rad;
-        double gyroRoll = 0.0_rad;
-        double gyroYawRate = 0.0_radps;
     };
 }

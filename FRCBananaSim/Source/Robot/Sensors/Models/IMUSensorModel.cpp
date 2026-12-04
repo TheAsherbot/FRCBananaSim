@@ -147,9 +147,6 @@ namespace FRCBananaSim::Robot::Sensors::Models
     double IMUSensorModel::GetYawRad() const { return continuousYawRad; }
     double IMUSensorModel::GetPitchRad() const { return pitchRad; }
     double IMUSensorModel::GetRollRad() const { return rollRad; }
-    double IMUSensorModel::GetYawDegrees() const { return continuousYawRad * (180.0 / std::numbers::pi); }
-    double IMUSensorModel::GetPitchDegrees() const { return pitchRad * (180.0 / std::numbers::pi); }
-    double IMUSensorModel::GetRollDegrees() const { return rollRad * (180.0 / std::numbers::pi); }
     double IMUSensorModel::GetYawRateRadPerSec() const { return measuredAngularVelocity.z; }
     glm::dvec3 IMUSensorModel::GetAngularVelocityRadPerSec() const { return measuredAngularVelocity; }
     glm::dquat IMUSensorModel::GetOrientationQuat() const { return orientationQuat; }

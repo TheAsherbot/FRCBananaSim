@@ -379,8 +379,6 @@ namespace FRCBananaSim::Tests
                     auto ext = entry.path().extension().string();
                     if (ext != ".cpp" && ext != ".h") continue;
 
-                    // EmbeddedRobotData.h contains raw embedded json string from export; exclude it
-                    if (entry.path().filename().string() == "EmbeddedRobotData.h") continue;
 
                     std::ifstream file(entry.path());
                     std::string line;

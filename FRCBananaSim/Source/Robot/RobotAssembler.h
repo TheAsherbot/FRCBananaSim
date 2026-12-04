@@ -277,8 +277,8 @@ namespace FRCBananaSim::Robot
          */
 
         static void StepPipeline(AssembledRobot& robot, double dt);
-        /** Shared Main/Playground output assembly. SensorSystem is sole gyro
-         * producer; swerve contributes only slots 0-7 + module CANcoders. */
+        /** Shared Main/Playground output assembly. Swerve plant owns gyro
+         * fields when present; otherwise SensorSystem primary IMU does. */
         static void AssembleOutputs(AssembledRobot& robot, Control::SimOutputs& out);
 
 

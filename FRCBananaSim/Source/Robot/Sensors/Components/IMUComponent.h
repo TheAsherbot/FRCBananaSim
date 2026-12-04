@@ -18,7 +18,7 @@ namespace FRCBananaSim::Robot::Sensors::Components
     struct IMUComponent
     {
         std::string name;
-        bool isPrimary = true; ///< Sole gyro producer when true.
+        bool isPrimary = true; ///< Primary IMU (gyro producer when no swerve plant).
         Core::ECS::Core::Entity parentChassis = Core::ECS::Core::invalidEntity; ///< Chassis rigid body entity.
 
         Models::IMUSensorModel model;

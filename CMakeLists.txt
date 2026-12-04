@@ -70,7 +70,6 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
     FRCBananaSim/Source/Control/OnControllerPIDModel.cpp
     FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp
-    FRCBananaSim/Source/Bridge/LockstepCoordinator.cpp
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
@@ -102,7 +101,6 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Utils/Log.cpp
     External/glad/src/glad.c
     External/imgui/include/imgui/imgui.cpp
-    External/imgui/include/imgui/imgui_demo.cpp
     External/imgui/include/imgui/imgui_draw.cpp
     External/imgui/include/imgui/imgui_tables.cpp
     External/imgui/include/imgui/imgui_widgets.cpp
@@ -206,7 +204,6 @@ set(CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Robot/Schema/RobotSidecarSerializer.cpp
     External/glad/src/glad.c
     External/imgui/include/imgui/imgui.cpp
-    External/imgui/include/imgui/imgui_demo.cpp
     External/imgui/include/imgui/imgui_draw.cpp
     External/imgui/include/imgui/imgui_tables.cpp
     External/imgui/include/imgui/imgui_widgets.cpp
@@ -266,7 +263,6 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
     FRCBananaSim/Source/Control/OnControllerPIDModel.cpp
     FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp
-    FRCBananaSim/Source/Bridge/LockstepCoordinator.cpp
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
@@ -377,4 +373,10 @@ add_test(NAME PassageClearanceTest COMMAND FRCBananaSim_Tests --passage-clearanc
 add_test(NAME LinkFrameParityTest COMMAND FRCBananaSim_Tests --link-frame)
 add_test(NAME RobotAcceptanceTest COMMAND FRCBananaSim_Tests --acceptance)
 add_test(NAME ArcRampTest COMMAND FRCBananaSim_Tests --arc-ramp)
+add_test(NAME DeviceSlotMapTest COMMAND FRCBananaSim_Tests --device-slot-map)
+add_test(NAME ShooterSqueezeTest COMMAND FRCBananaSim_Tests --shooter-squeeze)
+add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)
+add_test(NAME IntakeCaptureTest COMMAND FRCBananaSim_Tests --intake-capture)
+add_test(NAME PipelineIntegrationTest COMMAND FRCBananaSim_Tests --pipeline-integration)
+add_test(NAME GamePiecesTest COMMAND FRCBananaSim_Tests --game-pieces)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)

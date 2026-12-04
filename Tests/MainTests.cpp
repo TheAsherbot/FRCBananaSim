@@ -311,6 +311,9 @@ int main(int argc, char* argv[])
         RunEngineCollisionTest(ctx);
         RunRollerContactSpikeTest(ctx);
         RunArcRampTest(ctx);
+        RunPassageClearanceTest(ctx);
+        RunRobotAcceptanceTest(ctx);
+        RunLinkFrameParityTest(ctx);
     }
 
     std::cout << "======================================\n";

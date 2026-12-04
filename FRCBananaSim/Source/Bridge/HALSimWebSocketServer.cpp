@@ -370,7 +370,7 @@ namespace FRCBananaSim::Bridge
         workerThread = std::thread(&HALSimWebSocketServer::RunServerLoop, this);
 
         SIM_LOG_INFO("WPILib HALSim WebSocket Server listening on ws://127.0.0.1:"
-            << config.port << config.endpoint);
+            << config.port);
         return true;
     }
 
@@ -725,11 +725,6 @@ namespace FRCBananaSim::Bridge
             return false;
         }
 
-        // Check if lockstep coordinator acknowledges incoming frame
-        if (lockstepCoordinator && lockstepCoordinator->IsEnabled())
-        {
-            lockstepCoordinator->ProcessIncomingFrame(jsonText);
-        }
 
         const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
 
@@ -1076,10 +1071,6 @@ namespace FRCBananaSim::Bridge
                             stats.motorPackets++;
                             lastMotorPacketTime = nowSec;
                         }
-                        if (lockstepCoordinator && lockstepCoordinator->IsEnabled())
-                        {
-                            lockstepCoordinator->OnRobotStepAcknowledged();
-                        }
                         return true;
                     }
                     if (IsMotorLikeDevice(lowerType, device))
@@ -1180,18 +1171,6 @@ namespace FRCBananaSim::Bridge
     {
         std::lock_guard<std::mutex> lock(inputsMutex);
         return simDispatcher;
-    }
-
-    void HALSimWebSocketServer::SetLockstepCoordinator(std::shared_ptr<LockstepCoordinator> coordinator)
-    {
-        std::lock_guard<std::mutex> lock(inputsMutex);
-        lockstepCoordinator = coordinator;
-    }
-
-    std::shared_ptr<LockstepCoordinator> HALSimWebSocketServer::GetLockstepCoordinator() const
-    {
-        std::lock_guard<std::mutex> lock(inputsMutex);
-        return lockstepCoordinator;
     }
 
     void HALSimWebSocketServer::RunServerLoop()
@@ -1391,20 +1370,6 @@ namespace FRCBananaSim::Bridge
                             nextPublish = std::chrono::steady_clock::now();
                             SIM_LOG_INFO("WPILib robot code client connected successfully.");
 
-                            std::shared_ptr<LockstepCoordinator> lc;
-                            {
-                                std::lock_guard<std::mutex> lock(inputsMutex);
-                                lc = lockstepCoordinator;
-                            }
-                            if (lc && lc->IsEnabled())
-                            {
-                                std::string pauseMsg = lc->GeneratePauseTimingFrame();
-                                std::vector<uint8_t> f = EncodeTextFrame(pauseMsg);
-                                if (!sendFrameChecked(f, true))
-                                {
-                                    break;
-                                }
-                            }
                         }
                         else
                         {
@@ -1574,11 +1539,9 @@ namespace FRCBananaSim::Bridge
                         }
 
                         std::shared_ptr<SimDeviceDispatcher> disp;
-                        std::shared_ptr<LockstepCoordinator> lc;
                         {
                             std::lock_guard<std::mutex> lock(inputsMutex);
                             disp = simDispatcher;
-                            lc = lockstepCoordinator;
                         }
 
                         if (disp.get() != lastDispatcherPtr)
@@ -1629,16 +1592,6 @@ namespace FRCBananaSim::Bridge
                         }
                         if (!clientAlive) break;
 
-                        if (lc && lc->IsEnabled() && lc->IsBarrierReached())
-                        {
-                            std::string stepMsg = lc->GenerateStepTimingFrame(lc->GetPeriodicIntervalMs());
-                            std::vector<uint8_t> f = EncodeTextFrame(stepMsg);
-                            if (!sendFrameChecked(f, true))
-                            {
-                                break;
-                            }
-                            lc->NotifyBarrierDispatched();
-                        }
                     }
                 }
 

@@ -60,9 +60,6 @@ namespace FRCBananaSim::Robot::Sensors::Models
         double GetYawRad() const;
         double GetPitchRad() const;
         double GetRollRad() const;
-        double GetYawDegrees() const;
-        double GetPitchDegrees() const;
-        double GetRollDegrees() const;
         double GetYawRateRadPerSec() const;
         glm::dvec3 GetAngularVelocityRadPerSec() const;
         glm::dquat GetOrientationQuat() const;

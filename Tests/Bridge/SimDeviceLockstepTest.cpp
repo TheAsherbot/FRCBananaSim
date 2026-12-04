@@ -6,7 +6,6 @@
 #include "SimDeviceLockstepTest.h"
 #include "Bridge/SimDeviceDispatcher.h"
 #include "Bridge/HALSimWebSocketServer.h"
-#include "Bridge/LockstepCoordinator.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Physics/JoltContext.h"
@@ -264,53 +263,6 @@ namespace FRCBananaSim::Tests
 
             // Follower reflects inverted coordinate
             TEST_EXPECT_NEAR(ctx, followerJ["data"][">rawRotorPosition"].get<double>(), -15.0, 1e-3);
-        }
-
-        void TestLockstepBarrierCoordinator(TestContext& ctx)
-        {
-            std::cout << "[TEST] SimDeviceLockstepTest SD3: Lockstep Barrier Coordination\n";
-
-            Bridge::LockstepConfig config;
-            config.enabled = true;
-            config.robotPeriodicIntervalMs = 20.0;
-            config.physicsTickMs = 5.0;
-            config.ticksPerStep = 4;
-
-            Bridge::LockstepCoordinator coordinator(config);
-            TEST_EXPECT_TRUE(ctx, coordinator.IsEnabled());
-            TEST_EXPECT_TRUE(ctx, coordinator.CanAdvancePhysics());
-            TEST_EXPECT_FALSE(ctx, coordinator.IsBarrierReached());
-
-            // Ticks 1, 2, 3
-            for (int i = 0; i < 3; ++i)
-            {
-                coordinator.OnPhysicsTick();
-                TEST_EXPECT_TRUE(ctx, coordinator.CanAdvancePhysics());
-                TEST_EXPECT_FALSE(ctx, coordinator.IsBarrierReached());
-            }
-
-            // Tick 4: Barrier reached!
-            coordinator.OnPhysicsTick();
-            TEST_EXPECT_TRUE(ctx, coordinator.IsBarrierReached());
-
-            // Generate StepTiming frame
-            std::string stepMsg = coordinator.GenerateStepTimingFrame(20.0);
-            TEST_EXPECT_TRUE(ctx, stepMsg.find("step_timing_ms") != std::string::npos);
-
-            // Dispatch barrier notification: physics must pause until robot responds
-            coordinator.NotifyBarrierDispatched();
-            TEST_EXPECT_FALSE(ctx, coordinator.CanAdvancePhysics());
-
-            // Robot code acknowledges step (e.g. by sending new motor commands)
-            std::string robotAck = "{\"type\":\"DriverStation\",\"data\":{\">enabled\":true}}";
-            bool ackHandled = coordinator.ProcessIncomingFrame(robotAck);
-            TEST_EXPECT_TRUE(ctx, ackHandled);
-
-            // Cycle reset: physics can advance again, cycle counter increments
-            TEST_EXPECT_TRUE(ctx, coordinator.CanAdvancePhysics());
-            TEST_EXPECT_FALSE(ctx, coordinator.IsBarrierReached());
-            TEST_EXPECT_EQ(ctx, coordinator.GetCurrentTickInCycle(), 0u);
-            TEST_EXPECT_EQ(ctx, coordinator.GetCompletedCycles(), 1ULL);
         }
 
                 void TestLockstepPIDDeterminism1xVs10x(TestContext& ctx)
@@ -651,7 +603,6 @@ namespace FRCBananaSim::Tests
         TestVendorFrameDispatch(ctx);
         TestSwerveDriveMotorInverted(ctx);
         TestFollowerPropagation(ctx);
-        TestLockstepBarrierCoordinator(ctx);
         TestLockstepPIDDeterminism1xVs10x(ctx);
         TestPhoenix6Comp2Routing(ctx);
         TestComp2SwervePhysicsDrive(ctx);

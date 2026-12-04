@@ -105,7 +105,6 @@
     <ClCompile Include="Source\Actuation\ServoModel.cpp" />
     <ClCompile Include="Source\Actuation\Systems\ElectricalSystem.cpp" />
     <ClCompile Include="Source\Bridge\HALSimWebSocketServer.cpp" />
-    <ClCompile Include="Source\Bridge\LockstepCoordinator.cpp" />
     <ClCompile Include="Source\Bridge\Sha1.cpp" />
     <ClCompile Include="Source\Bridge\SimDeviceDispatcher.cpp" />
     <ClCompile Include="Source\Robot\DeviceSlotMap.cpp" />
@@ -176,7 +175,6 @@
     <ClInclude Include="Source\Actuation\ServoModel.h" />
     <ClInclude Include="Source\Actuation\Systems\ElectricalSystem.h" />
     <ClInclude Include="Source\Bridge\HALSimWebSocketServer.h" />
-    <ClInclude Include="Source\Bridge\LockstepCoordinator.h" />
     <ClInclude Include="Source\Bridge\Sha1.h" />
     <ClInclude Include="Source\Bridge\SimDeviceDispatcher.h" />
     <ClInclude Include="Source\Control\OnControllerPIDModel.h" />
