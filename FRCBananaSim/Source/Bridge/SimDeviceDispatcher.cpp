@@ -40,7 +40,7 @@ namespace FRCBananaSim::Bridge
             // Steer Motor -> Motor Slot i
             const bool steerInverted = sidecar.swerve.steerMotorInverted != mod.steerMotorInverted;
             RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus,
-                steerInverted);
+                steerInverted, FeedbackPolicy::FusedPosition);
 
             // Drive Motor -> Motor Slot 4 + i (per-module inversion XORs with
             // the global flag, for mirrored right-side modules)
@@ -138,13 +138,15 @@ namespace FRCBananaSim::Bridge
     }
 
     void SimDeviceDispatcher::RegisterMotor(uint32_t canId, uint32_t motorSlot,
-        const std::string& type, const std::string& bus, bool inverted)
+        const std::string& type, const std::string& bus, bool inverted,
+        FeedbackPolicy feedbackPolicy)
     {
         MotorBinding binding;
         binding.canId = canId;
         binding.motorSlot = motorSlot;
         binding.canBus = bus;
         binding.inverted = inverted;
+        binding.feedbackPolicy = feedbackPolicy;
         binding.isFollower = false;
         binding.leaderCanId = 0;
 
@@ -836,19 +838,21 @@ namespace FRCBananaSim::Bridge
                 } }
             };
             frames.push_back(motorSupplyMsg.dump());
-            // Every TalonFX gets the same feedback frame set. Phoenix sim
-            // current limiting reads rotor velocity only from the Rotor
-            // Sensor subdevice >velocity input; without it Phoenix assumes
-            // ~0 velocity and caps voltage at current-limit x resistance.
-            // Send velocity ONLY: position keys here would double-count
-            // against CANMotor >rawRotorPosition and run feedback away.
             // Rotor position is continuous multi-turn for every motor.
-            nlohmann::json rotorVelMsg = {
-                { "type", "CANEncoder" },
-                { "device", "Talon FX (v6)[" + std::to_string(canId) + "]/Rotor Sensor" },
-                { "data", { { ">velocity", velRps } } }
-            };
-            frames.push_back(rotorVelMsg.dump());
+            // Velocity frame per feedback policy (see FeedbackPolicy):
+            // Phoenix current limiting needs >velocity for back-EMF, but
+            // its sim integration cancels fused position feedback, so
+            // fused-position motors get raw position only. Velocity ONLY:
+            // position keys here would double-count rotor feedback.
+            if (binding.feedbackPolicy == FeedbackPolicy::RotorVelocity)
+            {
+                nlohmann::json rotorVelMsg = {
+                    { "type", "CANEncoder" },
+                    { "device", "Talon FX (v6)[" + std::to_string(canId) + "]/Rotor Sensor" },
+                    { "data", { { ">velocity", velRps } } }
+                };
+                frames.push_back(rotorVelMsg.dump());
+            }
         }
 
         // 2. CANcoder (v6) Absolute Encoders

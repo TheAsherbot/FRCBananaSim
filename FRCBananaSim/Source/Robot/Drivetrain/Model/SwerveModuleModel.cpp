@@ -244,9 +244,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         {
 
-            affine.stallTorqueCommanded = maxStatorTorque;
-
-            affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = maxStatorTorque +
+                (affine.electricalDamping * state.steerVelocity);
 
         }
 
@@ -254,9 +253,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         {
 
-            affine.stallTorqueCommanded = -maxStatorTorque;
-
-            affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = -maxStatorTorque +
+                (affine.electricalDamping * state.steerVelocity);
 
         }
 
@@ -458,9 +456,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         {
 
-            affine.stallTorqueCommanded = maxStatorTorque;
-
-            affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = maxStatorTorque +
+                (affine.electricalDamping * state.wheelVelocity);
 
         }
 
@@ -468,9 +465,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         {
 
-            affine.stallTorqueCommanded = -maxStatorTorque;
-
-            affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = -maxStatorTorque +
+                (affine.electricalDamping * state.wheelVelocity);
 
         }
 
@@ -694,9 +690,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         {
 
-            affine.stallTorqueCommanded = maxStatorTorque;
-
-            affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = maxStatorTorque +
+                (affine.electricalDamping * state.wheelVelocity);
 
         }
 
@@ -704,9 +699,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         {
 
-            affine.stallTorqueCommanded = -maxStatorTorque;
-
-            affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = -maxStatorTorque +
+                (affine.electricalDamping * state.wheelVelocity);
 
         }
 

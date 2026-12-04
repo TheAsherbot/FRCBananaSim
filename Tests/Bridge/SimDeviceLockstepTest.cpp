@@ -404,7 +404,8 @@ namespace FRCBananaSim::Tests
             std::cout << "[TEST] SimDeviceLockstepTest SD5: Phoenix 6 Comp 2 CANMotor / CANEncoder / CANGyro Routing\n";
 
             auto dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
-            dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false);  // FL Steer (even CAN ID)
+            dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false,
+                Bridge::FeedbackPolicy::FusedPosition);  // FL Steer
             dispatcher->RegisterMotor(1, 4, "talonfx", "canivore", false);  // FL Drive (odd CAN ID)
             dispatcher->RegisterMotor(4, 2, "talonfx", "canivore", false);  // BL Steer (TorqueCurrentFOC)
             dispatcher->RegisterMotor(15, 8, "talonfx", "canivore", true);  // Flywheel (inverted)
@@ -482,9 +483,11 @@ namespace FRCBananaSim::Tests
                 }
                 else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
                 {
-                    // Every TalonFX gets a velocity-only Rotor Sensor
-                    // frame (Phoenix current limiting needs it); position
-                    // keys would double-count rotor feedback.
+                    // RotorVelocity-policy motors get a velocity-only
+                    // Rotor Sensor frame (Phoenix current limiting needs
+                    // it); fused-position steer motors must not, because
+                    // Phoenix sim velocity integration cancels fused
+                    // position feedback. Position keys would double-count.
                     if (j["device"] == "Talon FX (v6)[1]/Rotor Sensor")
                     {
                         foundDriveRotorVel = true;
@@ -529,7 +532,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, foundMotorSupply);
             TEST_EXPECT_TRUE(ctx, foundFlywheel); // mechanism motors also need rotor velocity
             TEST_EXPECT_TRUE(ctx, foundDriveRotorVel);
-            TEST_EXPECT_TRUE(ctx, foundSteerRotorVel);
+            TEST_EXPECT_FALSE(ctx, foundSteerRotorVel); // steer is fused-position policy
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
         }

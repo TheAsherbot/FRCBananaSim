@@ -36,6 +36,19 @@ namespace FRCBananaSim::Bridge
      * @struct MotorBinding
      * @brief Hardware mapping for an individual motor controller.
      */
+    // Phoenix sim integrates Rotor Sensor >velocity into fused rotor
+    // position with the opposite sign to raw-position deltas, cancelling
+    // fused position feedback at correct velocity scale (verified in
+    // harness: steer runaway at scale 1.0, settles at 0.75/-1.0). Motors
+    // closing a Phoenix position loop on fused/remote feedback therefore
+    // get raw position only; other motors get velocity so Phoenix current
+    // limiting sees back-EMF. Policy is by feedback role, never slot.
+    enum class FeedbackPolicy
+    {
+        RotorVelocity,
+        FusedPosition
+    };
+
     struct MotorBinding
     {
         uint32_t canId = 0;
@@ -43,6 +56,7 @@ namespace FRCBananaSim::Bridge
         DeviceType type = DeviceType::TalonFX;
         std::string canBus = "rio";
         bool inverted = false;
+        FeedbackPolicy feedbackPolicy = FeedbackPolicy::RotorVelocity;
         bool isFollower = false;
         uint32_t leaderCanId = 0;
     };
@@ -112,7 +126,8 @@ namespace FRCBananaSim::Bridge
         void RegisterMotor(uint32_t canId, uint32_t motorSlot,
             const std::string& type = "talonfx",
             const std::string& bus = "rio",
-            bool inverted = false);
+            bool inverted = false,
+            FeedbackPolicy feedbackPolicy = FeedbackPolicy::RotorVelocity);
 
         /**
          * @brief Registers a follower motor controller referencing a leader CAN ID.
