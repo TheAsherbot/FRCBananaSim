@@ -679,11 +679,21 @@ namespace FRCBananaSim::Bridge
             if (!binding || binding->motorSlot >= Control::MAX_MOTOR_SLOTS)
                 return "";
             const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
-            if (type == DeviceType::TalonFX)
+            if (type == DeviceType::TalonFX &&
+                deviceName.find("/Rotor Sensor") != std::string::npos)
+            {
+                // Phoenix's TalonFX SimDevice takes raw rotor position on
+                // the Rotor Sensor subdevice, not on CANMotor. Every Talon
+                // gets it; FeedbackPolicy only gates rotor velocity.
+                root["type"] = "CANEncoder";
+                data[">rawPositionInput"] = fb.rotorPositionRot;
+                if (binding->feedbackPolicy == FeedbackPolicy::RotorVelocity)
+                    data[">velocity"] = fb.rotorVelocityRps;
+            }
+            else if (type == DeviceType::TalonFX)
             {
                 root["type"] = "CANMotor";
                 data[">supplyVoltage"] = outputs.batteryTerminalVoltage;
-                data[">rawRotorPosition"] = fb.rotorPositionRot;
             }
             else
             {
@@ -752,22 +762,15 @@ namespace FRCBananaSim::Bridge
             if (binding->motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
             if (binding->type == DeviceType::TalonFX)
             {
-                const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
                 const std::string device = " Talon FX (v6)[" + std::to_string(binding->canId) + "]";
                 std::string json = SerializeDeviceState(device, outputs);
                 if (!json.empty())
                     frames.push_back({ "CANMotor:" + device, std::move(json) });
-                if (binding->feedbackPolicy == FeedbackPolicy::RotorVelocity)
-                {
-                    const std::string rotorDevice =
-                        "Talon FX (v6)[" + std::to_string(binding->canId) + "]/Rotor Sensor";
-                    nlohmann::json velMsg = {
-                        { "type", "CANEncoder" },
-                        { "device", rotorDevice },
-                        { "data", { { ">velocity", fb.rotorVelocityRps } } }
-                    };
-                    frames.push_back({ "CANEncoder:" + rotorDevice, velMsg.dump() });
-                }
+                const std::string rotorDevice =
+                    "Talon FX (v6)[" + std::to_string(binding->canId) + "]/Rotor Sensor";
+                std::string rotorJson = SerializeDeviceState(rotorDevice, outputs);
+                if (!rotorJson.empty())
+                    frames.push_back({ "CANEncoder:" + rotorDevice, std::move(rotorJson) });
             }
             else
             {

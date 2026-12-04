@@ -87,12 +87,16 @@ namespace FRCBananaSim::Tests
             outputs.rotorPositionsRot[9] = 10.0;
             outputs.rotorVelocitiesRps[9] = 50.0; // 50 RPS = 3000 RPM
 
-            // Verify Talon FX (v6)[10] outgoing frame
+            // Verify Talon FX (v6)[10] outgoing frames: supply voltage on
+            // CANMotor, raw rotor position on the Rotor Sensor subdevice.
             std::string talonJsonStr = dispatcher.SerializeDeviceState(" Talon FX (v6)[10]", outputs);
             TEST_EXPECT_FALSE(ctx, talonJsonStr.empty());
             auto talonJ = nlohmann::json::parse(talonJsonStr);
             TEST_EXPECT_NEAR(ctx, talonJ["data"][">supplyVoltage"].get<double>(), 12.45, 1e-3);
-            TEST_EXPECT_NEAR(ctx, talonJ["data"][">rawRotorPosition"].get<double>(), 25.5, 1e-3);
+            TEST_EXPECT_FALSE(ctx, talonJ["data"].contains(">rawRotorPosition"));
+            auto talonRotorJ = nlohmann::json::parse(
+                dispatcher.SerializeDeviceState("Talon FX (v6)[10]/Rotor Sensor", outputs));
+            TEST_EXPECT_NEAR(ctx, talonRotorJ["data"][">rawPositionInput"].get<double>(), 25.5, 1e-3);
 
             // Verify CANcoder (v6)[12] outgoing frame
             std::string cancoderJsonStr = dispatcher.SerializeDeviceState("CANcoder (v6)[12]", outputs);
@@ -147,8 +151,8 @@ namespace FRCBananaSim::Tests
             Control::SimOutputs outputs;
             outputs.rotorPositionsRot[4] = 10.0;
             outputs.rotorVelocitiesRps[4] = 20.0;
-            auto driveJ = nlohmann::json::parse(dispatcher.SerializeDeviceState(" Talon FX (v6)[2]", outputs));
-            TEST_EXPECT_NEAR(ctx, driveJ["data"][">rawRotorPosition"].get<double>(), -10.0, 1e-3);
+            auto driveJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("Talon FX (v6)[2]/Rotor Sensor", outputs));
+            TEST_EXPECT_NEAR(ctx, driveJ["data"][">rawPositionInput"].get<double>(), -10.0, 1e-3);
 
             // Steer inversion is independent: with only steerMotorInverted set,
             // the steer command flips and the drive command does not.
@@ -184,10 +188,10 @@ namespace FRCBananaSim::Tests
             Control::SimOutputs rotorOutputs;
             rotorOutputs.rotorPositionsRot[0] = 100.0;
             rotorOutputs.rotorPositionsRot[4] = 100.0;
-            auto steerRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState(" Talon FX (v6)[1]", rotorOutputs));
-            TEST_EXPECT_NEAR(ctx, steerRotorJ["data"][">rawRotorPosition"].get<double>(), 100.0, 1e-3);
-            auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState(" Talon FX (v6)[2]", rotorOutputs));
-            TEST_EXPECT_NEAR(ctx, driveRotorJ["data"][">rawRotorPosition"].get<double>(), -100.0, 1e-3);
+            auto steerRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("Talon FX (v6)[1]/Rotor Sensor", rotorOutputs));
+            TEST_EXPECT_NEAR(ctx, steerRotorJ["data"][">rawPositionInput"].get<double>(), 100.0, 1e-3);
+            auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("Talon FX (v6)[2]/Rotor Sensor", rotorOutputs));
+            TEST_EXPECT_NEAR(ctx, driveRotorJ["data"][">rawPositionInput"].get<double>(), -100.0, 1e-3);
 
             // Per-module effective inversion (no global XOR), and the
             // per-module CANcoder offset is subtracted after sign.
@@ -252,17 +256,17 @@ namespace FRCBananaSim::Tests
             outputs.rotorPositionsRot[8] = 15.0;
             outputs.rotorVelocitiesRps[8] = 30.0;
 
-            std::string leaderOutStr = dispatcher.SerializeDeviceState(" Talon FX (v6)[10]", outputs);
-            std::string followerOutStr = dispatcher.SerializeDeviceState(" Talon FX (v6)[11]", outputs);
+            std::string leaderOutStr = dispatcher.SerializeDeviceState("Talon FX (v6)[10]/Rotor Sensor", outputs);
+            std::string followerOutStr = dispatcher.SerializeDeviceState("Talon FX (v6)[11]/Rotor Sensor", outputs);
 
             auto leaderJ = nlohmann::json::parse(leaderOutStr);
             auto followerJ = nlohmann::json::parse(followerOutStr);
 
             // Leader reflects positive coordinate
-            TEST_EXPECT_NEAR(ctx, leaderJ["data"][">rawRotorPosition"].get<double>(), 15.0, 1e-3);
+            TEST_EXPECT_NEAR(ctx, leaderJ["data"][">rawPositionInput"].get<double>(), 15.0, 1e-3);
 
             // Follower reflects inverted coordinate
-            TEST_EXPECT_NEAR(ctx, followerJ["data"][">rawRotorPosition"].get<double>(), -15.0, 1e-3);
+            TEST_EXPECT_NEAR(ctx, followerJ["data"][">rawPositionInput"].get<double>(), -15.0, 1e-3);
         }
 
                 void TestLockstepPIDDeterminism1xVs10x(TestContext& ctx)
@@ -414,7 +418,7 @@ namespace FRCBananaSim::Tests
             bool foundMotorSupply = false;
             bool foundFlywheel = false;
             bool foundDriveRotorVel = false;
-            bool foundSteerRotorVel = false;
+            bool foundSteerRotorRaw = false;
             bool foundCanCoder = false;
             bool foundPigeon = false;
 
@@ -426,27 +430,27 @@ namespace FRCBananaSim::Tests
                     foundMotorSupply = true;
                     TEST_EXPECT_NEAR(ctx, j["data"][">supplyVoltage"].get<double>(), 12.4, 1e-3);
                     TEST_EXPECT_FALSE(ctx, j["data"].contains(">busVoltage")); // probed ignored
-                    TEST_EXPECT_NEAR(ctx, j["data"][">rawRotorPosition"].get<double>(), -12.0, 1e-3);
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawRotorPosition")); // wrong device/key, ignored by Phoenix
                 }
                 else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
                 {
-                    // RotorVelocity-policy motors get a velocity-only
-                    // Rotor Sensor frame (Phoenix current limiting needs
-                    // it); fused-position steer motors must not, because
-                    // Phoenix sim velocity integration cancels fused
-                    // position feedback. Position keys would double-count.
+                    // Every Talon gets Rotor Sensor rawPositionInput.
+                    // RotorVelocity-policy motors also get velocity
+                    // (Phoenix current limiting needs it); fused-position
+                    // steer motors must not, because Phoenix sim velocity
+                    // integration cancels fused position feedback.
                     if (j["device"] == "Talon FX (v6)[1]/Rotor Sensor")
                     {
                         foundDriveRotorVel = true;
                         TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), 42.0, 1e-3);
-                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
+                        TEST_EXPECT_TRUE(ctx, j["data"].contains(">rawPositionInput"));
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
                     }
                     else if (j["device"] == "Talon FX (v6)[0]/Rotor Sensor")
                     {
-                        foundSteerRotorVel = true;
-                        TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), 7.0, 1e-3);
-                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
+                        foundSteerRotorRaw = true;
+                        TEST_EXPECT_TRUE(ctx, j["data"].contains(">rawPositionInput"));
+                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">velocity"));
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
                     }
                     else if (j["device"] == "Talon FX (v6)[15]/Rotor Sensor")
@@ -454,7 +458,7 @@ namespace FRCBananaSim::Tests
                         foundFlywheel = true;
                         // Flywheel binding is inverted, so velocity flips sign.
                         TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), -80.0, 1e-3);
-                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
+                        TEST_EXPECT_NEAR(ctx, j["data"][">rawPositionInput"].get<double>(), -12.0, 1e-3);
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
                     }
                 }
@@ -480,7 +484,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, foundMotorSupply);
             TEST_EXPECT_TRUE(ctx, foundFlywheel); // mechanism motors also need rotor velocity
             TEST_EXPECT_TRUE(ctx, foundDriveRotorVel);
-            TEST_EXPECT_FALSE(ctx, foundSteerRotorVel); // steer is fused-position policy
+            TEST_EXPECT_TRUE(ctx, foundSteerRotorRaw); // steer gets raw position, no velocity
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
         }
