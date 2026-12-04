@@ -1056,7 +1056,9 @@
       {
         "canBus": "canivore",
         "cancoderId": 22,
+        "cancoderOffsetRot": -0.054443359375,
         "driveCanId": 1,
+        "driveMotorInverted": false,
         "name": "FrontLeft",
         "pos_m": [
           -0.2508249878883362,
@@ -1068,7 +1070,9 @@
       {
         "canBus": "canivore",
         "cancoderId": 23,
+        "cancoderOffsetRot": -0.43603500723838806,
         "driveCanId": 3,
+        "driveMotorInverted": true,
         "name": "FrontRight",
         "pos_m": [
           0.25099998712539673,
@@ -1080,7 +1084,9 @@
       {
         "canBus": "canivore",
         "cancoderId": 21,
+        "cancoderOffsetRot": -0.2851560115814209,
         "driveCanId": 5,
+        "driveMotorInverted": false,
         "name": "BackLeft",
         "pos_m": [
           -0.25099998712539673,
@@ -1092,7 +1098,9 @@
       {
         "canBus": "canivore",
         "cancoderId": 20,
+        "cancoderOffsetRot": -0.131103515625,
         "driveCanId": 7,
+        "driveMotorInverted": true,
         "name": "BackRight",
         "pos_m": [
           0.25099998712539673,
