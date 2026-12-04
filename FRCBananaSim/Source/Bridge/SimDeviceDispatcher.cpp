@@ -851,13 +851,17 @@ namespace FRCBananaSim::Bridge
                 } }
             };
             frames.push_back(motorSupplyMsg.dump());
-            // Swerve drive motors (slots 4-7): Phoenix sim current limiting
-            // reads rotor velocity only from the Rotor Sensor subdevice
-            // >velocity input; without it Phoenix assumes ~0 velocity and
-            // caps drive voltage at slip-current x resistance (~1.5 V).
+            // Drive and mechanism motors (slots 4+): Phoenix sim current
+            // limiting reads rotor velocity only from the Rotor Sensor
+            // subdevice >velocity input; without it Phoenix assumes ~0
+            // velocity and caps voltage at current-limit x resistance
+            // (~1.5 V on drive, even less on 30 A mechanism motors).
             // Send velocity ONLY: position keys here would double-count
             // against CANMotor >rawRotorPosition and run feedback away.
-            if (binding.motorSlot >= 4 && binding.motorSlot <= 7)
+            // Steer motors (slots 0-3) are excluded: their fused CANcoder
+            // loop already works and steer velocity frames caused runaway
+            // in harness testing.
+            if (binding.motorSlot >= 4)
             {
                 nlohmann::json rotorVelMsg = {
                     { "type", "CANEncoder" },

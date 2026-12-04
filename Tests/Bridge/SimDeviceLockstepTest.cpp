@@ -482,9 +482,9 @@ namespace FRCBananaSim::Tests
                 }
                 else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
                 {
-                    // Drive motors get a velocity-only Rotor Sensor frame
-                    // (Phoenix current limiting needs it); position keys
-                    // would double-count rotor feedback and run away.
+                    // Drive and mechanism motors get a velocity-only Rotor
+                    // Sensor frame (Phoenix current limiting needs it);
+                    // position keys would double-count rotor feedback.
                     if (j["device"] == "Talon FX (v6)[1]/Rotor Sensor")
                     {
                         foundDriveRotorVel = true;
@@ -492,9 +492,13 @@ namespace FRCBananaSim::Tests
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
                         TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
                     }
-                    else
+                    else if (j["device"] == "Talon FX (v6)[15]/Rotor Sensor")
                     {
                         foundFlywheel = true;
+                        // Flywheel binding is inverted, so velocity flips sign.
+                        TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), -80.0, 1e-3);
+                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
+                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
                     }
                 }
                 else if (j["device"] == "CANcoder (v6)[22]")
@@ -516,7 +520,7 @@ namespace FRCBananaSim::Tests
             }
 
             TEST_EXPECT_TRUE(ctx, foundMotorSupply);
-            TEST_EXPECT_FALSE(ctx, foundFlywheel); // no Rotor Sensor frame for non-drive motors
+            TEST_EXPECT_TRUE(ctx, foundFlywheel); // mechanism motors also need rotor velocity
             TEST_EXPECT_TRUE(ctx, foundDriveRotorVel);
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
