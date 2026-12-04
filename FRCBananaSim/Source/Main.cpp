@@ -511,13 +511,14 @@ namespace
                     const auto& modState = model->GetModule(i).GetState();
                     const auto& modPlacement = model->GetModule(i).GetPlacement();
 
-                    // NWU (+X Forward, +Y Left) -> Engine (+X Right, +Y Up, +Z Forward)
-                    glm::vec3 modHubEng(-modPlacement.locationOnChassis.y, hubLocalY, modPlacement.locationOnChassis.x);
+                    // NWU (+X Forward, +Y Left) -> Engine (+X Left, +Y Up, +Z Forward)
+                    glm::vec3 modHubEng(modPlacement.locationOnChassis.y, hubLocalY, modPlacement.locationOnChassis.x);
                     glm::vec3 worldHubPos = chassisT->position + (chassisT->rotation * modHubEng);
                     glm::vec3 worldContactPos = worldHubPos + (chassisT->rotation * glm::vec3(0.0f, -wheelR, 0.0f));
 
                     // Draw oriented swerve wheel wireframe cylinder
-                    glm::quat steerLocal = glm::angleAxis(static_cast<float>(modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
+                    // NWU steer CCW+ is rotation about engine -Y.
+                    glm::quat steerLocal = glm::angleAxis(static_cast<float>(-modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
                     glm::quat wheelAlign = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
                     glm::quat worldWheelRot = chassisT->rotation * steerLocal * wheelAlign;
                     FRCBananaSim::Utils::DebugDraw::Cylinder(

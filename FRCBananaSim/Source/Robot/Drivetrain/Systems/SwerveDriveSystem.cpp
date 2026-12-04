@@ -290,7 +290,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
             const auto& modState = chassis->drivetrainModel->GetModule(i).GetState();
 
-            // Module local offsets in Jolt frame (+X Right, +Y Up, +Z Forward)
+            // Module local offsets in Jolt frame (+X Left, +Y Up, +Z Forward)
             float halfChassisH = 0.075f;
             float halfSteerH = 0.030f;
             float steerH = 0.060f;
@@ -301,11 +301,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             glm::vec3 localWheelOffset(mod->moduleLocation.x, -halfChassisH - steerH - airGap - wheelR, mod->moduleLocation.y);
 
             glm::vec3 worldSteerPos = chassisPos + chassisRot * localSteerOffset;
-            glm::quat localSteerRot = glm::angleAxis(static_cast<float>(modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
+            // NWU steer CCW+ is rotation about engine -Y.
+            glm::quat localSteerRot = glm::angleAxis(static_cast<float>(-modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
             glm::quat worldSteerRot = chassisRot * localSteerRot;
 
             glm::vec3 worldWheelPos = chassisPos + chassisRot * localWheelOffset;
-            glm::quat localWheelRot = localSteerRot * glm::angleAxis(static_cast<float>(modState.wheelPosition), glm::vec3(1.0f, 0.0f, 0.0f));
+            glm::quat localWheelRot = localSteerRot * glm::angleAxis(static_cast<float>(-modState.wheelPosition), glm::vec3(1.0f, 0.0f, 0.0f));
             glm::quat worldWheelRot = chassisRot * localWheelRot;
 
             // 1. Update steer housing visual transform
