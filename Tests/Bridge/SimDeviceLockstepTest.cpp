@@ -459,12 +459,14 @@ namespace FRCBananaSim::Tests
             outputs.batteryTerminalVoltage = 12.4;
             outputs.rotorPositionsRot[8] = 12.0;
             outputs.rotorVelocitiesRps[8] = 80.0;
+            outputs.rotorVelocitiesRps[4] = 42.0; // FL drive rotor velocity
             outputs.cancoderPositionsRot[0] = 0.25;
             outputs.gyroYaw = std::numbers::pi * 0.5;
 
             auto frames = dispatcher->DispatchPhoenix6OutgoingFrames(outputs);
             bool foundMotorSupply = false;
             bool foundFlywheel = false;
+            bool foundDriveRotorVel = false;
             bool foundCanCoder = false;
             bool foundPigeon = false;
 
@@ -480,9 +482,20 @@ namespace FRCBananaSim::Tests
                 }
                 else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
                 {
-                    // Duplicate rotor feedback: Phoenix integrates this on top
-                    // of CANMotor >rawRotorPosition and fused feedback runs away.
-                    foundFlywheel = true;
+                    // Drive motors get a velocity-only Rotor Sensor frame
+                    // (Phoenix current limiting needs it); position keys
+                    // would double-count rotor feedback and run away.
+                    if (j["device"] == "Talon FX (v6)[1]/Rotor Sensor")
+                    {
+                        foundDriveRotorVel = true;
+                        TEST_EXPECT_NEAR(ctx, j["data"][">velocity"].get<double>(), 42.0, 1e-3);
+                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPositionInput"));
+                        TEST_EXPECT_FALSE(ctx, j["data"].contains(">position"));
+                    }
+                    else
+                    {
+                        foundFlywheel = true;
+                    }
                 }
                 else if (j["device"] == "CANcoder (v6)[22]")
                 {
@@ -503,7 +516,8 @@ namespace FRCBananaSim::Tests
             }
 
             TEST_EXPECT_TRUE(ctx, foundMotorSupply);
-            TEST_EXPECT_FALSE(ctx, foundFlywheel); // no duplicate Rotor Sensor frame
+            TEST_EXPECT_FALSE(ctx, foundFlywheel); // no Rotor Sensor frame for non-drive motors
+            TEST_EXPECT_TRUE(ctx, foundDriveRotorVel);
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
         }

@@ -851,10 +851,21 @@ namespace FRCBananaSim::Bridge
                 } }
             };
             frames.push_back(motorSupplyMsg.dump());
-            // NOTE: do not also send a "Talon FX (v6)[id]/Rotor Sensor"
-            // CANEncoder frame. Phoenix sim integrates both that and
-            // CANMotor >rawRotorPosition, double-counting rotor motion and
-            // making fused steer feedback run away saturated.
+            // Swerve drive motors (slots 4-7): Phoenix sim current limiting
+            // reads rotor velocity only from the Rotor Sensor subdevice
+            // >velocity input; without it Phoenix assumes ~0 velocity and
+            // caps drive voltage at slip-current x resistance (~1.5 V).
+            // Send velocity ONLY: position keys here would double-count
+            // against CANMotor >rawRotorPosition and run feedback away.
+            if (binding.motorSlot >= 4 && binding.motorSlot <= 7)
+            {
+                nlohmann::json rotorVelMsg = {
+                    { "type", "CANEncoder" },
+                    { "device", "Talon FX (v6)[" + std::to_string(canId) + "]/Rotor Sensor" },
+                    { "data", { { ">velocity", velRps } } }
+                };
+                frames.push_back(rotorVelMsg.dump());
+            }
         }
 
         // 2. CANcoder (v6) Absolute Encoders
