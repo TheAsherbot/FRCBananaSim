@@ -1297,10 +1297,14 @@ namespace FRCBananaSim::Bridge
 
                 if (cAct > 0 && FD_ISSET(clientSock, &cFds))
                 {
-                    // Drain all buffered bytes up to 2 MiB per iteration
+                    // Bound drain per iteration: the robot echoes every
+                    // feedback frame, so draining until WOULDBLOCK (up to
+                    // 2 MiB) starves the publish step below and feedback
+                    // goes stale. Remaining bytes are picked up next loop,
+                    // after publish has had its turn.
                     char tempBuf[32768];
                     size_t drained = 0;
-                    while (drained < (2ULL * 1024ULL * 1024ULL))
+                    while (drained < (64ULL * 1024ULL))
                     {
                         int bytes = recv(clientSock, tempBuf, sizeof(tempBuf), 0);
                         if (bytes > 0)
@@ -1433,8 +1437,14 @@ namespace FRCBananaSim::Bridge
                     bool fin = true;
                     bool protocolError = false;
 
-                    while (clientAlive && DecodeFrameEx(readBuffer, payload, opcode, fin, protocolError))
+                    // Bound frames processed per iteration for the same
+                    // reason: publish must interleave with incoming echo
+                    // traffic instead of waiting for a full drain.
+                    int framesThisIteration = 0;
+                    while (clientAlive && framesThisIteration < 512 &&
+                           DecodeFrameEx(readBuffer, payload, opcode, fin, protocolError))
                     {
+                        ++framesThisIteration;
                         if (opcode == 0x08) // Close
                         {
                             std::vector<uint8_t> closeFrame = EncodeControlOrDataFrame(0x88, "");
