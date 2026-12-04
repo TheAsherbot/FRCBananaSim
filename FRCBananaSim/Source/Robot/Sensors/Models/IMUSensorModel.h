@@ -84,6 +84,8 @@ namespace FRCBananaSim::Robot::Sensors::Models
 
         glm::dvec3 previousAngularVelocity = { 0.0, 0.0, 0.0 };
         bool hasPreviousAngularVelocity = false;
+        double previousOrientationYawRad = 0.0;
+        bool hasPreviousOrientationYaw = false;
 
         // Gauss-Markov Bias State
         glm::dvec3 gyroBias = { 0.0, 0.0, 0.0 };
