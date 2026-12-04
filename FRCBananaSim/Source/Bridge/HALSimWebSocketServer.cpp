@@ -1050,8 +1050,6 @@ namespace FRCBananaSim::Bridge
                         }
                     }
 
-                    }
-
                     hasNewInputs = true;
                     return true;
                 }
