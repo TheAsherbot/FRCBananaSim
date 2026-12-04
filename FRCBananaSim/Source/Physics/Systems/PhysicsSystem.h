@@ -46,12 +46,10 @@ namespace FRCBananaSim::Physics::Systems
          * @param entity The entity whose physical body should be deallocated.
          */
         void DestroyBody(Core::ECS::Core::Entity entity);
-        /** Restrict body creation/destruction to these entities (ownership
-         * registry). Unregistered systems keep legacy create-all behavior. */
+        /** Restrict body creation/destruction to these entities. */
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
             ownedEntities.insert(entities.begin(), entities.end());
-            ownershipRegistered = true;
         }
         /** Pre-existing scene entities (e.g. ground) whose bodies this system
          * may create but must never destroy. */
@@ -94,7 +92,6 @@ namespace FRCBananaSim::Physics::Systems
         std::vector<CreatedBody> createdBodies;
         std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
         std::unordered_set<Core::ECS::Core::Entity> externalEntities;
-        bool ownershipRegistered = false;
         JPH::Ref<JPH::GroupFilterTable> groupFilterTable;
     };
 }

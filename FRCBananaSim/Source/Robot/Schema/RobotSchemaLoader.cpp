@@ -77,9 +77,7 @@ namespace FRCBananaSim::Robot::Schema
         col.rotationQuat = ParseOptionalQuat(cNode, "rotation_quat");
         col.dimensionsM = ParseOptionalVec3(cNode, "dimensions_m");
         col.material = cNode.value("material", defaultMaterial);
-        col.role = cNode.value("role", "structure");
-        col.ignoreGround = cNode.value("ignoreGround", false);
-        col.ignoreField = cNode.value("ignoreField", false);
+        col.roles.clear();
         if (cNode.contains("roles") && cNode["roles"].is_array())
         {
             for (const auto& rNode : cNode["roles"])
@@ -110,12 +108,7 @@ namespace FRCBananaSim::Robot::Schema
                 }
             }
         }
-        if (!col.roles.empty() || col.ignoreGround || col.ignoreField ||
-            col.role.find('|') != std::string::npos || col.role.find(',') != std::string::npos)
-        {
-            col.roles = col.GetNormalizedFlags();
-            col.SyncRoleFields();
-        }
+        col.roles = col.GetNormalizedFlags();
         return col;
     }
 
@@ -433,10 +426,6 @@ namespace FRCBananaSim::Robot::Schema
             sidecar.swerve.chassisLink = sw.value("chassisLink", "base_link");
             sidecar.swerve.driveMotorPreset = sw.value("driveMotorPreset", "KrakenX60");
             sidecar.swerve.steerMotorPreset = sw.value("steerMotorPreset", "KrakenX44");
-            // Legacy global inversion flags: folded into per-module effective
-            // values below (migration only; globals are no longer stored).
-            const bool legacyDriveGlobal = sw.value("driveMotorInverted", false);
-            const bool legacySteerGlobal = sw.value("steerMotorInverted", false);
             auto parsePolicy = [this](const nlohmann::json& node, const char* key,
                 Control::FeedbackPolicy fallback) {
                 if (!node.contains(key)) return fallback;
@@ -515,13 +504,9 @@ namespace FRCBananaSim::Robot::Schema
                     mod.canBus = mNode.value("canBus", "rio");
                     mod.drivePwmChannel = mNode.value("drivePwmChannel", 0);
                     mod.steerPwmChannel = mNode.value("steerPwmChannel", 0);
-                    mod.driveMotorInverted = legacyDriveGlobal != mNode.value("driveMotorInverted", false);
-                    mod.steerMotorInverted = legacySteerGlobal != mNode.value("steerMotorInverted", false);
-                    // Independent CANcoder direction; legacy files coupled it
-                    // to effective steer inversion, preserved as migration.
-                    mod.cancoderInverted = mNode.contains("cancoderInverted")
-                        ? mNode.value("cancoderInverted", false)
-                        : mod.steerMotorInverted;
+                    mod.driveMotorInverted = mNode.value("driveMotorInverted", false);
+                    mod.steerMotorInverted = mNode.value("steerMotorInverted", false);
+                    mod.cancoderInverted = mNode.value("cancoderInverted", false);
                     mod.cancoderOffsetRot = mNode.value("cancoderOffsetRot", 0.0);
                     sidecar.swerve.modules.push_back(mod);
                 }

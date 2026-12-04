@@ -128,7 +128,9 @@ namespace FRCBananaSim::Tests
             scene.AddComponent(diffEntity, diff);
 
             // Warm up constraints
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(dt);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(dt);
 
             // Phase A: Symmetric Command (+6V, +6V) -> Must produce Pure Pitch, Roll = 0
@@ -139,7 +141,9 @@ namespace FRCBananaSim::Tests
             for (int step = 0; step < 100; ++step) // 0.5 seconds
             {
                 diffSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
             }
 
@@ -235,7 +239,9 @@ namespace FRCBananaSim::Tests
             DifferentialMechanismSystem::ConfigureSymmetricBevel(diff, 40.0, 25.0, false);
             scene.AddComponent(diffEntity, diff);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(dt);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(dt);
 
             auto* liveDiff = scene.GetComponent<DifferentialComponent>(diffEntity);
@@ -245,7 +251,9 @@ namespace FRCBananaSim::Tests
             for (int step = 0; step < 100; ++step)
             {
                 diffSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
             }
 
@@ -323,7 +331,9 @@ namespace FRCBananaSim::Tests
             DifferentialMechanismSystem::ConfigureSymmetricBevel(diff, 60.0, 40.0, false);
             scene.AddComponent(diffEntity, diff);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(dt);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(dt);
 
             auto* liveDiff = scene.GetComponent<DifferentialComponent>(diffEntity);
@@ -334,7 +344,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 40; ++i)
             {
                 diffSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
             }
 
@@ -346,7 +358,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 100; ++i)
             {
                 diffSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
 
                 if (std::isnan(liveDiff->jointPositionsRad.x) || std::isnan(liveDiff->jointVelocitiesRadS.x))

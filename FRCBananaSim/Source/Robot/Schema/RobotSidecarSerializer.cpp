@@ -21,29 +21,7 @@ namespace FRCBananaSim::Robot::Schema
         cj["rotation_quat"] = { col.rotationQuat.w, col.rotationQuat.x, col.rotationQuat.y, col.rotationQuat.z };
         cj["dimensions_m"] = { col.dimensionsM.x, col.dimensionsM.y, col.dimensionsM.z };
         cj["material"] = col.material;
-        const auto flags = col.GetNormalizedFlags();
-        std::string primaryRole = col.role.empty() ? "structure" : col.role;
-        for (const auto& f : flags)
-        {
-            if (f != "ignore_ground" && f != "ignore_field")
-            {
-                primaryRole = f;
-                break;
-            }
-        }
-        cj["role"] = primaryRole;
-        if (!flags.empty())
-        {
-            cj["roles"] = flags;
-        }
-        if (col.HasRoleFlag("ignore_ground"))
-        {
-            cj["ignoreGround"] = true;
-        }
-        if (col.HasRoleFlag("ignore_field"))
-        {
-            cj["ignoreField"] = true;
-        }
+        cj["roles"] = col.GetNormalizedFlags();
         cj["source"] = col.source;
         if (col.type == "arc_ramp" || col.type == "cylinder" || col.type == "capsule")
         {

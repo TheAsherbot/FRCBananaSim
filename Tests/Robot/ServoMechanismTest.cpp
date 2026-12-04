@@ -112,14 +112,18 @@ namespace FRCBananaSim::Tests
             arm.servoModel.SetTargetAngle(targetAngle);
             scene.AddComponent(mechEntity, arm);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             // Advance 200 ticks (1.0 second)
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
             }

@@ -31,7 +31,6 @@ namespace FRCBananaSim::Interaction::Systems
     using Robot::Mechanisms::Components::FlywheelComponent;
     using Robot::Mechanisms::Components::RollerComponent;
     using Physics::Components::ColliderComponent;
-    using Physics::Components::ColliderRole;
     namespace ColliderRoleFlags = Physics::Components::ColliderRoleFlags;
     using Physics::Components::ColliderShape;
     using Physics::Components::RigidBodyComponent;

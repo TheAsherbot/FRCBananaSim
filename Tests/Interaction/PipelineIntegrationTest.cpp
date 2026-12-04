@@ -210,6 +210,7 @@ namespace FRCBananaSim::Tests
             scene.AddComponent(ball, rbBall);
 
             Physics::Systems::PhysicsSystem physSys(scene, jolt);
+            physSys.RegisterOwnedEntities(scene.GetEntities());
             physSys.FixedUpdate(dt);
 
             // Step 2: 1 tick of occlusion (5 ms < 10 ms debounce threshold) -> DIO 3 still 0
@@ -224,6 +225,7 @@ namespace FRCBananaSim::Tests
             auto* rbBallPtr = scene.GetComponent<RigidBodyComponent>(ball);
             TEST_EXPECT_TRUE(ctx, rbBallPtr != nullptr);
             jolt.GetBodyInterface().SetPosition(rbBallPtr->bodyID, JPH::RVec3(0.0, 10.0, 0.0), JPH::EActivation::Activate);
+            physSys.RegisterOwnedEntities(scene.GetEntities());
             physSys.FixedUpdate(dt);
 
             // Step 4: 1 tick of clearing (5 ms < 10 ms) -> DIO 3 remains HIGH during debounce
@@ -302,6 +304,7 @@ namespace FRCBananaSim::Tests
             scene.AddComponent(ball, rbBall);
 
             Physics::Systems::PhysicsSystem physSys(scene, jolt);
+            physSys.RegisterOwnedEntities(scene.GetEntities());
             physSys.FixedUpdate(dt);
 
             // Step pipeline: Intake beam (DIO 3) tripped, Shooter beam (DIO 2) clear

@@ -47,7 +47,6 @@ namespace FRCBananaSim::Physics::Systems
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
             ownedEntities.insert(entities.begin(), entities.end());
-            ownershipRegistered = true;
         }
 
         /**
@@ -71,6 +70,5 @@ namespace FRCBananaSim::Physics::Systems
         struct CreatedConstraint { Core::ECS::Core::Entity entity; std::uint32_t generation; JPH::Ref<JPH::Constraint> constraint; };
         std::vector<CreatedConstraint> createdConstraints;
         std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
-        bool ownershipRegistered = false;
     };
 }

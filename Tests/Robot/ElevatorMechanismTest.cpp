@@ -109,7 +109,9 @@ namespace FRCBananaSim::Tests
             scene.AddComponent(elevatorEntity, elevator);
 
             // Warm up allocation pass
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             // Analytical ODE Parameters
@@ -125,7 +127,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < stepCount; ++i)
             {
                 elevatorSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
             }
@@ -257,7 +261,9 @@ namespace FRCBananaSim::Tests
             elevator.stages.push_back(s2);
             scene.AddComponent(elevatorEntity, elevator);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             double maxTrackingError = 0.0;
@@ -267,7 +273,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 200; ++i)
             {
                 elevatorSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
 
@@ -405,7 +413,9 @@ namespace FRCBananaSim::Tests
             elevator.stages.push_back(s2);
             scene.AddComponent(elevatorEntity, elevator);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             double stage2MaxLiftWhileStage1Active = 0.0;
@@ -415,7 +425,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 200; ++i)
             {
                 elevatorSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
 
@@ -527,7 +539,9 @@ namespace FRCBananaSim::Tests
             elevator.stages.push_back(stageInfo);
             scene.AddComponent(elevatorEntity, elevator);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             // Step for 6,000 ticks at 200 Hz = 30.0 seconds of simulation
@@ -535,7 +549,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < stickTicks; ++i)
             {
                 elevatorSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
             }

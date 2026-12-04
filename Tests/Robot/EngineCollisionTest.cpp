@@ -57,7 +57,7 @@ namespace FRCBananaSim::Tests
 
             ColliderComponent collider;
             collider.shape = ColliderShape::ConvexHull;
-            collider.role = ColliderRole::Structure;
+            collider.roleFlags = ColliderRoleFlags::Structure;
             // 8 points defining a 0.2m x 0.2m x 0.2m cube centered at local origin
             float h = 0.1f;
             collider.hullPoints = {
@@ -68,6 +68,7 @@ namespace FRCBananaSim::Tests
 
             // Step 1 tick to create Jolt body
             constexpr double dt = PhysicsConfig::fixedDeltaTime; // 5 ms
+            physics.RegisterOwnedEntities(scene.GetEntities());
             physics.FixedUpdate(dt);
 
             auto* rbCreated = scene.GetComponent<RigidBodyComponent>(entity);
@@ -82,6 +83,7 @@ namespace FRCBananaSim::Tests
             // Step 20 ticks (100 ms total) under gravity
             for (int i = 0; i < 20; ++i)
             {
+                physics.RegisterOwnedEntities(scene.GetEntities());
                 physics.FixedUpdate(dt);
             }
 
@@ -144,6 +146,7 @@ namespace FRCBananaSim::Tests
             scene.AddComponent(ball, gp);
 
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
+            physics.RegisterOwnedEntities(scene.GetEntities());
             physics.FixedUpdate(dt);
 
             auto* ballRbCreated = scene.GetComponent<RigidBodyComponent>(ball);
@@ -156,6 +159,7 @@ namespace FRCBananaSim::Tests
             // Step 120 ticks (600 ms) - ball falls and lands on the floor (surface at y = 0.0)
             for (int i = 0; i < 120; ++i)
             {
+                physics.RegisterOwnedEntities(scene.GetEntities());
                 physics.FixedUpdate(dt);
             }
 
@@ -193,13 +197,13 @@ namespace FRCBananaSim::Tests
             obstCol.shape = ColliderShape::Box;
             obstCol.boxHalfExtents = glm::vec3(0.1f, 0.5f, 0.5f);
             obstCol.localOffset = glm::vec3(0.0f, 0.0f, 0.0f);
-            obstCol.role = ColliderRole::Structure;
+            obstCol.roleFlags = ColliderRoleFlags::Structure;
 
             ColliderPrimitive ignoreSub;
             ignoreSub.shape = ColliderShape::Box;
             ignoreSub.boxHalfExtents = glm::vec3(0.1f, 0.5f, 0.5f);
             ignoreSub.localOffset = glm::vec3(0.0f, 0.0f, 3.0f);
-            ignoreSub.role = ColliderRole::IgnoreBall;
+            ignoreSub.roleFlags = ColliderRoleFlags::IgnoreBall;
             obstCol.subColliders.push_back(ignoreSub);
 
             scene.AddComponent(obstacle, obstCol);
@@ -248,11 +252,13 @@ namespace FRCBananaSim::Tests
 
             // Step 1 tick to initialize bodies
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
+            physics.RegisterOwnedEntities(scene.GetEntities());
             physics.FixedUpdate(dt);
 
             // Step 80 ticks (400 ms)
             for (int i = 0; i < 80; ++i)
             {
+                physics.RegisterOwnedEntities(scene.GetEntities());
                 physics.FixedUpdate(dt);
             }
 
@@ -305,7 +311,7 @@ namespace FRCBananaSim::Tests
         {
           "name": "COL_RampHull",
           "type": "convex_hull",
-          "role": "ball_guide",
+          "roles": ["ball_guide"],
           "source": "cad_proxy",
           "material": "polycarbonate",
           "points_m": [
@@ -351,7 +357,7 @@ namespace FRCBananaSim::Tests
         {
           "name": "ExtraBox",
           "type": "box",
-          "role": "ignore_ball",
+          "roles": ["ignore_ball"],
           "dimensions_m": [0.1, 0.1, 0.1],
           "origin_m": [0.0, 0.0, 0.5]
         }
@@ -393,7 +399,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_EQ(ctx, link.colliders.size(), 1ull);
             TEST_EXPECT_EQ(ctx, link.colliders[0].name, "COL_RampHull");
             TEST_EXPECT_EQ(ctx, link.colliders[0].type, "convex_hull");
-            TEST_EXPECT_EQ(ctx, link.colliders[0].role, "ball_guide");
+            TEST_EXPECT_TRUE(ctx, link.colliders[0].HasRoleFlag("ball_guide"));
             TEST_EXPECT_EQ(ctx, link.colliders[0].source, "cad_proxy");
             TEST_EXPECT_EQ(ctx, link.colliders[0].pointsM.size(), 8ull);
 
@@ -406,7 +412,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_EQ(ctx, sidecar.collisionOverrides.size(), 1ull);
             TEST_EXPECT_EQ(ctx, sidecar.collisionOverrides[0].link, "base_link");
             TEST_EXPECT_EQ(ctx, sidecar.collisionOverrides[0].extra.size(), 1ull);
-            TEST_EXPECT_EQ(ctx, sidecar.collisionOverrides[0].extra[0].role, "ignore_ball");
+            TEST_EXPECT_TRUE(ctx, sidecar.collisionOverrides[0].extra[0].HasRoleFlag("ignore_ball"));
 
             TEST_EXPECT_EQ(ctx, sidecar.ballPath.pieceSpec, "Ball6Inch");
             TEST_EXPECT_EQ(ctx, sidecar.ballPath.waypointsM.size(), 3ull);
@@ -424,10 +430,10 @@ namespace FRCBananaSim::Tests
         }
 
         // =============================================================
-        // EC5: Sub-shape ignoreGround clips static ground while hitting GamePiece
+        // EC5: Sub-shape ignore_ground clips static ground while hitting GamePiece
         // =============================================================
         {
-            std::cout << "  -> EC5: Sub-shape ignoreGround filtering\n";
+            std::cout << "  -> EC5: Sub-shape ignore_ground filtering\n";
 
             JoltContext jolt;
             jolt.Initialize();
@@ -452,8 +458,8 @@ namespace FRCBananaSim::Tests
             scene.AddComponent(floor, floorCol);
 
             // Compound Moving body:
-            // - Primary chassis box: halfHeight = 0.1 at localOffset y = 0, ignoreGround = false (rests at robot.y = 0.1)
-            // - Hanging plate: halfHeight = 0.15 at localOffset y = -0.25, role = BallGuide, ignoreGround = true
+            // - Primary chassis box: halfHeight = 0.1 at localOffset y = 0, no IgnoreGround flag (rests at robot.y = 0.1)
+            // - Hanging plate: halfHeight = 0.15 at localOffset y = -0.25, roleFlags = BallGuide|IgnoreGround
             //   (when robot.y = 0.1, plate spans y in [-0.30, 0.0], clipping cleanly through floor y in [-0.05, 0.0])
             Entity robot = scene.CreateEntity();
             TransformComponent robotTf;
@@ -468,15 +474,13 @@ namespace FRCBananaSim::Tests
             ColliderComponent robotCol;
             robotCol.shape = ColliderShape::Box;
             robotCol.boxHalfExtents = glm::vec3(0.3f, 0.1f, 0.3f);
-            robotCol.role = ColliderRole::Structure;
-            robotCol.ignoreGround = false;
+            robotCol.roleFlags = ColliderRoleFlags::Structure;
 
             ColliderPrimitive hangingPlate;
             hangingPlate.shape = ColliderShape::Box;
             hangingPlate.boxHalfExtents = glm::vec3(0.1f, 0.15f, 0.3f);
             hangingPlate.localOffset = glm::vec3(0.0f, -0.25f, 0.0f);
-            hangingPlate.role = ColliderRole::BallGuide;
-            hangingPlate.ignoreGround = true;
+            hangingPlate.roleFlags = ColliderRoleFlags::BallGuide | ColliderRoleFlags::IgnoreGround;
             robotCol.subColliders.push_back(hangingPlate);
             scene.AddComponent(robot, robotCol);
 
@@ -504,6 +508,7 @@ namespace FRCBananaSim::Tests
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
             for (int i = 0; i < 120; ++i)
             {
+                physics.RegisterOwnedEntities(scene.GetEntities());
                 physics.FixedUpdate(dt);
             }
 
@@ -514,7 +519,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, finalRobotTf->position.y < 0.15f);
             TEST_EXPECT_TRUE(ctx, finalRobotTf->position.y > 0.05f);
 
-            // Hanging plate still collided with the GamePiece even though ignoreGround = true
+            // Hanging plate still collided with the GamePiece even with IgnoreGround flag
             TEST_EXPECT_TRUE(ctx, finalBallRb->linearVelocity.x < 0.0f);
         }
 
@@ -606,6 +611,7 @@ namespace FRCBananaSim::Tests
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
             for (int i = 0; i < 120; ++i)
             {
+                physics.RegisterOwnedEntities(scene.GetEntities());
                 physics.FixedUpdate(dt);
             }
 
@@ -621,10 +627,10 @@ namespace FRCBananaSim::Tests
         }
 
         // =============================================================
-        // EC7: Separate ignoreGround vs ignoreField filtering
+        // EC7: Separate ignore_ground vs ignore_field filtering
         // =============================================================
         {
-            std::cout << "  -> EC7: Separate ignoreGround vs ignoreField filtering\n";
+            std::cout << "  -> EC7: Separate ignore_ground vs ignore_field filtering\n";
 
             JoltContext jolt;
             jolt.Initialize();
@@ -696,6 +702,7 @@ namespace FRCBananaSim::Tests
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
             for (int i = 0; i < 120; ++i)
             {
+                physics.RegisterOwnedEntities(scene.GetEntities());
                 physics.FixedUpdate(dt);
             }
 

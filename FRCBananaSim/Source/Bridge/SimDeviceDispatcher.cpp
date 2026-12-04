@@ -297,30 +297,27 @@ namespace FRCBananaSim::Bridge
             std::transform(lowerPrefix.begin(), lowerPrefix.end(), lowerPrefix.begin(),
                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-            if (lowerPrefix.find("talon") != std::string::npos ||
-                lowerPrefix.find("kraken") != std::string::npos ||
-                lowerPrefix.find("falcon") != std::string::npos ||
-                lowerPrefix.find("victor") != std::string::npos)
+            if (lowerPrefix == "talon fx (v6)")
             {
                 outType = DeviceType::TalonFX;
                 return true;
             }
-            if (lowerPrefix.find("cancoder") != std::string::npos)
+            if (lowerPrefix == "cancoder (v6)")
             {
                 outType = DeviceType::CANcoder;
                 return true;
             }
-            if (lowerPrefix.find("pigeon") != std::string::npos)
+            if (lowerPrefix == "pigeon 2 (v6)")
             {
                 outType = DeviceType::Pigeon2;
                 return true;
             }
-            if (lowerPrefix.find("spark") != std::string::npos)
+            if (lowerPrefix == "spark max" || lowerPrefix == "spark flex")
             {
                 outType = DeviceType::SparkMax;
                 return true;
             }
-            if (lowerPrefix.find("navx") != std::string::npos)
+            if (lowerPrefix == "navx-sensor")
             {
                 outType = DeviceType::NavX;
                 return true;
@@ -419,6 +416,14 @@ namespace FRCBananaSim::Bridge
         {
             return false;
         }
+        if (type == DeviceType::TalonFX && lowerFrameType != "canmotor")
+        {
+            return false;
+        }
+        if (type == DeviceType::SparkMax && lowerFrameType == "canmotor")
+        {
+            return false;
+        }
 
         // Exact (bus,type,id) first; otherwise unique (type,id) match.
         // Ambiguous cross-bus duplicates without bus identity fail closed.
@@ -477,7 +482,7 @@ namespace FRCBananaSim::Bridge
                 std::string nk = NormalizeSimKey(rawKey);
 
                 // Explicit priority, first present wins per class. Only keys
-                // with observed Phoenix/legacy evidence are commands; generic
+                // with observed Phoenix evidence are commands; generic
                 // telemetry names (output/speed/statorCurrent...) are not.
                 if (nk == "motorvoltage" && !hasVoltage)
                 {
@@ -664,7 +669,6 @@ namespace FRCBananaSim::Bridge
             return "";
 
         nlohmann::json root;
-        root["type"] = "SimDevice";
         root["device"] = deviceName;
         nlohmann::json data;
         constexpr double radToDeg = 180.0 / std::numbers::pi;
@@ -677,15 +681,13 @@ namespace FRCBananaSim::Bridge
             const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
             if (type == DeviceType::TalonFX)
             {
-                data["<supplyVoltage"] = outputs.batteryTerminalVoltage;
-                data["<rawRotorPosition"] = fb.rotorPositionRot;
-                data["<rotorVelocity"] = fb.rotorVelocityRps;
-                data["<torqueCurrent"] = fb.torqueCurrentA;
-                data["<forwardLimit"] = fb.forwardLimit;
-                data["<reverseLimit"] = fb.reverseLimit;
+                root["type"] = "CANMotor";
+                data[">supplyVoltage"] = outputs.batteryTerminalVoltage;
+                data[">rawRotorPosition"] = fb.rotorPositionRot;
             }
             else
             {
+                root["type"] = "SimDevice";
                 data["<Bus Voltage"] = outputs.batteryTerminalVoltage;
                 data["<Motor Current"] = fb.torqueCurrentA;
                 data["<Position"] = fb.rotorPositionRot;
@@ -697,27 +699,23 @@ namespace FRCBananaSim::Bridge
             const CANcoderBinding* binding = FindCancoder(cancodersByKey, id);
             if (!binding || binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS)
                 return "";
-            data["<supplyVoltage"] = outputs.batteryTerminalVoltage;
-            data["<rawPosition"] = binding->frame.PositionRot(
+            root["type"] = "CANEncoder";
+            data[">rawPositionInput"] = binding->frame.PositionRot(
                 outputs.cancoderPositionsRot[binding->cancoderSlot]);
-            data["<velocity"] = binding->frame.VelocityRps(
+            data[">velocity"] = binding->frame.VelocityRps(
                 outputs.cancoderVelocitiesRps[binding->cancoderSlot]);
         }
         else if (type == DeviceType::Pigeon2)
         {
-            data["<supplyVoltage"] = outputs.batteryTerminalVoltage;
-            data["<rawYaw"] = outputs.gyroYaw * radToDeg;
-            data["<pitch"] = outputs.gyroPitch * radToDeg;
-            data["<roll"] = outputs.gyroRoll * radToDeg;
-            data["<angularVelocityZ"] = outputs.gyroAngularVelocityRadPerSec.z * radToDeg;
-            data["<angularVelocityY"] = outputs.gyroAngularVelocityRadPerSec.y * radToDeg;
-            data["<angularVelocityX"] = outputs.gyroAngularVelocityRadPerSec.x * radToDeg;
-            data["<accelX"] = outputs.accelSpecificForceMetersPerSec2.x / 9.80665;
-            data["<accelY"] = outputs.accelSpecificForceMetersPerSec2.y / 9.80665;
-            data["<accelZ"] = outputs.accelSpecificForceMetersPerSec2.z / 9.80665;
+            root["type"] = "CANGyro";
+            data[">rawYawInput"] = outputs.gyroYaw * radToDeg;
+            data[">pitch"] = outputs.gyroPitch * radToDeg;
+            data[">roll"] = outputs.gyroRoll * radToDeg;
+            data[">angularVelZ"] = outputs.gyroYawRate * radToDeg;
         }
         else if (type == DeviceType::NavX)
         {
+            root["type"] = "SimDevice";
             data["<yaw"] = -outputs.gyroYaw * radToDeg; // navX CW+ = -yaw_NWU
             data["<pitch"] = outputs.gyroPitch * radToDeg;
             data["<roll"] = outputs.gyroRoll * radToDeg;
@@ -735,11 +733,9 @@ namespace FRCBananaSim::Bridge
     }
 
     std::vector<OutgoingFrame> SimDeviceDispatcher::EncodeOutgoingFrames(
-        const Control::SimOutputs& outputs, CtreProtocol protocol) const
+        const Control::SimOutputs& outputs) const
     {
         std::vector<OutgoingFrame> frames;
-        constexpr double radToDeg = 180.0 / std::numbers::pi;
-        const bool phoenix6 = (protocol != CtreProtocol::LegacySimDevice);
 
         // Deterministic order: sort bindings by CAN ID.
         std::vector<const MotorBinding*> motors;
@@ -754,21 +750,13 @@ namespace FRCBananaSim::Bridge
         for (const MotorBinding* binding : motors)
         {
             if (binding->motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
-            if (phoenix6 && binding->type == DeviceType::TalonFX)
+            if (binding->type == DeviceType::TalonFX)
             {
                 const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
                 const std::string device = " Talon FX (v6)[" + std::to_string(binding->canId) + "]";
-                nlohmann::json msg = {
-                    { "type", "CANMotor" },
-                    { "device", device },
-                    { "data", {
-                        // Probed 2026-12-04 vs Phoenix harness: only
-                        // >supplyVoltage is consumed; >busVoltage ignored.
-                        { ">supplyVoltage", outputs.batteryTerminalVoltage },
-                        { ">rawRotorPosition", fb.rotorPositionRot }
-                    } }
-                };
-                frames.push_back({ "CANMotor:" + device, msg.dump() });
+                std::string json = SerializeDeviceState(device, outputs);
+                if (!json.empty())
+                    frames.push_back({ "CANMotor:" + device, std::move(json) });
                 if (binding->feedbackPolicy == FeedbackPolicy::RotorVelocity)
                 {
                     const std::string rotorDevice =
@@ -783,11 +771,7 @@ namespace FRCBananaSim::Bridge
             }
             else
             {
-                // Legacy CTRE (protocol latched legacy) and legacy-only vendors
-                // (Spark) always use SimDevice encoding.
-                const std::string device = binding->type == DeviceType::SparkMax
-                    ? "SPARK MAX [" + std::to_string(binding->canId) + "]"
-                    : "TalonFX[" + std::to_string(binding->canId) + "]";
+                const std::string device = "SPARK MAX [" + std::to_string(binding->canId) + "]";
                 std::string json = SerializeDeviceState(device, outputs);
                 if (!json.empty())
                     frames.push_back({ "SimDevice:" + device, std::move(json) });
@@ -797,86 +781,33 @@ namespace FRCBananaSim::Bridge
         for (const CANcoderBinding* binding : cancoders)
         {
             if (binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS) continue;
-            if (phoenix6)
-            {
-                const double posRot = binding->frame.PositionRot(
-                    outputs.cancoderPositionsRot[binding->cancoderSlot]);
-                const double velRps = binding->frame.VelocityRps(
-                    outputs.cancoderVelocitiesRps[binding->cancoderSlot]);
-                const std::string device =
-                    "CANcoder (v6)[" + std::to_string(binding->canId) + "]";
-                // Probed 2026-12-04 vs Phoenix harness: only
-                // >rawPositionInput is consumed; >position and
-                // >rawPosition are ignored (identical to sending none).
-                nlohmann::json msg = {
-                    { "type", "CANEncoder" },
-                    { "device", device },
-                    { "data", {
-                        { ">rawPositionInput", posRot },
-                        { ">velocity", velRps }
-                    } }
-                };
-                frames.push_back({ "CANEncoder:" + device, msg.dump() });
-            }
-            else
-            {
-                const std::string device = "CANcoder[" + std::to_string(binding->canId) + "]";
-                std::string json = SerializeDeviceState(device, outputs);
-                if (!json.empty())
-                    frames.push_back({ "SimDevice:" + device, std::move(json) });
-            }
+            const std::string device =
+                "CANcoder (v6)[" + std::to_string(binding->canId) + "]";
+            std::string json = SerializeDeviceState(device, outputs);
+            if (!json.empty())
+                frames.push_back({ "CANEncoder:" + device, std::move(json) });
         }
 
         for (const auto& binding : imuBindings)
         {
-            if (phoenix6 && binding.type == DeviceType::Pigeon2)
+            const std::string device = binding.type == DeviceType::NavX
+                ? "navX-Sensor[0]"
+                : "Pigeon 2 (v6)[" + std::to_string(binding.canId) + "]";
+            std::string json = SerializeDeviceState(device, outputs);
+            if (!json.empty())
             {
-                const std::string device =
-                    "Pigeon 2 (v6)[" + std::to_string(binding.canId) + "]";
-                const double yawDeg = outputs.gyroYaw * radToDeg;
-                const double yawRateDegS = outputs.gyroYawRate * radToDeg;
-                nlohmann::json msg = {
-                    { "type", "CANGyro" },
-                    { "device", device },
-                    { "data", {
-                        // Probed 2026-12-04: only >rawYawInput and
-                        // >angularVelZ are consumed; >yaw, >rawYaw and
-                        // >angularVelocityZ are ignored.
-                        { ">rawYawInput", yawDeg },
-                        { ">pitch", outputs.gyroPitch * radToDeg },
-                        { ">roll", outputs.gyroRoll * radToDeg },
-                        { ">angularVelZ", yawRateDegS }
-                    } }
-                };
-                frames.push_back({ "CANGyro:" + device, msg.dump() });
-            }
-            else
-            {
-                const std::string device = binding.type == DeviceType::NavX
-                    ? "navX-Sensor[0]"
-                    : "Pigeon2[" + std::to_string(binding.canId) + "]";
-                std::string json = SerializeDeviceState(device, outputs);
-                if (!json.empty())
-                    frames.push_back({ "SimDevice:" + device, std::move(json) });
+                const char* prefix = binding.type == DeviceType::NavX ? "SimDevice:" : "CANGyro:";
+                frames.push_back({ prefix + device, std::move(json) });
             }
         }
         return frames;
     }
 
     std::vector<std::string> SimDeviceDispatcher::DispatchOutgoingFrames(
-        const Control::SimOutputs& outputs)
-    {
-        std::vector<std::string> frames;
-        for (auto& frame : EncodeOutgoingFrames(outputs, CtreProtocol::LegacySimDevice))
-            frames.push_back(std::move(frame.json));
-        return frames;
-    }
-
-    std::vector<std::string> SimDeviceDispatcher::DispatchPhoenix6OutgoingFrames(
         const Control::SimOutputs& outputs) const
     {
         std::vector<std::string> frames;
-        for (auto& frame : EncodeOutgoingFrames(outputs, CtreProtocol::Phoenix6))
+        for (auto& frame : EncodeOutgoingFrames(outputs))
             frames.push_back(std::move(frame.json));
         return frames;
     }

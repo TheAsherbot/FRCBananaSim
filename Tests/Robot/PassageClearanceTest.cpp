@@ -246,7 +246,7 @@ namespace FRCBananaSim::Tests
                         autoBox.rotationQuat = glm::dquat(1.0, 0.0, 0.0, 0.0);
                         autoBox.dimensionsM = glm::dvec3(1.064722, 0.691952, 0.5207);
                         autoBox.material = "steel_4140";
-                        autoBox.role = "structure";
+                        autoBox.roles = { "structure" };
                         l.colliders.push_back(autoBox);
                         break;
                     }

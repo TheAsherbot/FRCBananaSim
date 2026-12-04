@@ -290,8 +290,6 @@ namespace FRCBananaSim::Bridge
         dsUpdatePending = false;
         joystickActive = false;
         motorActivityDetected = false;
-        ctreProtocol = CtreProtocol::Unknown;
-        protocolConflictCount = 0;
         for (auto& detected : dutyCycleDetected) detected = false;
 
         {
@@ -493,8 +491,6 @@ namespace FRCBananaSim::Bridge
         snap.dsFmsAttached = dsFmsAttached.load();
         snap.joystickActive = joystickActive.load();
         snap.motorActivityDetected = motorActivityDetected.load();
-        snap.ctreProtocol = ctreProtocol.load();
-        snap.protocolConflictCount = protocolConflictCount.load();
 
         const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
         {
@@ -799,39 +795,12 @@ namespace FRCBananaSim::Bridge
                 device = j["name"].get<std::string>();
             }
 
-            // CTRE protocol voting: first CTRE evidence latches for the
-            // session; legacy-only vendors (Spark/navX) never vote.
+            if (lowerType == "dutycycle")
             {
-                std::optional<CtreProtocol> vote;
-                if (device.find("(v6)") != std::string::npos)
+                if (auto channel = ParseDutyCycleChannel(device);
+                    channel.has_value() && *channel < Control::MAX_DUTY_CYCLE_ENCODERS)
                 {
-                    vote = CtreProtocol::Phoenix6;
-                }
-                else if (lowerType == "simdevice" || lowerType == "simdevices")
-                {
-                    if (device.find("TalonFX[") != std::string::npos ||
-                        device.find("CANcoder[") != std::string::npos ||
-                        device.find("Pigeon2[") != std::string::npos)
-                    {
-                        vote = CtreProtocol::LegacySimDevice;
-                    }
-                }
-                if (vote.has_value())
-                {
-                    CtreProtocol expected = CtreProtocol::Unknown;
-                    if (!ctreProtocol.compare_exchange_strong(expected, *vote) &&
-                        expected != *vote)
-                    {
-                        ++protocolConflictCount;
-                    }
-                }
-                if (lowerType == "dutycycle")
-                {
-                    if (auto channel = ParseDutyCycleChannel(device);
-                        channel.has_value() && *channel < Control::MAX_DUTY_CYCLE_ENCODERS)
-                    {
-                        dutyCycleDetected[*channel] = true;
-                    }
+                    dutyCycleDetected[*channel] = true;
                 }
             }
 
@@ -980,7 +949,7 @@ namespace FRCBananaSim::Bridge
                 return true;
             }
 
-            // 3. PWM (Servos + Legacy PWM ESCs)
+            // 3. PWM (servos and PWM motor controllers)
             if (lowerType == "pwm")
             {
                 int channel = -1;
@@ -1611,11 +1580,7 @@ namespace FRCBananaSim::Bridge
 
                         if (disp)
                         {
-                            // One latched CTRE protocol per session; Unknown
-                            // bootstraps as Phoenix6 (needs supply/rotor
-                            // frames to initialize) until evidence latches.
-                            for (const auto& frame : disp->EncodeOutgoingFrames(
-                                     out, ctreProtocol.load()))
+                            for (const auto& frame : disp->EncodeOutgoingFrames(out))
                             {
                                 if (!sendTextIfChanged(frame.cacheKey, frame.json, forceRefresh))
                                     break;

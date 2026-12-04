@@ -111,14 +111,18 @@ namespace FRCBananaSim::Tests
             arm.brakeMode = true;
             scene.AddComponent(armEntity, arm);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             // Step for 1.0s (200 ticks)
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
             }
@@ -194,7 +198,9 @@ namespace FRCBananaSim::Tests
             arm.brakeMode = true;
             scene.AddComponent(armEntity, arm);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             double peakVelocity = 0.0;
@@ -204,7 +210,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
 
@@ -366,7 +374,9 @@ namespace FRCBananaSim::Tests
             fourBar.closureChildAnchor = glm::vec3(0.0f, 0.0f, 0.20f);  // Rear of coupler (B1 relative to COM)
             scene.AddComponent(fourBarEntity, fourBar);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             double maxLoopDrift = 0.0;
@@ -375,7 +385,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
 
@@ -612,7 +624,9 @@ namespace FRCBananaSim::Tests
             }
 
             // Initialize Jolt bodies and constraints
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
             jointSystem.ReadbackTelemetry();
 
@@ -620,7 +634,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
             }
@@ -645,7 +661,9 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
                 jointSystem.ReadbackTelemetry();
             }

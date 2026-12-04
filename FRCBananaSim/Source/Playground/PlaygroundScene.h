@@ -152,6 +152,7 @@ namespace FRCBananaSim::Playground
         float cameraFocusDistance = 2.4f;
 
     private:
+        void RegisterPlaygroundEntities();
         void SpawnBlock6ShowcaseRig();
         void LaunchBlock6Piece(bool isNote, bool rollFromGround, bool reverseIntake = false);
         void UpdateBlock6Physics(double dt);

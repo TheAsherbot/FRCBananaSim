@@ -75,7 +75,9 @@ namespace FRCBananaSim::Tests
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
             for (int i = 0; i < 50; ++i)
             {
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
             }
 
@@ -129,7 +131,9 @@ namespace FRCBananaSim::Tests
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
             for (int i = 0; i < 50; ++i)
             {
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
             }
 
@@ -185,7 +189,9 @@ namespace FRCBananaSim::Tests
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
             for (int i = 0; i < 100; ++i)
             {
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
             }
 
@@ -260,7 +266,9 @@ namespace FRCBananaSim::Tests
 
             for (int step = 0; step < numSteps; ++step)
             {
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
 
                 auto* jointComp = scene.GetComponent<JointComponent>(jointEntity);

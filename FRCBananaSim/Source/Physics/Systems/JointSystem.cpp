@@ -278,7 +278,7 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
-            if (ownershipRegistered && !ownedEntities.contains(entity)) continue;
+            if (!ownedEntities.contains(entity)) continue;
             auto* joint = scene.GetComponent<JointComponent>(entity);
             if (!joint || joint->isCreated)
             {

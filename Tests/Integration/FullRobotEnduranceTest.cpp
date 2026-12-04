@@ -99,6 +99,7 @@ namespace FRCBananaSim::Tests
         {
             robot.physicsSystem->FixedUpdate(0.0);
         }
+        jointSystem.RegisterOwnedEntities(scene.GetEntities());
         jointSystem.FixedUpdate(0.0);
         jointSystem.ReadbackTelemetry();
 
@@ -324,6 +325,7 @@ namespace FRCBananaSim::Tests
                 robot.swerveSystem->SetInputs(robotInputs);
             }
 
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(dt);
             RobotAssembler::StepPipeline(robot, dt);
             jointSystem.ReadbackTelemetry();

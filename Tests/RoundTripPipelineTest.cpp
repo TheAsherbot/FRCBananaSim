@@ -263,6 +263,7 @@ namespace FRCBananaSim::Tests
 
         // Prime the simulation
         if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
+        jointSystem.RegisterOwnedEntities(scene.GetEntities());
         jointSystem.FixedUpdate(0.0);
         jointSystem.ReadbackTelemetry();
 
@@ -291,6 +292,7 @@ namespace FRCBananaSim::Tests
             if (robot.mechanismSystem) robot.mechanismSystem->FixedUpdate(dt);
             if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(dt);
             jolt.Step(static_cast<float>(dt));
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(dt);
             jointSystem.ReadbackTelemetry();
             if (robot.sensorSystem) robot.sensorSystem->FixedUpdate(dt);

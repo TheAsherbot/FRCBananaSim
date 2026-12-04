@@ -30,7 +30,7 @@ namespace FRCBananaSim::Tests
 
     void RunDeviceSlotMapTest(TestContext& ctx)
     {
-        std::cout << "[TEST] DeviceSlotMapTest: slot allocation, clamp, migration, device frame\n";
+        std::cout << "[TEST] DeviceSlotMapTest: slot allocation, clamp, device frame\n";
         // Comp2-shaped layout
         RobotSidecar sc;
         sc.swerve.modules = {Mod("FL",0,1,22), Mod("FR",2,3,23), Mod("BL",4,5,21), Mod("BR",6,7,20)};
@@ -112,7 +112,7 @@ namespace FRCBananaSim::Tests
         Bridge::CancoderDeviceFrame ccFrame{true, -0.43603515625};
         TEST_EXPECT_NEAR(ctx, ccFrame.PositionRot(0.0), 0.43603515625, 1e-12);
 
-        // Legacy global XOR migration + cancoder defaults to effective steer
+        // Per-module inversion only; swerve-level inversion fields are ignored.
         nlohmann::json j;
         j["swerve"]["driveMotorInverted"] = true;
         j["swerve"]["steerMotorInverted"] = true;
@@ -122,9 +122,9 @@ namespace FRCBananaSim::Tests
         RobotSchemaLoader loader;
         TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromJson(j));
         const auto& mod = loader.GetSidecar().swerve.modules[0];
-        TEST_EXPECT_FALSE(ctx, mod.driveMotorInverted); // true XOR true
-        TEST_EXPECT_TRUE(ctx, mod.steerMotorInverted);  // true XOR absent
-        TEST_EXPECT_TRUE(ctx, mod.cancoderInverted);    // defaults to effective steer
+        TEST_EXPECT_TRUE(ctx, mod.driveMotorInverted);
+        TEST_EXPECT_FALSE(ctx, mod.steerMotorInverted);
+        TEST_EXPECT_FALSE(ctx, mod.cancoderInverted);
         TEST_EXPECT_NEAR(ctx, mod.cancoderOffsetRot, -0.054443359375, 1e-12);
     }
 }

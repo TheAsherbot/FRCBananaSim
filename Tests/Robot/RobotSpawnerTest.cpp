@@ -239,6 +239,7 @@ namespace FRCBananaSim::Tests
                 constexpr double dt = PhysicsConfig::fixedDeltaTime;
                 for (int i = 0; i < 50; ++i)
                 {
+                    physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                     physicsSystem.FixedUpdate(dt);
                 }
 
@@ -263,6 +264,7 @@ namespace FRCBananaSim::Tests
 
                     for (int i = 0; i < 20; ++i)
                     {
+                        physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                         physicsSystem.FixedUpdate(dt);
                     }
 

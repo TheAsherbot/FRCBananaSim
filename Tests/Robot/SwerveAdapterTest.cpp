@@ -221,6 +221,7 @@ namespace FRCBananaSim::Tests
             for (int tick = 0; tick < 600; ++tick)
             {
                 swerveSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
             }
 
@@ -283,6 +284,7 @@ namespace FRCBananaSim::Tests
             for (int tick = 0; tick < 1000; ++tick)
             {
                 swerveSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
 
                 const auto& outputs = swerveSystem.GetOutputs();
@@ -338,6 +340,7 @@ namespace FRCBananaSim::Tests
             for (int tick = 0; tick < 300; ++tick)
             {
                 swerveSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
             }
 

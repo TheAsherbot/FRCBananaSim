@@ -41,9 +41,6 @@ namespace FRCBananaSim::Bridge
      */
     using FeedbackPolicy = Control::FeedbackPolicy;
 
-    /** CTRE wire protocol, latched per HALSim session (mutually exclusive). */
-    enum class CtreProtocol { Unknown, Phoenix6, LegacySimDevice };
-
     struct OutgoingFrame
     {
         std::string cacheKey; ///< Stable type:device key for change filtering.
@@ -204,21 +201,13 @@ namespace FRCBananaSim::Bridge
          * @param outputs Sensory feedback from physical simulation.
          * @return Array of JSON strings ready for WebSocket transmission.
          */
-        std::vector<OutgoingFrame> EncodeOutgoingFrames(const Control::SimOutputs& outputs,
-            CtreProtocol protocol) const;
-        std::vector<std::string> DispatchOutgoingFrames(const Control::SimOutputs& outputs);
-
-        /**
-         * @brief Serializes registered CTRE Phoenix 6 devices (Talon FX v6, CANcoder v6, Pigeon 2 v6)
-         *        into native HALSim CANEncoder / CANGyro JSON frames.
-         * @param outputs Sensory feedback from physical simulation.
-         * @return Array of JSON strings ready for WebSocket transmission.
-         */
-        std::vector<std::string> DispatchPhoenix6OutgoingFrames(const Control::SimOutputs& outputs) const;
+        /** CTRE devices use Phoenix 6 frames; Spark/navX use SimDevice frames. */
+        std::vector<OutgoingFrame> EncodeOutgoingFrames(const Control::SimOutputs& outputs) const;
+        std::vector<std::string> DispatchOutgoingFrames(const Control::SimOutputs& outputs) const;
 
         /**
          * @brief Serializes state for an individual device by exact SimDevice name.
-         * @param deviceName Formatted device string (e.g. "TalonFX[10]").
+         * @param deviceName Formatted device string (e.g. " Talon FX (v6)[10]").
          * @param outputs Sensory feedback.
          * @return JSON string, or empty string if device is not registered.
          */

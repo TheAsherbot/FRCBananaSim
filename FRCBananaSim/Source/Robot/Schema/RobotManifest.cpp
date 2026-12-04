@@ -15,8 +15,6 @@ namespace FRCBananaSim::Robot::Schema
         {
             while (!token.empty() && (token.front() == ' ' || token.front() == '\t')) token.remove_prefix(1);
             while (!token.empty() && (token.back() == ' ' || token.back() == '\t')) token.remove_suffix(1);
-            if (token == "ignoreGround") return "ignore_ground";
-            if (token == "ignoreField")  return "ignore_field";
             return std::string(token);
         }
 
@@ -33,36 +31,13 @@ namespace FRCBananaSim::Robot::Schema
     std::vector<std::string> ColliderDefinition::GetNormalizedFlags() const
     {
         std::vector<std::string> raw;
-        if (!roles.empty())
+        for (const auto& r : roles)
         {
-            for (const auto& r : roles)
-            {
-                AppendToken(raw, r);
-            }
+            AppendToken(raw, r);
         }
-        else if (!role.empty())
+        if (raw.empty())
         {
-            size_t start = 0;
-            while (start < role.size())
-            {
-                size_t delim = role.find_first_of("|,", start);
-                if (delim == std::string::npos)
-                {
-                    AppendToken(raw, std::string_view(role).substr(start));
-                    break;
-                }
-                AppendToken(raw, std::string_view(role).substr(start, delim - start));
-                start = delim + 1;
-            }
-        }
-
-        if (ignoreGround)
-        {
-            AppendToken(raw, "ignore_ground");
-        }
-        if (ignoreField)
-        {
-            AppendToken(raw, "ignore_field");
+            AppendToken(raw, "structure");
         }
 
         static constexpr std::array<const char*, 7> kCanonicalOrder = {
@@ -116,25 +91,6 @@ namespace FRCBananaSim::Robot::Schema
 
         roles = std::move(updated);
         roles = GetNormalizedFlags();
-        SyncRoleFields();
-    }
-
-    void ColliderDefinition::SyncRoleFields()
-    {
-        const auto flags = GetNormalizedFlags();
-        ignoreGround = (std::find(flags.begin(), flags.end(), "ignore_ground") != flags.end());
-        ignoreField = (std::find(flags.begin(), flags.end(), "ignore_field") != flags.end());
-
-        std::string primary;
-        for (const auto& f : flags)
-        {
-            if (f != "ignore_ground" && f != "ignore_field")
-            {
-                primary = f;
-                break;
-            }
-        }
-        role = primary.empty() ? "structure" : primary;
     }
 
     glm::dmat3 InertiaTensor::ToMatrix() const

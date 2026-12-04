@@ -554,12 +554,6 @@ namespace FRCBananaSim::Tools::Configurator
                 state.RunLinter();
             }
 
-            // Keep primary shaft synced to mechanism for backwards compatibility
-            if (!rollerIndices.empty() && rollerIndices[0] < state.sidecar.rollers.size())
-            {
-                mech.rollerRadiusM = state.sidecar.rollers[rollerIndices[0]].radiusM;
-                mech.rollerLengthM = state.sidecar.rollers[rollerIndices[0]].lengthM;
-            }
         }
     }
 

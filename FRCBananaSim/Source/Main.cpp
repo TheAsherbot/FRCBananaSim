@@ -779,6 +779,11 @@ int main(int argc, char* argv[])
         gp.spec.surfaceFriction = 0.85;
         scene.AddComponent(ball, gp);
 
+        if (robot.physicsSystem)
+        {
+            robot.physicsSystem->RegisterExternalEntities({ ball });
+        }
+
         BallTracker tracker;
         tracker.entity = ball;
         ballTrackers.push_back(tracker);
@@ -1476,10 +1481,7 @@ int main(int argc, char* argv[])
                 // TAB 5: HALSIM BRIDGE DIAGNOSTICS (READ-ONLY)
                 if (ImGui::BeginTabItem("HALSim Bridge"))
                 {
-                    const char* protoLabel =
-                        wsDiag.ctreProtocol == FRCBananaSim::Bridge::CtreProtocol::Phoenix6 ? "CTRE Phoenix 6 (v6)"
-                        : wsDiag.ctreProtocol == FRCBananaSim::Bridge::CtreProtocol::LegacySimDevice ? "Legacy SimDevice"
-                        : "Auto-Detecting";
+                    const char* protoLabel = "CTRE Phoenix 6 (v6); Spark/navX SimDevice";
 
                     ImGui::Text("Protocol: %s | Discovered Devices: %zu",
                         protoLabel, wsDiag.discoveredDeviceCount);
@@ -1562,11 +1564,14 @@ int main(int argc, char* argv[])
         }
         ImGui::End();
 
-        renderer.EndFrame();
     });
 
+    // Presentation (ImGui draw + buffer swap) runs in the untimed
+    // post-render callback so swap/DWM queue wait is not counted as
+    // CPU render time in the frame summary.
     engine.SetPostRenderCallback([&]()
     {
+        renderer.EndFrame();
         if (FRCBananaSim::Telemetry::TelemetryManager::Get().GetMode() == FRCBananaSim::Telemetry::TelemetryMode::Full
             && profilerWindow.IsOpen())
         {

@@ -425,6 +425,7 @@ namespace FRCBananaSim::Tests
             {
                 robot.physicsSystem->FixedUpdate(0.0);
             }
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
             jointSystem.ReadbackTelemetry();
 
@@ -436,6 +437,7 @@ namespace FRCBananaSim::Tests
 
             for (int step = 0; step < 200; ++step)
             {
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(0.005);
                 RobotAssembler::StepPipeline(robot, 0.005);
                 jointSystem.ReadbackTelemetry();
@@ -512,6 +514,7 @@ namespace FRCBananaSim::Tests
             {
                 robot.physicsSystem->FixedUpdate(0.0);
             }
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
             jointSystem.ReadbackTelemetry();
 
@@ -549,6 +552,7 @@ namespace FRCBananaSim::Tests
                     if (arm) arm->commandedVoltage = robotInputs.motorCommands[11].demand;
                 }
 
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(0.005);
                 RobotAssembler::StepPipeline(robot, 0.005);
                 jointSystem.ReadbackTelemetry();
@@ -635,6 +639,7 @@ namespace FRCBananaSim::Tests
                 wristArm->commandedVoltage = 6.0;
                 for (int step = 0; step < 300; ++step)
                 {
+                    jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
                     jointSystem.ReadbackTelemetry();
@@ -648,6 +653,7 @@ namespace FRCBananaSim::Tests
                 wristArm->commandedVoltage = -6.0;
                 for (int step = 0; step < 200; ++step)
                 {
+                    jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
                     jointSystem.ReadbackTelemetry();
@@ -689,6 +695,7 @@ namespace FRCBananaSim::Tests
                 intakeArm->commandedVoltage = 6.0;
                 for (int step = 0; step < 100; ++step)
                 {
+                    jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
                     jointSystem.ReadbackTelemetry();
@@ -707,6 +714,7 @@ namespace FRCBananaSim::Tests
                     double pdVolts = std::clamp((err * 18.0) - (intakeArm->currentVelocityRadPerSec * 1.2), -6.0, 6.0);
                     intakeArm->commandedVoltage = (std::abs(err) > 0.008 || std::abs(intakeArm->currentVelocityRadPerSec) > 0.05) ? pdVolts : 0.0;
 
+                    jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
                     jointSystem.ReadbackTelemetry();

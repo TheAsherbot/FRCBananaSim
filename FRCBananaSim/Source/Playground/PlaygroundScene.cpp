@@ -241,6 +241,25 @@ namespace FRCBananaSim::Playground
         }
     }
 
+    void PlaygroundScene::RegisterPlaygroundEntities()
+    {
+        if (!activeScene)
+        {
+            return;
+        }
+        std::vector<Entity> entities;
+        for (Entity entity : activeScene->GetEntities())
+        {
+            if (std::find(comp2Robot.ownedEntities.begin(), comp2Robot.ownedEntities.end(), entity) ==
+                comp2Robot.ownedEntities.end())
+            {
+                entities.push_back(entity);
+            }
+        }
+        if (physicsSystem) physicsSystem->RegisterOwnedEntities(entities);
+        if (jointSystem) jointSystem->RegisterOwnedEntities(entities);
+    }
+
     bool PlaygroundScene::Initialize(Scene& scene, Physics::JoltContext& jolt)
     {
         SIM_PROFILE_SCOPE("PlaygroundScene::Initialize");
@@ -395,6 +414,7 @@ namespace FRCBananaSim::Playground
         // Warm up physics constraints for standalone Playground rigs (Comp2Runthrough owns its own AssembledRobot pipeline)
         if (type != PlaygroundSceneType::Comp2Runthrough)
         {
+            RegisterPlaygroundEntities();
             if (physicsSystem) { physicsSystem->FixedUpdate(0.005); }
             if (jointSystem) { jointSystem->FixedUpdate(0.005); }
             if (flywheelSystem) { flywheelSystem->FixedUpdate(0.005); }
@@ -1426,6 +1446,7 @@ namespace FRCBananaSim::Playground
                 col->shape = ColliderShape::Sphere;
                 col->radius = 0.065f;
             }
+            RegisterPlaygroundEntities();
             if (physicsSystem) { physicsSystem->FixedUpdate(0.001); }
         }
 
@@ -1806,6 +1827,7 @@ namespace FRCBananaSim::Playground
         {
             UpdateBlock6Physics(dt);
             if (flywheelSystem) { flywheelSystem->FixedUpdate(dt); }
+            RegisterPlaygroundEntities();
             if (physicsSystem) { physicsSystem->FixedUpdate(dt); }
             if (sensorSystem) { sensorSystem->FixedUpdate(dt); }
             if (aeroSystem) { aeroSystem->FixedUpdate(dt); }
@@ -2656,6 +2678,7 @@ namespace FRCBananaSim::Playground
         // Step Shared Subsystems
         if (flywheelSystem) { flywheelSystem->FixedUpdate(dt); }
         if (sensorSystem) { sensorSystem->FixedUpdate(dt); }
+        RegisterPlaygroundEntities();
         if (jointSystem) { jointSystem->FixedUpdate(dt); }
         if (physicsSystem) { physicsSystem->FixedUpdate(dt); }
     }

@@ -688,7 +688,7 @@ namespace FRCBananaSim::Tools::Configurator
                     ColliderDefinition arcDef;
                     arcDef.name = link->name + "_arc_ramp_" + std::to_string(activeOverride->extra.size() + 1);
                     arcDef.type = "arc_ramp";
-                    arcDef.role = "ball_guide";
+                    arcDef.roles = { "ball_guide" };
                     arcDef.material = "polycarbonate";
                     arcDef.source = "manual";
                     arcDef.originM = glm::dvec3(0.0, 0.0, 0.0);
@@ -723,7 +723,7 @@ namespace FRCBananaSim::Tools::Configurator
                     ColliderDefinition cylDef;
                     cylDef.name = link->name + "_wheel_" + std::to_string(activeOverride->extra.size() + 1);
                     cylDef.type = "cylinder";
-                    cylDef.role = "roller_housing";
+                    cylDef.roles = { "roller_housing" };
                     cylDef.material = "delrin";
                     cylDef.source = "manual";
                     cylDef.originM = glm::dvec3(0.0, 0.0, 0.0);
@@ -754,7 +754,7 @@ namespace FRCBananaSim::Tools::Configurator
                     ColliderDefinition boxDef;
                     boxDef.name = link->name + "_box_" + std::to_string(activeOverride->extra.size() + 1);
                     boxDef.type = "box";
-                    boxDef.role = "structure";
+                    boxDef.roles = { "structure" };
                     boxDef.material = "aluminum_6061";
                     boxDef.source = "manual";
                     boxDef.originM = glm::dvec3(0.0, 0.0, 0.0);

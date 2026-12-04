@@ -503,7 +503,7 @@ namespace FRCBananaSim::Robot
 
                 // If virtual bumpers are enabled on this target, ignore any existing CAD bumper colliders
                 if (isBumperColliderTarget &&
-                    (cDef.role == "bumper" ||
+                    (cDef.HasRoleFlag("bumper") ||
                      cDef.material == "bumper_fabric"))
                 {
                     continue;
@@ -682,10 +682,7 @@ namespace FRCBananaSim::Robot
                                               glm::vec3& outArcAxis,
                                               float& outArcFriction,
                                               float& outArcRestitution,
-                                              Physics::Components::ColliderRole& outRole,
                                               uint32_t& outRoleFlags,
-                                              bool& outIgnoreGround,
-                                              bool& outIgnoreField,
                                               std::string& outMaterial,
                                               glm::vec3& outOffset,
                                               glm::quat& outRot)
@@ -695,38 +692,7 @@ namespace FRCBananaSim::Robot
                     {
                         parsedFlags |= Physics::Components::StringToColliderRoleFlag(flagToken);
                     }
-                    if ((parsedFlags & (Physics::Components::ColliderRoleFlags::Structure |
-                                        Physics::Components::ColliderRoleFlags::BallGuide |
-                                        Physics::Components::ColliderRoleFlags::RollerHousing |
-                                        Physics::Components::ColliderRoleFlags::IgnoreBall |
-                                        Physics::Components::ColliderRoleFlags::Bumper)) == 0u)
-                    {
-                        parsedFlags |= Physics::Components::ColliderRoleToFlag(
-                            Physics::Components::StringToColliderRole(def.role));
-                    }
-                    outIgnoreGround = def.HasRoleFlag("ignore_ground") ||
-                        ((parsedFlags & Physics::Components::ColliderRoleFlags::IgnoreGround) != 0u);
-                    outIgnoreField = def.HasRoleFlag("ignore_field") ||
-                        ((parsedFlags & Physics::Components::ColliderRoleFlags::IgnoreField) != 0u);
-                    if (outIgnoreGround)
-                    {
-                        parsedFlags |= Physics::Components::ColliderRoleFlags::IgnoreGround;
-                    }
-                    if (outIgnoreField)
-                    {
-                        parsedFlags |= Physics::Components::ColliderRoleFlags::IgnoreField;
-                    }
                     outRoleFlags = parsedFlags;
-                    if ((parsedFlags & Physics::Components::ColliderRoleFlags::Bumper) != 0u)
-                        outRole = Physics::Components::ColliderRole::Bumper;
-                    else if ((parsedFlags & Physics::Components::ColliderRoleFlags::IgnoreBall) != 0u)
-                        outRole = Physics::Components::ColliderRole::IgnoreBall;
-                    else if ((parsedFlags & Physics::Components::ColliderRoleFlags::RollerHousing) != 0u)
-                        outRole = Physics::Components::ColliderRole::RollerHousing;
-                    else if ((parsedFlags & Physics::Components::ColliderRoleFlags::BallGuide) != 0u)
-                        outRole = Physics::Components::ColliderRole::BallGuide;
-                    else
-                        outRole = Physics::Components::ColliderRole::Structure;
                     outMaterial = def.material;
                     const auto* colMat = !def.material.empty()
                         ? materials.GetMaterial(def.material)
@@ -809,47 +775,7 @@ namespace FRCBananaSim::Robot
                         // Jolt CylinderShape and CapsuleShape are aligned along local Y (0, 1, 0) in Engine frame.
                         // Canonical orientation in Robot Frame is +X (Left-Right), which in Engine frame is (-1, 0, 0).
                         glm::quat qBase = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-
-                        bool isQuatIdentity = (std::abs(def.rotationQuat.w - 1.0) < 1e-4 &&
-                                               std::abs(def.rotationQuat.x) < 1e-4 &&
-                                               std::abs(def.rotationQuat.y) < 1e-4 &&
-                                               std::abs(def.rotationQuat.z) < 1e-4);
-
-                        if (isQuatIdentity && glm::length(def.axis) > 1e-4)
-                        {
-                            glm::vec3 axisNWU = glm::normalize(glm::vec3(def.axis));
-                            // Check if axis is not canonical Robot +X in NWU (0, -1, 0)
-                            if (glm::distance(axisNWU, glm::vec3(0.0f, -1.0f, 0.0f)) > 1e-3f)
-                            {
-                                // Legacy schema: align from Jolt (0, 1, 0) directly to target axis
-                                glm::vec3 targetAxisEng = glm::normalize(Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(axisNWU));
-                                glm::vec3 canonicalAxis(0.0f, 1.0f, 0.0f);
-                                float dot = glm::dot(canonicalAxis, targetAxisEng);
-                                glm::quat qAlign(1.0f, 0.0f, 0.0f, 0.0f);
-                                if (std::abs(dot - 1.0f) > 1e-4f)
-                                {
-                                    if (std::abs(dot + 1.0f) < 1e-4f)
-                                    {
-                                        qAlign = glm::angleAxis(glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f));
-                                    }
-                                    else
-                                    {
-                                        glm::vec3 rotAxis = glm::normalize(glm::cross(canonicalAxis, targetAxisEng));
-                                        float angle = std::acos(std::clamp(dot, -1.0f, 1.0f));
-                                        qAlign = glm::angleAxis(angle, rotAxis);
-                                    }
-                                }
-                                outRot = qAlign;
-                            }
-                            else
-                            {
-                                outRot = outRot * qBase;
-                            }
-                        }
-                        else
-                        {
-                            outRot = outRot * qBase;
-                        }
+                        outRot = outRot * qBase;
                     }
                 };
 
@@ -869,10 +795,7 @@ namespace FRCBananaSim::Robot
                     col.arcAxis,
                     col.arcFriction,
                     col.arcRestitution,
-                    col.role,
                     col.roleFlags,
-                    col.ignoreGround,
-                    col.ignoreField,
                     col.materialName,
                     col.localOffset,
                     col.localRotation
@@ -897,10 +820,7 @@ namespace FRCBananaSim::Robot
                         sub.arcAxis,
                         sub.arcFriction,
                         sub.arcRestitution,
-                        sub.role,
                         sub.roleFlags,
-                        sub.ignoreGround,
-                        sub.ignoreField,
                         sub.materialName,
                         sub.localOffset,
                         sub.localRotation
@@ -1742,7 +1662,7 @@ namespace FRCBananaSim::Robot
             result.rollerEntities[rConfig.name] = rollerEntity;
         }
 
-        // Backwards compatibility & fallback: synthesize default roller for any flywheel / intake mechanism without explicit rollers
+        // Mechanism-defined roller: flywheel/intake mechanisms without explicit rollers use their mechanism roller fields
         for (const auto& mech : sidecar.mechanisms)
         {
             if (mechsWithExplicitRollers.find(mech.name) != mechsWithExplicitRollers.end())

@@ -566,7 +566,7 @@ namespace FRCBananaSim::Tests
         }
 
         // =============================================================
-        // SS9: Collider Combinable Flags & ignoreGround Serialization
+        // SS9: Collider Combinable Flags Serialization
         // =============================================================
         {
             std::cout << "  -> SS9: Collider Combinable Flags Serialization\n";
@@ -582,8 +582,7 @@ namespace FRCBananaSim::Tests
             extraIgnore.name = "Extra_Plate_Ignore";
             extraIgnore.type = "box";
             extraIgnore.dimensionsM = { 0.1, 0.2, 0.3 };
-            extraIgnore.role = "ball_guide";
-            extraIgnore.ignoreGround = true;
+            extraIgnore.roles = { "ball_guide", "ignore_ground" };
             extraIgnore.source = "manual";
             co.extra.push_back(extraIgnore);
 
@@ -591,8 +590,7 @@ namespace FRCBananaSim::Tests
             extraNormal.name = "Extra_Plate_Normal";
             extraNormal.type = "box";
             extraNormal.dimensionsM = { 0.1, 0.2, 0.3 };
-            extraNormal.role = "structure";
-            extraNormal.ignoreGround = false;
+            extraNormal.roles = { "structure" };
             extraNormal.source = "manual";
             co.extra.push_back(extraNormal);
 
@@ -622,12 +620,13 @@ namespace FRCBananaSim::Tests
             sidecar.manifestOverrides.links.push_back(lmo);
 
             nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
-            TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][0].value("ignoreGround", false));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][0].contains("role"));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][0].contains("ignoreGround"));
             TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][1].contains("ignoreGround"));
             TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][1].contains("ignoreField"));
             TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][2].contains("roles"));
-            TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][2].value("ignoreField", false));
-            TEST_EXPECT_TRUE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].value("ignoreGround", false));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][2].contains("ignoreField"));
+            TEST_EXPECT_FALSE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].contains("ignoreGround"));
             TEST_EXPECT_FALSE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].contains("ignoreField"));
 
             RobotSchemaLoader loader;
@@ -636,20 +635,20 @@ namespace FRCBananaSim::Tests
             const auto& loaded = loader.GetSidecar();
             TEST_EXPECT_EQ(ctx, loaded.collisionOverrides.size(), static_cast<size_t>(1));
             TEST_EXPECT_EQ(ctx, loaded.collisionOverrides[0].extra.size(), static_cast<size_t>(3));
-            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].ignoreGround);
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ignore_ground"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ball_guide"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ignore_ground"));
-            TEST_EXPECT_FALSE(ctx, loaded.collisionOverrides[0].extra[1].ignoreGround);
+            TEST_EXPECT_FALSE(ctx, loaded.collisionOverrides[0].extra[1].HasRoleFlag("ignore_ground"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ball_guide"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("structure"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_ground"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_field"));
-            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].ignoreField);
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_field"));
             TEST_EXPECT_EQ(ctx, loaded.manifestOverrides.links.size(), static_cast<size_t>(1));
             TEST_EXPECT_EQ(ctx, loaded.manifestOverrides.links[0].modifiedColliders.size(), static_cast<size_t>(1));
             const auto& reloadedMod = loaded.manifestOverrides.links[0].modifiedColliders[0];
-            TEST_EXPECT_TRUE(ctx, reloadedMod.ignoreGround);
-            TEST_EXPECT_FALSE(ctx, reloadedMod.ignoreField);
+            TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ignore_ground"));
+            TEST_EXPECT_FALSE(ctx, reloadedMod.HasRoleFlag("ignore_field"));
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ball_guide"));
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("structure"));
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ignore_ground"));

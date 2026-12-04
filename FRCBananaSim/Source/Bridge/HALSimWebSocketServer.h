@@ -84,8 +84,6 @@ namespace FRCBananaSim::Bridge
         bool dsFmsAttached = false;
         bool joystickActive = false;
         bool motorActivityDetected = false;
-        CtreProtocol ctreProtocol = CtreProtocol::Unknown;
-        uint64_t protocolConflictCount = 0;
         double secondsSinceLastPacket = -1.0;
         double secondsSinceLastDsPacket = -1.0;
         double secondsSinceLastMotorPacket = -1.0;
@@ -293,8 +291,6 @@ namespace FRCBananaSim::Bridge
         std::atomic<bool> dsUpdatePending = false;
         std::atomic<bool> joystickActive = false;
         std::atomic<bool> motorActivityDetected = false;
-        std::atomic<CtreProtocol> ctreProtocol = CtreProtocol::Unknown;
-        std::atomic<uint64_t> protocolConflictCount = 0;
         std::array<std::atomic<bool>, Control::MAX_DUTY_CYCLE_ENCODERS> dutyCycleDetected{};
 
         std::chrono::steady_clock::time_point startTime;

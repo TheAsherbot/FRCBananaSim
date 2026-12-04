@@ -1474,7 +1474,7 @@ namespace FRCBananaSim::Tests
             ColliderDefinition arcCol;
             arcCol.name = "intake_arc_feeder";
             arcCol.type = "arc_ramp";
-            arcCol.role = "ball_guide";
+            arcCol.roles = { "ball_guide" };
             arcCol.material = "polycarbonate";
             arcCol.source = "manual";
             arcCol.originM = glm::dvec3(0.05, 0.0, 0.15);
@@ -1489,7 +1489,7 @@ namespace FRCBananaSim::Tests
             ColliderDefinition boxCol;
             boxCol.name = "intake_deflector_plate";
             boxCol.type = "box";
-            boxCol.role = "structure";
+            boxCol.roles = { "structure" };
             boxCol.material = "aluminum_6061";
             boxCol.source = "manual";
             boxCol.originM = glm::dvec3(0.10, 0.02, 0.05);
@@ -1499,7 +1499,7 @@ namespace FRCBananaSim::Tests
             ColliderDefinition cylCol;
             cylCol.name = "intake_roller_proxy";
             cylCol.type = "cylinder";
-            cylCol.role = "structure";
+            cylCol.roles = { "structure" };
             cylCol.material = "polycarbonate";
             cylCol.source = "manual";
             cylCol.originM = glm::dvec3(0.15, 0.0, 0.10);
@@ -1533,7 +1533,7 @@ namespace FRCBananaSim::Tests
                     const auto& a = loadedCo.extra[0];
                     TEST_EXPECT_EQ(ctx, a.name, std::string("intake_arc_feeder"));
                     TEST_EXPECT_EQ(ctx, a.type, std::string("arc_ramp"));
-                    TEST_EXPECT_EQ(ctx, a.role, std::string("ball_guide"));
+                    TEST_EXPECT_TRUE(ctx, a.HasRoleFlag("ball_guide"));
                     TEST_EXPECT_EQ(ctx, a.material, std::string("polycarbonate"));
                     TEST_EXPECT_NEAR(ctx, a.radiusM, 0.22, 1e-6);
                     TEST_EXPECT_NEAR(ctx, a.sweepAngleDeg, 70.0, 1e-6);
@@ -1636,7 +1636,7 @@ namespace FRCBananaSim::Tests
 
             // Modify multiple and test RevertLinkCADColliders
             modCol.originM.y += 0.10;
-            modCol.role = "ball_guide";
+            modCol.roles = { "ball_guide" };
             state.sidecar.manifestOverrides.ModifyCADCollider(testLinkName, modCol);
             TEST_EXPECT_TRUE(ctx, state.IsLinkCADModified(testLinkName));
 

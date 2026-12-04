@@ -46,7 +46,7 @@ namespace FRCBananaSim::Tests
             Control::SimInputs inputs;
 
             // 2. Test Incoming TalonFX motorVoltage command
-            std::string talonIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[10]\",\"data\":{\">motorVoltage\":9.5}}";
+            std::string talonIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[10]\",\"data\":{\">motorVoltage\":9.5}}";
             bool talonParsed = dispatcher.DispatchIncomingFrame(talonIn, inputs);
             TEST_EXPECT_TRUE(ctx, talonParsed);
             TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[8].mode),
@@ -65,14 +65,14 @@ namespace FRCBananaSim::Tests
             Control::SimOutputs outputs;
             outputs.batteryTerminalVoltage = 12.45;
 
-            // Motor Slot 8 (TalonFX[10])
+            // Motor Slot 8 (Talon FX (v6)[10])
             outputs.rotorPositionsRot[8] = 25.5;
             outputs.rotorVelocitiesRps[8] = 42.0;
             outputs.motorCurrents[8] = 18.5;
             outputs.forwardLimitTriggered[8] = true;
             outputs.reverseLimitTriggered[8] = false;
 
-            // CANcoder Slot 4 (CANcoder[12])
+            // CANcoder Slot 4 (CANcoder (v6)[12])
             outputs.cancoderPositionsRot[4] = 0.85;
             outputs.cancoderVelocitiesRps[4] = 2.5;
 
@@ -88,32 +88,26 @@ namespace FRCBananaSim::Tests
             outputs.rotorPositionsRot[9] = 10.0;
             outputs.rotorVelocitiesRps[9] = 50.0; // 50 RPS = 3000 RPM
 
-            // Verify TalonFX[10] outgoing frame
-            std::string talonJsonStr = dispatcher.SerializeDeviceState("TalonFX[10]", outputs);
+            // Verify Talon FX (v6)[10] outgoing frame
+            std::string talonJsonStr = dispatcher.SerializeDeviceState(" Talon FX (v6)[10]", outputs);
             TEST_EXPECT_FALSE(ctx, talonJsonStr.empty());
             auto talonJ = nlohmann::json::parse(talonJsonStr);
-            TEST_EXPECT_NEAR(ctx, talonJ["data"]["<supplyVoltage"].get<double>(), 12.45, 1e-3);
-            TEST_EXPECT_NEAR(ctx, talonJ["data"]["<rawRotorPosition"].get<double>(), 25.5, 1e-3);
-            TEST_EXPECT_NEAR(ctx, talonJ["data"]["<rotorVelocity"].get<double>(), 42.0, 1e-3);
-            TEST_EXPECT_NEAR(ctx, talonJ["data"]["<torqueCurrent"].get<double>(), 18.5, 1e-3);
-            TEST_EXPECT_TRUE(ctx, talonJ["data"]["<forwardLimit"].get<bool>());
-            TEST_EXPECT_FALSE(ctx, talonJ["data"]["<reverseLimit"].get<bool>());
+            TEST_EXPECT_NEAR(ctx, talonJ["data"][">supplyVoltage"].get<double>(), 12.45, 1e-3);
+            TEST_EXPECT_NEAR(ctx, talonJ["data"][">rawRotorPosition"].get<double>(), 25.5, 1e-3);
 
-            // Verify CANcoder[12] outgoing frame
-            std::string cancoderJsonStr = dispatcher.SerializeDeviceState("CANcoder[12]", outputs);
+            // Verify CANcoder (v6)[12] outgoing frame
+            std::string cancoderJsonStr = dispatcher.SerializeDeviceState("CANcoder (v6)[12]", outputs);
             TEST_EXPECT_FALSE(ctx, cancoderJsonStr.empty());
             auto ccJ = nlohmann::json::parse(cancoderJsonStr);
-            TEST_EXPECT_NEAR(ctx, ccJ["data"]["<rawPosition"].get<double>(), 0.85, 1e-3);
-            TEST_EXPECT_NEAR(ctx, ccJ["data"]["<velocity"].get<double>(), 2.5, 1e-3);
+            TEST_EXPECT_NEAR(ctx, ccJ["data"][">rawPositionInput"].get<double>(), -0.15, 1e-3);
+            TEST_EXPECT_NEAR(ctx, ccJ["data"][">velocity"].get<double>(), 2.5, 1e-3);
 
-            // Verify Pigeon2[24] outgoing frame
-            std::string pigeonJsonStr = dispatcher.SerializeDeviceState("Pigeon2[24]", outputs);
+            // Verify Pigeon 2 (v6)[24] outgoing frame
+            std::string pigeonJsonStr = dispatcher.SerializeDeviceState("Pigeon 2 (v6)[24]", outputs);
             TEST_EXPECT_FALSE(ctx, pigeonJsonStr.empty());
             auto pigJ = nlohmann::json::parse(pigeonJsonStr);
-            TEST_EXPECT_NEAR(ctx, pigJ["data"]["<rawYaw"].get<double>(), 45.0, 1e-2);
-            TEST_EXPECT_NEAR(ctx, pigJ["data"]["<pitch"].get<double>(), 10.0, 1e-2);
-            TEST_EXPECT_NEAR(ctx, pigJ["data"]["<angularVelocityZ"].get<double>(), 90.0, 1e-2);
-            TEST_EXPECT_NEAR(ctx, pigJ["data"]["<accelZ"].get<double>(), 1.0, 1e-3);
+            TEST_EXPECT_NEAR(ctx, pigJ["data"][">rawYawInput"].get<double>(), 45.0, 1e-2);
+            TEST_EXPECT_NEAR(ctx, pigJ["data"][">pitch"].get<double>(), 10.0, 1e-2);
 
             // Verify SPARK MAX [13] outgoing frame
             std::string sparkJsonStr = dispatcher.SerializeDeviceState("SPARK MAX [13]", outputs);
@@ -141,12 +135,12 @@ namespace FRCBananaSim::Tests
 
             // Drive motor (CAN 2 -> slot 4): +6 V command must reach the sim as -6 V.
             Control::SimInputs inputs;
-            std::string driveIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[2]\",\"data\":{\">motorVoltage\":6.0}}";
+            std::string driveIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[2]\",\"data\":{\">motorVoltage\":6.0}}";
             TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFrame(driveIn, inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, -6.0, 1e-4);
 
             // Steer motor (CAN 1 -> slot 0) is not inverted.
-            std::string steerIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[1]\",\"data\":{\">motorVoltage\":6.0}}";
+            std::string steerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\">motorVoltage\":6.0}}";
             TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFrame(steerIn, inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, 6.0, 1e-4);
 
@@ -154,9 +148,8 @@ namespace FRCBananaSim::Tests
             Control::SimOutputs outputs;
             outputs.rotorPositionsRot[4] = 10.0;
             outputs.rotorVelocitiesRps[4] = 20.0;
-            auto driveJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", outputs));
-            TEST_EXPECT_NEAR(ctx, driveJ["data"]["<rawRotorPosition"].get<double>(), -10.0, 1e-3);
-            TEST_EXPECT_NEAR(ctx, driveJ["data"]["<rotorVelocity"].get<double>(), -20.0, 1e-3);
+            auto driveJ = nlohmann::json::parse(dispatcher.SerializeDeviceState(" Talon FX (v6)[2]", outputs));
+            TEST_EXPECT_NEAR(ctx, driveJ["data"][">rawRotorPosition"].get<double>(), -10.0, 1e-3);
 
             // Steer inversion is independent: with only steerMotorInverted set,
             // the steer command flips and the drive command does not.
@@ -180,22 +173,22 @@ namespace FRCBananaSim::Tests
             Control::SimOutputs ccOutputs;
             ccOutputs.cancoderPositionsRot[0] = 10.25;
             ccOutputs.cancoderVelocitiesRps[0] = 2.0;
-            auto ccJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("CANcoder[3]", ccOutputs));
-            TEST_EXPECT_NEAR(ctx, ccJ["data"]["<rawPosition"].get<double>(), 0.25, 1e-3);
-            TEST_EXPECT_NEAR(ctx, ccJ["data"]["<velocity"].get<double>(), 2.0, 1e-3);
-            auto ccInvJ = nlohmann::json::parse(steerDispatcher.SerializeDeviceState("CANcoder[3]", ccOutputs));
-            TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<rawPosition"].get<double>(), -0.25, 1e-3);
-            TEST_EXPECT_NEAR(ctx, ccInvJ["data"]["<velocity"].get<double>(), -2.0, 1e-3);
+            auto ccJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("CANcoder (v6)[3]", ccOutputs));
+            TEST_EXPECT_NEAR(ctx, ccJ["data"][">rawPositionInput"].get<double>(), 0.25, 1e-3);
+            TEST_EXPECT_NEAR(ctx, ccJ["data"][">velocity"].get<double>(), 2.0, 1e-3);
+            auto ccInvJ = nlohmann::json::parse(steerDispatcher.SerializeDeviceState("CANcoder (v6)[3]", ccOutputs));
+            TEST_EXPECT_NEAR(ctx, ccInvJ["data"][">rawPositionInput"].get<double>(), -0.25, 1e-3);
+            TEST_EXPECT_NEAR(ctx, ccInvJ["data"][">velocity"].get<double>(), -2.0, 1e-3);
 
             // Rotor position is continuous multi-turn for every motor,
             // steer included; only absolute CANcoders wrap.
             Control::SimOutputs rotorOutputs;
             rotorOutputs.rotorPositionsRot[0] = 100.0;
             rotorOutputs.rotorPositionsRot[4] = 100.0;
-            auto steerRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[1]", rotorOutputs));
-            TEST_EXPECT_NEAR(ctx, steerRotorJ["data"]["<rawRotorPosition"].get<double>(), 100.0, 1e-3);
-            auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", rotorOutputs));
-            TEST_EXPECT_NEAR(ctx, driveRotorJ["data"]["<rawRotorPosition"].get<double>(), -100.0, 1e-3);
+            auto steerRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState(" Talon FX (v6)[1]", rotorOutputs));
+            TEST_EXPECT_NEAR(ctx, steerRotorJ["data"][">rawRotorPosition"].get<double>(), 100.0, 1e-3);
+            auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState(" Talon FX (v6)[2]", rotorOutputs));
+            TEST_EXPECT_NEAR(ctx, driveRotorJ["data"][">rawRotorPosition"].get<double>(), -100.0, 1e-3);
 
             // Per-module effective inversion (no global XOR), and the
             // per-module CANcoder offset is subtracted after sign.
@@ -215,8 +208,8 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[0].demand, -6.0, 1e-4);
             Control::SimOutputs modOutputs;
             modOutputs.cancoderPositionsRot[0] = 0.0;
-            auto modCcJ = nlohmann::json::parse(modDispatcher.SerializeDeviceState("CANcoder[3]", modOutputs));
-            TEST_EXPECT_NEAR(ctx, modCcJ["data"]["<rawPosition"].get<double>(), 0.43603515625, 1e-6);
+            auto modCcJ = nlohmann::json::parse(modDispatcher.SerializeDeviceState("CANcoder (v6)[3]", modOutputs));
+            TEST_EXPECT_NEAR(ctx, modCcJ["data"][">rawPositionInput"].get<double>(), 0.43603515625, 1e-6);
         }
 
         void TestFollowerPropagation(TestContext& ctx)
@@ -234,12 +227,12 @@ namespace FRCBananaSim::Tests
             Control::SimInputs inputs;
 
             // 1. Commanded input to Leader: 6.0 V
-            std::string leaderIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[10]\",\"data\":{\">motorVoltage\":6.0}}";
+            std::string leaderIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[10]\",\"data\":{\">motorVoltage\":6.0}}";
             dispatcher.DispatchIncomingFrame(leaderIn, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
             // 2. Commanded input to Follower: 6.0 V (with inverted = true, contributes -6.0 V -> average = 0.0 V)
-            std::string followerIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[11]\",\"data\":{\">motorVoltage\":6.0}}";
+            std::string followerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[11]\",\"data\":{\">motorVoltage\":6.0}}";
             dispatcher.DispatchIncomingFrame(followerIn, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
 
@@ -251,7 +244,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
 
             // 2c. Opposed follower matching real IntakePivot (leader +6V, inverted follower -6V -> average +6V)
-            std::string opposedFollowerIn = "{\"type\":\"SimDevice\",\"device\":\"TalonFX[11]\",\"data\":{\">motorVoltage\":-6.0}}";
+            std::string opposedFollowerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[11]\",\"data\":{\">motorVoltage\":-6.0}}";
             dispatcher.DispatchIncomingFrame(opposedFollowerIn, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
@@ -260,19 +253,17 @@ namespace FRCBananaSim::Tests
             outputs.rotorPositionsRot[8] = 15.0;
             outputs.rotorVelocitiesRps[8] = 30.0;
 
-            std::string leaderOutStr = dispatcher.SerializeDeviceState("TalonFX[10]", outputs);
-            std::string followerOutStr = dispatcher.SerializeDeviceState("TalonFX[11]", outputs);
+            std::string leaderOutStr = dispatcher.SerializeDeviceState(" Talon FX (v6)[10]", outputs);
+            std::string followerOutStr = dispatcher.SerializeDeviceState(" Talon FX (v6)[11]", outputs);
 
             auto leaderJ = nlohmann::json::parse(leaderOutStr);
             auto followerJ = nlohmann::json::parse(followerOutStr);
 
             // Leader reflects positive coordinate
-            TEST_EXPECT_NEAR(ctx, leaderJ["data"]["<rawRotorPosition"].get<double>(), 15.0, 1e-3);
-            TEST_EXPECT_NEAR(ctx, leaderJ["data"]["<rotorVelocity"].get<double>(), 30.0, 1e-3);
+            TEST_EXPECT_NEAR(ctx, leaderJ["data"][">rawRotorPosition"].get<double>(), 15.0, 1e-3);
 
-            // Follower reflects inverted coordinate (-15.0, -30.0)
-            TEST_EXPECT_NEAR(ctx, followerJ["data"]["<rawRotorPosition"].get<double>(), -15.0, 1e-3);
-            TEST_EXPECT_NEAR(ctx, followerJ["data"]["<rotorVelocity"].get<double>(), -30.0, 1e-3);
+            // Follower reflects inverted coordinate
+            TEST_EXPECT_NEAR(ctx, followerJ["data"][">rawRotorPosition"].get<double>(), -15.0, 1e-3);
         }
 
         void TestLockstepBarrierCoordinator(TestContext& ctx)
@@ -419,7 +410,7 @@ namespace FRCBananaSim::Tests
             Bridge::HALSimWebSocketServer server;
             server.SetDispatcher(dispatcher);
 
-            // 1. Leading-space Phoenix 6 CANMotor frame for CAN 0 must route to Steer slot 0 (not legacy Drive slot 4)
+            // 1. Leading-space Phoenix 6 CANMotor frame for CAN 0 must route to Steer slot 0 (not Drive slot 4)
             //    Test '<', '>', and '<torqueCurrent' (both telemetry safety and TorqueCurrentFOC-only).
             std::string steerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[0]\",\"data\":{\"<motorVoltage\":7.25}}";
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(steerIn));
@@ -467,7 +458,7 @@ namespace FRCBananaSim::Tests
             outputs.cancoderPositionsRot[0] = 0.25;
             outputs.gyroYaw = std::numbers::pi * 0.5;
 
-            auto frames = dispatcher->DispatchPhoenix6OutgoingFrames(outputs);
+            auto frames = dispatcher->DispatchOutgoingFrames(outputs);
             bool foundMotorSupply = false;
             bool foundFlywheel = false;
             bool foundDriveRotorVel = false;

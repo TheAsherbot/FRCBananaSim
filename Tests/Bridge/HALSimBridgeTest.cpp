@@ -354,7 +354,7 @@ namespace FRCBananaSim::Tests
             bool gotRawPositionInput = false;
             bool gotRawYawInput = false;
             bool gotSupplyVoltage = false;
-            bool gotLegacySpam = false;
+            bool gotNonPhoenixCtreSpam = false;
 
             auto readDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (std::chrono::steady_clock::now() < readDeadline &&
@@ -387,9 +387,9 @@ namespace FRCBananaSim::Tests
                                 auto j = nlohmann::json::parse(payload);
                                 std::string t = j.value("type", "");
                                 std::string d = j.value("device", "");
-                                if (t == "SimDevice" && d.find("TalonFX[") != std::string::npos)
+                                if (t == "SimDevice" && d.find("TalonFX") != std::string::npos)
                                 {
-                                    gotLegacySpam = true;
+                                    gotNonPhoenixCtreSpam = true;
                                 }
                                 if (t == "CANEncoder" && j.contains("data") && j["data"].contains(">rawPositionInput"))
                                 {
@@ -416,7 +416,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, gotRawPositionInput);
             TEST_EXPECT_TRUE(ctx, gotRawYawInput);
             TEST_EXPECT_TRUE(ctx, gotSupplyVoltage);
-            TEST_EXPECT_FALSE(ctx, gotLegacySpam);
+            TEST_EXPECT_FALSE(ctx, gotNonPhoenixCtreSpam);
 
             Control::SimInputs liveInputs;
             TEST_EXPECT_TRUE(ctx, server.UpdateInputs(liveInputs));
@@ -427,7 +427,6 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[7].demand, 5.5, 1e-3);   // CAN 7 -> slot 7
 
             auto diag = server.GetDiagnosticsSnapshot();
-            TEST_EXPECT_TRUE(ctx, diag.ctreProtocol == Bridge::CtreProtocol::Phoenix6);
             TEST_EXPECT_TRUE(ctx, diag.motorDevices.size() >= 3);
 
             // Send WebSocket Close (0x88) and verify server cleanly disconnects & resets state
