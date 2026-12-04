@@ -51,6 +51,7 @@ namespace FRCBananaSim::Robot::Schema
         uint32_t drivePwmChannel = 0; ///< For servo-driven drive wheel
         uint32_t steerPwmChannel = 0; ///< For servo-driven steer azimuth
         bool driveMotorInverted = false; ///< Per-module drive inversion (XOR with global), e.g. mirrored right-side modules.
+        bool steerMotorInverted = false; ///< Per-module steer inversion (XOR with global; flips command, rotor and CANcoder sign).
         double cancoderOffsetRot = 0.0; ///< Robot-code CANcoder magnet offset (rotations); subtracted from raw CANcoder position sent to HALSim.
     };
 

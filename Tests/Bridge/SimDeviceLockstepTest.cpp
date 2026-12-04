@@ -201,6 +201,7 @@ namespace FRCBananaSim::Tests
             Robot::Schema::RobotSidecar modSidecar;
             Robot::Schema::SwerveModuleConfig modCfg = mod;
             modCfg.driveMotorInverted = true;
+            modCfg.steerMotorInverted = true;
             modCfg.cancoderOffsetRot = -0.43603515625;
             modSidecar.swerve.modules.push_back(modCfg);
             Bridge::SimDeviceDispatcher modDispatcher;
@@ -208,6 +209,8 @@ namespace FRCBananaSim::Tests
             Control::SimInputs modInputs;
             TEST_EXPECT_TRUE(ctx, modDispatcher.DispatchIncomingFrame(driveIn, modInputs));
             TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[4].demand, -6.0, 1e-4);
+            TEST_EXPECT_TRUE(ctx, modDispatcher.DispatchIncomingFrame(steerIn, modInputs));
+            TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[0].demand, -6.0, 1e-4);
             Control::SimOutputs modOutputs;
             modOutputs.cancoderPositionsRot[0] = 0.0;
             auto modCcJ = nlohmann::json::parse(modDispatcher.SerializeDeviceState("CANcoder[3]", modOutputs));

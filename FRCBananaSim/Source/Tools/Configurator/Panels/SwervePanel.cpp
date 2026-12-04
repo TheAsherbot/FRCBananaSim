@@ -936,6 +936,11 @@ namespace FRCBananaSim::Tools::Configurator
                     ImGui::SetTooltip("Flip this module's drive command + rotor feedback.\n"
                         "Use for mirrored right-side modules when robot code inverts that side.");
                 }
+                ImGui::Checkbox("Invert Steer Motor (this module)", &mod.steerMotorInverted);
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("Flip this module's steer command + rotor/CANcoder feedback sign.");
+                }
                 float ccOffset = static_cast<float>(mod.cancoderOffsetRot);
                 ImGui::SetNextItemWidth(90.0f);
                 if (ImGui::InputFloat("CANcoder Offset (rot)", &ccOffset, 0.0f, 0.0f, "%.6f"))

@@ -40,8 +40,9 @@ namespace FRCBananaSim::Bridge
             // Steer Motor -> Motor Slot i. Wrap reported rotor position to one
             // module turn so Phoenix fused feedback cannot accumulate dozens
             // of turns of position error against an absolute steer target.
+            const bool steerInverted = sidecar.swerve.steerMotorInverted != mod.steerMotorInverted;
             RegisterMotor(mod.steerCanId, static_cast<uint32_t>(i), "talonfx", mod.canBus,
-                sidecar.swerve.steerMotorInverted, sidecar.swerve.steerGearRatio);
+                steerInverted, sidecar.swerve.steerGearRatio);
 
             // Drive Motor -> Motor Slot 4 + i (per-module inversion XORs with
             // the global flag, for mirrored right-side modules)
@@ -52,7 +53,7 @@ namespace FRCBananaSim::Bridge
             // feedback stays consistent with the flipped steer command/rotor;
             // offset carries the robot code's magnet offset)
             RegisterCANcoder(mod.cancoderId, static_cast<uint32_t>(i), mod.canBus,
-                sidecar.swerve.steerMotorInverted, mod.cancoderOffsetRot);
+                steerInverted, mod.cancoderOffsetRot);
         }
 
         // 2. Mechanisms Controllers Mapping

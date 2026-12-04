@@ -329,6 +329,7 @@ namespace FRCBananaSim::Tests
             Robot::Schema::SwerveModuleConfig mod;
             mod.name = "FrontRight";
             mod.driveMotorInverted = true;
+            mod.steerMotorInverted = true;
             mod.cancoderOffsetRot = -0.43603515625;
             sidecar.swerve.modules.push_back(mod);
             sidecar.swerve.customDriveMotor.nominalVoltageV = 14.8;
@@ -357,6 +358,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, loadedSwerve.steerMotorInverted);
             TEST_EXPECT_EQ(ctx, loadedSwerve.modules.size(), static_cast<size_t>(1));
             TEST_EXPECT_TRUE(ctx, loadedSwerve.modules[0].driveMotorInverted);
+            TEST_EXPECT_TRUE(ctx, loadedSwerve.modules[0].steerMotorInverted);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.modules[0].cancoderOffsetRot, -0.43603515625, tolerance);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.nominalVoltageV, 14.8, tolerance);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.stallTorqueNm, 4.25, tolerance);
