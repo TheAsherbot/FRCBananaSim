@@ -762,8 +762,9 @@ namespace FRCBananaSim::Bridge
                     { "type", "CANMotor" },
                     { "device", device },
                     { "data", {
+                        // Probed 2026-12-04 vs Phoenix harness: only
+                        // >supplyVoltage is consumed; >busVoltage ignored.
                         { ">supplyVoltage", outputs.batteryTerminalVoltage },
-                        { ">busVoltage", outputs.batteryTerminalVoltage },
                         { ">rawRotorPosition", fb.rotorPositionRot }
                     } }
                 };
@@ -804,16 +805,14 @@ namespace FRCBananaSim::Bridge
                     outputs.cancoderVelocitiesRps[binding->cancoderSlot]);
                 const std::string device =
                     "CANcoder (v6)[" + std::to_string(binding->canId) + "]";
-                // Alias keys retained until probed against Phoenix harness:
-                // deleting an unprobed consumed key would break working
-                // feedback; duplicates are idempotent sets.
+                // Probed 2026-12-04 vs Phoenix harness: only
+                // >rawPositionInput is consumed; >position and
+                // >rawPosition are ignored (identical to sending none).
                 nlohmann::json msg = {
                     { "type", "CANEncoder" },
                     { "device", device },
                     { "data", {
                         { ">rawPositionInput", posRot },
-                        { ">position", posRot },
-                        { ">rawPosition", posRot },
                         { ">velocity", velRps }
                     } }
                 };
@@ -840,13 +839,13 @@ namespace FRCBananaSim::Bridge
                     { "type", "CANGyro" },
                     { "device", device },
                     { "data", {
+                        // Probed 2026-12-04: only >rawYawInput and
+                        // >angularVelZ are consumed; >yaw, >rawYaw and
+                        // >angularVelocityZ are ignored.
                         { ">rawYawInput", yawDeg },
-                        { ">yaw", yawDeg },
-                        { ">rawYaw", yawDeg },
                         { ">pitch", outputs.gyroPitch * radToDeg },
                         { ">roll", outputs.gyroRoll * radToDeg },
-                        { ">angularVelZ", yawRateDegS },
-                        { ">angularVelocityZ", yawRateDegS }
+                        { ">angularVelZ", yawRateDegS }
                     } }
                 };
                 frames.push_back({ "CANGyro:" + device, msg.dump() });

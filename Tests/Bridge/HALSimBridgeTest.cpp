@@ -353,12 +353,12 @@ namespace FRCBananaSim::Tests
             bool gotPong = false;
             bool gotRawPositionInput = false;
             bool gotRawYawInput = false;
-            bool gotBusVoltage = false;
+            bool gotSupplyVoltage = false;
             bool gotLegacySpam = false;
 
             auto readDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (std::chrono::steady_clock::now() < readDeadline &&
-                   !(gotPong && gotRawPositionInput && gotRawYawInput && gotBusVoltage && server.GetStatistics().packetsReceived >= 614))
+                   !(gotPong && gotRawPositionInput && gotRawYawInput && gotSupplyVoltage && server.GetStatistics().packetsReceived >= 614))
             {
                 fd_set rfds;
                 FD_ZERO(&rfds);
@@ -399,9 +399,9 @@ namespace FRCBananaSim::Tests
                                 {
                                     gotRawYawInput = true;
                                 }
-                                if (t == "CANMotor" && j.contains("data") && j["data"].contains(">busVoltage"))
+                                if (t == "CANMotor" && j.contains("data") && j["data"].contains(">supplyVoltage"))
                                 {
-                                    gotBusVoltage = true;
+                                    gotSupplyVoltage = true;
                                 }
                             }
                         }
@@ -415,7 +415,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, gotPong);
             TEST_EXPECT_TRUE(ctx, gotRawPositionInput);
             TEST_EXPECT_TRUE(ctx, gotRawYawInput);
-            TEST_EXPECT_TRUE(ctx, gotBusVoltage);
+            TEST_EXPECT_TRUE(ctx, gotSupplyVoltage);
             TEST_EXPECT_FALSE(ctx, gotLegacySpam);
 
             Control::SimInputs liveInputs;

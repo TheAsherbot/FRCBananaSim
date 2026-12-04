@@ -482,7 +482,7 @@ namespace FRCBananaSim::Tests
                 {
                     foundMotorSupply = true;
                     TEST_EXPECT_NEAR(ctx, j["data"][">supplyVoltage"].get<double>(), 12.4, 1e-3);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">busVoltage"].get<double>(), 12.4, 1e-3);
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains(">busVoltage")); // probed ignored
                     TEST_EXPECT_NEAR(ctx, j["data"][">rawRotorPosition"].get<double>(), -12.0, 1e-3);
                 }
                 else if (j["device"].get<std::string>().find("/Rotor Sensor") != std::string::npos)
@@ -519,16 +519,17 @@ namespace FRCBananaSim::Tests
                 {
                     foundCanCoder = true;
                     TEST_EXPECT_NEAR(ctx, j["data"][">rawPositionInput"].get<double>(), 0.25, 1e-3);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">position"].get<double>(), 0.25, 1e-3);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">rawPosition"].get<double>(), 0.25, 1e-3);
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains(">position")); // probed ignored
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawPosition")); // probed ignored
                     TEST_EXPECT_FALSE(ctx, j["data"].contains("<position"));
                 }
                 else if (j["device"] == "Pigeon 2 (v6)[24]")
                 {
                     foundPigeon = true;
                     TEST_EXPECT_NEAR(ctx, j["data"][">rawYawInput"].get<double>(), 90.0, 1e-2);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">yaw"].get<double>(), 90.0, 1e-2);
-                    TEST_EXPECT_NEAR(ctx, j["data"][">rawYaw"].get<double>(), 90.0, 1e-2);
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains(">yaw")); // probed ignored
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains(">rawYaw")); // probed ignored
+                    TEST_EXPECT_FALSE(ctx, j["data"].contains(">angularVelocityZ")); // probed ignored
                     TEST_EXPECT_FALSE(ctx, j["data"].contains("<yaw"));
                 }
             }
