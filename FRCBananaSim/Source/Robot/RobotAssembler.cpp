@@ -2116,7 +2116,10 @@ namespace FRCBananaSim::Robot
                 out.cancoderPositionsRot[i] = swerveOut.cancoderPositionsRot[i];
                 out.cancoderVelocitiesRps[i] = swerveOut.cancoderVelocitiesRps[i];
             }
-            // Gyro intentionally untouched: SensorSystem primary IMU is sole producer.
+            out.gyroYaw = swerveOut.gyroYaw;
+            out.gyroPitch = swerveOut.gyroPitch;
+            out.gyroRoll = swerveOut.gyroRoll;
+            out.gyroYawRate = swerveOut.gyroYawRate;
         }
         if (robot.electricalSystem)
         {

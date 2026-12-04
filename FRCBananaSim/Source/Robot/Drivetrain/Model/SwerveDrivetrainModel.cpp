@@ -518,7 +518,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-        // Gyro intentionally not written: SensorSystem primary IMU is sole producer.
+        // Gyro from the swerve plant orientation (as at 64c7b6a). The
+        // Jolt-body IMU path diverged from plant heading after 603.
+        {
+            glm::mat3 rot = glm::mat3_cast(chassisMotion.orientation);
+            glm::vec3 forward = rot * glm::vec3(1.0f, 0.0f, 0.0f);
+            glm::vec3 left = rot * glm::vec3(0.0f, 1.0f, 0.0f);
+            glm::vec3 up = rot * glm::vec3(0.0f, 0.0f, 1.0f);
+            outOutputs.gyroYaw = std::atan2(forward.y, forward.x);
+            outOutputs.gyroPitch = std::asin(std::clamp(-forward.z, -1.0f, 1.0f));
+            outOutputs.gyroRoll = std::atan2(left.z, up.z);
+            outOutputs.gyroYawRate = chassisMotion.angularVelocity.z;
+        }
 
         outOutputs.batteryTerminalVoltage = terminalVoltage;
 

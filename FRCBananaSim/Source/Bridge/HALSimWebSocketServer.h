@@ -32,7 +32,7 @@ namespace FRCBananaSim::Bridge
     {
         uint16_t port = 3300;                ///< TCP listening port (standard: 3300).
         std::string endpoint = "/wpilibws";  ///< Target WebSocket HTTP URI path.
-        double publishRateHz = 200.0; ///< Match 200 Hz plant; 50 Hz feedback steps Phoenix current-limit EMF.         ///< Sensory update rate broadcast to robot code (Hz).
+        double publishRateHz = 50.0; ///< Sensory update rate broadcast to robot code (Hz). 200 Hz quadrupled echo traffic through the single HALSim loop and staled feedback (regression vs 64c7b6a).
         double heartbeatRateHz = 50.0;       ///< DriverStation heartbeat rate (Hz).
     };
 
