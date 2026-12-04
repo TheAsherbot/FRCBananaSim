@@ -8,6 +8,8 @@
 #include "Control/SimControlBoundary.h"
 #include "Control/OnControllerPIDModel.h"
 #include "Robot/Schema/RobotSidecar.h"
+#include "Robot/DeviceSlotMap.h"
+#include "Bridge/DeviceFrame.h"
 
 #include <string>
 #include <string_view>
@@ -15,6 +17,7 @@
 #include <unordered_map>
 #include <array>
 #include <memory>
+#include <optional>
 
 namespace FRCBananaSim::Bridge
 {
@@ -36,17 +39,15 @@ namespace FRCBananaSim::Bridge
      * @struct MotorBinding
      * @brief Hardware mapping for an individual motor controller.
      */
-    // Phoenix sim integrates Rotor Sensor >velocity into fused rotor
-    // position with the opposite sign to raw-position deltas, cancelling
-    // fused position feedback at correct velocity scale (verified in
-    // harness: steer runaway at scale 1.0, settles at 0.75/-1.0). Motors
-    // closing a Phoenix position loop on fused/remote feedback therefore
-    // get raw position only; other motors get velocity so Phoenix current
-    // limiting sees back-EMF. Policy is by feedback role, never slot.
-    enum class FeedbackPolicy
+    using FeedbackPolicy = Control::FeedbackPolicy;
+
+    /** CTRE wire protocol, latched per HALSim session (mutually exclusive). */
+    enum class CtreProtocol { Unknown, Phoenix6, LegacySimDevice };
+
+    struct OutgoingFrame
     {
-        RotorVelocity,
-        FusedPosition
+        std::string cacheKey; ///< Stable type:device key for change filtering.
+        std::string json;
     };
 
     struct MotorBinding
@@ -55,10 +56,12 @@ namespace FRCBananaSim::Bridge
         uint32_t motorSlot = 0;
         DeviceType type = DeviceType::TalonFX;
         std::string canBus = "rio";
-        bool inverted = false;
+        MotorDeviceFrame frame;
         FeedbackPolicy feedbackPolicy = FeedbackPolicy::RotorVelocity;
         bool isFollower = false;
         uint32_t leaderCanId = 0;
+        double statorCurrentLimitA = 60.0;
+        double supplyCurrentLimitA = 40.0;
     };
 
     /**
@@ -70,8 +73,7 @@ namespace FRCBananaSim::Bridge
         uint32_t canId = 0;
         uint32_t cancoderSlot = 0;
         std::string canBus = "rio";
-        bool inverted = false;
-        double offsetRot = 0.0; ///< Subtracted from raw position (robot-code magnet offset).
+        CancoderDeviceFrame frame;
     };
 
     /**
@@ -106,14 +108,10 @@ namespace FRCBananaSim::Bridge
          * @brief Configures motor, encoder, and IMU slot mappings from a parsed sidecar.json.
          * @param sidecar Parsed electromechanical sidecar specification.
          */
-        void ConfigureFromSidecar(const FRCBananaSim::Robot::Schema::RobotSidecar& sidecar);
-
-        /**
-         * @brief Loads custom keymap aliases from a JSON file.
-         * @param keymapPath Path to simdevice_keymap.json.
-         * @return True if loaded successfully; false if fallback defaults used.
-         */
-        bool LoadKeymap(const std::string& keymapPath);
+        bool ConfigureFromSidecar(const FRCBananaSim::Robot::Schema::RobotSidecar& sidecar);
+        bool ConfigureFromSlotMap(const Robot::DeviceSlotMap& map);
+        /** Seed aggregate per-slot current limits from bindings into inputs. */
+        void SeedInputLimits(Control::SimInputs& inputs) const;
 
         /**
          * @brief Registers a motor controller binding manually.
@@ -135,7 +133,8 @@ namespace FRCBananaSim::Bridge
          * @param leaderCanId CAN ID of the leader motor.
          * @param inverted Follower inversion flag relative to leader.
          */
-        void RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId, bool inverted = false);
+        void RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId, bool inverted = false,
+            std::optional<FeedbackPolicy> feedbackPolicy = std::nullopt);
 
         /**
          * @brief Registers a standalone CANcoder binding manually.
@@ -205,6 +204,8 @@ namespace FRCBananaSim::Bridge
          * @param outputs Sensory feedback from physical simulation.
          * @return Array of JSON strings ready for WebSocket transmission.
          */
+        std::vector<OutgoingFrame> EncodeOutgoingFrames(const Control::SimOutputs& outputs,
+            CtreProtocol protocol) const;
         std::vector<std::string> DispatchOutgoingFrames(const Control::SimOutputs& outputs);
 
         /**
@@ -246,13 +247,14 @@ namespace FRCBananaSim::Bridge
             double signedDemand = 0.0;
         };
 
-        void ApplySlotContribution(uint32_t canId, const MotorBinding& binding,
+        void ApplySlotContribution(const std::string& deviceKey, const MotorBinding& binding,
             Control::MotorControlMode mode, double signedDemand, Control::SimInputs& inputs);
 
-        std::unordered_map<uint32_t, MotorBinding> motorsByCanId;
-        std::unordered_map<uint32_t, bool> motorHasVoltageCommand;
-        std::unordered_map<uint32_t, MotorCommandContribution> motorContributionsByCanId;
-        std::unordered_map<uint32_t, CANcoderBinding> cancodersByCanId;
+        // Keyed by "bus|type|canId" (DeviceSlotMap identity).
+        std::unordered_map<std::string, MotorBinding> motorsByKey;
+        std::unordered_map<std::string, bool> motorHasVoltageCommand;
+        std::unordered_map<std::string, MotorCommandContribution> motorContributionsByKey;
+        std::unordered_map<std::string, CANcoderBinding> cancodersByKey;
         std::vector<IMUBinding> imuBindings;
 
         std::array<Control::OnControllerPIDModel, Control::MAX_MOTOR_SLOTS> pidControllers;

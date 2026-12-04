@@ -4,6 +4,7 @@
  */
 
 #include "Tools/Configurator/Panels/SwervePanel.h"
+#include "Control/SimControlBoundary.h"
 #include "Tools/Configurator/ConfiguratorState.h"
 
 #include <imgui/imgui.h>
@@ -421,10 +422,19 @@ namespace FRCBananaSim::Tools::Configurator
                     state.RunLinter();
                 }
 
-                ImGui::Checkbox("Invert Drive Motors", &swerve.driveMotorInverted);
-                if (ImGui::IsItemHovered())
+                if (ImGui::Button("Toggle Drive Inversion (all modules)"))
                 {
-                    ShowMotorInvertTooltip(swerve.driveMotorPreset, swerve.driveMotorInverted);
+                    for (auto& m : swerve.modules) m.driveMotorInverted = !m.driveMotorInverted;
+                    state.RunLinter();
+                }
+                {
+                    int policy = swerve.driveFeedbackPolicy == Control::FeedbackPolicy::FusedPosition ? 1 : 0;
+                    const char* items[] = {"Rotor Velocity (current limiting)", "Fused Position (raw only)"};
+                    if (ImGui::Combo("Drive Feedback Policy", &policy, items, 2))
+                    {
+                        swerve.driveFeedbackPolicy = policy == 1 ? Control::FeedbackPolicy::FusedPosition
+                                                                  : Control::FeedbackPolicy::RotorVelocity;
+                    }
                 }
 
                 if (isDriveMotorCustom)
@@ -600,10 +610,22 @@ namespace FRCBananaSim::Tools::Configurator
                     state.RunLinter();
                 }
 
-                ImGui::Checkbox("Invert Steer Motors", &swerve.steerMotorInverted);
-                if (ImGui::IsItemHovered())
+                if (ImGui::Button("Toggle Steer Inversion (all modules)"))
                 {
-                    ShowMotorInvertTooltip(swerve.steerMotorPreset, swerve.steerMotorInverted);
+                    for (auto& m : swerve.modules) m.steerMotorInverted = !m.steerMotorInverted;
+                    state.RunLinter();
+                }
+                {
+                    int policy = swerve.steerFeedbackPolicy == Control::FeedbackPolicy::FusedPosition ? 1 : 0;
+                    const char* items[] = {"Rotor Velocity (current limiting)", "Fused Position (raw only)"};
+                    if (ImGui::Combo("Steer Feedback Policy", &policy, items, 2))
+                    {
+                        swerve.steerFeedbackPolicy = policy == 1 ? Control::FeedbackPolicy::FusedPosition
+                                                                  : Control::FeedbackPolicy::RotorVelocity;
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("FusedCANcoder steer must use Fused Position: Phoenix sim\n"
+                                          "integrates rotor velocity into fused position and cancels feedback.");
                 }
 
                 if (isSteerMotorCustom)
@@ -939,13 +961,19 @@ namespace FRCBananaSim::Tools::Configurator
                 ImGui::Checkbox("Invert Steer Motor (this module)", &mod.steerMotorInverted);
                 if (ImGui::IsItemHovered())
                 {
-                    ImGui::SetTooltip("Flip this module's steer command + rotor/CANcoder feedback sign.");
+                    ImGui::SetTooltip("Flip this module's steer command + rotor feedback sign.");
                 }
-                float ccOffset = static_cast<float>(mod.cancoderOffsetRot);
-                ImGui::SetNextItemWidth(90.0f);
-                if (ImGui::InputFloat("CANcoder Offset (rot)", &ccOffset, 0.0f, 0.0f, "%.6f"))
+                ImGui::Checkbox("Invert CANcoder (this module)", &mod.cancoderInverted);
+                if (ImGui::IsItemHovered())
                 {
-                    mod.cancoderOffsetRot = ccOffset;
+                    ImGui::SetTooltip("Flip CANcoder sign independently of steer motor.\n"
+                                      "Offset is subtracted after the sign (device frame).");
+                }
+                double ccOffset = mod.cancoderOffsetRot;
+                ImGui::SetNextItemWidth(110.0f);
+                if (ImGui::InputDouble("CANcoder Offset (rot)", &ccOffset, 0.0, 0.0, "%.9f"))
+                {
+                    mod.cancoderOffsetRot = std::clamp(ccOffset, -0.5, 0.5);
                 }
                 if (ImGui::IsItemHovered())
                 {

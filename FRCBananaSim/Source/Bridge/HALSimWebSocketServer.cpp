@@ -260,6 +260,24 @@ namespace FRCBananaSim::Bridge
         Stop();
     }
 
+    std::optional<uint32_t> HALSimWebSocketServer::ParseDutyCycleChannel(
+        std::string_view deviceName)
+    {
+        const std::string_view prefix = "DutyCycleEncoder[";
+        size_t pos = deviceName.find(prefix);
+        if (pos == std::string_view::npos) return std::nullopt;
+        pos += prefix.size();
+        size_t close = deviceName.find(']', pos);
+        if (close == std::string_view::npos || close == pos) return std::nullopt;
+        uint32_t value = 0;
+        for (size_t i = pos; i < close; ++i)
+        {
+            if (deviceName[i] < '0' || deviceName[i] > '9') return std::nullopt;
+            value = value * 10 + static_cast<uint32_t>(deviceName[i] - '0');
+        }
+        return value;
+    }
+
     void HALSimWebSocketServer::ResetSessionState()
     {
         dsStateReceived = false;
@@ -272,9 +290,9 @@ namespace FRCBananaSim::Bridge
         dsUpdatePending = false;
         joystickActive = false;
         motorActivityDetected = false;
-        phoenix6Detected = false;
-        legacySimDeviceDetected = false;
-        dutyCycleEncoderDetected = false;
+        ctreProtocol = CtreProtocol::Unknown;
+        protocolConflictCount = 0;
+        for (auto& detected : dutyCycleDetected) detected = false;
 
         {
             std::lock_guard<std::mutex> lock(inputsMutex);
@@ -283,6 +301,7 @@ namespace FRCBananaSim::Bridge
             if (simDispatcher)
             {
                 simDispatcher->ResetSessionState();
+                simDispatcher->SeedInputLimits(currentInputs);
             }
         }
         {
@@ -474,8 +493,8 @@ namespace FRCBananaSim::Bridge
         snap.dsFmsAttached = dsFmsAttached.load();
         snap.joystickActive = joystickActive.load();
         snap.motorActivityDetected = motorActivityDetected.load();
-        snap.phoenix6Detected = phoenix6Detected.load();
-        snap.legacySimDeviceDetected = legacySimDeviceDetected.load();
+        snap.ctreProtocol = ctreProtocol.load();
+        snap.protocolConflictCount = protocolConflictCount.load();
 
         const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
         {
@@ -780,27 +799,40 @@ namespace FRCBananaSim::Bridge
                 device = j["name"].get<std::string>();
             }
 
-            // Detect client protocol flavor automatically
-            if (lowerType == "canmotor" || lowerType == "canencoder" ||
-                lowerType == "cangyro" || lowerType == "candio" ||
-                device.find("(v6)") != std::string::npos)
+            // CTRE protocol voting: first CTRE evidence latches for the
+            // session; legacy-only vendors (Spark/navX) never vote.
             {
-                phoenix6Detected = true;
-            }
-            else if (lowerType == "simdevice" || lowerType == "simdevices")
-            {
-                if (device.find("TalonFX[") != std::string::npos ||
-                    device.find("SPARK") != std::string::npos ||
-                    device.find("CANcoder[") != std::string::npos ||
-                    device.find("Pigeon2[") != std::string::npos ||
-                    device.find("navX") != std::string::npos)
+                std::optional<CtreProtocol> vote;
+                if (device.find("(v6)") != std::string::npos)
                 {
-                    legacySimDeviceDetected = true;
+                    vote = CtreProtocol::Phoenix6;
                 }
-            }
-            else if (lowerType == "dutycycle")
-            {
-                dutyCycleEncoderDetected = true;
+                else if (lowerType == "simdevice" || lowerType == "simdevices")
+                {
+                    if (device.find("TalonFX[") != std::string::npos ||
+                        device.find("CANcoder[") != std::string::npos ||
+                        device.find("Pigeon2[") != std::string::npos)
+                    {
+                        vote = CtreProtocol::LegacySimDevice;
+                    }
+                }
+                if (vote.has_value())
+                {
+                    CtreProtocol expected = CtreProtocol::Unknown;
+                    if (!ctreProtocol.compare_exchange_strong(expected, *vote) &&
+                        expected != *vote)
+                    {
+                        ++protocolConflictCount;
+                    }
+                }
+                if (lowerType == "dutycycle")
+                {
+                    if (auto channel = ParseDutyCycleChannel(device);
+                        channel.has_value() && *channel < Control::MAX_DUTY_CYCLE_ENCODERS)
+                    {
+                        dutyCycleDetected[*channel] = true;
+                    }
+                }
             }
 
             recordDeviceInMemory(j, type, device);
@@ -1018,16 +1050,6 @@ namespace FRCBananaSim::Bridge
                         }
                     }
 
-                    // Legacy PWM ESC fallback on channels 0..7 ONLY when no CAN SimDeviceDispatcher owns motorSlots[0..7]
-                    if (!simDispatcher && !isPositionalServo && channel < 8 && (hasSpeed || hasVoltage))
-                    {
-                        double demand = hasSpeed ? (spdVal * 12.0) : voltVal;
-                        currentInputs.motorCommands[channel].mode = Control::MotorControlMode::Voltage;
-                        currentInputs.motorCommands[channel].demand = std::clamp(demand, -12.0, 12.0);
-                        if (std::abs(demand) > 1e-4)
-                        {
-                            motorActivityDetected = true;
-                        }
                     }
 
                     hasNewInputs = true;
@@ -1100,67 +1122,8 @@ namespace FRCBananaSim::Bridge
                     }
                     return false;
                 }
-                else
-                {
-                    // Legacy Reference2026 fallback when no SimDeviceDispatcher is attached
-                    DeviceType parsedType = DeviceType::Unknown;
-                    uint32_t canId = 0;
-                    std::string bus;
-                    if (SimDeviceDispatcher::ParseDeviceString(device, parsedType, canId, bus) && canId <= 7)
-                    {
-                        int targetIdx = (canId % 2 == 1)
-                            ? static_cast<int>((canId - 1) / 2)
-                            : static_cast<int>(4 + (canId / 2));
-
-                        if (targetIdx >= 0 && targetIdx < 8)
-                        {
-                            double demand = 0.0;
-                            Control::MotorControlMode mode = Control::MotorControlMode::Voltage;
-                            bool matched = false;
-
-                            for (const auto& [k, val] : fields.numbers)
-                            {
-                                std::string nk = NormalizeFieldKey(k);
-                                if (nk == "motorvoltage" || nk == "voltage")
-                                {
-                                    demand = val;
-                                    mode = Control::MotorControlMode::Voltage;
-                                    matched = true;
-                                    break;
-                                }
-                                if (nk == "percentoutput" || nk == "motoroutputlead" ||
-                                    nk == "appliedoutput" || nk == "dutycycle" || nk == "bridgeoutput")
-                                {
-                                    demand = val * 12.0;
-                                    mode = Control::MotorControlMode::Voltage;
-                                    matched = true;
-                                    break;
-                                }
-                                if (nk == "torquecurrent")
-                                {
-                                    demand = val;
-                                    mode = Control::MotorControlMode::TorqueCurrent;
-                                    matched = true;
-                                }
-                            }
-
-                            if (matched)
-                            {
-                                currentInputs.motorCommands[targetIdx].mode = mode;
-                                currentInputs.motorCommands[targetIdx].demand = (mode == Control::MotorControlMode::Voltage)
-                                    ? std::clamp(demand, -12.0, 12.0)
-                                    : demand;
-                                hasNewInputs = true;
-                                {
-                                    std::lock_guard<std::mutex> sLock(statsMutex);
-                                    stats.motorPackets++;
-                                    lastMotorPacketTime = nowSec;
-                                }
-                                return true;
-                            }
-                        }
-                    }
-                }
+                // No dispatcher: motor frames are unmatched (counted above
+                // when a dispatcher exists); there is no hardcoded fallback.
             }
 
             return false;
@@ -1650,117 +1613,38 @@ namespace FRCBananaSim::Bridge
 
                         if (disp)
                         {
-                            const bool sendLegacy = legacySimDeviceDetected.load();
-                            const bool sendPhoenix6 = phoenix6Detected.load() || !sendLegacy;
-
-                            if (sendLegacy)
+                            // One latched CTRE protocol per session; Unknown
+                            // bootstraps as Phoenix6 (needs supply/rotor
+                            // frames to initialize) until evidence latches.
+                            for (const auto& frame : disp->EncodeOutgoingFrames(
+                                     out, ctreProtocol.load()))
                             {
-                                auto legacyFrames = disp->DispatchOutgoingFrames(out);
-                                for (size_t idx = 0; idx < legacyFrames.size(); ++idx)
-                                {
-                                    if (!sendTextIfChanged("leg:" + std::to_string(idx), legacyFrames[idx], forceRefresh))
-                                    {
-                                        break;
-                                    }
-                                }
-                                if (!clientAlive) break;
-                            }
-
-                            if (sendPhoenix6)
-                            {
-                                auto p6Frames = disp->DispatchPhoenix6OutgoingFrames(out);
-                                for (size_t idx = 0; idx < p6Frames.size(); ++idx)
-                                {
-                                    if (!sendTextIfChanged("p6:" + std::to_string(idx), p6Frames[idx], forceRefresh))
-                                    {
-                                        break;
-                                    }
-                                }
-                                if (!clientAlive) break;
-                            }
-
-                            if (dutyCycleEncoderDetected.load())
-                            {
-                                nlohmann::json dcMsg = {
-                                    { "type", "DutyCycle" },
-                                    { "device", "DutyCycleEncoder[0]" },
-                                    { "data", {
-                                        { ">Connected", true },
-                                        { ">Position", out.dutyCyclePositionsRot[0] }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("DutyCycle:0", dcMsg.dump(), forceRefresh))
-                                {
+                                if (!sendTextIfChanged(frame.cacheKey, frame.json, forceRefresh))
                                     break;
-                                }
                             }
+                            if (!clientAlive) break;
                         }
-                        else
+                        // DutyCycleEncoder is native HALSim, per DIO channel,
+                        // independent of dispatcher presence.
+                        for (uint32_t channel = 0;
+                             channel < Control::MAX_DUTY_CYCLE_ENCODERS; ++channel)
                         {
-                            // Legacy Reference2026 fallback when no SimDeviceDispatcher is attached
-                            nlohmann::json gyroMsg = {
-                                { "type", "CANGyro" },
-                                { "device", "Pigeon 2 (v6)[24]" },
+                            if (!dutyCycleDetected[channel].load()) continue;
+                            nlohmann::json dcMsg = {
+                                { "type", "DutyCycle" },
+                                { "device", "DutyCycleEncoder[" + std::to_string(channel) + "]" },
                                 { "data", {
-                                    { ">rawYawInput", glm::degrees(out.gyroYaw) },
-                                    { ">yaw", glm::degrees(out.gyroYaw) },
-                                    { ">pitch", glm::degrees(out.gyroPitch) },
-                                    { ">roll", glm::degrees(out.gyroRoll) },
-                                    { ">angularVelZ", glm::degrees(out.gyroYawRate) }
+                                    { ">Connected", true },
+                                    { ">Position", out.dutyCyclePositionsRot[channel] }
                                 } }
                             };
-                            if (!sendTextIfChanged("fb:gyro", gyroMsg.dump(), forceRefresh)) break;
-
-                            constexpr double k2Pi = 6.28318530717958647692;
-                            for (int i = 0; i < 4; ++i)
+                            if (!sendTextIfChanged("DutyCycle:" + std::to_string(channel),
+                                    dcMsg.dump(), forceRefresh))
                             {
-                                int cancoderId = 20 + i;
-                                double rot = out.encoderPositions[i] / k2Pi;
-                                double rps = out.encoderVelocities[i] / k2Pi;
-
-                                nlohmann::json ccMsg = {
-                                    { "type", "CANEncoder" },
-                                    { "device", "CANcoder (v6)[" + std::to_string(cancoderId) + "]" },
-                                    { "data", {
-                                        { ">rawPositionInput", rot },
-                                        { ">position", rot },
-                                        { ">velocity", rps }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("fb:cc:" + std::to_string(i), ccMsg.dump(), forceRefresh)) break;
+                                break;
                             }
-                            if (!clientAlive) break;
-
-                            for (int i = 0; i < 4; ++i)
-                            {
-                                int driveId = i * 2;
-                                double driveWheelRot = out.encoderPositions[4 + i] / k2Pi;
-                                double driveWheelRps = out.encoderVelocities[4 + i] / k2Pi;
-                                nlohmann::json driveMsg = {
-                                    { "type", "CANMotor" },
-                                    { "device", " Talon FX (v6)[" + std::to_string(driveId) + "]" },
-                                    { "data", {
-                                        { ">rawRotorPosition", driveWheelRot * 6.12 },
-                                        { ">rotorVelocity", driveWheelRps * 6.12 }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("fb:drv:" + std::to_string(i), driveMsg.dump(), forceRefresh)) break;
-
-                                int steerId = i * 2 + 1;
-                                double steerWheelRot = out.encoderPositions[i] / k2Pi;
-                                double steerWheelRps = out.encoderVelocities[i] / k2Pi;
-                                nlohmann::json steerMsg = {
-                                    { "type", "CANMotor" },
-                                    { "device", " Talon FX (v6)[" + std::to_string(steerId) + "]" },
-                                    { "data", {
-                                        { ">rawRotorPosition", steerWheelRot * 21.43 },
-                                        { ">rotorVelocity", steerWheelRps * 21.43 }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("fb:str:" + std::to_string(i), steerMsg.dump(), forceRefresh)) break;
-                            }
-                            if (!clientAlive) break;
                         }
+                        if (!clientAlive) break;
 
                         if (lc && lc->IsEnabled() && lc->IsBarrierReached())
                         {

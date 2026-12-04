@@ -174,13 +174,15 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             auto affineA = diff.motorModelA.CalculateAffineTorqueTerms(diff.commandedVoltageA);
             auto affineB = diff.motorModelB.CalculateAffineTorqueTerms(diff.commandedVoltageB);
 
-            maxStatorTorqueA = diff.motorModelA.CalculateStatorTorqueLimit(diff.statorCurrentLimitA) * diff.motorCountA;
-            maxStatorTorqueB = diff.motorModelB.CalculateStatorTorqueLimit(diff.statorCurrentLimitB) * diff.motorCountB;
-
-            tauCmdMotor = {
-                std::clamp(affineA.stallTorqueCommanded * diff.motorCountA, -maxStatorTorqueA, maxStatorTorqueA),
-                std::clamp(affineB.stallTorqueCommanded * diff.motorCountB, -maxStatorTorqueB, maxStatorTorqueB)
-            };
+            maxStatorTorqueA = diff.motorModelA.CalculateStatorTorqueLimit(diff.statorCurrentLimitA);
+            maxStatorTorqueB = diff.motorModelB.CalculateStatorTorqueLimit(diff.statorCurrentLimitB);
+            affineA.stallTorqueCommanded *= diff.motorCountA;
+            affineA.electricalDamping *= diff.motorCountA;
+            affineB.stallTorqueCommanded *= diff.motorCountB;
+            affineB.electricalDamping *= diff.motorCountB;
+            affineA = diff.motorModelA.ApplyStatorCurrentLimit(affineA, diff.motorRotorSpeedsRadS.x, diff.statorCurrentLimitA);
+            affineB = diff.motorModelB.ApplyStatorCurrentLimit(affineB, diff.motorRotorSpeedsRadS.y, diff.statorCurrentLimitB);
+            tauCmdMotor = { affineA.stallTorqueCommanded, affineB.stallTorqueCommanded };
 
             glm::dvec2 dMotor = {
                 (diff.brakeModeA ? affineA.electricalDamping : 0.0) * diff.motorCountA,
@@ -285,8 +287,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 11. Stator Current Calculation (Clamped to Configured Stator Limits)
         double rawCurrentA = diff.motorModelA.CalculateCurrent(diff.commandedVoltageA, diff.motorRotorSpeedsRadS.x) * diff.motorCountA;
         double rawCurrentB = diff.motorModelB.CalculateCurrent(diff.commandedVoltageB, diff.motorRotorSpeedsRadS.y) * diff.motorCountB;
-        diff.motorStatorCurrentsA.x = std::clamp(rawCurrentA, -diff.statorCurrentLimitA, diff.statorCurrentLimitA);
-        diff.motorStatorCurrentsA.y = std::clamp(rawCurrentB, -diff.statorCurrentLimitB, diff.statorCurrentLimitB);
+        diff.motorStatorCurrentsA.x = Actuation::DCMotorModel::ClampStatorCurrent(rawCurrentA, diff.statorCurrentLimitA);
+        diff.motorStatorCurrentsA.y = Actuation::DCMotorModel::ClampStatorCurrent(rawCurrentB, diff.statorCurrentLimitB);
     }
 
     glm::dvec2 DifferentialMechanismSystem::CalculateAnalyticGravity(const DifferentialComponent& diff) const

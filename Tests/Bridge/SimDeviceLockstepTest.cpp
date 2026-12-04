@@ -128,8 +128,8 @@ namespace FRCBananaSim::Tests
             std::cout << "[TEST] SimDeviceLockstepTest SD1b: Swerve Drive Motor Inversion\n";
 
             Robot::Schema::RobotSidecar sidecar;
-            sidecar.swerve.driveMotorInverted = true;
             Robot::Schema::SwerveModuleConfig mod;
+            mod.driveMotorInverted = true;
             mod.name = "FL";
             mod.driveCanId = 2;
             mod.steerCanId = 1;
@@ -161,8 +161,11 @@ namespace FRCBananaSim::Tests
             // Steer inversion is independent: with only steerMotorInverted set,
             // the steer command flips and the drive command does not.
             Robot::Schema::RobotSidecar steerSidecar;
-            steerSidecar.swerve.steerMotorInverted = true;
-            steerSidecar.swerve.modules.push_back(mod);
+            Robot::Schema::SwerveModuleConfig steerMod = mod;
+            steerMod.driveMotorInverted = false;
+            steerMod.steerMotorInverted = true;
+            steerMod.cancoderInverted = true;
+            steerSidecar.swerve.modules.push_back(steerMod);
             Bridge::SimDeviceDispatcher steerDispatcher;
             steerDispatcher.ConfigureFromSidecar(steerSidecar);
 
@@ -194,12 +197,13 @@ namespace FRCBananaSim::Tests
             auto driveRotorJ = nlohmann::json::parse(dispatcher.SerializeDeviceState("TalonFX[2]", rotorOutputs));
             TEST_EXPECT_NEAR(ctx, driveRotorJ["data"]["<rawRotorPosition"].get<double>(), -100.0, 1e-3);
 
-            // Per-module drive inversion XORs with the global flag, and the
-            // per-module CANcoder offset is subtracted from raw position.
+            // Per-module effective inversion (no global XOR), and the
+            // per-module CANcoder offset is subtracted after sign.
             Robot::Schema::RobotSidecar modSidecar;
             Robot::Schema::SwerveModuleConfig modCfg = mod;
             modCfg.driveMotorInverted = true;
             modCfg.steerMotorInverted = true;
+            modCfg.cancoderInverted = true;
             modCfg.cancoderOffsetRot = -0.43603515625;
             modSidecar.swerve.modules.push_back(modCfg);
             Bridge::SimDeviceDispatcher modDispatcher;

@@ -180,13 +180,16 @@ namespace FRCBananaSim::Physics::Systems
         {
             const auto& lockInterface = joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
             JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
-            for (const auto& [entity, bodyID] : createdBodies)
+            for (const auto& created : createdBodies)
             {
+                const auto entity = created.entity;
+                const auto bodyID = created.bodyID;
                 // Bodies belonging to entities that are still alive (e.g. the
                 // ground, created by whichever PhysicsSystem stepped first)
                 // must survive this system: destroying them leaves the entity
                 // marked isCreated with a dead body that is never recreated.
-                if (scene.IsEntityValid(entity))
+                if (scene.IsEntityValid(entity) &&
+                    scene.GetEntityGeneration(entity) == created.generation)
                 {
                     const auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
                     if (rigidBody && rigidBody->isCreated && rigidBody->bodyID == bodyID)
@@ -261,7 +264,7 @@ namespace FRCBananaSim::Physics::Systems
         }
 
         auto it = std::find_if(createdBodies.begin(), createdBodies.end(),
-            [id](const auto& entry) { return entry.second == id; });
+            [id](const auto& entry) { return entry.bodyID == id; });
         if (it != createdBodies.end())
         {
             createdBodies.erase(it);
@@ -278,6 +281,7 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
+            if (ownershipRegistered && !ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
             auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
             if (!rigidBody || rigidBody->isCreated)
             {
@@ -544,7 +548,7 @@ namespace FRCBananaSim::Physics::Systems
             }
             bodyInterface.AddBody(rigidBody->bodyID, JPH::EActivation::Activate);
             rigidBody->isCreated = true;
-            createdBodies.emplace_back(entity, rigidBody->bodyID);
+            createdBodies.push_back({entity, scene.GetEntityGeneration(entity), rigidBody->bodyID});
         }
     }
 

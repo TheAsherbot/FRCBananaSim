@@ -433,6 +433,7 @@ namespace FRCBananaSim::Playground
         comp2MechControls.clear();
         comp2Sidecar = Robot::Schema::RobotSidecar{};
         comp2Inputs = Control::SimInputs{};
+        if (comp2Robot.dispatcher) comp2Robot.dispatcher->SeedInputLimits(comp2Inputs);
         comp2Outputs = Control::SimOutputs{};
 
         Robot::RobotAssembler::TeardownRobot(comp2Robot);
@@ -3924,6 +3925,7 @@ namespace FRCBananaSim::Playground
 
         // 3. Bind official SimControlBoundary outputs
         comp2Inputs = Control::SimInputs{};
+        if (comp2Robot.dispatcher) comp2Robot.dispatcher->SeedInputLimits(comp2Inputs);
         comp2Outputs = Control::SimOutputs{};
         if (comp2Robot.electricalSystem)
         {
@@ -4241,6 +4243,10 @@ namespace FRCBananaSim::Playground
                 }
             }
 
+            // Named playground closed-loop gains (physical SimInputs frame;
+            // device inversion is dispatcher-side and does not apply here).
+            static constexpr Control::ClosedLoopGains kPlaygroundSteerGains{ 6.0, 0.0, 0.05, 0.1, 0.0, 0.0, 0.0 };
+            static constexpr Control::ClosedLoopGains kPlaygroundDriveGains{ 0.05, 0.0, 0.0, 0.1, 0.12, 0.0, 0.0 };
             // Playground keyboard swerve drive (robot-centric IK, separate from engine).
             // WASD translates, K/L rotate CCW/CW. Speed tiers: Ctrl = 1 m/s,
             // plain = 3 m/s, Shift = 5 m/s; rotation scales with the tier.
@@ -4272,15 +4278,8 @@ namespace FRCBananaSim::Playground
                 for (size_t i = 0; i < 4; ++i)
                 {
                     const auto& mod = comp2Sidecar.swerve.modules[i];
-                    // Same frame conversion RobotAssembler uses for module placement.
-                    if (std::abs(mod.posM.y) < 1e-4 && (std::abs(mod.posM.x) > 1e-4 || std::abs(mod.posM.z) > 1e-4))
-                    {
-                        locations[i] = { mod.posM.z, -mod.posM.x };
-                    }
-                    else
-                    {
-                        locations[i] = { mod.posM.x, mod.posM.y };
-                    }
+                    auto loc = Robot::Schema::ModuleLocationNWU(mod.posM);
+                    locations[i] = { loc.x, loc.y };
                     currentAngles[i] = swerveModel
                         ? swerveModel->GetModule(static_cast<uint32_t>(i)).GetState().steerAngle
                         : comp2Outputs.encoderPositions[i];
@@ -4289,12 +4288,15 @@ namespace FRCBananaSim::Playground
                 const auto states = ComputeSwerveIk(
                     SwerveIkChassisSpeeds{ vx, vy, omega }, locations, currentAngles, tier);
 
-                const double steerGear = comp2Sidecar.swerve.steerGearRatio > 0.1
-                    ? comp2Sidecar.swerve.steerGearRatio : 26.0909;
-                const double driveGear = comp2Sidecar.swerve.driveGearRatio > 0.1
-                    ? comp2Sidecar.swerve.driveGearRatio : 5.27;
-                const double wheelRadius = comp2Sidecar.swerve.wheelRadiusM > 0.001
-                    ? comp2Sidecar.swerve.wheelRadiusM : 0.0508;
+                // Sidecar is sole source; no hardcoded Comp2 fallbacks.
+                const double steerGear = comp2Sidecar.swerve.steerGearRatio;
+                const double driveGear = comp2Sidecar.swerve.driveGearRatio;
+                const double wheelRadius = comp2Sidecar.swerve.wheelRadiusM;
+                if (steerGear <= 0.1 || driveGear <= 0.1 || wheelRadius <= 0.001)
+                {
+                    // Invalid sidecar geometry: leave demands untouched.
+                }
+                else
 
                 for (size_t i = 0; i < 4; ++i)
                 {
@@ -4307,13 +4309,13 @@ namespace FRCBananaSim::Playground
                     auto& steerCmd = comp2Inputs.motorCommands[i];
                     steerCmd.mode = Control::MotorControlMode::PositionVoltage;
                     steerCmd.demand = (targetUnwrapped / kTwoPi) * steerGear;
-                    steerCmd.gains = Control::ClosedLoopGains{ 6.0, 0.0, 0.05, 0.1, 0.0, 0.0, 0.0 };
+                    steerCmd.gains = kPlaygroundSteerGains;
                     steerCmd.neutralMode = Control::NeutralMode::Brake;
 
                     auto& driveCmd = comp2Inputs.motorCommands[4 + i];
                     driveCmd.mode = Control::MotorControlMode::VelocityVoltage;
                     driveCmd.demand = (states[i].speedMps / wheelRadius / kTwoPi) * driveGear;
-                    driveCmd.gains = Control::ClosedLoopGains{ 0.05, 0.0, 0.0, 0.1, 0.12, 0.0, 0.0 };
+                    driveCmd.gains = kPlaygroundDriveGains;
                     driveCmd.neutralMode = Control::NeutralMode::Brake;
                 }
             }
@@ -4368,29 +4370,7 @@ namespace FRCBananaSim::Playground
         Robot::RobotAssembler::ApplyInputs(comp2Robot, effectiveInputs, scene);
         Robot::RobotAssembler::StepPipeline(comp2Robot, dt);
 
-        // Merge swerve feedback into SimOutputs (closed-loop PID + HALSim broadcast)
-        if (comp2Robot.swerveSystem)
-        {
-            const auto& swerveOut = comp2Robot.swerveSystem->GetOutputs();
-            for (uint32_t i = 0; i < 8; ++i)
-            {
-                comp2Outputs.encoderPositions[i] = swerveOut.encoderPositions[i];
-                comp2Outputs.encoderVelocities[i] = swerveOut.encoderVelocities[i];
-                comp2Outputs.rotorPositionsRot[i] = swerveOut.rotorPositionsRot[i];
-                comp2Outputs.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
-                comp2Outputs.motorCurrents[i] = swerveOut.motorCurrents[i];
-                comp2Outputs.motorSupplyCurrents[i] = swerveOut.motorSupplyCurrents[i];
-            }
-            for (uint32_t i = 0; i < 4; ++i)
-            {
-                comp2Outputs.cancoderPositionsRot[i] = swerveOut.cancoderPositionsRot[i];
-                comp2Outputs.cancoderVelocitiesRps[i] = swerveOut.cancoderVelocitiesRps[i];
-            }
-            comp2Outputs.gyroYaw = swerveOut.gyroYaw;
-            comp2Outputs.gyroPitch = swerveOut.gyroPitch;
-            comp2Outputs.gyroRoll = swerveOut.gyroRoll;
-            comp2Outputs.gyroYawRate = swerveOut.gyroYawRate;
-        }
+        Robot::RobotAssembler::AssembleOutputs(comp2Robot, comp2Outputs);
 
         if (comp2CameraFollowsRobot && comp2Robot.chassisEntity != invalidEntity)
         {

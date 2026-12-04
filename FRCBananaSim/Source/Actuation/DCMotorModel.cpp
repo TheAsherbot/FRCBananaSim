@@ -132,6 +132,24 @@ namespace FRCBananaSim::Actuation
         return gearRatio * gearboxEfficiency * torqueConstantKt * std::max(0.0, statorCurrentLimit);
     }
 
+    AffineMotorTorque DCMotorModel::ApplyStatorCurrentLimit(AffineMotorTorque terms,
+        double outputOmega, double aggregateLimitA) const
+    {
+        if (!std::isfinite(aggregateLimitA)) return terms;
+        double maxTorque = CalculateStatorTorqueLimit(std::max(0.0, aggregateLimitA));
+        double natural = terms.stallTorqueCommanded - terms.electricalDamping * outputOmega;
+        double clamped = std::clamp(natural, -maxTorque, maxTorque);
+        terms.stallTorqueCommanded = clamped + terms.electricalDamping * outputOmega;
+        return terms;
+    }
+
+    double DCMotorModel::ClampStatorCurrent(double currentA, double aggregateLimitA)
+    {
+        if (!std::isfinite(aggregateLimitA)) return currentA;
+        double limit = std::max(0.0, aggregateLimitA);
+        return std::clamp(currentA, -limit, limit);
+    }
+
     double DCMotorModel::CalculateTorque(double appliedVoltage, double currentAngularVelocity,
         double externalInertia, double deltaTime) const
     {

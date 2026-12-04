@@ -105,8 +105,10 @@ namespace FRCBananaSim::Robot::Schema
             sw["chassisLink"] = sidecar.swerve.chassisLink;
             sw["driveMotorPreset"] = sidecar.swerve.driveMotorPreset;
             sw["steerMotorPreset"] = sidecar.swerve.steerMotorPreset;
-            sw["driveMotorInverted"] = sidecar.swerve.driveMotorInverted;
-            sw["steerMotorInverted"] = sidecar.swerve.steerMotorInverted;
+            sw["steerFeedbackPolicy"] = sidecar.swerve.steerFeedbackPolicy == Control::FeedbackPolicy::FusedPosition
+                ? "fused_position" : "rotor_velocity";
+            sw["driveFeedbackPolicy"] = sidecar.swerve.driveFeedbackPolicy == Control::FeedbackPolicy::FusedPosition
+                ? "fused_position" : "rotor_velocity";
             sw["driveGearRatio"] = sidecar.swerve.driveGearRatio;
             sw["steerGearRatio"] = sidecar.swerve.steerGearRatio;
             sw["driveEfficiency"] = sidecar.swerve.driveEfficiency;
@@ -189,6 +191,7 @@ namespace FRCBananaSim::Robot::Schema
                 m["canBus"] = mod.canBus.empty() ? "rio" : mod.canBus;
                 m["driveMotorInverted"] = mod.driveMotorInverted;
                 m["steerMotorInverted"] = mod.steerMotorInverted;
+                m["cancoderInverted"] = mod.cancoderInverted;
                 m["cancoderOffsetRot"] = mod.cancoderOffsetRot;
 
                 if (sidecar.swerve.driveActuatorType == "servo" || mod.drivePwmChannel > 0)
@@ -379,6 +382,11 @@ namespace FRCBananaSim::Robot::Schema
                             c["canBus"] = ctrl.canBus.empty() ? "rio" : ctrl.canBus;
                             c["inverted"] = ctrl.inverted;
                             c["role"] = ctrl.role.empty() ? "leader" : ctrl.role;
+                            if (ctrl.feedbackPolicy.has_value())
+                            {
+                                c["feedbackPolicy"] = *ctrl.feedbackPolicy == Control::FeedbackPolicy::FusedPosition
+                                    ? "fused_position" : "rotor_velocity";
+                            }
                             cArray.push_back(c);
                         }
                         m["controllers"] = cArray;

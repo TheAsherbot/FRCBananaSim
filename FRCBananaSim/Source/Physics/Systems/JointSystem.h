@@ -9,6 +9,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include "Physics/JoltContext.h"
 
+#include <unordered_set>
 #include <vector>
 
 namespace FRCBananaSim::Physics::Systems
@@ -43,6 +44,11 @@ namespace FRCBananaSim::Physics::Systems
          * @param entity Entity holding the JointComponent to destroy.
          */
         void DestroyJoint(Core::ECS::Core::Entity entity);
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+            ownershipRegistered = true;
+        }
 
         /**
          * @brief Reads back current angles, velocities, and anchor separation distance (deflection) into JointComponent.
@@ -62,6 +68,9 @@ namespace FRCBananaSim::Physics::Systems
         void UpdateMotors(double dt = 0.005);
 
         JoltContext& joltContext;
-        std::vector<JPH::Ref<JPH::Constraint>> createdConstraints;
+        struct CreatedConstraint { Core::ECS::Core::Entity entity; std::uint32_t generation; JPH::Ref<JPH::Constraint> constraint; };
+        std::vector<CreatedConstraint> createdConstraints;
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        bool ownershipRegistered = false;
     };
 }

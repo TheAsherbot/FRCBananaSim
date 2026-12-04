@@ -18,6 +18,8 @@
 #include <thread>
 #include <vector>
 #include <unordered_map>
+#include <array>
+#include <optional>
 #include <unordered_set>
 
 namespace FRCBananaSim::Bridge
@@ -30,7 +32,7 @@ namespace FRCBananaSim::Bridge
     {
         uint16_t port = 3300;                ///< TCP listening port (standard: 3300).
         std::string endpoint = "/wpilibws";  ///< Target WebSocket HTTP URI path.
-        double publishRateHz = 50.0;         ///< Sensory update rate broadcast to robot code (Hz).
+        double publishRateHz = 200.0; ///< Match 200 Hz plant; 50 Hz feedback steps Phoenix current-limit EMF.         ///< Sensory update rate broadcast to robot code (Hz).
         double heartbeatRateHz = 50.0;       ///< DriverStation heartbeat rate (Hz).
     };
 
@@ -82,8 +84,8 @@ namespace FRCBananaSim::Bridge
         bool dsFmsAttached = false;
         bool joystickActive = false;
         bool motorActivityDetected = false;
-        bool phoenix6Detected = false;
-        bool legacySimDeviceDetected = false;
+        CtreProtocol ctreProtocol = CtreProtocol::Unknown;
+        uint64_t protocolConflictCount = 0;
         double secondsSinceLastPacket = -1.0;
         double secondsSinceLastDsPacket = -1.0;
         double secondsSinceLastMotorPacket = -1.0;
@@ -268,6 +270,7 @@ namespace FRCBananaSim::Bridge
         /**
          * @brief Decodes RFC 6455 frame with FIN bit and protocol-error reporting for fragmentation support.
          */
+        static std::optional<uint32_t> ParseDutyCycleChannel(std::string_view deviceName);
         static bool DecodeFrameEx(std::vector<uint8_t>& inOutBuffer, std::string& outPayload,
             uint8_t& outOpcode, bool& outFin, bool& outProtocolError);
 
@@ -290,9 +293,9 @@ namespace FRCBananaSim::Bridge
         std::atomic<bool> dsUpdatePending = false;
         std::atomic<bool> joystickActive = false;
         std::atomic<bool> motorActivityDetected = false;
-        std::atomic<bool> phoenix6Detected = false;
-        std::atomic<bool> legacySimDeviceDetected = false;
-        std::atomic<bool> dutyCycleEncoderDetected = false;
+        std::atomic<CtreProtocol> ctreProtocol = CtreProtocol::Unknown;
+        std::atomic<uint64_t> protocolConflictCount = 0;
+        std::array<std::atomic<bool>, Control::MAX_DUTY_CYCLE_ENCODERS> dutyCycleDetected{};
 
         std::chrono::steady_clock::time_point startTime;
 

@@ -145,6 +145,26 @@ namespace FRCBananaSim::Robot
         result.robotName = manifest.robotName;
         result.scene = &scene;
 
+        if (!sidecar.swerve.modules.empty() &&
+            sidecar.swerve.modules.size() != Control::SWERVE_MODULE_COUNT)
+        {
+            result.isSuccess = false;
+            result.errorMessage = "Swerve module count must be 0 or 4 (explicit product constraint), got " +
+                std::to_string(sidecar.swerve.modules.size());
+            return result;
+        }
+        // Single validated slot allocation; fail before spawning anything.
+        auto builtMap = DeviceSlotMap::Build(sidecar);
+        if (!builtMap.ok())
+        {
+            result.isSuccess = false;
+            result.errorMessage = "DeviceSlotMap validation failed:";
+            for (const auto& e : builtMap.errors) result.errorMessage += "\n - " + e;
+            return result;
+        }
+        result.deviceSlotMap = *builtMap.map;
+        const std::vector<Core::ECS::Core::Entity> preExistingEntities = scene.GetEntities();
+
         // 1. Spawn Battery Component Entity
         result.batteryEntity = scene.CreateEntity();
         Actuation::Components::BatteryComponent batteryComp;
@@ -983,17 +1003,13 @@ namespace FRCBananaSim::Robot
         }
 
         // 6. Spawn Mechanisms (Elevators, Arms, Wrists, Flywheels, Intakes)
-        uint32_t nextMechanismSlot = 8;
-        for (const auto& mech : sidecar.mechanisms)
+        for (size_t mechIndex = 0; mechIndex < sidecar.mechanisms.size(); ++mechIndex)
         {
+            const auto& mech = sidecar.mechanisms[mechIndex];
             Core::ECS::Core::Entity mechEntity = scene.CreateEntity();
             result.mechanismEntities[mech.name] = mechEntity;
-
-            uint32_t mechSlot = nextMechanismSlot;
-            if (nextMechanismSlot < Control::MAX_MOTOR_SLOTS)
-            {
-                ++nextMechanismSlot;
-            }
+            const auto* mechAssign = result.deviceSlotMap->Mechanism(mechIndex);
+            uint32_t mechSlot = mechAssign->motorSlots[0];
 
             if (mech.role == "elevator")
             {
@@ -1221,11 +1237,8 @@ namespace FRCBananaSim::Robot
                 Mechanisms::Components::DifferentialComponent diff;
                 diff.name = mech.name;
 
-                // Allocate 2 distinct motor slots: Motor A (slotA) and Motor B (slotB)
-                uint32_t slotA = nextMechanismSlot;
-                if (nextMechanismSlot < Control::MAX_MOTOR_SLOTS) { ++nextMechanismSlot; }
-                uint32_t slotB = nextMechanismSlot;
-                if (nextMechanismSlot < Control::MAX_MOTOR_SLOTS) { ++nextMechanismSlot; }
+                uint32_t slotA = mechAssign->motorSlots[0];
+                uint32_t slotB = mechAssign->motorSlots[1];
 
                 diff.motorSlotA = slotA;
                 diff.motorSlotB = slotB;
@@ -1474,8 +1487,11 @@ namespace FRCBananaSim::Robot
         }
 
         // 8. Spawn Sensors (CANcoders, IMUs, Limit Switches, Beam Breaks, Analog Inputs)
-        for (const auto& s : sidecar.sensors)
+        for (size_t sensorIndex = 0; sensorIndex < sidecar.sensors.size(); ++sensorIndex)
         {
+            const auto& s = sidecar.sensors[sensorIndex];
+            const auto* sensorAssign = result.deviceSlotMap->Sensor(sensorIndex);
+
             Core::ECS::Core::Entity se = scene.CreateEntity();
             result.sensorEntities[s.name] = se;
 
@@ -1485,10 +1501,8 @@ namespace FRCBananaSim::Robot
                 enc.name = s.name;
                 enc.bindingType = (s.type == "cancoder")
                     ? Sensors::Components::EncoderBindingType::CANcoder
-                    : Sensors::Components::EncoderBindingType::JointOnly;
-                enc.slot = (s.type == "cancoder")
-                    ? s.canId
-                    : ((s.bus.find("i2c") != std::string::npos) ? s.i2cAddress : s.dioChannel);
+                    : Sensors::Components::EncoderBindingType::DutyCycle;
+                enc.slot = sensorAssign->slotOrChannel;
                 auto jIt = result.jointEntities.find(s.targetJoint);
                 if (jIt != result.jointEntities.end())
                 {
@@ -1501,6 +1515,7 @@ namespace FRCBananaSim::Robot
             {
                 Sensors::Components::IMUComponent imu;
                 imu.name = s.name;
+                imu.isPrimary = sensorAssign->route == SensorRoute::PrimaryImu;
                 imu.parentChassis = result.chassisEntity;
                 Sensors::Models::IMUConfig cfg;
                 cfg.mountOffsetM = s.mountOffsetM;
@@ -1509,6 +1524,7 @@ namespace FRCBananaSim::Robot
                 cfg.gyroBiasRandomWalkRadS2 = s.gyroBiasRandomWalkRadS2;
                 cfg.accelNoiseStdDevMS2 = s.accelNoiseStdDevMS2;
                 imu.model = Sensors::Models::IMUSensorModel(cfg);
+                imu.model.Reset(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(worldSpawnOrientation));
                 scene.AddComponent(se, imu);
             }
             else if (s.type == "limit_switch")
@@ -1516,6 +1532,7 @@ namespace FRCBananaSim::Robot
                 Sensors::Components::LimitSwitchComponent lim;
                 lim.name = s.name;
                 lim.dioChannel = s.dioChannel;
+                lim.attachToMotorSlot = sensorAssign->attachMotorSlot;
                 lim.triggerMin = s.triggerMin;
                 lim.triggerMax = s.triggerMax;
                 lim.normallyClosed = s.normallyClosed;
@@ -1628,14 +1645,7 @@ namespace FRCBananaSim::Robot
                 swerveCfg.modules[i].canCoderId = mod.cancoderId;
 
                 // Support both Engine frame (+X Right, +Y Up, +Z Front) and NWU (+X Fwd, +Y Left, +Z Up)
-                if (std::abs(mod.posM.y) < 1e-4 && (std::abs(mod.posM.x) > 1e-4 || std::abs(mod.posM.z) > 1e-4))
-                {
-                    swerveCfg.modules[i].locationOnChassis = glm::vec2(mod.posM.z, -mod.posM.x);
-                }
-                else if (std::abs(mod.posM.x) > 1e-4 || std::abs(mod.posM.y) > 1e-4)
-                {
-                    swerveCfg.modules[i].locationOnChassis = glm::vec2(mod.posM.x, mod.posM.y);
-                }
+                { auto loc = Schema::ModuleLocationNWU(mod.posM); swerveCfg.modules[i].locationOnChassis = glm::vec2(loc.x, loc.y); }
             }
 
             Actuation::BatteryModel bat = Actuation::BatteryModel::FRCStandard();
@@ -1798,9 +1808,18 @@ namespace FRCBananaSim::Robot
                 }
             }
 
+        for (auto entity : scene.GetEntities())
+        {
+            if (std::find(preExistingEntities.begin(), preExistingEntities.end(), entity) ==
+                preExistingEntities.end())
+            {
+                result.ownedEntities.push_back(entity);
+            }
+        }
+
         // 12. Configure SimDeviceDispatcher
         result.dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
-        result.dispatcher->ConfigureFromSidecar(sidecar);
+        result.dispatcher->ConfigureFromSlotMap(*result.deviceSlotMap);
 
         // 13. Instantiate Official 8-Stage Execution Pipeline Systems
         result.electricalSystem = std::make_shared<Actuation::Systems::ElectricalSystem>(scene, result.swerveSystem.get());
@@ -1820,8 +1839,11 @@ namespace FRCBananaSim::Robot
         {
             joltContext->SetAnalyticArcRampsEnabled(true);
             result.physicsSystem = std::make_shared<Physics::Systems::PhysicsSystem>(scene, *joltContext);
+            result.physicsSystem->RegisterOwnedEntities(result.ownedEntities);
+            result.physicsSystem->RegisterExternalEntities(preExistingEntities);
             result.physicsSystem->FixedUpdate(0.0);
             result.jointSystem = std::make_shared<Physics::Systems::JointSystem>(scene, *joltContext);
+            result.jointSystem->RegisterOwnedEntities(result.ownedEntities);
             result.jointSystem->FixedUpdate(0.0);
             result.jointSystem->ReadbackTelemetry();
         }
@@ -1989,7 +2011,8 @@ namespace FRCBananaSim::Robot
             {
                 double r = motor.GetResistance();
                 double ke = motor.GetBackEmfConstantKe();
-                return std::clamp(cmd.demand * r + ke * rotorRadPerSec, -busVoltage, busVoltage);
+                double amps = std::clamp(cmd.demand, -cmd.statorCurrentLimit, cmd.statorCurrentLimit);
+                return std::clamp(amps * r + ke * rotorRadPerSec, -busVoltage, busVoltage);
             }
             case Control::MotorControlMode::Disabled:
                 return 0.0;
@@ -2035,6 +2058,7 @@ namespace FRCBananaSim::Robot
                     double rotorRadS = drumRadS * elev->gearRatio;
                     elev->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], elev->motorModel, rotorRadS);
                     elev->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
+                    elev->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
                 }
             }
         }
@@ -2069,6 +2093,7 @@ namespace FRCBananaSim::Robot
                     double rotorRadS = arm->currentVelocityRadPerSec * arm->gearRatio;
                     arm->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], arm->motorModel, rotorRadS);
                     arm->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
+                    arm->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
                 }
             }
         }
@@ -2098,12 +2123,14 @@ namespace FRCBananaSim::Robot
                     diff->commandedVoltageA = resolveCommandVoltage(
                         inputs.motorCommands[diff->motorSlotA], diff->motorModelA, diff->motorRotorSpeedsRadS.x);
                     diff->brakeModeA = (inputs.motorCommands[diff->motorSlotA].neutralMode == Control::NeutralMode::Brake);
+                    diff->statorCurrentLimitA = inputs.motorCommands[diff->motorSlotA].statorCurrentLimit;
                 }
                 if (diff->motorSlotB < Control::MAX_MOTOR_SLOTS)
                 {
                     diff->commandedVoltageB = resolveCommandVoltage(
                         inputs.motorCommands[diff->motorSlotB], diff->motorModelB, diff->motorRotorSpeedsRadS.y);
                     diff->brakeModeB = (inputs.motorCommands[diff->motorSlotB].neutralMode == Control::NeutralMode::Brake);
+                    diff->statorCurrentLimitB = inputs.motorCommands[diff->motorSlotB].statorCurrentLimit;
                 }
             }
         }
@@ -2141,19 +2168,51 @@ namespace FRCBananaSim::Robot
                 double rotorRadS = fw->angularVelocityRadPerSec * fw->gearRatio;
                 fw->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], fw->motorModel, rotorRadS);
                 fw->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
+                fw->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
             }
+        }
+    }
+
+    void RobotAssembler::AssembleOutputs(AssembledRobot& robot, Control::SimOutputs& out)
+    {
+        if (robot.sensorSystem && &robot.sensorSystem->GetOutputs() != &out)
+        {
+            out = robot.sensorSystem->GetOutputs();
+        }
+        if (robot.swerveSystem)
+        {
+            const auto& swerveOut = robot.swerveSystem->GetOutputs();
+            for (uint32_t i = 0; i < 8; ++i)
+            {
+                out.encoderPositions[i] = swerveOut.encoderPositions[i];
+                out.encoderVelocities[i] = swerveOut.encoderVelocities[i];
+                out.rotorPositionsRot[i] = swerveOut.rotorPositionsRot[i];
+                out.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
+                out.motorCurrents[i] = swerveOut.motorCurrents[i];
+            }
+            const size_t moduleCount = robot.deviceSlotMap ? robot.deviceSlotMap->SwerveModuleCount() : 4;
+            for (size_t i = 0; i < moduleCount && i < Control::MAX_CANCODER_SLOTS; ++i)
+            {
+                out.cancoderPositionsRot[i] = swerveOut.cancoderPositionsRot[i];
+                out.cancoderVelocitiesRps[i] = swerveOut.cancoderVelocitiesRps[i];
+            }
+            // Gyro intentionally untouched: SensorSystem primary IMU is sole producer.
+        }
+        if (robot.electricalSystem)
+        {
+            out.batteryTerminalVoltage = robot.electricalSystem->GetTerminalVoltage();
+            out.totalBusCurrent = robot.electricalSystem->GetTotalCurrent();
+            out.isBrownedOut = robot.electricalSystem->IsBrownedOut();
+            out.regulatedRailVoltageV = robot.electricalSystem->GetRegulatedRailVoltage();
+            out.regulatedRailCurrentA = robot.electricalSystem->GetRegulatedRailCurrent();
+            out.isRegulatedRailBrownedOut = robot.electricalSystem->IsRegulatedRailBrownedOut();
+            
         }
     }
 
     void RobotAssembler::TeardownRobot(AssembledRobot& robot)
     {
-        // 1. Release all joint constraints in Jolt before rigid bodies are destroyed
-        if (robot.jointSystem)
-        {
-            robot.jointSystem.reset();
-        }
-
-        // 2. Reset all mechanism and sensor systems
+        if (robot.jointSystem) { robot.jointSystem.reset(); }
         robot.swerveSystem.reset();
         robot.dispatcher.reset();
         robot.electricalSystem.reset();
@@ -2165,39 +2224,22 @@ namespace FRCBananaSim::Robot
         robot.flightAerodynamicsSystem.reset();
         robot.sensorSystem.reset();
 
-        // 4. Destroy ECS entities
         if (robot.scene)
         {
-            for (auto& [name, entity] : robot.rollerEntities)
+            // Destroy exactly the entities Assemble created (incl. coupling /
+            // four-bar closure entities absent from the named maps), newest
+            // first. Pre-existing scene entities (ground) are untouched.
+            for (auto it = robot.ownedEntities.rbegin(); it != robot.ownedEntities.rend(); ++it)
             {
-                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
+                if (*it != Core::ECS::Core::invalidEntity && robot.scene->IsEntityValid(*it))
+                {
+                    if (robot.physicsSystem) robot.physicsSystem->DestroyBody(*it);
+                    robot.scene->DestroyEntity(*it);
+                }
             }
-            for (auto& [name, entity] : robot.sensorEntities)
-            {
-                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
-            }
-            for (auto& [name, entity] : robot.mechanismEntities)
-            {
-                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
-            }
-            for (auto& [name, entity] : robot.jointEntities)
-            {
-                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
-            }
-            for (auto& [name, entity] : robot.linkEntities)
-            {
-                if (entity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(entity); }
-            }
-            if (robot.chassisEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.chassisEntity); }
-            if (robot.batteryEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.batteryEntity); }
-            if (robot.rootLinkEntity != Core::ECS::Core::invalidEntity) { robot.scene->DestroyEntity(robot.rootLinkEntity); }
         }
-
-        // 5. Now that robot entities are gone, release the physics system:
-        // its destructor destroys bodies of dead entities and leaves
-        // still-alive scene bodies (e.g. the ground) intact.
         robot.physicsSystem.reset();
-
+        robot.ownedEntities.clear();
         robot.rollerEntities.clear();
         robot.sensorEntities.clear();
         robot.mechanismEntities.clear();
@@ -2206,6 +2248,9 @@ namespace FRCBananaSim::Robot
         robot.chassisEntity = Core::ECS::Core::invalidEntity;
         robot.batteryEntity = Core::ECS::Core::invalidEntity;
         robot.rootLinkEntity = Core::ECS::Core::invalidEntity;
+        robot.deviceSlotMap.reset();
+        robot.robotName.clear();
+        robot.scene = nullptr;
         robot.isSuccess = false;
     }
 }

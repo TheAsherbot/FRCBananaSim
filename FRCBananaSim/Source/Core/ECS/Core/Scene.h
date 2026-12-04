@@ -71,6 +71,11 @@ namespace FRCBananaSim::Core::ECS::Core
         }
 
         bool IsAlive(Entity entity) const { return IsEntityValid(entity); }
+        /** Generation increments each time an ID is destroyed/recycled. */
+        std::uint32_t GetEntityGeneration(Entity entity) const
+        {
+            return entity < entityGenerations.size() ? entityGenerations[entity] : 0;
+        }
 
         /**
          * @brief Checks if an entity possesses a component of type T.
@@ -197,6 +202,7 @@ namespace FRCBananaSim::Core::ECS::Core
         std::vector<Entity> entities;
         std::vector<Entity> freeEntities;
         std::vector<std::size_t> entityToIndex;
+        std::vector<std::uint32_t> entityGenerations;
 
         double deltaTime{ 0.0 };
         double fixedDeltaTime{ 0.0 };

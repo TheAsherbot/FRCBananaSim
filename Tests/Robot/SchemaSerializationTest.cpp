@@ -324,8 +324,6 @@ namespace FRCBananaSim::Tests
             RobotSidecar sidecar;
             sidecar.swerve.driveActuatorType = "motor";
             sidecar.swerve.driveMotorPreset = "Custom";
-            sidecar.swerve.driveMotorInverted = true;
-            sidecar.swerve.steerMotorInverted = true;
             Robot::Schema::SwerveModuleConfig mod;
             mod.name = "FrontRight";
             mod.driveMotorInverted = true;
@@ -354,8 +352,8 @@ namespace FRCBananaSim::Tests
 
             const auto& loadedSwerve = loader.GetSidecar().swerve;
             TEST_EXPECT_EQ(ctx, loadedSwerve.driveMotorPreset, "Custom");
-            TEST_EXPECT_TRUE(ctx, loadedSwerve.driveMotorInverted);
-            TEST_EXPECT_TRUE(ctx, loadedSwerve.steerMotorInverted);
+            TEST_EXPECT_FALSE(ctx, j["swerve"].contains("driveMotorInverted"));
+            TEST_EXPECT_FALSE(ctx, j["swerve"].contains("steerMotorInverted"));
             TEST_EXPECT_EQ(ctx, loadedSwerve.modules.size(), static_cast<size_t>(1));
             TEST_EXPECT_TRUE(ctx, loadedSwerve.modules[0].driveMotorInverted);
             TEST_EXPECT_TRUE(ctx, loadedSwerve.modules[0].steerMotorInverted);

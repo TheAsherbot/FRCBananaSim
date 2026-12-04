@@ -222,11 +222,11 @@ namespace FRCBananaSim::Physics::Systems
         if (joltContext.IsInitialized())
         {
             JPH::PhysicsSystem& physicsSystem = joltContext.GetPhysicsSystem();
-            for (auto& constraint : createdConstraints)
+            for (auto& created : createdConstraints)
             {
-                if (constraint)
+                if (created.constraint)
                 {
-                    physicsSystem.RemoveConstraint(constraint);
+                    physicsSystem.RemoveConstraint(created.constraint);
                 }
             }
         }
@@ -260,7 +260,8 @@ namespace FRCBananaSim::Physics::Systems
             joltContext.GetPhysicsSystem().RemoveConstraint(joint->constraint);
         }
 
-        auto it = std::find(createdConstraints.begin(), createdConstraints.end(), joint->constraint);
+        auto it = std::find_if(createdConstraints.begin(), createdConstraints.end(),
+            [&](const auto& c) { return c.constraint == joint->constraint; });
         if (it != createdConstraints.end())
         {
             createdConstraints.erase(it);
@@ -277,6 +278,7 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
+            if (ownershipRegistered && !ownedEntities.contains(entity)) continue;
             auto* joint = scene.GetComponent<JointComponent>(entity);
             if (!joint || joint->isCreated)
             {
@@ -434,7 +436,7 @@ namespace FRCBananaSim::Physics::Systems
             physicsSystem.AddConstraint(constraint);
             joint->constraint = constraint;
             joint->isCreated = true;
-            createdConstraints.push_back(constraint);
+            createdConstraints.push_back({entity, scene.GetEntityGeneration(entity), constraint});
         }
     }
 

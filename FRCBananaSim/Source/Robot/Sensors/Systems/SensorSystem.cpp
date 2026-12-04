@@ -61,6 +61,19 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         }
 
         Control::SimOutputs& out = (externalOutputs != nullptr) ? *externalOutputs : currentOutputs;
+        // Reset every field this system owns so removed/stale producers
+        // cannot persist. Swerve slots 0-7 are overwritten by AssembleOutputs.
+        out.encoderPositions.fill(0.0); out.encoderVelocities.fill(0.0);
+        out.rotorPositionsRot.fill(0.0); out.rotorVelocitiesRps.fill(0.0);
+        out.motorCurrents.fill(0.0);
+        out.cancoderPositionsRot.fill(0.0); out.cancoderVelocitiesRps.fill(0.0);
+        out.dutyCyclePositionsRot.fill(0.0);
+        out.forwardLimitTriggered.fill(false); out.reverseLimitTriggered.fill(false);
+        out.digitalInputs = 0; out.analogInputs.fill(0.0);
+        out.gyroYaw = out.gyroPitch = out.gyroRoll = out.gyroYawRate = 0.0;
+        out.gyroAngularVelocityRadPerSec = {0.0, 0.0, 0.0};
+        out.accelSpecificForceMetersPerSec2 = {0.0, 0.0, 0.0};
+        out.imuOrientationQuat = {1.0, 0.0, 0.0, 0.0};
 
         // 1. Process Elevators -> Motor Slots Feedback
         auto elevatorEntities = scene.Query<Mechanisms::Components::ElevatorComponent>();
@@ -216,7 +229,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                     out.rotorVelocitiesRps[enc->slot] = enc->model.GetVelocityRps();
                 }
             }
-            else if (enc->bindingType == Components::EncoderBindingType::JointOnly)
+            else if (enc->bindingType == Components::EncoderBindingType::DutyCycle)
             {
                 // Duty-cycle encoders report absolute position in [0, 1) rotations.
                 const double posRot = enc->model.GetPositionRotations();
@@ -224,13 +237,6 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 if (enc->slot < Control::MAX_DUTY_CYCLE_ENCODERS)
                 {
                     out.dutyCyclePositionsRot[enc->slot] = wrappedRot;
-                }
-                // Mirror to DutyCycleEncoder[0] every tick: HALSim only
-                // broadcasts channel 0, and outputs persist between ticks,
-                // so a conditional mirror freezes feedback after tick one.
-                if (enc->slot != 0)
-                {
-                    out.dutyCyclePositionsRot[0] = wrappedRot;
                 }
             }
         }
@@ -289,6 +295,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 imu->model.Update(angularVelNWU, linearAccelNWU, orientationNWU, dt);
             }
 
+            if (!imu->isPrimary) continue;
             out.gyroYaw = imu->model.GetYawRad();
             out.gyroPitch = imu->model.GetPitchRad();
             out.gyroRoll = imu->model.GetRollRad();
@@ -296,7 +303,6 @@ namespace FRCBananaSim::Robot::Sensors::Systems
             out.gyroAngularVelocityRadPerSec = imu->model.GetAngularVelocityRadPerSec();
             out.accelSpecificForceMetersPerSec2 = imu->model.GetSpecificForceMetersPerSec2();
             out.imuOrientationQuat = imu->model.GetOrientationQuat();
-            break; // Primary IMU writes to SimOutputs singleton slots
         }
 
         // 6. Process Limit Switches
@@ -349,15 +355,15 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 }
             }
 
-            if (limit->attachToMotorSlot < Control::MAX_MOTOR_SLOTS)
+            if (limit->attachToMotorSlot && *limit->attachToMotorSlot < Control::MAX_MOTOR_SLOTS)
             {
                 if (limit->direction == Components::LimitSwitchDirection::Forward)
                 {
-                    out.forwardLimitTriggered[limit->attachToMotorSlot] = limit->isTriggered;
+                    out.forwardLimitTriggered[*limit->attachToMotorSlot] = limit->isTriggered;
                 }
                 else if (limit->direction == Components::LimitSwitchDirection::Reverse)
                 {
-                    out.reverseLimitTriggered[limit->attachToMotorSlot] = limit->isTriggered;
+                    out.reverseLimitTriggered[*limit->attachToMotorSlot] = limit->isTriggered;
                 }
             }
         }

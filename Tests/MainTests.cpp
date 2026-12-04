@@ -18,6 +18,7 @@
 #include "Robot/ElevatorMechanismTest.h"
 #include "Robot/ArmFourBarFlywheelTest.h"
 #include "Robot/SensorSuiteTest.h"
+#include "Robot/DeviceSlotMapTest.h"
 #include "Bridge/SimDeviceLockstepTest.h"
 #include "Robot/RobotAssemblerTest.h"
 #include "Integration/FullRobotEnduranceTest.h"
@@ -58,6 +59,7 @@ using FRCBananaSim::Tests::RunRobotSchemaTest;
 using FRCBananaSim::Tests::RunElevatorMechanismTest;
 using FRCBananaSim::Tests::RunArmFourBarFlywheelTest;
 using FRCBananaSim::Tests::RunSensorSuiteTest;
+using FRCBananaSim::Tests::RunDeviceSlotMapTest;
 using FRCBananaSim::Tests::RunSimDeviceLockstepTest;
 using FRCBananaSim::Tests::RunRobotAssemblerTest;
 using FRCBananaSim::Tests::RunFullRobotEnduranceTest;
@@ -160,6 +162,11 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunSensorSuiteTest(ctx);
+        }
+        else if (arg == "--device-slot-map")
+        {
+            runAll = false;
+            RunDeviceSlotMapTest(ctx);
         }
         else if (arg == "--simdevice-lockstep")
         {
@@ -285,6 +292,7 @@ int main(int argc, char* argv[])
         RunElevatorMechanismTest(ctx);
         RunArmFourBarFlywheelTest(ctx);
         RunSensorSuiteTest(ctx);
+        RunDeviceSlotMapTest(ctx);
         RunSimDeviceLockstepTest(ctx);
         RunRobotAssemblerTest(ctx);
         RunFullRobotEnduranceTest(ctx);

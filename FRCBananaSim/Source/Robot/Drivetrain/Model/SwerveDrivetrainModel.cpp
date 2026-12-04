@@ -165,7 +165,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                         double r = motor.GetResistance();
                         double ke = motor.GetBackEmfConstantKe();
                         double motorRadps = mechVelRadPerSec * motor.GetGearRatio();
-                        return std::clamp(cmd.demand * r + ke * motorRadps, -terminalVoltage, terminalVoltage);
+                        double amps = std::clamp(cmd.demand, -cmd.statorCurrentLimit, cmd.statorCurrentLimit);
+                        return std::clamp(amps * r + ke * motorRadps, -terminalVoltage, terminalVoltage);
                     }
                     case Control::MotorControlMode::Disabled:
                     default:
@@ -200,7 +201,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                         double steerDuty = std::clamp(steerVw / std::max(1.0, terminalVoltage), 0.0, 1.0);
 
-                        totalSupplyCurrent += std::min(40.0, steerDuty * steerCurrent);
+                        totalSupplyCurrent += std::min(steerCmds[i].supplyCurrentLimit, steerDuty * steerCurrent);
 
                     }
 
@@ -229,7 +230,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                         double driveDuty = std::clamp(driveVw / std::max(1.0, terminalVoltage), 0.0, 1.0);
 
-                        totalSupplyCurrent += std::min(40.0, driveDuty * driveCurrent);
+                        totalSupplyCurrent += std::min(driveCmds[i].supplyCurrentLimit, driveDuty * driveCurrent);
 
                     }
 
@@ -517,27 +518,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-        // Pigeon 2 IMU Euler extraction in NWU (Yaw CCW about +Z)
-
-        glm::mat3 rot = glm::mat3_cast(chassisMotion.orientation);
-
-        glm::vec3 forward = rot * glm::vec3(1.0f, 0.0f, 0.0f);
-
-        glm::vec3 left = rot * glm::vec3(0.0f, 1.0f, 0.0f);
-
-        glm::vec3 up = rot * glm::vec3(0.0f, 0.0f, 1.0f);
-
-
-
-        outOutputs.gyroYaw = std::atan2(forward.y, forward.x);
-
-        outOutputs.gyroPitch = std::asin(std::clamp(-forward.z, -1.0f, 1.0f));
-
-        outOutputs.gyroRoll = std::atan2(left.z, up.z);
-
-        outOutputs.gyroYawRate = chassisMotion.angularVelocity.z;
-
-
+        // Gyro intentionally not written: SensorSystem primary IMU is sole producer.
 
         outOutputs.batteryTerminalVoltage = terminalVoltage;
 

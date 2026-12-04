@@ -6,10 +6,13 @@
 #pragma once
 
 #include "Robot/Schema/RobotManifest.h"
+#include "Control/SimControlBoundary.h"
 
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <cmath>
+#include <optional>
 #include <glm/vec3.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -40,6 +43,16 @@ namespace FRCBananaSim::Robot::Schema
      * @struct SwerveModuleConfig
      * @brief Electromechanical identification and CAN/PWM mapping for one swerve module.
      */
+    /** Single module-location frame conversion shared by assembler and
+     * playground: CAD XZ-plane positions (y~0) map to NWU (z, -x);
+     * otherwise posM is already NWU XY. */
+    inline glm::dvec2 ModuleLocationNWU(const glm::dvec3& posM)
+    {
+        if (std::abs(posM.y) < 1e-4 && (std::abs(posM.x) > 1e-4 || std::abs(posM.z) > 1e-4))
+            return {posM.z, -posM.x};
+        return {posM.x, posM.y};
+    }
+
     struct SwerveModuleConfig
     {
         std::string name;
@@ -50,9 +63,10 @@ namespace FRCBananaSim::Robot::Schema
         std::string canBus = "rio";
         uint32_t drivePwmChannel = 0; ///< For servo-driven drive wheel
         uint32_t steerPwmChannel = 0; ///< For servo-driven steer azimuth
-        bool driveMotorInverted = false; ///< Per-module drive inversion (XOR with global), e.g. mirrored right-side modules.
-        bool steerMotorInverted = false; ///< Per-module steer inversion (XOR with global; flips command, rotor and CANcoder sign).
-        double cancoderOffsetRot = 0.0; ///< Robot-code CANcoder magnet offset (rotations); subtracted from raw CANcoder position sent to HALSim.
+        bool driveMotorInverted = false; ///< Effective drive inversion for this module (no global XOR).
+        bool steerMotorInverted = false; ///< Effective steer inversion for this module (command + rotor sign).
+        bool cancoderInverted = false;   ///< Independent CANcoder direction (not coupled to steer inversion).
+        double cancoderOffsetRot = 0.0;  ///< Device-frame offset: raw = wrap(sign*physical - offset). Equals robot-code magnet offset.
     };
 
     /**
@@ -93,8 +107,8 @@ namespace FRCBananaSim::Robot::Schema
         std::string steerActuatorType = "motor"; ///< "motor" or "servo"
         std::string driveMotorPreset = "KrakenX60";
         std::string steerMotorPreset = "KrakenX44";
-        bool driveMotorInverted = false; ///< Invert all swerve drive motors (command + rotor feedback sign).
-        bool steerMotorInverted = false; ///< Invert all swerve steer motors (command + rotor feedback sign).
+        Control::FeedbackPolicy steerFeedbackPolicy = Control::FeedbackPolicy::FusedPosition;
+        Control::FeedbackPolicy driveFeedbackPolicy = Control::FeedbackPolicy::RotorVelocity;
         std::string driveServoPreset = "GoBildaSpeed";
         std::string steerServoPreset = "GoBildaTorque";
         CustomMotorSpec customDriveMotor;
@@ -134,6 +148,7 @@ namespace FRCBananaSim::Robot::Schema
         std::string canBus = "rio";
         bool inverted = false;
         std::string role = "leader"; ///< "leader" or "follower"
+        std::optional<Control::FeedbackPolicy> feedbackPolicy; ///< Absent = inherit leader / default RotorVelocity.
     };
 
     /**

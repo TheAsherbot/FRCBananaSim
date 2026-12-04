@@ -49,6 +49,7 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
     FRCBananaSim/Source/Robot/RobotSpawner.cpp
     FRCBananaSim/Source/Robot/RobotAssembler.cpp
+    FRCBananaSim/Source/Robot/DeviceSlotMap.cpp
     FRCBananaSim/Source/Robot/LinkFrame.cpp
     FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
     FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
@@ -244,6 +245,7 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
     FRCBananaSim/Source/Robot/RobotSpawner.cpp
     FRCBananaSim/Source/Robot/RobotAssembler.cpp
+    FRCBananaSim/Source/Robot/DeviceSlotMap.cpp
     FRCBananaSim/Source/Robot/LinkFrame.cpp
     FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
     FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
@@ -300,6 +302,7 @@ set(TEST_SOURCES
     Tests/Robot/ArmFourBarFlywheelTest.cpp
     Tests/Robot/DifferentialMechanismTest.cpp
     Tests/Robot/SensorSuiteTest.cpp
+    Tests/Robot/DeviceSlotMapTest.cpp
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Robot/RobotAssemblerTest.cpp
     Tests/Integration/FullRobotEnduranceTest.cpp

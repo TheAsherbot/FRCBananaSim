@@ -108,6 +108,7 @@
     <ClCompile Include="Source\Bridge\LockstepCoordinator.cpp" />
     <ClCompile Include="Source\Bridge\Sha1.cpp" />
     <ClCompile Include="Source\Bridge\SimDeviceDispatcher.cpp" />
+    <ClCompile Include="Source\Robot\DeviceSlotMap.cpp" />
     <ClCompile Include="Source\Control\OnControllerPIDModel.cpp" />
     <ClCompile Include="Source\Core\ECS\Core\IComponentStorage.cpp" />
     <ClCompile Include="Source\Core\ECS\Core\Scene.cpp" />

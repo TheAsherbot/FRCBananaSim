@@ -427,8 +427,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[7].demand, 5.5, 1e-3);   // CAN 7 -> slot 7
 
             auto diag = server.GetDiagnosticsSnapshot();
-            TEST_EXPECT_TRUE(ctx, diag.phoenix6Detected);
-            TEST_EXPECT_FALSE(ctx, diag.legacySimDeviceDetected);
+            TEST_EXPECT_TRUE(ctx, diag.ctreProtocol == Bridge::CtreProtocol::Phoenix6);
             TEST_EXPECT_TRUE(ctx, diag.motorDevices.size() >= 3);
 
             // Send WebSocket Close (0x88) and verify server cleanly disconnects & resets state

@@ -156,8 +156,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         double dRot = (flywheel.brakeMode || std::abs(appliedV) > 1e-3) ? affine.electricalDamping : 0.0;
         double dTotal = dRot + flywheel.viscousDampingNms;
 
-        // 3. Stator Current Limit Threshold
-        double maxStatorTorque = motor.CalculateStatorTorqueLimit(flywheel.statorCurrentLimitA);
 
         // 4. Sub-Stepped 1D Semi-Implicit Integration
         uint32_t nSub = std::clamp(flywheel.subSteps, 1u, 16u);
@@ -171,9 +169,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         for (uint32_t s = 0; s < nSub; ++s)
         {
+            auto clamped = motor.ApplyStatorCurrentLimit({tauCmd, dRot}, currentOmega, flywheel.statorCurrentLimitA);
             double elecDenominator = 1.0 + ((dRot * subDt) / jTotal);
-            double tauMotor = (tauCmd - (dRot * currentOmega)) / elecDenominator;
-            tauMotor = std::clamp(tauMotor, -maxStatorTorque, maxStatorTorque);
+            double tauMotor = (clamped.stallTorqueCommanded - (dRot * currentOmega)) / elecDenominator;
             deliveredMotorTorque = tauMotor;
 
             double viscDenominator = 1.0 + ((flywheel.viscousDampingNms * subDt) / jTotal);
@@ -206,7 +204,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         flywheel.appliedVoltage = appliedV;
         flywheel.motorTorqueNm = deliveredMotorTorque;
         double rawCurrent = motor.CalculateCurrent(appliedV, currentOmega);
-        flywheel.statorCurrentA = std::clamp(rawCurrent, -flywheel.statorCurrentLimitA, flywheel.statorCurrentLimitA);
+        flywheel.statorCurrentA = Actuation::DCMotorModel::ClampStatorCurrent(rawCurrent, flywheel.statorCurrentLimitA);
 
         // 6. Newton's Third Law Recoil Torque Applied to Parent Rigid Body
         double deltaOmega = currentOmega - initialOmega;

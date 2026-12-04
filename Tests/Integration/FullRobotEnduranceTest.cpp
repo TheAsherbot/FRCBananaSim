@@ -343,7 +343,6 @@ namespace FRCBananaSim::Tests
                     robotOutputs.rotorPositionsRot[i] = swerveOut.rotorPositionsRot[i];
                     robotOutputs.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
                     robotOutputs.motorCurrents[i] = swerveOut.motorCurrents[i];
-                    robotOutputs.motorSupplyCurrents[i] = swerveOut.motorSupplyCurrents[i];
                 }
             }
             robotOutputs.batteryTerminalVoltage = robot.electricalSystem->GetTerminalVoltage();

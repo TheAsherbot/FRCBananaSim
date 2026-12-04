@@ -214,6 +214,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 3. Commanded Torque & Electrical Back-EMF Damping
         double appliedV = arm.commandedVoltage;
         auto affine = motor.CalculateAffineTorqueTerms(appliedV);
+        affine = motor.ApplyStatorCurrentLimit(affine, omega, arm.statorCurrentLimitA);
         double tauCmd = affine.stallTorqueCommanded;
 
         double dRot = arm.brakeMode ? affine.electricalDamping : 0.0;
@@ -261,9 +262,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         double tauNetConstant = tauCmd + tauSpring + tauGrav;
         double tauSemi = (tauNetConstant - (dTotal * omega)) / denominator - joltGravTerm;
 
-        // 7. Stator Current Limit Clamp
-        double maxStatorTorque = motor.CalculateStatorTorqueLimit(arm.statorCurrentLimitA);
-        tauSemi = std::clamp(tauSemi, -maxStatorTorque, maxStatorTorque);
 
         // 8. 1D Coulomb Friction & Static Stick Latch
         double tauCoulomb = arm.coulombFrictionNm;
@@ -322,7 +320,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         // 9. Electrical Telemetry Feedback
         double rawCurrent = motor.CalculateCurrent(appliedV, omega);
-        arm.statorCurrentA = std::clamp(rawCurrent, -arm.statorCurrentLimitA, arm.statorCurrentLimitA);
+        arm.statorCurrentA = Actuation::DCMotorModel::ClampStatorCurrent(rawCurrent, arm.statorCurrentLimitA);
     }
 
     void MechanismSystem::UpdateFourBar(FourBarComponent& fourBar)

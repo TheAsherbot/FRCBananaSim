@@ -692,6 +692,7 @@ int main(int argc, char* argv[])
         }
 
         robotInputs = SimInputs{};
+        if (robot.dispatcher) robot.dispatcher->SeedInputLimits(robotInputs);
         robotOutputs = SimOutputs{};
         if (robot.electricalSystem) robot.electricalSystem->SetOutputs(&robotOutputs);
         if (robot.sensorSystem) robot.sensorSystem->SetOutputs(&robotOutputs);
@@ -981,33 +982,7 @@ int main(int argc, char* argv[])
             }
         }
 
-        // 6. Merge SensorSystem + SwerveDriveSystem + ElectricalSystem -> SimOutputs & Broadcast
-        robotOutputs = robot.sensorSystem->GetOutputs();
-        if (robot.swerveSystem)
-        {
-            const auto& swerveOut = robot.swerveSystem->GetOutputs();
-            for (uint32_t i = 0; i < 8; ++i)
-            {
-                robotOutputs.encoderPositions[i] = swerveOut.encoderPositions[i];
-                robotOutputs.encoderVelocities[i] = swerveOut.encoderVelocities[i];
-                robotOutputs.rotorPositionsRot[i] = swerveOut.rotorPositionsRot[i];
-                robotOutputs.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
-                robotOutputs.motorCurrents[i] = swerveOut.motorCurrents[i];
-                robotOutputs.motorSupplyCurrents[i] = swerveOut.motorSupplyCurrents[i];
-            }
-            for (uint32_t i = 0; i < 4; ++i)
-            {
-                robotOutputs.cancoderPositionsRot[i] = swerveOut.cancoderPositionsRot[i];
-                robotOutputs.cancoderVelocitiesRps[i] = swerveOut.cancoderVelocitiesRps[i];
-            }
-            robotOutputs.gyroYaw = swerveOut.gyroYaw;
-            robotOutputs.gyroPitch = swerveOut.gyroPitch;
-            robotOutputs.gyroRoll = swerveOut.gyroRoll;
-            robotOutputs.gyroYawRate = swerveOut.gyroYawRate;
-        }
-        robotOutputs.batteryTerminalVoltage = robot.electricalSystem->GetTerminalVoltage();
-        robotOutputs.totalBusCurrent = robot.electricalSystem->GetTotalCurrent();
-        robotOutputs.isBrownedOut = robot.electricalSystem->IsBrownedOut();
+        Robot::RobotAssembler::AssembleOutputs(robot, robotOutputs);
 
         if (wsConnected)
         {
@@ -1501,9 +1476,10 @@ int main(int argc, char* argv[])
                 // TAB 5: HALSIM BRIDGE DIAGNOSTICS (READ-ONLY)
                 if (ImGui::BeginTabItem("HALSim Bridge"))
                 {
-                    const char* protoLabel = wsDiag.phoenix6Detected
-                        ? (wsDiag.legacySimDeviceDetected ? "Phoenix 6 + Legacy SimDevice" : "CTRE Phoenix 6 (v6)")
-                        : (wsDiag.legacySimDeviceDetected ? "Legacy SimDevice" : "Auto-Detecting");
+                    const char* protoLabel =
+                        wsDiag.ctreProtocol == Bridge::CtreProtocol::Phoenix6 ? "CTRE Phoenix 6 (v6)"
+                        : wsDiag.ctreProtocol == Bridge::CtreProtocol::LegacySimDevice ? "Legacy SimDevice"
+                        : "Auto-Detecting";
 
                     ImGui::Text("Protocol: %s | Discovered Devices: %zu",
                         protoLabel, wsDiag.discoveredDeviceCount);

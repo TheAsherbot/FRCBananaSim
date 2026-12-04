@@ -170,6 +170,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 4. Commanded Force and Back-EMF Linear Damping
         double appliedV = elevator.commandedVoltage;
         auto affine = motor.CalculateAffineTorqueTerms(appliedV);
+        affine = motor.ApplyStatorCurrentLimit(affine, v1 / rDrum, elevator.statorCurrentLimitA);
 
         // F_cmd = tau_cmd / r_drum
         double fCmd = affine.stallTorqueCommanded / rDrum;
@@ -195,10 +196,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         double fNetConstant = fCmd + elevator.springPreloadForceN + effectiveGravityLoadN;
         double fSemiImplicit = (fNetConstant - (dTotal * v1)) / denominator - joltGravTerm;
 
-        // 6. Stator Current Limit Clamp
-        double maxStatorTorque = motor.CalculateStatorTorqueLimit(elevator.statorCurrentLimitA);
-        double maxLinearForce = maxStatorTorque / rDrum;
-        fSemiImplicit = std::clamp(fSemiImplicit, -maxLinearForce, maxLinearForce);
 
         // 7. 1D Coulomb Friction & Static Stick Projection (Zero-Creep Holding)
         double fCoulomb = elevator.coulombFrictionN;
@@ -280,7 +277,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 10. Electrical Telemetry Feedback
         double omegaDrum = v1 / rDrum;
         double rawCurrent = motor.CalculateCurrent(appliedV, omegaDrum);
-        elevator.statorCurrentA = std::clamp(rawCurrent, -elevator.statorCurrentLimitA, elevator.statorCurrentLimitA);
+        elevator.statorCurrentA = Actuation::DCMotorModel::ClampStatorCurrent(rawCurrent, elevator.statorCurrentLimitA);
     }
 
     void ElevatorSystem::ProcessCascadeRigging(ElevatorComponent& elevator, double x1, double v1, double predV)

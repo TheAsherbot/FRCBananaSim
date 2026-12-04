@@ -232,31 +232,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         Actuation::AffineMotorTorque affine = steerParams.motor.CalculateAffineTorqueTerms(appliedVolts);
 
-        double maxStatorTorque = steerParams.motor.CalculateStatorTorqueLimit(steerCommand.statorCurrentLimit);
-
-
-
-        // Stator current limit clamping on affine model:
-
-        double naturalTorque = affine.stallTorqueCommanded - (affine.electricalDamping * state.steerVelocity);
-
-        if (naturalTorque > maxStatorTorque)
-
-        {
-
-            affine.stallTorqueCommanded = maxStatorTorque +
-                (affine.electricalDamping * state.steerVelocity);
-
-        }
-
-        else if (naturalTorque < -maxStatorTorque)
-
-        {
-
-            affine.stallTorqueCommanded = -maxStatorTorque +
-                (affine.electricalDamping * state.steerVelocity);
-
-        }
+        affine = steerParams.motor.ApplyStatorCurrentLimit(affine, state.steerVelocity, steerCommand.statorCurrentLimit);
 
 
 
@@ -267,6 +243,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         {
 
             affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = 0.0;
 
         }
 
@@ -446,29 +423,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts);
 
-        double maxStatorTorque = driveMotor.CalculateStatorTorqueLimit(driveCommand.statorCurrentLimit);
-
-
-
-        double naturalTorque = affine.stallTorqueCommanded - (affine.electricalDamping * state.wheelVelocity);
-
-        if (naturalTorque > maxStatorTorque)
-
-        {
-
-            affine.stallTorqueCommanded = maxStatorTorque +
-                (affine.electricalDamping * state.wheelVelocity);
-
-        }
-
-        else if (naturalTorque < -maxStatorTorque)
-
-        {
-
-            affine.stallTorqueCommanded = -maxStatorTorque +
-                (affine.electricalDamping * state.wheelVelocity);
-
-        }
+        affine = driveMotor.ApplyStatorCurrentLimit(affine, state.wheelVelocity, driveCommand.statorCurrentLimit);
 
 
 
@@ -479,6 +434,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         {
 
             affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = 0.0;
 
         }
 
@@ -680,29 +636,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts);
 
-        double maxStatorTorque = driveMotor.CalculateStatorTorqueLimit(driveCommand.statorCurrentLimit);
-
-
-
-        double naturalTorque = affine.stallTorqueCommanded - (affine.electricalDamping * state.wheelVelocity);
-
-        if (naturalTorque > maxStatorTorque)
-
-        {
-
-            affine.stallTorqueCommanded = maxStatorTorque +
-                (affine.electricalDamping * state.wheelVelocity);
-
-        }
-
-        else if (naturalTorque < -maxStatorTorque)
-
-        {
-
-            affine.stallTorqueCommanded = -maxStatorTorque +
-                (affine.electricalDamping * state.wheelVelocity);
-
-        }
+        affine = driveMotor.ApplyStatorCurrentLimit(affine, state.wheelVelocity, driveCommand.statorCurrentLimit);
 
 
 
@@ -713,6 +647,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         {
 
             affine.electricalDamping = 0.0;
+            affine.stallTorqueCommanded = 0.0;
 
         }
 

@@ -27,6 +27,7 @@
 #include "Robot/Schema/RobotSchemaLoader.h"
 
 #include "Bridge/SimDeviceDispatcher.h"
+#include "Robot/DeviceSlotMap.h"
 
 #include "Actuation/Systems/ElectricalSystem.h"
 
@@ -59,6 +60,8 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <memory>
+#include <optional>
+#include <vector>
 
 #include <string>
 
@@ -114,6 +117,8 @@ namespace FRCBananaSim::Robot
         // SimDevice Dispatcher configured with CAN IDs from sidecar
 
         std::shared_ptr<Bridge::SimDeviceDispatcher> dispatcher;
+        std::optional<DeviceSlotMap> deviceSlotMap;
+        std::vector<Core::ECS::Core::Entity> ownedEntities; ///< Every entity Assemble created.
 
 
 
@@ -272,6 +277,9 @@ namespace FRCBananaSim::Robot
          */
 
         static void StepPipeline(AssembledRobot& robot, double dt);
+        /** Shared Main/Playground output assembly. SensorSystem is sole gyro
+         * producer; swerve contributes only slots 0-7 + module CANcoders. */
+        static void AssembleOutputs(AssembledRobot& robot, Control::SimOutputs& out);
 
 
 

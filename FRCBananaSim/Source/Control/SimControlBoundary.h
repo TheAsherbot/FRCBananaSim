@@ -12,6 +12,10 @@
 
 namespace FRCBananaSim::Control
 {
+    // Product constraint: exactly four swerve modules (or none). Slot layout
+    // [0..3] steer, [4..7] drive, [8..23] mechanisms is defined once here and
+    // enforced by DeviceSlotMap validation; do not re-derive it elsewhere.
+    constexpr size_t SWERVE_MODULE_COUNT = 4;
     constexpr size_t MAX_MOTOR_SLOTS = 24;   ///< [0..3] Steer, [4..7] Drive, [8..23] Mechanisms
     constexpr size_t MAX_CANCODER_SLOTS = 12;
     constexpr size_t MAX_ANALOG_INPUTS = 8;  ///< Standard RoboRIO Analog In channels [0..7] (0.0V to 5.0V)
@@ -30,6 +34,22 @@ namespace FRCBananaSim::Control
         PositionVoltage = 3, ///< Sim-side 1 kHz closed-loop position PID + FF.
         VelocityVoltage = 4, ///< Sim-side 1 kHz closed-loop velocity PID + FF.
         Disabled = 5         ///< Motor output disabled.
+    };
+
+    /**
+     * @enum FeedbackPolicy
+     * @brief Which rotor feedback frames a TalonFX receives.
+     * Phoenix sim integrates Rotor Sensor >velocity into fused rotor position
+     * with the opposite sign to raw-position deltas, cancelling fused position
+     * feedback at correct velocity scale (verified in harness). Motors closing
+     * a Phoenix position loop on fused/remote feedback therefore get raw
+     * position only; other motors get velocity so Phoenix current limiting
+     * sees back-EMF. Declared in the sidecar, never inferred from slot number.
+     */
+    enum class FeedbackPolicy
+    {
+        RotorVelocity,
+        FusedPosition
     };
 
     /**
@@ -65,7 +85,8 @@ namespace FRCBananaSim::Control
     {
         MotorControlMode mode = MotorControlMode::Voltage; ///< Commanded control mode.
         double demand = 0.0;                               ///< Volts, fraction (-1..1), Amps, or target setpoint.
-        double statorCurrentLimit = 60.0;                  ///< Stator current clamp threshold (A).
+        double statorCurrentLimit = 60.0;                  ///< Aggregate slot stator clamp (A), seeded from sidecar.
+        double supplyCurrentLimit = 40.0;                  ///< Aggregate slot supply clamp (A), seeded from sidecar.
         NeutralMode neutralMode = NeutralMode::Brake;      ///< Neutral mode setting.
         ClosedLoopGains gains = {};                        ///< Optional closed-loop PID gains for sim-side control.
     };
@@ -114,6 +135,10 @@ namespace FRCBananaSim::Control
     /**
      * @struct SimOutputs
      * @brief Sensory feedback read back from the physical simulation core.
+     * Frame contract: every rotor/CANcoder/current/limit field is in the
+     * PHYSICAL frame. The dispatcher's device-frame transform is the single
+     * place inversion/offset/wrap is applied for the wire. Gyro fields are
+     * produced solely by SensorSystem's primary IMU model (continuous yaw).
      * Sent to WPILib HALSim client or recorded by TelemetryLogger.
      */
     struct SimOutputs
@@ -124,7 +149,6 @@ namespace FRCBananaSim::Control
         std::array<double, MAX_MOTOR_SLOTS> rotorPositionsRot = { 0.0 };     ///< Ungeared rotor rotations.
         std::array<double, MAX_MOTOR_SLOTS> rotorVelocitiesRps = { 0.0 };    ///< Ungeared rotor RPS.
         std::array<double, MAX_MOTOR_SLOTS> motorCurrents = { 0.0 };         ///< Stator current (A).
-        std::array<double, MAX_MOTOR_SLOTS> motorSupplyCurrents = { 0.0 };   ///< Supply current (A).
         std::array<bool, MAX_MOTOR_SLOTS> forwardLimitTriggered = { false }; ///< Forward hardware limit switch state.
         std::array<bool, MAX_MOTOR_SLOTS> reverseLimitTriggered = { false }; ///< Reverse hardware limit switch state.
 
