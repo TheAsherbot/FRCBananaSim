@@ -640,7 +640,7 @@
         {
           "canBus": "canivore",
           "canId": 15,
-          "inverted": true,
+          "inverted": false,
           "role": "leader",
           "vendor": "CTRE_TalonFX"
         }
@@ -740,7 +740,7 @@
         {
           "canBus": "canivore",
           "canId": 8,
-          "inverted": false,
+          "inverted": true,
           "role": "leader",
           "vendor": "CTRE_TalonFX"
         }
