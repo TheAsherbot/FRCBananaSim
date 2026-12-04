@@ -982,7 +982,7 @@ int main(int argc, char* argv[])
             }
         }
 
-        Robot::RobotAssembler::AssembleOutputs(robot, robotOutputs);
+        FRCBananaSim::Robot::RobotAssembler::AssembleOutputs(robot, robotOutputs);
 
         if (wsConnected)
         {
@@ -1477,8 +1477,8 @@ int main(int argc, char* argv[])
                 if (ImGui::BeginTabItem("HALSim Bridge"))
                 {
                     const char* protoLabel =
-                        wsDiag.ctreProtocol == Bridge::CtreProtocol::Phoenix6 ? "CTRE Phoenix 6 (v6)"
-                        : wsDiag.ctreProtocol == Bridge::CtreProtocol::LegacySimDevice ? "Legacy SimDevice"
+                        wsDiag.ctreProtocol == FRCBananaSim::Bridge::CtreProtocol::Phoenix6 ? "CTRE Phoenix 6 (v6)"
+                        : wsDiag.ctreProtocol == FRCBananaSim::Bridge::CtreProtocol::LegacySimDevice ? "Legacy SimDevice"
                         : "Auto-Detecting";
 
                     ImGui::Text("Protocol: %s | Discovered Devices: %zu",
