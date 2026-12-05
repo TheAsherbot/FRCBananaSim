@@ -213,7 +213,7 @@ namespace FRCBananaSim::Tests
 
             BridgeConfig cfg;
             cfg.port = 13347;
-            cfg.publishRateHz = 50.0;
+            TEST_EXPECT_NEAR(ctx, cfg.publishRateHz, 200.0, 1e-9);
             HALSimWebSocketServer server(cfg);
             server.SetDispatcher(disp);
             TEST_EXPECT_TRUE(ctx, server.Start());
