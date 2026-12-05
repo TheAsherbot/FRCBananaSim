@@ -1103,7 +1103,12 @@ int main(int argc, char* argv[])
             while (simAccumulator >= dt && steps < 4)
             {
                 simAccumulator -= dt;
-                executeSimulationStep(dt);
+                // Shared-memory feedback is only as fresh as the plant step.
+                // Substep the plant to 1 kHz when the extension is connected;
+                // rendering and the outer engine loop stay at 200 Hz.
+                const int substeps = sharedBridge.IsClientConnected() ? 5 : 1;
+                for (int substep = 0; substep < substeps; ++substep)
+                    executeSimulationStep(dt / substeps);
                 ++steps;
             }
         }
