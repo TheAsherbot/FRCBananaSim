@@ -10,6 +10,7 @@
 #include "Robot/Schema/RobotSidecar.h"
 #include "Robot/DeviceSlotMap.h"
 #include "Bridge/DeviceFrame.h"
+#include "Bridge/SharedMemoryProtocol.h"
 
 #include <string>
 #include <string_view>
@@ -215,6 +216,11 @@ namespace FRCBananaSim::Bridge
          * @param dt Sub-step duration in seconds (typically 0.00125 s).
          */
         void StepClosedLoopControllers(Control::SimInputs& inputs, const Control::SimOutputs& outputs, double dt);
+
+        /** Shared-memory transport: same device-frame transform as the
+            WebSocket path, without JSON serialization. */
+        bool ApplySharedCommands(const Shared::CommandFrame& frame, Control::SimInputs& inputs);
+        void BuildSharedFeedback(const Control::SimOutputs& outputs, Shared::FeedbackFrame& frame) const;
 
         /**
          * @brief Direct access to an on-controller PID instance for a motor slot.

@@ -1,0 +1,89 @@
+#include "Bridge/SharedMemoryBridge.h"
+#include "Bridge/SimDeviceDispatcher.h"
+#include <chrono>
+#include <cstring>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+namespace FRCBananaSim::Bridge {
+namespace {
+uint64_t NowNs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+std::string PosixName(const std::string& name) {
+    std::string out = "/";
+    for (char c : name) out += (c == '\\' || c == '/') ? '_' : c;
+    return out;
+}
+}
+SharedMemoryBridge::SharedMemoryBridge(std::string name) : name_(std::move(name)) {}
+SharedMemoryBridge::~SharedMemoryBridge() { Stop(); }
+bool SharedMemoryBridge::Start() {
+    if (state_) return true;
+#if defined(_WIN32)
+    mapping_ = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+        static_cast<DWORD>(sizeof(Shared::State)), name_.c_str());
+    if (!mapping_) return false;
+    creator_ = GetLastError() != ERROR_ALREADY_EXISTS;
+    state_ = static_cast<Shared::State*>(MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared::State)));
+    if (!state_) { Stop(); return false; }
+#else
+    std::string posixName = PosixName(name_);
+    fd_ = shm_open(posixName.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    creator_ = fd_ >= 0;
+    if (fd_ < 0) fd_ = shm_open(posixName.c_str(), O_RDWR, 0600);
+    if (fd_ < 0) return false;
+    if (creator_ && ftruncate(fd_, sizeof(Shared::State)) != 0) { Stop(); return false; }
+    void* mem = mmap(nullptr, sizeof(Shared::State), PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+    if (mem == MAP_FAILED) { Stop(); return false; }
+    state_ = static_cast<Shared::State*>(mem);
+#endif
+    if (creator_ || state_->magic != Shared::kMagic || state_->version != Shared::kVersion ||
+        state_->size != sizeof(Shared::State)) {
+        new (state_) Shared::State();
+    }
+    state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
+    return true;
+}
+void SharedMemoryBridge::Stop() {
+#if defined(_WIN32)
+    if (state_) UnmapViewOfFile(state_);
+    if (mapping_) CloseHandle(mapping_);
+    mapping_ = nullptr;
+#else
+    if (state_) munmap(state_, sizeof(Shared::State));
+    if (fd_ >= 0) close(fd_);
+    if (creator_) shm_unlink(PosixName(name_).c_str());
+    fd_ = -1;
+#endif
+    state_ = nullptr;
+    creator_ = false;
+}
+bool SharedMemoryBridge::IsClientConnected() const {
+    if (!state_) return false;
+    uint64_t heartbeat = state_->clientHeartbeatNs.load(std::memory_order_acquire);
+    return heartbeat != 0 && NowNs() - heartbeat < 250'000'000ULL;
+}
+bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
+    if (!state_ || !dispatcher_) return false;
+    state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
+    Shared::CommandFrame frame;
+    if (!Shared::Read(state_->commandSequence, state_->commands, frame, seenCommandSequence_))
+        return IsClientConnected();
+    dsFlags_ = frame.dsFlags;
+    return dispatcher_->ApplySharedCommands(frame, inputs);
+}
+void SharedMemoryBridge::SendOutputs(const Control::SimOutputs& outputs) {
+    if (!state_ || !dispatcher_) return;
+    state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
+    Shared::FeedbackFrame frame;
+    dispatcher_->BuildSharedFeedback(outputs, frame);
+    Shared::Publish(state_->feedbackSequence, state_->feedback, frame);
+}
+}

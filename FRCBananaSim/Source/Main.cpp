@@ -42,6 +42,7 @@
 #include "Telemetry/TelemeteryViewer/TelemetryOverlay.h"
 #include "Telemetry/TelemeteryViewer/ProfilerWindow.h"
 #include "Bridge/HALSimWebSocketServer.h"
+#include "Bridge/SharedMemoryBridge.h"
 #include "Control/SimControlBoundary.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
@@ -713,11 +714,17 @@ int main(int argc, char* argv[])
 
     // 8. Start WPILib HALSim WebSocket Server (:3300/wpilibws) bound to sidecar dispatcher
     FRCBananaSim::Bridge::HALSimWebSocketServer wsServer;
+    FRCBananaSim::Bridge::SharedMemoryBridge sharedBridge;
     if (robot.dispatcher)
     {
         wsServer.SetDispatcher(robot.dispatcher);
+        sharedBridge.SetDispatcher(robot.dispatcher);
     }
     wsServer.Start();
+    if (sharedBridge.Start())
+    {
+        std::cout << "[Simulator] Shared-memory bridge ready (halsim_bananasim extension).\n";
+    }
 
     // 9. Camera Configuration
     auto& camera = renderer.GetCamera();
@@ -842,6 +849,7 @@ int main(int argc, char* argv[])
             if (robot.dispatcher)
             {
                 wsServer.SetDispatcher(robot.dispatcher);
+                sharedBridge.SetDispatcher(robot.dispatcher);
             }
             lastChassisPos = robotSpawnPos;
             if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
@@ -863,10 +871,17 @@ int main(int argc, char* argv[])
         SIM_PROFILE_SCOPE("SimulationStep");
 
         // 1. Poll HALSim Inputs (100% HALSim control; pass through commands whenever client is connected)
-        const bool wsConnected = wsServer.IsClientConnected();
-        wasWsConnected = wsConnected;
+        const bool sharedConnected = sharedBridge.IsClientConnected();
+        const bool wsConnected = !sharedConnected && wsServer.IsClientConnected();
+        wasWsConnected = sharedConnected || wsConnected;
 
-        if (wsConnected)
+        if (sharedConnected)
+        {
+            sharedBridge.UpdateInputs(robotInputs);
+            robotInputs.robotEnabled = sharedBridge.DriverStationEnabled();
+            robotInputs.isAutonomous = sharedBridge.Autonomous();
+        }
+        else if (wsConnected)
         {
             wsServer.UpdateInputs(robotInputs);
             if (wsServer.HasReceivedDriverStationState())
@@ -993,9 +1008,9 @@ int main(int argc, char* argv[])
             sample.timestamp = diagnosticLogTimeS;
             sample.batteryVoltage = robotOutputs.batteryTerminalVoltage;
             sample.totalBusCurrent = robotOutputs.totalBusCurrent;
-            sample.dsEnabled = wsConnected && wsServer.IsDriverStationEnabled();
-            sample.dsAutonomous = wsConnected && wsServer.IsAutonomous();
-            sample.dsTest = wsConnected && wsServer.IsTestMode();
+            sample.dsEnabled = sharedConnected ? sharedBridge.DriverStationEnabled() : (wsConnected && wsServer.IsDriverStationEnabled());
+            sample.dsAutonomous = sharedConnected ? sharedBridge.Autonomous() : (wsConnected && wsServer.IsAutonomous());
+            sample.dsTest = sharedConnected ? sharedBridge.TestMode() : (wsConnected && wsServer.IsTestMode());
             sample.ballCount = static_cast<int>(ballTrackers.size());
             sample.gyroYawDeg = glm::degrees(robotOutputs.gyroYaw);
             sample.gyroPitchDeg = glm::degrees(robotOutputs.gyroPitch);
@@ -1056,7 +1071,11 @@ int main(int argc, char* argv[])
             diagnosticLogTimeS += dt;
         }
 
-        if (wsConnected)
+        if (sharedConnected)
+        {
+            sharedBridge.SendOutputs(robotOutputs);
+        }
+        else if (wsConnected)
         {
             wsServer.SendOutputs(robotOutputs);
         }

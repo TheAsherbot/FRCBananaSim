@@ -772,6 +772,105 @@ namespace FRCBananaSim::Bridge
         return frames;
     }
 
+
+    bool SimDeviceDispatcher::ApplySharedCommands(const Shared::CommandFrame& frame,
+        Control::SimInputs& inputs)
+    {
+        bool applied = false;
+        const uint32_t count = std::min(frame.count, Shared::kMaxDevices);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const auto& entry = frame.entries[i];
+            if (!(entry.flags & 1U)) continue;
+            DeviceType type = entry.kind == Shared::DeviceKind::SparkMax
+                ? DeviceType::SparkMax : DeviceType::TalonFX;
+            if (entry.kind != Shared::DeviceKind::TalonFX &&
+                entry.kind != Shared::DeviceKind::SparkMax) continue;
+            const MotorBinding* binding = FindMotor(motorsByKey, type, entry.id);
+            if (!binding) continue;
+            std::string deviceKey;
+            for (const auto& [key, candidate] : motorsByKey)
+                if (&candidate == binding) deviceKey = key;
+            if (entry.flags & 2U)
+                inputs.motorCommands[binding->motorSlot].neutralMode =
+                    (entry.flags & 4U) ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
+            double deviceVoltage = type == DeviceType::SparkMax
+                ? entry.dutyCycle * 12.0 : entry.motorVoltage;
+            if (!std::isfinite(deviceVoltage)) continue;
+            double demand = std::clamp(binding->frame.CommandToPhysical(deviceVoltage), -12.0, 12.0);
+            ApplySlotContribution(deviceKey, *binding, Control::MotorControlMode::Voltage, demand, inputs);
+            applied = true;
+        }
+        return applied;
+    }
+
+    void SimDeviceDispatcher::BuildSharedFeedback(const Control::SimOutputs& outputs,
+        Shared::FeedbackFrame& frame) const
+    {
+        frame = Shared::FeedbackFrame{};
+        frame.batteryVoltage = outputs.batteryTerminalVoltage;
+        constexpr double radToDeg = 180.0 / std::numbers::pi;
+        auto push = [&](const Shared::FeedbackEntry& entry) {
+            if (frame.count < Shared::kMaxDevices) frame.entries[frame.count++] = entry;
+        };
+        std::vector<const MotorBinding*> motors;
+        for (const auto& [key, binding] : motorsByKey) motors.push_back(&binding);
+        std::sort(motors.begin(), motors.end(),
+            [](const MotorBinding* a, const MotorBinding* b) { return a->canId < b->canId; });
+        for (const MotorBinding* binding : motors)
+        {
+            if (binding->motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
+            const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
+            Shared::FeedbackEntry entry;
+            entry.kind = binding->type == DeviceType::SparkMax
+                ? Shared::DeviceKind::SparkMax : Shared::DeviceKind::TalonFX;
+            entry.id = binding->canId;
+            entry.flags = 1U | (fb.forwardLimit ? 2U : 0U) | (fb.reverseLimit ? 4U : 0U);
+            entry.supplyVoltage = outputs.batteryTerminalVoltage;
+            entry.rawPositionRot = fb.rotorPositionRot;
+            entry.velocityRps = fb.rotorVelocityRps;
+            entry.currentA = fb.torqueCurrentA;
+            push(entry);
+        }
+        for (const auto& [key, binding] : cancodersByKey)
+        {
+            if (binding.cancoderSlot >= Control::MAX_CANCODER_SLOTS) continue;
+            Shared::FeedbackEntry entry;
+            entry.kind = Shared::DeviceKind::CANcoder;
+            entry.id = binding.canId;
+            entry.flags = 1U;
+            entry.supplyVoltage = outputs.batteryTerminalVoltage;
+            entry.rawPositionRot = binding.frame.PositionRot(outputs.cancoderPositionsRot[binding.cancoderSlot]);
+            entry.velocityRps = binding.frame.VelocityRps(outputs.cancoderVelocitiesRps[binding.cancoderSlot]);
+            push(entry);
+        }
+        for (const auto& binding : imuBindings)
+        {
+            Shared::FeedbackEntry entry;
+            entry.kind = binding.type == DeviceType::NavX ? Shared::DeviceKind::NavX : Shared::DeviceKind::Pigeon2;
+            entry.id = binding.canId;
+            entry.flags = 1U;
+            entry.supplyVoltage = outputs.batteryTerminalVoltage;
+            entry.yawDeg = outputs.gyroYaw * radToDeg;
+            entry.pitchDeg = outputs.gyroPitch * radToDeg;
+            entry.rollDeg = outputs.gyroRoll * radToDeg;
+            entry.yawRateDegS = outputs.gyroYawRate * radToDeg;
+            entry.accelXG = outputs.accelSpecificForceMetersPerSec2.x / 9.80665;
+            entry.accelYG = outputs.accelSpecificForceMetersPerSec2.y / 9.80665;
+            entry.accelZG = (outputs.accelSpecificForceMetersPerSec2.z - 9.80665) / 9.80665;
+            push(entry);
+        }
+        for (uint32_t channel = 0; channel < Control::MAX_DUTY_CYCLE_ENCODERS; ++channel)
+        {
+            Shared::FeedbackEntry entry;
+            entry.kind = Shared::DeviceKind::DutyCycleEncoder;
+            entry.id = channel;
+            entry.flags = 1U;
+            entry.rawPositionRot = outputs.dutyCyclePositionsRot[channel];
+            push(entry);
+        }
+    }
+
     void SimDeviceDispatcher::StepClosedLoopControllers(Control::SimInputs& inputs,
         const Control::SimOutputs& outputs, double dt)
     {

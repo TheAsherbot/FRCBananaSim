@@ -72,6 +72,7 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
+    FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
     FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
     FRCBananaSim/Source/Core/Engine.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
@@ -181,6 +182,13 @@ target_link_libraries(Playground PRIVATE
     ws2_32
 )
 
+# Target: HALSim extension shim loaded into robot-code process.
+# Resolves WPILib HAL symbols at runtime; no WPILib link dependency.
+add_library(halsim_bananasim SHARED
+    FRCBananaSim/Source/Extension/BananaSimHALSimExtension.cpp
+)
+set_target_properties(halsim_bananasim PROPERTIES OUTPUT_NAME "halsim_bananasim")
+
 # Target 2: Sidecar Configurator GUI Executable
 set(CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Core/Units/Units.cpp
@@ -265,6 +273,7 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
+    FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
     FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
@@ -300,6 +309,7 @@ set(TEST_SOURCES
     Tests/Robot/SensorSuiteTest.cpp
     Tests/Robot/DeviceSlotMapTest.cpp
     Tests/Bridge/SimDeviceLockstepTest.cpp
+    Tests/Bridge/SharedMemoryBridgeTest.cpp
     Tests/Robot/RobotAssemblerTest.cpp
     Tests/Integration/FullRobotEnduranceTest.cpp
     Tests/Robot/ServoMechanismTest.cpp
@@ -359,6 +369,7 @@ add_test(NAME ArmFourBarFlywheelTest COMMAND FRCBananaSim_Tests --arm-fourbar-fl
 add_test(NAME DifferentialMechanismTest COMMAND FRCBananaSim_Tests --differential-mechanism)
 add_test(NAME SensorSuiteTest COMMAND FRCBananaSim_Tests --sensors)
 add_test(NAME SimDeviceLockstepTest COMMAND FRCBananaSim_Tests --simdevice-lockstep)
+add_test(NAME SharedMemoryBridgeTest COMMAND FRCBananaSim_Tests --shared-memory)
 add_test(NAME RobotAssemblerTest COMMAND FRCBananaSim_Tests --robot-assembler)
 add_test(NAME FullRobotEnduranceTest COMMAND FRCBananaSim_Tests --full-robot-endurance)
 add_test(NAME ServoMechanismTest COMMAND FRCBananaSim_Tests --servo-mechanism)

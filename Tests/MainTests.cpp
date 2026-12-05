@@ -20,6 +20,7 @@
 #include "Robot/SensorSuiteTest.h"
 #include "Robot/DeviceSlotMapTest.h"
 #include "Bridge/SimDeviceLockstepTest.h"
+#include "Bridge/SharedMemoryBridgeTest.h"
 #include "Robot/RobotAssemblerTest.h"
 #include "Integration/FullRobotEnduranceTest.h"
 #include "Robot/DifferentialMechanismTest.h"
@@ -61,6 +62,7 @@ using FRCBananaSim::Tests::RunArmFourBarFlywheelTest;
 using FRCBananaSim::Tests::RunSensorSuiteTest;
 using FRCBananaSim::Tests::RunDeviceSlotMapTest;
 using FRCBananaSim::Tests::RunSimDeviceLockstepTest;
+using FRCBananaSim::Tests::RunSharedMemoryBridgeTest;
 using FRCBananaSim::Tests::RunRobotAssemblerTest;
 using FRCBananaSim::Tests::RunFullRobotEnduranceTest;
 using FRCBananaSim::Tests::RunDifferentialMechanismTest;
@@ -167,6 +169,11 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunDeviceSlotMapTest(ctx);
+        }
+        else if (arg == "--shared-memory")
+        {
+            runAll = false;
+            RunSharedMemoryBridgeTest(ctx);
         }
         else if (arg == "--simdevice-lockstep")
         {
@@ -294,6 +301,7 @@ int main(int argc, char* argv[])
         RunSensorSuiteTest(ctx);
         RunDeviceSlotMapTest(ctx);
         RunSimDeviceLockstepTest(ctx);
+        RunSharedMemoryBridgeTest(ctx);
         RunRobotAssemblerTest(ctx);
         RunFullRobotEnduranceTest(ctx);
         RunDifferentialMechanismTest(ctx);
