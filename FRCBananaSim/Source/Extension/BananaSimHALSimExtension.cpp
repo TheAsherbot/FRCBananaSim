@@ -260,11 +260,14 @@ bool OpenSharedMemory() {
 template <typename T> bool Resolve(T& out, const char* name) {
 #if defined(_WIN32)
     HMODULE hal = GetModuleHandleA("wpiHal.dll");
+    if (!hal) hal = GetModuleHandleA("wpiHald.dll");
     if (!hal) hal = LoadLibraryA("wpiHal.dll");
+    if (!hal) hal = LoadLibraryA("wpiHald.dll");
     if (!hal) return false;
     out = reinterpret_cast<T>(GetProcAddress(hal, name));
 #else
     void* hal = dlopen("libwpiHal.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!hal) hal = dlopen("libwpiHald.so", RTLD_NOW | RTLD_GLOBAL);
     if (!hal) hal = dlopen(nullptr, RTLD_NOW);
     if (!hal) return false;
     out = reinterpret_cast<T>(dlsym(hal, name));
