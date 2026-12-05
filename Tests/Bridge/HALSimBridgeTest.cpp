@@ -190,7 +190,7 @@ namespace FRCBananaSim::Tests
             server.SetDispatcher(disp);
 
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(
-                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<percentOutput\":0.5}}"));
+                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<dutyCycle\":0.5,\"<motorVoltage\":6.0,\"<torqueCurrent\":12.0,\"<supplyCurrent\":3.0}}"));
 
             // Metadata-only PWM 7 (<zero_latch) and PWM 7 (<speed: 0) must not overwrite CAN slot 7
             server.DispatchIncomingJson("{\"type\":\"PWM\",\"device\":\"7\",\"data\":{\"<zero_latch\":false}}");
@@ -304,9 +304,10 @@ namespace FRCBananaSim::Tests
                     "{\"type\":\"Joystick\",\"device\":\"0\",\"data\":{\">axes\":[0.25,-0.5],\">buttons\":[true],\">povs\":[-1]}}");
                 burst.insert(burst.end(), fJoy.begin(), fJoy.end());
 
-                // TorqueCurrentFOC motor (CAN 4) with 0.0 percentOutput + -40.2 torqueCurrent
+                // Phoenix zero snapshot (CAN 4): all derived outputs at
+                // 0.0 must remain Voltage 0, never inferred TorqueCurrent.
                 auto fM4 = BuildMaskedClientFrame(0x81,
-                    "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<percentOutput\":0.0,\"<torqueCurrent\":-40.2,\"<supplyCurrent\":3.34}}");
+                    "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<dutyCycle\":0.0,\"<motorVoltage\":0.0,\"<torqueCurrent\":0.0,\"<supplyCurrent\":0.0}}");
                 burst.insert(burst.end(), fM4.begin(), fM4.end());
 
                 auto fM7 = BuildMaskedClientFrame(0x81,
@@ -314,7 +315,7 @@ namespace FRCBananaSim::Tests
                 burst.insert(burst.end(), fM7.begin(), fM7.end());
 
                 // 2-part RFC 6455 fragmented Text frame for CAN 1 with interleaved Ping!
-                std::string fragFull = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\"<percentOutput\":0.75}}";
+                std::string fragFull = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\"<dutyCycle\":0.75,\"<motorVoltage\":9.0,\"<torqueCurrent\":18.0,\"<supplyCurrent\":4.5}}";
                 std::string frag1 = fragFull.substr(0, 32);
                 std::string frag2 = fragFull.substr(32);
                 auto fFrag1 = BuildMaskedClientFrame(0x01, frag1); // FIN=0, opcode=Text
@@ -399,8 +400,8 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, server.UpdateInputs(liveInputs));
             TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[4].demand, 9.0, 1e-3);  // Fragmented CAN 1 -> slot 4
             TEST_EXPECT_EQ(ctx, static_cast<int>(liveInputs.motorCommands[2].mode),
-                static_cast<int>(Control::MotorControlMode::TorqueCurrent));
-            TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[2].demand, -40.2, 1e-3); // CAN 4 -> slot 2
+                static_cast<int>(Control::MotorControlMode::Voltage));
+            TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[2].demand, 0.0, 1e-3); // CAN 4 -> slot 2
             TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[7].demand, 5.5, 1e-3);   // CAN 7 -> slot 7
 
             auto diag = server.GetDiagnosticsSnapshot();

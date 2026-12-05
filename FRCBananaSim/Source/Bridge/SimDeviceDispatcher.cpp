@@ -64,7 +64,6 @@ namespace FRCBananaSim::Bridge
     bool SimDeviceDispatcher::ConfigureFromSlotMap(const Robot::DeviceSlotMap& map)
     {
         motorsByKey.clear();
-        motorHasVoltageCommand.clear();
         motorContributionsByKey.clear();
         cancodersByKey.clear();
         imuBindings.clear();
@@ -83,7 +82,6 @@ namespace FRCBananaSim::Bridge
             binding.supplyCurrentLimitA = a.supplyCurrentLimitA;
             const std::string key = DeviceKey(a.canBus, binding.type, a.canId);
             motorsByKey[key] = binding;
-            motorHasVoltageCommand[key] = false;
         }
         for (const auto& a : map.Cancoders())
         {
@@ -137,7 +135,6 @@ namespace FRCBananaSim::Bridge
         binding.type = VendorType(type);
         const std::string key = DeviceKey(bus, binding.type, canId);
         motorsByKey[key] = binding;
-        motorHasVoltageCommand[key] = false;
     }
 
     void SimDeviceDispatcher::RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId,
@@ -159,13 +156,10 @@ namespace FRCBananaSim::Bridge
         }
         const std::string key = DeviceKey(binding.canBus, binding.type, followerCanId);
         motorsByKey[key] = binding;
-        motorHasVoltageCommand[key] = false;
     }
 
     void SimDeviceDispatcher::ResetSessionState()
     {
-        for (auto& [key, latched] : motorHasVoltageCommand)
-            latched = false;
         motorContributionsByKey.clear();
     }
 
@@ -463,84 +457,39 @@ namespace FRCBananaSim::Bridge
             }
         }
 
-        // CTRE TalonFX / Phoenix 6 CANMotor input extraction
+        // CTRE TalonFX / Phoenix 6 CANMotor input extraction.
+        // Phoenix publishes dutyCycle/percentOutput, motorVoltage,
+        // torqueCurrent, and supplyCurrent together as derived outputs;
+        // none of them identifies the robot-code control request. The
+        // simulation contract is motorVoltage (the applied terminal
+        // voltage), including for TorqueCurrentFOC requests. A partial
+        // frame without motorVoltage therefore carries no new command and
+        // must retain the previous contribution.
         if (type == DeviceType::TalonFX)
         {
             bool hasVoltage = false;
             double voltageVal = 0.0;
-            bool hasDuty = false;
-            double dutyVal = 0.0;
-            bool hasTorqueCurrent = false;
-            double torqueCurrentVal = 0.0;
 
             for (const auto& [rawKey, numVal] : fields.numbers)
             {
                 if (!std::isfinite(numVal)) continue;
-                std::string nk = NormalizeSimKey(rawKey);
-
-                // Explicit priority, first present wins per class. Only keys
-                // with observed Phoenix evidence are commands; generic
-                // telemetry names (output/speed/statorCurrent...) are not.
-                if (nk == "motorvoltage" && !hasVoltage)
+                if (NormalizeSimKey(rawKey) == "motorvoltage" && !hasVoltage)
                 {
                     hasVoltage = true;
                     voltageVal = numVal;
                 }
-                else if ((nk == "percentoutput" || nk == "dutycycle" ||
-                          nk == "motoroutputlead") && !hasDuty)
-                {
-                    hasDuty = true;
-                    dutyVal = numVal;
-                }
-                else if (nk == "torquecurrent" && !hasTorqueCurrent)
-                {
-                    hasTorqueCurrent = true;
-                    torqueCurrentVal = numVal;
-                }
             }
 
-            const bool hasVoltOrDuty = hasVoltage || hasDuty;
-            const double voltOrDutyDemand = hasVoltage ? voltageVal : (dutyVal * 12.0);
-            const bool latchedVoltage = motorHasVoltageCommand[deviceKey];
-
-            double demand = 0.0;
-            Control::MotorControlMode mode = Control::MotorControlMode::Voltage;
-            bool hasCommand = false;
-
-            if (hasVoltOrDuty && std::abs(voltOrDutyDemand) > 1e-4)
+            if (hasVoltage)
             {
-                demand = voltOrDutyDemand;
-                mode = Control::MotorControlMode::Voltage;
-                hasCommand = true;
-                motorHasVoltageCommand[deviceKey] = true;
+                const double signedDemand = std::clamp(
+                    binding.frame.CommandToPhysical(voltageVal), -12.0, 12.0);
+                ApplySlotContribution(deviceKey, binding,
+                    Control::MotorControlMode::Voltage, signedDemand, inputs);
             }
-            else if (hasTorqueCurrent && std::abs(torqueCurrentVal) > 1e-4 && !latchedVoltage)
-            {
-                demand = torqueCurrentVal;
-                mode = Control::MotorControlMode::TorqueCurrent;
-                hasCommand = true;
-            }
-            else if (hasVoltOrDuty && (latchedVoltage || !hasTorqueCurrent))
-            {
-                demand = voltOrDutyDemand;
-                mode = Control::MotorControlMode::Voltage;
-                hasCommand = true;
-            }
-            else if (hasTorqueCurrent && !latchedVoltage)
-            {
-                demand = torqueCurrentVal;
-                mode = Control::MotorControlMode::TorqueCurrent;
-                hasCommand = true;
-            }
-
-            if (hasCommand)
-            {
-                double signedDemand = binding.frame.CommandToPhysical(demand);
-                if (mode == Control::MotorControlMode::Voltage)
-                    signedDemand = std::clamp(signedDemand, -12.0, 12.0);
-                ApplySlotContribution(deviceKey, binding, mode, signedDemand, inputs);
-                return true;
-            }
+            // A recognized Talon frame containing only derived outputs is
+            // still handled; it simply does not replace the command.
+            return true;
         }
         // REV SPARK MAX / SPARK Flex input extraction
         else if (type == DeviceType::SparkMax)

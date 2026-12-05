@@ -371,7 +371,7 @@ namespace FRCBananaSim::Tests
             auto dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
             dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false);  // FL Steer
             dispatcher->RegisterMotor(1, 4, "talonfx", "canivore", false);  // FL Drive (odd CAN ID)
-            dispatcher->RegisterMotor(4, 2, "talonfx", "canivore", false);  // BL Steer (TorqueCurrentFOC)
+            dispatcher->RegisterMotor(4, 2, "talonfx", "canivore", false);  // BL Steer
             dispatcher->RegisterMotor(15, 8, "talonfx", "canivore", true);  // Flywheel (inverted)
             dispatcher->RegisterCANcoder(22, 0, "canivore");                // FL CANcoder
             dispatcher->RegisterIMU(24, "pigeon2", "canivore");
@@ -379,8 +379,9 @@ namespace FRCBananaSim::Tests
             Bridge::HALSimWebSocketServer server;
             server.SetDispatcher(dispatcher);
 
-            // 1. Leading-space Phoenix 6 CANMotor frame for CAN 0 must route to Steer slot 0 (not Drive slot 4)
-            //    Test '<', '>', and '<torqueCurrent' (both telemetry safety and TorqueCurrentFOC-only).
+            // 1. Leading-space Phoenix 6 CANMotor frame for CAN 0 must route to Steer slot 0 (not Drive slot 4).
+            //    Phoenix publishes every derived output together; only
+            //    motorVoltage is the applied-voltage command.
             std::string steerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[0]\",\"data\":{\"<motorVoltage\":7.25}}";
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(steerIn));
 
@@ -388,11 +389,18 @@ namespace FRCBananaSim::Tests
             std::string steerTelemIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[0]\",\"data\":{\"<torqueCurrent\":15.0}}";
             server.DispatchIncomingJson(steerTelemIn);
 
-            std::string driveIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\"<dutyCycle\":0.8333333}}";
+            std::string driveIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\"<dutyCycle\":0.8333333,\"<motorVoltage\":10.0,\"<torqueCurrent\":20.0,\"<supplyCurrent\":5.0}}";
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(driveIn));
 
-            // TorqueCurrentFOC-only motor (CAN 4) receiving 0.0 percentOutput alongside -40.2 torqueCurrent in same frame
-            std::string blSteerTorqueIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<percentOutput\":0.0,\"<torqueCurrent\":-40.2}}";
+            // Initial Phoenix snapshot: every derived output exists at
+            // 0.0. That is Voltage 0, not an inferred TorqueCurrent mode.
+            std::string blSteerZeroIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<dutyCycle\":0.0,\"<motorVoltage\":0.0,\"<torqueCurrent\":0.0,\"<supplyCurrent\":0.0}}";
+            TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(blSteerZeroIn));
+
+            // A later partial frame with only derived current/duty values
+            // carries no new applied-voltage command and must not replace
+            // the retained Voltage 0 contribution.
+            std::string blSteerTorqueIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<percentOutput\":0.0,\"<torqueCurrent\":-40.2,\"<supplyCurrent\":3.34}}";
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(blSteerTorqueIn));
 
             // ParseDeviceString must also accept "CANMotor: Talon FX (v6)[15]" prefix form
@@ -412,8 +420,8 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[0].mode), static_cast<int>(Control::MotorControlMode::Voltage));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, 7.25, 1e-4);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, 10.0, 1e-3);
-            TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[2].mode), static_cast<int>(Control::MotorControlMode::TorqueCurrent));
-            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[2].demand, -40.2, 1e-3);
+            TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[2].mode), static_cast<int>(Control::MotorControlMode::Voltage));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[2].demand, 0.0, 1e-3);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, -8.0, 1e-4);
             TEST_EXPECT_NEAR(ctx, inputs.pwmCommands[9].position, 0.75, 1e-4);
 
@@ -568,7 +576,7 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, std::abs(ct->position.z) > 0.05f);
             }
 
-            // SD7 check: TorqueCurrentFOC commands on swerve steer & mechanism slots convert Amps -> Voltage cleanly
+            // SD7 check: internal TorqueCurrent plant commands convert Amps -> Voltage cleanly
             Control::SimInputs torqueInputs;
             torqueInputs.robotEnabled = true;
             for (int i = 0; i < 4; ++i)

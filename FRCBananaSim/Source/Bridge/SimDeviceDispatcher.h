@@ -236,7 +236,6 @@ namespace FRCBananaSim::Bridge
 
         // Keyed by "bus|type|canId" (DeviceSlotMap identity).
         std::unordered_map<std::string, MotorBinding> motorsByKey;
-        std::unordered_map<std::string, bool> motorHasVoltageCommand;
         std::unordered_map<std::string, MotorCommandContribution> motorContributionsByKey;
         std::unordered_map<std::string, CANcoderBinding> cancodersByKey;
         std::vector<IMUBinding> imuBindings;
