@@ -65,7 +65,7 @@ std::atomic<bool> g_running{false};
 std::thread g_thread;
 std::mutex g_mutex;
 CommandFrame g_commands{};
-std::unordered_map<std::string, SimValueHandle> g_values; // device|value -> handle
+std::unordered_map<std::string, SimValueHandle> g_values; // kind:id:subdevice|value -> handle
 uint64_t g_seenFeedback = 0;
 
 uint64_t NowNs() {
@@ -95,6 +95,10 @@ bool ParseDevice(const std::string& name, DeviceKind& kind, uint32_t& id) {
     try { id = static_cast<uint32_t>(std::stoul(name.substr(open + 1, close - open - 1))); }
     catch (...) { return false; }
     return true;
+}
+std::string ValueKey(DeviceKind kind, uint32_t id, bool rotorSensor, const std::string& value) {
+    return std::to_string(static_cast<int>(kind)) + ":" + std::to_string(id) +
+           (rotorSensor ? ":rotor|" : ":main|") + NormalizeValueName(value);
 }
 void PublishCommandsLocked() {
     if (!g_state) return;
@@ -138,9 +142,11 @@ void OnValueChanged(const char* name, void* param, SimValueHandle, int32_t, cons
 void OnValueCreated(const char* name, void* param, SimValueHandle handle, int32_t, const HalValue*) {
     if (!name || !param) return;
     auto* device = static_cast<std::string*>(param);
-    {
+    DeviceKind kind; uint32_t id;
+    if (ParseDevice(*device, kind, id)) {
+        bool rotor = device->find("/Rotor Sensor") != std::string::npos;
         std::lock_guard<std::mutex> lock(g_mutex);
-        g_values[*device + "|" + NormalizeValueName(name)] = handle;
+        g_values[ValueKey(kind, id, rotor, name)] = handle;
     }
     auto* ctx = new ValueContext{*device, name};
     if (g_hal.registerValueChanged) g_hal.registerValueChanged(handle, ctx, OnValueChanged, 1);
@@ -153,65 +159,51 @@ void OnDeviceCreated(const char* name, void*, SimDeviceHandle handle) {
     if (g_hal.registerValueCreated) g_hal.registerValueCreated(handle, device, OnValueCreated, 1);
     if (g_hal.enumerateValues) g_hal.enumerateValues(handle, device, OnValueCreated);
 }
-void SetDouble(const std::string& device, const char* value, double v) {
+void SetDouble(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value, double v) {
     SimValueHandle handle = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        auto it = g_values.find(device + "|" + NormalizeValueName(value));
+        auto it = g_values.find(ValueKey(kind, id, rotorSensor, value));
         if (it != g_values.end()) handle = it->second;
     }
     if (!handle || !g_hal.setValue) return;
     HalValue out{}; out.type = 0x02; out.data.v_double = v;
     g_hal.setValue(handle, &out);
 }
-std::string DeviceNameFor(const FeedbackEntry& e, bool rotorSensor = false) {
-    switch (e.kind) {
-        case DeviceKind::TalonFX:
-            return "Talon FX (v6)[" + std::to_string(e.id) + "]" + (rotorSensor ? "/Rotor Sensor" : "");
-        case DeviceKind::CANcoder: return "CANcoder (v6)[" + std::to_string(e.id) + "]";
-        case DeviceKind::Pigeon2: return "Pigeon 2 (v6)[" + std::to_string(e.id) + "]";
-        case DeviceKind::SparkMax: return "SPARK MAX [" + std::to_string(e.id) + "]";
-        case DeviceKind::NavX: return "navX-Sensor[0]";
-        case DeviceKind::DutyCycleEncoder: return "DutyCycleEncoder[" + std::to_string(e.id) + "]";
-        default: return "";
-    }
-}
 void ApplyFeedback(const FeedbackFrame& frame) {
     const uint32_t count = std::min(frame.count, kMaxDevices);
     for (uint32_t i = 0; i < count; ++i) {
         const auto& e = frame.entries[i];
         if (!(e.flags & 1U)) continue;
-        std::string device = DeviceNameFor(e);
         if (e.kind == DeviceKind::TalonFX) {
-            SetDouble(device, "supplyVoltage", e.supplyVoltage);
-            std::string rotor = DeviceNameFor(e, true);
-            SetDouble(rotor, "rawPositionInput", e.rawPositionRot);
-            SetDouble(rotor, "velocity", e.velocityRps);
+            SetDouble(e.kind, e.id, false, "supplyVoltage", e.supplyVoltage);
+            SetDouble(e.kind, e.id, true, "rawPositionInput", e.rawPositionRot);
+            SetDouble(e.kind, e.id, true, "velocity", e.velocityRps);
         } else if (e.kind == DeviceKind::CANcoder) {
-            SetDouble(device, "supplyVoltage", e.supplyVoltage);
-            SetDouble(device, "rawPositionInput", e.rawPositionRot);
-            SetDouble(device, "velocity", e.velocityRps);
+            SetDouble(e.kind, e.id, false, "supplyVoltage", e.supplyVoltage);
+            SetDouble(e.kind, e.id, false, "rawPositionInput", e.rawPositionRot);
+            SetDouble(e.kind, e.id, false, "velocity", e.velocityRps);
         } else if (e.kind == DeviceKind::Pigeon2) {
-            SetDouble(device, "supplyVoltage", e.supplyVoltage);
-            SetDouble(device, "rawYawInput", e.yawDeg);
-            SetDouble(device, "pitch", e.pitchDeg);
-            SetDouble(device, "roll", e.rollDeg);
-            SetDouble(device, "angularVelZ", e.yawRateDegS);
+            SetDouble(e.kind, e.id, false, "supplyVoltage", e.supplyVoltage);
+            SetDouble(e.kind, e.id, false, "rawYawInput", e.yawDeg);
+            SetDouble(e.kind, e.id, false, "pitch", e.pitchDeg);
+            SetDouble(e.kind, e.id, false, "roll", e.rollDeg);
+            SetDouble(e.kind, e.id, false, "angularVelZ", e.yawRateDegS);
         } else if (e.kind == DeviceKind::SparkMax) {
-            SetDouble(device, "Bus Voltage", e.supplyVoltage);
-            SetDouble(device, "Motor Current", e.currentA);
-            SetDouble(device, "Position", e.rawPositionRot);
-            SetDouble(device, "Velocity", e.velocityRps * 60.0);
+            SetDouble(e.kind, e.id, false, "Bus Voltage", e.supplyVoltage);
+            SetDouble(e.kind, e.id, false, "Motor Current", e.currentA);
+            SetDouble(e.kind, e.id, false, "Position", e.rawPositionRot);
+            SetDouble(e.kind, e.id, false, "Velocity", e.velocityRps * 60.0);
         } else if (e.kind == DeviceKind::NavX) {
-            SetDouble(device, "Yaw", -e.yawDeg);
-            SetDouble(device, "Pitch", e.pitchDeg);
-            SetDouble(device, "Roll", e.rollDeg);
-            SetDouble(device, "Rate", -e.yawRateDegS);
-            SetDouble(device, "LinearWorldAccelX", e.accelXG);
-            SetDouble(device, "LinearWorldAccelY", e.accelYG);
-            SetDouble(device, "LinearWorldAccelZ", e.accelZG);
+            SetDouble(e.kind, e.id, false, "Yaw", -e.yawDeg);
+            SetDouble(e.kind, e.id, false, "Pitch", e.pitchDeg);
+            SetDouble(e.kind, e.id, false, "Roll", e.rollDeg);
+            SetDouble(e.kind, e.id, false, "Rate", -e.yawRateDegS);
+            SetDouble(e.kind, e.id, false, "LinearWorldAccelX", e.accelXG);
+            SetDouble(e.kind, e.id, false, "LinearWorldAccelY", e.accelYG);
+            SetDouble(e.kind, e.id, false, "LinearWorldAccelZ", e.accelZG);
         } else if (e.kind == DeviceKind::DutyCycleEncoder) {
-            SetDouble(device, "Position", e.rawPositionRot);
+            SetDouble(e.kind, e.id, false, "Position", e.rawPositionRot);
         }
     }
 }
