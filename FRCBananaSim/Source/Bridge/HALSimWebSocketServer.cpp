@@ -1221,12 +1221,8 @@ namespace FRCBananaSim::Bridge
             std::string fragmentBuffer;
             int packetLogCount = 0;
 
-            std::unordered_map<std::string, std::string> lastSentByKey;
-            const SimDeviceDispatcher* lastDispatcherPtr = nullptr;
-
             auto nextPublish = std::chrono::steady_clock::now();
             std::vector<uint8_t> pendingSend; // coalesced per-iteration sends
-            auto lastFullRefresh = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 
             auto sendFrameChecked = [&](const std::vector<uint8_t>& frame, bool countStat) -> bool
             {
@@ -1242,20 +1238,15 @@ namespace FRCBananaSim::Bridge
                 return true;
             };
 
-            auto sendTextIfChanged = [&](const std::string& cacheKey, const std::string& jsonStr, bool forceRefresh) -> bool
+            auto sendText = [&](const std::string& jsonStr) -> bool
             {
-                auto it = lastSentByKey.find(cacheKey);
-                if (!forceRefresh && it != lastSentByKey.end() && it->second == jsonStr)
-                {
-                    return true;
-                }
+                // Publish every frame on every tick. Suppressing unchanged
+                // feedback can starve callback-driven Phoenix sim updates:
+                // an uncommanded steer module held at exact zero produces
+                // identical rotor/CANcoder frames, so change filtering left
+                // it without periodic feedback while moving modules updated.
                 std::vector<uint8_t> frame = EncodeTextFrame(jsonStr);
-                if (!sendFrameChecked(frame, true))
-                {
-                    return false;
-                }
-                lastSentByKey[cacheKey] = jsonStr;
-                return true;
+                return sendFrameChecked(frame, true);
             };
 
             while (isRunning && clientAlive)
@@ -1515,7 +1506,7 @@ namespace FRCBananaSim::Bridge
                         }
                     }
 
-                    // 4. Send Sensory Outputs (change-filtered + 2 Hz refresh, protocol-aware)
+                    // 4. Send Sensory Outputs every publish tick
                     const double pubInterval = (config.publishRateHz > 0.0) ? (1.0 / config.publishRateHz) : 0.02;
                     if (now >= nextPublish)
                     {
@@ -1525,13 +1516,6 @@ namespace FRCBananaSim::Bridge
                         if (nextPublish < now)
                             nextPublish = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                 std::chrono::duration<double>(pubInterval));
-                        const bool forceRefresh =
-                            std::chrono::duration<double>(now - lastFullRefresh).count() >= 0.5;
-                        if (forceRefresh)
-                        {
-                            lastFullRefresh = now;
-                        }
-
                         Control::SimOutputs out;
                         {
                             std::lock_guard<std::mutex> oLock(outputsMutex);
@@ -1544,19 +1528,13 @@ namespace FRCBananaSim::Bridge
                             disp = simDispatcher;
                         }
 
-                        if (disp.get() != lastDispatcherPtr)
-                        {
-                            lastSentByKey.clear();
-                            lastDispatcherPtr = disp.get();
-                        }
-
                         // A. Battery Voltage (prevents robot brownout cutoff)
                         nlohmann::json rioMsg = {
                             { "type", "RoboRIO" },
                             { "device", "" },
                             { "data", { { ">vin_voltage", out.batteryTerminalVoltage } } }
                         };
-                        if (!sendTextIfChanged("RoboRIO", rioMsg.dump(), forceRefresh))
+                        if (!sendText(rioMsg.dump()))
                         {
                             break;
                         }
@@ -1565,7 +1543,7 @@ namespace FRCBananaSim::Bridge
                         {
                             for (const auto& frame : disp->EncodeOutgoingFrames(out))
                             {
-                                if (!sendTextIfChanged(frame.cacheKey, frame.json, forceRefresh))
+                                if (!sendText(frame.json))
                                     break;
                             }
                             if (!clientAlive) break;
@@ -1584,8 +1562,7 @@ namespace FRCBananaSim::Bridge
                                     { ">Position", out.dutyCyclePositionsRot[channel] }
                                 } }
                             };
-                            if (!sendTextIfChanged("DutyCycle:" + std::to_string(channel),
-                                    dcMsg.dump(), forceRefresh))
+                            if (!sendText(dcMsg.dump()))
                             {
                                 break;
                             }
