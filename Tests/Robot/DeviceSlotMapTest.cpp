@@ -110,7 +110,12 @@ namespace FRCBananaSim::Tests
         TEST_EXPECT_TRUE(ctx, fb.reverseLimit);
         TEST_EXPECT_FALSE(ctx, fb.forwardLimit);
         Bridge::CancoderDeviceFrame ccFrame{true, -0.43603515625};
-        TEST_EXPECT_NEAR(ctx, ccFrame.PositionRot(0.0), 0.43603515625, 1e-12);
+        TEST_EXPECT_NEAR(ctx, ccFrame.PositionRot(0.0), 0.435791015625, 1e-12);
+        // Large magnet offsets get the one-tick Phoenix sim compensation; small offsets are exact.
+        Bridge::CancoderDeviceFrame ccTruncated{false, -0.43603500723838806};
+        TEST_EXPECT_NEAR(ctx, ccTruncated.PositionRot(0.0), 0.435791015625, 1e-12);
+        Bridge::CancoderDeviceFrame ccSmall{false, -0.054443359375};
+        TEST_EXPECT_NEAR(ctx, ccSmall.PositionRot(0.0), 0.054443359375, 1e-12);
 
         // Per-module inversion only; swerve-level inversion fields are ignored.
         nlohmann::json j;

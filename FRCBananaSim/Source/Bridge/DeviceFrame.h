@@ -56,7 +56,24 @@ namespace FRCBananaSim::Bridge
         }
         double PositionRot(double physicalRot) const
         {
-            return WrapPosition(Sign() * physicalRot - offsetRot);
+            // A CANcoder reports absolute position at 4096 ticks per turn.
+            // Quantizing here keeps a sub-tick offset representation error
+            // (e.g. a float32-truncated sidecar offset) from being rounded
+            // up to a full tick by the device, which would otherwise seed
+            // fused steer feedback one tick off on only some modules.
+            constexpr double ticksPerTurn = 4096.0;
+            double wrapped = WrapPosition(Sign() * physicalRot - offsetRot);
+            double rawTicks = std::round(wrapped * ticksPerTurn);
+            // Phoenix sim applies magnet offsets larger than a quarter turn
+            // with a one-tick bias (verified: offsets of -1786 and -1168
+            // ticks report absolute position one tick high, while -223 and
+            // -537 ticks are exact). Compensate the raw tick so the device
+            // absolute position lands on the physical tick; without this,
+            // fused steer seeds one tick off on those modules and the
+            // 50 Hz Phoenix sim loop limit-cycles around the target.
+            if (std::abs(offsetRot) > 0.25)
+                rawTicks += (offsetRot > 0.0 ? 1.0 : -1.0);
+            return WrapPosition(rawTicks / ticksPerTurn);
         }
         double VelocityRps(double physicalRps) const { return Sign() * physicalRps; }
     };
