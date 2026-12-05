@@ -9,12 +9,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -47,8 +47,6 @@ struct HalApi {
     int32_t (*registerValueChanged)(SimValueHandle, void*, ValueCallback, int32_t) = nullptr;
     void (*enumerateDevices)(const char*, void*, DeviceCallback) = nullptr;
     void (*enumerateValues)(SimDeviceHandle, void*, ValueCallback) = nullptr;
-    const char* (*deviceName)(SimDeviceHandle) = nullptr;
-    void (*getValue)(SimValueHandle, HalValue*) = nullptr;
     void (*setValue)(SimValueHandle, const HalValue*) = nullptr;
     int32_t (*dsEnabled)() = nullptr;
     int32_t (*dsAutonomous)() = nullptr;
@@ -72,33 +70,55 @@ uint64_t NowNs() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-std::string Lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c){ return std::tolower(c); });
-    return s;
-}
-std::string NormalizeValueName(std::string s) {
-    s = Lower(s);
-    s.erase(std::remove_if(s.begin(), s.end(), [](char c){ return c==' '||c=='_'||c=='>'||c=='<'; }), s.end());
-    return s;
-}
+// Exact canonical SimDevice names only, with their real category
+// prefixes ("CANMotor: Talon FX (v6)[0]",
+// "CANEncoder:Talon FX (v6)[0]/Rotor Sensor",
+// "CANEncoder:CANcoder (v6)[22]", "CANGyro:Pigeon 2 (v6)[24]",
+// "DutyCycle:DutyCycleEncoder[0]"); bare forms are the same names
+// without the category. No substring guessing.
 bool ParseDevice(const std::string& name, DeviceKind& kind, uint32_t& id) {
-    std::string lower = Lower(name);
-    if (lower.find("talon fx") != std::string::npos) kind = DeviceKind::TalonFX;
-    else if (lower.find("cancoder") != std::string::npos) kind = DeviceKind::CANcoder;
-    else if (lower.find("pigeon 2") != std::string::npos) kind = DeviceKind::Pigeon2;
-    else if (lower.find("spark max") != std::string::npos || lower.find("spark flex") != std::string::npos) kind = DeviceKind::SparkMax;
-    else if (lower.find("navx") != std::string::npos) { kind = DeviceKind::NavX; id = 0; return true; }
-    else if (lower.find("dutycycleencoder") != std::string::npos) kind = DeviceKind::DutyCycleEncoder;
+    std::string_view device(name);
+    std::string_view category;
+    for (std::string_view known : {"CANMotor:", "CANEncoder:", "CANGyro:", "SimDevice:", "DutyCycle:"}) {
+        if (device.starts_with(known)) {
+            category = known;
+            device.remove_prefix(known.size());
+            while (!device.empty() && device.front() == ' ') device.remove_prefix(1);
+            break;
+        }
+    }
+    size_t open = device.find('[');
+    if (open == std::string_view::npos) return false;
+    size_t close = device.find(']', open);
+    if (close == std::string_view::npos || close == open + 1) return false;
+    uint32_t parsedId = 0;
+    for (size_t i = open + 1; i < close; ++i) {
+        if (device[i] < '0' || device[i] > '9') return false;
+        parsedId = parsedId * 10 + static_cast<uint32_t>(device[i] - '0');
+        if (parsedId > 9999) return false;
+    }
+    std::string_view prefix = device.substr(0, open);
+    std::string_view suffix = device.substr(close + 1);
+    const bool rotorSensor = (suffix == "/Rotor Sensor");
+    if (prefix == "Talon FX (v6)" && (suffix.empty() || rotorSensor)) kind = DeviceKind::TalonFX;
+    else if (prefix == "CANcoder (v6)" && suffix.empty()) kind = DeviceKind::CANcoder;
+    else if (prefix == "Pigeon 2 (v6)" && suffix.empty()) kind = DeviceKind::Pigeon2;
+    else if ((prefix == "SPARK MAX " || prefix == "SPARK Flex ") && suffix.empty()) kind = DeviceKind::SparkMax;
+    else if (prefix == "navX-Sensor" && suffix.empty() && parsedId == 0) kind = DeviceKind::NavX;
+    else if (prefix == "DutyCycleEncoder" && suffix.empty()) kind = DeviceKind::DutyCycleEncoder;
     else return false;
-    size_t open = name.rfind('['), close = name.rfind(']');
-    if (open == std::string::npos || close <= open + 1) return false;
-    try { id = static_cast<uint32_t>(std::stoul(name.substr(open + 1, close - open - 1))); }
-    catch (...) { return false; }
+    if (category == "CANMotor:" && !(kind == DeviceKind::TalonFX && !rotorSensor)) return false;
+    if (category == "CANEncoder:" &&
+        !((kind == DeviceKind::TalonFX && rotorSensor) || kind == DeviceKind::CANcoder)) return false;
+    if (category == "CANGyro:" && kind != DeviceKind::Pigeon2) return false;
+    if (category == "SimDevice:" && kind != DeviceKind::SparkMax && kind != DeviceKind::NavX) return false;
+    if (category == "DutyCycle:" && kind != DeviceKind::DutyCycleEncoder) return false;
+    id = parsedId;
     return true;
 }
 std::string ValueKey(DeviceKind kind, uint32_t id, bool rotorSensor, const std::string& value) {
     return std::to_string(static_cast<int>(kind)) + ":" + std::to_string(id) +
-           (rotorSensor ? ":rotor|" : ":main|") + NormalizeValueName(value);
+           (rotorSensor ? ":rotor|" : ":main|") + value;
 }
 void PublishCommandsLocked() {
     if (!g_state) return;
@@ -128,13 +148,12 @@ void OnValueChanged(const char* name, void* param, SimValueHandle, int32_t, cons
     auto* ctx = static_cast<ValueContext*>(param);
     DeviceKind kind; uint32_t id;
     if (!ParseDevice(ctx->device, kind, id)) return;
-    std::string key = NormalizeValueName(name ? name : ctx->value);
+    std::string key = name ? name : ctx->value;
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (kind == DeviceKind::TalonFX && key == "motorvoltage") {
+    if (kind == DeviceKind::TalonFX && key == "motorVoltage") {
         CommandFor(kind, id).motorVoltage = value->data.v_double;
         PublishCommandsLocked();
-    } else if (kind == DeviceKind::SparkMax &&
-               (key == "appliedoutput" || key == "dutycycle" || key == "percentoutput")) {
+    } else if (kind == DeviceKind::SparkMax && key == "Applied Output") {
         CommandFor(kind, id).dutyCycle = value->data.v_double;
         PublishCommandsLocked();
     }
@@ -144,7 +163,7 @@ void OnValueCreated(const char* name, void* param, SimValueHandle handle, int32_
     auto* device = static_cast<std::string*>(param);
     DeviceKind kind; uint32_t id;
     if (ParseDevice(*device, kind, id)) {
-        bool rotor = device->find("/Rotor Sensor") != std::string::npos;
+        bool rotor = device->ends_with("/Rotor Sensor");
         std::lock_guard<std::mutex> lock(g_mutex);
         g_values[ValueKey(kind, id, rotor, name)] = handle;
     }

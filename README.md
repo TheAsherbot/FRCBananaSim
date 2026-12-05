@@ -4,11 +4,11 @@
 [![Physics](https://img.shields.io/badge/Physics-Jolt%20Physics-orange)](https://github.com/jrouwe/JoltPhysics)
 [![Graphics](https://img.shields.io/badge/Graphics-OpenGL%203.3%20Core-blue?logo=opengl)](https://www.opengl.org/)
 [![UI](https://img.shields.io/badge/GUI-Dear%20ImGui-7B68EE)](https://github.com/ocornut/imgui)
-[![WPILib](https://img.shields.io/badge/Bridge-WPILib%20HALSim%20WebSocket-red)](https://github.com/wpilibsuite/allwpilib)
+[![WPILib](https://img.shields.io/badge/Bridge-Shared--Memory%20HALSim%20Extension-red)](https://github.com/wpilibsuite/allwpilib)
 [![Tests](https://img.shields.io/badge/Tests-23%2F23%20Passing%20(100%25)-success)](Tests/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-brightgreen?logo=windows)](https://github.com/)
 
-A high-fidelity, high-performance 3D robotics simulation platform for **FIRST Robotics Competition (FRC)** robots. Built from scratch in modern C++20 on top of **Jolt Physics**, custom Entity-Component-System (ECS) architecture, and the official **WPILib HALSim WebSocket Protocol**.
+A high-fidelity, high-performance 3D robotics simulation platform for **FIRST Robotics Competition (FRC)** robots. Built from scratch in modern C++20 on top of **Jolt Physics**, custom Entity-Component-System (ECS) architecture, and a **shared-memory HALSim extension** for precision robot-code simulation (WPILib HALSim WebSocket remains as a fallback).
 
 Whether you want to test and tune autonomous robot code at blinding speeds (up to 100x+ headless) or interactively debug mechanisms in the 3D simulation test station, FRC Banana Simulator gives you instant, plug-and-play simulation.
 
@@ -19,7 +19,7 @@ Whether you want to test and tune autonomous robot code at blinding speeds (up t
 - **⚡ Deterministic 200 Hz Engine**: Fixed-timestep sub-millisecond physics ticks using Jolt Physics, featuring realistic chassis mass distribution, wheel contact patches, tire saturation slip vectors, and ground traction.
 - **🔄 High-Fidelity Swerve Dynamics**: 4-wheel independent steering and driving kinematics, wheel scrub modeling, chassis tilt/roll stabilization, and high-traction carpet physics.
 - **🏀 Realistic Game Piece Pipeline**: Compliant Hunt-Crossley contact modeling, aerodynamic drag and Magnus lift, surface traction forces, and optical beam-break sensor detection.
-- **🔌 WPILib Driver Station & HALSim Bridge**: Built-in WebSocket server (`:3300/wpilibws`) communicating directly with `./gradlew simulateNative`.
+- **🔌 WPILib Driver Station & HALSim Bridge**: Shared-memory HALSim extension (`halsim_bananasim.dll`, 1 kHz feedback) is the precision path for real robot code; the built-in WebSocket server (`:3300/wpilibws`) is the fallback.
 - **🛠️ Schema v1 CAD Ingestion**: Full pipeline from Autodesk Fusion 360 CAD exports into `manifest.json`, `sidecar.json`, and `materials.json`.
 - **🚀 100% Portable & Self-Contained**: Fallback robot schemas are embedded directly into the binary—download the standalone `.exe` and run immediately anywhere with zero installation!
 
@@ -67,18 +67,37 @@ Robot Comp 2 features a physically modeled 4-stage internal ball transfer system
 
 ## 🌐 WPILib HALSIM Integration
 
-FRCBananaSim includes a full **WPILib HALSim WebSocket Server** running on port `:3300/wpilibws`.
+The precision path is the **shared-memory HALSim extension**
+(`halsim_bananasim.dll`) running inside your robot-code process; the
+**WPILib HALSim WebSocket Server** on port `:3300/wpilibws` is only a
+fallback when the extension is not loaded. The steer loop stays in robot
+code — BananaSim is the plant only.
 
 ### Running with Real Robot Code
-1. Start the simulator in test-station mode:
-   ```powershell
-   ./FRCBananaSim.exe --test-station
+1. Build BananaSim (CMake also builds `halsim_bananasim.dll`) and copy the
+   DLL to a stable path, e.g. `C:\FRC\Libs\halsim_bananasim.dll` — not
+   under the robot project's `build/jni`, which Gradle regenerates.
+2. In your robot project's `build.gradle`, set `HALSIM_EXTENSIONS` to all
+   three full paths (it replaces the whole list, so listing only the
+   BananaSim DLL breaks the Sim GUI and Driver Station). Debug build:
+   ```groovy
+   wpi.sim.envVar("HALSIM_EXTENSIONS",
+       "C:\\FRC\\Libs\\halsim_bananasim.dll;" +
+       "${buildDir}/install/frcUserProgram/windowsx86-64/debug/lib/halsim_guid.dll;" +
+       "${buildDir}/install/frcUserProgram/windowsx86-64/debug/lib/halsim_ds_socketd.dll")
    ```
-2. In your WPILib Java or C++ robot project directory:
-   ```bash
-   ./gradlew simulateNative
-   ```
-3. Connect your official WPILib Driver Station. The simulator will automatically detect the connection, exchange CAN motor signals, encoder positions, and limit switch inputs in real-time lockstep!
+   Release builds use `halsim_gui.dll` / `halsim_ds_socket.dll` under
+   `.../release/lib` instead.
+3. Start BananaSim first, then Simulate Robot Code with **Sim GUI** and
+   **Use Real DriverStation** checked and **Sim Websockets Client**
+   unchecked. Success looks like: HAL Extensions load lines with no
+   failure, Driver Station comms, BananaSim shared-memory
+   heartbeat/connected, and modules holding heading.
+
+See [Docs/SharedMemoryTransport.md](Docs/SharedMemoryTransport.md) and
+§5E of the Configuration & Calibration Guide for the full checklist
+(sidecar/robot-code matching, `SetMotorType` for non-X60 Talons, and
+common failures).
 
 ---
 
@@ -88,7 +107,7 @@ FRCBananaSim includes a full **WPILib HALSim WebSocket Server** running on port 
 FRCBananaSim/
 ├── Source/
 │   ├── Actuation/          # Electrical system, battery model, terminal voltage sag
-│   ├── Bridge/             # WPILib HALSim WebSocket server (:3300/wpilibws)
+│   ├── Bridge/             # Shared-memory HALSim extension (precision) + WebSocket fallback (:3300/wpilibws)
 │   ├── Control/            # Motor boundaries, PWM servos, driver station inputs
 │   ├── Core/               # Engine loop, fixed-timestep scheduler, ECS Scene & Systems
 │   ├── Interaction/        # Cargo ball physics, aerodynamics (Magnus lift), compression
@@ -155,6 +174,7 @@ Across all 3D viewports, CAD exports, and simulation dynamics:
 ## 📚 Documentation & Guides
 
 - [Configuration & Calibration Guide](Configuration%20%26%20Calibration%20Guide.md) — Comprehensive guide to mechanical parameters, electrical models, motor curves, and contact pair friction tables.
+- [Shared-Memory Transport](Docs/SharedMemoryTransport.md) — Precision robot-code setup via the `halsim_bananasim` HALSim extension; WebSocket is the fallback.
 - [Sidecar Configurator & CAD Ingestion Guide](SIDECAR_CONFIGURATOR_README.md) — Manual for defining mechanisms, collision hulls, joint limits, and sensor wiring.
 - [Fusion 360 Add-in Guide](FusionAddin/README.md) — Script for exporting CAD assemblies into Schema v1 `manifest.json`.
 

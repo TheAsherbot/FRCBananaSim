@@ -88,18 +88,6 @@ namespace FRCBananaSim::Control
     };
 
     /**
-     * @struct PwmFeedback
-     * @brief Telemetry feedback from an individual servo / PWM actuated joint.
-     */
-    struct PwmFeedback
-    {
-        double physicalAngleRad = 0.0;     ///< Current physical joint angle (rad).
-        double angularVelocityRadS = 0.0;  ///< Current physical joint angular velocity (rad/s).
-        double currentDrawA = 0.0;         ///< Instantaneous current drawn from the regulated rail (A).
-        double deliveredTorqueNm = 0.0;    ///< Torque delivered to joint (N*m).
-    };
-
-    /**
      * @struct SimInputs
      * @brief Control demands sent to the simulation core.
      * Injected by either HALSim WebSocket Server (live robot code)
@@ -140,9 +128,6 @@ namespace FRCBananaSim::Control
         std::array<double, MAX_CANCODER_SLOTS> cancoderPositionsRot = { 0.0 };  ///< CANcoder raw position (rotations).
         std::array<double, MAX_CANCODER_SLOTS> cancoderVelocitiesRps = { 0.0 }; ///< CANcoder velocity (RPS).
         std::array<double, MAX_DUTY_CYCLE_ENCODERS> dutyCyclePositionsRot = { 0.0 }; ///< DutyCycleEncoder positions (rotations).
-
-        // PWM / Servo Feedback per PWM Channel [0..15]
-        std::array<PwmFeedback, MAX_PWM_CHANNELS> pwmFeedbacks = {};
 
         // CTRE Pigeon 2 / navX IMU (WPILib NWU Standard)
         double gyroYaw = 0.0;                                                ///< CCW-positive yaw (rad); wrapped [-pi,pi] from plant, continuous from IMU.

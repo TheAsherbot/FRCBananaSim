@@ -12,6 +12,8 @@
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Robot/RobotAssembler.h"
+#include "Robot/DeviceSlotMap.h"
+#include "Robot/Schema/RobotSidecar.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
@@ -30,6 +32,23 @@ namespace FRCBananaSim::Tests
 {
     namespace
     {
+        // Public incoming path (the same fields entry point the HALSim
+        // server uses after JSON parsing).
+        bool DispatchNumber(Bridge::SimDeviceDispatcher& dispatcher, const char* type,
+            const char* device, const char* key, double value, Control::SimInputs& inputs)
+        {
+            Bridge::SimDeviceDispatcher::SimDeviceFrameFields fields;
+            fields.numbers.emplace_back(key, value);
+            return dispatcher.DispatchIncomingFields(type, device, fields, inputs);
+        }
+
+        bool ConfigureDispatcher(Bridge::SimDeviceDispatcher& dispatcher,
+            const Robot::Schema::RobotSidecar& sidecar)
+        {
+            auto built = Robot::DeviceSlotMap::Build(sidecar);
+            return built.ok() && dispatcher.ConfigureFromSlotMap(*built.map);
+        }
+
         void TestVendorFrameDispatch(TestContext& ctx)
         {
             std::cout << "[TEST] SimDeviceLockstepTest SD1: Vendor Frame Dispatching & Mapping\n";
@@ -45,16 +64,16 @@ namespace FRCBananaSim::Tests
             Control::SimInputs inputs;
 
             // 2. Test Incoming TalonFX motorVoltage command
-            std::string talonIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[10]\",\"data\":{\">motorVoltage\":9.5}}";
-            bool talonParsed = dispatcher.DispatchIncomingFrame(talonIn, inputs);
+            bool talonParsed = DispatchNumber(dispatcher, "CANMotor",
+                " Talon FX (v6)[10]", ">motorVoltage", 9.5, inputs);
             TEST_EXPECT_TRUE(ctx, talonParsed);
             TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[8].mode),
                 static_cast<int>(Control::MotorControlMode::Voltage));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 9.5, 1e-4);
 
             // 3. Test Incoming SPARK MAX Applied Output command (duty cycle 0.5 * 12.0 = 6.0 V)
-            std::string sparkIn = "{\"type\":\"SimDevice\",\"device\":\"SPARK MAX [13]\",\"data\":{\"<Applied Output\":0.5}}";
-            bool sparkParsed = dispatcher.DispatchIncomingFrame(sparkIn, inputs);
+            bool sparkParsed = DispatchNumber(dispatcher, "SimDevice",
+                "SPARK MAX [13]", "<Applied Output", 0.5, inputs);
             TEST_EXPECT_TRUE(ctx, sparkParsed);
             TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[9].mode),
                 static_cast<int>(Control::MotorControlMode::Voltage));
@@ -148,17 +167,17 @@ namespace FRCBananaSim::Tests
             sidecar.swerve.modules.push_back(mod);
 
             Bridge::SimDeviceDispatcher dispatcher;
-            dispatcher.ConfigureFromSidecar(sidecar);
+            TEST_EXPECT_TRUE(ctx, ConfigureDispatcher(dispatcher, sidecar));
 
             // Drive motor (CAN 2 -> slot 4): +6 V command must reach the sim as -6 V.
             Control::SimInputs inputs;
-            std::string driveIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[2]\",\"data\":{\">motorVoltage\":6.0}}";
-            TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFrame(driveIn, inputs));
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(dispatcher, "CANMotor",
+                " Talon FX (v6)[2]", ">motorVoltage", 6.0, inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, -6.0, 1e-4);
 
             // Steer motor (CAN 1 -> slot 0) is not inverted.
-            std::string steerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\">motorVoltage\":6.0}}";
-            TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFrame(steerIn, inputs));
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(dispatcher, "CANMotor",
+                " Talon FX (v6)[1]", ">motorVoltage", 6.0, inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, 6.0, 1e-4);
 
             // Drive rotor feedback is reported in the inverted frame too.
@@ -177,12 +196,14 @@ namespace FRCBananaSim::Tests
             steerMod.cancoderInverted = true;
             steerSidecar.swerve.modules.push_back(steerMod);
             Bridge::SimDeviceDispatcher steerDispatcher;
-            steerDispatcher.ConfigureFromSidecar(steerSidecar);
+            TEST_EXPECT_TRUE(ctx, ConfigureDispatcher(steerDispatcher, steerSidecar));
 
             Control::SimInputs steerInputs;
-            TEST_EXPECT_TRUE(ctx, steerDispatcher.DispatchIncomingFrame(steerIn, steerInputs));
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(steerDispatcher, "CANMotor",
+                " Talon FX (v6)[1]", ">motorVoltage", 6.0, steerInputs));
             TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[0].demand, -6.0, 1e-4);
-            TEST_EXPECT_TRUE(ctx, steerDispatcher.DispatchIncomingFrame(driveIn, steerInputs));
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(steerDispatcher, "CANMotor",
+                " Talon FX (v6)[2]", ">motorVoltage", 6.0, steerInputs));
             TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[4].demand, 6.0, 1e-4);
 
             // CANcoder feedback wraps to [-0.5, +0.5) rotations (absolute encoder),
@@ -217,16 +238,20 @@ namespace FRCBananaSim::Tests
             modCfg.cancoderOffsetRot = -0.43603515625;
             modSidecar.swerve.modules.push_back(modCfg);
             Bridge::SimDeviceDispatcher modDispatcher;
-            modDispatcher.ConfigureFromSidecar(modSidecar);
+            TEST_EXPECT_TRUE(ctx, ConfigureDispatcher(modDispatcher, modSidecar));
             Control::SimInputs modInputs;
-            TEST_EXPECT_TRUE(ctx, modDispatcher.DispatchIncomingFrame(driveIn, modInputs));
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(modDispatcher, "CANMotor",
+                " Talon FX (v6)[2]", ">motorVoltage", 6.0, modInputs));
             TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[4].demand, -6.0, 1e-4);
-            TEST_EXPECT_TRUE(ctx, modDispatcher.DispatchIncomingFrame(steerIn, modInputs));
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(modDispatcher, "CANMotor",
+                " Talon FX (v6)[1]", ">motorVoltage", 6.0, modInputs));
             TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[0].demand, -6.0, 1e-4);
             Control::SimOutputs modOutputs;
             modOutputs.cancoderPositionsRot[0] = 0.0;
             auto modCcJ = nlohmann::json::parse(modDispatcher.SerializeDeviceState("CANcoder (v6)[3]", modOutputs));
-            TEST_EXPECT_NEAR(ctx, modCcJ["data"][">rawPositionInput"].get<double>(), 0.43603515625, 1e-6);
+            // Compensated raw value: 1786 offset ticks minus the one-tick
+            // Phoenix magnet-offset bias compensation = 1785/4096.
+            TEST_EXPECT_NEAR(ctx, modCcJ["data"][">rawPositionInput"].get<double>(), 0.435791015625, 1e-9);
         }
 
         void TestFollowerPropagation(TestContext& ctx)
@@ -244,25 +269,26 @@ namespace FRCBananaSim::Tests
             Control::SimInputs inputs;
 
             // 1. Commanded input to Leader: 6.0 V
-            std::string leaderIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[10]\",\"data\":{\">motorVoltage\":6.0}}";
-            dispatcher.DispatchIncomingFrame(leaderIn, inputs);
+            DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[10]",
+                ">motorVoltage", 6.0, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
             // 2. Commanded input to Follower: 6.0 V (with inverted = true, contributes -6.0 V -> average = 0.0 V)
-            std::string followerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[11]\",\"data\":{\">motorVoltage\":6.0}}";
-            dispatcher.DispatchIncomingFrame(followerIn, inputs);
+            DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[11]",
+                ">motorVoltage", 6.0, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
 
             // 2b. Repeated frames from the same follower CAN ID must NOT accumulate unboundedly
             for (int r = 0; r < 10; ++r)
             {
-                dispatcher.DispatchIncomingFrame(followerIn, inputs);
+                DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[11]",
+                    ">motorVoltage", 6.0, inputs);
             }
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
 
             // 2c. Opposed follower matching real IntakePivot (leader +6V, inverted follower -6V -> average +6V)
-            std::string opposedFollowerIn = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[11]\",\"data\":{\">motorVoltage\":-6.0}}";
-            dispatcher.DispatchIncomingFrame(opposedFollowerIn, inputs);
+            DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[11]",
+                ">motorVoltage", -6.0, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
             // 3. Telemetry Mirroring: slot 8 has position = 15.0 rot, velocity = 30.0 RPS
@@ -411,6 +437,21 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_EQ(ctx, static_cast<int>(parsedDevType), static_cast<int>(Bridge::DeviceType::TalonFX));
             TEST_EXPECT_EQ(ctx, parsedCanId, 15u);
 
+            // Other exact categorized Phoenix names parse; invented
+            // bus-colon / substring forms do not.
+            TEST_EXPECT_TRUE(ctx, Bridge::SimDeviceDispatcher::ParseDeviceString(
+                "CANEncoder:Talon FX (v6)[0]/Rotor Sensor", parsedDevType, parsedCanId, parsedBus));
+            TEST_EXPECT_TRUE(ctx, Bridge::SimDeviceDispatcher::ParseDeviceString(
+                "CANEncoder:CANcoder (v6)[22]", parsedDevType, parsedCanId, parsedBus));
+            TEST_EXPECT_EQ(ctx, parsedCanId, 22u);
+            TEST_EXPECT_TRUE(ctx, Bridge::SimDeviceDispatcher::ParseDeviceString(
+                "CANGyro:Pigeon 2 (v6)[24]", parsedDevType, parsedCanId, parsedBus));
+            TEST_EXPECT_EQ(ctx, parsedCanId, 24u);
+            TEST_EXPECT_FALSE(ctx, Bridge::SimDeviceDispatcher::ParseDeviceString(
+                "Talon FX (v6):canivore[15]", parsedDevType, parsedCanId, parsedBus));
+            TEST_EXPECT_FALSE(ctx, Bridge::SimDeviceDispatcher::ParseDeviceString(
+                "my-navx-thing", parsedDevType, parsedCanId, parsedBus));
+
             // Batched array mixing CANMotor + PWM
             std::string batchedIn = "[{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[15]\",\"data\":{\">motorVoltage\":8.0}},{\"type\":\"PWM\",\"device\":\"9\",\"data\":{\">position\":0.75}}]";
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(batchedIn));
@@ -435,7 +476,7 @@ namespace FRCBananaSim::Tests
             outputs.cancoderPositionsRot[0] = 0.25;
             outputs.gyroYaw = std::numbers::pi * 0.5;
 
-            auto frames = dispatcher->DispatchOutgoingFrames(outputs);
+            auto frames = dispatcher->EncodeOutgoingFrames(outputs);
             bool foundMotorSupply = false;
             bool foundFlywheel = false;
             bool foundDriveRotorVel = false;

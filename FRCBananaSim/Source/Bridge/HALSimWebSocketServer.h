@@ -193,11 +193,6 @@ namespace FRCBananaSim::Bridge
         bool HasJoystickActivity() const;
 
         /**
-         * @brief Returns true if non-zero motor commands or motor current telemetry have been observed.
-         */
-        bool HasMotorActivity() const;
-
-        /**
          * @brief Retrieves live network statistics.
          * @return BridgeStatistics struct.
          */
@@ -209,24 +204,10 @@ namespace FRCBananaSim::Bridge
         BridgeDiagnosticsSnapshot GetDiagnosticsSnapshot() const;
 
         /**
-         * @brief Exports all discovered SimDevice JSON tree descriptors to file.
-         * @param filepath Destination file path.
-         * @return True on success.
-         */
-        bool DumpSimDevices(const std::string& filepath) const;
-
-        /**
          * @brief Sets custom SimDeviceDispatcher for vendor frame mapping.
          * @param dispatcher Shared pointer to dispatcher.
          */
         void SetDispatcher(std::shared_ptr<SimDeviceDispatcher> dispatcher);
-
-        /**
-         * @brief Gets current SimDeviceDispatcher.
-         * @return Shared pointer to dispatcher.
-         */
-        std::shared_ptr<SimDeviceDispatcher> GetDispatcher() const;
-
 
         /**
          * @brief Dispatches raw incoming JSON payload (public for unit testing without live network sockets).
@@ -254,12 +235,13 @@ namespace FRCBananaSim::Bridge
         /**
          * @brief Decodes RFC 6455 frame with FIN bit and protocol-error reporting for fragmentation support.
          */
-        static std::optional<uint32_t> ParseDutyCycleChannel(std::string_view deviceName);
         static bool DecodeFrameEx(std::vector<uint8_t>& inOutBuffer, std::string& outPayload,
             uint8_t& outOpcode, bool& outFin, bool& outProtocolError);
 
     private:
         struct DeviceRegistry;
+
+        static std::optional<uint32_t> ParseDutyCycleChannel(std::string_view deviceName);
 
         void ResetSessionState();
 

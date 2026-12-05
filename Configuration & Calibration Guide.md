@@ -1,7 +1,7 @@
 # FRCBananaSim Robot Configuration & Calibration Guide
 
 > [!NOTE]
-> **Status:** Block 2 & Block 3 Verified — 6-DOF Analytic Swerve Dynamics, Jolt Rigid Body Chassis, Tire Contact Model, Battery Electromechanics, Robot Data Schema v1.0.0 (`manifest.json`, `sidecar.json`, `materials.json`), Multi-Stage Elevators, Rotational Arms & Wrists, Closed-Loop Four-Bar Linkages, High-RPM Flywheels, Full Sensor Suite (`CANcoder`, 6-Axis `Pigeon 2` IMU, Limit Switches, Beam Breaks, Analog Inputs), CTRE Phoenix 6 / REVLib HALSim WebSocket Lockstep Bridge, Generic 2-DOF Differential Mechanisms (`"role": "differential"`), Universal Servo Actuation System (FTC & FRC hybrid, positional & continuous, 6V regulated bus droop, swerve steer/drive, arms, elevators, 2-DOF differential wrists), and Fusion 360 Exporter Standards.
+> **Status:** Block 2 & Block 3 Verified — 6-DOF Analytic Swerve Dynamics, Jolt Rigid Body Chassis, Tire Contact Model, Battery Electromechanics, Robot Data Schema v1.0.0 (`manifest.json`, `sidecar.json`, `materials.json`), Multi-Stage Elevators, Rotational Arms & Wrists, Closed-Loop Four-Bar Linkages, High-RPM Flywheels, Full Sensor Suite (`CANcoder`, 6-Axis `Pigeon 2` IMU, Limit Switches, Beam Breaks, Analog Inputs), CTRE Phoenix 6 / REVLib Shared-Memory HALSim Extension (precision path; HALSim WebSocket fallback), Generic 2-DOF Differential Mechanisms (`"role": "differential"`), Universal Servo Actuation System (FTC & FRC hybrid, positional & continuous, 6V regulated bus droop, swerve steer/drive, arms, elevators, 2-DOF differential wrists), and Fusion 360 Exporter Standards.
 >
 > This document is the living reference guide for modeling, measuring, configuring, and calibrating robots in **FRCBananaSim**. It covers the complete modeling pipeline from **Fusion 360 CAD authoring**, to physical workbench measurements, to configuration file dictionaries for **Block 2 Standalone Swerve (`robot_swerve.json`)** and **Block 3 Full-Robot Schema v1 (`manifest.json`, `sidecar.json`, `materials.json`)**.
 
@@ -19,7 +19,7 @@ When launched in standalone swerve mode, `RobotSpawner::SpawnFromJsonFile` and `
 1. **Chassis Rigid Body**: A single dynamic Jolt physics body with 6 degrees of freedom (surge, sway, heave, roll, pitch, yaw), custom mass, and custom $3 \times 3$ inertia tensor.
 2. **Analytic Swerve Drivetrain**: 4 module contact points evaluating tire brush friction, Stribeck transitions, and normal force load transfers.
 3. **Electromechanical Actuation**: DC motor torque curves, gear ratios, drivetrain friction, and buck-converter battery sag models.
-4. **HALSim WebSocket Bridge**: Translates CTRE Phoenix 6 network packets to and from your robot code.
+4. **Shared-Memory HALSim Extension**: Translates CTRE Phoenix 6 / REVLib signals to and from your robot code at 1 kHz; the HALSim WebSocket bridge is the fallback (see §5E).
 
 ```
 ┌────────────────────────────────────────────────────────┐
@@ -35,7 +35,7 @@ When launched in standalone swerve mode, `RobotSpawner::SpawnFromJsonFile` and `
             │                               │
             └───────────────┬───────────────┘
                             ▼
-              [HALSimWebSocketServer.cpp]
+              [halsim_bananasim extension / WebSocket fallback]
               • CAN 0,2,4,6  Drive Motors
               • CAN 1,3,5,7  Steer Motors
               • CAN 20..23   Steer CANcoders
@@ -63,10 +63,10 @@ For complete multi-mechanism robots, configuration data is partitioned into thre
                                               │
        ┌──────────────────────────────────────┴──────────────────────────────────────┐
        ▼                                                                             ▼
-  [9-Stage 200 Hz FixedUpdate Pipeline]                                 [HALSim Bridge & Lockstep]
-  1. ElectricalSystem              (Supply current & V_bus sag)         • HALSimWebSocketServer (:3300)
+  [9-Stage 200 Hz FixedUpdate Pipeline]                                 [HALSim Bridge]
+  1. ElectricalSystem              (Supply current & V_bus sag)         • Shared-memory extension (precision)
   2. ElevatorSystem                (Slider forces, reflected mass)      • SimDeviceDispatcher
-  3. MechanismSystem               (Arms, wrists, 4-bars, couplings)    • LockstepCoordinator (20 ms)
+  3. MechanismSystem               (Arms, wrists, 4-bars, couplings)    • HALSimWebSocketServer (:3300, fallback)
   4. DifferentialMechanismSystem   (Coupled 2x2 semi-implicit diffs)    • OnControllerPIDModel (1 kHz)
   5. FlywheelSystem                (800 Hz 1D ODE, parent recoil)
   6. CompositeMassSystem           (Dynamic CG/inertia -> Swerve)
@@ -597,7 +597,7 @@ When detailed lab instruments are unavailable, use these verified baseline arche
 
 ## 5. Electronics, CAN Bus & Sensor Configuration
 
-BananaSim's network bridge communicates directly with CTRE Phoenix 6 and REVLib devices over the WPILib HALSim WebSocket protocol.
+BananaSim communicates directly with CTRE Phoenix 6 and REVLib devices through the shared-memory HALSim extension (`halsim_bananasim.dll`) — the precision path. The WPILib HALSim WebSocket protocol (`:3300/wpilibws`) remains as a fallback when the extension is not loaded. See §5E for the robot-code setup.
 
 ### A. Swerve & Reference 2026 CAN Bus ID Mapping
 Verify that the CAN IDs in [`robot_swerve.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots/robot_swerve.json) or [`sidecar.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots/Reference2026/sidecar.json) match your physical robot:
@@ -630,7 +630,7 @@ Verify that the CAN IDs in [`robot_swerve.json`](file:///C:/Game%20Dev/C++/Proje
   * `swerve.driveStatorLimit_A`, `swerve.driveSupplyLimit_A`, `swerve.steerStatorLimit_A`, `swerve.steerSupplyLimit_A`, `mechanisms[i].statorCurrentLimit_A`, `mechanisms[i].supplyCurrentLimit_A` (in `sidecar.json`)
 
 ### C. Vendor `SimDevice` Mapping Table (`SimDeviceDispatcher`)
-`SimDeviceDispatcher` translates WPILib HALSim WebSocket `SimDevice` frames using [`simdevice_keymap.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Config/simdevice_keymap.json):
+`SimDeviceDispatcher` translates `SimDevice` frames (delivered by the shared-memory extension, or by the WebSocket fallback) using [`simdevice_keymap.json`](file:///C:/Game%20Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Config/simdevice_keymap.json):
 
 | Vendor Device | `SimDevice` Pattern | Robot $\to$ Sim Keys (`<`) | Sim $\to$ Robot Keys (`>`) |
 | :--- | :--- | :--- | :--- |
@@ -643,7 +643,7 @@ Verify that the CAN IDs in [`robot_swerve.json`](file:///C:/Game%20Dev/C++/Proje
 | **Kauai Labs `navX`** | `"navX-Sensor[0]"` | *(none)* | `">Connected"`, `">Yaw"` (deg, CW+), `">Pitch"`, `">Roll"`, `">Rate"` (deg/s, CW+), `">LinearWorldAccelX/Y/Z"` ($g$) |
 
 ### D. PWM Servo Mapping & Regulated Power Rail (FRC / FTC)
-`FRCBananaSim` supports standard RC and smart servos across PWM channels `0` through `15` using the WPILib HALSim WebSocket `/wpilibws` protocol. Both FRC and FTC control topologies route through this unified bridge interface:
+`FRCBananaSim` supports standard RC and smart servos across PWM channels `0` through `15` over the same HALSim bridge (shared-memory extension precision path, WebSocket fallback). Both FRC and FTC control topologies route through this unified bridge interface:
 
 | Field | HALSim Key | Range | Description |
 | :--- | :--- | :--- | :--- |
@@ -659,6 +659,30 @@ Verify that the CAN IDs in [`robot_swerve.json`](file:///C:/Game%20Dev/C++/Proje
 * **Battery Bus Sag Reflection:** The power demanded from the regulated rail is converted to battery supply current via energy conservation:
   $$P_{12\text{V}} = \frac{V_{\text{rail}} \cdot I_{\text{total}}}{\eta_{\text{buck}}} \implies I_{\text{supply, battery}} = \frac{P_{12\text{V}}}{V_{\text{battery}}}$$
 * **Sidecar Customization:** Custom servo power boards (e.g. REV Servo Power Module or FTC battery rails) can be configured via `electrical.servoRailVoltage_V`, `electrical.servoRailCurrentLimit_A`, and `electrical.servoRailBuckEfficiency` in `sidecar.json`.
+
+### E. Robot-Code Setup (Shared-Memory Extension)
+The shared-memory HALSim extension is the precision path for real robot code; the WebSocket bridge is only a fallback. The steer loop stays in robot code — BananaSim is the plant only. Minimal setup for any team:
+
+1. **Build and place the extension DLL.** Build BananaSim (CMake also builds `halsim_bananasim.dll`) and copy the DLL to a stable path, e.g. `C:\FRC\Libs\halsim_bananasim.dll`. Do not put it under the robot project's `build/jni`, which Gradle regenerates.
+2. **List all three extensions in `build.gradle`.** `HALSIM_EXTENSIONS` replaces the whole extension list, so it must contain the BananaSim DLL **and** the Sim GUI DLL **and** the DriverStation socket DLL, all as full paths. Debug build:
+   ```groovy
+   wpi.sim.envVar("HALSIM_EXTENSIONS",
+       "C:\\FRC\\Libs\\halsim_bananasim.dll;" +
+       "${buildDir}/install/frcUserProgram/windowsx86-64/debug/lib/halsim_guid.dll;" +
+       "${buildDir}/install/frcUserProgram/windowsx86-64/debug/lib/halsim_ds_socketd.dll")
+   ```
+   Release builds use `halsim_gui.dll` / `halsim_ds_socket.dll` under `build/install/frcUserProgram/windowsx86-64/release/lib` instead of the debug `halsim_guid.dll` / `halsim_ds_socketd.dll`.
+3. **Launch options.** Start BananaSim first. Then Simulate Robot Code with **Sim GUI** and **Use Real DriverStation** checked, and **Sim Websockets Client** unchecked.
+4. **Match the sidecar to robot code.** Sidecar CAN IDs, CAN bus, CANcoder offsets, and inversions must match robot code (e.g. `TunerConstants`); a mismatch here looks like a drivetrain bug, not a config bug.
+5. **Set the Phoenix motor type.** Phoenix sim defaults every TalonFX to Kraken X60 and exposes no HALSim MotorType key. For non-X60 Talons (e.g. Kraken X44 steer motors), call `SetMotorType(...)` on the Talon's sim state in robot sim setup, or Phoenix current limiting will accelerate instead of brake.
+
+**Success signals:** HAL Extensions load lines with no load failure, Driver Station comms, BananaSim shared-memory heartbeat/connected, and swerve modules holding heading.
+
+**Common failures:**
+* **Error 126** — wrong DLL path, or a debug/release DLL mismatch (`halsim_guid.dll` vs `halsim_gui.dll`, etc.).
+* **Failed to load extension** — the extension was built against the wrong HAL: check `wpiHal.dll` (release) vs `wpiHald.dll` (debug).
+* **PDB locked when rebuilding the DLL** — the robot sim is still running and holding it; stop the sim first, then rebuild and recopy.
+* **No Sim GUI / no Driver Station** — `HALSIM_EXTENSIONS` listed only the BananaSim DLL; add the Sim GUI and DriverStation socket DLLs back.
 
 ---
 
@@ -807,7 +831,7 @@ For CoreXY belt gantries, planar coupled arms, or asymmetric bevel differentials
 
 #### 2. Robot Code Control Architecture & Mixing Recipes (WPILib / Phoenix 6 / REVLib)
 
-In `FRCBananaSim`, differential mechanisms communicate seamlessly over the WPILib HALSim WebSocket protocol. Your robot code declares two normal motor controllers (e.g., `TalonFX` CAN 15 and CAN 16) and uses standard kinematics without any special simulation hooks:
+In `FRCBananaSim`, differential mechanisms communicate seamlessly over the HALSim bridge (shared-memory extension precision path, WebSocket fallback). Your robot code declares two normal motor controllers (e.g., `TalonFX` CAN 15 and CAN 16) and uses standard kinematics without any special simulation hooks:
 
 ##### A. Open-Loop Voltage / Duty Cycle Control
 To control pitch and roll independently:

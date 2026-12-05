@@ -155,6 +155,11 @@ namespace FRCBananaSim::Robot
         }
         // Single validated slot allocation; fail before spawning anything.
         auto builtMap = DeviceSlotMap::Build(sidecar);
+        // Surface slot-map warnings in production (includes the non-X60
+        // TalonFX preset warning); previously only the test-only
+        // ConfigureFromSidecar path printed them and assembly dropped them.
+        for (const auto& warning : builtMap.warnings)
+            SIM_LOG_WARN(warning);
         if (!builtMap.ok())
         {
             result.isSuccess = false;

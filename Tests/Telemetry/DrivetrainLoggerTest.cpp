@@ -81,13 +81,9 @@ namespace FRCBananaSim::Tests
             logger.RecordSample(s1);
 
             const std::string fullCsvPath = "test_full_log.csv";
-            const std::string ftcCsvPath = "test_ftc_log.csv";
 
             bool fullSuccess = logger.ExportToCsv(fullCsvPath);
             TEST_EXPECT_TRUE(ctx, fullSuccess);
-
-            bool ftcSuccess = logger.ExportToFtcSchemaCsv(ftcCsvPath);
-            TEST_EXPECT_TRUE(ctx, ftcSuccess);
 
             // Verify the diagnostic columns needed to separate DS state,
             // carpet position, steer commands, and CANcoder feedback.
@@ -99,16 +95,22 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, fullHeaderLine.find("steer_cmd_fl") != std::string::npos);
             TEST_EXPECT_TRUE(ctx, fullHeaderLine.find("cancoder_pos_fl_rot") != std::string::npos);
             fullFile.close();
-
-            // Verify FTC file content
-            std::ifstream ftcFile(ftcCsvPath);
-            std::string headerLine;
-            std::getline(ftcFile, headerLine);
-            TEST_EXPECT_EQ(ctx, headerLine, std::string("timestamp_s,commanded_volts,wheel_velocity_rad_s,battery_volts,current_draw_a"));
-
-            ftcFile.close();
             std::remove(fullCsvPath.c_str());
-            std::remove(ftcCsvPath.c_str());
+        }
+
+        // 4. Decimation: 1 kHz calls record at most every 5 ms (200 Hz)
+        {
+            DrivetrainLogger logger(100);
+            logger.StartRecording();
+            for (int i = 0; i <= 20; ++i)
+            {
+                DrivetrainLogSample s;
+                s.timestamp = static_cast<double>(i) * 0.001;
+                logger.RecordSample(s);
+            }
+            // t = 0, 5, 10, 15, 20 ms
+            TEST_EXPECT_EQ(ctx, static_cast<int>(logger.GetSampleCount()), 5);
+            TEST_EXPECT_NEAR(ctx, logger.GetSample(4).timestamp, 0.020, 1e-9);
         }
 
         std::cout << "[DONE] DrivetrainLoggerTest\n";

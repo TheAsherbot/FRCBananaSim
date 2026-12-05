@@ -26,6 +26,7 @@ namespace FRCBananaSim::Telemetry
     void DrivetrainLogger::StartRecording()
     {
         isActivelyRecording = true;
+        hasRecordedSample = false; // first sample after start is always kept
     }
 
     void DrivetrainLogger::StopRecording()
@@ -42,6 +43,7 @@ namespace FRCBananaSim::Telemetry
     {
         writeHead = 0;
         sampleCount = 0;
+        hasRecordedSample = false;
     }
 
     void DrivetrainLogger::RecordSample(const DrivetrainLogSample& sample)
@@ -50,6 +52,14 @@ namespace FRCBananaSim::Telemetry
         {
             return;
         }
+        // Decimate to at most 200 Hz even when called from 1 kHz substeps.
+        if (hasRecordedSample &&
+            sample.timestamp - lastRecordedTimestampS < kMinSampleIntervalS - 1e-9)
+        {
+            return;
+        }
+        hasRecordedSample = true;
+        lastRecordedTimestampS = sample.timestamp;
 
         buffer[writeHead] = sample;
         writeHead = (writeHead + 1) % bufferCapacity;
@@ -174,45 +184,6 @@ namespace FRCBananaSim::Telemetry
         }
 
         SIM_LOG_INFO("Exported " << sampleCount << " telemetry samples to CSV: " << filepath);
-        return true;
-    }
-
-    bool DrivetrainLogger::ExportToFtcSchemaCsv(const std::string& filepath) const
-    {
-        SIM_PROFILE_SCOPE("DrivetrainLogger::ExportToFtcSchemaCsv");
-
-        std::filesystem::path p(filepath);
-        if (p.has_parent_path())
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(p.parent_path(), ec);
-        }
-
-        std::ofstream file(filepath);
-        if (!file.is_open())
-        {
-            SIM_LOG_ERROR("Failed to open file for FTC CSV export: " << filepath);
-            return false;
-        }
-
-        // FTC standard calibration schema
-        file << "timestamp_s,commanded_volts,wheel_velocity_rad_s,battery_volts,current_draw_a\n";
-        file << std::fixed << std::setprecision(5);
-
-        for (size_t i = 0; i < sampleCount; ++i)
-        {
-            const auto& s = GetSample(i);
-            double avgWheelVel = (s.wheelVelocitiesRadS[0] + s.wheelVelocitiesRadS[1] +
-                s.wheelVelocitiesRadS[2] + s.wheelVelocitiesRadS[3]) * 0.25;
-
-            file << s.timestamp << ","
-                << s.commandedVoltage << ","
-                << avgWheelVel << ","
-                << s.batteryVoltage << ","
-                << s.totalBusCurrent << "\n";
-        }
-
-        SIM_LOG_INFO("Exported " << sampleCount << " samples in FTC hardware schema to: " << filepath);
         return true;
     }
 }

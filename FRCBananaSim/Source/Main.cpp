@@ -3,7 +3,9 @@
  * @brief Interactive 3D HALSim-driven full-robot test station for Robot Comp 2.
  *
  * All robot controls (drivetrain, mechanisms, servos) are driven exclusively by
- * WPILib HALSim WebSocket commands (ws://127.0.0.1:3300/wpilibws). The ImGui HUD
+ * robot code through the shared-memory bridge (halsim_bananasim HALSim
+ * extension) when it is connected, falling back to WPILib HALSim WebSocket
+ * commands (ws://127.0.0.1:3300/wpilibws). The ImGui HUD
  * provides read-only live telemetry and basic simulation tools (floor ball spawning,
  * diagnostic CSV export, simulation speed/reset, camera, and debug draw toggles).
  * The test station starts and resets with no floor balls; spawn them explicitly.
@@ -55,6 +57,7 @@
 #include <Jolt/Physics/Body/BodyInterface.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -744,10 +747,12 @@ int main(int argc, char* argv[])
     std::unordered_map<Entity, std::vector<glm::vec3>> projectileTrajectoryHistory;
     int totalBallsSpawned = 0;
 
+    // Diagnostic logging is opt-in (HUD toggle); it does not record until started.
     FRCBananaSim::Telemetry::DrivetrainLogger diagnosticLogger;
     double diagnosticLogTimeS = 0.0;
+    double nextDiagnosticSampleTimeS = 0.0;
+    double simTimeS = 0.0;
     std::string diagnosticLogStatus;
-    diagnosticLogger.StartRecording();
 
     auto spawnFloorBall = [&](const glm::vec3& pos) -> Entity
     {
@@ -827,9 +832,11 @@ int main(int argc, char* argv[])
     auto resetSimulation = [&]()
     {
         clearFloorBalls();
+        // Preserve the user's opt-in recording state across reset; just clear samples.
         diagnosticLogger.Clear();
-        diagnosticLogger.StartRecording();
         diagnosticLogTimeS = 0.0;
+        nextDiagnosticSampleTimeS = 0.0;
+        simTimeS = 0.0;
         diagnosticLogStatus.clear();
 
         for (Entity vis : robotVisualEntities)
@@ -864,7 +871,6 @@ int main(int argc, char* argv[])
     double simAccumulator = 0.0;
     bool doSingleStep = false;
     uint64_t totalSimSteps = 0;
-    bool wasWsConnected = false;
 
     auto executeSimulationStep = [&](double dt)
     {
@@ -873,29 +879,21 @@ int main(int argc, char* argv[])
         // 1. Poll HALSim Inputs (100% HALSim control; pass through commands whenever client is connected)
         const bool sharedConnected = sharedBridge.IsClientConnected();
         const bool wsConnected = !sharedConnected && wsServer.IsClientConnected();
-        wasWsConnected = sharedConnected || wsConnected;
 
         if (sharedConnected)
         {
             sharedBridge.UpdateInputs(robotInputs);
-            robotInputs.robotEnabled = sharedBridge.DriverStationEnabled();
+            robotInputs.robotEnabled = sharedBridge.DriverStationEnabled() &&
+                !sharedBridge.EStopped();
             robotInputs.isAutonomous = sharedBridge.Autonomous();
         }
         else if (wsConnected)
         {
             wsServer.UpdateInputs(robotInputs);
-            if (wsServer.HasReceivedDriverStationState())
-            {
-                robotInputs.robotEnabled = wsServer.IsDriverStationEnabled();
-                robotInputs.isAutonomous = wsServer.IsAutonomous();
-            }
-            else
-            {
-                // Some halsim_ws_client filter setups omit DriverStation state packets; WPILib/Phoenix 6
-                // already zeroes motor outputs while disabled on the Driver Station, so allow commands through.
-                robotInputs.robotEnabled = true;
-                robotInputs.isAutonomous = wsServer.IsAutonomous();
-            }
+            // No DriverStation packet yet means disabled; never force enabled.
+            robotInputs.robotEnabled = wsServer.HasReceivedDriverStationState() &&
+                wsServer.IsDriverStationEnabled() && !wsServer.IsEStopped();
+            robotInputs.isAutonomous = wsServer.IsAutonomous();
         }
         else
         {
@@ -1003,12 +1001,18 @@ int main(int argc, char* argv[])
 
         FRCBananaSim::Robot::RobotAssembler::AssembleOutputs(robot, robotOutputs);
 
+        // Opt-in diagnostic log, decimated to at most 200 Hz even during
+        // 1 kHz shared-memory substeps (logger enforces the same interval).
+        if (diagnosticLogger.IsRecording() &&
+            diagnosticLogTimeS + 1e-9 >= nextDiagnosticSampleTimeS)
         {
+            nextDiagnosticSampleTimeS = diagnosticLogTimeS +
+                FRCBananaSim::Telemetry::DrivetrainLogger::kMinSampleIntervalS;
             FRCBananaSim::Telemetry::DrivetrainLogSample sample;
             sample.timestamp = diagnosticLogTimeS;
             sample.batteryVoltage = robotOutputs.batteryTerminalVoltage;
             sample.totalBusCurrent = robotOutputs.totalBusCurrent;
-            sample.dsEnabled = sharedConnected ? sharedBridge.DriverStationEnabled() : (wsConnected && wsServer.IsDriverStationEnabled());
+            sample.dsEnabled = effectiveInputs.robotEnabled;
             sample.dsAutonomous = sharedConnected ? sharedBridge.Autonomous() : (wsConnected && wsServer.IsAutonomous());
             sample.dsTest = sharedConnected ? sharedBridge.TestMode() : (wsConnected && wsServer.IsTestMode());
             sample.ballCount = static_cast<int>(ballTrackers.size());
@@ -1068,8 +1072,9 @@ int main(int argc, char* argv[])
             sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
 
             diagnosticLogger.RecordSample(sample);
-            diagnosticLogTimeS += dt;
         }
+        diagnosticLogTimeS += dt;
+        simTimeS += dt;
 
         if (sharedConnected)
         {
@@ -1093,7 +1098,11 @@ int main(int argc, char* argv[])
             if (doSingleStep)
             {
                 doSingleStep = false;
-                executeSimulationStep(dt);
+                // Single-step advances one outer step, with the same 1 kHz
+                // substepping as normal running when shared memory is connected.
+                const int substeps = sharedBridge.IsClientConnected() ? 5 : 1;
+                for (int substep = 0; substep < substeps; ++substep)
+                    executeSimulationStep(dt / substeps);
             }
         }
         else
@@ -1171,6 +1180,11 @@ int main(int argc, char* argv[])
         }
     });
 
+    // Diagnostics snapshot is comparatively expensive to build; refresh the
+    // cached copy at 4 Hz instead of every render frame.
+    auto cachedWsDiag = wsServer.GetDiagnosticsSnapshot();
+    auto nextWsDiagRefresh = std::chrono::steady_clock::now();
+
     engine.SetRenderCallback([&](double alpha)
     {
         if (renderer.ShouldClose()) return;
@@ -1198,7 +1212,13 @@ int main(int argc, char* argv[])
         if (ImGui::Begin("FRCBananaSim — Robot Comp 2 HALSim Test Station"))
         {
             // HALSim Bridge & DriverStation Status (Read-Only)
-            auto wsDiag = wsServer.GetDiagnosticsSnapshot();
+            if (std::chrono::steady_clock::now() >= nextWsDiagRefresh)
+            {
+                cachedWsDiag = wsServer.GetDiagnosticsSnapshot();
+                nextWsDiagRefresh = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(250);
+            }
+            const auto& wsDiag = cachedWsDiag;
             const bool wsRunning = wsDiag.running;
             const bool wsConnected = wsDiag.connected;
             const auto& wsStats = wsDiag.stats;
@@ -1274,8 +1294,7 @@ int main(int argc, char* argv[])
             }
 
             // Sim Time & Speed Bar
-            ImGui::Text("Sim Time: %.2f s | 200 Hz | Speed: %.2fx",
-                static_cast<double>(totalSimSteps) * 0.005, simSpeed);
+            ImGui::Text("Sim Time: %.2f s | Speed: %.2fx", simTimeS, simSpeed);
 
             if (ImGui::Button("Pause (0)")) simSpeed = 0.0; ImGui::SameLine();
             if (ImGui::Button("0.25x")) simSpeed = 0.25; ImGui::SameLine();
@@ -1314,9 +1333,17 @@ int main(int argc, char* argv[])
                 clearFloorBalls();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Dump SimDevices"))
+            if (ImGui::Button(diagnosticLogger.IsRecording() ? "Stop Log" : "Start Log"))
             {
-                wsServer.DumpSimDevices("sim_device_dump.json");
+                if (diagnosticLogger.IsRecording())
+                {
+                    diagnosticLogger.StopRecording();
+                }
+                else
+                {
+                    nextDiagnosticSampleTimeS = diagnosticLogTimeS;
+                    diagnosticLogger.StartRecording();
+                }
             }
             ImGui::SameLine();
             if (ImGui::Button("Export Log CSV"))
@@ -1332,7 +1359,8 @@ int main(int argc, char* argv[])
                     diagnosticLogStatus = "Failed to write banana_sim_log.csv";
                 }
             }
-            ImGui::Text("Diagnostic log: %zu samples%s%s",
+            ImGui::Text("Diagnostic log: %s, %zu samples%s%s",
+                diagnosticLogger.IsRecording() ? "recording" : "stopped",
                 diagnosticLogger.GetSampleCount(),
                 diagnosticLogStatus.empty() ? "" : " | ",
                 diagnosticLogStatus.c_str());

@@ -18,7 +18,10 @@ public:
     void SetDispatcher(std::shared_ptr<SimDeviceDispatcher> dispatcher) { dispatcher_ = std::move(dispatcher); }
     bool UpdateInputs(Control::SimInputs& inputs);
     void SendOutputs(const Control::SimOutputs& outputs);
-    bool DriverStationEnabled() const { return (dsFlags_ & 1U) != 0; }
+    // dsFlags bit3 is e-stop (see SharedMemoryProtocol.h); an e-stopped
+    // robot is never enabled, matching the WebSocket bridge.
+    bool EStopped() const { return (dsFlags_ & 8U) != 0; }
+    bool DriverStationEnabled() const { return (dsFlags_ & 1U) != 0 && !EStopped(); }
     bool Autonomous() const { return (dsFlags_ & 2U) != 0; }
     bool TestMode() const { return (dsFlags_ & 4U) != 0; }
     Shared::State* StateForTest() { return state_; }

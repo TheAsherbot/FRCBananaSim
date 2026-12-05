@@ -5,13 +5,10 @@
 
 #include "Bridge/SimDeviceDispatcher.h"
 #include <nlohmann/json.hpp>
-#include <fstream>
-#include <sstream>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <numbers>
-#include <iostream>
 
 namespace FRCBananaSim::Bridge
 {
@@ -30,8 +27,19 @@ namespace FRCBananaSim::Bridge
         }
         DeviceType VendorType(const std::string& vendor)
         {
-            return LowerStr(vendor).find("spark") != std::string::npos
+            // Exact sidecar vendor names (plus the exact registration
+            // tokens used by tests); no substring guessing.
+            return (vendor == "REV_SparkMax" || vendor == "REV_SparkFlex" ||
+                    vendor == "sparkmax" || vendor == "sparkflex")
                 ? DeviceType::SparkMax : DeviceType::TalonFX;
+        }
+        // Strip one HALSim direction prefix ('<' output / '>' input);
+        // the remaining value name must match exactly.
+        std::string_view ExactKey(std::string_view rawKey)
+        {
+            if (!rawKey.empty() && (rawKey.front() == '<' || rawKey.front() == '>'))
+                rawKey.remove_prefix(1);
+            return rawKey;
         }
     }
 
@@ -44,22 +52,6 @@ namespace FRCBananaSim::Bridge
 
     SimDeviceDispatcher::~SimDeviceDispatcher()
     {}
-
-    bool SimDeviceDispatcher::ConfigureFromSidecar(
-        const FRCBananaSim::Robot::Schema::RobotSidecar& sidecar)
-    {
-        auto built = Robot::DeviceSlotMap::Build(sidecar);
-        for (const auto& w : built.warnings)
-            std::cerr << "[FRCBananaSim] Warning: " << w << "\n";
-        if (!built.ok())
-        {
-            motorsByKey.clear();
-            cancodersByKey.clear();
-            imuBindings.clear();
-            return false; // fail closed: no silent miswiring
-        }
-        return ConfigureFromSlotMap(*built.map);
-    }
 
     bool SimDeviceDispatcher::ConfigureFromSlotMap(const Robot::DeviceSlotMap& map)
     {
@@ -77,7 +69,6 @@ namespace FRCBananaSim::Bridge
             binding.canBus = a.canBus;
             binding.frame.inverted = a.inverted;
             binding.isFollower = a.isFollower;
-            binding.leaderCanId = a.leaderCanId;
             binding.statorCurrentLimitA = a.statorCurrentLimitA;
             binding.supplyCurrentLimitA = a.supplyCurrentLimitA;
             const std::string key = DeviceKey(a.canBus, binding.type, a.canId);
@@ -148,7 +139,6 @@ namespace FRCBananaSim::Bridge
         binding.canBus = leader ? leader->canBus : "rio";
         binding.frame.inverted = inverted;
         binding.isFollower = true;
-        binding.leaderCanId = leaderCanId;
         if (leader)
         {
             binding.statorCurrentLimitA = leader->statorCurrentLimitA;
@@ -193,8 +183,7 @@ namespace FRCBananaSim::Bridge
         IMUBinding binding;
         binding.canId = canId;
         binding.canBus = bus;
-        binding.type = LowerStr(type).find("navx") != std::string::npos
-            ? DeviceType::NavX : DeviceType::Pigeon2;
+        binding.type = (type == "navx") ? DeviceType::NavX : DeviceType::Pigeon2;
         imuBindings.push_back(binding);
     }
 
@@ -212,27 +201,6 @@ namespace FRCBananaSim::Bridge
             }
             return sv;
         }
-
-        std::string NormalizeSimKey(std::string_view rawKey)
-        {
-            // Strip leading direction arrows ('<', '>', '<>')
-            while (!rawKey.empty() && (rawKey.front() == '<' || rawKey.front() == '>'))
-            {
-                rawKey.remove_prefix(1);
-            }
-
-            std::string normalized;
-            normalized.reserve(rawKey.size());
-            for (unsigned char c : rawKey)
-            {
-                if (c == ' ' || c == '_' || c == '-')
-                {
-                    continue;
-                }
-                normalized.push_back(static_cast<char>(std::tolower(c)));
-            }
-            return normalized;
-        }
     }
 
     bool SimDeviceDispatcher::ParseDeviceString(std::string_view deviceName, DeviceType& outType,
@@ -244,90 +212,69 @@ namespace FRCBananaSim::Bridge
 
         deviceName = TrimAsciiWhitespace(deviceName);
 
-        // Strip WPILib SimDevice category prefix if present (e.g., "CANMotor: Talon FX (v6)[12]")
-        size_t firstColon = deviceName.find(':');
-        if (firstColon != std::string_view::npos)
+        // Optional exact category prefix, as in the real Phoenix/HALSim
+        // device names ("CANMotor: Talon FX (v6)[0]",
+        // "CANEncoder:Talon FX (v6)[0]/Rotor Sensor",
+        // "CANEncoder:CANcoder (v6)[22]", "CANGyro:Pigeon 2 (v6)[24]").
+        // The category must match the device that follows it; there is
+        // no generic prefix stripping and no bus-colon form.
+        std::string_view category;
+        for (std::string_view known : {"CANMotor:", "CANEncoder:", "CANGyro:", "SimDevice:"})
         {
-            std::string_view category = TrimAsciiWhitespace(deviceName.substr(0, firstColon));
-            std::string lowerCat(category);
-            std::transform(lowerCat.begin(), lowerCat.end(), lowerCat.begin(),
-                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (lowerCat == "canmotor" || lowerCat == "canencoder" || lowerCat == "cangyro" ||
-                lowerCat == "candio" || lowerCat == "simdevice" || lowerCat == "simdevices")
+            if (deviceName.starts_with(known))
             {
-                deviceName = TrimAsciiWhitespace(deviceName.substr(firstColon + 1));
+                category = known;
+                deviceName = TrimAsciiWhitespace(deviceName.substr(known.size()));
+                break;
             }
         }
 
-        size_t openBracket = deviceName.find('[');
-        size_t closeBracket = deviceName.find(']', openBracket);
+        const size_t openBracket = deviceName.find('[');
+        if (openBracket == std::string_view::npos) return false;
+        const size_t closeBracket = deviceName.find(']', openBracket);
+        if (closeBracket == std::string_view::npos || closeBracket == openBracket + 1)
+            return false;
 
-        if (openBracket != std::string_view::npos && closeBracket != std::string_view::npos)
+        uint32_t id = 0;
+        for (size_t i = openBracket + 1; i < closeBracket; ++i)
         {
-            std::string_view idStr = TrimAsciiWhitespace(deviceName.substr(openBracket + 1, closeBracket - openBracket - 1));
-            try
-            {
-                outId = static_cast<uint32_t>(std::stoul(std::string(idStr)));
-            }
-            catch (...)
-            {
-                outId = 0;
-            }
-
-            std::string_view prefix = TrimAsciiWhitespace(deviceName.substr(0, openBracket));
-
-            // Check for bus separator ':' e.g. "TalonFX:canivore"
-            size_t colon = prefix.find(':');
-            if (colon != std::string_view::npos)
-            {
-                outBus = std::string(TrimAsciiWhitespace(prefix.substr(colon + 1)));
-                prefix = TrimAsciiWhitespace(prefix.substr(0, colon));
-            }
-
-            std::string lowerPrefix(prefix);
-            std::transform(lowerPrefix.begin(), lowerPrefix.end(), lowerPrefix.begin(),
-                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-            if (lowerPrefix == "talon fx (v6)")
-            {
-                outType = DeviceType::TalonFX;
-                return true;
-            }
-            if (lowerPrefix == "cancoder (v6)")
-            {
-                outType = DeviceType::CANcoder;
-                return true;
-            }
-            if (lowerPrefix == "pigeon 2 (v6)")
-            {
-                outType = DeviceType::Pigeon2;
-                return true;
-            }
-            if (lowerPrefix == "spark max" || lowerPrefix == "spark flex")
-            {
-                outType = DeviceType::SparkMax;
-                return true;
-            }
-            if (lowerPrefix == "navx-sensor")
-            {
-                outType = DeviceType::NavX;
-                return true;
-            }
+            const char c = deviceName[i];
+            if (c < '0' || c > '9') return false;
+            id = id * 10 + static_cast<uint32_t>(c - '0');
+            if (id > 9999) return false;
         }
+        const std::string_view prefix = deviceName.substr(0, openBracket);
+        const std::string_view suffix = deviceName.substr(closeBracket + 1);
+
+        DeviceType type = DeviceType::Unknown;
+        if (prefix == "Talon FX (v6)" && (suffix.empty() || suffix == "/Rotor Sensor"))
+            type = DeviceType::TalonFX;
+        else if (prefix == "CANcoder (v6)" && suffix.empty())
+            type = DeviceType::CANcoder;
+        else if (prefix == "Pigeon 2 (v6)" && suffix.empty())
+            type = DeviceType::Pigeon2;
+        else if ((prefix == "SPARK MAX " || prefix == "SPARK Flex ") && suffix.empty())
+            type = DeviceType::SparkMax;
+        else if (prefix == "navX-Sensor" && suffix.empty() && id == 0)
+            type = DeviceType::NavX;
         else
-        {
-            std::string lowerDev(deviceName);
-            std::transform(lowerDev.begin(), lowerDev.end(), lowerDev.begin(),
-                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (lowerDev.find("navx") != std::string::npos)
-            {
-                outType = DeviceType::NavX;
-                outId = 0;
-                return true;
-            }
-        }
+            return false;
 
-        return false;
+        const bool rotorSensor = (suffix == "/Rotor Sensor");
+        if (category == "CANMotor:" && !(type == DeviceType::TalonFX && !rotorSensor))
+            return false;
+        if (category == "CANEncoder:" &&
+            !((type == DeviceType::TalonFX && rotorSensor) || type == DeviceType::CANcoder))
+            return false;
+        if (category == "CANGyro:" && type != DeviceType::Pigeon2)
+            return false;
+        if (category == "SimDevice:" &&
+            type != DeviceType::SparkMax && type != DeviceType::NavX)
+            return false;
+
+        outType = type;
+        outId = id;
+        return true;
     }
 
     void SimDeviceDispatcher::ApplySlotContribution(const std::string& deviceKey, const MotorBinding& binding,
@@ -384,18 +331,15 @@ namespace FRCBananaSim::Bridge
     bool SimDeviceDispatcher::DispatchIncomingFields(std::string_view frameType, std::string_view deviceName,
         const SimDeviceFrameFields& fields, Control::SimInputs& inputs)
     {
-        std::string lowerFrameType(frameType);
-        std::transform(lowerFrameType.begin(), lowerFrameType.end(), lowerFrameType.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (lowerFrameType != "simdevice" && lowerFrameType != "simdevices" && lowerFrameType != "canmotor")
+        // Exact HALSim frame types only: Talon commands arrive as
+        // CANMotor, Spark commands as SimDevice.
+        if (frameType != "CANMotor" && frameType != "SimDevice")
         {
             return false;
         }
 
-        // Ignore sub-devices such as Rotor Sensor / Limit Switches if wrapped in SimDevice
-        if (deviceName.find("/Rotor Sensor") != std::string_view::npos ||
-            deviceName.find("/Fwd Limit") != std::string_view::npos ||
-            deviceName.find("/Rev Limit") != std::string_view::npos)
+        // The Rotor Sensor subdevice carries feedback, not commands.
+        if (deviceName.ends_with("/Rotor Sensor"))
         {
             return false;
         }
@@ -407,11 +351,15 @@ namespace FRCBananaSim::Bridge
         {
             return false;
         }
-        if (type == DeviceType::TalonFX && lowerFrameType != "canmotor")
+        if (type == DeviceType::TalonFX && frameType != "CANMotor")
         {
             return false;
         }
-        if (type == DeviceType::SparkMax && lowerFrameType == "canmotor")
+        if (type == DeviceType::SparkMax && frameType != "SimDevice")
+        {
+            return false;
+        }
+        if (type != DeviceType::TalonFX && type != DeviceType::SparkMax)
         {
             return false;
         }
@@ -445,11 +393,13 @@ namespace FRCBananaSim::Bridge
             return false;
         }
 
-        // Handle neutral/brake mode flags if reported
+        // Handle neutral/brake mode flags if reported (exact per-device
+        // value names: Phoenix camelCase, REV title case).
         for (const auto& [rawKey, bVal] : fields.booleans)
         {
-            std::string nk = NormalizeSimKey(rawKey);
-            if (nk == "brakemode")
+            const std::string_view key = ExactKey(rawKey);
+            if ((type == DeviceType::TalonFX && key == "brakeMode") ||
+                (type == DeviceType::SparkMax && key == "Brake Mode"))
             {
                 inputs.motorCommands[slot].neutralMode = bVal
                     ? Control::NeutralMode::Brake
@@ -473,7 +423,7 @@ namespace FRCBananaSim::Bridge
             for (const auto& [rawKey, numVal] : fields.numbers)
             {
                 if (!std::isfinite(numVal)) continue;
-                if (NormalizeSimKey(rawKey) == "motorvoltage" && !hasVoltage)
+                if (ExactKey(rawKey) == "motorVoltage" && !hasVoltage)
                 {
                     hasVoltage = true;
                     voltageVal = numVal;
@@ -499,8 +449,7 @@ namespace FRCBananaSim::Bridge
             for (const auto& [rawKey, numVal] : fields.numbers)
             {
                 if (!std::isfinite(numVal)) continue;
-                std::string nk = NormalizeSimKey(rawKey);
-                if (nk == "appliedoutput" || nk == "dutycycle" || nk == "percentoutput")
+                if (ExactKey(rawKey) == "Applied Output")
                 {
                     hasDuty = true;
                     dutyCycle = numVal;
@@ -518,59 +467,6 @@ namespace FRCBananaSim::Bridge
         }
 
         return false;
-    }
-
-    bool SimDeviceDispatcher::DispatchIncomingFrame(std::string_view jsonStr, Control::SimInputs& inputs)
-    {
-        try
-        {
-            auto root = nlohmann::json::parse(jsonStr);
-            if (!root.is_object() || !root.contains("type") || !root["type"].is_string() ||
-                !root.contains("device") || !root.contains("data"))
-            {
-                return false;
-            }
-
-            std::string deviceName;
-            if (root["device"].is_string())
-            {
-                deviceName = root["device"].get<std::string>();
-            }
-            else if (root["device"].is_number())
-            {
-                deviceName = std::to_string(root["device"].get<int64_t>());
-            }
-            else
-            {
-                return false;
-            }
-
-            const auto& data = root["data"];
-            if (!data.is_object())
-            {
-                return false;
-            }
-
-            SimDeviceFrameFields fields;
-            fields.numbers.reserve(data.size());
-            for (const auto& [k, v] : data.items())
-            {
-                if (v.is_number())
-                {
-                    fields.numbers.emplace_back(k, v.get<double>());
-                }
-                else if (v.is_boolean())
-                {
-                    fields.booleans.emplace_back(k, v.get<bool>());
-                }
-            }
-
-            return DispatchIncomingFields(root["type"].get<std::string>(), deviceName, fields, inputs);
-        }
-        catch (const std::exception&)
-        {
-            return false;
-        }
     }
 
     namespace
@@ -626,7 +522,7 @@ namespace FRCBananaSim::Bridge
                 return "";
             const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
             if (type == DeviceType::TalonFX &&
-                deviceName.find("/Rotor Sensor") != std::string::npos)
+                deviceName.ends_with("/Rotor Sensor"))
             {
                 // Phoenix's TalonFX SimDevice takes raw rotor position and
                 // velocity on the Rotor Sensor subdevice, not on CANMotor.
@@ -699,10 +595,10 @@ namespace FRCBananaSim::Bridge
         return root.dump();
     }
 
-    std::vector<OutgoingFrame> SimDeviceDispatcher::EncodeOutgoingFrames(
+    std::vector<std::string> SimDeviceDispatcher::EncodeOutgoingFrames(
         const Control::SimOutputs& outputs) const
     {
-        std::vector<OutgoingFrame> frames;
+        std::vector<std::string> frames;
 
         // Deterministic order: sort bindings by CAN ID.
         std::vector<const MotorBinding*> motors;
@@ -722,19 +618,19 @@ namespace FRCBananaSim::Bridge
                 const std::string device = " Talon FX (v6)[" + std::to_string(binding->canId) + "]";
                 std::string json = SerializeDeviceState(device, outputs);
                 if (!json.empty())
-                    frames.push_back({ "CANMotor:" + device, std::move(json) });
+                    frames.push_back(std::move(json));
                 const std::string rotorDevice =
                     "Talon FX (v6)[" + std::to_string(binding->canId) + "]/Rotor Sensor";
                 std::string rotorJson = SerializeDeviceState(rotorDevice, outputs);
                 if (!rotorJson.empty())
-                    frames.push_back({ "CANEncoder:" + rotorDevice, std::move(rotorJson) });
+                    frames.push_back(std::move(rotorJson));
             }
             else
             {
                 const std::string device = "SPARK MAX [" + std::to_string(binding->canId) + "]";
                 std::string json = SerializeDeviceState(device, outputs);
                 if (!json.empty())
-                    frames.push_back({ "SimDevice:" + device, std::move(json) });
+                    frames.push_back(std::move(json));
             }
         }
 
@@ -745,7 +641,7 @@ namespace FRCBananaSim::Bridge
                 "CANcoder (v6)[" + std::to_string(binding->canId) + "]";
             std::string json = SerializeDeviceState(device, outputs);
             if (!json.empty())
-                frames.push_back({ "CANEncoder:" + device, std::move(json) });
+                frames.push_back(std::move(json));
         }
 
         for (const auto& binding : imuBindings)
@@ -755,20 +651,8 @@ namespace FRCBananaSim::Bridge
                 : "Pigeon 2 (v6)[" + std::to_string(binding.canId) + "]";
             std::string json = SerializeDeviceState(device, outputs);
             if (!json.empty())
-            {
-                const char* prefix = binding.type == DeviceType::NavX ? "SimDevice:" : "CANGyro:";
-                frames.push_back({ prefix + device, std::move(json) });
-            }
+                frames.push_back(std::move(json));
         }
-        return frames;
-    }
-
-    std::vector<std::string> SimDeviceDispatcher::DispatchOutgoingFrames(
-        const Control::SimOutputs& outputs) const
-    {
-        std::vector<std::string> frames;
-        for (auto& frame : EncodeOutgoingFrames(outputs))
-            frames.push_back(std::move(frame.json));
         return frames;
     }
 
@@ -892,14 +776,5 @@ namespace FRCBananaSim::Bridge
                 cmd.mode = Control::MotorControlMode::Voltage;
             }
         }
-    }
-
-    Control::OnControllerPIDModel* SimDeviceDispatcher::GetPIDModel(size_t slot)
-    {
-        if (slot < Control::MAX_MOTOR_SLOTS)
-        {
-            return &pidControllers[slot];
-        }
-        return nullptr;
     }
 }

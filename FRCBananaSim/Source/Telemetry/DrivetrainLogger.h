@@ -1,6 +1,6 @@
 /**
  * @file DrivetrainLogger.h
- * @brief High-throughput pre-allocated ring buffer and CSV exporter for drivetrain calibration and FTC/FRC telemetry matching.
+ * @brief High-throughput pre-allocated ring buffer and CSV exporter for drivetrain calibration and telemetry matching.
  */
 
 #pragma once
@@ -20,7 +20,7 @@ namespace FRCBananaSim::Telemetry
     struct DrivetrainLogSample
     {
         double timestamp = 0.0;                 ///< Elapsed simulation time (s).
-        double commandedVoltage = 0.0;          ///< Mean commanded drive demand, retained for the FTC schema.
+        double commandedVoltage = 0.0;          ///< Mean commanded drive demand.
         double batteryVoltage = 12.60;          ///< Post-sag terminal voltage (V).
         double totalBusCurrent = 0.0;           ///< Total electrical current draw (A).
         bool dsEnabled = false;                 ///< DriverStation enabled state.
@@ -67,6 +67,10 @@ namespace FRCBananaSim::Telemetry
     class DrivetrainLogger
     {
     public:
+        /// Minimum interval between recorded samples (200 Hz max), enforced
+        /// by RecordSample regardless of caller rate (e.g. 1 kHz substeps).
+        static constexpr double kMinSampleIntervalS = 0.005;
+
         /**
          * @brief Constructs the drivetrain logger.
          * @param capacity Maximum number of samples pre-allocated in memory (default 60,000 = 5 minutes at 200 Hz).
@@ -95,7 +99,9 @@ namespace FRCBananaSim::Telemetry
         void Clear();
 
         /**
-         * @brief Records a sample if logging is active. Zero allocation and real-time safe.
+         * @brief Records a sample if logging is active and at least
+         * kMinSampleIntervalS has elapsed since the last recorded sample.
+         * Zero allocation and real-time safe.
          * @param sample Complete log frame snapshot.
          */
         void RecordSample(const DrivetrainLogSample& sample);
@@ -126,19 +132,13 @@ namespace FRCBananaSim::Telemetry
          */
         bool ExportToCsv(const std::string& filepath) const;
 
-        /**
-         * @brief Exports simplified 5-column CSV matching FTC home hardware data collection schema:
-         * timestamp_s,commanded_volts,wheel_velocity_rad_s,battery_volts,current_draw_a.
-         * @param filepath Destination filesystem path.
-         * @return True if file was written successfully.
-         */
-        bool ExportToFtcSchemaCsv(const std::string& filepath) const;
-
     private:
         std::vector<DrivetrainLogSample> buffer;
         size_t bufferCapacity = 60000;
         size_t writeHead = 0;
         size_t sampleCount = 0;
         bool isActivelyRecording = false;
+        bool hasRecordedSample = false;
+        double lastRecordedTimestampS = 0.0;
     };
 }

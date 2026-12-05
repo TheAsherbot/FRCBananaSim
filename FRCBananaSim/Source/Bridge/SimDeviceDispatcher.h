@@ -7,7 +7,6 @@
 
 #include "Control/SimControlBoundary.h"
 #include "Control/OnControllerPIDModel.h"
-#include "Robot/Schema/RobotSidecar.h"
 #include "Robot/DeviceSlotMap.h"
 #include "Bridge/DeviceFrame.h"
 #include "Bridge/SharedMemoryProtocol.h"
@@ -40,12 +39,6 @@ namespace FRCBananaSim::Bridge
      * @struct MotorBinding
      * @brief Hardware mapping for an individual motor controller.
      */
-    struct OutgoingFrame
-    {
-        std::string cacheKey; ///< Stable type:device key for change filtering.
-        std::string json;
-    };
-
     struct MotorBinding
     {
         uint32_t canId = 0;
@@ -54,7 +47,6 @@ namespace FRCBananaSim::Bridge
         std::string canBus = "rio";
         MotorDeviceFrame frame;
         bool isFollower = false;
-        uint32_t leaderCanId = 0;
         double statorCurrentLimitA = 60.0;
         double supplyCurrentLimitA = 40.0;
     };
@@ -100,10 +92,8 @@ namespace FRCBananaSim::Bridge
         ~SimDeviceDispatcher();
 
         /**
-         * @brief Configures motor, encoder, and IMU slot mappings from a parsed sidecar.json.
-         * @param sidecar Parsed electromechanical sidecar specification.
+         * @brief Configures motor, encoder, and IMU slot mappings from the validated device slot map.
          */
-        bool ConfigureFromSidecar(const FRCBananaSim::Robot::Schema::RobotSidecar& sidecar);
         bool ConfigureFromSlotMap(const Robot::DeviceSlotMap& map);
         /** Seed aggregate per-slot current limits from bindings into inputs. */
         void SeedInputLimits(Control::SimInputs& inputs) const;
@@ -157,14 +147,6 @@ namespace FRCBananaSim::Bridge
         };
 
         /**
-         * @brief Parses an incoming WebSocket JSON message frame and routes commands to SimInputs.
-         * @param jsonStr UTF-8 JSON text received from robot code.
-         * @param inputs Mutable reference to SimInputs receiving parsed commands.
-         * @return True if message was a recognized SimDevice frame and processed.
-         */
-        bool DispatchIncomingFrame(std::string_view jsonStr, Control::SimInputs& inputs);
-
-        /**
          * @brief Routes pre-parsed SimDevice / CANMotor fields into SimInputs without re-parsing JSON.
          * @param frameType WebSocket message "type" (e.g. "CANMotor", "SimDevice").
          * @param deviceName WebSocket message "device" (e.g. " Talon FX (v6)[0]").
@@ -198,8 +180,7 @@ namespace FRCBananaSim::Bridge
          * @return Array of JSON strings ready for WebSocket transmission.
          */
         /** CTRE devices use Phoenix 6 frames; Spark/navX use SimDevice frames. */
-        std::vector<OutgoingFrame> EncodeOutgoingFrames(const Control::SimOutputs& outputs) const;
-        std::vector<std::string> DispatchOutgoingFrames(const Control::SimOutputs& outputs) const;
+        std::vector<std::string> EncodeOutgoingFrames(const Control::SimOutputs& outputs) const;
 
         /**
          * @brief Serializes state for an individual device by exact SimDevice name.
@@ -221,13 +202,6 @@ namespace FRCBananaSim::Bridge
             WebSocket path, without JSON serialization. */
         bool ApplySharedCommands(const Shared::CommandFrame& frame, Control::SimInputs& inputs);
         void BuildSharedFeedback(const Control::SimOutputs& outputs, Shared::FeedbackFrame& frame) const;
-
-        /**
-         * @brief Direct access to an on-controller PID instance for a motor slot.
-         * @param slot Motor slot [0..23].
-         * @return Pointer to OnControllerPIDModel, or nullptr if slot out of bounds.
-         */
-        Control::OnControllerPIDModel* GetPIDModel(size_t slot);
 
     private:
         struct MotorCommandContribution

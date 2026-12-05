@@ -24,8 +24,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 #pragma comment(lib, "ws2_32.lib")
@@ -60,23 +58,15 @@ namespace FRCBananaSim::Bridge
             return sv;
         }
 
-        std::string NormalizeFieldKey(std::string_view rawKey)
+        // Strip one HALSim direction prefix ('<' output / '>' input);
+        // the remaining value name must match exactly.
+        std::string_view ExactKey(std::string_view rawKey)
         {
-            while (!rawKey.empty() && (rawKey.front() == '<' || rawKey.front() == '>'))
+            if (!rawKey.empty() && (rawKey.front() == '<' || rawKey.front() == '>'))
             {
                 rawKey.remove_prefix(1);
             }
-            std::string out;
-            out.reserve(rawKey.size());
-            for (unsigned char c : rawKey)
-            {
-                if (c == ' ' || c == '_' || c == '-')
-                {
-                    continue;
-                }
-                out.push_back(static_cast<char>(std::tolower(c)));
-            }
-            return out;
+            return rawKey;
         }
 
         std::vector<uint8_t> EncodeControlOrDataFrame(uint8_t firstByte, std::string_view payload)
@@ -206,28 +196,22 @@ namespace FRCBananaSim::Bridge
             return false;
         }
 
-        bool IsMotorLikeDevice(std::string_view lowerType, std::string_view deviceName)
+        bool IsMotorLikeDevice(std::string_view type, std::string_view deviceName)
         {
-            if (lowerType == "canmotor")
+            // Exact canonical motor devices only; no substring guessing.
+            if (deviceName.ends_with("/Rotor Sensor"))
             {
-                return true;
+                return false;
             }
-            if (lowerType == "simdevice" || lowerType == "simdevices")
+            DeviceType parsedType = DeviceType::Unknown;
+            uint32_t parsedId = 0;
+            std::string parsedBus;
+            if (!SimDeviceDispatcher::ParseDeviceString(deviceName, parsedType, parsedId, parsedBus))
             {
-                std::string lowerDev = ToLowerAscii(deviceName);
-                if (lowerDev.find("/rotor sensor") != std::string::npos ||
-                    lowerDev.find("/fwd limit") != std::string::npos ||
-                    lowerDev.find("/rev limit") != std::string::npos)
-                {
-                    return false;
-                }
-                return lowerDev.find("talon") != std::string::npos ||
-                       lowerDev.find("spark") != std::string::npos ||
-                       lowerDev.find("kraken") != std::string::npos ||
-                       lowerDev.find("falcon") != std::string::npos ||
-                       lowerDev.find("victor") != std::string::npos;
+                return false;
             }
-            return false;
+            return (type == "CANMotor" && parsedType == DeviceType::TalonFX) ||
+                   (type == "SimDevice" && parsedType == DeviceType::SparkMax);
         }
     }
 
@@ -263,17 +247,29 @@ namespace FRCBananaSim::Bridge
     std::optional<uint32_t> HALSimWebSocketServer::ParseDutyCycleChannel(
         std::string_view deviceName)
     {
-        const std::string_view prefix = "DutyCycleEncoder[";
-        size_t pos = deviceName.find(prefix);
-        if (pos == std::string_view::npos) return std::nullopt;
-        pos += prefix.size();
-        size_t close = deviceName.find(']', pos);
-        if (close == std::string_view::npos || close == pos) return std::nullopt;
-        uint32_t value = 0;
-        for (size_t i = pos; i < close; ++i)
+        // Exact forms: "DutyCycleEncoder[<channel>]" and the categorized
+        // "DutyCycle:DutyCycleEncoder[<channel>]".
+        if (deviceName.starts_with("DutyCycle:"))
         {
-            if (deviceName[i] < '0' || deviceName[i] > '9') return std::nullopt;
-            value = value * 10 + static_cast<uint32_t>(deviceName[i] - '0');
+            deviceName.remove_prefix(std::string_view("DutyCycle:").size());
+        }
+        const std::string_view prefix = "DutyCycleEncoder[";
+        if (!deviceName.starts_with(prefix) || !deviceName.ends_with("]"))
+        {
+            return std::nullopt;
+        }
+        const std::string_view digits =
+            deviceName.substr(prefix.size(), deviceName.size() - prefix.size() - 1);
+        if (digits.empty())
+        {
+            return std::nullopt;
+        }
+        uint32_t value = 0;
+        for (char c : digits)
+        {
+            if (c < '0' || c > '9') return std::nullopt;
+            value = value * 10 + static_cast<uint32_t>(c - '0');
+            if (value > 9999) return std::nullopt;
         }
         return value;
     }
@@ -466,11 +462,6 @@ namespace FRCBananaSim::Bridge
         return joystickActive.load();
     }
 
-    bool HALSimWebSocketServer::HasMotorActivity() const
-    {
-        return motorActivityDetected.load();
-    }
-
     BridgeStatistics HALSimWebSocketServer::GetStatistics() const
     {
         std::lock_guard<std::mutex> lock(statsMutex);
@@ -530,12 +521,11 @@ namespace FRCBananaSim::Bridge
                         continue;
                     }
                     std::string typeStr = payload["type"].get<std::string>();
-                    std::string lowerType = ToLowerAscii(typeStr);
                     std::string devStr = (payload.contains("device") && payload["device"].is_string())
                         ? payload["device"].get<std::string>()
                         : "";
 
-                    if (!IsMotorLikeDevice(lowerType, devStr))
+                    if (!IsMotorLikeDevice(typeStr, devStr))
                     {
                         continue;
                     }
@@ -575,8 +565,8 @@ namespace FRCBananaSim::Bridge
                                 oss << buf;
                                 if (std::abs(num) > 1e-4)
                                 {
-                                    std::string nk = NormalizeFieldKey(dk);
-                                    if (nk != "busvoltage" && nk != "supplyvoltage")
+                                    const std::string_view key = ExactKey(dk);
+                                    if (key != "Bus Voltage" && key != "supplyVoltage")
                                     {
                                         entry.hasActiveCommand = true;
                                     }
@@ -747,14 +737,13 @@ namespace FRCBananaSim::Bridge
                 auto& merged = it->second;
                 if (j.contains("type")) merged["type"] = j["type"];
                 if (j.contains("device")) merged["device"] = j["device"];
-                const char* dataKey = j.contains("data") ? "data" : (j.contains("values") ? "values" : nullptr);
-                if (dataKey && j[dataKey].is_object())
+                if (j.contains("data") && j["data"].is_object())
                 {
                     if (!merged.contains("data") || !merged["data"].is_object())
                     {
                         merged["data"] = nlohmann::json::object();
                     }
-                    for (const auto& [k, v] : j[dataKey].items())
+                    for (const auto& [k, v] : j["data"].items())
                     {
                         merged["data"][k] = v;
                     }
@@ -770,9 +759,9 @@ namespace FRCBananaSim::Bridge
             }
 
             std::string type = j["type"].get<std::string>();
-            std::string lowerType = ToLowerAscii(type);
 
-            // Extract device identifier (string, integer, or keyed under "name")
+            // Device identifier: exact "device" field (string, or the
+            // numeric channel form for PWM/Joystick).
             std::string device;
             if (j.contains("device"))
             {
@@ -785,12 +774,8 @@ namespace FRCBananaSim::Bridge
                     device = std::to_string(j["device"].get<int64_t>());
                 }
             }
-            else if (j.contains("name") && j["name"].is_string())
-            {
-                device = j["name"].get<std::string>();
-            }
 
-            if (lowerType == "dutycycle")
+            if (type == "DutyCycle")
             {
                 if (auto channel = ParseDutyCycleChannel(device);
                     channel.has_value() && *channel < Control::MAX_DUTY_CYCLE_ENCODERS)
@@ -801,24 +786,14 @@ namespace FRCBananaSim::Bridge
 
             recordDeviceInMemory(j, type, device);
 
-            // Extract payload object (under "data" or "values")
-            const nlohmann::json* dataPtr = nullptr;
-            if (j.contains("data") && j["data"].is_object())
+            if (!j.contains("data") || !j["data"].is_object())
             {
-                dataPtr = &j["data"];
+                return false;
             }
-            else if (j.contains("values") && j["values"].is_object())
-            {
-                dataPtr = &j["values"];
-            }
-            else
-            {
-                return !device.empty();
-            }
-            const nlohmann::json& data = *dataPtr;
+            const nlohmann::json& data = j["data"];
 
             // 1. DriverStation
-            if (lowerType == "driverstation" || lowerType == "ds")
+            if (type == "DriverStation")
             {
                 bool prevEn = dsEnabled.load();
                 bool prevAuto = dsAutonomous.load();
@@ -829,39 +804,41 @@ namespace FRCBananaSim::Bridge
                 double matchTimeVal = 0.0;
                 bool hasMatchTime = false;
 
+                // Exact DriverStation value names only (numeric 0/1
+                // booleans are a real form and stay accepted).
                 for (const auto& [rawKey, v] : data.items())
                 {
-                    std::string nk = NormalizeFieldKey(rawKey);
+                    const std::string_view key = ExactKey(rawKey);
                     bool bVal = false;
-                    if (nk == "enabled" || nk == "isenabled" || nk == "robotenabled")
+                    if (key == "enabled")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsEnabled = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "autonomous" || nk == "auto" || nk == "isautonomous")
+                    else if (key == "autonomous")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsAutonomous = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "test" || nk == "istest")
+                    else if (key == "test")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsTest = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "estop" || nk == "emergencystop")
+                    else if (key == "estop")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsEstop = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "ds" || nk == "dsattached")
+                    else if (key == "ds")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsAttached = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "fms" || nk == "fmsattached")
+                    else if (key == "fms")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsFmsAttached = bVal; }
                     }
-                    else if (nk == "newdata")
+                    else if (key == "new_data")
                     {
                         if (TryJsonValueAsBool(v, bVal) && bVal) { dsAttached = true; }
                     }
-                    else if (nk == "matchtime" && v.is_number())
+                    else if (key == "match_time" && v.is_number())
                     {
                         matchTimeVal = v.get<double>();
                         hasMatchTime = true;
@@ -920,13 +897,13 @@ namespace FRCBananaSim::Bridge
             }
 
             // 2. Joystick (tracks real Driver Station presence even when DS state is not forwarded)
-            if (lowerType == "joystick")
+            if (type == "Joystick")
             {
                 bool hasLiveControls = false;
                 for (const auto& [rawKey, v] : data.items())
                 {
-                    std::string nk = NormalizeFieldKey(rawKey);
-                    if ((nk == "axes" || nk == "buttons" || nk == "povs") && v.is_array() && !v.empty())
+                    const std::string_view key = ExactKey(rawKey);
+                    if ((key == "axes" || key == "buttons" || key == "povs") && v.is_array() && !v.empty())
                     {
                         hasLiveControls = true;
                         break;
@@ -945,7 +922,7 @@ namespace FRCBananaSim::Bridge
             }
 
             // 3. PWM (servos and PWM motor controllers)
-            if (lowerType == "pwm")
+            if (type == "PWM")
             {
                 int channel = -1;
                 try
@@ -962,17 +939,14 @@ namespace FRCBananaSim::Bridge
                     double spdVal = 0.0;
                     bool hasPulse = false;
                     double pulseVal = 0.0;
-                    bool hasVoltage = false;
-                    double voltVal = 0.0;
 
                     for (const auto& [rawKey, v] : data.items())
                     {
                         if (!v.is_number()) continue;
-                        std::string nk = NormalizeFieldKey(rawKey);
-                        if (nk == "position") { hasPos = true; posVal = v.get<double>(); }
-                        else if (nk == "speed") { hasSpeed = true; spdVal = v.get<double>(); }
-                        else if (nk == "raw" || nk == "pulse") { hasPulse = true; pulseVal = v.get<double>(); }
-                        else if (nk == "voltage") { hasVoltage = true; voltVal = v.get<double>(); }
+                        const std::string_view key = ExactKey(rawKey);
+                        if (key == "position") { hasPos = true; posVal = v.get<double>(); }
+                        else if (key == "speed") { hasSpeed = true; spdVal = v.get<double>(); }
+                        else if (key == "raw") { hasPulse = true; pulseVal = v.get<double>(); }
                     }
 
                     {
@@ -980,7 +954,7 @@ namespace FRCBananaSim::Bridge
                         stats.pwmPackets++;
                     }
 
-                    if (!hasPos && !hasSpeed && !hasPulse && !hasVoltage)
+                    if (!hasPos && !hasSpeed && !hasPulse)
                     {
                         // Metadata-only PWM frame (e.g. "<zero_latch": false, "<period_scale": 3)
                         return false;
@@ -1021,7 +995,7 @@ namespace FRCBananaSim::Bridge
             }
 
             // 4. CANMotor / SimDevice motor routing
-            if (lowerType == "canmotor" || lowerType == "simdevice" || lowerType == "simdevices")
+            if (type == "CANMotor" || type == "SimDevice")
             {
                 SimDeviceDispatcher::SimDeviceFrameFields fields;
                 fields.numbers.reserve(data.size());
@@ -1035,15 +1009,12 @@ namespace FRCBananaSim::Bridge
                         fields.numbers.emplace_back(k, val);
                         if (std::isfinite(val))
                         {
-                            std::string nk = NormalizeFieldKey(k);
-                            if ((nk == "supplycurrent" || nk == "torquecurrent" || nk == "statorcurrent") && std::abs(val) > 0.05)
-                            {
-                                hasNonZeroMotorSignal = true;
-                            }
-                            else if ((nk == "percentoutput" || nk == "dutycycle" || nk == "motorvoltage" ||
-                                      nk == "voltage" || nk == "appliedoutput" || nk == "motoroutput" ||
-                                      nk == "motoroutputlead" || nk == "bridgeoutput" || nk == "output") &&
-                                     std::abs(val) > 1e-4)
+                            // Exact per-device command/current names only.
+                            const std::string_view key = ExactKey(k);
+                            if (((key == "supplyCurrent" || key == "torqueCurrent") &&
+                                 std::abs(val) > 0.05) ||
+                                ((key == "motorVoltage" || key == "Applied Output") &&
+                                 std::abs(val) > 1e-4))
                             {
                                 hasNonZeroMotorSignal = true;
                             }
@@ -1055,7 +1026,7 @@ namespace FRCBananaSim::Bridge
                     }
                 }
 
-                if (hasNonZeroMotorSignal && IsMotorLikeDevice(lowerType, device))
+                if (hasNonZeroMotorSignal && IsMotorLikeDevice(type, device))
                 {
                     motorActivityDetected = true;
                 }
@@ -1073,7 +1044,7 @@ namespace FRCBananaSim::Bridge
                         }
                         return true;
                     }
-                    if (IsMotorLikeDevice(lowerType, device))
+                    if (IsMotorLikeDevice(type, device))
                     {
                         std::lock_guard<std::mutex> sLock(statsMutex);
                         stats.unmatchedMotorPackets++;
@@ -1113,64 +1084,10 @@ namespace FRCBananaSim::Bridge
         latestOutputs = outputs;
     }
 
-    bool HALSimWebSocketServer::DumpSimDevices(const std::string& filepath) const
-    {
-        nlohmann::json dump;
-        {
-            std::lock_guard<std::mutex> lock(devicesMutex);
-            dump["deviceCount"] = deviceRegistry ? deviceRegistry->discoveredKeys.size() : 0;
-            dump["devices"] = nlohmann::json::array();
-
-            if (deviceRegistry)
-            {
-                std::vector<std::string> sortedKeys(
-                    deviceRegistry->discoveredKeys.begin(),
-                    deviceRegistry->discoveredKeys.end());
-                std::sort(sortedKeys.begin(), sortedKeys.end());
-
-                for (const auto& key : sortedKeys)
-                {
-                    nlohmann::json item;
-                    item["name"] = key;
-                    auto it = deviceRegistry->mergedPayloads.find(key);
-                    if (it != deviceRegistry->mergedPayloads.end())
-                    {
-                        item["payload"] = it->second;
-                        item["lastPayload"] = it->second.dump();
-                    }
-                    dump["devices"].push_back(std::move(item));
-                }
-            }
-        }
-
-        std::filesystem::path p(filepath);
-        if (p.has_parent_path())
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(p.parent_path(), ec);
-        }
-
-        std::ofstream out(filepath);
-        if (!out.is_open())
-        {
-            SIM_LOG_ERROR("Failed to open file for SimDevice dump: " << filepath);
-            return false;
-        }
-        out << dump.dump(4);
-        SIM_LOG_INFO("Dumped " << dump["deviceCount"].get<size_t>() << " SimDevices to: " << filepath);
-        return true;
-    }
-
     void HALSimWebSocketServer::SetDispatcher(std::shared_ptr<SimDeviceDispatcher> dispatcher)
     {
         std::lock_guard<std::mutex> lock(inputsMutex);
         simDispatcher = dispatcher;
-    }
-
-    std::shared_ptr<SimDeviceDispatcher> HALSimWebSocketServer::GetDispatcher() const
-    {
-        std::lock_guard<std::mutex> lock(inputsMutex);
-        return simDispatcher;
     }
 
     void HALSimWebSocketServer::RunServerLoop()
@@ -1219,7 +1136,6 @@ namespace FRCBananaSim::Bridge
             bool assemblingFragment = false;
             uint8_t fragmentOpcode = 0;
             std::string fragmentBuffer;
-            int packetLogCount = 0;
 
             auto nextPublish = std::chrono::steady_clock::now();
             std::vector<uint8_t> pendingSend; // coalesced per-iteration sends
@@ -1240,11 +1156,9 @@ namespace FRCBananaSim::Bridge
 
             auto sendText = [&](const std::string& jsonStr) -> bool
             {
-                // Publish every frame on every tick. Suppressing unchanged
-                // feedback can starve callback-driven Phoenix sim updates:
-                // an uncommanded steer module held at exact zero produces
-                // identical rotor/CANcoder frames, so change filtering left
-                // it without periodic feedback while moving modules updated.
+                // Publish every frame on every tick: feedback is the
+                // periodic heartbeat robot code samples, so unchanged
+                // values are sent too rather than change-filtered.
                 std::vector<uint8_t> frame = EncodeTextFrame(jsonStr);
                 return sendFrameChecked(frame, true);
             };
@@ -1381,11 +1295,6 @@ namespace FRCBananaSim::Bridge
                 {
                     auto dispatchCompleteText = [&](const std::string& textPayload)
                     {
-                        if (packetLogCount < 5)
-                        {
-                            SIM_LOG_INFO("WS Incoming #" << packetLogCount << ": " << textPayload);
-                            ++packetLogCount;
-                        }
                         DispatchIncomingJson(textPayload);
                         const double nowSec = std::chrono::duration<double>(
                             std::chrono::steady_clock::now() - startTime).count();
@@ -1543,7 +1452,7 @@ namespace FRCBananaSim::Bridge
                         {
                             for (const auto& frame : disp->EncodeOutgoingFrames(out))
                             {
-                                if (!sendText(frame.json))
+                                if (!sendText(frame))
                                     break;
                             }
                             if (!clientAlive) break;
