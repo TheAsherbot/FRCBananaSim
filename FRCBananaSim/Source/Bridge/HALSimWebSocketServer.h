@@ -30,7 +30,7 @@ namespace FRCBananaSim::Bridge
     struct BridgeConfig
     {
         uint16_t port = 3300;                ///< TCP listening port (standard: 3300).
-        double publishRateHz = 200.0; ///< Sensory update rate broadcast to robot code (Hz), matching the 200 Hz physics step so Phoenix steer feedback is not held for a full 20 ms robot period.
+        double publishRateHz = 50.0; ///< Sensory update rate broadcast to robot code (Hz), matching the robot loop; 200 Hz froze applied commands in Windows HALSim testing.
     };
 
     /**

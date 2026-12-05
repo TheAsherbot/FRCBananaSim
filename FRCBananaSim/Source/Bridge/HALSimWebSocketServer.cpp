@@ -1516,7 +1516,7 @@ namespace FRCBananaSim::Bridge
                     }
 
                     // 4. Send Sensory Outputs (change-filtered + 2 Hz refresh, protocol-aware)
-                    const double pubInterval = (config.publishRateHz > 0.0) ? (1.0 / config.publishRateHz) : 0.005;
+                    const double pubInterval = (config.publishRateHz > 0.0) ? (1.0 / config.publishRateHz) : 0.02;
                     if (now >= nextPublish)
                     {
                         // Deadline scheduling: phase does not drift late.
