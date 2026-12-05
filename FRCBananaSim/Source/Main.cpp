@@ -5,7 +5,8 @@
  * All robot controls (drivetrain, mechanisms, servos) are driven exclusively by
  * WPILib HALSim WebSocket commands (ws://127.0.0.1:3300/wpilibws). The ImGui HUD
  * provides read-only live telemetry and basic simulation tools (floor ball spawning,
- * simulation speed/reset, camera, and debug draw toggles).
+ * diagnostic CSV export, simulation speed/reset, camera, and debug draw toggles).
+ * The test station starts and resets with no floor balls; spawn them explicitly.
  */
 
 #include "Core/Engine.h"
@@ -35,6 +36,7 @@
 #include "Renderer/Renderer.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Systems/RenderSystem.h"
+#include "Telemetry/DrivetrainLogger.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 #include "Telemetry/TelemeteryViewer/TelemetryOverlay.h"
@@ -729,11 +731,16 @@ int main(int argc, char* argv[])
     glm::vec3 lastChassisPos = robotSpawnPos;
     int cameraModeIndex = 1;
 
-    // 10. Floor 6" Ball Spawner & Ballistic Telemetry
+    // 10. Floor 6" Ball Spawner, Ballistic Telemetry & Diagnostic Log
     std::vector<BallTracker> ballTrackers;
     std::vector<ShotRecord> shotRecords;
     std::unordered_map<Entity, std::vector<glm::vec3>> projectileTrajectoryHistory;
     int totalBallsSpawned = 0;
+
+    FRCBananaSim::Telemetry::DrivetrainLogger diagnosticLogger;
+    double diagnosticLogTimeS = 0.0;
+    std::string diagnosticLogStatus;
+    diagnosticLogger.StartRecording();
 
     auto spawnFloorBall = [&](const glm::vec3& pos) -> Entity
     {
@@ -792,16 +799,6 @@ int main(int argc, char* argv[])
         return ball;
     };
 
-    auto spawnInitialFloorBalls = [&]()
-    {
-        constexpr float kRestY = 0.0762f + 0.002f;
-        spawnFloorBall(glm::vec3( 0.00f, kRestY, 1.30f));
-        spawnFloorBall(glm::vec3(-0.35f, kRestY, 1.75f));
-        spawnFloorBall(glm::vec3( 0.35f, kRestY, 1.75f));
-        spawnFloorBall(glm::vec3(-0.20f, kRestY, 2.25f));
-        spawnFloorBall(glm::vec3( 0.20f, kRestY, 2.25f));
-    };
-
     auto clearFloorBalls = [&]()
     {
         for (const auto& bt : ballTrackers)
@@ -820,11 +817,13 @@ int main(int argc, char* argv[])
         shotRecords.clear();
     };
 
-    spawnInitialFloorBalls();
-
     auto resetSimulation = [&]()
     {
         clearFloorBalls();
+        diagnosticLogger.Clear();
+        diagnosticLogger.StartRecording();
+        diagnosticLogTimeS = 0.0;
+        diagnosticLogStatus.clear();
 
         for (Entity vis : robotVisualEntities)
         {
@@ -844,7 +843,6 @@ int main(int argc, char* argv[])
             {
                 wsServer.SetDispatcher(robot.dispatcher);
             }
-            spawnInitialFloorBalls();
             lastChassisPos = robotSpawnPos;
             if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
             {
@@ -989,6 +987,74 @@ int main(int argc, char* argv[])
         }
 
         FRCBananaSim::Robot::RobotAssembler::AssembleOutputs(robot, robotOutputs);
+
+        {
+            FRCBananaSim::Telemetry::DrivetrainLogSample sample;
+            sample.timestamp = diagnosticLogTimeS;
+            sample.batteryVoltage = robotOutputs.batteryTerminalVoltage;
+            sample.totalBusCurrent = robotOutputs.totalBusCurrent;
+            sample.dsEnabled = wsConnected && wsServer.IsDriverStationEnabled();
+            sample.dsAutonomous = wsConnected && wsServer.IsAutonomous();
+            sample.dsTest = wsConnected && wsServer.IsTestMode();
+            sample.ballCount = static_cast<int>(ballTrackers.size());
+            sample.gyroYawDeg = glm::degrees(robotOutputs.gyroYaw);
+            sample.gyroPitchDeg = glm::degrees(robotOutputs.gyroPitch);
+            sample.gyroRollDeg = glm::degrees(robotOutputs.gyroRoll);
+            sample.gyroYawRateDegS = glm::degrees(robotOutputs.gyroYawRate);
+
+            if (auto* chassisTransform = scene.GetComponent<TransformComponent>(robot.chassisEntity))
+            {
+                sample.chassisEngineXM = chassisTransform->position.x;
+                sample.chassisEngineYM = chassisTransform->position.y;
+                sample.chassisEngineZM = chassisTransform->position.z;
+                sample.chassisElevation = chassisTransform->position.y;
+            }
+
+            auto* model = robot.swerveSystem ? robot.swerveSystem->GetModel() : nullptr;
+            if (model)
+            {
+                const auto& motion = model->GetChassisState();
+                sample.chassisSpeed = std::hypot(motion.linearVelocity.x, motion.linearVelocity.y);
+                sample.chassisVelocityNwuXMps = motion.linearVelocity.x;
+                sample.chassisVelocityNwuYMps = motion.linearVelocity.y;
+                sample.chassisVelocityNwuZMps = motion.linearVelocity.z;
+            }
+
+            double driveDemandSum = 0.0;
+            for (size_t i = 0; i < SWERVE_MODULE_COUNT; ++i)
+            {
+                const auto& steerCommand = effectiveInputs.motorCommands[i];
+                const auto& driveCommand = effectiveInputs.motorCommands[SWERVE_MODULE_COUNT + i];
+                driveDemandSum += driveCommand.demand;
+
+                sample.steerAnglesDeg[i] = glm::degrees(robotOutputs.encoderPositions[i]);
+                sample.steerVelocitiesDegS[i] = glm::degrees(robotOutputs.encoderVelocities[i]);
+                sample.steerCommandDemands[i] = steerCommand.demand;
+                sample.steerCommandModes[i] = static_cast<int>(steerCommand.mode);
+                sample.driveCommandDemands[i] = driveCommand.demand;
+                sample.driveCommandModes[i] = static_cast<int>(driveCommand.mode);
+                sample.steerRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[i];
+                sample.steerRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[i];
+                sample.cancoderPositionsRot[i] = robotOutputs.cancoderPositionsRot[i];
+                sample.cancoderVelocitiesRps[i] = robotOutputs.cancoderVelocitiesRps[i];
+                sample.driveRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[SWERVE_MODULE_COUNT + i];
+                sample.driveRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[SWERVE_MODULE_COUNT + i];
+                sample.steerCurrentsA[i] = robotOutputs.motorCurrents[i];
+                sample.wheelVelocitiesRadS[i] = robotOutputs.encoderVelocities[SWERVE_MODULE_COUNT + i];
+                sample.driveCurrentsA[i] = robotOutputs.motorCurrents[SWERVE_MODULE_COUNT + i];
+
+                if (model)
+                {
+                    const auto& moduleState = model->GetModule(static_cast<uint32_t>(i)).GetState();
+                    sample.normalForcesN[i] = moduleState.contactState.normalForce;
+                    sample.slipRatios[i] = moduleState.contactState.saturationRatio;
+                }
+            }
+            sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
+
+            diagnosticLogger.RecordSample(sample);
+            diagnosticLogTimeS += dt;
+        }
 
         if (wsConnected)
         {
@@ -1228,6 +1294,24 @@ int main(int argc, char* argv[])
             {
                 wsServer.DumpSimDevices("sim_device_dump.json");
             }
+            ImGui::SameLine();
+            if (ImGui::Button("Export Log CSV"))
+            {
+                constexpr const char* kDiagnosticLogPath = "banana_sim_log.csv";
+                if (diagnosticLogger.ExportToCsv(kDiagnosticLogPath))
+                {
+                    diagnosticLogStatus = "Wrote " +
+                        std::filesystem::absolute(kDiagnosticLogPath).string();
+                }
+                else
+                {
+                    diagnosticLogStatus = "Failed to write banana_sim_log.csv";
+                }
+            }
+            ImGui::Text("Diagnostic log: %zu samples%s%s",
+                diagnosticLogger.GetSampleCount(),
+                diagnosticLogStatus.empty() ? "" : " | ",
+                diagnosticLogStatus.c_str());
 
             // Battery & Servo Rail Telemetry
             double vBat = robotOutputs.batteryTerminalVoltage;
@@ -1474,7 +1558,7 @@ int main(int argc, char* argv[])
                     }
                     ImGui::BulletText("F3: Toggle Flame Graph Profiler");
                     ImGui::BulletText("0 / 1 / 7 / 8: Sim Speed (Pause / 0.25x / 1x / 2x)");
-                    ImGui::BulletText("R: Reset Robot & Floor Balls");
+                    ImGui::BulletText("R: Reset Robot (floor balls stay cleared)");
 
                     ImGui::EndTabItem();
                 }

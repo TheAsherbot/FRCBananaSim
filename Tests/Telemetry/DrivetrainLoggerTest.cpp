@@ -68,6 +68,12 @@ namespace FRCBananaSim::Tests
             s1.commandedVoltage = 12.0;
             s1.batteryVoltage = 10.5;
             s1.totalBusCurrent = 45.0;
+            s1.dsEnabled = true;
+            s1.dsTest = true;
+            s1.chassisEngineZM = 4.39;
+            s1.steerAnglesDeg[0] = 8.1;
+            s1.steerCommandDemands[0] = 0.7;
+            s1.cancoderPositionsRot[0] = 0.0225;
             s1.wheelVelocitiesRadS[0] = 50.0;
             s1.wheelVelocitiesRadS[1] = 50.0;
             s1.wheelVelocitiesRadS[2] = 50.0;
@@ -82,6 +88,17 @@ namespace FRCBananaSim::Tests
 
             bool ftcSuccess = logger.ExportToFtcSchemaCsv(ftcCsvPath);
             TEST_EXPECT_TRUE(ctx, ftcSuccess);
+
+            // Verify the diagnostic columns needed to separate DS state,
+            // carpet position, steer commands, and CANcoder feedback.
+            std::ifstream fullFile(fullCsvPath);
+            std::string fullHeaderLine;
+            std::getline(fullFile, fullHeaderLine);
+            TEST_EXPECT_TRUE(ctx, fullHeaderLine.find("ds_test") != std::string::npos);
+            TEST_EXPECT_TRUE(ctx, fullHeaderLine.find("chassis_engine_z_m") != std::string::npos);
+            TEST_EXPECT_TRUE(ctx, fullHeaderLine.find("steer_cmd_fl") != std::string::npos);
+            TEST_EXPECT_TRUE(ctx, fullHeaderLine.find("cancoder_pos_fl_rot") != std::string::npos);
+            fullFile.close();
 
             // Verify FTC file content
             std::ifstream ftcFile(ftcCsvPath);

@@ -20,22 +20,44 @@ namespace FRCBananaSim::Telemetry
     struct DrivetrainLogSample
     {
         double timestamp = 0.0;                 ///< Elapsed simulation time (s).
-        double commandedVoltage = 0.0;          ///< Primary commanded drive voltage (V).
+        double commandedVoltage = 0.0;          ///< Mean commanded drive demand, retained for the FTC schema.
         double batteryVoltage = 12.60;          ///< Post-sag terminal voltage (V).
         double totalBusCurrent = 0.0;           ///< Total electrical current draw (A).
+        bool dsEnabled = false;                 ///< DriverStation enabled state.
+        bool dsAutonomous = false;              ///< DriverStation autonomous state.
+        bool dsTest = false;                    ///< DriverStation test state.
+        int ballCount = 0;                      ///< Active floor balls in the scene.
 
-        double chassisSpeed = 0.0;              ///< Ground forward linear velocity (m/s).
-        double chassisElevation = 0.0;          ///< World Z/Y vertical elevation (m).
+        double chassisSpeed = 0.0;              ///< Ground-plane linear speed (m/s).
+        double chassisElevation = 0.0;          ///< Engine-frame vertical position (m).
+        double chassisEngineXM = 0.0;           ///< Engine-frame chassis X position (m).
+        double chassisEngineYM = 0.0;           ///< Engine-frame chassis Y position (m).
+        double chassisEngineZM = 0.0;           ///< Engine-frame chassis Z position (m).
+        double chassisVelocityNwuXMps = 0.0;    ///< NWU chassis velocity X, forward (m/s).
+        double chassisVelocityNwuYMps = 0.0;    ///< NWU chassis velocity Y, left (m/s).
+        double chassisVelocityNwuZMps = 0.0;    ///< NWU chassis velocity Z, up (m/s).
         double gyroYawDeg = 0.0;                ///< IMU yaw angle (deg).
         double gyroPitchDeg = 0.0;              ///< IMU pitch angle (deg).
         double gyroRollDeg = 0.0;               ///< IMU roll angle (deg).
         double gyroYawRateDegS = 0.0;           ///< IMU yaw angular rate (deg/s).
 
-        std::array<double, 4> steerAnglesDeg = { 0.0 };      ///< Steer azimuth angles for modules FL, FR, BL, BR (deg).
-        std::array<double, 4> wheelVelocitiesRadS = { 0.0 }; ///< Wheel axle angular speeds for modules FL, FR, BL, BR (rad/s).
-        std::array<double, 4> driveCurrentsA = { 0.0 };      ///< Stator winding currents for modules FL, FR, BL, BR (A).
-        std::array<double, 4> normalForcesN = { 0.0 };       ///< Ground normal reaction loads for modules FL, FR, BL, BR (N).
-        std::array<double, 4> slipRatios = { 0.0 };          ///< Tire elliptical slip saturation ratios for modules FL, FR, BL, BR.
+        std::array<double, 4> steerAnglesDeg = { 0.0 };          ///< Steer azimuth angles for modules FL, FR, BL, BR (deg).
+        std::array<double, 4> steerVelocitiesDegS = { 0.0 };     ///< Steer azimuth rates for modules FL, FR, BL, BR (deg/s).
+        std::array<double, 4> steerCommandDemands = { 0.0 };     ///< Steer command demands for modules FL, FR, BL, BR.
+        std::array<int, 4> steerCommandModes = { 0 };            ///< Steer MotorControlMode values for modules FL, FR, BL, BR.
+        std::array<double, 4> driveCommandDemands = { 0.0 };     ///< Drive command demands for modules FL, FR, BL, BR.
+        std::array<int, 4> driveCommandModes = { 0 };            ///< Drive MotorControlMode values for modules FL, FR, BL, BR.
+        std::array<double, 4> steerRotorPositionsRot = { 0.0 };  ///< Physical steer rotor positions (rot).
+        std::array<double, 4> steerRotorVelocitiesRps = { 0.0 }; ///< Physical steer rotor velocities (rps).
+        std::array<double, 4> cancoderPositionsRot = { 0.0 };    ///< Physical CANcoder positions (rot).
+        std::array<double, 4> cancoderVelocitiesRps = { 0.0 };   ///< Physical CANcoder velocities (rps).
+        std::array<double, 4> driveRotorPositionsRot = { 0.0 };  ///< Physical drive rotor positions (rot).
+        std::array<double, 4> driveRotorVelocitiesRps = { 0.0 }; ///< Physical drive rotor velocities (rps).
+        std::array<double, 4> steerCurrentsA = { 0.0 };          ///< Steer stator currents for modules FL, FR, BL, BR (A).
+        std::array<double, 4> wheelVelocitiesRadS = { 0.0 };     ///< Wheel axle angular speeds for modules FL, FR, BL, BR (rad/s).
+        std::array<double, 4> driveCurrentsA = { 0.0 };          ///< Drive stator currents for modules FL, FR, BL, BR (A).
+        std::array<double, 4> normalForcesN = { 0.0 };           ///< Ground normal reaction loads for modules FL, FR, BL, BR (N).
+        std::array<double, 4> slipRatios = { 0.0 };              ///< Tire elliptical slip saturation ratios for modules FL, FR, BL, BR.
     };
 
     /**
