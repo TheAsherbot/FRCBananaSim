@@ -159,6 +159,9 @@
     <ClCompile Include="Source\Bridge\HALSimWebSocketServer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Bridge\SharedMemoryBridge.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Telemetry\DrivetrainLogger.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

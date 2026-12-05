@@ -188,6 +188,7 @@
     <ClCompile Include="Source\Actuation\ServoModel.cpp" />
     <ClCompile Include="Source\Actuation\Systems\ElectricalSystem.cpp" />
     <ClCompile Include="Source\Bridge\HALSimWebSocketServer.cpp" />
+    <ClCompile Include="Source\Bridge\SharedMemoryBridge.cpp" />
     <ClCompile Include="Source\Bridge\Sha1.cpp" />
     <ClCompile Include="Source\Bridge\SimDeviceDispatcher.cpp" />
     <ClCompile Include="Source\Robot\DeviceSlotMap.cpp" />
