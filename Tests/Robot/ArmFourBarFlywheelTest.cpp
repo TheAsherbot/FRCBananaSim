@@ -476,7 +476,7 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             // Drivetrain configuration
-            Robot::Drivetrain::Model::SwerveDrivetrainConfig config;
+            auto config = Robot::Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference();
             config.chassis.mass = 45.0; // Base chassis
             config.chassis.centerOfMassOffset = glm::vec3(0.0f, 0.0f, 0.20f);
             Robot::Drivetrain::Model::SwerveDrivetrainModel swerveModel(config);

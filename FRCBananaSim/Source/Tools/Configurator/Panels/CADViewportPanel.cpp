@@ -1893,17 +1893,11 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
-        // 7b. Automatically render Flywheel and Intake Rollers as Cylinders
+        // 7b. Render explicit rollers from sidecar.rollers only; a
+        // flywheel/intake without one renders no roller cylinder.
         bool isMechTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Mechanisms);
-        std::unordered_set<std::string> mechsWithExplicitRollers;
-
-        // 7b-1. Render declarative multi-rollers from sidecar.rollers
         for (const auto& r : state.sidecar.rollers)
         {
-            if (!r.mechanism.empty())
-            {
-                mechsWithExplicitRollers.insert(r.mechanism);
-            }
 
             const auto* driverMech = state.sidecar.FindMechanism(r.mechanism);
             bool isFlywheel = driverMech ? (driverMech->role == "flywheel") : r.rigid;
@@ -1942,8 +1936,8 @@ namespace FRCBananaSim::Tools::Configurator
             glm::vec3 localAxisRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(axisNWU));
             glm::quat worldRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(linkRotNWU);
 
-            float radius = static_cast<float>(r.radiusM > 0.001 ? r.radiusM : 0.0508);
-            float length = static_cast<float>(r.lengthM > 0.001 ? r.lengthM : 0.3000);
+            float radius = static_cast<float>(r.radiusM);
+            float length = static_cast<float>(r.lengthM);
             float halfLength = length * 0.5f;
 
             bool isSelected = (state.selectedRoller == r.name) ||
@@ -1976,76 +1970,6 @@ namespace FRCBananaSim::Tools::Configurator
             }
 
             DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, cylColor, 16, (isSelected || isHovered) ? 3.0f : 1.5f);
-        }
-
-        // 7b-2. Render fallback single cylinder for any flywheel / intake mechanisms without explicit rollers
-        for (const auto& mech : state.sidecar.mechanisms)
-        {
-            if (mechsWithExplicitRollers.find(mech.name) != mechsWithExplicitRollers.end())
-            {
-                continue;
-            }
-
-            if (mech.role == "flywheel" || mech.role == "intake")
-            {
-                std::string targetLink = mech.parentLink.empty() ?
-                    (!state.manifest.links.empty() ? state.manifest.links[0].name : "") :
-                    mech.parentLink;
-
-                auto lIt = linkPosesNWU.find(targetLink);
-                glm::dvec3 linkPosNWU = (lIt != linkPosesNWU.end()) ? lIt->second.pos : glm::dvec3(0.0);
-                glm::dquat linkRotNWU = (lIt != linkPosesNWU.end()) ? lIt->second.rot : glm::dquat(1.0, 0.0, 0.0, 0.0);
-
-                // Mount offset in NWU anchored to target joint (or link origin if no joint assigned)
-                glm::dvec3 jointOrigin(0.0);
-                if (!mech.targetJoint.empty())
-                {
-                    const auto* j = state.manifest.FindJoint(mech.targetJoint);
-                    if (j) jointOrigin = j->originM;
-                }
-                glm::dvec3 centerWorldNWU = linkPosNWU + (linkRotNWU * (jointOrigin + mech.mountOffsetM));
-                glm::vec3 centerRobot = RobotSchemaLoader::ConvertNWUToRobotFrame(centerWorldNWU);
-
-                // Spin axis in NWU -> convert to local Robot frame (lateral roller axis lies along Robot X)
-                glm::vec3 axisNWU = glm::length(mech.spinAxis) > 1e-4 ?
-                    glm::normalize(glm::vec3(mech.spinAxis)) : glm::vec3(0.0f, 1.0f, 0.0f);
-                glm::vec3 localAxisRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(axisNWU));
-
-                glm::quat worldRot = RobotSchemaLoader::ConvertNWUQuatToRobotFrame(linkRotNWU);
-
-                float radius = static_cast<float>(mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508);
-                float length = static_cast<float>(mech.rollerLengthM > 0.001 ? mech.rollerLengthM : (mech.role == "flywheel" ? 0.0508 : 0.3000));
-                float halfLength = length * 0.5f;
-
-                bool isSelected = isMechTabActive && (!state.selectedMechanism.empty() && state.selectedMechanism == mech.name);
-                bool isHovered = isMechTabActive && (!state.hoveredMechanism.empty() && state.hoveredMechanism == mech.name);
-
-                ImU32 cylColor;
-                if (isSelected)
-                {
-                    cylColor = IM_COL32(0, 190, 255, 255); // Electric Blue for selected
-                }
-                else if (isHovered)
-                {
-                    cylColor = IM_COL32(255, 235, 40, 255); // Electric Yellow for hovered
-                }
-                else if (mech.role == "flywheel")
-                {
-                    cylColor = IM_COL32(255, 140, 0, 200); // Orange for flywheels
-                }
-                else
-                {
-                    cylColor = IM_COL32(0, 230, 160, 200); // Teal / green for intakes
-                }
-
-                if (isSelected || isHovered)
-                {
-                    ImU32 glowCol = isSelected ? IM_COL32(0, 170, 255, 95) : IM_COL32(255, 220, 0, 95);
-                    DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, glowCol, 16, 5.0f);
-                }
-
-                DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, cylColor, 16, (isSelected || isHovered) ? 3.0f : 1.5f);
-            }
         }
 
         // 8. Draw Orientation Triad Gizmo (Bottom-Left)

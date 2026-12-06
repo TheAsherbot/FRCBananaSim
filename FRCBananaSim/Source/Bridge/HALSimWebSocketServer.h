@@ -49,6 +49,7 @@ namespace FRCBananaSim::Bridge
         uint64_t unmatchedMotorPackets = 0;  ///< CANMotor/SimDevice motor frames with no recognized command key or CAN binding.
         uint64_t pwmPackets = 0;             ///< Total PWM frames received.
         uint64_t joystickPackets = 0;        ///< Total Joystick frames received.
+        uint64_t transportRejectedPackets = 0; ///< Frames dropped while shared memory owns the dispatcher.
     };
 
     /**
@@ -137,6 +138,10 @@ namespace FRCBananaSim::Bridge
 
         /**
          * @brief Retrieves latest motor control inputs received from robot code.
+         *        While shared memory owns the dispatcher (see
+         *        SimDeviceDispatcher::Transport) this server routes,
+         *        publishes, and resets nothing; UpdateInputs,
+         *        SendOutputs, and DispatchIncomingJson all fail closed.
          * @param outInputs Mutable reference to SimInputs populated with incoming commands.
          * @return True if new inputs were available and written.
          */

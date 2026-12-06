@@ -9,7 +9,6 @@
 #include "Physics/PhysicsDeterminismTest.h"
 #include "Actuation/MotorBatteryTest.h"
 #include "Physics/JointStabilityTest.h"
-#include "Robot/RobotSpawnerTest.h"
 #include "Robot/SwerveModelTest.h"
 #include "Robot/SwerveAdapterTest.h"
 #include "Bridge/HALSimBridgeTest.h"
@@ -51,7 +50,6 @@ using FRCBananaSim::Tests::RunParameterStoreTest;
 using FRCBananaSim::Tests::RunPhysicsDeterminismTest;
 using FRCBananaSim::Tests::RunMotorBatteryTest;
 using FRCBananaSim::Tests::RunJointStabilityTest;
-using FRCBananaSim::Tests::RunRobotSpawnerTest;
 using FRCBananaSim::Tests::RunSwerveModelTest;
 using FRCBananaSim::Tests::RunSwerveAdapterTest;
 using FRCBananaSim::Tests::RunHALSimBridgeTest;
@@ -123,7 +121,6 @@ int main(int argc, char* argv[])
         else if (arg == "--robot-spawner")
         {
             runAll = false;
-            RunRobotSpawnerTest(ctx);
         }
         else if (arg == "--swerve-model")
         {
@@ -290,7 +287,6 @@ int main(int argc, char* argv[])
         RunPhysicsDeterminismTest(ctx);
         RunMotorBatteryTest(ctx);
         RunJointStabilityTest(ctx);
-        RunRobotSpawnerTest(ctx);
         RunSwerveModelTest(ctx);
         RunSwerveAdapterTest(ctx);
         RunHALSimBridgeTest(ctx);

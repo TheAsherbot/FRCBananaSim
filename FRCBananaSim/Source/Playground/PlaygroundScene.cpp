@@ -21,6 +21,8 @@
 #include "Robot/Sensors/Components/LimitSwitchComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
 #include "Robot/RobotAssembler.h"
+#include "Robot/DeviceSlotMap.h"
+#include "Physics/PhysicsConfig.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/RollerComponent.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
@@ -227,9 +229,9 @@ namespace FRCBananaSim::Playground
         {
             if (activeScene->IsEntityValid(entity))
             {
-                if (comp2Robot.physicsSystem)
+                if (assembledRobot.physicsSystem)
                 {
-                    comp2Robot.physicsSystem->DestroyBody(entity);
+                    assembledRobot.physicsSystem->DestroyBody(entity);
                 }
                 if (physicsSystem)
                 {
@@ -250,8 +252,8 @@ namespace FRCBananaSim::Playground
         std::vector<Entity> entities;
         for (Entity entity : activeScene->GetEntities())
         {
-            if (std::find(comp2Robot.ownedEntities.begin(), comp2Robot.ownedEntities.end(), entity) ==
-                comp2Robot.ownedEntities.end())
+            if (std::find(assembledRobot.ownedEntities.begin(), assembledRobot.ownedEntities.end(), entity) ==
+                assembledRobot.ownedEntities.end())
             {
                 entities.push_back(entity);
             }
@@ -275,28 +277,12 @@ namespace FRCBananaSim::Playground
         sensorSystem = std::make_unique<SensorSystem>(scene, &jolt);
         aeroSystem = std::make_unique<Interaction::Systems::FlightAerodynamicsSystem>(scene, &jolt);
 
-        // 2. High-Contrast Slate Testing Floor (Y = 0.0m)
-        groundEntity = scene.CreateEntity();
-        {
-            AttachTransforms(scene, groundEntity, glm::vec3(0.0f, -0.05f, 10.0f), glm::vec3(20.0f, 0.10f, 40.0f));
-
-            Renderer::Components::MeshComponent mesh;
-            mesh.shape = Renderer::Components::PrimitiveShape::Plane;
-            mesh.color = glm::vec3(0.11f, 0.13f, 0.16f); // Deep slate floor
-            scene.AddComponent(groundEntity, mesh);
-
-            RigidBodyComponent rb;
-            rb.motionType = BodyMotionType::Static;
-            rb.friction = 0.70f;
-            rb.restitution = 0.10f;
-            scene.AddComponent(groundEntity, rb);
-
-            ColliderComponent col;
-            col.shape = ColliderShape::Box;
-            col.boxHalfExtents = glm::vec3(10.0f, 0.05f, 20.0f);
-            col.isGround = true;
-            scene.AddComponent(groundEntity, col);
-        }
+        // 2. Testing floor (top at Y = 0). Extent/color are Playground
+        // presentation (shooter rigs need the long +Z floor); carpet
+        // friction/restitution are the shared field values Main uses.
+        groundEntity = Session::CreateFieldGround(scene,
+            glm::vec3(0.0f, 0.0f, 10.0f), glm::vec2(20.0f, 40.0f),
+            glm::vec3(0.11f, 0.13f, 0.16f)); // Deep slate floor
 
         // Initialize directly into Block 6 Pure Physical Interaction Showcase
         selectedScene = PlaygroundSceneType::Block6Showcase;
@@ -347,15 +333,15 @@ namespace FRCBananaSim::Playground
             cameraFocusTarget = glm::vec3(0.0f, 0.85f, 0.2f);
             cameraFocusDistance = 2.5f;
         }
-        else if (type == PlaygroundSceneType::Comp2Runthrough)
+        else if (type == PlaygroundSceneType::RobotRunthrough)
         {
-            comp2BurstRemaining = 0;
-            comp2BurstTimer = 0.0;
-            comp2BallSpawnSpeedMPerS = 2.5f;
-            comp2BallSpawnOffsetXM = 0.0f;
-            comp2RobotEnabled = true;
-            comp2Autonomous = false;
-            comp2LastNormalForceN = 0.0;
+            robotBurstRemaining = 0;
+            robotBurstTimer = 0.0;
+            robotBallSpawnSpeedMPerS = 2.5f;
+            robotBallSpawnOffsetXM = 0.0f;
+            robotManualEnabled = true;
+            robotAutonomous = false;
+            robotLastNormalForceN = 0.0;
             currentFlightSpeedMPerS = 0.0;
             lastExitSpeedMPerS = 0.0;
             hasShotFired = false;
@@ -364,7 +350,7 @@ namespace FRCBananaSim::Playground
             torqueHistory.fill(0.0f);
             forceHistory.fill(0.0f);
             historyIndex = 0;
-            SpawnComp2RunthroughRig();
+            SpawnRobotRunthroughRig();
             cameraFocusRequested = true;
             cameraFocusTarget = glm::vec3(0.0f, 0.25f, 0.0f);
             cameraFocusDistance = 2.3f;
@@ -411,13 +397,13 @@ namespace FRCBananaSim::Playground
             cameraFocusDistance = 1.8f;
         }
 
-        // Warm up physics constraints for standalone Playground rigs (Comp2Runthrough owns its own AssembledRobot pipeline)
-        if (type != PlaygroundSceneType::Comp2Runthrough)
+        // Warm up physics constraints for standalone Playground rigs (RobotRunthrough owns its own AssembledRobot pipeline)
+        if (type != PlaygroundSceneType::RobotRunthrough)
         {
             RegisterPlaygroundEntities();
-            if (physicsSystem) { physicsSystem->FixedUpdate(0.005); }
-            if (jointSystem) { jointSystem->FixedUpdate(0.005); }
-            if (flywheelSystem) { flywheelSystem->FixedUpdate(0.005); }
+            if (physicsSystem) { physicsSystem->FixedUpdate(Physics::PhysicsConfig::fixedDeltaTime); }
+            if (jointSystem) { jointSystem->FixedUpdate(Physics::PhysicsConfig::fixedDeltaTime); }
+            if (flywheelSystem) { flywheelSystem->FixedUpdate(Physics::PhysicsConfig::fixedDeltaTime); }
         }
     }
 
@@ -437,29 +423,34 @@ namespace FRCBananaSim::Playground
         }
         nextProjectileIdx = 0;
 
-        // 0b. Unload Robot Comp 2 Bridge, Visuals, Controls & AssembledRobot
-        if (comp2WsServer)
+        // 0b. Unload robot bridges, visuals, controls & AssembledRobot
+        if (robotSharedBridge)
         {
-            comp2WsServer->Stop();
-            comp2WsServer.reset();
+            robotSharedBridge->Stop();
+            robotSharedBridge.reset();
+        }
+        if (robotWsServer)
+        {
+            robotWsServer->Stop();
+            robotWsServer.reset();
         }
 
-        for (auto& entity : comp2VisualEntities)
+        for (auto& entity : robotVisualEntities)
         {
             DestroyTrackedEntity(entity);
         }
-        comp2VisualEntities.clear();
-        comp2RollerVisuals.clear();
-        comp2MechControls.clear();
-        comp2Sidecar = Robot::Schema::RobotSidecar{};
-        comp2Inputs = Control::SimInputs{};
-        if (comp2Robot.dispatcher) comp2Robot.dispatcher->SeedInputLimits(comp2Inputs);
-        comp2Outputs = Control::SimOutputs{};
+        robotVisualEntities.clear();
+        robotRollerVisuals.clear();
+        robotMechControls.clear();
+        robotSidecar = Robot::Schema::RobotSidecar{};
+        robotInputs = Control::SimInputs{};
+        if (assembledRobot.dispatcher) assembledRobot.dispatcher->SeedInputLimits(robotInputs);
+        robotOutputs = Control::SimOutputs{};
 
-        Robot::RobotAssembler::TeardownRobot(comp2Robot);
+        Robot::RobotAssembler::TeardownRobot(assembledRobot);
 
-        comp2BurstRemaining = 0;
-        comp2BurstTimer = 0.0;
+        robotBurstRemaining = 0;
+        robotBurstTimer = 0.0;
 
         // 1. Unload Differential Wrist Entities
         DestroyTrackedEntity(mountStandEntity);
@@ -1835,11 +1826,16 @@ namespace FRCBananaSim::Playground
         }
 
         // ---------------------------------------------------------------------
-        // 0b. Advance Robot Comp 2 6" Ball Runthrough Scene
+        // 0b. Advance selected-robot runthrough (constant 1 kHz plant)
         // ---------------------------------------------------------------------
-        if (activeSceneType == PlaygroundSceneType::Comp2Runthrough)
+        if (activeSceneType == PlaygroundSceneType::RobotRunthrough)
         {
-            UpdateComp2Physics(dt);
+            // Same constant plant substep rate as Main, whatever
+            // transport/manual source is driving (see RobotSession.h).
+            // Other rigs keep the outer rate.
+            constexpr int substeps = Session::kPlantSubstepsPerOuterStep;
+            for (int substep = 0; substep < substeps; ++substep)
+                UpdateRobotPhysics(dt / substeps);
             return;
         }
 
@@ -3356,9 +3352,9 @@ namespace FRCBananaSim::Playground
             sceneStarted = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("➔ Robot Comp 2 (6\" Ball)"))
+        if (ImGui::Button(("➔ " + RobotDisplayName() + " (Robot Runthrough)").c_str()))
         {
-            LoadScene(PlaygroundSceneType::Comp2Runthrough);
+            LoadScene(PlaygroundSceneType::RobotRunthrough);
         }
         ImGui::SameLine();
         if (ImGui::Button("⟲ Reload Rig"))
@@ -3401,7 +3397,7 @@ namespace FRCBananaSim::Playground
         if (ImGui::Checkbox("Colliders ONLY (Hide Solid Meshes)", &hideSyntheticVisuals))
         {
             float alpha = hideSyntheticVisuals ? 0.0f : 1.0f;
-            for (auto entity : comp2VisualEntities)
+            for (auto entity : robotVisualEntities)
             {
                 auto* mesh = activeScene->GetComponent<Renderer::Components::MeshComponent>(entity);
                 if (mesh) mesh->alpha = alpha;
@@ -3647,7 +3643,7 @@ namespace FRCBananaSim::Playground
     }
 
     // =========================================================================
-    // ROBOT COMP 2: 6" BALL TRANSIT SIMULATION (CAD-ACCURATE + FOLDING INTAKE)
+    // Selected-robot ball transit simulation
     // =========================================================================
 
     void PlaygroundScene::BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot)
@@ -3714,7 +3710,7 @@ namespace FRCBananaSim::Playground
             mesh.alpha = visAlpha;
             scene.AddComponent(vis, mesh);
 
-            comp2VisualEntities.push_back(vis);
+            robotVisualEntities.push_back(vis);
             return vis;
         };
 
@@ -3850,7 +3846,7 @@ namespace FRCBananaSim::Playground
         }
 
         // 2. Auto-generate cylindrical visuals for every real RollerComponent, parented to its linkEntity
-        comp2RollerVisuals.clear();
+        robotRollerVisuals.clear();
         for (const auto& [rollerName, rollerEntity] : robot.rollerEntities)
         {
             auto* roller = scene.GetComponent<RollerComponent>(rollerEntity);
@@ -3895,38 +3891,39 @@ namespace FRCBananaSim::Playground
 
             if (vis != invalidEntity)
             {
-                Comp2RollerVisual rv;
+                RobotRollerVisual rv;
                 rv.visualEntity = vis;
                 rv.driverEntity = roller->driverEntity;
                 rv.baseLocalRot = qAlign;
                 rv.spinAxisLocal = localAxis;
                 rv.speedRatio = roller->speedRatio;
                 rv.inverted = roller->inverted;
-                comp2RollerVisuals.push_back(rv);
+                robotRollerVisuals.push_back(rv);
             }
         }
     }
 
-    void PlaygroundScene::SpawnComp2RunthroughRig()
+    void PlaygroundScene::SpawnRobotRunthroughRig()
     {
         if (!activeScene || !activeJolt) return;
         Scene& scene = *activeScene;
 
-        // 1. Load Robot Comp 2 using official RobotSchemaLoader & RobotAssembler
-        std::string comp2Manifest = "FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
-        std::string comp2SidecarPath = "FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
-        std::string materialsPath = "FRCBananaSim/Resources/Config/materials.json";
-        if (!std::filesystem::exists(comp2Manifest))
+        // 1. Load the selected robot (CLI/config/discovery via
+        // RobotSession.h; PlaygroundMain resolves it). No selection means
+        // no guessing: report why and leave the rig unspawned.
+        if (robotPaths.manifestPath.empty())
         {
-            comp2Manifest = "../FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
-            comp2SidecarPath = "../FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
-            materialsPath = "../FRCBananaSim/Resources/Config/materials.json";
+            SIM_LOG_ERROR("Robot runthrough: no robot selected. "
+                << robotSelectionError);
+            return;
         }
 
         Robot::Schema::RobotSchemaLoader loader;
-        if (!loader.LoadRobot(comp2Manifest, comp2SidecarPath, materialsPath))
+        if (!loader.LoadRobot(robotPaths.manifestPath,
+                robotPaths.sidecarPath, robotPaths.materialsPath))
         {
-            SIM_LOG_ERROR("Comp2Runthrough failed to load Robot Comp 2 manifest/sidecar.");
+            SIM_LOG_ERROR("Robot runthrough failed to load "
+                << RobotDisplayName() << " manifest/sidecar.");
             for (const auto& err : loader.GetErrors())
             {
                 SIM_LOG_ERROR("  Schema error: " << err);
@@ -3934,49 +3931,50 @@ namespace FRCBananaSim::Playground
             return;
         }
 
-        comp2Sidecar = loader.GetSidecar();
+        robotSidecar = loader.GetSidecar();
         Robot::RobotAssembler assembler(scene, activeJolt);
-        comp2Robot = assembler.Assemble(loader.GetManifest(), comp2Sidecar, loader.GetMaterials(), glm::vec3(0.0f, 0.0f, 0.0f));
-        if (!comp2Robot.isSuccess)
+        assembledRobot = assembler.Assemble(loader.GetManifest(), robotSidecar, loader.GetMaterials(), glm::vec3(0.0f, 0.0f, 0.0f));
+        if (!assembledRobot.isSuccess)
         {
-            SIM_LOG_ERROR("Comp2Runthrough failed to assemble Robot Comp 2: " << comp2Robot.errorMessage);
+            SIM_LOG_ERROR("Robot runthrough failed to assemble " << RobotDisplayName() << ": " << assembledRobot.errorMessage);
             return;
         }
 
-        // 2. Chassis stays unpinned: the swerve drivetrain drives it, either from
-        //    WPILib robot code over HALSim or from playground keyboard IK below.
+        // 2. Chassis stays unpinned: the swerve drivetrain drives it, either
+        //    from WPILib robot code (shared memory, else WebSocket) or from
+        //    playground keyboard IK below.
 
         // 3. Bind official SimControlBoundary outputs
-        comp2Inputs = Control::SimInputs{};
-        if (comp2Robot.dispatcher) comp2Robot.dispatcher->SeedInputLimits(comp2Inputs);
-        comp2Outputs = Control::SimOutputs{};
-        if (comp2Robot.electricalSystem)
+        robotInputs = Control::SimInputs{};
+        if (assembledRobot.dispatcher) assembledRobot.dispatcher->SeedInputLimits(robotInputs);
+        robotOutputs = Control::SimOutputs{};
+        if (assembledRobot.electricalSystem)
         {
-            comp2Robot.electricalSystem->SetOutputs(&comp2Outputs);
+            assembledRobot.electricalSystem->SetOutputs(&robotOutputs);
         }
-        if (comp2Robot.sensorSystem)
+        if (assembledRobot.sensorSystem)
         {
-            comp2Robot.sensorSystem->SetOutputs(&comp2Outputs);
+            assembledRobot.sensorSystem->SetOutputs(&robotOutputs);
         }
 
         // 4. Auto-generate collider & roller visuals parented to real link entities
-        BuildAutoVisualsForRobot(comp2Robot);
+        BuildAutoVisualsForRobot(assembledRobot);
 
         // 5. Build dynamic manual controls directly from sidecar mechanisms & assembled ECS components
-        comp2MechControls.clear();
-        comp2TelemetryFlywheelIdx = 0;
+        robotMechControls.clear();
+        robotTelemetryFlywheelIdx = 0;
         bool foundTelemetryFlywheel = false;
 
-        for (const auto& mechCfg : comp2Sidecar.mechanisms)
+        for (const auto& mechCfg : robotSidecar.mechanisms)
         {
-            auto mIt = comp2Robot.mechanismEntities.find(mechCfg.name);
-            if (mIt == comp2Robot.mechanismEntities.end()) continue;
+            auto mIt = assembledRobot.mechanismEntities.find(mechCfg.name);
+            if (mIt == assembledRobot.mechanismEntities.end()) continue;
 
             Entity mechEntity = mIt->second;
 
             if (auto* arm = scene.GetComponent<ArmComponent>(mechEntity))
             {
-                Comp2MechanismControl ctrl;
+                RobotMechanismControl ctrl;
                 ctrl.name = mechCfg.name;
                 ctrl.role = mechCfg.role;
                 ctrl.mechanismEntity = mechEntity;
@@ -3995,7 +3993,7 @@ namespace FRCBananaSim::Playground
 
                 if (arm->actuatorType == ActuatorType::Servo)
                 {
-                    ctrl.kind = Comp2ControlKind::ServoPwm;
+                    ctrl.kind = RobotControlKind::ServoPwm;
                     ctrl.pwmChannel = arm->pwmChannel;
                     ctrl.travelRangeDeg = (mechCfg.servo.travelRangeDeg > 1.0) ? mechCfg.servo.travelRangeDeg : 180.0;
                     double initDeg = ctrl.hasLimits ? glm::degrees(ctrl.maxLimitRad) : 0.0;
@@ -4003,13 +4001,13 @@ namespace FRCBananaSim::Playground
                     ctrl.commandedPwmNorm = static_cast<float>(std::clamp(0.5 + initDeg / ctrl.travelRangeDeg, 0.0, 1.0));
                     if (ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
                     {
-                        comp2Inputs.pwmCommands[ctrl.pwmChannel].isServo = true;
-                        comp2Inputs.pwmCommands[ctrl.pwmChannel].position = ctrl.commandedPwmNorm;
+                        robotInputs.pwmCommands[ctrl.pwmChannel].isServo = true;
+                        robotInputs.pwmCommands[ctrl.pwmChannel].position = ctrl.commandedPwmNorm;
                     }
                 }
                 else
                 {
-                    ctrl.kind = Comp2ControlKind::MotorJoint;
+                    ctrl.kind = RobotControlKind::MotorJoint;
                     ctrl.motorSlot = arm->GetPrimaryMotorSlot();
                     ctrl.commandedVoltage = 0.0f;
                     if (mechCfg.role == "turret")
@@ -4025,11 +4023,11 @@ namespace FRCBananaSim::Playground
                     }
                 }
 
-                comp2MechControls.push_back(ctrl);
+                robotMechControls.push_back(ctrl);
             }
             else if (auto* elev = scene.GetComponent<ElevatorComponent>(mechEntity))
             {
-                Comp2MechanismControl ctrl;
+                RobotMechanismControl ctrl;
                 ctrl.name = mechCfg.name;
                 ctrl.role = mechCfg.role;
                 ctrl.mechanismEntity = mechEntity;
@@ -4038,30 +4036,30 @@ namespace FRCBananaSim::Playground
 
                 if (elev->actuatorType == ActuatorType::Servo)
                 {
-                    ctrl.kind = Comp2ControlKind::ServoPwm;
+                    ctrl.kind = RobotControlKind::ServoPwm;
                     ctrl.pwmChannel = elev->pwmChannel;
                     ctrl.commandedPwmNorm = 0.5f;
                     if (ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
                     {
-                        comp2Inputs.pwmCommands[ctrl.pwmChannel].isServo = true;
-                        comp2Inputs.pwmCommands[ctrl.pwmChannel].position = 0.5;
+                        robotInputs.pwmCommands[ctrl.pwmChannel].isServo = true;
+                        robotInputs.pwmCommands[ctrl.pwmChannel].position = 0.5;
                     }
                 }
                 else
                 {
-                    ctrl.kind = Comp2ControlKind::MotorJoint;
+                    ctrl.kind = RobotControlKind::MotorJoint;
                     ctrl.motorSlot = elev->GetPrimaryMotorSlot();
                     ctrl.commandedVoltage = 0.0f;
                 }
 
-                comp2MechControls.push_back(ctrl);
+                robotMechControls.push_back(ctrl);
             }
             else if (auto* fw = scene.GetComponent<FlywheelComponent>(mechEntity))
             {
-                Comp2MechanismControl ctrl;
+                RobotMechanismControl ctrl;
                 ctrl.name = mechCfg.name;
                 ctrl.role = mechCfg.role;
-                ctrl.kind = Comp2ControlKind::Flywheel;
+                ctrl.kind = RobotControlKind::Flywheel;
                 ctrl.mechanismEntity = mechEntity;
                 ctrl.motorSlot = fw->GetPrimaryMotorSlot();
                 ctrl.gearRatio = fw->gearRatio;
@@ -4069,27 +4067,32 @@ namespace FRCBananaSim::Playground
                 ctrl.commandedVoltage = 0.0f;
                 ctrl.targetRpm = 0.0f;
 
-                size_t idx = comp2MechControls.size();
-                comp2MechControls.push_back(ctrl);
+                size_t idx = robotMechControls.size();
+                robotMechControls.push_back(ctrl);
 
                 if (!foundTelemetryFlywheel || mechCfg.role == "flywheel")
                 {
-                    comp2TelemetryFlywheelIdx = idx;
+                    robotTelemetryFlywheelIdx = idx;
                     foundTelemetryFlywheel = true;
                 }
             }
         }
 
-        // 6. Start WPILib HALSim WebSocket Bridge (:3300/wpilibws) bound to sidecar dispatcher
-        comp2WsServer = std::make_unique<Bridge::HALSimWebSocketServer>();
-        if (comp2Robot.dispatcher)
+        // 6. Start both transports bound to the sidecar dispatcher, as in
+        // Main: shared memory owns the session when connected and the
+        // WebSocket fallback (:3300/wpilibws) is suppressed then.
+        robotWsServer = std::make_unique<Bridge::HALSimWebSocketServer>();
+        robotSharedBridge = std::make_unique<Bridge::SharedMemoryBridge>();
+        if (assembledRobot.dispatcher)
         {
-            comp2WsServer->SetDispatcher(comp2Robot.dispatcher);
+            robotWsServer->SetDispatcher(assembledRobot.dispatcher);
+            robotSharedBridge->SetDispatcher(assembledRobot.dispatcher);
         }
-        comp2WsServer->Start();
+        robotWsServer->Start();
+        robotSharedBridge->Start();
     }
 
-    void PlaygroundScene::SpawnComp2Ball(const glm::vec3& pos, const glm::vec3& vel)
+    void PlaygroundScene::SpawnRobotBall(const glm::vec3& pos, const glm::vec3& vel)
     {
         if (!activeScene || !activeJolt) return;
         Scene& scene = *activeScene;
@@ -4108,57 +4111,20 @@ namespace FRCBananaSim::Playground
         p.trajectoryTrail.clear();
         p.trajectoryTrail.push_back(pos);
 
-        const float ballDiaM = comp2BallDiameterIn * 0.0254f;
-        const float ballRadiusM = 0.5f * ballDiaM;
-
-        p.entity = scene.CreateEntity();
-        AttachTransforms(scene, p.entity, pos, glm::vec3(ballDiaM));
-
-        WorldTransformComponent wt;
-        wt.worldPosition = pos;
-        wt.worldRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-        wt.worldScale = glm::vec3(ballDiaM);
-        scene.AddComponent(p.entity, wt);
-
-        Renderer::Components::MeshComponent mesh;
-        mesh.shape = Renderer::Components::PrimitiveShape::Sphere;
-        mesh.color = glm::vec3(1.00f, 0.50f, 0.05f);
-        scene.AddComponent(p.entity, mesh);
-
-        RigidBodyComponent rb;
-        rb.motionType = BodyMotionType::Dynamic;
-        rb.mass = comp2BallMassKg;
-        rb.gravityFactor = 1.0f;
-        rb.linearDamping = 0.01f;
-        rb.angularDamping = 0.30f;
-        rb.friction = std::min(comp2BallFriction, 0.85f);
-        rb.restitution = comp2BallRestitution;
-        rb.allowSleeping = false;
-        rb.linearVelocity = vel;
-        scene.AddComponent(p.entity, rb);
-
-        ColliderComponent col;
-        col.shape = ColliderShape::Sphere;
-        col.radius = ballRadiusM;
-        scene.AddComponent(p.entity, col);
-
-        GamePieceComponent gp;
-        gp.state = GamePieceState::Free;
-        gp.spec.name = "Ball6Inch";
-        gp.spec.outerRadiusM = static_cast<double>(ballRadiusM);
-        gp.spec.innerRadiusM = 0.0;
-        gp.spec.thicknessM = static_cast<double>(ballDiaM);
-        gp.spec.massKg = static_cast<double>(comp2BallMassKg);
-        gp.spec.crossSectionalAreaM2 = 3.141592653589793 * static_cast<double>(ballRadiusM) * static_cast<double>(ballRadiusM);
-        gp.spec.dragCoefficientCd = 0.47;
-        gp.spec.liftSlopeClAlpha = 0.12;
-        gp.spec.complianceK = static_cast<double>(comp2BallComplianceK);
-        gp.spec.restitutionE = static_cast<double>(comp2BallRestitution);
-        gp.spec.surfaceFriction = static_cast<double>(comp2BallFriction);
-        scene.AddComponent(p.entity, gp);
+        // Shared ball creation + registration with the robot physics
+        // system, same as Main's floor balls; Playground ball tuning is
+        // passed through as parameters.
+        Session::BallParams ballParams;
+        ballParams.diameterM = robotBallDiameterIn * 0.0254f;
+        ballParams.massKg = robotBallMassKg;
+        ballParams.friction = robotBallFriction;
+        ballParams.restitution = robotBallRestitution;
+        ballParams.complianceK = static_cast<double>(robotBallComplianceK);
+        p.entity = Session::SpawnGamePieceBall(
+            scene, assembledRobot, pos, vel, ballParams);
     }
 
-    void PlaygroundScene::ClearComp2Balls()
+    void PlaygroundScene::ClearRobotBalls()
     {
         for (auto& p : projectilePool)
         {
@@ -4170,58 +4136,57 @@ namespace FRCBananaSim::Playground
             p.trajectoryTrail.clear();
         }
         nextProjectileIdx = 0;
-        comp2ShotRecords.clear();
+        robotShotRecords.clear();
     }
 
-    void PlaygroundScene::UpdateComp2Physics(double dt)
+    void PlaygroundScene::UpdateRobotPhysics(double dt)
     {
-        if (!activeScene || !activeJolt || !comp2Robot.isSuccess) return;
+        if (!activeScene || !activeJolt || !assembledRobot.isSuccess) return;
         Scene& scene = *activeScene;
 
         // 1. Optional 5-ball burst spawner (spawns on carpet in front of +Z intake)
-        if (comp2BurstRemaining > 0)
+        if (robotBurstRemaining > 0)
         {
-            comp2BurstTimer += dt;
-            if (comp2BurstTimer >= 0.45)
+            robotBurstTimer += dt;
+            if (robotBurstTimer >= 0.45)
             {
-                comp2BurstTimer = 0.0;
-                SpawnComp2Ball(
-                    glm::vec3(comp2BallSpawnOffsetXM, 0.0762f + 0.002f, 1.05f),
-                    glm::vec3(0.0f, 0.0f, -comp2BallSpawnSpeedMPerS));
-                --comp2BurstRemaining;
+                robotBurstTimer = 0.0;
+                SpawnRobotBall(
+                    glm::vec3(robotBallSpawnOffsetXM, 0.0762f + 0.002f, 1.05f),
+                    glm::vec3(0.0f, 0.0f, -robotBallSpawnSpeedMPerS));
+                --robotBurstRemaining;
             }
         }
 
-        // 2. Gather SimInputs: WPILib HALSim WebSocket client overrides manual controls when connected
-        const bool wsConnected = (comp2WsServer && comp2WsServer->IsClientConnected());
-        if (wsConnected)
+        // 2. Gather SimInputs: the active transport (shared memory owns
+        // the session when connected, WebSocket suppressed then; e-stop
+        // gates enable on both) overrides manual controls. Manual
+        // controls apply only when no transport is connected.
+        if (!robotWsServer || !robotSharedBridge) return;
+        const auto transport = Session::PollTransports(
+            *robotSharedBridge, *robotWsServer, robotInputs);
+        if (!transport.Connected())
         {
-            comp2WsServer->UpdateInputs(comp2Inputs);
-            comp2Inputs.robotEnabled = comp2WsServer->IsDriverStationEnabled();
-            comp2Inputs.isAutonomous = comp2WsServer->IsAutonomous();
-        }
-        else
-        {
-            comp2Inputs.robotEnabled = comp2RobotEnabled;
-            comp2Inputs.isAutonomous = comp2Autonomous;
+            robotInputs.robotEnabled = robotManualEnabled;
+            robotInputs.isAutonomous = robotAutonomous;
 
             constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
 
-            for (const auto& ctrl : comp2MechControls)
+            for (const auto& ctrl : robotMechControls)
             {
-                if (ctrl.kind == Comp2ControlKind::ServoPwm)
+                if (ctrl.kind == RobotControlKind::ServoPwm)
                 {
                     if (ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
                     {
-                        comp2Inputs.pwmCommands[ctrl.pwmChannel].isServo = true;
-                        comp2Inputs.pwmCommands[ctrl.pwmChannel].position = static_cast<double>(ctrl.commandedPwmNorm);
+                        robotInputs.pwmCommands[ctrl.pwmChannel].isServo = true;
+                        robotInputs.pwmCommands[ctrl.pwmChannel].position = static_cast<double>(ctrl.commandedPwmNorm);
                     }
                 }
-                else if (ctrl.kind == Comp2ControlKind::MotorJoint)
+                else if (ctrl.kind == RobotControlKind::MotorJoint)
                 {
                     if (ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
                     {
-                        auto& cmd = comp2Inputs.motorCommands[ctrl.motorSlot];
+                        auto& cmd = robotInputs.motorCommands[ctrl.motorSlot];
                         cmd.neutralMode = ctrl.brakeMode ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
                         if (ctrl.closedLoopEnabled)
                         {
@@ -4236,11 +4201,11 @@ namespace FRCBananaSim::Playground
                         }
                     }
                 }
-                else if (ctrl.kind == Comp2ControlKind::Flywheel)
+                else if (ctrl.kind == RobotControlKind::Flywheel)
                 {
                     if (ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
                     {
-                        auto& cmd = comp2Inputs.motorCommands[ctrl.motorSlot];
+                        auto& cmd = robotInputs.motorCommands[ctrl.motorSlot];
                         cmd.neutralMode = ctrl.brakeMode ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
                         if (ctrl.closedLoopEnabled)
                         {
@@ -4273,15 +4238,15 @@ namespace FRCBananaSim::Playground
             // Playground keyboard swerve drive (robot-centric IK, separate from engine).
             // WASD translates, K/L rotate CCW/CW. Speed tiers: Ctrl = 1 m/s,
             // plain = 3 m/s, Shift = 5 m/s; rotation scales with the tier.
-            comp2DriveVxMps = 0.0;
-            comp2DriveVyMps = 0.0;
-            comp2DriveOmegaRadPerSec = 0.0;
-            comp2DriveSpeedTierMps = comp2KeySlow ? 1.0 : (comp2KeyBoost ? 5.0 : 3.0);
-            if (comp2SwerveDriveEnabled && comp2Sidecar.swerve.modules.size() == 4)
+            robotDriveVxMps = 0.0;
+            robotDriveVyMps = 0.0;
+            robotDriveOmegaRadPerSec = 0.0;
+            robotDriveSpeedTierMps = robotKeySlow ? 1.0 : (robotKeyBoost ? 5.0 : 3.0);
+            if (robotSwerveDriveEnabled && robotSidecar.swerve.modules.size() == Control::SWERVE_MODULE_COUNT)
             {
-                const double tier = comp2DriveSpeedTierMps;
-                double vx = (comp2KeyForward ? tier : 0.0) - (comp2KeyBack ? tier : 0.0);
-                double vy = (comp2KeyLeft ? tier : 0.0) - (comp2KeyRight ? tier : 0.0);
+                const double tier = robotDriveSpeedTierMps;
+                double vx = (robotKeyForward ? tier : 0.0) - (robotKeyBack ? tier : 0.0);
+                double vy = (robotKeyLeft ? tier : 0.0) - (robotKeyRight ? tier : 0.0);
                 const double transMag = std::hypot(vx, vy);
                 if (transMag > tier)
                 {
@@ -4289,53 +4254,53 @@ namespace FRCBananaSim::Playground
                     vy *= tier / transMag;
                 }
                 const double omegaTier = 3.14159265358979323846 * (tier / 3.0); // 180 deg/s at 3 m/s tier
-                const double omega = (comp2KeyRotateCcw ? omegaTier : 0.0) -
-                    (comp2KeyRotateCw ? omegaTier : 0.0);
-                comp2DriveVxMps = vx;
-                comp2DriveVyMps = vy;
-                comp2DriveOmegaRadPerSec = omega;
+                const double omega = (robotKeyRotateCcw ? omegaTier : 0.0) -
+                    (robotKeyRotateCw ? omegaTier : 0.0);
+                robotDriveVxMps = vx;
+                robotDriveVyMps = vy;
+                robotDriveOmegaRadPerSec = omega;
 
-                std::array<SwerveIkModuleLocation, 4> locations{};
-                std::array<double, 4> currentAngles{};
-                auto* swerveModel = comp2Robot.swerveSystem ? comp2Robot.swerveSystem->GetModel() : nullptr;
-                for (size_t i = 0; i < 4; ++i)
+                std::array<SwerveIkModuleLocation, Control::SWERVE_MODULE_COUNT> locations{};
+                std::array<double, Control::SWERVE_MODULE_COUNT> currentAngles{};
+                auto* swerveModel = assembledRobot.swerveSystem ? assembledRobot.swerveSystem->GetModel() : nullptr;
+                for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
                 {
-                    const auto& mod = comp2Sidecar.swerve.modules[i];
+                    const auto& mod = robotSidecar.swerve.modules[i];
                     auto loc = Robot::Schema::ModuleLocationNWU(mod.posM);
                     locations[i] = { loc.x, loc.y };
                     currentAngles[i] = swerveModel
                         ? swerveModel->GetModule(static_cast<uint32_t>(i)).GetState().steerAngle
-                        : comp2Outputs.encoderPositions[i];
+                        : robotOutputs.encoderPositions[Robot::DeviceSlotMap::SteerSlot(i)];
                 }
 
                 const auto states = ComputeSwerveIk(
                     SwerveIkChassisSpeeds{ vx, vy, omega }, locations, currentAngles, tier);
 
-                // Sidecar is sole source; no hardcoded Comp2 fallbacks.
-                const double steerGear = comp2Sidecar.swerve.steerGearRatio;
-                const double driveGear = comp2Sidecar.swerve.driveGearRatio;
-                const double wheelRadius = comp2Sidecar.swerve.wheelRadiusM;
+                // Sidecar is sole source; no hardcoded robot fallbacks.
+                const double steerGear = robotSidecar.swerve.steerGearRatio;
+                const double driveGear = robotSidecar.swerve.driveGearRatio;
+                const double wheelRadius = robotSidecar.swerve.wheelRadiusM;
                 if (steerGear <= 0.1 || driveGear <= 0.1 || wheelRadius <= 0.001)
                 {
                     // Invalid sidecar geometry: leave demands untouched.
                 }
                 else
 
-                for (size_t i = 0; i < 4; ++i)
+                for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
                 {
                     const double currentUnwrapped = swerveModel
                         ? swerveModel->GetModule(static_cast<uint32_t>(i)).GetState().unwrappedSteerAngle
-                        : comp2Outputs.encoderPositions[i];
+                        : robotOutputs.encoderPositions[Robot::DeviceSlotMap::SteerSlot(i)];
                     const double targetUnwrapped = currentUnwrapped +
                         WrapAnglePi(states[i].angleRad - currentAngles[i]);
 
-                    auto& steerCmd = comp2Inputs.motorCommands[i];
+                    auto& steerCmd = robotInputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)];
                     steerCmd.mode = Control::MotorControlMode::PositionVoltage;
                     steerCmd.demand = (targetUnwrapped / kTwoPi) * steerGear;
                     steerCmd.gains = kPlaygroundSteerGains;
                     steerCmd.neutralMode = Control::NeutralMode::Brake;
 
-                    auto& driveCmd = comp2Inputs.motorCommands[4 + i];
+                    auto& driveCmd = robotInputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)];
                     driveCmd.mode = Control::MotorControlMode::VelocityVoltage;
                     driveCmd.demand = (states[i].speedMps / wheelRadius / kTwoPi) * driveGear;
                     driveCmd.gains = kPlaygroundDriveGains;
@@ -4344,28 +4309,14 @@ namespace FRCBananaSim::Playground
             }
         }
 
-        // 3. Enforce DriverStation Enable & NeutralMode on a working input copy before dispatch
-        Control::SimInputs effectiveInputs = comp2Inputs;
-        for (size_t s = 0; s < Control::MAX_MOTOR_SLOTS; ++s)
-        {
-            if (!effectiveInputs.robotEnabled || effectiveInputs.motorCommands[s].mode == Control::MotorControlMode::Disabled)
-            {
-                effectiveInputs.motorCommands[s].mode = Control::MotorControlMode::Disabled;
-                effectiveInputs.motorCommands[s].demand = 0.0;
-            }
-        }
-        if (!effectiveInputs.robotEnabled)
-        {
-            for (size_t c = 0; c < Control::MAX_PWM_CHANNELS; ++c)
-            {
-                effectiveInputs.pwmCommands[c].isServo = false;
-            }
-        }
+        // 3. DriverStation enable/e-stop gate (shared with Main).
+        Control::SimInputs effectiveInputs =
+            Session::ApplyEnableGate(robotInputs);
 
         // Sync NeutralMode -> component brakeMode
-        for (const auto& ctrl : comp2MechControls)
+        for (const auto& ctrl : robotMechControls)
         {
-            if (ctrl.kind == Comp2ControlKind::MotorJoint && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+            if (ctrl.kind == RobotControlKind::MotorJoint && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
             {
                 if (auto* arm = scene.GetComponent<ArmComponent>(ctrl.mechanismEntity))
                 {
@@ -4376,7 +4327,7 @@ namespace FRCBananaSim::Playground
                     elev->brakeMode = (effectiveInputs.motorCommands[ctrl.motorSlot].neutralMode == Control::NeutralMode::Brake);
                 }
             }
-            else if (ctrl.kind == Comp2ControlKind::Flywheel && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+            else if (ctrl.kind == RobotControlKind::Flywheel && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
             {
                 if (auto* fw = scene.GetComponent<FlywheelComponent>(ctrl.mechanismEntity))
                 {
@@ -4385,19 +4336,13 @@ namespace FRCBananaSim::Playground
             }
         }
 
-        // 4. Evaluate sim-side closed-loop PID controllers, apply inputs, and step the official 8-stage pipeline
-        if (comp2Robot.dispatcher)
-        {
-            comp2Robot.dispatcher->StepClosedLoopControllers(effectiveInputs, comp2Outputs, dt);
-        }
-        Robot::RobotAssembler::ApplyInputs(comp2Robot, effectiveInputs, scene);
-        Robot::RobotAssembler::StepPipeline(comp2Robot, dt);
+        // 4. Shared session step: closed-loop controllers, pipeline, outputs.
+        Session::StepRobotSession(assembledRobot, scene,
+            effectiveInputs, robotOutputs, dt);
 
-        Robot::RobotAssembler::AssembleOutputs(comp2Robot, comp2Outputs);
-
-        if (comp2CameraFollowsRobot && comp2Robot.chassisEntity != invalidEntity)
+        if (robotCameraFollowsRobot && assembledRobot.chassisEntity != invalidEntity)
         {
-            if (auto* chassisTransform = scene.GetComponent<TransformComponent>(comp2Robot.chassisEntity))
+            if (auto* chassisTransform = scene.GetComponent<TransformComponent>(assembledRobot.chassisEntity))
             {
                 cameraFocusRequested = true;
                 cameraFocusTarget = chassisTransform->position + glm::vec3(0.0f, 0.25f, 0.0f);
@@ -4406,7 +4351,7 @@ namespace FRCBananaSim::Playground
         }
 
         // 5. Visual-only roller spin sync (driven from real FlywheelComponent::angularPositionRad)
-        for (const auto& rv : comp2RollerVisuals)
+        for (const auto& rv : robotRollerVisuals)
         {
             if (rv.visualEntity == invalidEntity || rv.driverEntity == invalidEntity) continue;
             auto* fw = scene.GetComponent<FlywheelComponent>(rv.driverEntity);
@@ -4417,11 +4362,9 @@ namespace FRCBananaSim::Playground
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
 
-        // 6. Broadcast genuine SimOutputs over WPILib HALSim WebSocket if connected
-        if (wsConnected)
-        {
-            comp2WsServer->SendOutputs(comp2Outputs);
-        }
+        // 6. Send outputs only to the active transport.
+        Session::SendTransportOutputs(
+            transport, *robotSharedBridge, *robotWsServer, robotOutputs);
 
         // 7. Record projectile trajectory trails & genuine instantaneous contact forces (zero stage/zone logic)
         double totalNormalForceN = 0.0;
@@ -4463,27 +4406,27 @@ namespace FRCBananaSim::Playground
                 else if (p.inSqueeze && !p.hasHitGround && pos.y <= 0.14f && p.lifeTimeS > 0.35)
                 {
                     p.hasHitGround = true;
-                    Comp2ShotRecord rec;
+                    RobotShotRecord rec;
                     rec.exitSpeedMPerS = p.progressM;
                     rec.exitElevDeg = glm::degrees(std::atan2(p.launchVel.y, std::hypot(p.launchVel.x, p.launchVel.z)));
                     rec.exitAzimDeg = glm::degrees(std::atan2(p.launchVel.x, p.launchVel.z));
                     rec.landPos = pos;
-                    comp2ShotRecords.push_back(rec);
-                    if (comp2ShotRecords.size() > 12)
+                    robotShotRecords.push_back(rec);
+                    if (robotShotRecords.size() > 12)
                     {
-                        comp2ShotRecords.erase(comp2ShotRecords.begin());
+                        robotShotRecords.erase(robotShotRecords.begin());
                     }
                 }
             }
         }
-        comp2LastNormalForceN = totalNormalForceN;
+        robotLastNormalForceN = totalNormalForceN;
 
         // 8. Record genuine real-time flywheel RPM, load torque, and normal force scopes
         double scopeRpm = 0.0;
         double scopeTorque = 0.0;
-        if (comp2TelemetryFlywheelIdx < comp2MechControls.size())
+        if (robotTelemetryFlywheelIdx < robotMechControls.size())
         {
-            Entity fwEntity = comp2MechControls[comp2TelemetryFlywheelIdx].mechanismEntity;
+            Entity fwEntity = robotMechControls[robotTelemetryFlywheelIdx].mechanismEntity;
             if (auto* fw = scene.GetComponent<FlywheelComponent>(fwEntity))
             {
                 scopeRpm = fw->angularVelocityRpm;
@@ -4497,7 +4440,7 @@ namespace FRCBananaSim::Playground
         historyIndex = (historyIndex + 1) % kHistorySize;
     }
 
-    void PlaygroundScene::RenderComp2RunthroughUI()
+    void PlaygroundScene::RenderRobotRunthroughUI()
     {
         if (!activeScene) return;
         Scene& scene = *activeScene;
@@ -4505,7 +4448,7 @@ namespace FRCBananaSim::Playground
         ImGui::SetNextWindowSize(ImVec2(590.0f, 900.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_FirstUseEver);
 
-        ImGui::Begin("Robot Comp 2 — Whole-Robot Test Bench", nullptr, ImGuiWindowFlags_None);
+        ImGui::Begin((RobotDisplayName() + " — Whole-Robot Test Bench").c_str(), nullptr, ImGuiWindowFlags_None);
 
         // Top Navigation
         if (ImGui::Button("Switch Scene", ImVec2(110.0f, 26.0f)))
@@ -4520,10 +4463,10 @@ namespace FRCBananaSim::Playground
         ImGui::SameLine();
         if (ImGui::Button("Reload Robot", ImVec2(110.0f, 26.0f)))
         {
-            LoadScene(PlaygroundSceneType::Comp2Runthrough);
+            LoadScene(PlaygroundSceneType::RobotRunthrough);
         }
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.95f, 1.0f), "%s", comp2Robot.robotName.c_str());
+        ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.95f, 1.0f), "%s", assembledRobot.robotName.c_str());
 
         ImGui::Separator();
 
@@ -4539,7 +4482,7 @@ namespace FRCBananaSim::Playground
             if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSyntheticVisuals))
             {
                 float alpha = hideSyntheticVisuals ? 0.0f : 1.0f;
-                for (auto entity : comp2VisualEntities)
+                for (auto entity : robotVisualEntities)
                 {
                     if (auto* mesh = scene.GetComponent<Renderer::Components::MeshComponent>(entity))
                     {
@@ -4583,37 +4526,49 @@ namespace FRCBananaSim::Playground
             const ImGuiIO& io = ImGui::GetIO();
             const bool driveKeysActive = !io.WantCaptureKeyboard &&
                 !ImGui::IsMouseDown(ImGuiMouseButton_Right);
-            comp2KeyForward = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_W);
-            comp2KeyBack = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_S);
-            comp2KeyLeft = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_A);
-            comp2KeyRight = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_D);
-            comp2KeyRotateCcw = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_K);
-            comp2KeyRotateCw = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_L);
-            comp2KeySlow = driveKeysActive && io.KeyCtrl;
-            comp2KeyBoost = driveKeysActive && io.KeyShift;
+            robotKeyForward = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_W);
+            robotKeyBack = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_S);
+            robotKeyLeft = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_A);
+            robotKeyRight = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_D);
+            robotKeyRotateCcw = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_K);
+            robotKeyRotateCw = driveKeysActive && ImGui::IsKeyDown(ImGuiKey_L);
+            robotKeySlow = driveKeysActive && io.KeyCtrl;
+            robotKeyBoost = driveKeysActive && io.KeyShift;
         }
 
         // Playground keyboard swerve drive (robot-centric IK)
         if (ImGui::CollapsingHeader("Swerve Drive (Playground IK)", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            ImGui::Checkbox("Keyboard Drive Enabled", &comp2SwerveDriveEnabled);
+            ImGui::Checkbox("Keyboard Drive Enabled", &robotSwerveDriveEnabled);
             ImGui::SameLine();
-            ImGui::Checkbox("Camera Follows Robot", &comp2CameraFollowsRobot);
+            ImGui::Checkbox("Camera Follows Robot", &robotCameraFollowsRobot);
             ImGui::TextDisabled("WASD: translate (robot-centric)   K/L: rotate CCW/CW");
             ImGui::TextDisabled("Ctrl: 1 m/s   Plain: 3 m/s   Shift: 5 m/s");
             ImGui::Text("Commanded: vx %.2f m/s, vy %.2f m/s, omega %.2f rad/s (tier %.0f m/s)",
-                comp2DriveVxMps, comp2DriveVyMps, comp2DriveOmegaRadPerSec, comp2DriveSpeedTierMps);
+                robotDriveVxMps, robotDriveVyMps, robotDriveOmegaRadPerSec, robotDriveSpeedTierMps);
         }
 
-        // WPILib HALSim WebSocket Bridge & DriverStation
-        const bool wsRunning = (comp2WsServer && comp2WsServer->IsRunning());
-        const bool wsConnected = (comp2WsServer && comp2WsServer->IsClientConnected());
-        if (ImGui::CollapsingHeader("Control Source & WPILib HALSim Bridge (:3300)", ImGuiTreeNodeFlags_DefaultOpen))
+        // Transports & DriverStation: shared memory owns the session when
+        // connected (WebSocket suppressed); manual controls lock out while
+        // either transport is connected.
+        const bool wsRunning = (robotWsServer && robotWsServer->IsRunning());
+        const bool sharedConnected =
+            (robotSharedBridge && robotSharedBridge->IsClientConnected());
+        const bool wsConnected = !sharedConnected &&
+            (robotWsServer && robotWsServer->IsClientConnected());
+        const bool transportConnected = sharedConnected || wsConnected;
+        if (ImGui::CollapsingHeader("Control Source & HALSim Transports", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            if (wsConnected)
+            if (sharedConnected)
             {
                 ImGui::TextColored(ImVec4(0.15f, 0.95f, 0.35f, 1.0f),
-                    "HALSim Bridge: CONNECTED (WPILib Robot Code Override Active)");
+                    "Shared memory: CONNECTED (active transport; WebSocket suppressed)%s",
+                    robotSharedBridge->EStopped() ? " [E-STOPPED]" : "");
+            }
+            else if (wsConnected)
+            {
+                ImGui::TextColored(ImVec4(0.15f, 0.95f, 0.35f, 1.0f),
+                    "HALSim WebSocket: CONNECTED (WPILib Robot Code Override Active)");
             }
             else if (wsRunning)
             {
@@ -4626,20 +4581,24 @@ namespace FRCBananaSim::Playground
                     "HALSim Bridge: Not Listening (Port 3300 busy — Manual Control Active)");
             }
 
-            if (wsConnected)
+            if (sharedConnected)
             {
-                bool dsEn = comp2WsServer->IsDriverStationEnabled();
-                bool dsAuto = comp2WsServer->IsAutonomous();
+                ImGui::TextDisabled("DriverStation state comes from robot code (read-only).");
+            }
+            else if (wsConnected)
+            {
+                bool dsEn = robotWsServer->IsDriverStationEnabled();
+                bool dsAuto = robotWsServer->IsAutonomous();
                 if (ImGui::Checkbox("DS Enabled", &dsEn))
                 {
-                    comp2WsServer->SetDriverStation(dsEn, dsAuto);
+                    robotWsServer->SetDriverStation(dsEn, dsAuto);
                 }
                 ImGui::SameLine();
                 if (ImGui::Checkbox("Autonomous", &dsAuto))
                 {
-                    comp2WsServer->SetDriverStation(dsEn, dsAuto);
+                    robotWsServer->SetDriverStation(dsEn, dsAuto);
                 }
-                auto stats = comp2WsServer->GetStatistics();
+                auto stats = robotWsServer->GetStatistics();
                 ImGui::SameLine();
                 ImGui::TextDisabled("RX: %llu | TX: %llu",
                     static_cast<unsigned long long>(stats.packetsReceived),
@@ -4647,9 +4606,9 @@ namespace FRCBananaSim::Playground
             }
             else
             {
-                ImGui::Checkbox("Robot Enabled", &comp2RobotEnabled);
+                ImGui::Checkbox("Robot Enabled", &robotManualEnabled);
                 ImGui::SameLine();
-                ImGui::Checkbox("Autonomous Mode", &comp2Autonomous);
+                ImGui::Checkbox("Autonomous Mode", &robotAutonomous);
             }
         }
 
@@ -4658,96 +4617,96 @@ namespace FRCBananaSim::Playground
         {
             if (ImGui::SmallButton("Soft Foam"))
             {
-                comp2BallSquishPreset = 0;
-                comp2BallComplianceK = 22000.0f;
-                comp2BallRestitution = 0.25f;
-                comp2BallMassKg = 0.210f;
+                robotBallSquishPreset = 0;
+                robotBallComplianceK = 22000.0f;
+                robotBallRestitution = 0.25f;
+                robotBallMassKg = 0.210f;
             }
             ImGui::SameLine();
             if (ImGui::SmallButton("Medium Foam (Default)"))
             {
-                comp2BallSquishPreset = 1;
-                comp2BallComplianceK = 45000.0f;
-                comp2BallRestitution = 0.35f;
-                comp2BallMassKg = 0.250f;
+                robotBallSquishPreset = 1;
+                robotBallComplianceK = 45000.0f;
+                robotBallRestitution = 0.35f;
+                robotBallMassKg = 0.250f;
             }
             ImGui::SameLine();
             if (ImGui::SmallButton("Firm Foam"))
             {
-                comp2BallSquishPreset = 2;
-                comp2BallComplianceK = 80000.0f;
-                comp2BallRestitution = 0.42f;
-                comp2BallMassKg = 0.270f;
+                robotBallSquishPreset = 2;
+                robotBallComplianceK = 80000.0f;
+                robotBallRestitution = 0.42f;
+                robotBallMassKg = 0.270f;
             }
 
-            ImGui::SliderFloat("Ball Squishiness K (N/m^1.5)", &comp2BallComplianceK, 10000.0f, 150000.0f, "%.0f");
-            const double force05InLbf = (static_cast<double>(comp2BallComplianceK) * std::pow(0.0127, 1.5)) / 4.44822;
-            const double force075InLbf = (static_cast<double>(comp2BallComplianceK) * std::pow(0.01905, 1.5)) / 4.44822;
+            ImGui::SliderFloat("Ball Squishiness K (N/m^1.5)", &robotBallComplianceK, 10000.0f, 150000.0f, "%.0f");
+            const double force05InLbf = (static_cast<double>(robotBallComplianceK) * std::pow(0.0127, 1.5)) / 4.44822;
+            const double force075InLbf = (static_cast<double>(robotBallComplianceK) * std::pow(0.01905, 1.5)) / 4.44822;
             ImGui::TextDisabled("  Static Squeeze Force: %.1f lbf @ 0.50\" | %.1f lbf @ 0.75\"", force05InLbf, force075InLbf);
 
-            ImGui::SliderFloat("Mass (kg)", &comp2BallMassKg, 0.15f, 0.40f, "%.3f kg");
-            ImGui::SliderFloat("Restitution", &comp2BallRestitution, 0.05f, 0.80f, "%.2f");
-            ImGui::SliderFloat("Surface Friction", &comp2BallFriction, 0.30f, 1.25f, "%.2f");
+            ImGui::SliderFloat("Mass (kg)", &robotBallMassKg, 0.15f, 0.40f, "%.3f kg");
+            ImGui::SliderFloat("Restitution", &robotBallRestitution, 0.05f, 0.80f, "%.2f");
+            ImGui::SliderFloat("Surface Friction", &robotBallFriction, 0.30f, 1.25f, "%.2f");
 
             ImGui::Separator();
-            ImGui::SliderFloat("Approach Speed (m/s)", &comp2BallSpawnSpeedMPerS, 0.5f, 4.5f, "%.2f m/s");
-            ImGui::SliderFloat("Lateral Offset X (m)", &comp2BallSpawnOffsetXM, -0.20f, 0.20f, "%.3f m");
+            ImGui::SliderFloat("Approach Speed (m/s)", &robotBallSpawnSpeedMPerS, 0.5f, 4.5f, "%.2f m/s");
+            ImGui::SliderFloat("Lateral Offset X (m)", &robotBallSpawnOffsetXM, -0.20f, 0.20f, "%.3f m");
 
             if (ImGui::Button("Roll Ball into +Z Intake", ImVec2(190.0f, 30.0f)))
             {
-                SpawnComp2Ball(
-                    glm::vec3(comp2BallSpawnOffsetXM, 0.0762f + 0.002f, 1.05f),
-                    glm::vec3(0.0f, 0.0f, -comp2BallSpawnSpeedMPerS));
+                SpawnRobotBall(
+                    glm::vec3(robotBallSpawnOffsetXM, 0.0762f + 0.002f, 1.05f),
+                    glm::vec3(0.0f, 0.0f, -robotBallSpawnSpeedMPerS));
             }
             ImGui::SameLine();
             if (ImGui::Button("Drop Stationary Ball", ImVec2(145.0f, 30.0f)))
             {
-                SpawnComp2Ball(
-                    glm::vec3(comp2BallSpawnOffsetXM, 0.20f, 0.90f),
+                SpawnRobotBall(
+                    glm::vec3(robotBallSpawnOffsetXM, 0.20f, 0.90f),
                     glm::vec3(0.0f, 0.0f, 0.0f));
             }
             ImGui::SameLine();
             if (ImGui::Button("Stream 5 Balls", ImVec2(110.0f, 30.0f)))
             {
-                comp2BurstRemaining = 5;
-                comp2BurstTimer = 0.45;
+                robotBurstRemaining = 5;
+                robotBurstTimer = 0.45;
             }
             ImGui::SameLine();
             if (ImGui::Button("Clear Balls", ImVec2(95.0f, 30.0f)))
             {
-                ClearComp2Balls();
-                comp2BurstRemaining = 0;
+                ClearRobotBalls();
+                robotBurstRemaining = 0;
             }
         }
 
         // Dynamic Sidecar-Driven Mechanisms Panel
         if (ImGui::CollapsingHeader("Mechanisms (Sidecar-Driven)", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            if (wsConnected)
+            if (transportConnected)
             {
-                ImGui::TextDisabled("Manual sliders locked while WPILib client is connected.");
+                ImGui::TextDisabled("Manual sliders locked while robot code is connected.");
             }
 
-            ImGui::BeginDisabled(wsConnected);
-            for (size_t i = 0; i < comp2MechControls.size(); ++i)
+            ImGui::BeginDisabled(transportConnected);
+            for (size_t i = 0; i < robotMechControls.size(); ++i)
             {
-                auto& ctrl = comp2MechControls[i];
+                auto& ctrl = robotMechControls[i];
                 ImGui::PushID(static_cast<int>(i));
 
-                if (ctrl.kind == Comp2ControlKind::ServoPwm)
+                if (ctrl.kind == RobotControlKind::ServoPwm)
                 {
                     auto* arm = scene.GetComponent<ArmComponent>(ctrl.mechanismEntity);
                     double curDeg = arm ? glm::degrees(arm->currentAngleRad) : 0.0;
                     double curI = arm ? arm->statorCurrentA : 0.0;
-                    double railV = comp2Outputs.regulatedRailVoltageV;
+                    double railV = robotOutputs.regulatedRailVoltageV;
 
                     ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
                         "%s [%s | PWM %u]  Angle: %.1f deg | Rail: %.2f V | I: %.2f A",
                         ctrl.name.c_str(), ctrl.role.c_str(), ctrl.pwmChannel, curDeg, railV, curI);
 
-                    if (wsConnected && ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
+                    if (transportConnected && ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
                     {
-                        float liveNorm = static_cast<float>(comp2Inputs.pwmCommands[ctrl.pwmChannel].position);
+                        float liveNorm = static_cast<float>(robotInputs.pwmCommands[ctrl.pwmChannel].position);
                         ImGui::SliderFloat("PWM Norm (0..1)", &liveNorm, 0.0f, 1.0f, "%.3f");
                     }
                     else
@@ -4764,7 +4723,7 @@ namespace FRCBananaSim::Playground
                         }
                     }
                 }
-                else if (ctrl.kind == Comp2ControlKind::MotorJoint)
+                else if (ctrl.kind == RobotControlKind::MotorJoint)
                 {
                     auto* arm = scene.GetComponent<ArmComponent>(ctrl.mechanismEntity);
                     double curDeg = arm ? glm::degrees(arm->currentAngleRad) : 0.0;
@@ -4788,10 +4747,10 @@ namespace FRCBananaSim::Playground
                     }
                     else
                     {
-                        float liveV = (wsConnected && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
-                            ? static_cast<float>(comp2Inputs.motorCommands[ctrl.motorSlot].demand)
+                        float liveV = (transportConnected && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+                            ? static_cast<float>(robotInputs.motorCommands[ctrl.motorSlot].demand)
                             : ctrl.commandedVoltage;
-                        if (ImGui::SliderFloat("Voltage (V)", &liveV, -12.0f, 12.0f, "%.1f V") && !wsConnected)
+                        if (ImGui::SliderFloat("Voltage (V)", &liveV, -12.0f, 12.0f, "%.1f V") && !transportConnected)
                         {
                             ctrl.commandedVoltage = liveV;
                         }
@@ -4802,7 +4761,7 @@ namespace FRCBananaSim::Playground
                         }
                     }
                 }
-                else if (ctrl.kind == Comp2ControlKind::Flywheel)
+                else if (ctrl.kind == RobotControlKind::Flywheel)
                 {
                     auto* fw = scene.GetComponent<FlywheelComponent>(ctrl.mechanismEntity);
                     double rpm = fw ? fw->angularVelocityRpm : 0.0;
@@ -4828,10 +4787,10 @@ namespace FRCBananaSim::Playground
                     }
                     else
                     {
-                        float liveV = (wsConnected && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
-                            ? static_cast<float>(comp2Inputs.motorCommands[ctrl.motorSlot].demand)
+                        float liveV = (transportConnected && ctrl.motorSlot < Control::MAX_MOTOR_SLOTS)
+                            ? static_cast<float>(robotInputs.motorCommands[ctrl.motorSlot].demand)
                             : ctrl.commandedVoltage;
-                        if (ImGui::SliderFloat("Voltage (V)", &liveV, -12.0f, 12.0f, "%.1f V") && !wsConnected)
+                        if (ImGui::SliderFloat("Voltage (V)", &liveV, -12.0f, 12.0f, "%.1f V") && !transportConnected)
                         {
                             ctrl.commandedVoltage = liveV;
                         }
@@ -4853,32 +4812,32 @@ namespace FRCBananaSim::Playground
         if (ImGui::CollapsingHeader("Electrical & Sidecar Sensors", ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::Text("Battery: %.2f V | Total Bus Current: %.1f A | %s",
-                comp2Outputs.batteryTerminalVoltage,
-                comp2Outputs.totalBusCurrent,
-                comp2Outputs.isBrownedOut ? "BROWNOUT ACTIVE" : "Nominal");
+                robotOutputs.batteryTerminalVoltage,
+                robotOutputs.totalBusCurrent,
+                robotOutputs.isBrownedOut ? "BROWNOUT ACTIVE" : "Nominal");
             ImGui::Text("6V Servo Rail: %.2f V | Current: %.2f A | %s",
-                comp2Outputs.regulatedRailVoltageV,
-                comp2Outputs.regulatedRailCurrentA,
-                comp2Outputs.isRegulatedRailBrownedOut ? "RAIL BROWNOUT" : "Nominal");
+                robotOutputs.regulatedRailVoltageV,
+                robotOutputs.regulatedRailCurrentA,
+                robotOutputs.isRegulatedRailBrownedOut ? "RAIL BROWNOUT" : "Nominal");
 
             ImGui::Separator();
 
-            if (comp2Robot.sensorEntities.empty())
+            if (assembledRobot.sensorEntities.empty())
             {
                 ImGui::TextDisabled("No sensors defined in sidecar.json.");
             }
             else
             {
-                for (const auto& [sensorName, sensorEntity] : comp2Robot.sensorEntities)
+                for (const auto& [sensorName, sensorEntity] : assembledRobot.sensorEntities)
                 {
                     if (auto* imu = scene.GetComponent<IMUComponent>(sensorEntity))
                     {
                         ImGui::BulletText("IMU [%s]: Yaw=%.1f deg | Pitch=%.1f deg | Roll=%.1f deg | YawRate=%.1f deg/s",
                             sensorName.c_str(),
-                            glm::degrees(comp2Outputs.gyroYaw),
-                            glm::degrees(comp2Outputs.gyroPitch),
-                            glm::degrees(comp2Outputs.gyroRoll),
-                            glm::degrees(comp2Outputs.gyroYawRate));
+                            glm::degrees(robotOutputs.gyroYaw),
+                            glm::degrees(robotOutputs.gyroPitch),
+                            glm::degrees(robotOutputs.gyroRoll),
+                            glm::degrees(robotOutputs.gyroYawRate));
                     }
                     else if (auto* enc = scene.GetComponent<EncoderComponent>(sensorEntity))
                     {
@@ -4909,20 +4868,20 @@ namespace FRCBananaSim::Playground
         // Real-Time Physics Telemetry Scopes
         if (ImGui::CollapsingHeader("Real-Time Physics Scopes", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            if (!comp2MechControls.empty())
+            if (!robotMechControls.empty())
             {
-                const char* preview = comp2TelemetryFlywheelIdx < comp2MechControls.size()
-                    ? comp2MechControls[comp2TelemetryFlywheelIdx].name.c_str()
+                const char* preview = robotTelemetryFlywheelIdx < robotMechControls.size()
+                    ? robotMechControls[robotTelemetryFlywheelIdx].name.c_str()
                     : "None";
                 if (ImGui::BeginCombo("Scope Mechanism", preview))
                 {
-                    for (size_t i = 0; i < comp2MechControls.size(); ++i)
+                    for (size_t i = 0; i < robotMechControls.size(); ++i)
                     {
-                        if (comp2MechControls[i].kind != Comp2ControlKind::Flywheel) continue;
-                        bool selected = (i == comp2TelemetryFlywheelIdx);
-                        if (ImGui::Selectable(comp2MechControls[i].name.c_str(), selected))
+                        if (robotMechControls[i].kind != RobotControlKind::Flywheel) continue;
+                        bool selected = (i == robotTelemetryFlywheelIdx);
+                        if (ImGui::Selectable(robotMechControls[i].name.c_str(), selected))
                         {
-                            comp2TelemetryFlywheelIdx = i;
+                            robotTelemetryFlywheelIdx = i;
                         }
                         if (selected) ImGui::SetItemDefaultFocus();
                     }
@@ -4937,22 +4896,22 @@ namespace FRCBananaSim::Playground
             ImGui::PlotLines("Contact Force (N)", forceHistory.data(), static_cast<int>(kHistorySize),
                 static_cast<int>(historyIndex), "Roller Contact Normal Force (N)", 0.0f, 1000.0f, ImVec2(-1.0f, 60.0f));
 
-            if (!comp2ShotRecords.empty())
+            if (!robotShotRecords.empty())
             {
-                double minX = comp2ShotRecords[0].landPos.x, maxX = minX;
-                double minZ = comp2ShotRecords[0].landPos.z, maxZ = minZ;
-                for (const auto& r : comp2ShotRecords)
+                double minX = robotShotRecords[0].landPos.x, maxX = minX;
+                double minZ = robotShotRecords[0].landPos.z, maxZ = minZ;
+                for (const auto& r : robotShotRecords)
                 {
                     minX = std::min(minX, static_cast<double>(r.landPos.x));
                     maxX = std::max(maxX, static_cast<double>(r.landPos.x));
                     minZ = std::min(minZ, static_cast<double>(r.landPos.z));
                     maxZ = std::max(maxZ, static_cast<double>(r.landPos.z));
                 }
-                const auto& last = comp2ShotRecords.back();
+                const auto& last = robotShotRecords.back();
                 ImGui::Separator();
                 ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.65f, 1.0f),
                     "Shot Spread (%zu shots): dX = %.2f ft | dZ = %.2f ft",
-                    comp2ShotRecords.size(), (maxX - minX) * 3.28084, (maxZ - minZ) * 3.28084);
+                    robotShotRecords.size(), (maxX - minX) * 3.28084, (maxZ - minZ) * 3.28084);
                 ImGui::Text("Last Shot: |v| = %.2f m/s | Elev = %.1f deg | Azim = %.1f deg | Land = (%.2f, %.2f) m",
                     last.exitSpeedMPerS, last.exitElevDeg, last.exitAzimDeg, last.landPos.x, last.landPos.z);
             }
@@ -4981,9 +4940,11 @@ namespace FRCBananaSim::Playground
             ImGui::Spacing();
 
             ImGui::Text("Select Playground Scene:");
+            const std::string robotSceneName =
+                "2. ★ " + RobotDisplayName() + " — Full Robot Runthrough";
             const char* sceneNames[] = {
                 "1. ★ Block 6 Physical Interaction Showcase (Pure Dynamic Jolt & Continuous Mechanics)",
-                "2. ★ Robot Comp 2 — 6\" Ball Full Robot Runthrough (Intake ➔ Basket ➔ Funnel ➔ Flywheel)",
+                robotSceneName.c_str(),
                 "3. Ball Shooter & Curved Polycarbonate Hood",
                 "4. 2024 Note Shooter (Dual Counter-Rotating Flywheels)",
                 "5. 2-DOF Differential Wrist Mechanism"
@@ -5010,12 +4971,12 @@ namespace FRCBananaSim::Playground
                 ImGui::BulletText("Interactive testing for both 2024 Note (planar ring geometry) and high-density foam balls.");
                 ImGui::BulletText("Free flight aerodynamics with quadratic air drag and Magnus rotational lift.");
             }
-            else if (selectedScene == PlaygroundSceneType::Comp2Runthrough)
+            else if (selectedScene == PlaygroundSceneType::RobotRunthrough)
             {
-                ImGui::BulletText("★ ROBOT COMP 2 WHOLE-ROBOT TEST BENCH: Pure RobotAssembler pipeline (zero duct tape).");
+                ImGui::BulletText("★ WHOLE-ROBOT TEST BENCH: Pure RobotAssembler pipeline.");
                 ImGui::BulletText("Assembled directly from CAD manifest & sidecar schema with real joints, couplings, and rollers.");
                 ImGui::BulletText("Full 8-stage execution: Electrical, Joints, Arms/Servos, Power Couplings, RollerContact, Flywheel ODE, Aero, Jolt.");
-                ImGui::BulletText("Dual control: dynamic sidecar-driven manual sliders or live WPILib HALSim WebSocket (:3300/wpilibws).");
+                ImGui::BulletText("Dual control: sidecar-driven manual sliders or live robot code (shared memory, else HALSim WebSocket).");
                 ImGui::BulletText("Strictly sidecar-defined sensors (IMU & PivotEncoder) and genuine physics telemetry scopes.");
                 ImGui::BulletText("Link-parented primitive visuals auto-generated directly from real colliders and rollers.");
             }
@@ -5075,9 +5036,9 @@ namespace FRCBananaSim::Playground
             return;
         }
 
-        if (activeSceneType == PlaygroundSceneType::Comp2Runthrough)
+        if (activeSceneType == PlaygroundSceneType::RobotRunthrough)
         {
-            RenderComp2RunthroughUI();
+            RenderRobotRunthroughUI();
             return;
         }
 
@@ -5146,7 +5107,7 @@ namespace FRCBananaSim::Playground
         if (ImGui::Checkbox("Colliders ONLY (Hide Solid Meshes)", &hideSyntheticVisuals))
         {
             float alpha = hideSyntheticVisuals ? 0.0f : 1.0f;
-            for (auto entity : comp2VisualEntities)
+            for (auto entity : robotVisualEntities)
             {
                 auto* mesh = activeScene->GetComponent<Renderer::Components::MeshComponent>(entity);
                 if (mesh) mesh->alpha = alpha;
@@ -5829,7 +5790,7 @@ namespace FRCBananaSim::Playground
 
                 Core::ECS::Core::Entity parentLink = roller->linkEntity != Core::ECS::Core::invalidEntity
                     ? roller->linkEntity
-                    : (comp2Robot.chassisEntity != Core::ECS::Core::invalidEntity ? comp2Robot.chassisEntity : comp2Robot.rootLinkEntity);
+                    : (assembledRobot.chassisEntity != Core::ECS::Core::invalidEntity ? assembledRobot.chassisEntity : assembledRobot.rootLinkEntity);
 
                 auto rollerPose = Robot::LinkFrame::GetWorld(*activeScene, parentLink, roller->centerLocalM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltCtx);
                 auto linkBasePose = Robot::LinkFrame::GetWorld(*activeScene, parentLink, joltCtx);
@@ -5866,8 +5827,8 @@ namespace FRCBananaSim::Playground
             }
         }
 
-        // 3. Comp2Runthrough: Ball trajectory ribbons & real sidecar BeamBreakComponent rays (if any)
-        if (activeSceneType == PlaygroundSceneType::Comp2Runthrough)
+        // 3. RobotRunthrough: Ball trajectory ribbons & real sidecar BeamBreakComponent rays (if any)
+        if (activeSceneType == PlaygroundSceneType::RobotRunthrough)
         {
             if (showTrajectoryTrails)
             {

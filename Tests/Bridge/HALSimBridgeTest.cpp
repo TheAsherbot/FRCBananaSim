@@ -133,7 +133,7 @@ namespace FRCBananaSim::Tests
         // 4. Inbound PWM JSON Message Dispatching
         {
             HALSimWebSocketServer server;
-            std::string pwmJson = "{\"type\":\"PWM\",\"device\":\"4\",\"data\":{\">speed\":0.75}}";
+            std::string pwmJson = "{\"type\":\"PWM\",\"device\":\"4\",\"data\":{\"<speed\":0.75}}";
             bool handled = server.DispatchIncomingJson(pwmJson);
 
             TEST_EXPECT_TRUE(ctx, handled);
@@ -170,7 +170,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_FALSE(ctx, server.IsDriverStationEnabled());
 
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(
-                "{\"type\":\"DriverStation\",\"device\":\"\",\"data\":{\">estop\":false,\"enabled\":false,\"test\":1}}"));
+                "{\"type\":\"DriverStation\",\"device\":\"\",\"data\":{\">estop\":false,\">enabled\":false,\">test\":1}}"));
             TEST_EXPECT_FALSE(ctx, server.IsEStopped());
             TEST_EXPECT_TRUE(ctx, server.IsTestMode());
             TEST_EXPECT_FALSE(ctx, server.IsDriverStationEnabled());
@@ -199,6 +199,35 @@ namespace FRCBananaSim::Tests
             Control::SimInputs inputs;
             TEST_EXPECT_TRUE(ctx, server.UpdateInputs(inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[7].demand, 6.0, 1e-4);
+        }
+
+        // 8b. Exact direction prefixes and transport ownership: wrong
+        // direction keys route nothing, and while shared memory owns
+        // the dispatcher the WebSocket server routes nothing at all.
+        {
+            HALSimWebSocketServer server;
+            TEST_EXPECT_FALSE(ctx, server.DispatchIncomingJson(
+                "{\"type\":\"PWM\",\"device\":\"4\",\"data\":{\">speed\":0.75}}"));
+            server.DispatchIncomingJson(
+                "{\"type\":\"DriverStation\",\"device\":\"\",\"data\":{\"<enabled\":true}}");
+            TEST_EXPECT_FALSE(ctx, server.HasReceivedDriverStationState());
+            TEST_EXPECT_FALSE(ctx, server.IsDriverStationEnabled());
+
+            auto disp = std::make_shared<SimDeviceDispatcher>();
+            disp->RegisterMotor(7, 7, "talonfx", "canivore", false);
+            HALSimWebSocketServer gated;
+            gated.SetDispatcher(disp);
+            TEST_EXPECT_TRUE(ctx, disp->SetActiveTransport(Transport::SharedMemory));
+            TEST_EXPECT_FALSE(ctx, gated.DispatchIncomingJson(
+                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<motorVoltage\":6.0}}"));
+            TEST_EXPECT_TRUE(ctx, gated.GetStatistics().transportRejectedPackets >= 1);
+            Control::SimInputs gatedInputs;
+            TEST_EXPECT_FALSE(ctx, gated.UpdateInputs(gatedInputs));
+            TEST_EXPECT_TRUE(ctx, disp->SetActiveTransport(Transport::None));
+            TEST_EXPECT_TRUE(ctx, gated.DispatchIncomingJson(
+                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<motorVoltage\":6.0}}"));
+            TEST_EXPECT_TRUE(ctx, gated.UpdateInputs(gatedInputs));
+            TEST_EXPECT_NEAR(ctx, gatedInputs.motorCommands[7].demand, 6.0, 1e-4);
         }
 
         // 9. Live Loopback RFC 6455 Round-Trip (650-device burst, fragmentation, Ping/Pong, Phoenix 6 TX, Close & Reconnect)

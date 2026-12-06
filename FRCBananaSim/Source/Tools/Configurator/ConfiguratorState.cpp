@@ -891,6 +891,18 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
+        // Explicit rollers only: warn when a flywheel/intake has none.
+        for (const auto& mech : sidecar.mechanisms)
+        {
+            if (mech.role != "flywheel" && mech.role != "intake") continue;
+            bool hasRoller = false;
+            for (const auto& r : sidecar.rollers)
+                if (r.mechanism == mech.name) hasRoller = true;
+            if (!hasRoller)
+                linterWarnings.push_back("Mechanism '" + mech.name + "' (" + mech.role +
+                    ") has no explicit roller in sidecar.rollers; no roller contact will be simulated.");
+        }
+
         // Check sensor CAN IDs
         for (const auto& sensor : sidecar.sensors)
         {

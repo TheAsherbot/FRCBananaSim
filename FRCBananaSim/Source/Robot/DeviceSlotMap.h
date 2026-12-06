@@ -89,6 +89,21 @@ namespace FRCBananaSim::Robot
 
         static BuildResult Build(const Schema::RobotSidecar& sidecar);
 
+        // Slot layout helpers: the only place slot arithmetic lives.
+        // Callers must use these instead of steer/drive/mechanism literals.
+        static constexpr uint32_t SteerSlot(size_t moduleIndex)
+        { return static_cast<uint32_t>(moduleIndex); }
+        static constexpr uint32_t DriveSlot(size_t moduleIndex)
+        { return static_cast<uint32_t>(Control::SWERVE_MODULE_COUNT + moduleIndex); }
+        static constexpr uint32_t CancoderSlot(size_t moduleIndex)
+        { return static_cast<uint32_t>(moduleIndex); }
+        static constexpr uint32_t MechanismBaseSlot()
+        { return static_cast<uint32_t>(2 * Control::SWERVE_MODULE_COUNT); }
+        static constexpr uint32_t SwerveMotorSlotCount()
+        { return MechanismBaseSlot(); }
+        static constexpr bool IsSwerveMotorSlot(uint32_t slot)
+        { return slot < SwerveMotorSlotCount(); }
+
         const std::vector<ControllerAssignment>& Controllers() const { return controllers; }
         const std::vector<CancoderAssignment>& Cancoders() const { return cancoders; }
         const std::vector<ImuAssignment>& Imus() const { return imus; }

@@ -1,0 +1,572 @@
+/**
+ * @file RobotSession.h
+ * @brief Shared robot-session orchestration for Main and the Playground.
+ *
+ * One implementation of: robot path selection (CLI/config/discovery, no
+ * hardcoded robot identity), active-transport selection (shared memory wins
+ * over the WebSocket fallback; the inactive transport is never polled or
+ * sent outputs), the DriverStation enable/e-stop gate, the fixed plant
+ * substep rate, field-ground creation, game-piece ball creation/registration,
+ * and the per-step pipeline sequence. Main and Playground differ only in
+ * presentation and in what they do when no transport is connected
+ * (Main: disabled; Playground: manual controls).
+ *
+ * Header-only so both executables share it without build-file changes.
+ */
+
+#pragma once
+
+#include <Jolt/Jolt.h>
+
+#include "Bridge/HALSimWebSocketServer.h"
+#include "Bridge/SharedMemoryBridge.h"
+#include "Control/SimControlBoundary.h"
+#include "Core/ECS/Core/Scene.h"
+#include "Core/ECS/Components/TransformComponent.h"
+#include "Interaction/Components/GamePieceComponent.h"
+#include "Physics/Components/ColliderComponent.h"
+#include "Physics/Components/RigidBodyComponent.h"
+#include "Renderer/Components/MeshComponent.h"
+#include "Robot/RobotAssembler.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace FRCBananaSim::Session
+{
+    // ------------------------------------------------------------------
+    // Fixed plant rate (transport-independent).
+    //
+    // The outer engine/render loop runs at 200 Hz; the robot plant always
+    // substeps at 1 kHz (5 substeps per outer step), whether robot code is
+    // connected over shared memory, over the WebSocket fallback, driven by
+    // Playground manual controls, or not connected at all. 1 kHz is the
+    // rate the shared-memory path was validated at (steer spread fell from
+    // ~1.23 deg at 200 Hz plant to ~0.60 deg at 1 kHz before the CANcoder
+    // quantization fix); running the plant slower for other transports made
+    // the same robot code behave differently per transport, which is the
+    // bug this constant removes. Do not make this depend on transport.
+    // ------------------------------------------------------------------
+    inline constexpr double kOuterStepHz = 200.0;
+    inline constexpr double kPlantStepHz = 1000.0;
+    inline constexpr int kPlantSubstepsPerOuterStep =
+        static_cast<int>(kPlantStepHz / kOuterStepHz); // 5
+    inline constexpr double kPlantStepDt = 1.0 / kPlantStepHz;
+
+    // Field carpet shared by Main and Playground robot scenes.
+    inline constexpr float kFieldFriction = 0.85f;
+    inline constexpr float kFieldRestitution = 0.05f;
+
+    // ------------------------------------------------------------------
+    // Robot selection
+    // ------------------------------------------------------------------
+    struct RobotPaths
+    {
+        std::string manifestPath;
+        std::string sidecarPath;
+        std::string materialsPath;
+        std::string displayName; ///< Robot directory name, for UI/log labels.
+    };
+
+    struct RobotSelection
+    {
+        bool ok = false;
+        bool helpRequested = false;
+        RobotPaths paths;
+        std::string error;
+    };
+
+    inline const char* RobotSelectionUsage()
+    {
+        return
+            "Robot selection:\n"
+            "  --robot <name|dir>   Robot under Resources/Robots/<name>, a robot\n"
+            "                       directory, or a manifest.json path.\n"
+            "  --manifest <path>    Explicit manifest.json (sidecar defaults to\n"
+            "                       sidecar.json beside it).\n"
+            "  --sidecar <path>     Explicit sidecar.json.\n"
+            "  --materials <path>   Explicit materials.json.\n"
+            "  --help               Show this text.\n"
+            "Without flags: $BANANASIM_ROBOT, then robot= in banana_sim.cfg\n"
+            "(working directory or Resources/), then the single complete robot\n"
+            "under Resources/Robots/. If several complete robots exist, one of\n"
+            "the selections above is required; no robot identity is hardcoded.\n";
+    }
+
+    namespace Detail
+    {
+        inline std::string Trim(const std::string& text)
+        {
+            const size_t first = text.find_first_not_of(" \t\r\n\"'");
+            if (first == std::string::npos) return "";
+            const size_t last = text.find_last_not_of(" \t\r\n\"'");
+            return text.substr(first, last - first + 1);
+        }
+
+        // Locate the Resources directory relative to the working directory,
+        // covering repo-root, build-dir, and installed layouts.
+        inline std::filesystem::path FindResourcesDir()
+        {
+            namespace fs = std::filesystem;
+            const std::vector<std::string> prefixes = {
+                "", "../", "../../", "../../../", "../../../../"
+            };
+            for (const auto& prefix : prefixes)
+            {
+                for (const char* rel : { "FRCBananaSim/Resources", "Resources" })
+                {
+                    fs::path candidate = fs::path(prefix) / rel;
+                    std::error_code ec;
+                    if (fs::is_directory(candidate / "Robots", ec))
+                        return candidate;
+                }
+            }
+            return {};
+        }
+
+        inline bool IsCompleteRobotDir(const std::filesystem::path& dir)
+        {
+            std::error_code ec;
+            return std::filesystem::is_regular_file(dir / "manifest.json", ec) &&
+                   std::filesystem::is_regular_file(dir / "sidecar.json", ec);
+        }
+
+        inline std::string ConfigRobotValue(const std::filesystem::path& resourcesDir)
+        {
+            namespace fs = std::filesystem;
+            std::vector<fs::path> candidates = { fs::path("banana_sim.cfg") };
+            if (!resourcesDir.empty())
+            {
+                candidates.push_back(resourcesDir / "banana_sim.cfg");
+                candidates.push_back(resourcesDir.parent_path() / "banana_sim.cfg");
+            }
+            for (const auto& candidate : candidates)
+            {
+                std::ifstream in(candidate);
+                if (!in) continue;
+                std::string line;
+                while (std::getline(in, line))
+                {
+                    const std::string trimmed = Trim(line);
+                    if (trimmed.rfind("robot", 0) != 0) continue;
+                    const size_t eq = trimmed.find('=');
+                    if (eq == std::string::npos) continue;
+                    if (Trim(trimmed.substr(0, eq)) == "robot")
+                        return Trim(trimmed.substr(eq + 1));
+                }
+            }
+            return "";
+        }
+
+        inline RobotPaths PathsForRobotDir(const std::filesystem::path& dir,
+            const std::filesystem::path& resourcesDir,
+            const std::string& materialsOverride)
+        {
+            namespace fs = std::filesystem;
+            RobotPaths paths;
+            paths.manifestPath = (dir / "manifest.json").string();
+            paths.sidecarPath = (dir / "sidecar.json").string();
+            paths.displayName = dir.filename().string();
+            if (!materialsOverride.empty())
+            {
+                paths.materialsPath = materialsOverride;
+            }
+            else if (fs::is_regular_file(dir / "materials.json"))
+            {
+                paths.materialsPath = (dir / "materials.json").string();
+            }
+            else if (!resourcesDir.empty() &&
+                     fs::is_regular_file(resourcesDir / "Config" / "materials.json"))
+            {
+                paths.materialsPath =
+                    (resourcesDir / "Config" / "materials.json").string();
+            }
+            return paths;
+        }
+    } // namespace Detail
+
+    /**
+     * @brief Resolve which robot to load from CLI args / env / config /
+     * discovery. Never guesses a robot identity: with several complete
+     * robots and no selection, returns an error listing the choices.
+     */
+    inline RobotSelection ResolveRobotSelection(int argc, char* argv[])
+    {
+        namespace fs = std::filesystem;
+        RobotSelection result;
+        std::string robotArg, manifestArg, sidecarArg, materialsArg;
+
+        for (int i = 1; i < argc; ++i)
+        {
+            const std::string arg = argv[i] ? argv[i] : "";
+            auto takeValue = [&](std::string& out) -> bool
+            {
+                if (i + 1 >= argc)
+                {
+                    result.error = "Missing value for " + arg + "\n" +
+                        RobotSelectionUsage();
+                    return false;
+                }
+                out = argv[++i];
+                return true;
+            };
+            if (arg == "--help" || arg == "-h") result.helpRequested = true;
+            else if (arg == "--robot") { if (!takeValue(robotArg)) return result; }
+            else if (arg == "--manifest") { if (!takeValue(manifestArg)) return result; }
+            else if (arg == "--sidecar") { if (!takeValue(sidecarArg)) return result; }
+            else if (arg == "--materials") { if (!takeValue(materialsArg)) return result; }
+            else if (arg.rfind("--robot=", 0) == 0) robotArg = arg.substr(8);
+            else if (arg.rfind("--manifest=", 0) == 0) manifestArg = arg.substr(11);
+            else if (arg.rfind("--sidecar=", 0) == 0) sidecarArg = arg.substr(10);
+            else if (arg.rfind("--materials=", 0) == 0) materialsArg = arg.substr(12);
+            else
+            {
+                result.error = "Unknown argument: " + arg + "\n" +
+                    RobotSelectionUsage();
+                return result;
+            }
+        }
+        if (result.helpRequested) { result.ok = true; return result; }
+
+        const fs::path resourcesDir = Detail::FindResourcesDir();
+
+        // Explicit manifest wins; sidecar/materials default beside it.
+        if (!manifestArg.empty())
+        {
+            const fs::path manifest(manifestArg);
+            result.paths = Detail::PathsForRobotDir(
+                manifest.parent_path(), resourcesDir, materialsArg);
+            result.paths.manifestPath = manifestArg;
+            if (!sidecarArg.empty()) result.paths.sidecarPath = sidecarArg;
+            result.ok = true;
+            return result;
+        }
+
+        std::string selection = robotArg;
+        if (selection.empty())
+        {
+            if (const char* env = std::getenv("BANANASIM_ROBOT"))
+                selection = Detail::Trim(env);
+        }
+        if (selection.empty())
+            selection = Detail::ConfigRobotValue(resourcesDir);
+
+        if (!selection.empty())
+        {
+            const fs::path asPath(selection);
+            fs::path dir;
+            std::error_code ec;
+            if (fs::is_regular_file(asPath, ec))
+                dir = asPath.parent_path();
+            else if (fs::is_directory(asPath, ec))
+                dir = asPath;
+            else if (!resourcesDir.empty() &&
+                     fs::is_directory(resourcesDir / "Robots" / selection, ec))
+                dir = resourcesDir / "Robots" / selection;
+            else
+            {
+                result.error = "Robot not found: " + selection +
+                    " (expected a name under Resources/Robots/, a robot "
+                    "directory, or a manifest.json path)\n" +
+                    RobotSelectionUsage();
+                return result;
+            }
+            result.paths = Detail::PathsForRobotDir(dir, resourcesDir, materialsArg);
+            if (!sidecarArg.empty()) result.paths.sidecarPath = sidecarArg;
+            result.ok = true;
+            return result;
+        }
+
+        // Discovery: exactly one complete robot, else require a selection.
+        std::vector<fs::path> complete;
+        if (!resourcesDir.empty())
+        {
+            std::error_code ec;
+            for (const auto& entry :
+                 fs::directory_iterator(resourcesDir / "Robots", ec))
+            {
+                if (entry.is_directory(ec) &&
+                    Detail::IsCompleteRobotDir(entry.path()))
+                    complete.push_back(entry.path());
+            }
+        }
+        std::sort(complete.begin(), complete.end());
+        if (complete.size() == 1)
+        {
+            result.paths = Detail::PathsForRobotDir(
+                complete[0], resourcesDir, materialsArg);
+            if (!sidecarArg.empty()) result.paths.sidecarPath = sidecarArg;
+            result.ok = true;
+            return result;
+        }
+        if (complete.empty())
+        {
+            result.error =
+                "No complete robot (manifest.json + sidecar.json) found under "
+                "Resources/Robots/.\n" + std::string(RobotSelectionUsage());
+            return result;
+        }
+        result.error = "Several robots found; select one with --robot <name> "
+                       "or robot= in banana_sim.cfg:";
+        for (const auto& dir : complete)
+            result.error += "\n  " + dir.filename().string();
+        result.error += "\n";
+        result.error += RobotSelectionUsage();
+        return result;
+    }
+
+    // ------------------------------------------------------------------
+    // Active transport: shared memory owns the session when connected.
+    // The WebSocket fallback is neither polled nor sent outputs while
+    // shared memory is active, so two robot-code processes (or a stale
+    // WebSocket client) can never fight over inputs/outputs.
+    // ------------------------------------------------------------------
+    enum class ActiveTransport { None, SharedMemory, WebSocket };
+
+    struct TransportState
+    {
+        ActiveTransport active = ActiveTransport::None;
+        bool robotEnabled = false;  ///< DS enabled and not e-stopped.
+        bool autonomous = false;
+        bool testMode = false;
+        bool eStopped = false;
+        bool Connected() const { return active != ActiveTransport::None; }
+    };
+
+    /**
+     * @brief Poll the active transport into inputs. When neither transport
+     * is connected, inputs are left untouched and the caller decides the
+     * fallback (Main zeroes/disables; Playground applies manual controls).
+     */
+    inline TransportState PollTransports(
+        Bridge::SharedMemoryBridge& sharedBridge,
+        Bridge::HALSimWebSocketServer& wsServer,
+        Control::SimInputs& inputs)
+    {
+        TransportState state;
+        if (sharedBridge.IsClientConnected())
+        {
+            state.active = ActiveTransport::SharedMemory;
+            sharedBridge.UpdateInputs(inputs);
+            state.eStopped = sharedBridge.EStopped();
+            state.robotEnabled = sharedBridge.DriverStationEnabled() &&
+                !state.eStopped;
+            state.autonomous = sharedBridge.Autonomous();
+            state.testMode = sharedBridge.TestMode();
+        }
+        else if (wsServer.IsClientConnected())
+        {
+            state.active = ActiveTransport::WebSocket;
+            wsServer.UpdateInputs(inputs);
+            state.eStopped = wsServer.IsEStopped();
+            // No DriverStation packet yet means disabled; never force enabled.
+            state.robotEnabled = wsServer.HasReceivedDriverStationState() &&
+                wsServer.IsDriverStationEnabled() && !state.eStopped;
+            state.autonomous = wsServer.IsAutonomous();
+            state.testMode = wsServer.IsTestMode();
+        }
+        if (state.Connected())
+        {
+            inputs.robotEnabled = state.robotEnabled;
+            inputs.isAutonomous = state.autonomous;
+        }
+        return state;
+    }
+
+    inline void SendTransportOutputs(const TransportState& state,
+        Bridge::SharedMemoryBridge& sharedBridge,
+        Bridge::HALSimWebSocketServer& wsServer,
+        const Control::SimOutputs& outputs)
+    {
+        if (state.active == ActiveTransport::SharedMemory)
+            sharedBridge.SendOutputs(outputs);
+        else if (state.active == ActiveTransport::WebSocket)
+            wsServer.SendOutputs(outputs);
+    }
+
+    /**
+     * @brief DriverStation enable gate on a working copy: disabled (or
+     * e-stopped, already folded into robotEnabled) zeroes every motor
+     * demand and deactivates PWM servos.
+     */
+    inline Control::SimInputs ApplyEnableGate(const Control::SimInputs& inputs)
+    {
+        Control::SimInputs effective = inputs;
+        for (size_t s = 0; s < Control::MAX_MOTOR_SLOTS; ++s)
+        {
+            if (!effective.robotEnabled ||
+                effective.motorCommands[s].mode ==
+                    Control::MotorControlMode::Disabled)
+            {
+                effective.motorCommands[s].mode =
+                    Control::MotorControlMode::Disabled;
+                effective.motorCommands[s].demand = 0.0;
+            }
+        }
+        if (!effective.robotEnabled)
+        {
+            for (size_t c = 0; c < Control::MAX_PWM_CHANNELS; ++c)
+                effective.pwmCommands[c].isServo = false;
+        }
+        return effective;
+    }
+
+    /**
+     * @brief One plant step: sim-side closed-loop controllers, input
+     * application, the assembled pipeline, an optional caller hook
+     * (visual sync / ball tracking), then output assembly.
+     */
+    template <typename MidStepHook>
+    inline void StepRobotSession(Robot::AssembledRobot& robot,
+        Core::ECS::Core::Scene& scene,
+        Control::SimInputs& effectiveInputs,
+        Control::SimOutputs& outputs,
+        double dt,
+        MidStepHook&& midStepHook)
+    {
+        if (robot.dispatcher)
+            robot.dispatcher->StepClosedLoopControllers(
+                effectiveInputs, outputs, dt);
+        Robot::RobotAssembler::ApplyInputs(robot, effectiveInputs, scene);
+        Robot::RobotAssembler::StepPipeline(robot, dt);
+        midStepHook();
+        Robot::RobotAssembler::AssembleOutputs(robot, outputs);
+    }
+
+    inline void StepRobotSession(Robot::AssembledRobot& robot,
+        Core::ECS::Core::Scene& scene,
+        Control::SimInputs& effectiveInputs,
+        Control::SimOutputs& outputs,
+        double dt)
+    {
+        StepRobotSession(robot, scene, effectiveInputs, outputs, dt, [] {});
+    }
+
+    // ------------------------------------------------------------------
+    // Shared field ground and game-piece ball creation.
+    // ------------------------------------------------------------------
+    inline void AttachTransforms(Core::ECS::Core::Scene& scene,
+        Core::ECS::Core::Entity entity, const glm::vec3& pos,
+        const glm::vec3& scale,
+        const glm::quat& rot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f))
+    {
+        using namespace Core::ECS::Components;
+        TransformComponent transform;
+        transform.position = pos;
+        transform.scale = scale;
+        transform.rotation = rot;
+        scene.AddComponent(entity, transform);
+
+        WorldTransformComponent worldTransform;
+        worldTransform.worldPosition = pos;
+        worldTransform.worldScale = scale;
+        worldTransform.worldRotation = rot;
+        scene.AddComponent(entity, worldTransform);
+    }
+
+    /**
+     * @brief Static field carpet with its top surface at y = 0. Extent and
+     * color are presentation choices per executable; friction/restitution
+     * are the shared carpet values above.
+     */
+    inline Core::ECS::Core::Entity CreateFieldGround(
+        Core::ECS::Core::Scene& scene, const glm::vec3& centerXZ,
+        const glm::vec2& sizeXZ, const glm::vec3& color)
+    {
+        using namespace Physics::Components;
+        auto ground = scene.CreateEntity();
+        AttachTransforms(scene, ground,
+            glm::vec3(centerXZ.x, -0.05f, centerXZ.z),
+            glm::vec3(sizeXZ.x, 0.10f, sizeXZ.y));
+
+        Renderer::Components::MeshComponent mesh;
+        mesh.shape = Renderer::Components::PrimitiveShape::Plane;
+        mesh.color = color;
+        scene.AddComponent(ground, mesh);
+
+        RigidBodyComponent rb;
+        rb.motionType = BodyMotionType::Static;
+        rb.friction = kFieldFriction;
+        rb.restitution = kFieldRestitution;
+        scene.AddComponent(ground, rb);
+
+        ColliderComponent col;
+        col.shape = ColliderShape::Box;
+        col.boxHalfExtents = glm::vec3(sizeXZ.x * 0.5f, 0.05f, sizeXZ.y * 0.5f);
+        col.isGround = true;
+        scene.AddComponent(ground, col);
+        return ground;
+    }
+
+    struct BallParams
+    {
+        float diameterM = 6.0f * 0.0254f;
+        float massKg = 0.250f;
+        float friction = 0.85f;
+        float restitution = 0.35f;
+        double complianceK = 45000.0;
+    };
+
+    /**
+     * @brief Create a game-piece ball and register it with the robot's
+     * physics system (external entity), so roller contact, flight, and
+     * Jolt stepping see it in both executables. Callers keep their own
+     * tracking (trails, shot records) around the returned entity.
+     */
+    inline Core::ECS::Core::Entity SpawnGamePieceBall(
+        Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot,
+        const glm::vec3& pos, const glm::vec3& velocity,
+        const BallParams& params = BallParams{})
+    {
+        using namespace Physics::Components;
+        const float radiusM = 0.5f * params.diameterM;
+        auto ball = scene.CreateEntity();
+        AttachTransforms(scene, ball, pos, glm::vec3(params.diameterM));
+
+        Renderer::Components::MeshComponent mesh;
+        mesh.shape = Renderer::Components::PrimitiveShape::Sphere;
+        mesh.color = glm::vec3(1.00f, 0.50f, 0.05f);
+        scene.AddComponent(ball, mesh);
+
+        RigidBodyComponent rb;
+        rb.motionType = BodyMotionType::Dynamic;
+        rb.mass = params.massKg;
+        rb.gravityFactor = 1.0f;
+        rb.linearDamping = 0.01f;
+        rb.angularDamping = 0.30f;
+        rb.friction = std::min(params.friction, kFieldFriction);
+        rb.restitution = params.restitution;
+        rb.allowSleeping = false;
+        rb.linearVelocity = velocity;
+        scene.AddComponent(ball, rb);
+
+        ColliderComponent col;
+        col.shape = ColliderShape::Sphere;
+        col.radius = radiusM;
+        scene.AddComponent(ball, col);
+
+        Interaction::Components::GamePieceComponent gp;
+        gp.state = Interaction::Components::GamePieceState::Free;
+        gp.spec.name = "Ball6Inch";
+        gp.spec.outerRadiusM = static_cast<double>(radiusM);
+        gp.spec.innerRadiusM = 0.0;
+        gp.spec.thicknessM = static_cast<double>(params.diameterM);
+        gp.spec.massKg = static_cast<double>(params.massKg);
+        gp.spec.crossSectionalAreaM2 = 3.141592653589793 *
+            static_cast<double>(radiusM) * static_cast<double>(radiusM);
+        gp.spec.dragCoefficientCd = 0.47;
+        gp.spec.liftSlopeClAlpha = 0.12;
+        gp.spec.complianceK = params.complianceK;
+        gp.spec.restitutionE = static_cast<double>(params.restitution);
+        gp.spec.surfaceFriction = static_cast<double>(params.friction);
+        scene.AddComponent(ball, gp);
+
+        if (robot.physicsSystem)
+            robot.physicsSystem->RegisterExternalEntities({ ball });
+        return ball;
+    }
+}

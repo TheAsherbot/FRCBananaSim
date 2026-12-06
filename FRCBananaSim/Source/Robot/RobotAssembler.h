@@ -277,8 +277,9 @@ namespace FRCBananaSim::Robot
          */
 
         static void StepPipeline(AssembledRobot& robot, double dt);
-        /** Shared Main/Playground output assembly. Swerve plant owns gyro
-         * fields when present; otherwise SensorSystem primary IMU does. */
+        /** Shared Main/Playground output assembly. The SensorSystem
+         * primary IMU is the single gyro producer; swerve plant gyro
+         * fields are never copied over it. */
         static void AssembleOutputs(AssembledRobot& robot, Control::SimOutputs& out);
 
 

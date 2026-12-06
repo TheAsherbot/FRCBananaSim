@@ -21,6 +21,11 @@ namespace FRCBananaSim::Control
     constexpr size_t MAX_ANALOG_INPUTS = 8;  ///< Standard RoboRIO Analog In channels [0..7] (0.0V to 5.0V)
     constexpr size_t MAX_PWM_CHANNELS = 16;  ///< Standard RoboRIO (10) and FTC Control Hub (6..16) PWM channels
     constexpr size_t MAX_DUTY_CYCLE_ENCODERS = 8; ///< RoboRIO DIO DutyCycleEncoder channels [0..7]
+    constexpr size_t MAX_DIO_CHANNELS = 32;       ///< DIO bitfield width in SimOutputs::digitalInputs.
+
+    // Module->slot arithmetic lives in Robot::DeviceSlotMap
+    // (SteerSlot/DriveSlot/CancoderSlot/MechanismBaseSlot); callers must
+    // use those helpers instead of literals such as 4 + i.
 
     /**
      * @enum MotorControlMode
@@ -109,8 +114,11 @@ namespace FRCBananaSim::Control
      * @brief Sensory feedback read back from the physical simulation core.
      * Frame contract: every rotor/CANcoder/current/limit field is in the
      * PHYSICAL frame. The dispatcher's device-frame transform is the single
-     * place inversion/offset/wrap is applied for the wire. Gyro yaw/pitch/roll/rate come from the swerve plant when a
-     * swerve drivetrain is present, else SensorSystem's primary IMU.
+     * place inversion/offset/wrap is applied for the wire. Gyro
+     * yaw/pitch/roll/rate and accel have exactly one producer:
+     * SensorSystem's primary IMU model, fed the swerve plant orientation
+     * when a drivetrain is present (else the chassis rigid body). The plant
+     * itself never writes gyro fields.
      * Sent to WPILib HALSim client or recorded by TelemetryLogger.
      */
     struct SimOutputs
@@ -130,13 +138,11 @@ namespace FRCBananaSim::Control
         std::array<double, MAX_DUTY_CYCLE_ENCODERS> dutyCyclePositionsRot = { 0.0 }; ///< DutyCycleEncoder positions (rotations).
 
         // CTRE Pigeon 2 / navX IMU (WPILib NWU Standard)
-        double gyroYaw = 0.0;                                                ///< CCW-positive yaw (rad); wrapped [-pi,pi] from plant, continuous from IMU.
-        double gyroPitch = 0.0;                                              ///< Pitch (rad).
-        double gyroRoll = 0.0;                                               ///< Roll (rad).
-        double gyroYawRate = 0.0;                                            ///< Yaw angular rate around vertical (rad/s).
-        glm::dvec3 gyroAngularVelocityRadPerSec = { 0.0, 0.0, 0.0 };          ///< 3-axis angular velocity in NWU (rad/s).
-        glm::dvec3 accelSpecificForceMetersPerSec2 = { 0.0, 0.0, 9.80665 };   ///< 3-axis specific force in NWU (m/s^2).
-        glm::dquat imuOrientationQuat = { 1.0, 0.0, 0.0, 0.0 };               ///< Orientation quaternion in NWU.
+        double gyroYaw = 0.0;                                                ///< CCW-positive continuous yaw (rad), primary IMU.
+        double gyroPitch = 0.0;                                              ///< Pitch (rad), primary IMU.
+        double gyroRoll = 0.0;                                               ///< Roll (rad), primary IMU.
+        double gyroYawRate = 0.0;                                            ///< Yaw angular rate around vertical (rad/s), primary IMU.
+        glm::dvec3 accelSpecificForceMetersPerSec2 = { 0.0, 0.0, 9.80665 };   ///< 3-axis specific force in sensor frame (m/s^2).
 
         // Electrical & Digital/Analog I/O
         double batteryTerminalVoltage = 12.60;                         ///< Terminal voltage post-sag (V).

@@ -1781,8 +1781,16 @@ namespace FRCBananaSim::Tests
                 mech.parentLink = revJoint->parentLink;
                 mech.mountOffsetM = glm::dvec3(0.0, 0.0, 0.0);
                 mech.spinAxis = revJoint->axis;
-                mech.rollerLengthM = 0.4200;
                 state.sidecar.mechanisms.push_back(mech);
+                RollerConfig explicitRoller;
+                explicitRoller.name = mech.name;
+                explicitRoller.mechanism = mech.name;
+                explicitRoller.link = revJoint->parentLink;
+                explicitRoller.targetJoint = revJoint->name;
+                explicitRoller.axisLocal = revJoint->axis;
+                explicitRoller.radiusM = 0.0254;
+                explicitRoller.lengthM = 0.4200;
+                state.sidecar.rollers.push_back(explicitRoller);
 
                 Physics::JoltContext jolt;
                 TEST_EXPECT_TRUE(ctx, jolt.Initialize());
@@ -1809,7 +1817,7 @@ namespace FRCBananaSim::Tests
 
                 // 2. Mechanism with targetJoint and user mountOffsetM
                 glm::dvec3 userOffsetNWU(0.03, -0.02, 0.01);
-                state.sidecar.mechanisms.back().mountOffsetM = userOffsetNWU;
+                state.sidecar.rollers.back().mountOffsetM = userOffsetNWU;
 
                 Scene scene2;
                 RobotAssembler assembler2(scene2, &jolt);
@@ -1829,32 +1837,18 @@ namespace FRCBananaSim::Tests
                     }
                 }
 
-                // 3. Fallback: Mechanism without targetJoint
-                MechanismConfig fallbackMech;
-                fallbackMech.name = "TestRollerFallback";
-                fallbackMech.role = "intake";
-                fallbackMech.targetJoint.clear();
-                fallbackMech.parentLink = revJoint->parentLink;
-                fallbackMech.mountOffsetM = userOffsetNWU;
-                state.sidecar.mechanisms.push_back(fallbackMech);
+                // 3. No explicit roller: mechanism alone creates no roller
+                MechanismConfig noRollerMech;
+                noRollerMech.name = "TestRollerAbsent";
+                noRollerMech.role = "intake";
+                noRollerMech.parentLink = revJoint->parentLink;
+                noRollerMech.mountOffsetM = userOffsetNWU;
+                state.sidecar.mechanisms.push_back(noRollerMech);
 
                 Scene scene3;
                 RobotAssembler assembler3(scene3, &jolt);
                 auto res3 = assembler3.Assemble(state.manifest, state.sidecar, state.materials);
-                auto rIt3 = res3.rollerEntities.find(fallbackMech.name);
-                TEST_EXPECT_TRUE(ctx, rIt3 != res3.rollerEntities.end());
-                if (rIt3 != res3.rollerEntities.end())
-                {
-                    auto* roller3 = scene3.GetComponent<RollerComponent>(rIt3->second);
-                    TEST_EXPECT_TRUE(ctx, roller3 != nullptr);
-                    if (roller3)
-                    {
-                        glm::vec3 expectedFallback = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(userOffsetNWU));
-                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.x, expectedFallback.x, 1e-4);
-                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.y, expectedFallback.y, 1e-4);
-                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.z, expectedFallback.z, 1e-4);
-                    }
-                }
+                TEST_EXPECT_TRUE(ctx, res3.rollerEntities.find(noRollerMech.name) == res3.rollerEntities.end());
             }
         }
 

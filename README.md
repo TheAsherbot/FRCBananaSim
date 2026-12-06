@@ -16,12 +16,36 @@ Whether you want to test and tune autonomous robot code at blinding speeds (up t
 
 ## 📸 Highlights
 
-- **⚡ Deterministic 200 Hz Engine**: Fixed-timestep sub-millisecond physics ticks using Jolt Physics, featuring realistic chassis mass distribution, wheel contact patches, tire saturation slip vectors, and ground traction.
+- **⚡ Deterministic Plant**: 200 Hz outer loop with the robot plant always substepped at a constant 1 kHz, regardless of transport (shared memory, WebSocket fallback, Playground manual control, or disconnected), so the same robot code sees the same plant on every path.
 - **🔄 High-Fidelity Swerve Dynamics**: 4-wheel independent steering and driving kinematics, wheel scrub modeling, chassis tilt/roll stabilization, and high-traction carpet physics.
 - **🏀 Realistic Game Piece Pipeline**: Compliant Hunt-Crossley contact modeling, aerodynamic drag and Magnus lift, surface traction forces, and optical beam-break sensor detection.
 - **🔌 WPILib Driver Station & HALSim Bridge**: Shared-memory HALSim extension (`halsim_bananasim.dll`, 1 kHz feedback) is the precision path for real robot code; the built-in WebSocket server (`:3300/wpilibws`) is the fallback.
 - **🛠️ Schema v1 CAD Ingestion**: Full pipeline from Autodesk Fusion 360 CAD exports into `manifest.json`, `sidecar.json`, and `materials.json`.
 - **🚀 100% Portable & Self-Contained**: Fallback robot schemas are embedded directly into the binary—download the standalone `.exe` and run immediately anywhere with zero installation!
+
+---
+
+## 🤖 Selecting a Robot
+
+No robot identity is hardcoded. Both the test station and the Playground
+resolve the robot the same way, in this order:
+
+1. `--robot <name|dir>` (a name under `Resources/Robots/`, a robot
+   directory, or a `manifest.json` path), or explicit
+   `--manifest/--sidecar/--materials <path>` flags (`--help` lists them).
+2. The `BANANASIM_ROBOT` environment variable.
+3. `robot=<name>` in `banana_sim.cfg` (working directory or `Resources/`).
+4. Discovery: the single complete robot (`manifest.json` + `sidecar.json`)
+   under `Resources/Robots/`. If several complete robots exist, startup
+   (test station) or the robot scene (Playground) asks for a selection
+   instead of guessing.
+
+Example: `FRCBananaSim.exe --robot "Robot Comp 2"`.
+
+Gyro/accel feedback has a single producer: the primary IMU model in
+`SensorSystem`, fed the swerve plant orientation/angular velocity/linear
+acceleration when a drivetrain is present. The plant never writes gyro
+fields directly.
 
 ---
 

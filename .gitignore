@@ -14,3 +14,7 @@ imgui.ini
 *.log
 build_test/
 imgui.ini
+# Generated diagnostic log/dump artifacts (never source)
+banana_sim_log.csv
+**/sim_device_dump.json
+**/drivetrain_telemetry.csv

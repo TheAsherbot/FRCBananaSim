@@ -6,6 +6,7 @@
 #include "SwerveModelTest.h"
 #include "Support/TestTerrain.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
+#include "Robot/DeviceSlotMap.h"
 #include "Control/SimControlBoundary.h"
 #include "Playground/SwerveIk.h"
 #include <iostream>
@@ -33,13 +34,13 @@ namespace FRCBananaSim::Tests
 
             SimInputs inputs;
             inputs.robotEnabled = true;
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < static_cast<int>(Control::SWERVE_MODULE_COUNT); ++i)
             {
-                inputs.motorCommands[i].mode = MotorControlMode::Voltage;
-                inputs.motorCommands[i].demand = 0.0; // Straight ahead (0 rad)
+                inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].mode = MotorControlMode::Voltage;
+                inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].demand = 0.0; // Straight ahead (0 rad)
 
-                inputs.motorCommands[4 + i].mode = MotorControlMode::Voltage;
-                inputs.motorCommands[4 + i].demand = 12.0; // Full 12V forward
+                inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].mode = MotorControlMode::Voltage;
+                inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].demand = 12.0; // Full 12V forward
             }
 
             // Simulate 3.0 seconds (600 ticks at 200 Hz) to reach free speed
@@ -71,10 +72,10 @@ namespace FRCBananaSim::Tests
 
             SimInputs inputs;
             inputs.robotEnabled = true;
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < static_cast<int>(Control::SWERVE_MODULE_COUNT); ++i)
             {
-                inputs.motorCommands[i].demand = 0.0;
-                inputs.motorCommands[4 + i].demand = 12.0; // Over-driven
+                inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].demand = 0.0;
+                inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].demand = 12.0; // Over-driven
             }
 
             constexpr double dt = 0.005;
@@ -101,10 +102,10 @@ namespace FRCBananaSim::Tests
 
             SimInputs inputs;
             inputs.robotEnabled = true;
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < static_cast<int>(Control::SWERVE_MODULE_COUNT); ++i)
             {
-                inputs.motorCommands[i].demand = 0.0;
-                inputs.motorCommands[4 + i].demand = 10.0; // Hard launch
+                inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].demand = 0.0;
+                inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].demand = 10.0; // Hard launch
             }
 
             constexpr double dt = 0.005;
@@ -138,7 +139,7 @@ namespace FRCBananaSim::Tests
 
             SimInputs inputs;
             inputs.robotEnabled = true;
-            for (int i = 0; i < 8; ++i)
+            for (uint32_t i = 0; i < Robot::DeviceSlotMap::SwerveMotorSlotCount(); ++i)
             {
                 inputs.motorCommands[i].demand = 0.0;
                 inputs.motorCommands[i].neutralMode = NeutralMode::Brake;
@@ -170,8 +171,8 @@ namespace FRCBananaSim::Tests
             SimInputs inputs;
             inputs.robotEnabled = true;
             // Step +12V on module 0 steer motor
-            inputs.motorCommands[0].mode = MotorControlMode::Voltage;
-            inputs.motorCommands[0].demand = 12.0;
+            inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(0)].mode = MotorControlMode::Voltage;
+            inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(0)].demand = 12.0;
 
             constexpr double dt = 0.005;
             // Run 50 ticks (250 ms)
@@ -223,10 +224,10 @@ namespace FRCBananaSim::Tests
 
             SimInputs inputs;
             inputs.robotEnabled = true;
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < static_cast<int>(Control::SWERVE_MODULE_COUNT); ++i)
             {
-                inputs.motorCommands[i].demand = 2.0; // Steering turn
-                inputs.motorCommands[4 + i].demand = 8.0; // Driving forward
+                inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].demand = 2.0; // Steering turn
+                inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].demand = 8.0; // Driving forward
             }
 
             constexpr double dt = 0.005;
@@ -279,7 +280,7 @@ namespace FRCBananaSim::Tests
 
             SimInputs inputs;
             inputs.robotEnabled = true;
-            for (int i = 0; i < 8; ++i)
+            for (uint32_t i = 0; i < Robot::DeviceSlotMap::SwerveMotorSlotCount(); ++i)
             {
                 inputs.motorCommands[i].demand = 0.0;
                 inputs.motorCommands[i].neutralMode = NeutralMode::Brake;

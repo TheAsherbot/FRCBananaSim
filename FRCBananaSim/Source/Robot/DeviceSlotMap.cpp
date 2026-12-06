@@ -76,14 +76,14 @@ namespace FRCBananaSim::Robot
             if (talon) warnNonX60(mech.motorPreset, "Mechanism '" + mech.name + "'");
         }
 
-        // Swerve: steer i, drive 4+i, CANcoder i. Mechanism base is always 8.
+        // Swerve slots come from the DeviceSlotMap helpers above.
         for (size_t i = 0; i < modules.size() && i < Control::SWERVE_MODULE_COUNT; ++i)
         {
             const auto& mod = modules[i];
             ControllerAssignment steer;
             steer.canId = mod.steerCanId; steer.canBus = mod.canBus;
             steer.ownerName = mod.name + " steer";
-            steer.slot = static_cast<uint32_t>(i);
+            steer.slot = SteerSlot(i);
             steer.inverted = mod.steerMotorInverted;
             steer.statorCurrentLimitA = sidecar.swerve.steerStatorLimitA;
             steer.supplyCurrentLimitA = sidecar.swerve.steerSupplyLimitA;
@@ -93,7 +93,7 @@ namespace FRCBananaSim::Robot
             ControllerAssignment drive;
             drive.canId = mod.driveCanId; drive.canBus = mod.canBus;
             drive.ownerName = mod.name + " drive";
-            drive.slot = static_cast<uint32_t>(4 + i);
+            drive.slot = DriveSlot(i);
             drive.inverted = mod.driveMotorInverted;
             drive.statorCurrentLimitA = sidecar.swerve.driveStatorLimitA;
             drive.supplyCurrentLimitA = sidecar.swerve.driveSupplyLimitA;
@@ -103,15 +103,15 @@ namespace FRCBananaSim::Robot
             CancoderAssignment cc;
             cc.canId = mod.cancoderId; cc.canBus = mod.canBus;
             cc.ownerName = mod.name + " CANcoder";
-            cc.slot = static_cast<uint32_t>(i);
+            cc.slot = CancoderSlot(i);
             cc.inverted = mod.cancoderInverted;
             cc.offsetRot = mod.cancoderOffsetRot;
             claimDevice(cc.canBus, "cancoder", cc.canId, cc.ownerName);
             map.cancoders.push_back(cc);
         }
 
-        // Mechanisms from slot 8, sidecar order.
-        uint32_t nextSlot = 8;
+        // Mechanisms follow the swerve slots, in sidecar order.
+        uint32_t nextSlot = MechanismBaseSlot();
         std::set<std::string> mechNames;
         for (size_t mi = 0; mi < sidecar.mechanisms.size(); ++mi)
         {
@@ -260,33 +260,62 @@ namespace FRCBananaSim::Robot
             }
             else if (type == "rev_through_bore")
             {
+                // No sidecar shim: the modeled path is exactly one thing --
+                // a REV Through Bore in explicit duty_cycle mode on a DIO
+                // channel. Anything else (missing/other encoderMode, I2C
+                // bus/address, quadrature secondary channel, SPARK data
+                // port attach) is a validation error naming the field to
+                // fix, never silently reinterpreted.
                 std::string mode;
                 auto it = sensor.customStringParams.find("encoderMode");
                 if (it != sensor.customStringParams.end()) mode = Lower(it->second);
-                if (mode.empty())
-                    mode = sensor.secondaryDioChannel > 0 ? "quadrature" : "duty_cycle";
+                bool valid = true;
                 if (mode != "duty_cycle")
                 {
-                    errors.push_back("REV Through Bore '" + sensor.name + "' encoderMode '" +
-                        mode + "' has no output path (only duty_cycle is modeled)");
+                    errors.push_back("REV Through Bore '" + sensor.name +
+                        "' must set customStringParams.encoderMode to 'duty_cycle' (got '" +
+                        (mode.empty() ? std::string("<absent>") : mode) +
+                        "'); no other encoder mode is modeled");
+                    valid = false;
+                }
+                if (Lower(sensor.bus).find("i2c") != std::string::npos || sensor.i2cAddress != 0)
+                {
+                    errors.push_back("REV Through Bore '" + sensor.name +
+                        "' is duty_cycle on DIO " + std::to_string(sensor.dioChannel) +
+                        " but also declares I2C bus/address ('" + sensor.bus + "', " +
+                        std::to_string(sensor.i2cAddress) +
+                        "); remove the I2C fields from the sidecar");
+                    valid = false;
+                }
+                if (sensor.secondaryDioChannel != 0)
+                {
+                    errors.push_back("REV Through Bore '" + sensor.name +
+                        "' is duty_cycle but declares secondaryDioChannel " +
+                        std::to_string(sensor.secondaryDioChannel) +
+                        " (quadrature channel B); remove it from the sidecar");
+                    valid = false;
+                }
+                if (sensor.attachToControllerCanId != 0)
+                {
+                    errors.push_back("REV Through Bore '" + sensor.name +
+                        "' declares attachToControllerCanId " +
+                        std::to_string(sensor.attachToControllerCanId) +
+                        " (SPARK data port), which has no output path; use DIO duty_cycle");
+                    valid = false;
+                }
+                if (sensor.dioChannel >= Control::MAX_DUTY_CYCLE_ENCODERS)
+                {
+                    errors.push_back("Duty-cycle encoder '" + sensor.name + "' DIO " +
+                        std::to_string(sensor.dioChannel) + " exceeds max " +
+                        std::to_string(Control::MAX_DUTY_CYCLE_ENCODERS - 1));
+                    valid = false;
+                }
+                if (!valid)
+                {
                     assign.route = SensorRoute::Unmodeled;
                 }
                 else
                 {
-                    // Duty-cycle channel is dioChannel (absent = 0). Contradictory
-                    // i2c/secondary metadata is ignored with a warning so existing
-                    // sidecars (Comp2 PivotEncoder) keep DIO 0 without edits.
-                    if (Lower(sensor.bus).find("i2c") != std::string::npos ||
-                        sensor.secondaryDioChannel > 0)
-                    {
-                        warnings.push_back("Duty-cycle encoder '" + sensor.name +
-                            "': bus/secondaryDioChannel/i2cAddress ignored, using DIO " +
-                            std::to_string(sensor.dioChannel));
-                    }
-                    if (sensor.dioChannel >= Control::MAX_DUTY_CYCLE_ENCODERS)
-                        errors.push_back("Duty-cycle encoder '" + sensor.name + "' DIO " +
-                            std::to_string(sensor.dioChannel) + " exceeds max " +
-                            std::to_string(Control::MAX_DUTY_CYCLE_ENCODERS - 1));
                     claimDio(sensor.dioChannel, "duty-cycle encoder");
                     assign.route = SensorRoute::DutyCycleEncoder;
                     assign.slotOrChannel = sensor.dioChannel;

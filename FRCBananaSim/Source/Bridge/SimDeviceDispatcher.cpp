@@ -1,6 +1,8 @@
 /**
  * @file SimDeviceDispatcher.cpp
- * @brief Implementation of SimDevice frame mapping, JSON serialization, and follower propagation.
+ * @brief Canonical-frame dispatch for both transports: WebSocket JSON
+ *        and shared memory decode into the same canonical command
+ *        frames and encode from the same canonical feedback set.
  */
 
 #include "Bridge/SimDeviceDispatcher.h"
@@ -9,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <numbers>
+#include <utility>
 
 namespace FRCBananaSim::Bridge
 {
@@ -25,64 +28,234 @@ namespace FRCBananaSim::Bridge
             return LowerStr(bus) + "|" + std::to_string(static_cast<int>(type)) +
                 "|" + std::to_string(id);
         }
-        DeviceType VendorType(const std::string& vendor)
+        // Exact sidecar vendor names and exact registration tokens only.
+        // Anything else (e.g. CTRE_TalonSRX) is unknown and fails closed
+        // instead of silently becoming a TalonFX.
+        std::optional<DeviceType> VendorType(const std::string& vendor)
         {
-            // Exact sidecar vendor names (plus the exact registration
-            // tokens used by tests); no substring guessing.
-            return (vendor == "REV_SparkMax" || vendor == "REV_SparkFlex" ||
-                    vendor == "sparkmax" || vendor == "sparkflex")
-                ? DeviceType::SparkMax : DeviceType::TalonFX;
+            if (vendor == "CTRE_TalonFX" || vendor == "talonfx") return DeviceType::TalonFX;
+            if (vendor == "REV_SparkMax" || vendor == "sparkmax") return DeviceType::SparkMax;
+            if (vendor == "REV_SparkFlex" || vendor == "sparkflex") return DeviceType::SparkFlex;
+            return std::nullopt;
         }
-        // Strip one HALSim direction prefix ('<' output / '>' input);
-        // the remaining value name must match exactly.
-        std::string_view ExactKey(std::string_view rawKey)
+        bool IsSpark(DeviceType type)
         {
-            if (!rawKey.empty() && (rawKey.front() == '<' || rawKey.front() == '>'))
-                rawKey.remove_prefix(1);
-            return rawKey;
+            return type == DeviceType::SparkMax || type == DeviceType::SparkFlex;
+        }
+        CanonicalDeviceKind ToCanonicalKind(DeviceType type)
+        {
+            switch (type)
+            {
+                case DeviceType::TalonFX: return CanonicalDeviceKind::TalonFX;
+                case DeviceType::CANcoder: return CanonicalDeviceKind::CANcoder;
+                case DeviceType::Pigeon2: return CanonicalDeviceKind::Pigeon2;
+                case DeviceType::SparkMax: return CanonicalDeviceKind::SparkMax;
+                case DeviceType::NavX: return CanonicalDeviceKind::NavX;
+                case DeviceType::SparkFlex: return CanonicalDeviceKind::SparkFlex;
+                default: return CanonicalDeviceKind::Unknown;
+            }
+        }
+        std::optional<DeviceType> FromCanonicalKind(CanonicalDeviceKind kind)
+        {
+            switch (kind)
+            {
+                case CanonicalDeviceKind::TalonFX: return DeviceType::TalonFX;
+                case CanonicalDeviceKind::CANcoder: return DeviceType::CANcoder;
+                case CanonicalDeviceKind::Pigeon2: return DeviceType::Pigeon2;
+                case CanonicalDeviceKind::SparkMax: return DeviceType::SparkMax;
+                case CanonicalDeviceKind::NavX: return DeviceType::NavX;
+                case CanonicalDeviceKind::SparkFlex: return DeviceType::SparkFlex;
+                default: return std::nullopt;
+            }
+        }
+        Shared::DeviceKind ToSharedKind(CanonicalDeviceKind kind)
+        {
+            switch (kind)
+            {
+                case CanonicalDeviceKind::TalonFX: return Shared::DeviceKind::TalonFX;
+                case CanonicalDeviceKind::CANcoder: return Shared::DeviceKind::CANcoder;
+                case CanonicalDeviceKind::Pigeon2: return Shared::DeviceKind::Pigeon2;
+                case CanonicalDeviceKind::SparkMax: return Shared::DeviceKind::SparkMax;
+                case CanonicalDeviceKind::NavX: return Shared::DeviceKind::NavX;
+                case CanonicalDeviceKind::DutyCycleEncoder: return Shared::DeviceKind::DutyCycleEncoder;
+                case CanonicalDeviceKind::SparkFlex: return Shared::DeviceKind::SparkFlex;
+                case CanonicalDeviceKind::Pwm: return Shared::DeviceKind::Pwm;
+                default: return Shared::DeviceKind::Unknown;
+            }
+        }
+        std::string_view TrimAsciiWhitespace(std::string_view sv)
+        {
+            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+                sv.remove_prefix(1);
+            while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+                sv.remove_suffix(1);
+            return sv;
         }
     }
 
-    SimDeviceDispatcher::SimDeviceDispatcher()
-        : motorsByKey(),
-        cancodersByKey(),
-        imuBindings(),
-        pidControllers()
-    {}
+    SimDeviceDispatcher::SimDeviceDispatcher() = default;
+    SimDeviceDispatcher::~SimDeviceDispatcher() = default;
 
-    SimDeviceDispatcher::~SimDeviceDispatcher()
-    {}
+    void SimDeviceDispatcher::NoteErrorLocked(
+        uint64_t DispatcherDiagnostics::*counter, std::string message) const
+    {
+        ++(diagnostics_.*counter);
+        if (diagnostics_.lastError != message)
+            diagnostics_.lastError = std::move(message);
+    }
+
+    // --- Transport ownership ------------------------------------------
+
+    bool SimDeviceDispatcher::ClaimTransportLocked(Transport transport)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (transport == Transport::None)
+        {
+            if (activeTransport_ != Transport::None)
+                ResetSessionStateLocked();
+            activeTransport_ = Transport::None;
+            return true;
+        }
+        if (transport == Transport::SharedMemory)
+        {
+            // Precision path preempts WebSocket whenever its client is live.
+            if (activeTransport_ != Transport::SharedMemory)
+                ResetSessionStateLocked();
+            activeTransport_ = Transport::SharedMemory;
+            lastSharedActivity_ = now;
+            return true;
+        }
+        // WebSocket: claim only from None/WebSocket, or after the
+        // shared-memory lease expires with no shared activity.
+        if (activeTransport_ == Transport::SharedMemory &&
+            now - lastSharedActivity_ < kSharedLeaseTimeout)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::transportRejected,
+                "WebSocket route/publish/reset rejected while shared memory owns the dispatcher");
+            return false;
+        }
+        if (activeTransport_ != Transport::WebSocket)
+            ResetSessionStateLocked();
+        activeTransport_ = Transport::WebSocket;
+        return true;
+    }
+
+    bool SimDeviceDispatcher::SetActiveTransport(Transport transport)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return ClaimTransportLocked(transport);
+    }
+
+    Transport SimDeviceDispatcher::ActiveTransport() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return activeTransport_;
+    }
+
+    void SimDeviceDispatcher::ResetSessionStateFor(Transport transport)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (activeTransport_ != Transport::None && activeTransport_ != transport)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::transportRejected,
+                "Session reset rejected from non-owning transport");
+            return;
+        }
+        ResetSessionStateLocked();
+    }
+
+    void SimDeviceDispatcher::ResetSessionStateLocked()
+    {
+        motorContributionsByKey.clear();
+    }
+
+    void SimDeviceDispatcher::ResetSessionState()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ResetSessionStateLocked();
+    }
+
+    DispatcherDiagnostics SimDeviceDispatcher::GetDiagnostics() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return diagnostics_;
+    }
+
+    // --- Configuration --------------------------------------------------
 
     bool SimDeviceDispatcher::ConfigureFromSlotMap(const Robot::DeviceSlotMap& map)
     {
-        motorsByKey.clear();
-        motorContributionsByKey.clear();
-        cancodersByKey.clear();
-        imuBindings.clear();
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::unordered_map<std::string, MotorBinding> motors;
+        std::unordered_map<std::string, CANcoderBinding> cancoders;
+        std::vector<IMUBinding> imus;
+
+        auto fail = [&](uint64_t DispatcherDiagnostics::*counter, const std::string& message) {
+            motorsByKey.clear();
+            motorContributionsByKey.clear();
+            cancodersByKey.clear();
+            imuBindings.clear();
+            NoteErrorLocked(counter, message);
+            return false;
+        };
 
         for (const auto& a : map.Controllers())
         {
+            const auto type = VendorType(a.vendor);
+            if (!type)
+                return fail(&DispatcherDiagnostics::unknownVendor,
+                    "Unknown motor vendor '" + a.vendor + "' for CAN id " +
+                    std::to_string(a.canId) + "; refusing to guess a device type");
+            if (a.slot >= Control::MAX_MOTOR_SLOTS)
+                return fail(&DispatcherDiagnostics::duplicateBinding,
+                    "Motor slot out of range for CAN id " + std::to_string(a.canId));
             MotorBinding binding;
             binding.canId = a.canId;
             binding.motorSlot = a.slot;
-            binding.type = VendorType(a.vendor);
+            binding.type = *type;
             binding.canBus = a.canBus;
             binding.frame.inverted = a.inverted;
             binding.isFollower = a.isFollower;
+            binding.leaderCanId = a.leaderCanId;
             binding.statorCurrentLimitA = a.statorCurrentLimitA;
             binding.supplyCurrentLimitA = a.supplyCurrentLimitA;
             const std::string key = DeviceKey(a.canBus, binding.type, a.canId);
-            motorsByKey[key] = binding;
+            if (!motors.emplace(key, binding).second)
+                return fail(&DispatcherDiagnostics::duplicateBinding,
+                    "Duplicate motor binding " + key);
+        }
+        for (const auto& [key, binding] : motors)
+        {
+            if (!binding.isFollower) continue;
+            bool leaderFound = false;
+            for (const auto& [leaderKey, leader] : motors)
+            {
+                if (leader.canId == binding.leaderCanId &&
+                    LowerStr(leader.canBus) == LowerStr(binding.canBus) &&
+                    leaderKey != key)
+                    leaderFound = true;
+            }
+            if (!leaderFound)
+                return fail(&DispatcherDiagnostics::followerLeaderMissing,
+                    "Follower CAN id " + std::to_string(binding.canId) +
+                    " references missing leader CAN id " +
+                    std::to_string(binding.leaderCanId) + " on bus '" + binding.canBus + "'");
         }
         for (const auto& a : map.Cancoders())
         {
+            if (a.slot >= Control::MAX_CANCODER_SLOTS)
+                return fail(&DispatcherDiagnostics::duplicateBinding,
+                    "CANcoder slot out of range for CAN id " + std::to_string(a.canId));
             CANcoderBinding binding;
             binding.canId = a.canId;
             binding.cancoderSlot = a.slot;
             binding.canBus = a.canBus;
             binding.frame.inverted = a.inverted;
             binding.frame.offsetRot = a.offsetRot;
-            cancodersByKey[DeviceKey(a.canBus, DeviceType::CANcoder, a.canId)] = binding;
+            const std::string key = DeviceKey(a.canBus, DeviceType::CANcoder, a.canId);
+            if (!cancoders.emplace(key, binding).second)
+                return fail(&DispatcherDiagnostics::duplicateBinding,
+                    "Duplicate CANcoder binding " + key);
         }
         for (const auto& a : map.Imus())
         {
@@ -90,12 +263,24 @@ namespace FRCBananaSim::Bridge
             binding.canId = a.canId;
             binding.canBus = a.canBus;
             binding.type = a.isNavX ? DeviceType::NavX : DeviceType::Pigeon2;
-            imuBindings.push_back(binding);
+            for (const auto& existing : imus)
+            {
+                if (existing.type == binding.type && existing.canId == binding.canId &&
+                    LowerStr(existing.canBus) == LowerStr(binding.canBus))
+                    return fail(&DispatcherDiagnostics::duplicateBinding,
+                        "Duplicate IMU binding for CAN id " + std::to_string(a.canId));
+            }
+            imus.push_back(binding);
         }
+
+        motorsByKey = std::move(motors);
+        cancodersByKey = std::move(cancoders);
+        imuBindings = std::move(imus);
+        motorContributionsByKey.clear();
         return true;
     }
 
-    void SimDeviceDispatcher::SeedInputLimits(Control::SimInputs& inputs) const
+    void SimDeviceDispatcher::SeedInputLimitsLocked(Control::SimInputs& inputs) const
     {
         std::array<double, Control::MAX_MOTOR_SLOTS> stator{};
         std::array<double, Control::MAX_MOTOR_SLOTS> supply{};
@@ -115,100 +300,166 @@ namespace FRCBananaSim::Bridge
         }
     }
 
-    void SimDeviceDispatcher::RegisterMotor(uint32_t canId, uint32_t motorSlot,
+    void SimDeviceDispatcher::SeedInputLimits(Control::SimInputs& inputs) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        SeedInputLimitsLocked(inputs);
+    }
+
+    bool SimDeviceDispatcher::RegisterMotor(uint32_t canId, uint32_t motorSlot,
         const std::string& type, const std::string& bus, bool inverted)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto deviceType = VendorType(type);
+        if (!deviceType)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::unknownVendor,
+                "Unknown motor type token '" + type + "'");
+            return false;
+        }
+        if (motorSlot >= Control::MAX_MOTOR_SLOTS)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::duplicateBinding,
+                "Motor slot out of range for CAN id " + std::to_string(canId));
+            return false;
+        }
         MotorBinding binding;
         binding.canId = canId;
         binding.motorSlot = motorSlot;
         binding.canBus = bus;
         binding.frame.inverted = inverted;
-        binding.type = VendorType(type);
+        binding.type = *deviceType;
         const std::string key = DeviceKey(bus, binding.type, canId);
-        motorsByKey[key] = binding;
+        if (!motorsByKey.emplace(key, binding).second)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::duplicateBinding,
+                "Duplicate motor binding " + key);
+            return false;
+        }
+        return true;
     }
 
-    void SimDeviceDispatcher::RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId,
+    bool SimDeviceDispatcher::RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId,
         bool inverted)
     {
-        const MotorBinding* leader = FindMotorBinding(leaderCanId);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const MotorBinding* leader = nullptr;
+        for (const auto& [key, binding] : motorsByKey)
+        {
+            if (binding.canId != leaderCanId) continue;
+            if (leader)
+            {
+                NoteErrorLocked(&DispatcherDiagnostics::ambiguousDevice,
+                    "Follower leader CAN id " + std::to_string(leaderCanId) +
+                    " is ambiguous across buses/types");
+                return false;
+            }
+            leader = &binding;
+        }
+        if (!leader)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::followerLeaderMissing,
+                "Follower CAN id " + std::to_string(followerCanId) +
+                " references missing leader CAN id " + std::to_string(leaderCanId));
+            return false;
+        }
         MotorBinding binding;
         binding.canId = followerCanId;
-        binding.motorSlot = leader ? leader->motorSlot : 0;
-        binding.type = leader ? leader->type : DeviceType::TalonFX;
-        binding.canBus = leader ? leader->canBus : "rio";
+        binding.motorSlot = leader->motorSlot;
+        binding.type = leader->type;
+        binding.canBus = leader->canBus;
         binding.frame.inverted = inverted;
         binding.isFollower = true;
-        if (leader)
-        {
-            binding.statorCurrentLimitA = leader->statorCurrentLimitA;
-            binding.supplyCurrentLimitA = leader->supplyCurrentLimitA;
-        }
+        binding.leaderCanId = leaderCanId;
+        binding.statorCurrentLimitA = leader->statorCurrentLimitA;
+        binding.supplyCurrentLimitA = leader->supplyCurrentLimitA;
         const std::string key = DeviceKey(binding.canBus, binding.type, followerCanId);
-        motorsByKey[key] = binding;
+        if (!motorsByKey.emplace(key, binding).second)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::duplicateBinding,
+                "Duplicate motor binding " + key);
+            return false;
+        }
+        return true;
     }
 
-    void SimDeviceDispatcher::ResetSessionState()
+    std::optional<MotorBinding> SimDeviceDispatcher::FindMotorBinding(uint32_t canId) const
     {
-        motorContributionsByKey.clear();
-    }
-
-    const MotorBinding* SimDeviceDispatcher::FindMotorBinding(uint32_t canId) const
-    {
+        std::lock_guard<std::mutex> lock(mutex_);
         const MotorBinding* found = nullptr;
         for (const auto& [key, binding] : motorsByKey)
         {
             if (binding.canId != canId) continue;
-            if (found) return nullptr; // ambiguous across buses/types
+            if (found) return std::nullopt; // ambiguous across buses/types
             found = &binding;
         }
-        return found;
+        if (!found) return std::nullopt;
+        return *found;
     }
 
-    void SimDeviceDispatcher::RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot,
+    bool SimDeviceDispatcher::RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot,
         const std::string& bus, bool inverted, double offsetRot)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (cancoderSlot >= Control::MAX_CANCODER_SLOTS)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::duplicateBinding,
+                "CANcoder slot out of range for CAN id " + std::to_string(canId));
+            return false;
+        }
         CANcoderBinding binding;
         binding.canId = canId;
         binding.cancoderSlot = cancoderSlot;
         binding.canBus = bus;
         binding.frame.inverted = inverted;
         binding.frame.offsetRot = offsetRot;
-        cancodersByKey[DeviceKey(bus, DeviceType::CANcoder, canId)] = binding;
+        const std::string key = DeviceKey(bus, DeviceType::CANcoder, canId);
+        if (!cancodersByKey.emplace(key, binding).second)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::duplicateBinding,
+                "Duplicate CANcoder binding " + key);
+            return false;
+        }
+        return true;
     }
 
-    void SimDeviceDispatcher::RegisterIMU(uint32_t canId, const std::string& type,
+    bool SimDeviceDispatcher::RegisterIMU(uint32_t canId, const std::string& type,
         const std::string& bus)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         IMUBinding binding;
         binding.canId = canId;
         binding.canBus = bus;
-        binding.type = (type == "navx") ? DeviceType::NavX : DeviceType::Pigeon2;
+        if (type == "pigeon2") binding.type = DeviceType::Pigeon2;
+        else if (type == "navx") binding.type = DeviceType::NavX;
+        else
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::unknownVendor,
+                "Unknown IMU type token '" + type + "'");
+            return false;
+        }
+        for (const auto& existing : imuBindings)
+        {
+            if (existing.type == binding.type && existing.canId == binding.canId &&
+                LowerStr(existing.canBus) == LowerStr(binding.canBus))
+            {
+                NoteErrorLocked(&DispatcherDiagnostics::duplicateBinding,
+                    "Duplicate IMU binding for CAN id " + std::to_string(canId));
+                return false;
+            }
+        }
         imuBindings.push_back(binding);
+        return true;
     }
 
-    namespace
-    {
-        std::string_view TrimAsciiWhitespace(std::string_view sv)
-        {
-            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
-            {
-                sv.remove_prefix(1);
-            }
-            while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
-            {
-                sv.remove_suffix(1);
-            }
-            return sv;
-        }
-    }
+    // --- Device-name parsing ---------------------------------------------
 
     bool SimDeviceDispatcher::ParseDeviceString(std::string_view deviceName, DeviceType& outType,
         uint32_t& outId, std::string& outBus)
     {
         outType = DeviceType::Unknown;
         outId = 0;
-        outBus = "rio";
+        outBus.clear(); // HALSim device names carry no bus identity.
 
         deviceName = TrimAsciiWhitespace(deviceName);
 
@@ -253,10 +504,12 @@ namespace FRCBananaSim::Bridge
             type = DeviceType::CANcoder;
         else if (prefix == "Pigeon 2 (v6)" && suffix.empty())
             type = DeviceType::Pigeon2;
-        else if ((prefix == "SPARK MAX " || prefix == "SPARK Flex ") && suffix.empty())
+        else if (prefix == "SPARK MAX " && suffix.empty())
             type = DeviceType::SparkMax;
-        else if (prefix == "navX-Sensor" && suffix.empty() && id == 0)
-            type = DeviceType::NavX;
+        else if (prefix == "SPARK Flex " && suffix.empty())
+            type = DeviceType::SparkFlex;
+        else if (prefix == "navX-Sensor" && suffix.empty())
+            type = DeviceType::NavX; // bracket id honored end to end
         else
             return false;
 
@@ -268,8 +521,7 @@ namespace FRCBananaSim::Bridge
             return false;
         if (category == "CANGyro:" && type != DeviceType::Pigeon2)
             return false;
-        if (category == "SimDevice:" &&
-            type != DeviceType::SparkMax && type != DeviceType::NavX)
+        if (category == "SimDevice:" && !IsSpark(type) && type != DeviceType::NavX)
             return false;
 
         outType = type;
@@ -277,19 +529,21 @@ namespace FRCBananaSim::Bridge
         return true;
     }
 
-    void SimDeviceDispatcher::ApplySlotContribution(const std::string& deviceKey, const MotorBinding& binding,
-        Control::MotorControlMode mode, double signedDemand, Control::SimInputs& inputs)
+    // --- Canonical command application ------------------------------------
+
+    void SimDeviceDispatcher::ApplySlotContributionLocked(const std::string& deviceKey,
+        const MotorBinding& binding, Control::MotorControlMode mode, double signedDemand,
+        Control::SimInputs& inputs)
     {
-        uint32_t slot = binding.motorSlot;
+        const uint32_t slot = binding.motorSlot;
         if (slot >= Control::MAX_MOTOR_SLOTS)
-        {
             return;
-        }
 
         motorContributionsByKey[deviceKey] = MotorCommandContribution{ true, mode, signedDemand };
 
-        // Combine all active controllers (leader + followers) assigned to this slot cleanly
-        // without unbounded accumulation across repeated frames from the same CAN ID.
+        // Combine all active controllers (leader + followers) assigned to
+        // this slot without unbounded accumulation across repeated frames
+        // from the same CAN ID.
         double sumDemand = 0.0;
         int activeCount = 0;
         Control::MotorControlMode resolvedMode = mode;
@@ -298,14 +552,10 @@ namespace FRCBananaSim::Bridge
         for (const auto& [cid, b] : motorsByKey)
         {
             if (b.motorSlot != slot)
-            {
                 continue;
-            }
             auto cIt = motorContributionsByKey.find(cid);
             if (cIt == motorContributionsByKey.end() || !cIt->second.hasCommand)
-            {
                 continue;
-            }
             sumDemand += cIt->second.signedDemand;
             ++activeCount;
             if (!b.isFollower && !hasLeaderMode)
@@ -319,421 +569,228 @@ namespace FRCBananaSim::Bridge
         {
             double combinedDemand = sumDemand / static_cast<double>(activeCount);
             if (resolvedMode == Control::MotorControlMode::Voltage)
-            {
                 combinedDemand = std::clamp(combinedDemand, -12.0, 12.0);
-            }
             inputs.motorCommands[slot].mode = resolvedMode;
             inputs.motorCommands[slot].demand = combinedDemand;
-            SeedInputLimits(inputs);
+            SeedInputLimitsLocked(inputs);
         }
     }
 
-    bool SimDeviceDispatcher::DispatchIncomingFields(std::string_view frameType, std::string_view deviceName,
-        const SimDeviceFrameFields& fields, Control::SimInputs& inputs)
+    bool SimDeviceDispatcher::ApplyCanonicalMotorCommandLocked(
+        const CanonicalMotorCommand& cmd, Control::SimInputs& inputs)
     {
-        // Exact HALSim frame types only: Talon commands arrive as
-        // CANMotor, Spark commands as SimDevice.
-        if (frameType != "CANMotor" && frameType != "SimDevice")
+        const auto type = FromCanonicalKind(cmd.kind);
+        if (!type || (*type != DeviceType::TalonFX && !IsSpark(*type)))
         {
+            NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
+                "Motor command for non-motor kind");
             return false;
         }
 
-        // The Rotor Sensor subdevice carries feedback, not commands.
-        if (deviceName.ends_with("/Rotor Sensor"))
+        // Exact (bus,type,id) when the wire carries a bus; otherwise a
+        // unique (type,id) match. Ambiguous cross-bus duplicates
+        // without bus identity fail closed.
+        std::string deviceKey;
+        const MotorBinding* binding = nullptr;
+        if (!cmd.bus.empty())
         {
-            return false;
-        }
-
-        DeviceType type = DeviceType::Unknown;
-        uint32_t id = 0;
-        std::string bus = "rio";
-        if (!ParseDeviceString(deviceName, type, id, bus))
-        {
-            return false;
-        }
-        if (type == DeviceType::TalonFX && frameType != "CANMotor")
-        {
-            return false;
-        }
-        if (type == DeviceType::SparkMax && frameType != "SimDevice")
-        {
-            return false;
-        }
-        if (type != DeviceType::TalonFX && type != DeviceType::SparkMax)
-        {
-            return false;
-        }
-
-        // Exact (bus,type,id) first; otherwise unique (type,id) match.
-        // Ambiguous cross-bus duplicates without bus identity fail closed.
-        std::string deviceKey = DeviceKey(bus, type, id);
-        auto it = motorsByKey.find(deviceKey);
-        if (it == motorsByKey.end())
-        {
-            const MotorBinding* unique = nullptr;
-            std::string uniqueKey;
-            for (const auto& [key, candidate] : motorsByKey)
-            {
-                if (candidate.type == type && candidate.canId == id)
-                {
-                    if (unique) return false;
-                    unique = &candidate;
-                    uniqueKey = key;
-                }
-            }
-            if (!unique) return false;
-            deviceKey = uniqueKey;
-            it = motorsByKey.find(deviceKey);
-        }
-
-        const auto& binding = it->second;
-        uint32_t slot = binding.motorSlot;
-        if (slot >= Control::MAX_MOTOR_SLOTS)
-        {
-            return false;
-        }
-
-        // Handle neutral/brake mode flags if reported (exact per-device
-        // value names: Phoenix camelCase, REV title case).
-        for (const auto& [rawKey, bVal] : fields.booleans)
-        {
-            const std::string_view key = ExactKey(rawKey);
-            if ((type == DeviceType::TalonFX && key == "brakeMode") ||
-                (type == DeviceType::SparkMax && key == "Brake Mode"))
-            {
-                inputs.motorCommands[slot].neutralMode = bVal
-                    ? Control::NeutralMode::Brake
-                    : Control::NeutralMode::Coast;
-            }
-        }
-
-        // CTRE TalonFX / Phoenix 6 CANMotor input extraction.
-        // Phoenix publishes dutyCycle/percentOutput, motorVoltage,
-        // torqueCurrent, and supplyCurrent together as derived outputs;
-        // none of them identifies the robot-code control request. The
-        // simulation contract is motorVoltage (the applied terminal
-        // voltage), including for TorqueCurrentFOC requests. A partial
-        // frame without motorVoltage therefore carries no new command and
-        // must retain the previous contribution.
-        if (type == DeviceType::TalonFX)
-        {
-            bool hasVoltage = false;
-            double voltageVal = 0.0;
-
-            for (const auto& [rawKey, numVal] : fields.numbers)
-            {
-                if (!std::isfinite(numVal)) continue;
-                if (ExactKey(rawKey) == "motorVoltage" && !hasVoltage)
-                {
-                    hasVoltage = true;
-                    voltageVal = numVal;
-                }
-            }
-
-            if (hasVoltage)
-            {
-                const double signedDemand = std::clamp(
-                    binding.frame.CommandToPhysical(voltageVal), -12.0, 12.0);
-                ApplySlotContribution(deviceKey, binding,
-                    Control::MotorControlMode::Voltage, signedDemand, inputs);
-            }
-            // A recognized Talon frame containing only derived outputs is
-            // still handled; it simply does not replace the command.
-            return true;
-        }
-        // REV SPARK MAX / SPARK Flex input extraction
-        else if (type == DeviceType::SparkMax)
-        {
-            bool hasDuty = false;
-            double dutyCycle = 0.0;
-            for (const auto& [rawKey, numVal] : fields.numbers)
-            {
-                if (!std::isfinite(numVal)) continue;
-                if (ExactKey(rawKey) == "Applied Output")
-                {
-                    hasDuty = true;
-                    dutyCycle = numVal;
-                    break;
-                }
-            }
-
-            if (hasDuty)
-            {
-                double voltage = std::clamp(
-                    binding.frame.CommandToPhysical(dutyCycle * 12.0), -12.0, 12.0);
-                ApplySlotContribution(deviceKey, binding, Control::MotorControlMode::Voltage, voltage, inputs);
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    namespace
-    {
-        const MotorBinding* FindMotor(const std::unordered_map<std::string, MotorBinding>& motors,
-            DeviceType type, uint32_t id)
-        {
-            const MotorBinding* found = nullptr;
-            for (const auto& [key, binding] : motors)
-            {
-                if (binding.type == type && binding.canId == id)
-                {
-                    if (found) return nullptr;
-                    found = &binding;
-                }
-            }
-            return found;
-        }
-        const CANcoderBinding* FindCancoder(
-            const std::unordered_map<std::string, CANcoderBinding>& cancoders, uint32_t id)
-        {
-            const CANcoderBinding* found = nullptr;
-            for (const auto& [key, binding] : cancoders)
-            {
-                if (binding.canId == id)
-                {
-                    if (found) return nullptr;
-                    found = &binding;
-                }
-            }
-            return found;
-        }
-    }
-
-    std::string SimDeviceDispatcher::SerializeDeviceState(const std::string& deviceName,
-        const Control::SimOutputs& outputs) const
-    {
-        DeviceType type = DeviceType::Unknown;
-        uint32_t id = 0;
-        std::string bus = "rio";
-        if (!ParseDeviceString(deviceName, type, id, bus))
-            return "";
-
-        nlohmann::json root;
-        root["device"] = deviceName;
-        nlohmann::json data;
-        constexpr double radToDeg = 180.0 / std::numbers::pi;
-
-        if (type == DeviceType::TalonFX || type == DeviceType::SparkMax)
-        {
-            const MotorBinding* binding = FindMotor(motorsByKey, type, id);
-            if (!binding || binding->motorSlot >= Control::MAX_MOTOR_SLOTS)
-                return "";
-            const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
-            if (type == DeviceType::TalonFX &&
-                deviceName.ends_with("/Rotor Sensor"))
-            {
-                // Phoenix's TalonFX SimDevice takes raw rotor position and
-                // velocity on the Rotor Sensor subdevice, not on CANMotor.
-                // Every Talon gets both, like the real integrated sensor.
-                // Robot code must SetMotorType for non-X60 motors in sim:
-                // Phoenix defaults to Kraken X60 and its current limiter
-                // otherwise accelerates instead of braking.
-                root["type"] = "CANEncoder";
-                data[">rawPositionInput"] = fb.rotorPositionRot;
-                data[">velocity"] = fb.rotorVelocityRps;
-            }
-            else if (type == DeviceType::TalonFX)
-            {
-                root["type"] = "CANMotor";
-                data[">supplyVoltage"] = outputs.batteryTerminalVoltage;
-            }
-            else
-            {
-                // REV SimDevice values are inputs to robot code, so
-                // they carry the ">" prefix like every other feedback key.
-                root["type"] = "SimDevice";
-                data[">Bus Voltage"] = outputs.batteryTerminalVoltage;
-                data[">Motor Current"] = fb.torqueCurrentA;
-                data[">Position"] = fb.rotorPositionRot;
-                data[">Velocity"] = fb.rotorVelocityRps * 60.0; // RPS -> RPM
-            }
-        }
-        else if (type == DeviceType::CANcoder)
-        {
-            const CANcoderBinding* binding = FindCancoder(cancodersByKey, id);
-            if (!binding || binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS)
-                return "";
-            root["type"] = "CANEncoder";
-            data[">supplyVoltage"] = outputs.batteryTerminalVoltage;
-            data[">rawPositionInput"] = binding->frame.PositionRot(
-                outputs.cancoderPositionsRot[binding->cancoderSlot]);
-            data[">velocity"] = binding->frame.VelocityRps(
-                outputs.cancoderVelocitiesRps[binding->cancoderSlot]);
-        }
-        else if (type == DeviceType::Pigeon2)
-        {
-            root["type"] = "CANGyro";
-            data[">supplyVoltage"] = outputs.batteryTerminalVoltage;
-            data[">rawYawInput"] = outputs.gyroYaw * radToDeg;
-            data[">pitch"] = outputs.gyroPitch * radToDeg;
-            data[">roll"] = outputs.gyroRoll * radToDeg;
-            data[">angularVelZ"] = outputs.gyroYawRate * radToDeg;
-        }
-        else if (type == DeviceType::NavX)
-        {
-            // navX SimDevice variables are capitalized inputs to robot
-            // code; linear accel is in g, yaw/rate are CW-positive.
-            root["type"] = "SimDevice";
-            data[">Connected"] = true;
-            data[">Yaw"] = -outputs.gyroYaw * radToDeg;
-            data[">Pitch"] = outputs.gyroPitch * radToDeg;
-            data[">Roll"] = outputs.gyroRoll * radToDeg;
-            data[">Rate"] = -outputs.gyroYawRate * radToDeg;
-            data[">LinearWorldAccelX"] = outputs.accelSpecificForceMetersPerSec2.x / 9.80665;
-            data[">LinearWorldAccelY"] = outputs.accelSpecificForceMetersPerSec2.y / 9.80665;
-            data[">LinearWorldAccelZ"] =
-                (outputs.accelSpecificForceMetersPerSec2.z - 9.80665) / 9.80665;
+            deviceKey = DeviceKey(cmd.bus, *type, cmd.id);
+            auto it = motorsByKey.find(deviceKey);
+            if (it != motorsByKey.end())
+                binding = &it->second;
         }
         else
         {
-            return "";
+            for (const auto& [key, candidate] : motorsByKey)
+            {
+                if (candidate.type != *type || candidate.canId != cmd.id)
+                    continue;
+                if (binding)
+                {
+                    NoteErrorLocked(&DispatcherDiagnostics::ambiguousDevice,
+                        "Motor CAN id " + std::to_string(cmd.id) +
+                        " exists on multiple buses and the wire form carries no bus");
+                    return false;
+                }
+                binding = &candidate;
+                deviceKey = key;
+            }
+        }
+        if (!binding || binding->motorSlot >= Control::MAX_MOTOR_SLOTS)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
+                "No motor binding for CAN id " + std::to_string(cmd.id));
+            return false;
         }
 
-        root["data"] = data;
-        return root.dump();
+        if (cmd.brakeValid)
+        {
+            inputs.motorCommands[binding->motorSlot].neutralMode = cmd.brake
+                ? Control::NeutralMode::Brake
+                : Control::NeutralMode::Coast;
+        }
+        if (cmd.hasVoltageDemand && std::isfinite(cmd.deviceVoltage))
+        {
+            const double signedDemand = std::clamp(
+                binding->frame.CommandToPhysical(cmd.deviceVoltage), -12.0, 12.0);
+            ApplySlotContributionLocked(deviceKey, *binding,
+                Control::MotorControlMode::Voltage, signedDemand, inputs);
+        }
+        return true;
     }
 
-    std::vector<std::string> SimDeviceDispatcher::EncodeOutgoingFrames(
-        const Control::SimOutputs& outputs) const
+    bool SimDeviceDispatcher::ApplyCanonicalMotorCommand(
+        const CanonicalMotorCommand& cmd, Control::SimInputs& inputs)
     {
-        std::vector<std::string> frames;
-
-        // Deterministic order: sort bindings by CAN ID.
-        std::vector<const MotorBinding*> motors;
-        for (const auto& [key, binding] : motorsByKey) motors.push_back(&binding);
-        std::sort(motors.begin(), motors.end(),
-            [](const MotorBinding* a, const MotorBinding* b) { return a->canId < b->canId; });
-        std::vector<const CANcoderBinding*> cancoders;
-        for (const auto& [key, binding] : cancodersByKey) cancoders.push_back(&binding);
-        std::sort(cancoders.begin(), cancoders.end(),
-            [](const CANcoderBinding* a, const CANcoderBinding* b) { return a->canId < b->canId; });
-
-        for (const MotorBinding* binding : motors)
-        {
-            if (binding->motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
-            if (binding->type == DeviceType::TalonFX)
-            {
-                const std::string device = " Talon FX (v6)[" + std::to_string(binding->canId) + "]";
-                std::string json = SerializeDeviceState(device, outputs);
-                if (!json.empty())
-                    frames.push_back(std::move(json));
-                const std::string rotorDevice =
-                    "Talon FX (v6)[" + std::to_string(binding->canId) + "]/Rotor Sensor";
-                std::string rotorJson = SerializeDeviceState(rotorDevice, outputs);
-                if (!rotorJson.empty())
-                    frames.push_back(std::move(rotorJson));
-            }
-            else
-            {
-                const std::string device = "SPARK MAX [" + std::to_string(binding->canId) + "]";
-                std::string json = SerializeDeviceState(device, outputs);
-                if (!json.empty())
-                    frames.push_back(std::move(json));
-            }
-        }
-
-        for (const CANcoderBinding* binding : cancoders)
-        {
-            if (binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS) continue;
-            const std::string device =
-                "CANcoder (v6)[" + std::to_string(binding->canId) + "]";
-            std::string json = SerializeDeviceState(device, outputs);
-            if (!json.empty())
-                frames.push_back(std::move(json));
-        }
-
-        for (const auto& binding : imuBindings)
-        {
-            const std::string device = binding.type == DeviceType::NavX
-                ? "navX-Sensor[0]"
-                : "Pigeon 2 (v6)[" + std::to_string(binding.canId) + "]";
-            std::string json = SerializeDeviceState(device, outputs);
-            if (!json.empty())
-                frames.push_back(std::move(json));
-        }
-        return frames;
+        std::lock_guard<std::mutex> lock(mutex_);
+        return ApplyCanonicalMotorCommandLocked(cmd, inputs);
     }
 
-
-    bool SimDeviceDispatcher::ApplySharedCommands(const Shared::CommandFrame& frame,
+    bool SimDeviceDispatcher::DispatchIncomingFields(std::string_view frameType,
+        std::string_view deviceName, const SimDeviceFrameFields& fields,
         Control::SimInputs& inputs)
     {
-        bool applied = false;
-        const uint32_t count = std::min(frame.count, Shared::kMaxDevices);
-        for (uint32_t i = 0; i < count; ++i)
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!ClaimTransportLocked(Transport::WebSocket))
+            return false;
+
+        // Exact HALSim frame types only: Talon commands arrive as
+        // CANMotor, Spark commands as SimDevice.
+        if (frameType != "CANMotor" && frameType != "SimDevice")
+            return false;
+        // The Rotor Sensor subdevice carries feedback, not commands.
+        if (deviceName.ends_with("/Rotor Sensor"))
+            return false;
+
+        DeviceType type = DeviceType::Unknown;
+        uint32_t id = 0;
+        std::string bus;
+        if (!ParseDeviceString(deviceName, type, id, bus))
+            return false;
+        if (type == DeviceType::TalonFX && frameType != "CANMotor")
+            return false;
+        if (IsSpark(type) && frameType != "SimDevice")
+            return false;
+        if (type != DeviceType::TalonFX && !IsSpark(type))
+            return false;
+
+        // Exact HALSim keys including direction prefix: '<' values are
+        // robot-code outputs, '>' values are inputs to robot code.
+        // Phoenix publishes dutyCycle/percentOutput, motorVoltage,
+        // torqueCurrent, and supplyCurrent together as derived outputs;
+        // none identifies the control request. The simulation contract
+        // is "<motorVoltage" (applied terminal voltage), including for
+        // TorqueCurrentFOC. A partial frame without it carries no new
+        // command and retains the previous contribution.
+        CanonicalMotorCommand cmd;
+        cmd.kind = ToCanonicalKind(type);
+        cmd.id = id;
+        cmd.bus = bus;
+        const std::string_view voltageKey =
+            type == DeviceType::TalonFX ? "<motorVoltage" : "<Applied Output";
+        const std::string_view brakeKey =
+            type == DeviceType::TalonFX ? "<brakeMode" : "<Brake Mode";
+        for (const auto& [rawKey, numVal] : fields.numbers)
         {
-            const auto& entry = frame.entries[i];
-            if (!(entry.flags & 1U)) continue;
-            DeviceType type = entry.kind == Shared::DeviceKind::SparkMax
-                ? DeviceType::SparkMax : DeviceType::TalonFX;
-            if (entry.kind != Shared::DeviceKind::TalonFX &&
-                entry.kind != Shared::DeviceKind::SparkMax) continue;
-            const MotorBinding* binding = FindMotor(motorsByKey, type, entry.id);
-            if (!binding) continue;
-            std::string deviceKey;
-            for (const auto& [key, candidate] : motorsByKey)
-                if (&candidate == binding) deviceKey = key;
-            if (entry.flags & 2U)
-                inputs.motorCommands[binding->motorSlot].neutralMode =
-                    (entry.flags & 4U) ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
-            double deviceVoltage = type == DeviceType::SparkMax
-                ? entry.dutyCycle * 12.0 : entry.motorVoltage;
-            if (!std::isfinite(deviceVoltage)) continue;
-            double demand = std::clamp(binding->frame.CommandToPhysical(deviceVoltage), -12.0, 12.0);
-            ApplySlotContribution(deviceKey, *binding, Control::MotorControlMode::Voltage, demand, inputs);
-            applied = true;
+            if (rawKey == voltageKey && !cmd.hasVoltageDemand && std::isfinite(numVal))
+            {
+                cmd.hasVoltageDemand = true;
+                cmd.deviceVoltage = type == DeviceType::TalonFX
+                    ? numVal
+                    : std::clamp(numVal, -1.0, 1.0) * 12.0;
+            }
         }
-        return applied;
+        for (const auto& [rawKey, bVal] : fields.booleans)
+        {
+            if (rawKey == brakeKey)
+            {
+                cmd.brakeValid = true;
+                cmd.brake = bVal;
+            }
+        }
+
+        if (type == DeviceType::TalonFX)
+        {
+            // A recognized Talon frame containing only derived outputs
+            // is still handled; it simply does not replace the command.
+            // Binding resolution still runs so unmatched/ambiguous
+            // devices are counted instead of silently accepted.
+            return ApplyCanonicalMotorCommandLocked(cmd, inputs);
+        }
+        if (!cmd.hasVoltageDemand && !cmd.brakeValid)
+            return false;
+        return ApplyCanonicalMotorCommandLocked(cmd, inputs);
     }
 
-    void SimDeviceDispatcher::BuildSharedFeedback(const Control::SimOutputs& outputs,
-        Shared::FeedbackFrame& frame) const
+    // --- Canonical feedback ------------------------------------------------
+
+    CanonicalFeedbackSet SimDeviceDispatcher::BuildCanonicalFeedbackLocked(
+        const Control::SimOutputs& outputs) const
     {
-        frame = Shared::FeedbackFrame{};
-        frame.batteryVoltage = outputs.batteryTerminalVoltage;
+        CanonicalFeedbackSet set;
+        set.batteryVoltage = outputs.batteryTerminalVoltage;
         constexpr double radToDeg = 180.0 / std::numbers::pi;
-        auto push = [&](const Shared::FeedbackEntry& entry) {
-            if (frame.count < Shared::kMaxDevices) frame.entries[frame.count++] = entry;
-        };
+
         std::vector<const MotorBinding*> motors;
         for (const auto& [key, binding] : motorsByKey) motors.push_back(&binding);
         std::sort(motors.begin(), motors.end(),
-            [](const MotorBinding* a, const MotorBinding* b) { return a->canId < b->canId; });
+            [](const MotorBinding* a, const MotorBinding* b) {
+                if (a->canBus != b->canBus) return a->canBus < b->canBus;
+                if (a->type != b->type) return a->type < b->type;
+                return a->canId < b->canId;
+            });
         for (const MotorBinding* binding : motors)
         {
             if (binding->motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
             const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
-            Shared::FeedbackEntry entry;
-            entry.kind = binding->type == DeviceType::SparkMax
-                ? Shared::DeviceKind::SparkMax : Shared::DeviceKind::TalonFX;
+            CanonicalMotorFeedback entry;
+            entry.kind = ToCanonicalKind(binding->type);
             entry.id = binding->canId;
-            entry.flags = 1U | (fb.forwardLimit ? 2U : 0U) | (fb.reverseLimit ? 4U : 0U);
+            entry.bus = binding->canBus;
             entry.supplyVoltage = outputs.batteryTerminalVoltage;
-            entry.rawPositionRot = fb.rotorPositionRot;
-            entry.velocityRps = fb.rotorVelocityRps;
+            entry.rotorPositionRot = fb.rotorPositionRot;
+            entry.rotorVelocityRps = fb.rotorVelocityRps;
             entry.currentA = fb.torqueCurrentA;
-            push(entry);
+            entry.forwardLimit = fb.forwardLimit;
+            entry.reverseLimit = fb.reverseLimit;
+            set.motors.push_back(std::move(entry));
         }
-        for (const auto& [key, binding] : cancodersByKey)
+
+        std::vector<const CANcoderBinding*> cancoders;
+        for (const auto& [key, binding] : cancodersByKey) cancoders.push_back(&binding);
+        std::sort(cancoders.begin(), cancoders.end(),
+            [](const CANcoderBinding* a, const CANcoderBinding* b) {
+                if (a->canBus != b->canBus) return a->canBus < b->canBus;
+                return a->canId < b->canId;
+            });
+        for (const CANcoderBinding* binding : cancoders)
         {
-            if (binding.cancoderSlot >= Control::MAX_CANCODER_SLOTS) continue;
-            Shared::FeedbackEntry entry;
-            entry.kind = Shared::DeviceKind::CANcoder;
-            entry.id = binding.canId;
-            entry.flags = 1U;
+            if (binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS) continue;
+            CanonicalCancoderFeedback entry;
+            entry.id = binding->canId;
+            entry.bus = binding->canBus;
             entry.supplyVoltage = outputs.batteryTerminalVoltage;
-            entry.rawPositionRot = binding.frame.PositionRot(outputs.cancoderPositionsRot[binding.cancoderSlot]);
-            entry.velocityRps = binding.frame.VelocityRps(outputs.cancoderVelocitiesRps[binding.cancoderSlot]);
-            push(entry);
+            entry.rawPositionRot = binding->frame.PositionRot(
+                outputs.cancoderPositionsRot[binding->cancoderSlot]);
+            entry.velocityRps = binding->frame.VelocityRps(
+                outputs.cancoderVelocitiesRps[binding->cancoderSlot]);
+            set.cancoders.push_back(std::move(entry));
         }
-        for (const auto& binding : imuBindings)
+
+        std::vector<const IMUBinding*> imus;
+        for (const auto& binding : imuBindings) imus.push_back(&binding);
+        std::sort(imus.begin(), imus.end(),
+            [](const IMUBinding* a, const IMUBinding* b) {
+                if (a->canBus != b->canBus) return a->canBus < b->canBus;
+                if (a->type != b->type) return a->type < b->type;
+                return a->canId < b->canId;
+            });
+        for (const IMUBinding* binding : imus)
         {
-            Shared::FeedbackEntry entry;
-            entry.kind = binding.type == DeviceType::NavX ? Shared::DeviceKind::NavX : Shared::DeviceKind::Pigeon2;
-            entry.id = binding.canId;
-            entry.flags = 1U;
+            CanonicalImuFeedback entry;
+            entry.kind = ToCanonicalKind(binding->type);
+            entry.id = binding->canId;
+            entry.bus = binding->canBus;
             entry.supplyVoltage = outputs.batteryTerminalVoltage;
             entry.yawDeg = outputs.gyroYaw * radToDeg;
             entry.pitchDeg = outputs.gyroPitch * radToDeg;
@@ -742,15 +799,360 @@ namespace FRCBananaSim::Bridge
             entry.accelXG = outputs.accelSpecificForceMetersPerSec2.x / 9.80665;
             entry.accelYG = outputs.accelSpecificForceMetersPerSec2.y / 9.80665;
             entry.accelZG = (outputs.accelSpecificForceMetersPerSec2.z - 9.80665) / 9.80665;
+            entry.connected = true;
+            set.imus.push_back(std::move(entry));
+        }
+
+        for (uint32_t channel = 0; channel < Control::MAX_DUTY_CYCLE_ENCODERS; ++channel)
+        {
+            CanonicalDutyCycleFeedback entry;
+            entry.channel = channel;
+            entry.positionRot = outputs.dutyCyclePositionsRot[channel];
+            entry.connected = true;
+            set.dutyCycleEncoders.push_back(entry);
+        }
+        return set;
+    }
+
+    CanonicalFeedbackSet SimDeviceDispatcher::BuildCanonicalFeedback(
+        const Control::SimOutputs& outputs) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return BuildCanonicalFeedbackLocked(outputs);
+    }
+
+    namespace
+    {
+        std::string MotorDeviceName(const CanonicalMotorFeedback& entry, bool rotorSensor)
+        {
+            if (entry.kind == CanonicalDeviceKind::TalonFX)
+            {
+                return rotorSensor
+                    ? "Talon FX (v6)[" + std::to_string(entry.id) + "]/Rotor Sensor"
+                    : " Talon FX (v6)[" + std::to_string(entry.id) + "]";
+            }
+            const char* prefix = entry.kind == CanonicalDeviceKind::SparkFlex
+                ? "SPARK Flex [" : "SPARK MAX [";
+            return prefix + std::to_string(entry.id) + "]";
+        }
+
+        std::string MotorFrameJson(const CanonicalMotorFeedback& entry,
+            bool rotorSensor, const std::string& deviceName)
+        {
+            nlohmann::json root;
+            root["device"] = deviceName;
+            nlohmann::json data;
+            if (entry.kind == CanonicalDeviceKind::TalonFX && rotorSensor)
+            {
+                // Phoenix's TalonFX SimDevice takes raw rotor position
+                // and velocity on the Rotor Sensor subdevice, not on
+                // CANMotor. Every Talon gets both, like the real
+                // integrated sensor. Robot code must SetMotorType for
+                // non-X60 motors in sim: Phoenix defaults to Kraken X60
+                // and its current limiter otherwise accelerates instead
+                // of braking.
+                root["type"] = "CANEncoder";
+                data[">rawPositionInput"] = entry.rotorPositionRot;
+                data[">velocity"] = entry.rotorVelocityRps;
+            }
+            else if (entry.kind == CanonicalDeviceKind::TalonFX)
+            {
+                root["type"] = "CANMotor";
+                data[">supplyVoltage"] = entry.supplyVoltage;
+                data[">forwardLimit"] = entry.forwardLimit;
+                data[">reverseLimit"] = entry.reverseLimit;
+            }
+            else
+            {
+                // REV SimDevice feedback values are inputs to robot
+                // code, so they carry the ">" prefix.
+                root["type"] = "SimDevice";
+                data[">Bus Voltage"] = entry.supplyVoltage;
+                data[">Motor Current"] = entry.currentA;
+                data[">Position"] = entry.rotorPositionRot;
+                data[">Velocity"] = entry.rotorVelocityRps * 60.0; // RPS -> RPM
+                data[">Forward Limit Switch"] = entry.forwardLimit;
+                data[">Reverse Limit Switch"] = entry.reverseLimit;
+            }
+            root["data"] = data;
+            return root.dump();
+        }
+
+        std::string CancoderFrameJson(const CanonicalCancoderFeedback& entry,
+            const std::string& deviceName)
+        {
+            nlohmann::json root;
+            root["type"] = "CANEncoder";
+            root["device"] = deviceName;
+            root["data"] = {
+                { ">supplyVoltage", entry.supplyVoltage },
+                { ">rawPositionInput", entry.rawPositionRot },
+                { ">velocity", entry.velocityRps }
+            };
+            return root.dump();
+        }
+
+        std::string ImuFrameJson(const CanonicalImuFeedback& entry,
+            const std::string& deviceName)
+        {
+            nlohmann::json root;
+            root["device"] = deviceName;
+            nlohmann::json data;
+            if (entry.kind == CanonicalDeviceKind::Pigeon2)
+            {
+                root["type"] = "CANGyro";
+                data[">supplyVoltage"] = entry.supplyVoltage;
+                data[">rawYawInput"] = entry.yawDeg;
+                data[">pitch"] = entry.pitchDeg;
+                data[">roll"] = entry.rollDeg;
+                data[">angularVelZ"] = entry.yawRateDegS;
+            }
+            else
+            {
+                // navX SimDevice variables are capitalized inputs to
+                // robot code; linear accel is in g, yaw/rate CW-positive.
+                root["type"] = "SimDevice";
+                data[">Connected"] = entry.connected;
+                data[">Yaw"] = -entry.yawDeg;
+                data[">Pitch"] = entry.pitchDeg;
+                data[">Roll"] = entry.rollDeg;
+                data[">Rate"] = -entry.yawRateDegS;
+                data[">LinearWorldAccelX"] = entry.accelXG;
+                data[">LinearWorldAccelY"] = entry.accelYG;
+                data[">LinearWorldAccelZ"] = entry.accelZG;
+            }
+            root["data"] = data;
+            return root.dump();
+        }
+    }
+
+    std::string SimDeviceDispatcher::SerializeDeviceState(const std::string& deviceName,
+        const Control::SimOutputs& outputs) const
+    {
+        DeviceType type = DeviceType::Unknown;
+        uint32_t id = 0;
+        std::string bus;
+        if (!ParseDeviceString(deviceName, type, id, bus))
+            return "";
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        const CanonicalFeedbackSet set = BuildCanonicalFeedbackLocked(outputs);
+        const CanonicalDeviceKind kind = ToCanonicalKind(type);
+        const bool rotorSensor = deviceName.ends_with("/Rotor Sensor");
+
+        if (type == DeviceType::TalonFX || IsSpark(type))
+        {
+            const CanonicalMotorFeedback* found = nullptr;
+            for (const auto& entry : set.motors)
+            {
+                if (entry.kind != kind || entry.id != id) continue;
+                if (found) return ""; // ambiguous across buses; name has no bus
+                found = &entry;
+            }
+            if (!found) return "";
+            return MotorFrameJson(*found, rotorSensor, deviceName);
+        }
+        if (type == DeviceType::CANcoder)
+        {
+            const CanonicalCancoderFeedback* found = nullptr;
+            for (const auto& entry : set.cancoders)
+            {
+                if (entry.id != id) continue;
+                if (found) return "";
+                found = &entry;
+            }
+            if (!found) return "";
+            return CancoderFrameJson(*found, deviceName);
+        }
+        if (type == DeviceType::Pigeon2 || type == DeviceType::NavX)
+        {
+            const CanonicalImuFeedback* found = nullptr;
+            for (const auto& entry : set.imus)
+            {
+                if (entry.kind != kind || entry.id != id) continue;
+                if (found) return "";
+                found = &entry;
+            }
+            if (!found) return "";
+            return ImuFrameJson(*found, deviceName);
+        }
+        return "";
+    }
+
+    std::vector<std::string> SimDeviceDispatcher::EncodeOutgoingFrames(
+        const Control::SimOutputs& outputs) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const CanonicalFeedbackSet set = BuildCanonicalFeedbackLocked(outputs);
+        std::vector<std::string> frames;
+        for (const auto& entry : set.motors)
+        {
+            frames.push_back(MotorFrameJson(entry, false, MotorDeviceName(entry, false)));
+            if (entry.kind == CanonicalDeviceKind::TalonFX)
+                frames.push_back(MotorFrameJson(entry, true, MotorDeviceName(entry, true)));
+        }
+        for (const auto& entry : set.cancoders)
+        {
+            frames.push_back(CancoderFrameJson(entry,
+                "CANcoder (v6)[" + std::to_string(entry.id) + "]"));
+        }
+        for (const auto& entry : set.imus)
+        {
+            const std::string device = entry.kind == CanonicalDeviceKind::NavX
+                ? "navX-Sensor[" + std::to_string(entry.id) + "]"
+                : "Pigeon 2 (v6)[" + std::to_string(entry.id) + "]";
+            frames.push_back(ImuFrameJson(entry, device));
+        }
+        return frames;
+    }
+
+    // --- Shared-memory transport -------------------------------------------
+
+    bool SimDeviceDispatcher::ApplySharedCommands(const Shared::CommandFrame& frame,
+        Control::SimInputs& inputs)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ClaimTransportLocked(Transport::SharedMemory); // preempts WebSocket
+        if (frame.count > Shared::kMaxDevices)
+        {
+            NoteErrorLocked(&DispatcherDiagnostics::malformedSharedFrame,
+                "Shared command frame count exceeds protocol maximum; frame rejected whole");
+            return false;
+        }
+        bool applied = false;
+        for (uint32_t i = 0; i < frame.count; ++i)
+        {
+            const auto& entry = frame.entries[i];
+            if (!(entry.flags & Shared::kCommandPresent)) continue;
+            if (entry.kind == Shared::DeviceKind::Pwm)
+            {
+                CanonicalPwmCommand pwm;
+                pwm.channel = entry.id;
+                pwm.hasPosition = (entry.flags & Shared::kCommandPwmPositionValid) != 0;
+                pwm.position = entry.pwmPosition;
+                pwm.hasSpeed = (entry.flags & Shared::kCommandPwmSpeedValid) != 0;
+                pwm.speed = entry.pwmSpeed;
+                pwm.hasPulseWidth = (entry.flags & Shared::kCommandPwmPulseValid) != 0;
+                pwm.pulseWidthUs = entry.pwmPulseUs;
+                if (ApplyCanonicalPwmCommand(pwm, inputs))
+                    applied = true;
+                else
+                    NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
+                        "Shared PWM command for out-of-range channel " +
+                        std::to_string(entry.id));
+                continue;
+            }
+            CanonicalMotorCommand cmd;
+            cmd.id = entry.id;
+            cmd.bus = std::string(Shared::ReadBus(entry.bus));
+            cmd.brakeValid = (entry.flags & Shared::kCommandBrakeValid) != 0;
+            cmd.brake = (entry.flags & Shared::kCommandBrake) != 0;
+            cmd.hasVoltageDemand = true;
+            switch (entry.kind)
+            {
+                case Shared::DeviceKind::TalonFX:
+                    cmd.kind = CanonicalDeviceKind::TalonFX;
+                    cmd.deviceVoltage = entry.motorVoltage;
+                    break;
+                case Shared::DeviceKind::SparkMax:
+                    cmd.kind = CanonicalDeviceKind::SparkMax;
+                    cmd.deviceVoltage = std::clamp(entry.dutyCycle, -1.0, 1.0) * 12.0;
+                    break;
+                case Shared::DeviceKind::SparkFlex:
+                    cmd.kind = CanonicalDeviceKind::SparkFlex;
+                    cmd.deviceVoltage = std::clamp(entry.dutyCycle, -1.0, 1.0) * 12.0;
+                    break;
+                default:
+                    NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
+                        "Shared command entry for non-motor kind " +
+                        std::to_string(static_cast<uint32_t>(entry.kind)));
+                    continue;
+            }
+            if (!std::isfinite(cmd.deviceVoltage))
+            {
+                NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
+                    "Shared motor command with non-finite demand for CAN id " +
+                    std::to_string(entry.id));
+                continue;
+            }
+            if (ApplyCanonicalMotorCommandLocked(cmd, inputs))
+                applied = true;
+        }
+        return applied;
+    }
+
+    void SimDeviceDispatcher::BuildSharedFeedback(const Control::SimOutputs& outputs,
+        Shared::FeedbackFrame& frame)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ClaimTransportLocked(Transport::SharedMemory); // preempts WebSocket
+        const CanonicalFeedbackSet set = BuildCanonicalFeedbackLocked(outputs);
+        frame = Shared::FeedbackFrame{};
+        frame.batteryVoltage = set.batteryVoltage;
+        auto push = [&](const Shared::FeedbackEntry& entry) {
+            if (frame.count < Shared::kMaxDevices)
+                frame.entries[frame.count++] = entry;
+            else
+            {
+                ++frame.droppedCount;
+                NoteErrorLocked(&DispatcherDiagnostics::droppedFeedbackOverflow,
+                    "Shared feedback overflow past protocol maximum; entry dropped and counted");
+            }
+        };
+        for (const auto& motor : set.motors)
+        {
+            Shared::FeedbackEntry entry;
+            entry.kind = ToSharedKind(motor.kind);
+            entry.id = motor.id;
+            Shared::WriteBus(entry.bus, motor.bus);
+            entry.flags = Shared::kFeedbackPresent |
+                (motor.forwardLimit ? Shared::kFeedbackForwardLimit : 0U) |
+                (motor.reverseLimit ? Shared::kFeedbackReverseLimit : 0U);
+            entry.supplyVoltage = motor.supplyVoltage;
+            entry.rawPositionRot = motor.rotorPositionRot;
+            entry.velocityRps = motor.rotorVelocityRps;
+            entry.currentA = motor.currentA;
             push(entry);
         }
-        for (uint32_t channel = 0; channel < Control::MAX_DUTY_CYCLE_ENCODERS; ++channel)
+        for (const auto& cancoder : set.cancoders)
+        {
+            Shared::FeedbackEntry entry;
+            entry.kind = Shared::DeviceKind::CANcoder;
+            entry.id = cancoder.id;
+            Shared::WriteBus(entry.bus, cancoder.bus);
+            entry.flags = Shared::kFeedbackPresent;
+            entry.supplyVoltage = cancoder.supplyVoltage;
+            entry.rawPositionRot = cancoder.rawPositionRot;
+            entry.velocityRps = cancoder.velocityRps;
+            push(entry);
+        }
+        for (const auto& imu : set.imus)
+        {
+            Shared::FeedbackEntry entry;
+            entry.kind = ToSharedKind(imu.kind);
+            entry.id = imu.id;
+            Shared::WriteBus(entry.bus, imu.bus);
+            entry.flags = Shared::kFeedbackPresent |
+                (imu.connected ? Shared::kFeedbackConnected : 0U);
+            entry.supplyVoltage = imu.supplyVoltage;
+            entry.yawDeg = imu.yawDeg;
+            entry.pitchDeg = imu.pitchDeg;
+            entry.rollDeg = imu.rollDeg;
+            entry.yawRateDegS = imu.yawRateDegS;
+            entry.accelXG = imu.accelXG;
+            entry.accelYG = imu.accelYG;
+            entry.accelZG = imu.accelZG;
+            push(entry);
+        }
+        for (const auto& duty : set.dutyCycleEncoders)
         {
             Shared::FeedbackEntry entry;
             entry.kind = Shared::DeviceKind::DutyCycleEncoder;
-            entry.id = channel;
-            entry.flags = 1U;
-            entry.rawPositionRot = outputs.dutyCyclePositionsRot[channel];
+            entry.id = duty.channel;
+            entry.flags = Shared::kFeedbackPresent |
+                (duty.connected ? Shared::kFeedbackConnected : 0U);
+            entry.supplyVoltage = set.batteryVoltage;
+            entry.rawPositionRot = duty.positionRot;
             push(entry);
         }
     }
@@ -758,6 +1160,7 @@ namespace FRCBananaSim::Bridge
     void SimDeviceDispatcher::StepClosedLoopControllers(Control::SimInputs& inputs,
         const Control::SimOutputs& outputs, double dt)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         for (size_t slot = 0; slot < Control::MAX_MOTOR_SLOTS; ++slot)
         {
             auto& cmd = inputs.motorCommands[slot];

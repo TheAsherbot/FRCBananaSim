@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "Control/SimControlBoundary.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -55,14 +57,14 @@ namespace FRCBananaSim::Playground
      * speeds proportionally so none exceeds maxSpeedMps. With zero commanded
      * motion, modules hold their current angles at zero speed.
      */
-    inline std::array<SwerveIkModuleState, 4> ComputeSwerveIk(
+    inline std::array<SwerveIkModuleState, Control::SWERVE_MODULE_COUNT> ComputeSwerveIk(
         const SwerveIkChassisSpeeds& speeds,
-        const std::array<SwerveIkModuleLocation, 4>& locations,
-        const std::array<double, 4>& currentAnglesRad,
+        const std::array<SwerveIkModuleLocation, Control::SWERVE_MODULE_COUNT>& locations,
+        const std::array<double, Control::SWERVE_MODULE_COUNT>& currentAnglesRad,
         double maxSpeedMps)
     {
         constexpr double kPi = 3.14159265358979323846;
-        std::array<SwerveIkModuleState, 4> states{};
+        std::array<SwerveIkModuleState, Control::SWERVE_MODULE_COUNT> states{};
 
         const bool idle = std::abs(speeds.vxMps) < 1e-9 &&
             std::abs(speeds.vyMps) < 1e-9 &&

@@ -80,5 +80,10 @@ namespace FRCBananaSim::Robot::Sensors::Systems
 
         glm::vec3 previousChassisVelocity = { 0.0f, 0.0f, 0.0f };
         bool hasPreviousChassisVelocity = false;
+
+        // Previous swerve-plant linear velocity (world NWU) for IMU accel
+        // finite differencing when the plant feeds the primary IMU.
+        glm::dvec3 previousPlantLinearVelocityNWU = { 0.0, 0.0, 0.0 };
+        bool hasPreviousPlantLinearVelocity = false;
     };
 }

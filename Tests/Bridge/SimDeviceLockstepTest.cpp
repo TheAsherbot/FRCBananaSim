@@ -27,6 +27,7 @@
 #include <numbers>
 #include <vector>
 #include <iostream>
+#include <thread>
 
 namespace FRCBananaSim::Tests
 {
@@ -65,7 +66,7 @@ namespace FRCBananaSim::Tests
 
             // 2. Test Incoming TalonFX motorVoltage command
             bool talonParsed = DispatchNumber(dispatcher, "CANMotor",
-                " Talon FX (v6)[10]", ">motorVoltage", 9.5, inputs);
+                " Talon FX (v6)[10]", "<motorVoltage", 9.5, inputs);
             TEST_EXPECT_TRUE(ctx, talonParsed);
             TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[8].mode),
                 static_cast<int>(Control::MotorControlMode::Voltage));
@@ -99,7 +100,7 @@ namespace FRCBananaSim::Tests
             outputs.gyroYaw = 45.0 * degToRad;
             outputs.gyroPitch = 10.0 * degToRad;
             outputs.gyroRoll = 0.0;
-            outputs.gyroAngularVelocityRadPerSec = { 0.0, 0.0, 90.0 * degToRad };
+            outputs.gyroYawRate = 90.0 * degToRad;
             outputs.accelSpecificForceMetersPerSec2 = { 0.0, 0.0, 9.80665 };
 
             // Motor Slot 9 (SPARK MAX [13])
@@ -172,12 +173,12 @@ namespace FRCBananaSim::Tests
             // Drive motor (CAN 2 -> slot 4): +6 V command must reach the sim as -6 V.
             Control::SimInputs inputs;
             TEST_EXPECT_TRUE(ctx, DispatchNumber(dispatcher, "CANMotor",
-                " Talon FX (v6)[2]", ">motorVoltage", 6.0, inputs));
+                " Talon FX (v6)[2]", "<motorVoltage", 6.0, inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, -6.0, 1e-4);
 
             // Steer motor (CAN 1 -> slot 0) is not inverted.
             TEST_EXPECT_TRUE(ctx, DispatchNumber(dispatcher, "CANMotor",
-                " Talon FX (v6)[1]", ">motorVoltage", 6.0, inputs));
+                " Talon FX (v6)[1]", "<motorVoltage", 6.0, inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, 6.0, 1e-4);
 
             // Drive rotor feedback is reported in the inverted frame too.
@@ -200,10 +201,10 @@ namespace FRCBananaSim::Tests
 
             Control::SimInputs steerInputs;
             TEST_EXPECT_TRUE(ctx, DispatchNumber(steerDispatcher, "CANMotor",
-                " Talon FX (v6)[1]", ">motorVoltage", 6.0, steerInputs));
+                " Talon FX (v6)[1]", "<motorVoltage", 6.0, steerInputs));
             TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[0].demand, -6.0, 1e-4);
             TEST_EXPECT_TRUE(ctx, DispatchNumber(steerDispatcher, "CANMotor",
-                " Talon FX (v6)[2]", ">motorVoltage", 6.0, steerInputs));
+                " Talon FX (v6)[2]", "<motorVoltage", 6.0, steerInputs));
             TEST_EXPECT_NEAR(ctx, steerInputs.motorCommands[4].demand, 6.0, 1e-4);
 
             // CANcoder feedback wraps to [-0.5, +0.5) rotations (absolute encoder),
@@ -241,10 +242,10 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, ConfigureDispatcher(modDispatcher, modSidecar));
             Control::SimInputs modInputs;
             TEST_EXPECT_TRUE(ctx, DispatchNumber(modDispatcher, "CANMotor",
-                " Talon FX (v6)[2]", ">motorVoltage", 6.0, modInputs));
+                " Talon FX (v6)[2]", "<motorVoltage", 6.0, modInputs));
             TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[4].demand, -6.0, 1e-4);
             TEST_EXPECT_TRUE(ctx, DispatchNumber(modDispatcher, "CANMotor",
-                " Talon FX (v6)[1]", ">motorVoltage", 6.0, modInputs));
+                " Talon FX (v6)[1]", "<motorVoltage", 6.0, modInputs));
             TEST_EXPECT_NEAR(ctx, modInputs.motorCommands[0].demand, -6.0, 1e-4);
             Control::SimOutputs modOutputs;
             modOutputs.cancoderPositionsRot[0] = 0.0;
@@ -270,25 +271,25 @@ namespace FRCBananaSim::Tests
 
             // 1. Commanded input to Leader: 6.0 V
             DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[10]",
-                ">motorVoltage", 6.0, inputs);
+                "<motorVoltage", 6.0, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
             // 2. Commanded input to Follower: 6.0 V (with inverted = true, contributes -6.0 V -> average = 0.0 V)
             DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[11]",
-                ">motorVoltage", 6.0, inputs);
+                "<motorVoltage", 6.0, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
 
             // 2b. Repeated frames from the same follower CAN ID must NOT accumulate unboundedly
             for (int r = 0; r < 10; ++r)
             {
                 DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[11]",
-                    ">motorVoltage", 6.0, inputs);
+                    "<motorVoltage", 6.0, inputs);
             }
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 0.0, 1e-4);
 
             // 2c. Opposed follower matching real IntakePivot (leader +6V, inverted follower -6V -> average +6V)
             DispatchNumber(dispatcher, "CANMotor", " Talon FX (v6)[11]",
-                ">motorVoltage", -6.0, inputs);
+                "<motorVoltage", -6.0, inputs);
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 6.0, 1e-4);
 
             // 3. Telemetry Mirroring: slot 8 has position = 15.0 rot, velocity = 30.0 RPS
@@ -453,7 +454,7 @@ namespace FRCBananaSim::Tests
                 "my-navx-thing", parsedDevType, parsedCanId, parsedBus));
 
             // Batched array mixing CANMotor + PWM
-            std::string batchedIn = "[{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[15]\",\"data\":{\">motorVoltage\":8.0}},{\"type\":\"PWM\",\"device\":\"9\",\"data\":{\">position\":0.75}}]";
+            std::string batchedIn = "[{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[15]\",\"data\":{\"<motorVoltage\":8.0}},{\"type\":\"PWM\",\"device\":\"9\",\"data\":{\"<position\":0.75}}]";
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(batchedIn));
 
             Control::SimInputs inputs;
@@ -546,6 +547,232 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, foundSteerRotorRaw); // steer gets raw position and velocity
             TEST_EXPECT_TRUE(ctx, foundCanCoder);
             TEST_EXPECT_TRUE(ctx, foundPigeon);
+        }
+
+
+        void TestCancoderCompensationBoundaries(TestContext& ctx)
+        {
+            std::cout << "[TEST] SimDeviceLockstepTest SD8: CANcoder Phoenix sim compensation boundaries\n";
+            using Bridge::CancoderDeviceFrame;
+            constexpr double tick = 1.0 / 4096.0;
+            auto rawTicks = [](const CancoderDeviceFrame& frame, double physicalRot) {
+                return frame.PositionRot(physicalRot) * 4096.0;
+            };
+
+            // Verified Phoenix sim points at physical 0: large offsets
+            // are compensated one tick, small offsets are exact. The
+            // device absolute position (raw + offset + bias, where the
+            // bias is the negative of the compensation) lands on the
+            // physical tick for every module: 0.0 spread preserved.
+            for (double offsetTicks : {-1786.0, -1168.0, -537.0, -223.0, 1786.0, 1168.0})
+            {
+                CancoderDeviceFrame frame;
+                frame.offsetRot = offsetTicks * tick;
+                const double adj = frame.phoenixSim.RawTickAdjustment(frame.offsetRot);
+                TEST_EXPECT_NEAR(ctx, rawTicks(frame, 0.0) + offsetTicks - adj, 0.0, 1e-9);
+            }
+            {
+                CancoderDeviceFrame frame;
+                frame.offsetRot = -1786.0 * tick;
+                TEST_EXPECT_NEAR(ctx, rawTicks(frame, 0.0), 1785.0, 1e-9);
+                frame.offsetRot = -537.0 * tick;
+                TEST_EXPECT_NEAR(ctx, rawTicks(frame, 0.0), 537.0, 1e-9);
+            }
+
+            // Threshold boundary: exactly +/-0.25 turn is unbiased;
+            // one tick beyond is compensated, both signs.
+            for (double sign : {1.0, -1.0})
+            {
+                CancoderDeviceFrame frame;
+                frame.offsetRot = sign * 0.25;
+                TEST_EXPECT_NEAR(ctx, frame.phoenixSim.RawTickAdjustment(frame.offsetRot), 0.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, rawTicks(frame, 0.0), -sign * 1024.0, 1e-9);
+                frame.offsetRot = sign * (0.25 + tick);
+                TEST_EXPECT_NEAR(ctx, frame.phoenixSim.RawTickAdjustment(frame.offsetRot), sign, 1e-9);
+                TEST_EXPECT_NEAR(ctx, rawTicks(frame, 0.0), -sign * 1024.0, 1e-9);
+            }
+
+            // Unnormalized offsets behave exactly like their normalized
+            // form (magnet offset is modulo one turn).
+            for (double offset : {1.3, -1.3, 0.9, -2.7, 4.25})
+            {
+                CancoderDeviceFrame frame;
+                frame.offsetRot = offset;
+                CancoderDeviceFrame normalized;
+                normalized.offsetRot =
+                    Bridge::PhoenixCancoderSimCompensation::NormalizeOffsetRot(offset);
+                TEST_EXPECT_NEAR(ctx, frame.PositionRot(0.0), normalized.PositionRot(0.0), 1e-12);
+                TEST_EXPECT_NEAR(ctx, frame.phoenixSim.RawTickAdjustment(offset),
+                    normalized.phoenixSim.RawTickAdjustment(normalized.offsetRot), 1e-12);
+            }
+
+            // Inversion applies to the physical position only; the
+            // device-frame offset compensation is unchanged.
+            {
+                CancoderDeviceFrame inverted;
+                inverted.inverted = true;
+                inverted.offsetRot = -1786.0 * tick;
+                CancoderDeviceFrame plain;
+                plain.offsetRot = -1786.0 * tick;
+                TEST_EXPECT_NEAR(ctx, inverted.PositionRot(0.0), plain.PositionRot(0.0), 1e-12);
+                TEST_EXPECT_NEAR(ctx, inverted.PositionRot(0.1), plain.PositionRot(-0.1), 1e-12);
+            }
+
+            // Model gate off: no compensation.
+            {
+                CancoderDeviceFrame frame;
+                frame.offsetRot = -1786.0 * tick;
+                frame.phoenixSim.model = Bridge::PhoenixCancoderSimModel::None;
+                TEST_EXPECT_NEAR(ctx, rawTicks(frame, 0.0), 1786.0, 1e-9);
+            }
+
+            // Wrap boundary stays in [-0.5, +0.5).
+            {
+                CancoderDeviceFrame frame;
+                TEST_EXPECT_NEAR(ctx, frame.PositionRot(0.5), -0.5, 1e-12);
+                TEST_EXPECT_NEAR(ctx, frame.PositionRot(-0.5), -0.5, 1e-12);
+            }
+        }
+
+        void TestTransportOwnershipAndFailClosed(TestContext& ctx)
+        {
+            std::cout << "[TEST] SimDeviceLockstepTest SD9: Transport ownership and fail-closed registration\n";
+            Bridge::SimDeviceDispatcher dispatcher;
+
+            // Unknown vendor / duplicate / missing leader / unknown IMU
+            // all fail closed instead of silently guessing.
+            TEST_EXPECT_FALSE(ctx, dispatcher.RegisterMotor(30, 8, "CTRE_TalonSRX", "rio", false));
+            TEST_EXPECT_TRUE(ctx, dispatcher.RegisterMotor(10, 8, "talonfx", "rio", false));
+            TEST_EXPECT_FALSE(ctx, dispatcher.RegisterMotor(10, 9, "talonfx", "rio", false));
+            TEST_EXPECT_FALSE(ctx, dispatcher.RegisterFollower(11, 99, false));
+            TEST_EXPECT_FALSE(ctx, dispatcher.RegisterIMU(24, "unknown-imu", "rio"));
+            TEST_EXPECT_TRUE(ctx, dispatcher.GetDiagnostics().unknownVendor >= 2);
+            TEST_EXPECT_TRUE(ctx, dispatcher.GetDiagnostics().followerLeaderMissing >= 1);
+
+            // SparkFlex is distinct from SparkMax end to end.
+            TEST_EXPECT_TRUE(ctx, dispatcher.RegisterMotor(13, 9, "sparkflex", "rio", false));
+            Control::SimOutputs outputs;
+            outputs.rotorPositionsRot[9] = 3.0;
+            auto flexJ = nlohmann::json::parse(
+                dispatcher.SerializeDeviceState("SPARK Flex [13]", outputs));
+            TEST_EXPECT_NEAR(ctx, flexJ["data"][">Position"].get<double>(), 3.0, 1e-9);
+            TEST_EXPECT_TRUE(ctx, dispatcher.SerializeDeviceState("SPARK MAX [13]", outputs).empty());
+            Control::SimInputs inputs;
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(dispatcher, "SimDevice",
+                "SPARK Flex [13]", "<Applied Output", 0.5, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[9].demand, 6.0, 1e-9);
+
+            // Limit-switch feedback on both vendor wire forms.
+            outputs.forwardLimitTriggered[8] = true;
+            outputs.forwardLimitTriggered[9] = true;
+            auto talonJ = nlohmann::json::parse(
+                dispatcher.SerializeDeviceState(" Talon FX (v6)[10]", outputs));
+            TEST_EXPECT_TRUE(ctx, talonJ["data"][">forwardLimit"].get<bool>());
+            TEST_EXPECT_FALSE(ctx, talonJ["data"][">reverseLimit"].get<bool>());
+            auto flexLimitJ = nlohmann::json::parse(
+                dispatcher.SerializeDeviceState("SPARK Flex [13]", outputs));
+            TEST_EXPECT_TRUE(ctx, flexLimitJ["data"][">Forward Limit Switch"].get<bool>());
+
+            // Unregistered IMU serializes nothing; navX bracket id is
+            // honored instead of being forced to 0.
+            TEST_EXPECT_TRUE(ctx, dispatcher.SerializeDeviceState("Pigeon 2 (v6)[99]", outputs).empty());
+            TEST_EXPECT_TRUE(ctx, dispatcher.RegisterIMU(3, "navx", "rio"));
+            TEST_EXPECT_FALSE(ctx, dispatcher.SerializeDeviceState("navX-Sensor[3]", outputs).empty());
+            TEST_EXPECT_TRUE(ctx, dispatcher.SerializeDeviceState("navX-Sensor[0]", outputs).empty());
+
+            // Exact direction prefixes: ">motorVoltage" is the wrong
+            // direction and must not replace the retained command;
+            // "<brakeMode" forwards, ">brakeMode" does not.
+            Bridge::SimDeviceDispatcher::SimDeviceFrameFields fields;
+            fields.numbers.emplace_back("<motorVoltage", 4.0);
+            fields.booleans.emplace_back("<brakeMode", false);
+            TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFields(
+                "CANMotor", " Talon FX (v6)[10]", fields, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 4.0, 1e-9);
+            TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[8].neutralMode),
+                static_cast<int>(Control::NeutralMode::Coast));
+            Bridge::SimDeviceDispatcher::SimDeviceFrameFields wrongDirection;
+            wrongDirection.numbers.emplace_back(">motorVoltage", -9.0);
+            wrongDirection.booleans.emplace_back(">brakeMode", true);
+            TEST_EXPECT_TRUE(ctx, dispatcher.DispatchIncomingFields(
+                "CANMotor", " Talon FX (v6)[10]", wrongDirection, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 4.0, 1e-9);
+            TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[8].neutralMode),
+                static_cast<int>(Control::NeutralMode::Coast));
+
+            // Shared memory preempts WebSocket; WebSocket then routes
+            // and resets nothing until ownership is released.
+            TEST_EXPECT_EQ(ctx, static_cast<int>(dispatcher.ActiveTransport()),
+                static_cast<int>(Bridge::Transport::WebSocket));
+            Bridge::Shared::CommandFrame shared{};
+            shared.count = 1;
+            shared.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+            shared.entries[0].id = 10;
+            shared.entries[0].flags = Bridge::Shared::kCommandPresent;
+            shared.entries[0].motorVoltage = -2.0;
+            TEST_EXPECT_TRUE(ctx, dispatcher.ApplySharedCommands(shared, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, -2.0, 1e-9);
+            TEST_EXPECT_FALSE(ctx, DispatchNumber(dispatcher, "CANMotor",
+                " Talon FX (v6)[10]", "<motorVoltage", 7.0, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, -2.0, 1e-9);
+            const uint64_t rejectedBefore = dispatcher.GetDiagnostics().transportRejected;
+            dispatcher.ResetSessionStateFor(Bridge::Transport::WebSocket);
+            TEST_EXPECT_TRUE(ctx, dispatcher.GetDiagnostics().transportRejected > rejectedBefore);
+            TEST_EXPECT_TRUE(ctx, dispatcher.SetActiveTransport(Bridge::Transport::None));
+            TEST_EXPECT_TRUE(ctx, DispatchNumber(dispatcher, "CANMotor",
+                " Talon FX (v6)[10]", "<motorVoltage", 7.0, inputs));
+            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, 7.0, 1e-9);
+
+            // Cross-bus duplicate without bus identity fails closed on
+            // the WebSocket path and resolves exactly with a bus on
+            // the shared path.
+            Bridge::SimDeviceDispatcher crossBus;
+            TEST_EXPECT_TRUE(ctx, crossBus.RegisterMotor(5, 8, "talonfx", "rio", false));
+            TEST_EXPECT_TRUE(ctx, crossBus.RegisterMotor(5, 9, "talonfx", "canivore", false));
+            Control::SimInputs crossInputs;
+            TEST_EXPECT_FALSE(ctx, DispatchNumber(crossBus, "CANMotor",
+                " Talon FX (v6)[5]", "<motorVoltage", 3.0, crossInputs));
+            TEST_EXPECT_TRUE(ctx, crossBus.GetDiagnostics().ambiguousDevice >= 1);
+            Bridge::Shared::CommandFrame busFrame{};
+            busFrame.count = 1;
+            busFrame.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+            busFrame.entries[0].id = 5;
+            busFrame.entries[0].flags = Bridge::Shared::kCommandPresent;
+            Bridge::Shared::WriteBus(busFrame.entries[0].bus, "canivore");
+            busFrame.entries[0].motorVoltage = 3.0;
+            TEST_EXPECT_TRUE(ctx, crossBus.ApplySharedCommands(busFrame, crossInputs));
+            TEST_EXPECT_NEAR(ctx, crossInputs.motorCommands[9].demand, 3.0, 1e-9);
+            TEST_EXPECT_NEAR(ctx, crossInputs.motorCommands[8].demand, 0.0, 1e-9);
+
+            // Concurrent routing/publishing from both transports is
+            // mutex-serialized; shared memory ends up owning it.
+            Bridge::SimDeviceDispatcher concurrent;
+            TEST_EXPECT_TRUE(ctx, concurrent.RegisterMotor(1, 0, "talonfx", "rio", false));
+            std::thread wsThread([&] {
+                Control::SimInputs threadInputs;
+                for (int i = 0; i < 200; ++i)
+                    DispatchNumber(concurrent, "CANMotor", " Talon FX (v6)[1]",
+                        "<motorVoltage", 1.0, threadInputs);
+            });
+            std::thread sharedThread([&] {
+                Control::SimInputs threadInputs;
+                Bridge::Shared::CommandFrame frame{};
+                frame.count = 1;
+                frame.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+                frame.entries[0].id = 1;
+                frame.entries[0].flags = Bridge::Shared::kCommandPresent;
+                frame.entries[0].motorVoltage = 2.0;
+                for (int i = 0; i < 200; ++i)
+                {
+                    concurrent.ApplySharedCommands(frame, threadInputs);
+                    Bridge::Shared::FeedbackFrame feedback;
+                    concurrent.BuildSharedFeedback(Control::SimOutputs{}, feedback);
+                }
+            });
+            wsThread.join();
+            sharedThread.join();
+            TEST_EXPECT_EQ(ctx, static_cast<int>(concurrent.ActiveTransport()),
+                static_cast<int>(Bridge::Transport::SharedMemory));
         }
 
         void TestComp2SwervePhysicsDrive(TestContext& ctx)

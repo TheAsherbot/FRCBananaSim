@@ -276,8 +276,9 @@ namespace FRCBananaSim::Tests
             steerParams.steerHousingInertia = 0.00036;
             steerParams.coulombFrictionTorque = 0.02;
 
-            DriveModuleParams driveParams;
-            TireParams tireParams;
+            auto reference = SwerveDrivetrainConfig::CreateMK5nR3Reference();
+            DriveModuleParams driveParams = reference.drive;
+            TireParams tireParams = reference.tire;
 
             SwerveModuleModel module(placement, steerParams, driveParams, tireParams);
 

@@ -1,6 +1,8 @@
 /**
  * @file SimDeviceDispatcher.h
- * @brief Dispatcher mapping incoming and outgoing WPILib SimDevice WebSocket frames to SimControlBoundary slots.
+ * @brief Dispatcher mapping WPILib SimDevice frames (WebSocket JSON and
+ *        shared memory) to SimControlBoundary slots via canonical
+ *        per-binding frames, with single-transport ownership.
  */
 
 #pragma once
@@ -11,19 +13,23 @@
 #include "Bridge/DeviceFrame.h"
 #include "Bridge/SharedMemoryProtocol.h"
 
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 #include <unordered_map>
-#include <array>
-#include <memory>
-#include <optional>
+#include <vector>
 
 namespace FRCBananaSim::Bridge
 {
     /**
      * @enum DeviceType
-     * @brief Recognized vendor SimDevice hardware types.
+     * @brief Recognized vendor SimDevice hardware types. SparkFlex is
+     *        distinct from SparkMax end to end (sidecar vendor, wire
+     *        device name, shared-memory kind).
      */
     enum class DeviceType : uint8_t
     {
@@ -32,7 +38,29 @@ namespace FRCBananaSim::Bridge
         CANcoder = 2,
         Pigeon2 = 3,
         SparkMax = 4,
-        NavX = 5
+        NavX = 5,
+        SparkFlex = 6
+    };
+
+    /**
+     * @enum Transport
+     * @brief Which wire transport currently owns the dispatcher.
+     *
+     * Exactly one transport routes commands, publishes feedback, and
+     * resets session state at a time. Shared memory is the precision
+     * path and preempts WebSocket whenever its client is live;
+     * WebSocket may claim ownership only when no transport owns it or
+     * the shared-memory lease has expired (no shared activity for
+     * kSharedLeaseTimeout, matching the extension heartbeat timeout).
+     * Every ownership change clears retained per-device command
+     * contributions so a stale command from the other transport can
+     * never leak into the plant.
+     */
+    enum class Transport : uint8_t
+    {
+        None = 0,
+        WebSocket = 1,
+        SharedMemory = 2
     };
 
     /**
@@ -47,6 +75,7 @@ namespace FRCBananaSim::Bridge
         std::string canBus = "rio";
         MotorDeviceFrame frame;
         bool isFollower = false;
+        uint32_t leaderCanId = 0; ///< Valid when isFollower.
         double statorCurrentLimitA = 60.0;
         double supplyCurrentLimitA = 40.0;
     };
@@ -65,7 +94,9 @@ namespace FRCBananaSim::Bridge
 
     /**
      * @struct IMUBinding
-     * @brief Hardware mapping for an IMU sensor (Pigeon2 or navX).
+     * @brief Hardware mapping for an IMU sensor (Pigeon2 or navX). For
+     *        navX, canId is the SimDevice bracket id ("navX-Sensor[<id>]",
+     *        0 from the slot map) and is honored end to end.
      */
     struct IMUBinding
     {
@@ -75,24 +106,65 @@ namespace FRCBananaSim::Bridge
     };
 
     /**
+     * @struct DispatcherDiagnostics
+     * @brief Counters for every fail-closed path; nothing is dropped
+     *        silently. lastError describes the most recent rejection.
+     */
+    struct DispatcherDiagnostics
+    {
+        uint64_t unknownVendor = 0;
+        uint64_t duplicateBinding = 0;
+        uint64_t followerLeaderMissing = 0;
+        uint64_t ambiguousDevice = 0;   ///< (kind,id) matched multiple buses.
+        uint64_t unmatchedCommand = 0;  ///< No binding for a routed command.
+        uint64_t malformedSharedFrame = 0;
+        uint64_t droppedFeedbackOverflow = 0;
+        uint64_t transportRejected = 0; ///< Route/publish/reset from non-owner.
+        std::string lastError;
+    };
+
+    /**
      * @class SimDeviceDispatcher
-     * @brief Serializes SimOutputs and deserializes SimInputs for CTRE, REV, and Kauai Labs SimDevice frames.
+     * @brief Serializes SimOutputs and deserializes SimInputs for CTRE,
+     *        REV, and Kauai Labs SimDevice frames on both transports.
+     *
+     * Thread safety: every public method takes the internal mutex, so
+     * the WebSocket server thread, the shared-memory bridge (sim
+     * thread), and HUD/diagnostic readers may call concurrently.
+     * FindMotorBinding returns a copy for the same reason.
      */
     class SimDeviceDispatcher
     {
     public:
-        /**
-         * @brief Constructs the SimDevice dispatcher.
-         */
-        SimDeviceDispatcher();
+        static constexpr std::chrono::milliseconds kSharedLeaseTimeout{250};
 
-        /**
-         * @brief Destructor.
-         */
+        SimDeviceDispatcher();
         ~SimDeviceDispatcher();
 
+        // --- Transport ownership -------------------------------------
         /**
-         * @brief Configures motor, encoder, and IMU slot mappings from the validated device slot map.
+         * @brief Claims ownership for a transport.
+         * @return True when the caller owns the dispatcher afterwards.
+         * SharedMemory always succeeds (preempting WebSocket).
+         * WebSocket succeeds from None/WebSocket, or when the shared
+         * lease has expired. None releases ownership (either caller).
+         * Ownership changes reset retained command contributions.
+         */
+        bool SetActiveTransport(Transport transport);
+        Transport ActiveTransport() const;
+        /// True when `transport` may route/publish/reset right now
+        /// (claiming ownership first if it is free to take).
+        bool TryClaimTransport(Transport transport) { return SetActiveTransport(transport); }
+        /// Resets session state only when `transport` owns the
+        /// dispatcher; a non-owner reset is counted and ignored.
+        void ResetSessionStateFor(Transport transport);
+
+        /**
+         * @brief Configures motor, encoder, and IMU slot mappings from
+         *        the validated device slot map. Fails closed (returns
+         *        false, bindings cleared) on an unknown vendor string,
+         *        a duplicate (bus,type,id) binding, or a follower whose
+         *        leader is not in the map. Callers must check the result.
          */
         bool ConfigureFromSlotMap(const Robot::DeviceSlotMap& map);
         /** Seed aggregate per-slot current limits from bindings into inputs. */
@@ -100,45 +172,41 @@ namespace FRCBananaSim::Bridge
 
         /**
          * @brief Registers a motor controller binding manually.
-         * @param canId CAN ID of the motor controller.
-         * @param motorSlot SimControlBoundary motor slot index [0..23].
-         * @param type Controller type ("talonfx", "sparkmax", "sparkflex").
-         * @param bus CAN bus name ("rio", "canivore").
-         * @param inverted Inversion flag.
+         * @param type Exact token: "talonfx", "sparkmax", or "sparkflex".
+         * @return False (nothing registered) on unknown type, duplicate
+         *         (bus,type,id), or out-of-range slot.
          */
-        void RegisterMotor(uint32_t canId, uint32_t motorSlot,
+        bool RegisterMotor(uint32_t canId, uint32_t motorSlot,
             const std::string& type = "talonfx",
             const std::string& bus = "rio",
             bool inverted = false);
 
         /**
-         * @brief Registers a follower motor controller referencing a leader CAN ID.
-         * @param followerCanId CAN ID of the follower.
-         * @param leaderCanId CAN ID of the leader motor.
-         * @param inverted Follower inversion flag relative to leader.
+         * @brief Registers a follower referencing a leader CAN ID.
+         * @return False when the leader is missing or ambiguous; there
+         *         is no slot-0 fallback.
          */
-        void RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId, bool inverted = false);
+        bool RegisterFollower(uint32_t followerCanId, uint32_t leaderCanId, bool inverted = false);
 
         /**
          * @brief Registers a standalone CANcoder binding manually.
-         * @param canId CAN ID of the CANcoder.
-         * @param cancoderSlot SimControlBoundary CANcoder slot index [0..11].
-         * @param bus CAN bus name ("rio", "canivore").
+         * @return False on duplicate (bus,id) or out-of-range slot.
          */
-        void RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot, const std::string& bus = "rio",
+        bool RegisterCANcoder(uint32_t canId, uint32_t cancoderSlot, const std::string& bus = "rio",
             bool inverted = false, double offsetRot = 0.0);
 
         /**
          * @brief Registers an IMU sensor binding manually.
-         * @param canId CAN ID of the IMU (or 0 for navX).
-         * @param type Sensor type ("pigeon2" or "navx").
-         * @param bus CAN bus name ("rio", "canivore").
+         * @param type Exact token: "pigeon2" or "navx".
+         * @return False on unknown type or duplicate (bus,type,id).
          */
-        void RegisterIMU(uint32_t canId, const std::string& type = "pigeon2", const std::string& bus = "rio");
+        bool RegisterIMU(uint32_t canId, const std::string& type = "pigeon2", const std::string& bus = "rio");
 
         /**
          * @struct SimDeviceFrameFields
          * @brief Pre-parsed numeric and boolean fields extracted from a SimDevice / CANMotor JSON object.
+         *        Keys keep their exact HALSim direction prefix; only the
+         *        exact documented key per device is accepted.
          */
         struct SimDeviceFrameFields
         {
@@ -148,60 +216,73 @@ namespace FRCBananaSim::Bridge
 
         /**
          * @brief Routes pre-parsed SimDevice / CANMotor fields into SimInputs without re-parsing JSON.
-         * @param frameType WebSocket message "type" (e.g. "CANMotor", "SimDevice").
-         * @param deviceName WebSocket message "device" (e.g. " Talon FX (v6)[0]").
-         * @param fields Pre-extracted numeric and boolean fields from "data".
-         * @param inputs Mutable reference to SimInputs receiving parsed commands.
-         * @return True if a recognized motor command was applied.
+         * @return True if a recognized motor frame was handled. Rejected
+         *         (false, counted) while shared memory owns the dispatcher.
          */
         bool DispatchIncomingFields(std::string_view frameType, std::string_view deviceName,
             const SimDeviceFrameFields& fields, Control::SimInputs& inputs);
 
         /**
-         * @brief Resets per-session runtime command state (voltage/torque mode latches and follower cache)
-         *        without clearing hardware bindings configured from sidecar.json.
+         * @brief Applies one canonical motor command (either transport).
+         *        The caller must already own the dispatcher.
+         */
+        bool ApplyCanonicalMotorCommand(const CanonicalMotorCommand& cmd,
+            Control::SimInputs& inputs);
+
+        /**
+         * @brief Resets per-session runtime command state without
+         *        clearing hardware bindings. Unconditional: transport
+         *        callers use ResetSessionStateFor instead.
          */
         void ResetSessionState();
 
         /**
-         * @brief Looks up a registered motor binding by CAN ID (nullptr if unregistered).
+         * @brief Looks up a registered motor binding by CAN ID.
+         * @return Copy of the binding, or nullopt when unregistered or
+         *         ambiguous across buses/types.
          */
-        const MotorBinding* FindMotorBinding(uint32_t canId) const;
+        std::optional<MotorBinding> FindMotorBinding(uint32_t canId) const;
 
         /**
-         * @brief Parses a vendor SimDevice or CANMotor device string into DeviceType, CAN ID, and bus name.
+         * @brief Parses a vendor SimDevice or CANMotor device string into
+         *        DeviceType and CAN ID. HALSim names carry no bus, so
+         *        outBus is always empty ("unknown"); identity resolution
+         *        against bindings happens in the dispatcher.
          */
         static bool ParseDeviceString(std::string_view deviceName, DeviceType& outType,
             uint32_t& outId, std::string& outBus);
 
+        /// Canonical feedback for every binding (both transports encode this).
+        CanonicalFeedbackSet BuildCanonicalFeedback(const Control::SimOutputs& outputs) const;
+
         /**
-         * @brief Serializes all dirty or active registered devices into outgoing WebSocket JSON frames.
-         * @param outputs Sensory feedback from physical simulation.
-         * @return Array of JSON strings ready for WebSocket transmission.
+         * @brief Serializes all registered devices into outgoing
+         *        WebSocket JSON frames from the canonical feedback set.
+         *        DutyCycleEncoder frames are excluded; the WebSocket
+         *        server publishes those per detected channel.
          */
-        /** CTRE devices use Phoenix 6 frames; Spark/navX use SimDevice frames. */
         std::vector<std::string> EncodeOutgoingFrames(const Control::SimOutputs& outputs) const;
 
         /**
          * @brief Serializes state for an individual device by exact SimDevice name.
-         * @param deviceName Formatted device string (e.g. " Talon FX (v6)[10]").
-         * @param outputs Sensory feedback.
-         * @return JSON string, or empty string if device is not registered.
+         * @return JSON string, or empty when the device is not a
+         *         registered binding (IMUs included).
          */
         std::string SerializeDeviceState(const std::string& deviceName, const Control::SimOutputs& outputs) const;
 
         /**
          * @brief Executes sim-side closed-loop control sub-step for motors in PositionVoltage or VelocityVoltage.
-         * @param inputs Current commanded setpoints and gains.
-         * @param outputs Current measured rotor feedback.
-         * @param dt Sub-step duration in seconds (typically 0.00125 s).
          */
         void StepClosedLoopControllers(Control::SimInputs& inputs, const Control::SimOutputs& outputs, double dt);
 
-        /** Shared-memory transport: same device-frame transform as the
-            WebSocket path, without JSON serialization. */
+        /** Shared-memory transport: same canonical frames as the
+            WebSocket path, without JSON serialization. ApplySharedCommands
+            claims/preempts ownership; BuildSharedFeedback publishes only
+            while shared memory owns the dispatcher. */
         bool ApplySharedCommands(const Shared::CommandFrame& frame, Control::SimInputs& inputs);
-        void BuildSharedFeedback(const Control::SimOutputs& outputs, Shared::FeedbackFrame& frame) const;
+        void BuildSharedFeedback(const Control::SimOutputs& outputs, Shared::FeedbackFrame& frame);
+
+        DispatcherDiagnostics GetDiagnostics() const;
 
     private:
         struct MotorCommandContribution
@@ -211,8 +292,21 @@ namespace FRCBananaSim::Bridge
             double signedDemand = 0.0;
         };
 
-        void ApplySlotContribution(const std::string& deviceKey, const MotorBinding& binding,
+        // All *Locked helpers require mutex_ held.
+        bool ClaimTransportLocked(Transport transport);
+        void ResetSessionStateLocked();
+        void SeedInputLimitsLocked(Control::SimInputs& inputs) const;
+        void ApplySlotContributionLocked(const std::string& deviceKey, const MotorBinding& binding,
             Control::MotorControlMode mode, double signedDemand, Control::SimInputs& inputs);
+        bool ApplyCanonicalMotorCommandLocked(const CanonicalMotorCommand& cmd,
+            Control::SimInputs& inputs);
+        CanonicalFeedbackSet BuildCanonicalFeedbackLocked(const Control::SimOutputs& outputs) const;
+        void NoteErrorLocked(uint64_t DispatcherDiagnostics::*counter, std::string message) const;
+
+        mutable std::mutex mutex_;
+        Transport activeTransport_ = Transport::None;
+        std::chrono::steady_clock::time_point lastSharedActivity_{};
+        mutable DispatcherDiagnostics diagnostics_;
 
         // Keyed by "bus|type|canId" (DeviceSlotMap identity).
         std::unordered_map<std::string, MotorBinding> motorsByKey;

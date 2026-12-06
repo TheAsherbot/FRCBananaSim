@@ -11,6 +11,7 @@
 #include "Renderer/Renderer.h"
 #include "Renderer/Systems/RenderSystem.h"
 #include "Playground/PlaygroundScene.h"
+#include "Playground/RobotSession.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 #include "Utils/Log.h"
 
@@ -21,6 +22,17 @@ using namespace FRCBananaSim::Playground;
 
 int main(int argc, char* argv[])
 {
+    // 0. Select the robot for the runthrough scene (same CLI/config/
+    // discovery as Main). Other scenes do not need a robot, so a failed
+    // selection is reported in that scene instead of blocking startup.
+    const auto robotSelection =
+        FRCBananaSim::Session::ResolveRobotSelection(argc, argv);
+    if (robotSelection.helpRequested)
+    {
+        std::cout << FRCBananaSim::Session::RobotSelectionUsage();
+        return 0;
+    }
+
     // 1. Initialize Telemetry Infrastructure
     FRCBananaSim::Telemetry::TelemetryManager::Get().Initialize();
     FRCBananaSim::Telemetry::TelemetryManager::Get().SetMode(FRCBananaSim::Telemetry::TelemetryMode::Minimal);
@@ -57,6 +69,10 @@ int main(int argc, char* argv[])
 
     // 5. Initialize the Playground Scene
     PlaygroundScene playground;
+    if (robotSelection.ok)
+        playground.SetRobotPaths(robotSelection.paths);
+    else
+        playground.SetRobotSelectionError(robotSelection.error);
     playground.SetCamera(&camera);
     if (!playground.Initialize(scene, joltContext))
     {
@@ -70,8 +86,10 @@ int main(int argc, char* argv[])
     std::cout << "  Zoom: Mouse Scroll Wheel\n";
     std::cout << "===================================================================\n";
 
-    // 6. Fixed 200 Hz Physics Step Loop
-    FRCBananaSim::Core::Engine engine(200.0, 0.0);
+    // 6. Fixed outer step loop (robot plant substeps at the constant
+    // 1 kHz rate inside PlaygroundScene; see RobotSession.h).
+    FRCBananaSim::Core::Engine engine(
+        FRCBananaSim::Session::kOuterStepHz, 0.0);
 
     engine.SetFixedUpdateCallback([&](double dt)
         {

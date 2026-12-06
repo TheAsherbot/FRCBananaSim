@@ -132,9 +132,6 @@
     <ClCompile Include="Source\Robot\Drivetrain\Systems\SwerveDriveSystem.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Source\Robot\RobotSpawner.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="Source\Robot\Drivetrain\Model\SwerveParams.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -371,9 +368,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Robot\Drivetrain\Components\SwerveChassisComponent.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Source\Robot\RobotSpawner.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Robot\Drivetrain\Model\TerrainProvider.h">

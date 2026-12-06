@@ -44,7 +44,7 @@ namespace FRCBananaSim::Tests
         SensorConfig imu; imu.name="Pigeon"; imu.type="imu_pigeon2"; imu.bus="canivore"; imu.canId=24;
         sc.sensors.push_back(imu);
         SensorConfig pivot; pivot.name="PivotEncoder"; pivot.type="rev_through_bore";
-        pivot.bus="i2c_onboard"; pivot.i2cAddress=1; pivot.secondaryDioChannel=3;
+        pivot.bus="rio"; pivot.dioChannel=0;
         pivot.customStringParams["encoderMode"]="duty_cycle";
         sc.sensors.push_back(pivot);
         auto built = DeviceSlotMap::Build(sc);
@@ -52,14 +52,13 @@ namespace FRCBananaSim::Tests
         if (built.ok())
         {
             const auto& map = *built.map;
-            TEST_EXPECT_EQ(ctx, map.Mechanism(0)->motorSlots[0], 8u);
-            TEST_EXPECT_EQ(ctx, map.Mechanism(1)->motorSlots[0], 9u); // Hood consumes slot
-            TEST_EXPECT_EQ(ctx, map.Mechanism(2)->motorSlots[0], 10u);
-            TEST_EXPECT_EQ(ctx, map.Mechanism(3)->motorSlots[0], 11u);
+            TEST_EXPECT_EQ(ctx, map.Mechanism(0)->motorSlots[0], DeviceSlotMap::MechanismBaseSlot());
+            TEST_EXPECT_EQ(ctx, map.Mechanism(1)->motorSlots[0], DeviceSlotMap::MechanismBaseSlot() + 1); // Hood consumes slot
+            TEST_EXPECT_EQ(ctx, map.Mechanism(2)->motorSlots[0], DeviceSlotMap::MechanismBaseSlot() + 2);
+            TEST_EXPECT_EQ(ctx, map.Mechanism(3)->motorSlots[0], DeviceSlotMap::MechanismBaseSlot() + 3);
             TEST_EXPECT_TRUE(ctx, map.Sensor(0)->route == SensorRoute::PrimaryImu);
             TEST_EXPECT_TRUE(ctx, map.Sensor(1)->route == SensorRoute::DutyCycleEncoder);
-            TEST_EXPECT_EQ(ctx, map.Sensor(1)->slotOrChannel, 0u); // dio absent -> 0, no mirror
-            TEST_EXPECT_FALSE(ctx, built.warnings.empty()); // contradictory i2c metadata warned
+            TEST_EXPECT_EQ(ctx, map.Sensor(1)->slotOrChannel, 0u);
         }
         // Differential = exactly 2 slots, next mechanism not shifted
         RobotSidecar diff;
@@ -70,7 +69,7 @@ namespace FRCBananaSim::Tests
         if (diffBuilt.ok())
         {
             TEST_EXPECT_EQ(ctx, diffBuilt.map->Mechanism(0)->motorSlots.size(), static_cast<size_t>(2));
-            TEST_EXPECT_EQ(ctx, diffBuilt.map->Mechanism(1)->motorSlots[0], 10u);
+            TEST_EXPECT_EQ(ctx, diffBuilt.map->Mechanism(1)->motorSlots[0], DeviceSlotMap::MechanismBaseSlot() + 2);
         }
         // Standalone CANcoder identity slot after modules; duplicate CAN error
         RobotSidecar dup = sc;
@@ -87,6 +86,19 @@ namespace FRCBananaSim::Tests
         auto dutyBuilt = DeviceSlotMap::Build(duty);
         TEST_EXPECT_TRUE(ctx, dutyBuilt.ok());
         if (dutyBuilt.ok()) TEST_EXPECT_EQ(ctx, dutyBuilt.map->Sensor(0)->slotOrChannel, 3u);
+
+        // No REV shim: Comp2-shaped contradictory metadata (duty_cycle plus
+        // I2C bus/address and quadrature secondary channel) fails clearly.
+        RobotSidecar comp2Rev; SensorConfig bad = pivot;
+        bad.bus = "i2c_onboard"; bad.i2cAddress = 1; bad.secondaryDioChannel = 3;
+        comp2Rev.sensors.push_back(bad);
+        auto badBuilt = DeviceSlotMap::Build(comp2Rev);
+        TEST_EXPECT_FALSE(ctx, badBuilt.ok());
+        TEST_EXPECT_TRUE(ctx, badBuilt.errors.size() >= 2);
+        // Missing encoderMode is not inferred from other fields.
+        RobotSidecar noMode; SensorConfig nm = pivot; nm.customStringParams.clear();
+        noMode.sensors.push_back(nm);
+        TEST_EXPECT_FALSE(ctx, DeviceSlotMap::Build(noMode).ok());
 
         // Clamp helper: preserves damping, caps net torque, 0/inf semantics
         auto motor = Actuation::DCMotorModel::KrakenX60(5.27, 0.92);

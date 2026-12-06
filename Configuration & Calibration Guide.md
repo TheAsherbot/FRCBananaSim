@@ -678,6 +678,10 @@ The shared-memory HALSim extension is the precision path for real robot code; th
 
 **Success signals:** HAL Extensions load lines with no load failure, Driver Station comms, BananaSim shared-memory heartbeat/connected, and swerve modules holding heading.
 
+**Selecting the robot:** no robot identity is hardcoded in the test station or Playground. Pass `--robot <name|dir>` (name under `Resources/Robots/`, a robot directory, or a `manifest.json` path) or `--manifest/--sidecar/--materials <path>`; otherwise `BANANASIM_ROBOT`, then `robot=` in `banana_sim.cfg` (working directory or `Resources/`), then single-complete-robot discovery under `Resources/Robots/`. With several complete robots and no selection, the test station exits listing the choices and the Playground robot scene reports the same error. `--help` prints the full usage.
+
+**Plant rate and transports:** the outer loop is 200 Hz and the robot plant always substeps at a constant 1 kHz in both executables, whether robot code is on shared memory, the WebSocket fallback, Playground manual controls, or disconnected. Shared memory owns the session when connected: the WebSocket fallback is then neither polled nor sent outputs, and e-stop gates enable on both transports. Gyro/accel have one producer (the primary IMU model, fed plant orientation/angular velocity/linear acceleration); the swerve plant does not write gyro fields.
+
 **Common failures:**
 * **Error 126** — wrong DLL path, or a debug/release DLL mismatch (`halsim_guid.dll` vs `halsim_gui.dll`, etc.).
 * **Failed to load extension** — the extension was built against the wrong HAL: check `wpiHal.dll` (release) vs `wpiHald.dll` (debug).

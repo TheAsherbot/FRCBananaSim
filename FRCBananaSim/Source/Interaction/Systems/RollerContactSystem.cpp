@@ -21,7 +21,6 @@
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
-#include <unordered_set>
 #include <vector>
 
 namespace FRCBananaSim::Interaction::Systems
@@ -350,9 +349,10 @@ namespace FRCBananaSim::Interaction::Systems
             }
         }
 
-        // 1. Collect all active rollers (Declarative + Standalone Flywheel fallback)
+        // 1. Collect explicit RollerComponents only. A flywheel/intake
+        // mechanism without an explicit roller has no roller contact;
+        // there is no standalone-flywheel second path.
         std::vector<ActiveRoller> activeRollers;
-        std::unordered_set<Core::ECS::Core::Entity> processedFlywheelEntities;
 
         for (auto rEntity : scene.Query<RollerComponent>())
         {
@@ -363,7 +363,6 @@ namespace FRCBananaSim::Interaction::Systems
             if (roller->driverEntity != Core::ECS::Core::invalidEntity && scene.IsEntityValid(roller->driverEntity))
             {
                 fw = scene.GetComponent<FlywheelComponent>(roller->driverEntity);
-                if (fw) processedFlywheelEntities.insert(roller->driverEntity);
             }
             else if (!roller->driverMechanism.empty())
             {
@@ -371,7 +370,6 @@ namespace FRCBananaSim::Interaction::Systems
                 if (mIt != robot.mechanismEntities.end() && scene.IsEntityValid(mIt->second))
                 {
                     fw = scene.GetComponent<FlywheelComponent>(mIt->second);
-                    if (fw) processedFlywheelEntities.insert(mIt->second);
                 }
             }
 
@@ -394,64 +392,20 @@ namespace FRCBananaSim::Interaction::Systems
 
             ActiveRoller ar;
             ar.name = roller->name;
-            ar.spec.radiusM = roller->radiusM > 0.001 ? roller->radiusM : 0.0508;
-            ar.spec.lengthM = roller->lengthM > 0.001 ? roller->lengthM : 0.460;
+            ar.spec.radiusM = roller->radiusM;
+            ar.spec.lengthM = roller->lengthM;
             ar.spec.complianceK = roller->complianceK;
             ar.spec.restitutionE = roller->restitutionE;
             ar.spec.frictionMu = roller->frictionMu;
             ar.spec.isRigidWheel = roller->rigid;
 
             ar.kin.center = rollerPose.position;
-            glm::vec3 localAxis = glm::length(roller->axisLocal) > 1e-4f ? glm::normalize(roller->axisLocal) : glm::vec3(1.0f, 0.0f, 0.0f);
+            if (glm::length(roller->axisLocal) < 1e-4f || roller->radiusM <= 0.0 || roller->lengthM <= 0.0)
+                continue; // invalid explicit roller; assembler validation reports it
+            glm::vec3 localAxis = glm::normalize(roller->axisLocal);
             ar.kin.axis = glm::normalize(linkBasePose.rotation * localAxis);
             double baseAngularVelocity = fw ? fw->angularVelocityRadPerSec : roller->angularVelocityRadPerSec;
             ar.kin.angularVelocityRadS = baseAngularVelocity * roller->speedRatio * (roller->inverted ? -1.0 : 1.0);
-            ar.kin.linearVelocity = Robot::LinkFrame::GetPointVelocity(scene, parentLink, ar.kin.center, joltCtx);
-            ar.parentBodyID = parentBodyID;
-            ar.fw = fw;
-
-            activeRollers.push_back(std::move(ar));
-        }
-
-        for (const auto& [mechName, mechEntity] : robot.mechanismEntities)
-        {
-            if (processedFlywheelEntities.find(mechEntity) != processedFlywheelEntities.end())
-            {
-                continue;
-            }
-            auto* fw = scene.GetComponent<FlywheelComponent>(mechEntity);
-            if (!fw) continue;
-
-            Core::ECS::Core::Entity parentLink = fw->parentEntity != Core::ECS::Core::invalidEntity
-                ? fw->parentEntity
-                : (robot.chassisEntity != Core::ECS::Core::invalidEntity ? robot.chassisEntity : robot.rootLinkEntity);
-
-            JPH::BodyID parentBodyID;
-            if (parentLink != Core::ECS::Core::invalidEntity)
-            {
-                auto* parentRb = scene.GetComponent<RigidBodyComponent>(parentLink);
-                if (parentRb && !parentRb->bodyID.IsInvalid() && bi->IsAdded(parentRb->bodyID))
-                {
-                    parentBodyID = parentRb->bodyID;
-                }
-            }
-
-            auto parentBasePose = Robot::LinkFrame::GetWorld(scene, parentLink, joltCtx);
-            auto rollerPose = Robot::LinkFrame::GetWorld(scene, parentLink, fw->visualLocalOffset, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltCtx);
-
-            ActiveRoller ar;
-            ar.name = mechName;
-            ar.spec.radiusM = fw->rollerRadiusM > 0.001 ? fw->rollerRadiusM : 0.0508;
-            ar.spec.lengthM = fw->rollerLengthM > 0.001 ? fw->rollerLengthM : 0.300;
-            ar.spec.complianceK = fw->rollerComplianceK;
-            ar.spec.restitutionE = fw->rollerRestitutionE;
-            ar.spec.frictionMu = fw->rollerFrictionMu;
-            ar.spec.isRigidWheel = fw->isRigidWheel;
-
-            ar.kin.center = rollerPose.position;
-            glm::vec3 localAxis = glm::length(fw->spinAxis) > 1e-4f ? glm::normalize(fw->spinAxis) : glm::vec3(1.0f, 0.0f, 0.0f);
-            ar.kin.axis = glm::normalize(parentBasePose.rotation * localAxis);
-            ar.kin.angularVelocityRadS = fw->angularVelocityRadPerSec;
             ar.kin.linearVelocity = Robot::LinkFrame::GetPointVelocity(scene, parentLink, ar.kin.center, joltCtx);
             ar.parentBodyID = parentBodyID;
             ar.fw = fw;
@@ -492,7 +446,7 @@ namespace FRCBananaSim::Interaction::Systems
         JPH::Vec3 joltGrav = joltCtx->GetPhysicsSystem().GetGravity();
         glm::vec3 worldGravity(joltGrav.GetX(), joltGrav.GetY(), joltGrav.GetZ());
 
-        // Track (ballIdx, rollerIdx) handled analytically so standard fallback does not double-apply forces
+        // Track (ballIdx, rollerIdx) handled analytically so the standard contact pass does not double-apply forces
         std::vector<std::vector<bool>> rollerHandledForPiece(pieceEntities.size(), std::vector<bool>(activeRollers.size(), false));
 
             // 3. Evaluate Continuous 3D Compliant Merged Arc-Ramp & Paired Roller Channels per Spherical GamePiece
@@ -522,10 +476,10 @@ namespace FRCBananaSim::Interaction::Systems
             glm::dvec3 ballAngVel0(static_cast<double>(ja.GetX()), static_cast<double>(ja.GetY()), static_cast<double>(ja.GetZ()));
 
             BallSpec ballSpec;
-            ballSpec.radiusM = piece->spec.outerRadiusM > 0.001 ? piece->spec.outerRadiusM : 0.0762;
-            ballSpec.massKg = piece->spec.massKg > 0.001 ? piece->spec.massKg : 0.250;
+            ballSpec.radiusM = piece->spec.outerRadiusM;
+            ballSpec.massKg = piece->spec.massKg;
             ballSpec.momentOfInertiaKgm2 = 0.4 * ballSpec.massKg * ballSpec.radiusM * ballSpec.radiusM;
-            ballSpec.complianceK = piece->spec.complianceK > 1.0 ? piece->spec.complianceK : 35000.0;
+            ballSpec.complianceK = piece->spec.complianceK;
             ballSpec.restitutionE = piece->spec.restitutionE;
             ballSpec.surfaceFriction = piece->spec.surfaceFriction;
 
@@ -858,7 +812,7 @@ namespace FRCBananaSim::Interaction::Systems
 
             if (!touchedArcThisTick && maxDeltaM <= 1e-7)
             {
-                // Ball neither touched any smooth arc nor any paired roller during the step; leave Jolt + fallback untouched
+                // Ball neither touched any smooth arc nor any paired roller during the step; leave Jolt untouched
                 std::fill(rollerHandledForPiece[pIdx].begin(), rollerHandledForPiece[pIdx].end(), false);
                 continue;
             }
@@ -947,11 +901,11 @@ namespace FRCBananaSim::Interaction::Systems
                 if (isDisk)
                 {
                     Model::DiskSpec diskSpec;
-                    diskSpec.outerRadiusM = piece->spec.outerRadiusM > 0.001 ? piece->spec.outerRadiusM : 0.1778;
-                    diskSpec.innerRadiusM = piece->spec.innerRadiusM > 0.001 ? piece->spec.innerRadiusM : 0.1270;
-                    diskSpec.thicknessM = piece->spec.thicknessM > 0.001 ? piece->spec.thicknessM : 0.0508;
-                    diskSpec.massKg = piece->spec.massKg > 0.001 ? piece->spec.massKg : 0.235;
-                    diskSpec.complianceK = piece->spec.complianceK > 1.0 ? piece->spec.complianceK : 35000.0;
+                    diskSpec.outerRadiusM = piece->spec.outerRadiusM;
+                    diskSpec.innerRadiusM = piece->spec.innerRadiusM;
+                    diskSpec.thicknessM = piece->spec.thicknessM;
+                    diskSpec.massKg = piece->spec.massKg;
+                    diskSpec.complianceK = piece->spec.complianceK;
                     diskSpec.restitutionE = piece->spec.restitutionE;
                     diskSpec.surfaceFriction = piece->spec.surfaceFriction;
 
@@ -967,9 +921,9 @@ namespace FRCBananaSim::Interaction::Systems
                 else
                 {
                     BallSpec ballSpec;
-                    ballSpec.radiusM = piece->spec.outerRadiusM > 0.001 ? piece->spec.outerRadiusM : 0.080;
-                    ballSpec.massKg = piece->spec.massKg > 0.001 ? piece->spec.massKg : 0.235;
-                    ballSpec.complianceK = piece->spec.complianceK > 1.0 ? piece->spec.complianceK : 35000.0;
+                    ballSpec.radiusM = piece->spec.outerRadiusM;
+                    ballSpec.massKg = piece->spec.massKg;
+                    ballSpec.complianceK = piece->spec.complianceK;
                     ballSpec.restitutionE = piece->spec.restitutionE;
                     ballSpec.surfaceFriction = piece->spec.surfaceFriction;
 

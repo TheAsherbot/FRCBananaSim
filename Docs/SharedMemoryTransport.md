@@ -1,15 +1,58 @@
 # Shared-memory transport
 
 BananaSim publishes a named shared-memory block
-(`Local\BananaSimSharedStateV1`). The `halsim_bananasim` HALSim extension
-DLL runs inside the robot-code process (Java or C++), copies Phoenix/REV
-motor commands into that block, and writes encoder/CANcoder/gyro feedback
-back into SimDevices at 1 kHz. No WebSocket or JSON is involved.
+(`Local\BananaSimSharedStateV2`, protocol version 2). The
+`halsim_bananasim` HALSim extension DLL runs inside the robot-code
+process (Java or C++), copies Phoenix/REV motor commands, brake mode,
+PWM channel values, and DriverStation flags into that block, and
+writes encoder/CANcoder/gyro/limit-switch feedback back into
+SimDevices at 1 kHz. No WebSocket or JSON is involved.
 
 This is the precision path: the steer loop stays in robot code and
-BananaSim is the plant only. The HALSim WebSocket server (`:3300/wpilibws`)
-remains as a fallback when the extension is not loaded; do not enable the
-Sim Websockets Client at the same time as the BananaSim extension.
+BananaSim is the plant only. The HALSim WebSocket server
+(`:3300/wpilibws`) remains as a fallback when the extension is not
+loaded; do not enable the Sim Websockets Client at the same time as
+the BananaSim extension.
+
+Transport ownership is enforced in the dispatcher, not just by
+convention: exactly one transport routes commands, publishes
+feedback, and resets session state at a time. Shared memory preempts
+WebSocket whenever the extension client is live; while it owns the
+dispatcher, WebSocket frames route nowhere and the WebSocket server
+publishes nothing. Ownership is released when the extension heartbeat
+goes stale (250 ms) or the bridge stops, after which the WebSocket
+fallback may claim it. Every ownership change clears retained
+per-device commands so nothing stale leaks into the plant.
+
+## Protocol v2 notes
+
+- SparkFlex is a distinct device kind from SparkMax end to end
+  (sidecar vendor `REV_SparkFlex`, `SPARK Flex [<id>]` SimDevice,
+  shared-memory kind). The navX bracket id (`navX-Sensor[<id>]`) is
+  honored as-is instead of being forced to 0.
+- Every entry carries a bus identity string. HALSim SimDevice names
+  do not encode a CAN bus, so the extension writes an empty bus
+  ("unknown") for commands and BananaSim then requires a unique
+  (kind, id) binding: the same CAN id on two buses fails closed
+  (counted in dispatcher diagnostics) instead of guessing. Feedback
+  entries carry the binding's bus, and the extension drops duplicate
+  kind+id feedback the same way. Two SimDevices claiming the same
+  kind+id in the robot process are likewise ambiguous and dropped.
+- PWM channels travel as position/speed/pulse-width with presence
+  flags. Servo-vs-motor is mechanism configuration and is never
+  inferred from wire values.
+- Brake mode (`brakeMode` / `Brake Mode`) is forwarded from robot
+  code, and forward/reverse limit-switch states are fed back
+  (`forwardLimit`/`reverseLimit`, `Forward Limit Switch`/
+  `Reverse Limit Switch`).
+- Overflow past 128 entries is dropped and counted
+  (`droppedCount` in each frame, `clientDroppedCommands` /
+  `clientAmbiguousDevices` in the shared state, dispatcher
+  diagnostics on the BananaSim side); a frame claiming more than 128
+  entries is rejected whole. Nothing overwrites another device.
+- There is no v1 compatibility path: rebuild BananaSim and recopy
+  the extension DLL together. A stale v1 DLL fails visibly by
+  heartbeat absence (different mapping name) instead of misrouting.
 
 ## Build
 
@@ -65,7 +108,10 @@ MotorType key exists.
   and holding it — stop the sim first, then rebuild and recopy.
 - **No Sim GUI / no Driver Station**: `HALSIM_EXTENSIONS` listed only the
   BananaSim DLL; add the Sim GUI and DriverStation socket DLLs back.
+- **No shared-memory heartbeat after updating BananaSim**: the copied
+  extension DLL is still protocol v1; rebuild and recopy it (see
+  Protocol v2 notes).
 
 Protocol: `FRCBananaSim/Source/Bridge/SharedMemoryProtocol.h`
 (magic/version checked, sequence-locked command/feedback frames,
-client/server heartbeats).
+client/server heartbeats, drop/ambiguity counters).

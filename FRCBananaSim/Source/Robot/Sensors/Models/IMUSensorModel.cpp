@@ -64,13 +64,17 @@ namespace FRCBananaSim::Robot::Sensors::Models
         measuredAngularVelocity = mountRotInv * noisyBodyOmega;
 
         // 3. Yaw anchored to true chassis orientation, unwrapped for
-        // continuity. Open-loop integration of the Jolt body's angular
-        // velocity diverges permanently from plant heading whenever the
-        // kinematic chassis body and the swerve plant disagree (settle
-        // spin, contact torque, velocity handoff), which field-centric
-        // control then chases. The orientation passed in is ground truth;
-        // gyro rate/noise above still model the transducer output.
-        orientationQuat = glm::normalize(chassisOrientationNWU);
+        // continuity. Open-loop integration of angular velocity diverges
+        // permanently from plant heading whenever the kinematic chassis
+        // body and the swerve plant disagree (settle spin, contact torque,
+        // velocity handoff), which field-centric control then chases. The
+        // orientation passed in is ground truth (SensorSystem feeds the
+        // swerve plant orientation when a drivetrain is present); gyro
+        // rate/noise above still model the transducer output.
+        // Sensor-frame orientation: yaw/pitch/roll, rates, and accel all
+        // describe the same mounted sensor, so the mount rotation applies
+        // here exactly as it does to rates/accel above/below.
+        orientationQuat = glm::normalize(chassisOrientationNWU * config.mountRotationQuat);
         {
             glm::dmat3 oMat = glm::mat3_cast(orientationQuat);
             const double orientationYawRad = std::atan2(oMat[0][1], oMat[0][0]);
@@ -130,7 +134,8 @@ namespace FRCBananaSim::Robot::Sensors::Models
 
     void IMUSensorModel::Reset(const glm::dquat& initialOrientation)
     {
-        orientationQuat = glm::normalize(initialOrientation);
+        // initialOrientation is the chassis orientation; store sensor frame.
+        orientationQuat = glm::normalize(initialOrientation * config.mountRotationQuat);
         glm::dmat3 rMat = glm::mat3_cast(orientationQuat);
         continuousYawRad = std::atan2(rMat[0][1], rMat[0][0]);
         pitchRad = std::asin(std::clamp(-rMat[0][2], -1.0, 1.0));

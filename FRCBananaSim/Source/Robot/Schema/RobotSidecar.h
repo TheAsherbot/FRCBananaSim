@@ -192,8 +192,8 @@ namespace FRCBananaSim::Robot::Schema
         double gearRatio = 1.0;
         double efficiency = 1.0;
         double drumRadiusM = 0.0;            ///< Pitch radius for linear spool/sprocket (elevators)
-        double rollerRadiusM = 0.0508;       ///< Roller radius for flywheels and active intake rollers
-        double rollerLengthM = 0.3000;       ///< Roller cylinder axial length (m) for flywheels and active intake rollers
+        double rollerRadiusM = 0.0;          ///< Visual/surface-speed radius only; roller contact requires an explicit sidecar.rollers entry
+        double rollerLengthM = 0.0;          ///< Visual length only; roller contact requires an explicit sidecar.rollers entry
         double flywheelInertiaKgm2 = 0.0;    ///< Flywheel rotor mass moment of inertia (flywheels)
         glm::dvec3 spinAxis = { 0.0, 1.0, 0.0 }; ///< Local spin axis (flywheels)
         std::string visualLink;              ///< Visual mesh entity name to rotate with flywheel

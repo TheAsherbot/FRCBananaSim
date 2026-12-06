@@ -54,6 +54,8 @@ namespace
         if (preset == "NEO550")      return DCMotorModel::NEO550(gearRatio, efficiency);
         if (preset == "NEOVortex")   return DCMotorModel::NEOVortex(gearRatio, efficiency);
         if (preset == "Minion")      return DCMotorModel::Minion(gearRatio, efficiency);
+        if (preset != "KrakenX60")
+            SIM_LOG_WARN("Unknown motor preset '" + preset + "'; using KrakenX60. Fix the sidecar preset.");
         return DCMotorModel::KrakenX60(gearRatio, efficiency);
     }
 
@@ -167,6 +169,46 @@ namespace FRCBananaSim::Robot
             for (const auto& e : builtMap.errors) result.errorMessage += "\n - " + e;
             return result;
         }
+        // Explicit rollers are the only roller path. Validate them up
+        // front; a flywheel/intake mechanism with no explicit roller gets
+        // a clear warning and no synthesized roller.
+        {
+            std::unordered_set<std::string> mechsWithRollers;
+            for (const auto& r : sidecar.rollers)
+            {
+                std::string problem;
+                if (r.name.empty()) problem = "roller with empty name";
+                else if (!sidecar.FindMechanism(r.mechanism))
+                    problem = "roller '" + r.name + "' drives unknown mechanism '" + r.mechanism + "'";
+                else if (r.radiusM <= 0.001 || r.lengthM <= 0.001)
+                    problem = "roller '" + r.name + "' needs explicit radius_m/length_m > 0";
+                else if (glm::length(r.axisLocal) < 1e-6)
+                    problem = "roller '" + r.name + "' needs a non-zero axisLocal";
+                else if (r.surface.empty())
+                    problem = "roller '" + r.name + "' needs an explicit surface";
+                else if (!r.rigid && r.complianceK <= 0.0)
+                    problem = "roller '" + r.name + "' needs complianceK > 0 (or rigid=true)";
+                else if (r.speedRatio <= 0.0)
+                    problem = "roller '" + r.name + "' needs speedRatio > 0";
+                if (!problem.empty())
+                {
+                    result.isSuccess = false;
+                    result.errorMessage = "Explicit roller validation failed: " + problem;
+                    return result;
+                }
+                mechsWithRollers.insert(r.mechanism);
+            }
+            for (const auto& mech : sidecar.mechanisms)
+            {
+                if ((mech.role == "flywheel" || mech.role == "intake") &&
+                    mechsWithRollers.find(mech.name) == mechsWithRollers.end())
+                {
+                    SIM_LOG_WARN("Mechanism '" + mech.name + "' (" + mech.role +
+                        ") has no explicit roller in sidecar.rollers; no roller "
+                        "contact will be simulated for it. Add an explicit roller.");
+                }
+            }
+        }
         result.deviceSlotMap = *builtMap.map;
         const std::vector<Core::ECS::Core::Entity> preExistingEntities = scene.GetEntities();
 
@@ -278,11 +320,12 @@ namespace FRCBananaSim::Robot
             }
         }
 
-        // Fallback for unlinked meshes
         for (const auto& link : manifest.links)
         {
             if (linkPoses.find(link.name) == linkPoses.end())
             {
+                SIM_LOG_WARN("Link '" + link.name +
+                    "' is not reachable from the root joint tree; placing it at the spawn pose.");
                 linkPoses[link.name] = { worldSpawnPosition, worldSpawnOrientation };
             }
         }
@@ -941,7 +984,7 @@ namespace FRCBananaSim::Robot
                 Mechanisms::Components::ElevatorComponent elev;
                 elev.name = mech.name;
                 elev.gearRatio = mech.gearRatio;
-                elev.drumRadiusM = (mech.drumRadiusM > 1e-6) ? mech.drumRadiusM : 0.01905;
+                elev.drumRadiusM = mech.drumRadiusM;
                 elev.motorCount = static_cast<uint32_t>(mech.controllers.empty() ? 1 : mech.controllers.size());
                 elev.coulombFrictionN = mech.coulombFriction;
                 elev.viscousDampingNspm = mech.viscousDamping;
@@ -1090,11 +1133,11 @@ namespace FRCBananaSim::Robot
                 fw.name = mech.name;
                 fw.gearRatio = mech.gearRatio;
                 fw.motorCount = static_cast<uint32_t>(mech.controllers.empty() ? 1 : mech.controllers.size());
-                fw.flywheelInertiaKgm2 = (mech.flywheelInertiaKgm2 > 1e-9) ? mech.flywheelInertiaKgm2 : 0.0035;
-                fw.rollerRadiusM = (mech.rollerRadiusM > 1e-4) ? mech.rollerRadiusM : 0.0508;
+                fw.flywheelInertiaKgm2 = mech.flywheelInertiaKgm2;
+                fw.rollerRadiusM = mech.rollerRadiusM; // visual/surface-speed only; contact uses explicit rollers
                 fw.efficiency = mech.efficiency;
-                fw.coulombFrictionNm = (mech.coulombFriction > 1e-6) ? mech.coulombFriction : 0.02;
-                fw.viscousDampingNms = (mech.viscousDamping > 1e-9) ? mech.viscousDamping : 0.0001;
+                fw.coulombFrictionNm = mech.coulombFriction;
+                fw.viscousDampingNms = mech.viscousDamping;
                 fw.statorCurrentLimitA = mech.statorCurrentLimitA;
                 fw.motorSlots = { mechSlot };
                 //fw.motorModel = CreateMotorFromPreset(mech.motorPreset, fw.gearRatio, fw.efficiency).WithMotorCount(fw.motorCount);
@@ -1151,8 +1194,7 @@ namespace FRCBananaSim::Robot
                 {
                     userOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.mountOffsetM));
                 }
-                fw.rollerRadiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
-                fw.rollerLengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : 0.0508;
+                fw.rollerLengthM = mech.rollerLengthM;
                 fw.visualLocalOffset = jointOrigin + userOffset;
 
                 scene.AddComponent(mechEntity, fw);
@@ -1278,6 +1320,11 @@ namespace FRCBananaSim::Robot
                 }
 
                 scene.AddComponent(mechEntity, diff);
+            }
+            else
+            {
+                SIM_LOG_WARN("Mechanism '" + mech.name + "' has unknown role '" + mech.role +
+                    "'; no mechanism component was created for it.");
             }
         }
 
@@ -1508,16 +1555,26 @@ namespace FRCBananaSim::Robot
                 }
                 scene.AddComponent(se, aic);
             }
+            else
+            {
+                SIM_LOG_WARN("Sensor '" + s.name + "' has unknown/unmodeled type '" + s.type +
+                    "'; no sensor component was created for it.");
+            }
         }
 
         // 10. Configure Swerve Drivetrain Subsystem & Attach SwerveChassisComponent
-        if (sidecar.swerve.modules.size() == 4 && result.chassisEntity != Core::ECS::Core::invalidEntity)
+        if (sidecar.swerve.modules.size() == Control::SWERVE_MODULE_COUNT && result.chassisEntity != Core::ECS::Core::invalidEntity)
         {
             result.swerveSystem = std::make_shared<Drivetrain::Systems::SwerveDriveSystem>(scene, joltContext);
 
             Drivetrain::Components::SwerveChassisComponent chassisComp;
             chassisComp.batteryEntity = result.batteryEntity;
-            chassisComp.chassisMass = manifest.massSummary.totalMassKg > 0.0 ? manifest.massSummary.totalMassKg : 54.0;
+            chassisComp.chassisMass = manifest.massSummary.totalMassKg;
+            if (chassisComp.chassisMass <= 0.0)
+            {
+                SIM_LOG_WARN("Manifest totalMass_kg is missing/non-positive; using 54.0 kg for the swerve chassis.");
+                chassisComp.chassisMass = 54.0;
+            }
 
             Drivetrain::Model::SwerveDrivetrainConfig swerveCfg = Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference();
             swerveCfg.chassis.mass = chassisComp.chassisMass;
@@ -1540,26 +1597,26 @@ namespace FRCBananaSim::Robot
                 swerveCfg.drive.servo = Actuation::ServoModel::FromPreset(sidecar.swerve.driveServoPreset, Actuation::ServoMode::Continuous);
             }
 
-            if (sidecar.swerve.driveGearRatio > 0.1)
-            {
-                swerveCfg.drive.motor = CreateMotorFromPreset(
-                    sidecar.swerve.driveMotorPreset,
-                    sidecar.swerve.driveGearRatio,
-                    sidecar.swerve.driveEfficiency > 0.0 ? sidecar.swerve.driveEfficiency : 0.96);
-            }
-            if (sidecar.swerve.steerGearRatio > 0.1)
-            {
-                swerveCfg.steer.motor = CreateMotorFromPreset(
-                    sidecar.swerve.steerMotorPreset,
-                    sidecar.swerve.steerGearRatio,
-                    sidecar.swerve.steerEfficiency > 0.0 ? sidecar.swerve.steerEfficiency : 0.92);
-            }
+            // Sidecar swerve values are authoritative; the MK5n reference
+            // only supplies tire/contact physics constants the sidecar has
+            // no fields for. Missing robot values warn instead of silently
+            // inheriting reference gearing/efficiency/wheel size.
+            if (sidecar.swerve.driveGearRatio > 0.1 && sidecar.swerve.driveEfficiency > 0.0)
+                swerveCfg.drive.motor = CreateMotorFromPreset(sidecar.swerve.driveMotorPreset,
+                    sidecar.swerve.driveGearRatio, sidecar.swerve.driveEfficiency);
+            else
+                SIM_LOG_WARN("Sidecar swerve driveGearRatio/driveEfficiency missing or invalid; using MK5n reference drive motor.");
+            if (sidecar.swerve.steerGearRatio > 0.1 && sidecar.swerve.steerEfficiency > 0.0)
+                swerveCfg.steer.motor = CreateMotorFromPreset(sidecar.swerve.steerMotorPreset,
+                    sidecar.swerve.steerGearRatio, sidecar.swerve.steerEfficiency);
+            else
+                SIM_LOG_WARN("Sidecar swerve steerGearRatio/steerEfficiency missing or invalid; using MK5n reference steer motor.");
             if (sidecar.swerve.wheelRadiusM > 0.001)
-            {
                 swerveCfg.tire.wheelRadius = sidecar.swerve.wheelRadiusM;
-            }
+            else
+                SIM_LOG_WARN("Sidecar swerve wheelRadius_m missing or invalid; using MK5n reference wheel radius.");
 
-            for (uint32_t i = 0; i < 4 && i < sidecar.swerve.modules.size(); ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT && i < sidecar.swerve.modules.size(); ++i)
             {
                 const auto& mod = sidecar.swerve.modules[i];
                 swerveCfg.modules[i].name = mod.name;
@@ -1584,14 +1641,9 @@ namespace FRCBananaSim::Robot
             scene.AddComponent(result.chassisEntity, chassisComp);
         }
 
-        // 11. Configure Declarative Rollers (Schema v1.1)
-        std::unordered_set<std::string> mechsWithExplicitRollers;
+        // 11. Explicit rollers only (validated above; no mechanism-field fallback)
         for (const auto& rConfig : sidecar.rollers)
         {
-            if (!rConfig.mechanism.empty())
-            {
-                mechsWithExplicitRollers.insert(rConfig.mechanism);
-            }
 
             auto rollerEntity = scene.CreateEntity();
             Mechanisms::Components::RollerComponent roller;
@@ -1623,6 +1675,8 @@ namespace FRCBananaSim::Robot
             }
             else
             {
+                SIM_LOG_WARN("Explicit roller '" + rConfig.name + "' link '" + linkName +
+                    "' not found; attaching to the chassis link.");
                 roller.linkEntity = (result.chassisEntity != Core::ECS::Core::invalidEntity) ? result.chassisEntity : result.rootLinkEntity;
             }
 
@@ -1653,85 +1707,19 @@ namespace FRCBananaSim::Robot
                 roller.centerLocalM = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(rConfig.centerLocalM));
             }
 
-            roller.radiusM = rConfig.radiusM > 0.001 ? rConfig.radiusM : 0.0508;
-            roller.lengthM = rConfig.lengthM > 0.001 ? rConfig.lengthM : 0.3000;
-            roller.surfaceMaterial = rConfig.surface.empty() ? "silicone_green" : rConfig.surface;
+            roller.radiusM = rConfig.radiusM;
+            roller.lengthM = rConfig.lengthM;
+            roller.surfaceMaterial = rConfig.surface;
             roller.rigid = rConfig.rigid;
-            roller.complianceK = rConfig.rigid ? 0.0 : (rConfig.complianceK > 0.0 ? rConfig.complianceK : 25000.0);
+            roller.complianceK = rConfig.rigid ? 0.0 : rConfig.complianceK;
             roller.restitutionE = rConfig.rigid ? 0.30 : 0.20;
             roller.frictionMu = (roller.surfaceMaterial == "silicone_green") ? 0.85 : 0.80;
-            roller.speedRatio = rConfig.speedRatio > 0.0 ? rConfig.speedRatio : 1.0;
+            roller.speedRatio = rConfig.speedRatio;
             roller.inverted = rConfig.inverted;
 
             scene.AddComponent(rollerEntity, roller);
             result.rollerEntities[rConfig.name] = rollerEntity;
         }
-
-        // Mechanism-defined roller: flywheel/intake mechanisms without explicit rollers use their mechanism roller fields
-        for (const auto& mech : sidecar.mechanisms)
-        {
-            if (mechsWithExplicitRollers.find(mech.name) != mechsWithExplicitRollers.end())
-            {
-                continue;
-            }
-                if (mech.role == "flywheel" || mech.role == "intake")
-                {
-                    auto rollerEntity = scene.CreateEntity();
-                    Mechanisms::Components::RollerComponent roller;
-                    roller.name = mech.name;
-                    roller.linkName = mech.parentLink;
-                    auto lIt = result.linkEntities.find(mech.parentLink);
-                    roller.linkEntity = (lIt != result.linkEntities.end()) ? lIt->second : 
-                        (result.chassisEntity != Core::ECS::Core::invalidEntity ? result.chassisEntity : result.rootLinkEntity);
-
-                    roller.driverMechanism = mech.name;
-                    auto mIt = result.mechanismEntities.find(mech.name);
-                    roller.driverEntity = (mIt != result.mechanismEntities.end()) ? mIt->second : Core::ECS::Core::invalidEntity;
-
-                    glm::vec3 jointOrigin(0.0f);
-                    if (!mech.targetJoint.empty())
-                    {
-                        for (const auto& j : manifest.joints)
-                        {
-                            if (j.name == mech.targetJoint)
-                            {
-                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(
-                                    glm::vec3(sidecar.GetEffectiveJointOrigin(j.name, manifest)));
-                                break;
-                            }
-                        }
-                    }
-                    else if (!mech.visualLink.empty())
-                    {
-                        for (const auto& j : manifest.joints)
-                        {
-                            if (j.childLink == mech.visualLink)
-                            {
-                                jointOrigin = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(j.originM));
-                                break;
-                            }
-                        }
-                    }
-
-                    glm::vec3 userOffset(0.0f);
-                    if (glm::length(mech.mountOffsetM) > 1e-6)
-                    {
-                        userOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.mountOffsetM));
-                    }
-
-                    roller.axisLocal = glm::normalize(Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(mech.spinAxis)));
-                    roller.centerLocalM = jointOrigin + userOffset;
-                    roller.radiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
-                    roller.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : (mech.role == "flywheel" ? 0.0508 : 0.3000);
-                    roller.rigid = (mech.role == "flywheel");
-                    roller.complianceK = roller.rigid ? 0.0 : 35000.0;
-                    roller.restitutionE = roller.rigid ? 0.30 : 0.20;
-                    roller.frictionMu = 0.85;
-
-                    scene.AddComponent(rollerEntity, roller);
-                    result.rollerEntities[mech.name] = rollerEntity;
-                }
-            }
 
         for (auto entity : scene.GetEntities())
         {
@@ -1744,7 +1732,8 @@ namespace FRCBananaSim::Robot
 
         // 12. Configure SimDeviceDispatcher
         result.dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
-        result.dispatcher->ConfigureFromSlotMap(*result.deviceSlotMap);
+        if (!result.dispatcher->ConfigureFromSlotMap(*result.deviceSlotMap))
+            SIM_LOG_WARN("SimDeviceDispatcher configuration failed; see dispatcher diagnostics.");
 
         // 13. Instantiate Official 8-Stage Execution Pipeline Systems
         result.electricalSystem = std::make_shared<Actuation::Systems::ElectricalSystem>(scene, result.swerveSystem.get());
@@ -2107,7 +2096,7 @@ namespace FRCBananaSim::Robot
         if (robot.swerveSystem)
         {
             const auto& swerveOut = robot.swerveSystem->GetOutputs();
-            for (uint32_t i = 0; i < 8; ++i)
+            for (uint32_t i = 0; i < DeviceSlotMap::SwerveMotorSlotCount(); ++i)
             {
                 out.encoderPositions[i] = swerveOut.encoderPositions[i];
                 out.encoderVelocities[i] = swerveOut.encoderVelocities[i];
@@ -2115,16 +2104,14 @@ namespace FRCBananaSim::Robot
                 out.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
                 out.motorCurrents[i] = swerveOut.motorCurrents[i];
             }
-            const size_t moduleCount = robot.deviceSlotMap ? robot.deviceSlotMap->SwerveModuleCount() : 4;
+            const size_t moduleCount = robot.deviceSlotMap ? robot.deviceSlotMap->SwerveModuleCount() : 0;
             for (size_t i = 0; i < moduleCount && i < Control::MAX_CANCODER_SLOTS; ++i)
             {
                 out.cancoderPositionsRot[i] = swerveOut.cancoderPositionsRot[i];
                 out.cancoderVelocitiesRps[i] = swerveOut.cancoderVelocitiesRps[i];
             }
-            out.gyroYaw = swerveOut.gyroYaw;
-            out.gyroPitch = swerveOut.gyroPitch;
-            out.gyroRoll = swerveOut.gyroRoll;
-            out.gyroYawRate = swerveOut.gyroYawRate;
+            // Gyro fields are NOT copied from the swerve plant: the
+            // SensorSystem primary IMU is the single gyro producer.
         }
         if (robot.electricalSystem)
         {

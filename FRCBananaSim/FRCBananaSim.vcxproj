@@ -225,7 +225,6 @@
     <ClCompile Include="Source\Robot\Mechanisms\Systems\MechanismSystem.cpp" />
     <ClCompile Include="Source\Robot\RobotAssembler.cpp" />
     <ClCompile Include="Source\Robot\LinkFrame.cpp" />
-    <ClCompile Include="Source\Robot\RobotSpawner.cpp" />
     <ClCompile Include="Source\Robot\Schema\MaterialLibrary.cpp" />
     <ClCompile Include="Source\Robot\Schema\RobotManifest.cpp" />
     <ClCompile Include="Source\Robot\Schema\RobotSchemaLoader.cpp" />
@@ -321,7 +320,6 @@
     <ClInclude Include="Source\Robot\RobotAssembler.h" />
     <ClInclude Include="Source\Robot\LinkFrame.h" />
     <ClInclude Include="Source\Robot\Mechanisms\Components\RollerComponent.h" />
-    <ClInclude Include="Source\Robot\RobotSpawner.h" />
     <ClInclude Include="Source\Robot\Schema\MaterialLibrary.h" />
     <ClInclude Include="Source\Robot\Schema\RobotManifest.h" />
     <ClInclude Include="Source\Robot\Schema\RobotSchemaLoader.h" />

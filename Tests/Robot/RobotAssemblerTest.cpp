@@ -6,6 +6,7 @@
 #include "RobotAssemblerTest.h"
 #include "TestFramework.h"
 #include "Robot/RobotAssembler.h"
+#include "Robot/DeviceSlotMap.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Core/ECS/Core/Scene.h"
@@ -525,11 +526,11 @@ namespace FRCBananaSim::Tests
             if (robot.swerveSystem) robot.swerveSystem->SetInputs(robotInputs);
 
             // Command holding torque to intake 4-bar (stalled at -6V, typical idle state)
-            robotInputs.motorCommands[11].mode = Control::MotorControlMode::Voltage;
-            robotInputs.motorCommands[11].demand = -6.0;
+            robotInputs.motorCommands[Robot::DeviceSlotMap::MechanismBaseSlot() + 3].mode = Control::MotorControlMode::Voltage;
+            robotInputs.motorCommands[Robot::DeviceSlotMap::MechanismBaseSlot() + 3].demand = -6.0;
 
             // Ensure drivetrain is in Brake mode with 0V demand
-            for (int i = 0; i < 8; ++i)
+            for (uint32_t i = 0; i < Robot::DeviceSlotMap::SwerveMotorSlotCount(); ++i)
             {
                 robotInputs.motorCommands[i].mode = Control::MotorControlMode::Voltage;
                 robotInputs.motorCommands[i].demand = 0.0;
@@ -549,7 +550,7 @@ namespace FRCBananaSim::Tests
                 if (armMIt != robot.mechanismEntities.end())
                 {
                     auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(armMIt->second);
-                    if (arm) arm->commandedVoltage = robotInputs.motorCommands[11].demand;
+                    if (arm) arm->commandedVoltage = robotInputs.motorCommands[Robot::DeviceSlotMap::MechanismBaseSlot() + 3].demand;
                 }
 
                 jointSystem.RegisterOwnedEntities(scene.GetEntities());
@@ -561,7 +562,7 @@ namespace FRCBananaSim::Tests
                 if (robot.swerveSystem)
                 {
                     const auto& swerveOut = robot.swerveSystem->GetOutputs();
-                    for (uint32_t i = 0; i < 8; ++i)
+                    for (uint32_t i = 0; i < Robot::DeviceSlotMap::SwerveMotorSlotCount(); ++i)
                     {
                         robotOutputs.encoderPositions[i] = swerveOut.encoderPositions[i];
                         robotOutputs.encoderVelocities[i] = swerveOut.encoderVelocities[i];

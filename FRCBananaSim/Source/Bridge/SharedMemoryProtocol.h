@@ -1,31 +1,86 @@
 #pragma once
+// BananaSim shared-memory protocol, version 2.
+//
+// V2 changes from V1 (no V1 compatibility path; the extension DLL and
+// BananaSim are rebuilt and recopied together, and a stale V1 DLL now
+// fails visibly by heartbeat absence instead of silently misrouting):
+//  - SparkFlex and Pwm are distinct device kinds (V1 folded SparkFlex
+//    into SparkMax and had no PWM path at all).
+//  - Every entry carries a bus identity string. HALSim SimDevice names
+//    do not encode a CAN bus, so the extension writes an empty bus
+//    ("unknown") for commands and the dispatcher then requires a
+//    unique (kind, id) binding, failing closed on cross-bus duplicates
+//    instead of guessing. Feedback entries carry the binding's bus so
+//    the extension can detect ambiguous duplicates the same way.
+//  - PWM position/speed/pulse fields with presence flags, brake-mode
+//    flags actually produced by the extension, and producer drop
+//    counters: overflow past kMaxDevices is counted, never silent.
+//  - No reserved/unused fields remain.
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 namespace FRCBananaSim::Bridge::Shared {
 inline constexpr uint32_t kMagic = 0x42414e41; // BANA
-inline constexpr uint32_t kVersion = 1;
+inline constexpr uint32_t kVersion = 2;
 inline constexpr uint32_t kMaxDevices = 128;
-inline constexpr const char* kMappingName = "Local\\BananaSimSharedStateV1";
-enum class DeviceKind : uint32_t { Unknown=0, TalonFX=1, CANcoder=2, Pigeon2=3, SparkMax=4, NavX=5, DutyCycleEncoder=6 };
+inline constexpr size_t kBusNameBytes = 16; // including NUL; longer names truncate
+inline constexpr const char* kMappingName = "Local\\BananaSimSharedStateV2";
+enum class DeviceKind : uint32_t {
+    Unknown = 0, TalonFX = 1, CANcoder = 2, Pigeon2 = 3, SparkMax = 4,
+    NavX = 5, DutyCycleEncoder = 6, SparkFlex = 7, Pwm = 8
+};
+// CommandEntry.flags bits.
+inline constexpr uint32_t kCommandPresent = 1U << 0;
+inline constexpr uint32_t kCommandBrakeValid = 1U << 1;
+inline constexpr uint32_t kCommandBrake = 1U << 2;
+inline constexpr uint32_t kCommandPwmPositionValid = 1U << 3;
+inline constexpr uint32_t kCommandPwmSpeedValid = 1U << 4;
+inline constexpr uint32_t kCommandPwmPulseValid = 1U << 5;
+// FeedbackEntry.flags bits.
+inline constexpr uint32_t kFeedbackPresent = 1U << 0;
+inline constexpr uint32_t kFeedbackForwardLimit = 1U << 1;
+inline constexpr uint32_t kFeedbackReverseLimit = 1U << 2;
+inline constexpr uint32_t kFeedbackConnected = 1U << 3;
+// CommandFrame.dsFlags bits.
+inline constexpr uint32_t kDsEnabled = 1U << 0;
+inline constexpr uint32_t kDsAutonomous = 1U << 1;
+inline constexpr uint32_t kDsTest = 1U << 2;
+inline constexpr uint32_t kDsEStop = 1U << 3;
+inline constexpr uint32_t kDsAttached = 1U << 4;
+
+inline void WriteBus(char (&dst)[kBusNameBytes], std::string_view bus) {
+    std::memset(dst, 0, kBusNameBytes);
+    const size_t n = bus.size() < kBusNameBytes - 1 ? bus.size() : kBusNameBytes - 1;
+    std::memcpy(dst, bus.data(), n);
+}
+inline std::string_view ReadBus(const char (&src)[kBusNameBytes]) {
+    size_t n = 0;
+    while (n < kBusNameBytes && src[n] != '\0') ++n;
+    return std::string_view(src, n);
+}
+
 struct CommandEntry {
     DeviceKind kind = DeviceKind::Unknown;
-    uint32_t id = 0;
-    uint32_t flags = 0; // bit0 present, bit1 brake mode valid, bit2 brake
-    uint32_t reserved = 0;
-    double motorVoltage = 0.0;
-    double dutyCycle = 0.0;
+    uint32_t id = 0; // CAN id, or PWM channel for kind == Pwm
+    uint32_t flags = 0;
+    char bus[kBusNameBytes]{}; // empty = wire form carries no bus identity
+    double motorVoltage = 0.0; // TalonFX device-frame applied volts
+    double dutyCycle = 0.0;    // SparkMax/SparkFlex applied output [-1, 1]
+    double pwmPosition = 0.5;  // valid when kCommandPwmPositionValid
+    double pwmSpeed = 0.0;     // valid when kCommandPwmSpeedValid
+    double pwmPulseUs = 1500.0; // valid when kCommandPwmPulseValid
 };
 struct FeedbackEntry {
     DeviceKind kind = DeviceKind::Unknown;
     uint32_t id = 0;
-    uint32_t flags = 0; // bit0 present, bit1 forward limit, bit2 reverse limit
-    uint32_t reserved = 0;
+    uint32_t flags = 0;
+    char bus[kBusNameBytes]{};
     double supplyVoltage = 12.6;
-    double rawPositionRot = 0.0;
+    double rawPositionRot = 0.0; // rotor (motor) / raw absolute (CANcoder) / duty-cycle position
     double velocityRps = 0.0;
     double currentA = 0.0;
-    double yawDeg = 0.0;
+    double yawDeg = 0.0; // NWU CCW-positive; extension negates for navX
     double pitchDeg = 0.0;
     double rollDeg = 0.0;
     double yawRateDegS = 0.0;
@@ -34,13 +89,14 @@ struct FeedbackEntry {
     double accelZG = 0.0;
 };
 struct CommandFrame {
-    uint32_t count = 0;
-    uint32_t dsFlags = 0; // bit0 enabled bit1 autonomous bit2 test bit3 estop bit4 ds attached
+    uint32_t count = 0; // entries in use; > kMaxDevices is malformed, rejected whole
+    uint32_t dsFlags = 0;
+    uint32_t droppedCount = 0; // producer-side entries dropped for overflow/ambiguity
     CommandEntry entries[kMaxDevices]{};
 };
 struct FeedbackFrame {
     uint32_t count = 0;
-    uint32_t reserved = 0;
+    uint32_t droppedCount = 0; // bindings dropped for overflow past kMaxDevices
     double batteryVoltage = 12.6;
     FeedbackEntry entries[kMaxDevices]{};
 };
@@ -48,11 +104,13 @@ struct State {
     uint32_t magic = kMagic;
     uint32_t version = kVersion;
     uint32_t size = sizeof(State);
-    uint32_t reserved = 0;
     std::atomic<uint64_t> commandSequence{0};
     std::atomic<uint64_t> feedbackSequence{0};
     std::atomic<uint64_t> clientHeartbeatNs{0};
     std::atomic<uint64_t> serverHeartbeatNs{0};
+    // Extension-side loss accounting, readable by BananaSim diagnostics.
+    std::atomic<uint64_t> clientDroppedCommands{0};
+    std::atomic<uint64_t> clientAmbiguousDevices{0};
     CommandFrame commands{};
     FeedbackFrame feedback{};
 };

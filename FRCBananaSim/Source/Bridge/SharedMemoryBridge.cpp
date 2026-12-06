@@ -53,6 +53,10 @@ bool SharedMemoryBridge::Start() {
     return true;
 }
 void SharedMemoryBridge::Stop() {
+    // Release dispatcher ownership so the WebSocket fallback can claim
+    // it; never reset a dispatcher another transport owns.
+    if (dispatcher_ && dispatcher_->ActiveTransport() == Transport::SharedMemory)
+        dispatcher_->SetActiveTransport(Transport::None);
 #if defined(_WIN32)
     if (state_) UnmapViewOfFile(state_);
     if (mapping_) CloseHandle(mapping_);
@@ -71,20 +75,39 @@ bool SharedMemoryBridge::IsClientConnected() const {
     uint64_t heartbeat = state_->clientHeartbeatNs.load(std::memory_order_acquire);
     return heartbeat != 0 && NowNs() - heartbeat < 250'000'000ULL;
 }
+uint64_t SharedMemoryBridge::ClientDroppedCommands() const {
+    return state_ ? state_->clientDroppedCommands.load(std::memory_order_acquire) : 0;
+}
+uint64_t SharedMemoryBridge::ClientAmbiguousDevices() const {
+    return state_ ? state_->clientAmbiguousDevices.load(std::memory_order_acquire) : 0;
+}
 bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
     if (!state_ || !dispatcher_) return false;
     state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
+    if (!IsClientConnected()) {
+        // Client gone: release ownership (and retained commands) so
+        // the WebSocket fallback may claim the dispatcher.
+        if (dispatcher_->ActiveTransport() == Transport::SharedMemory)
+            dispatcher_->SetActiveTransport(Transport::None);
+        return false;
+    }
+    // Live client owns the dispatcher; this preempts WebSocket and
+    // refreshes the shared lease even between command frames.
+    dispatcher_->SetActiveTransport(Transport::SharedMemory);
     Shared::CommandFrame frame;
     if (!Shared::Read(state_->commandSequence, state_->commands, frame, seenCommandSequence_))
-        return IsClientConnected();
+        return true; // connected, no new frame this tick
     dsFlags_ = frame.dsFlags;
     return dispatcher_->ApplySharedCommands(frame, inputs);
 }
 void SharedMemoryBridge::SendOutputs(const Control::SimOutputs& outputs) {
     if (!state_ || !dispatcher_) return;
+    // Publish only for a live client; a stale/absent extension must
+    // not preempt or reset the WebSocket transport.
+    if (!IsClientConnected()) return;
     state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
     Shared::FeedbackFrame frame;
-    dispatcher_->BuildSharedFeedback(outputs, frame);
+    dispatcher_->BuildSharedFeedback(outputs, frame); // claims/preempts
     Shared::Publish(state_->feedbackSequence, state_->feedback, frame);
 }
 }

@@ -47,7 +47,6 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveDrivetrainModel.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
-    FRCBananaSim/Source/Robot/RobotSpawner.cpp
     FRCBananaSim/Source/Robot/RobotAssembler.cpp
     FRCBananaSim/Source/Robot/DeviceSlotMap.cpp
     FRCBananaSim/Source/Robot/LinkFrame.cpp
@@ -248,7 +247,6 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveDrivetrainModel.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
-    FRCBananaSim/Source/Robot/RobotSpawner.cpp
     FRCBananaSim/Source/Robot/RobotAssembler.cpp
     FRCBananaSim/Source/Robot/DeviceSlotMap.cpp
     FRCBananaSim/Source/Robot/LinkFrame.cpp
@@ -297,7 +295,6 @@ set(TEST_SOURCES
     Tests/Physics/PhysicsDeterminismTest.cpp
     Tests/Physics/JointStabilityTest.cpp
     Tests/Actuation/MotorBatteryTest.cpp
-    Tests/Robot/RobotSpawnerTest.cpp
     Tests/Robot/SwerveModelTest.cpp
     Tests/Robot/SwerveAdapterTest.cpp
     Tests/Bridge/HALSimBridgeTest.cpp
@@ -358,7 +355,6 @@ add_test(NAME ParameterStoreTest COMMAND FRCBananaSim_Tests --params)
 add_test(NAME PhysicsDeterminismTest COMMAND FRCBananaSim_Tests --determinism)
 add_test(NAME MotorBatteryTest COMMAND FRCBananaSim_Tests --motor-battery)
 add_test(NAME JointStabilityTest COMMAND FRCBananaSim_Tests --joint-stability)
-add_test(NAME RobotSpawnerTest COMMAND FRCBananaSim_Tests --robot-spawner)
 add_test(NAME SwerveModelTest COMMAND FRCBananaSim_Tests --swerve-model)
 add_test(NAME SwerveAdapterTest COMMAND FRCBananaSim_Tests --swerve-adapter)
 add_test(NAME HALSimBridgeTest COMMAND FRCBananaSim_Tests --halsim-bridge)

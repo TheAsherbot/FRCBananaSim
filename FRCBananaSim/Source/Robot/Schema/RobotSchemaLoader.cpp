@@ -517,8 +517,8 @@ namespace FRCBananaSim::Robot::Schema
                 mech.gearRatio = mNode.value("gearRatio", 1.0);
                 mech.efficiency = mNode.value("efficiency", 1.0);
                 mech.drumRadiusM = mNode.value("drumRadius_m", 0.0);
-                mech.rollerRadiusM = mNode.value("rollerRadius_m", 0.0508);
-                mech.rollerLengthM = mNode.value("rollerLength_m", mech.role == "flywheel" ? 0.0508 : 0.3000);
+                mech.rollerRadiusM = mNode.value("rollerRadius_m", 0.0);
+                mech.rollerLengthM = mNode.value("rollerLength_m", 0.0);
                 mech.flywheelInertiaKgm2 = mNode.value("flywheelInertia_kgm2", 0.0);
                 mech.spinAxis = ParseOptionalVec3(mNode, "spinAxis", glm::dvec3(0.0, 1.0, 0.0));
                 mech.visualLink = mNode.value("visualLink", "");
@@ -894,14 +894,14 @@ namespace FRCBananaSim::Robot::Schema
                 r.link = rj.value("link", "");
                 r.mechanism = rj.value("mechanism", "");
                 r.targetJoint = rj.value("targetJoint", "");
-                r.axisLocal = ParseOptionalVec3(rj, "axisLocal", glm::dvec3(0.0, 1.0, 0.0));
+                r.axisLocal = ParseOptionalVec3(rj, "axisLocal", glm::dvec3(0.0, 0.0, 0.0)); // absent fails explicit-roller validation
                 r.centerLocalM = ParseOptionalVec3(rj, "centerLocal_m", glm::dvec3(0.0, 0.0, 0.0));
                 r.mountOffsetM = ParseOptionalVec3(rj, "mountOffset_m", r.centerLocalM);
-                r.radiusM = rj.value("radius_m", 0.0508);
-                r.lengthM = rj.value("length_m", 0.3000);
-                r.surface = rj.value("surface", "silicone_green");
+                r.radiusM = rj.value("radius_m", 0.0);
+                r.lengthM = rj.value("length_m", 0.0);
+                r.surface = rj.value("surface", "");
                 r.rigid = rj.value("rigid", false);
-                r.complianceK = rj.value("complianceK", 25000.0);
+                r.complianceK = rj.value("complianceK", 0.0);
                 r.speedRatio = rj.value("speedRatio", 1.0);
                 r.inverted = rj.value("inverted", false);
                 sidecar.rollers.push_back(r);

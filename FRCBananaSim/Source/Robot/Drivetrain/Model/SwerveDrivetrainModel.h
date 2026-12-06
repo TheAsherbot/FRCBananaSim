@@ -35,7 +35,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     struct DrivetrainSnapshot
     {
         ChassisMotionState chassisMotion;
-        std::array<SwerveModuleState, 4> moduleStates;
+        std::array<SwerveModuleState, Control::SWERVE_MODULE_COUNT> moduleStates;
         double batteryTerminalVoltage = 12.60;
         bool isBrownedOut = false;
         double cumulativeEnergyJoules = 0.0;
@@ -67,7 +67,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             const ITerrainProvider& terrain, uint32_t subSteps = 4);
 
         /**
-         * @brief Populates standard SimOutputs struct for bridge communication or test validation.
+         * @brief Populates module/battery SimOutputs fields. Gyro/accel are
+         * not written here; SensorSystem's primary IMU is their single
+         * producer (fed this plant's chassis state).
          * @param outOutputs Mutable reference to SimOutputs.
          */
         void PopulateOutputs(Control::SimOutputs& outOutputs) const;
@@ -132,7 +134,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         SwerveDrivetrainConfig config;
         Actuation::BatteryModel batteryModel;
         SwerveChassisSolver chassisSolver;
-        std::array<SwerveModuleModel, 4> modules;
+        std::array<SwerveModuleModel, Control::SWERVE_MODULE_COUNT> modules;
 
         ChassisMotionState chassisMotion;
         glm::vec3 previousLinearVel{ 0.0f };

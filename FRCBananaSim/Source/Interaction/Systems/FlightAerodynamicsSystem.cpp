@@ -144,11 +144,11 @@ namespace FRCBananaSim::Interaction::Systems
             }
 
             // 3. Evaluate Aerodynamics (Quadratic Drag & Magnus Lift)
-            double Cd = piece->spec.dragCoefficientCd > 0.0 ? piece->spec.dragCoefficientCd : 0.45;
-            double area = piece->spec.crossSectionalAreaM2 > 0.0 ? piece->spec.crossSectionalAreaM2 : 0.045;
-            double ClAlpha = piece->spec.liftSlopeClAlpha > 0.0 ? piece->spec.liftSlopeClAlpha : 1.20;
-            double rPiece = piece->spec.outerRadiusM > 0.0 ? piece->spec.outerRadiusM : 0.1778;
-            double pieceMass = piece->spec.massKg > 0.0 ? piece->spec.massKg : 0.235;
+            double Cd = piece->spec.dragCoefficientCd;
+            double area = piece->spec.crossSectionalAreaM2;
+            double ClAlpha = piece->spec.liftSlopeClAlpha;
+            double rPiece = piece->spec.outerRadiusM;
+            double pieceMass = piece->spec.massKg;
 
             glm::vec3 F_drag = CalculateDragForce(kStandardAirDensity, Cd, area, linVel);
             glm::vec3 F_magnus = CalculateMagnusForce(kStandardAirDensity, ClAlpha, area, rPiece, angVel, linVel);
@@ -174,13 +174,13 @@ namespace FRCBananaSim::Interaction::Systems
             }
             else
             {
-                // Analytical fallback ONLY when operating without Jolt
-                double mass = piece->spec.massKg > 0.0 ? piece->spec.massKg : 0.235;
+                // Analytical integration ONLY when operating without Jolt
+                double mass = piece->spec.massKg;
                 glm::vec3 gravity(0.0f, -9.80665f, 0.0f);
                 glm::vec3 accel = gravity + (F_aero / static_cast<float>(mass));
 
                 auto* tc = scene.GetComponent<TransformComponent>(entity);
-                float floorY = static_cast<float>(piece->spec.thicknessM > 0.01 ? piece->spec.thicknessM * 0.5 : 0.025);
+                float floorY = static_cast<float>(piece->spec.thicknessM * 0.5);
                 if (tc && tc->position.y <= floorY && accel.y < 0.0f)
                 {
                     accel.y = 0.0f;
@@ -188,7 +188,7 @@ namespace FRCBananaSim::Interaction::Systems
                     float horizSpeed = glm::length(glm::vec2(piece->linearVelocity.x, piece->linearVelocity.z));
                     if (horizSpeed > 1e-4f)
                     {
-                        float frictionDecel = 9.8f * static_cast<float>(piece->spec.surfaceFriction > 0.01 ? piece->spec.surfaceFriction : 0.5);
+                        float frictionDecel = 9.8f * static_cast<float>(piece->spec.surfaceFriction);
                         float deltaV = frictionDecel * static_cast<float>(dt);
                         float newHorizSpeed = std::max(0.0f, horizSpeed - deltaV);
                         float scale = newHorizSpeed / horizSpeed;
@@ -214,7 +214,7 @@ namespace FRCBananaSim::Interaction::Systems
             {
                 piece->stateTimer += dt;
                 float speed = glm::length(piece->linearVelocity);
-                float groundRestThreshold = static_cast<float>(piece->spec.thicknessM > 0.01 ? piece->spec.thicknessM * 1.5 : 0.1);
+                float groundRestThreshold = static_cast<float>(piece->spec.thicknessM * 1.5);
 
                 bool atRestOnGround = (worldPos.y <= groundRestThreshold && speed < 0.1f && piece->stateTimer > 0.15);
                 bool atRestGeneral = (speed < 0.05f && piece->stateTimer > 0.5);

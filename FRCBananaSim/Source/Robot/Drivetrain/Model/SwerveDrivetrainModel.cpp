@@ -9,6 +9,7 @@
 
 
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
+#include "Robot/DeviceSlotMap.h"
 
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 
@@ -36,7 +37,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
     {
 
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
         {
 
@@ -48,7 +49,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         // Initialize at exact static equilibrium sag to prevent artificial launch heave
 
-        double staticSag = (config.chassis.mass * 9.80665) / (4.0 * config.tire.radialStiffness);
+        double staticSag = (config.chassis.mass * 9.80665) / (static_cast<double>(Control::SWERVE_MODULE_COUNT) * config.tire.radialStiffness);
 
         chassisMotion.position = glm::vec3(0.0f, 0.0f, static_cast<float>(config.chassis.centerOfMassHeight - staticSag));
 
@@ -84,9 +85,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         double subDt = tickDeltaTime / static_cast<double>(subSteps);
 
-        std::array<WheelContactProbe, 4> cachedProbes;
+        std::array<WheelContactProbe, Control::SWERVE_MODULE_COUNT> cachedProbes;
 
-        std::array<glm::vec3, 4> cachedHubPositions;
+        std::array<glm::vec3, Control::SWERVE_MODULE_COUNT> cachedHubPositions;
 
 
 
@@ -98,15 +99,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             // Resolve active commands (mapping PWM commands for servos when configured)
 
-            std::array<Control::MotorCommand, 4> steerCmds;
+            std::array<Control::MotorCommand, Control::SWERVE_MODULE_COUNT> steerCmds;
 
-            std::array<Control::MotorCommand, 4> driveCmds;
+            std::array<Control::MotorCommand, Control::SWERVE_MODULE_COUNT> driveCmds;
 
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
             {
 
-                steerCmds[i] = inputs.motorCommands[i];
+                steerCmds[i] = inputs.motorCommands[DeviceSlotMap::SteerSlot(i)];
 
                 if (modules[i].GetSteerParams().actuatorType == ModuleActuatorType::Servo)
                 {
@@ -122,7 +123,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     }
                 }
 
-                driveCmds[i] = inputs.motorCommands[4 + i];
+                driveCmds[i] = inputs.motorCommands[DeviceSlotMap::DriveSlot(i)];
                 if (modules[i].GetDriveParams().actuatorType == ModuleActuatorType::Servo)
                 {
                     uint32_t pChan = modules[i].GetDriveParams().pwmChannel;
@@ -130,9 +131,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     {
                         pChan = modules[i].GetPlacement().drivePwmChannel;
                     }
-                    if (pChan == 0 && inputs.pwmCommands[4 + i].isServo)
+                    if (pChan == 0 && inputs.pwmCommands[DeviceSlotMap::DriveSlot(i)].isServo)
                     {
-                        pChan = 4 + i;
+                        pChan = DeviceSlotMap::DriveSlot(i);
                     }
                     if (pChan < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[pChan].isServo)
                     {
@@ -174,7 +175,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     }
                 };
 
-                for (uint32_t i = 0; i < 4; ++i)
+                for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
                 {
 
@@ -258,7 +259,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             // 2. Step steer azimuth heading ODEs
 
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
             {
 
@@ -274,11 +275,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             glm::mat3 rotMatrix = glm::mat3_cast(chassisMotion.orientation);
 
-            std::array<SolverWheelContact, 4> wheelContacts;
+            std::array<SolverWheelContact, Control::SWERVE_MODULE_COUNT> wheelContacts;
 
 
 
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
             {
 
@@ -392,7 +393,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             double sumCurrents = 0.0;
 
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
             {
 
@@ -480,56 +481,48 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         const double steerRatio = config.steer.motor.GetGearRatio();
         const double driveRatio = config.drive.motor.GetGearRatio();
 
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
         {
 
             const auto& modState = modules[i].GetState();
 
-            outOutputs.encoderPositions[i] = modState.unwrappedSteerAngle;
+            outOutputs.encoderPositions[DeviceSlotMap::SteerSlot(i)] = modState.unwrappedSteerAngle;
 
-            outOutputs.encoderVelocities[i] = modState.steerVelocity;
+            outOutputs.encoderVelocities[DeviceSlotMap::SteerSlot(i)] = modState.steerVelocity;
 
-            outOutputs.rotorPositionsRot[i] = (modState.unwrappedSteerAngle * kInvTwoPi) * steerRatio;
+            outOutputs.rotorPositionsRot[DeviceSlotMap::SteerSlot(i)] = (modState.unwrappedSteerAngle * kInvTwoPi) * steerRatio;
 
-            outOutputs.rotorVelocitiesRps[i] = (modState.steerVelocity * kInvTwoPi) * steerRatio;
+            outOutputs.rotorVelocitiesRps[DeviceSlotMap::SteerSlot(i)] = (modState.steerVelocity * kInvTwoPi) * steerRatio;
 
-            outOutputs.motorCurrents[i] = modState.steerStatorCurrent;
-
-
-
-            outOutputs.encoderPositions[4 + i] = modState.wheelPosition;
-
-            outOutputs.encoderVelocities[4 + i] = modState.wheelVelocity;
-
-            outOutputs.rotorPositionsRot[4 + i] = (modState.wheelPosition * kInvTwoPi) * driveRatio;
-
-            outOutputs.rotorVelocitiesRps[4 + i] = (modState.wheelVelocity * kInvTwoPi) * driveRatio;
-
-            outOutputs.motorCurrents[4 + i] = modState.driveStatorCurrent;
+            outOutputs.motorCurrents[DeviceSlotMap::SteerSlot(i)] = modState.steerStatorCurrent;
 
 
 
-            outOutputs.cancoderPositionsRot[i] = modState.unwrappedSteerAngle * kInvTwoPi;
+            outOutputs.encoderPositions[DeviceSlotMap::DriveSlot(i)] = modState.wheelPosition;
 
-            outOutputs.cancoderVelocitiesRps[i] = modState.steerVelocity * kInvTwoPi;
+            outOutputs.encoderVelocities[DeviceSlotMap::DriveSlot(i)] = modState.wheelVelocity;
+
+            outOutputs.rotorPositionsRot[DeviceSlotMap::DriveSlot(i)] = (modState.wheelPosition * kInvTwoPi) * driveRatio;
+
+            outOutputs.rotorVelocitiesRps[DeviceSlotMap::DriveSlot(i)] = (modState.wheelVelocity * kInvTwoPi) * driveRatio;
+
+            outOutputs.motorCurrents[DeviceSlotMap::DriveSlot(i)] = modState.driveStatorCurrent;
+
+
+
+            outOutputs.cancoderPositionsRot[DeviceSlotMap::CancoderSlot(i)] = modState.unwrappedSteerAngle * kInvTwoPi;
+
+            outOutputs.cancoderVelocitiesRps[DeviceSlotMap::CancoderSlot(i)] = modState.steerVelocity * kInvTwoPi;
 
         }
 
 
 
-        // Gyro from the swerve plant orientation (as at 64c7b6a). The
-        // Jolt-body IMU path diverged from plant heading after 603.
-        {
-            glm::mat3 rot = glm::mat3_cast(chassisMotion.orientation);
-            glm::vec3 forward = rot * glm::vec3(1.0f, 0.0f, 0.0f);
-            glm::vec3 left = rot * glm::vec3(0.0f, 1.0f, 0.0f);
-            glm::vec3 up = rot * glm::vec3(0.0f, 0.0f, 1.0f);
-            outOutputs.gyroYaw = std::atan2(forward.y, forward.x);
-            outOutputs.gyroPitch = std::asin(std::clamp(-forward.z, -1.0f, 1.0f));
-            outOutputs.gyroRoll = std::atan2(left.z, up.z);
-            outOutputs.gyroYawRate = chassisMotion.angularVelocity.z;
-        }
+        // No gyro writes here: SensorSystem's primary IMU is the single
+        // gyro/accel producer, fed this plant's orientation/angular
+        // velocity/linear accel. Writing yaw/pitch/roll/rate here as well
+        // left accel/quaternion describing a different (Jolt) pose.
 
         outOutputs.batteryTerminalVoltage = terminalVoltage;
 
@@ -599,7 +592,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         snap.chassisMotion = chassisMotion;
 
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
         {
 
@@ -625,7 +618,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         chassisMotion = snapshot.chassisMotion;
 
-        for (uint32_t i = 0; i < 4; ++i)
+        for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
         {
 

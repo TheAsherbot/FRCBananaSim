@@ -1,10 +1,20 @@
 // BananaSim HALSim extension shim.
 //
 // Loaded into the robot-code process by WPILib simulation. It discovers
-// vendor SimDevices, copies motor commands into BananaSim shared memory,
-// and writes BananaSim feedback back into SimDevice inputs at 1 kHz.
-// It deliberately resolves WPILib HAL symbols at runtime so the DLL has
-// no link-time WPILib dependency and works for Java and C++ robot code.
+// vendor SimDevices, copies motor/PWM/brake commands into BananaSim
+// shared memory (protocol v2), and writes BananaSim feedback back into
+// SimDevice inputs at 1 kHz. It deliberately resolves WPILib HAL
+// symbols at runtime so the DLL has no link-time WPILib dependency and
+// works for Java and C++ robot code.
+//
+// Identity: HALSim SimDevice names carry kind + CAN id but no CAN bus,
+// so command entries write an empty bus and BananaSim requires a
+// unique (kind, id) binding. If two distinct SimDevices claim the same
+// kind+id here, or one feedback frame carries duplicate kind+id
+// entries on different buses, that device is ambiguous: commands and
+// feedback for it are dropped and counted in the shared state instead
+// of being guessed. Overflow past the protocol device maximum is
+// counted the same way; nothing overwrites another device silently.
 #include "Bridge/SharedMemoryProtocol.h"
 
 #include <algorithm>
@@ -17,6 +27,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(_WIN32)
@@ -34,6 +45,11 @@ namespace {
 using namespace FRCBananaSim::Bridge::Shared;
 using SimDeviceHandle = int32_t;
 using SimValueHandle = int32_t;
+// WPILib HAL_ValueType tags.
+constexpr int32_t kHalBoolean = 0x01;
+constexpr int32_t kHalDouble = 0x02;
+constexpr int32_t kHalEnum = 0x04;
+constexpr int32_t kHalInt = 0x08;
 struct HalValue {
     union { int32_t v_boolean; int32_t v_enum; int32_t v_int; int64_t v_long; double v_double; } data;
     int32_t type;
@@ -53,6 +69,13 @@ struct HalApi {
     int32_t (*dsTest)() = nullptr;
     int32_t (*dsEStop)() = nullptr;
     int32_t (*dsAttached)() = nullptr;
+    // Optional PWM polling API (hal/simulation/PWMSim.h). Resolved
+    // best-effort: when absent, PWM channels simply never appear in
+    // the command frame and CAN devices are unaffected.
+    int32_t (*pwmInitialized)(int32_t) = nullptr;
+    double (*pwmPosition)(int32_t) = nullptr;
+    double (*pwmSpeed)(int32_t) = nullptr;
+    int32_t (*pwmValue)(int32_t) = nullptr; // raw pulse width, microseconds
 };
 
 HalApi g_hal;
@@ -64,6 +87,9 @@ std::thread g_thread;
 std::mutex g_mutex;
 CommandFrame g_commands{};
 std::unordered_map<std::string, SimValueHandle> g_values; // kind:id:subdevice|value -> handle
+std::unordered_map<std::string, SimDeviceHandle> g_devices; // kind:id:subdevice -> handle
+std::unordered_set<std::string> g_ambiguous; // kind:id:subdevice claimed by two devices
+uint64_t g_droppedCommands = 0;
 uint64_t g_seenFeedback = 0;
 
 uint64_t NowNs() {
@@ -75,11 +101,12 @@ uint64_t NowNs() {
 // "CANEncoder:Talon FX (v6)[0]/Rotor Sensor",
 // "CANEncoder:CANcoder (v6)[22]", "CANGyro:Pigeon 2 (v6)[24]",
 // "DutyCycle:DutyCycleEncoder[0]"); bare forms are the same names
-// without the category. No substring guessing.
+// without the category. No substring guessing. SparkFlex is distinct
+// from SparkMax; the navX bracket id is honored as-is.
 bool ParseDevice(const std::string& name, DeviceKind& kind, uint32_t& id) {
     std::string_view device(name);
     std::string_view category;
-    for (std::string_view known : {"CANMotor:", "CANEncoder:", "CANGyro:", "SimDevice:", "DutyCycle:"}) {
+    for (std::string_view known : {"CANMotor:", "CANEncoder:", "CANGyro:", "SimDevice:", "DutyCycle:", "PWM:"}) {
         if (device.starts_with(known)) {
             category = known;
             device.remove_prefix(known.size());
@@ -103,59 +130,124 @@ bool ParseDevice(const std::string& name, DeviceKind& kind, uint32_t& id) {
     if (prefix == "Talon FX (v6)" && (suffix.empty() || rotorSensor)) kind = DeviceKind::TalonFX;
     else if (prefix == "CANcoder (v6)" && suffix.empty()) kind = DeviceKind::CANcoder;
     else if (prefix == "Pigeon 2 (v6)" && suffix.empty()) kind = DeviceKind::Pigeon2;
-    else if ((prefix == "SPARK MAX " || prefix == "SPARK Flex ") && suffix.empty()) kind = DeviceKind::SparkMax;
-    else if (prefix == "navX-Sensor" && suffix.empty() && parsedId == 0) kind = DeviceKind::NavX;
+    else if (prefix == "SPARK MAX " && suffix.empty()) kind = DeviceKind::SparkMax;
+    else if (prefix == "SPARK Flex " && suffix.empty()) kind = DeviceKind::SparkFlex;
+    else if (prefix == "navX-Sensor" && suffix.empty()) kind = DeviceKind::NavX;
     else if (prefix == "DutyCycleEncoder" && suffix.empty()) kind = DeviceKind::DutyCycleEncoder;
+    else if (prefix == "PWM" && suffix.empty()) kind = DeviceKind::Pwm;
     else return false;
     if (category == "CANMotor:" && !(kind == DeviceKind::TalonFX && !rotorSensor)) return false;
     if (category == "CANEncoder:" &&
         !((kind == DeviceKind::TalonFX && rotorSensor) || kind == DeviceKind::CANcoder)) return false;
     if (category == "CANGyro:" && kind != DeviceKind::Pigeon2) return false;
-    if (category == "SimDevice:" && kind != DeviceKind::SparkMax && kind != DeviceKind::NavX) return false;
+    if (category == "SimDevice:" && kind != DeviceKind::SparkMax &&
+        kind != DeviceKind::SparkFlex && kind != DeviceKind::NavX) return false;
     if (category == "DutyCycle:" && kind != DeviceKind::DutyCycleEncoder) return false;
+    if (category == "PWM:" && kind != DeviceKind::Pwm) return false;
     id = parsedId;
     return true;
 }
-std::string ValueKey(DeviceKind kind, uint32_t id, bool rotorSensor, const std::string& value) {
+std::string DeviceKey(DeviceKind kind, uint32_t id, bool rotorSensor) {
     return std::to_string(static_cast<int>(kind)) + ":" + std::to_string(id) +
-           (rotorSensor ? ":rotor|" : ":main|") + value;
+           (rotorSensor ? ":rotor" : ":main");
+}
+std::string ValueKey(DeviceKind kind, uint32_t id, bool rotorSensor, const std::string& value) {
+    return DeviceKey(kind, id, rotorSensor) + "|" + value;
+}
+bool IsAmbiguousLocked(DeviceKind kind, uint32_t id, bool rotorSensor) {
+    return g_ambiguous.count(DeviceKey(kind, id, rotorSensor)) != 0;
+}
+void NoteDroppedLocked() {
+    ++g_droppedCommands;
+    if (g_state)
+        g_state->clientDroppedCommands.store(g_droppedCommands, std::memory_order_release);
 }
 void PublishCommandsLocked() {
     if (!g_state) return;
     g_commands.dsFlags =
-        (g_hal.dsEnabled && g_hal.dsEnabled() ? 1U : 0U) |
-        (g_hal.dsAutonomous && g_hal.dsAutonomous() ? 2U : 0U) |
-        (g_hal.dsTest && g_hal.dsTest() ? 4U : 0U) |
-        (g_hal.dsEStop && g_hal.dsEStop() ? 8U : 0U) |
-        (g_hal.dsAttached && g_hal.dsAttached() ? 16U : 0U);
+        (g_hal.dsEnabled && g_hal.dsEnabled() ? kDsEnabled : 0U) |
+        (g_hal.dsAutonomous && g_hal.dsAutonomous() ? kDsAutonomous : 0U) |
+        (g_hal.dsTest && g_hal.dsTest() ? kDsTest : 0U) |
+        (g_hal.dsEStop && g_hal.dsEStop() ? kDsEStop : 0U) |
+        (g_hal.dsAttached && g_hal.dsAttached() ? kDsAttached : 0U);
+    g_commands.droppedCount = static_cast<uint32_t>(g_droppedCommands);
     Publish(g_state->commandSequence, g_state->commands, g_commands);
     g_state->clientHeartbeatNs.store(NowNs(), std::memory_order_release);
 }
-CommandEntry& CommandFor(DeviceKind kind, uint32_t id) {
+// Returns nullptr on overflow (counted); never overwrites another
+// device's entry. Bus stays empty: SimDevice names carry no bus.
+CommandEntry* CommandForLocked(DeviceKind kind, uint32_t id) {
     for (uint32_t i = 0; i < g_commands.count; ++i)
         if (g_commands.entries[i].kind == kind && g_commands.entries[i].id == id)
-            return g_commands.entries[i];
-    uint32_t index = g_commands.count < kMaxDevices ? g_commands.count++ : kMaxDevices - 1;
-    g_commands.entries[index] = CommandEntry{};
-    g_commands.entries[index].kind = kind;
-    g_commands.entries[index].id = id;
-    g_commands.entries[index].flags = 1U;
-    return g_commands.entries[index];
+            return &g_commands.entries[i];
+    if (g_commands.count >= kMaxDevices) {
+        NoteDroppedLocked();
+        return nullptr;
+    }
+    CommandEntry& entry = g_commands.entries[g_commands.count++];
+    entry = CommandEntry{};
+    entry.kind = kind;
+    entry.id = id;
+    entry.flags = kCommandPresent;
+    return &entry;
+}
+bool HalValueAsBool(const HalValue* value, bool& out) {
+    if (value->type == kHalBoolean) { out = value->data.v_boolean != 0; return true; }
+    if (value->type == kHalEnum) { out = value->data.v_enum != 0; return true; }
+    if (value->type == kHalInt) { out = value->data.v_int != 0; return true; }
+    return false;
 }
 struct ValueContext { std::string device; std::string value; };
 void OnValueChanged(const char* name, void* param, SimValueHandle, int32_t, const HalValue* value) {
-    if (!param || !value || value->type != 0x02) return;
+    if (!param || !value) return;
     auto* ctx = static_cast<ValueContext*>(param);
     DeviceKind kind; uint32_t id;
     if (!ParseDevice(ctx->device, kind, id)) return;
+    const bool rotor = ctx->device.ends_with("/Rotor Sensor");
+    if (rotor) return; // rotor sensor carries feedback, not commands
     std::string key = name ? name : ctx->value;
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (kind == DeviceKind::TalonFX && key == "motorVoltage") {
-        CommandFor(kind, id).motorVoltage = value->data.v_double;
-        PublishCommandsLocked();
-    } else if (kind == DeviceKind::SparkMax && key == "Applied Output") {
-        CommandFor(kind, id).dutyCycle = value->data.v_double;
-        PublishCommandsLocked();
+    if (IsAmbiguousLocked(kind, id, false)) {
+        NoteDroppedLocked();
+        return;
+    }
+    const bool isSpark = kind == DeviceKind::SparkMax || kind == DeviceKind::SparkFlex;
+    if (value->type == kHalDouble && kind == DeviceKind::TalonFX && key == "motorVoltage") {
+        if (CommandEntry* entry = CommandForLocked(kind, id)) {
+            entry->motorVoltage = value->data.v_double;
+            PublishCommandsLocked();
+        }
+    } else if (value->type == kHalDouble && isSpark && key == "Applied Output") {
+        if (CommandEntry* entry = CommandForLocked(kind, id)) {
+            entry->dutyCycle = value->data.v_double;
+            PublishCommandsLocked();
+        }
+    } else if (value->type == kHalDouble && kind == DeviceKind::Pwm &&
+               (key == "position" || key == "speed" || key == "raw")) {
+        if (CommandEntry* entry = CommandForLocked(kind, id)) {
+            if (key == "position") {
+                entry->pwmPosition = value->data.v_double;
+                entry->flags |= kCommandPwmPositionValid;
+            } else if (key == "speed") {
+                entry->pwmSpeed = value->data.v_double;
+                entry->flags |= kCommandPwmSpeedValid;
+            } else {
+                entry->pwmPulseUs = value->data.v_double;
+                entry->flags |= kCommandPwmPulseValid;
+            }
+            PublishCommandsLocked();
+        }
+    } else if ((kind == DeviceKind::TalonFX && key == "brakeMode") ||
+               (isSpark && key == "Brake Mode")) {
+        bool brake = false;
+        if (HalValueAsBool(value, brake)) {
+            if (CommandEntry* entry = CommandForLocked(kind, id)) {
+                entry->flags |= kCommandBrakeValid;
+                if (brake) entry->flags |= kCommandBrake;
+                else entry->flags &= ~kCommandBrake;
+                PublishCommandsLocked();
+            }
+        }
     }
 }
 void OnValueCreated(const char* name, void* param, SimValueHandle handle, int32_t, const HalValue*) {
@@ -165,7 +257,8 @@ void OnValueCreated(const char* name, void* param, SimValueHandle handle, int32_
     if (ParseDevice(*device, kind, id)) {
         bool rotor = device->ends_with("/Rotor Sensor");
         std::lock_guard<std::mutex> lock(g_mutex);
-        g_values[ValueKey(kind, id, rotor, name)] = handle;
+        if (!IsAmbiguousLocked(kind, id, rotor))
+            g_values[ValueKey(kind, id, rotor, name)] = handle;
     }
     auto* ctx = new ValueContext{*device, name};
     if (g_hal.registerValueChanged) g_hal.registerValueChanged(handle, ctx, OnValueChanged, 1);
@@ -174,28 +267,72 @@ void OnDeviceCreated(const char* name, void*, SimDeviceHandle handle) {
     if (!name) return;
     DeviceKind kind; uint32_t id;
     if (!ParseDevice(name, kind, id)) return;
+    const bool rotor = std::string_view(name).ends_with("/Rotor Sensor");
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const std::string key = DeviceKey(kind, id, rotor);
+        auto it = g_devices.find(key);
+        if (it != g_devices.end()) {
+            if (it->second == handle) return; // enumerate + created callback for one device
+            if (g_ambiguous.insert(key).second && g_state)
+                g_state->clientAmbiguousDevices.fetch_add(1, std::memory_order_acq_rel);
+            return; // second device with same kind+id: ambiguous, fail closed
+        }
+        g_devices[key] = handle;
+    }
     auto* device = new std::string(name);
     if (g_hal.registerValueCreated) g_hal.registerValueCreated(handle, device, OnValueCreated, 1);
     if (g_hal.enumerateValues) g_hal.enumerateValues(handle, device, OnValueCreated);
 }
+SimValueHandle FindValue(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_values.find(ValueKey(kind, id, rotorSensor, value));
+    return it != g_values.end() ? it->second : 0;
+}
 void SetDouble(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value, double v) {
-    SimValueHandle handle = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        auto it = g_values.find(ValueKey(kind, id, rotorSensor, value));
-        if (it != g_values.end()) handle = it->second;
-    }
+    SimValueHandle handle = FindValue(kind, id, rotorSensor, value);
     if (!handle || !g_hal.setValue) return;
-    HalValue out{}; out.type = 0x02; out.data.v_double = v;
+    HalValue out{}; out.type = kHalDouble; out.data.v_double = v;
+    g_hal.setValue(handle, &out);
+}
+void SetBool(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value, bool v) {
+    SimValueHandle handle = FindValue(kind, id, rotorSensor, value);
+    if (!handle || !g_hal.setValue) return;
+    HalValue out{}; out.type = kHalBoolean; out.data.v_boolean = v ? 1 : 0;
     g_hal.setValue(handle, &out);
 }
 void ApplyFeedback(const FeedbackFrame& frame) {
-    const uint32_t count = std::min(frame.count, kMaxDevices);
-    for (uint32_t i = 0; i < count; ++i) {
+    if (frame.count > kMaxDevices) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        NoteDroppedLocked(); // malformed frame rejected whole
+        return;
+    }
+    // Duplicate kind+id entries (same id on multiple buses) cannot be
+    // told apart by SimDevice name; skip them instead of guessing.
+    std::unordered_map<std::string, uint32_t> seen;
+    for (uint32_t i = 0; i < frame.count; ++i) {
         const auto& e = frame.entries[i];
-        if (!(e.flags & 1U)) continue;
+        if (e.flags & kFeedbackPresent)
+            ++seen[DeviceKey(e.kind, e.id, false)];
+    }
+    for (uint32_t i = 0; i < frame.count; ++i) {
+        const auto& e = frame.entries[i];
+        if (!(e.flags & kFeedbackPresent)) continue;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (seen[DeviceKey(e.kind, e.id, false)] > 1 ||
+                IsAmbiguousLocked(e.kind, e.id, false) ||
+                IsAmbiguousLocked(e.kind, e.id, true)) {
+                NoteDroppedLocked();
+                continue;
+            }
+        }
+        const bool forwardLimit = (e.flags & kFeedbackForwardLimit) != 0;
+        const bool reverseLimit = (e.flags & kFeedbackReverseLimit) != 0;
         if (e.kind == DeviceKind::TalonFX) {
             SetDouble(e.kind, e.id, false, "supplyVoltage", e.supplyVoltage);
+            SetBool(e.kind, e.id, false, "forwardLimit", forwardLimit);
+            SetBool(e.kind, e.id, false, "reverseLimit", reverseLimit);
             SetDouble(e.kind, e.id, true, "rawPositionInput", e.rawPositionRot);
             SetDouble(e.kind, e.id, true, "velocity", e.velocityRps);
         } else if (e.kind == DeviceKind::CANcoder) {
@@ -208,12 +345,15 @@ void ApplyFeedback(const FeedbackFrame& frame) {
             SetDouble(e.kind, e.id, false, "pitch", e.pitchDeg);
             SetDouble(e.kind, e.id, false, "roll", e.rollDeg);
             SetDouble(e.kind, e.id, false, "angularVelZ", e.yawRateDegS);
-        } else if (e.kind == DeviceKind::SparkMax) {
+        } else if (e.kind == DeviceKind::SparkMax || e.kind == DeviceKind::SparkFlex) {
             SetDouble(e.kind, e.id, false, "Bus Voltage", e.supplyVoltage);
             SetDouble(e.kind, e.id, false, "Motor Current", e.currentA);
             SetDouble(e.kind, e.id, false, "Position", e.rawPositionRot);
             SetDouble(e.kind, e.id, false, "Velocity", e.velocityRps * 60.0);
+            SetBool(e.kind, e.id, false, "Forward Limit Switch", forwardLimit);
+            SetBool(e.kind, e.id, false, "Reverse Limit Switch", reverseLimit);
         } else if (e.kind == DeviceKind::NavX) {
+            SetBool(e.kind, e.id, false, "Connected", (e.flags & kFeedbackConnected) != 0);
             SetDouble(e.kind, e.id, false, "Yaw", -e.yawDeg);
             SetDouble(e.kind, e.id, false, "Pitch", e.pitchDeg);
             SetDouble(e.kind, e.id, false, "Roll", e.rollDeg);
@@ -226,6 +366,31 @@ void ApplyFeedback(const FeedbackFrame& frame) {
         }
     }
 }
+struct PwmSample { bool initialized = false; double position = 0.0; double speed = 0.0; double pulseUs = 0.0; };
+// HAL getters are called without g_mutex held so a synchronous value
+// callback can never deadlock against OnValueChanged.
+void PollPwm(PwmSample (&samples)[16]) {
+    if (!g_hal.pwmInitialized || !g_hal.pwmPosition || !g_hal.pwmSpeed || !g_hal.pwmValue)
+        return;
+    for (int32_t channel = 0; channel < 16; ++channel) {
+        if (!g_hal.pwmInitialized(channel)) continue;
+        samples[channel].initialized = true;
+        samples[channel].position = g_hal.pwmPosition(channel);
+        samples[channel].speed = g_hal.pwmSpeed(channel);
+        samples[channel].pulseUs = static_cast<double>(g_hal.pwmValue(channel));
+    }
+}
+void ApplyPwmSamplesLocked(const PwmSample (&samples)[16]) {
+    for (int32_t channel = 0; channel < 16; ++channel) {
+        if (!samples[channel].initialized) continue;
+        CommandEntry* entry = CommandForLocked(DeviceKind::Pwm, static_cast<uint32_t>(channel));
+        if (!entry) continue;
+        entry->pwmPosition = samples[channel].position;
+        entry->pwmSpeed = samples[channel].speed;
+        entry->pwmPulseUs = samples[channel].pulseUs;
+        entry->flags |= kCommandPwmPositionValid | kCommandPwmSpeedValid | kCommandPwmPulseValid;
+    }
+}
 void FeedbackLoop() {
     auto next = std::chrono::steady_clock::now();
     while (g_running.load()) {
@@ -235,7 +400,10 @@ void FeedbackLoop() {
             FeedbackFrame frame;
             if (Read(g_state->feedbackSequence, g_state->feedback, frame, g_seenFeedback))
                 ApplyFeedback(frame);
+            PwmSample pwmSamples[16]{};
+            PollPwm(pwmSamples);
             std::lock_guard<std::mutex> lock(g_mutex);
+            ApplyPwmSamplesLocked(pwmSamples);
             PublishCommandsLocked(); // refresh DS flags/heartbeat at 1 kHz
         }
         std::this_thread::sleep_until(next);
@@ -254,7 +422,7 @@ bool OpenSharedMemory() {
     g_state = static_cast<State*>(MapViewOfFile(g_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(State)));
     if (!g_state) return false;
 #else
-    std::string name = "/Local_BananaSimSharedStateV1";
+    std::string name = "/Local_BananaSimSharedStateV2";
     g_fd = shm_open(name.c_str(), O_RDWR, 0600);
     bool creator = false;
     if (g_fd < 0) { g_fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600); creator = g_fd >= 0; }
@@ -298,6 +466,10 @@ bool ResolveHal() {
     Resolve(g_hal.dsTest, "HALSIM_GetDriverStationTest");
     Resolve(g_hal.dsEStop, "HALSIM_GetDriverStationEStop");
     Resolve(g_hal.dsAttached, "HALSIM_GetDriverStationDsAttached");
+    Resolve(g_hal.pwmInitialized, "HALSIM_GetPwmInitialized");
+    Resolve(g_hal.pwmPosition, "HALSIM_GetPwmPosition");
+    Resolve(g_hal.pwmSpeed, "HALSIM_GetPwmSpeed");
+    Resolve(g_hal.pwmValue, "HALSIM_GetPwmValue");
     return ok;
 }
 } // namespace

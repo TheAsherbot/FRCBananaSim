@@ -17,6 +17,8 @@
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Robot/Schema/RobotSidecar.h"
 #include "Bridge/HALSimWebSocketServer.h"
+#include "Bridge/SharedMemoryBridge.h"
+#include "Playground/RobotSession.h"
 #include "Control/SimControlBoundary.h"
 #include "Interaction/Model/RollerBallContactModel.h"
 #include "Interaction/Components/GamePieceComponent.h"
@@ -37,7 +39,7 @@ namespace FRCBananaSim::Playground
     enum class PlaygroundSceneType : int
     {
         Block6Showcase = 0,    ///< Dedicated Block 6 Pure Physical Interaction Showcase (Zero Zones / Pure Jolt Dynamics)
-        Comp2Runthrough = 1,   ///< Dedicated Robot Comp 2 Full 6" Ball Intake-to-Shooter Runthrough
+        RobotRunthrough = 1,   ///< Selected robot (CLI/config/discovery) full runthrough
         BallShooterHood = 2,   ///< Dedicated Ball Shooter with Curved Polycarbonate Hood
         NoteShooterDual = 3,   ///< Dedicated 2024 Note Shooter with Dual Counter-Rotating Flywheels
         DifferentialWrist = 4  ///< Dedicated 2-DOF Differential Wrist Mechanism
@@ -94,6 +96,18 @@ namespace FRCBananaSim::Playground
          * @return True if setup succeeded.
          */
         bool Initialize(Core::ECS::Core::Scene& scene, Physics::JoltContext& jolt);
+
+        /**
+         * @brief Sets the selected robot paths (ResolveRobotSelection in
+         * RobotSession.h) used by the robot runthrough scene. When unset,
+         * that scene reports robotSelectionError instead of guessing a robot.
+         */
+        void SetRobotPaths(const Session::RobotPaths& paths) { robotPaths = paths; }
+        void SetRobotSelectionError(const std::string& error) { robotSelectionError = error; }
+        std::string RobotDisplayName() const
+        {
+            return robotPaths.displayName.empty() ? "Robot" : robotPaths.displayName;
+        }
 
         /**
          * @brief Binds camera for screen-space meter marker projection.
@@ -157,7 +171,7 @@ namespace FRCBananaSim::Playground
         void LaunchBlock6Piece(bool isNote, bool rollFromGround, bool reverseIntake = false);
         void UpdateBlock6Physics(double dt);
         void RenderBlock6ShowcaseUI();
-        struct Comp2RollerVisual
+        struct RobotRollerVisual
         {
             Core::ECS::Core::Entity visualEntity{ Core::ECS::Core::invalidEntity };
             Core::ECS::Core::Entity driverEntity{ Core::ECS::Core::invalidEntity };
@@ -167,18 +181,18 @@ namespace FRCBananaSim::Playground
             bool inverted{ false };
         };
 
-        enum class Comp2ControlKind : uint8_t
+        enum class RobotControlKind : uint8_t
         {
             MotorJoint = 0,
             ServoPwm = 1,
             Flywheel = 2
         };
 
-        struct Comp2MechanismControl
+        struct RobotMechanismControl
         {
             std::string name;
             std::string role;
-            Comp2ControlKind kind{ Comp2ControlKind::MotorJoint };
+            RobotControlKind kind{ RobotControlKind::MotorJoint };
             Core::ECS::Core::Entity mechanismEntity{ Core::ECS::Core::invalidEntity };
             uint32_t motorSlot{ 0 };
             uint32_t pwmChannel{ 0 };
@@ -195,7 +209,7 @@ namespace FRCBananaSim::Playground
             double travelRangeDeg{ 180.0 };
         };
 
-        struct Comp2ShotRecord
+        struct RobotShotRecord
         {
             double exitSpeedMPerS{ 0.0 };
             double exitElevDeg{ 0.0 };
@@ -203,12 +217,12 @@ namespace FRCBananaSim::Playground
             glm::vec3 landPos{ 0.0f };
         };
 
-        void SpawnComp2RunthroughRig();
+        void SpawnRobotRunthroughRig();
         void BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot);
-        void SpawnComp2Ball(const glm::vec3& pos, const glm::vec3& vel);
-        void ClearComp2Balls();
-        void UpdateComp2Physics(double dt);
-        void RenderComp2RunthroughUI();
+        void SpawnRobotBall(const glm::vec3& pos, const glm::vec3& vel);
+        void ClearRobotBalls();
+        void UpdateRobotPhysics(double dt);
+        void RenderRobotRunthroughUI();
         void SpawnBallShooterHoodRig();
         void SpawnNoteShooterDualRig();
         void SpawnDifferentialWristRig();
@@ -369,45 +383,48 @@ namespace FRCBananaSim::Playground
         double lastEnergyErrorPct = 0.0;
         bool lastOraclePassed = false;
 
-        // Robot Comp 2 Whole-Robot Runthrough State (Sidecar-Driven / Zero Duct Tape)
-        Robot::AssembledRobot comp2Robot;
-        Robot::Schema::RobotSidecar comp2Sidecar;
-        std::vector<Core::ECS::Core::Entity> comp2VisualEntities;
-        std::vector<Comp2RollerVisual> comp2RollerVisuals;
-        std::vector<Comp2MechanismControl> comp2MechControls;
-        std::unique_ptr<Bridge::HALSimWebSocketServer> comp2WsServer;
-        Control::SimInputs comp2Inputs{};
-        Control::SimOutputs comp2Outputs{};
-        bool comp2RobotEnabled = true;
-        bool comp2Autonomous = false;
+        // Selected-robot whole-robot runthrough state (sidecar-driven)
+        Robot::AssembledRobot assembledRobot;
+        Robot::Schema::RobotSidecar robotSidecar;
+        std::vector<Core::ECS::Core::Entity> robotVisualEntities;
+        std::vector<RobotRollerVisual> robotRollerVisuals;
+        std::vector<RobotMechanismControl> robotMechControls;
+        std::unique_ptr<Bridge::HALSimWebSocketServer> robotWsServer;
+        std::unique_ptr<Bridge::SharedMemoryBridge> robotSharedBridge;
+        Session::RobotPaths robotPaths;
+        std::string robotSelectionError;
+        Control::SimInputs robotInputs{};
+        Control::SimOutputs robotOutputs{};
+        bool robotManualEnabled = true;
+        bool robotAutonomous = false;
         // Playground-only keyboard swerve drive (robot-centric IK, see SwerveIk.h)
-        bool comp2SwerveDriveEnabled = true;
-        bool comp2CameraFollowsRobot = true;
-        bool comp2KeyForward = false;
-        bool comp2KeyBack = false;
-        bool comp2KeyLeft = false;
-        bool comp2KeyRight = false;
-        bool comp2KeyRotateCcw = false;
-        bool comp2KeyRotateCw = false;
-        bool comp2KeySlow = false;
-        bool comp2KeyBoost = false;
-        double comp2DriveVxMps = 0.0;
-        double comp2DriveVyMps = 0.0;
-        double comp2DriveOmegaRadPerSec = 0.0;
-        double comp2DriveSpeedTierMps = 3.0;
-        float comp2BallSpawnSpeedMPerS = 2.5f;
-        float comp2BallSpawnOffsetXM = 0.0f;
-        float comp2BallComplianceK = 45000.0f;
-        float comp2BallRestitution = 0.35f;
-        float comp2BallFriction = 0.85f;
-        float comp2BallMassKg = 0.250f;
-        float comp2BallDiameterIn = 6.0f;
-        int comp2BallSquishPreset = 1; // 0=Soft, 1=Medium, 2=Firm
-        int comp2BurstRemaining = 0;
-        double comp2BurstTimer = 0.0;
-        size_t comp2TelemetryFlywheelIdx = 0;
-        double comp2LastNormalForceN = 0.0;
-        std::vector<Comp2ShotRecord> comp2ShotRecords;
+        bool robotSwerveDriveEnabled = true;
+        bool robotCameraFollowsRobot = true;
+        bool robotKeyForward = false;
+        bool robotKeyBack = false;
+        bool robotKeyLeft = false;
+        bool robotKeyRight = false;
+        bool robotKeyRotateCcw = false;
+        bool robotKeyRotateCw = false;
+        bool robotKeySlow = false;
+        bool robotKeyBoost = false;
+        double robotDriveVxMps = 0.0;
+        double robotDriveVyMps = 0.0;
+        double robotDriveOmegaRadPerSec = 0.0;
+        double robotDriveSpeedTierMps = 3.0;
+        float robotBallSpawnSpeedMPerS = 2.5f;
+        float robotBallSpawnOffsetXM = 0.0f;
+        float robotBallComplianceK = 45000.0f;
+        float robotBallRestitution = 0.35f;
+        float robotBallFriction = 0.85f;
+        float robotBallMassKg = 0.250f;
+        float robotBallDiameterIn = 6.0f;
+        int robotBallSquishPreset = 1; // 0=Soft, 1=Medium, 2=Firm
+        int robotBurstRemaining = 0;
+        double robotBurstTimer = 0.0;
+        size_t robotTelemetryFlywheelIdx = 0;
+        double robotLastNormalForceN = 0.0;
+        std::vector<RobotShotRecord> robotShotRecords;
 
         // Ballistic Shot Oracle & Theoretical Energy Metrics
         double lastTheoreticalExitSpeedMPerS = 0.0;
