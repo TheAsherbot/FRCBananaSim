@@ -1,16 +1,16 @@
 {
   "bottomHeight": 248.0,
-  "cameraDistance": 2.4000000953674316,
-  "cameraPitch": -33.58999252319336,
+  "cameraDistance": 1.5999997854232788,
+  "cameraPitch": -18.400020599365234,
   "cameraTarget": [
     0.0,
     0.25,
     0.0
   ],
-  "cameraYaw": 219.1997833251953,
+  "cameraYaw": 229.5997314453125,
   "fovDegrees": 45.0,
   "hierarchyWidth": 392.0,
-  "inspectorWidth": 391.0,
+  "inspectorWidth": 713.0,
   "invertOrbitX": false,
   "invertOrbitY": true,
   "invertScrollZoom": true,

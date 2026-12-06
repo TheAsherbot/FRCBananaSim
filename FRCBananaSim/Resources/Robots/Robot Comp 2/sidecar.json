@@ -1015,12 +1015,13 @@
       "type": "imu_pigeon2"
     },
     {
-      "bus": "i2c_onboard",
+      "bus": "rio",
       "cpr": 1024,
       "customStringParams": {
         "encoderMode": "duty_cycle"
       },
       "debounceTime_s": 0.01,
+      "dioChannel": 0,
       "i2cAddress": 1,
       "limitDirection": "forward",
       "name": "PivotEncoder",
