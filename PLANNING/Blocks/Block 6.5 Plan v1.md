@@ -2,7 +2,7 @@
 **Make "Export CAD → Configure Sidecar → Run" actually true: collision geometry, link frames, declarative rollers, and a robot-agnostic acceptance suite**  
 **Dates:** November 23 – December 1, 2026 (9 Days)  
 **Target Engine:** `FRCBananaSim` (C++20 / Jolt Physics 200 Hz / Schema v1.0.0 → v1.1 additive / FusionAddin Python exporter)  
-**Status:** PROPOSED. Nothing in this document has been implemented yet.
+**Status:** PARTIALLY IMPLEMENTED (updated 2026-12-06, Dev `5721dd3`). Explicit rollers and Playground `RobotSession`/shared-memory parity are implemented; see `../Architecture Baseline 2026-12-06.md`. Not complete: Playground visual duplication remains, and Flywheel/Funnel/BackIntake still lack explicit rollers. Remaining items in this plan stay open unless individually verified.
 
 ---
 

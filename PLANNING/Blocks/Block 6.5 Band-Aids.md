@@ -1,9 +1,24 @@
 # Block 6.5 Tracked Band-Aids & Technical Debt Inventory
 
-**Status:** TRACKED FOR REMOVAL (Target Phase: P5 & P7)  
+**Status:** TRACKED FOR REMOVAL (Target Phase: P5 & P7); per-item status updated 2026-12-06 below.  
 **Reference:** `Block 6.5 Plan v1.md` (§2 Findings F1–F12, §6 Phases P5 & P7)
 
 This document tracks all temporary band-aids, ad-hoc workarounds, hardcoded CAD names, and artificial triggers introduced in earlier phases that papered over simulation gaps. Each item below will be systematically removed or replaced by data-driven engine systems during Block 6.5.
+
+## Status update — 2026-12-06 (Dev `5721dd3`)
+
+| Item | Status | Note |
+|---|---|---|
+| B1 Magnus clamp | Open | Not verified removed. |
+| B2 Muzzle collision masking | Open | Not verified removed. |
+| B3 Hardcoded link names in RollerContactSystem | Partial | Explicit-roller architecture supersedes implicit synthesis; Flywheel/Funnel/BackIntake still lack explicit rollers. |
+| B4 Hardcoded mechanism names in RollerContactSystem | Partial | Same as B3. |
+| B5 Hardcoded collider filters | Open | Not verified removed. |
+| B6 Ad-hoc COM/LocalOffset compensation | Open | Not verified removed. |
+| B7 Hand-placed Playground rigs/visual boxes | Partial | `RobotSession`/shared-memory parity implemented; visual duplication remains, bypass removal not proven. |
+| B8 Spatial AddForce trigger boxes | Open | Session parity does not prove removal. |
+| B9 Nip velocity teleportation | Open | Session parity does not prove removal. |
+| B10 Manual UI sliders bypassing joints/actuators | Open | Session parity does not prove removal. |
 
 ---
 

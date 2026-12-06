@@ -1,4 +1,6 @@
 # FRC Simulation — Block 5 Implementation Plan (Revision 4)
+
+> **Superseded-by note (2026-12-06):** Historical Block 5 plan. Current validation/selection architecture is in `../Architecture Baseline 2026-12-06.md`: fail-closed validation with contradictory-field rejection, robot selection via CLI/env/`banana_sim.cfg`/discovery, and explicit rollers required (Flywheel/Funnel/BackIntake still missing explicit rollers).
 **Sidecar Configurator GUI, C++ Importer & Mass Reconciliation Pipeline**  
 **Dates:** November 8 – November 15, 2026 (8 Days)  
 **Target:** `FRCBananaSim` Schema v1.0.0 Ingestion Suite & Physics Importer
