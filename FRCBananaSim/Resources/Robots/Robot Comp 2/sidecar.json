@@ -1015,18 +1015,15 @@
       "type": "imu_pigeon2"
     },
     {
-      "bus": "rio",
       "cpr": 1024,
       "customStringParams": {
         "encoderMode": "duty_cycle"
       },
       "debounceTime_s": 0.01,
       "dioChannel": 0,
-      "i2cAddress": 1,
       "limitDirection": "forward",
       "name": "PivotEncoder",
       "offset_rad": 0.0,
-      "secondaryDioChannel": 3,
       "sensorToMechanismRatio": 1.0,
       "targetJoint": "intake_Revolute 21",
       "type": "rev_through_bore"

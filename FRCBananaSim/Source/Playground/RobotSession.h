@@ -135,6 +135,25 @@ namespace FRCBananaSim::Session
                    std::filesystem::is_regular_file(dir / "sidecar.json", ec);
         }
 
+        inline std::string GetEnvVar(const char* name)
+        {
+#ifdef _WIN32
+            char* buf = nullptr;
+            size_t len = 0;
+            if (_dupenv_s(&buf, &len, name) == 0 && buf != nullptr)
+            {
+                std::string value(buf);
+                std::free(buf);
+                return value;
+            }
+            return {};
+#else
+            if (const char* env = std::getenv(name))
+                return env;
+            return {};
+#endif
+        }
+
         inline std::string ConfigRobotValue(const std::filesystem::path& resourcesDir)
         {
             namespace fs = std::filesystem;
@@ -248,10 +267,7 @@ namespace FRCBananaSim::Session
 
         std::string selection = robotArg;
         if (selection.empty())
-        {
-            if (const char* env = std::getenv("BANANASIM_ROBOT"))
-                selection = Detail::Trim(env);
-        }
+            selection = Detail::Trim(Detail::GetEnvVar("BANANASIM_ROBOT"));
         if (selection.empty())
             selection = Detail::ConfigRobotValue(resourcesDir);
 
