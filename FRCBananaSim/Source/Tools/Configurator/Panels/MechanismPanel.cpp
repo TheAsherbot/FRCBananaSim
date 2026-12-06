@@ -191,9 +191,25 @@ namespace FRCBananaSim::Tools::Configurator
 
         if (rollerIndices.empty())
         {
-            // Explicit rollers only: no mechanism-field fallback roller.
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
-                "No explicit roller for %s: no roller contact will be simulated.", mech.name.c_str());
+            // No top-level roller: complete declared mechanism geometry
+            // materializes as an explicit roller at load/assembly
+            // (ResolveDeclaredRollers); partial/no declaration simulates
+            // no roller contact.
+            const bool declaredComplete = mech.rollerRadiusM > 0.001 && mech.rollerLengthM > 0.001;
+            const bool declaredPartial = !declaredComplete &&
+                (mech.rollerRadiusM > 0.001 || mech.rollerLengthM > 0.001);
+            if (declaredComplete)
+                ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f),
+                    "Declared roller geometry on %s materializes as explicit roller %s_DeclaredRoller. "
+                    "Add a top-level roller to customize surface/compliance.",
+                    mech.name.c_str(), mech.name.c_str());
+            else if (declaredPartial)
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                    "Partial declared roller geometry on %s (rollerRadius_m and rollerLength_m "
+                    "must both be > 0): no roller contact will be simulated.", mech.name.c_str());
+            else
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                    "No explicit roller for %s: no roller contact will be simulated.", mech.name.c_str());
             std::string addBtnText = "+ Add Explicit Roller Driven by " + mech.name;
             if (ImGui::Button(addBtnText.c_str()))
             {

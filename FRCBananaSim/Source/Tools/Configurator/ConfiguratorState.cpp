@@ -891,16 +891,25 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
-        // Explicit rollers only: warn when a flywheel/intake has none.
-        for (const auto& mech : sidecar.mechanisms)
+        // Explicit rollers only: top-level entries plus declared mechanism
+        // roller geometry (ResolveDeclaredRollers). Warn on partial
+        // declarations and when a flywheel/intake has neither form.
         {
-            if (mech.role != "flywheel" && mech.role != "intake") continue;
-            bool hasRoller = false;
-            for (const auto& r : sidecar.rollers)
-                if (r.mechanism == mech.name) hasRoller = true;
-            if (!hasRoller)
-                linterWarnings.push_back("Mechanism '" + mech.name + "' (" + mech.role +
-                    ") has no explicit roller in sidecar.rollers; no roller contact will be simulated.");
+            const DeclaredRollerResolution declared = ResolveDeclaredRollers(sidecar);
+            for (const auto& warning : declared.warnings)
+                linterWarnings.push_back(warning);
+            for (const auto& mech : sidecar.mechanisms)
+            {
+                if (mech.role != "flywheel" && mech.role != "intake") continue;
+                bool hasRoller = false;
+                for (const auto& r : declared.rollers)
+                    if (r.mechanism == mech.name) hasRoller = true;
+                if (!hasRoller)
+                    linterWarnings.push_back("Mechanism '" + mech.name + "' (" + mech.role +
+                        ") has no explicit roller in sidecar.rollers and no complete declared "
+                        "roller geometry (rollerRadius_m/rollerLength_m); no roller contact "
+                        "will be simulated.");
+            }
         }
 
         // Check sensor CAN IDs
@@ -1240,8 +1249,7 @@ namespace FRCBananaSim::Tools::Configurator
             // REV Through Bore Secondary DIO (Quadrature Channel B)
             if (sensor.type == "rev_through_bore" && sensor.attachToControllerCanId == 0 && !isRevI2C)
             {
-                bool isQuad = (sensor.customStringParams.count("encoderMode") && sensor.customStringParams.at("encoderMode") == "quadrature")
-                    || (sensor.secondaryDioChannel > 0);
+                bool isQuad = (sensor.customStringParams.count("encoderMode") && sensor.customStringParams.at("encoderMode") == "quadrature");
                 if (isQuad)
                 {
                     if (sensor.secondaryDioChannel > 31)

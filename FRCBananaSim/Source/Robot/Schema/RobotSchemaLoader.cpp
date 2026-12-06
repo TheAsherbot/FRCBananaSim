@@ -988,6 +988,28 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
+        // Declared-roller migration: materialize flywheel/intake mechanism
+        // roller geometry (rollerRadius_m/rollerLength_m/spinAxis/
+        // mountOffset_m) as explicit sidecar.rollers entries, deduplicated
+        // against detailed top-level rollers, so every downstream consumer
+        // (assembler, configurator, serializer on save) sees one explicit
+        // roller list. See ResolveDeclaredRollers.
+        {
+            DeclaredRollerResolution declared = ResolveDeclaredRollers(sidecar);
+            for (const auto& warning : declared.warnings)
+                warnings.push_back(warning);
+            if (!declared.generatedNames.empty())
+            {
+                std::string names;
+                for (const auto& name : declared.generatedNames)
+                    names += (names.empty() ? "" : ", ") + name;
+                warnings.push_back("Materialized declared mechanism roller(s) as explicit "
+                    "sidecar.rollers entries: " + names + ". Add a top-level rollers entry "
+                    "for a mechanism to customize its surface/compliance.");
+                sidecar.rollers = declared.rollers;
+            }
+        }
+
         return true;
     }
 

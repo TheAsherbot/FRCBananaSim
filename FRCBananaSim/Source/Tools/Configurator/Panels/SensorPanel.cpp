@@ -175,7 +175,7 @@ namespace FRCBananaSim::Tools::Configurator
                 {
                     newSens.bus = "rio";
                     newSens.dioChannel = 2;
-                    newSens.secondaryDioChannel = 3;
+                    newSens.secondaryDioChannel = 0;
                     newSens.cpr = 1024;
                     newSens.sensorToMechanismRatio = 1.0;
                     newSens.customStringParams["encoderMode"] = "duty_cycle";
@@ -987,6 +987,7 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         modeStr = "duty_cycle";
                         sens.cpr = 1024;
+                        sens.NormalizeRevThroughBoreFields();
                         state.RunLinter();
                     }
                     AutoWrapSameLine(210.0f);
@@ -998,6 +999,7 @@ namespace FRCBananaSim::Tools::Configurator
                         {
                             sens.secondaryDioChannel = (sens.dioChannel < 31) ? (sens.dioChannel + 1) : 0;
                         }
+                        sens.NormalizeRevThroughBoreFields();
                         state.RunLinter();
                     }
 
@@ -1023,6 +1025,7 @@ namespace FRCBananaSim::Tools::Configurator
                             routeMode = 0;
                             sens.bus = "rio";
                             sens.attachToControllerCanId = 0;
+                            sens.NormalizeRevThroughBoreFields();
                             state.RunLinter();
                         }
                         AutoWrapSameLine(210.0f);
@@ -1031,6 +1034,7 @@ namespace FRCBananaSim::Tools::Configurator
                             routeMode = 1;
                             sens.bus = "rio";
                             sens.attachToControllerCanId = 1;
+                            sens.NormalizeRevThroughBoreFields();
                             state.RunLinter();
                         }
                         AutoWrapSameLine(180.0f);
@@ -1043,6 +1047,7 @@ namespace FRCBananaSim::Tools::Configurator
                             }
                             if (sens.i2cAddress == 0) sens.i2cAddress = 0x36; // Common magnetic encoder I2C address
                             sens.attachToControllerCanId = 0;
+                            sens.NormalizeRevThroughBoreFields();
                             state.RunLinter();
                         }
 

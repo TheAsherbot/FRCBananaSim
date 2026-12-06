@@ -433,8 +433,13 @@ namespace FRCBananaSim::Robot::Schema
         // 5. Sensors
         {
             nlohmann::json sensorArray = nlohmann::json::array();
-            for (const auto& sensor : sidecar.sensors)
+            for (const auto& sensorIn : sidecar.sensors)
             {
+                // Serialize a normalized copy: stale fields from a previous
+                // REV Through Bore route/mode must not be emitted, while
+                // loader/DeviceSlotMap validation of files stays strict.
+                SensorConfig sensor = sensorIn;
+                sensor.NormalizeRevThroughBoreFields();
                 nlohmann::json s;
                 s["name"] = sensor.name;
                 s["type"] = sensor.type;
@@ -455,7 +460,9 @@ namespace FRCBananaSim::Robot::Schema
                 }
 
                 if (sensor.secondaryDioChannel > 0 ||
-                    (sensor.type == "rev_through_bore" && !isRevI2C && sensor.attachToControllerCanId == 0))
+                    (sensor.type == "rev_through_bore" && !isRevI2C && sensor.attachToControllerCanId == 0 &&
+                     sensor.customStringParams.count("encoderMode") &&
+                     sensor.customStringParams.at("encoderMode") == "quadrature"))
                 {
                     s["secondaryDioChannel"] = sensor.secondaryDioChannel;
                 }

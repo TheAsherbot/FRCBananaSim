@@ -901,6 +901,44 @@ namespace FRCBananaSim::Tests
             state.RunLinter();
             TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
 
+            // REV route/mode stale fields: serializer must emit only the
+            // fields belonging to the selected route, even if in-memory
+            // state still carries values from a previous route. Loader
+            // validation itself remains strict.
+            SensorConfig revDutyStale;
+            revDutyStale.name = "pivot_encoder";
+            revDutyStale.type = "rev_through_bore";
+            revDutyStale.bus = "rio";
+            revDutyStale.dioChannel = 0;
+            revDutyStale.secondaryDioChannel = 3;
+            revDutyStale.i2cAddress = 1;
+            revDutyStale.customStringParams["encoderMode"] = "duty_cycle";
+            revDutyStale.targetJoint = "arm_shoulder_hinge";
+            state.sidecar.sensors.push_back(revDutyStale);
+
+            SensorConfig revI2cStale = revDutyStale;
+            revI2cStale.name = "rev_i2c_encoder";
+            revI2cStale.bus = "i2c_onboard";
+            revI2cStale.dioChannel = 4;
+            revI2cStale.i2cAddress = 0x36;
+            revI2cStale.attachToControllerCanId = 9;
+            state.sidecar.sensors.push_back(revI2cStale);
+
+            SensorConfig revSparkStale = revDutyStale;
+            revSparkStale.name = "rev_spark_encoder";
+            revSparkStale.dioChannel = 5;
+            revSparkStale.attachToControllerCanId = 9;
+            state.sidecar.sensors.push_back(revSparkStale);
+
+            SensorConfig revQuadStale = revDutyStale;
+            revQuadStale.name = "rev_quad_encoder";
+            revQuadStale.bus = "i2c_mxp";
+            revQuadStale.dioChannel = 6;
+            revQuadStale.secondaryDioChannel = 7;
+            revQuadStale.attachToControllerCanId = 9;
+            revQuadStale.customStringParams["encoderMode"] = "quadrature";
+            state.sidecar.sensors.push_back(revQuadStale);
+
             // 8. Round-trip serialization & reload
             std::string tempSidecar = "test_cf11_sidecar.json";
             bool saved = state.SaveSidecar(tempSidecar);
@@ -911,7 +949,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, reloaded);
 
             const auto& loadedSensors = loader.GetSidecar().sensors;
-            TEST_EXPECT_EQ(ctx, loadedSensors.size(), static_cast<size_t>(7));
+            TEST_EXPECT_EQ(ctx, loadedSensors.size(), static_cast<size_t>(11));
 
             // Verify CANcoder
             const auto* sCancoder = loader.GetSidecar().FindSensor("wrist_encoder");
@@ -992,6 +1030,46 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_EQ(ctx, sRev->targetJoint, std::string("arm_shoulder_hinge"));
                 TEST_EXPECT_EQ(ctx, sRev->cpr, 8192);
                 TEST_EXPECT_NEAR(ctx, sRev->sensorToMechanismRatio, 1.0, 1e-6);
+            }
+
+            // Verify stale REV fields were not serialized/reloaded.
+            const auto* sPivot = loader.GetSidecar().FindSensor("pivot_encoder");
+            TEST_EXPECT_TRUE(ctx, sPivot != nullptr);
+            if (sPivot)
+            {
+                TEST_EXPECT_EQ(ctx, sPivot->bus, std::string("rio"));
+                TEST_EXPECT_EQ(ctx, sPivot->dioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sPivot->secondaryDioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sPivot->i2cAddress, 0);
+                TEST_EXPECT_EQ(ctx, sPivot->attachToControllerCanId, 0);
+            }
+            const auto* sRevI2c = loader.GetSidecar().FindSensor("rev_i2c_encoder");
+            TEST_EXPECT_TRUE(ctx, sRevI2c != nullptr);
+            if (sRevI2c)
+            {
+                TEST_EXPECT_EQ(ctx, sRevI2c->dioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevI2c->secondaryDioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevI2c->i2cAddress, 0x36);
+                TEST_EXPECT_EQ(ctx, sRevI2c->attachToControllerCanId, 0);
+            }
+            const auto* sRevSpark = loader.GetSidecar().FindSensor("rev_spark_encoder");
+            TEST_EXPECT_TRUE(ctx, sRevSpark != nullptr);
+            if (sRevSpark)
+            {
+                TEST_EXPECT_EQ(ctx, sRevSpark->dioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevSpark->secondaryDioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevSpark->i2cAddress, 0);
+                TEST_EXPECT_EQ(ctx, sRevSpark->attachToControllerCanId, 9);
+            }
+            const auto* sRevQuad = loader.GetSidecar().FindSensor("rev_quad_encoder");
+            TEST_EXPECT_TRUE(ctx, sRevQuad != nullptr);
+            if (sRevQuad)
+            {
+                TEST_EXPECT_EQ(ctx, sRevQuad->bus, std::string("rio"));
+                TEST_EXPECT_EQ(ctx, sRevQuad->dioChannel, 6);
+                TEST_EXPECT_EQ(ctx, sRevQuad->secondaryDioChannel, 7);
+                TEST_EXPECT_EQ(ctx, sRevQuad->i2cAddress, 0);
+                TEST_EXPECT_EQ(ctx, sRevQuad->attachToControllerCanId, 0);
             }
 
             // Verify AndyMark LIDAR 3

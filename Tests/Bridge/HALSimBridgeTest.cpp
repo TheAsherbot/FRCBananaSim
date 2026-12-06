@@ -231,7 +231,9 @@ namespace FRCBananaSim::Tests
         }
 
         // 9. Live Loopback RFC 6455 Round-Trip (650-device burst, fragmentation, Ping/Pong, Phoenix 6 TX, Close & Reconnect)
-        {
+        // A lambda so a failed Start/connect returns early instead of
+        // running setsockopt/recv/select/FD_SET on INVALID_SOCKET.
+        [&]() {
             auto disp = std::make_shared<SimDeviceDispatcher>();
             disp->RegisterMotor(0, 0, "talonfx", "canivore", false);
             disp->RegisterMotor(1, 4, "talonfx", "canivore", false);
@@ -245,7 +247,9 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, cfg.publishRateHz, 50.0, 1e-9);
             HALSimWebSocketServer server(cfg);
             server.SetDispatcher(disp);
-            TEST_EXPECT_TRUE(ctx, server.Start());
+            const bool started = server.Start();
+            TEST_EXPECT_TRUE(ctx, started);
+            if (!started) return;
 
             Control::SimOutputs out;
             out.batteryTerminalVoltage = 12.45;
@@ -276,7 +280,13 @@ namespace FRCBananaSim::Tests
                     "sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
                     "Sec-WebSocket-Version: 13\r\n\r\n";
                 upgradeReq.append(coalescedBytes.data(), coalescedBytes.size());
-                return SendAllClient(outSock, upgradeReq.data(), upgradeReq.size());
+                if (!SendAllClient(outSock, upgradeReq.data(), upgradeReq.size()))
+                {
+                    closesocket(outSock);
+                    outSock = INVALID_SOCKET;
+                    return false;
+                }
+                return true;
             };
 
             // Coalesce initial DriverStation enable frame immediately after HTTP upgrade
@@ -285,7 +295,13 @@ namespace FRCBananaSim::Tests
             std::string coalesced(reinterpret_cast<const char*>(dsFrame.data()), dsFrame.size());
 
             SOCKET clientSock = INVALID_SOCKET;
-            TEST_EXPECT_TRUE(ctx, connectClient(clientSock, coalesced));
+            const bool connected = connectClient(clientSock, coalesced);
+            TEST_EXPECT_TRUE(ctx, connected);
+            if (!connected || clientSock == INVALID_SOCKET)
+            {
+                server.Stop();
+                return;
+            }
 
             // Read HTTP 101 response + initial server frames
             DWORD recvTimeoutMs = 1500;
@@ -452,7 +468,13 @@ namespace FRCBananaSim::Tests
 
             // Verify clean reconnect works after previous disconnect
             SOCKET clientSock2 = INVALID_SOCKET;
-            TEST_EXPECT_TRUE(ctx, connectClient(clientSock2, coalesced));
+            const bool reconnected = connectClient(clientSock2, coalesced);
+            TEST_EXPECT_TRUE(ctx, reconnected);
+            if (!reconnected || clientSock2 == INVALID_SOCKET)
+            {
+                server.Stop();
+                return;
+            }
             auto reconnectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while ((!server.IsClientConnected() || !server.IsDriverStationEnabled()) &&
                    std::chrono::steady_clock::now() < reconnectDeadline)
@@ -464,7 +486,7 @@ namespace FRCBananaSim::Tests
 
             closesocket(clientSock2);
             server.Stop();
-        }
+        }();
 
         std::cout << "[DONE] HALSimBridgeTest\n";
     }

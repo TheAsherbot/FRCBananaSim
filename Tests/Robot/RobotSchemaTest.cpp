@@ -439,6 +439,82 @@ namespace FRCBananaSim::Tests
             }
         }
 
+        // =============================================================
+        // TS: Declared mechanism rollers materialize as explicit rollers
+        // =============================================================
+        {
+            std::cout << "  -> Declared mechanism roller migration\n";
+            nlohmann::json sidecarJson = nlohmann::json::parse(R"({
+                "schemaVersion": "1.1.0",
+                "mechanisms": [
+                    { "name": "Flywheel", "role": "flywheel", "parentLink": "gear",
+                      "targetJoint": "flywheel_joint", "rollerRadius_m": 0.03175,
+                      "rollerLength_m": 0.1397, "spinAxis": [0.0, 1.0, 0.0],
+                      "mountOffset_m": [0.22701, -0.0762, -0.361848] },
+                    { "name": "Funnel", "role": "intake", "parentLink": "base_link",
+                      "rollerRadius_m": 0.0254, "rollerLength_m": 0.1524,
+                      "spinAxis": [0.0, 1.0, 0.0],
+                      "mountOffset_m": [-0.13693, 0.0, 0.301] },
+                    { "name": "FrontIntake", "role": "intake", "parentLink": "side_plates",
+                      "targetJoint": "intake_joint", "rollerRadius_m": 0.0508,
+                      "rollerLength_m": 0.4826, "spinAxis": [0.0, 1.0, 0.0],
+                      "mountOffset_m": [0.0, 0.28575, 0.0] },
+                    { "name": "PartialIntake", "role": "intake", "parentLink": "base_link",
+                      "rollerRadius_m": 0.0508 },
+                    { "name": "PlainFlywheel", "role": "flywheel", "parentLink": "base_link" }
+                ],
+                "rollers": [
+                    { "name": "FrontIntake_Shaft_1", "mechanism": "FrontIntake",
+                      "link": "side_plates", "targetJoint": "intake_joint",
+                      "axisLocal": [0.0, 1.0, 0.0], "mountOffset_m": [0.303, 0.26, -0.047],
+                      "radius_m": 0.0508, "length_m": 0.4826,
+                      "surface": "silicone_green", "rigid": false, "complianceK": 25000.0 }
+                ]
+            })");
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromJson(sidecarJson));
+            const auto& sidecar = loader.GetSidecar();
+            // 1 top-level + Flywheel/Funnel declared; FrontIntake deduplicated
+            // against its top-level roller, PartialIntake/PlainFlywheel none.
+            TEST_EXPECT_EQ(ctx, sidecar.rollers.size(), static_cast<size_t>(3));
+            auto findRoller = [&](const std::string& name) -> const RollerConfig* {
+                for (const auto& r : sidecar.rollers)
+                    if (r.name == name) return &r;
+                return nullptr;
+            };
+            const RollerConfig* fw = findRoller("Flywheel_DeclaredRoller");
+            TEST_EXPECT_TRUE(ctx, fw != nullptr);
+            if (fw)
+            {
+                TEST_EXPECT_EQ(ctx, fw->mechanism, std::string("Flywheel"));
+                TEST_EXPECT_EQ(ctx, fw->link, std::string("gear"));
+                TEST_EXPECT_EQ(ctx, fw->targetJoint, std::string("flywheel_joint"));
+                TEST_EXPECT_NEAR(ctx, fw->radiusM, 0.03175, tolerance);
+                TEST_EXPECT_NEAR(ctx, fw->lengthM, 0.1397, tolerance);
+                TEST_EXPECT_NEAR(ctx, fw->mountOffsetM.x, 0.22701, tolerance);
+                TEST_EXPECT_NEAR(ctx, fw->axisLocal.y, 1.0, tolerance);
+                TEST_EXPECT_TRUE(ctx, fw->rigid);
+                TEST_EXPECT_EQ(ctx, fw->surface, std::string("neoprene_black"));
+            }
+            const RollerConfig* funnel = findRoller("Funnel_DeclaredRoller");
+            TEST_EXPECT_TRUE(ctx, funnel != nullptr);
+            if (funnel)
+            {
+                TEST_EXPECT_TRUE(ctx, funnel->targetJoint.empty());
+                TEST_EXPECT_NEAR(ctx, funnel->centerLocalM.z, 0.301, tolerance);
+                TEST_EXPECT_FALSE(ctx, funnel->rigid);
+                TEST_EXPECT_NEAR(ctx, funnel->complianceK, 25000.0, tolerance);
+            }
+            TEST_EXPECT_TRUE(ctx, findRoller("FrontIntake_DeclaredRoller") == nullptr);
+            TEST_EXPECT_TRUE(ctx, findRoller("PartialIntake_DeclaredRoller") == nullptr);
+            TEST_EXPECT_TRUE(ctx, findRoller("PlainFlywheel_DeclaredRoller") == nullptr);
+            TEST_EXPECT_TRUE(ctx, loader.HasWarnings()); // migration + partial declaration
+            // Idempotent: re-resolving the migrated sidecar generates nothing.
+            DeclaredRollerResolution again = ResolveDeclaredRollers(sidecar);
+            TEST_EXPECT_EQ(ctx, again.rollers.size(), sidecar.rollers.size());
+            TEST_EXPECT_TRUE(ctx, again.generatedNames.empty());
+        }
+
         std::cout << "[DONE] RobotSchemaTest\n";
     }
 }

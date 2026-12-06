@@ -326,7 +326,8 @@ namespace FRCBananaSim::Tests
                 Robot::RobotAssembler assembler(scene, &jolt);
                 auto robot = assembler.Assemble(man, sc, mats, glm::vec3(0.0f));
                 if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
-                if (auto* rb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+                if (auto* rb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity);
+                    rb && !rb->bodyID.IsInvalid())
                 {
                     jolt.GetBodyInterface().SetMotionType(rb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
                 }
@@ -370,6 +371,13 @@ namespace FRCBananaSim::Tests
                 gp.spec.restitutionE = 0.35;
                 gp.spec.surfaceFriction = 0.85;
                 scene.AddComponent(bEnt, gp);
+
+                // Ball was spawned after Assemble, so register it external
+                // or CreatePendingBodies will skip it (invalid BodyID).
+                if (robot.physicsSystem)
+                {
+                    robot.physicsSystem->RegisterExternalEntities({ bEnt });
+                }
 
                 double maxSpeed = 0.0;
                 double maxComp = 0.0;
@@ -475,7 +483,8 @@ namespace FRCBananaSim::Tests
             auto robot = assembler.Assemble(manifest, sidecar, loader.GetMaterials(), glm::vec3(0.0f));
             robot.swerveSystem.reset();
             if (robot.electricalSystem) robot.electricalSystem->SetSwerveSystem(nullptr);
-            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity);
+                baseRb && !baseRb->bodyID.IsInvalid())
             {
                 jolt.GetBodyInterface().SetMotionType(baseRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
                 jolt.GetBodyInterface().SetLinearVelocity(baseRb->bodyID, JPH::Vec3::sZero());
@@ -588,6 +597,14 @@ namespace FRCBananaSim::Tests
                     gp.spec.surfaceFriction = 0.85;
                     scene.AddComponent(bEnt, gp);
 
+                    // Ball was spawned after Assemble, so register it
+                    // external or CreatePendingBodies will skip it
+                    // (invalid BodyID).
+                    if (robot.physicsSystem)
+                    {
+                        robot.physicsSystem->RegisterExternalEntities({ bEnt });
+                    }
+
                     bool exited = false, landed = false;
                     glm::vec3 landPos(0);
                     for (int step = 0; step < 600; ++step)
@@ -687,7 +704,8 @@ namespace FRCBananaSim::Tests
             auto robot = assembler.Assemble(loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), glm::vec3(0.0f));
             robot.swerveSystem.reset();
             if (robot.electricalSystem) robot.electricalSystem->SetSwerveSystem(nullptr);
-            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity);
+                baseRb && !baseRb->bodyID.IsInvalid())
             {
                 jolt.GetBodyInterface().SetMotionType(baseRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
             }

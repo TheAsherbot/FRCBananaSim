@@ -860,6 +860,15 @@ namespace FRCBananaSim::Tests
             torqueInputs.motorCommands[11].mode = Control::MotorControlMode::DutyCycle;
             torqueInputs.motorCommands[11].demand = 0.5;
 
+            // DutyCycle resolves against the bus voltage at ApplyInputs
+            // time (post-sag terminal voltage, same fallback as
+            // RobotAssembler::ApplyInputs), so capture it before applying:
+            // after the drive phase above the bus may have sagged well
+            // below the ~12.5 V a fixed bound would assume.
+            const double busVoltage =
+                (robot.electricalSystem && robot.electricalSystem->GetTerminalVoltage() > 1.0)
+                    ? robot.electricalSystem->GetTerminalVoltage()
+                    : 12.6;
             Robot::RobotAssembler::ApplyInputs(robot, torqueInputs, scene);
             Robot::RobotAssembler::StepPipeline(robot, 0.005);
 
@@ -875,8 +884,9 @@ namespace FRCBananaSim::Tests
             {
                 if (auto* fw = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(itFw->second))
                 {
-                    // DutyCycle 0.5 * ~12.5 V ~= 6.25 V (must NOT be raw 0.5 V!)
-                    TEST_EXPECT_TRUE(ctx, fw->commandedVoltage > 5.0 && fw->commandedVoltage < 7.0);
+                    // DutyCycle 0.5 * bus voltage (must NOT be raw 0.5 V!);
+                    // the bound scales with sag instead of assuming ~12.5 V.
+                    TEST_EXPECT_NEAR(ctx, fw->commandedVoltage, 0.5 * busVoltage, 1e-9);
                 }
             }
 
@@ -895,6 +905,8 @@ namespace FRCBananaSim::Tests
         TestFollowerPropagation(ctx);
         TestLockstepPIDDeterminism1xVs10x(ctx);
         TestPhoenix6Comp2Routing(ctx);
+        TestCancoderCompensationBoundaries(ctx);
+        TestTransportOwnershipAndFailClosed(ctx);
         TestComp2SwervePhysicsDrive(ctx);
 
         std::cout << "========================================\n\n";

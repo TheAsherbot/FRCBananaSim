@@ -169,15 +169,29 @@ namespace FRCBananaSim::Robot
             for (const auto& e : builtMap.errors) result.errorMessage += "\n - " + e;
             return result;
         }
-        // Explicit rollers are the only roller path. Validate them up
-        // front; a flywheel/intake mechanism with no explicit roller gets
-        // a clear warning and no synthesized roller.
+        // Explicit rollers are the only roller path. The effective list is
+        // the top-level sidecar.rollers plus any declared mechanism roller
+        // geometry materialized by ResolveDeclaredRollers (already applied
+        // by the loader migration; re-resolving here covers sidecars built
+        // in memory and is idempotent). Validate up front; a flywheel/intake
+        // mechanism with neither form of declaration gets a clear warning
+        // and no roller.
+        const Schema::DeclaredRollerResolution declaredRollers =
+            Schema::ResolveDeclaredRollers(sidecar);
+        for (const auto& warning : declaredRollers.warnings)
+            SIM_LOG_WARN(warning);
+        for (const auto& name : declaredRollers.generatedNames)
+            SIM_LOG_WARN("Materialized declared mechanism roller '" + name +
+                "' as an explicit roller from its mechanism roller fields.");
         {
             std::unordered_set<std::string> mechsWithRollers;
-            for (const auto& r : sidecar.rollers)
+            std::unordered_set<std::string> rollerNames;
+            for (const auto& r : declaredRollers.rollers)
             {
                 std::string problem;
                 if (r.name.empty()) problem = "roller with empty name";
+                else if (!rollerNames.insert(r.name).second)
+                    problem = "duplicate roller name '" + r.name + "'";
                 else if (!sidecar.FindMechanism(r.mechanism))
                     problem = "roller '" + r.name + "' drives unknown mechanism '" + r.mechanism + "'";
                 else if (r.radiusM <= 0.001 || r.lengthM <= 0.001)
@@ -204,8 +218,9 @@ namespace FRCBananaSim::Robot
                     mechsWithRollers.find(mech.name) == mechsWithRollers.end())
                 {
                     SIM_LOG_WARN("Mechanism '" + mech.name + "' (" + mech.role +
-                        ") has no explicit roller in sidecar.rollers; no roller "
-                        "contact will be simulated for it. Add an explicit roller.");
+                        ") has no explicit roller in sidecar.rollers and no complete "
+                        "declared roller geometry (rollerRadius_m/rollerLength_m); no "
+                        "roller contact will be simulated for it.");
                 }
             }
         }
@@ -1134,7 +1149,7 @@ namespace FRCBananaSim::Robot
                 fw.gearRatio = mech.gearRatio;
                 fw.motorCount = static_cast<uint32_t>(mech.controllers.empty() ? 1 : mech.controllers.size());
                 fw.flywheelInertiaKgm2 = mech.flywheelInertiaKgm2;
-                fw.rollerRadiusM = mech.rollerRadiusM; // visual/surface-speed only; contact uses explicit rollers
+                fw.rollerRadiusM = mech.rollerRadiusM; // surface-speed; contact uses explicit/declared rollers
                 fw.efficiency = mech.efficiency;
                 fw.coulombFrictionNm = mech.coulombFriction;
                 fw.viscousDampingNms = mech.viscousDamping;
@@ -1641,8 +1656,9 @@ namespace FRCBananaSim::Robot
             scene.AddComponent(result.chassisEntity, chassisComp);
         }
 
-        // 11. Explicit rollers only (validated above; no mechanism-field fallback)
-        for (const auto& rConfig : sidecar.rollers)
+        // 11. Explicit rollers only (validated above; includes declared
+        // mechanism rollers materialized by ResolveDeclaredRollers)
+        for (const auto& rConfig : declaredRollers.rollers)
         {
 
             auto rollerEntity = scene.CreateEntity();

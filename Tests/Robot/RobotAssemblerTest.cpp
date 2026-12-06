@@ -1310,28 +1310,42 @@ namespace FRCBananaSim::Tests
             ballCol.radius = 0.0762f;
             scene.AddComponent(ball, ballCol);
 
-            // Step physics system to instantiate Jolt bodies
-            robot.physicsSystem->FixedUpdate(0.005);
+            // Carpet and ball were spawned after Assemble, so they are in
+            // neither the robot's owned set nor its pre-existing external
+            // set; PhysicsSystem::CreatePendingBodies skips unregistered
+            // entities, leaving an invalid BodyID. Register them external
+            // (same contract as RobotSession::SpawnGamePieceBall).
+            if (robot.physicsSystem)
+            {
+                robot.physicsSystem->RegisterExternalEntities({ carpet, ball });
+                // Step physics system to instantiate Jolt bodies
+                robot.physicsSystem->FixedUpdate(0.005);
+            }
 
             // Launch ball towards front bumper at -3.0 m/s in Z
             auto* ballRbComp = scene.GetComponent<RigidBodyComponent>(ball);
             TEST_EXPECT_TRUE(ctx, ballRbComp && !ballRbComp->bodyID.IsInvalid());
-            JPH::BodyInterface& bi = jolt.GetBodyInterface();
-            bi.SetLinearVelocity(ballRbComp->bodyID, JPH::Vec3(0.0f, 0.0f, -3.0f));
 
-            // Simulate 60 physics steps (0.30 seconds)
+            // Simulate 60 physics steps (0.30 seconds). Guard the BodyID:
+            // on load/registration failure the expectations below must
+            // fail the test, not dereference an invalid body.
             bool bounced = false;
             float minZ = 100.0f;
-            for (int step = 0; step < 60; ++step)
+            if (robot.physicsSystem && ballRbComp && !ballRbComp->bodyID.IsInvalid())
             {
-                robot.physicsSystem->FixedUpdate(0.005);
-                JPH::RVec3 p = bi.GetPosition(ballRbComp->bodyID);
-                JPH::Vec3 v = bi.GetLinearVelocity(ballRbComp->bodyID);
-                minZ = std::min(minZ, static_cast<float>(p.GetZ()));
-
-                if (v.GetZ() > 0.5f) // Deflected / bounced backward
+                JPH::BodyInterface& bi = jolt.GetBodyInterface();
+                bi.SetLinearVelocity(ballRbComp->bodyID, JPH::Vec3(0.0f, 0.0f, -3.0f));
+                for (int step = 0; step < 60; ++step)
                 {
-                    bounced = true;
+                    robot.physicsSystem->FixedUpdate(0.005);
+                    JPH::RVec3 p = bi.GetPosition(ballRbComp->bodyID);
+                    JPH::Vec3 v = bi.GetLinearVelocity(ballRbComp->bodyID);
+                    minZ = std::min(minZ, static_cast<float>(p.GetZ()));
+
+                    if (v.GetZ() > 0.5f) // Deflected / bounced backward
+                    {
+                        bounced = true;
+                    }
                 }
             }
 

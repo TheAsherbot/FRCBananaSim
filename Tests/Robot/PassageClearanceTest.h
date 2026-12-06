@@ -7,6 +7,7 @@
 
 #include "TestFramework.h"
 #include "Robot/Schema/RobotManifest.h"
+#include "Robot/Schema/RobotSidecar.h"
 #include <glm/vec3.hpp>
 #include <vector>
 #include <string>
@@ -42,6 +43,19 @@ namespace FRCBananaSim::Tests
         const std::vector<glm::vec3>& waypointsM,
         double sphereRadiusM = 0.0762,
         double requiredClearanceM = 0.003);
+
+    /**
+     * @brief Returns the manifest geometry the assembler actually builds:
+     *        sidecar-removed colliders dropped, modified colliders
+     *        substituted, collision-override extras appended, and
+     *        mode-"none"/excluded-body links emptied, mirroring
+     *        RobotAssembler's collider selection. Virtual bumper
+     *        injection is not manifest geometry and stays out of this
+     *        internal-passage lint.
+     */
+    Robot::Schema::RobotManifest BuildEffectivePassageManifest(
+        const Robot::Schema::RobotManifest& manifest,
+        const Robot::Schema::RobotSidecar& sidecar);
 
     /**
      * @brief Executes the PassageClearanceTest suite.
