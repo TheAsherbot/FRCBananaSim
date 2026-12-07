@@ -18,3 +18,6 @@ imgui.ini
 banana_sim_log.csv
 **/sim_device_dump.json
 **/drivetrain_telemetry.csv
+
+# Oversized (>100 MB) Debug static libs for ntcore
+External/ntcore/bin/Debug/

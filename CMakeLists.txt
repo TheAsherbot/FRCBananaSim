@@ -37,6 +37,33 @@ set(ENGINE_EXTERNAL_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/include
 )
 
+set(IMPLOT_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/External/implot)
+set(IMPLOT_SOURCES
+    External/implot/implot.cpp
+    External/implot/implot_items.cpp
+)
+
+set(NTCORE_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/External/ntcore)
+set(NTCORE_INCLUDES
+    ${NTCORE_ROOT}/include/ntcore
+    ${NTCORE_ROOT}/include/wpinet
+    ${NTCORE_ROOT}/include/wpiutil
+)
+set(NTCORE_LIBS
+    ${NTCORE_ROOT}/bin/$<CONFIG>/ntcore$<$<CONFIG:Debug>:d>.lib
+    ${NTCORE_ROOT}/bin/$<CONFIG>/wpinet$<$<CONFIG:Debug>:d>.lib
+    ${NTCORE_ROOT}/bin/$<CONFIG>/wpiutil$<$<CONFIG:Debug>:d>.lib
+    ws2_32
+    iphlpapi
+    psapi
+    userenv
+    dbghelp
+    advapi32
+    crypt32
+    shell32
+    ole32
+)
+
 # Headless Jolt-free, UI-free plant & calibration static library
 set(PLANT_SOURCES
     FRCBananaSim/Source/Actuation/DCMotorModel.cpp
@@ -69,9 +96,23 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
     FRCBananaSim/Source/Calibration/StagedCalibrator.cpp
+    FRCBananaSim/Source/Calibration/CalibrationProtocol.cpp
+    FRCBananaSim/Source/Calibration/RobotCalibrationSupervisor.cpp
+    FRCBananaSim/Source/Calibration/CalibrationPoseReconstructor.cpp
 )
 
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
+
+# Headless WPILib NT4 calibration transport library (robot host + desktop client)
+add_library(FRCBananaNT4 STATIC
+    FRCBananaSim/Source/Calibration/NT4CalibrationBridge.cpp
+)
+target_compile_definitions(FRCBananaNT4 PUBLIC NO_PROTOBUF)
+target_include_directories(FRCBananaNT4 PUBLIC ${NTCORE_INCLUDES})
+target_link_libraries(FRCBananaNT4 PUBLIC
+    FRCBananaPlant
+    ${NTCORE_LIBS}
+)
 
 # Common core simulation sources (ECS, Jolt, Rendering, Sensors, Systems)
 set(ENGINE_SOURCES
@@ -247,6 +288,47 @@ target_link_libraries(SidecarConfigurator PRIVATE
     ole32
 )
 
+# Target 2B: Calibration Configurator (Standalone ImGui + ImPlot + Dual 3D + NT4 Client)
+set(CALIBRATION_CONFIGURATOR_SOURCES
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorMain.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorApp.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/DualViewport3D.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationPlotPanels.cpp
+    External/glad/src/glad.c
+    External/imgui/include/imgui/imgui.cpp
+    External/imgui/include/imgui/imgui_draw.cpp
+    External/imgui/include/imgui/imgui_tables.cpp
+    External/imgui/include/imgui/imgui_widgets.cpp
+    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
+    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+    ${IMPLOT_SOURCES}
+)
+
+add_executable(CalibrationConfigurator ${CALIBRATION_CONFIGURATOR_SOURCES})
+
+target_compile_definitions(CalibrationConfigurator PRIVATE NO_PROTOBUF)
+
+target_include_directories(CalibrationConfigurator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glad/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include/imgui
+    ${IMPLOT_INCLUDE_DIR}
+    ${NTCORE_INCLUDES}
+)
+
+target_link_directories(CalibrationConfigurator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
+)
+
+target_link_libraries(CalibrationConfigurator PRIVATE
+    FRCBananaNT4
+    FRCBananaPlant
+    glfw3
+    opengl32
+    gdi32
+)
+
 # Target 3: Headless CTest Executable
 enable_testing()
 
@@ -327,6 +409,8 @@ set(TEST_SOURCES
     Tests/Robot/CalibrationOverlayTest.cpp
     Tests/Robot/CalibrationSwerveTest.cpp
     Tests/Robot/CalibrationMechanismTest.cpp
+    Tests/Robot/CalibrationSupervisorTest.cpp
+    Tests/Robot/CalibrationSplitViewTest.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -342,9 +426,9 @@ target_link_directories(FRCBananaSim_Tests PRIVATE
 )
 
 target_link_libraries(FRCBananaSim_Tests PRIVATE
+    FRCBananaNT4
     FRCBananaPlant
     Jolt
-    ws2_32
 )
 
 add_test(NAME UnitsTest COMMAND FRCBananaSim_Tests --units)
@@ -380,6 +464,9 @@ add_test(NAME ArcRampTest COMMAND FRCBananaSim_Tests --arc-ramp)
 add_test(NAME CalibrationOverlayTest COMMAND FRCBananaSim_Tests --calibration-overlay)
 add_test(NAME CalibrationSwerveTest COMMAND FRCBananaSim_Tests --calibration-swerve)
 add_test(NAME CalibrationMechanismTest COMMAND FRCBananaSim_Tests --calibration-mechanism)
+add_test(NAME CalibrationSupervisorTest COMMAND FRCBananaSim_Tests --calibration-supervisor)
+add_test(NAME CalibrationSplitViewTest COMMAND FRCBananaSim_Tests --calibration-split-view)
+add_test(NAME CalibrationConfiguratorSmokeTest COMMAND CalibrationConfigurator --smoke-test)
 add_test(NAME DeviceSlotMapTest COMMAND FRCBananaSim_Tests --device-slot-map)
 add_test(NAME ShooterSqueezeTest COMMAND FRCBananaSim_Tests --shooter-squeeze)
 add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)

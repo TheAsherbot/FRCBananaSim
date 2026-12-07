@@ -43,6 +43,8 @@
 #include "Robot/CalibrationOverlayTest.h"
 #include "Robot/CalibrationSwerveTest.h"
 #include "Robot/CalibrationMechanismTest.h"
+#include "Robot/CalibrationSupervisorTest.h"
+#include "Robot/CalibrationSplitViewTest.h"
 
 #include <iostream>
 #include <string>
@@ -86,6 +88,8 @@ using FRCBananaSim::Tests::RunRollerContactSpikeTest;
 using FRCBananaSim::Tests::RunCalibrationOverlayTest;
 using FRCBananaSim::Tests::RunCalibrationSwerveTest;
 using FRCBananaSim::Tests::RunCalibrationMechanismTest;
+using FRCBananaSim::Tests::RunCalibrationSupervisorTest;
+using FRCBananaSim::Tests::RunCalibrationSplitViewTest;
 
 int main(int argc, char* argv[])
 {
@@ -298,6 +302,16 @@ int main(int argc, char* argv[])
             runAll = false;
             RunCalibrationMechanismTest(ctx);
         }
+        else if (arg == "--calibration-supervisor")
+        {
+            runAll = false;
+            RunCalibrationSupervisorTest(ctx);
+        }
+        else if (arg == "--calibration-split-view")
+        {
+            runAll = false;
+            RunCalibrationSplitViewTest(ctx);
+        }
 
     }
 
@@ -342,6 +356,8 @@ int main(int argc, char* argv[])
         RunCalibrationOverlayTest(ctx);
         RunCalibrationSwerveTest(ctx);
         RunCalibrationMechanismTest(ctx);
+        RunCalibrationSupervisorTest(ctx);
+        RunCalibrationSplitViewTest(ctx);
     }
 
     std::cout << "======================================\n";
