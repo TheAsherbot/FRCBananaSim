@@ -94,7 +94,7 @@ Calibration writes `calibrated.json`, never `sidecar.json`. Runtime loading orde
 If relevant identity changes (manifest/sidecar hash, tire, gearing, geometry, mechanism config), affected parameters are marked `stale` instead of silently applying to a different robot.
 
 ### 3.3 Robot-side module actions: call safe robot code, never raw motors
-Robot code registers named, typed actions owned by each module (e.g. `drivetrain.characterize_steer`, `shooter.prepare_at_distance`, `intake.set_state`). The GUI discovers action descriptors over NetworkTables, previews expected motion, and sends only action ID, bounded arguments, and arm/abort intent. The robot-side supervisor validates the request, enforces ownership/watchdog/limits, and delegates to the module's own state machine and `Stop()` behavior. No raw-motor fallback exists in v1.
+Robot code registers named, typed actions owned by each module (e.g. `drivetrain.characterize_steer`, `shooter.prepare_at_distance`, `intake.set_state`). Sidecar defines physical module IDs; robot registry defines callable actions for those IDs. Each descriptor declares argument schema (name/type/unit/range/default), setup/hazards, `canRun` preconditions, lifecycle callbacks (`start`/`update`/`isDone`/`stop`), timeout, telemetry, and registry hash. GUI discovers descriptors over NetworkTables, previews expected motion, and sends only action ID, bounded arguments, registry hash, and arm/abort intent. Supervisor rejects unknown/stale/malformed requests, enforces ownership/watchdog/limits, and delegates to module state machine and `Stop()` behavior. Public functions are never auto-exposed; characterization excitation lives inside owning module, with prepare-only variants where normal function has hazardous side effects (e.g. shooter prepares hood/flywheel without feeding). No raw-motor fallback exists in v1.
 
 ### 3.4 Log bundle & headless replay
 A log bundle packages telemetry (monotonic timestamps, commands, targets/errors, position, velocity, motor voltage, stator/supply current, temperature, faults, battery voltage, gyro, DS state, abort reason) with procedure metadata, config hashes, and surface/tire/battery identity. The importer fails closed on unknown units, non-monotonic time, missing signals, identity mismatch, or excessive dropouts.
@@ -113,7 +113,7 @@ In the same spirit as the Sidecar Configurator:
 ## 4. Design Decisions
 
 ### 4.1 Steer scrub moment comes before steer calibration
-Add contact-patch scrub/aligning moment to `SwerveModuleModel::StepSteer` before fitting steer parameters. The model accounts for normal force, tire/carpet friction, effective contact-patch radius, static vs kinetic behavior, and relative steer velocity, with smooth transition near zero velocity.
+Add contact-patch scrub/aligning moment to `SwerveModuleModel::StepSteer` before fitting steer parameters. The model accounts for normal force, tire/carpet friction, effective contact-patch radius, static vs kinetic behavior, relative steer velocity, rolling-vs-stationary state, chassis motion at patch, drive held/free state, and reaction/energy consistency, with smooth transition near zero velocity.
 
 ### 4.2 Designed excitation, not match-log mining
 | Stage | Setup | Motion | Fits |
@@ -133,7 +133,7 @@ Stage 1 parameters are held fixed or tightly prior-constrained during Stage 2 so
 Dynamics procedures require motor voltage, stator/supply current, battery voltage, position, velocity, command, and timestamps. Unidentifiable pairs (e.g., friction vs gearbox efficiency, tire friction vs normal load, CG height vs load transfer) stay at their prior or are calibrated as a single combined parameter and labeled honestly.
 
 ### 4.4 Safety is enforced on the robot
-Mandatory controls: explicit arming per stage, DS/deadman enable, immediate abort, per-procedure voltage/current/velocity/travel/duration/temperature limits, supervisor watchdog, and fail-closed disconnect/fault behavior.
+Safety layers: module clamps/interlocks/sequencing and coupled-mechanism coordination; action envelope/preconditions; supervisor ownership/watchdog; motor-controller current/soft/hard limits; human preview, explicit arming per stage, DS/deadman enable, and immediate abort. Mandatory controls include per-procedure voltage/current/velocity/travel/duration/temperature limits and fail-closed disconnect/fault behavior.
 
 ---
 
