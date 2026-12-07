@@ -78,7 +78,7 @@ namespace FRCBananaSim::Telemetry
         explicit DrivetrainLogger(size_t capacity = 60000);
 
         /**
-         * @brief Begins active recording into the ring buffer.
+         * @brief Begins a fresh active recording, clearing any earlier capture.
          */
         void StartRecording();
 
@@ -128,7 +128,7 @@ namespace FRCBananaSim::Telemetry
         /**
          * @brief Exports all stored samples to a comprehensive multi-column CSV file.
          * @param filepath Destination filesystem path.
-         * @return True if file was written successfully.
+         * @return True if samples were written; false (without truncating the destination) when no samples exist.
          */
         bool ExportToCsv(const std::string& filepath) const;
 

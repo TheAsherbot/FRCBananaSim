@@ -113,6 +113,33 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, logger.GetSample(4).timestamp, 0.020, 1e-9);
         }
 
+        // 5. Empty export must not create/truncate a header-only CSV, and
+        // restarting begins a fresh capture.
+        {
+            DrivetrainLogger logger(10);
+            const std::string emptyCsvPath = "test_empty_log.csv";
+            { std::ofstream existing(emptyCsvPath); existing << "previous\n"; }
+            TEST_EXPECT_FALSE(ctx, logger.ExportToCsv(emptyCsvPath));
+            std::ifstream existing(emptyCsvPath);
+            std::string firstLine;
+            std::getline(existing, firstLine);
+            TEST_EXPECT_TRUE(ctx, firstLine == "previous");
+            existing.close();
+            std::remove(emptyCsvPath.c_str());
+
+            logger.StartRecording();
+            DrivetrainLogSample s;
+            s.timestamp = 10.0;
+            logger.RecordSample(s);
+            TEST_EXPECT_EQ(ctx, static_cast<int>(logger.GetSampleCount()), 1);
+            logger.StopRecording();
+            logger.StartRecording();
+            TEST_EXPECT_EQ(ctx, static_cast<int>(logger.GetSampleCount()), 0);
+            s.timestamp = 0.0;
+            logger.RecordSample(s);
+            TEST_EXPECT_EQ(ctx, static_cast<int>(logger.GetSampleCount()), 1);
+        }
+
         std::cout << "[DONE] DrivetrainLoggerTest\n";
     }
 }

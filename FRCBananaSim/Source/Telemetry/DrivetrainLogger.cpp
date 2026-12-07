@@ -25,8 +25,11 @@ namespace FRCBananaSim::Telemetry
 
     void DrivetrainLogger::StartRecording()
     {
+        // A start begins a fresh capture. Keeping samples from an earlier
+        // run (with unrelated timestamps) made exports look empty/stale
+        // after reset or restart and could decimate away new samples.
+        Clear();
         isActivelyRecording = true;
-        hasRecordedSample = false; // first sample after start is always kept
     }
 
     void DrivetrainLogger::StopRecording()
@@ -101,6 +104,13 @@ namespace FRCBananaSim::Telemetry
     bool DrivetrainLogger::ExportToCsv(const std::string& filepath) const
     {
         SIM_PROFILE_SCOPE("DrivetrainLogger::ExportToCsv");
+
+        if (sampleCount == 0)
+        {
+            // Never overwrite a previous log with a header-only file.
+            SIM_LOG_ERROR("Refusing to export empty diagnostic log to: " << filepath);
+            return false;
+        }
 
         std::filesystem::path p(filepath);
         if (p.has_parent_path())

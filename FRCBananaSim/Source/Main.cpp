@@ -724,8 +724,13 @@ int main(int argc, char* argv[])
     std::unordered_map<Entity, std::vector<glm::vec3>> projectileTrajectoryHistory;
     int totalBallsSpawned = 0;
 
-    // Diagnostic logging is opt-in (HUD toggle); it does not record until started.
+    // Diagnostic logging records by default into a bounded, decimated
+    // (200 Hz) ring buffer so Export always has the recent run; the HUD
+    // Stop/Start controls pause or restart the capture. This is not the
+    // old always-on 1 kHz recording: RecordSample decimates and the ring
+    // capacity bounds memory.
     FRCBananaSim::Telemetry::DrivetrainLogger diagnosticLogger;
+    diagnosticLogger.StartRecording();
     double diagnosticLogTimeS = 0.0;
     double nextDiagnosticSampleTimeS = 0.0;
     double simTimeS = 0.0;
@@ -766,8 +771,12 @@ int main(int argc, char* argv[])
     auto resetSimulation = [&]()
     {
         clearFloorBalls();
-        // Preserve the user's opt-in recording state across reset; just clear samples.
-        diagnosticLogger.Clear();
+        // Preserve recording state across reset, but start a fresh capture
+        // so pre-reset timestamps cannot decimate away post-reset samples.
+        if (diagnosticLogger.IsRecording())
+            diagnosticLogger.StartRecording();
+        else
+            diagnosticLogger.Clear();
         diagnosticLogTimeS = 0.0;
         nextDiagnosticSampleTimeS = 0.0;
         simTimeS = 0.0;
@@ -1235,20 +1244,32 @@ int main(int argc, char* argv[])
                 if (diagnosticLogger.IsRecording())
                 {
                     diagnosticLogger.StopRecording();
+                    diagnosticLogStatus = "Stopped with " +
+                        std::to_string(diagnosticLogger.GetSampleCount()) +
+                        " samples; Export Log CSV writes them";
                 }
                 else
                 {
                     nextDiagnosticSampleTimeS = diagnosticLogTimeS;
                     diagnosticLogger.StartRecording();
+                    diagnosticLogStatus = "Recording fresh capture";
                 }
             }
             ImGui::SameLine();
             if (ImGui::Button("Export Log CSV"))
             {
                 constexpr const char* kDiagnosticLogPath = "banana_sim_log.csv";
-                if (diagnosticLogger.ExportToCsv(kDiagnosticLogPath))
+                if (diagnosticLogger.GetSampleCount() == 0)
+                {
+                    diagnosticLogStatus = diagnosticLogger.IsRecording()
+                        ? "No samples yet; let the sim run, then export"
+                        : "No samples; press Start Log, run the sim, then export";
+                }
+                else if (diagnosticLogger.ExportToCsv(kDiagnosticLogPath))
                 {
                     diagnosticLogStatus = "Wrote " +
+                        std::to_string(diagnosticLogger.GetSampleCount()) +
+                        " samples to " +
                         std::filesystem::absolute(kDiagnosticLogPath).string();
                 }
                 else
