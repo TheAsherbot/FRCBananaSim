@@ -1,13 +1,13 @@
 {
   "bottomHeight": 248.0,
-  "cameraDistance": 1.5999997854232788,
-  "cameraPitch": -29.200008392333984,
+  "cameraDistance": 2.200000047683716,
+  "cameraPitch": 0.0,
   "cameraTarget": [
     0.0,
     0.25,
     0.0
   ],
-  "cameraYaw": 271.99969482421875,
+  "cameraYaw": 180.0,
   "fovDegrees": 45.0,
   "hierarchyWidth": 392.0,
   "inspectorWidth": 713.0,
