@@ -167,9 +167,14 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             finalForce.x /= saturationNorm;
             finalForce.y /= saturationNorm;
 
-            // Invert spring-damper to project consistent bristle deflection state
-            inOutState.bristleDeflection.x = -(finalForce.x + (cBristleX * slipVelocity.x)) / kBristleX;
-            inOutState.bristleDeflection.y = -(finalForce.y + (cBristleY * slipVelocity.y)) / kBristleY;
+            // Radial return applies to the elastic bristle state only.
+            // The damper term is instantaneous, not stored state: inverting
+            // it into deflection makes |z| grow with slip velocity, and the
+            // implicit wheel update then feeds k*z back as unbounded torque
+            // (wheel-speed explosion under sustained wheelspin). Projecting
+            // z = -F/k keeps |z| within the pre-slide displacement ellipse.
+            inOutState.bristleDeflection.x = -finalForce.x / kBristleX;
+            inOutState.bristleDeflection.y = -finalForce.y / kBristleY;
         }
         else
         {

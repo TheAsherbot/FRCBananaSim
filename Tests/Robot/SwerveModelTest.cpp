@@ -6,6 +6,7 @@
 #include "SwerveModelTest.h"
 #include "Support/TestTerrain.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
+#include "Robot/Drivetrain/Model/TireContactModel.h"
 #include "Robot/DeviceSlotMap.h"
 #include "Control/SimControlBoundary.h"
 #include "Playground/SwerveIk.h"
@@ -376,6 +377,28 @@ namespace FRCBananaSim::Tests
             {
                 TEST_EXPECT_NEAR(ctx, idle[i].angleRad, held[i], 1e-9);
                 TEST_EXPECT_NEAR(ctx, idle[i].speedMps, 0.0, 1e-9);
+            }
+        }
+
+        // -------------------------------------------------------------
+        // T20. Saturated tire slip keeps bristle state bounded.
+        // Regression: radial return inverted the damper term into stored
+        // deflection, so sustained wheelspin made |z| (and then wheel
+        // torque via k*z) explode exponentially.
+        // -------------------------------------------------------------
+        {
+            SwerveDrivetrainConfig config = SwerveDrivetrainConfig::CreateMK5nR3Reference();
+            TireContactModel tire(config.tire);
+            TireContactState state;
+            for (int tick = 0; tick < 2000; ++tick)
+            {
+                glm::vec2 force = tire.UpdateFrictionAndState(
+                    145.0, glm::vec2(-3.0, 1.0), 0.001, state);
+                TEST_EXPECT_TRUE(ctx, std::isfinite(force.x) && std::isfinite(force.y));
+                TEST_EXPECT_TRUE(ctx,
+                    std::abs(state.bristleDeflection.x) <= config.tire.preSlideDisplacement * 1.0001);
+                TEST_EXPECT_TRUE(ctx,
+                    std::abs(state.bristleDeflection.y) <= config.tire.preSlideDisplacement * 1.0001);
             }
         }
 
