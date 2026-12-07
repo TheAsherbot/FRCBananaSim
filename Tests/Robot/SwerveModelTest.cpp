@@ -109,8 +109,10 @@ namespace FRCBananaSim::Tests
                 inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].demand = 10.0; // Hard launch
             }
 
-            constexpr double dt = 0.005;
-            for (int tick = 0; tick < 20; ++tick)
+            // Plant runs at 1 kHz; at coarser steps the normal-load
+            // transient is integration error, not load transfer.
+            constexpr double dt = 0.001;
+            for (int tick = 0; tick < 100; ++tick)
             {
                 model.Step(dt, inputs, terrain);
             }
@@ -458,6 +460,42 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, std::abs(state.angularVelocity.z) > 3.0);
             TEST_EXPECT_NEAR(ctx, state.position.x, 0.0, 0.05);
             TEST_EXPECT_NEAR(ctx, state.position.y, 0.0, 0.05);
+            TEST_EXPECT_TRUE(ctx, glm::length(glm::vec2(state.linearVelocity)) < 0.05);
+        }
+
+        // -------------------------------------------------------------
+        // T22. Composite CG height drives hub placement. Assembler
+        // starts centerOfMassHeight at 0 (origin at ground); when
+        // CompositeMass reports the true CG offset, hub lever arms
+        // and terrain probes must use that height or contacts sit a
+        // CG-height above the ground.
+        // -------------------------------------------------------------
+        {
+            SwerveDrivetrainConfig config = SwerveDrivetrainConfig::CreateMK5nR3Reference();
+            config.chassis.mass = 59.3;
+            config.chassis.centerOfMassHeight = 0.0;
+            FlatCarpetTerrain terrain;
+            SwerveDrivetrainModel model(config);
+            model.SetMassProperties(59.3, config.chassis.inertiaTensor,
+                glm::vec3(0.05f, -0.04f, 0.20f));
+            // Production ingest: plant position is the composite CG.
+            model.ApplyExternalCorrections(glm::vec3(0.05f, -0.04f, 0.20f),
+                glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                glm::vec3(0.0f), glm::vec3(0.0f));
+            SimInputs inputs;
+            inputs.robotEnabled = true;
+            for (int tick = 0; tick < 2000; ++tick)
+            {
+                model.Step(0.001, inputs, terrain, 1);
+            }
+            auto state = model.GetChassisState();
+            double totalNormal = 0.0;
+            for (int i = 0; i < 4; ++i)
+            {
+                totalNormal += model.GetModule(i).GetState().contactState.normalForce;
+            }
+            TEST_EXPECT_NEAR(ctx, totalNormal, 59.3 * 9.80665, 25.0);
+            TEST_EXPECT_TRUE(ctx, state.position.z > 0.15 && state.position.z < 0.25);
             TEST_EXPECT_TRUE(ctx, glm::length(glm::vec2(state.linearVelocity)) < 0.05);
         }
 

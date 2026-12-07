@@ -681,15 +681,37 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         double a = numA / lambda;
 
+        const double previousWheelVelocity = state.wheelVelocity;
         state.wheelVelocity = a + (r * kEff / lambda) * patchUx;
 
 
 
-        // 6. Update friction forces and bristle state via radial return plasticity
-
-        glm::vec2 slipVel(patchUx - (r * state.wheelVelocity), patchUy);
-
-        glm::vec2 fTangential = tireModel.UpdateFrictionAndState(normalForce, slipVel, deltaTime, state.contactState);
+        // 6. Update friction forces and bristle state via radial return
+        // plasticity. One force everywhere: the implicit wheel solve
+        // above uses the unsaturated trial force; when the contact
+        // saturates, re-solve the wheel equation with the capped
+        // longitudinal force so wheel axle, chassis solver, and bristle
+        // state integrate the same force (no phantom braking torque).
+        const auto savedContactState = state.contactState;
+        glm::vec2 fTangential(0.0f);
+        for (int iteration = 0; iteration < 2; ++iteration)
+        {
+            state.contactState = savedContactState;
+            glm::vec2 slipVel(patchUx - (r * state.wheelVelocity), patchUy);
+            fTangential = tireModel.UpdateFrictionAndState(
+                normalForce, slipVel, deltaTime, state.contactState);
+            if (iteration == 0 && state.contactState.saturationRatio > 1.0)
+            {
+                state.wheelVelocity =
+                    ((jAxle * previousWheelVelocity / deltaTime) +
+                     affine.stallTorqueCommanded - (r * fTangential.x)) /
+                    ((jAxle / deltaTime) + affine.electricalDamping);
+            }
+            else
+            {
+                break;
+            }
+        }
 
 
 

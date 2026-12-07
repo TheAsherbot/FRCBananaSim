@@ -127,6 +127,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         const SteerModuleParams& GetSteerParams() const { return steerParams; }
         SteerModuleParams& GetSteerParams() { return steerParams; }
         const DriveModuleParams& GetDriveParams() const { return driveParams; }
+        const TireContactModel& GetTireModel() const { return tireModel; }
         DriveModuleParams& GetDriveParams() { return driveParams; }
 
     private:

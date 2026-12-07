@@ -81,7 +81,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         // 1. Accumulate Total Mass and First Moment of Mass (Center of Mass in Chassis Frame)
         double totalMass = std::max(static_cast<double>(chassisRb->mass), 0.1);
-        glm::dvec3 firstMoment(0.0); // Chassis base link COM is origin in its own frame
+        // Link origins are not link COMs. Accumulate true COM positions
+        // (origin + R * centerOfMassOffset) for chassis and mechanisms;
+        // using origins understates CG offset and yaw inertia.
+        glm::dvec3 firstMoment = totalMass *
+            glm::dvec3(chassisRb->centerOfMassOffset);
 
         struct LinkContribution
         {
@@ -97,7 +101,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // Add chassis link contribution (link 0)
         LinkContribution chassisContrib;
         chassisContrib.mass = chassisRb->mass;
-        chassisContrib.posRelChassis = glm::vec3(0.0f);
+        chassisContrib.posRelChassis = chassisRb->centerOfMassOffset;
         chassisContrib.rotRelChassis = glm::mat3(1.0f);
         chassisContrib.localInertia = chassisRb->hasCustomInertia ? chassisRb->inertiaTensor : glm::mat3(1.0f);
         contributions.push_back(chassisContrib);
@@ -151,14 +155,14 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
             LinkContribution contrib;
             contrib.mass = static_cast<double>(linkRb->mass);
-            contrib.posRelChassis = relPos;
+            contrib.posRelChassis = relPos + relRot * linkRb->centerOfMassOffset;
             contrib.rotRelChassis = relRot;
             contrib.localInertia = linkRb->hasCustomInertia ? linkRb->inertiaTensor : glm::mat3(0.05f * static_cast<float>(contrib.mass));
 
             contributions.push_back(contrib);
 
             totalMass += contrib.mass;
-            firstMoment += static_cast<double>(contrib.mass) * glm::dvec3(relPos);
+            firstMoment += static_cast<double>(contrib.mass) * glm::dvec3(contrib.posRelChassis);
         }
 
         glm::vec3 compositeCgEngine = glm::vec3(firstMoment / totalMass);

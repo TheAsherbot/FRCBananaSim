@@ -354,9 +354,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                 wheelContacts[i].springStiffnessKt = config.tire.radialStiffness;
 
-                wheelContacts[i].muX = config.tire.muStatic;
+                // Solver cap must match tire effective mu, not static mu,
+                // or chassis and wheel integrate different forces.
+                const double effectiveMu = modules[i].GetTireModel()
+                    .CalculateEffectiveFrictionCoefficient(
+                        modules[i].GetState().contactState.saturationRatio * 0.08,
+                        config.tire.radialStiffness * probe.penetrationDepth);
+                wheelContacts[i].muX = effectiveMu;
 
-                wheelContacts[i].muY = config.tire.muStatic * config.tire.lateralFrictionRatio;
+                wheelContacts[i].muY = effectiveMu * config.tire.lateralFrictionRatio;
 
 
 
@@ -562,6 +568,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         config.chassis.inertiaTensor = inertiaTensor;
 
         config.chassis.centerOfMassOffset = cgOffset;
+
+        // Hub height is measured from the CG: localHubPos.z =
+        // -centerOfMassHeight + wheelRadius. The CG offset z is the
+        // composite CG height above the chassis origin (ground), so
+        // the two must describe the same point or every contact lever
+        // arm and terrain probe is offset by the CG height.
+        config.chassis.centerOfMassHeight = cgOffset.z;
 
         chassisSolver.SetChassisParams(config.chassis);
 
