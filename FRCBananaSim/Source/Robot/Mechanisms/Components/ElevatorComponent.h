@@ -66,6 +66,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double coulombFrictionN = 0.0;           ///< Static/Coulomb mechanical sliding friction (N).
         double viscousDampingNspm = 0.0;         ///< Linear viscous friction damping coefficient (N/(m/s)).
         double statorCurrentLimitA = 80.0;       ///< Stator current clamp threshold (A).
+        double supplyCurrentLimitA = 40.0;       ///< Supply current clamp threshold (A).
 
         // Reflected Linear Mass
         double reflectedLinearMassKg = 0.0;      ///< m_reflected = N * J_rotor * (G / r_drum)^2 (kg).

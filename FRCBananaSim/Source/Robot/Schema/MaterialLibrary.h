@@ -119,6 +119,16 @@ namespace FRCBananaSim::Robot::Schema
         size_t GetMaterialPairCount() const;
 
         /**
+         * @brief Read-only access to all registered individual materials.
+         */
+        const std::unordered_map<std::string, MaterialProperties>& GetAllMaterials() const { return materials; }
+
+        /**
+         * @brief Read-only access to all registered pairwise contact entries.
+         */
+        const std::unordered_map<std::string, MaterialPairProperties>& GetAllMaterialPairs() const { return materialPairs; }
+
+        /**
          * @brief Clears all registered materials and pair matrices.
          */
         void Clear();

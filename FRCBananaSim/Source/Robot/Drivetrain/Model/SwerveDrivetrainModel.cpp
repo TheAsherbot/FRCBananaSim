@@ -36,12 +36,14 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         chassisSolver(config.chassis)
 
     {
+        this->config.tire.referenceNormalLoad = (std::max(1.0, this->config.chassis.mass) * 9.80665) / 4.0;
+        this->config.tire.effectiveQuarterMass = std::max(0.5, this->config.chassis.mass / 4.0);
 
         for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
 
         {
 
-            modules[i] = SwerveModuleModel(config.modules[i], config.steer, config.drive, config.tire);
+            modules[i] = SwerveModuleModel(this->config.modules[i], this->config.steer, this->config.drive, this->config.tire);
 
         }
 
@@ -67,12 +69,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-        if (tickDeltaTime <= 1e-7 || subSteps == 0)
+        if (tickDeltaTime <= 1e-7)
 
         {
 
             return;
 
+        }
+
+        if (subSteps == 0)
+        {
+            subSteps = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(tickDeltaTime * 1000.0)));
         }
 
 
@@ -148,6 +155,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             double totalSupplyCurrent = 0.0;
 
+            if (isBrownedOutState)
+            {
+                for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
+                {
+                    steerCmds[i].mode = Control::MotorControlMode::Disabled;
+                    steerCmds[i].demand = 0.0;
+                    driveCmds[i].mode = Control::MotorControlMode::Disabled;
+                    driveCmds[i].demand = 0.0;
+                }
+            }
+
             if (inputs.robotEnabled && !isBrownedOutState)
 
             {
@@ -179,7 +197,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                 {
 
-                    if (modules[i].GetSteerParams().actuatorType != ModuleActuatorType::Servo)
+                    if (modules[i].GetSteerParams().actuatorType != ModuleActuatorType::Servo &&
+                        !(steerCmds[i].mode == Control::MotorControlMode::Disabled &&
+                          steerCmds[i].neutralMode == Control::NeutralMode::Coast))
 
                     {
 
@@ -208,7 +228,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-                    if (modules[i].GetDriveParams().actuatorType != ModuleActuatorType::Servo)
+                    if (modules[i].GetDriveParams().actuatorType != ModuleActuatorType::Servo &&
+                        !(driveCmds[i].mode == Control::MotorControlMode::Disabled &&
+                          driveCmds[i].neutralMode == Control::NeutralMode::Coast))
 
                     {
 
@@ -245,11 +267,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-            // Sagged battery terminal voltage with double-layer RC filtering (tau ~ 5ms at 800 Hz)
+            // Sagged battery terminal voltage with rate-invariant double-layer RC filtering (tau = 5ms)
 
-            double targetTerminalVoltage = batteryModel.CalculateTerminalVoltage(totalSupplyCurrent);
+            double targetTerminalVoltage = batteryModel.CalculateTerminalVoltage(totalSupplyCurrent + std::max(0.0, externalLoadCurrentA));
 
-            constexpr double batteryFilterAlpha = 0.20;
+            constexpr double tauBatteryRcS = 0.005;
+            const double batteryFilterAlpha = 1.0 - std::exp(-subDt / tauBatteryRcS);
 
             terminalVoltage += batteryFilterAlpha * (targetTerminalVoltage - terminalVoltage);
 
@@ -257,32 +280,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-            // 2. Step steer azimuth heading ODEs
-
-            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
-
-            {
-
-                modules[i].StepSteer(steerCmds[i], terminalVoltage,
-
-                    chassisMotion.angularVelocity.z, subDt);
-
-            }
-
-
-
-            // 3. Query ground terrain contact geometry for all 4 wheels
-
+            // 2. Query ground terrain contact geometry and normal loads before steer scrub
             glm::mat3 rotMatrix = glm::mat3_cast(chassisMotion.orientation);
-
             std::array<SolverWheelContact, Control::SWERVE_MODULE_COUNT> wheelContacts;
-
-
+            std::array<double, Control::SWERVE_MODULE_COUNT> preSolveNormalForces{ 0.0, 0.0, 0.0, 0.0 };
 
             for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
-
             {
-
                 glm::vec2 modLoc = config.modules[i].locationOnChassis;
 
                 // Plant position is the composite CG. Module locations are
@@ -296,103 +300,81 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                 glm::vec3 worldHubPos = chassisMotion.position + (rotMatrix * localHubPos);
 
-
-
                 WheelContactProbe probe;
-
-                if (step == 0)
-
+                if (step == 0 || !cachedProbes[i].hasContact)
                 {
-
                     probe = terrain.QueryWheelContact(worldHubPos, config.tire.wheelRadius, config.tire.wheelWidth);
-
                     cachedProbes[i] = probe;
-
                     cachedHubPositions[i] = worldHubPos;
-
                 }
-
                 else
-
                 {
-
                     probe = cachedProbes[i];
-
                     glm::vec3 deltaHub = worldHubPos - cachedHubPositions[i];
-
                     double normalDisp = static_cast<double>(glm::dot(deltaHub, probe.surfaceNormal));
-
                     probe.penetrationDepth -= normalDisp;
-
                     probe.hasContact = (probe.penetrationDepth > 0.0);
-
                     probe.contactPoint = worldHubPos - probe.surfaceNormal *
-
                         static_cast<float>(config.tire.wheelRadius - std::max(0.0, probe.penetrationDepth));
-
                 }
-
-
-
-                double cosA = std::cos(modules[i].GetState().steerAngle);
-
-                double sinA = std::sin(modules[i].GetState().steerAngle);
-
-                glm::vec3 localHeading(cosA, sinA, 0.0f);
-
-                wheelContacts[i].wheelHeading = rotMatrix * localHeading;
-
-
 
                 wheelContacts[i].contactPoint = probe.contactPoint;
-
                 wheelContacts[i].surfaceNormal = probe.surfaceNormal;
-
                 wheelContacts[i].penetrationDepth = probe.penetrationDepth;
-
                 wheelContacts[i].hasContact = probe.hasContact;
-
                 wheelContacts[i].springStiffnessKt = config.tire.radialStiffness;
+
+                if (probe.hasContact)
+                {
+                    const glm::vec3 r = probe.contactPoint - chassisMotion.position;
+                    const glm::vec3 patchVelPrev = chassisMotion.linearVelocity + glm::cross(chassisMotion.angularVelocity, r);
+                    preSolveNormalForces[i] = std::max(0.0,
+                        (config.tire.radialStiffness * probe.penetrationDepth) -
+                        (config.tire.radialDamping * static_cast<double>(glm::dot(patchVelPrev, probe.surfaceNormal))));
+                }
+            }
+
+            // 3. Step steer azimuth heading ODEs coupled with ground contact-patch scrub,
+            // then finalize contact frame & drive stiffness with updated azimuth angle.
+            double totalScrubYawTorque = 0.0;
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
+            {
+                modules[i].StepSteer(
+                    steerCmds[i], terminalVoltage,
+                    chassisMotion.angularVelocity.z, subDt,
+                    preSolveNormalForces[i],
+                    std::abs(modules[i].GetState().linearVelocity),
+                    modules[i].GetState().contactState.saturationRatio);
+                totalScrubYawTorque -= modules[i].GetState().lastScrubTorqueNm;
+
+                double cosA = std::cos(modules[i].GetState().steerAngle);
+                double sinA = std::sin(modules[i].GetState().steerAngle);
+                glm::vec3 localHeading(cosA, sinA, 0.0f);
+                wheelContacts[i].wheelHeading = rotMatrix * localHeading;
 
                 // Solver cap must match tire effective mu, not static mu,
                 // or chassis and wheel integrate different forces.
                 const double effectiveMu = modules[i].GetTireModel()
                     .CalculateEffectiveFrictionCoefficient(
                         modules[i].GetState().contactState.saturationRatio * 0.08,
-                        config.tire.radialStiffness * probe.penetrationDepth);
+                        config.tire.radialStiffness * wheelContacts[i].penetrationDepth);
                 wheelContacts[i].muX = effectiveMu;
-
                 wheelContacts[i].muY = effectiveMu * config.tire.lateralFrictionRatio;
 
-
-
-                if (probe.hasContact)
-
+                if (wheelContacts[i].hasContact)
                 {
-
                     wheelContacts[i].normalStiffnessKn = (config.tire.radialStiffness * subDt) + config.tire.radialDamping;
-
                     wheelContacts[i].tangentialStiffness = modules[i].ComputeTangentialStiffness(
-
                         driveCmds[i], terminalVoltage,
-
-                        config.tire.radialStiffness * probe.penetrationDepth, subDt);
-
+                        config.tire.radialStiffness * wheelContacts[i].penetrationDepth, subDt);
                 }
-
             }
 
-
-
-            // 4. Solve 6-DOF implicit equations of motion
-
+            // 4. Solve 6-DOF implicit equations of motion with scrub yaw reaction conservation
             glm::vec3 newLinVel{ 0.0f };
-
             glm::vec3 newAngVel{ 0.0f };
 
-
-
-            chassisSolver.SolveStep(chassisMotion, wheelContacts, subDt, newLinVel, newAngVel);
+            chassisSolver.SolveStep(chassisMotion, wheelContacts, subDt, newLinVel, newAngVel, totalScrubYawTorque);
 
 
 
@@ -434,6 +416,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                         wheelContacts[i].wheelHeading, subDt);
 
+                }
+                else
+                {
+                    // Off-ground free-spinning wheel update (no ground contact force)
+                    modules[i].FinalizeDriveStep(driveCmds[i], terminalVoltage,
+                        0.0, glm::vec3(0.0f), wheelContacts[i].surfaceNormal,
+                        wheelContacts[i].wheelHeading, subDt);
                 }
 
 
@@ -576,6 +565,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         // arm and terrain probe is offset by the CG height.
         config.chassis.centerOfMassHeight = cgOffset.z;
 
+        config.tire.referenceNormalLoad = (config.chassis.mass * 9.80665) / 4.0;
+        config.tire.effectiveQuarterMass = std::max(0.5, config.chassis.mass / 4.0);
+        for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
+        {
+            modules[i].GetTireModel().SetMassReference(
+                config.tire.referenceNormalLoad,
+                config.tire.effectiveQuarterMass);
+        }
+
         chassisSolver.SetChassisParams(config.chassis);
 
     }
@@ -671,5 +669,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     bool SwerveDrivetrainModel::IsBrownedOut() const { return isBrownedOutState; }
 
     double SwerveDrivetrainModel::GetTotalSupplyCurrent() const { return totalDrivetrainSupplyCurrent; }
+
+    void SwerveDrivetrainModel::SetExternalLoadCurrent(double amps) { externalLoadCurrentA = std::max(0.0, amps); }
 
 }

@@ -57,14 +57,19 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             const Actuation::BatteryModel& battery = Actuation::BatteryModel::FRCStandard());
 
         /**
-         * @brief Advances swerve simulation across physics tick duration using multiple internal sub-steps.
-         * @param tickDeltaTime Main tick duration in seconds (e.g. 0.005 s for 200 Hz).
+         * @brief Advances swerve simulation across physics tick duration using internal sub-steps.
+         * @param tickDeltaTime Main tick duration in seconds (e.g. 0.001 s for 1 kHz or 0.005 s for 200 Hz).
          * @param inputs Incoming motor voltage demands and robot states from robot code or test runner.
          * @param terrain Ground terrain geometry provider for wheel contact probes.
-         * @param subSteps Number of internal integration steps (default 4 = 800 Hz).
+         * @param subSteps Number of internal integration steps (0 = auto 1 kHz: max(1, round(tickDeltaTime * 1000))).
          */
         void Step(double tickDeltaTime, const Control::SimInputs& inputs,
-            const ITerrainProvider& terrain, uint32_t subSteps = 4);
+            const ITerrainProvider& terrain, uint32_t subSteps = 0);
+
+        /**
+         * @brief Sets non-drivetrain load current (mechanisms + idle) for unified battery sag.
+         */
+        void SetExternalLoadCurrent(double amps);
 
         /**
          * @brief Populates module/battery SimOutputs fields. Gyro/accel are
@@ -143,6 +148,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double terminalVoltage = 12.60;
         double totalBusCurrent = 1.5;
         double totalDrivetrainSupplyCurrent = 0.0;
+        double externalLoadCurrentA = 0.0;
         bool isBrownedOutState = false;
 
         DrivetrainEnergyLedger energyLedger;

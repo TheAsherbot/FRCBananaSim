@@ -42,9 +42,24 @@ namespace
      */
     FRCBananaSim::Actuation::DCMotorModel CreateMotorFromPreset(const std::string& preset,
         double gearRatio,
-        double efficiency)
+        double efficiency,
+        const FRCBananaSim::Robot::Schema::CustomMotorSpec* customSpec = nullptr)
     {
         using namespace FRCBananaSim::Actuation;
+        if ((preset == "Custom" || preset == "custom") && customSpec != nullptr)
+        {
+            const double freeSpeedRadS = customSpec->freeSpeedRpm * (6.28318530717958647692 / 60.0);
+            constexpr double defaultRotorInertiaKgm2 = 2.5e-5;
+            return DCMotorModel(
+                customSpec->nominalVoltageV,
+                customSpec->stallTorqueNm,
+                customSpec->stallCurrentA,
+                freeSpeedRadS,
+                customSpec->freeCurrentA,
+                defaultRotorInertiaKgm2,
+                gearRatio,
+                efficiency);
+        }
         if (preset == "KrakenX60FOC") return DCMotorModel::KrakenX60FOC(gearRatio, efficiency);
         if (preset == "KrakenX44")    return DCMotorModel::KrakenX44(gearRatio, efficiency);
         if (preset == "KrakenX44FOC") return DCMotorModel::KrakenX44FOC(gearRatio, efficiency);
@@ -139,9 +154,18 @@ namespace FRCBananaSim::Robot
         const Schema::RobotSidecar& sidecar,
         const Schema::MaterialLibrary& materials,
         const glm::vec3& worldSpawnPosition,
-        const glm::quat& worldSpawnOrientation)
+        const glm::quat& worldSpawnOrientation,
+        const Calibration::CalibrationOverlay* calibration,
+        const Calibration::CalibrationSourceHashes* baseSourceHashes)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::Assemble");
+
+        const Calibration::CalibrationSourceHashes computedHashes =
+            (calibration && !calibration->IsEmpty() && !baseSourceHashes)
+                ? Calibration::CalibrationOverlay::ComputeSourceHashes(manifest, sidecar, materials)
+                : Calibration::CalibrationSourceHashes{};
+        const Calibration::CalibrationSourceHashes& effSourceHashes =
+            baseSourceHashes ? *baseSourceHashes : computedHashes;
 
         AssembledRobot result;
         result.robotName = manifest.robotName;
@@ -227,21 +251,25 @@ namespace FRCBananaSim::Robot
         result.deviceSlotMap = *builtMap.map;
         const std::vector<Core::ECS::Core::Entity> preExistingEntities = scene.GetEntities();
 
-        // 1. Spawn Battery Component Entity
+        // 1. Spawn Battery Component Entity (apply non-stale calibrated electrical overrides if present)
+        const Schema::ElectricalConfig effElectrical = (calibration && !calibration->IsEmpty())
+            ? calibration->ResolveElectrical(sidecar.electrical, effSourceHashes)
+            : sidecar.electrical;
+
         result.batteryEntity = scene.CreateEntity();
         Actuation::Components::BatteryComponent batteryComp;
         batteryComp.batteryModel = Actuation::BatteryModel(
-            sidecar.electrical.openCircuitVoltageV,
-            sidecar.electrical.internalResistanceOhm,
-            sidecar.electrical.quiescentCurrentA,
+            effElectrical.openCircuitVoltageV,
+            effElectrical.internalResistanceOhm,
+            effElectrical.quiescentCurrentA,
             60.0,
             40.0,
-            sidecar.electrical.brownoutWarningV,
-            sidecar.electrical.brownoutShutoffV,
-            sidecar.electrical.brownoutRecoveryV
+            effElectrical.brownoutWarningV,
+            effElectrical.brownoutShutoffV,
+            effElectrical.brownoutRecoveryV
         );
-        batteryComp.terminalVoltage = sidecar.electrical.openCircuitVoltageV;
-        batteryComp.totalCurrent = sidecar.electrical.quiescentCurrentA;
+        batteryComp.terminalVoltage = effElectrical.openCircuitVoltageV;
+        batteryComp.totalCurrent = effElectrical.quiescentCurrentA;
         scene.AddComponent(result.batteryEntity, batteryComp);
 
         // 2. Compute Initial World Poses for All Links from Kinematic Joint Tree
@@ -1005,10 +1033,10 @@ namespace FRCBananaSim::Robot
                 elev.viscousDampingNspm = mech.viscousDamping;
                 elev.springPreloadForceN = mech.springAssist.forceN;
                 elev.statorCurrentLimitA = mech.statorCurrentLimitA;
+                elev.supplyCurrentLimitA = mech.supplyCurrentLimitA;
                 elev.efficiency = mech.efficiency;
                 elev.motorSlots = { mechSlot };
-                //elev.motorModel = CreateMotorFromPreset(mech.motorPreset, elev.gearRatio, elev.efficiency).WithMotorCount(elev.motorCount);
-                elev.motorModel = CreateMotorFromPreset(mech.motorPreset, elev.gearRatio, elev.efficiency);
+                elev.motorModel = CreateMotorFromPreset(mech.motorPreset, elev.gearRatio, elev.efficiency, &mech.customMotor);
 
                 if (mech.actuatorType == "servo")
                 {
@@ -1023,13 +1051,15 @@ namespace FRCBananaSim::Robot
                     scene.AddComponent(mechEntity, sc);
                 }
 
-                auto jIt = result.jointEntities.find(mech.targetJoint);
-                if (jIt != result.jointEntities.end())
+                auto buildElevatorStage = [&](const std::string& jointName) -> Mechanisms::Components::ElevatorStageInfo
                 {
                     Mechanisms::Components::ElevatorStageInfo stage;
-                    stage.jointEntity = jIt->second;
-
-                    const auto* jDef = manifest.FindJoint(mech.targetJoint);
+                    auto jIt = result.jointEntities.find(jointName);
+                    if (jIt != result.jointEntities.end())
+                    {
+                        stage.jointEntity = jIt->second;
+                    }
+                    const auto* jDef = manifest.FindJoint(jointName);
                     if (jDef)
                     {
                         auto lIt = result.linkEntities.find(jDef->childLink);
@@ -1041,18 +1071,6 @@ namespace FRCBananaSim::Robot
                         if (lDef)
                         {
                             stage.stageMassKg = lDef->massKg;
-                            // Accumulate directly coupled child slider stage mass (e.g., carriage on stage 1)
-                            for (const auto& childJ : manifest.joints)
-                            {
-                                if (childJ.parentLink == jDef->childLink && childJ.type == "prismatic")
-                                {
-                                    const auto* childLDef = manifest.FindLink(childJ.childLink);
-                                    if (childLDef)
-                                    {
-                                        stage.stageMassKg += childLDef->massKg;
-                                    }
-                                }
-                            }
                         }
                         Schema::JointLimitOverride effLimits = sidecar.GetEffectiveLimits(jDef->name, manifest);
                         if (effLimits.hasLimits)
@@ -1060,7 +1078,70 @@ namespace FRCBananaSim::Robot
                             stage.maxTravelM = effLimits.upper - effLimits.lower;
                         }
                     }
-                    elev.stages.push_back(stage);
+                    return stage;
+                };
+
+                const Schema::CouplingConfig* cascadeCoupling = nullptr;
+                for (const auto& coup : sidecar.couplings)
+                {
+                    if (coup.type == "elevator_cascade" && !coup.cascadeStages.empty())
+                    {
+                        for (const auto& st : coup.cascadeStages)
+                        {
+                            if (st.joint == mech.targetJoint)
+                            {
+                                cascadeCoupling = &coup;
+                                break;
+                            }
+                        }
+                        if (cascadeCoupling) break;
+                    }
+                }
+
+                if (cascadeCoupling)
+                {
+                    elev.riggingMode = Mechanisms::Components::ElevatorRiggingMode::Cascade;
+                    for (const auto& st : cascadeCoupling->cascadeStages)
+                    {
+                        if (result.jointEntities.find(st.joint) != result.jointEntities.end())
+                        {
+                            elev.stages.push_back(buildElevatorStage(st.joint));
+                        }
+                    }
+                }
+                else
+                {
+                    auto jIt = result.jointEntities.find(mech.targetJoint);
+                    if (jIt != result.jointEntities.end())
+                    {
+                        auto stage = buildElevatorStage(mech.targetJoint);
+                        // Accumulate directly coupled child slider stage mass when not modeled as explicit cascade
+                        const auto* jDef = manifest.FindJoint(mech.targetJoint);
+                        if (jDef)
+                        {
+                            for (const auto& childJ : manifest.joints)
+                            {
+                                if (childJ.parentLink == jDef->childLink && childJ.type == "prismatic")
+                                {
+                                    const auto* childLDef = manifest.FindLink(childJ.childLink);
+                                    if (childLDef) stage.stageMassKg += childLDef->massKg;
+                                }
+                            }
+                        }
+                        elev.stages.push_back(stage);
+                    }
+                }
+
+                if (calibration && !calibration->IsEmpty())
+                {
+                    const std::string subKey = "mechanisms." + mech.name;
+                    double calVal = 0.0;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".staticFrictionN", effSourceHashes, calVal))
+                        elev.coulombFrictionN = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingNsPerM", effSourceHashes, calVal))
+                        elev.viscousDampingNspm = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".drumRadiusM", effSourceHashes, calVal))
+                        elev.drumRadiusM = calVal;
                 }
 
                 scene.AddComponent(mechEntity, elev);
@@ -1074,10 +1155,10 @@ namespace FRCBananaSim::Robot
                 arm.coulombFrictionNm = mech.coulombFriction;
                 arm.viscousDampingNms = mech.viscousDamping;
                 arm.statorCurrentLimitA = mech.statorCurrentLimitA;
+                arm.supplyCurrentLimitA = mech.supplyCurrentLimitA;
                 arm.efficiency = mech.efficiency;
                 arm.motorSlots = { mechSlot };
-                //arm.motorModel = CreateMotorFromPreset(mech.motorPreset, arm.gearRatio, arm.efficiency).WithMotorCount(arm.motorCount);
-                arm.motorModel = CreateMotorFromPreset(mech.motorPreset, arm.gearRatio, arm.efficiency);
+                arm.motorModel = CreateMotorFromPreset(mech.motorPreset, arm.gearRatio, arm.efficiency, &mech.customMotor);
 
                 if (mech.actuatorType == "servo")
                 {
@@ -1111,20 +1192,37 @@ namespace FRCBananaSim::Robot
                     {
                         arm.linkMassKg = lDef->massKg;
                         arm.centerOfMassDistanceM = glm::length(lDef->centerOfMassM);
-                        if (mech.role != "turret")
+                        // Spring assist / gas strut is strictly opt-in from sidecar (never fabricated automatically).
+                        if (std::abs(mech.springAssist.forceN) > 1e-6)
                         {
-                            arm.springType = Mechanisms::Components::ArmSpringType::GasStrut;
-                            arm.springPreloadTorqueNm = arm.linkMassKg * 9.80665 * arm.centerOfMassDistanceM;
+                            if (mech.springAssist.type == "gas_strut")
+                            {
+                                arm.springType = Mechanisms::Components::ArmSpringType::GasStrut;
+                            }
+                            else
+                            {
+                                arm.springType = Mechanisms::Components::ArmSpringType::ConstantTorque;
+                            }
+                            arm.springPreloadTorqueNm = mech.springAssist.forceN;
                             arm.springRestAngleRad = 0.0;
                         }
+
+                        const glm::dvec3 jAxis = (glm::length(jDef->axis) > 1e-6)
+                            ? glm::normalize(jDef->axis)
+                            : glm::dvec3(0.0, 1.0, 0.0);
+                        const glm::dmat3 iBody = lDef->inertiaTensor.ToMatrix();
+                        const double axisInertia = std::max(0.0, glm::dot(jAxis, iBody * jAxis));
+                        const double reflInertia =
+                            arm.motorModel.GetRotorInertia() * arm.motorCount * arm.gearRatio * arm.gearRatio;
+                        arm.reflectedRotorInertiaKgm2 = reflInertia;
+                        arm.lumpedEffectiveInertiaKgm2 = axisInertia + reflInertia;
 
                         if (arm.linkEntity != Core::ECS::Core::invalidEntity)
                         {
                             auto* linkRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(arm.linkEntity);
                             if (linkRb)
                             {
-                                //float reflI = static_cast<float>(arm.motorModel.GetRotorInertia() * arm.gearRatio * arm.gearRatio);
-                                float reflI = static_cast<float>(arm.motorModel.GetRotorInertia() * arm.motorCount * arm.gearRatio * arm.gearRatio);
+                                float reflI = static_cast<float>(reflInertia);
                                 linkRb->hasCustomInertia = true;
                                 linkRb->inertiaTensor[0][0] += reflI;
                                 linkRb->inertiaTensor[1][1] += reflI;
@@ -1140,6 +1238,25 @@ namespace FRCBananaSim::Robot
                     }
                 }
 
+                if (calibration && !calibration->IsEmpty())
+                {
+                    const std::string subKey = "mechanisms." + mech.name;
+                    double calVal = 0.0;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".coulombFrictionTorqueNm", effSourceHashes, calVal))
+                        arm.coulombFrictionNm = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingNmsPerRad", effSourceHashes, calVal))
+                        arm.viscousDampingNms = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".springStiffnessNmPerRad", effSourceHashes, calVal))
+                    {
+                        arm.springType = Mechanisms::Components::ArmSpringType::TorsionalSpring;
+                        arm.torsionalSpringRateNmPerRad = calVal;
+                    }
+                    if (calibration->TryGetValidSI(subKey, subKey + ".springZeroAngleRad", effSourceHashes, calVal))
+                        arm.springRestAngleRad = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".effectiveInertiaKgM2", effSourceHashes, calVal))
+                        arm.lumpedEffectiveInertiaKgm2 = calVal;
+                }
+
                 scene.AddComponent(mechEntity, arm);
             }
             else if (mech.role == "flywheel" || mech.role == "intake")
@@ -1153,10 +1270,21 @@ namespace FRCBananaSim::Robot
                 fw.efficiency = mech.efficiency;
                 fw.coulombFrictionNm = mech.coulombFriction;
                 fw.viscousDampingNms = mech.viscousDamping;
+                if (calibration && !calibration->IsEmpty())
+                {
+                    const std::string subKey = "mechanisms." + mech.name;
+                    double calVal = 0.0;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".momentOfInertiaKgM2", effSourceHashes, calVal))
+                        fw.flywheelInertiaKgm2 = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".coulombFrictionTorqueNm", effSourceHashes, calVal))
+                        fw.coulombFrictionNm = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingNmsPerRad", effSourceHashes, calVal))
+                        fw.viscousDampingNms = calVal;
+                }
                 fw.statorCurrentLimitA = mech.statorCurrentLimitA;
+                fw.supplyCurrentLimitA = mech.supplyCurrentLimitA;
                 fw.motorSlots = { mechSlot };
-                //fw.motorModel = CreateMotorFromPreset(mech.motorPreset, fw.gearRatio, fw.efficiency).WithMotorCount(fw.motorCount);
-                fw.motorModel = CreateMotorFromPreset(mech.motorPreset, fw.gearRatio, fw.efficiency);
+                fw.motorModel = CreateMotorFromPreset(mech.motorPreset, fw.gearRatio, fw.efficiency, &mech.customMotor);
 
                 auto pIt = result.linkEntities.find(mech.parentLink);
                 if (pIt != result.linkEntities.end())
@@ -1253,8 +1381,10 @@ namespace FRCBananaSim::Robot
 
                 std::string presetA = (!mech.motorPresets.empty()) ? mech.motorPresets[0] : mech.motorPreset;
                 std::string presetB = (mech.motorPresets.size() > 1) ? mech.motorPresets[1] : mech.motorPreset;
-                diff.motorModelA = CreateMotorFromPreset(presetA, 1.0, 1.0);
-                diff.motorModelB = CreateMotorFromPreset(presetB, 1.0, 1.0);
+                const auto* customA = (!mech.customMotors.empty()) ? &mech.customMotors[0] : &mech.customMotor;
+                const auto* customB = (mech.customMotors.size() > 1) ? &mech.customMotors[1] : &mech.customMotor;
+                diff.motorModelA = CreateMotorFromPreset(presetA, 1.0, 1.0, customA);
+                diff.motorModelB = CreateMotorFromPreset(presetB, 1.0, 1.0, customB);
 
                 if (!mech.statorCurrentLimits.empty())
                 {
@@ -1618,18 +1748,34 @@ namespace FRCBananaSim::Robot
             // inheriting reference gearing/efficiency/wheel size.
             if (sidecar.swerve.driveGearRatio > 0.1 && sidecar.swerve.driveEfficiency > 0.0)
                 swerveCfg.drive.motor = CreateMotorFromPreset(sidecar.swerve.driveMotorPreset,
-                    sidecar.swerve.driveGearRatio, sidecar.swerve.driveEfficiency);
+                    sidecar.swerve.driveGearRatio, sidecar.swerve.driveEfficiency, &sidecar.swerve.customDriveMotor);
             else
                 SIM_LOG_WARN("Sidecar swerve driveGearRatio/driveEfficiency missing or invalid; using MK5n reference drive motor.");
             if (sidecar.swerve.steerGearRatio > 0.1 && sidecar.swerve.steerEfficiency > 0.0)
                 swerveCfg.steer.motor = CreateMotorFromPreset(sidecar.swerve.steerMotorPreset,
-                    sidecar.swerve.steerGearRatio, sidecar.swerve.steerEfficiency);
+                    sidecar.swerve.steerGearRatio, sidecar.swerve.steerEfficiency, &sidecar.swerve.customSteerMotor);
             else
                 SIM_LOG_WARN("Sidecar swerve steerGearRatio/steerEfficiency missing or invalid; using MK5n reference steer motor.");
             if (sidecar.swerve.wheelRadiusM > 0.001)
                 swerveCfg.tire.wheelRadius = sidecar.swerve.wheelRadiusM;
             else
                 SIM_LOG_WARN("Sidecar swerve wheelRadius_m missing or invalid; using MK5n reference wheel radius.");
+
+            // Resolve tire-carpet contact pair from MaterialLibrary when explicitly authored
+            if (const auto* tirePair = materials.GetMaterialPair("tire", "carpet"))
+            {
+                swerveCfg.tire.muStatic = tirePair->staticFriction;
+                swerveCfg.tire.muKinetic = tirePair->dynamicFriction;
+                if (tirePair->rollingResistance > 0.0)
+                {
+                    swerveCfg.tire.rollingResistance = tirePair->rollingResistance;
+                }
+            }
+
+            if (calibration && !calibration->IsEmpty())
+            {
+                calibration->ApplyToSwerveConfig(swerveCfg, effSourceHashes);
+            }
 
             for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT && i < sidecar.swerve.modules.size(); ++i)
             {
@@ -1729,7 +1875,18 @@ namespace FRCBananaSim::Robot
             roller.rigid = rConfig.rigid;
             roller.complianceK = rConfig.rigid ? 0.0 : rConfig.complianceK;
             roller.restitutionE = rConfig.rigid ? 0.30 : 0.20;
-            roller.frictionMu = (roller.surfaceMaterial == "silicone_green") ? 0.85 : 0.80;
+            {
+                const auto contactProps = materials.ResolveContactProperties(roller.surfaceMaterial, "game_piece");
+                if (contactProps.dynamicFriction > 1e-4)
+                {
+                    roller.frictionMu = contactProps.dynamicFriction;
+                    roller.restitutionE = contactProps.restitution;
+                }
+                else
+                {
+                    roller.frictionMu = (roller.surfaceMaterial == "silicone_green") ? 0.85 : 0.80;
+                }
+            }
             roller.speedRatio = rConfig.speedRatio;
             roller.inverted = rConfig.inverted;
 
@@ -1792,10 +1949,11 @@ namespace FRCBananaSim::Robot
         const std::string& sidecarPath,
         const std::string& materialsPath,
         const glm::vec3& worldSpawnPosition,
-        const glm::quat& worldSpawnOrientation)
+        const glm::quat& worldSpawnOrientation,
+        const std::string& calibratedPath)
     {
         Schema::RobotSchemaLoader loader;
-        if (!loader.LoadRobot(manifestPath, sidecarPath, materialsPath))
+        if (!loader.LoadRobot(manifestPath, sidecarPath, materialsPath, calibratedPath))
         {
             AssembledRobot failure;
             failure.isSuccess = false;
@@ -1803,8 +1961,9 @@ namespace FRCBananaSim::Robot
             return failure;
         }
 
+        const auto* calPtr = loader.GetCalibrationOverlay().IsEmpty() ? nullptr : &loader.GetCalibrationOverlay();
         return Assemble(loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(),
-            worldSpawnPosition, worldSpawnOrientation);
+            worldSpawnPosition, worldSpawnOrientation, calPtr, &loader.GetBaseSourceHashes());
     }
 
     AssembledRobot RobotAssembler::AssembleFromStrings(std::string_view manifestStr,
@@ -1989,6 +2148,7 @@ namespace FRCBananaSim::Robot
                     elev->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], elev->motorModel, rotorRadS);
                     elev->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
                     elev->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
+                    elev->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
                 }
             }
         }
@@ -2024,6 +2184,7 @@ namespace FRCBananaSim::Robot
                     arm->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], arm->motorModel, rotorRadS);
                     arm->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
                     arm->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
+                    arm->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
                 }
             }
         }
@@ -2054,6 +2215,7 @@ namespace FRCBananaSim::Robot
                         inputs.motorCommands[diff->motorSlotA], diff->motorModelA, diff->motorRotorSpeedsRadS.x);
                     diff->brakeModeA = (inputs.motorCommands[diff->motorSlotA].neutralMode == Control::NeutralMode::Brake);
                     diff->statorCurrentLimitA = inputs.motorCommands[diff->motorSlotA].statorCurrentLimit;
+                    diff->supplyCurrentLimitA = inputs.motorCommands[diff->motorSlotA].supplyCurrentLimit;
                 }
                 if (diff->motorSlotB < Control::MAX_MOTOR_SLOTS)
                 {
@@ -2061,6 +2223,7 @@ namespace FRCBananaSim::Robot
                         inputs.motorCommands[diff->motorSlotB], diff->motorModelB, diff->motorRotorSpeedsRadS.y);
                     diff->brakeModeB = (inputs.motorCommands[diff->motorSlotB].neutralMode == Control::NeutralMode::Brake);
                     diff->statorCurrentLimitB = inputs.motorCommands[diff->motorSlotB].statorCurrentLimit;
+                    diff->supplyCurrentLimitB = inputs.motorCommands[diff->motorSlotB].supplyCurrentLimit;
                 }
             }
         }
@@ -2099,6 +2262,7 @@ namespace FRCBananaSim::Robot
                 fw->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], fw->motorModel, rotorRadS);
                 fw->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
                 fw->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
+                fw->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
             }
         }
     }

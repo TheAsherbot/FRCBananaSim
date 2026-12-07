@@ -518,6 +518,39 @@ namespace FRCBananaSim::Tests
             out = sensorSystem.GetOutputs();
             TEST_EXPECT_NEAR(ctx, out.analogInputs[0], 5.0, 1e-4);
         }
+
+        void TestIMUDisableNoiseDeterminism(TestContext& ctx)
+        {
+            std::cout << "[TEST] SensorSuiteTest TS7: IMU enableNoise=false Determinism\n";
+            Robot::Sensors::Models::IMUConfig noisyDisabled;
+            noisyDisabled.gyroNoiseStdDevRadS = 0.05;
+            noisyDisabled.gyroBiasRandomWalkRadS2 = 0.01;
+            noisyDisabled.accelNoiseStdDevMS2 = 0.25;
+            noisyDisabled.enableNoise = false;
+
+            Robot::Sensors::Models::IMUSensorModel imuA(noisyDisabled);
+            Robot::Sensors::Models::IMUSensorModel imuB(noisyDisabled);
+            imuA.Reset(glm::dquat(1.0, 0.0, 0.0, 0.0));
+            imuB.Reset(glm::dquat(1.0, 0.0, 0.0, 0.0));
+
+            for (int step = 0; step < 200; ++step)
+            {
+                const glm::dvec3 angVel(0.0, 0.0, 1.25);
+                const glm::dvec3 linAccel(0.5, 0.0, 0.0);
+                const glm::dquat ori(1.0, 0.0, 0.0, 0.0);
+                imuA.Update(angVel, linAccel, ori, 0.005);
+                imuB.Update(angVel, linAccel, ori, 0.005);
+                const auto wA = imuA.GetAngularVelocityRadPerSec();
+                const auto wB = imuB.GetAngularVelocityRadPerSec();
+                const auto fA = imuA.GetSpecificForceMetersPerSec2();
+                const auto fB = imuB.GetSpecificForceMetersPerSec2();
+                TEST_EXPECT_NEAR(ctx, wA.z, 1.25, 1e-9);
+                TEST_EXPECT_NEAR(ctx, fA.x, 0.5, 1e-9);
+                TEST_EXPECT_NEAR(ctx, fA.z, 9.80665, 1e-9);
+                TEST_EXPECT_EQ(ctx, wA.z, wB.z);
+                TEST_EXPECT_EQ(ctx, fA.x, fB.x);
+            }
+        }
     }
 
     void RunSensorSuiteTest(TestContext& ctx)
@@ -533,6 +566,7 @@ namespace FRCBananaSim::Tests
         TestBeamBreakDebounce(ctx);
         TestBeamBreakRayCastWithJolt(ctx);
         TestAnalogInputMapping(ctx);
+        TestIMUDisableNoiseDeterminism(ctx);
 
         std::cout << "========================================\n\n";
     }

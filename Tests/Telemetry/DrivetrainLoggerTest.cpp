@@ -111,6 +111,17 @@ namespace FRCBananaSim::Tests
             // t = 0, 5, 10, 15, 20 ms
             TEST_EXPECT_EQ(ctx, static_cast<int>(logger.GetSampleCount()), 5);
             TEST_EXPECT_NEAR(ctx, logger.GetSample(4).timestamp, 0.020, 1e-9);
+
+            // 1 kHz calibration mode
+            logger.SetMinSampleIntervalS(0.001);
+            logger.StartRecording();
+            for (int i = 0; i <= 20; ++i)
+            {
+                DrivetrainLogSample s;
+                s.timestamp = static_cast<double>(i) * 0.001;
+                logger.RecordSample(s);
+            }
+            TEST_EXPECT_EQ(ctx, static_cast<int>(logger.GetSampleCount()), 21);
         }
 
         // 5. Empty export must not create/truncate a header-only CSV, and

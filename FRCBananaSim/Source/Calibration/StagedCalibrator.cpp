@@ -1,0 +1,1012 @@
+/**
+ * @file StagedCalibrator.cpp
+ * @brief Bounded Levenberg-Marquardt optimizer, Jacobi covariance estimator, and staged battery/swerve fitters.
+ */
+
+#include "Calibration/StagedCalibrator.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+
+namespace FRCBananaSim::Calibration
+{
+    namespace
+    {
+        constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+        constexpr double kPi = 3.14159265358979323846;
+
+        double WrapAngleDiffRad(double a, double b)
+        {
+            double d = a - b;
+            while (d > kPi) d -= 2.0 * kPi;
+            while (d < -kPi) d += 2.0 * kPi;
+            return d;
+        }
+
+        // Dense symmetric linear solver (Gaussian elimination with partial pivoting) for small N <= 16
+        bool SolveLinearSystem(std::vector<std::vector<double>> A, std::vector<double> b, std::vector<double>& outX)
+        {
+            const size_t n = b.size();
+            if (n == 0) return true;
+            for (size_t i = 0; i < n; ++i)
+            {
+                size_t pivot = i;
+                double maxAbs = std::abs(A[i][i]);
+                for (size_t r = i + 1; r < n; ++r)
+                {
+                    if (std::abs(A[r][i]) > maxAbs)
+                    {
+                        maxAbs = std::abs(A[r][i]);
+                        pivot = r;
+                    }
+                }
+                if (maxAbs < 1e-18) return false;
+                if (pivot != i)
+                {
+                    std::swap(A[i], A[pivot]);
+                    std::swap(b[i], b[pivot]);
+                }
+                const double invDiag = 1.0 / A[i][i];
+                for (size_t r = i + 1; r < n; ++r)
+                {
+                    const double factor = A[r][i] * invDiag;
+                    if (factor == 0.0) continue;
+                    for (size_t c = i; c < n; ++c)
+                    {
+                        A[r][c] -= factor * A[i][c];
+                    }
+                    b[r] -= factor * b[i];
+                }
+            }
+            outX.assign(n, 0.0);
+            for (size_t i = n; i-- > 0;)
+            {
+                double sum = b[i];
+                for (size_t c = i + 1; c < n; ++c)
+                {
+                    sum -= A[i][c] * outX[c];
+                }
+                outX[i] = sum / A[i][i];
+            }
+            return true;
+        }
+
+        // Classic cyclic Jacobi eigendecomposition of an N x N real symmetric matrix
+        void JacobiEigenSymmetric(
+            std::vector<std::vector<double>> M,
+            std::vector<double>& outEigenvalues,
+            std::vector<std::vector<double>>& outEigenvectors)
+        {
+            const size_t n = M.size();
+            outEigenvectors.assign(n, std::vector<double>(n, 0.0));
+            for (size_t i = 0; i < n; ++i) outEigenvectors[i][i] = 1.0;
+
+            for (int sweep = 0; sweep < 60; ++sweep)
+            {
+                double offDiagMax = 0.0;
+                size_t p = 0, q = 0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    for (size_t j = i + 1; j < n; ++j)
+                    {
+                        const double v = std::abs(M[i][j]);
+                        if (v > offDiagMax)
+                        {
+                            offDiagMax = v;
+                            p = i;
+                            q = j;
+                        }
+                    }
+                }
+                if (offDiagMax < 1e-14) break;
+
+                const double app = M[p][p];
+                const double aqq = M[q][q];
+                const double apq = M[p][q];
+                const double tau = (aqq - app) / (2.0 * apq);
+                const double t = (tau >= 0.0)
+                    ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                    : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+                const double c = 1.0 / std::sqrt(1.0 + t * t);
+                const double s = t * c;
+
+                M[p][p] = app - t * apq;
+                M[q][q] = aqq + t * apq;
+                M[p][q] = 0.0;
+                M[q][p] = 0.0;
+
+                for (size_t r = 0; r < n; ++r)
+                {
+                    if (r == p || r == q) continue;
+                    const double mrp = M[r][p];
+                    const double mrq = M[r][q];
+                    M[r][p] = c * mrp - s * mrq;
+                    M[p][r] = M[r][p];
+                    M[r][q] = s * mrp + c * mrq;
+                    M[q][r] = M[r][q];
+                }
+                for (size_t r = 0; r < n; ++r)
+                {
+                    const double vrp = outEigenvectors[r][p];
+                    const double vrq = outEigenvectors[r][q];
+                    outEigenvectors[r][p] = c * vrp - s * vrq;
+                    outEigenvectors[r][q] = s * vrp + c * vrq;
+                }
+            }
+
+            outEigenvalues.resize(n);
+            for (size_t i = 0; i < n; ++i) outEigenvalues[i] = M[i][i];
+        }
+
+        double ComputeWeightedHuberCost(
+            const std::vector<double>& measResiduals,
+            const std::vector<double>& paramsSI,
+            const std::vector<CalibratedParamSpec>& specs,
+            const SolverOptions& opts,
+            std::vector<double>& outIRLSWeights)
+        {
+            const size_t m = measResiduals.size();
+            outIRLSWeights.assign(m, 1.0);
+            double cost = 0.0;
+            for (size_t i = 0; i < m; ++i)
+            {
+                const double r = measResiduals[i];
+                const double ar = std::abs(r);
+                if (ar <= opts.huberDelta)
+                {
+                    cost += 0.5 * r * r;
+                    outIRLSWeights[i] = 1.0;
+                }
+                else
+                {
+                    cost += opts.huberDelta * (ar - 0.5 * opts.huberDelta);
+                    outIRLSWeights[i] = opts.huberDelta / std::max(ar, 1e-12);
+                }
+            }
+            for (size_t j = 0; j < paramsSI.size(); ++j)
+            {
+                const double sigmaP = std::max(specs[j].priorStd, 1e-6);
+                const double diff = opts.priorWeight * (paramsSI[j] - specs[j].priorMean) / sigmaP;
+                cost += 0.5 * diff * diff;
+            }
+            return cost;
+        }
+
+        void SetSwerveParamByKey(
+            Robot::Drivetrain::Model::SwerveDrivetrainConfig& cfg,
+            std::string_view key,
+            double valSI)
+        {
+            if (key == "swerve.steer.coulombFrictionTorqueNm") cfg.steer.coulombFrictionTorque = valSI;
+            else if (key == "swerve.steer.viscousDampingNmsPerRad") cfg.steer.viscousDamping = valSI;
+            else if (key == "swerve.steer.housingInertiaKgM2") cfg.steer.steerHousingInertia = valSI;
+            else if (key == "swerve.steer.scrubEffectiveRadiusM") cfg.steer.scrubEffectiveRadius = valSI;
+            else if (key == "swerve.steer.scrubStaticToKineticRatio") cfg.steer.scrubStaticToKineticRatio = valSI;
+            else if (key == "swerve.drive.coulombFrictionTorqueNm") cfg.drive.coulombFrictionTorque = valSI;
+            else if (key == "swerve.drive.viscousDampingNmsPerRad") cfg.drive.viscousDamping = valSI;
+            else if (key == "swerve.tire.rollingResistanceCoeff") cfg.tire.rollingResistance = valSI;
+            else if (key == "swerve.tire.muStatic") cfg.tire.muStatic = valSI;
+            else if (key == "swerve.tire.muKinetic") cfg.tire.muKinetic = valSI;
+            else if (key == "swerve.tire.lateralFrictionRatio") cfg.tire.lateralFrictionRatio = valSI;
+        }
+
+        double GetSwerveParamByKey(
+            const Robot::Drivetrain::Model::SwerveDrivetrainConfig& cfg,
+            std::string_view key)
+        {
+            if (key == "swerve.steer.coulombFrictionTorqueNm") return cfg.steer.coulombFrictionTorque;
+            if (key == "swerve.steer.viscousDampingNmsPerRad") return cfg.steer.viscousDamping;
+            if (key == "swerve.steer.housingInertiaKgM2") return cfg.steer.steerHousingInertia;
+            if (key == "swerve.steer.scrubEffectiveRadiusM") return cfg.steer.scrubEffectiveRadius;
+            if (key == "swerve.steer.scrubStaticToKineticRatio") return cfg.steer.scrubStaticToKineticRatio;
+            if (key == "swerve.drive.coulombFrictionTorqueNm") return cfg.drive.coulombFrictionTorque;
+            if (key == "swerve.drive.viscousDampingNmsPerRad") return cfg.drive.viscousDamping;
+            if (key == "swerve.tire.rollingResistanceCoeff") return cfg.tire.rollingResistance;
+            if (key == "swerve.tire.muStatic") return cfg.tire.muStatic;
+            if (key == "swerve.tire.muKinetic") return cfg.tire.muKinetic;
+            if (key == "swerve.tire.lateralFrictionRatio") return cfg.tire.lateralFrictionRatio;
+            return 0.0;
+        }
+
+        std::vector<CalibratedParamSpec> CollectSpecsForKeys(
+            const Robot::Drivetrain::Model::SwerveDrivetrainConfig& baseCfg,
+            const std::vector<std::string>& keys)
+        {
+            std::vector<CalibratedParamSpec> specs;
+            specs.reserve(keys.size());
+            for (const auto& k : keys)
+            {
+                if (const auto* s = CalibrationParameterRegistry::FindSpec(k))
+                {
+                    CalibratedParamSpec copy = *s;
+                    copy.priorMean = GetSwerveParamByKey(baseCfg, k);
+                    specs.push_back(copy);
+                }
+            }
+            return specs;
+        }
+
+        void PopulateSubsystemCal(
+            FitReport& report,
+            const std::string& subsystemName,
+            const CalibrationSourceHashes& currentHashes)
+        {
+            SubsystemCalibration sc;
+            sc.enabled = true;
+            sc.fitMode = "staged_lm_map";
+            sc.sourceSha256 = currentHashes.GetSubsystemHash(subsystemName);
+            for (const auto& p : report.parameters)
+            {
+                sc.parameters[p.key] = { p.valueSI, p.unit, p.valueSI, p.posteriorSigmaSI };
+            }
+            sc.residualRms["battery_V"] = report.afterHoldoutRms.batteryVoltageRmsV;
+            sc.residualRms["steer_deg"] = report.afterHoldoutRms.steerPosRmsDeg;
+            sc.residualRms["steer_degps"] = report.afterHoldoutRms.steerVelRmsDegps;
+            sc.residualRms["chassis_mps"] = report.afterHoldoutRms.chassisSpeedRmsMps;
+            sc.residualRms["mech_pos_SI"] = report.afterHoldoutRms.mechPosRmsSI;
+            sc.residualRms["mech_vel_SI"] = report.afterHoldoutRms.mechVelRmsSI;
+            report.toSubsystemCalibration = std::move(sc);
+        }
+    }
+
+    FitReport BoundedLMOptimizer::Solve(
+        const std::vector<CalibratedParamSpec>& activeSpecs,
+        const std::vector<double>& initialParamsSI,
+        const ResidualFn& residualFn,
+        const SolverOptions& opts)
+    {
+        FitReport report;
+        const size_t n = activeSpecs.size();
+        if (n == 0 || initialParamsSI.size() != n)
+        {
+            report.warnings.push_back("Empty or mismatched parameter vector passed to BoundedLMOptimizer.");
+            return report;
+        }
+
+        std::vector<double> theta(n);
+        std::vector<double> scale(n);
+        for (size_t j = 0; j < n; ++j)
+        {
+            theta[j] = std::clamp(initialParamsSI[j], activeSpecs[j].minBound, activeSpecs[j].maxBound);
+            scale[j] = std::max(activeSpecs[j].priorStd, 1e-4 * std::max(1.0, std::abs(activeSpecs[j].priorMean)));
+        }
+
+        std::vector<double> r = residualFn(theta);
+        const size_t m = r.size();
+        std::vector<double> irlsWeights;
+        double curCost = ComputeWeightedHuberCost(r, theta, activeSpecs, opts, irlsWeights);
+        report.initialCost = curCost;
+
+        double lambda = opts.initialLambda;
+
+        for (int iter = 0; iter < opts.maxIterations; ++iter)
+        {
+            report.iterations = iter + 1;
+
+            // Compute M x N central-difference Jacobian in normalized scale coordinates
+            std::vector<std::vector<double>> J(m, std::vector<double>(n, 0.0));
+            for (size_t j = 0; j < n; ++j)
+            {
+                const double hNom = opts.finiteDiffRelEps * scale[j];
+                std::vector<double> tp = theta;
+                std::vector<double> tm = theta;
+                tp[j] = std::min(activeSpecs[j].maxBound, theta[j] + hNom);
+                tm[j] = std::max(activeSpecs[j].minBound, theta[j] - hNom);
+                const double actualSpan = tp[j] - tm[j];
+                if (actualSpan <= 1e-15) continue;
+
+                const std::vector<double> rp = residualFn(tp);
+                const std::vector<double> rm = residualFn(tm);
+                const double invSpanScaled = scale[j] / actualSpan;
+                for (size_t i = 0; i < m; ++i)
+                {
+                    J[i][j] = (rp[i] - rm[i]) * invSpanScaled;
+                }
+            }
+
+            // Build Normal Equations H = J^T * W * J + P_prior and g = J^T * W * r + g_prior
+            std::vector<std::vector<double>> H(n, std::vector<double>(n, 0.0));
+            std::vector<double> g(n, 0.0);
+            for (size_t i = 0; i < m; ++i)
+            {
+                const double wi = irlsWeights[i];
+                const double ri = r[i];
+                for (size_t a = 0; a < n; ++a)
+                {
+                    const double jia = J[i][a];
+                    g[a] += wi * jia * ri;
+                    for (size_t b = a; b < n; ++b)
+                    {
+                        H[a][b] += wi * jia * J[i][b];
+                    }
+                }
+            }
+            for (size_t a = 0; a < n; ++a)
+            {
+                for (size_t b = 0; b < a; ++b) H[a][b] = H[b][a];
+                const double sigmaP = std::max(activeSpecs[a].priorStd, 1e-6);
+                const double jp = opts.priorWeight * (scale[a] / sigmaP);
+                const double rpPrior = opts.priorWeight * (theta[a] - activeSpecs[a].priorMean) / sigmaP;
+                H[a][a] += jp * jp;
+                g[a] += jp * rpPrior;
+            }
+
+            // Try trust-region steps
+            bool accepted = false;
+            for (int trial = 0; trial < 8; ++trial)
+            {
+                std::vector<std::vector<double>> dampedH = H;
+                std::vector<double> negG(n);
+                for (size_t a = 0; a < n; ++a)
+                {
+                    dampedH[a][a] += lambda * std::max(1.0, H[a][a]);
+                    negG[a] = -g[a];
+                }
+
+                std::vector<double> stepU;
+                if (!SolveLinearSystem(dampedH, negG, stepU))
+                {
+                    lambda *= 10.0;
+                    continue;
+                }
+
+                std::vector<double> cand(n);
+                double maxRelStep = 0.0;
+                for (size_t j = 0; j < n; ++j)
+                {
+                    cand[j] = std::clamp(theta[j] + stepU[j] * scale[j],
+                        activeSpecs[j].minBound, activeSpecs[j].maxBound);
+                    maxRelStep = std::max(maxRelStep, std::abs(cand[j] - theta[j]) / scale[j]);
+                }
+
+                if (maxRelStep < opts.stepTol)
+                {
+                    report.converged = true;
+                    accepted = true;
+                    break;
+                }
+
+                std::vector<double> candR = residualFn(cand);
+                std::vector<double> candW;
+                const double candCost = ComputeWeightedHuberCost(candR, cand, activeSpecs, opts, candW);
+                if (candCost < curCost)
+                {
+                    const double relGain = (curCost - candCost) / std::max(1e-12, curCost);
+                    theta = std::move(cand);
+                    r = std::move(candR);
+                    irlsWeights = std::move(candW);
+                    curCost = candCost;
+                    lambda = std::max(1e-8, lambda * 0.3);
+                    accepted = true;
+                    if (relGain < opts.costRelTol)
+                    {
+                        report.converged = true;
+                    }
+                    break;
+                }
+                else
+                {
+                    lambda = std::min(1e8, lambda * 5.0);
+                }
+            }
+
+            if (report.converged || !accepted)
+            {
+                if (!accepted && iter == 0) report.warnings.push_back("LM stalled at initial point.");
+                else report.converged = true;
+                break;
+            }
+        }
+
+        report.finalCost = curCost;
+
+        // Posterior covariance & Jacobi identifiability analysis in physical SI coordinates
+        std::vector<std::vector<double>> Jsi(m, std::vector<double>(n, 0.0));
+        for (size_t j = 0; j < n; ++j)
+        {
+            const double hNom = opts.finiteDiffRelEps * scale[j];
+            std::vector<double> tp = theta;
+            std::vector<double> tm = theta;
+            tp[j] = std::min(activeSpecs[j].maxBound, theta[j] + hNom);
+            tm[j] = std::max(activeSpecs[j].minBound, theta[j] - hNom);
+            const double span = tp[j] - tm[j];
+            if (span <= 1e-15) continue;
+            const auto rp = residualFn(tp);
+            const auto rm = residualFn(tm);
+            for (size_t i = 0; i < m; ++i)
+            {
+                Jsi[i][j] = (rp[i] - rm[i]) / span;
+            }
+        }
+
+        // Normalized Gramian for condition number + SI Fisher information for covariance
+        std::vector<std::vector<double>> Gnorm(n, std::vector<double>(n, 0.0));
+        std::vector<std::vector<double>> FisherSI(n, std::vector<double>(n, 0.0));
+        double rss = 0.0;
+        for (size_t i = 0; i < m; ++i) rss += irlsWeights[i] * r[i] * r[i];
+        const double sigmaHatSq = rss / static_cast<double>(std::max<size_t>(1, m > n ? (m - n) : 1));
+
+        for (size_t a = 0; a < n; ++a)
+        {
+            for (size_t b = 0; b < n; ++b)
+            {
+                double sumSI = 0.0;
+                for (size_t i = 0; i < m; ++i)
+                {
+                    sumSI += irlsWeights[i] * Jsi[i][a] * Jsi[i][b];
+                }
+                FisherSI[a][b] = sumSI / std::max(1e-12, sigmaHatSq);
+                Gnorm[a][b] = sumSI * scale[a] * scale[b];
+            }
+            const double sp = std::max(activeSpecs[a].priorStd, 1e-6);
+            FisherSI[a][a] += 1.0 / (sp * sp);
+        }
+
+        std::vector<double> eVals;
+        std::vector<std::vector<double>> eVecs;
+        JacobiEigenSymmetric(Gnorm, eVals, eVecs);
+        double eigMin = std::numeric_limits<double>::infinity();
+        double eigMax = 0.0;
+        for (double ev : eVals)
+        {
+            eigMax = std::max(eigMax, ev);
+            eigMin = std::min(eigMin, std::max(0.0, ev));
+        }
+        report.conditionNumber = (eigMin > 1e-14) ? std::sqrt(eigMax / eigMin) : 1e8;
+
+        report.parameters.reserve(n);
+        for (size_t j = 0; j < n; ++j)
+        {
+            std::vector<double> ej(n, 0.0);
+            ej[j] = 1.0;
+            std::vector<double> covCol;
+            double postSigma = activeSpecs[j].priorStd;
+            if (SolveLinearSystem(FisherSI, ej, covCol) && covCol[j] > 0.0)
+            {
+                postSigma = std::sqrt(covCol[j]);
+            }
+            const double priorStd = std::max(activeSpecs[j].priorStd, 1e-6);
+            const double infoRatio = 1.0 - std::min(1.0, postSigma / priorStd);
+            const bool identifiable = (postSigma < 0.85 * priorStd);
+
+            ParameterFitResult pf;
+            pf.key = activeSpecs[j].canonicalKey;
+            pf.unit = activeSpecs[j].unit;
+            pf.valueSI = theta[j];
+            pf.posteriorSigmaSI = postSigma;
+            pf.priorStdSI = priorStd;
+            pf.identifiable = identifiable;
+            pf.informationRatio = infoRatio;
+            if (!identifiable)
+            {
+                report.warnings.push_back("Low identifiability for '" + pf.key + "' (posterior sigma ~ prior).");
+            }
+            report.parameters.push_back(std::move(pf));
+        }
+
+        return report;
+    }
+
+    FitReport StagedCalibrator::FitBattery(
+        const Robot::Schema::ElectricalConfig& baseElectrical,
+        const CalibrationLogBundle& bundle,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        const size_t trainEnd = bundle.GetTrainEndIndex();
+
+        std::vector<CalibratedParamSpec> specs;
+        for (const char* key : { "electrical.openCircuitVoltageV", "electrical.internalResistanceOhm" })
+        {
+            if (const auto* s = CalibrationParameterRegistry::FindSpec(key))
+            {
+                CalibratedParamSpec c = *s;
+                c.priorMean = (std::string_view(key) == "electrical.openCircuitVoltageV")
+                    ? baseElectrical.openCircuitVoltageV
+                    : baseElectrical.internalResistanceOhm;
+                specs.push_back(c);
+            }
+        }
+
+        // Closed-form linear least squares warm start V = V_oc - I * R_int on training data
+        double sumI = 0.0, sumV = 0.0, sumII = 0.0, sumIV = 0.0;
+        for (size_t k = 0; k < trainEnd; ++k)
+        {
+            const double ik = bundle.samples[k].totalCurrentA + baseElectrical.quiescentCurrentA;
+            const double vk = bundle.samples[k].batteryVoltageV;
+            sumI += ik;
+            sumV += vk;
+            sumII += ik * ik;
+            sumIV += ik * vk;
+        }
+        const double cnt = static_cast<double>(trainEnd);
+        const double denom = cnt * sumII - sumI * sumI;
+        double vOcInit = baseElectrical.openCircuitVoltageV;
+        double rIntInit = baseElectrical.internalResistanceOhm;
+        if (std::abs(denom) > 1e-6)
+        {
+            const double slope = (cnt * sumIV - sumI * sumV) / denom;
+            rIntInit = -slope;
+            vOcInit = (sumV - slope * sumI) / cnt;
+        }
+
+        auto evalResiduals = [&](const std::vector<double>& p) -> std::vector<double>
+        {
+            Actuation::BatteryModel bat(
+                p[0], p[1], baseElectrical.quiescentCurrentA,
+                60.0, 40.0,
+                baseElectrical.brownoutWarningV, baseElectrical.brownoutShutoffV, baseElectrical.brownoutRecoveryV);
+            const auto rep = ReplayRunner::ReplayBattery(bat, bundle, 0, trainEnd);
+            std::vector<double> res;
+            res.reserve(rep.predicted.size());
+            constexpr double kSigmaBattV = 0.05;
+            for (size_t i = 0; i < rep.predicted.size(); ++i)
+            {
+                res.push_back((rep.predicted[i].batteryVoltageV - bundle.samples[i].batteryVoltageV) / kSigmaBattV);
+            }
+            return res;
+        };
+
+        Actuation::BatteryModel baseBat(
+            baseElectrical.openCircuitVoltageV, baseElectrical.internalResistanceOhm, baseElectrical.quiescentCurrentA,
+            60.0, 40.0,
+            baseElectrical.brownoutWarningV, baseElectrical.brownoutShutoffV, baseElectrical.brownoutRecoveryV);
+        const auto beforeFull = ReplayRunner::ReplayBattery(baseBat, bundle, 0, ReplayRunner::kNoLimit);
+        const auto beforeTrainMetrics = ReplayRunner::ComputeRms(bundle, beforeFull.predicted, 0, trainEnd);
+        std::vector<ReplayPredictedPoint> beforeHoldPreds(
+            beforeFull.predicted.begin() + std::min(trainEnd, beforeFull.predicted.size()),
+            beforeFull.predicted.end());
+        const auto beforeHoldMetrics = ReplayRunner::ComputeRms(bundle, beforeHoldPreds, trainEnd, ReplayRunner::kNoLimit);
+
+        FitReport report = BoundedLMOptimizer::Solve(specs, { vOcInit, rIntInit }, evalResiduals, opts);
+        report.beforeTrainRms = beforeTrainMetrics;
+        report.beforeHoldoutRms = beforeHoldMetrics;
+
+        Actuation::BatteryModel fittedBat(
+            report.parameters[0].valueSI, report.parameters[1].valueSI, baseElectrical.quiescentCurrentA,
+            60.0, 40.0,
+            baseElectrical.brownoutWarningV, baseElectrical.brownoutShutoffV, baseElectrical.brownoutRecoveryV);
+        const auto afterFull = ReplayRunner::ReplayBattery(fittedBat, bundle, 0, ReplayRunner::kNoLimit);
+        report.afterTrainRms = ReplayRunner::ComputeRms(bundle, afterFull.predicted, 0, trainEnd);
+        std::vector<ReplayPredictedPoint> afterHoldPreds(
+            afterFull.predicted.begin() + std::min(trainEnd, afterFull.predicted.size()),
+            afterFull.predicted.end());
+        report.afterHoldoutRms = ReplayRunner::ComputeRms(bundle, afterHoldPreds, trainEnd, ReplayRunner::kNoLimit);
+
+        PopulateSubsystemCal(report, "electrical", currentHashes);
+        return report;
+    }
+
+    namespace
+    {
+        FitReport FitSwerveSubset(
+            const Robot::Drivetrain::Model::SwerveDrivetrainConfig& baseCfg,
+            const Actuation::BatteryModel& battery,
+            const std::vector<SwerveDatasetEntry>& datasets,
+            const std::vector<std::string>& paramKeysToFit,
+            const CalibrationSourceHashes& currentHashes,
+            bool includeSteerChannels,
+            bool includeDriveChassisChannels,
+            const SolverOptions& opts)
+        {
+            const auto specs = CollectSpecsForKeys(baseCfg, paramKeysToFit);
+            std::vector<double> initParams;
+            initParams.reserve(specs.size());
+            for (const auto& s : specs) initParams.push_back(s.priorMean);
+
+            auto evaluateDatasets = [&](
+                const Robot::Drivetrain::Model::SwerveDrivetrainConfig& cfg,
+                bool trainSplit,
+                ReplayRmsMetrics& outMetrics) -> std::vector<double>
+            {
+                std::vector<double> res;
+                double sumSteerPos = 0.0, sumSteerVel = 0.0, sumDriveVel = 0.0, sumSpeed = 0.0, sumYaw = 0.0;
+                size_t totalN = 0;
+
+                for (const auto& ds : datasets)
+                {
+                    const size_t splitIdx = ds.bundle.GetTrainEndIndex();
+                    const size_t lo = trainSplit ? 0 : splitIdx;
+                    const size_t hi = trainSplit ? splitIdx : ds.bundle.samples.size();
+                    const auto rep = ReplayRunner::ReplaySwerve(
+                        cfg, battery, ds.bundle, ds.onGround, nullptr, 0, trainSplit ? splitIdx : ReplayRunner::kNoLimit);
+
+                    const size_t nDs = ds.bundle.samples.size();
+                    const size_t actualLo = std::min(lo, nDs);
+                    const size_t actualHi = std::min(hi, std::min(nDs, rep.predicted.size()));
+                    const size_t count = (actualHi > actualLo) ? (actualHi - actualLo) : 0;
+                    const size_t resStart = res.size();
+
+                    for (size_t i = actualLo; i < actualHi; ++i)
+                    {
+                        const auto& ref = ds.bundle.samples[i];
+                        const auto& pred = rep.predicted[i];
+
+                        if (includeSteerChannels)
+                        {
+                            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+                            {
+                                if ((ds.bundle.activeModuleMask & (1u << m)) == 0u) continue;
+                                const double errPosDeg = WrapAngleDiffRad(pred.steerPosRad[m], ref.steerPosRad[m]) * kRadToDeg;
+                                const double errVelDegps = (pred.steerVelRadps[m] - ref.steerVelRadps[m]) * kRadToDeg;
+                                res.push_back(errPosDeg / 0.5);
+                                res.push_back(errVelDegps / 15.0);
+                            }
+                        }
+
+                        if (includeDriveChassisChannels)
+                        {
+                            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+                            {
+                                if ((ds.bundle.activeModuleMask & (1u << m)) == 0u) continue;
+                                res.push_back((pred.driveVelRadps[m] - ref.driveVelRadps[m]) / 1.5);
+                            }
+                            if (ds.onGround)
+                            {
+                                res.push_back((pred.chassisVxMps - ref.chassisVxMps) / 0.04);
+                                res.push_back((pred.chassisVyMps - ref.chassisVyMps) / 0.04);
+                                res.push_back(((pred.chassisOmegaRadps - ref.chassisOmegaRadps) * kRadToDeg) / 5.0);
+                            }
+                        }
+                    }
+
+                    // Normalize each dataset block to unit expected variance per 100 observations
+                    // so single-module air wheelstand logs are not drowned out 10:1 by 4-module runs.
+                    const size_t dsResCount = res.size() - resStart;
+                    if (dsResCount > 0)
+                    {
+                        const double dsScale = std::sqrt(100.0 / static_cast<double>(dsResCount));
+                        for (size_t idx = resStart; idx < res.size(); ++idx)
+                        {
+                            res[idx] *= dsScale;
+                        }
+                    }
+
+                    if (count > 0)
+                    {
+                        std::vector<ReplayPredictedPoint> slice(
+                            rep.predicted.begin() + actualLo, rep.predicted.begin() + actualHi);
+                        const auto sliceM = ReplayRunner::ComputeRms(ds.bundle, slice, actualLo, actualHi);
+                        const double w = static_cast<double>(sliceM.sampleCount);
+                        sumSteerPos += w * sliceM.steerPosRmsDeg * sliceM.steerPosRmsDeg;
+                        sumSteerVel += w * sliceM.steerVelRmsDegps * sliceM.steerVelRmsDegps;
+                        sumDriveVel += w * sliceM.driveVelRmsRadps * sliceM.driveVelRmsRadps;
+                        sumSpeed += w * sliceM.chassisSpeedRmsMps * sliceM.chassisSpeedRmsMps;
+                        sumYaw += w * sliceM.chassisYawRateRmsDegps * sliceM.chassisYawRateRmsDegps;
+                        totalN += sliceM.sampleCount;
+                    }
+                }
+
+                if (totalN > 0)
+                {
+                    const double invN = 1.0 / static_cast<double>(totalN);
+                    outMetrics.sampleCount = totalN;
+                    outMetrics.steerPosRmsDeg = std::sqrt(sumSteerPos * invN);
+                    outMetrics.steerVelRmsDegps = std::sqrt(sumSteerVel * invN);
+                    outMetrics.driveVelRmsRadps = std::sqrt(sumDriveVel * invN);
+                    outMetrics.chassisSpeedRmsMps = std::sqrt(sumSpeed * invN);
+                    outMetrics.chassisYawRateRmsDegps = std::sqrt(sumYaw * invN);
+                }
+                return res;
+            };
+
+            ReplayRmsMetrics beforeTrain, beforeHold;
+            evaluateDatasets(baseCfg, true, beforeTrain);
+            evaluateDatasets(baseCfg, false, beforeHold);
+
+            auto residualFn = [&](const std::vector<double>& p) -> std::vector<double>
+            {
+                Robot::Drivetrain::Model::SwerveDrivetrainConfig cfg = baseCfg;
+                for (size_t j = 0; j < paramKeysToFit.size(); ++j)
+                {
+                    SetSwerveParamByKey(cfg, paramKeysToFit[j], p[j]);
+                }
+                ReplayRmsMetrics dummy;
+                return evaluateDatasets(cfg, true, dummy);
+            };
+
+            FitReport report = BoundedLMOptimizer::Solve(specs, initParams, residualFn, opts);
+            report.beforeTrainRms = beforeTrain;
+            report.beforeHoldoutRms = beforeHold;
+
+            Robot::Drivetrain::Model::SwerveDrivetrainConfig fittedCfg = baseCfg;
+            for (const auto& pf : report.parameters)
+            {
+                SetSwerveParamByKey(fittedCfg, pf.key, pf.valueSI);
+            }
+            evaluateDatasets(fittedCfg, true, report.afterTrainRms);
+            evaluateDatasets(fittedCfg, false, report.afterHoldoutRms);
+
+            PopulateSubsystemCal(report, "swerve", currentHashes);
+            return report;
+        }
+    }
+
+    FitReport StagedCalibrator::FitSwerveSteerAndScrub(
+        const Robot::Drivetrain::Model::SwerveDrivetrainConfig& baseCfg,
+        const Actuation::BatteryModel& battery,
+        const std::vector<SwerveDatasetEntry>& datasets,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        return FitSwerveSubset(baseCfg, battery, datasets, paramKeysToFit, currentHashes, true, false, opts);
+    }
+
+    FitReport StagedCalibrator::FitSwerveDriveAndTire(
+        const Robot::Drivetrain::Model::SwerveDrivetrainConfig& baseCfg,
+        const Actuation::BatteryModel& battery,
+        const std::vector<SwerveDatasetEntry>& datasets,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        // Staged warm-start: if both off-ground and on-ground datasets exist, isolate drive axle
+        // friction/damping on off-ground runs first to break collinearity with carpet rolling resistance.
+        std::vector<SwerveDatasetEntry> airOnly;
+        std::vector<std::string> airKeys;
+        bool hasGround = false;
+        for (const auto& ds : datasets)
+        {
+            if (!ds.onGround) airOnly.push_back(ds);
+            else hasGround = true;
+        }
+        for (const auto& k : paramKeysToFit)
+        {
+            if (k.rfind("swerve.drive.", 0) == 0) airKeys.push_back(k);
+        }
+
+        Robot::Drivetrain::Model::SwerveDrivetrainConfig warmCfg = baseCfg;
+        if (!airOnly.empty() && hasGround && !airKeys.empty())
+        {
+            const auto stageAir = FitSwerveSubset(baseCfg, battery, airOnly, airKeys, currentHashes, false, true, opts);
+            for (const auto& p : stageAir.parameters)
+            {
+                SetSwerveParamByKey(warmCfg, p.key, p.valueSI);
+            }
+        }
+        return FitSwerveSubset(warmCfg, battery, datasets, paramKeysToFit, currentHashes, false, true, opts);
+    }
+
+    namespace
+    {
+        std::string MechFieldName(std::string_view fullKey)
+        {
+            const size_t lastDot = fullKey.rfind('.');
+            return (lastDot != std::string_view::npos) ? std::string(fullKey.substr(lastDot + 1)) : std::string(fullKey);
+        }
+
+        template <typename ParamsT, typename ReplayFn, typename SetParamFn, typename GetParamFn, typename ResidualSampleFn>
+        FitReport FitMechanismGeneric(
+            const std::string& mechanismName,
+            const std::string& mechanismRole,
+            const ParamsT& baseParams,
+            const std::vector<CalibrationLogBundle>& bundles,
+            const std::vector<std::string>& paramKeysToFit,
+            const CalibrationSourceHashes& currentHashes,
+            const SolverOptions& opts,
+            ReplayFn&& replayFn,
+            SetParamFn&& setParamFn,
+            GetParamFn&& getParamFn,
+            ResidualSampleFn&& resSampleFn)
+        {
+            const std::string subsystemName = "mechanisms." + mechanismName;
+            std::vector<CalibratedParamSpec> specs;
+            std::vector<double> initParams;
+            for (const auto& rawKey : paramKeysToFit)
+            {
+                const std::string fullKey = (rawKey.rfind("mechanisms.", 0) == 0)
+                    ? rawKey
+                    : (subsystemName + "." + rawKey);
+                if (const auto* found = CalibrationParameterRegistry::FindSpec(fullKey, mechanismRole))
+                {
+                    CalibratedParamSpec copy = *found;
+                    copy.canonicalKey = fullKey;
+                    copy.subsystem = subsystemName;
+                    const std::string field = MechFieldName(fullKey);
+                    copy.priorMean = getParamFn(baseParams, field);
+                    initParams.push_back(copy.priorMean);
+                    specs.push_back(std::move(copy));
+                }
+            }
+
+            auto evalBundles = [&](const ParamsT& params, bool trainSplit, ReplayRmsMetrics& outRms) -> std::vector<double>
+            {
+                std::vector<double> res;
+                double sumPos = 0.0, sumVel = 0.0;
+                size_t totalN = 0;
+
+                for (const auto& b : bundles)
+                {
+                    const size_t splitIdx = b.GetTrainEndIndex();
+                    const size_t lo = trainSplit ? 0 : splitIdx;
+                    const size_t hi = trainSplit ? splitIdx : b.samples.size();
+                    const auto rep = replayFn(params, b, 0, trainSplit ? splitIdx : ReplayRunner::kNoLimit);
+
+                    const size_t actualLo = std::min(lo, b.samples.size());
+                    const size_t actualHi = std::min(hi, std::min(b.samples.size(), rep.predicted.size()));
+                    const size_t count = (actualHi > actualLo) ? (actualHi - actualLo) : 0;
+                    const size_t resStart = res.size();
+
+                    for (size_t i = actualLo; i < actualHi; ++i)
+                    {
+                        resSampleFn(b.samples[i], rep.predicted[i], res);
+                    }
+                    const size_t dsRes = res.size() - resStart;
+                    if (dsRes > 0)
+                    {
+                        const double dsScale = std::sqrt(100.0 / static_cast<double>(dsRes));
+                        for (size_t idx = resStart; idx < res.size(); ++idx) res[idx] *= dsScale;
+                    }
+
+                    if (count > 0)
+                    {
+                        std::vector<ReplayPredictedPoint> slice(
+                            rep.predicted.begin() + actualLo, rep.predicted.begin() + actualHi);
+                        const auto sliceM = ReplayRunner::ComputeRms(b, slice, actualLo, actualHi);
+                        const double w = static_cast<double>(sliceM.sampleCount);
+                        sumPos += w * sliceM.mechPosRmsSI * sliceM.mechPosRmsSI;
+                        sumVel += w * sliceM.mechVelRmsSI * sliceM.mechVelRmsSI;
+                        totalN += sliceM.sampleCount;
+                    }
+                }
+                if (totalN > 0)
+                {
+                    const double invN = 1.0 / static_cast<double>(totalN);
+                    outRms.sampleCount = totalN;
+                    outRms.mechPosRmsSI = std::sqrt(sumPos * invN);
+                    outRms.mechVelRmsSI = std::sqrt(sumVel * invN);
+                }
+                return res;
+            };
+
+            ReplayRmsMetrics beforeTrain, beforeHold;
+            evalBundles(baseParams, true, beforeTrain);
+            evalBundles(baseParams, false, beforeHold);
+
+            auto resFn = [&](const std::vector<double>& p) -> std::vector<double>
+            {
+                ParamsT trial = baseParams;
+                for (size_t j = 0; j < specs.size(); ++j)
+                {
+                    setParamFn(trial, MechFieldName(specs[j].canonicalKey), p[j]);
+                }
+                ReplayRmsMetrics dummy;
+                return evalBundles(trial, true, dummy);
+            };
+
+            FitReport report = BoundedLMOptimizer::Solve(specs, initParams, resFn, opts);
+            report.beforeTrainRms = beforeTrain;
+            report.beforeHoldoutRms = beforeHold;
+
+            ParamsT fitted = baseParams;
+            for (const auto& pf : report.parameters)
+            {
+                setParamFn(fitted, MechFieldName(pf.key), pf.valueSI);
+            }
+            evalBundles(fitted, true, report.afterTrainRms);
+            evalBundles(fitted, false, report.afterHoldoutRms);
+
+            PopulateSubsystemCal(report, subsystemName, currentHashes);
+            return report;
+        }
+    }
+
+    FitReport StagedCalibrator::FitFlywheel(
+        const std::string& mechanismName,
+        const Robot::Mechanisms::Model::FlywheelPlantParams& baseParams,
+        const Actuation::BatteryModel& battery,
+        const std::vector<CalibrationLogBundle>& bundles,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        return FitMechanismGeneric(
+            mechanismName, "flywheel", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            [&](const Robot::Mechanisms::Model::FlywheelPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
+            {
+                return ReplayRunner::ReplayFlywheel(p, battery, b, lo, hi);
+            },
+            [](Robot::Mechanisms::Model::FlywheelPlantParams& p, std::string_view field, double v)
+            {
+                if (field == "momentOfInertiaKgM2") p.flywheelInertiaKgm2 = v;
+                else if (field == "coulombFrictionTorqueNm") p.coulombFrictionNm = v;
+                else if (field == "viscousDampingNmsPerRad") p.viscousDampingNms = v;
+            },
+            [](const Robot::Mechanisms::Model::FlywheelPlantParams& p, std::string_view field) -> double
+            {
+                if (field == "momentOfInertiaKgM2") return p.flywheelInertiaKgm2;
+                if (field == "coulombFrictionTorqueNm") return p.coulombFrictionNm;
+                if (field == "viscousDampingNmsPerRad") return p.viscousDampingNms;
+                return 0.0;
+            },
+            [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
+            {
+                outRes.push_back((pred.mechVelSI - ref.mechVelSI) / 5.0);
+            });
+    }
+
+    FitReport StagedCalibrator::FitArm(
+        const std::string& mechanismName,
+        const Robot::Mechanisms::Model::ArmPlantParams& baseParams,
+        const Actuation::BatteryModel& battery,
+        const std::vector<CalibrationLogBundle>& bundles,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        return FitMechanismGeneric(
+            mechanismName, "arm", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            [&](const Robot::Mechanisms::Model::ArmPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
+            {
+                return ReplayRunner::ReplayArm(p, battery, b, lo, hi);
+            },
+            [](Robot::Mechanisms::Model::ArmPlantParams& p, std::string_view field, double v)
+            {
+                if (field == "effectiveInertiaKgM2") p.effectiveInertiaKgm2 = v;
+                else if (field == "gravityTorquePeakNm") p.gravityTorquePeakNm = v;
+                else if (field == "comAngleOffsetRad") p.comAngleOffsetRad = v;
+                else if (field == "coulombFrictionTorqueNm") p.coulombFrictionNm = v;
+                else if (field == "viscousDampingNmsPerRad") p.viscousDampingNms = v;
+                else if (field == "springStiffnessNmPerRad") p.springStiffnessNmPerRad = v;
+                else if (field == "springZeroAngleRad") p.springZeroAngleRad = v;
+            },
+            [](const Robot::Mechanisms::Model::ArmPlantParams& p, std::string_view field) -> double
+            {
+                if (field == "effectiveInertiaKgM2") return p.effectiveInertiaKgm2;
+                if (field == "gravityTorquePeakNm") return p.gravityTorquePeakNm;
+                if (field == "comAngleOffsetRad") return p.comAngleOffsetRad;
+                if (field == "coulombFrictionTorqueNm") return p.coulombFrictionNm;
+                if (field == "viscousDampingNmsPerRad") return p.viscousDampingNms;
+                if (field == "springStiffnessNmPerRad") return p.springStiffnessNmPerRad;
+                if (field == "springZeroAngleRad") return p.springZeroAngleRad;
+                return 0.0;
+            },
+            [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
+            {
+                outRes.push_back((pred.mechPosSI - ref.mechPosSI) / 0.02);
+                outRes.push_back((pred.mechVelSI - ref.mechVelSI) / 0.25);
+            });
+    }
+
+    FitReport StagedCalibrator::FitElevator(
+        const std::string& mechanismName,
+        const Robot::Mechanisms::Model::ElevatorPlantParams& baseParams,
+        const Actuation::BatteryModel& battery,
+        const std::vector<CalibrationLogBundle>& bundles,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        return FitMechanismGeneric(
+            mechanismName, "elevator", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            [&](const Robot::Mechanisms::Model::ElevatorPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
+            {
+                return ReplayRunner::ReplayElevator(p, battery, b, lo, hi);
+            },
+            [](Robot::Mechanisms::Model::ElevatorPlantParams& p, std::string_view field, double v)
+            {
+                if (field == "effectiveMassKg") p.effectiveMassKg = v;
+                else if (field == "staticFrictionN") p.staticFrictionN = v;
+                else if (field == "viscousDampingNsPerM") p.viscousDampingNspm = v;
+                else if (field == "drumRadiusM") p.drumRadiusM = v;
+                else if (field == "gravityScale") p.gravityScale = v;
+            },
+            [](const Robot::Mechanisms::Model::ElevatorPlantParams& p, std::string_view field) -> double
+            {
+                if (field == "effectiveMassKg") return p.effectiveMassKg;
+                if (field == "staticFrictionN") return p.staticFrictionN;
+                if (field == "viscousDampingNsPerM") return p.viscousDampingNspm;
+                if (field == "drumRadiusM") return p.drumRadiusM;
+                if (field == "gravityScale") return p.gravityScale;
+                return 0.0;
+            },
+            [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
+            {
+                outRes.push_back((pred.mechPosSI - ref.mechPosSI) / 0.01);
+                outRes.push_back((pred.mechVelSI - ref.mechVelSI) / 0.08);
+            });
+    }
+}

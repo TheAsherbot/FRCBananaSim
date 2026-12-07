@@ -100,13 +100,17 @@ namespace FRCBananaSim::Tests
         noMode.sensors.push_back(nm);
         TEST_EXPECT_FALSE(ctx, DeviceSlotMap::Build(noMode).ok());
 
-        // Clamp helper: preserves damping, caps net torque, 0/inf semantics
+        // Clamp helper: holds constant torque ceiling (zero electrical damping slope)
+        // when stator-current-limited, preserves damping when unsaturated, and honors 0/inf limits.
         auto motor = Actuation::DCMotorModel::KrakenX60(5.27, 0.92);
         auto terms = motor.CalculateAffineTorqueTerms(12.0);
         auto clamped = motor.ApplyStatorCurrentLimit(terms, 10.0, 40.0);
         double net = clamped.stallTorqueCommanded - clamped.electricalDamping * 10.0;
         TEST_EXPECT_NEAR(ctx, net, motor.CalculateStatorTorqueLimit(40.0), 1e-9);
-        TEST_EXPECT_NEAR(ctx, clamped.electricalDamping, terms.electricalDamping, 1e-12);
+        TEST_EXPECT_NEAR(ctx, clamped.electricalDamping, 0.0, 1e-12);
+        auto unsatTerms = motor.CalculateAffineTorqueTerms(1.0);
+        auto unsat = motor.ApplyStatorCurrentLimit(unsatTerms, 0.0, 40.0);
+        TEST_EXPECT_NEAR(ctx, unsat.electricalDamping, unsatTerms.electricalDamping, 1e-12);
         auto zero = motor.ApplyStatorCurrentLimit(terms, 10.0, 0.0);
         TEST_EXPECT_NEAR(ctx, zero.stallTorqueCommanded - zero.electricalDamping * 10.0, 0.0, 1e-12);
         auto inf = motor.ApplyStatorCurrentLimit(terms, 10.0, std::numeric_limits<double>::infinity());

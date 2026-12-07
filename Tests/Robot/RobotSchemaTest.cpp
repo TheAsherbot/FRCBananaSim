@@ -101,6 +101,9 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_EQ(ctx, sidecar.schemaVersion, "1.0.0");
             TEST_EXPECT_NEAR(ctx, sidecar.electrical.openCircuitVoltageV, 12.60, tolerance);
             TEST_EXPECT_NEAR(ctx, sidecar.electrical.internalResistanceOhm, 0.023, tolerance);
+            TEST_EXPECT_NEAR(ctx, sidecar.electrical.regulatedRailVoltageV, 6.0, tolerance);
+            TEST_EXPECT_NEAR(ctx, sidecar.electrical.regulatedRailCurrentLimitA, 2.2, tolerance);
+            TEST_EXPECT_NEAR(ctx, sidecar.electrical.regulatedRailEfficiency, 0.88, tolerance);
 
             // Swerve drivetrain
             TEST_EXPECT_EQ(ctx, sidecar.swerve.chassisLink, "base_link");

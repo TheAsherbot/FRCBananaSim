@@ -54,6 +54,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double externalLoadTorqueNm = 0.0;      ///< External disturbance torque (e.g. ball compression) in N*m.
         double lastExternalLoadTorqueNm = 0.0;  ///< Snapshot of externalLoadTorqueNm applied during the most recent physics tick (N*m).
         double statorCurrentLimitA = 80.0;      ///< Stator current clamp threshold (A).
+        double supplyCurrentLimitA = 40.0;      ///< Battery supply current clamp threshold (A).
         bool brakeMode = false;                 ///< Coast mode (false) by default for shooters.
 
         // Integration Settings

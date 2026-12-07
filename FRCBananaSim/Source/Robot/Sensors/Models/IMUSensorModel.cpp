@@ -36,7 +36,7 @@ namespace FRCBananaSim::Robot::Sensors::Models
         hasPreviousAngularVelocity = true;
 
         // 2. Gyroscope Gauss-Markov Bias Drift & White Noise
-        if (config.gyroBiasRandomWalkRadS2 > 1e-9)
+        if (config.enableNoise && config.gyroBiasRandomWalkRadS2 > 1e-9)
         {
             double decay = std::max(0.0, 1.0 - (dt / gyroBiasCorrelationTimeS));
             double biasDiffusion = config.gyroBiasRandomWalkRadS2 * std::sqrt(dt);
@@ -47,7 +47,7 @@ namespace FRCBananaSim::Robot::Sensors::Models
         }
 
         glm::dvec3 gyroNoise(0.0);
-        if (config.gyroNoiseStdDevRadS > 1e-9)
+        if (config.enableNoise && config.gyroNoiseStdDevRadS > 1e-9)
         {
             double noiseScale = config.gyroNoiseStdDevRadS / std::sqrt(dt);
             gyroNoise = glm::dvec3(
@@ -121,7 +121,7 @@ namespace FRCBananaSim::Robot::Sensors::Models
         glm::dvec3 mountSpecificForce = mountRotInv * totalBodySpecificForce;
 
         // Accelerometer white noise injection
-        if (config.accelNoiseStdDevMS2 > 1e-9)
+        if (config.enableNoise && config.accelNoiseStdDevMS2 > 1e-9)
         {
             double noiseScale = config.accelNoiseStdDevMS2 / std::sqrt(dt);
             mountSpecificForce.x += noiseScale * normalDist(rng);

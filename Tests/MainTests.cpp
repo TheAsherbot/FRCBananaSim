@@ -40,6 +40,9 @@
 #include "Robot/EngineCollisionTest.h"
 #include "Interaction/RollerContactSpikeTest.h"
 #include "Robot/ArcRampTest.h"
+#include "Robot/CalibrationOverlayTest.h"
+#include "Robot/CalibrationSwerveTest.h"
+#include "Robot/CalibrationMechanismTest.h"
 
 #include <iostream>
 #include <string>
@@ -80,6 +83,9 @@ using FRCBananaSim::Tests::RunRobotAcceptanceTest;
 using FRCBananaSim::Tests::RunLinkFrameParityTest;
 using FRCBananaSim::Tests::RunEngineCollisionTest;
 using FRCBananaSim::Tests::RunRollerContactSpikeTest;
+using FRCBananaSim::Tests::RunCalibrationOverlayTest;
+using FRCBananaSim::Tests::RunCalibrationSwerveTest;
+using FRCBananaSim::Tests::RunCalibrationMechanismTest;
 
 int main(int argc, char* argv[])
 {
@@ -277,6 +283,21 @@ int main(int argc, char* argv[])
             runAll = false;
             RunArcRampTest(ctx);
         }
+        else if (arg == "--calibration-overlay")
+        {
+            runAll = false;
+            RunCalibrationOverlayTest(ctx);
+        }
+        else if (arg == "--calibration-swerve")
+        {
+            runAll = false;
+            RunCalibrationSwerveTest(ctx);
+        }
+        else if (arg == "--calibration-mechanism")
+        {
+            runAll = false;
+            RunCalibrationMechanismTest(ctx);
+        }
 
     }
 
@@ -318,6 +339,9 @@ int main(int argc, char* argv[])
         RunPassageClearanceTest(ctx);
         RunRobotAcceptanceTest(ctx);
         RunLinkFrameParityTest(ctx);
+        RunCalibrationOverlayTest(ctx);
+        RunCalibrationSwerveTest(ctx);
+        RunCalibrationMechanismTest(ctx);
     }
 
     std::cout << "======================================\n";

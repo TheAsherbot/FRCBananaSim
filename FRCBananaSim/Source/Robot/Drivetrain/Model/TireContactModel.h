@@ -113,6 +113,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          * @return Const reference to TireParams.
          */
         const TireParams& GetParams() const;
+        void SetMassReference(double referenceNormalLoadN, double effectiveQuarterMassKg);
 
     private:
         TireParams params;

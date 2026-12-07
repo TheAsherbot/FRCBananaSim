@@ -18,9 +18,16 @@
 #include <Jolt/Physics/Collision/CollideShape.h>
 
 #include <cstdarg>
+#include <mutex>
 
 namespace FRCBananaSim::Physics
 {
+    namespace
+    {
+        std::mutex g_joltGlobalMutex;
+        int g_joltGlobalRefCount = 0;
+        bool g_joltAllocatorRegistered = false;
+    }
     /**
      * @brief Custom Jolt trace handler routing messages to the SIM_LOG system.
      * @param format Printf-style format string.
@@ -270,10 +277,24 @@ namespace FRCBananaSim::Physics
         JPH::Trace = JoltTraceCallback;
         JPH_IF_ENABLE_ASSERTS(JPH::AssertFailed = JoltAssertCallback;)
 
-        // 2. Global allocation & type registrations
-        JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new JPH::Factory();
-        JPH::RegisterTypes();
+        // 2. Global allocation & type registrations (ref-counted across JoltContext instances)
+        {
+            std::lock_guard<std::mutex> lock(g_joltGlobalMutex);
+            if (g_joltGlobalRefCount == 0)
+            {
+                if (!g_joltAllocatorRegistered)
+                {
+                    JPH::RegisterDefaultAllocator();
+                    g_joltAllocatorRegistered = true;
+                }
+                if (JPH::Factory::sInstance == nullptr)
+                {
+                    JPH::Factory::sInstance = new JPH::Factory();
+                }
+                JPH::RegisterTypes();
+            }
+            ++g_joltGlobalRefCount;
+        }
 
         // 3. Allocators and job system
         tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(PhysicsConfig::tempAllocatorBytes);
@@ -335,9 +356,19 @@ namespace FRCBananaSim::Physics
         jobSystem.reset();
         tempAllocator.reset();
 
-        JPH::UnregisterTypes();
-        delete JPH::Factory::sInstance;
-        JPH::Factory::sInstance = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_joltGlobalMutex);
+            if (g_joltGlobalRefCount > 0)
+            {
+                --g_joltGlobalRefCount;
+                if (g_joltGlobalRefCount == 0)
+                {
+                    JPH::UnregisterTypes();
+                    delete JPH::Factory::sInstance;
+                    JPH::Factory::sInstance = nullptr;
+                }
+            }
+        }
 
         isInitialized = false;
         SIM_LOG_INFO("Jolt Physics shut down cleanly.");

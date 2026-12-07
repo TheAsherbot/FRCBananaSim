@@ -49,15 +49,20 @@ namespace FRCBananaSim::Telemetry
         hasRecordedSample = false;
     }
 
+    void DrivetrainLogger::SetMinSampleIntervalS(double intervalS)
+    {
+        minSampleIntervalS = std::max(0.0, intervalS);
+    }
+
     void DrivetrainLogger::RecordSample(const DrivetrainLogSample& sample)
     {
         if (!isActivelyRecording)
         {
             return;
         }
-        // Decimate to at most 200 Hz even when called from 1 kHz substeps.
+        // Decimate to minSampleIntervalS even when called from 1 kHz substeps.
         if (hasRecordedSample &&
-            sample.timestamp - lastRecordedTimestampS < kMinSampleIntervalS - 1e-9)
+            sample.timestamp - lastRecordedTimestampS < minSampleIntervalS - 1e-9)
         {
             return;
         }

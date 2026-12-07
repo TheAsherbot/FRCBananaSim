@@ -209,8 +209,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             chassis->drivetrainModel->ApplyExternalCorrections(posNWU, rotNWU, linVelNWU, angVelNWU);
         }
 
-        // 2. Advance 6-DOF swerve plant across 4 sub-steps
-        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, 4);
+        // 2. Advance 6-DOF swerve plant at unified 1 kHz rate
+        const uint32_t subSteps = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(dt * 1000.0)));
+        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, subSteps);
 
         // 3. Compute midpoint velocity handoff for symplectic integration in Jolt: V_bar = (V + V') / 2
         glm::vec3 midLinVelNWU{ 0.0f };

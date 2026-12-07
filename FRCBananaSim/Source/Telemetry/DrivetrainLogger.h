@@ -67,9 +67,12 @@ namespace FRCBananaSim::Telemetry
     class DrivetrainLogger
     {
     public:
-        /// Minimum interval between recorded samples (200 Hz max), enforced
-        /// by RecordSample regardless of caller rate (e.g. 1 kHz substeps).
+        /// Default minimum interval between recorded samples (200 Hz max).
+        /// Calibration captures may lower this via SetMinSampleIntervalS (e.g. 0.001 for 1 kHz).
         static constexpr double kMinSampleIntervalS = 0.005;
+
+        void SetMinSampleIntervalS(double intervalS);
+        double GetMinSampleIntervalS() const { return minSampleIntervalS; }
 
         /**
          * @brief Constructs the drivetrain logger.
@@ -140,5 +143,6 @@ namespace FRCBananaSim::Telemetry
         bool isActivelyRecording = false;
         bool hasRecordedSample = false;
         double lastRecordedTimestampS = 0.0;
+        double minSampleIntervalS = kMinSampleIntervalS;
     };
 }

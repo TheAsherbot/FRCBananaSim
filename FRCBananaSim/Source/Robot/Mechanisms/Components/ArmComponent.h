@@ -68,6 +68,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double coulombFrictionNm = 0.0;          ///< Static and dynamic Coulomb friction torque threshold (N*m).
         double viscousDampingNms = 0.0;          ///< Viscous friction damping coefficient (N*m*s/rad).
         double statorCurrentLimitA = 60.0;       ///< Stator current clamp limit in Amperes.
+        double supplyCurrentLimitA = 40.0;       ///< Supply current clamp limit in Amperes.
 
         // Reflected Rotor Inertia & Effective Inertia
         double reflectedRotorInertiaKgm2 = 0.0;  ///< J_reflected = N * J_rotor * G^2 (kg*m^2).

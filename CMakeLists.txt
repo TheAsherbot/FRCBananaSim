@@ -21,12 +21,15 @@ if (MSVC)
     add_link_options("$<$<CONFIG:Release>:/DEBUG>" "$<$<CONFIG:Release>:/OPT:REF>" "$<$<CONFIG:Release>:/OPT:ICF>")
 endif()
 
-# Global include directories
+# Core plant/calibration include directories (strictly free of Jolt, GLFW, glad, ImGui)
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/External
     ${CMAKE_CURRENT_SOURCE_DIR}/External/nlohmann
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glm
+)
+
+set(ENGINE_EXTERNAL_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/include
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glad/include
     ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include
@@ -34,27 +37,49 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/include
 )
 
-# Common core simulation sources
-set(ENGINE_SOURCES
+# Headless Jolt-free, UI-free plant & calibration static library
+set(PLANT_SOURCES
     FRCBananaSim/Source/Actuation/DCMotorModel.cpp
     FRCBananaSim/Source/Actuation/BatteryModel.cpp
     FRCBananaSim/Source/Actuation/ServoModel.cpp
-    FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveParams.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Model/TireContactModel.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveModuleModel.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveChassisSolver.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveDrivetrainModel.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
-    FRCBananaSim/Source/Robot/RobotAssembler.cpp
+    FRCBananaSim/Source/Robot/Mechanisms/Model/MechanismPlantModels.cpp
     FRCBananaSim/Source/Robot/DeviceSlotMap.cpp
-    FRCBananaSim/Source/Robot/LinkFrame.cpp
     FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
     FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
     FRCBananaSim/Source/Robot/Schema/RobotSidecar.cpp
     FRCBananaSim/Source/Robot/Schema/RobotSchemaLoader.cpp
     FRCBananaSim/Source/Robot/Schema/RobotSidecarSerializer.cpp
+    FRCBananaSim/Source/Control/OnControllerPIDModel.cpp
+    FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/MemoryTracker.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryManager.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryTimer.cpp
+    FRCBananaSim/Source/Core/Units/Units.cpp
+    FRCBananaSim/Source/Core/Parameters/ParameterStore.cpp
+    FRCBananaSim/Source/Utils/FixedTimestep.cpp
+    FRCBananaSim/Source/Utils/Log.cpp
+    FRCBananaSim/Source/Calibration/Sha256.cpp
+    FRCBananaSim/Source/Calibration/CalibrationParameterRegistry.cpp
+    FRCBananaSim/Source/Calibration/CalibrationOverlay.cpp
+    FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
+    FRCBananaSim/Source/Calibration/ReplayRunner.cpp
+    FRCBananaSim/Source/Calibration/StagedCalibrator.cpp
+)
+
+add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
+
+# Common core simulation sources (ECS, Jolt, Rendering, Sensors, Systems)
+set(ENGINE_SOURCES
+    FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
+    FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
+    FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
+    FRCBananaSim/Source/Robot/RobotAssembler.cpp
+    FRCBananaSim/Source/Robot/LinkFrame.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/ElevatorSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/CompositeMassSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/MechanismSystem.cpp
@@ -67,19 +92,15 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Robot/Sensors/Models/EncoderSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/IMUSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
-    FRCBananaSim/Source/Control/OnControllerPIDModel.cpp
     FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
-    FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
     FRCBananaSim/Source/Core/Engine.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
     FRCBananaSim/Source/Core/ECS/Core/System.cpp
     FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
-    FRCBananaSim/Source/Core/Units/Units.cpp
-    FRCBananaSim/Source/Core/Parameters/ParameterStore.cpp
     FRCBananaSim/Source/Physics/JoltContext.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsDebugDrawSystem.cpp
@@ -88,17 +109,12 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Renderer/Input.cpp
     FRCBananaSim/Source/Renderer/Renderer.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/MemoryTracker.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionLoader.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionManager.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryManager.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryOverlay.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryTimer.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp
-    FRCBananaSim/Source/Utils/FixedTimestep.cpp
-    FRCBananaSim/Source/Utils/Log.cpp
     External/glad/src/glad.c
     External/imgui/include/imgui/imgui.cpp
     External/imgui/include/imgui/imgui_draw.cpp
@@ -122,11 +138,7 @@ target_include_directories(FRCBananaEngine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/External
     ${CMAKE_CURRENT_SOURCE_DIR}/External/nlohmann
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glm
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glad/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include/imgui
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/include
+    ${ENGINE_EXTERNAL_INCLUDES}
 )
 
 target_link_directories(FRCBananaEngine PRIVATE
@@ -134,6 +146,7 @@ target_link_directories(FRCBananaEngine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
 )
 
+target_link_libraries(FRCBananaEngine PUBLIC FRCBananaPlant)
 target_link_libraries(FRCBananaEngine PRIVATE
     glfw3
     Jolt
@@ -148,12 +161,15 @@ add_executable(FRCBananaSim
     FRCBananaSim/Source/Main.cpp
 )
 
+target_include_directories(FRCBananaSim PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+
 target_link_directories(FRCBananaSim PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
     ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
 )
 
 target_link_libraries(FRCBananaSim PRIVATE
+    FRCBananaPlant
     glfw3
     Jolt
     opengl32
@@ -168,12 +184,15 @@ add_executable(Playground
     FRCBananaSim/Source/Playground/PlaygroundMain.cpp
 )
 
+target_include_directories(Playground PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+
 target_link_directories(Playground PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
     ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
 )
 
 target_link_libraries(Playground PRIVATE
+    FRCBananaPlant
     glfw3
     Jolt
     opengl32
@@ -190,8 +209,6 @@ set_target_properties(halsim_bananasim PROPERTIES OUTPUT_NAME "halsim_bananasim"
 
 # Target 2: Sidecar Configurator GUI Executable
 set(CONFIGURATOR_SOURCES
-    FRCBananaSim/Source/Core/Units/Units.cpp
-    FRCBananaSim/Source/Utils/Log.cpp
     FRCBananaSim/Source/Tools/Configurator/ConfiguratorState.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/CADHierarchyPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/CADViewportPanel.cpp
@@ -204,11 +221,6 @@ set(CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Tools/Configurator/Panels/BumperPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/LinterPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/SidecarConfiguratorApplication.cpp
-    FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotSidecar.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotSchemaLoader.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotSidecarSerializer.cpp
     External/glad/src/glad.c
     External/imgui/include/imgui/imgui.cpp
     External/imgui/include/imgui/imgui_draw.cpp
@@ -220,11 +232,14 @@ set(CONFIGURATOR_SOURCES
 
 add_executable(SidecarConfigurator ${CONFIGURATOR_SOURCES})
 
+target_include_directories(SidecarConfigurator PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+
 target_link_directories(SidecarConfigurator PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
 )
 
 target_link_libraries(SidecarConfigurator PRIVATE
+    FRCBananaPlant
     glfw3
     opengl32
     gdi32
@@ -236,25 +251,11 @@ target_link_libraries(SidecarConfigurator PRIVATE
 enable_testing()
 
 set(TEST_SOURCES
-    FRCBananaSim/Source/Actuation/DCMotorModel.cpp
-    FRCBananaSim/Source/Actuation/BatteryModel.cpp
-    FRCBananaSim/Source/Actuation/ServoModel.cpp
     FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveParams.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Model/TireContactModel.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveModuleModel.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveChassisSolver.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveDrivetrainModel.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
     FRCBananaSim/Source/Robot/RobotAssembler.cpp
-    FRCBananaSim/Source/Robot/DeviceSlotMap.cpp
     FRCBananaSim/Source/Robot/LinkFrame.cpp
-    FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotSidecar.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotSchemaLoader.cpp
-    FRCBananaSim/Source/Robot/Schema/RobotSidecarSerializer.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/ElevatorSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/CompositeMassSystem.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Systems/MechanismSystem.cpp
@@ -267,27 +268,18 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Robot/Sensors/Models/EncoderSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/IMUSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
-    FRCBananaSim/Source/Control/OnControllerPIDModel.cpp
     FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
-    FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
     FRCBananaSim/Source/Core/ECS/Core/System.cpp
     FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
-    FRCBananaSim/Source/Core/Units/Units.cpp
-    FRCBananaSim/Source/Core/Parameters/ParameterStore.cpp
     FRCBananaSim/Source/Physics/JoltContext.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointSystem.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/MemoryTracker.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryManager.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryTimer.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp
-    FRCBananaSim/Source/Utils/FixedTimestep.cpp
-    FRCBananaSim/Source/Utils/Log.cpp
     Tests/Support/TestTerrain.cpp
     Tests/MainTests.cpp
     Tests/Core/UnitsTest.cpp
@@ -332,6 +324,9 @@ set(TEST_SOURCES
     Tests/Robot/EngineCollisionTest.cpp
     Tests/Interaction/RollerContactSpikeTest.cpp
     Tests/Robot/ArcRampTest.cpp
+    Tests/Robot/CalibrationOverlayTest.cpp
+    Tests/Robot/CalibrationSwerveTest.cpp
+    Tests/Robot/CalibrationMechanismTest.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -339,6 +334,7 @@ add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
 target_include_directories(FRCBananaSim_Tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Tests
     ${CMAKE_CURRENT_SOURCE_DIR}/Tests/Support
+    ${ENGINE_EXTERNAL_INCLUDES}
 )
 
 target_link_directories(FRCBananaSim_Tests PRIVATE
@@ -346,6 +342,7 @@ target_link_directories(FRCBananaSim_Tests PRIVATE
 )
 
 target_link_libraries(FRCBananaSim_Tests PRIVATE
+    FRCBananaPlant
     Jolt
     ws2_32
 )
@@ -380,6 +377,9 @@ add_test(NAME PassageClearanceTest COMMAND FRCBananaSim_Tests --passage-clearanc
 add_test(NAME LinkFrameParityTest COMMAND FRCBananaSim_Tests --link-frame)
 add_test(NAME RobotAcceptanceTest COMMAND FRCBananaSim_Tests --acceptance)
 add_test(NAME ArcRampTest COMMAND FRCBananaSim_Tests --arc-ramp)
+add_test(NAME CalibrationOverlayTest COMMAND FRCBananaSim_Tests --calibration-overlay)
+add_test(NAME CalibrationSwerveTest COMMAND FRCBananaSim_Tests --calibration-swerve)
+add_test(NAME CalibrationMechanismTest COMMAND FRCBananaSim_Tests --calibration-mechanism)
 add_test(NAME DeviceSlotMapTest COMMAND FRCBananaSim_Tests --device-slot-map)
 add_test(NAME ShooterSqueezeTest COMMAND FRCBananaSim_Tests --shooter-squeeze)
 add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)

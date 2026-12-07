@@ -75,7 +75,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             const std::array<SolverWheelContact, 4>& wheelContacts,
             double deltaTime,
             glm::vec3& outNewLinearVelocity,
-            glm::vec3& outNewAngularVelocity) const;
+            glm::vec3& outNewAngularVelocity,
+            double externalYawTorqueNm = 0.0) const;
 
         /**
          * @brief Updates chassis mass and geometric inertia properties.

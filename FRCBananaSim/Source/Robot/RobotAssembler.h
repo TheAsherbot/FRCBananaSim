@@ -25,6 +25,7 @@
 #include "Robot/Schema/MaterialLibrary.h"
 
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Calibration/CalibrationOverlay.h"
 
 #include "Bridge/SimDeviceDispatcher.h"
 #include "Robot/DeviceSlotMap.h"
@@ -217,7 +218,11 @@ namespace FRCBananaSim::Robot
 
             const glm::vec3& worldSpawnPosition = glm::vec3(0.0f, 0.20f, 0.0f),
 
-            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+
+            const Calibration::CalibrationOverlay* calibration = nullptr,
+
+            const Calibration::CalibrationSourceHashes* baseSourceHashes = nullptr);
 
 
 
@@ -247,7 +252,9 @@ namespace FRCBananaSim::Robot
 
             const glm::vec3& worldSpawnPosition = glm::vec3(0.0f, 0.20f, 0.0f),
 
-            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+
+            const std::string& calibratedPath = "");
 
         /**
          * @brief Convenience overload assembling directly from raw JSON strings (for standalone execution).

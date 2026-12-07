@@ -81,11 +81,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         config.steer.steerHousingInertia = 0.00036;
         config.steer.coulombFrictionTorque = 0.08;
         config.steer.viscousDamping = 0.002;
+        config.steer.scrubEffectiveRadius = 0.012;
+        config.steer.scrubStaticToKineticRatio = 1.15;
 
         // Drive ratio 5.27:1 with Kraken X60
         config.drive.motor = Actuation::DCMotorModel::KrakenX60(5.27, 0.96);
         config.drive.servo = Actuation::ServoModel::GoBildaSpeed(Actuation::ServoMode::Continuous);
-        config.drive.coulombFrictionTorque = 1.8;
+        config.drive.coulombFrictionTorque = 0.4;
 
         // 4. Module Placements in NWU (+X Forward, +Y Left):
         // Trackwidth = 0.56m, Wheelbase = 0.56m (Half-extents: 0.28m)

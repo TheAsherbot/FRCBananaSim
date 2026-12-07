@@ -129,9 +129,11 @@ namespace FRCBananaSim::Robot::Schema
     RobotSchemaLoader::RobotSchemaLoader()
     {}
 
-    bool RobotSchemaLoader::LoadRobot(const std::string& manifestPath, const std::string& sidecarPath, const std::string& materialsPath)
+    bool RobotSchemaLoader::LoadRobot(const std::string& manifestPath, const std::string& sidecarPath, const std::string& materialsPath, const std::string& calibratedPath)
     {
         ClearDiagnostics();
+        calibrationOverlay.Clear();
+        baseSourceHashes = Calibration::CalibrationSourceHashes{};
 
         if (!LoadManifestFromFile(manifestPath))
    
@@ -187,12 +189,47 @@ namespace FRCBananaSim::Robot::Schema
             LoadMaterialsFromFile(resolvedMaterials);
         }
 
+        // Compute base digests BEFORE applying any calibrated.json overlay
+        baseSourceHashes = Calibration::CalibrationOverlay::ComputeSourceHashes(manifest, sidecar, materialLibrary);
+
+        // Optional non-destructive calibration overlay (<manifest_dir>/calibrated.json)
+        std::string resolvedCalibrated = calibratedPath;
+        if (resolvedCalibrated.empty())
+        {
+            std::filesystem::path autoCal = dir / "calibrated.json";
+            if (std::filesystem::exists(autoCal))
+            {
+                resolvedCalibrated = autoCal.string();
+            }
+        }
+        if (!resolvedCalibrated.empty())
+        {
+            std::string calErr;
+            if (calibrationOverlay.LoadFromFile(resolvedCalibrated, &calErr))
+            {
+                for (const auto& st : calibrationOverlay.EvaluateStatuses(baseSourceHashes))
+                {
+                    if (st.present && st.stale)
+                    {
+                        warnings.push_back("Calibration for '" + st.subsystem + "' is stale (" + st.message + ") and will be skipped.");
+                    }
+                }
+                calibrationOverlay.ApplyToMaterialLibrary(materialLibrary, baseSourceHashes);
+            }
+            else
+            {
+                warnings.push_back("Ignoring unreadable calibrated.json (" + resolvedCalibrated + "): " + calErr);
+            }
+        }
+
         return Validate();
     }
 
     bool RobotSchemaLoader::LoadRobotFromStrings(std::string_view manifestJson, std::string_view sidecarJson, std::string_view materialsJson)
     {
         ClearDiagnostics();
+        calibrationOverlay.Clear();
+        baseSourceHashes = Calibration::CalibrationSourceHashes{};
         try
         {
             nlohmann::json mJson = nlohmann::json::parse(manifestJson);
@@ -216,6 +253,7 @@ namespace FRCBananaSim::Robot::Schema
                 materialLibrary.LoadFromJson(matJson);
             }
 
+            baseSourceHashes = Calibration::CalibrationOverlay::ComputeSourceHashes(manifest, sidecar, materialLibrary);
             return Validate();
         }
         catch (const std::exception& e)
@@ -414,9 +452,15 @@ namespace FRCBananaSim::Robot::Schema
             sidecar.electrical.brownoutWarningV = el.value("brownoutWarning_V", 6.8);
             sidecar.electrical.brownoutShutoffV = el.value("brownoutShutoff_V", 6.3);
             sidecar.electrical.brownoutRecoveryV = el.value("brownoutRecovery_V", 7.5);
-            sidecar.electrical.regulatedRailVoltageV = el.value("regulatedRailVoltage_V", 6.0);
-            sidecar.electrical.regulatedRailCurrentLimitA = el.value("regulatedRailCurrentLimit_A", 2.2);
-            sidecar.electrical.regulatedRailEfficiency = el.value("regulatedRailEfficiency", 0.88);
+            sidecar.electrical.regulatedRailVoltageV = el.contains("regulatedRailVoltage_V")
+                ? el.value("regulatedRailVoltage_V", 6.0)
+                : el.value("servoRailVoltage_V", 6.0);
+            sidecar.electrical.regulatedRailCurrentLimitA = el.contains("regulatedRailCurrentLimit_A")
+                ? el.value("regulatedRailCurrentLimit_A", 2.2)
+                : el.value("servoRailCurrentLimit_A", 2.2);
+            sidecar.electrical.regulatedRailEfficiency = el.contains("regulatedRailEfficiency")
+                ? el.value("regulatedRailEfficiency", 0.88)
+                : el.value("servoRailBuckEfficiency", 0.88);
         }
 
         // Swerve

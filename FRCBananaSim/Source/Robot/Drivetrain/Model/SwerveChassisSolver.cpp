@@ -117,7 +117,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         const std::array<SolverWheelContact, 4>& wheelContacts,
         double deltaTime,
         glm::vec3& outNewLinearVelocity,
-        glm::vec3& outNewAngularVelocity) const
+        glm::vec3& outNewAngularVelocity,
+        double externalYawTorqueNm) const
     {
         if (deltaTime <= 1e-7)
         {
@@ -134,34 +135,41 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double massOverDt = chassisParams.mass / deltaTime;
         glm::mat3 inertiaOverDt = worldInertia / static_cast<float>(deltaTime);
 
-        // RHS baseline: momentum + gravity + gyroscopic torque
+        // RHS baseline: momentum + gravity + gyroscopic torque + steer scrub yaw reaction
         glm::vec3 gravityForce(0.0f, 0.0f, static_cast<float>(-9.80665 * chassisParams.mass)); // NWU: -Z is down
         glm::vec3 linMomentum = (static_cast<float>(massOverDt) * currentState.linearVelocity) + gravityForce;
 
         // Euler gyroscopic torque: tau_gyro = -omega x (I_w * omega)
         glm::vec3 angularMomentum = worldInertia * currentState.angularVelocity;
         glm::vec3 gyroTorque = -glm::cross(currentState.angularVelocity, angularMomentum);
-        glm::vec3 angMomentum = (inertiaOverDt * currentState.angularVelocity) + gyroTorque;
+        glm::vec3 angMomentum = (inertiaOverDt * currentState.angularVelocity) + gyroTorque +
+            glm::vec3(0.0f, 0.0f, static_cast<float>(externalYawTorqueNm));
 
         // 3. Setup per-wheel contact solver data structures
         struct ModContactSolve
         {
+            double KOrig[2];
+            double f0Orig[2];
             double K[3];
             double f0[3];
+            double scale;
             glm::vec3 eX;
             glm::vec3 eY;
             glm::vec3 eZ;
             glm::vec3 r;
             double muX;
             double muY;
+            bool hasGroundContact;
             bool active;
         };
 
         std::array<ModContactSolve, 4> modSolves;
         for (uint32_t i = 0; i < 4; ++i)
         {
+            modSolves[i].hasGroundContact = wheelContacts[i].hasContact;
             modSolves[i].active = wheelContacts[i].hasContact;
-            if (!modSolves[i].active)
+            modSolves[i].scale = 1.0;
+            if (!modSolves[i].hasGroundContact)
             {
                 continue;
             }
@@ -182,12 +190,16 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             }
             modSolves[i].eY = glm::cross(modSolves[i].eZ, modSolves[i].eX);
 
-            modSolves[i].K[0] = wheelContacts[i].tangentialStiffness.stiffnessX;
-            modSolves[i].K[1] = wheelContacts[i].tangentialStiffness.stiffnessY;
+            modSolves[i].KOrig[0] = wheelContacts[i].tangentialStiffness.stiffnessX;
+            modSolves[i].KOrig[1] = wheelContacts[i].tangentialStiffness.stiffnessY;
+            modSolves[i].K[0] = modSolves[i].KOrig[0];
+            modSolves[i].K[1] = modSolves[i].KOrig[1];
             modSolves[i].K[2] = wheelContacts[i].normalStiffnessKn;
 
-            modSolves[i].f0[0] = wheelContacts[i].tangentialStiffness.interceptForce.x;
-            modSolves[i].f0[1] = wheelContacts[i].tangentialStiffness.interceptForce.y;
+            modSolves[i].f0Orig[0] = wheelContacts[i].tangentialStiffness.interceptForce.x;
+            modSolves[i].f0Orig[1] = wheelContacts[i].tangentialStiffness.interceptForce.y;
+            modSolves[i].f0[0] = modSolves[i].f0Orig[0];
+            modSolves[i].f0[1] = modSolves[i].f0Orig[1];
             modSolves[i].f0[2] = wheelContacts[i].springStiffnessKt * wheelContacts[i].penetrationDepth;
 
             modSolves[i].muX = wheelContacts[i].muX;
@@ -196,8 +208,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         double x[6] = { 0.0 };
 
-        // 4. Multi-pass active set iteration: up to 3 passes for tire friction saturation and lift-off
-        for (int pass = 0; pass < 3; ++pass)
+        // 4. Multi-pass active set iteration: reversible normal contact + trial-scale Coulomb saturation
+        for (int pass = 0; pass < 8; ++pass)
         {
             double A[6][6] = { 0.0 };
             double b[6] = { 0.0 };
@@ -269,7 +281,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             for (uint32_t i = 0; i < 4; ++i)
             {
-                if (!modSolves[i].active)
+                if (!modSolves[i].hasGroundContact)
                 {
                     continue;
                 }
@@ -280,32 +292,47 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 double un = glm::dot(patchVel, modSolves[i].eZ);
 
                 double normalForce = modSolves[i].f0[2] - (modSolves[i].K[2] * un);
-                if (normalForce <= 0.0)
+                const bool shouldBeActive = (normalForce > 0.0);
+                if (shouldBeActive != modSolves[i].active)
                 {
-                    // Wheel lift-off
-                    modSolves[i].active = false;
-                    needsAnotherPass = true;
+                    modSolves[i].active = shouldBeActive;
+                    if (pass < 7)
+                    {
+                        needsAnotherPass = true;
+                    }
+                }
+                if (!shouldBeActive)
+                {
                     continue;
                 }
 
-                // Tangential force delivered to chassis
-                double fx = modSolves[i].f0[0] - (modSolves[i].K[0] * ux);
-                double fy = modSolves[i].f0[1] - (modSolves[i].K[1] * uy);
+                // Evaluate true unscaled trial force against current-pass normal load so
+                // wheels that transiently over-saturated in pass 0 re-expand cleanly when load recovers.
+                double fxTrial = modSolves[i].f0Orig[0] - (modSolves[i].KOrig[0] * ux);
+                double fyTrial = modSolves[i].f0Orig[1] - (modSolves[i].KOrig[1] * uy);
 
                 double limitX = std::max(1e-3, modSolves[i].muX * normalForce);
                 double limitY = std::max(1e-3, modSolves[i].muY * normalForce);
 
-                double normX = fx / limitX;
-                double normY = fy / limitY;
-                double sat = std::sqrt(normX * normX + normY * normY);
+                double normX = fxTrial / limitX;
+                double normY = fyTrial / limitY;
+                double satTrial = std::sqrt(normX * normX + normY * normY);
 
-                if (sat > 1.02 && pass < 2)
+                double targetScale = (satTrial > 1.0) ? (1.0 / satTrial) : 1.0;
+                double fxApplied = modSolves[i].f0[0] - (modSolves[i].K[0] * ux);
+                double fyApplied = modSolves[i].f0[1] - (modSolves[i].K[1] * uy);
+                double satApplied = std::sqrt((fxApplied / limitX) * (fxApplied / limitX) +
+                                              (fyApplied / limitY) * (fyApplied / limitY));
+
+                bool needsScaleUpdate = (satApplied > 1.01) ||
+                    (std::abs(targetScale - modSolves[i].scale) > 0.01 * std::max(targetScale, modSolves[i].scale));
+                if (needsScaleUpdate && pass < 7)
                 {
-                    // Scale tangential stiffness and intercept force by radial return ratio
-                    modSolves[i].K[0] /= sat;
-                    modSolves[i].K[1] /= sat;
-                    modSolves[i].f0[0] /= sat;
-                    modSolves[i].f0[1] /= sat;
+                    modSolves[i].scale = targetScale;
+                    modSolves[i].K[0] = modSolves[i].KOrig[0] * targetScale;
+                    modSolves[i].K[1] = modSolves[i].KOrig[1] * targetScale;
+                    modSolves[i].f0[0] = modSolves[i].f0Orig[0] * targetScale;
+                    modSolves[i].f0[1] = modSolves[i].f0Orig[1] * targetScale;
                     needsAnotherPass = true;
                 }
             }

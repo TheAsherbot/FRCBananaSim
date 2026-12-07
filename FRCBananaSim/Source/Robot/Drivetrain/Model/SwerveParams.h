@@ -64,6 +64,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double loadSensitivityBeta = 0.0;    ///< Normal load sensitivity exponent mu(N) = mu0 * (N/Nref)^(-beta).
         double rollingResistance = 0.0;     ///< Rolling resistance coefficient Crr.
         double lateralFrictionRatio = 0.0;    ///< Anisotropic carpet ratio mu_y / mu_x (1.0 = isotropic).
+        double referenceNormalLoad = 125.0;   ///< Nominal per-wheel static normal load N_ref = m*g/4 (N).
+        double effectiveQuarterMass = 12.5;   ///< Quarter-chassis effective mass m/4 for bristle damping (kg).
     };
 
     /**
@@ -79,6 +81,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double steerHousingInertia = 0.0;                                               ///< Physical azimuth housing inertia (kg*m^2).
         double coulombFrictionTorque = 0.0;                                                ///< Bearing and bevel gear static friction (N*m).
         double viscousDamping = 0.0;                                                      ///< Viscous drag (N*m / (rad/s)).
+        double scrubEffectiveRadius = 0.012;                                              ///< Contact patch effective scrub arm radius (m).
+        double scrubStaticToKineticRatio = 1.15;                                          ///< Static-to-kinetic Stribeck multiplier for steer scrub.
     };
 
     /**
@@ -92,6 +96,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         Actuation::ServoModel servo; ///< Continuous drive servo.
         uint32_t pwmChannel = 0;                                                         ///< Drive PWM channel.
         double coulombFrictionTorque = 0.0;                                              ///< Drive train static Coulomb friction at wheel axle (N*m).
+        double viscousDamping = 0.0;                                                     ///< Drive train viscous damping at wheel axle (N*m*s/rad).
     };
 
     /**

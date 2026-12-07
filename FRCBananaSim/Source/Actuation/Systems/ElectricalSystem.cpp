@@ -203,21 +203,15 @@ namespace FRCBananaSim::Actuation::Systems
 
 
         // 1. Swerve Drivetrain Supply Current Aggregation
-
+        double swerveSupplyAmps = 0.0;
         if (swerveSystem)
-
         {
-
             auto* model = swerveSystem->GetModel();
-
             if (model)
-
             {
-
-                totalAmps += model->GetTotalSupplyCurrent();
-
+                swerveSupplyAmps = model->GetTotalSupplyCurrent();
+                totalAmps += swerveSupplyAmps;
             }
-
         }
 
 
@@ -250,7 +244,7 @@ namespace FRCBananaSim::Actuation::Systems
 
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
 
-                double supply = std::min(elevator->statorCurrentLimitA, duty * statorI);
+                double supply = std::min(elevator->supplyCurrentLimitA, duty * statorI);
 
                 totalAmps += supply;
 
@@ -286,7 +280,7 @@ namespace FRCBananaSim::Actuation::Systems
 
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
 
-                double supply = std::min(arm->statorCurrentLimitA, duty * statorI);
+                double supply = std::min(arm->supplyCurrentLimitA, duty * statorI);
 
                 totalAmps += supply;
 
@@ -322,7 +316,7 @@ namespace FRCBananaSim::Actuation::Systems
 
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
 
-                double supply = std::min(flywheel->statorCurrentLimitA, duty * statorI);
+                double supply = std::min(flywheel->supplyCurrentLimitA, duty * statorI);
 
                 totalAmps += supply;
 
@@ -662,48 +656,41 @@ namespace FRCBananaSim::Actuation::Systems
 
 
 
-        // 5. Battery Model Calculation & Brownout Tripping
+        // 5. Battery Model Calculation & Brownout Tripping (rate-invariant RC filter matching SwerveDrivetrainModel)
+        constexpr double tauBatteryRcS = 0.005;
+        const double rcAlpha = 1.0 - std::exp(-dt / tauBatteryRcS);
 
-        auto batteryEntities = scene.Query<Components::BatteryComponent>();
-
-        if (!batteryEntities.empty())
-
+        // Share non-drivetrain load with SwerveDrivetrainModel so both see unified sag
+        if (swerveSystem)
         {
-
-            auto* battery = scene.GetComponent<Components::BatteryComponent>(batteryEntities[0]);
-
-            if (battery)
-
+            if (auto* model = swerveSystem->GetModel())
             {
-
-                currentTerminalVoltage = battery->batteryModel.CalculateTerminalVoltage(totalAmps);
-
-                battery->terminalVoltage = currentTerminalVoltage;
-
-                battery->totalCurrent = totalAmps;
-
-
-
-                // WPILib standard brownout thresholds: Stage 1 = 6.8V warning, Stage 2 = 6.3V critical shutoff
-
-                battery->isBrownoutWarning = (currentTerminalVoltage < 6.8);
-
-                battery->isBrownoutCritical = (currentTerminalVoltage < 6.3);
-
-                isBrownedOutState = battery->isBrownoutCritical;
-
+                model->SetExternalLoadCurrent(std::max(0.0, totalAmps - swerveSupplyAmps));
             }
-
         }
 
-        else
-
+        auto batteryEntities = scene.Query<Components::BatteryComponent>();
+        if (!batteryEntities.empty())
         {
+            auto* battery = scene.GetComponent<Components::BatteryComponent>(batteryEntities[0]);
+            if (battery)
+            {
+                const double motorLoadOnly = std::max(0.0, totalAmps - battery->batteryModel.GetQuiescentCurrent());
+                const double targetVoltage = battery->batteryModel.CalculateTerminalVoltage(motorLoadOnly);
+                currentTerminalVoltage += rcAlpha * (targetVoltage - currentTerminalVoltage);
+                battery->terminalVoltage = currentTerminalVoltage;
+                battery->totalCurrent = totalAmps;
 
-            currentTerminalVoltage = std::max(0.0, 12.60 - (totalAmps * 0.018));
-
+                battery->isBrownoutWarning = battery->batteryModel.IsBrownoutWarning(currentTerminalVoltage);
+                battery->isBrownoutCritical = battery->batteryModel.IsBrownoutCritical(currentTerminalVoltage);
+                isBrownedOutState = battery->isBrownoutCritical;
+            }
+        }
+        else
+        {
+            const double targetVoltage = std::max(0.0, 12.60 - (totalAmps * 0.018));
+            currentTerminalVoltage += rcAlpha * (targetVoltage - currentTerminalVoltage);
             isBrownedOutState = (currentTerminalVoltage < 6.3);
-
         }
 
 

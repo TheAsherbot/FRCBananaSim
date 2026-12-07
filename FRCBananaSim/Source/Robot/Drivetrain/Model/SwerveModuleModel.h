@@ -8,6 +8,8 @@
 #include "Robot/Drivetrain/Model/SwerveParams.h"
 #include "Robot/Drivetrain/Model/TireContactModel.h"
 #include "Control/SimControlBoundary.h"
+#include <array>
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 namespace FRCBananaSim::Robot::Drivetrain::Model
@@ -33,6 +35,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double distanceTraveled = 0.0;      ///< Total distance rolled along floor (m).
 
         TireContactState contactState;     ///< Ground tire bristle deflection and normal reaction load.
+        std::array<glm::dvec2, 5> scrubPatchDeflection{}; ///< 5-point contact-patch bristle shear for steer scrub (m).
+        double lastScrubTorqueNm = 0.0;    ///< Last resolved ground scrub resistance torque opposing +omega_rel (N*m).
     };
 
     /**
@@ -58,14 +62,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         SwerveModuleModel();
 
         /**
-         * @brief Integrates steer azimuth angular rate and angle using 1D Coulomb friction stick projection.
+         * @brief Integrates steer azimuth angular rate and angle using 1D Coulomb friction and 5-point contact-patch scrub.
          * @param steerCommand Commanded voltage or control demand.
          * @param busVoltage Terminal battery bus voltage (V).
          * @param chassisYawRate Current angular rate of chassis about Z (rad/s).
          * @param deltaTime Integration sub-step duration in seconds.
+         * @param normalForce Resolved tire normal load against terrain (N); 0 when off-ground.
+         * @param rollingSpeedMps Linear tread rolling speed across the contact patch (m/s).
+         * @param driveTractionRatio Current drive traction saturation ratio [0..1] reducing orthogonal scrub budget.
          */
         void StepSteer(const Control::MotorCommand& steerCommand, double busVoltage,
-            double chassisYawRate, double deltaTime);
+            double chassisYawRate, double deltaTime,
+            double normalForce = 0.0, double rollingSpeedMps = 0.0, double driveTractionRatio = 0.0);
 
         /**
          * @brief Computes effective linearized contact stiffness and intercept force for the 6x6 chassis solve.
@@ -128,6 +136,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         SteerModuleParams& GetSteerParams() { return steerParams; }
         const DriveModuleParams& GetDriveParams() const { return driveParams; }
         const TireContactModel& GetTireModel() const { return tireModel; }
+        TireContactModel& GetTireModel() { return tireModel; }
         DriveModuleParams& GetDriveParams() { return driveParams; }
 
     private:

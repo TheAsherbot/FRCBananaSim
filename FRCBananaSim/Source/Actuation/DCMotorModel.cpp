@@ -138,8 +138,13 @@ namespace FRCBananaSim::Actuation
         if (!std::isfinite(aggregateLimitA)) return terms;
         double maxTorque = CalculateStatorTorqueLimit(std::max(0.0, aggregateLimitA));
         double natural = terms.stallTorqueCommanded - terms.electricalDamping * outputOmega;
-        double clamped = std::clamp(natural, -maxTorque, maxTorque);
-        terms.stallTorqueCommanded = clamped + terms.electricalDamping * outputOmega;
+        if (std::abs(natural) > maxTorque)
+        {
+            // When stator-current-limited, torque is held constant at +/- maxTorque
+            // with zero effective back-EMF damping slope (dt-invariant).
+            terms.stallTorqueCommanded = std::clamp(natural, -maxTorque, maxTorque);
+            terms.electricalDamping = 0.0;
+        }
         return terms;
     }
 
