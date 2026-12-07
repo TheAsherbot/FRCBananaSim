@@ -402,6 +402,65 @@ namespace FRCBananaSim::Tests
             }
         }
 
+
+        // -------------------------------------------------------------
+        // T21. Pure rotation about an offset composite CG does not drift.
+        // Plant position is the composite CG; module locations are
+        // relative to the chassis origin. Mixing those reference points
+        // made rotation integrate about the wrong center.
+        // -------------------------------------------------------------
+        {
+            SwerveDrivetrainConfig config = SwerveDrivetrainConfig::CreateMK5nR3Reference();
+            config.chassis.mass = 59.3;
+            config.modules[0].locationOnChassis = { 0.3143f, 0.2508f };
+            config.modules[1].locationOnChassis = { 0.3140f, -0.2510f };
+            config.modules[2].locationOnChassis = { -0.3140f, 0.2510f };
+            config.modules[3].locationOnChassis = { -0.3140f, -0.2510f };
+            FlatCarpetTerrain terrain;
+            SwerveDrivetrainModel model(config);
+            model.SetMassProperties(59.3, config.chassis.inertiaTensor,
+                glm::vec3(0.05f, -0.04f, 0.0f));
+            const double drives[4] = { 5.0, -5.0, -5.0, -5.0 };
+            double targets[4];
+            for (int i = 0; i < 4; ++i)
+            {
+                auto loc = config.modules[i].locationOnChassis -
+                    glm::vec2(0.05f, -0.04f);
+                double vx = loc.y, vy = -loc.x; // clockwise tangent
+                targets[i] = std::atan2(drives[i] < 0 ? -vy : vy,
+                    drives[i] < 0 ? -vx : vx);
+            }
+            SimInputs inputs;
+            inputs.robotEnabled = true;
+            for (int tick = 0; tick < 4000; ++tick)
+            {
+                for (int i = 0; i < 4; ++i)
+                {
+                    double ang = model.GetModule(i).GetState().unwrappedSteerAngle;
+                    double err = std::atan2(std::sin(targets[i] - ang),
+                        std::cos(targets[i] - ang));
+                    double vel = model.GetModule(i).GetState().steerVelocity;
+                    double volts = 100.0 * err / 6.283185307179586
+                        - 0.5 * vel / 6.283185307179586
+                        + (err > 0 ? 0.1 : -0.1);
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].mode =
+                        MotorControlMode::Voltage;
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].demand =
+                        std::clamp(volts, -12.0, 12.0);
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].mode =
+                        MotorControlMode::Voltage;
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].demand =
+                        tick > 500 ? drives[i] : 0.0;
+                }
+                model.Step(0.001, inputs, terrain, 1);
+            }
+            auto state = model.GetChassisState();
+            TEST_EXPECT_TRUE(ctx, std::abs(state.angularVelocity.z) > 3.0);
+            TEST_EXPECT_NEAR(ctx, state.position.x, 0.0, 0.05);
+            TEST_EXPECT_NEAR(ctx, state.position.y, 0.0, 0.05);
+            TEST_EXPECT_TRUE(ctx, glm::length(glm::vec2(state.linearVelocity)) < 0.05);
+        }
+
         std::cout << "[DONE] SwerveModelTest\n";
     }
 }

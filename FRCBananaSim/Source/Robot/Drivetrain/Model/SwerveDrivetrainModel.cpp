@@ -285,7 +285,14 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                 glm::vec2 modLoc = config.modules[i].locationOnChassis;
 
-                glm::vec3 localHubPos(modLoc.x, modLoc.y, -config.chassis.centerOfMassHeight + config.tire.wheelRadius);
+                // Plant position is the composite CG. Module locations are
+                // relative to the chassis geometric origin, so express the
+                // hub relative to the CG; otherwise rotation about an
+                // offset CG is integrated about the wrong point and pure
+                // rotation drifts in translation.
+                glm::vec3 localHubPos(modLoc.x - config.chassis.centerOfMassOffset.x,
+                    modLoc.y - config.chassis.centerOfMassOffset.y,
+                    -config.chassis.centerOfMassHeight + config.tire.wheelRadius);
 
                 glm::vec3 worldHubPos = chassisMotion.position + (rotMatrix * localHubPos);
 

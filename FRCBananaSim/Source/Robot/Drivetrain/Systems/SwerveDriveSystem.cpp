@@ -187,6 +187,21 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             glm::vec3 linVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(linVelEngine);
             glm::vec3 angVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(angVelEngine);
 
+            // Reference-point consistency: Jolt GetPosition is the body
+            // origin, GetLinearVelocity is the velocity of the Jolt body's
+            // own COM, and the plant state is the composite CG. Convert
+            // all three to the composite CG before handing to the plant;
+            // treating them as one point makes pure rotation integrate
+            // about the wrong center and drift in translation.
+            const glm::vec3 compositeCgNWU = compMass
+                ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
+            const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                chassisRb->centerOfMassOffset);
+            const glm::mat3 rotMatNWU = glm::mat3_cast(rotNWU);
+            posNWU += rotMatNWU * compositeCgNWU;
+            linVelNWU += glm::cross(angVelNWU,
+                rotMatNWU * (compositeCgNWU - bodyComNWU));
+
             // Fold in stored delta to maintain continuous momentum across external collisions
             linVelNWU += velocityDeltaLin;
             angVelNWU += velocityDeltaAng;
@@ -211,10 +226,20 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         {
             JPH::BodyInterface& bodyInterface = joltContext->GetBodyInterface();
 
+            // Plant midpoint velocity is at the composite CG; Jolt
+            // SetLinearAndAngularVelocity expects the Jolt body COM
+            // velocity. Convert between the two reference points.
+            const glm::vec3 compositeCgNWU = compMass
+                ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
+            const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                chassisRb->centerOfMassOffset);
+            const glm::mat3 rotMatNWU = glm::mat3_cast(finalState.orientation);
+            const glm::vec3 bodyComVelNWU = midLinVelNWU - glm::cross(midAngVelNWU,
+                rotMatNWU * (compositeCgNWU - bodyComNWU));
+
             // Convert NWU -> Jolt Engine
-            glm::vec3 midLinVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midLinVelNWU);
+            glm::vec3 midLinVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(bodyComVelNWU);
             glm::vec3 midAngVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midAngVelNWU);
-            midLinVelEng = LinkFrame::ToBodyLinearVelocity(scene, chassisEntity, midLinVelEng, midAngVelEng);
 
             if (std::isfinite(midLinVelEng.x) && std::isfinite(midLinVelEng.y) && std::isfinite(midLinVelEng.z) &&
                 std::isfinite(midAngVelEng.x) && std::isfinite(midAngVelEng.y) && std::isfinite(midAngVelEng.z))
