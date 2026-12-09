@@ -252,7 +252,7 @@ void RobotCalibration::RegisterSwerveTest()
         "chassis_pose", "chassis_velocity", "battery_voltage_v"};
     spec.minDurationS = kSwerveSequenceS;
     spec.maxDurationS = 20.0;
-    spec.defaultLimits.maxAbsCurrentA = 320.0; // sum of abs stator currents, 8 motors
+    spec.defaultLimits.maxAbsCurrentA = 600.0; // sum of abs stator currents (not battery draw), 8 motors
         spec.defaultLimits.maxAbsSteerVoltageV = 16.0;
         spec.defaultLimits.maxAbsDriveVoltageV = 16.0;
     spec.args.push_back(CalibrationActionArgSpec::DoubleArg(
@@ -316,7 +316,7 @@ void RobotCalibration::RegisterSteerStepTest()
         "chassis_pose", "chassis_velocity", "battery_voltage_v"};
     spec.minDurationS = kSteerStepSequenceS;
     spec.maxDurationS = 20.0;
-    spec.defaultLimits.maxAbsCurrentA = 320.0; // sum of abs stator currents, 8 motors
+    spec.defaultLimits.maxAbsCurrentA = 600.0; // sum of abs stator currents (not battery draw), 8 motors
         spec.defaultLimits.maxAbsSteerVoltageV = 16.0;
         spec.defaultLimits.maxAbsDriveVoltageV = 16.0;
     spec.args.push_back(CalibrationActionArgSpec::DoubleArg(
