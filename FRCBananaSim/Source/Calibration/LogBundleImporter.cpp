@@ -23,6 +23,8 @@ namespace FRCBananaSim::Calibration
             if (s == "Voltage" || s == "voltage") return Control::MotorControlMode::Voltage;
             if (s == "DutyCycle" || s == "duty_cycle") return Control::MotorControlMode::DutyCycle;
             if (s == "TorqueCurrent" || s == "torque_current") return Control::MotorControlMode::TorqueCurrent;
+            if (s == "PositionVoltage" || s == "position_voltage") return Control::MotorControlMode::PositionVoltage;
+            if (s == "VelocityVoltage" || s == "velocity_voltage") return Control::MotorControlMode::VelocityVoltage;
             return Control::MotorControlMode::Disabled;
         }
 
@@ -33,6 +35,8 @@ namespace FRCBananaSim::Calibration
             case Control::MotorControlMode::Voltage: return "Voltage";
             case Control::MotorControlMode::DutyCycle: return "DutyCycle";
             case Control::MotorControlMode::TorqueCurrent: return "TorqueCurrent";
+            case Control::MotorControlMode::PositionVoltage: return "PositionVoltage";
+            case Control::MotorControlMode::VelocityVoltage: return "VelocityVoltage";
             default: return "Disabled";
             }
         }
@@ -381,6 +385,7 @@ namespace FRCBananaSim::Calibration
                     s.mechCmd.demand = mj.value("cmdVal", 0.0);
                     s.mechCmd.neutralMode = mj.value("brake", true) ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
                     s.mechCmd.statorCurrentLimit = mj.value("statorLimitA", 60.0);
+                    s.mechCmd.supplyCurrentLimit = mj.value("supplyLimitA", 40.0);
                     s.mechPosSI = mj.value("posSI", 0.0);
                     s.mechVelSI = mj.value("velSI", 0.0);
                     s.mechCurrentA = mj.value("currentA", 0.0);
@@ -392,6 +397,7 @@ namespace FRCBananaSim::Calibration
                     s.mechCmdB.demand = mjB.value("cmdVal", 0.0);
                     s.mechCmdB.neutralMode = mjB.value("brake", true) ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
                     s.mechCmdB.statorCurrentLimit = mjB.value("statorLimitA", 60.0);
+                    s.mechCmdB.supplyCurrentLimit = mjB.value("supplyLimitA", 40.0);
                     s.mechPosBSI = mjB.value("posSI", 0.0);
                     s.mechVelBSI = mjB.value("velSI", 0.0);
                     s.mechCurrentBA = mjB.value("currentA", 0.0);
@@ -408,11 +414,13 @@ namespace FRCBananaSim::Calibration
                         s.steerCmds[i].demand = m.value("steerCmdVal", 0.0);
                         s.steerCmds[i].neutralMode = m.value("steerBrake", true) ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
                         s.steerCmds[i].statorCurrentLimit = m.value("steerStatorLimitA", 40.0);
+                        s.steerCmds[i].supplyCurrentLimit = m.value("steerSupplyLimitA", 40.0);
 
                         s.driveCmds[i].mode = ParseCmdMode(m.value("driveCmdMode", "Disabled"));
                         s.driveCmds[i].demand = m.value("driveCmdVal", 0.0);
                         s.driveCmds[i].neutralMode = m.value("driveBrake", false) ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
                         s.driveCmds[i].statorCurrentLimit = m.value("driveStatorLimitA", 60.0);
+                        s.driveCmds[i].supplyCurrentLimit = m.value("driveSupplyLimitA", 40.0);
 
                         s.steerPosRad[i] = m.value("steerPosRad", 0.0);
                         s.steerVelRadps[i] = m.value("steerVelRadps", 0.0);
@@ -458,10 +466,12 @@ namespace FRCBananaSim::Calibration
                     { "steerCmdVal", s.steerCmds[i].demand },
                     { "steerBrake", s.steerCmds[i].neutralMode == Control::NeutralMode::Brake },
                     { "steerStatorLimitA", s.steerCmds[i].statorCurrentLimit },
+                    { "steerSupplyLimitA", s.steerCmds[i].supplyCurrentLimit },
                     { "driveCmdMode", CmdModeToString(s.driveCmds[i].mode) },
                     { "driveCmdVal", s.driveCmds[i].demand },
                     { "driveBrake", s.driveCmds[i].neutralMode == Control::NeutralMode::Brake },
                     { "driveStatorLimitA", s.driveCmds[i].statorCurrentLimit },
+                    { "driveSupplyLimitA", s.driveCmds[i].supplyCurrentLimit },
                     { "steerPosRad", s.steerPosRad[i] },
                     { "steerVelRadps", s.steerVelRadps[i] },
                     { "steerCurrentA", s.steerCurrentA[i] },
@@ -487,6 +497,7 @@ namespace FRCBananaSim::Calibration
                     { "cmdVal", s.mechCmd.demand },
                     { "brake", s.mechCmd.neutralMode == Control::NeutralMode::Brake },
                     { "statorLimitA", s.mechCmd.statorCurrentLimit },
+                    { "supplyLimitA", s.mechCmd.supplyCurrentLimit },
                     { "posSI", s.mechPosSI },
                     { "velSI", s.mechVelSI },
                     { "currentA", s.mechCurrentA }
@@ -496,6 +507,7 @@ namespace FRCBananaSim::Calibration
                     { "cmdVal", s.mechCmdB.demand },
                     { "brake", s.mechCmdB.neutralMode == Control::NeutralMode::Brake },
                     { "statorLimitA", s.mechCmdB.statorCurrentLimit },
+                    { "supplyLimitA", s.mechCmdB.supplyCurrentLimit },
                     { "posSI", s.mechPosBSI },
                     { "velSI", s.mechVelBSI },
                     { "currentA", s.mechCurrentBA }

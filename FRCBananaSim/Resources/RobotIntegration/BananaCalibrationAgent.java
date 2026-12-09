@@ -54,11 +54,14 @@ public class BananaCalibrationAgent {
         FAULT
     }
 
+    /** Mode ids match the C++ agent / /BananaCal live-telemetry protocol exactly. */
     public enum MotorControlMode {
-        DISABLED(0, "Disabled"),
-        VOLTAGE(1, "Voltage"),
-        DUTY_CYCLE(2, "DutyCycle"),
-        TORQUE_CURRENT(3, "TorqueCurrent");
+        VOLTAGE(0, "Voltage"),
+        DUTY_CYCLE(1, "DutyCycle"),
+        TORQUE_CURRENT(2, "TorqueCurrent"),
+        POSITION_VOLTAGE(3, "PositionVoltage"),
+        VELOCITY_VOLTAGE(4, "VelocityVoltage"),
+        DISABLED(5, "Disabled");
 
         public final int id;
         public final String label;
@@ -69,24 +72,47 @@ public class BananaCalibrationAgent {
         }
     }
 
+    public enum NeutralMode {
+        BRAKE,
+        COAST
+    }
+
     public static final class MotorCommand {
         public MotorControlMode mode = MotorControlMode.DISABLED;
         public double demand = 0.0;
-        public boolean brake = true;
-        public double statorLimitA = 60.0;
+        public NeutralMode neutralMode = NeutralMode.BRAKE;
+        public double statorCurrentLimit = 60.0;
+        public double supplyCurrentLimit = 40.0;
+
+        public void setVoltage(double volts) {
+            mode = MotorControlMode.VOLTAGE;
+            demand = volts;
+        }
+
+        public void setDutyCycle(double duty) {
+            mode = MotorControlMode.DUTY_CYCLE;
+            demand = duty;
+        }
+
+        public void setDisabled() {
+            mode = MotorControlMode.DISABLED;
+            demand = 0.0;
+        }
 
         public static MotorCommand voltage(double volts) {
             MotorCommand c = new MotorCommand();
-            c.mode = MotorControlMode.VOLTAGE;
-            c.demand = volts;
+            c.setVoltage(volts);
             return c;
         }
 
         public static MotorCommand dutyCycle(double duty) {
             MotorCommand c = new MotorCommand();
-            c.mode = MotorControlMode.DUTY_CYCLE;
-            c.demand = duty;
+            c.setDutyCycle(duty);
             return c;
+        }
+
+        public static MotorCommand disabled() {
+            return new MotorCommand();
         }
     }
 
@@ -163,6 +189,59 @@ public class BananaCalibrationAgent {
             a.description = desc;
             return a;
         }
+
+        public static ArgSpec intArg(String name, long def, long min, long max, String unit, String desc) {
+            ArgSpec a = new ArgSpec();
+            a.name = name;
+            a.type = "int";
+            a.defaultInt = def;
+            a.minValue = min;
+            a.maxValue = max;
+            a.unit = unit;
+            a.description = desc;
+            return a;
+        }
+
+        public static ArgSpec enumArg(String name, String def, List<String> allowed, String desc) {
+            ArgSpec a = new ArgSpec();
+            a.name = name;
+            a.type = "enum";
+            a.defaultString = def;
+            a.allowedEnums = new ArrayList<>(allowed);
+            a.description = desc;
+            return a;
+        }
+
+        public static ArgSpec stringArg(String name, String def, String desc) {
+            ArgSpec a = new ArgSpec();
+            a.name = name;
+            a.type = "string";
+            a.defaultString = def;
+            a.description = desc;
+            return a;
+        }
+    }
+
+    /** Test types matching the C++ LogTestType names published in testType. */
+    public enum LogTestType {
+        UNKNOWN("unknown"),
+        BATTERY_LOAD("battery_load"),
+        STEER_SCRUB("steer_scrub"),
+        DRIVE_COAST("drive_coast"),
+        DRIVE_TRACTION("drive_traction"),
+        FULL_SWERVE("full_swerve"),
+        FLYWHEEL("flywheel"),
+        INTAKE("intake"),
+        ARM("arm"),
+        ELEVATOR("elevator"),
+        DIFFERENTIAL("differential"),
+        COUPLED("coupled");
+
+        public final String label;
+
+        LogTestType(String label) {
+            this.label = label;
+        }
     }
 
     public static final class SafetyLimits {
@@ -195,6 +274,10 @@ public class BananaCalibrationAgent {
         public final List<String> measuredData = new ArrayList<>();
         public final SafetyLimits defaultLimits = new SafetyLimits();
         public final List<ArgSpec> args = new ArrayList<>();
+
+        public void setTestType(LogTestType type) {
+            this.testType = (type != null) ? type.label : LogTestType.UNKNOWN.label;
+        }
     }
 
     public interface TestLifecycle {
@@ -203,21 +286,58 @@ public class BananaCalibrationAgent {
         default boolean isDone(double elapsedS, Map<String, Object> args, CalibrationSample currentSensors) {
             return false;
         }
-        void onStop();
+        default void onStop() {}
+    }
+
+    /** Typed argument readers matching the C++ ParsedActionArgs getters. */
+    public static double getDouble(Map<String, Object> args, String key, double fallback) {
+        Object v = (args != null) ? args.get(key) : null;
+        return (v instanceof Number n) ? n.doubleValue() : fallback;
+    }
+
+    public static long getInt(Map<String, Object> args, String key, long fallback) {
+        Object v = (args != null) ? args.get(key) : null;
+        return (v instanceof Number n) ? n.longValue() : fallback;
+    }
+
+    public static boolean getBool(Map<String, Object> args, String key, boolean fallback) {
+        Object v = (args != null) ? args.get(key) : null;
+        return (v instanceof Boolean b) ? b : fallback;
+    }
+
+    public static String getString(Map<String, Object> args, String key, String fallback) {
+        Object v = (args != null) ? args.get(key) : null;
+        return (v instanceof String s) ? s : fallback;
     }
 
     private static final class RegisteredTest {
         final TestDescriptor desc;
         final TestLifecycle lifecycle;
+        final boolean hasIsDone;
 
         RegisteredTest(TestDescriptor desc, TestLifecycle lifecycle) {
             this.desc = desc;
             this.lifecycle = lifecycle;
+            this.hasIsDone = overridesIsDone(lifecycle);
+        }
+
+        // Matches the C++ agent, where providing isDone replaces the
+        // planned-duration finish. Java lifecycles always have an isDone
+        // method (default false), so detect an actual override once here.
+        private static boolean overridesIsDone(TestLifecycle lifecycle) {
+            try {
+                return lifecycle.getClass()
+                        .getMethod("isDone", double.class, Map.class, CalibrationSample.class)
+                        .getDeclaringClass() != TestLifecycle.class;
+            } catch (NoSuchMethodException e) {
+                return false;
+            }
         }
     }
 
     private final String robotName;
-    private final boolean isSimulated;
+    private boolean isSimulated;
+    private boolean ownsInstance = false;
     private final List<RegisteredTest> tests = new ArrayList<>();
     private Runnable safeStopCallback = () -> {};
 
@@ -265,8 +385,28 @@ public class BananaCalibrationAgent {
     private final List<byte[]> serializedChunks = new ArrayList<>();
 
     public BananaCalibrationAgent(String robotName, boolean isSimulated) {
-        this.robotName = robotName != null ? robotName : "FRCRobot";
+        this.robotName = (robotName != null && !robotName.isEmpty()) ? robotName : "FRCRobot";
         this.isSimulated = isSimulated;
+    }
+
+    public void setSimulatedHost(boolean isSimulated) {
+        this.isSimulated = isSimulated;
+    }
+
+    public boolean isSimulatedHost() {
+        return isSimulated;
+    }
+
+    public SupervisorState getState() {
+        return state;
+    }
+
+    public boolean hasBundle() {
+        return hasBundle;
+    }
+
+    public boolean isBundleAcked() {
+        return bundleAcked;
     }
 
     public BananaCalibrationAgent(String robotName) {
@@ -294,12 +434,33 @@ public class BananaCalibrationAgent {
         this.safeStopCallback = cb != null ? cb : () -> {};
     }
 
+    public void startWithDefaultNT4Server() {
+        startWithDefaultNT4Server(NetworkTableInstance.getDefault());
+    }
+
     public void startWithDefaultNT4Server(NetworkTableInstance inst) {
         stop();
         this.ntInst = inst;
+        this.ownsInstance = false;
         initPubSub();
         this.running = true;
         publishStatusNow(0.0);
+    }
+
+    /** Starts a standalone NT4 server (mainly for headless tests outside TimedRobot). */
+    public boolean startStandaloneServer() {
+        return startStandaloneServer("", NetworkTableInstance.kDefaultPort4);
+    }
+
+    public boolean startStandaloneServer(String listenAddress, int port4) {
+        stop();
+        this.ntInst = NetworkTableInstance.create();
+        this.ownsInstance = true;
+        this.ntInst.startServer("", listenAddress != null ? listenAddress : "", 0, port4);
+        initPubSub();
+        this.running = true;
+        publishStatusNow(0.0);
+        return true;
     }
 
     public void stop() {
@@ -320,6 +481,16 @@ public class BananaCalibrationAgent {
         if (transferChunkPub != null) transferChunkPub.close();
         if (commandSub != null) commandSub.close();
         if (heartbeatSub != null) heartbeatSub.close();
+        if (ownsInstance && ntInst != null) {
+            ntInst.stopServer();
+            ntInst.close();
+            ntInst = null;
+        }
+        ownsInstance = false;
+    }
+
+    public void forceDisarm() {
+        forceDisarm("Exited Test/Calibration mode");
     }
 
     public void forceDisarm(String reason) {
@@ -573,8 +744,13 @@ public class BananaCalibrationAgent {
         }
         double elapsedS = Math.max(0.0, nowS - actionStartS);
         double targetDurationS = numArg(activeArgs, "durationS", rt.desc.minDurationS);
-        // isDone has a default false implementation; duration remains the fallback
-        // for lifecycles that do not override it. maxDurationS is always a hard cap.
+        // Same order as the C++ agent: without an isDone override the planned
+        // duration completes the test; with one, only isDone ends it normally.
+        // maxDurationS is always a hard fault cap.
+        if (!rt.hasIsDone && elapsedS >= targetDurationS) {
+            engageSafeStop(SupervisorState.COMPLETE, "");
+            return;
+        }
         if (elapsedS >= rt.desc.maxDurationS) {
             engageSafeStop(SupervisorState.FAULT, "Calibration action exceeded maxDurationS.");
             return;
@@ -585,7 +761,7 @@ public class BananaCalibrationAgent {
             sensors.timestampS = recordedSamples.get(recordedSamples.size() - 1).timestampS + 1e-4;
         }
         recordedSamples.add(copySample(sensors));
-        if (rt.lifecycle.isDone(elapsedS, activeArgs, sensors) || elapsedS >= targetDurationS) {
+        if (rt.hasIsDone && rt.lifecycle.isDone(elapsedS, activeArgs, sensors)) {
             engageSafeStop(SupervisorState.COMPLETE, "");
             return;
         }
@@ -731,6 +907,9 @@ public class BananaCalibrationAgent {
                     long v = a.defaultInt;
                     if (present) {
                         if (!(raw.get(a.name) instanceof Number n)) return "Argument '" + a.name + "' must be integer.";
+                        if ((n instanceof Double || n instanceof Float) && n.doubleValue() != Math.floor(n.doubleValue())) {
+                            return "Argument '" + a.name + "' must be integer.";
+                        }
                         v = n.longValue();
                     }
                     if (v < a.minValue || v > a.maxValue) return "Argument '" + a.name + "' out of bounds.";
@@ -744,13 +923,19 @@ public class BananaCalibrationAgent {
                     }
                     out.put(a.name, v);
                 }
-                default -> {
+                case "enum", "string" -> {
                     String v = a.defaultString;
                     if (present) {
                         if (!(raw.get(a.name) instanceof String s)) return "Argument '" + a.name + "' must be string.";
                         v = s;
                     }
+                    if ("enum".equals(a.type) && !a.allowedEnums.isEmpty() && !a.allowedEnums.contains(v)) {
+                        return "Argument '" + a.name + "' value '" + v + "' not allowed.";
+                    }
                     out.put(a.name, v);
+                }
+                default -> {
+                    return "Argument '" + a.name + "' has unknown type '" + a.type + "'.";
                 }
             }
         }
@@ -766,9 +951,26 @@ public class BananaCalibrationAgent {
             peakI = Math.max(peakI, Math.max(Math.abs(s.steerCurrentA[i]), Math.abs(s.driveCurrentA[i])));
         }
         if (peakI > spec.defaultLimits.maxAbsCurrentA) return "Over-current limit breached (" + peakI + " A)";
+        for (int i = 0; i < 4; i++) {
+            if (commandedVolts(s.steerCmds[i], s.batteryVoltageV) > spec.defaultLimits.maxAbsSteerVoltageV) {
+                return "Steer voltage limit breached";
+            }
+            if (commandedVolts(s.driveCmds[i], s.batteryVoltageV) > spec.defaultLimits.maxAbsDriveVoltageV) {
+                return "Drive voltage limit breached";
+            }
+        }
         if (s.mechPosSI < spec.defaultLimits.minPositionSI || s.mechPosSI > spec.defaultLimits.maxPositionSI) return "Mechanism position soft-limit breached";
         if (Math.abs(s.mechVelSI) > spec.defaultLimits.maxAbsVelocitySI) return "Mechanism over-speed limit breached";
         return null;
+    }
+
+    private static double commandedVolts(MotorCommand cmd, double batteryVoltageV) {
+        if (cmd == null) return 0.0;
+        return switch (cmd.mode) {
+            case VOLTAGE -> Math.abs(cmd.demand);
+            case DUTY_CYCLE -> Math.abs(cmd.demand) * Math.abs(batteryVoltageV);
+            default -> 0.0;
+        };
     }
 
     private void publishStatusNow(double nowS) {
@@ -960,12 +1162,14 @@ public class BananaCalibrationAgent {
                 if (m > 0) sb.append(',');
                 sb.append("{\"steerCmdMode\":").append(JsonMini.quote(s.steerCmds[m].mode.label))
                   .append(",\"steerCmdVal\":").append(s.steerCmds[m].demand)
-                  .append(",\"steerBrake\":").append(s.steerCmds[m].brake)
-                  .append(",\"steerStatorLimitA\":").append(s.steerCmds[m].statorLimitA)
+                  .append(",\"steerBrake\":").append((s.steerCmds[m].neutralMode == NeutralMode.BRAKE))
+                  .append(",\"steerStatorLimitA\":").append(s.steerCmds[m].statorCurrentLimit)
+                  .append(",\"steerSupplyLimitA\":").append(s.steerCmds[m].supplyCurrentLimit)
                   .append(",\"driveCmdMode\":").append(JsonMini.quote(s.driveCmds[m].mode.label))
                   .append(",\"driveCmdVal\":").append(s.driveCmds[m].demand)
-                  .append(",\"driveBrake\":").append(s.driveCmds[m].brake)
-                  .append(",\"driveStatorLimitA\":").append(s.driveCmds[m].statorLimitA)
+                  .append(",\"driveBrake\":").append((s.driveCmds[m].neutralMode == NeutralMode.BRAKE))
+                  .append(",\"driveStatorLimitA\":").append(s.driveCmds[m].statorCurrentLimit)
+                  .append(",\"driveSupplyLimitA\":").append(s.driveCmds[m].supplyCurrentLimit)
                   .append(",\"steerPosRad\":").append(s.steerPosRad[m])
                   .append(",\"steerVelRadps\":").append(s.steerVelRadps[m])
                   .append(",\"steerCurrentA\":").append(s.steerCurrentA[m])
@@ -975,15 +1179,17 @@ public class BananaCalibrationAgent {
             }
             sb.append("],\"mech\":{\"cmdMode\":").append(JsonMini.quote(s.mechCmd.mode.label))
               .append(",\"cmdVal\":").append(s.mechCmd.demand)
-              .append(",\"brake\":").append(s.mechCmd.brake)
-              .append(",\"statorLimitA\":").append(s.mechCmd.statorLimitA)
+              .append(",\"brake\":").append((s.mechCmd.neutralMode == NeutralMode.BRAKE))
+              .append(",\"statorLimitA\":").append(s.mechCmd.statorCurrentLimit)
+              .append(",\"supplyLimitA\":").append(s.mechCmd.supplyCurrentLimit)
               .append(",\"posSI\":").append(s.mechPosSI)
               .append(",\"velSI\":").append(s.mechVelSI)
               .append(",\"currentA\":").append(s.mechCurrentA)
               .append("},\"mechB\":{\"cmdMode\":").append(JsonMini.quote(s.mechCmdB.mode.label))
               .append(",\"cmdVal\":").append(s.mechCmdB.demand)
-              .append(",\"brake\":").append(s.mechCmdB.brake)
-              .append(",\"statorLimitA\":").append(s.mechCmdB.statorLimitA)
+              .append(",\"brake\":").append((s.mechCmdB.neutralMode == NeutralMode.BRAKE))
+              .append(",\"statorLimitA\":").append(s.mechCmdB.statorCurrentLimit)
+              .append(",\"supplyLimitA\":").append(s.mechCmdB.supplyCurrentLimit)
               .append(",\"posSI\":").append(s.mechPosBSI)
               .append(",\"velSI\":").append(s.mechVelBSI)
               .append(",\"currentA\":").append(s.mechCurrentBA).append("}}");
@@ -1000,12 +1206,14 @@ public class BananaCalibrationAgent {
         for (int i = 0; i < 4; i++) {
             c.steerCmds[i].mode = src.steerCmds[i].mode;
             c.steerCmds[i].demand = src.steerCmds[i].demand;
-            c.steerCmds[i].brake = src.steerCmds[i].brake;
-            c.steerCmds[i].statorLimitA = src.steerCmds[i].statorLimitA;
+            c.steerCmds[i].neutralMode = src.steerCmds[i].neutralMode;
+            c.steerCmds[i].statorCurrentLimit = src.steerCmds[i].statorCurrentLimit;
+            c.steerCmds[i].supplyCurrentLimit = src.steerCmds[i].supplyCurrentLimit;
             c.driveCmds[i].mode = src.driveCmds[i].mode;
             c.driveCmds[i].demand = src.driveCmds[i].demand;
-            c.driveCmds[i].brake = src.driveCmds[i].brake;
-            c.driveCmds[i].statorLimitA = src.driveCmds[i].statorLimitA;
+            c.driveCmds[i].neutralMode = src.driveCmds[i].neutralMode;
+            c.driveCmds[i].statorCurrentLimit = src.driveCmds[i].statorCurrentLimit;
+            c.driveCmds[i].supplyCurrentLimit = src.driveCmds[i].supplyCurrentLimit;
             c.steerPosRad[i] = src.steerPosRad[i];
             c.steerVelRadps[i] = src.steerVelRadps[i];
             c.steerCurrentA[i] = src.steerCurrentA[i];
@@ -1021,15 +1229,17 @@ public class BananaCalibrationAgent {
         c.chassisOmegaRadps = src.chassisOmegaRadps;
         c.mechCmd.mode = src.mechCmd.mode;
         c.mechCmd.demand = src.mechCmd.demand;
-        c.mechCmd.brake = src.mechCmd.brake;
-        c.mechCmd.statorLimitA = src.mechCmd.statorLimitA;
+        c.mechCmd.neutralMode = src.mechCmd.neutralMode;
+        c.mechCmd.statorCurrentLimit = src.mechCmd.statorCurrentLimit;
+        c.mechCmd.supplyCurrentLimit = src.mechCmd.supplyCurrentLimit;
         c.mechPosSI = src.mechPosSI;
         c.mechVelSI = src.mechVelSI;
         c.mechCurrentA = src.mechCurrentA;
         c.mechCmdB.mode = src.mechCmdB.mode;
         c.mechCmdB.demand = src.mechCmdB.demand;
-        c.mechCmdB.brake = src.mechCmdB.brake;
-        c.mechCmdB.statorLimitA = src.mechCmdB.statorLimitA;
+        c.mechCmdB.neutralMode = src.mechCmdB.neutralMode;
+        c.mechCmdB.statorCurrentLimit = src.mechCmdB.statorCurrentLimit;
+        c.mechCmdB.supplyCurrentLimit = src.mechCmdB.supplyCurrentLimit;
         c.mechPosBSI = src.mechPosBSI;
         c.mechVelBSI = src.mechVelBSI;
         c.mechCurrentBA = src.mechCurrentBA;

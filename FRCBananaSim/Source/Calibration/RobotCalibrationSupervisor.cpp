@@ -395,6 +395,30 @@ namespace FRCBananaSim::Calibration
             outViolation = "Over-current limit breached (" + std::to_string(peakCurrent) + " A)";
             return false;
         }
+        auto commandedVolts = [&hw](const Control::MotorCommand& cmd) {
+            if (cmd.mode == Control::MotorControlMode::Voltage)
+            {
+                return std::abs(cmd.demand);
+            }
+            if (cmd.mode == Control::MotorControlMode::DutyCycle)
+            {
+                return std::abs(cmd.demand) * std::abs(hw.sensors.batteryVoltageV);
+            }
+            return 0.0;
+        };
+        for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
+        {
+            if (commandedVolts(hw.sensors.steerCmds[i]) > spec.defaultLimits.maxAbsSteerVoltageV)
+            {
+                outViolation = "Steer voltage limit breached";
+                return false;
+            }
+            if (commandedVolts(hw.sensors.driveCmds[i]) > spec.defaultLimits.maxAbsDriveVoltageV)
+            {
+                outViolation = "Drive voltage limit breached";
+                return false;
+            }
+        }
         if (hw.sensors.mechPosSI < spec.defaultLimits.minPositionSI ||
             hw.sensors.mechPosSI > spec.defaultLimits.maxPositionSI)
         {

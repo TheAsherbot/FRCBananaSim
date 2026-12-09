@@ -223,6 +223,56 @@ namespace FRCBananaSim::RobotIntegration
             a.description = std::move(argDesc);
             return a;
         }
+
+        static CalibrationActionArgSpec IntArg(
+            std::string argName,
+            int64_t defVal,
+            int64_t minVal,
+            int64_t maxVal,
+            std::string argUnit = "",
+            std::string argDesc = "")
+        {
+            CalibrationActionArgSpec a;
+            a.name = std::move(argName);
+            a.type = CalibrationArgType::Int;
+            a.required = false;
+            a.defaultInt = defVal;
+            a.minValue = static_cast<double>(minVal);
+            a.maxValue = static_cast<double>(maxVal);
+            a.unit = std::move(argUnit);
+            a.description = std::move(argDesc);
+            return a;
+        }
+
+        static CalibrationActionArgSpec EnumArg(
+            std::string argName,
+            std::string defVal,
+            std::vector<std::string> allowed,
+            std::string argDesc = "")
+        {
+            CalibrationActionArgSpec a;
+            a.name = std::move(argName);
+            a.type = CalibrationArgType::Enum;
+            a.required = false;
+            a.defaultString = std::move(defVal);
+            a.allowedEnums = std::move(allowed);
+            a.description = std::move(argDesc);
+            return a;
+        }
+
+        static CalibrationActionArgSpec StringArg(
+            std::string argName,
+            std::string defVal,
+            std::string argDesc = "")
+        {
+            CalibrationActionArgSpec a;
+            a.name = std::move(argName);
+            a.type = CalibrationArgType::String;
+            a.required = false;
+            a.defaultString = std::move(defVal);
+            a.description = std::move(argDesc);
+            return a;
+        }
     };
 
     struct CalibrationSafetyLimits
@@ -291,15 +341,6 @@ namespace FRCBananaSim::RobotIntegration
         }
     };
 
-    struct ExpectedMotionPreview
-    {
-        std::string summary;
-        double estimatedDurationS = 0.0;
-        double peakCommandV = 0.0;
-        double maxExcursionSI = 0.0;
-        bool wheelsOffGround = false;
-    };
-
     using ActionStartCallback = std::function<void(
         const ParsedActionArgs& args,
         const CalibrationHardwareState& hw)>;
@@ -315,8 +356,6 @@ namespace FRCBananaSim::RobotIntegration
         double elapsedS,
         const ParsedActionArgs& args,
         const CalibrationHardwareState& hw)>;
-
-    using ActionPreviewGenerator = std::function<ExpectedMotionPreview(const ParsedActionArgs& args)>;
 
     namespace detail
     {
@@ -425,6 +464,8 @@ namespace FRCBananaSim::RobotIntegration
             case MotorControlMode::Voltage: return "Voltage";
             case MotorControlMode::DutyCycle: return "DutyCycle";
             case MotorControlMode::TorqueCurrent: return "TorqueCurrent";
+            case MotorControlMode::PositionVoltage: return "PositionVoltage";
+            case MotorControlMode::VelocityVoltage: return "VelocityVoltage";
             default: return "Disabled";
             }
         }
@@ -902,7 +943,6 @@ namespace FRCBananaSim::RobotIntegration
             ActionStartCallback onStart,
             ActionPeriodicCallback onPeriodic,
             ActionStopCallback onStop,
-            ActionPreviewGenerator previewFn = nullptr,
             ActionIsDoneCallback isDone = nullptr)
         {
             if (spec.actionId.empty())
@@ -914,7 +954,6 @@ namespace FRCBananaSim::RobotIntegration
             entry.onStart = std::move(onStart);
             entry.onPeriodic = std::move(onPeriodic);
             entry.onStop = std::move(onStop);
-            entry.previewFn = std::move(previewFn);
             entry.isDone = std::move(isDone);
 
             for (auto& existing : m_actions)
@@ -1105,7 +1144,6 @@ namespace FRCBananaSim::RobotIntegration
             ActionStartCallback onStart;
             ActionPeriodicCallback onPeriodic;
             ActionStopCallback onStop;
-            ActionPreviewGenerator previewFn;
             ActionIsDoneCallback isDone;
         };
 
@@ -1621,6 +1659,30 @@ namespace FRCBananaSim::RobotIntegration
                 outViolation = "Over-current limit breached (" + detail::FormatDouble(peakCurrent) + " A)";
                 return false;
             }
+            auto commandedVolts = [&hw](const MotorCommand& cmd) {
+                if (cmd.mode == MotorControlMode::Voltage)
+                {
+                    return std::abs(cmd.demand);
+                }
+                if (cmd.mode == MotorControlMode::DutyCycle)
+                {
+                    return std::abs(cmd.demand) * std::abs(hw.sensors.batteryVoltageV);
+                }
+                return 0.0;
+            };
+            for (size_t i = 0; i < SWERVE_MODULE_COUNT; ++i)
+            {
+                if (commandedVolts(hw.sensors.steerCmds[i]) > spec.defaultLimits.maxAbsSteerVoltageV)
+                {
+                    outViolation = "Steer voltage limit breached";
+                    return false;
+                }
+                if (commandedVolts(hw.sensors.driveCmds[i]) > spec.defaultLimits.maxAbsDriveVoltageV)
+                {
+                    outViolation = "Drive voltage limit breached";
+                    return false;
+                }
+            }
             if (hw.sensors.mechPosSI < spec.defaultLimits.minPositionSI ||
                 hw.sensors.mechPosSI > spec.defaultLimits.maxPositionSI)
             {
@@ -1941,10 +2003,12 @@ namespace FRCBananaSim::RobotIntegration
                     sb += ",\"steerCmdVal\":" + detail::FormatDouble(s.steerCmds[m].demand);
                     sb += ",\"steerBrake\":" + std::string(s.steerCmds[m].neutralMode == NeutralMode::Brake ? "true" : "false");
                     sb += ",\"steerStatorLimitA\":" + detail::FormatDouble(s.steerCmds[m].statorCurrentLimit);
+                    sb += ",\"steerSupplyLimitA\":" + detail::FormatDouble(s.steerCmds[m].supplyCurrentLimit);
                     sb += ",\"driveCmdMode\":" + detail::QuoteJson(detail::CmdModeToString(s.driveCmds[m].mode));
                     sb += ",\"driveCmdVal\":" + detail::FormatDouble(s.driveCmds[m].demand);
                     sb += ",\"driveBrake\":" + std::string(s.driveCmds[m].neutralMode == NeutralMode::Brake ? "true" : "false");
                     sb += ",\"driveStatorLimitA\":" + detail::FormatDouble(s.driveCmds[m].statorCurrentLimit);
+                    sb += ",\"driveSupplyLimitA\":" + detail::FormatDouble(s.driveCmds[m].supplyCurrentLimit);
                     sb += ",\"steerPosRad\":" + detail::FormatDouble(s.steerPosRad[m]);
                     sb += ",\"steerVelRadps\":" + detail::FormatDouble(s.steerVelRadps[m]);
                     sb += ",\"steerCurrentA\":" + detail::FormatDouble(s.steerCurrentA[m]);
@@ -1956,6 +2020,7 @@ namespace FRCBananaSim::RobotIntegration
                 sb += ",\"cmdVal\":" + detail::FormatDouble(s.mechCmd.demand);
                 sb += ",\"brake\":" + std::string(s.mechCmd.neutralMode == NeutralMode::Brake ? "true" : "false");
                 sb += ",\"statorLimitA\":" + detail::FormatDouble(s.mechCmd.statorCurrentLimit);
+                sb += ",\"supplyLimitA\":" + detail::FormatDouble(s.mechCmd.supplyCurrentLimit);
                 sb += ",\"posSI\":" + detail::FormatDouble(s.mechPosSI);
                 sb += ",\"velSI\":" + detail::FormatDouble(s.mechVelSI);
                 sb += ",\"currentA\":" + detail::FormatDouble(s.mechCurrentA);
@@ -1963,6 +2028,7 @@ namespace FRCBananaSim::RobotIntegration
                 sb += ",\"cmdVal\":" + detail::FormatDouble(s.mechCmdB.demand);
                 sb += ",\"brake\":" + std::string(s.mechCmdB.neutralMode == NeutralMode::Brake ? "true" : "false");
                 sb += ",\"statorLimitA\":" + detail::FormatDouble(s.mechCmdB.statorCurrentLimit);
+                sb += ",\"supplyLimitA\":" + detail::FormatDouble(s.mechCmdB.supplyCurrentLimit);
                 sb += ",\"posSI\":" + detail::FormatDouble(s.mechPosBSI);
                 sb += ",\"velSI\":" + detail::FormatDouble(s.mechVelBSI);
                 sb += ",\"currentA\":" + detail::FormatDouble(s.mechCurrentBA) + "}}";

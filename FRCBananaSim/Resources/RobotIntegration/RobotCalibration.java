@@ -103,7 +103,7 @@ public class RobotCalibration {
         intakeSpec.subsystem = "mechanisms.FrontIntake";
         intakeSpec.targetCategory = "intake";
         intakeSpec.targetMechanism = "FrontIntake";
-        intakeSpec.testType = "intake";
+        intakeSpec.setTestType(BananaCalibrationAgent.LogTestType.INTAKE);
         intakeSpec.description = "Spins intake rollers forward while preserving season soft limits.";
         intakeSpec.purpose = "Fit intake inertia, friction, and damping.";
         intakeSpec.requiredSetup = "Clear intake mouth; robot disabled -> Arm & Run in Test mode.";
@@ -121,6 +121,11 @@ public class RobotCalibration {
         intakeSpec.args.add(
             BananaCalibrationAgent.ArgSpec.doubleArg(
                 "voltage", 6.0, 1.0, 12.0, "V", "Applied step voltage"));
+        // Planned run length: 2 s spin-up, then coast for the rest.
+        // maxDurationS above is only the hard fault cap.
+        intakeSpec.args.add(
+            BananaCalibrationAgent.ArgSpec.doubleArg(
+                "durationS", 3.0, 0.5, 3.5, "s", "Planned test duration"));
 
         calAgent.registerTest(intakeSpec, new BananaCalibrationAgent.TestLifecycle() {
             @Override

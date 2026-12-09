@@ -111,6 +111,8 @@ void RobotCalibration::RegisterTests()
             "stator_current_a",
             "roller_vel_rad_s"
         };
+        // Hard fault cap, not the planned length (see durationS arg below).
+        intakeSpec.maxDurationS = 6.0;
 
         CalibrationActionArgSpec voltageArg;
         voltageArg.name = "voltage";
@@ -121,6 +123,9 @@ void RobotCalibration::RegisterTests()
         voltageArg.unit = "V";
         voltageArg.description = "Applied step voltage";
         intakeSpec.args.push_back(voltageArg);
+        // Planned run length: 1.5 s spin-up, then coast for the rest.
+        intakeSpec.args.push_back(CalibrationActionArgSpec::DoubleArg(
+            "durationS", 3.0, 0.5, 5.0, "s", "Planned test duration"));
 
         m_calAgent.RegisterTest(
             intakeSpec,

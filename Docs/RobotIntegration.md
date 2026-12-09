@@ -97,7 +97,7 @@ Edit `RobotCalibration.h`/`.cpp` (C++) or `RobotCalibration.java` (Java) in this
 
 ## Complete Key: Everything You Can Set or Call
 
-This is the reference dictionary for the robot-side integration, grouped the same way the code is grouped. C++ names are shown first, Java names second (`RegisterTest` / `registerTest`). Where only one language has something, it says so.
+This is the reference dictionary for the robot-side integration, grouped the same way the code is grouped. C++ names are shown first, Java names second (`RegisterTest` / `registerTest`). The two agents support the same features; remaining differences are only naming/idiom and are noted where they matter.
 
 ### 1. `RobotCalibration` Wrapper (the file you edit)
 
@@ -121,17 +121,17 @@ You normally only touch these through the wrapper, but this is everything public
 | Call | Meaning | Default / notes |
 | :--- | :--- | :--- |
 | `BananaCalibrationAgent(robotName, isSimulated)` | Creates the agent. Empty/null name falls back to `"FRCRobot"`. | Java also has a one-argument `BananaCalibrationAgent(robotName)` with `isSimulated = false`. |
-| `StartWithDefaultNT4Server(ntInst)` / `startWithDefaultNT4Server(ntInst)` | Publishes the `/BananaCal` v2.0.0 topics on that NetworkTables instance. Stops any previous run of the agent first. | C++ `ntInst` defaults to the default instance. |
-| `StartStandaloneServer(listenAddress, port4)` | C++ only. Starts its own NT4 server instead of using WPILib's, mainly for headless tests outside `TimedRobot`. | Defaults: listen on all addresses, default NT4 port. Not for normal robot code. |
+| `StartWithDefaultNT4Server(ntInst)` / `startWithDefaultNT4Server(ntInst)` | Publishes the `/BananaCal` v2.0.0 topics on that NetworkTables instance. Stops any previous run of the agent first. | `ntInst` defaults to the default instance in both languages. |
+| `StartStandaloneServer(listenAddress, port4)` / `startStandaloneServer(listenAddress, port4)` | Starts its own NT4 server instead of using WPILib's, mainly for headless tests outside `TimedRobot`. `Stop()` / `stop()` shuts that owned server down. | Defaults: listen on all addresses, default NT4 port. Not for normal robot code. |
 | `Stop()` / `stop()` | Safe-stops a running test (state `Aborted`), then closes all NT4 publishers/subscribers. Also runs from the C++ destructor. | A standalone server instance is stopped and destroyed; the default WPILib instance is left alone. |
 | `SetSafeStopCallback(cb)` / `setSafeStopCallback(cb)` | Registers your `SafeStopAll()` as the emergency-stop handler. | Java: passing `null` resets it to a no-op. |
 | `Periodic(nowS, isCalibrationModeActive, fmsAttached, readSensors)` / `periodic(...)` | One agent loop: drain heartbeats/commands, populate sensors via `readSensors`, step the active test, publish status/telemetry. | `nowS` is a monotonic timer in seconds; `isCalibrationModeActive` must be true **only** when Enabled + Test; `fmsAttached` blocks everything when true. |
-| `ForceDisarm(reason)` / `forceDisarm(reason)` | Immediately ends a running test as `Fault` with your reason string, calling `onStop()` + SafeStop. | No-op if nothing is running. C++ reason defaults to `"Exited Test/Calibration mode"`. |
+| `ForceDisarm(reason)` / `forceDisarm(reason)` | Immediately ends a running test as `Fault` with your reason string, calling `onStop()` + SafeStop. | No-op if nothing is running. Reason defaults to `"Exited Test/Calibration mode"` in both languages. |
 | `RegisterTest(...)` / `registerTest(...)` | Registers one test. See Key §3. Registering the same `actionId` again **replaces** the old registration. | C++ silently ignores an empty `actionId`; Java throws `IllegalArgumentException`. |
 | `ClearTests()` / `clearTests()` | Removes every registered test. | Do not call while a test is running; the active test will fault as missing from the registry. |
-| `SetSimulatedHost(bool)` / `IsSimulatedHost()` | C++ only. Change/read the simulated-host flag after construction. | Java sets it only in the constructor. |
-| `GetState()` | C++ only. Current supervisor state: `Idle`, `PreflightReady`, `Running`, `Completed`, `Aborted`, or `Fault`. | Java has the same states (`IDLE`, `PREFLIGHT_OK`, `RUNNING`, `COMPLETE`, `ABORTED`, `FAULT`) but no public getter. |
-| `HasBundle()` / `IsBundleAcked()` | C++ only. Whether a recorded bundle is waiting, and whether the Configurator has acknowledged downloading it. | Java tracks the same thing internally with no public getter. |
+| `SetSimulatedHost(bool)` / `setSimulatedHost(bool)`, `IsSimulatedHost()` / `isSimulatedHost()` | Change/read the simulated-host flag after construction. | Also settable in the constructor. |
+| `GetState()` / `getState()` | Current supervisor state: `Idle`, `PreflightReady`, `Running`, `Completed`, `Aborted`, or `Fault` (Java: `IDLE`, `PREFLIGHT_OK`, `RUNNING`, `COMPLETE`, `ABORTED`, `FAULT`). | |
+| `HasBundle()` / `hasBundle()`, `IsBundleAcked()` / `isBundleAcked()` | Whether a recorded bundle is waiting, and whether the Configurator has acknowledged downloading it. | |
 
 ### 3. Registering a Test: Lifecycle Callbacks
 
@@ -139,7 +139,7 @@ C++ registration takes the spec plus callbacks positionally:
 
 ```cpp
 m_calAgent.RegisterTest(spec, onStart, onPeriodic, onStop);                 // basic
-m_calAgent.RegisterTest(spec, onStart, onPeriodic, onStop, nullptr, isDone); // with isDone (see below)
+m_calAgent.RegisterTest(spec, onStart, onPeriodic, onStop, isDone); // with isDone (see below)
 ```
 
 Java registration takes the spec plus one `TestLifecycle` object whose methods you override:
@@ -159,7 +159,6 @@ calAgent.registerTest(spec, new BananaCalibrationAgent.TestLifecycle() {
 | `onPeriodic(elapsedS, args, hw)` / `onPeriodic(elapsedS, args, currentSensors)` | Every robot loop while the test is active (Enabled + Test, no FMS, heartbeat valid). `elapsedS` is seconds since test start. | Command your subsystem/module methods here, with your normal soft limits and interlocks active. This is the only callback Java requires you to implement. |
 | `onStop()` | Once, when a running test ends for **any** reason: completed, aborted, faulted, disabled, heartbeat lost. Runs before `SafeStopAll()`. | Clear `ActiveTarget`, stop the subsystem. Keep it safe to run even if the test barely started. |
 | `isDone(elapsedS, args, hw)` / `isDone(elapsedS, args, currentSensors)` | Checked once per loop, after `onPeriodic` and after that loop's sample is recorded. Return `true` to finish the test normally (`Completed`). | A pure check only: "has the arm reached the target?", "has the flywheel settled?", "has current dropped?" Do not command motors here; `onStop()` + `SafeStopAll()` handle stopping. Full timing rules below. |
-| `previewFn(args)` | C++ only, 5th `RegisterTest` argument. Returns an `ExpectedMotionPreview` (`summary`, `estimatedDurationS`, `peakCommandV`, `maxExcursionSI`, `wheelsOffGround`). | Currently stored by the robot agent but never called or published, so pass `nullptr`. It exists so the `isDone` argument after it has a stable position. |
 
 #### How a test ends: `durationS`, `isDone`, and `maxDurationS`
 
@@ -172,12 +171,12 @@ These three are easy to mix up, so here is exactly what each one does:
 Exact order each loop while running:
 
 1. Heartbeat watchdog and safety limits (Key §6) are checked first; either one ends the test immediately.
-2. C++ only: if you did **not** provide `isDone` and elapsed time has reached the planned duration, the test completes before `onPeriodic` runs that loop. If you **did** provide `isDone`, the planned duration is ignored in C++ and only `isDone` (or the cap) ends the test.
+2. If you did **not** provide `isDone` (C++: no 5th argument; Java: no `isDone` override) and elapsed time has reached the planned duration, the test completes before `onPeriodic` runs that loop. If you **did** provide `isDone`, the planned duration is ignored and only `isDone` (or the cap) ends the test normally.
 3. If elapsed time has reached `maxDurationS`, the test faults before `onPeriodic` runs that loop. This check beats everything else that loop, in both languages.
 4. `onPeriodic` runs and the loop's sample is recorded.
-5. `isDone` is checked. In Java the planned duration is also checked here, so whichever of `isDone` / planned duration happens first completes the test.
+5. `isDone` is checked; returning `true` completes the test.
 
-Practical setup: a test that should spin for 2 s then coast until slow might declare `durationS` default `4.0`, provide `isDone` returning true once velocity drops near zero, and set `maxDurationS = 8.0`. In Java it ends at `isDone` or 4 s, whichever comes first; in C++ it ends at `isDone`, with 8 s as the fault cap if the mechanism never slows down. Never set `maxDurationS` equal to the planned duration: in Java the cap check runs first and would fault a test that was about to complete normally, and in both languages a healthy test should finish well before the cap.
+Practical setup: a test that should spin for 2 s then coast until slow might provide `isDone` returning true once velocity drops near zero, and set `maxDurationS = 8.0` as the fault cap if the mechanism never slows down. Never set `maxDurationS` equal to the planned duration; a healthy test should finish well before the cap.
 
 ```cpp
 // C++: finish when the arm reaches the target angle, fault if it takes over 6 s.
@@ -185,7 +184,6 @@ spec.maxDurationS = 6.0;
 m_calAgent.RegisterTest(
     spec,
     onStart, onPeriodic, onStop,
-    nullptr,  // previewFn (unused, see above)
     [this](double elapsedS, const ParsedActionArgs& args, const CalibrationHardwareState& hw) {
         return std::abs(hw.sensors.mechPosSI - args.GetDouble("targetAngleRad", 0.0)) < 0.02;
     });
@@ -220,7 +218,7 @@ Every field you can set on `spec`. Anything you leave alone keeps the default sh
 | `targetCategory` | Mechanism/system type, e.g. `"electrical"`, `"swerve_steer"`, `"swerve_drive"`, `"intake"`, `"flywheel"`, `"arm"`, `"hood"`, `"wrist"`, `"turret"`, `"four_bar"`, `"elevator"`, `"differential"`, `"coupling"`. | `""` |
 | `targetMechanism` | Exact mechanism or coupling name from your robot's `sidecar.json`, e.g. `"FrontIntake"`, `"Turret"`, `"Hood"`. | `""` |
 | `stageLabel` | Free-form label for multi-stage tests; reported as the active stage while running. | `""` |
-| `testType` | Which log/fit type this is. C++: `LogTestType::Unknown`, `BatteryLoad`, `SteerScrub`, `DriveCoast`, `DriveTraction`, `FullSwerve`, `Flywheel`, `Intake`, `Arm`, `Elevator`, `Differential`, `Coupled`. Java: the matching string `"unknown"`, `"battery_load"`, `"steer_scrub"`, `"drive_coast"`, `"drive_traction"`, `"full_swerve"`, `"flywheel"`, `"intake"`, `"arm"`, `"elevator"`, `"differential"`, `"coupled"`. | `Unknown` / `"unknown"` |
+| `testType` | Which log/fit type this is. C++: `LogTestType::Unknown`, `BatteryLoad`, `SteerScrub`, `DriveCoast`, `DriveTraction`, `FullSwerve`, `Flywheel`, `Intake`, `Arm`, `Elevator`, `Differential`, `Coupled`. Java: `spec.setTestType(LogTestType.INTAKE)` etc., or the matching string `"unknown"`, `"battery_load"`, `"steer_scrub"`, `"drive_coast"`, `"drive_traction"`, `"full_swerve"`, `"flywheel"`, `"intake"`, `"arm"`, `"elevator"`, `"differential"`, `"coupled"`. | `Unknown` / `"unknown"` |
 | `minDurationS` | Planned run length in seconds **when no `durationS` argument is declared** (see "How a test ends" in Key §3). Despite the name it is a fallback duration, not an enforced minimum. | `0.5` |
 | `maxDurationS` | Hard safety cap in seconds. Reaching it faults the test; it is not the planned length. Set it well above the longest legitimate run. See Key §3. | `20.0` |
 | `defaultHeartbeatTimeoutS` | Seconds without a Configurator heartbeat before the watchdog safe-stops the test. A declared `heartbeatTimeoutS` argument overrides it per run (Key §5). | `0.5` |
@@ -245,20 +243,22 @@ Declare arguments on `spec.args`; the Configurator builds bounded controls for t
 | `required` | If true, preflight fails when the Configurator does not send a value. | `false` |
 | `minValue` / `maxValue` | Allowed range for `double`/`int` arguments; out-of-range values are rejected before the test starts. | `-1e9` / `1e9` (effectively unbounded — set real bounds) |
 | `defaultDouble` / `defaultInt` / `defaultBool` / `defaultString` | Value used when the operator does not change it. The matching default is always present in the callback args, even if nothing was sent. | `0.0` / `0` / `false` / `""` |
-| `allowedEnums` | Allowed values for `enum` arguments. C++ rejects values outside the list; Java currently accepts any string for `enum`/`string`, so validate in your callback if it matters. | empty (any value) |
+| `allowedEnums` | Allowed values for `enum` arguments. Values outside the list are rejected before the test starts. | empty (any value) |
 | `unit` | Unit label shown next to the control, e.g. `"V"`, `"rad"`, `"s"`. | `""` |
 | `description` | Explanation shown in the Configurator. | `""` |
 
-Helpers for the two common types (other types: fill the fields in manually):
+Helpers for every type:
 
 ```cpp
 spec.args.push_back(CalibrationActionArgSpec::DoubleArg("voltage", 6.0, 1.0, 12.0, "V", "Applied step voltage"));
 spec.args.push_back(CalibrationActionArgSpec::BoolArg("wheelsOffGround", false, "Chassis is on blocks"));
+// Also: IntArg(name, def, min, max, unit, desc), EnumArg(name, def, allowed, desc), StringArg(name, def, desc)
 ```
 
 ```java
 spec.args.add(BananaCalibrationAgent.ArgSpec.doubleArg("voltage", 6.0, 1.0, 12.0, "V", "Applied step voltage"));
 spec.args.add(BananaCalibrationAgent.ArgSpec.boolArg("wheelsOffGround", false, "Chassis is on blocks"));
+// Also: intArg(name, def, min, max, unit, desc), enumArg(name, def, allowed, desc), stringArg(name, def, desc)
 ```
 
 Reading values in callbacks:
@@ -268,9 +268,8 @@ double voltage = args.GetDouble("voltage", 6.0);   // also GetInt / GetBool / Ge
 ```
 
 ```java
-double voltage = ((Number) args.getOrDefault("voltage", 6.0)).doubleValue();
-// bool: (Boolean) args.getOrDefault("wheelsOffGround", false)
-// string/enum: (String) args.getOrDefault("mode", "slow")
+double voltage = BananaCalibrationAgent.getDouble(args, "voltage", 6.0);
+// Also: getInt / getBool / getString with the same (args, key, fallback) shape
 ```
 
 **Reserved argument names** — declare these like normal arguments to opt into the built-in behavior; if you do not declare them, the defaults apply and the Configurator cannot send them:
@@ -291,7 +290,7 @@ Checked every loop while a test runs, against the sample you populated. Any brea
 | `maxAbsVelocitySI` | `abs(mechVelSI)` exceeds it. | `+inf` (off) |
 | `maxAbsCurrentA` | The largest of `totalCurrentA`, `mechCurrentA`, `mechCurrentBA`, and every steer/drive current exceeds it. | `120.0` A |
 | `minBatteryVoltageV` | `batteryVoltageV` drops below it. Also checked at preflight. | `6.5` V |
-| `maxAbsSteerVoltageV` / `maxAbsDriveVoltageV` | Published to the Configurator as part of the spec, but the robot agent does not trip on them. Do not rely on them as a safety stop. | `12.0` V each |
+| `maxAbsSteerVoltageV` / `maxAbsDriveVoltageV` | Any steer/drive command whose voltage exceeds the limit trips. `Voltage` commands use `abs(demand)`; `DutyCycle` commands use `abs(demand) * batteryVoltageV`; other modes are not voltage-checked. | `12.0` V each |
 
 On top of these, the agent always faults a running test if the robot leaves Enabled Test, FMS attaches, or the heartbeat watchdog times out, regardless of limit settings.
 
@@ -308,9 +307,9 @@ Fill these in `PopulateSample` / `populateSample` from your real sensors, in can
 
 | `MotorCommand` part | C++ | Java |
 | :--- | :--- | :--- |
-| Set voltage | `cmd.SetVoltage(volts)` | `cmd.mode = MotorControlMode.VOLTAGE; cmd.demand = volts;` |
-| Set duty cycle | `cmd.SetDutyCycle(duty)` | `cmd.mode = MotorControlMode.DUTY_CYCLE; cmd.demand = duty;` |
-| Set disabled | `cmd.SetDisabled()` | `cmd.mode = MotorControlMode.DISABLED; cmd.demand = 0.0;` |
-| Other modes | `cmd.mode` can also be `TorqueCurrent`, `PositionVoltage`, `VelocityVoltage` with `cmd.demand` set manually; only `Voltage` / `DutyCycle` / `TorqueCurrent` / `Disabled` names are published in the bundle. | `MotorControlMode.TORQUE_CURRENT` with `cmd.demand` set manually. Array entries like `steerCmds[i]` can also be assigned from the `MotorCommand.voltage(v)` / `MotorCommand.dutyCycle(d)` factories; `mechCmd`/`mechCmdB` are `final`, so mutate their fields. |
-| Neutral mode | `cmd.neutralMode` = `NeutralMode::Brake` (default) or `NeutralMode::Coast`. | `cmd.brake` = `true` (default) or `false`. |
-| Current limits | `cmd.statorCurrentLimit` (default `60.0` A), `cmd.supplyCurrentLimit` (default `40.0` A). | `cmd.statorLimitA` (default `60.0` A); no supply-limit field. |
+| Set voltage | `cmd.SetVoltage(volts)` | `cmd.setVoltage(volts)` |
+| Set duty cycle | `cmd.SetDutyCycle(duty)` | `cmd.setDutyCycle(duty)` |
+| Set disabled | `cmd.SetDisabled()` | `cmd.setDisabled()` |
+| Other modes | `cmd.mode` can also be `TorqueCurrent`, `PositionVoltage`, `VelocityVoltage` with `cmd.demand` set manually. | `cmd.mode` can also be `MotorControlMode.TORQUE_CURRENT`, `POSITION_VOLTAGE`, `VELOCITY_VOLTAGE` with `cmd.demand` set manually. Array entries like `steerCmds[i]` can also be assigned from the `MotorCommand.voltage(v)` / `dutyCycle(d)` / `disabled()` factories; `mechCmd`/`mechCmdB` are `final`, so mutate them with the setters. |
+| Neutral mode | `cmd.neutralMode` = `NeutralMode::Brake` (default) or `NeutralMode::Coast`. | `cmd.neutralMode` = `NeutralMode.BRAKE` (default) or `NeutralMode.COAST`. |
+| Current limits | `cmd.statorCurrentLimit` (default `60.0` A), `cmd.supplyCurrentLimit` (default `40.0` A). | Same field names and defaults. |

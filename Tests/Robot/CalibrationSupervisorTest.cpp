@@ -298,6 +298,33 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_EQ(ctx, doneSafeStopCalls, 1);
             }
 
+            // Steer/drive voltage limits trip on commanded volts.
+            {
+                RobotCalibrationSupervisor voltSup("VoltBot");
+                RegisteredCalibrationAction voltAction;
+                voltAction.spec.actionId = "volt_action";
+                voltAction.spec.minDurationS = 3.0;
+                voltAction.spec.maxDurationS = 5.0;
+                voltAction.spec.defaultLimits.maxAbsSteerVoltageV = 6.0;
+                voltAction.spec.args = {
+                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
+                };
+                voltSup.RegisterAction(std::move(voltAction));
+                ProtocolCommand voltStart;
+                voltStart.cmdId = 21;
+                voltStart.type = "START_ACTION";
+                voltStart.clientId = "voltClient";
+                voltStart.sessionId = "voltSession";
+                voltStart.actionId = "volt_action";
+                voltStart.argsJson = R"({"heartbeatTimeoutS":0.5})";
+                CalibrationHardwareState voltHw = MakeNominalHw();
+                TEST_EXPECT_TRUE(ctx, voltSup.HandleCommand(voltStart, 0.0, voltHw, chunks).ok);
+                voltHw.sensors.steerCmds[0].mode = Control::MotorControlMode::Voltage;
+                voltHw.sensors.steerCmds[0].demand = 7.0;
+                voltSup.Step(0.05, voltHw);
+                TEST_EXPECT_TRUE(ctx, voltSup.GetStatus(0.05).state == SupervisorState::Fault);
+            }
+
             // Competing client rejected
             ProtocolCommand hijackCmd = startCmd;
             hijackCmd.cmdId = 11;
@@ -334,8 +361,19 @@ namespace FRCBananaSim::Tests
 
         // 3. Chunk slicing, missing chunk detection, corruption rejection, and valid reassembly
         {
-            const CalibrationLogBundle orig = MakeDummyBundle(180);
+            CalibrationLogBundle orig = MakeDummyBundle(180);
+            orig.samples[0].mechCmd.mode = Control::MotorControlMode::PositionVoltage;
+            orig.samples[0].mechCmd.supplyCurrentLimit = 33.0;
+            orig.samples[0].steerCmds[0].supplyCurrentLimit = 22.0;
             const std::string jsonStr = LogBundleImporter::ToJsonString(orig);
+            {
+                CalibrationLogBundle roundTripped;
+                std::string loadErr;
+                TEST_EXPECT_TRUE(ctx, LogBundleImporter::LoadFromJsonString(jsonStr, roundTripped, &loadErr));
+                TEST_EXPECT_TRUE(ctx, roundTripped.samples[0].mechCmd.mode == Control::MotorControlMode::PositionVoltage);
+                TEST_EXPECT_NEAR(ctx, roundTripped.samples[0].mechCmd.supplyCurrentLimit, 33.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, roundTripped.samples[0].steerCmds[0].supplyCurrentLimit, 22.0, 1e-9);
+            }
             const std::string sha = ComputeSha256Hex(jsonStr);
 
             const uint32_t chunkSize = 4096;
