@@ -31,7 +31,7 @@ namespace FRCBananaSim::Telemetry
     {
         // Recording is opt-in; it does not run until Start is clicked.
         TelemetryManager& manager = TelemetryManager::Get();
-        if (ImGui::Button(manager.IsRecordingEnabled() ? "Stop Recording" : "Start Recording"))
+        if (ImGui::Button(manager.IsRecordingEnabled() ? "Stop Profiler" : "Start Profiler"))
         {
             if (manager.IsRecordingEnabled())
             {
