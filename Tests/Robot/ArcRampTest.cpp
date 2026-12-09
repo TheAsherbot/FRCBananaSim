@@ -497,7 +497,7 @@ namespace FRCBananaSim::Tests
             if (robot.electricalSystem) robot.electricalSystem->SetOutputs(&outputs);
             if (robot.sensorSystem) robot.sensorSystem->SetOutputs(&outputs);
             if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
-            if (robot.jointSystem) { robot.jointSystem->FixedUpdate(0.0); robot.jointSystem->ReadbackTelemetry(); }
+            if (robot.jointKinematicsSystem) robot.jointKinematicsSystem->FixedUpdate(0.0);
 
             auto fwIt = robot.mechanismEntities.find("Flywheel");
             auto turIt = robot.mechanismEntities.find("Turret");
@@ -716,7 +716,7 @@ namespace FRCBananaSim::Tests
             if (robot.electricalSystem) robot.electricalSystem->SetOutputs(&outputs);
             if (robot.sensorSystem) robot.sensorSystem->SetOutputs(&outputs);
             if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
-            if (robot.jointSystem) { robot.jointSystem->FixedUpdate(0.0); robot.jointSystem->ReadbackTelemetry(); }
+            if (robot.jointKinematicsSystem) robot.jointKinematicsSystem->FixedUpdate(0.0);
 
             auto turIt = robot.mechanismEntities.find("Turret");
             TEST_EXPECT_TRUE(ctx, turIt != robot.mechanismEntities.end());
