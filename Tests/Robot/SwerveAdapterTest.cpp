@@ -88,7 +88,7 @@ namespace FRCBananaSim::Tests
         AdapterRobot result;
         Entity batteryEntity = scene.CreateEntity();
         Actuation::Components::BatteryComponent batteryComp;
-        batteryComp.batteryModel = Actuation::BatteryModel(12.60, 0.023, 1.5, 60.0, 40.0, 6.8, 6.3, 7.5);
+        batteryComp.bus = std::make_shared<Actuation::BatteryBus>(Actuation::BatteryModel(12.60, 0.023, 1.5, 60.0, 40.0, 6.8, 6.3, 7.5));
         scene.AddComponent(batteryEntity, batteryComp);
 
         Entity chassisEntity = scene.CreateEntity();
@@ -123,7 +123,7 @@ namespace FRCBananaSim::Tests
         chassisComp.trackWidth = 0.56;
         chassisComp.wheelBase = 0.56;
         chassisComp.chassisMass = 50.0;
-        chassisComp.drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, batteryComp.batteryModel);
+        chassisComp.drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, batteryComp.bus);
 
         const glm::vec2 locations[4] = {{0.28f,0.28f},{-0.28f,0.28f},{0.28f,-0.28f},{-0.28f,-0.28f}};
         for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)

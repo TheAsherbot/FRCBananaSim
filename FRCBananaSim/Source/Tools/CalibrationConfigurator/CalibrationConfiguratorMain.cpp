@@ -129,6 +129,7 @@ CalibrationLogBundle BuildSwerveScrubExampleBundle() {
         }
 
         model.Step(0.001, inputs, carpet, 1);
+        model.GetBatteryBus()->Update(0.001, model.GetTotalSupplyCurrent());
     }
     return bundle;
 }

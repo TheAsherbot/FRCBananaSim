@@ -111,17 +111,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         glm::vec3 posNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(chassisTransform->position);
         glm::quat rotNWU = glm::quat(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(glm::dquat(chassisTransform->rotation)));
 
-        BatteryModel battery = BatteryModel::FRCStandard();
+        std::shared_ptr<BatteryBus> bus;
         if (chassisComp->batteryEntity != invalidEntity)
         {
             auto* batComp = scene.GetComponent<BatteryComponent>(chassisComp->batteryEntity);
             if (batComp)
             {
-                battery = batComp->batteryModel;
+                bus = batComp->bus;
             }
         }
 
-        chassisComp->drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, battery);
+        chassisComp->drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, bus);
         chassisComp->drivetrainModel->GetChassisState().position = posNWU;
         chassisComp->drivetrainModel->GetChassisState().orientation = rotNWU;
 

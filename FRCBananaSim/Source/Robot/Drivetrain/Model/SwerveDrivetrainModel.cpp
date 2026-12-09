@@ -26,12 +26,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 {
 
     SwerveDrivetrainModel::SwerveDrivetrainModel(const SwerveDrivetrainConfig& config,
-
-        const Actuation::BatteryModel& battery)
-
+        std::shared_ptr<Actuation::BatteryBus> bus)
         : config(config),
-
-        batteryModel(battery),
+        batteryBus(bus ? std::move(bus) : std::make_shared<Actuation::BatteryBus>()),
 
         chassisSolver(config.chassis)
 
@@ -58,6 +55,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     }
 
 
+
+    SwerveDrivetrainModel::SwerveDrivetrainModel(const SwerveDrivetrainConfig& config,
+        const Actuation::BatteryModel& battery)
+        : SwerveDrivetrainModel(config, std::make_shared<Actuation::BatteryBus>(battery))
+    {
+    }
 
     void SwerveDrivetrainModel::Step(double tickDeltaTime, const Control::SimInputs& inputs,
 
@@ -154,6 +157,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
             double totalSupplyCurrent = 0.0;
+            // Single shared battery: voltage/brownout are owned and updated
+            // by ElectricalSystem (full robot) or the replay caller
+            // (standalone); the drivetrain only reads them and reports its
+            // supply current. Constant across this step's substeps.
+            const double terminalVoltage = batteryBus->TerminalVoltage();
+            const bool isBrownedOutState = batteryBus->IsBrownedOut();
 
             if (isBrownedOutState)
             {
@@ -267,16 +276,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-            // Sagged battery terminal voltage with rate-invariant double-layer RC filtering (tau = 5ms)
-
-            double targetTerminalVoltage = batteryModel.CalculateTerminalVoltage(totalSupplyCurrent + std::max(0.0, externalLoadCurrentA));
-
-            constexpr double tauBatteryRcS = 0.005;
-            const double batteryFilterAlpha = 1.0 - std::exp(-subDt / tauBatteryRcS);
-
-            terminalVoltage += batteryFilterAlpha * (targetTerminalVoltage - terminalVoltage);
-
-            isBrownedOutState = batteryModel.IsBrownoutCritical(terminalVoltage);
 
 
 
@@ -433,7 +432,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-            totalBusCurrent = totalSupplyCurrent + batteryModel.GetQuiescentCurrent();
+
 
 
 
@@ -526,11 +525,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         // velocity/linear accel. Writing yaw/pitch/roll/rate here as well
         // left accel/quaternion describing a different (Jolt) pose.
 
-        outOutputs.batteryTerminalVoltage = terminalVoltage;
+        outOutputs.batteryTerminalVoltage = batteryBus->TerminalVoltage();
 
-        outOutputs.totalBusCurrent = totalBusCurrent;
+        outOutputs.totalBusCurrent = batteryBus->TotalCurrentA();
 
-        outOutputs.isBrownedOut = isBrownedOutState;
+        outOutputs.isBrownedOut = batteryBus->IsBrownedOut();
 
     }
 
@@ -618,9 +617,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         }
 
-        snap.batteryTerminalVoltage = terminalVoltage;
+        snap.batteryTerminalVoltage = batteryBus->TerminalVoltage();
 
-        snap.isBrownedOut = isBrownedOutState;
+        snap.isBrownedOut = batteryBus->IsBrownedOut();
 
         snap.cumulativeEnergyJoules = energyLedger.batteryEnergyDrawnJoules;
 
@@ -644,9 +643,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         }
 
-        terminalVoltage = snapshot.batteryTerminalVoltage;
-
-        isBrownedOutState = snapshot.isBrownedOut;
+        batteryBus->RestoreState(snapshot.batteryTerminalVoltage, snapshot.isBrownedOut);
 
         energyLedger.batteryEnergyDrawnJoules = snapshot.cumulativeEnergyJoules;
 
@@ -664,12 +661,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
     const DrivetrainEnergyLedger& SwerveDrivetrainModel::GetEnergyLedger() const { return energyLedger; }
 
-    double SwerveDrivetrainModel::GetBatteryTerminalVoltage() const { return terminalVoltage; }
+    double SwerveDrivetrainModel::GetBatteryTerminalVoltage() const { return batteryBus->TerminalVoltage(); }
 
-    bool SwerveDrivetrainModel::IsBrownedOut() const { return isBrownedOutState; }
+    bool SwerveDrivetrainModel::IsBrownedOut() const { return batteryBus->IsBrownedOut(); }
 
     double SwerveDrivetrainModel::GetTotalSupplyCurrent() const { return totalDrivetrainSupplyCurrent; }
 
-    void SwerveDrivetrainModel::SetExternalLoadCurrent(double amps) { externalLoadCurrentA = std::max(0.0, amps); }
 
 }

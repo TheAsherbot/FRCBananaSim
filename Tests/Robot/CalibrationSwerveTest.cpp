@@ -94,6 +94,7 @@ namespace FRCBananaSim::Tests
                     for (int sub = 0; sub < subStepsPerSample; ++sub)
                     {
                         model.Step(0.001, cmd, terrain, 1);
+                        model.GetBatteryBus()->Update(0.001, model.GetTotalSupplyCurrent());
                     }
                 }
             }

@@ -246,8 +246,8 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, bComp != nullptr);
                 if (bComp)
                 {
-                    TEST_EXPECT_NEAR(ctx, bComp->batteryModel.GetInternalResistance(), 0.038, 1e-6);
-                    TEST_EXPECT_NEAR(ctx, bComp->batteryModel.GetNominalVoltage(), 12.82, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, bComp->bus->Model().GetInternalResistance(), 0.038, 1e-6);
+                    TEST_EXPECT_NEAR(ctx, bComp->bus->Model().GetNominalVoltage(), 12.82, 1e-6);
                 }
 
                 const auto* chassisComp = scene.GetComponent<Robot::Drivetrain::Components::SwerveChassisComponent>(robot.chassisEntity);
@@ -308,7 +308,7 @@ namespace FRCBananaSim::Tests
                 {
                     const auto* bComp = scene.GetComponent<Actuation::Components::BatteryComponent>(robot.batteryEntity);
                     TEST_EXPECT_TRUE(ctx, bComp != nullptr);
-                    if (bComp) TEST_EXPECT_NEAR(ctx, bComp->batteryModel.GetInternalResistance(), 0.038, 1e-6);
+                    if (bComp) TEST_EXPECT_NEAR(ctx, bComp->bus->Model().GetInternalResistance(), 0.038, 1e-6);
 
                     const auto* chassisComp = scene.GetComponent<Robot::Drivetrain::Components::SwerveChassisComponent>(robot.chassisEntity);
                     TEST_EXPECT_TRUE(ctx, chassisComp != nullptr && chassisComp->drivetrainModel != nullptr);

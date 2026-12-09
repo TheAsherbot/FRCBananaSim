@@ -268,7 +268,7 @@ namespace FRCBananaSim::Robot
 
         result.batteryEntity = scene.CreateEntity();
         Actuation::Components::BatteryComponent batteryComp;
-        batteryComp.batteryModel = Actuation::BatteryModel(
+        batteryComp.bus = std::make_shared<Actuation::BatteryBus>(Actuation::BatteryModel(
             effElectrical.openCircuitVoltageV,
             effElectrical.internalResistanceOhm,
             effElectrical.quiescentCurrentA,
@@ -277,9 +277,7 @@ namespace FRCBananaSim::Robot
             effElectrical.brownoutWarningV,
             effElectrical.brownoutShutoffV,
             effElectrical.brownoutRecoveryV
-        );
-        batteryComp.terminalVoltage = effElectrical.openCircuitVoltageV;
-        batteryComp.totalCurrent = effElectrical.quiescentCurrentA;
+        ));
         scene.AddComponent(result.batteryEntity, batteryComp);
 
         // 2. Compute Initial World Poses for All Links from Kinematic Joint Tree
@@ -1895,14 +1893,14 @@ namespace FRCBananaSim::Robot
                 { auto loc = Schema::ModuleLocationNWU(mod.posM); swerveCfg.modules[i].locationOnChassis = glm::vec2(loc.x, loc.y); }
             }
 
-            Actuation::BatteryModel bat = Actuation::BatteryModel::FRCStandard();
+            std::shared_ptr<Actuation::BatteryBus> bus;
             if (result.batteryEntity != Core::ECS::Core::invalidEntity)
             {
                 auto* bComp = scene.GetComponent<Actuation::Components::BatteryComponent>(result.batteryEntity);
-                if (bComp) { bat = bComp->batteryModel; }
+                if (bComp) { bus = bComp->bus; }
             }
 
-            chassisComp.drivetrainModel = std::make_shared<Drivetrain::Model::SwerveDrivetrainModel>(swerveCfg, bat);
+            chassisComp.drivetrainModel = std::make_shared<Drivetrain::Model::SwerveDrivetrainModel>(swerveCfg, bus);
             scene.AddComponent(result.chassisEntity, chassisComp);
         }
 
@@ -2028,6 +2026,8 @@ namespace FRCBananaSim::Robot
 
         // 13. Instantiate Official 8-Stage Execution Pipeline Systems
         result.electricalSystem = std::make_shared<Actuation::Systems::ElectricalSystem>(scene, result.swerveSystem.get());
+        if (auto* bComp = scene.GetComponent<Actuation::Components::BatteryComponent>(result.batteryEntity))
+            result.electricalSystem->SetBatteryBus(bComp->bus);
         result.electricalSystem->SetRegulatedRail(
             sidecar.electrical.regulatedRailVoltageV,
             sidecar.electrical.regulatedRailCurrentLimitA,
@@ -2110,12 +2110,6 @@ namespace FRCBananaSim::Robot
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPipeline");
 
-        // Stage 1: ElectricalSystem (Current aggregation, terminal voltage sag, brownout latch)
-        if (robot.electricalSystem)
-        {
-            robot.electricalSystem->FixedUpdate(dt);
-        }
-
         // Stage 2: ElevatorSystem (Linear motor forces, Coulomb friction stick, cascade/continuous rigging)
         if (robot.elevatorSystem)
         {
@@ -2163,6 +2157,14 @@ namespace FRCBananaSim::Robot
         if (robot.swerveSystem)
         {
             robot.swerveSystem->FixedUpdate(dt);
+        }
+
+        // Stage 6a: ElectricalSystem aggregates this step's fresh swerve +
+        // mechanism currents and updates the single battery bus once.
+        // Consumers read the new voltage next step (1 ms coupling latency).
+        if (robot.electricalSystem)
+        {
+            robot.electricalSystem->FixedUpdate(dt);
         }
 
         // Stage 6b: FlightAerodynamicsSystem (Scene-level aerodynamic drag & Magnus lift pass)

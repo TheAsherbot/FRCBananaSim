@@ -9,7 +9,8 @@
 #include "Robot/Drivetrain/Model/SwerveModuleModel.h"
 #include "Robot/Drivetrain/Model/SwerveChassisSolver.h"
 #include "Robot/Drivetrain/Model/TerrainProvider.h"
-#include "Actuation/BatteryModel.h"
+#include "Actuation/BatteryBus.h"
+#include <memory>
 #include "Control/SimControlBoundary.h"
 #include <array>
 
@@ -54,7 +55,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          * @param battery Battery electrical characteristics.
          */
         explicit SwerveDrivetrainModel(const SwerveDrivetrainConfig& config,
-            const Actuation::BatteryModel& battery = Actuation::BatteryModel::FRCStandard());
+            std::shared_ptr<Actuation::BatteryBus> batteryBus = nullptr);
+
+        /** Standalone (calibration replay/test) construction from battery
+         * parameters; creates a bus the caller updates from supply current. */
+        SwerveDrivetrainModel(const SwerveDrivetrainConfig& config,
+            const Actuation::BatteryModel& battery);
 
         /**
          * @brief Advances swerve simulation across physics tick duration using internal sub-steps.
@@ -66,10 +72,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         void Step(double tickDeltaTime, const Control::SimInputs& inputs,
             const ITerrainProvider& terrain, uint32_t subSteps = 0);
 
-        /**
-         * @brief Sets non-drivetrain load current (mechanisms + idle) for unified battery sag.
-         */
-        void SetExternalLoadCurrent(double amps);
+        /** The shared battery bus this drivetrain draws from (read-only here;
+         * ElectricalSystem owns voltage updates in a full robot). */
+        std::shared_ptr<Actuation::BatteryBus> GetBatteryBus() const { return batteryBus; }
 
         /**
          * @brief Populates module/battery SimOutputs fields. Gyro/accel are
@@ -137,7 +142,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
     private:
         SwerveDrivetrainConfig config;
-        Actuation::BatteryModel batteryModel;
+        std::shared_ptr<Actuation::BatteryBus> batteryBus;
         SwerveChassisSolver chassisSolver;
         std::array<SwerveModuleModel, Control::SWERVE_MODULE_COUNT> modules;
 
@@ -145,11 +150,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         glm::vec3 previousLinearVel{ 0.0f };
         glm::vec3 previousAngularVel{ 0.0f };
 
-        double terminalVoltage = 12.60;
-        double totalBusCurrent = 1.5;
         double totalDrivetrainSupplyCurrent = 0.0;
-        double externalLoadCurrentA = 0.0;
-        bool isBrownedOutState = false;
 
         DrivetrainEnergyLedger energyLedger;
     };

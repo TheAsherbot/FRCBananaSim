@@ -256,6 +256,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Source\Actuation\BatteryModel.h" />
+    <ClInclude Include="Source\Actuation\BatteryBus.h" />
     <ClInclude Include="Source\Actuation\Components\BatteryComponent.h" />
     <ClInclude Include="Source\Actuation\Components\MotorComponent.h" />
     <ClInclude Include="Source\Actuation\Components\ServoComponent.h" />

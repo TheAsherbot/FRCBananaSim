@@ -44,13 +44,7 @@ namespace FRCBananaSim::Actuation::Systems
 
         externalOutputs(nullptr),
 
-        idleCurrentA(1.5),
-
-        currentTerminalVoltage(12.60),
-
         currentTotalCurrent(1.5),
-
-        isBrownedOutState(false),
 
         regulatedRailNominalVoltage(6.0),
 
@@ -98,7 +92,7 @@ namespace FRCBananaSim::Actuation::Systems
 
     {
 
-        return currentTerminalVoltage;
+        return batteryBus->TerminalVoltage();
 
     }
 
@@ -118,18 +112,15 @@ namespace FRCBananaSim::Actuation::Systems
 
     {
 
-        return isBrownedOutState;
+        return batteryBus->IsBrownedOut();
 
     }
 
 
 
-    void ElectricalSystem::SetIdleCurrent(double idleCurrent)
-
+    void ElectricalSystem::SetBatteryBus(std::shared_ptr<BatteryBus> bus)
     {
-
-        idleCurrentA = idleCurrent;
-
+        if (bus) batteryBus = std::move(bus);
     }
 
 
@@ -198,7 +189,8 @@ namespace FRCBananaSim::Actuation::Systems
 
 
 
-        double totalAmps = idleCurrentA;
+        double totalAmps = 0.0; // motor+servo supply only; bus model adds quiescent
+        const double currentTerminalVoltage = batteryBus->TerminalVoltage();
 
 
 
@@ -656,46 +648,22 @@ namespace FRCBananaSim::Actuation::Systems
 
 
 
-        // 5. Battery Model Calculation & Brownout Tripping (rate-invariant RC filter matching SwerveDrivetrainModel)
-        constexpr double tauBatteryRcS = 0.005;
-        const double rcAlpha = 1.0 - std::exp(-dt / tauBatteryRcS);
-
-        // Share non-drivetrain load with SwerveDrivetrainModel so both see unified sag
-        if (swerveSystem)
-        {
-            if (auto* model = swerveSystem->GetModel())
-            {
-                model->SetExternalLoadCurrent(std::max(0.0, totalAmps - swerveSupplyAmps));
-            }
-        }
-
+        // 5. Single battery update: this system owns the bus and is its
+        // only writer. Swerve/mechanisms read this voltage next pipeline
+        // step, so load changes couple with one step (1 ms) of latency in
+        // both directions rather than each subsystem sagging separately.
         auto batteryEntities = scene.Query<Components::BatteryComponent>();
         if (!batteryEntities.empty())
         {
-            auto* battery = scene.GetComponent<Components::BatteryComponent>(batteryEntities[0]);
-            if (battery)
+            if (auto* battery = scene.GetComponent<Components::BatteryComponent>(batteryEntities[0]))
             {
-                const double motorLoadOnly = std::max(0.0, totalAmps - battery->batteryModel.GetQuiescentCurrent());
-                const double targetVoltage = battery->batteryModel.CalculateTerminalVoltage(motorLoadOnly);
-                currentTerminalVoltage += rcAlpha * (targetVoltage - currentTerminalVoltage);
-                battery->terminalVoltage = currentTerminalVoltage;
-                battery->totalCurrent = totalAmps;
-
-                battery->isBrownoutWarning = battery->batteryModel.IsBrownoutWarning(currentTerminalVoltage);
-                battery->isBrownoutCritical = battery->batteryModel.IsBrownoutCritical(currentTerminalVoltage);
-                isBrownedOutState = battery->isBrownoutCritical;
+                if (battery->bus && battery->bus != batteryBus)
+                    batteryBus = battery->bus;
             }
         }
-        else
-        {
-            const double targetVoltage = std::max(0.0, 12.60 - (totalAmps * 0.018));
-            currentTerminalVoltage += rcAlpha * (targetVoltage - currentTerminalVoltage);
-            isBrownedOutState = (currentTerminalVoltage < 6.3);
-        }
+        batteryBus->Update(dt, totalAmps);
 
-
-
-        currentTotalCurrent = totalAmps;
+        currentTotalCurrent = batteryBus->TotalCurrentA();
 
 
 
@@ -705,11 +673,11 @@ namespace FRCBananaSim::Actuation::Systems
 
         {
 
-            externalOutputs->batteryTerminalVoltage = currentTerminalVoltage;
+            externalOutputs->batteryTerminalVoltage = batteryBus->TerminalVoltage();
 
             externalOutputs->totalBusCurrent = currentTotalCurrent;
 
-            externalOutputs->isBrownedOut = isBrownedOutState;
+            externalOutputs->isBrownedOut = batteryBus->IsBrownedOut();
 
             externalOutputs->regulatedRailVoltageV = currentRegulatedRailVoltage;
 

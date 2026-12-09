@@ -183,6 +183,9 @@ namespace FRCBananaSim::Calibration
             {
                 const double subDt = std::min(0.001, remaining);
                 model.Step(subDt, inputs, effTerrain, 1);
+                // Standalone replay has no ElectricalSystem; update the
+                // model's bus from its own supply current each step.
+                model.GetBatteryBus()->Update(subDt, model.GetTotalSupplyCurrent());
                 remaining -= subDt;
             }
 
