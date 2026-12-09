@@ -7,11 +7,15 @@
 
 #include "Telemetry/TelemeteryViewer/TelemetryTimer.h"
 
-// Profiling scopes are always compiled in: recording is opt-in at
-// runtime (Start Profiler button), and TelemetryTimer is a no-op
-// while recording is off. Gating on _DEBUG made Start Profiler
-// record zero samples in Release builds.
+// Profiling scopes compile out in Release: there are dozens of them
+// on the 1 kHz path and even a disabled timer check per scope cost
+// measurable frame time. Diagnostic recording is separate and
+// unaffected.
+#if defined(_DEBUG) || defined(SIM_FORCE_PROFILING)
 #define SIM_ENABLE_PROFILING 1
+#else
+#define SIM_ENABLE_PROFILING 0
+#endif
 
 #if SIM_ENABLE_PROFILING
  /**
