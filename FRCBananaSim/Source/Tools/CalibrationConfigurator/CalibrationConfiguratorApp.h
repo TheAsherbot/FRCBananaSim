@@ -54,6 +54,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void LoadBundle(Calibration::CalibrationLogBundle bundle);
         void RunReplayNow();
         bool RunAutoFitNow(std::string* outError = nullptr);
+        void ExportRealVsSimCsv();
         void SetDraftParamSI(const std::string& subsystem, const std::string& key, double siValue);
         void DiscardParamToPrior(const std::string& subsystem, const std::string& key);
         void RevertDraftToDisk();

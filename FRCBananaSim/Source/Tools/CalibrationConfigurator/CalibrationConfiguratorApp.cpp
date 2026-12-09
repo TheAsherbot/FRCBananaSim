@@ -827,6 +827,66 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         m_holdoutRms = Calibration::ReplayRunner::ComputeRms(m_realBundle, holdoutSlice, actualSplit);
     }
 
+    void CalibrationConfiguratorApp::ExportRealVsSimCsv()
+    {
+        if (!m_hasBundle || m_realBundle.samples.empty() || m_replayResult.predicted.empty())
+        {
+            m_statusBanner = "Export failed: load a bundle and run replay first.";
+            return;
+        }
+        std::filesystem::path dir = std::filesystem::path(m_robotDirBuf) / "calibration_exports";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const std::string testId = m_realBundle.testId.empty() ? "bundle" : m_realBundle.testId;
+        std::filesystem::path out = dir / (testId + "_real_vs_sim.csv");
+        std::ofstream f(out, std::ios::binary | std::ios::trunc);
+        if (!f.is_open())
+        {
+            m_statusBanner = "Export failed: cannot write " + out.string();
+            return;
+        }
+        auto wrapDeg = [](double rad) {
+            double d = std::fmod(rad * 57.29577951308232 + 180.0, 360.0);
+            if (d < 0.0) d += 360.0;
+            return d - 180.0;
+        };
+        f << "t_s,real_battery_v,sim_battery_v,real_x_m,sim_x_m,real_y_m,sim_y_m,"
+             "real_yaw_deg,sim_yaw_deg,yaw_diff_deg,real_vx_mps,sim_vx_mps,"
+             "real_vy_mps,sim_vy_mps,real_omega_radps,sim_omega_radps,pos_diff_mm";
+        for (int m = 0; m < 4; ++m)
+            f << ",m" << m << "_real_steer_deg,m" << m << "_sim_steer_deg,m" << m
+              << "_steer_diff_deg,m" << m << "_real_drive_vel_radps,m" << m
+              << "_sim_drive_vel_radps,m" << m << "_real_steer_cmd_v,m" << m
+              << "_real_drive_cmd_v";
+        f << ",real_mech_pos,sim_mech_pos,real_mech_vel,sim_mech_vel\n";
+        const size_t n = std::min(m_realBundle.samples.size(), m_replayResult.predicted.size());
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto& r = m_realBundle.samples[i];
+            const auto& p = m_replayResult.predicted[i];
+            const double dx = p.chassisX_m - r.chassisX_m;
+            const double dy = p.chassisY_m - r.chassisY_m;
+            f << r.timestampS << ',' << r.batteryVoltageV << ',' << p.batteryVoltageV << ','
+              << r.chassisX_m << ',' << p.chassisX_m << ',' << r.chassisY_m << ',' << p.chassisY_m << ','
+              << wrapDeg(r.chassisYawRad) << ',' << wrapDeg(p.chassisYawRad) << ','
+              << wrapDeg(p.chassisYawRad - r.chassisYawRad) << ','
+              << r.chassisVxMps << ',' << p.chassisVxMps << ','
+              << r.chassisVyMps << ',' << p.chassisVyMps << ','
+              << r.chassisOmegaRadps << ',' << p.chassisOmegaRadps << ','
+              << std::sqrt(dx * dx + dy * dy) * 1000.0;
+            for (int m = 0; m < 4; ++m)
+            {
+                f << ',' << wrapDeg(r.steerPosRad[m]) << ',' << wrapDeg(p.steerPosRad[m]) << ','
+                  << wrapDeg(p.steerPosRad[m] - r.steerPosRad[m]) << ','
+                  << r.driveVelRadps[m] << ',' << p.driveVelRadps[m] << ','
+                  << r.steerCmds[m].demand << ',' << r.driveCmds[m].demand;
+            }
+            f << ',' << r.mechPosSI << ',' << p.mechPosSI << ','
+              << r.mechVelSI << ',' << p.mechVelSI << '\n';
+        }
+        m_statusBanner = "Exported " + std::to_string(n) + " rows to " + out.string();
+    }
+
     bool CalibrationConfiguratorApp::RunAutoFitNow(std::string* outError)
     {
         std::vector<Calibration::CalibrationLogBundle> fitBundles =
@@ -1750,6 +1810,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             if (ImGui::Button("Run Joint Multi-Run Auto-Fit", ImVec2(-1.0f, 32.0f)))
             {
                 RunAutoFitNow();
+            }
+            if (ImGui::Button("Export Real vs Sim CSV", ImVec2(-1.0f, 32.0f)))
+            {
+                ExportRealVsSimCsv();
             }
         }
 
