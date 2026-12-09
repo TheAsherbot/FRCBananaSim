@@ -86,8 +86,8 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
 
 ## 3. Robot-Side Integration & Safety
 
-Both **WPILib C++** and **WPILib Java** teams are supported via zero-dependency drop-in agents (see [RobotIntegration/README.md](../FRCBananaSim/Resources/RobotIntegration/README.md)):
-- **C++**: Drop [BananaCalibrationAgent.h](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h) into your robot project.
-- **Java**: Drop [BananaCalibrationAgent.java](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.java) into your robot project.
-- **Season-Code Test Registration (`/BananaCal` v2.0.0)**: Teams register calibration tests dynamically in their own season code (`RegisterAction` in C++, `registerTest` in Java) so team software soft limits, interlocks, and homing remain active. Desktop simulation (`simulateJava` / `simulateNative`) also works out of the box over HALSim WebSocket (`:3300`) or SharedMemory.
+Both **WPILib C++** and **WPILib Java** teams are supported via zero-dependency drop-in files (see [RobotIntegration/README.md](../FRCBananaSim/Resources/RobotIntegration/README.md)):
+- **C++**: Drop [BananaCalibrationAgent.h](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h), [RobotCalibration.h](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.h), and [RobotCalibration.cpp](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.cpp) into your robot project so `Robot.cpp` only calls `Init()`, `Periodic()`, and `DisabledInit()`.
+- **Java**: Drop [BananaCalibrationAgent.java](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.java) and [RobotCalibration.java](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.java) into your robot project so `Robot.java` only calls `init()`, `periodic()`, and `disabledInit()`.
+- **Season-Code Test Registration (`/BananaCal` v2.0.0)**: Teams register calibration tests inside `RobotCalibration` (`RegisterTest` in C++, `registerTest` in Java) so team software soft limits, interlocks, and homing remain active without cluttering `Robot.cpp` / `Robot.java`. Desktop simulation (`simulateJava` / `simulateNative`) also works out of the box over HALSim WebSocket (`:3300`) or SharedMemory.
 - **Fail-Closed Safety**: FMS/disabled interlocks, single-client ownership lock, heartbeat watchdog (`SafeStop()` on timeout or disconnect), and hard current, brownout, position, and velocity limits.

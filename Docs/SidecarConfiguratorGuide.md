@@ -1,6 +1,6 @@
 # FRC Banana Simulator — Sidecar Configurator & CAD Ingestion Suite
 
-> **Other copies:** [SIDECAR_CONFIGURATOR_README.md](../SIDECAR_CONFIGURATOR_README.md) and [FRCBananaSim/Source/Tools/Configurator/README.md](../FRCBananaSim/Source/Tools/Configurator/README.md) (keep all copies in sync).
+> **Other copy:** [FRCBananaSim/Source/Tools/Configurator/README.md](../FRCBananaSim/Source/Tools/Configurator/README.md) (keep both copies in sync).
 
 The **Sidecar Configurator** is a dedicated graphical application designed for FRC robot teams to ingest exported CAD robot assemblies, inspect 3D kinematics, configure actuator and motor controllers, tune electrical and mechanical physics, and validate simulator schemas in real time.
 

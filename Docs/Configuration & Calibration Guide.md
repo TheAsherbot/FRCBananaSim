@@ -1269,69 +1269,83 @@ This table lists every single property read by `RobotSpawner` and `SwerveDrivetr
 
 ### B. Registering Calibration Tests in Season Robot Code (C++ & Java `/BananaCal` v2.0.0)
 
-**Zero calibration tests are hardcoded in FRCBananaSim.** Every callable test in the Configurator comes dynamically from tests registered in your robot project via `BananaCalibrationAgent` (`FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h` or `BananaCalibrationAgent.java`). Because tests run inside your own season code callbacks (`onStart`, `onPeriodic`, `onStop`), your **software soft limits, interlocks, homing state, and coordinated multi-joint sequencing remain 100% active**.
+**Zero calibration tests are hardcoded in FRCBananaSim.** Every callable test in the Configurator comes dynamically from tests registered in your robot project via `BananaCalibrationAgent` and the dedicated `RobotCalibration` wrapper (`FRCBananaSim/Resources/RobotIntegration/`). Keeping test definitions, `SafeStop`, and `CalibrationSample` population inside `RobotCalibration` keeps `Robot.cpp` / `Robot.java` clean (only `Init` / `init`, `Periodic` / `periodic`, and `DisabledInit` / `disabledInit`) while keeping your **software soft limits, interlocks, homing state, and coordinated multi-joint sequencing 100% active**. See [Docs/RobotIntegration.md](RobotIntegration.md) for the complete drop-in guide.
 
-#### 1. C++ Season Code Registration (`BananaCalibrationAgent.h`)
+#### 1. C++ Season Code Integration (`RobotCalibration.h`/`.cpp` + `BananaCalibrationAgent.h`)
 ```cpp
-#include "BananaCalibrationAgent.h"
+// In Robot.cpp (delegating all test definitions & telemetry to RobotCalibration.cpp):
+Robot::Robot()              { m_calibration.Init(); }
+void Robot::RobotPeriodic() { m_calibration.Periodic(); }
+void Robot::DisabledInit()  { m_calibration.DisabledInit(); }
 
-BananaCalibrationAgent calAgent;
+// Inside RobotCalibration::RegisterTests():
+FRCBananaSim::RobotIntegration::CalibrationActionSpec spec;
+spec.actionId = "shooter_spinup_coast";
+spec.displayName = "Shooter Flywheel Spinup + Coast";
+spec.subsystem = "mechanisms.Shooter";
+spec.targetCategory = "flywheel";
+spec.targetMechanism = "Shooter";
+spec.testType = FRCBananaSim::RobotIntegration::LogTestType::Flywheel;
+spec.description = "Spins flywheel to target voltage then coasts to measure inertia and friction.";
+spec.purpose = "Identify momentOfInertiaKgM2, coulombFrictionTorqueNm, and viscousDampingNmsPerRad.";
+spec.requiredSetup = "Clear shooter exit lane; robot disabled -> Arm & Run.";
+spec.hazards = "High-RPM rotating wheels; stay clear of exit.";
+spec.expectedMotionSummary = "Spins shooter wheels forward then coasts to rest.";
+spec.requiresWheelsOffGround = false;
+spec.measuredData = {"battery_voltage_v", "motor_voltage_v", "shooter_vel_rad_s", "stator_current_a"};
+spec.maxDurationS = 5.0;
+spec.defaultLimits.maxAbsCurrentA = 60.0;
 
-// Call in RobotInit():
-{
-    BananaCalibrationAgent::ActionSpec spec;
-    spec.actionId = "shooter_spinup_coast";
-    spec.displayName = "Shooter Flywheel Spinup + Coast";
-    spec.targetCategory = "Flywheel";
-    spec.targetMechanism = "mechanisms.Shooter";
-    spec.description = "Spins flywheel to target voltage then coasts to measure inertia and friction.";
-    spec.purpose = "Identify momentOfInertiaKgM2, coulombFrictionTorqueNm, and viscousDampingNmsPerRad.";
-    spec.requiredSetup = "Clear shooter exit lane; robot disabled -> Arm & Run.";
-    spec.hazards = "High-RPM rotating wheels; stay clear of exit.";
-    spec.expectedMotionSummary = "Spins shooter wheels forward then coasts to rest.";
-    spec.requiresWheelsOffGround = false;
-    spec.measuredData = "Bus V, shooter velocity, stator current.";
-    spec.maxDurationS = 5.0;
-    spec.maxCurrentA = 60.0;
-    calAgent.RegisterAction(spec,
-        [this](const nlohmann::json& args) { m_shooter.SetOpenLoop(args.value("voltage", 8.0)); },
-        [this](double t, CalibrationSample& out) {
-            m_shooter.CheckSoftLimitsAndInterlocks(); // Season safety preserved!
-            if (t > 2.5) m_shooter.Coast();
-            out.batteryVoltageV = RobotController::GetBatteryVoltage();
-            out.mechPosSI = m_shooter.GetAngleRad();
-            out.mechVelSI = m_shooter.GetVelocityRadPerSec();
-            out.mechCurrentA = m_shooter.GetStatorCurrentA();
-        },
-        [this]() { m_shooter.Stop(); });
-}
+m_calAgent.RegisterTest(
+    spec,
+    [this](const auto& args, const auto&) { m_shooter.SetOpenLoop(args.GetDouble("voltage", 8.0)); },
+    [this](double t, const auto& args, const auto&) {
+        m_shooter.CheckSoftLimitsAndInterlocks(); // Season safety preserved!
+        m_shooter.SetOpenLoop(t < 2.5 ? args.GetDouble("voltage", 8.0) : 0.0);
+    },
+    [this]() { m_shooter.Stop(); });
 ```
 
-#### 2. Java Season Code Registration (`BananaCalibrationAgent.java`)
+#### 2. Java Season Code Integration (`RobotCalibration.java` + `BananaCalibrationAgent.java`)
 ```java
-BananaCalibrationAgent.ActionSpec spec = new BananaCalibrationAgent.ActionSpec();
+// In Robot.java (delegating all test definitions & telemetry to RobotCalibration.java):
+@Override public void robotInit()     { calibration.init(); }
+@Override public void robotPeriodic() { calibration.periodic(); }
+@Override public void disabledInit()  { calibration.disabledInit(); }
+
+// Inside RobotCalibration.registerTests():
+BananaCalibrationAgent.TestDescriptor spec = new BananaCalibrationAgent.TestDescriptor();
 spec.actionId = "arm_quasi_sine";
 spec.displayName = "Arm Shoulder Quasi-Static + Sine";
-spec.targetCategory = "Arm";
-spec.targetMechanism = "mechanisms.Arm";
+spec.subsystem = "mechanisms.Arm";
+spec.targetCategory = "arm";
+spec.targetMechanism = "Arm";
+spec.testType = "arm";
 spec.description = "Moves arm slowly within safe angles then excites inertial motion.";
 spec.purpose = "Fit effectiveInertiaKgM2, gravityTorquePeakNm, comAngleOffsetRad, coulomb, viscous.";
 spec.requiredSetup = "Verify clear sweep arc above bumper.";
 spec.hazards = "Pinch hazard near frame perimeter.";
 spec.requiresWheelsOffGround = false;
-spec.measuredData = "Arm angle (rad), angular velocity (rad/s), stator current (A), voltage.";
+java.util.Collections.addAll(spec.measuredData, "Arm angle (rad)", "angular velocity (rad/s)", "stator current (A)", "voltage");
 spec.maxDurationS = 6.0;
-spec.maxCurrentA = 50.0;
-agent.registerTest(spec,
-    args -> arm.runOpenLoop(args.getOrDefault("voltage", 4.0)),
-    (t, sample) -> {
+spec.defaultLimits.maxAbsCurrentA = 50.0;
+
+calAgent.registerTest(spec, new BananaCalibrationAgent.TestLifecycle() {
+    @Override
+    public void onStart(java.util.Map<String, Object> args, BananaCalibrationAgent.CalibrationSample currentSensors) {
+        arm.runOpenLoop(((Number) args.getOrDefault("voltage", 4.0)).doubleValue());
+    }
+
+    @Override
+    public void onPeriodic(double elapsedS, java.util.Map<String, Object> args, BananaCalibrationAgent.CalibrationSample currentSensors) {
         arm.enforceSoftLimits();
-        sample.batteryVoltageV = RobotController.getBatteryVoltage();
-        sample.mechPosSI = arm.getAngleRad();
-        sample.mechVelSI = arm.getVelocityRadps();
-        sample.mechCurrentA = arm.getCurrentAmps();
-    },
-    () -> arm.stop());
+    }
+
+    @Override
+    public void onStop() {
+        arm.stop();
+    }
+});
 ```
 
 #### 3. Built-In Safety Interlocks & Fault Trips

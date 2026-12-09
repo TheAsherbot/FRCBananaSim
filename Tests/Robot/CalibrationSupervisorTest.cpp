@@ -9,6 +9,7 @@
 #include "Calibration/NT4CalibrationBridge.h"
 #include "Calibration/RobotCalibrationSupervisor.h"
 #include "Calibration/Sha256.h"
+#include "../../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h"
 
 #include <atomic>
 #include <chrono>
@@ -456,6 +457,118 @@ namespace FRCBananaSim::Tests
             serverThread.join();
             client.Disconnect();
             host.Stop();
+        }
+
+        // 7. Standalone zero-dependency BananaCalibrationAgent.h NT4 loopback interoperability
+        {
+            namespace AgentNS = ::FRCBananaSim::RobotIntegration;
+            AgentNS::BananaCalibrationAgent agent("StandaloneBot", true);
+            int safeStopCalls = 0;
+            int periodicCalls = 0;
+            agent.SetSafeStopCallback([&]() { ++safeStopCalls; });
+
+            AgentNS::CalibrationActionSpec spec;
+            spec.actionId = "standalone_intake_step";
+            spec.displayName = "Standalone Intake Step";
+            spec.subsystem = "mechanisms.FrontIntake";
+            spec.targetCategory = "intake";
+            spec.targetMechanism = "FrontIntake";
+            spec.testType = AgentNS::LogTestType::Intake;
+            spec.minDurationS = 0.5;
+            spec.maxDurationS = 10.0;
+            spec.defaultHeartbeatTimeoutS = 0.6;
+            spec.description = "Self-contained C++ agent loopback test";
+            spec.purpose = "Verify standalone BananaCalibrationAgent.h over NT4 v2";
+            spec.measuredData = {"vbat", "mechPos", "mechVel", "mechCur"};
+            spec.args = {
+                AgentNS::CalibrationActionArgSpec::DoubleArg("durationS", 1.0, 0.2, 5.0, "s", "Test duration"),
+                AgentNS::CalibrationActionArgSpec::DoubleArg("voltage", 6.0, 1.0, 12.0, "V", "Step voltage"),
+                AgentNS::CalibrationActionArgSpec::DoubleArg("heartbeatTimeoutS", 0.6, 0.1, 2.0, "s", "Watchdog")
+            };
+
+            agent.RegisterTest(
+                spec,
+                [](const AgentNS::ParsedActionArgs&, const AgentNS::CalibrationHardwareState&) {},
+                [&](double, const AgentNS::ParsedActionArgs&, const AgentNS::CalibrationHardwareState&) {
+                    ++periodicCalls;
+                },
+                []() {});
+
+            constexpr unsigned int kStandalonePort = 5817;
+            agent.StartStandaloneServer("127.0.0.1", kStandalonePort);
+
+            CalibrationNT4Client client("StandaloneTester");
+            client.ConnectToHost("127.0.0.1", kStandalonePort);
+
+            std::atomic<bool> keepRunning{true};
+            double simTimeS = 0.0;
+            std::thread serverThread([&]() {
+                while (keepRunning.load())
+                {
+                    agent.Periodic(simTimeS, true, false, [&](AgentNS::CalibrationLogSample& s) {
+                        s.batteryVoltageV = 12.4;
+                        s.mechCmd.SetVoltage(6.0);
+                        s.mechPosSI = 0.5 * simTimeS;
+                        s.mechVelSI = 3.0;
+                        s.mechCurrentA = 4.2;
+                    });
+                    simTimeS += 0.01;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            });
+
+            const auto connDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (!client.IsConnected() && std::chrono::steady_clock::now() < connDeadline)
+            {
+                client.Poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            TEST_EXPECT_TRUE(ctx, client.IsConnected());
+
+            if (client.IsConnected())
+            {
+                std::vector<CalibrationActionSpec> actions;
+                std::string err;
+                TEST_EXPECT_TRUE(ctx, client.RequestActionsBlocking(2000, actions, &err));
+                TEST_EXPECT_EQ(ctx, actions.size(), static_cast<size_t>(1));
+                TEST_EXPECT_EQ(ctx, actions[0].actionId, "standalone_intake_step");
+
+                PreflightReport pf;
+                const std::string args = R"({"durationS": 0.6, "voltage": 6.0, "heartbeatTimeoutS": 0.6})";
+                TEST_EXPECT_TRUE(ctx, client.RunPreflightBlocking("standalone_intake_step", args, 2000, pf, &err));
+                TEST_EXPECT_TRUE(ctx, pf.passed);
+
+                TEST_EXPECT_TRUE(ctx, client.StartActionBlocking("standalone_intake_step", args, 2000, &err));
+
+                const auto runDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                while (std::chrono::steady_clock::now() < runDeadline)
+                {
+                    client.SendHeartbeat();
+                    client.Poll();
+                    if (client.HasStatus() && client.GetLatestStatus().state == SupervisorState::Completed)
+                    {
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+
+                TEST_EXPECT_TRUE(ctx, client.HasStatus());
+                TEST_EXPECT_TRUE(ctx, client.GetLatestStatus().state == SupervisorState::Completed);
+                TEST_EXPECT_TRUE(ctx, client.GetLatestStatus().bundleAvailable);
+                TEST_EXPECT_TRUE(ctx, periodicCalls >= 5);
+                TEST_EXPECT_TRUE(ctx, safeStopCalls >= 1);
+
+                CalibrationLogBundle downloaded;
+                TEST_EXPECT_TRUE(ctx, client.DownloadBundleWithRetriesBlocking(3000, 4, downloaded, &err));
+                TEST_EXPECT_TRUE(ctx, downloaded.robotName == "StandaloneBot");
+                TEST_EXPECT_TRUE(ctx, downloaded.samples.size() >= 10);
+                TEST_EXPECT_TRUE(ctx, agent.IsBundleAcked());
+            }
+
+            keepRunning.store(false);
+            serverThread.join();
+            client.Disconnect();
+            agent.Stop();
         }
     }
 }

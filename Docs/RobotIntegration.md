@@ -2,9 +2,11 @@
 
 > **Other copy:** [FRCBananaSim/Resources/RobotIntegration/README.md](../FRCBananaSim/Resources/RobotIntegration/README.md) (keep both copies in sync).
 
-Drop [BananaCalibrationAgent.h](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h) (WPILib C++) or [BananaCalibrationAgent.java](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.java) (WPILib Java) into your robot project to expose your team's registered calibration tests over NT4 (`/BananaCal` v2.0.0) to `CalibrationConfigurator`.
+Drop [BananaCalibrationAgent.h](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h) + [RobotCalibration.h](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.h) / [RobotCalibration.cpp](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.cpp) (WPILib C++) or [BananaCalibrationAgent.java](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.java) + [RobotCalibration.java](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.java) (WPILib Java) into your robot project to expose your team's registered calibration tests over NT4 (`/BananaCal` v2.0.0) to `CalibrationConfigurator`. Both agents are **100% self-contained single files** with zero FRCBananaSim or third-party dependencies (only standard WPILib NetworkTables).
 
-**Important:** Neither agent contains hardcoded tests. You register tests that call your own subsystem/module methods, so your robot's existing clamps, interlocks, sequencing, and coordination are always preserved on both the **real RoboRIO** and **desktop WPILib simulation**.
+**Keep `Robot.cpp` / `Robot.java` clean:** All NT4 setup, `SafeStop` wiring, test registration (`RegisterTest` / `registerTest`), and `CalibrationSample` population live inside `RobotCalibration`, so `Robot` only needs 3 one-line lifecycle calls (`Init` / `init`, `Periodic` / `periodic`, `DisabledInit` / `disabledInit`).
+
+**Important:** Neither agent contains hardcoded tests. You register tests inside `RobotCalibration` that call your own subsystem/module methods, so your robot's existing clamps, interlocks, sequencing, and coordination are always preserved on both the **real RoboRIO** and **desktop WPILib simulation**.
 
 ## Safety Guarantees
 - **FMS / Mode Interlock**: Refuses preflight and forces immediate `SafeStop` if `fmsAttached == true` or Driver Station leaves Enabled Test mode.
@@ -13,53 +15,127 @@ Drop [BananaCalibrationAgent.h](../FRCBananaSim/Resources/RobotIntegration/Banan
 - **Rich Test Metadata**: Every registered test reports `description`, `purpose`, `requiredSetup`, `hazards`, `expectedMotionSummary`, `measuredData`, `targetCategory`, and `targetMechanism` to the Configurator UI.
 - **Reliable Chunked Download + `BUNDLE_ACK`**: Recorded telemetry bundles are serialized deterministically, split into indexed NT4 raw chunk frames, verified by full SHA-256 + sample count in `CalibrationConfigurator`, and only marked complete on `BUNDLE_ACK`.
 
-## Quick Usage in C++ (`Robot.cpp`)
+## Quick Usage in C++ (`Robot.h` / `Robot.cpp` + `RobotCalibration`)
+
+Copy [BananaCalibrationAgent.h](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h), [RobotCalibration.h](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.h), and [RobotCalibration.cpp](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.cpp) into your robot project, wire your subsystems inside `RobotCalibration`, and keep `Robot` down to 3 calls:
+
 ```cpp
-#include "BananaCalibrationAgent.h"
+// Robot.h
+#include "RobotCalibration.h"
 
-FRCBananaSim::RobotIntegration::BananaCalibrationAgent m_calAgent{"My2026Robot", frc::RobotBase::IsSimulation()};
+RobotCalibration m_calibration{m_intake, m_shooter};
+```
 
-void Robot::RobotInit() {
-    m_calAgent.StartWithDefaultNT4Server(nt::NetworkTableInstance::GetDefault());
-    m_calAgent.SetSafeStopCallback([this]() { m_intake.Stop(); m_shooter.Stop(); });
-
-    CalibrationActionSpec intakeSpec;
-    intakeSpec.actionId = "front_intake_step";
-    intakeSpec.displayName = "Front Intake Roller Step";
-    intakeSpec.subsystem = "mechanisms.FrontIntake";
-    intakeSpec.targetCategory = "intake";
-    intakeSpec.targetMechanism = "FrontIntake";
-    intakeSpec.testType = Calibration::LogTestType::Intake;
-    intakeSpec.description = "Runs FrontIntake through IntakeSubsystem::SetRollerPercent() then coasts.";
-    intakeSpec.purpose = "Isolate roller inertia, friction, and viscous damping.";
-    intakeSpec.requiredSetup = "Intake deployed; no game piece in path.";
-    intakeSpec.hazards = "Spinning silicone rollers; keep hands clear.";
-    intakeSpec.expectedMotionSummary = "Front rollers spin up for 1.5s then coast down.";
-    intakeSpec.measuredData = {"commanded_duty", "motor_voltage_v", "stator_current_a", "roller_vel_rad_s"};
-
-    m_calAgent.RegisterTest(
-        intakeSpec,
-        [this](const auto&, const auto&) { m_intake.Deploy(); },
-        [this](double t, const auto&, const auto&) { m_intake.SetRollerPercent(t < 1.5 ? 0.65 : 0.0); },
-        [this]() { m_intake.Stop(); });
+```cpp
+// Robot.cpp
+Robot::Robot() {
+    m_calibration.Init();
 }
 
 void Robot::RobotPeriodic() {
-    const double nowS = frc::Timer::GetFPGATimestamp().value();
-    m_calAgent.Periodic(
-        nowS,
-        IsEnabled() && IsTest(),
-        frc::DriverStation::IsFMSAttached(),
-        [this](auto& s) { m_intake.PopulateCalibrationSample(s); });
+    m_calibration.Periodic();
 }
 
-void Robot::DisabledInit() { m_calAgent.ForceDisarm("Robot disabled"); }
+void Robot::DisabledInit() {
+    m_calibration.DisabledInit();
+}
 ```
 
-## Quick Usage in Java (`Robot.java`)
-Copy `BananaCalibrationAgent.java` into `src/main/java/frc/robot/calibration/BananaCalibrationAgent.java` and register your subsystem tests in `robotInit()`:
+Inside [`RobotCalibration.cpp`](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.cpp), `Init()` starts NT4, binds `SafeStopAll()`, and calls `RegisterTests()` using `m_calAgent.RegisterTest(spec, onStart, onPeriodic, onStop)`:
+- **`onStart(const ParsedActionArgs& args, const CalibrationHardwareState& hw)`**: Runs once when the test starts. `args` holds the run arguments sent from the Calibration Configurator; `hw` holds the current hardware/sensor snapshot.
+- **`onPeriodic(double elapsedS, const ParsedActionArgs& args, const CalibrationHardwareState& hw)`**: Runs every robot loop while the test is active (`Enabled + Test`, `!FMS`, valid heartbeat). `elapsedS` (`t`) is seconds since test start.
+- **`onStop()`**: Runs once when the test finishes, is aborted, or the robot disables. Safely stop all mechanisms here.
+
+## Quick Usage in Java (`Robot.java` + `RobotCalibration.java`)
+
+Copy [BananaCalibrationAgent.java](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.java) and [RobotCalibration.java](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.java) into `src/main/java/frc/robot/calibration/`, wire your subsystems inside `RobotCalibration.java`, and keep `Robot.java` minimal:
+
 ```java
-private final BananaCalibrationAgent calAgent =
-    new BananaCalibrationAgent("My2026Robot", RobotBase.isSimulation());
+import edu.wpi.first.wpilibj.TimedRobot;
+import frc.robot.calibration.RobotCalibration;
+
+public class Robot extends TimedRobot {
+    private final RobotCalibration calibration = new RobotCalibration(/* intake, shooter */);
+
+    @Override
+    public void robotInit() {
+        calibration.init();
+    }
+
+    @Override
+    public void robotPeriodic() {
+        calibration.periodic();
+    }
+
+    @Override
+    public void disabledInit() {
+        calibration.disabledInit();
+    }
+}
 ```
-Call `calAgent.startWithDefaultNT4Server(NetworkTableInstance.getDefault())`, register tests via `calAgent.registerTest(descriptor, lifecycle)`, call `calAgent.periodic(Timer.getFPGATimestamp(), isEnabled() && isTest(), DriverStation.isFMSAttached(), this::readSensors)` in `robotPeriodic()`, and `calAgent.forceDisarm("Robot disabled")` in `disabledInit()`.
+
+Inside [`RobotCalibration.java`](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.java), `init()` starts NT4, binds `safeStopAll()`, and calls `registerTests()` using `calAgent.registerTest(spec, new BananaCalibrationAgent.TestLifecycle() { ... })`:
+- **`onStart(Map<String, Object> args, CalibrationSample currentSensors)`**: Optional hook run once when the test starts.
+- **`onPeriodic(double elapsedS, Map<String, Object> args, CalibrationSample currentSensors)`**: Runs every robot loop while `Enabled + Test`, `!FMS`, and heartbeat are valid.
+- **`onStop()`**: Runs once when the test finishes, is aborted, or the robot disables.
+
+---
+
+## Robot Lifecycle & Test Mode Setup
+
+- **`RobotInit()` / `robotInit()`:** Runs once at boot. It publishes the `/BananaCal` NT4 topics and registers your tests so `CalibrationConfigurator` can discover your robot and list its tests immediately—even while the robot is still **Disabled**.
+- **`RobotPeriodic()` / `robotPeriodic()`:** Runs every control loop in **all** modes (Disabled, Test, Teleop, Auto). `CalibrationConfigurator` needs to communicate with your robot while **Disabled** (to run preflight checks and download recorded data bundles after a test finishes) as well as while **Enabled + Test** (to run the test and stream live telemetry).
+- **`DisabledInit()` / `disabledInit()`:** Runs the instant the robot disables. Calling `DisabledInit()` / `disabledInit()` immediately disarms any active calibration run and triggers `SafeStopAll()` so no mechanism can stay armed or keep moving.
+- **`TestInit()` / `TestPeriodic()` (`testInit()` / `testPeriodic()`):** Keep these **empty** (or ensure they do not command the mechanisms being calibrated). Because `RobotPeriodic()` already runs during Test mode, any motor commands in `TestPeriodic()` would fight `RobotCalibration`. Also note that calibration never enables the robot automatically—you must manually select **Test** and click **Enable** on the Driver Station.
+
+---
+
+## Step-by-Step: What Each Part of `RobotCalibration` Does
+
+If you are not sure where to start, edit `RobotCalibration.h`/`.cpp` (C++) or `RobotCalibration.java` (Java) in this order:
+
+### 1. Wire Your Subsystems (Constructor & Members)
+- **Where:** `RobotCalibration(...)` constructor and private member fields.
+- **What it does:** Gives `RobotCalibration` access to the real subsystems you want to calibrate (e.g., `IntakeSubsystem`, `ShooterSubsystem`, `SwerveSubsystem`) without putting calibration code inside `Robot.cpp` / `Robot.java`.
+- **What to edit:** Replace the commented `IntakeSubsystem` / `ShooterSubsystem` placeholders with your team's real subsystem types and pass them in from `Robot` (you can change the constructor to use pointers, references, or whatever fits your project).
+
+### 2. `Init()` / `init()` — Start NT4 & Register Everything
+- **Where:** Called once from `Robot::RobotInit()` / `Robot.robotInit()`.
+- **What it does:**
+  1. `StartWithDefaultNT4Server(ntInst)` / `startWithDefaultNT4Server(ntInst)`: Publishes the `/BananaCal` v2.0.0 NT4 topics on your robot's default NetworkTables server so `CalibrationConfigurator` can discover your robot.
+  2. `SetSafeStopCallback(...)` / `setSafeStopCallback(...)`: Registers `SafeStopAll()` / `safeStopAll()` as the emergency-stop handler.
+  3. `RegisterTests()` / `registerTests()`: Registers all of your team's calibration tests.
+
+### 3. `SafeStopAll()` / `safeStopAll()` — Fail-Closed Motor Stop
+- **Where:** Private helper in `RobotCalibration`.
+- **What it does:** Immediately commands **zero output / stop** on every calibrated mechanism. `BananaCalibrationAgent` calls this automatically whenever:
+  - A test finishes normally
+  - You click **ABORT** in `CalibrationConfigurator`
+  - The robot leaves `Enabled + Test` mode or `FMS` attaches
+  - The heartbeat watchdog times out or the Configurator disconnects
+- **What to edit:** Call `.Stop()` / `.stop()` on every subsystem you calibrate.
+
+### 4. `PopulateSample(...)` / `populateSample(...)` — Feed Live Sensors & Commands
+- **Where:** Private helper called every loop by `Periodic()` / `periodic()`.
+- **What it does:** Fills a `CalibrationLogSample` (C++) or `CalibrationSample` (Java) with your robot's current state (battery voltage, applied motor commands, positions, velocities, and stator currents in SI units: radians, rad/s, meters, m/s, volts, amps).
+- **What to edit:** Read your real sensors and applied motor voltages/currents here (e.g., `outSample.batteryVoltageV`, `outSample.mechCmd.SetVoltage(...)`, `outSample.mechPosSI`, `outSample.mechVelSI`, `outSample.mechCurrentA`, or `steerPosRad[0..3]` / `drivePosRad[0..3]` for swerve).
+
+### 5. `RegisterTests()` / `registerTests()` — Define Each Calibration Test
+- **Where:** Private helper called by `Init()` / `init()`.
+- **What it does:** Describes each test for `CalibrationConfigurator` and binds the 3 lifecycle callbacks (`onStart`, `onPeriodic`, `onStop`) that drive your real subsystem methods:
+  - **Metadata (`CalibrationActionSpec` / `TestDescriptor`):**
+    - `actionId`: Unique ID for the test (e.g. `"front_intake_step"`).
+    - `displayName`, `description`, `purpose`, `requiredSetup`, `hazards`, `expectedMotionSummary`: Shown in the Configurator UI before you arm/run.
+    - `subsystem`, `targetCategory`, `targetMechanism`, `testType`: Tells `CalibrationConfigurator` which mechanism in your robot's `sidecar.json` this test calibrates.
+    - `defaultLimits`: Safety bounds (`maxAbsCurrentA`, `minBatteryVoltageV`, `minPositionSI`, `maxPositionSI`, `maxAbsVelocitySI`). If any limit is breached mid-test, `BananaCalibrationAgent` aborts and calls `SafeStopAll()`.
+    - `args`: Optional tunable parameters (like `voltage` or `durationS`) that you can adjust in the Configurator UI before running.
+  - **Lifecycle callbacks:**
+    - `onStart`: Runs once when the test begins (e.g., deploy intake, zero state).
+    - `onPeriodic`: Runs every loop while `Enabled + Test`, `!FMS`, and heartbeat are valid (command your subsystem here, keeping your normal soft limits and interlocks active).
+    - `onStop`: Runs once when the test ends or aborts (stop the subsystem).
+
+### 6. `Periodic()` / `periodic()` & `DisabledInit()` / `disabledInit()` — Runtime Loop & Disarm
+- **Where:** Called from `Robot::RobotPeriodic()` / `Robot.robotPeriodic()` and `Robot::DisabledInit()` / `Robot.disabledInit()`.
+- **What it does:**
+  - `Periodic()` / `periodic()` reads `Timer::GetFPGATimestamp()`, checks `DriverStation::IsEnabled() && DriverStation::IsTest()` and `!DriverStation::IsFMSAttached()`, polls NT4 commands/heartbeats, records samples, and streams live telemetry back to `CalibrationConfigurator`.
+  - `DisabledInit()` / `disabledInit()` calls `ForceDisarm("Robot disabled")` / `forceDisarm("Robot disabled")` so any active test is immediately disarmed the moment the robot disables.
