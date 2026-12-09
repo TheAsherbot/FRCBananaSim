@@ -1353,6 +1353,13 @@ calAgent.registerTest(spec, new BananaCalibrationAgent.TestLifecycle() {
 - **Overcurrent / Thermal Trip**: Any sample exceeding `maxCurrentA` on drive, steer, `mechCurrentA`, or `mechCurrentBA` immediately aborts the action and disables actuators.
 - **Instant Operator ABORT**: Pressing **ABORT** (red button) or disabling the DriverStation stops the action immediately.
 
+#### 4. How a Test Ends: `durationS`, `isDone`, and `maxDurationS`
+- **`durationS`** is a reserved argument name, not a spec field. Declare it in `spec.args` to make the planned run length adjustable in the Configurator; without it, the planned length falls back to `spec.minDurationS` (default `0.5` s).
+- **`isDone(elapsedS, args, sensors)`** is your optional finish condition: return `true` once the mechanism has done the thing (reached the target, settled at speed, finished coasting) and the test completes normally. In C++ it is the 6th `RegisterTest` argument, after a `nullptr` preview argument: `RegisterTest(spec, onStart, onPeriodic, onStop, nullptr, isDone)`. In Java, override `isDone(...)` inside the `TestLifecycle`. Keep it a pure check; `onStop()` + `SafeStopAll()` handle stopping. Note the language difference: in Java, `isDone` and the planned duration race and whichever happens first completes the test; in C++, providing `isDone` replaces the planned-duration finish, so only `isDone` (or the cap below) ends the test.
+- **`spec.maxDurationS`** (default `20.0` s) is the hard safety cap, not the planned length. Reaching it faults the test (`"Calibration action exceeded maxDurationS."`) and safe-stops, so set it comfortably above the longest legitimate run — never equal to the planned duration. The `spec.maxDurationS = 5.0;` / `6.0;` lines in the examples above are caps of that kind.
+
+See the Complete Key at the end of [Docs/RobotIntegration.md](RobotIntegration.md#complete-key-everything-you-can-set-or-call) for every spec field, argument, limit, callback, and sample channel.
+
 ---
 
 ### C. Run Archive, Reliability Thresholds & Auto-Fit Workflow
