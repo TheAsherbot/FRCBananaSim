@@ -69,6 +69,12 @@ namespace FRCBananaSim::Tests
                     arm->currentAngleRad = -0.58;
                     arm->currentVelocityRadPerSec = 0.0;
                     arm->gravityTorquePeakNmOverride = 0.0;
+                    // ODE arm plant enforces ArmComponent limits (the old
+                    // Jolt hinge limits on the joint no longer drive it);
+                    // widen them or the plant clamps the deployed angle
+                    // back to the authored limit range.
+                    arm->minAngleRad = -3.14159265;
+                    arm->maxAngleRad = 3.14159265;
                     arm->coulombFrictionNm = 1000.0;
                     arm->commandedVoltage = 0.0;
                     if (arm->jointEntity != Core::ECS::Core::invalidEntity)

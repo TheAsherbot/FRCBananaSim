@@ -516,7 +516,17 @@ namespace
                 const auto& cfg = model->GetConfig();
                 const float wheelR = static_cast<float>(cfg.tire.wheelRadius);
                 const float wheelW = static_cast<float>(cfg.tire.wheelWidth);
-                const float hubLocalY = static_cast<float>(-cfg.chassis.centerOfMassHeight + cfg.tire.wheelRadius);
+                // chassisT is the base_link origin (at ground level; module
+                // pos_m Y = 0), not the plant CG. The plant hub offset
+                // (-centerOfMassHeight + wheelRadius) is relative to the
+                // CG, which sits centerOfMassOffset.z above the origin, so
+                // relative to the origin the hub is at wheelRadius. Using
+                // the CG-relative offset here drew the wheels one CG
+                // height below the carpet once CompositeMassSystem set
+                // centerOfMassHeight to the composite CG height.
+                const float hubLocalY = static_cast<float>(
+                    cfg.chassis.centerOfMassOffset.z -
+                    cfg.chassis.centerOfMassHeight + cfg.tire.wheelRadius);
 
                 for (uint32_t i = 0; i < SWERVE_MODULE_COUNT; ++i)
                 {
@@ -1086,23 +1096,29 @@ int main(int argc, char* argv[])
     {
         if (renderer.ShouldClose()) return;
 
-        // A. Immediate-mode Debug Wireframes
+        // A. Sync mechanism/swerve visual transforms before propagation
+        // and mesh rendering; running these after RenderUpdateSystems
+        // rendered every flywheel/wheel visual one frame stale.
+        if (robot.flywheelSystem) robot.flywheelSystem->RenderUpdate();
+        if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
+
+        // B. Propagate world transforms and render solid 3D meshes.
+        scene.RenderUpdateSystems();
+
+        // C. Immediate-mode debug wireframes (queued lines, flushed
+        // below; after propagation so beam-break world transforms and
+        // link poses are this frame's, not last frame's).
         RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
             showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
             projectileTrajectoryHistory);
 
-        // B. Render Solid 3D Meshes
-        scene.RenderUpdateSystems();
-        if (robot.flywheelSystem) robot.flywheelSystem->RenderUpdate();
-        if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
-
-        // C. Flush Line Buffer to GPU
+        // D. Flush Line Buffer to GPU
         renderer.FlushDebugDraw();
 
-        // D. Telemetry Overlay
+        // E. Telemetry Overlay
         telemetryOverlay.Render();
 
-        // E. Read-Only Telemetry & Sim Tools HUD
+        // F. Read-Only Telemetry & Sim Tools HUD
         ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(560.0f, 800.0f), ImGuiCond_FirstUseEver);
 

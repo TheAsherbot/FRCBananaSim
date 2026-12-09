@@ -185,14 +185,39 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
     void MechanismSystem::UpdateFourBar(FourBarComponent& fourBar)
     {
-        // Parallelogram four-bar: follower joint state equals crank state.
-        if (fourBar.crankJoint != invalidEntity && fourBar.followerJoint != invalidEntity)
+        // Parallelogram four-bar: follower tracks the crank, and the
+        // coupler (child of the crank) counter-rotates by the same amount
+        // so its absolute orientation stays at the rest pose. Driving only
+        // the follower leaves the coupler rotating with the crank, which
+        // opens the loop by ~2 * couplerAnchor * sin(crank/2).
+        if (fourBar.crankJoint != invalidEntity)
         {
             auto* crankJc = scene.GetComponent<JointComponent>(fourBar.crankJoint);
-            auto* followerJc = scene.GetComponent<JointComponent>(fourBar.followerJoint);
-            if (crankJc && followerJc)
+            if (crankJc)
             {
-                followerJc->SetState(crankJc->currentAngle, crankJc->currentVelocity);
+                const double crankDelta = crankJc->restCaptured
+                    ? static_cast<double>(crankJc->currentAngle - crankJc->restPosition)
+                    : static_cast<double>(crankJc->currentAngle);
+                if (fourBar.followerJoint != invalidEntity)
+                {
+                    if (auto* followerJc = scene.GetComponent<JointComponent>(fourBar.followerJoint))
+                    {
+                        const double followerRest = followerJc->restCaptured
+                            ? followerJc->restPosition : 0.0;
+                        followerJc->SetState(followerRest + crankDelta,
+                            crankJc->currentVelocity);
+                    }
+                }
+                if (fourBar.couplerJoint != invalidEntity)
+                {
+                    if (auto* couplerJc = scene.GetComponent<JointComponent>(fourBar.couplerJoint))
+                    {
+                        const double couplerRest = couplerJc->restCaptured
+                            ? couplerJc->restPosition : 0.0;
+                        couplerJc->SetState(couplerRest - crankDelta,
+                            -crankJc->currentVelocity);
+                    }
+                }
             }
         }
 

@@ -316,15 +316,20 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
             const auto& modState = chassis->drivetrainModel->GetModule(i).GetState();
 
-            // Module local offsets in Jolt frame (+X Left, +Y Up, +Z Forward)
-            float halfChassisH = 0.075f;
+            // Module local offsets in Jolt frame (+X Left, +Y Up, +Z Forward).
+            // chassisPos is the base_link origin at ground level (module
+            // pos_m Y = 0; FixedUpdate adds the composite CG offset to it
+            // to get the plant CG), so the hub sits one wheel radius
+            // above the origin, not a chassis half-height below it.
             float halfSteerH = 0.030f;
             float steerH = 0.060f;
             float airGap = 0.010f;
             float wheelR = static_cast<float>(mod->wheelRadius);
 
-            glm::vec3 localSteerOffset(mod->moduleLocation.x, -halfChassisH - halfSteerH, mod->moduleLocation.y);
-            glm::vec3 localWheelOffset(mod->moduleLocation.x, -halfChassisH - steerH - airGap - wheelR, mod->moduleLocation.y);
+            const float hubLocalY = wheelR;
+            const float steerLocalY = hubLocalY + wheelR + steerH + airGap - halfSteerH;
+            glm::vec3 localSteerOffset(mod->moduleLocation.x, steerLocalY, mod->moduleLocation.y);
+            glm::vec3 localWheelOffset(mod->moduleLocation.x, hubLocalY, mod->moduleLocation.y);
 
             glm::vec3 worldSteerPos = chassisPos + chassisRot * localSteerOffset;
             // NWU steer CCW+ is rotation about engine -Y.

@@ -907,7 +907,9 @@ namespace FRCBananaSim::Tests
             revDutyStale.name = "pivot_encoder";
             revDutyStale.type = "rev_through_bore";
             revDutyStale.bus = "rio";
-            revDutyStale.dioChannel = 0;
+            // DIO 0 is already claimed by intake_sensor (beam break);
+            // SaveSidecar refuses linter errors, so use a free channel.
+            revDutyStale.dioChannel = 8;
             revDutyStale.secondaryDioChannel = 3;
             revDutyStale.i2cAddress = 1;
             revDutyStale.customStringParams["encoderMode"] = "duty_cycle";
@@ -1036,7 +1038,7 @@ namespace FRCBananaSim::Tests
             if (sPivot)
             {
                 TEST_EXPECT_EQ(ctx, sPivot->bus, std::string("rio"));
-                TEST_EXPECT_EQ(ctx, sPivot->dioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sPivot->dioChannel, 8);
                 TEST_EXPECT_EQ(ctx, sPivot->secondaryDioChannel, 0);
                 TEST_EXPECT_EQ(ctx, sPivot->i2cAddress, 0);
                 TEST_EXPECT_EQ(ctx, sPivot->attachToControllerCanId, 0);

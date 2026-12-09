@@ -98,8 +98,22 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
             if (elevator.riggingMode != ElevatorRiggingMode::Cascade)
             {
-                x0 = elevator.totalCarriageHeightM;
-                v0 = elevator.totalCarriageVelocityMps;
+                // Plant coordinate is total carriage height. Prefer an
+                // explicitly seeded total; otherwise derive it from the
+                // per-stage positions (single stage: stage 0; continuous:
+                // sum of stage displacements) so a carriage spawned at
+                // height does not snap to the lower stop on first step.
+                double stageSum = 0.0;
+                double stageVel = 0.0;
+                for (const auto& stage : elevator.stages)
+                {
+                    stageSum += stage.currentPositionM;
+                    stageVel += stage.currentVelocityMps;
+                }
+                x0 = elevator.totalCarriageHeightM != 0.0
+                    ? elevator.totalCarriageHeightM : stageSum;
+                v0 = elevator.totalCarriageVelocityMps != 0.0
+                    ? elevator.totalCarriageVelocityMps : stageVel;
             }
             elevator.plantState.positionM = x0;
             elevator.plantState.velocityMps = v0;

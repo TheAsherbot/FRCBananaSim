@@ -117,9 +117,15 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, bat != nullptr);
             if (bat)
             {
-                TEST_EXPECT_NEAR(ctx, bat->terminalVoltage, 12.60, tolerance);
-                TEST_EXPECT_NEAR(ctx, bat->totalCurrent, 1.50, tolerance);
-                TEST_EXPECT_FALSE(ctx, bat->isBrownoutCritical);
+                // Battery unification (e60b0a0): component holds the
+                // single shared BatteryBus; live state lives on the bus.
+                TEST_EXPECT_TRUE(ctx, bat->bus != nullptr);
+                if (bat->bus)
+                {
+                    TEST_EXPECT_NEAR(ctx, bat->bus->TerminalVoltage(), 12.60, tolerance);
+                    TEST_EXPECT_NEAR(ctx, bat->bus->TotalCurrentA(), 1.50, tolerance);
+                    TEST_EXPECT_FALSE(ctx, bat->bus->IsBrownedOut());
+                }
             }
 
             // 2. CompositeMassComponent on Chassis
@@ -167,7 +173,9 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_NEAR(ctx, elev->drumRadiusM, 0.01905, 1e-5);
                     TEST_EXPECT_NEAR(ctx, elev->springPreloadForceN, 45.0, tolerance);
                     TEST_EXPECT_EQ(ctx, elev->motorCount, static_cast<uint32_t>(2));
-                    TEST_EXPECT_EQ(ctx, elev->stages.size(), static_cast<size_t>(1));
+                    // Reference2026 declares an elevator_cascade coupling
+                    // with two stages; the assembler must build both.
+                    TEST_EXPECT_EQ(ctx, elev->stages.size(), static_cast<size_t>(2));
                 }
             }
 
@@ -197,7 +205,10 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_NEAR(ctx, fw->gearRatio, 0.5, tolerance);
                     TEST_EXPECT_NEAR(ctx, fw->flywheelInertiaKgm2, 0.0032, 1e-5);
                     TEST_EXPECT_NEAR(ctx, fw->statorCurrentLimitA, 80.0, tolerance);
-                    TEST_EXPECT_NEAR(ctx, fw->rollerRadiusM, 0.0508, tolerance);
+                    // Explicit-roller policy: Reference2026 declares no
+                    // roller geometry for shooter_flywheel, so no radius
+                    // may be invented (assembler warns, no roller contact).
+                    TEST_EXPECT_NEAR(ctx, fw->rollerRadiusM, 0.0, tolerance);
                 }
             }
 
@@ -416,7 +427,7 @@ namespace FRCBananaSim::Tests
             }
 
             RobotAssembler assembler(scene, &jolt);
-            const glm::vec3 robotSpawnPos(0.0f, 0.18f, 0.0f);
+            const glm::vec3 robotSpawnPos(0.0f, 0.002f, 0.0f); // chassis origin at ground level (as in Main.cpp)
             auto robot = assembler.AssembleFromFiles(manifestPath, sidecarPath, materialsPath, robotSpawnPos);
             TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
@@ -450,8 +461,9 @@ namespace FRCBananaSim::Tests
                 JPH::RVec3 pos = jolt.GetBodyInterface().GetPosition(baseRb->bodyID);
                 JPH::Vec3 vel = jolt.GetBodyInterface().GetLinearVelocity(baseRb->bodyID);
 
-                // Elevation must remain near resting ground level (0.10m - 0.60m)
-                TEST_EXPECT_TRUE(ctx, pos.GetY() >= 0.10 && pos.GetY() <= 0.60);
+                // Chassis origin rests near ground level (manifest origin
+                // is at the carpet, hub one wheel radius above it).
+                TEST_EXPECT_TRUE(ctx, pos.GetY() >= -0.05 && pos.GetY() <= 0.10);
                 // Linear velocity must be stable and small (< 1.5 m/s)
                 TEST_EXPECT_TRUE(ctx, vel.Length() < 1.5f);
             }
@@ -503,7 +515,7 @@ namespace FRCBananaSim::Tests
             }
 
             RobotAssembler assembler(scene, &jolt);
-            const glm::vec3 robotSpawnPos(0.0f, 0.18f, 0.0f);
+            const glm::vec3 robotSpawnPos(0.0f, 0.002f, 0.0f); // chassis origin at ground level (as in Main.cpp)
             auto robot = assembler.AssembleFromFiles(manifestPath, sidecarPath, materialsPath, robotSpawnPos);
             TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
@@ -590,7 +602,11 @@ namespace FRCBananaSim::Tests
                     const auto& modState = model->GetModule(i).GetState();
                     TEST_EXPECT_NEAR(ctx, modState.wheelVelocity, 0.0, 0.05);
                     TEST_EXPECT_NEAR(ctx, modState.linearVelocity, 0.0, 0.01);
-                    TEST_EXPECT_TRUE(ctx, modState.contactState.normalForce > 100.0);
+                    // Reference2026 composite CG is ~0.13 m forward of
+                    // center (arm/intake/elevator mass), so static rear
+                    // wheel load is ~70 N, front ~193 N. >100 N on every
+                    // wheel assumed a centered CG.
+                    TEST_EXPECT_TRUE(ctx, modState.contactState.normalForce > 50.0);
                 }
             }
 
@@ -605,8 +621,10 @@ namespace FRCBananaSim::Tests
                 JPH::RVec3 pos = jolt.GetBodyInterface().GetPosition(baseRb->bodyID);
                 JPH::RVec3 comPos = jolt.GetBodyInterface().GetCenterOfMassPosition(baseRb->bodyID);
                 JPH::Vec3 vel = jolt.GetBodyInterface().GetLinearVelocity(baseRb->bodyID);
-                TEST_EXPECT_TRUE(ctx, comPos.GetY() >= 0.25 && comPos.GetY() <= 0.32);
-                TEST_EXPECT_TRUE(ctx, pos.GetY() >= 0.18 && pos.GetY() <= 0.22);
+                // Body origin rests at ground level; Jolt COM is the
+                // base_link COM offset (+0.085 m) above it.
+                TEST_EXPECT_TRUE(ctx, comPos.GetY() >= 0.05 && comPos.GetY() <= 0.13);
+                TEST_EXPECT_TRUE(ctx, pos.GetY() >= -0.03 && pos.GetY() <= 0.05);
                 TEST_EXPECT_TRUE(ctx, vel.Length() < 0.05f);
             }
 
@@ -1465,6 +1483,10 @@ namespace FRCBananaSim::Tests
 
             for (int step = 0; step < 120; ++step)
             {
+                // Mechanism motion is ODE-plant driven (no Jolt hinge
+                // constraint): step the mechanism system so the turret
+                // arm plant reaches its +90 deg limit, then FK + physics.
+                if (robot.mechanismSystem) robot.mechanismSystem->FixedUpdate(0.005);
                 robot.jointKinematicsSystem->FixedUpdate(0.005);
                 robot.physicsSystem->FixedUpdate(0.005);
             }

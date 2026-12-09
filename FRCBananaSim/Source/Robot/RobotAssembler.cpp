@@ -886,9 +886,29 @@ namespace FRCBananaSim::Robot
 
                     if (def.type == "cylinder" || def.type == "capsule")
                     {
-                        // Jolt CylinderShape and CapsuleShape are aligned along local Y (0, 1, 0) in Engine frame.
-                        // Canonical orientation in Robot Frame is +X (Left-Right), which in Engine frame is (-1, 0, 0).
-                        glm::quat qBase = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+                        // Jolt CylinderShape/CapsuleShape are aligned along
+                        // local +Y. Align that axis to the authored NWU
+                        // axis (default +Y NWU = left, which converts to
+                        // engine +X); ignoring def.axis put every cylinder
+                        // across the robot regardless of authoring.
+                        glm::vec3 axisEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(def.axis));
+                        if (glm::length(axisEngine) < 1e-6f)
+                        {
+                            axisEngine = glm::vec3(1.0f, 0.0f, 0.0f);
+                        }
+                        const glm::vec3 targetAxis = glm::normalize(axisEngine);
+                        const glm::vec3 fromAxis(0.0f, 1.0f, 0.0f);
+                        const float cosAngle = glm::clamp(glm::dot(fromAxis, targetAxis), -1.0f, 1.0f);
+                        glm::quat qBase(1.0f, 0.0f, 0.0f, 0.0f);
+                        if (cosAngle < -0.9999f)
+                        {
+                            qBase = glm::angleAxis(3.14159265f, glm::vec3(1.0f, 0.0f, 0.0f));
+                        }
+                        else if (cosAngle < 0.9999f)
+                        {
+                            qBase = glm::angleAxis(std::acos(cosAngle),
+                                glm::normalize(glm::cross(fromAxis, targetAxis)));
+                        }
                         outRot = outRot * qBase;
                     }
                 };
@@ -1024,7 +1044,23 @@ namespace FRCBananaSim::Robot
                     jc.maxLimit = 0.0f;
                 }
 
-                // Rest-pose capture for forward kinematics at spawn (q = 0).
+                // Rest-pose capture for forward kinematics at spawn.
+                // The CAD rest pose is q = 0 unless the joint limits
+                // exclude 0 (e.g. a turret authored over [pi/2, 3pi/2]):
+                // then the mechanism plant's hard stop forces q to the
+                // nearest limit on its first step, so seed the joint
+                // state and the FK rest position at that same limit.
+                // Seeding q = 0 with restPosition = 0 left the plant to
+                // snap q to the limit while FK rotated the link subtree
+                // (q - restPosition) away from its CAD pose.
+                // Hinges only: arm/differential plants enforce the joint
+                // limits as hard stops; the elevator plant's stops are
+                // its own height limits, not the slider joint limits.
+                const float restQ = (jc.type == Physics::Components::JointType::Hinge &&
+                        jc.hasLimits && jc.minLimit <= jc.maxLimit)
+                    ? std::clamp(0.0f, jc.minLimit, jc.maxLimit)
+                    : 0.0f;
+                jc.SetState(restQ, 0.0);
                 jc.restCaptured = true;
                 jc.restParentPosition = linkPoses[effectiveParentLink].worldPos;
                 jc.restParentRotation = linkPoses[effectiveParentLink].worldRot;
@@ -1032,7 +1068,7 @@ namespace FRCBananaSim::Robot
                 jc.restChildRotation = linkPoses[joint.childLink].worldRot;
                 jc.restAnchorWorld = worldAnchor;
                 jc.restAxisWorld = worldAxis;
-                jc.restPosition = 0.0f;
+                jc.restPosition = restQ;
 
                 scene.AddComponent(jointEntity, jc);
             }

@@ -99,6 +99,11 @@ namespace FRCBananaSim::Tests
             elevator.drumRadiusM = rDrum;
             elevator.commandedVoltage = 12.0; // 12V step input
             elevator.brakeMode = true;
+            // Analytical ODE below has no stator-current-limit term; the
+            // component default (80 A) would clamp torque well below the
+            // affine model. Disable the limit for this benchmark only.
+            elevator.statorCurrentLimitA = 1000.0;
+            elevator.maxHeightM = 3.0;
 
             ElevatorStageInfo stageInfo;
             stageInfo.stageEntity = stageEntity;

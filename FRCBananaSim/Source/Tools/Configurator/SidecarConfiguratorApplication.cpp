@@ -306,6 +306,23 @@ int main(int argc, char* argv[])
     {
         glfwPollEvents();
 
+        // Window close (title-bar X, Alt+F4, ...) only sets GLFW's
+        // should-close flag; it does not go through the in-app destructive
+        // actions above. Cancel the close while the sidecar is dirty and
+        // route it through the same discard-confirm modal instead. When
+        // clean the flag is left set and the loop exits after this frame.
+        // An already-pending destructive action keeps its modal; the close
+        // is still cancelled and can be retried once that resolves.
+        if (glfwWindowShouldClose(window) && state.IsSidecarDirty())
+        {
+            glfwSetWindowShouldClose(window, GLFW_FALSE);
+            if (pendingDestructiveAction.empty())
+            {
+                pendingDestructiveAction = "close";
+                pendingOpenPath.clear();
+            }
+        }
+
         state.ClearHoverState();
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -469,8 +486,9 @@ int main(int argc, char* argv[])
             if (requestDestructive("clear")) state.Clear();
         }
 
-        // Open-robot requests while dirty land here (openRobot defers them).
-        if (pendingDestructiveAction == "open")
+        // Open-robot and window-close requests while dirty land here
+        // (openRobot and the close intercept above defer them).
+        if (pendingDestructiveAction == "open" || pendingDestructiveAction == "close")
         {
             ImGui::OpenPopup("Discard unsaved sidecar changes?");
         }
@@ -478,7 +496,8 @@ int main(int argc, char* argv[])
                 ImGuiWindowFlags_AlwaysAutoResize))
         {
             ImGui::Text("The sidecar has unsaved changes. Discard them?");
-            if (ImGui::Button("Discard and continue"))
+            if (ImGui::Button(pendingDestructiveAction == "close"
+                    ? "Discard and close" : "Discard and continue"))
             {
                 std::string action = pendingDestructiveAction;
                 std::string openPath = pendingOpenPath;
@@ -488,6 +507,7 @@ int main(int argc, char* argv[])
                 if (action == "clear") state.Clear();
                 else if (action == "autogenerate") state.AutoGenerateStarterSidecar();
                 else if (action == "open") openRobotImpl(openPath, true);
+                else if (action == "close") glfwSetWindowShouldClose(window, GLFW_TRUE);
             }
             ImGui::SameLine();
             if (ImGui::Button("Keep editing"))

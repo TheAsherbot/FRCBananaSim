@@ -101,8 +101,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             const double dRot = (brakeMode || std::abs(appliedV) > 1e-3) ? affine.electricalDamping : 0.0;
             const auto clamped = motor.ApplyStatorCurrentLimit({ affine.stallTorqueCommanded, dRot }, omega, limitA);
 
-            const double elecDenom = 1.0 + ((dRot * subDt) / jTotal);
-            const double tauMotor = (clamped.stallTorqueCommanded - (dRot * omega)) / elecDenom;
+            // ApplyStatorCurrentLimit folds back-EMF into the intercept
+            // and zeroes the damping slope when limited; re-adding the
+            // unclamped damping would double-count it and cap speed at
+            // roughly torqueLimit / D instead of the current limit.
+            const double dClamped = clamped.electricalDamping;
+            const double elecDenom = 1.0 + ((dClamped * subDt) / jTotal);
+            const double tauMotor = (clamped.stallTorqueCommanded - (dClamped * omega)) / elecDenom;
             tauDelivered = tauMotor;
 
             const double viscDenom = 1.0 + ((std::max(0.0, params.viscousDampingNms) * subDt) / jTotal);
@@ -177,7 +182,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
                 ? (params.constantSpringPreloadNm * std::cos(theta - params.springZeroAngleRad))
                 : (params.constantSpringPreloadNm + params.springStiffnessNmPerRad * (params.springZeroAngleRad - theta));
 
-            const double dTotal = std::max(0.0, dElec + params.viscousDampingNms);
+            const double dTotal = std::max(0.0, clamped.electricalDamping + params.viscousDampingNms);
             const double denom = (jEff / subDt) + dTotal;
             const double tauDrive = clamped.stallTorqueCommanded + tauGrav + tauSpring + externalTorqueNm;
             const double freeOmega = ((jEff * omega / subDt) + tauDrive) / denom;
@@ -208,7 +213,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
                 theta = nextTheta;
             }
 
-            lastTorque = clamped.stallTorqueCommanded - (dElec * omega);
+            lastTorque = clamped.stallTorqueCommanded - (clamped.electricalDamping * omega);
         }
 
         state.angleRad = theta;
@@ -262,7 +267,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             const auto clamped = motor.ApplyStatorCurrentLimit({ affine.stallTorqueCommanded, dElecRot }, v / rDrum, limitA);
 
             const double fCmd = clamped.stallTorqueCommanded / rDrum;
-            const double dLin = (dElecRot / (rDrum * rDrum)) + std::max(0.0, params.viscousDampingNspm);
+            const double dLin = (clamped.electricalDamping / (rDrum * rDrum)) + std::max(0.0, params.viscousDampingNspm);
             const double denom = (mEff / subDt) + dLin;
             const double fConstant = fCmd + params.springPreloadForceN + fGrav + externalForceN;
             const double freeV = ((mEff * v / subDt) + fConstant) / denom;
@@ -294,7 +299,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             {
                 x = nextX;
             }
-            lastForce = fCmd - (dElecRot / (rDrum * rDrum)) * v;
+            lastForce = fCmd - (clamped.electricalDamping / (rDrum * rDrum)) * v;
         }
 
         state.positionM = x;
