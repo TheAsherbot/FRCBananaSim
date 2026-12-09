@@ -295,6 +295,29 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
     }
 
+    bool CalibrationConfiguratorApp::SyncActionsFromRobot()
+    {
+        m_lastActionSyncAttempt = std::chrono::steady_clock::now();
+        std::vector<Calibration::CalibrationActionSpec> fetched;
+        std::string err;
+        if (!m_ntClient.RequestActionsBlocking(1200, fetched, &err))
+        {
+            m_actionSyncError = err.empty() ? "unknown error" : err;
+            m_statusBanner = "Registered test sync failed: " + m_actionSyncError;
+            return false;
+        }
+        m_actions = std::move(fetched);
+        m_selectedActionIdx = 0;
+        m_actionsSynced = true;
+        m_actionSyncError.clear();
+        m_hasPreflight = false;
+        SyncActionArgDefaults();
+        m_statusBanner = m_actions.empty()
+            ? "Robot reported no registered tests."
+            : "Fetched " + std::to_string(m_actions.size()) + " registered tests from robot.";
+        return true;
+    }
+
     bool CalibrationConfiguratorApp::LoadRobotDirectory(const std::string& robotDir, std::string* outError)
     {
         Robot::Schema::RobotSchemaLoader loader;
@@ -1148,6 +1171,36 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
 
         m_ntClient.Poll();
+
+        // Registered tests sync automatically once per connection, as
+        // soon as the robot agent is publishing status. The dropdown
+        // must not depend on the user finding the Sync button first.
+        const bool connected = m_ntClient.IsConnected();
+        if (connected && !m_wasConnected)
+        {
+            m_actions.clear();
+            m_selectedActionIdx = 0;
+            m_actionsSynced = false;
+            m_actionSyncError.clear();
+            m_lastActionSyncAttempt = {};
+        }
+        else if (!connected && m_wasConnected)
+        {
+            m_actions.clear();
+            m_selectedActionIdx = 0;
+            m_actionsSynced = false;
+            m_actionSyncError.clear();
+        }
+        m_wasConnected = connected;
+        if (connected && !m_actionsSynced && m_ntClient.HasStatus())
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (m_lastActionSyncAttempt == std::chrono::steady_clock::time_point{} ||
+                std::chrono::duration<double>(now - m_lastActionSyncAttempt).count() >= 3.0)
+            {
+                SyncActionsFromRobot();
+            }
+        }
         std::vector<Calibration::CalibrationLogSample> drained;
         m_ntClient.DrainLiveSamples(drained);
         if (!drained.empty())
@@ -1373,34 +1426,55 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
         if (m_ntClient.IsConnected() && ImGui::Button("Sync Actions from Robot"))
         {
-            std::vector<Calibration::CalibrationActionSpec> fetched;
-            std::string err;
-            if (m_ntClient.RequestActionsBlocking(1200, fetched, &err) && !fetched.empty())
-            {
-                m_actions = std::move(fetched);
-                m_selectedActionIdx = 0;
-                SyncActionArgDefaults();
-                m_statusBanner = "Fetched " + std::to_string(m_actions.size()) + " actions from robot.";
-            }
-            else
-            {
-                m_statusBanner = "Action fetch failed: " + err;
-            }
+            SyncActionsFromRobot();
         }
 
-        if (!m_actions.empty())
+        // The registered-test dropdown is always rendered so its
+        // absence can never be mistaken for "no tests exist"; when
+        // nothing is synced it shows why instead of disappearing.
+        ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
+                           "REGISTERED TESTS (%zu)", m_actions.size());
+        if (m_actions.empty())
+        {
+            const char* placeholder = !m_ntClient.IsConnected()
+                ? "No registered tests synced yet (not connected)"
+                : (!m_actionSyncError.empty()
+                    ? "No registered tests synced yet (sync failed)"
+                    : (m_actionsSynced
+                        ? "No registered tests synced yet (robot reported none)"
+                        : "Syncing registered tests from robot..."));
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::BeginDisabled();
+            if (ImGui::BeginCombo("##RegisteredTestSel", placeholder))
+            {
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+            if (!m_actionSyncError.empty())
+            {
+                ImGui::TextWrapped("Sync failed: %s", m_actionSyncError.c_str());
+            }
+            else if (m_ntClient.IsConnected() && m_actionsSynced)
+            {
+                ImGui::TextDisabled("Register tests in robot code, then Sync Actions from Robot.");
+            }
+        }
+        else
         {
             const auto& curAct = m_actions[std::clamp(m_selectedActionIdx, 0, static_cast<int>(m_actions.size()) - 1)];
-            if (ImGui::BeginCombo("Action##ActSel", curAct.displayName.c_str()))
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##RegisteredTestSel", curAct.displayName.c_str()))
             {
                 for (int i = 0; i < static_cast<int>(m_actions.size()); ++i)
                 {
+                    ImGui::PushID(i);
                     if (ImGui::Selectable(m_actions[i].displayName.c_str(), i == m_selectedActionIdx))
                     {
                         m_selectedActionIdx = i;
                         SyncActionArgDefaults();
                         m_hasPreflight = false;
                     }
+                    ImGui::PopID();
                 }
                 ImGui::EndCombo();
             }

@@ -178,8 +178,40 @@ namespace FRCBananaSim::Tests
         {
             RobotCalibrationSupervisor sup("TestBot");
             TEST_EXPECT_TRUE(ctx, sup.ListActions().empty()); // No hardcoded base-8 tests!
+            {
+                // LIST_ACTIONS with zero registered tests is a successful
+                // synced-empty response the configurator can display,
+                // not a fetch failure.
+                CalibrationHardwareState listHw = MakeNominalHw();
+                std::vector<std::vector<uint8_t>> listChunks;
+                ProtocolCommand listCmd;
+                listCmd.cmdId = 100;
+                listCmd.type = "LIST_ACTIONS";
+                const ProtocolResponse listResp = sup.HandleCommand(listCmd, 0.0, listHw, listChunks);
+                TEST_EXPECT_TRUE(ctx, listResp.ok);
+                std::vector<CalibrationActionSpec> parsed;
+                std::string parseErr;
+                TEST_EXPECT_TRUE(ctx, CalibrationProtocolCodec::ActionsFromJsonString(
+                    listResp.payloadJson, parsed, &parseErr));
+                TEST_EXPECT_TRUE(ctx, parsed.empty());
+            }
             int startCalls = 0, periodicCalls = 0, stopCalls = 0;
             RegisterSeasonTestActions(sup, &startCalls, &periodicCalls, &stopCalls);
+            {
+                CalibrationHardwareState listHw = MakeNominalHw();
+                std::vector<std::vector<uint8_t>> listChunks;
+                ProtocolCommand listCmd;
+                listCmd.cmdId = 101;
+                listCmd.type = "LIST_ACTIONS";
+                const ProtocolResponse listResp = sup.HandleCommand(listCmd, 0.0, listHw, listChunks);
+                TEST_EXPECT_TRUE(ctx, listResp.ok);
+                std::vector<CalibrationActionSpec> parsed;
+                std::string parseErr;
+                TEST_EXPECT_TRUE(ctx, CalibrationProtocolCodec::ActionsFromJsonString(
+                    listResp.payloadJson, parsed, &parseErr));
+                TEST_EXPECT_TRUE(ctx, !parsed.empty());
+                TEST_EXPECT_TRUE(ctx, parsed.front().displayName == "Front Intake Roller Step");
+            }
             CalibrationHardwareState hw = MakeNominalHw();
             std::vector<std::vector<uint8_t>> chunks;
 

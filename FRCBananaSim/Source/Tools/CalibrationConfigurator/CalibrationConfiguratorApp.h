@@ -109,6 +109,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void SetMaterialPairOverride(const Calibration::MaterialPairOverride& pair);
         double GetPriorSI(const std::string& subsystem, const std::string& key) const;
         void SyncActionArgDefaults();
+        // Fetches registered test descriptors from the connected robot.
+        // Success includes a robot that reports zero tests; that is a
+        // synced empty state, not a fetch failure.
+        bool SyncActionsFromRobot();
 
         DualViewport3D m_viewport3D;
         CalibrationPlotPanels m_plotPanels;
@@ -189,6 +193,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         int m_port = 5810;
         std::vector<Calibration::CalibrationActionSpec> m_actions;
         int m_selectedActionIdx = 0;
+        bool m_wasConnected = false;
+        bool m_actionsSynced = false;
+        std::string m_actionSyncError;
+        std::chrono::steady_clock::time_point m_lastActionSyncAttempt{};
         std::unordered_map<std::string, double> m_argDoubles;
         std::unordered_map<std::string, bool> m_argBools;
         Calibration::PreflightReport m_lastPreflight{};
