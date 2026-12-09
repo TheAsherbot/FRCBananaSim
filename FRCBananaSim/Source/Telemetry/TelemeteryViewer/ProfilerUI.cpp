@@ -5,6 +5,7 @@
 
 #include "Telemetry/TelemeteryViewer/ProfilerUI.h"
 #include "Telemetry/TelemeteryViewer/MemoryTracker.h"
+#include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 
 #include <imgui/imgui.h>
 
@@ -28,6 +29,23 @@ namespace FRCBananaSim::Telemetry
 
     void ProfilerUI::Render(const std::vector<ProfileResult>& results, const std::vector<FrameSummary>& history)
     {
+        // Recording is opt-in; it does not run until Start is clicked.
+        TelemetryManager& manager = TelemetryManager::Get();
+        if (ImGui::Button(manager.IsRecordingEnabled() ? "Stop Recording" : "Start Recording"))
+        {
+            if (manager.IsRecordingEnabled())
+            {
+                manager.SetRecordingEnabled(false);
+            }
+            else
+            {
+                manager.ClearLiveResults();
+                manager.SetRecordingEnabled(true);
+            }
+        }
+        ImGui::SameLine();
+        ImGui::Text("%s, %zu samples", manager.IsRecordingEnabled() ? "recording" : "stopped", results.size());
+        ImGui::Separator();
         // --- Frame History Timeline ---
         if (ImGui::CollapsingHeader("Frame Timeline", ImGuiTreeNodeFlags_DefaultOpen))
         {

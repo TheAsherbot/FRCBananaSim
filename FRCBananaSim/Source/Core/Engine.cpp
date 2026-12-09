@@ -109,8 +109,6 @@ namespace FRCBananaSim::Core
             double fixedDeltaTime = fixedTimestep->FixedDeltaSeconds();
             double deltaTime = fixedTimestep->DeltaSeconds();
 
-            Telemetry::TelemetryManager::Get().SetRecordingEnabled(true);
-
             double physicsMs = 0.0;
             double updateMs = 0.0;
             double renderMs = 0.0;

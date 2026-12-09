@@ -724,13 +724,10 @@ int main(int argc, char* argv[])
     std::unordered_map<Entity, std::vector<glm::vec3>> projectileTrajectoryHistory;
     int totalBallsSpawned = 0;
 
-    // Diagnostic logging records by default into a bounded, decimated
-    // (200 Hz) ring buffer so Export always has the recent run; the HUD
-    // Stop/Start controls pause or restart the capture. This is not the
-    // old always-on 1 kHz recording: RecordSample decimates and the ring
-    // capacity bounds memory.
+    // Diagnostic logging is opt-in: nothing records until the user
+    // clicks Start Log in the HUD. Always-on recording cost frames as
+    // samples built up.
     FRCBananaSim::Telemetry::DrivetrainLogger diagnosticLogger;
-    diagnosticLogger.StartRecording();
     double diagnosticLogTimeS = 0.0;
     double nextDiagnosticSampleTimeS = 0.0;
     double simTimeS = 0.0;
