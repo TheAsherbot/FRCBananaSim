@@ -153,8 +153,23 @@ namespace FRCBananaSim::Calibration
 
         Robot::Drivetrain::Model::SwerveDrivetrainModel model(cfg, battery);
 
-        // Seed initial chassis pose & twist from sample[lo]
-        const auto& s0 = bundle.samples[lo];
+        // Seed initial chassis pose & twist from the first valid sample.
+        // Bundle sample 0 is all-zero (recorded before the first hardware
+        // populate); seeding from it starts modules at 0 rad and yaw 0
+        // while the real robot starts at its actual angles/heading, so
+        // logged drive volts then rotate the replay robot in place.
+        size_t seedIdx = lo;
+        while (seedIdx + 1 < hi)
+        {
+            const auto& cand = bundle.samples[seedIdx];
+            bool valid = cand.chassisX_m != 0.0 || cand.chassisY_m != 0.0 ||
+                         cand.chassisYawRad != 0.0;
+            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT && !valid; ++m)
+                valid = cand.steerPosRad[m] != 0.0 || cand.drivePosRad[m] != 0.0;
+            if (valid) break;
+            ++seedIdx;
+        }
+        const auto& s0 = bundle.samples[seedIdx];
         const glm::vec3 curPos = model.GetChassisState().position;
         const glm::quat initRot = glm::angleAxis(static_cast<float>(s0.chassisYawRad), glm::vec3(0.0f, 0.0f, 1.0f));
         model.ApplyExternalCorrections(
@@ -199,13 +214,6 @@ namespace FRCBananaSim::Calibration
             {
                 inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)] = sk.steerCmds[m];
                 inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)] = sk.driveCmds[m];
-                // Logged volts are motor-frame; inverted motors (e.g. right
-                // drive) need flipping into plant frame or they drive
-                // backwards and the replay robot rotates in place.
-                if (cfg.modules[m].steerMotorInverted)
-                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].demand *= -1.0;
-                if (cfg.modules[m].driveMotorInverted)
-                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].demand *= -1.0;
             }
 
             double remaining = std::max(0.0, bundle.samples[k + 1].timestampS - sk.timestampS);

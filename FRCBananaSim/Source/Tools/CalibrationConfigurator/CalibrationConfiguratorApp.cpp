@@ -558,8 +558,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             const auto& pRob = m_sidecar.swerve.modules[i].posM;
             cfg.modules[i].locationOnChassis = glm::vec2(static_cast<float>(pRob.z), static_cast<float>(-pRob.x));
-            cfg.modules[i].driveMotorInverted = m_sidecar.swerve.modules[i].driveMotorInverted;
-            cfg.modules[i].steerMotorInverted = m_sidecar.swerve.modules[i].steerMotorInverted;
         }
         if (overlay)
         {
