@@ -60,11 +60,32 @@ void RobotCalibration::PopulateSample(CalibrationLogSample& outSample)
 {
     outSample.batteryVoltageV = frc::RobotController::GetBatteryVoltage().value();
 
-    // Populate mechanism / swerve / chassis channels from whichever subsystems are wired up:
-    // outSample.mechCmd.SetVoltage(m_intake.GetAppliedVolts());
-    // outSample.mechPosSI = m_intake.GetPositionRad();
-    // outSample.mechVelSI = m_intake.GetVelocityRadPerSec();
-    // outSample.mechCurrentA = m_intake.GetStatorCurrentAmps();
+    switch (m_activeTarget)
+    {
+    case ActiveTarget::Intake:
+        // Populate primary mechanism channels for the active Intake test:
+        // outSample.mechCmd.SetVoltage(m_intake.GetAppliedVolts());
+        // outSample.mechPosSI = m_intake.GetPositionRad();
+        // outSample.mechVelSI = m_intake.GetVelocityRadPerSec();
+        // outSample.mechCurrentA = m_intake.GetStatorCurrentAmps();
+        break;
+
+    case ActiveTarget::Shooter:
+        // Populate primary mechanism channels for the active Shooter test:
+        // outSample.mechCmd.SetVoltage(m_shooter.GetAppliedVolts());
+        // outSample.mechPosSI = m_shooter.GetPositionRad();
+        // outSample.mechVelSI = m_shooter.GetVelocityRadPerSec();
+        // outSample.mechCurrentA = m_shooter.GetStatorCurrentAmps();
+        break;
+
+    case ActiveTarget::Swerve:
+        // Populate steerCmds[0..3], driveCmds[0..3], steerPosRad[0..3], drivePosRad[0..3], etc.
+        break;
+
+    case ActiveTarget::None:
+    default:
+        break;
+    }
 }
 
 void RobotCalibration::RegisterTests()
@@ -104,6 +125,7 @@ void RobotCalibration::RegisterTests()
         m_calAgent.RegisterTest(
             intakeSpec,
             [this](const ParsedActionArgs& /*args*/, const CalibrationHardwareState& /*hw*/) {
+                m_activeTarget = ActiveTarget::Intake;
                 // m_intake.Deploy();
             },
             [this](double t, const ParsedActionArgs& args, const CalibrationHardwareState& /*hw*/) {
@@ -114,6 +136,7 @@ void RobotCalibration::RegisterTests()
                 (void)voltage;
             },
             [this]() {
+                m_activeTarget = ActiveTarget::None;
                 // m_intake.Stop();
             });
     }

@@ -44,11 +44,14 @@ public:
     FRCBananaSim::RobotIntegration::BananaCalibrationAgent& Agent() { return m_calAgent; }
 
 private:
+    enum class ActiveTarget { None, Intake, Shooter, Swerve };
+
     void RegisterTests();
     void SafeStopAll();
     void PopulateSample(FRCBananaSim::RobotIntegration::CalibrationLogSample& outSample);
 
     IntakeSubsystem& m_intake;
     ShooterSubsystem& m_shooter;
+    ActiveTarget m_activeTarget = ActiveTarget::None;
     FRCBananaSim::RobotIntegration::BananaCalibrationAgent m_calAgent;
 };

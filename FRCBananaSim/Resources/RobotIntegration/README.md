@@ -97,7 +97,7 @@ If you are not sure where to start, edit `RobotCalibration.h`/`.cpp` (C++) or `R
 ### 1. Wire Your Subsystems (Constructor & Members)
 - **Where:** `RobotCalibration(...)` constructor and private member fields.
 - **What it does:** Gives `RobotCalibration` access to the real subsystems you want to calibrate (e.g., `IntakeSubsystem`, `ShooterSubsystem`, `SwerveSubsystem`) without putting calibration code inside `Robot.cpp` / `Robot.java`.
-- **What to edit:** Replace the commented `IntakeSubsystem` / `ShooterSubsystem` placeholders with your team's real subsystem types and pass them in from `Robot` (you can change the constructor to use pointers, references, or whatever fits your project).
+- **What to edit:** Replace the commented `IntakeSubsystem` / `ShooterSubsystem` placeholders with your team's real subsystem types and pass them in from `Robot` (you can change the constructor to use pointers, references, or whatever fits your project). You can also change `"My2026Robot"` in `m_calAgent("My2026Robot", ...)` / `new BananaCalibrationAgent("My2026Robot", ...)` to your team's robot name—it is just the label shown in `/BananaCal/Status` and saved into recorded log bundles.
 
 ### 2. `Init()` / `init()` — Start NT4 & Register Everything
 - **Where:** Called once from `Robot::RobotInit()` / `Robot.robotInit()`.
@@ -117,8 +117,17 @@ If you are not sure where to start, edit `RobotCalibration.h`/`.cpp` (C++) or `R
 
 ### 4. `PopulateSample(...)` / `populateSample(...)` — Feed Live Sensors & Commands
 - **Where:** Private helper called every loop by `Periodic()` / `periodic()`.
-- **What it does:** Fills a `CalibrationLogSample` (C++) or `CalibrationSample` (Java) with your robot's current state (battery voltage, applied motor commands, positions, velocities, and stator currents in SI units: radians, rad/s, meters, m/s, volts, amps).
-- **What to edit:** Read your real sensors and applied motor voltages/currents here (e.g., `outSample.batteryVoltageV`, `outSample.mechCmd.SetVoltage(...)`, `outSample.mechPosSI`, `outSample.mechVelSI`, `outSample.mechCurrentA`, or `steerPosRad[0..3]` / `drivePosRad[0..3]` for swerve).
+- **What it does:** Fills a `CalibrationLogSample` (C++) or `CalibrationSample` (Java) with your robot's current state in canonical SI units (radians, rad/s, meters, m/s, volts, amps). Because `mech*` channels are shared across single-mechanism tests, use `ActiveTarget` (set in `onStart`, cleared in `onStop`) to populate only the active mechanism.
+- **Minimum channels required per mechanism type:**
+  - **All tests:** `batteryVoltageV` (V)
+  - **Single-axis mechanism** (*Intake, Flywheel/Shooter, Arm, Elevator, Hood, Wrist, Turret, Four-Bar*):
+    - `mechCmd` (`SetVoltage(...)` / `setVoltage(...)`), `mechPosSI` (rad, or m for Elevator), `mechVelSI` (rad/s, or m/s for Elevator), `mechCurrentA` (stator A)
+  - **Dual-axis / Differential / Coupled mechanism:**
+    - Primary `mechCmd`, `mechPosSI`, `mechVelSI`, `mechCurrentA` **+** secondary `mechCmdB`, `mechPosBSI`, `mechVelBSI`, `mechCurrentBA`
+  - **Swerve / Drivetrain** (*Steer Scrub, Drive Coast, Drive Traction, Full Swerve*):
+    - `steerCmds[0..3]`, `driveCmds[0..3]`, `steerPosRad[0..3]`, `steerVelRadps[0..3]`, `steerCurrentA[0..3]`, `drivePosRad[0..3]`, `driveVelRadps[0..3]`, `driveCurrentA[0..3]`
+    - Plus `chassisX_m`, `chassisY_m`, `chassisYawRad`, `chassisVxMps`, `chassisVyMps`, `chassisOmegaRadps` for traction / full-swerve tests
+  - **Battery Load:** `batteryVoltageV`, `totalCurrentA`
 
 ### 5. `RegisterTests()` / `registerTests()` — Define Each Calibration Test
 - **Where:** Private helper called by `Init()` / `init()`.

@@ -21,8 +21,11 @@ import java.util.Map;
  * {@link #disabledInit()} from Robot.java.
  */
 public class RobotCalibration {
+    private enum ActiveTarget { NONE, INTAKE, SHOOTER, SWERVE }
+
     private final BananaCalibrationAgent calAgent =
         new BananaCalibrationAgent("My2026Robot", RobotBase.isSimulation());
+    private ActiveTarget activeTarget = ActiveTarget.NONE;
 
     // Store references to your robot's real subsystems here:
     // private final IntakeSubsystem intake;
@@ -72,11 +75,24 @@ public class RobotCalibration {
     private void populateSample(BananaCalibrationAgent.CalibrationSample outSample) {
         outSample.batteryVoltageV = RobotController.getBatteryVoltage();
 
-        // Populate mechanism / swerve / chassis channels from your subsystems:
-        // outSample.mechCmd.setVoltage(intake.getAppliedVolts());
-        // outSample.mechPosSI = intake.getPositionRad();
-        // outSample.mechVelSI = intake.getVelocityRadPerSec();
-        // outSample.mechCurrentA = intake.getStatorCurrentAmps();
+        switch (activeTarget) {
+            case INTAKE:
+                // Populate primary mechanism channels for the active Intake test:
+                // outSample.mechCmd.setVoltage(intake.getAppliedVolts());
+                // outSample.mechPosSI = intake.getPositionRad();
+                // outSample.mechVelSI = intake.getVelocityRadPerSec();
+                // outSample.mechCurrentA = intake.getStatorCurrentAmps();
+                break;
+            case SHOOTER:
+                // Populate primary mechanism channels for the active Shooter test:
+                break;
+            case SWERVE:
+                // Populate steerCmds[0..3], driveCmds[0..3], steerPosRad[0..3], drivePosRad[0..3], etc.
+                break;
+            case NONE:
+            default:
+                break;
+        }
     }
 
     private void registerTests() {
@@ -109,6 +125,7 @@ public class RobotCalibration {
         calAgent.registerTest(intakeSpec, new BananaCalibrationAgent.TestLifecycle() {
             @Override
             public void onStart(Map<String, Object> args, BananaCalibrationAgent.CalibrationSample currentSensors) {
+                activeTarget = ActiveTarget.INTAKE;
                 // intake.deploy();
             }
 
@@ -125,6 +142,7 @@ public class RobotCalibration {
 
             @Override
             public void onStop() {
+                activeTarget = ActiveTarget.NONE;
                 // intake.stop();
             }
         });
