@@ -114,6 +114,8 @@ namespace FRCBananaSim::Core
             double physicsMs = 0.0;
             double updateMs = 0.0;
             double renderMs = 0.0;
+            double presentMs = 0.0;
+            double waitMs = 0.0;
 
             {
                 SIM_PROFILE_SCOPE("Frame");
@@ -166,15 +168,23 @@ namespace FRCBananaSim::Core
                     renderMs = std::chrono::duration<double, std::milli>(renderEnd - renderStart).count();
                 }
 
-                // Render tool windows outside the timed "Render" scope
-                if (postRenderCallback)
+                // Presentation (tool windows, ImGui draw, swap) is timed
+                // separately from Render so the frame breakdown adds up.
                 {
-                    postRenderCallback();
+                    SIM_PROFILE_SCOPE("Present");
+                    auto presentStart = std::chrono::high_resolution_clock::now();
+                    if (postRenderCallback)
+                    {
+                        postRenderCallback();
+                    }
+                    auto presentEnd = std::chrono::high_resolution_clock::now();
+                    presentMs = std::chrono::duration<double, std::milli>(presentEnd - presentStart).count();
                 }
 
                 if (maxFrameRate > 0.0)
                 {
                     SIM_PROFILE_SCOPE("FrameLimiter");
+                    auto waitStart = std::chrono::high_resolution_clock::now();
 
                     const std::chrono::duration<double> targetFrameDuration(1.0 / maxFrameRate);
                     const auto targetEndTime = frameStart + std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(targetFrameDuration);
@@ -195,13 +205,14 @@ namespace FRCBananaSim::Core
 
                         now = std::chrono::high_resolution_clock::now();
                     }
+                    waitMs = std::chrono::duration<double, std::milli>(now - waitStart).count();
                 }
             }
 
             auto frameEnd = std::chrono::high_resolution_clock::now();
             double totalFrameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
 
-            Telemetry::TelemetryManager::Get().PushFrameSummary({ totalFrameMs, physicsMs, updateMs, renderMs });
+            Telemetry::TelemetryManager::Get().PushFrameSummary({ totalFrameMs, physicsMs, updateMs, renderMs, presentMs, waitMs });
         }
 
 #if defined(_WIN32)
