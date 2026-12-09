@@ -114,6 +114,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         uint32_t canCoderId = 0;
         uint32_t drivePwmChannel = 0;
         uint32_t steerPwmChannel = 0;
+        // Log/replay convention only: logged motor volts are in the motor's
+        // electrical frame, so replay flips inverted motors into plant frame.
+        // Live path flips in the dispatcher and leaves these false.
+        bool driveMotorInverted = false;
+        bool steerMotorInverted = false;
     };
 
     /**

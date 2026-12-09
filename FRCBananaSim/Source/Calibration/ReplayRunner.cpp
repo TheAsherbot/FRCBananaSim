@@ -199,6 +199,13 @@ namespace FRCBananaSim::Calibration
             {
                 inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)] = sk.steerCmds[m];
                 inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)] = sk.driveCmds[m];
+                // Logged volts are motor-frame; inverted motors (e.g. right
+                // drive) need flipping into plant frame or they drive
+                // backwards and the replay robot rotates in place.
+                if (cfg.modules[m].steerMotorInverted)
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].demand *= -1.0;
+                if (cfg.modules[m].driveMotorInverted)
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].demand *= -1.0;
             }
 
             double remaining = std::max(0.0, bundle.samples[k + 1].timestampS - sk.timestampS);
