@@ -323,6 +323,7 @@ namespace
                         glm::vec3 finalPos = offset + (rot * pLocal);
                         glm::quat finalRot = rot * qSeg;
 
+
                         attachChildVisual(linkEntity, PrimitiveShape::Cube,
                             finalPos, finalRot, glm::vec3(chordHalf * 2.0f, arcWidth, arcThickness), color);
                     }
