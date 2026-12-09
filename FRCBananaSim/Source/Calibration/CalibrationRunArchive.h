@@ -67,6 +67,16 @@ namespace FRCBananaSim::Calibration
         static RunReliabilityAssessment EvaluateReliability(size_t runCount);
 
         /**
+         * @brief Reliability for ONE registered test: counts only archived
+         * runs whose testId matches (empty testId falls back to testType).
+         * Runs of other tests never raise this test's confidence.
+         */
+        static RunReliabilityAssessment EvaluateReliabilityForTest(
+            const std::vector<ArchivedRunEntry>& entries,
+            const std::string& testId,
+            LogTestType testType);
+
+        /**
          * @brief Saves a bundle to <robotDir>/calibration_runs/<target_id>/<run>.json and returns the path.
          */
         static bool SaveRun(

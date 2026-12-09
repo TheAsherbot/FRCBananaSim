@@ -478,7 +478,23 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             m_archivedRuns = Calibration::CalibrationRunArchive::ListRuns(std::filesystem::path(m_robotDirBuf), targetId);
             m_backupBatches = Calibration::CalibrationRunArchive::ListBackups(std::filesystem::path(m_robotDirBuf));
         }
-        m_archiveReliability = Calibration::CalibrationRunArchive::EvaluateReliability(m_archivedRuns.size());
+        // 3/5/10 confidence is per individual test, never pooled across
+        // tests: swerve runs must not make an unrun intake look calibrated.
+        if (m_hasBundle)
+        {
+            m_archiveReliability = Calibration::CalibrationRunArchive::EvaluateReliabilityForTest(
+                m_archivedRuns, m_realBundle.testId, m_realBundle.testType);
+        }
+        else if (!m_archivedRuns.empty())
+        {
+            const auto& latest = m_archivedRuns.back();
+            m_archiveReliability = Calibration::CalibrationRunArchive::EvaluateReliabilityForTest(
+                m_archivedRuns, latest.testId, latest.testType);
+        }
+        else
+        {
+            m_archiveReliability = Calibration::CalibrationRunArchive::EvaluateReliability(0);
+        }
     }
 
     void CalibrationConfiguratorApp::ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& targetId)

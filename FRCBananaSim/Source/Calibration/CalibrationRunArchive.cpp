@@ -81,6 +81,26 @@ namespace FRCBananaSim::Calibration
         return res;
     }
 
+    RunReliabilityAssessment CalibrationRunArchive::EvaluateReliabilityForTest(
+        const std::vector<ArchivedRunEntry>& entries,
+        const std::string& testId,
+        LogTestType testType)
+    {
+        size_t count = 0;
+        for (const auto& e : entries)
+        {
+            const bool match = !testId.empty() ? (e.testId == testId)
+                                               : (e.testType == testType);
+            if (match) ++count;
+        }
+        RunReliabilityAssessment res = EvaluateReliability(count);
+        const std::string label = !testId.empty()
+            ? testId
+            : LogBundleImporter::TestTypeToString(testType);
+        res.message = label + ": " + res.message;
+        return res;
+    }
+
     bool CalibrationRunArchive::SaveRun(
         const std::filesystem::path& robotDir,
         const std::string& targetId,
