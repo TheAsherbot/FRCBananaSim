@@ -76,6 +76,24 @@ public class RobotCalibration {
     };
     private static final double SWERVE_SEQUENCE_S = 13.5;
 
+    // Steer-step sequence: sharp 90-degree module target steps (forward ->
+    // strafe -> back -> strafe, twice) at low speed, no ramping, so steer
+    // inertia/scrub are excited the way a teleop direction snap excites them.
+    // Each row: {durationS, vxScale, vyScale}
+    private static final double[][] STEER_STEP_PHASES = {
+        {0.5, 0.0, 0.0},
+        {1.25, 1.0, 0.0},
+        {1.25, 0.0, 1.0},
+        {1.25, -1.0, 0.0},
+        {1.25, 0.0, -1.0},
+        {1.25, 1.0, 0.0},
+        {1.25, 0.0, 1.0},
+        {1.25, -1.0, 0.0},
+        {1.25, 0.0, -1.0},
+        {1.0, 0.0, 0.0},
+    };
+    private static final double STEER_STEP_SEQUENCE_S = 11.5;
+
     private final BananaCalibrationAgent calAgent =
         new BananaCalibrationAgent("My2026Robot", RobotBase.isSimulation());
     private ActiveTarget activeTarget = ActiveTarget.NONE;
@@ -272,8 +290,89 @@ public class RobotCalibration {
         return new double[] {0.0, 0.0, 0.0};
     }
 
+    private void registerSteerStepTest() {
+        if (swerveHooks == null) {
+            return;
+        }
+
+        BananaCalibrationAgent.TestDescriptor spec = new BananaCalibrationAgent.TestDescriptor();
+        spec.actionId = "swerve_steer_step";
+        spec.displayName = "Swerve Steer Step (Overshoot)";
+        spec.subsystem = "swerve";
+        spec.targetCategory = "swerve";
+        spec.targetMechanism = "SwerveDrive";
+        spec.stageLabel = "Swerve";
+        spec.setTestType(BananaCalibrationAgent.LogTestType.STEER_SCRUB);
+        spec.description =
+            "If your sim modules overshoot or steer much faster than the real robot, run this prebuilt test on the real robot and fit it in CalibrationConfigurator: the fitted steer inertia, scrub, and friction values let you fix BananaSim's steer values to match your modules. It does not tune your robot PID, and it cannot remove overshoot caused by Phoenix sim's 20 ms voltage hold.";
+        spec.purpose =
+            "Isolate steer azimuth inertia, carpet scrub, and bearing friction from "
+                + "sharp 90-degree module target steps under load.";
+        spec.requiredSetup = "Robot on carpet with about 2 m x 2 m clear. Wheels on the ground.";
+        spec.hazards = "Robot steps between drive directions on its own; keep the area clear.";
+        spec.expectedMotionSummary =
+            "11.5 s: settle, then forward/strafe/back/strafe direction steps twice "
+                + "at low speed with no ramping, then coast.";
+        Collections.addAll(
+            spec.measuredData,
+            "steer_cmd_volts", "drive_cmd_volts", "steer_pos_rad", "steer_vel_rad_s",
+            "drive_pos_rad", "drive_vel_rad_s", "steer_current_a", "drive_current_a",
+            "chassis_pose", "chassis_velocity", "battery_voltage_v");
+        spec.minDurationS = STEER_STEP_SEQUENCE_S;
+        spec.maxDurationS = 20.0;
+        spec.defaultLimits.maxAbsCurrentA = 180.0;
+        spec.args.add(BananaCalibrationAgent.ArgSpec.doubleArg(
+            "driveSpeedMps", 0.6, 0.2, 1.5, "m/s", "Translation speed during direction steps"));
+        spec.args.add(BananaCalibrationAgent.ArgSpec.doubleArg(
+            "heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout"));
+
+        calAgent.registerTest(spec, new BananaCalibrationAgent.TestLifecycle() {
+            @Override
+            public void onStart(Map<String, Object> args, BananaCalibrationAgent.CalibrationSample currentSensors) {
+                activeTarget = ActiveTarget.SWERVE;
+                swerveHooks.drive(0.0, 0.0, 0.0);
+            }
+
+            @Override
+            public void onPeriodic(
+                    double elapsedS,
+                    Map<String, Object> args,
+                    BananaCalibrationAgent.CalibrationSample currentSensors) {
+                double driveSpeed = BananaCalibrationAgent.getDouble(args, "driveSpeedMps", 0.6);
+                double[] cmd = steerStepCommandForTime(elapsedS, driveSpeed);
+                swerveHooks.drive(cmd[0], cmd[1], 0.0);
+            }
+
+            @Override
+            public boolean isDone(
+                    double elapsedS,
+                    Map<String, Object> args,
+                    BananaCalibrationAgent.CalibrationSample currentSensors) {
+                return elapsedS >= STEER_STEP_SEQUENCE_S;
+            }
+
+            @Override
+            public void onStop() {
+                activeTarget = ActiveTarget.NONE;
+                safeStopAll();
+            }
+        });
+    }
+
+    private static double[] steerStepCommandForTime(double t, double driveSpeedMps) {
+        double phaseStart = 0.0;
+        for (double[] phase : STEER_STEP_PHASES) {
+            if (t < phaseStart + phase[0]) {
+                return new double[] {phase[1] * driveSpeedMps, phase[2] * driveSpeedMps};
+            }
+            phaseStart += phase[0];
+        }
+        return new double[] {0.0, 0.0};
+    }
+
     private void registerTests() {
         registerSwerveTest();
+        registerSteerStepTest();
         // Example 1: Front Intake Roller Step
         BananaCalibrationAgent.TestDescriptor intakeSpec = new BananaCalibrationAgent.TestDescriptor();
         intakeSpec.actionId = "intake_roller_step";

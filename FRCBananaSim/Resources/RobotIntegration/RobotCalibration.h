@@ -84,6 +84,7 @@ private:
 
     void RegisterTests();
     void RegisterSwerveTest();
+    void RegisterSteerStepTest();
     void SafeStopAll();
     void PopulateSample(FRCBananaSim::RobotIntegration::CalibrationLogSample& outSample);
 

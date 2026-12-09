@@ -60,6 +60,41 @@ namespace
     };
     constexpr double kSwerveSequenceS = 13.5;
 
+    // Steer-step sequence: sharp 90-degree module target steps (forward ->
+    // strafe -> back -> strafe, twice) at low speed, no ramping, so steer
+    // inertia/scrub are excited the way a teleop direction snap excites them.
+    // Each row: {durationS, vxScale, vyScale}
+    constexpr double kSteerStepPhases[][3] = {
+        {0.5, 0.0, 0.0},   // settle
+        {1.25, 1.0, 0.0},  // forward
+        {1.25, 0.0, 1.0},  // strafe left (90 deg step)
+        {1.25, -1.0, 0.0}, // backward
+        {1.25, 0.0, -1.0}, // strafe right
+        {1.25, 1.0, 0.0},
+        {1.25, 0.0, 1.0},
+        {1.25, -1.0, 0.0},
+        {1.25, 0.0, -1.0},
+        {1.0, 0.0, 0.0},   // coast
+    };
+    constexpr double kSteerStepSequenceS = 11.5;
+
+    void SteerStepCommandForTime(
+        double t, double driveSpeedMps, double& vxMps, double& vyMps)
+    {
+        vxMps = vyMps = 0.0;
+        double phaseStart = 0.0;
+        for (const auto& phase : kSteerStepPhases)
+        {
+            if (t < phaseStart + phase[0])
+            {
+                vxMps = phase[1] * driveSpeedMps;
+                vyMps = phase[2] * driveSpeedMps;
+                return;
+            }
+            phaseStart += phase[0];
+        }
+    }
+
     void SwerveCommandForTime(
         double t, double driveSpeedMps, double rotationRadps,
         double& vxMps, double& vyMps, double& omegaRadps)
@@ -247,9 +282,68 @@ void RobotCalibration::RegisterSwerveTest()
         });
 }
 
+void RobotCalibration::RegisterSteerStepTest()
+{
+    if (!m_swerveHooks.drive || !m_swerveHooks.readState)
+    {
+        return;
+    }
+
+    CalibrationActionSpec spec;
+    spec.actionId = "swerve_steer_step";
+    spec.displayName = "Swerve Steer Step (Overshoot)";
+    spec.subsystem = "swerve";
+    spec.targetCategory = "swerve";
+    spec.targetMechanism = "SwerveDrive";
+    spec.stageLabel = "Swerve";
+    spec.testType = LogTestType::SteerScrub;
+    spec.description =
+        "If your sim modules overshoot or steer much faster than the real robot, run this prebuilt test on the real robot and fit it in CalibrationConfigurator: the fitted steer inertia, scrub, and friction values let you fix BananaSim's steer values to match your modules. It does not tune your robot PID, and it cannot remove overshoot caused by Phoenix sim's 20 ms voltage hold.";
+    spec.purpose =
+        "Isolate steer azimuth inertia, carpet scrub, and bearing friction from "
+        "sharp 90-degree module target steps under load.";
+    spec.requiredSetup =
+        "Robot on carpet with about 2 m x 2 m clear. Wheels on the ground.";
+    spec.hazards = "Robot steps between drive directions on its own; keep the area clear.";
+    spec.expectedMotionSummary =
+        "11.5 s: settle, then forward/strafe/back/strafe direction steps twice "
+        "at low speed with no ramping, then coast.";
+    spec.measuredData = {
+        "steer_cmd_volts", "drive_cmd_volts", "steer_pos_rad", "steer_vel_rad_s",
+        "drive_pos_rad", "drive_vel_rad_s", "steer_current_a", "drive_current_a",
+        "chassis_pose", "chassis_velocity", "battery_voltage_v"};
+    spec.minDurationS = kSteerStepSequenceS;
+    spec.maxDurationS = 20.0;
+    spec.defaultLimits.maxAbsCurrentA = 180.0;
+    spec.args.push_back(CalibrationActionArgSpec::DoubleArg(
+        "driveSpeedMps", 0.6, 0.2, 1.5, "m/s", "Translation speed during direction steps"));
+    spec.args.push_back(CalibrationActionArgSpec::DoubleArg(
+        "heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout"));
+
+    m_calAgent.RegisterTest(
+        spec,
+        [this](const ParsedActionArgs& /*args*/, const CalibrationHardwareState& /*hw*/) {
+            m_activeTarget = ActiveTarget::Swerve;
+            m_swerveHooks.drive(0.0, 0.0, 0.0);
+        },
+        [this](double t, const ParsedActionArgs& args, const CalibrationHardwareState& /*hw*/) {
+            double vx = 0.0, vy = 0.0;
+            SteerStepCommandForTime(t, args.GetDouble("driveSpeedMps", 0.6), vx, vy);
+            m_swerveHooks.drive(vx, vy, 0.0);
+        },
+        [this]() {
+            m_activeTarget = ActiveTarget::None;
+            SafeStopAll();
+        },
+        [](double t, const ParsedActionArgs& /*args*/, const CalibrationHardwareState& /*hw*/) {
+            return t >= kSteerStepSequenceS;
+        });
+}
+
 void RobotCalibration::RegisterTests()
 {
     RegisterSwerveTest();
+    RegisterSteerStepTest();
     // Example 1: Front Intake Roller Step
     {
         CalibrationActionSpec intakeSpec;

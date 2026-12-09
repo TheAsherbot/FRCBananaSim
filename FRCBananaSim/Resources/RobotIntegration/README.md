@@ -107,6 +107,8 @@ Pass `SwerveHooks` to `RobotCalibration` and the **Swerve Calibration** test app
 
 The 13.5 s sequence runs on carpet with wheels on the ground (keep about 3 m x 3 m clear): settle, forward, coast, backward, coast, strafe, coast, rotate CCW, coast, rotate CW, coast. Speeds are Configurator arguments: `driveSpeedMps` (default 1.0) and `rotationRadps` (default 1.0). Commands ramp smoothly at phase edges, and abort/disable/heartbeat loss safe-stops through your hooks.
 
+> **Sim modules overshoot or steer much faster than the real robot?** Run the prebuilt **Swerve Steer Step (Overshoot)** test on the real robot and fit it in `CalibrationConfigurator` — the fitted steer inertia, scrub, and friction values let you fix BananaSim's steer values to match your modules. It does not tune your robot PID, and it cannot remove overshoot caused by Phoenix sim's 20 ms voltage hold. The 11.5 s test steps drive direction forward → strafe → back → strafe twice at low speed with no ramping, so modules make sharp 90° target steps under carpet load.
+
 CTRE Phoenix 6 wiring example (adapt names/constants to your generated drivetrain):
 
 ```java
