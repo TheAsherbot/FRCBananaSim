@@ -163,6 +163,29 @@ namespace FRCBananaSim::Calibration
             glm::vec3(static_cast<float>(s0.chassisVxMps), static_cast<float>(s0.chassisVyMps), 0.0f),
             glm::vec3(0.0f, 0.0f, static_cast<float>(s0.chassisOmegaRadps)));
 
+        // Seed module steer/wheel state from the first logged sample.
+        // Without this the replay starts every module at 0 rad while the
+        // real robot starts at its logged angles, so drive forces point
+        // the wrong way and the replay chassis barely translates.
+        {
+            auto snap = model.CaptureSnapshot();
+            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+            {
+                auto& ms = snap.moduleStates[m];
+                const double raw = s0.steerPosRad[m];
+                double wrapped = std::fmod(raw + 3.141592653589793, 6.283185307179586);
+                if (wrapped < 0.0) wrapped += 6.283185307179586;
+                wrapped -= 3.141592653589793;
+                ms.steerAngle = wrapped;
+                ms.lastSteerAngle = wrapped;
+                ms.unwrappedSteerAngle = raw;
+                ms.steerVelocity = s0.steerVelRadps[m];
+                ms.wheelPosition = s0.drivePosRad[m];
+                ms.wheelVelocity = s0.driveVelRadps[m];
+            }
+            model.RestoreSnapshot(snap);
+        }
+
         res.predicted.reserve(hi - lo);
         res.predicted.push_back(CaptureSwervePoint(s0.timestampS, model));
 
