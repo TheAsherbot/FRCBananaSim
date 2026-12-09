@@ -14,9 +14,12 @@
 namespace FRCBananaSim::Telemetry
 {
     TelemetryTimer::TelemetryTimer(const char* name)
-        : name(name), isStopped(false)
+        : name(name), isStopped(!TelemetryManager::Get().IsRecordingEnabled())
     {
-        startTimepoint = std::chrono::high_resolution_clock::now();
+        if (!isStopped)
+        {
+            startTimepoint = std::chrono::high_resolution_clock::now();
+        }
     }
 
     TelemetryTimer::~TelemetryTimer()
