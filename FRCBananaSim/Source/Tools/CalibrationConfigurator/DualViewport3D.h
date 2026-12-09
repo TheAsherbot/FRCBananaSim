@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Calibration/CalibrationPoseReconstructor.h"
+#include "Robot/Schema/RobotManifest.h"
 
 #include <glad/glad.h>
 #include <glm/mat4x4.hpp>
@@ -13,7 +14,11 @@
 #include <imgui.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
 
 namespace FRCBananaSim::Tools::CalibrationConfigurator
 {
@@ -37,6 +42,14 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         bool Initialize();
         void Shutdown();
 
+        /// Loads binary glTF 2.0 (.glb) link meshes referenced by manifest.visualMesh (if any).
+        /// Safe to call anytime; GL buffers upload lazily when OpenGL is initialized.
+        void LoadRobotMeshes(
+            const std::filesystem::path& robotDir,
+            const Robot::Schema::RobotManifest& manifest);
+        void ClearRobotMeshes();
+        size_t GetLoadedMeshCount() const { return m_linkMeshes.size(); }
+
         void ApplyCameraPreset(SplitCameraPreset preset);
 
         void RenderSideBySideUI(
@@ -46,10 +59,17 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             const Calibration::CalibrationLogSample& realSample,
             const Calibration::CalibrationLogSample& simSample);
 
+        /// Renders a single large 3D viewport (e.g. Live Embedded Simulated Robot before/without Real Log).
+        void RenderSingleViewportUI(
+            const char* headerText,
+            const Calibration::ReconstructedRobotScene& scene);
+
         bool syncCameras = true;
         bool followChassis = true;
         bool showGhostOverlay = true;
         bool showGrid = true;
+        bool showCadMeshes = true;
+        bool showColliderBoxes = false;
 
     private:
         struct FramebufferTarget
@@ -69,8 +89,22 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             glm::vec3 target{0.0f, 0.22f, 0.0f};
         };
 
+        struct GpuSubMesh
+        {
+            GLuint vao = 0;
+            GLuint vbo = 0;
+            GLuint ebo = 0;
+            GLsizei indexCount = 0;
+            glm::vec4 color{0.62f, 0.66f, 0.72f, 1.0f};
+        };
+
         void EnsureFramebuffer(FramebufferTarget& fb, int width, int height);
         void DestroyFramebuffer(FramebufferTarget& fb);
+        bool LoadGlbIntoSubMeshes(
+            const std::filesystem::path& glbPath,
+            const glm::vec4& defaultColor,
+            std::vector<GpuSubMesh>& outSubMeshes);
+        void FlushPendingMeshLoads();
 
         void RenderSceneToFbo(
             FramebufferTarget& fb,
@@ -81,6 +115,13 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
         void DrawPrimitive(
             const Calibration::ReconstructedPrimitive& prim,
+            const glm::mat4& viewProj,
+            bool isGhost);
+
+        void DrawLinkCadMesh(
+            const std::string& linkName,
+            const glm::vec3& posWorld,
+            const glm::quat& rotWorld,
             const glm::mat4& viewProj,
             bool isGhost);
 
@@ -95,6 +136,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         GLsizei m_cylIndexCount = 0;
         GLuint m_gridVao = 0, m_gridVbo = 0;
         GLsizei m_gridVertexCount = 0;
+
+        std::unordered_map<std::string, std::vector<GpuSubMesh>> m_linkMeshes;
+        std::vector<std::tuple<std::string, std::filesystem::path, glm::vec4>> m_pendingMeshLoads;
 
         FramebufferTarget m_leftFbo{};
         FramebufferTarget m_rightFbo{};

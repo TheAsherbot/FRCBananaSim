@@ -71,6 +71,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         // Reflected Linear Mass
         double reflectedLinearMassKg = 0.0;      ///< m_reflected = N * J_rotor * (G / r_drum)^2 (kg).
         double lumpedEffectiveMassKg = 0.0;      ///< Total effective mass including reflected rotor inertia (kg).
+        double effectiveMassOverrideKg = -1.0;   ///< Optional calibrated effective mass override (>0 overrides stage sum).
+        double gravityScale = 1.0;               ///< Dimensionless gravity multiplier (1.0 vertical, sin(tilt) angled).
 
         // Motion Limits & Geometry
         glm::vec3 liftAxis = { 0.0f, 1.0f, 0.0f }; ///< Direction of stage extension in world frame (typically +Y engine).

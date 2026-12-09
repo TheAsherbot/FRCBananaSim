@@ -77,6 +77,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         // Link Mass & Gravity Geometry
         double linkMassKg = 0.0;                 ///< Mass of the articulating arm link (kg).
         double centerOfMassDistanceM = 0.0;      ///< Distance from hinge axis to link center of mass (m).
+        double gravityTorquePeakNmOverride = -1.0; ///< Optional calibrated peak gravity torque m*g*r_com (>= 0 overrides mass*g*L).
+        double comAngleOffsetRad = 0.0;          ///< Center-of-mass phase offset relative to zeroed sensor angle (rad).
         glm::vec3 hingeAxis = { 0.0f, 0.0f, 1.0f }; ///< Hinge axis in local body frame.
 
         // Motion Limits

@@ -14,6 +14,12 @@
 #include <Jolt/Physics/Body/BodyInterface.h>
 
 #include <memory>
+#include <string>
+
+namespace FRCBananaSim::Robot::Schema
+{
+    class MaterialLibrary;
+}
 
 namespace FRCBananaSim::Physics
 {
@@ -95,6 +101,21 @@ namespace FRCBananaSim::Physics
          */
         void SetAnalyticArcRampsEnabled(bool enabled);
         bool IsAnalyticArcRampsEnabled() const;
+
+        /**
+         * @brief Installs a MaterialLibrary snapshot for Jolt pairwise contact friction/restitution overrides.
+         */
+        void SetMaterialLibrary(const Robot::Schema::MaterialLibrary& materials);
+
+        /**
+         * @brief Registers a body's surface material identifier for ContactListener pair lookups.
+         */
+        void RegisterBodyMaterial(JPH::BodyID bodyId, const std::string& materialName);
+
+        /**
+         * @brief Removes a body's material mapping on destruction.
+         */
+        void UnregisterBodyMaterial(JPH::BodyID bodyId);
 
     private:
         bool isInitialized;

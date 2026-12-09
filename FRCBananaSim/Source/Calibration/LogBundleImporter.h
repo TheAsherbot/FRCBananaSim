@@ -23,8 +23,11 @@ namespace FRCBananaSim::Calibration
         DriveTraction,
         FullSwerve,
         Flywheel,
+        Intake,
         Arm,
-        Elevator
+        Elevator,
+        Differential,
+        Coupled
     };
 
     /**
@@ -57,11 +60,17 @@ namespace FRCBananaSim::Calibration
         double chassisVyMps = 0.0;
         double chassisOmegaRadps = 0.0;
 
-        // Single-mechanism command & sensor channels (Flywheel / Arm / Elevator)
+        // Mechanism command & sensor channels (Axis A / primary)
         Control::MotorCommand mechCmd{};
-        double mechPosSI = 0.0;     ///< rad (flywheel/arm) or m (elevator)
+        double mechPosSI = 0.0;     ///< rad (flywheel/arm/intake/turret/hood) or m (elevator)
         double mechVelSI = 0.0;     ///< rad/s or m/s
         double mechCurrentA = 0.0;
+
+        // Secondary mechanism axis channels (Axis B for differential / coaxial / coupled mechanisms)
+        Control::MotorCommand mechCmdB{};
+        double mechPosBSI = 0.0;
+        double mechVelBSI = 0.0;
+        double mechCurrentBA = 0.0;
     };
 
     /**
@@ -72,7 +81,10 @@ namespace FRCBananaSim::Calibration
     {
         std::string schemaVersion = "1.0.0";
         std::string robotName;
-        std::string subsystem;          ///< e.g. "electrical", "swerve", "mechanisms.shooter"
+        std::string subsystem;          ///< e.g. "electrical", "swerve", "mechanisms.FrontIntake", "couplings.ArmWrist"
+        std::string testId;             ///< Registered season-code test ID (e.g. "intake_roller_step")
+        std::string recordedAtUtc;      ///< ISO-8601 UTC timestamp when captured
+        bool isSimulated = false;       ///< True if captured against simulated robot; false for real robot
         LogTestType testType = LogTestType::Unknown;
         double holdoutFraction = 0.25;  ///< Trailing fraction held out for out-of-sample residual validation
         uint32_t activeModuleMask = 0xFu; ///< Bitmask of logged swerve modules (0b0001..0b1111)

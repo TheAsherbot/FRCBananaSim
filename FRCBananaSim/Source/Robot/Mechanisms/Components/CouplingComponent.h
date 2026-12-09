@@ -52,6 +52,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double efficiency = 0.95;    ///< Mechanical efficiency eta (0.0 to 1.0).
         double backlashRad = 0.0;    ///< Mechanical backlash / deadband play (rad or meters).
 
+        // Coupled cross-axis / coaxial parasitic behavior
+        double coaxialBearingDragNm = 0.0;          ///< Inter-shaft Coulomb drag transferred across relative spin (N*m).
+        double coaxialViscousCouplingNmsPerRad = 0.0; ///< Inter-shaft viscous shear coupling between coaxial axes (N*m*s/rad).
+        double loadTransferFrictionCoeff = 0.0;     ///< Extra friction proportional to transmitted load torque.
+
         // Runtime penalty coupling parameters for AnalyticCoupled mode
         double couplingStiffness = 50000.0; ///< Bilateral coupling spring stiffness k_couple (N*m/rad or N/m).
         double couplingDamping = 1000.0;    ///< Bilateral coupling damping c_couple (N*m*s/rad or N*s/m).

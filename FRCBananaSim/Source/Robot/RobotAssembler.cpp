@@ -105,7 +105,7 @@ namespace
                 continue;
             }
 
-            const bool isArticulated = (mech.role == "arm" || mech.role == "wrist" ||
+            const bool isArticulated = (mech.role == "arm" || mech.role == "hood" || mech.role == "wrist" ||
                                         mech.role == "turret" || mech.role == "elevator" ||
                                         mech.role == "four_bar");
             if (isArticulated)
@@ -166,6 +166,16 @@ namespace FRCBananaSim::Robot
                 : Calibration::CalibrationSourceHashes{};
         const Calibration::CalibrationSourceHashes& effSourceHashes =
             baseSourceHashes ? *baseSourceHashes : computedHashes;
+
+        Schema::MaterialLibrary effMaterials = materials;
+        if (calibration && !calibration->IsEmpty())
+        {
+            calibration->ApplyToMaterialLibrary(effMaterials, effSourceHashes);
+        }
+        if (joltContext)
+        {
+            joltContext->SetMaterialLibrary(effMaterials);
+        }
 
         AssembledRobot result;
         result.robotName = manifest.robotName;
@@ -555,7 +565,8 @@ namespace FRCBananaSim::Robot
             rb.hasCustomCenterOfMass = true;
             rb.centerOfMassOffset = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(linkComNWU));
 
-            const auto* mat = materials.GetMaterial(link.material);
+            rb.materialName = link.material;
+            const auto* mat = effMaterials.GetMaterial(link.material);
             if (mat)
             {
                 rb.friction = static_cast<float>(mat->friction);
@@ -759,7 +770,7 @@ namespace FRCBananaSim::Robot
             {
                 Physics::Components::ColliderComponent col;
 
-                auto populateColliderDef = [&materials, &link](const Schema::ColliderDefinition& def,
+                auto populateColliderDef = [&effMaterials, &link](const Schema::ColliderDefinition& def,
                                               Physics::Components::ColliderShape& outShape,
                                               glm::vec3& outBoxHalfExtents,
                                               float& outRadius,
@@ -786,10 +797,19 @@ namespace FRCBananaSim::Robot
                     outRoleFlags = parsedFlags;
                     outMaterial = def.material;
                     const auto* colMat = !def.material.empty()
-                        ? materials.GetMaterial(def.material)
-                        : materials.GetMaterial(link.material);
-                    outArcFriction = colMat ? static_cast<float>(colMat->friction) : -1.0f;
-                    outArcRestitution = colMat ? static_cast<float>(colMat->restitution) : -1.0f;
+                        ? effMaterials.GetMaterial(def.material)
+                        : effMaterials.GetMaterial(link.material);
+                    if (!def.material.empty())
+                    {
+                        const auto pairProps = effMaterials.ResolveContactProperties(def.material, "game_piece_foam");
+                        outArcFriction = static_cast<float>(pairProps.dynamicFriction);
+                        outArcRestitution = static_cast<float>(pairProps.restitution);
+                    }
+                    else
+                    {
+                        outArcFriction = colMat ? static_cast<float>(colMat->friction) : -1.0f;
+                        outArcRestitution = colMat ? static_cast<float>(colMat->restitution) : -1.0f;
+                    }
                     outHullPoints.clear();
                     outArcRadius = 0.0f;
                     outArcSweepAngleDeg = 0.0f;
@@ -1136,17 +1156,28 @@ namespace FRCBananaSim::Robot
                 {
                     const std::string subKey = "mechanisms." + mech.name;
                     double calVal = 0.0;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".effectiveMassKg", effSourceHashes, calVal))
+                        elev.effectiveMassOverrideKg = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".gravityScale", effSourceHashes, calVal))
+                        elev.gravityScale = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".staticFrictionN", effSourceHashes, calVal))
                         elev.coulombFrictionN = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingNsPerM", effSourceHashes, calVal))
                         elev.viscousDampingNspm = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".drumRadiusM", effSourceHashes, calVal))
                         elev.drumRadiusM = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".springPreloadForceN", effSourceHashes, calVal))
+                        elev.springPreloadForceN = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".efficiency", effSourceHashes, calVal))
+                    {
+                        elev.efficiency = calVal;
+                        elev.motorModel = CreateMotorFromPreset(mech.motorPreset, elev.gearRatio, elev.efficiency, &mech.customMotor);
+                    }
                 }
 
                 scene.AddComponent(mechEntity, elev);
             }
-            else if (mech.role == "arm" || mech.role == "wrist" || mech.role == "turret" || mech.role == "four_bar")
+            else if (mech.role == "arm" || mech.role == "hood" || mech.role == "wrist" || mech.role == "turret" || mech.role == "four_bar")
             {
                 Mechanisms::Components::ArmComponent arm;
                 arm.name = mech.name;
@@ -1246,6 +1277,10 @@ namespace FRCBananaSim::Robot
                         arm.coulombFrictionNm = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingNmsPerRad", effSourceHashes, calVal))
                         arm.viscousDampingNms = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".gravityTorquePeakNm", effSourceHashes, calVal))
+                        arm.gravityTorquePeakNmOverride = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".comAngleOffsetRad", effSourceHashes, calVal))
+                        arm.comAngleOffsetRad = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".springStiffnessNmPerRad", effSourceHashes, calVal))
                     {
                         arm.springType = Mechanisms::Components::ArmSpringType::TorsionalSpring;
@@ -1253,8 +1288,19 @@ namespace FRCBananaSim::Robot
                     }
                     if (calibration->TryGetValidSI(subKey, subKey + ".springZeroAngleRad", effSourceHashes, calVal))
                         arm.springRestAngleRad = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".constantSpringPreloadNm", effSourceHashes, calVal))
+                    {
+                        if (arm.springType == Mechanisms::Components::ArmSpringType::None)
+                            arm.springType = Mechanisms::Components::ArmSpringType::ConstantTorque;
+                        arm.springPreloadTorqueNm = calVal;
+                    }
                     if (calibration->TryGetValidSI(subKey, subKey + ".effectiveInertiaKgM2", effSourceHashes, calVal))
                         arm.lumpedEffectiveInertiaKgm2 = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".efficiency", effSourceHashes, calVal))
+                    {
+                        arm.efficiency = calVal;
+                        arm.motorModel = CreateMotorFromPreset(mech.motorPreset, arm.gearRatio, arm.efficiency, &mech.customMotor);
+                    }
                 }
 
                 scene.AddComponent(mechEntity, arm);
@@ -1280,6 +1326,10 @@ namespace FRCBananaSim::Robot
                         fw.coulombFrictionNm = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingNmsPerRad", effSourceHashes, calVal))
                         fw.viscousDampingNms = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".efficiency", effSourceHashes, calVal))
+                        fw.efficiency = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".rollerInertiaKgM2", effSourceHashes, calVal))
+                        fw.flywheelInertiaKgm2 += calVal;
                 }
                 fw.statorCurrentLimitA = mech.statorCurrentLimitA;
                 fw.supplyCurrentLimitA = mech.supplyCurrentLimitA;
@@ -1464,6 +1514,34 @@ namespace FRCBananaSim::Robot
                     }
                 }
 
+                if (calibration && !calibration->IsEmpty())
+                {
+                    const std::string subKey = "mechanisms." + mech.name;
+                    double calVal = 0.0;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".inertiaAKgM2", effSourceHashes, calVal))
+                        diff.customInertiaA = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".inertiaBKgM2", effSourceHashes, calVal))
+                        diff.customInertiaB = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".coulombFrictionANm", effSourceHashes, calVal))
+                        diff.coulombFrictionNm.x = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".coulombFrictionBNm", effSourceHashes, calVal))
+                        diff.coulombFrictionNm.y = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingANmsPerRad", effSourceHashes, calVal))
+                        diff.viscousDampingNms.x = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingBNmsPerRad", effSourceHashes, calVal))
+                        diff.viscousDampingNms.y = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".efficiency", effSourceHashes, calVal))
+                        diff.efficiency = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".crossAxisFrictionCoupling", effSourceHashes, calVal))
+                        diff.crossAxisFrictionCoupling = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".crossAxisViscousDragNmsPerRad", effSourceHashes, calVal))
+                        diff.crossAxisViscousDragNmsPerRad = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".meshEfficiencyLoss", effSourceHashes, calVal))
+                        diff.meshEfficiencyLoss = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".backlashRad", effSourceHashes, calVal))
+                        diff.backlashRad = calVal;
+                }
+
                 scene.AddComponent(mechEntity, diff);
             }
             else
@@ -1523,6 +1601,26 @@ namespace FRCBananaSim::Robot
                 comp.solverMode = (coup.solverMode == "jolt_constraint")
                     ? Mechanisms::Components::CouplingSolverMode::JoltConstraint
                     : Mechanisms::Components::CouplingSolverMode::AnalyticCoupled;
+
+                if (calibration && !calibration->IsEmpty())
+                {
+                    const std::string subKey = "couplings." + coup.name;
+                    double calVal = 0.0;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".efficiency", effSourceHashes, calVal))
+                        comp.efficiency = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".backlashRad", effSourceHashes, calVal))
+                        comp.backlashRad = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".couplingStiffnessNmPerRad", effSourceHashes, calVal))
+                        comp.couplingStiffness = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".couplingDampingNmsPerRad", effSourceHashes, calVal))
+                        comp.couplingDamping = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".coaxialBearingDragNm", effSourceHashes, calVal))
+                        comp.coaxialBearingDragNm = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".coaxialViscousCouplingNmsPerRad", effSourceHashes, calVal))
+                        comp.coaxialViscousCouplingNmsPerRad = calVal;
+                    if (calibration->TryGetValidSI(subKey, subKey + ".loadTransferFrictionCoeff", effSourceHashes, calVal))
+                        comp.loadTransferFrictionCoeff = calVal;
+                }
 
                 scene.AddComponent(coupEntity, comp);
             }
@@ -1762,7 +1860,9 @@ namespace FRCBananaSim::Robot
                 SIM_LOG_WARN("Sidecar swerve wheelRadius_m missing or invalid; using MK5n reference wheel radius.");
 
             // Resolve tire-carpet contact pair from MaterialLibrary when explicitly authored
-            if (const auto* tirePair = materials.GetMaterialPair("tire", "carpet"))
+            const Schema::MaterialPairProperties* tirePair = effMaterials.GetMaterialPair("tire", "carpet");
+            if (!tirePair) tirePair = effMaterials.GetMaterialPair("colson_performa", "bilinear_carpet");
+            if (tirePair)
             {
                 swerveCfg.tire.muStatic = tirePair->staticFriction;
                 swerveCfg.tire.muKinetic = tirePair->dynamicFriction;
@@ -1876,7 +1976,7 @@ namespace FRCBananaSim::Robot
             roller.complianceK = rConfig.rigid ? 0.0 : rConfig.complianceK;
             roller.restitutionE = rConfig.rigid ? 0.30 : 0.20;
             {
-                const auto contactProps = materials.ResolveContactProperties(roller.surfaceMaterial, "game_piece");
+                const auto contactProps = effMaterials.ResolveContactProperties(roller.surfaceMaterial, "game_piece_foam");
                 if (contactProps.dynamicFriction > 1e-4)
                 {
                     roller.frictionMu = contactProps.dynamicFriction;
@@ -1889,6 +1989,20 @@ namespace FRCBananaSim::Robot
             }
             roller.speedRatio = rConfig.speedRatio;
             roller.inverted = rConfig.inverted;
+
+            if (calibration && !calibration->IsEmpty())
+            {
+                const std::string subKey = "rollers." + rConfig.name;
+                double calVal = 0.0;
+                if (calibration->TryGetValidSI(subKey, subKey + ".complianceK", effSourceHashes, calVal))
+                    roller.complianceK = calVal;
+                if (calibration->TryGetValidSI(subKey, subKey + ".frictionMu", effSourceHashes, calVal))
+                    roller.frictionMu = calVal;
+                if (calibration->TryGetValidSI(subKey, subKey + ".restitutionE", effSourceHashes, calVal))
+                    roller.restitutionE = calVal;
+                if (calibration->TryGetValidSI(subKey, subKey + ".speedRatio", effSourceHashes, calVal))
+                    roller.speedRatio = calVal;
+            }
 
             scene.AddComponent(rollerEntity, roller);
             result.rollerEntities[rConfig.name] = rollerEntity;

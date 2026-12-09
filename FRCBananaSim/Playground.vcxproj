@@ -108,6 +108,9 @@
     <ClCompile Include="Source\Bridge\Sha1.cpp" />
     <ClCompile Include="Source\Bridge\SharedMemoryBridge.cpp" />
     <ClCompile Include="Source\Bridge\SimDeviceDispatcher.cpp" />
+    <ClCompile Include="Source\Calibration\CalibrationOverlay.cpp" />
+    <ClCompile Include="Source\Calibration\CalibrationParameterRegistry.cpp" />
+    <ClCompile Include="Source\Calibration\Sha256.cpp" />
     <ClCompile Include="Source\Robot\DeviceSlotMap.cpp" />
     <ClCompile Include="Source\Control\OnControllerPIDModel.cpp" />
     <ClCompile Include="Source\Core\ECS\Core\IComponentStorage.cpp" />
@@ -132,6 +135,7 @@
     <ClCompile Include="Source\Renderer\Renderer.cpp" />
     <ClCompile Include="Source\Renderer\Systems\RenderSystem.cpp" />
     <ClCompile Include="Source\Robot\Drivetrain\Systems\SwerveTerrainProbe.cpp" />
+    <ClCompile Include="Source\Robot\Mechanisms\Model\MechanismPlantModels.cpp" />
     <ClCompile Include="Source\Robot\Mechanisms\Systems\CompositeMassSystem.cpp" />
     <ClCompile Include="Source\Robot\Mechanisms\Systems\DifferentialMechanismSystem.cpp" />
     <ClCompile Include="Source\Robot\Mechanisms\Systems\ElevatorSystem.cpp" />
@@ -178,6 +182,9 @@
     <ClInclude Include="Source\Bridge\Sha1.h" />
     <ClInclude Include="Source\Bridge\SharedMemoryBridge.h" />
     <ClInclude Include="Source\Bridge\SimDeviceDispatcher.h" />
+    <ClInclude Include="Source\Calibration\CalibrationOverlay.h" />
+    <ClInclude Include="Source\Calibration\CalibrationParameterRegistry.h" />
+    <ClInclude Include="Source\Calibration\Sha256.h" />
     <ClInclude Include="Source\Control\OnControllerPIDModel.h" />
     <ClInclude Include="Source\Control\SimControlBoundary.h" />
     <ClInclude Include="Source\Core\ECS\Components\HierarchyComponent.h" />
@@ -232,6 +239,7 @@
     <ClInclude Include="Source\Renderer\Renderer.h" />
     <ClInclude Include="Source\Renderer\Systems\RenderSystem.h" />
     <ClInclude Include="Source\Robot\Drivetrain\Systems\SwerveTerrainProbe.h" />
+    <ClInclude Include="Source\Robot\Mechanisms\Model\MechanismPlantModels.h" />
     <ClInclude Include="Source\Robot\Mechanisms\Systems\FlywheelSystem.h" />
     <ClInclude Include="Source\Robot\Mechanisms\Systems\MechanismSystem.h" />
     <ClInclude Include="Source\Robot\RobotAssembler.h" />

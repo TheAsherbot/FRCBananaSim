@@ -6,9 +6,11 @@
 
 #pragma once
 
+#include "Calibration/CalibrationMenuBuilder.h"
 #include "Calibration/CalibrationOverlay.h"
 #include "Calibration/CalibrationParameterRegistry.h"
 #include "Calibration/CalibrationPoseReconstructor.h"
+#include "Calibration/CalibrationRunArchive.h"
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/NT4CalibrationBridge.h"
 #include "Calibration/ReplayRunner.h"
@@ -19,6 +21,7 @@
 
 #include "CalibrationPlotPanels.h"
 #include "DualViewport3D.h"
+#include "SimulatedRobotSession.h"
 
 #include <chrono>
 #include <string>
@@ -52,7 +55,16 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void RunReplayNow();
         bool RunAutoFitNow(std::string* outError = nullptr);
         void SetDraftParamSI(const std::string& subsystem, const std::string& key, double siValue);
+        void DiscardParamToPrior(const std::string& subsystem, const std::string& key);
         void RevertDraftToDisk();
+        bool SaveDraftCalibratedOverlay(std::string* outError = nullptr);
+
+        // Manual Comparison Mode
+        void EnterManualCompareMode();
+        void KeepManualChanges();
+        void DiscardManualChanges();
+        bool IsManualCompareActive() const { return m_manualCompareActive; }
+        double GetCompareRmsDelta() const;
 
         bool HasBundle() const { return m_hasBundle; }
         const Calibration::CalibrationLogBundle& GetRealBundle() const { return m_realBundle; }
@@ -67,19 +79,70 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void RenderCenterCompareArea();
 
         std::string GuessSubsystemForBundle(const Calibration::CalibrationLogBundle& b) const;
-        Robot::Drivetrain::Model::SwerveDrivetrainConfig BuildSwerveConfig(bool applyDraftOverlay) const;
-        Actuation::BatteryModel BuildBatteryModel(bool applyDraftOverlay) const;
-        Robot::Mechanisms::Model::FlywheelPlantParams BuildFlywheelParams(const std::string& mechSub, bool applyDraftOverlay) const;
-        Robot::Mechanisms::Model::ArmPlantParams BuildArmParams(const std::string& mechSub, bool applyDraftOverlay) const;
-        Robot::Mechanisms::Model::ElevatorPlantParams BuildElevatorParams(const std::string& mechSub, bool applyDraftOverlay) const;
+        std::string ActiveArchiveTargetId() const;
+        Calibration::ReplayResult EvaluateReplayForOverlay(
+            const Calibration::CalibrationOverlay& overlay,
+            const Calibration::CalibrationLogBundle& bundle,
+            bool onGround) const;
+        double ComputePrimaryRms(
+            const Calibration::CalibrationLogBundle& bundle,
+            const Calibration::ReplayRmsMetrics& metrics) const;
+
+        Robot::Drivetrain::Model::SwerveDrivetrainConfig BuildSwerveConfig(const Calibration::CalibrationOverlay* overlay) const;
+        Actuation::BatteryModel BuildBatteryModel(const Calibration::CalibrationOverlay* overlay) const;
+        Robot::Mechanisms::Model::FlywheelPlantParams BuildFlywheelParams(const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const;
+        Robot::Mechanisms::Model::ArmPlantParams BuildArmParams(const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const;
+        Robot::Mechanisms::Model::ElevatorPlantParams BuildElevatorParams(const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const;
+        Robot::Mechanisms::Model::DifferentialPlantParams BuildDifferentialParams(const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const;
+        Robot::Mechanisms::Model::CoupledPlantParams BuildCoupledParams(const std::string& coupSub, const Calibration::CalibrationOverlay* overlay) const;
 
         void RefreshRobotPresets();
         void RefreshExampleBundles();
+        void RefreshDynamicPages();
+        void RefreshArchiveList();
+        void ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& targetId);
+        void LoadSettingsMRU();
+        void SaveSettingsMRU();
+        void RecordRecentRobot(const std::string& folderPath);
+        void RenderMaterialsPage();
+        void SetMaterialOverride(const std::string& matName, double density, double friction, double restitution);
+        void SetMaterialPairOverride(const Calibration::MaterialPairOverride& pair);
         double GetPriorSI(const std::string& subsystem, const std::string& key) const;
         void SyncActionArgDefaults();
 
         DualViewport3D m_viewport3D;
         CalibrationPlotPanels m_plotPanels;
+        SimulatedRobotSession m_simSession;
+        bool m_showLiveSimView = false;
+        bool m_simNeedsRebuild = false;
+
+        // Resizable Splitters & Dynamic Navigation
+        float m_leftPanelWidth = 315.0f;
+        float m_rightPanelWidth = 420.0f;
+        std::vector<std::string> m_recentRobots;
+        std::vector<Calibration::CalibrationPageDescriptor> m_pages;
+        int m_selectedPageIdx = 0;
+        bool m_showAllMaterials = false;
+        char m_newPairMatA[64] = "game_piece_foam";
+        char m_newPairMatB[64] = "polycarbonate";
+        float m_newPairStaticMu = 0.75f;
+        float m_newPairDynamicMu = 0.68f;
+        float m_newPairRestitution = 0.22f;
+        float m_newPairRollingRes = 0.0f;
+
+        // Per-Robot Offline Calibration Run Archive & Non-Destructive Backup/Restore
+        std::vector<Calibration::ArchivedRunEntry> m_archivedRuns;
+        std::vector<Calibration::BackupBatchEntry> m_backupBatches;
+        Calibration::RunReliabilityAssessment m_archiveReliability{};
+        int m_selectedBackupIdx = 0;
+
+        // Prior vs Auto-Fit vs Draft Manual Comparison + Manual Comparison Mode
+        std::unordered_map<std::string, double> m_autoFitValuesSI;
+        bool m_manualCompareActive = false;
+        Calibration::CalibrationOverlay m_baselineCompareOverlay{};
+        Calibration::CalibrationLogBundle m_baselineSimBundle{};
+        Calibration::ReplayRmsMetrics m_baselineFullRms{};
+        Calibration::ReplayRmsMetrics m_baselineHoldoutRms{};
 
         // Loaded Robot Context (Read-Only schema sources!)
         bool m_hasRobot = false;

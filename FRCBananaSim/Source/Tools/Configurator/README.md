@@ -1,5 +1,7 @@
 # FRC Banana Simulator — Sidecar Configurator & CAD Ingestion Suite
 
+> **Other copies:** [Docs/SidecarConfiguratorGuide.md](../../../../Docs/SidecarConfiguratorGuide.md) and [SIDECAR_CONFIGURATOR_README.md](../../../../SIDECAR_CONFIGURATOR_README.md) (keep all copies in sync).
+
 The **Sidecar Configurator** is a dedicated graphical application designed for FRC robot teams to ingest exported CAD robot assemblies, inspect 3D kinematics, configure actuator and motor controllers, tune electrical and mechanical physics, and validate simulator schemas in real time.
 
 ---
@@ -133,7 +135,7 @@ The top toolbar provides complete project loading, discovery, and saving operati
 ### Sample Robots
 - The **Samples:** dropdown lists ready-to-test robot assemblies packaged in `FRCBananaSim/Resources/Robots`:
   - **`Reference2026`**: Complete reference robot featuring a 4-module swerve drivetrain, 2-stage elevator, shoulder arm, intake, and IMU.
-  - **`TestAssembly2026`**: CAD assembly used for stress-testing small component inertia tensors, wheel colliders, and contact zones.
+  - **`TestAssembly2026`**: CAD assembly used for stress-testing small component inertia tensors, wheel colliders, and optical beam-break rays.
 
 ### One-Click Starter Sidecar Bootstrap
 - Clicking **Auto-Generate Starter** analyzes the loaded CAD `manifest.json` and automatically provisions:
@@ -188,14 +190,46 @@ Across the entire Sidecar Configurator application, all 3D viewports, sliders, o
   - Link Center of Mass coordinates ($X, Y, Z$), Collider bounding box dimensions & origins, and Joint motion axes are automatically presented in this Robot Coordinate Frame.
   - When you adjust any $X, Y, Z$ offset (e.g. Swerve Module positions, Sensor mounts, or Ballast locations), positive values always move the component **Right ($+X$)**, **Up ($+Y$)**, or **Forward ($+Z$)**.
 
+### Interactive 3D Orientation Gizmo & Canonical Orthogonal Snapping
+
+In the bottom-left corner of the CAD viewport is a Blender/Fusion-style **3D Orientation Gizmo**:
+- **Interactive Stalks & Axis Bubbles**:
+  - **`+X` (Red)**: Snaps camera to the **Right View (+X)**.
+  - **`-X` (Dark Red)**: Snaps camera to the **Left View (-X)**.
+  - **`+Y` (Green)**: Snaps camera to the **Top View (+Y)** (Front $+Z$ oriented upward, Right $+X$ oriented rightward).
+  - **`-Y` (Dark Green)**: Snaps camera to the **Bottom View (-Y)**.
+  - **`+Z` (Blue)**: Snaps camera to the **Front View (+Z)**.
+  - **`-Z` (Dark Blue)**: Snaps camera to the **Back View (-Z)**.
+- **One-Click Orthographic Auto-Switch**:
+  - Clicking any gizmo axis bubble automatically snaps the viewport camera to the exact canonical view and **switches projection to Orthographic (Ortho)** mode, providing a crisp, distortion-free technical drawing projection.
+- **Hover Highlights & Tooltips**:
+  - Hovering over any bubble illuminates a white highlight ring and displays a tooltip describing the viewpoint and action (e.g. `Right View (+X) - Click to snap [Orthographic]`).
+- **Gimbal Lock Protection**:
+  - The view matrix computation handles top-down and bottom-up vertical singularities seamlessly by auto-switching reference up-vectors, preventing numerical instability or flips.
+
+### Orthographic vs. Perspective Projection Modes
+
+- **Viewport Toolbar Toggle**:
+  - A small button `[Projection: Perspective (P)]` / `[Projection: Ortho (O)]` on the CAD viewport header toggles between 3D perspective and 2D orthographic projection at any time.
+- **Keyboard Shortcuts**:
+  - <kbd>O</kbd>: Switch to Orthographic projection.
+  - <kbd>P</kbd>: Switch to Perspective projection.
+  - <kbd>1</kbd> / <kbd>Numpad 1</kbd>: Snap to Front view (+Z) [Ctrl+1 for Back (-Z)].
+  - <kbd>3</kbd> / <kbd>Numpad 3</kbd>: Snap to Right view (+X) [Ctrl+3 for Left (-X)].
+  - <kbd>7</kbd> / <kbd>Numpad 7</kbd>: Snap to Top view (+Y) [Ctrl+7 for Bottom (-Y)].
+  - <kbd>5</kbd> / <kbd>Numpad 5</kbd>: Toggle Orthographic / Perspective projection.
+- **Camera Preferences Persistence**:
+  - All camera preferences—including `isOrthographic`, `cameraYaw`, `cameraPitch`, `cameraDistance`, `cameraTarget`, navigation preset, scroll zoom inversion, orbit inversions, sensitivities, and FOV—are automatically persisted to `configurator_settings.json` upon interaction and cleanly restored whenever the application launches.
+
 ### Camera Settings Modal
 Click **Camera Settings** in the top toolbar to adjust:
 - **Navigation Preset**: Switch between Fusion 360, Blender, or CAD Standard.
-- **Invert Scroll Zoom**: Toggle zoom direction to match personal preference.
+- **Projection & Optics**: Checkbox to toggle Orthographic projection directly.
+- **Invert Mouse Wheel Zoom**: Toggle zoom direction to match personal preference.
 - **Invert Orbit Direction (Horizontal X & Vertical Y)**: Customize horizontal turntable and vertical tilt orbit directions.
 - **Field of View (FOV)**: Adjust between 20° and 90° (default 45°).
 - **Orbit, Pan, and Zoom Sensitivities**: Fine-tune mouse tracking speed.
-- All camera settings are automatically saved across sessions in `configurator_settings.json`.
+- All camera settings and positions are automatically saved across sessions in `configurator_settings.json`.
 
 ### Gold Selection Highlighting & HUD Overlay
 - When you click any **Link**, **Joint**, or **Mechanism** in the hierarchy panel or the inspector, the viewport instantly draws that component highlighted in **Gold Wireframe & Silhouette**.
@@ -203,6 +237,12 @@ Click **Camera Settings** in the top toolbar to adjust:
   - Active Mechanism role and name.
   - Bound CAD Target Joint and kinematic type.
   - Bound Parent Link.
+
+### Optical Beam Break 3D Line-of-Sight Rays
+- When viewing sensors or authoring optical beam breaks, the 3D viewport renders real-time line-of-sight rays between the emitter and receiver:
+  - **Beam Break Ray**: Rendered in **Emerald Green** (`#32CD32`) with endpoint markers (`emitterM` and `receiverM`).
+  - **Occlusion Feedback**: Turns **Vibrant Amber/Gold** (`#FFD700`) when a dynamic game piece intersects the line of sight.
+- Endpoints move and pitch rigidly in 3D screen space alongside their parent CAD link, allowing instant visual alignment with CAD mechanism throats and intake mouths.
 
 ---
 
@@ -261,38 +301,44 @@ When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selecti
 - **Interactive Collision Overrides & Custom Colliders (Sidecar)**:
   - **`[+ Add Arc Ramp Collider]` Button**: Adds a brand-new parametric curved ramp collider directly to the selected link without needing to re-export CAD!
   - **`[+ Add Box Collider]` Button**: Adds a custom rectangular collider box to the link.
-  - **Collision Mode Dropdown**: Toggle between `auto_hulls` (CAD colliders + Custom extra), `manual` (Custom extra only, ignore CAD), or `none` (disable collision on this link).
+  - **Collision Mode Dropdown**: Toggle collision behavior for the selected link:
+    - `auto_hulls`: Uses exported CAD colliders + any custom extra colliders.
+    - `custom_proxy`: Ignores CAD colliders and uses custom extra colliders only.
+    - `none`: Completely disables all physics collision on this link (useful for internal mounting plates, electronic decks, or pass-through covers that nothing touches).
   - **Live 3D Viewport Preview**: Any added arc ramp or box immediately renders in the 3D CAD viewport as an interactive wireframe (highlighted in gold when selected). As you drag sliders or enter values, the wireframe updates in real time!
-  - **Parametric Arc Controls**:
-    - **`Radius (m)`**: Outer or inner radius of curvature (supports unit entry like `15"`, `380 mm`, or `0.25 m`).
-    - **`Sweep Angle (deg)`**: Total angular arc length (e.g. `65.0 deg`).
-    - **`Start Angle (deg)`**: Initial angular offset around the curvature axis (e.g. `0.0 deg` or `-20.0 deg`).
-    - **`Extrusion Width (m)`**: Lateral span across the mechanism throat (e.g. `0.30 m` or `12"`).
-    - **`Plate Thickness (m)`**: Polycarbonate or sheet metal thickness (defaults to `0.00635 m` / `1/4"`).
-    - **`Curvature Axis Preset`**: Dropdown selecting the axis of rotation:
-      - `Robot Left-Right (X Axis / Pitch, e.g. intake ramp, feeder chute)`
-      - `Robot Up-Down (Y Axis / Yaw, e.g. curved turret wrap)`
-      - `Robot Front-Back (Z Axis / Roll)`
-      - `Custom Axis Vector`
-    - **`Local Offset (+X=Right, +Y=Up, +Z=Front)`**: Position sliders to place the curved ramp anywhere on the robot in intuitive robot coordinates.
-    - **`Semantic Role`**: Dropdown specifying role (`ball_guide`, `structure`, `roller_housing`, `ignore_ball`, `bumper`).
+  - **Parametric Controls & Semantic Roles**:
+    - **`Semantic Role`**: Dropdown specifying the collision behavior of the shape against game elements:
+      - **`structure`**: Solid to all objects (game pieces, other robots, field elements).
+      - **`ball_guide`**: Low-friction surface designed for guiding game pieces (ramps, funnels, hoods).
+      - **`roller_housing`**: Ignored by game pieces in Jolt so they enter intake/flywheel rollers without rigid jamming, while still colliding with other robots and the field.
+      - **`ignore_ball`**: Completely passes through game pieces (balls, notes, cones) while still being solid to robots and the field (ideal for mounting plates around throat/turret openings).
+      - **`bumper`**: Outer bumper perimeter collision.
     - **`Material`**: Dropdown specifying physics material (`polycarbonate`, `aluminum_6061`, `steel`, `delrin`, `rubber_nitrile`, `bumper_fabric`).
+    - **`Radius (m)`**, **`Sweep Angle (deg)`**, **`Start Angle (deg)`**, **`Extrusion Width (m)`**, **`Plate Thickness (m)`** (for Arc Ramps).
+    - **`Curvature Axis Preset`**: Dropdown selecting the axis of rotation (`Robot Left-Right / Pitch`, `Robot Up-Down / Yaw`, `Robot Front-Back / Roll`, or custom).
+    - **`Local Offset (+X=Right, +Y=Up, +Z=Front)`**: Position sliders to place the collider anywhere on the robot in intuitive robot coordinates.
     - **`[Delete Collider]`**: Remove any custom collider with one click.
   - **Sidecar JSON Persistence (`collisionOverrides.extra`)**: Saved directly to `sidecar.json` upon <kbd>Ctrl+S</kbd>:
     ```json
     {
-      "name": "shooter_hood_arc",
-      "type": "arc_ramp",
-      "origin_m": [0.0, 0.40, 0.17],
-      "rotation_quat": [1.0, 0.0, 0.0, 0.0],
-      "radius_m": 0.38,
-      "sweep_angle_deg": 65.0,
-      "start_angle_deg": 15.0,
-      "width_m": 0.28,
-      "thickness_m": 0.00635,
-      "axis": [1.0, 0.0, 0.0],
-      "material": "polycarbonate",
-      "role": "ball_guide"
+      "link": "intake_link",
+      "mode": "auto_hulls",
+      "extra": [
+        {
+          "name": "intake_feeder_arc",
+          "type": "arc_ramp",
+          "origin_m": [0.0, 0.40, 0.17],
+          "rotation_quat": [1.0, 0.0, 0.0, 0.0],
+          "radius_m": 0.38,
+          "sweep_angle_deg": 65.0,
+          "start_angle_deg": 15.0,
+          "width_m": 0.28,
+          "thickness_m": 0.00635,
+          "axis": [0.0, 1.0, 0.0],
+          "material": "polycarbonate",
+          "role": "ball_guide"
+        }
+      ]
     }
     ```
 
@@ -444,7 +490,7 @@ Dedicated subsystem inspector for mechanical transmissions between joints and ki
   - `jolt_constraint`: Jolt multi-body constraint fallback.
 
 ### Sensor Suite Panel (IMUs, CANcoders, Beam Breaks, Limit Switches, Analog)
-Author and calibrate all sensory instrumentation for autonomous navigation, mechanism feedback, and game piece detection:
+Author and calibrate all sensory instrumentation for autonomous navigation, mechanism feedback, and physical game piece detection:
 - **CTRE Pigeon 2.0 (`imu_pigeon2`)**:
   - 6-axis IMU reporting yaw, pitch, roll, angular rates, and 3-axis linear accelerations.
   - CAN ID and CAN Bus assignment (`roboRIO (rio)` vs `CANivore (canivore)`).
@@ -460,7 +506,8 @@ Author and calibrate all sensory instrumentation for autonomous navigation, mech
   - Sensor-to-mechanism gear ratio, absolute magnet offset calibration in radians and degrees, inversion flag, and CPR (4096).
 - **Optical Beam Break (`beam_break`)**:
   - roboRIO Digital I/O (DIO) channel assignment $[0..31]$.
-  - Associative CAD contact zone binding (e.g. `intake_capture_zone`, indexer, hopper) that detects real-time game piece presence.
+  - Physical ray-cast line segment (`emitterM` and `receiverM`) defined relative to parent CAD link frame.
+  - Real-time Jolt narrow-phase optical occlusion query (`NarrowPhaseQuery::CastRay`) against dynamic `GamePiece` bodies.
   - Normally Closed (NC) vs Normally Open (NO) switch logic and debounce filter duration in milliseconds.
 - **Limit Switch (`limit_switch`)**:
   - Hardware connection routing: **roboRIO DIO Channel** $[0..31]$ or **Hard-Wired to Motor Controller CAN ID**.
@@ -474,11 +521,23 @@ Author and calibrate all sensory instrumentation for autonomous navigation, mech
 - **LaserCAN (`laser_can`) & Color Sensor V3 (`color_sensor`)**:
   - Grapple LaserCAN TOF distance sensing with CAN ID, CAN bus, and 3D link offset ($+X=\text{Right}, +Y=\text{Up}, +Z=\text{Front}$).
   - REV Color Sensor V3 over I2C (`Onboard` vs `MXP`) with 7-bit device address.
+- **REV Through Bore Encoder (`rev_through_bore`, REV-11-1271)**:
+  - Dual-mode absolute and optical quadrature rotary shaft encoder.
+  - **Absolute Mode (PWM Duty Cycle)**: 10-bit/12-bit absolute position readout ($0$ to $2\pi\text{ rad}$) routed through either a single roboRIO DIO channel (`dioChannel` $[0..31]$) or plugged directly into a SPARK MAX / SPARK Flex data port via 10-pin ribbon cable (`attachToControllerCanId`).
+  - **Relative Quadrature Mode (A/B)**: Optical quadrature with 2048 cycles/revolution ($8192\text{ CPR}$ with 4x decoding) requiring dual roboRIO DIO channels (`dioChannel` for Channel A and `secondaryDioChannel` for Channel B $[0..31]$).
+  - Target joint binding (revolute/continuous), gear reduction ratio, zero offset calibration (radians with degrees readout), and counting inversion.
+- **AndyMark LIDAR-Lite v3 / CAN Lidar (`andymark_lidar3`, am-3829 / am-5684)**:
+  - Multi-interface optical Time-of-Flight (ToF) distance rangefinder.
+  - **CAN Bus Mode (am-5684 CAN Lidar)**: Communicates over `rio` or `canivore` CAN bus with configurable CAN ID (default 35).
+  - **I2C Mode (am-3829 LIDAR-Lite v3)**: Communicates over `i2c_onboard` or `i2c_mxp` with 7-bit device address (default `0x62` / 98 decimal).
+  - **DIO PWM Mode (am-3829 PWM Mode)**: High-resolution pulse width measurement ($10\ \mu\text{s/cm}$) on roboRIO DIO $[0..31]$.
+  - Rigid link mounting with 3D translation offset in Robot Frame ($+X=\text{Right}, +Y=\text{Up}, +Z=\text{Front}$ in meters) and 5-way pointing presets (Front $+Z$, Rear $-Z$, Left $-X$, Right $+X$, Down $-Y$).
+  - Configurable minimum and maximum ranging bounds ($0.03\text{ m}$ to $40.0\text{ m}$), measurement noise standard deviation, and one-click AndyMark device presets.
 - **Diagnostic Sensor Linter Rules**:
   - Real-time detection of duplicate CAN IDs across swerve, mechanisms, and sensors.
-  - Real-time detection of duplicate DIO channels across beam breaks and limit switches.
+  - Real-time detection of duplicate DIO channels across beam breaks, limit switches, LIDAR PWM, and dual-channel REV Through Bore encoders (including Channel A vs Channel B self-collision).
   - Real-time detection of duplicate Analog channels across analog transducers.
-  - Instant validation of target joints, parent links, contact zones, and attached motor controller CAN IDs.
+  - Instant validation of target joints, parent links, sensor ray endpoints, attached motor controller CAN IDs, and LIDAR ranging bounds ($R_{\text{min}} < R_{\text{max}}$).
 
 ### Mass Reconciliation & Ballast Calibration
 Reconcile the difference between your theoretical CAD model weight and the real-world scale weight without modifying CAD files:
@@ -504,6 +563,8 @@ The bottom dock hosts the continuous schema linter. As you edit parameters, the 
 | 🛑 **Error** | **Orphan Joint Reference** | Mechanism references a target joint that does not exist in `manifest.json`. |
 | 🛑 **Error** | **Orphan Link Reference** | Chassis or ballast references a link missing from `manifest.json`. |
 | 🛑 **Error** | **Differential Joint Invalid** | Differential coupling targets a joint that is not revolute/continuous. |
+| 🛑 **Error** | **Beam Break Missing Parent Link** | Beam break sensor references a parent link not found in `manifest.json`. |
+| 🛑 **Error** | **Beam Break Zero Length Ray** | Beam break emitter and receiver coordinates are identical ($\|\mathbf{p}_{\text{emitter}} - \mathbf{p}_{\text{receiver}}\| < 1\text{ mm}$). |
 | ⚠️ **Warning** | **High Stator Current** | Aggregate stator limits exceed 400A (potential brownout risk). |
 | ⚠️ **Warning** | **Missing Joint Limits** | Joint targeted by a mechanism has no physical stop limits defined in CAD. |
 

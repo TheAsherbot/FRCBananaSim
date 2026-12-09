@@ -1,3 +1,13 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shlobj.h>
+#endif
 #include "CalibrationConfiguratorApp.h"
 
 #include "Robot/Schema/RobotSchemaLoader.h"
@@ -7,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 
 namespace FRCBananaSim::Tools::CalibrationConfigurator
 {
@@ -44,31 +55,81 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return fallbackName;
         }
 
-        std::string ConcreteKeyForGroup(const std::string& canonicalKey, const std::string& groupSub)
+        std::string ResolveSettingsFilePath()
         {
-            constexpr std::string_view kPlaceholder = "mechanisms.<name>";
-            if (canonicalKey.rfind(kPlaceholder, 0) == 0)
+            std::error_code ec;
+            for (const char* p : {
+                "FRCBananaSim/Resources/Config/configurator_settings.json",
+                "../FRCBananaSim/Resources/Config/configurator_settings.json",
+                "../../FRCBananaSim/Resources/Config/configurator_settings.json" })
             {
-                return groupSub + std::string(canonicalKey.substr(kPlaceholder.size()));
+                std::filesystem::path fp(p);
+                if (std::filesystem::exists(fp.parent_path(), ec))
+                {
+                    return fp.generic_string();
+                }
             }
-            return canonicalKey;
+            return "configurator_settings.json";
         }
+
+#ifdef _WIN32
+        int CALLBACK BrowseFolderCallback(HWND hwnd, UINT uMsg, LPARAM, LPARAM lpData)
+        {
+            if (uMsg == BFFM_INITIALIZED && lpData != 0)
+            {
+                SendMessageA(hwnd, BFFM_SETSELECTIONA, TRUE, lpData);
+            }
+            return 0;
+        }
+
+        std::string ShowBrowseRobotFolderDialog(const std::string& defaultDir)
+        {
+            std::string result;
+            BROWSEINFOA bi{};
+            bi.lpszTitle = "Select Robot Folder (containing sidecar.json / manifest.json)";
+            bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+            std::error_code ec;
+            if (!defaultDir.empty() && std::filesystem::exists(defaultDir, ec))
+            {
+                bi.lpfn = BrowseFolderCallback;
+                bi.lParam = reinterpret_cast<LPARAM>(defaultDir.c_str());
+            }
+            LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+            if (pidl != nullptr)
+            {
+                char path[MAX_PATH]{};
+                if (SHGetPathFromIDListA(pidl, path))
+                {
+                    result = path;
+                }
+                CoTaskMemFree(pidl);
+            }
+            return result;
+        }
+#endif
     } // namespace
 
     CalibrationConfiguratorApp::CalibrationConfiguratorApp()
     {
-        Calibration::RobotCalibrationSupervisor offlineTemplate;
-        offlineTemplate.RegisterStandardActions();
-        m_actions = offlineTemplate.ListActions();
-        SyncActionArgDefaults();
         RefreshRobotPresets();
         RefreshExampleBundles();
+        LoadSettingsMRU();
     }
 
     bool CalibrationConfiguratorApp::Initialize()
     {
         const bool ok3D = m_viewport3D.Initialize();
-        if (!m_robotPresetDirs.empty())
+        bool loadedRecent = false;
+        std::error_code ec;
+        for (const auto& dir : m_recentRobots)
+        {
+            if (std::filesystem::exists(dir, ec) && LoadRobotDirectory(dir))
+            {
+                loadedRecent = true;
+                break;
+            }
+        }
+        if (!loadedRecent && !m_robotPresetDirs.empty())
         {
             LoadRobotDirectory(m_robotPresetDirs.front());
         }
@@ -81,6 +142,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     void CalibrationConfiguratorApp::Shutdown()
     {
+        m_simSession.Stop();
         m_ntClient.Disconnect();
         m_viewport3D.Shutdown();
     }
@@ -89,15 +151,104 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     {
         m_robotPresetDirs.clear();
         std::error_code ec;
-        const std::filesystem::path base("FRCBananaSim/Resources/Robots");
-        if (std::filesystem::exists(base, ec))
+        for (const char* prefix : {
+            "FRCBananaSim/Resources/Robots",
+            "../FRCBananaSim/Resources/Robots",
+            "../../FRCBananaSim/Resources/Robots",
+            "Resources/Robots" })
         {
+            const std::filesystem::path base(prefix);
+            if (!std::filesystem::exists(base, ec)) continue;
             for (const auto& entry : std::filesystem::directory_iterator(base, ec))
             {
-                if (entry.is_directory() && std::filesystem::exists(entry.path() / "sidecar.json", ec))
+                if (entry.is_directory() &&
+                    (std::filesystem::exists(entry.path() / "sidecar.json", ec) ||
+                     std::filesystem::exists(entry.path() / "manifest.json", ec)))
                 {
                     m_robotPresetDirs.push_back(entry.path().generic_string());
                 }
+            }
+            if (!m_robotPresetDirs.empty())
+            {
+                break;
+            }
+        }
+        std::sort(m_robotPresetDirs.begin(), m_robotPresetDirs.end());
+    }
+
+    void CalibrationConfiguratorApp::LoadSettingsMRU()
+    {
+        m_recentRobots.clear();
+        std::ifstream f(ResolveSettingsFilePath());
+        if (!f.is_open()) return;
+        try
+        {
+            nlohmann::json j;
+            f >> j;
+            if (j.contains("calibrationRecentFolders") && j["calibrationRecentFolders"].is_array())
+            {
+                for (const auto& item : j["calibrationRecentFolders"])
+                {
+                    if (item.is_string()) m_recentRobots.push_back(item.get<std::string>());
+                }
+            }
+            if (m_recentRobots.empty() && j.contains("recentFolders") && j["recentFolders"].is_array())
+            {
+                for (const auto& item : j["recentFolders"])
+                {
+                    if (item.is_string()) m_recentRobots.push_back(item.get<std::string>());
+                }
+            }
+        }
+        catch (...) {}
+    }
+
+    void CalibrationConfiguratorApp::SaveSettingsMRU()
+    {
+        const std::string path = ResolveSettingsFilePath();
+        nlohmann::json j = nlohmann::json::object();
+        {
+            std::ifstream f(path);
+            if (f.is_open())
+            {
+                try { f >> j; } catch (...) { j = nlohmann::json::object(); }
+            }
+        }
+        j["calibrationRecentFolders"] = m_recentRobots;
+        std::ofstream out(path, std::ios::trunc);
+        if (out.is_open())
+        {
+            out << j.dump(2) << "\n";
+        }
+    }
+
+    void CalibrationConfiguratorApp::RecordRecentRobot(const std::string& folderPath)
+    {
+        if (folderPath.empty()) return;
+        m_recentRobots.erase(std::remove(m_recentRobots.begin(), m_recentRobots.end(), folderPath), m_recentRobots.end());
+        m_recentRobots.insert(m_recentRobots.begin(), folderPath);
+        if (m_recentRobots.size() > 6)
+        {
+            m_recentRobots.resize(6);
+        }
+        SaveSettingsMRU();
+    }
+
+    void CalibrationConfiguratorApp::RefreshDynamicPages()
+    {
+        std::string prevId;
+        if (m_selectedPageIdx >= 0 && m_selectedPageIdx < static_cast<int>(m_pages.size()))
+        {
+            prevId = m_pages[m_selectedPageIdx].id;
+        }
+        m_pages = Calibration::CalibrationMenuBuilder::BuildPages(m_manifest, m_sidecar, m_baseMaterials);
+        m_selectedPageIdx = 0;
+        for (int i = 0; i < static_cast<int>(m_pages.size()); ++i)
+        {
+            if (m_pages[i].id == prevId)
+            {
+                m_selectedPageIdx = i;
+                break;
             }
         }
     }
@@ -202,7 +353,22 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
         m_draftOverlay = m_diskOverlay;
         m_hasRobot = true;
+        m_manualCompareActive = false;
+        m_autoFitValuesSI.clear();
         std::snprintf(m_robotDirBuf, sizeof(m_robotDirBuf), "%s", robotDir.c_str());
+        std::snprintf(m_exportPathBuf, sizeof(m_exportPathBuf), "%s", (dir / "calibrated.json").generic_string().c_str());
+        RecordRecentRobot(robotDir);
+        RefreshDynamicPages();
+        RefreshArchiveList();
+        m_viewport3D.LoadRobotMeshes(dir, m_manifest);
+
+        if (m_simSession.IsRunning())
+        {
+            std::string simErr;
+            Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+            m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+            m_simSession.Rebuild(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr);
+        }
 
         if (m_hasBundle)
         {
@@ -233,8 +399,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         m_realBundle = std::move(bundle);
         m_hasBundle = !m_realBundle.samples.empty();
         m_hasFitReport = false;
+        m_manualCompareActive = false;
         m_replayOnGround = (m_realBundle.testType != Calibration::LogTestType::BatteryLoad &&
-                            m_realBundle.testType != Calibration::LogTestType::Flywheel);
+                            m_realBundle.testType != Calibration::LogTestType::Flywheel &&
+                            m_realBundle.testType != Calibration::LogTestType::Intake);
         if (m_hasBundle)
         {
             m_currentTimeS = m_realBundle.samples.front().timestampS;
@@ -259,16 +427,57 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         case Calibration::LogTestType::DriveTraction:
         case Calibration::LogTestType::FullSwerve: return "swerve";
         case Calibration::LogTestType::Flywheel: return "mechanisms.shooter";
+        case Calibration::LogTestType::Intake: return "mechanisms.intake";
         case Calibration::LogTestType::Arm: return "mechanisms.arm";
         case Calibration::LogTestType::Elevator: return "mechanisms.elevator";
+        case Calibration::LogTestType::Differential: return "mechanisms.differential";
+        case Calibration::LogTestType::Coupled: return "couplings.coupled";
         default: return "swerve";
         }
     }
 
-    Actuation::BatteryModel CalibrationConfiguratorApp::BuildBatteryModel(bool applyDraftOverlay) const
+    std::string CalibrationConfiguratorApp::ActiveArchiveTargetId() const
     {
-        const auto elec = applyDraftOverlay
-            ? m_draftOverlay.ResolveElectrical(m_sidecar.electrical, m_sourceHashes, true)
+        if (!m_pages.empty() && m_selectedPageIdx >= 0 && m_selectedPageIdx < static_cast<int>(m_pages.size()))
+        {
+            return m_pages[m_selectedPageIdx].targetId;
+        }
+        return m_hasBundle ? GuessSubsystemForBundle(m_realBundle) : "swerve_steering";
+    }
+
+    void CalibrationConfiguratorApp::RefreshArchiveList()
+    {
+        m_archivedRuns.clear();
+        m_backupBatches.clear();
+        const std::string targetId = ActiveArchiveTargetId();
+        if (m_hasRobot && !targetId.empty())
+        {
+            m_archivedRuns = Calibration::CalibrationRunArchive::ListRuns(std::filesystem::path(m_robotDirBuf), targetId);
+            m_backupBatches = Calibration::CalibrationRunArchive::ListBackups(std::filesystem::path(m_robotDirBuf));
+        }
+        m_archiveReliability = Calibration::CalibrationRunArchive::EvaluateReliability(m_archivedRuns.size());
+    }
+
+    void CalibrationConfiguratorApp::ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& targetId)
+    {
+        if (!m_hasRobot || bundle.samples.empty()) return;
+        std::filesystem::path saved;
+        std::string err;
+        if (Calibration::CalibrationRunArchive::SaveRun(std::filesystem::path(m_robotDirBuf), targetId, bundle, &saved, &err))
+        {
+            RefreshArchiveList();
+            m_statusBanner = "Archived run to " + saved.filename().string() + " (" + m_archiveReliability.message + ")";
+        }
+        else
+        {
+            m_statusBanner = "Archive failed: " + err;
+        }
+    }
+
+    Actuation::BatteryModel CalibrationConfiguratorApp::BuildBatteryModel(const Calibration::CalibrationOverlay* overlay) const
+    {
+        const auto elec = overlay
+            ? overlay->ResolveElectrical(m_sidecar.electrical, m_sourceHashes, true)
             : m_sidecar.electrical;
         return Actuation::BatteryModel(
             elec.openCircuitVoltageV,
@@ -281,14 +490,14 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             elec.brownoutRecoveryV);
     }
 
-    Robot::Drivetrain::Model::SwerveDrivetrainConfig CalibrationConfiguratorApp::BuildSwerveConfig(bool applyDraftOverlay) const
+    Robot::Drivetrain::Model::SwerveDrivetrainConfig CalibrationConfiguratorApp::BuildSwerveConfig(const Calibration::CalibrationOverlay* overlay) const
     {
         auto cfg = Robot::Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference();
         if (!m_hasRobot)
         {
-            if (applyDraftOverlay)
+            if (overlay)
             {
-                m_draftOverlay.ApplyToSwerveConfig(cfg, m_sourceHashes, true);
+                overlay->ApplyToSwerveConfig(cfg, m_sourceHashes, true);
             }
             return cfg;
         }
@@ -309,23 +518,25 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT && i < m_sidecar.swerve.modules.size(); ++i)
         {
             const auto& pRob = m_sidecar.swerve.modules[i].posM;
-            // Convert GL/Robot frame (+X Right, +Y Up, +Z Front) to NWU chassis (+X Front, +Y Left)
             cfg.modules[i].locationOnChassis = glm::vec2(static_cast<float>(pRob.z), static_cast<float>(-pRob.x));
         }
-        if (applyDraftOverlay)
+        if (overlay)
         {
-            m_draftOverlay.ApplyToSwerveConfig(cfg, m_sourceHashes, true);
+            overlay->ApplyToSwerveConfig(cfg, m_sourceHashes, true);
         }
         return cfg;
     }
 
     Robot::Mechanisms::Model::FlywheelPlantParams CalibrationConfiguratorApp::BuildFlywheelParams(
-        const std::string& mechSub, bool applyDraftOverlay) const
+        const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const
     {
         Robot::Mechanisms::Model::FlywheelPlantParams p;
+        const std::string inst = ResolveMechInstanceName(mechSub, "");
         for (const auto& m : m_sidecar.mechanisms)
         {
-            if (m.role == "flywheel" || m.role == "shooter")
+            const bool nameMatch = !inst.empty() && m.name == inst;
+            const bool roleMatch = (m.role == "flywheel" || m.role == "shooter" || m.role == "intake");
+            if (nameMatch || (inst.empty() && roleMatch))
             {
                 p.gearRatio = (m.gearRatio > 0.05) ? m.gearRatio : 1.0;
                 p.efficiency = (m.efficiency > 0.1) ? m.efficiency : 1.0;
@@ -335,23 +546,27 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 break;
             }
         }
-        if (applyDraftOverlay)
+        if (overlay)
         {
             double val = 0.0;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".momentOfInertiaKgM2", m_sourceHashes, val, true)) p.flywheelInertiaKgm2 = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".coulombFrictionTorqueNm", m_sourceHashes, val, true)) p.coulombFrictionNm = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".viscousDampingNmsPerRad", m_sourceHashes, val, true)) p.viscousDampingNms = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".momentOfInertiaKgM2", m_sourceHashes, val, true)) p.flywheelInertiaKgm2 = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".coulombFrictionTorqueNm", m_sourceHashes, val, true)) p.coulombFrictionNm = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingNmsPerRad", m_sourceHashes, val, true)) p.viscousDampingNms = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".efficiency", m_sourceHashes, val, true)) p.efficiency = val;
         }
         return p;
     }
 
     Robot::Mechanisms::Model::ArmPlantParams CalibrationConfiguratorApp::BuildArmParams(
-        const std::string& mechSub, bool applyDraftOverlay) const
+        const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const
     {
         Robot::Mechanisms::Model::ArmPlantParams p;
+        const std::string inst = ResolveMechInstanceName(mechSub, "");
         for (const auto& m : m_sidecar.mechanisms)
         {
-            if (m.role == "arm" || m.role == "wrist" || m.role == "hood")
+            const bool nameMatch = !inst.empty() && m.name == inst;
+            const bool roleMatch = (m.role == "arm" || m.role == "wrist" || m.role == "hood" || m.role == "turret" || m.role == "four_bar");
+            if (nameMatch || (inst.empty() && roleMatch))
             {
                 p.gearRatio = (m.gearRatio > 0.05) ? m.gearRatio : 50.0;
                 p.efficiency = (m.efficiency > 0.1) ? m.efficiency : 0.90;
@@ -360,27 +575,29 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 break;
             }
         }
-        if (applyDraftOverlay)
+        if (overlay)
         {
             double val = 0.0;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".effectiveInertiaKgM2", m_sourceHashes, val, true)) p.effectiveInertiaKgm2 = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".gravityTorquePeakNm", m_sourceHashes, val, true)) p.gravityTorquePeakNm = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".comAngleOffsetRad", m_sourceHashes, val, true)) p.comAngleOffsetRad = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".coulombFrictionTorqueNm", m_sourceHashes, val, true)) p.coulombFrictionNm = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".viscousDampingNmsPerRad", m_sourceHashes, val, true)) p.viscousDampingNms = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".springStiffnessNmPerRad", m_sourceHashes, val, true)) p.springStiffnessNmPerRad = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".springZeroAngleRad", m_sourceHashes, val, true)) p.springZeroAngleRad = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".effectiveInertiaKgM2", m_sourceHashes, val, true)) p.effectiveInertiaKgm2 = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".gravityTorquePeakNm", m_sourceHashes, val, true)) p.gravityTorquePeakNm = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".comAngleOffsetRad", m_sourceHashes, val, true)) p.comAngleOffsetRad = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".coulombFrictionTorqueNm", m_sourceHashes, val, true)) p.coulombFrictionNm = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingNmsPerRad", m_sourceHashes, val, true)) p.viscousDampingNms = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".springStiffnessNmPerRad", m_sourceHashes, val, true)) p.springStiffnessNmPerRad = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".springZeroAngleRad", m_sourceHashes, val, true)) p.springZeroAngleRad = val;
         }
         return p;
     }
 
     Robot::Mechanisms::Model::ElevatorPlantParams CalibrationConfiguratorApp::BuildElevatorParams(
-        const std::string& mechSub, bool applyDraftOverlay) const
+        const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const
     {
         Robot::Mechanisms::Model::ElevatorPlantParams p;
+        const std::string inst = ResolveMechInstanceName(mechSub, "");
         for (const auto& m : m_sidecar.mechanisms)
         {
-            if (m.role == "elevator")
+            const bool nameMatch = !inst.empty() && m.name == inst;
+            if (nameMatch || (inst.empty() && m.role == "elevator"))
             {
                 p.gearRatio = (m.gearRatio > 0.05) ? m.gearRatio : 10.0;
                 p.efficiency = (m.efficiency > 0.1) ? m.efficiency : 0.90;
@@ -390,20 +607,153 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 break;
             }
         }
-        if (applyDraftOverlay)
+        if (overlay)
         {
             double val = 0.0;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".effectiveMassKg", m_sourceHashes, val, true))
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".effectiveMassKg", m_sourceHashes, val, true))
             {
                 p.effectiveMassKg = val;
                 p.gravityMassKg = val;
             }
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".gravityScale", m_sourceHashes, val, true)) p.gravityScale = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".staticFrictionN", m_sourceHashes, val, true)) p.staticFrictionN = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".viscousDampingNsPerM", m_sourceHashes, val, true)) p.viscousDampingNspm = val;
-            if (m_draftOverlay.TryGetValidSI(mechSub, mechSub + ".drumRadiusM", m_sourceHashes, val, true)) p.drumRadiusM = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".gravityScale", m_sourceHashes, val, true)) p.gravityScale = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".staticFrictionN", m_sourceHashes, val, true)) p.staticFrictionN = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingNsPerM", m_sourceHashes, val, true)) p.viscousDampingNspm = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".drumRadiusM", m_sourceHashes, val, true)) p.drumRadiusM = val;
         }
         return p;
+    }
+
+    Robot::Mechanisms::Model::DifferentialPlantParams CalibrationConfiguratorApp::BuildDifferentialParams(
+        const std::string& mechSub, const Calibration::CalibrationOverlay* overlay) const
+    {
+        Robot::Mechanisms::Model::DifferentialPlantParams p;
+        const std::string inst = ResolveMechInstanceName(mechSub, "");
+        for (const auto& m : m_sidecar.mechanisms)
+        {
+            if (m.name == inst || (inst.empty() && m.role == "differential"))
+            {
+                if (m.gearRatios.size() >= 2)
+                {
+                    p.gearRatioA = m.gearRatios[0];
+                    p.gearRatioB = m.gearRatios[1];
+                }
+                else if (m.gearRatio > 0.05)
+                {
+                    p.gearRatioA = m.gearRatio;
+                    p.gearRatioB = m.gearRatio;
+                }
+                if (m.efficiency > 0.1) p.efficiency = m.efficiency;
+                if (m.coulombFrictions.size() >= 2)
+                {
+                    p.coulombFrictionANm = m.coulombFrictions[0];
+                    p.coulombFrictionBNm = m.coulombFrictions[1];
+                }
+                if (m.viscousDampings.size() >= 2)
+                {
+                    p.viscousDampingANms = m.viscousDampings[0];
+                    p.viscousDampingBNms = m.viscousDampings[1];
+                }
+                break;
+            }
+        }
+        if (overlay)
+        {
+            double val = 0.0;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".coulombFrictionANm", m_sourceHashes, val, true)) p.coulombFrictionANm = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".coulombFrictionBNm", m_sourceHashes, val, true)) p.coulombFrictionBNm = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingANmsPerRad", m_sourceHashes, val, true)) p.viscousDampingANms = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingBNmsPerRad", m_sourceHashes, val, true)) p.viscousDampingBNms = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".crossAxisFrictionCoupling", m_sourceHashes, val, true)) p.crossAxisFrictionCoupling = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".crossAxisViscousDragNmsPerRad", m_sourceHashes, val, true)) p.crossAxisViscousDragNmsPerRad = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".meshEfficiencyLoss", m_sourceHashes, val, true)) p.meshEfficiencyLoss = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".inertiaAKgM2", m_sourceHashes, val, true)) p.inertiaAKgM2 = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".inertiaBKgM2", m_sourceHashes, val, true)) p.inertiaBKgM2 = val;
+        }
+        return p;
+    }
+
+    Robot::Mechanisms::Model::CoupledPlantParams CalibrationConfiguratorApp::BuildCoupledParams(
+        const std::string& coupSub, const Calibration::CalibrationOverlay* overlay) const
+    {
+        Robot::Mechanisms::Model::CoupledPlantParams p;
+        const std::string cName = (coupSub.rfind("couplings.", 0) == 0) ? coupSub.substr(10) : coupSub;
+        for (const auto& c : m_sidecar.couplings)
+        {
+            if (c.name == cName)
+            {
+                if (c.type == "power_coupling")
+                {
+                    p.transmissionEfficiency = c.powerCoupling.efficiency;
+                    p.kinematicRatio = c.powerCoupling.inverted ? -c.powerCoupling.ratio : c.powerCoupling.ratio;
+                }
+                break;
+            }
+        }
+        if (overlay)
+        {
+            double val = 0.0;
+            if (overlay->TryGetValidSI(coupSub, coupSub + ".efficiency", m_sourceHashes, val, true)) p.transmissionEfficiency = val;
+            if (overlay->TryGetValidSI(coupSub, coupSub + ".couplingDampingNmsPerRad", m_sourceHashes, val, true)) p.couplingDampingNmsPerRad = val;
+            if (overlay->TryGetValidSI(coupSub, coupSub + ".coaxialBearingDragNm", m_sourceHashes, val, true)) p.coaxialBearingDragNm = val;
+            if (overlay->TryGetValidSI(coupSub, coupSub + ".coaxialViscousCouplingNmsPerRad", m_sourceHashes, val, true)) p.coaxialViscousCouplingNmsPerRad = val;
+            if (overlay->TryGetValidSI(coupSub, coupSub + ".loadTransferFrictionCoeff", m_sourceHashes, val, true)) p.loadTransferFrictionCoeff = val;
+        }
+        return p;
+    }
+
+    Calibration::ReplayResult CalibrationConfiguratorApp::EvaluateReplayForOverlay(
+        const Calibration::CalibrationOverlay& overlay,
+        const Calibration::CalibrationLogBundle& bundle,
+        bool onGround) const
+    {
+        const auto battery = BuildBatteryModel(&overlay);
+        const std::string sub = GuessSubsystemForBundle(bundle);
+        switch (bundle.testType)
+        {
+        case Calibration::LogTestType::BatteryLoad:
+            return Calibration::ReplayRunner::ReplayBattery(battery, bundle);
+        case Calibration::LogTestType::Flywheel:
+        case Calibration::LogTestType::Intake:
+            return Calibration::ReplayRunner::ReplayFlywheel(BuildFlywheelParams(sub, &overlay), battery, bundle);
+        case Calibration::LogTestType::Arm:
+            return Calibration::ReplayRunner::ReplayArm(BuildArmParams(sub, &overlay), battery, bundle);
+        case Calibration::LogTestType::Elevator:
+            return Calibration::ReplayRunner::ReplayElevator(BuildElevatorParams(sub, &overlay), battery, bundle);
+        case Calibration::LogTestType::Differential:
+            return Calibration::ReplayRunner::ReplayDifferential(BuildDifferentialParams(sub, &overlay), battery, bundle);
+        case Calibration::LogTestType::Coupled:
+            return Calibration::ReplayRunner::ReplayCoupled(BuildCoupledParams(sub, &overlay), battery, bundle);
+        default:
+            return Calibration::ReplayRunner::ReplaySwerve(BuildSwerveConfig(&overlay), battery, bundle, onGround);
+        }
+    }
+
+    double CalibrationConfiguratorApp::ComputePrimaryRms(
+        const Calibration::CalibrationLogBundle& bundle,
+        const Calibration::ReplayRmsMetrics& m) const
+    {
+        switch (bundle.testType)
+        {
+        case Calibration::LogTestType::BatteryLoad:
+            return m.batteryVoltageRmsV;
+        case Calibration::LogTestType::SteerScrub:
+            return m.steerVelRmsDegps;
+        case Calibration::LogTestType::DriveCoast:
+        case Calibration::LogTestType::DriveTraction:
+        case Calibration::LogTestType::FullSwerve:
+            return m.driveVelRmsRadps;
+        case Calibration::LogTestType::Flywheel:
+        case Calibration::LogTestType::Intake:
+            return m.mechVelRmsSI;
+        case Calibration::LogTestType::Arm:
+        case Calibration::LogTestType::Elevator:
+            return m.mechPosRmsSI;
+        case Calibration::LogTestType::Differential:
+        case Calibration::LogTestType::Coupled:
+            return m.mechPosRmsSI + m.mechBPosRmsSI;
+        default:
+            return m.steerVelRmsDegps + m.driveVelRmsRadps;
+        }
     }
 
     void CalibrationConfiguratorApp::RunReplayNow()
@@ -414,28 +764,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return;
         }
 
-        const auto battery = BuildBatteryModel(true);
-        const std::string sub = GuessSubsystemForBundle(m_realBundle);
-
-        switch (m_realBundle.testType)
-        {
-        case Calibration::LogTestType::BatteryLoad:
-            m_replayResult = Calibration::ReplayRunner::ReplayBattery(battery, m_realBundle);
-            break;
-        case Calibration::LogTestType::Flywheel:
-            m_replayResult = Calibration::ReplayRunner::ReplayFlywheel(BuildFlywheelParams(sub, true), battery, m_realBundle);
-            break;
-        case Calibration::LogTestType::Arm:
-            m_replayResult = Calibration::ReplayRunner::ReplayArm(BuildArmParams(sub, true), battery, m_realBundle);
-            break;
-        case Calibration::LogTestType::Elevator:
-            m_replayResult = Calibration::ReplayRunner::ReplayElevator(BuildElevatorParams(sub, true), battery, m_realBundle);
-            break;
-        default:
-            m_replayResult = Calibration::ReplayRunner::ReplaySwerve(BuildSwerveConfig(true), battery, m_realBundle, m_replayOnGround);
-            break;
-        }
-
+        m_replayResult = EvaluateReplayForOverlay(m_draftOverlay, m_realBundle, m_replayOnGround);
         m_simBundle = Calibration::CalibrationPoseReconstructor::ReplayResultToBundle(m_realBundle, m_replayResult);
         m_fullRms = m_replayResult.metrics;
         const size_t split = m_realBundle.GetTrainEndIndex();
@@ -448,24 +777,43 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     bool CalibrationConfiguratorApp::RunAutoFitNow(std::string* outError)
     {
-        if (!m_hasBundle)
+        std::vector<Calibration::CalibrationLogBundle> fitBundles =
+            Calibration::CalibrationRunArchive::LoadSelectedBundles(m_archivedRuns, nullptr);
+        if (fitBundles.empty())
         {
-            if (outError) *outError = "No bundle loaded to fit.";
-            return false;
+            if (!m_hasBundle)
+            {
+                if (outError) *outError = "No bundle loaded or archived to fit.";
+                return false;
+            }
+            fitBundles.push_back(m_realBundle);
+        }
+        else if (m_hasBundle)
+        {
+            // Keep compatible bundle testType as active reference
+            std::vector<Calibration::CalibrationLogBundle> matching;
+            for (auto& b : fitBundles)
+            {
+                if (b.testType == m_realBundle.testType) matching.push_back(std::move(b));
+            }
+            if (!matching.empty()) fitBundles = std::move(matching);
+            else fitBundles = {m_realBundle};
         }
 
-        const std::string sub = GuessSubsystemForBundle(m_realBundle);
-        const auto battery = BuildBatteryModel(true);
+        const auto& refBundle = fitBundles.front();
+        const std::string sub = GuessSubsystemForBundle(refBundle);
+        const auto battery = BuildBatteryModel(&m_draftOverlay);
 
-        if (m_realBundle.testType == Calibration::LogTestType::BatteryLoad)
+        if (refBundle.testType == Calibration::LogTestType::BatteryLoad)
         {
             const auto elec = m_draftOverlay.ResolveElectrical(m_sidecar.electrical, m_sourceHashes, true);
-            m_fitReport = Calibration::StagedCalibrator::FitBattery(elec, m_realBundle, m_sourceHashes);
+            m_fitReport = Calibration::StagedCalibrator::FitBattery(elec, fitBundles, m_sourceHashes);
         }
-        else if (m_realBundle.testType == Calibration::LogTestType::SteerScrub)
+        else if (refBundle.testType == Calibration::LogTestType::SteerScrub)
         {
-            const auto cfg = BuildSwerveConfig(false);
-            const std::vector<Calibration::SwerveDatasetEntry> ds = {{m_realBundle, m_replayOnGround}};
+            const auto cfg = BuildSwerveConfig(nullptr);
+            std::vector<Calibration::SwerveDatasetEntry> ds;
+            for (const auto& b : fitBundles) ds.push_back({b, m_replayOnGround});
             const std::vector<std::string> keys = m_replayOnGround
                 ? std::vector<std::string>{
                     "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
@@ -476,49 +824,74 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     "swerve.steer.housingInertiaKgM2"};
             m_fitReport = Calibration::StagedCalibrator::FitSwerveSteerAndScrub(cfg, battery, ds, keys, m_sourceHashes);
         }
-        else if (m_realBundle.testType == Calibration::LogTestType::DriveCoast ||
-                 m_realBundle.testType == Calibration::LogTestType::DriveTraction ||
-                 m_realBundle.testType == Calibration::LogTestType::FullSwerve)
+        else if (refBundle.testType == Calibration::LogTestType::DriveCoast ||
+                 refBundle.testType == Calibration::LogTestType::DriveTraction ||
+                 refBundle.testType == Calibration::LogTestType::FullSwerve)
         {
-            const auto cfg = BuildSwerveConfig(false);
-            const std::vector<Calibration::SwerveDatasetEntry> ds = {{m_realBundle, true}};
+            const auto cfg = BuildSwerveConfig(nullptr);
+            std::vector<Calibration::SwerveDatasetEntry> ds;
+            for (const auto& b : fitBundles) ds.push_back({b, true});
             const std::vector<std::string> keys = {
                 "swerve.drive.coulombFrictionTorqueNm", "swerve.drive.viscousDampingNmsPerRad",
                 "swerve.tire.rollingResistanceCoeff", "swerve.tire.muStatic", "swerve.tire.muKinetic"};
             m_fitReport = Calibration::StagedCalibrator::FitSwerveDriveAndTire(cfg, battery, ds, keys, m_sourceHashes);
         }
-        else if (m_realBundle.testType == Calibration::LogTestType::Flywheel)
+        else if (refBundle.testType == Calibration::LogTestType::Flywheel ||
+                 refBundle.testType == Calibration::LogTestType::Intake)
         {
-            const std::string inst = ResolveMechInstanceName(sub, "shooter");
+            const std::string inst = ResolveMechInstanceName(sub, refBundle.testType == Calibration::LogTestType::Intake ? "intake" : "shooter");
             m_fitReport = Calibration::StagedCalibrator::FitFlywheel(
-                inst, BuildFlywheelParams(sub, false), battery, {m_realBundle},
+                inst, BuildFlywheelParams(sub, nullptr), battery, fitBundles,
                 {"momentOfInertiaKgM2", "coulombFrictionTorqueNm", "viscousDampingNmsPerRad"},
                 m_sourceHashes);
         }
-        else if (m_realBundle.testType == Calibration::LogTestType::Arm)
+        else if (refBundle.testType == Calibration::LogTestType::Arm)
         {
             const std::string inst = ResolveMechInstanceName(sub, "arm");
             m_fitReport = Calibration::StagedCalibrator::FitArm(
-                inst, BuildArmParams(sub, false), battery, {m_realBundle},
+                inst, BuildArmParams(sub, nullptr), battery, fitBundles,
                 {"effectiveInertiaKgM2", "gravityTorquePeakNm", "coulombFrictionTorqueNm", "viscousDampingNmsPerRad"},
                 m_sourceHashes);
         }
-        else if (m_realBundle.testType == Calibration::LogTestType::Elevator)
+        else if (refBundle.testType == Calibration::LogTestType::Elevator)
         {
             const std::string inst = ResolveMechInstanceName(sub, "elevator");
             m_fitReport = Calibration::StagedCalibrator::FitElevator(
-                inst, BuildElevatorParams(sub, false), battery, {m_realBundle},
+                inst, BuildElevatorParams(sub, nullptr), battery, fitBundles,
                 {"effectiveMassKg", "staticFrictionN", "viscousDampingNsPerM"},
+                m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::Differential)
+        {
+            const std::string inst = ResolveMechInstanceName(sub, "differential");
+            m_fitReport = Calibration::StagedCalibrator::FitDifferential(
+                inst, BuildDifferentialParams(sub, nullptr), battery, fitBundles,
+                {"coulombFrictionANm", "coulombFrictionBNm", "viscousDampingANmsPerRad", "viscousDampingBNmsPerRad",
+                 "crossAxisFrictionCoupling", "crossAxisViscousDragNmsPerRad"},
+                m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::Coupled)
+        {
+            const std::string inst = (sub.rfind("couplings.", 0) == 0) ? sub.substr(10) : "coupled";
+            m_fitReport = Calibration::StagedCalibrator::FitCoupled(
+                inst, BuildCoupledParams(sub, nullptr), battery, fitBundles,
+                {"efficiency", "couplingDampingNmsPerRad", "coaxialBearingDragNm", "coaxialViscousCouplingNmsPerRad"},
                 m_sourceHashes);
         }
 
         m_hasFitReport = true;
+        for (const auto& pf : m_fitReport.parameters)
+        {
+            m_autoFitValuesSI[pf.key] = pf.valueSI;
+        }
         m_draftOverlay.SetSubsystemCalibration(sub, m_fitReport.toSubsystemCalibration, m_sourceHashes);
         m_replayDirty = true;
+        m_simNeedsRebuild = true;
         RunReplayNow();
 
-        m_statusBanner = "Auto-fit converged=" + std::string(m_fitReport.converged ? "true" : "false") +
-                         " in " + std::to_string(m_fitReport.iterations) + " iters. Review parameters & Export calibrated.json when ready.";
+        m_statusBanner = "Auto-fit (" + std::to_string(fitBundles.size()) + " run(s)) converged=" +
+                         std::string(m_fitReport.converged ? "true" : "false") +
+                         " in " + std::to_string(m_fitReport.iterations) + " iters.";
         return true;
     }
 
@@ -531,27 +904,108 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 if (key == "electrical.openCircuitVoltageV") return m_hasRobot ? m_sidecar.electrical.openCircuitVoltageV : spec->priorMean;
                 if (key == "electrical.internalResistanceOhm") return m_hasRobot ? m_sidecar.electrical.internalResistanceOhm : spec->priorMean;
                 if (key == "electrical.quiescentCurrentA") return m_hasRobot ? m_sidecar.electrical.quiescentCurrentA : spec->priorMean;
+                if (key == "electrical.brownoutWarningV") return m_hasRobot ? m_sidecar.electrical.brownoutWarningV : spec->priorMean;
+                if (key == "electrical.brownoutShutoffV") return m_hasRobot ? m_sidecar.electrical.brownoutShutoffV : spec->priorMean;
+                if (key == "electrical.brownoutRecoveryV") return m_hasRobot ? m_sidecar.electrical.brownoutRecoveryV : spec->priorMean;
+                if (key == "electrical.regulatedRailVoltageV") return m_hasRobot ? m_sidecar.electrical.regulatedRailVoltageV : spec->priorMean;
+                if (key == "electrical.regulatedRailCurrentLimitA") return m_hasRobot ? m_sidecar.electrical.regulatedRailCurrentLimitA : spec->priorMean;
+                if (key == "electrical.regulatedRailEfficiency") return m_hasRobot ? m_sidecar.electrical.regulatedRailEfficiency : spec->priorMean;
                 return spec->priorMean;
             }
             if (subsystem == "swerve")
             {
-                const auto baseCfg = BuildSwerveConfig(false);
+                const auto baseCfg = BuildSwerveConfig(nullptr);
                 if (key == "swerve.steer.coulombFrictionTorqueNm") return baseCfg.steer.coulombFrictionTorque;
                 if (key == "swerve.steer.viscousDampingNmsPerRad") return baseCfg.steer.viscousDamping;
                 if (key == "swerve.steer.housingInertiaKgM2") return baseCfg.steer.steerHousingInertia;
                 if (key == "swerve.steer.scrubEffectiveRadiusM") return baseCfg.steer.scrubEffectiveRadius;
                 if (key == "swerve.steer.scrubStaticToKineticRatio") return baseCfg.steer.scrubStaticToKineticRatio;
+                if (key == "swerve.steer.efficiency") return m_hasRobot ? m_sidecar.swerve.steerEfficiency : spec->priorMean;
                 if (key == "swerve.drive.coulombFrictionTorqueNm") return baseCfg.drive.coulombFrictionTorque;
                 if (key == "swerve.drive.viscousDampingNmsPerRad") return baseCfg.drive.viscousDamping;
+                if (key == "swerve.drive.efficiency") return m_hasRobot ? m_sidecar.swerve.driveEfficiency : spec->priorMean;
                 if (key == "swerve.tire.rollingResistanceCoeff") return baseCfg.tire.rollingResistance;
                 if (key == "swerve.tire.muStatic") return baseCfg.tire.muStatic;
                 if (key == "swerve.tire.muKinetic") return baseCfg.tire.muKinetic;
                 if (key == "swerve.tire.lateralFrictionRatio") return baseCfg.tire.lateralFrictionRatio;
+                if (key == "swerve.tire.wheelRadiusM") return baseCfg.tire.wheelRadius;
+                if (key == "swerve.tire.loadSensitivity") return baseCfg.tire.loadSensitivityBeta;
+                if (key == "swerve.tire.stribeckVelocityMps") return baseCfg.tire.stribeckVelocity;
                 return spec->priorMean;
+            }
+            if (subsystem.rfind("mechanisms.", 0) == 0 && m_hasRobot)
+            {
+                const std::string mechName = subsystem.substr(11);
+                for (const auto& m : m_sidecar.mechanisms)
+                {
+                    if (m.name != mechName) continue;
+                    if (key.find(".efficiency") != std::string::npos && m.efficiency > 0.01) return m.efficiency;
+                    if (key.find(".coulombFrictionTorqueNm") != std::string::npos) return m.coulombFriction;
+                    if (key.find(".staticFrictionN") != std::string::npos) return m.coulombFriction;
+                    if (key.find(".viscousDampingNmsPerRad") != std::string::npos) return m.viscousDamping;
+                    if (key.find(".viscousDampingNsPerM") != std::string::npos) return m.viscousDamping;
+                    if (key.find(".momentOfInertiaKgM2") != std::string::npos && m.flywheelInertiaKgm2 > 1e-6) return m.flywheelInertiaKgm2;
+                    if (key.find(".drumRadiusM") != std::string::npos && m.drumRadiusM > 1e-4) return m.drumRadiusM;
+                    break;
+                }
             }
             return spec->priorMean;
         }
         return 0.0;
+    }
+
+    void CalibrationConfiguratorApp::SetMaterialOverride(
+        const std::string& matName, double density, double friction, double restitution)
+    {
+        auto& subCal = m_draftOverlay.subsystems["materials"];
+        subCal.enabled = true;
+        subCal.fitMode = "interactive_draft";
+        subCal.sourceSha256 = m_sourceHashes.GetSubsystemHash("materials");
+        for (auto& mo : subCal.materialOverrides)
+        {
+            if (mo.name == matName)
+            {
+                mo.densityKgM3 = density;
+                mo.friction = friction;
+                mo.restitution = restitution;
+                m_draftOverlay.SetSubsystemCalibration("materials", subCal, m_sourceHashes);
+                m_simNeedsRebuild = true;
+                return;
+            }
+        }
+        Calibration::MaterialScalarOverride mo;
+        mo.name = matName;
+        mo.densityKgM3 = density;
+        mo.friction = friction;
+        mo.restitution = restitution;
+        subCal.materialOverrides.push_back(std::move(mo));
+        m_draftOverlay.SetSubsystemCalibration("materials", subCal, m_sourceHashes);
+        m_simNeedsRebuild = true;
+    }
+
+    void CalibrationConfiguratorApp::SetMaterialPairOverride(const Calibration::MaterialPairOverride& pair)
+    {
+        auto& subCal = m_draftOverlay.subsystems["materials"];
+        subCal.enabled = true;
+        subCal.fitMode = "interactive_draft";
+        subCal.sourceSha256 = m_sourceHashes.GetSubsystemHash("materials");
+        auto samePair = [&](const Calibration::MaterialPairOverride& p) {
+            return (p.materialA == pair.materialA && p.materialB == pair.materialB) ||
+                   (p.materialA == pair.materialB && p.materialB == pair.materialA);
+        };
+        for (auto& existing : subCal.materialPairs)
+        {
+            if (samePair(existing))
+            {
+                existing = pair;
+                m_draftOverlay.SetSubsystemCalibration("materials", subCal, m_sourceHashes);
+                m_simNeedsRebuild = true;
+                return;
+            }
+        }
+        subCal.materialPairs.push_back(pair);
+        m_draftOverlay.SetSubsystemCalibration("materials", subCal, m_sourceHashes);
+        m_simNeedsRebuild = true;
     }
 
     void CalibrationConfiguratorApp::SetDraftParamSI(const std::string& subsystem, const std::string& key, double siValue)
@@ -572,20 +1026,114 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         subCal.parameters[key] = entry;
         m_draftOverlay.SetSubsystemCalibration(subsystem, subCal, m_sourceHashes);
         m_replayDirty = true;
+        m_simNeedsRebuild = true;
         RunReplayNow();
+    }
+
+    void CalibrationConfiguratorApp::DiscardParamToPrior(const std::string& subsystem, const std::string& key)
+    {
+        auto it = m_draftOverlay.subsystems.find(subsystem);
+        if (it != m_draftOverlay.subsystems.end())
+        {
+            it->second.parameters.erase(key);
+            if (it->second.parameters.empty() && it->second.materialOverrides.empty() && it->second.materialPairs.empty())
+            {
+                m_draftOverlay.subsystems.erase(it);
+            }
+        }
+        m_replayDirty = true;
+        m_simNeedsRebuild = true;
+        RunReplayNow();
+    }
+
+    bool CalibrationConfiguratorApp::SaveDraftCalibratedOverlay(std::string* outError)
+    {
+        std::string err;
+        if (m_draftOverlay.SaveToFile(m_exportPathBuf, &err))
+        {
+            m_diskOverlay = m_draftOverlay;
+            m_statusBanner = "Saved calibrated.json atomically to " + std::string(m_exportPathBuf);
+            return true;
+        }
+        if (outError) *outError = err;
+        m_statusBanner = "Save failed: " + err;
+        return false;
+    }
+
+    void CalibrationConfiguratorApp::EnterManualCompareMode()
+    {
+        if (!m_hasBundle)
+        {
+            m_statusBanner = "Load or run a calibration bundle first to enter Manual Comparison Mode.";
+            return;
+        }
+        m_baselineCompareOverlay = m_draftOverlay;
+        const auto baseRes = EvaluateReplayForOverlay(m_baselineCompareOverlay, m_realBundle, m_replayOnGround);
+        m_baselineSimBundle = Calibration::CalibrationPoseReconstructor::ReplayResultToBundle(m_realBundle, baseRes);
+        m_baselineFullRms = baseRes.metrics;
+        const size_t split = m_realBundle.GetTrainEndIndex();
+        const size_t actualSplit = std::min(split, baseRes.predicted.size());
+        std::vector<Calibration::ReplayPredictedPoint> holdSlice(
+            baseRes.predicted.begin() + actualSplit,
+            baseRes.predicted.end());
+        m_baselineHoldoutRms = Calibration::ReplayRunner::ComputeRms(m_realBundle, holdSlice, actualSplit);
+        m_manualCompareActive = true;
+        RunReplayNow();
+        m_statusBanner = "Manual Comparison Mode active: edit Draft Manual parameters and check Closer/Farther RMS delta.";
+    }
+
+    void CalibrationConfiguratorApp::KeepManualChanges()
+    {
+        m_manualCompareActive = false;
+        m_statusBanner = "Kept manual draft changes.";
+    }
+
+    void CalibrationConfiguratorApp::DiscardManualChanges()
+    {
+        if (m_manualCompareActive)
+        {
+            m_draftOverlay = m_baselineCompareOverlay;
+            m_manualCompareActive = false;
+            m_replayDirty = true;
+            m_simNeedsRebuild = true;
+            RunReplayNow();
+            m_statusBanner = "Discarded manual edits back to pre-compare baseline.";
+        }
+    }
+
+    double CalibrationConfiguratorApp::GetCompareRmsDelta() const
+    {
+        if (!m_manualCompareActive || !m_hasBundle) return 0.0;
+        return ComputePrimaryRms(m_realBundle, m_fullRms) - ComputePrimaryRms(m_realBundle, m_baselineFullRms);
     }
 
     void CalibrationConfiguratorApp::RevertDraftToDisk()
     {
         m_draftOverlay = m_diskOverlay;
         m_hasFitReport = false;
+        m_manualCompareActive = false;
+        m_autoFitValuesSI.clear();
         m_replayDirty = true;
+        m_simNeedsRebuild = true;
         RunReplayNow();
-        m_statusBanner = "Reverted draft parameters back to loaded overlay/baseline.";
+        m_statusBanner = "Reverted draft parameters back to saved calibrated.json.";
     }
 
     void CalibrationConfiguratorApp::Tick(double wallDeltaS)
     {
+        if (m_simSession.IsRunning())
+        {
+            if (m_simNeedsRebuild && m_hasRobot)
+            {
+                std::string simErr;
+                Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+                m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+                m_simSession.Rebuild(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr);
+                m_simNeedsRebuild = false;
+            }
+            m_simSession.StepFrame(wallDeltaS);
+        }
+
         m_ntClient.Poll();
         std::vector<Calibration::CalibrationLogSample> drained;
         m_ntClient.DrainLiveSamples(drained);
@@ -639,24 +1187,76 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         ImGui::BeginChild("##LeftWizard", ImVec2(width, 0.0f), true);
 
         ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "1. ROBOT TARGET (Read-Only)");
-        ImGui::SetNextItemWidth(-70.0f);
+        ImGui::SetNextItemWidth(-125.0f);
         ImGui::InputText("##RobotDir", m_robotDirBuf, sizeof(m_robotDirBuf));
         ImGui::SameLine();
         if (ImGui::Button("Load##LoadRob"))
         {
             LoadRobotDirectory(m_robotDirBuf);
         }
-        if (!m_robotPresetDirs.empty() && ImGui::BeginCombo("Presets##RobPresets", m_hasRobot ? m_manifest.robotName.c_str() : "Select Robot"))
+#ifdef _WIN32
+        ImGui::SameLine();
+        if (ImGui::Button("Browse"))
         {
-            for (const auto& dir : m_robotPresetDirs)
+            const std::string chosen = ShowBrowseRobotFolderDialog(m_robotDirBuf);
+            if (!chosen.empty())
             {
-                const bool sel = (dir == std::string(m_robotDirBuf));
-                if (ImGui::Selectable(dir.c_str(), sel))
+                LoadRobotDirectory(chosen);
+            }
+        }
+#endif
+        if (!m_robotPresetDirs.empty())
+        {
+            const char* curLabel = m_hasRobot && !m_manifest.robotName.empty() ? m_manifest.robotName.c_str() : "Select Robot";
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##RobPresets", curLabel))
+            {
+                for (const auto& dir : m_robotPresetDirs)
+                {
+                    const bool sel = (dir == std::string(m_robotDirBuf));
+                    const std::string leaf = std::filesystem::path(dir).filename().string();
+                    if (ImGui::Selectable((leaf + "  (" + dir + ")").c_str(), sel))
+                    {
+                        LoadRobotDirectory(dir);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
+        if (!m_recentRobots.empty() && ImGui::BeginCombo("##RecentRobots", "Recent Robots..."))
+        {
+            for (const auto& dir : m_recentRobots)
+            {
+                if (ImGui::Selectable(dir.c_str(), dir == std::string(m_robotDirBuf)))
                 {
                     LoadRobotDirectory(dir);
                 }
             }
             ImGui::EndCombo();
+        }
+
+        if (m_hasRobot && !m_pages.empty())
+        {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.72f, 1.0f), "CALIBRATION PAGES (%zu)", m_pages.size());
+            const float listH = std::min(195.0f, 24.0f * static_cast<float>(m_pages.size()) + 8.0f);
+            ImGui::BeginChild("##DynamicPageList", ImVec2(-1.0f, listH), true);
+            for (int i = 0; i < static_cast<int>(m_pages.size()); ++i)
+            {
+                const auto& pg = m_pages[i];
+                const bool selected = (i == m_selectedPageIdx);
+                std::string label = pg.title;
+                if (!pg.childRollers.empty())
+                {
+                    label += " [+" + std::to_string(pg.childRollers.size()) + " rollers]";
+                }
+                if (ImGui::Selectable(label.c_str(), selected))
+                {
+                    m_selectedPageIdx = i;
+                    RefreshArchiveList();
+                }
+            }
+            ImGui::EndChild();
         }
 
         if (m_hasRobot)
@@ -672,7 +1272,58 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
 
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.35f, 1.0f), "2. LIVE ROBOT (NT4 /BananaCal)");
+        ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.35f, 1.0f), "2. LIVE ROBOT / SIM ENGINE");
+        if (m_hasRobot)
+        {
+            if (!m_simSession.IsRunning())
+            {
+                if (ImGui::Button("Start Sim Engine (127.0.0.1)", ImVec2(-1.0f, 0.0f)))
+                {
+                    std::string simErr;
+                    Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+                    m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+                    if (m_simSession.Start(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr))
+                    {
+                        m_showLiveSimView = true;
+                        m_useTeamNumber = false;
+                        std::snprintf(m_hostBuf, sizeof(m_hostBuf), "127.0.0.1");
+                        m_ntClient.ConnectToHost("127.0.0.1", static_cast<unsigned int>(std::max(1, m_port)));
+                        m_statusBanner = "Embedded Sim Engine started (HALSim SHM + WS:3300).";
+                    }
+                    else
+                    {
+                        m_statusBanner = "Sim Engine start failed: " + simErr;
+                    }
+                }
+            }
+            else
+            {
+                if (ImGui::Button("Stop Sim Engine"))
+                {
+                    m_simSession.Stop();
+                    m_showLiveSimView = false;
+                    m_statusBanner = "Stopped embedded Sim Engine.";
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Reset Pose"))
+                {
+                    m_simNeedsRebuild = true;
+                }
+                if (ImGui::Button("Spawn Game Piece"))
+                {
+                    m_simSession.SpawnGamePieceBall();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Clear Pieces"))
+                {
+                    m_simSession.ClearGamePieces();
+                }
+                ImGui::TextDisabled("Bridge: %s | %s",
+                                    m_simSession.GetTransportLabel().c_str(),
+                                    m_simSession.IsRobotEnabled() ? "ENABLED" : "DISABLED");
+                ImGui::Checkbox("Show Live Sim 3D Viewport", &m_showLiveSimView);
+            }
+        }
         ImGui::Checkbox("Connect by Team #", &m_useTeamNumber);
         if (m_useTeamNumber)
         {
@@ -819,8 +1470,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                             std::string err;
                             if (m_ntClient.DownloadBundleWithRetriesBlocking(3000, 4, dl, &err))
                             {
+                                ArchiveCurrentOrBundle(dl, ActiveArchiveTargetId());
                                 LoadBundle(std::move(dl));
-                                m_statusBanner = "Downloaded & SHA-256 ACK verified!";
+                                m_statusBanner = "Downloaded, archived, & SHA-256 ACK verified!";
                             }
                             else
                             {
@@ -833,13 +1485,18 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
 
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.55f, 0.90f, 0.65f, 1.0f), "3. OFFLINE LOG BUNDLES");
-        ImGui::SetNextItemWidth(-70.0f);
+        ImGui::TextColored(ImVec4(0.55f, 0.90f, 0.65f, 1.0f), "3. RUN ARCHIVE & AUTO-FIT");
+        ImGui::SetNextItemWidth(-125.0f);
         ImGui::InputText("##BundlePath", m_bundlePathBuf, sizeof(m_bundlePathBuf));
         ImGui::SameLine();
         if (ImGui::Button("Load##LoadBun"))
         {
             LoadBundleFile(m_bundlePathBuf);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save Run") && m_hasBundle && m_hasRobot)
+        {
+            ArchiveCurrentOrBundle(m_realBundle, ActiveArchiveTargetId());
         }
         if (!m_exampleBundlePaths.empty() && ImGui::BeginCombo("Examples##BunEx", "Load Example Bundle..."))
         {
@@ -853,19 +1510,250 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             ImGui::EndCombo();
         }
 
-        if (m_hasBundle)
+        if (m_hasRobot)
+        {
+            // Reliability Tier Warning Banner (<3 Important, <5 Warning, <10 Notice, >=10 High)
+            ImVec4 tierCol(0.5f, 0.55f, 0.6f, 1.0f);
+            switch (m_archiveReliability.tier)
+            {
+            case Calibration::RunReliabilityTier::ImportantWarning: tierCol = ImVec4(1.0f, 0.30f, 0.30f, 1.0f); break;
+            case Calibration::RunReliabilityTier::Warning:          tierCol = ImVec4(1.0f, 0.72f, 0.20f, 1.0f); break;
+            case Calibration::RunReliabilityTier::Notice:           tierCol = ImVec4(0.55f, 0.85f, 1.0f, 1.0f); break;
+            case Calibration::RunReliabilityTier::HighConfidence:   tierCol = ImVec4(0.35f, 0.95f, 0.45f, 1.0f); break;
+            default: break;
+            }
+            ImGui::TextColored(tierCol, "%s", m_archiveReliability.message.c_str());
+
+            if (!m_archivedRuns.empty())
+            {
+                const float archH = std::min(120.0f, 22.0f * static_cast<float>(m_archivedRuns.size()) + 8.0f);
+                ImGui::BeginChild("##ArchiveRunList", ImVec2(-1.0f, archH), true);
+                for (size_t i = 0; i < m_archivedRuns.size(); ++i)
+                {
+                    auto& r = m_archivedRuns[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    ImGui::Checkbox("##selRun", &r.selectedForFit);
+                    ImGui::SameLine();
+                    std::string rLbl = r.runId + " (" + std::to_string(r.sampleCount) + " pts" + (r.isSimulated ? ", SIM" : ", REAL") + ")";
+                    if (ImGui::Selectable(rLbl.c_str(), false))
+                    {
+                        LoadBundleFile(r.filePath.string());
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
+
+                if (ImGui::Button("Move Selected -> Backup"))
+                {
+                    std::vector<std::filesystem::path> toMove;
+                    for (const auto& r : m_archivedRuns)
+                    {
+                        if (r.selectedForFit) toMove.push_back(r.filePath);
+                    }
+                    std::filesystem::path bDir;
+                    std::string err;
+                    if (Calibration::CalibrationRunArchive::MoveRunsToBackup(
+                            std::filesystem::path(m_robotDirBuf), ActiveArchiveTargetId(), toMove, &bDir, &err))
+                    {
+                        RefreshArchiveList();
+                        m_statusBanner = "Moved " + std::to_string(toMove.size()) + " run(s) to backup " + bDir.filename().string();
+                    }
+                    else
+                    {
+                        m_statusBanner = "Backup move failed: " + err;
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Erase All -> Backup"))
+                {
+                    std::filesystem::path bDir;
+                    std::string err;
+                    if (Calibration::CalibrationRunArchive::ArchiveAllTargetRunsToBackup(
+                            std::filesystem::path(m_robotDirBuf), ActiveArchiveTargetId(), &bDir, &err))
+                    {
+                        RefreshArchiveList();
+                        m_statusBanner = "Archived all target runs safely into backups/.";
+                    }
+                }
+            }
+
+            if (!m_backupBatches.empty())
+            {
+                m_selectedBackupIdx = std::clamp(m_selectedBackupIdx, 0, static_cast<int>(m_backupBatches.size()) - 1);
+                const auto& curB = m_backupBatches[m_selectedBackupIdx];
+                ImGui::SetNextItemWidth(-80.0f);
+                if (ImGui::BeginCombo("##RestoreCombo", (curB.timestampId + " (" + std::to_string(curB.runFileCount) + " files)").c_str()))
+                {
+                    for (int i = 0; i < static_cast<int>(m_backupBatches.size()); ++i)
+                    {
+                        const auto& bb = m_backupBatches[i];
+                        if (ImGui::Selectable((bb.timestampId + " (" + std::to_string(bb.runFileCount) + ")").c_str(), i == m_selectedBackupIdx))
+                        {
+                            m_selectedBackupIdx = i;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Restore"))
+                {
+                    size_t restored = 0;
+                    std::string err;
+                    if (Calibration::CalibrationRunArchive::RestoreBackupBatch(
+                            std::filesystem::path(m_robotDirBuf), curB.timestampId, "", &restored, &err))
+                    {
+                        RefreshArchiveList();
+                        m_statusBanner = "Restored " + std::to_string(restored) + " archived run(s) from backup.";
+                    }
+                }
+            }
+        }
+
+        if (m_hasBundle || !m_archivedRuns.empty())
         {
             if (ImGui::Checkbox("On Carpet (vs Lifted on Blocks)", &m_replayOnGround))
             {
                 m_replayDirty = true;
             }
-            if (ImGui::Button("Run Auto-Fit (Staged Calibrator)", ImVec2(-1.0f, 32.0f)))
+            if (ImGui::Button("Run Joint Multi-Run Auto-Fit", ImVec2(-1.0f, 32.0f)))
             {
                 RunAutoFitNow();
             }
         }
 
         ImGui::EndChild();
+    }
+
+    void CalibrationConfiguratorApp::RenderMaterialsPage()
+    {
+        Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+        m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+
+        ImGui::TextWrapped("Edit bulk material friction/restitution/density or pairwise contact parameters. Changes apply in-memory & to calibrated.json; optionally save to robot materials.json.");
+        if (m_hasRobot && ImGui::Button("Save to Robot materials.json"))
+        {
+            const std::filesystem::path matPath = std::filesystem::path(m_robotDirBuf) / "materials.json";
+            if (effMats.SaveToFile(matPath.string()))
+            {
+                m_baseMaterials = effMats;
+                m_sourceHashes = Calibration::CalibrationOverlay::ComputeSourceHashes(m_manifest, m_sidecar, m_baseMaterials);
+                m_statusBanner = "Saved effective materials to " + matPath.string();
+            }
+            else
+            {
+                m_statusBanner = "Failed to save " + matPath.string();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reset Material Overrides"))
+        {
+            m_draftOverlay.subsystems.erase("materials");
+            m_simNeedsRebuild = true;
+            m_statusBanner = "Cleared material & pair overrides back to base library.";
+        }
+        ImGui::Checkbox("Show All Library Materials", &m_showAllMaterials);
+
+        const auto activeNames = Calibration::CalibrationMenuBuilder::CollectActiveMaterialNames(m_manifest, m_sidecar);
+        std::vector<std::string> displayMats;
+        if (m_showAllMaterials)
+        {
+            for (const auto& [k, _] : effMats.GetAllMaterials()) displayMats.push_back(k);
+            std::sort(displayMats.begin(), displayMats.end());
+        }
+        else
+        {
+            displayMats = activeNames;
+        }
+
+        if (ImGui::CollapsingHeader("Bulk Materials", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            for (const auto& name : displayMats)
+            {
+                const auto* mat = effMats.GetMaterial(name);
+                if (!mat) continue;
+                ImGui::PushID(("mat_" + name).c_str());
+                ImGui::TextColored(ImVec4(0.60f, 0.88f, 1.0f, 1.0f), "%s", name.c_str());
+                float dens = static_cast<float>(mat->densityKgM3);
+                float mu = static_cast<float>(mat->friction);
+                float rest = static_cast<float>(mat->restitution);
+                bool changed = false;
+                ImGui::SetNextItemWidth(110.0f);
+                changed |= ImGui::DragFloat("Density (kg/m^3)", &dens, 10.0f, 10.0f, 20000.0f, "%.1f");
+                ImGui::SetNextItemWidth(110.0f);
+                changed |= ImGui::DragFloat("Friction (mu)", &mu, 0.01f, 0.0f, 3.0f, "%.3f");
+                ImGui::SetNextItemWidth(110.0f);
+                changed |= ImGui::DragFloat("Restitution (e)", &rest, 0.01f, 0.0f, 1.0f, "%.3f");
+                if (changed)
+                {
+                    SetMaterialOverride(name, dens, mu, rest);
+                }
+                ImGui::Separator();
+                ImGui::PopID();
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Material Contact Pairs", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const auto& pairs = effMats.GetAllMaterialPairs();
+            std::vector<std::string> keys;
+            keys.reserve(pairs.size());
+            for (const auto& [k, _] : pairs) keys.push_back(k);
+            std::sort(keys.begin(), keys.end());
+
+            for (const auto& pk : keys)
+            {
+                const auto& pair = pairs.at(pk);
+                ImGui::PushID(("pair_" + pk).c_str());
+                ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.35f, 1.0f), "%s <-> %s",
+                                   pair.materialA.c_str(), pair.materialB.c_str());
+                float muS = static_cast<float>(pair.staticFriction);
+                float muD = static_cast<float>(pair.dynamicFriction);
+                float rest = static_cast<float>(pair.restitution);
+                float rr = static_cast<float>(pair.rollingResistance);
+                bool changed = false;
+                ImGui::SetNextItemWidth(100.0f);
+                changed |= ImGui::DragFloat("Static mu", &muS, 0.01f, 0.0f, 3.0f, "%.3f");
+                ImGui::SetNextItemWidth(100.0f);
+                changed |= ImGui::DragFloat("Dynamic mu", &muD, 0.01f, 0.0f, 3.0f, "%.3f");
+                ImGui::SetNextItemWidth(100.0f);
+                changed |= ImGui::DragFloat("Restitution", &rest, 0.01f, 0.0f, 1.0f, "%.3f");
+                ImGui::SetNextItemWidth(100.0f);
+                changed |= ImGui::DragFloat("Rolling Res", &rr, 0.001f, 0.0f, 0.5f, "%.4f");
+                if (changed)
+                {
+                    Calibration::MaterialPairOverride po;
+                    po.materialA = pair.materialA;
+                    po.materialB = pair.materialB;
+                    po.staticFriction = muS;
+                    po.dynamicFriction = muD;
+                    po.restitution = rest;
+                    po.rollingResistance = rr;
+                    SetMaterialPairOverride(po);
+                }
+                ImGui::Separator();
+                ImGui::PopID();
+            }
+
+            ImGui::TextColored(ImVec4(0.50f, 0.95f, 0.60f, 1.0f), "+ Add / Override Contact Pair");
+            ImGui::SetNextItemWidth(140.0f); ImGui::InputText("Mat A", m_newPairMatA, sizeof(m_newPairMatA));
+            ImGui::SetNextItemWidth(140.0f); ImGui::InputText("Mat B", m_newPairMatB, sizeof(m_newPairMatB));
+            ImGui::SetNextItemWidth(95.0f); ImGui::DragFloat("mu_s##newP", &m_newPairStaticMu, 0.01f, 0.0f, 3.0f);
+            ImGui::SetNextItemWidth(95.0f); ImGui::DragFloat("mu_k##newP", &m_newPairDynamicMu, 0.01f, 0.0f, 3.0f);
+            ImGui::SetNextItemWidth(95.0f); ImGui::DragFloat("e##newP", &m_newPairRestitution, 0.01f, 0.0f, 1.0f);
+            ImGui::SetNextItemWidth(95.0f); ImGui::DragFloat("Crr##newP", &m_newPairRollingRes, 0.001f, 0.0f, 0.5f);
+            if (ImGui::Button("Apply Pair Override"))
+            {
+                Calibration::MaterialPairOverride po;
+                po.materialA = m_newPairMatA;
+                po.materialB = m_newPairMatB;
+                po.staticFriction = m_newPairStaticMu;
+                po.dynamicFriction = m_newPairDynamicMu;
+                po.restitution = m_newPairRestitution;
+                po.rollingResistance = m_newPairRollingRes;
+                SetMaterialPairOverride(po);
+                m_statusBanner = "Applied contact pair override for " + po.materialA + " <-> " + po.materialB;
+            }
+        }
     }
 
     void CalibrationConfiguratorApp::RenderRightParamPanel(float width)
@@ -880,106 +1768,189 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                         GuessSubsystemForBundle(m_realBundle).c_str());
         }
 
-        if (ImGui::Button("Revert Draft"))
+        if (ImGui::Button("Revert to Saved"))
         {
             RevertDraftToDisk();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Export calibrated.json"))
+        if (ImGui::Button("Accept & Save calibrated.json"))
         {
-            std::string err;
-            if (m_draftOverlay.SaveToFile(m_exportPathBuf, &err))
-            {
-                m_statusBanner = "Exported draft calibrated.json to " + std::string(m_exportPathBuf);
-            }
-            else
-            {
-                m_statusBanner = "Export failed: " + err;
-            }
+            SaveDraftCalibratedOverlay();
         }
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputText("##ExportPath", m_exportPathBuf, sizeof(m_exportPathBuf));
 
+        // Manual Comparison Mode Controls + Green/Red Closer/Farther RMS Delta Badge
+        if (m_hasBundle)
+        {
+            if (!m_manualCompareActive)
+            {
+                if (ImGui::Button("Enter Manual Comparison Mode", ImVec2(-1.0f, 0.0f)))
+                {
+                    EnterManualCompareMode();
+                }
+            }
+            else
+            {
+                const double delta = GetCompareRmsDelta();
+                const bool closer = (delta < -1e-6);
+                const bool farther = (delta > 1e-6);
+                const ImVec4 badgeCol = closer
+                    ? ImVec4(0.25f, 0.95f, 0.45f, 1.0f)
+                    : (farther ? ImVec4(1.0f, 0.30f, 0.30f, 1.0f) : ImVec4(0.75f, 0.78f, 0.82f, 1.0f));
+                ImGui::TextColored(badgeCol, "Manual Compare: %s (dRMS = %+.5g)",
+                                   closer ? "CLOSER to Real" : (farther ? "FARTHER from Real" : "NO CHANGE"),
+                                   delta);
+                if (ImGui::Button("Keep Manual Changes"))
+                {
+                    KeepManualChanges();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Discard Manual Changes"))
+                {
+                    DiscardManualChanges();
+                }
+            }
+        }
+
         ImGui::Separator();
         if (m_hasFitReport)
         {
-            ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f), "Auto-Fit Report (iters=%d, cond=%.1f)",
-                               m_fitReport.iterations, m_fitReport.conditionNumber);
+            ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f),
+                               "Auto-Fit (%zu runs, iters=%d, cond=%.1f, spread=%.4g)",
+                               m_fitReport.runCount,
+                               m_fitReport.iterations,
+                               m_fitReport.conditionNumber,
+                               m_fitReport.perRunPrimaryRmsStdDev);
+            for (const auto& rb : m_fitReport.runBreakdowns)
+            {
+                ImGui::TextDisabled("  %s: %.4g -> %.4g", rb.runId.c_str(), rb.beforePrimaryRms, rb.afterPrimaryRms);
+            }
             for (const auto& w : m_fitReport.warnings)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "  ! %s", w.c_str());
             }
         }
 
-        const auto& allSpecs = Calibration::CalibrationParameterRegistry::GetAllSpecs();
-        const std::string activeSub = m_hasBundle ? GuessSubsystemForBundle(m_realBundle) : "";
-
-        struct GroupMapping
+        if (m_pages.empty())
         {
-            const char* label;
-            const char* specSub;
-            const char* overlaySub;
-        };
-        const GroupMapping groups[] = {
-            {"electrical", "electrical", "electrical"},
-            {"swerve", "swerve", "swerve"},
-            {"mechanisms.shooter (flywheel)", "mechanisms.flywheel", "mechanisms.shooter"},
-            {"mechanisms.arm", "mechanisms.arm", "mechanisms.arm"},
-            {"mechanisms.elevator", "mechanisms.elevator", "mechanisms.elevator"}
-        };
+            ImGui::TextDisabled("Load a robot directory to view calibration pages.");
+            ImGui::EndChild();
+            return;
+        }
 
-        for (const auto& gm : groups)
+        m_selectedPageIdx = std::clamp(m_selectedPageIdx, 0, static_cast<int>(m_pages.size()) - 1);
+        const auto& page = m_pages[m_selectedPageIdx];
+        ImGui::TextColored(ImVec4(0.45f, 0.90f, 1.0f, 1.0f), "%s", page.title.c_str());
+        if (!page.childRollers.empty())
         {
-            const bool openDefault = (gm.overlaySub == activeSub);
-            if (ImGui::CollapsingHeader(gm.label, openDefault ? ImGuiTreeNodeFlags_DefaultOpen : 0))
-            {
-                for (const auto& spec : allSpecs)
+            ImGui::TextDisabled("Owned rollers grouped below: %zu", page.childRollers.size());
+        }
+        ImGui::Separator();
+
+        if (page.kind == Calibration::CalibrationPageKind::Materials)
+        {
+            RenderMaterialsPage();
+            ImGui::EndChild();
+            return;
+        }
+
+        // Persistent 3-Column Comparison Table (Prior | Auto-Fit | Draft Manual) + Per-Param Controls
+        constexpr ImGuiTableFlags tblFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp;
+        if (ImGui::BeginTable("##Param3ColTable", 4, tblFlags))
+        {
+            ImGui::TableSetupColumn("Parameter", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+            ImGui::TableSetupColumn("Prior", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+            ImGui::TableSetupColumn("Auto-Fit", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+            ImGui::TableSetupColumn("Draft Manual", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+            ImGui::TableHeadersRow();
+
+            auto renderParamTableRow = [&](const std::string& overlaySub, const std::string& concreteKey) {
+                const auto* spec = Calibration::CalibrationParameterRegistry::FindSpec(concreteKey);
+                if (!spec) return;
+
+                const double priorSI = GetPriorSI(overlaySub, concreteKey);
+                double curSI = priorSI;
+                const bool hasOverride = m_draftOverlay.TryGetValidSI(overlaySub, concreteKey, m_sourceHashes, curSI, true);
+                auto fitIt = m_autoFitValuesSI.find(concreteKey);
+                const bool hasFit = (fitIt != m_autoFitValuesSI.end());
+
+                ImGui::TableNextRow();
+                ImGui::PushID(concreteKey.c_str());
+
+                // Col 0: Parameter name + unit + tooltip/hint
+                ImGui::TableSetColumnIndex(0);
+                const char* label = spec->displayName.empty() ? concreteKey.c_str() : spec->displayName.c_str();
+                ImGui::TextWrapped("%s (%s)", label, spec->unit.c_str());
+                if (ImGui::IsItemHovered() && (!spec->description.empty() || !spec->quickMeasureHint.empty()))
                 {
-                    if (spec.subsystem != gm.specSub || !spec.fittable)
-                    {
-                        continue;
-                    }
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(340.0f);
+                    ImGui::Text("Key: %s  [%.4g .. %.4g]", concreteKey.c_str(), spec->minBound, spec->maxBound);
+                    if (!spec->description.empty()) ImGui::TextWrapped("%s", spec->description.c_str());
+                    if (!spec->quickMeasureHint.empty()) ImGui::TextColored(ImVec4(0.6f, 0.95f, 0.7f, 1.0f), "Measure: %s", spec->quickMeasureHint.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
 
-                    const std::string concreteKey = ConcreteKeyForGroup(spec.canonicalKey, gm.overlaySub);
-                    const double priorSI = GetPriorSI(gm.overlaySub, concreteKey);
-                    double curSI = priorSI;
-                    double sigmaSI = 0.0;
-                    const bool hasOverride = m_draftOverlay.TryGetValidSI(gm.overlaySub, concreteKey, m_sourceHashes, curSI, true);
-                    if (hasOverride)
-                    {
-                        auto sIt = m_draftOverlay.subsystems.find(gm.overlaySub);
-                        if (sIt != m_draftOverlay.subsystems.end())
-                        {
-                            auto pIt = sIt->second.parameters.find(concreteKey);
-                            if (pIt != sIt->second.parameters.end()) sigmaSI = pIt->second.sigma;
-                        }
-                    }
+                // Col 1: Prior (+ Revert button)
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("%.4g", priorSI);
+                if (hasOverride && ImGui::SmallButton("Discard##P"))
+                {
+                    DiscardParamToPrior(overlaySub, concreteKey);
+                }
 
-                    ImGui::PushID(concreteKey.c_str());
-                    ImGui::Text("%s (%s)", concreteKey.c_str(), spec.unit.c_str());
-                    float fVal = static_cast<float>(curSI);
-                    const float speed = std::max(1e-5f, static_cast<float>(spec.maxBound - spec.minBound) * 0.002f);
-                    ImGui::SetNextItemWidth(-70.0f);
-                    if (ImGui::DragFloat("##val", &fVal, speed, static_cast<float>(spec.minBound), static_cast<float>(spec.maxBound), "%.5g"))
+                // Col 2: Auto-Fit (+ Apply button)
+                ImGui::TableSetColumnIndex(2);
+                if (hasFit)
+                {
+                    ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f), "%.4g", fitIt->second);
+                    if (ImGui::SmallButton("Use##F"))
                     {
-                        SetDraftParamSI(gm.overlaySub, concreteKey, static_cast<double>(fVal));
+                        SetDraftParamSI(overlaySub, concreteKey, fitIt->second);
                     }
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("Prior"))
+                }
+                else
+                {
+                    ImGui::TextDisabled("--");
+                }
+
+                // Col 3: Interactive Draft Manual DragFloat + Keep/Reset
+                ImGui::TableSetColumnIndex(3);
+                float fVal = static_cast<float>(curSI);
+                const float speed = std::max(1e-5f, static_cast<float>(spec->maxBound - spec->minBound) * 0.002f);
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::DragFloat("##val", &fVal, speed, static_cast<float>(spec->minBound), static_cast<float>(spec->maxBound), "%.5g"))
+                {
+                    SetDraftParamSI(overlaySub, concreteKey, static_cast<double>(fVal));
+                }
+
+                ImGui::PopID();
+            };
+
+            std::string activeRollerHeader;
+            for (const auto& concreteKey : page.paramKeys)
+            {
+                if (concreteKey.rfind("rollers.", 0) == 0)
+                {
+                    const size_t dot2 = concreteKey.find('.', 8);
+                    const std::string rSub = (dot2 != std::string::npos) ? concreteKey.substr(0, dot2) : "rollers";
+                    if (rSub != activeRollerHeader)
                     {
-                        SetDraftParamSI(gm.overlaySub, concreteKey, priorSI);
+                        activeRollerHeader = rSub;
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextColored(ImVec4(0.55f, 0.90f, 0.60f, 1.0f), "Child Roller: %s", rSub.substr(8).c_str());
                     }
-                    if (sigmaSI > 0.0)
-                    {
-                        ImGui::TextDisabled("  prior=%.4g  fit_sigma=+-%.3g", priorSI, sigmaSI);
-                    }
-                    else
-                    {
-                        ImGui::TextDisabled("  prior=%.4g%s", priorSI, hasOverride ? " (draft edited)" : "");
-                    }
-                    ImGui::PopID();
+                    renderParamTableRow(rSub, concreteKey);
+                }
+                else
+                {
+                    renderParamTableRow(page.overlaySubsystem, concreteKey);
                 }
             }
+            ImGui::EndTable();
         }
 
         ImGui::EndChild();
@@ -1027,6 +1998,35 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         ImGui::SameLine();
         if (ImGui::SmallButton("Plots Only")) m_layoutMode = CenterLayoutMode::PlotsOnly;
 
+        if (m_simSession.IsRunning() && (m_showLiveSimView || !m_hasBundle))
+        {
+            Calibration::ReconstructedRobotScene liveSimScene;
+            m_simSession.ExtractSceneSnapshot(m_hasRobot ? &m_manifest : nullptr, liveSimScene);
+            char liveHdr[192];
+            std::snprintf(liveHdr, sizeof(liveHdr),
+                          "LIVE SIMULATED ROBOT (Embedded Jolt 1 kHz) | t = %.2f s | HALSim: %s | %s",
+                          m_simSession.GetSimTimeS(),
+                          m_simSession.GetTransportLabel().c_str(),
+                          m_simSession.IsRobotEnabled() ? "ENABLED" : "DISABLED");
+            const float totalH = ImGui::GetContentRegionAvail().y;
+            if (!m_liveSamples.empty() && m_ntClient.HasStatus() &&
+                m_ntClient.GetLatestStatus().state == Calibration::SupervisorState::Running)
+            {
+                ImGui::BeginChild("##TopLiveSim3D", ImVec2(0.0f, totalH * 0.56f), false);
+                m_viewport3D.RenderSingleViewportUI(liveHdr, liveSimScene);
+                ImGui::EndChild();
+                ImGui::BeginChild("##BottomLiveSimPlots", ImVec2(0.0f, 0.0f), false);
+                m_plotPanels.RenderLiveTelemetryPlots(m_liveSamples);
+                ImGui::EndChild();
+            }
+            else
+            {
+                m_viewport3D.RenderSingleViewportUI(liveHdr, liveSimScene);
+            }
+            ImGui::EndChild();
+            return;
+        }
+
         const Calibration::CalibrationLogSample realSample = m_hasBundle
             ? Calibration::CalibrationPoseReconstructor::SampleBundleAtTime(m_realBundle, m_currentTimeS)
             : Calibration::CalibrationLogSample{};
@@ -1070,7 +2070,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     m_hasBundle ? &m_fullRms : nullptr,
                     m_hasBundle ? &m_holdoutRms : nullptr,
                     m_currentTimeS,
-                    m_selectedModule);
+                    m_selectedModule,
+                    m_manualCompareActive ? &m_baselineSimBundle : nullptr);
             }
             ImGui::EndChild();
         }
@@ -1086,7 +2087,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 m_hasBundle ? &m_fullRms : nullptr,
                 m_hasBundle ? &m_holdoutRms : nullptr,
                 m_currentTimeS,
-                m_selectedModule);
+                m_selectedModule,
+                m_manualCompareActive ? &m_baselineSimBundle : nullptr);
         }
 
         ImGui::EndChild();
@@ -1109,17 +2111,41 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             ImGui::Separator();
 
             const float availW = ImGui::GetContentRegionAvail().x;
-            const float leftW = std::clamp(availW * 0.21f, 270.0f, 360.0f);
-            const float rightW = std::clamp(availW * 0.23f, 290.0f, 390.0f);
-            const float centerW = std::max(360.0f, availW - leftW - rightW - 12.0f);
+            const float availH = ImGui::GetContentRegionAvail().y;
+            constexpr float splitterW = 6.0f;
+            const float maxLeft = std::max(240.0f, availW - m_rightPanelWidth - 360.0f);
+            m_leftPanelWidth = std::clamp(m_leftPanelWidth, 240.0f, maxLeft);
+            const float maxRight = std::max(280.0f, availW - m_leftPanelWidth - 360.0f);
+            m_rightPanelWidth = std::clamp(m_rightPanelWidth, 280.0f, maxRight);
+            const float centerW = std::max(340.0f, availW - m_leftPanelWidth - m_rightPanelWidth - 2.0f * splitterW - 12.0f);
 
-            RenderLeftWizardPanel(leftW);
+            RenderLeftWizardPanel(m_leftPanelWidth);
+            ImGui::SameLine();
+            ImGui::InvisibleButton("##SplitterLeft", ImVec2(splitterW, availH));
+            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+            {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            }
+            if (ImGui::IsItemActive())
+            {
+                m_leftPanelWidth += ImGui::GetIO().MouseDelta.x;
+            }
             ImGui::SameLine();
             ImGui::BeginChild("##CenterWrap", ImVec2(centerW, 0.0f), false);
             RenderCenterCompareArea();
             ImGui::EndChild();
             ImGui::SameLine();
-            RenderRightParamPanel(rightW);
+            ImGui::InvisibleButton("##SplitterRight", ImVec2(splitterW, availH));
+            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+            {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            }
+            if (ImGui::IsItemActive())
+            {
+                m_rightPanelWidth -= ImGui::GetIO().MouseDelta.x;
+            }
+            ImGui::SameLine();
+            RenderRightParamPanel(m_rightPanelWidth);
         }
         ImGui::End();
     }

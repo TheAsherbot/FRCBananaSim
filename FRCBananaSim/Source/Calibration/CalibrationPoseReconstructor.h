@@ -17,6 +17,8 @@
 
 #include <array>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace FRCBananaSim::Calibration
@@ -36,6 +38,7 @@ namespace FRCBananaSim::Calibration
         glm::vec3 sizeParam{0.1f};        ///< Box: halfExtents xyz; Cylinder: (radius, halfLength along Y, radius); Sphere: radius
         glm::vec4 rgba{0.7f, 0.75f, 0.8f, 1.0f};
         std::string roleTag;
+        std::string ownerLinkName;
     };
 
     struct ReconstructedModulePose
@@ -55,6 +58,7 @@ namespace FRCBananaSim::Calibration
         glm::quat chassisRotWorld{1.0f, 0.0f, 0.0f, 0.0f};
         std::array<ReconstructedModulePose, Control::SWERVE_MODULE_COUNT> modules{};
         std::vector<ReconstructedPrimitive> primitives;
+        std::unordered_map<std::string, std::pair<glm::vec3, glm::quat>> linkWorldPosesGL;
     };
 
     class CalibrationPoseReconstructor

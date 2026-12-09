@@ -28,6 +28,15 @@ namespace FRCBananaSim::Calibration
         double informationRatio = 0.0; ///< 1.0 - (posteriorSigma / priorStd)
     };
 
+    struct RunFitBreakdown
+    {
+        std::string runId;
+        ReplayRmsMetrics beforeRms;
+        ReplayRmsMetrics afterRms;
+        double beforePrimaryRms = 0.0;
+        double afterPrimaryRms = 0.0;
+    };
+
     struct FitReport
     {
         bool converged = false;
@@ -40,6 +49,11 @@ namespace FRCBananaSim::Calibration
         ReplayRmsMetrics beforeHoldoutRms;
         ReplayRmsMetrics afterHoldoutRms;
         std::vector<ParameterFitResult> parameters;
+        std::vector<RunFitBreakdown> runBreakdowns;
+        size_t runCount = 0;
+        double perRunPrimaryRmsMin = 0.0;
+        double perRunPrimaryRmsMax = 0.0;
+        double perRunPrimaryRmsStdDev = 0.0;
         std::vector<std::string> warnings;
         SubsystemCalibration toSubsystemCalibration;
     };
@@ -91,6 +105,12 @@ namespace FRCBananaSim::Calibration
         static FitReport FitBattery(
             const Robot::Schema::ElectricalConfig& baseElectrical,
             const CalibrationLogBundle& bundle,
+            const CalibrationSourceHashes& currentHashes,
+            const SolverOptions& opts = SolverOptions{});
+
+        static FitReport FitBattery(
+            const Robot::Schema::ElectricalConfig& baseElectrical,
+            const std::vector<CalibrationLogBundle>& bundles,
             const CalibrationSourceHashes& currentHashes,
             const SolverOptions& opts = SolverOptions{});
 
@@ -148,6 +168,30 @@ namespace FRCBananaSim::Calibration
         static FitReport FitElevator(
             const std::string& mechanismName,
             const Robot::Mechanisms::Model::ElevatorPlantParams& baseParams,
+            const Actuation::BatteryModel& battery,
+            const std::vector<CalibrationLogBundle>& bundles,
+            const std::vector<std::string>& paramKeysToFit,
+            const CalibrationSourceHashes& currentHashes,
+            const SolverOptions& opts = SolverOptions{});
+
+        /**
+         * @brief Stage 4d: Identifies 2-DOF differential mechanism inertias, frictions, dampings, and cross-axis coupling.
+         */
+        static FitReport FitDifferential(
+            const std::string& mechanismName,
+            const Robot::Mechanisms::Model::DifferentialPlantParams& baseParams,
+            const Actuation::BatteryModel& battery,
+            const std::vector<CalibrationLogBundle>& bundles,
+            const std::vector<std::string>& paramKeysToFit,
+            const CalibrationSourceHashes& currentHashes,
+            const SolverOptions& opts = SolverOptions{});
+
+        /**
+         * @brief Stage 4e: Identifies coaxial / coupled transmission parameters (bearing drag, viscous shear, load friction, damping).
+         */
+        static FitReport FitCoupled(
+            const std::string& couplingName,
+            const Robot::Mechanisms::Model::CoupledPlantParams& baseParams,
             const Actuation::BatteryModel& battery,
             const std::vector<CalibrationLogBundle>& bundles,
             const std::vector<std::string>& paramKeysToFit,

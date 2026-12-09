@@ -1,5 +1,7 @@
 # CalibrationConfigurator — Standalone Physics Calibration & Split-View Tool
 
+> **Full guide in Docs:** [Docs/CalibrationConfiguratorGuide.md](../../../../Docs/CalibrationConfiguratorGuide.md)
+
 `CalibrationConfigurator` is a standalone desktop tool (OpenGL 3.3 Core + ImGui + ImPlot + WPILib NT4, zero Jolt dependency) for acquiring real-robot calibration logs, visually comparing real vs. 1 kHz simulated physics side-by-side in full 3D and synchronized traces, running bounded MAP/LM system identification, and interactively tuning `calibrated.json` overlays.
 
 ## Key Features

@@ -1,11 +1,16 @@
 #include "DualViewport3D.h"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <vector>
 
 namespace FRCBananaSim::Tools::CalibrationConfigurator
@@ -253,11 +258,14 @@ void main() {
 
         glBindVertexArray(0);
         m_initialized = true;
+        FlushPendingMeshLoads();
         return true;
     }
 
     void DualViewport3D::Shutdown()
     {
+        ClearRobotMeshes();
+        m_pendingMeshLoads.clear();
         if (!m_initialized) return;
         DestroyFramebuffer(m_leftFbo);
         DestroyFramebuffer(m_rightFbo);
@@ -274,6 +282,324 @@ void main() {
         m_litProgram = m_lineProgram = 0;
         m_boxVao = m_cylVao = m_gridVao = 0;
         m_initialized = false;
+    }
+
+    void DualViewport3D::ClearRobotMeshes()
+    {
+        if (m_initialized)
+        {
+            for (auto& [name, subs] : m_linkMeshes)
+            {
+                (void)name;
+                for (auto& sub : subs)
+                {
+                    if (sub.vao) glDeleteVertexArrays(1, &sub.vao);
+                    if (sub.vbo) glDeleteBuffers(1, &sub.vbo);
+                    if (sub.ebo) glDeleteBuffers(1, &sub.ebo);
+                }
+            }
+        }
+        m_linkMeshes.clear();
+    }
+
+    void DualViewport3D::LoadRobotMeshes(
+        const std::filesystem::path& robotDir,
+        const Robot::Schema::RobotManifest& manifest)
+    {
+        ClearRobotMeshes();
+        m_pendingMeshLoads.clear();
+
+        auto pickLinkColor = [](const std::string& rawName) -> glm::vec4 {
+            std::string low = rawName;
+            for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (low.find("elev") != std::string::npos || low.find("stage") != std::string::npos || low.find("carriage") != std::string::npos)
+                return glm::vec4(0.18f, 0.72f, 0.76f, 1.0f);
+            if (low.find("arm") != std::string::npos || low.find("wrist") != std::string::npos || low.find("shoulder") != std::string::npos)
+                return glm::vec4(0.92f, 0.70f, 0.22f, 1.0f);
+            if (low.find("shooter") != std::string::npos || low.find("flywheel") != std::string::npos || low.find("hood") != std::string::npos)
+                return glm::vec4(0.92f, 0.42f, 0.20f, 1.0f);
+            if (low.find("intake") != std::string::npos || low.find("roller") != std::string::npos)
+                return glm::vec4(0.35f, 0.80f, 0.42f, 1.0f);
+            if (low.find("turret") != std::string::npos)
+                return glm::vec4(0.75f, 0.55f, 0.90f, 1.0f);
+            return glm::vec4(0.55f, 0.62f, 0.70f, 1.0f);
+        };
+
+        for (const auto& link : manifest.links)
+        {
+            if (link.visualMesh.empty())
+            {
+                continue;
+            }
+            const std::filesystem::path meshPath = robotDir / std::filesystem::path(link.visualMesh);
+            if (!std::filesystem::exists(meshPath))
+            {
+                continue;
+            }
+            m_pendingMeshLoads.emplace_back(link.name, meshPath, pickLinkColor(link.name));
+        }
+
+        if (m_initialized)
+        {
+            FlushPendingMeshLoads();
+        }
+    }
+
+    void DualViewport3D::FlushPendingMeshLoads()
+    {
+        if (!m_initialized || m_pendingMeshLoads.empty())
+        {
+            return;
+        }
+        auto pending = std::move(m_pendingMeshLoads);
+        m_pendingMeshLoads.clear();
+        for (const auto& [linkName, glbPath, color] : pending)
+        {
+            std::vector<GpuSubMesh> subMeshes;
+            if (LoadGlbIntoSubMeshes(glbPath, color, subMeshes) && !subMeshes.empty())
+            {
+                m_linkMeshes[linkName] = std::move(subMeshes);
+            }
+        }
+    }
+
+    bool DualViewport3D::LoadGlbIntoSubMeshes(
+        const std::filesystem::path& glbPath,
+        const glm::vec4& defaultColor,
+        std::vector<GpuSubMesh>& outSubMeshes)
+    {
+        std::ifstream f(glbPath, std::ios::binary | std::ios::ate);
+        if (!f.is_open()) return false;
+        const std::streamsize fileSize = f.tellg();
+        if (fileSize < 20) return false;
+        f.seekg(0, std::ios::beg);
+        std::vector<uint8_t> bytes(static_cast<size_t>(fileSize));
+        if (!f.read(reinterpret_cast<char*>(bytes.data()), fileSize)) return false;
+
+        auto readU32 = [&](size_t off) -> uint32_t {
+            uint32_t v = 0;
+            std::memcpy(&v, bytes.data() + off, sizeof(uint32_t));
+            return v;
+        };
+
+        if (readU32(0) != 0x46546C67u || readU32(4) != 2u) // "glTF", v2
+        {
+            return false;
+        }
+
+        const uint8_t* jsonPtr = nullptr;
+        size_t jsonLen = 0;
+        const uint8_t* binPtr = nullptr;
+        size_t binLen = 0;
+
+        size_t cursor = 12;
+        while (cursor + 8 <= bytes.size())
+        {
+            const uint32_t chunkLen = readU32(cursor);
+            const uint32_t chunkType = readU32(cursor + 4);
+            cursor += 8;
+            if (cursor + chunkLen > bytes.size()) break;
+            if (chunkType == 0x4E4F534Au && !jsonPtr)
+            {
+                jsonPtr = bytes.data() + cursor;
+                jsonLen = chunkLen;
+            }
+            else if (chunkType == 0x004E4942u && !binPtr)
+            {
+                binPtr = bytes.data() + cursor;
+                binLen = chunkLen;
+            }
+            cursor += chunkLen;
+        }
+        if (!jsonPtr || !binPtr) return false;
+
+        nlohmann::json gltf;
+        try
+        {
+            gltf = nlohmann::json::parse(jsonPtr, jsonPtr + jsonLen);
+        }
+        catch (...)
+        {
+            return false;
+        }
+
+        // FusionAddin exports glTF vertices in (+y_N, z_N, x_N) whereas C++ RobotFrame is (-y_N, z_N, x_N).
+        const std::string generator = gltf.contains("asset") && gltf["asset"].is_object()
+            ? gltf["asset"].value("generator", "")
+            : "";
+        const bool flipXFromFusion =
+            (generator.find("FRCBananaSim") != std::string::npos) ||
+            (generator.find("Fusion") != std::string::npos);
+
+        if (!gltf.contains("meshes") || !gltf["meshes"].is_array() ||
+            !gltf.contains("accessors") || !gltf.contains("bufferViews"))
+        {
+            return false;
+        }
+        const auto& accessors = gltf["accessors"];
+        const auto& bufferViews = gltf["bufferViews"];
+
+        struct GlbVtx { float px, py, pz, nx, ny, nz; };
+
+        auto readVec3Accessor = [&](int accIdx, std::vector<glm::vec3>& out) -> bool {
+            if (accIdx < 0 || accIdx >= static_cast<int>(accessors.size())) return false;
+            const auto& acc = accessors[accIdx];
+            const int bvIdx = acc.value("bufferView", -1);
+            if (bvIdx < 0 || bvIdx >= static_cast<int>(bufferViews.size())) return false;
+            if (acc.value("componentType", 0) != 5126 || acc.value("type", "") != "VEC3") return false;
+            const auto& bv = bufferViews[bvIdx];
+            const size_t count = acc.value("count", 0u);
+            const size_t baseOff = bv.value("byteOffset", 0u) + acc.value("byteOffset", 0u);
+            const size_t stride = std::max<size_t>(12u, bv.value("byteStride", 12u));
+            out.resize(count);
+            for (size_t i = 0; i < count; ++i)
+            {
+                const size_t off = baseOff + i * stride;
+                if (off + 12 > binLen) return false;
+                std::memcpy(&out[i].x, binPtr + off, 12);
+            }
+            return true;
+        };
+
+        auto readIndexAccessor = [&](int accIdx, std::vector<uint32_t>& out) -> bool {
+            if (accIdx < 0 || accIdx >= static_cast<int>(accessors.size())) return false;
+            const auto& acc = accessors[accIdx];
+            const int bvIdx = acc.value("bufferView", -1);
+            if (bvIdx < 0 || bvIdx >= static_cast<int>(bufferViews.size())) return false;
+            const auto& bv = bufferViews[bvIdx];
+            const int compType = acc.value("componentType", 0);
+            const size_t count = acc.value("count", 0u);
+            const size_t baseOff = bv.value("byteOffset", 0u) + acc.value("byteOffset", 0u);
+            out.resize(count);
+            if (compType == 5125) // UNSIGNED_INT
+            {
+                const size_t stride = std::max<size_t>(4u, bv.value("byteStride", 4u));
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const size_t off = baseOff + i * stride;
+                    if (off + 4 > binLen) return false;
+                    std::memcpy(&out[i], binPtr + off, 4);
+                }
+                return true;
+            }
+            if (compType == 5123) // UNSIGNED_SHORT
+            {
+                const size_t stride = std::max<size_t>(2u, bv.value("byteStride", 2u));
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const size_t off = baseOff + i * stride;
+                    if (off + 2 > binLen) return false;
+                    uint16_t v = 0;
+                    std::memcpy(&v, binPtr + off, 2);
+                    out[i] = v;
+                }
+                return true;
+            }
+            if (compType == 5121) // UNSIGNED_BYTE
+            {
+                const size_t stride = std::max<size_t>(1u, bv.value("byteStride", 1u));
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const size_t off = baseOff + i * stride;
+                    if (off + 1 > binLen) return false;
+                    out[i] = binPtr[off];
+                }
+                return true;
+            }
+            return false;
+        };
+
+        for (const auto& mesh : gltf["meshes"])
+        {
+            if (!mesh.contains("primitives") || !mesh["primitives"].is_array()) continue;
+            for (const auto& prim : mesh["primitives"])
+            {
+                if (!prim.contains("attributes")) continue;
+                const auto& attrs = prim["attributes"];
+                if (!attrs.contains("POSITION")) continue;
+
+                std::vector<glm::vec3> positions;
+                if (!readVec3Accessor(attrs.value("POSITION", -1), positions) || positions.empty())
+                    continue;
+
+                std::vector<glm::vec3> normals;
+                if (!attrs.contains("NORMAL") || !readVec3Accessor(attrs.value("NORMAL", -1), normals) ||
+                    normals.size() != positions.size())
+                {
+                    normals.assign(positions.size(), glm::vec3(0.0f, 1.0f, 0.0f));
+                }
+
+                std::vector<uint32_t> indices;
+                if (prim.contains("indices"))
+                {
+                    if (!readIndexAccessor(prim.value("indices", -1), indices) || indices.empty())
+                        continue;
+                }
+                else
+                {
+                    indices.resize(positions.size());
+                    for (uint32_t i = 0; i < static_cast<uint32_t>(positions.size()); ++i)
+                        indices[i] = i;
+                }
+
+                if (flipXFromFusion)
+                {
+                    for (auto& p : positions) p.x = -p.x;
+                    for (auto& n : normals) n.x = -n.x;
+                    for (size_t i = 0; i + 2 < indices.size(); i += 3)
+                    {
+                        std::swap(indices[i + 1], indices[i + 2]);
+                    }
+                }
+
+                std::vector<GlbVtx> vtx(positions.size());
+                for (size_t i = 0; i < positions.size(); ++i)
+                {
+                    vtx[i] = {positions[i].x, positions[i].y, positions[i].z,
+                              normals[i].x, normals[i].y, normals[i].z};
+                }
+
+                glm::vec4 primCol = defaultColor;
+                if (prim.contains("material") && gltf.contains("materials"))
+                {
+                    const int matIdx = prim.value("material", -1);
+                    if (matIdx >= 0 && matIdx < static_cast<int>(gltf["materials"].size()))
+                    {
+                        const auto& mat = gltf["materials"][matIdx];
+                        if (mat.contains("pbrMetallicRoughness") &&
+                            mat["pbrMetallicRoughness"].contains("baseColorFactor"))
+                        {
+                            const auto& bcf = mat["pbrMetallicRoughness"]["baseColorFactor"];
+                            if (bcf.is_array() && bcf.size() >= 4)
+                            {
+                                primCol = glm::vec4(bcf[0].get<float>(), bcf[1].get<float>(),
+                                                    bcf[2].get<float>(), bcf[3].get<float>());
+                            }
+                        }
+                    }
+                }
+
+                GpuSubMesh sub;
+                sub.color = primCol;
+                sub.indexCount = static_cast<GLsizei>(indices.size());
+                glGenVertexArrays(1, &sub.vao);
+                glGenBuffers(1, &sub.vbo);
+                glGenBuffers(1, &sub.ebo);
+                glBindVertexArray(sub.vao);
+                glBindBuffer(GL_ARRAY_BUFFER, sub.vbo);
+                glBufferData(GL_ARRAY_BUFFER, vtx.size() * sizeof(GlbVtx), vtx.data(), GL_STATIC_DRAW);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sub.ebo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(uint32_t), indices.data(), GL_STATIC_DRAW);
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GlbVtx), (void*)0);
+                glEnableVertexAttribArray(0);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(GlbVtx), (void*)(3 * sizeof(float)));
+                glEnableVertexAttribArray(1);
+                glBindVertexArray(0);
+
+                outSubMeshes.push_back(sub);
+            }
+        }
+        return !outSubMeshes.empty();
     }
 
     void DualViewport3D::ApplyCameraPreset(SplitCameraPreset preset)
@@ -327,6 +653,38 @@ void main() {
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, fb.depthRbo);
 
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
+    void DualViewport3D::DrawLinkCadMesh(
+        const std::string& linkName,
+        const glm::vec3& posWorld,
+        const glm::quat& rotWorld,
+        const glm::mat4& viewProj,
+        bool isGhost)
+    {
+        auto it = m_linkMeshes.find(linkName);
+        if (it == m_linkMeshes.end() || it->second.empty())
+        {
+            return;
+        }
+        glm::mat4 model(1.0f);
+        model = glm::translate(model, posWorld);
+        model *= glm::mat4_cast(rotWorld);
+        const glm::mat4 mvp = viewProj * model;
+        glUniformMatrix4fv(glGetUniformLocation(m_litProgram, "uMVP"), 1, GL_FALSE, glm::value_ptr(mvp));
+        glUniformMatrix4fv(glGetUniformLocation(m_litProgram, "uModel"), 1, GL_FALSE, glm::value_ptr(model));
+
+        for (const auto& sub : it->second)
+        {
+            glm::vec4 col = sub.color;
+            if (isGhost)
+            {
+                col = glm::vec4(0.28f, 0.85f, 1.0f, 0.24f);
+            }
+            glUniform4fv(glGetUniformLocation(m_litProgram, "uColor"), 1, glm::value_ptr(col));
+            glBindVertexArray(sub.vao);
+            glDrawElements(GL_TRIANGLES, sub.indexCount, GL_UNSIGNED_INT, nullptr);
+        }
     }
 
     void DualViewport3D::DrawPrimitive(
@@ -400,16 +758,47 @@ void main() {
 
         glUseProgram(m_litProgram);
         glUniform3fv(glGetUniformLocation(m_litProgram, "uCamPos"), 1, glm::value_ptr(camPos));
+        glDisable(GL_CULL_FACE);
+
+        if (showCadMeshes)
+        {
+            for (const auto& [linkName, pose] : primary.linkWorldPosesGL)
+            {
+                DrawLinkCadMesh(linkName, pose.first, pose.second, vp, false);
+            }
+        }
+
         for (const auto& prim : primary.primitives)
         {
+            const bool hasCadForOwner = showCadMeshes &&
+                !prim.ownerLinkName.empty() &&
+                (m_linkMeshes.find(prim.ownerLinkName) != m_linkMeshes.end());
+            if (hasCadForOwner && !showColliderBoxes)
+            {
+                continue;
+            }
             DrawPrimitive(prim, vp, false);
         }
 
         if (ghost && showGhostOverlay)
         {
             glDepthMask(GL_FALSE);
+            if (showCadMeshes)
+            {
+                for (const auto& [linkName, pose] : ghost->linkWorldPosesGL)
+                {
+                    DrawLinkCadMesh(linkName, pose.first, pose.second, vp, true);
+                }
+            }
             for (const auto& gp : ghost->primitives)
             {
+                const bool hasCadForOwner = showCadMeshes &&
+                    !gp.ownerLinkName.empty() &&
+                    (m_linkMeshes.find(gp.ownerLinkName) != m_linkMeshes.end());
+                if (hasCadForOwner && !showColliderBoxes)
+                {
+                    continue;
+                }
                 DrawPrimitive(gp, vp, true);
             }
             glDepthMask(GL_TRUE);
@@ -477,6 +866,10 @@ void main() {
         ImGui::SameLine();
         ImGui::Checkbox("Grid", &showGrid);
         ImGui::SameLine();
+        ImGui::Checkbox("CAD", &showCadMeshes);
+        ImGui::SameLine();
+        ImGui::Checkbox("Colliders", &showColliderBoxes);
+        ImGui::SameLine();
         if (ImGui::SmallButton("Iso")) ApplyCameraPreset(SplitCameraPreset::IsoNWU);
         ImGui::SameLine();
         if (ImGui::SmallButton("Top")) ApplyCameraPreset(SplitCameraPreset::TopDown);
@@ -537,6 +930,55 @@ void main() {
             const ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image((ImTextureID)(intptr_t)m_rightFbo.colorTex, imgSize, ImVec2(0, 1), ImVec2(1, 0));
             HandleViewportInput(m_rightCam, ImGui::IsItemHovered(), origin, imgSize);
+        }
+        ImGui::EndChild();
+    }
+
+    void DualViewport3D::RenderSingleViewportUI(
+        const char* headerText,
+        const Calibration::ReconstructedRobotScene& scene)
+    {
+        if (!Initialize())
+        {
+            ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "3D Renderer initialization failed.");
+            return;
+        }
+
+        ImGui::Checkbox("Follow Chassis", &followChassis);
+        ImGui::SameLine();
+        ImGui::Checkbox("Grid", &showGrid);
+        ImGui::SameLine();
+        ImGui::Checkbox("CAD", &showCadMeshes);
+        ImGui::SameLine();
+        ImGui::Checkbox("Colliders", &showColliderBoxes);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Iso##Single")) ApplyCameraPreset(SplitCameraPreset::IsoNWU);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Top##Single")) ApplyCameraPreset(SplitCameraPreset::TopDown);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Front##Single")) ApplyCameraPreset(SplitCameraPreset::Front);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Side##Single")) ApplyCameraPreset(SplitCameraPreset::Side);
+
+        if (followChassis)
+        {
+            m_leftCam.target = scene.chassisPosWorld + glm::vec3(0.0f, 0.16f, 0.0f);
+        }
+
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const int fboW = std::max(120, static_cast<int>(avail.x));
+        const int fboH = std::max(180, static_cast<int>(avail.y - 26.0f));
+        EnsureFramebuffer(m_leftFbo, fboW, fboH);
+        RenderSceneToFbo(m_leftFbo, scene, nullptr, m_leftCam, glm::vec3(0.08f, 0.10f, 0.14f));
+
+        ImGui::BeginChild("##SingleLiveSimViewport", avail, true,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        {
+            ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.65f, 1.0f), "%s", headerText ? headerText : "LIVE SIMULATED ROBOT");
+            const ImVec2 imgSize = ImGui::GetContentRegionAvail();
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            ImGui::Image((ImTextureID)(intptr_t)m_leftFbo.colorTex, imgSize, ImVec2(0, 1), ImVec2(1, 0));
+            HandleViewportInput(m_leftCam, ImGui::IsItemHovered(), origin, imgSize);
         }
         ImGui::EndChild();
     }

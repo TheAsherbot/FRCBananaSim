@@ -214,6 +214,8 @@ namespace FRCBananaSim::Calibration
         double sumYawRateSq = 0.0;
         double sumMechPosSq = 0.0;
         double sumMechVelSq = 0.0;
+        double sumMechBPosSq = 0.0;
+        double sumMechBVelSq = 0.0;
         size_t modSamples = 0;
 
         for (size_t idx = 0; idx < count; ++idx)
@@ -235,6 +237,11 @@ namespace FRCBananaSim::Calibration
             const double dmv = pred.mechVelSI - ref.mechVelSI;
             sumMechPosSq += dmp * dmp;
             sumMechVelSq += dmv * dmv;
+
+            const double dmbp = pred.mechPosBSI - ref.mechPosBSI;
+            const double dmbv = pred.mechVelBSI - ref.mechVelBSI;
+            sumMechBPosSq += dmbp * dmbp;
+            sumMechBVelSq += dmbv * dmbv;
 
             for (uint32_t mod = 0; mod < Control::SWERVE_MODULE_COUNT; ++mod)
             {
@@ -258,6 +265,8 @@ namespace FRCBananaSim::Calibration
         m.chassisYawRateRmsDegps = std::sqrt(sumYawRateSq * invCount);
         m.mechPosRmsSI = std::sqrt(sumMechPosSq * invCount);
         m.mechVelRmsSI = std::sqrt(sumMechVelSq * invCount);
+        m.mechBPosRmsSI = std::sqrt(sumMechBPosSq * invCount);
+        m.mechBVelRmsSI = std::sqrt(sumMechBVelSq * invCount);
         m.steerPosRmsDeg = std::sqrt(sumSteerPosSq * invMod);
         m.steerVelRmsDegps = std::sqrt(sumSteerVelSq * invMod);
         m.driveVelRmsRadps = std::sqrt(sumDriveVelSq * invMod);
@@ -300,7 +309,7 @@ namespace FRCBananaSim::Calibration
                 while (remaining > 1e-7)
                 {
                     const double subDt = std::min(0.001, remaining);
-                    stepFn(state, sk.mechCmd, busV, subDt);
+                    stepFn(state, sk, busV, subDt);
                     remaining -= subDt;
                 }
                 ReplayPredictedPoint pk;
@@ -330,9 +339,9 @@ namespace FRCBananaSim::Calibration
         }
         return ReplayMechanismGeneric(
             battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::FlywheelPlantState& st, const Control::MotorCommand& cmd, double vBus, double dt)
+            [&](Robot::Mechanisms::Model::FlywheelPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
             {
-                Robot::Mechanisms::Model::FlywheelPlantModel::Step(params, st, cmd, vBus, dt);
+                Robot::Mechanisms::Model::FlywheelPlantModel::Step(params, st, sk.mechCmd, vBus, dt);
             },
             [](const Robot::Mechanisms::Model::FlywheelPlantState& st, ReplayPredictedPoint& pt)
             {
@@ -357,9 +366,9 @@ namespace FRCBananaSim::Calibration
         }
         return ReplayMechanismGeneric(
             battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::ArmPlantState& st, const Control::MotorCommand& cmd, double vBus, double dt)
+            [&](Robot::Mechanisms::Model::ArmPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
             {
-                Robot::Mechanisms::Model::ArmPlantModel::Step(params, st, cmd, vBus, dt);
+                Robot::Mechanisms::Model::ArmPlantModel::Step(params, st, sk.mechCmd, vBus, dt);
             },
             [](const Robot::Mechanisms::Model::ArmPlantState& st, ReplayPredictedPoint& pt)
             {
@@ -384,15 +393,79 @@ namespace FRCBananaSim::Calibration
         }
         return ReplayMechanismGeneric(
             battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::ElevatorPlantState& st, const Control::MotorCommand& cmd, double vBus, double dt)
+            [&](Robot::Mechanisms::Model::ElevatorPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
             {
-                Robot::Mechanisms::Model::ElevatorPlantModel::Step(params, st, cmd, vBus, dt);
+                Robot::Mechanisms::Model::ElevatorPlantModel::Step(params, st, sk.mechCmd, vBus, dt);
             },
             [](const Robot::Mechanisms::Model::ElevatorPlantState& st, ReplayPredictedPoint& pt)
             {
                 pt.mechPosSI = st.positionM;
                 pt.mechVelSI = st.velocityMps;
                 pt.mechCurrentA = st.statorCurrentA;
+            });
+    }
+
+    ReplayResult ReplayRunner::ReplayDifferential(
+        const Robot::Mechanisms::Model::DifferentialPlantParams& params,
+        const Actuation::BatteryModel& battery,
+        const CalibrationLogBundle& bundle,
+        size_t startIdx,
+        size_t endIdx)
+    {
+        Robot::Mechanisms::Model::DifferentialPlantState state;
+        if (!bundle.samples.empty() && startIdx < bundle.samples.size())
+        {
+            state.posARad = bundle.samples[startIdx].mechPosSI;
+            state.velARadps = bundle.samples[startIdx].mechVelSI;
+            state.posBRad = bundle.samples[startIdx].mechPosBSI;
+            state.velBRadps = bundle.samples[startIdx].mechVelBSI;
+        }
+        return ReplayMechanismGeneric(
+            battery, bundle, startIdx, endIdx, state,
+            [&](Robot::Mechanisms::Model::DifferentialPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
+            {
+                Robot::Mechanisms::Model::DifferentialPlantModel::Step(params, st, sk.mechCmd, sk.mechCmdB, vBus, dt);
+            },
+            [](const Robot::Mechanisms::Model::DifferentialPlantState& st, ReplayPredictedPoint& pt)
+            {
+                pt.mechPosSI = st.posARad;
+                pt.mechVelSI = st.velARadps;
+                pt.mechCurrentA = st.currentAA;
+                pt.mechPosBSI = st.posBRad;
+                pt.mechVelBSI = st.velBRadps;
+                pt.mechCurrentBA = st.currentBA;
+            });
+    }
+
+    ReplayResult ReplayRunner::ReplayCoupled(
+        const Robot::Mechanisms::Model::CoupledPlantParams& params,
+        const Actuation::BatteryModel& battery,
+        const CalibrationLogBundle& bundle,
+        size_t startIdx,
+        size_t endIdx)
+    {
+        Robot::Mechanisms::Model::CoupledPlantState state;
+        if (!bundle.samples.empty() && startIdx < bundle.samples.size())
+        {
+            state.posASI = bundle.samples[startIdx].mechPosSI;
+            state.velASI = bundle.samples[startIdx].mechVelSI;
+            state.posBSI = bundle.samples[startIdx].mechPosBSI;
+            state.velBSI = bundle.samples[startIdx].mechVelBSI;
+        }
+        return ReplayMechanismGeneric(
+            battery, bundle, startIdx, endIdx, state,
+            [&](Robot::Mechanisms::Model::CoupledPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
+            {
+                Robot::Mechanisms::Model::CoupledPlantModel::Step(params, st, sk.mechCmd, sk.mechCmdB, vBus, dt);
+            },
+            [](const Robot::Mechanisms::Model::CoupledPlantState& st, ReplayPredictedPoint& pt)
+            {
+                pt.mechPosSI = st.posASI;
+                pt.mechVelSI = st.velASI;
+                pt.mechCurrentA = st.currentAA;
+                pt.mechPosBSI = st.posBSI;
+                pt.mechVelBSI = st.velBSI;
+                pt.mechCurrentBA = st.currentBA;
             });
     }
 }

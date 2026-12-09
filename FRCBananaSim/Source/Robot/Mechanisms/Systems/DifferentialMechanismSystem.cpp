@@ -149,6 +149,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             diff.effectiveInertia = diff.reflectedInertia;
             diff.effectiveInertia[0][0] += linkInertiaA;
             diff.effectiveInertia[1][1] += linkInertiaB;
+            if (diff.customInertiaA > 1e-5) diff.effectiveInertia[0][0] = diff.customInertiaA;
+            if (diff.customInertiaB > 1e-5) diff.effectiveInertia[1][1] = diff.customInertiaB;
         }
 
         // 4. Evaluate Motor / Servo Commanded Torques & Damping
@@ -195,8 +197,10 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         glm::dmat2 dJoint = glm::transpose(diff.t_mq) * dMotorMat * diff.t_mq;
         dJoint[0][0] += std::max(0.01, diff.viscousDampingNms.x);
         dJoint[1][1] += std::max(0.01, diff.viscousDampingNms.y);
+        dJoint[0][1] += diff.crossAxisViscousDragNmsPerRad;
+        dJoint[1][0] += diff.crossAxisViscousDragNmsPerRad;
 
-        double eff = std::clamp(diff.efficiency, 0.1, 1.0);
+        const double eff = std::clamp(diff.efficiency * (1.0 - std::clamp(diff.meshEfficiencyLoss, 0.0, 0.5)), 0.1, 1.0);
         glm::dvec2 tauCmdJoint = glm::transpose(diff.t_mq) * (tauCmdMotor * eff);
 
         // 6. Analytic Gravity Torques
@@ -323,8 +327,10 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
     void DifferentialMechanismSystem::ApplyFrictionClamping(const DifferentialComponent& diff, glm::dvec2& netTorques) const
     {
-        // Joint 1 Coulomb Clamping
-        double fc1 = diff.coulombFrictionNm.x;
+        // Coupled cross-axis normal-load friction: running/loading one axis adds bevel/mesh
+        // Coulomb friction to the orthogonal axis.
+        const double cross = std::clamp(diff.crossAxisFrictionCoupling, 0.0, 1.0);
+        const double fc1 = diff.coulombFrictionNm.x + cross * std::abs(netTorques.y);
         if (fc1 > 0.0)
         {
             if (std::abs(diff.jointVelocitiesRadS.x) < 1e-3 && std::abs(netTorques.x) <= fc1)
@@ -338,8 +344,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
         }
 
-        // Joint 2 Coulomb Clamping
-        double fc2 = diff.coulombFrictionNm.y;
+        const double fc2 = diff.coulombFrictionNm.y + cross * std::abs(netTorques.x);
         if (fc2 > 0.0)
         {
             if (std::abs(diff.jointVelocitiesRadS.y) < 1e-3 && std::abs(netTorques.y) <= fc2)

@@ -47,6 +47,9 @@ namespace FRCBananaSim::Calibration
             if (!std::isfinite(s.mechCmd.demand) || !std::isfinite(s.mechPosSI) ||
                 !std::isfinite(s.mechVelSI) || !std::isfinite(s.mechCurrentA))
                 return false;
+            if (!std::isfinite(s.mechCmdB.demand) || !std::isfinite(s.mechPosBSI) ||
+                !std::isfinite(s.mechVelBSI) || !std::isfinite(s.mechCurrentBA))
+                return false;
             for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
             {
                 if (!std::isfinite(s.steerCmds[i].demand) || !std::isfinite(s.driveCmds[i].demand) ||
@@ -150,8 +153,11 @@ namespace FRCBananaSim::Calibration
         if (name == "drive_traction") return LogTestType::DriveTraction;
         if (name == "full_swerve") return LogTestType::FullSwerve;
         if (name == "flywheel") return LogTestType::Flywheel;
+        if (name == "intake") return LogTestType::Intake;
         if (name == "arm") return LogTestType::Arm;
         if (name == "elevator") return LogTestType::Elevator;
+        if (name == "differential") return LogTestType::Differential;
+        if (name == "coupled") return LogTestType::Coupled;
         return LogTestType::Unknown;
     }
 
@@ -165,8 +171,11 @@ namespace FRCBananaSim::Calibration
         case LogTestType::DriveTraction: return "drive_traction";
         case LogTestType::FullSwerve: return "full_swerve";
         case LogTestType::Flywheel: return "flywheel";
+        case LogTestType::Intake: return "intake";
         case LogTestType::Arm: return "arm";
         case LogTestType::Elevator: return "elevator";
+        case LogTestType::Differential: return "differential";
+        case LogTestType::Coupled: return "coupled";
         default: return "unknown";
         }
     }
@@ -212,6 +221,9 @@ namespace FRCBananaSim::Calibration
             outBundle.schemaVersion = meta.value("schemaVersion", "1.0.0");
             outBundle.robotName = meta.value("robotName", "");
             outBundle.subsystem = meta.value("subsystem", "");
+            outBundle.testId = meta.value("testId", "");
+            outBundle.recordedAtUtc = meta.value("recordedAtUtc", "");
+            outBundle.isSimulated = meta.value("isSimulated", false);
             outBundle.testType = ParseTestType(meta.value("testType", "unknown"));
             outBundle.holdoutFraction = meta.value("holdoutFraction", 0.25);
             outBundle.activeModuleMask = meta.value("activeModuleMask", 0xFu);
@@ -279,12 +291,17 @@ namespace FRCBananaSim::Calibration
                 !readNum("mech_cmd_val", s.mechCmd.demand) ||
                 !readNum("mech_pos_SI", s.mechPosSI) ||
                 !readNum("mech_vel_SI", s.mechVelSI) ||
-                !readNum("mech_current_A", s.mechCurrentA))
+                !readNum("mech_current_A", s.mechCurrentA) ||
+                !readNum("mechB_cmd_val", s.mechCmdB.demand) ||
+                !readNum("mechB_pos_SI", s.mechPosBSI) ||
+                !readNum("mechB_vel_SI", s.mechVelBSI) ||
+                !readNum("mechB_current_A", s.mechCurrentBA))
             {
                 if (outError) *outError = "Malformed scalar number in samples.csv";
                 return false;
             }
             if (const auto m = readStr("mech_cmd_mode"); !m.empty()) s.mechCmd.mode = ParseCmdMode(m);
+            if (const auto mB = readStr("mechB_cmd_mode"); !mB.empty()) s.mechCmdB.mode = ParseCmdMode(mB);
 
             for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
             {
@@ -326,6 +343,9 @@ namespace FRCBananaSim::Calibration
             outBundle.schemaVersion = root.value("schemaVersion", "1.0.0");
             outBundle.robotName = root.value("robotName", "");
             outBundle.subsystem = root.value("subsystem", "");
+            outBundle.testId = root.value("testId", "");
+            outBundle.recordedAtUtc = root.value("recordedAtUtc", "");
+            outBundle.isSimulated = root.value("isSimulated", false);
             outBundle.testType = ParseTestType(root.value("testType", "unknown"));
             outBundle.holdoutFraction = root.value("holdoutFraction", 0.25);
             outBundle.activeModuleMask = root.value("activeModuleMask", 0xFu);
@@ -364,6 +384,17 @@ namespace FRCBananaSim::Calibration
                     s.mechPosSI = mj.value("posSI", 0.0);
                     s.mechVelSI = mj.value("velSI", 0.0);
                     s.mechCurrentA = mj.value("currentA", 0.0);
+                }
+                if (j.contains("mechB") && j["mechB"].is_object())
+                {
+                    const auto& mjB = j["mechB"];
+                    s.mechCmdB.mode = ParseCmdMode(mjB.value("cmdMode", "Disabled"));
+                    s.mechCmdB.demand = mjB.value("cmdVal", 0.0);
+                    s.mechCmdB.neutralMode = mjB.value("brake", true) ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
+                    s.mechCmdB.statorCurrentLimit = mjB.value("statorLimitA", 60.0);
+                    s.mechPosBSI = mjB.value("posSI", 0.0);
+                    s.mechVelBSI = mjB.value("velSI", 0.0);
+                    s.mechCurrentBA = mjB.value("currentA", 0.0);
                 }
 
                 if (j.contains("modules") && j["modules"].is_array())
@@ -409,6 +440,9 @@ namespace FRCBananaSim::Calibration
         root["schemaVersion"] = bundle.schemaVersion;
         root["robotName"] = bundle.robotName;
         root["subsystem"] = bundle.subsystem;
+        if (!bundle.testId.empty()) root["testId"] = bundle.testId;
+        if (!bundle.recordedAtUtc.empty()) root["recordedAtUtc"] = bundle.recordedAtUtc;
+        if (bundle.isSimulated) root["isSimulated"] = bundle.isSimulated;
         root["testType"] = TestTypeToString(bundle.testType);
         root["holdoutFraction"] = bundle.holdoutFraction;
         root["activeModuleMask"] = bundle.activeModuleMask;
@@ -456,6 +490,15 @@ namespace FRCBananaSim::Calibration
                     { "posSI", s.mechPosSI },
                     { "velSI", s.mechVelSI },
                     { "currentA", s.mechCurrentA }
+                } },
+                { "mechB", {
+                    { "cmdMode", CmdModeToString(s.mechCmdB.mode) },
+                    { "cmdVal", s.mechCmdB.demand },
+                    { "brake", s.mechCmdB.neutralMode == Control::NeutralMode::Brake },
+                    { "statorLimitA", s.mechCmdB.statorCurrentLimit },
+                    { "posSI", s.mechPosBSI },
+                    { "velSI", s.mechVelBSI },
+                    { "currentA", s.mechCurrentBA }
                 } }
             };
             arr.push_back(std::move(j));
@@ -476,6 +519,9 @@ namespace FRCBananaSim::Calibration
                 { "schemaVersion", bundle.schemaVersion },
                 { "robotName", bundle.robotName },
                 { "subsystem", bundle.subsystem },
+                { "testId", bundle.testId },
+                { "recordedAtUtc", bundle.recordedAtUtc },
+                { "isSimulated", bundle.isSimulated },
                 { "testType", TestTypeToString(bundle.testType) },
                 { "holdoutFraction", bundle.holdoutFraction },
                 { "activeModuleMask", bundle.activeModuleMask }
@@ -489,7 +535,8 @@ namespace FRCBananaSim::Calibration
             csv << std::setprecision(9);
             csv << "timestamp_s,battery_voltage_V,total_current_A,"
                 << "chassis_x_m,chassis_y_m,chassis_yaw_rad,chassis_vx_mps,chassis_vy_mps,chassis_omega_radps,"
-                << "mech_cmd_mode,mech_cmd_val,mech_pos_SI,mech_vel_SI,mech_current_A";
+                << "mech_cmd_mode,mech_cmd_val,mech_pos_SI,mech_vel_SI,mech_current_A,"
+                << "mechB_cmd_mode,mechB_cmd_val,mechB_pos_SI,mechB_vel_SI,mechB_current_A";
             for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
             {
                 const std::string pfx = ",m" + std::to_string(i) + "_";
@@ -506,7 +553,9 @@ namespace FRCBananaSim::Calibration
                     << s.chassisX_m << "," << s.chassisY_m << "," << s.chassisYawRad << ","
                     << s.chassisVxMps << "," << s.chassisVyMps << "," << s.chassisOmegaRadps << ","
                     << CmdModeToString(s.mechCmd.mode) << "," << s.mechCmd.demand << ","
-                    << s.mechPosSI << "," << s.mechVelSI << "," << s.mechCurrentA;
+                    << s.mechPosSI << "," << s.mechVelSI << "," << s.mechCurrentA << ","
+                    << CmdModeToString(s.mechCmdB.mode) << "," << s.mechCmdB.demand << ","
+                    << s.mechPosBSI << "," << s.mechVelBSI << "," << s.mechCurrentBA;
                 for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
                 {
                     csv << "," << CmdModeToString(s.steerCmds[i].mode)

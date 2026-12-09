@@ -155,6 +155,31 @@ namespace FRCBananaSim::Tests
                 const float dx = refScene.chassisPosWorld.x - 0.4f;
                 const float dz = refScene.chassisPosWorld.z - 1.2f;
                 TEST_EXPECT_TRUE(ctx, std::hypot(dx, dz) < 0.05f);
+                // Floor-origin CAD base_link sits at carpet y = 0, with wheel hubs at +wheelRadius
+                TEST_EXPECT_NEAR(ctx, refScene.chassisPosWorld.y, 0.0, 1e-4);
+                TEST_EXPECT_NEAR(ctx, refScene.modules[0].hubWorld.y, side.swerve.wheelRadiusM, 1e-4);
+            }
+        }
+
+        // 4. Verify Robot Comp 2 keeps base_link at y = 0 and wheel hubs aligned with CAD MK5n wheels
+        {
+            const std::filesystem::path rc2Dir = "FRCBananaSim/Resources/Robots/Robot Comp 2";
+            if (std::filesystem::exists(rc2Dir / "manifest.json"))
+            {
+                Robot::Schema::RobotSchemaLoader loader;
+                TEST_EXPECT_TRUE(ctx, loader.LoadManifestFromFile((rc2Dir / "manifest.json").string()));
+                TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromFile((rc2Dir / "sidecar.json").string()));
+                const auto& man = loader.GetManifest();
+                const auto& side = loader.GetSidecar();
+                CalibrationLogSample s;
+                const auto rc2Scene = CalibrationPoseReconstructor::ReconstructScene(&man, &side, s, LogTestType::FullSwerve, true);
+                TEST_EXPECT_NEAR(ctx, rc2Scene.chassisPosWorld.y, 0.0, 1e-4);
+                TEST_EXPECT_NEAR(ctx, rc2Scene.modules[0].hubWorld.y, 0.0508, 1e-4);
+                // FrontLeft module NWU (+0.3143, +0.2508) -> GL (-0.2508, +0.0508, +0.3143)
+                TEST_EXPECT_NEAR(ctx, rc2Scene.modules[0].hubWorld.x, -0.250825, 1e-3);
+                TEST_EXPECT_NEAR(ctx, rc2Scene.modules[0].hubWorld.z,  0.314325, 1e-3);
+                const auto* wheelPrim = FindFirstByTag(rc2Scene, "wheel");
+                TEST_EXPECT_TRUE(ctx, wheelPrim != nullptr && wheelPrim->ownerLinkName == "base_link");
             }
         }
     }

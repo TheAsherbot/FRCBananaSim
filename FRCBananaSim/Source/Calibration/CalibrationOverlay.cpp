@@ -369,6 +369,44 @@ namespace FRCBananaSim::Calibration
             }
         }
 
+        // Couplings (per-coupling hash for staleness checking)
+        for (const auto& coup : sidecar.couplings)
+        {
+            if (coup.name.empty()) continue;
+            nlohmann::json cSig = {
+                { "name", coup.name },
+                { "type", coup.type },
+                { "solverMode", coup.solverMode },
+                { "powerCoupling", {
+                    { "masterJoint", coup.powerCoupling.masterJoint },
+                    { "slaveJoint", coup.powerCoupling.slaveJoint },
+                    { "transmissionType", coup.powerCoupling.transmissionType },
+                    { "ratio", coup.powerCoupling.ratio },
+                    { "inverted", coup.powerCoupling.inverted },
+                    { "efficiency", coup.powerCoupling.efficiency },
+                    { "backlashRad", coup.powerCoupling.backlashRad }
+                } }
+            };
+            hashes.subsystemHashes["couplings." + coup.name] = ComputeCanonicalJsonSha256(cSig);
+        }
+
+        // Rollers (per-roller hash)
+        for (const auto& r : sidecar.rollers)
+        {
+            if (r.name.empty()) continue;
+            nlohmann::json rSig = {
+                { "name", r.name },
+                { "mechanism", r.mechanism },
+                { "surface", r.surface },
+                { "radiusM", r.radiusM },
+                { "lengthM", r.lengthM },
+                { "rigid", r.rigid },
+                { "complianceK", r.complianceK },
+                { "speedRatio", r.speedRatio }
+            };
+            hashes.subsystemHashes["rollers." + r.name] = ComputeCanonicalJsonSha256(rSig);
+        }
+
         // Whole-sidecar canonical signature (combining electromechanical subsystems + inertia/mass reconciliation)
         nlohmann::json sJson = {
             { "electrical", elecJson },
@@ -389,7 +427,7 @@ namespace FRCBananaSim::Calibration
 
     void CalibrationOverlay::Clear()
     {
-        schemaVersion = "1.0.0";
+        schemaVersion = "2.0.0";
         robotName.clear();
         recordedSourceHashes = CalibrationSourceHashes{};
         subsystems.clear();
@@ -505,6 +543,23 @@ namespace FRCBananaSim::Calibration
                         }
                     }
 
+                    if (subNode.contains("materials") && subNode["materials"].is_array())
+                    {
+                        for (const auto& mJson : subNode["materials"])
+                        {
+                            if (!mJson.is_object()) continue;
+                            MaterialScalarOverride mo;
+                            mo.name = mJson.value("name", "");
+                            mo.densityKgM3 = mJson.value("densityKgM3", 2700.0);
+                            mo.friction = mJson.value("friction", 0.7);
+                            mo.restitution = mJson.value("restitution", 0.0);
+                            if (!mo.name.empty())
+                            {
+                                sc.materialOverrides.push_back(mo);
+                            }
+                        }
+                    }
+
                     if (subNode.contains("pairs") && subNode["pairs"].is_array())
                     {
                         for (const auto& pJson : subNode["pairs"])
@@ -516,6 +571,7 @@ namespace FRCBananaSim::Calibration
                             mp.staticFriction = pJson.value("staticFriction", 0.7);
                             mp.dynamicFriction = pJson.value("dynamicFriction", 0.6);
                             mp.rollingResistance = pJson.value("rollingResistance", 0.0);
+                            mp.restitution = pJson.value("restitution", 0.0);
                             if (!mp.materialA.empty() && !mp.materialB.empty())
                             {
                                 sc.materialPairs.push_back(mp);
@@ -587,6 +643,21 @@ namespace FRCBananaSim::Calibration
             }
             scJson["parameters"] = paramsJson;
 
+            if (!sc.materialOverrides.empty())
+            {
+                nlohmann::json matsJson = nlohmann::json::array();
+                for (const auto& mo : sc.materialOverrides)
+                {
+                    matsJson.push_back({
+                        { "name", mo.name },
+                        { "densityKgM3", mo.densityKgM3 },
+                        { "friction", mo.friction },
+                        { "restitution", mo.restitution }
+                    });
+                }
+                scJson["materials"] = matsJson;
+            }
+
             if (!sc.materialPairs.empty())
             {
                 nlohmann::json pairsJson = nlohmann::json::array();
@@ -597,7 +668,8 @@ namespace FRCBananaSim::Calibration
                         { "materialB", mp.materialB },
                         { "staticFriction", mp.staticFriction },
                         { "dynamicFriction", mp.dynamicFriction },
-                        { "rollingResistance", mp.rollingResistance }
+                        { "rollingResistance", mp.rollingResistance },
+                        { "restitution", mp.restitution }
                     });
                 }
                 scJson["pairs"] = pairsJson;
@@ -818,17 +890,23 @@ namespace FRCBananaSim::Calibration
         Robot::Schema::ElectricalConfig result = baseSidecar;
         double v = 0.0;
         if (TryGetValidSI("electrical", "electrical.openCircuitVoltageV", currentHashes, v, allowStale))
-        {
             result.openCircuitVoltageV = v;
-        }
         if (TryGetValidSI("electrical", "electrical.internalResistanceOhm", currentHashes, v, allowStale))
-        {
             result.internalResistanceOhm = v;
-        }
         if (TryGetValidSI("electrical", "electrical.quiescentCurrentA", currentHashes, v, allowStale))
-        {
             result.quiescentCurrentA = v;
-        }
+        if (TryGetValidSI("electrical", "electrical.brownoutWarningV", currentHashes, v, allowStale))
+            result.brownoutWarningV = v;
+        if (TryGetValidSI("electrical", "electrical.brownoutShutoffV", currentHashes, v, allowStale))
+            result.brownoutShutoffV = v;
+        if (TryGetValidSI("electrical", "electrical.brownoutRecoveryV", currentHashes, v, allowStale))
+            result.brownoutRecoveryV = v;
+        if (TryGetValidSI("electrical", "electrical.regulatedRailVoltageV", currentHashes, v, allowStale))
+            result.regulatedRailVoltageV = v;
+        if (TryGetValidSI("electrical", "electrical.regulatedRailCurrentLimitA", currentHashes, v, allowStale))
+            result.regulatedRailCurrentLimitA = v;
+        if (TryGetValidSI("electrical", "electrical.regulatedRailEfficiency", currentHashes, v, allowStale))
+            result.regulatedRailEfficiency = v;
         return result;
     }
 
@@ -848,11 +926,35 @@ namespace FRCBananaSim::Calibration
             cfg.steer.scrubEffectiveRadius = v;
         if (TryGetValidSI("swerve", "swerve.steer.scrubStaticToKineticRatio", currentHashes, v, allowStale))
             cfg.steer.scrubStaticToKineticRatio = v;
+        if (TryGetValidSI("swerve", "swerve.steer.efficiency", currentHashes, v, allowStale))
+        {
+            cfg.steer.motor = Actuation::DCMotorModel(
+                cfg.steer.motor.GetNominalVoltage(),
+                cfg.steer.motor.GetStallTorque(),
+                cfg.steer.motor.GetStallCurrent(),
+                cfg.steer.motor.GetFreeSpeed(),
+                cfg.steer.motor.GetFreeCurrent(),
+                cfg.steer.motor.GetRotorInertia(),
+                cfg.steer.motor.GetGearRatio(),
+                v);
+        }
 
         if (TryGetValidSI("swerve", "swerve.drive.coulombFrictionTorqueNm", currentHashes, v, allowStale))
             cfg.drive.coulombFrictionTorque = v;
         if (TryGetValidSI("swerve", "swerve.drive.viscousDampingNmsPerRad", currentHashes, v, allowStale))
             cfg.drive.viscousDamping = v;
+        if (TryGetValidSI("swerve", "swerve.drive.efficiency", currentHashes, v, allowStale))
+        {
+            cfg.drive.motor = Actuation::DCMotorModel(
+                cfg.drive.motor.GetNominalVoltage(),
+                cfg.drive.motor.GetStallTorque(),
+                cfg.drive.motor.GetStallCurrent(),
+                cfg.drive.motor.GetFreeSpeed(),
+                cfg.drive.motor.GetFreeCurrent(),
+                cfg.drive.motor.GetRotorInertia(),
+                cfg.drive.motor.GetGearRatio(),
+                v);
+        }
 
         if (TryGetValidSI("swerve", "swerve.tire.rollingResistanceCoeff", currentHashes, v, allowStale))
             cfg.tire.rollingResistance = v;
@@ -864,16 +966,26 @@ namespace FRCBananaSim::Calibration
             cfg.tire.lateralFrictionRatio = v;
         if (TryGetValidSI("swerve", "swerve.tire.wheelRadiusM", currentHashes, v, allowStale))
             cfg.tire.wheelRadius = v;
+        if (TryGetValidSI("swerve", "swerve.tire.loadSensitivityBeta", currentHashes, v, allowStale))
+            cfg.tire.loadSensitivityBeta = v;
+        if (TryGetValidSI("swerve", "swerve.tire.stribeckVelocityMps", currentHashes, v, allowStale))
+            cfg.tire.stribeckVelocity = v;
 
         // Also honor calibrated material pairs if present and valid in materials subsystem
         if (IsSubsystemValid("materials", currentHashes, allowStale))
         {
             const auto& matSub = subsystems.at("materials");
+            auto isCarpetName = [](std::string_view n) {
+                return n == "carpet" || n == "bilinear_carpet";
+            };
+            auto isTireName = [](std::string_view n) {
+                return n == "tire" || n == "colson_performa" || n == "sds_spike_grip_tread" || n == "wheel_sds_mk5_lumped";
+            };
             for (const auto& mp : matSub.materialPairs)
             {
                 const bool isTireCarpet =
-                    ((mp.materialA == "tire" && mp.materialB == "carpet") ||
-                     (mp.materialA == "carpet" && mp.materialB == "tire"));
+                    (isTireName(mp.materialA) && isCarpetName(mp.materialB)) ||
+                    (isTireName(mp.materialB) && isCarpetName(mp.materialA));
                 if (isTireCarpet)
                 {
                     cfg.tire.muStatic = mp.staticFriction;
@@ -897,6 +1009,22 @@ namespace FRCBananaSim::Calibration
             return;
         }
         const auto& matSub = subsystems.at("materials");
+        for (const auto& mo : matSub.materialOverrides)
+        {
+            Robot::Schema::MaterialProperties props;
+            if (const auto* existing = materials.GetMaterial(mo.name))
+            {
+                props = *existing;
+            }
+            else
+            {
+                props.name = mo.name;
+            }
+            props.densityKgM3 = mo.densityKgM3;
+            props.friction = mo.friction;
+            props.restitution = mo.restitution;
+            materials.RegisterMaterial(props);
+        }
         for (const auto& mp : matSub.materialPairs)
         {
             Robot::Schema::MaterialPairProperties props;
@@ -912,6 +1040,7 @@ namespace FRCBananaSim::Calibration
             props.staticFriction = mp.staticFriction;
             props.dynamicFriction = mp.dynamicFriction;
             props.rollingResistance = mp.rollingResistance;
+            props.restitution = mp.restitution;
             materials.RegisterMaterialPair(props);
         }
     }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 
 namespace FRCBananaSim::Calibration
@@ -101,6 +102,9 @@ namespace FRCBananaSim::Calibration
             dst.mechPosSI = pred.mechPosSI;
             dst.mechVelSI = pred.mechVelSI;
             dst.mechCurrentA = pred.mechCurrentA;
+            dst.mechPosBSI = pred.mechPosBSI;
+            dst.mechVelBSI = pred.mechVelBSI;
+            dst.mechCurrentBA = pred.mechCurrentBA;
         }
         return out;
     }
@@ -180,12 +184,42 @@ namespace FRCBananaSim::Calibration
             : 0.0508;
         const double wheelWidth = 0.0381;
 
-        // World chassis pose in NWU -> GL Y-Up
-        const float liftY = onGround ? 0.0f : 0.14f;
-        const double groundShiftZ = (sidecar && !sidecar->swerve.modules.empty())
-            ? std::max(wheelRadius, wheelRadius - sidecar->swerve.modules[0].posM.y)
-            : wheelRadius;
+        // Resolve root link name and ground-reference offset matching RobotAssembler (floor-origin CAD has groundShiftZ = 0)
+        std::string rootName = "base_link";
+        double groundShiftZ = wheelRadius;
+        if (manifest && !manifest->links.empty())
+        {
+            groundShiftZ = 0.0;
+            const Robot::Schema::LinkDefinition* rootLink = nullptr;
+            for (const auto& l : manifest->links)
+            {
+                if (l.isRoot)
+                {
+                    rootName = l.name;
+                    rootLink = &l;
+                    break;
+                }
+            }
+            if (!rootLink)
+            {
+                rootName = manifest->links.front().name;
+                rootLink = &manifest->links.front();
+            }
+            if (rootLink && !rootLink->bodies.empty())
+            {
+                double minBodyZ = std::numeric_limits<double>::infinity();
+                for (const auto& b : rootLink->bodies)
+                {
+                    minBodyZ = std::min(minBodyZ, std::min(b.aabbM.first.z, b.aabbM.second.z));
+                }
+                if (std::isfinite(minBodyZ) && minBodyZ < -0.02)
+                {
+                    groundShiftZ = -minBodyZ;
+                }
+            }
+        }
 
+        const float liftY = onGround ? 0.0f : 0.14f;
         const glm::dvec3 chassisPosNWU(sample.chassisX_m, sample.chassisY_m, groundShiftZ + liftY + chassisHeightOffsetM);
         const glm::dquat chassisRotNWU = glm::angleAxis(sample.chassisYawRad, glm::dvec3(0.0, 0.0, 1.0));
 
@@ -201,7 +235,8 @@ namespace FRCBananaSim::Calibration
             const glm::quat& localRotRob,
             const glm::vec3& sizeParam,
             const glm::vec4& rgba,
-            std::string tag) {
+            std::string tag,
+            std::string ownerLink = "") {
             ReconstructedPrimitive p;
             p.type = type;
             p.centerWorld = worldPosRob + (worldRotRob * localCenterRob);
@@ -209,23 +244,31 @@ namespace FRCBananaSim::Calibration
             p.sizeParam = sizeParam;
             p.rgba = rgba;
             p.roleTag = std::move(tag);
+            p.ownerLinkName = std::move(ownerLink);
             scene.primitives.push_back(std::move(p));
         };
 
         // 1. Reconstruct articulated Swerve Modules (steering pod + rolling tire + spoke indicator)
+        const float hubLocalY = static_cast<float>(wheelRadius - groundShiftZ);
         std::array<glm::vec3, 4> modPositionsRob = {{
-            glm::vec3(-0.28f, 0.0508f,  0.28f),
-            glm::vec3( 0.28f, 0.0508f,  0.28f),
-            glm::vec3(-0.28f, 0.0508f, -0.28f),
-            glm::vec3( 0.28f, 0.0508f, -0.28f)
+            glm::vec3(-0.28f, hubLocalY,  0.28f),
+            glm::vec3( 0.28f, hubLocalY,  0.28f),
+            glm::vec3(-0.28f, hubLocalY, -0.28f),
+            glm::vec3( 0.28f, hubLocalY, -0.28f)
         }};
         if (sidecar && !sidecar->swerve.modules.empty())
         {
             for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT && i < sidecar->swerve.modules.size(); ++i)
             {
-                modPositionsRob[i] = glm::vec3(sidecar->swerve.modules[i].posM);
+                const glm::dvec2 locNWU = Robot::Schema::ModuleLocationNWU(sidecar->swerve.modules[i].posM);
+                modPositionsRob[i] = glm::vec3(
+                    static_cast<float>(-locNWU.y),
+                    hubLocalY,
+                    static_cast<float>(locNWU.x));
             }
         }
+
+        const std::string wheelOwnerLink = (manifest && !manifest->links.empty()) ? rootName : std::string();
 
         for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
         {
@@ -245,14 +288,15 @@ namespace FRCBananaSim::Calibration
             mp.wheelRadiusM = wheelRadius;
             mp.wheelWidthM = wheelWidth;
 
-            // Tire cylinder
+            // Tire cylinder (hidden automatically in DualViewport3D when base_link .glb CAD mesh is active)
             addLocalPrimitive(
                 PrimitiveShapeType::Cylinder,
                 modPositionsRob[i],
                 wheelLocalRot,
                 glm::vec3(static_cast<float>(wheelRadius), static_cast<float>(wheelWidth * 0.5), static_cast<float>(wheelRadius)),
                 glm::vec4(0.16f, 0.17f, 0.20f, 1.0f),
-                "wheel");
+                "wheel",
+                wheelOwnerLink);
 
             // High-contrast spoke indicator bar rotating with wheel + heading notch on steer pod
             const glm::quat spinBarRot = steerLocalRot * glm::angleAxis(rollRad, glm::vec3(1.0f, 0.0f, 0.0f));
@@ -262,7 +306,8 @@ namespace FRCBananaSim::Calibration
                 spinBarRot,
                 glm::vec3(static_cast<float>(wheelWidth * 0.54), static_cast<float>(wheelRadius * 0.85), 0.009f),
                 glm::vec4(0.95f, 0.78f, 0.15f, 1.0f),
-                "spoke");
+                "spoke",
+                wheelOwnerLink);
 
             // Forward steer direction pointer on top of pod
             const glm::vec3 podCapOffset = modPositionsRob[i] + steerLocalRot * glm::vec3(0.0f, static_cast<float>(wheelRadius + 0.025), 0.03f);
@@ -272,7 +317,8 @@ namespace FRCBananaSim::Calibration
                 steerLocalRot,
                 glm::vec3(0.022f, 0.012f, 0.045f),
                 glm::vec4(0.25f, 0.80f, 0.95f, 1.0f),
-                "swerve_pod");
+                "swerve_pod",
+                wheelOwnerLink);
         }
 
         // Support jack blocks when lifted (off-ground test preview)
@@ -305,15 +351,6 @@ namespace FRCBananaSim::Calibration
                 glm::dquat rot{1.0, 0.0, 0.0, 0.0};
             };
             std::unordered_map<std::string, LinkPoseNWU> posesNWU;
-            std::string rootName = "base_link";
-            for (const auto& l : manifest->links)
-            {
-                if (l.isRoot)
-                {
-                    rootName = l.name;
-                    break;
-                }
-            }
             posesNWU[rootName] = {chassisPosNWU, chassisRotNWU};
 
             // Count how many prismatic elevator joints share displacement
@@ -366,12 +403,23 @@ namespace FRCBananaSim::Calibration
                             childPos += pIt->second.rot * (axis * disp);
                             renderedCustomMech = true;
                         }
-                        else if ((j.type == "revolute" || j.type == "continuous") &&
-                                 ((testType == LogTestType::Arm && role == "arm") ||
-                                  (testType == LogTestType::Flywheel && role == "flywheel")))
+                        else if ((j.type == "revolute" || j.type == "continuous"))
                         {
-                            childRot = pIt->second.rot * glm::angleAxis(sample.mechPosSI, axis);
-                            renderedCustomMech = true;
+                            if ((testType == LogTestType::Arm && role == "arm") ||
+                                (testType == LogTestType::Flywheel && (role == "flywheel" || role == "shooter")) ||
+                                (testType == LogTestType::Intake && role == "intake"))
+                            {
+                                childRot = pIt->second.rot * glm::angleAxis(sample.mechPosSI, axis);
+                                renderedCustomMech = true;
+                            }
+                            else if (testType == LogTestType::Differential || testType == LogTestType::Coupled)
+                            {
+                                const double angle = (role == "flywheel" || role == "shooter" || role == "intake")
+                                    ? sample.mechPosBSI
+                                    : sample.mechPosSI;
+                                childRot = pIt->second.rot * glm::angleAxis(angle, axis);
+                                renderedCustomMech = true;
+                            }
                         }
 
                         posesNWU[j.childLink] = {childPos, childRot};
@@ -388,6 +436,10 @@ namespace FRCBananaSim::Calibration
                     continue;
                 }
                 const auto& lp = pIt->second;
+                const glm::vec3 linkPosGL = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(lp.pos));
+                const glm::quat linkRotGL = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(lp.rot));
+                scene.linkWorldPosesGL[link.name] = {linkPosGL, linkRotGL};
+
                 const std::string lowName = ToLower(link.name);
                 glm::vec4 color(0.42f, 0.49f, 0.58f, 1.0f);
                 std::string tag = "chassis";
@@ -407,24 +459,115 @@ namespace FRCBananaSim::Calibration
                     tag = "flywheel";
                 }
 
+                const Robot::Schema::CollisionOverrideConfig* colOverride = nullptr;
+                bool isBumperTarget = false;
+                if (sidecar)
+                {
+                    for (const auto& co : sidecar->collisionOverrides)
+                    {
+                        if (co.link == link.name) { colOverride = &co; break; }
+                    }
+                    if (sidecar->bumpers.enabled &&
+                        ((sidecar->bumpers.targetLink.empty() && link.isRoot) ||
+                         sidecar->bumpers.targetLink == link.name))
+                    {
+                        isBumperTarget = true;
+                    }
+                }
+
+                std::vector<Robot::Schema::ColliderDefinition> effColliders;
                 for (const auto& rawCol : link.colliders)
                 {
-                    if (sidecar && sidecar->manifestOverrides.IsColliderRemoved(link.name, rawCol.name))
+                    if (sidecar && sidecar->manifestOverrides.IsColliderRemoved(link.name, rawCol.name)) continue;
+                    if (isBumperTarget && (rawCol.HasRoleFlag("bumper") || rawCol.material == "bumper_fabric")) continue;
+                    if (colOverride)
                     {
-                        continue;
+                        if (colOverride->mode == "none") continue;
+                        bool excluded = false;
+                        for (const auto& eb : colOverride->excludeBodies)
+                        {
+                            if (rawCol.name.find(eb) != std::string::npos) { excluded = true; break; }
+                        }
+                        if (excluded) continue;
                     }
                     const auto* modCol = sidecar ? sidecar->manifestOverrides.FindModifiedCollider(link.name, rawCol.name) : nullptr;
-                    const auto& col = modCol ? *modCol : rawCol;
+                    effColliders.push_back(modCol ? *modCol : rawCol);
+                }
+                if (colOverride && colOverride->mode != "none")
+                {
+                    for (const auto& extraCol : colOverride->extra) effColliders.push_back(extraCol);
+                }
+
+                for (const auto& col : effColliders)
+                {
+                    glm::vec4 primCol = color;
+                    const std::string matLow = ToLower(col.material.empty() ? link.material : col.material);
+                    if (col.HasRoleFlag("ball_guide") || col.type == "arc_ramp" || matLow.find("polycarbonate") != std::string::npos)
+                        primCol = glm::vec4(0.18f, 0.65f, 0.88f, 1.0f);
+                    else if (matLow.find("aluminum") != std::string::npos)
+                        primCol = glm::vec4(0.74f, 0.77f, 0.82f, 1.0f);
+                    else if (matLow.find("steel") != std::string::npos)
+                        primCol = glm::vec4(0.42f, 0.45f, 0.50f, 1.0f);
 
                     const glm::dvec3 colCenterNWU = lp.pos + (lp.rot * col.originM);
                     const glm::dquat colRotNWU = lp.rot * col.rotationQuat;
                     const glm::vec3 centerRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(colCenterNWU));
                     const glm::quat rotRob = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(colRotNWU));
 
+                    if (col.type == "arc_ramp")
+                    {
+                        const float arcRadius = static_cast<float>(col.radiusM > 0.0 ? col.radiusM : col.dimensionsM.x);
+                        const float arcSweepDeg = static_cast<float>(col.sweepAngleDeg);
+                        const float arcStartDeg = static_cast<float>(col.startAngleDeg);
+                        const float arcWidth = static_cast<float>(col.widthM > 0.0 ? col.widthM : col.dimensionsM.y);
+                        const float arcThickness = static_cast<float>(col.thicknessM > 0.0 ? col.thicknessM : 0.00635);
+                        if (arcRadius > 1e-4f && arcSweepDeg > 1e-4f && arcWidth > 1e-4f)
+                        {
+                            constexpr int N = 12;
+                            const float sweepRad = glm::radians(arcSweepDeg);
+                            const float startRad = glm::radians(arcStartDeg);
+                            const float stepRad = sweepRad / static_cast<float>(N);
+                            const bool isQuatId = (std::abs(col.rotationQuat.w - 1.0) < 1e-4 &&
+                                                   std::abs(col.rotationQuat.x) < 1e-4 &&
+                                                   std::abs(col.rotationQuat.y) < 1e-4 &&
+                                                   std::abs(col.rotationQuat.z) < 1e-4);
+                            glm::vec3 axis = (isQuatId && glm::length(col.axis) > 1e-4)
+                                ? Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.axis))
+                                : glm::vec3(1.0f, 0.0f, 0.0f);
+                            axis = glm::length(axis) > 1e-5f ? glm::normalize(axis) : glm::vec3(0.0f, 1.0f, 0.0f);
+                            const glm::vec3 ref = (std::abs(axis.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+                            const glm::vec3 u = glm::normalize(ref - glm::dot(ref, axis) * axis);
+                            const glm::vec3 v = glm::cross(axis, u);
+                            const float midRadius = arcRadius + arcThickness * 0.5f;
+                            const float chordHalf = (midRadius + arcThickness * 0.5f) * std::tan(stepRad * 0.5f) * 1.02f;
+
+                            for (int k = 0; k < N; ++k)
+                            {
+                                const float theta = startRad + (static_cast<float>(k) + 0.5f) * stepRad;
+                                const glm::vec3 r_k = std::cos(theta) * u + std::sin(theta) * v;
+                                const glm::vec3 t_k = -std::sin(theta) * u + std::cos(theta) * v;
+                                const glm::mat3 rotMat(t_k, axis, r_k);
+                                const glm::quat qSeg = glm::quat_cast(rotMat);
+
+                                ReconstructedPrimitive seg;
+                                seg.type = PrimitiveShapeType::Box;
+                                seg.centerWorld = centerRob + (rotRob * (midRadius * r_k));
+                                seg.rotWorld = rotRob * qSeg;
+                                seg.sizeParam = glm::vec3(chordHalf, arcWidth * 0.5f, arcThickness * 0.5f);
+                                seg.rgba = primCol;
+                                seg.roleTag = tag;
+                                seg.ownerLinkName = link.name;
+                                scene.primitives.push_back(std::move(seg));
+                            }
+                        }
+                        continue;
+                    }
+
                     ReconstructedPrimitive prim;
                     prim.centerWorld = centerRob;
-                    prim.rgba = color;
+                    prim.rgba = primCol;
                     prim.roleTag = tag;
+                    prim.ownerLinkName = link.name;
 
                     if (col.type == "cylinder" || col.type == "capsule")
                     {
@@ -433,10 +576,15 @@ namespace FRCBananaSim::Calibration
                                                std::abs(col.rotationQuat.x) < 1e-4 &&
                                                std::abs(col.rotationQuat.y) < 1e-4 &&
                                                std::abs(col.rotationQuat.z) < 1e-4);
-                        const glm::vec3 axisRob = (isQuatId && glm::length(col.axis) > 1e-5)
-                            ? Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.axis))
-                            : glm::vec3(0.0f, 1.0f, 0.0f);
-                        prim.rotWorld = rotRob * AlignYAxisToVector(axisRob);
+                        if (isQuatId && glm::length(col.axis) > 1e-5)
+                        {
+                            const glm::vec3 axisRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.axis));
+                            prim.rotWorld = rotRob * AlignYAxisToVector(axisRob);
+                        }
+                        else
+                        {
+                            prim.rotWorld = rotRob * glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+                        }
                         const float r = std::max(0.008f, static_cast<float>(col.dimensionsM.x));
                         const float hh = std::max(0.008f, static_cast<float>(col.dimensionsM.y * 0.5));
                         prim.sizeParam = glm::vec3(r, hh, r);
@@ -456,6 +604,80 @@ namespace FRCBananaSim::Calibration
                         prim.sizeParam = glm::max(dims * 0.5f, glm::vec3(0.008f));
                     }
                     scene.primitives.push_back(std::move(prim));
+                }
+            }
+
+            // 2b. Emit all declared/explicit rollers matching RobotAssembler + Main.cpp
+            if (sidecar)
+            {
+                const auto resolvedRollers = Robot::Schema::ResolveDeclaredRollers(*sidecar);
+                for (const auto& rConfig : resolvedRollers.rollers)
+                {
+                    std::string linkName = rConfig.link;
+                    if (linkName.empty() && !rConfig.targetJoint.empty())
+                    {
+                        for (const auto& j : manifest->joints)
+                        {
+                            if (j.name == rConfig.targetJoint)
+                            {
+                                linkName = j.parentLink;
+                                break;
+                            }
+                        }
+                    }
+                    if (linkName.empty() && !rConfig.mechanism.empty())
+                    {
+                        if (const auto* mech = sidecar->FindMechanism(rConfig.mechanism))
+                        {
+                            linkName = mech->parentLink;
+                        }
+                    }
+                    if (linkName.empty()) linkName = rootName;
+
+                    auto lpIt = posesNWU.find(linkName);
+                    if (lpIt == posesNWU.end()) lpIt = posesNWU.find(rootName);
+                    if (lpIt == posesNWU.end()) continue;
+                    const auto& lp = lpIt->second;
+
+                    glm::dvec3 centerLocalNWU = rConfig.centerLocalM;
+                    if (!rConfig.targetJoint.empty())
+                    {
+                        glm::dvec3 jointOrigin(0.0);
+                        for (const auto& j : manifest->joints)
+                        {
+                            if (j.name == rConfig.targetJoint)
+                            {
+                                jointOrigin = j.originM;
+                                break;
+                            }
+                        }
+                        centerLocalNWU = jointOrigin + rConfig.mountOffsetM;
+                    }
+
+                    const glm::dvec3 centerWorldNWU = lp.pos + (lp.rot * centerLocalNWU);
+                    const glm::vec3 centerRob = Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(centerWorldNWU));
+                    const glm::quat linkRotRob = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(lp.rot));
+                    const glm::vec3 axisRob = (glm::length(rConfig.axisLocal) > 1e-4)
+                        ? glm::normalize(Robot::Schema::RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(rConfig.axisLocal)))
+                        : glm::vec3(1.0f, 0.0f, 0.0f);
+
+                    const float rad = static_cast<float>(rConfig.radiusM > 0.001 ? rConfig.radiusM : 0.0508);
+                    const float len = static_cast<float>(rConfig.lengthM > 0.001 ? rConfig.lengthM : 0.300);
+                    const glm::vec4 rCol = rConfig.rigid
+                        ? glm::vec4(0.92f, 0.72f, 0.15f, 1.0f)
+                        : (rConfig.surface == "silicone_green"
+                            ? glm::vec4(0.12f, 0.85f, 0.28f, 1.0f)
+                            : glm::vec4(0.25f, 0.72f, 0.85f, 1.0f));
+
+                    ReconstructedPrimitive rp;
+                    rp.type = PrimitiveShapeType::Cylinder;
+                    rp.centerWorld = centerRob;
+                    rp.rotWorld = linkRotRob * AlignYAxisToVector(axisRob);
+                    rp.sizeParam = glm::vec3(rad, len * 0.5f, rad);
+                    rp.rgba = rCol;
+                    rp.roleTag = "roller";
+                    rp.ownerLinkName = linkName;
+                    scene.primitives.push_back(std::move(rp));
                 }
             }
         }

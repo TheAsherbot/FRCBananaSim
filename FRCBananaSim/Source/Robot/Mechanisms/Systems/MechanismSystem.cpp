@@ -172,9 +172,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             arm.statorCurrentA = arm.servoModel.CalculateCurrent(omega);
 
             double tauGrav = 0.0;
-            if (arm.linkMassKg > 0.0 && arm.centerOfMassDistanceM > 0.0)
+            if (arm.gravityTorquePeakNmOverride >= 0.0)
             {
-                tauGrav = -arm.linkMassKg * 9.80665 * arm.centerOfMassDistanceM * std::cos(theta);
+                tauGrav = -arm.gravityTorquePeakNmOverride * std::cos(theta + arm.comAngleOffsetRad);
+            }
+            else if (arm.linkMassKg > 0.0 && arm.centerOfMassDistanceM > 0.0)
+            {
+                tauGrav = -arm.linkMassKg * 9.80665 * arm.centerOfMassDistanceM * std::cos(theta + arm.comAngleOffsetRad);
             }
 
             bool joltGravActive = true;
@@ -239,10 +243,14 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         // 5. Gravity Torque Calculation
         double tauGrav = 0.0;
-        if (arm.linkMassKg > 0.0 && arm.centerOfMassDistanceM > 0.0)
+        if (arm.gravityTorquePeakNmOverride >= 0.0)
         {
-            // Vertical plane gravity torque: tau_g = -m * g * L_cg * cos(theta)
-            tauGrav = -arm.linkMassKg * 9.80665 * arm.centerOfMassDistanceM * std::cos(theta);
+            tauGrav = -arm.gravityTorquePeakNmOverride * std::cos(theta + arm.comAngleOffsetRad);
+        }
+        else if (arm.linkMassKg > 0.0 && arm.centerOfMassDistanceM > 0.0)
+        {
+            // Vertical plane gravity torque: tau_g = -m * g * L_cg * cos(theta + offset)
+            tauGrav = -arm.linkMassKg * 9.80665 * arm.centerOfMassDistanceM * std::cos(theta + arm.comAngleOffsetRad);
         }
 
         // 6. Semi-Implicit Rotational Torque Formulation:
@@ -270,7 +278,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         double dOmegaCoulomb = (arm.lumpedEffectiveInertiaKgm2 > 1e-6) ? ((tauCoulomb / arm.lumpedEffectiveInertiaKgm2) * dt) : 0.0;
         double omegaCapture = std::max(1e-3, dOmegaCoulomb);
 
-        if (std::abs(appliedV) < 1e-3 && (arm.isStickLocked || std::abs(omega) <= omegaCapture))
+        if (tauCoulomb > 1e-6 && std::abs(appliedV) < 1e-3 && (arm.isStickLocked || std::abs(omega) <= omegaCapture))
         {
             if (std::abs(tauNetConstant) <= tauCoulomb)
             {
@@ -394,16 +402,47 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
 
         // If the slave joint has its own dedicated motorized ArmComponent (e.g., an independently
-        // actuated wrist motor), do not fight the motor with a rigid coupling spring.
+        // actuated coaxial wrist motor), do not fight the motor with a rigid coupling spring,
+        // but still transfer coaxial bearing/viscous shear coupling when configured.
+        bool slaveHasIndependentArm = false;
         auto armEntities = scene.Query<ArmComponent>();
         for (auto armEntity : armEntities)
         {
             auto* armComp = scene.GetComponent<ArmComponent>(armEntity);
             if (armComp && armComp->jointEntity == coupling.slaveJoint)
             {
-                coupling.transmittedTorque = 0.0;
-                return;
+                slaveHasIndependentArm = true;
+                break;
             }
+        }
+
+        double omegaMaster = masterJointComp->currentVelocity;
+        double omegaSlave = slaveJointComp->currentVelocity;
+        if (slaveHasIndependentArm)
+        {
+            const double relOmega = omegaMaster - omegaSlave;
+            double tauCoax = coupling.coaxialViscousCouplingNmsPerRad * relOmega;
+            if (coupling.coaxialBearingDragNm > 1e-6 && std::abs(relOmega) > 1e-4)
+            {
+                tauCoax += (relOmega > 0.0 ? 1.0 : -1.0) * coupling.coaxialBearingDragNm;
+            }
+            if (std::abs(tauCoax) > 1e-7)
+            {
+                if (slaveJointComp->motorMode == JointMotorMode::Off)
+                {
+                    slaveJointComp->motorMode = JointMotorMode::Torque;
+                    slaveJointComp->appliedTorque = 0.0f;
+                }
+                slaveJointComp->appliedTorque += static_cast<float>(tauCoax);
+                if (masterJointComp->motorMode == JointMotorMode::Off)
+                {
+                    masterJointComp->motorMode = JointMotorMode::Torque;
+                    masterJointComp->appliedTorque = 0.0f;
+                }
+                masterJointComp->appliedTorque -= static_cast<float>(tauCoax);
+            }
+            coupling.transmittedTorque = tauCoax;
+            return;
         }
 
         if (masterJointComp->motorMode == JointMotorMode::Position &&
@@ -416,12 +455,10 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         double thetaMaster = masterJointComp->hasPrevWrappedAngle
             ? masterJointComp->unwrappedAngle
             : masterJointComp->currentAngle;
-        double omegaMaster = masterJointComp->currentVelocity;
 
         double thetaSlave = slaveJointComp->hasPrevWrappedAngle
             ? slaveJointComp->unwrappedAngle
             : slaveJointComp->currentAngle;
-        double omegaSlave = slaveJointComp->currentVelocity;
 
         double s = coupling.inverted ? -1.0 : 1.0;
         double targetThetaSlave = s * coupling.ratio * thetaMaster;
@@ -544,7 +581,21 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         slaveJointComp->appliedTorque += static_cast<float>(tauCouple);
 
         // Apply Newton's third law reaction torque to master joint with transmission efficiency
-        double tauReaction = -s * (1.0 / (safeRatio * eff)) * tauCouple;
+        // plus load-dependent friction and coaxial inter-shaft drag.
+        const double loadLoss = coupling.loadTransferFrictionCoeff * std::abs(tauCouple);
+        const double relOmega = omegaMaster - omegaSlave;
+        const double coaxDrag = coupling.coaxialViscousCouplingNmsPerRad * relOmega +
+            ((coupling.coaxialBearingDragNm > 1e-6 && std::abs(relOmega) > 1e-4)
+                ? (relOmega > 0.0 ? 1.0 : -1.0) * coupling.coaxialBearingDragNm
+                : 0.0);
+
+        if (std::abs(loadLoss) > 1e-7 && std::abs(omegaSlave) > 1e-4)
+        {
+            slaveJointComp->appliedTorque -= static_cast<float>((omegaSlave > 0.0 ? 1.0 : -1.0) * loadLoss);
+        }
+        slaveJointComp->appliedTorque += static_cast<float>(coaxDrag);
+
+        double tauReaction = -s * (1.0 / (safeRatio * eff)) * tauCouple - coaxDrag;
 
         if (!masterRigidHeld)
         {

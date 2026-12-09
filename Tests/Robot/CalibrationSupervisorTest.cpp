@@ -22,6 +22,112 @@ namespace FRCBananaSim::Tests
 
     namespace
     {
+        CalibrationActionArgSpec MakeDoubleArg(
+            std::string name,
+            double defVal,
+            double minVal,
+            double maxVal,
+            std::string unit,
+            std::string desc)
+        {
+            CalibrationActionArgSpec a;
+            a.name = std::move(name);
+            a.type = CalibrationArgType::Double;
+            a.required = false;
+            a.defaultDouble = defVal;
+            a.minValue = minVal;
+            a.maxValue = maxVal;
+            a.unit = std::move(unit);
+            a.description = std::move(desc);
+            return a;
+        }
+
+        CalibrationActionArgSpec MakeBoolArg(std::string name, bool defVal, std::string desc)
+        {
+            CalibrationActionArgSpec a;
+            a.name = std::move(name);
+            a.type = CalibrationArgType::Bool;
+            a.required = false;
+            a.defaultBool = defVal;
+            a.description = std::move(desc);
+            return a;
+        }
+
+        void RegisterSeasonTestActions(
+            RobotCalibrationSupervisor& sup,
+            int* startCount = nullptr,
+            int* periodicCount = nullptr,
+            int* stopCount = nullptr)
+        {
+            RegisteredCalibrationAction intakeTest;
+            intakeTest.spec.actionId = "custom_intake_step";
+            intakeTest.spec.displayName = "Front Intake Roller Step";
+            intakeTest.spec.subsystem = "mechanisms.FrontIntake";
+            intakeTest.spec.targetCategory = "intake";
+            intakeTest.spec.targetMechanism = "FrontIntake";
+            intakeTest.spec.stageLabel = "Intake";
+            intakeTest.spec.testType = LogTestType::Intake;
+            intakeTest.spec.minDurationS = 1.0;
+            intakeTest.spec.maxDurationS = 10.0;
+            intakeTest.spec.defaultHeartbeatTimeoutS = 0.5;
+            intakeTest.spec.requiresWheelsOffGround = true;
+            intakeTest.spec.description = "Runs FrontIntake through IntakeSubsystem::SetPercent() with module clamps intact.";
+            intakeTest.spec.purpose = "Identify intake roller inertia and friction without bypassing subsystem interlocks.";
+            intakeTest.spec.requiredSetup = "Intake deployed clear of bumpers; no game piece present.";
+            intakeTest.spec.hazards = "High-speed silicone rollers; keep hands clear.";
+            intakeTest.spec.expectedMotionSummary = "Rollers spin at commanded duty then coast.";
+            intakeTest.spec.measuredData = {"mechCmd", "mechPosSI", "mechVelSI", "mechCurrentA", "batteryVoltageV"};
+            intakeTest.spec.defaultLimits = {-0.2, 2.2, 1200.0, 80.0, 6.5, 12.0, 12.0};
+            intakeTest.spec.args = {
+                MakeDoubleArg("durationS", 3.0, 1.0, 10.0, "s", "Test duration"),
+                MakeDoubleArg("voltageV", 4.0, 0.5, 10.0, "V", "Module target voltage"),
+                MakeBoolArg("wheelsOffGround", true, "Confirm robot clearance"),
+                MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
+            };
+            intakeTest.previewFn = [](const ParsedActionArgs& args) {
+                ExpectedMotionPreview p;
+                p.estimatedDurationS = args.GetDouble("durationS", 3.0);
+                p.peakCommandV = args.GetDouble("voltageV", 4.0);
+                p.wheelsOffGround = args.GetBool("wheelsOffGround", true);
+                p.summary = "FrontIntake subsystem step & coast.";
+                return p;
+            };
+            intakeTest.onStartFn = [startCount](const ParsedActionArgs&, const CalibrationHardwareState&) {
+                if (startCount) ++(*startCount);
+            };
+            intakeTest.onPeriodicFn = [periodicCount](double, const ParsedActionArgs&, const CalibrationHardwareState&) {
+                if (periodicCount) ++(*periodicCount);
+            };
+            intakeTest.onStopFn = [stopCount]() {
+                if (stopCount) ++(*stopCount);
+            };
+            sup.RegisterAction(std::move(intakeTest));
+
+            RegisteredCalibrationAction diffTest;
+            diffTest.spec.actionId = "custom_diff_wrist";
+            diffTest.spec.displayName = "Differential Wrist Coupled Sweep";
+            diffTest.spec.subsystem = "mechanisms.DiffWrist";
+            diffTest.spec.targetCategory = "differential";
+            diffTest.spec.targetMechanism = "DiffWrist";
+            diffTest.spec.testType = LogTestType::Differential;
+            diffTest.spec.minDurationS = 1.0;
+            diffTest.spec.maxDurationS = 10.0;
+            diffTest.spec.defaultHeartbeatTimeoutS = 0.5;
+            diffTest.spec.description = "Sweeps axis A while axis B is held/loaded to measure differential cross-coupling.";
+            diffTest.spec.purpose = "Identify cross-axis friction and mesh efficiency.";
+            diffTest.spec.requiredSetup = "Wrist centered in free air.";
+            diffTest.spec.hazards = "Pinch hazard at wrist bevel housing.";
+            diffTest.spec.expectedMotionSummary = "Wrist pitches then rolls safely inside soft limits.";
+            diffTest.spec.measuredData = {"mechPosSI", "mechVelSI", "mechPosBSI", "mechVelBSI", "mechCurrentA", "mechCurrentBA"};
+            diffTest.spec.defaultLimits = {-0.2, 2.2, 12.0, 80.0, 6.5, 12.0, 12.0};
+            diffTest.spec.args = {
+                MakeDoubleArg("durationS", 3.0, 1.0, 10.0, "s", "Sweep duration"),
+                MakeDoubleArg("voltageV", 3.5, 0.5, 8.0, "V", "Excitation amplitude"),
+                MakeDoubleArg("heartbeatTimeoutS", 0.4, 0.1, 2.0, "s", "Watchdog timeout")
+            };
+            sup.RegisterAction(std::move(diffTest));
+        }
+
         CalibrationHardwareState MakeNominalHw(double vbat = 12.6)
         {
             CalibrationHardwareState hw;
@@ -67,10 +173,12 @@ namespace FRCBananaSim::Tests
     {
         std::cout << "[RUN ] CalibrationSupervisorTest\n";
 
-        // 1. Typed argument validation, preflight checks, and motion preview
+        // 1. Typed argument validation, preflight checks, motion preview, and empty-by-default registry
         {
             RobotCalibrationSupervisor sup("TestBot");
-            sup.RegisterStandardActions();
+            TEST_EXPECT_TRUE(ctx, sup.ListActions().empty()); // No hardcoded base-8 tests!
+            int startCalls = 0, periodicCalls = 0, stopCalls = 0;
+            RegisterSeasonTestActions(sup, &startCalls, &periodicCalls, &stopCalls);
             CalibrationHardwareState hw = MakeNominalHw();
             std::vector<std::vector<uint8_t>> chunks;
 
@@ -79,7 +187,7 @@ namespace FRCBananaSim::Tests
             badCmd.type = "START_ACTION";
             badCmd.clientId = "cfgA";
             badCmd.sessionId = "s1";
-            badCmd.actionId = "steer_air";
+            badCmd.actionId = "custom_intake_step";
             badCmd.argsJson = R"({"voltageV": 99.0, "durationS": 2.0})";
             TEST_EXPECT_TRUE(ctx, !sup.HandleCommand(badCmd, 0.0, hw, chunks).ok);
 
@@ -93,7 +201,7 @@ namespace FRCBananaSim::Tests
             pfCmd.type = "PREFLIGHT_CHECK";
             pfCmd.clientId = "cfgA";
             pfCmd.sessionId = "s1";
-            pfCmd.actionId = "steer_air";
+            pfCmd.actionId = "custom_intake_step";
             pfCmd.argsJson = R"({"voltageV": 5.0, "durationS": 2.0, "wheelsOffGround": true})";
             TEST_EXPECT_TRUE(ctx, !sup.HandleCommand(pfCmd, 0.0, hw, chunks).ok);
 
@@ -104,15 +212,16 @@ namespace FRCBananaSim::Tests
             ExpectedMotionPreview preview;
             std::string err;
             TEST_EXPECT_TRUE(ctx, sup.ComputeExpectedMotionPreview(
-                "arm_sine", R"({"durationS": 4.0, "voltageV": 3.0})", preview, &err));
+                "custom_intake_step", R"({"durationS": 4.0, "voltageV": 3.0})", preview, &err));
             TEST_EXPECT_NEAR(ctx, preview.estimatedDurationS, 4.0, 1e-6);
             TEST_EXPECT_NEAR(ctx, preview.peakCommandV, 3.0, 1e-6);
         }
 
-        // 2. Ownership lock, heartbeat watchdog timeout -> immediate SafeStop, and safety limit breach
+        // 2. Season-code callback lifecycle, ownership lock, heartbeat watchdog timeout -> immediate SafeStop, and safety limit breach
         {
             RobotCalibrationSupervisor sup("SafetyBot");
-            sup.RegisterStandardActions();
+            int startCalls = 0, periodicCalls = 0, stopCalls = 0;
+            RegisterSeasonTestActions(sup, &startCalls, &periodicCalls, &stopCalls);
             int safeStopCalls = 0;
             sup.SetSafeStopCallback([&]() { ++safeStopCalls; });
 
@@ -124,12 +233,27 @@ namespace FRCBananaSim::Tests
             startCmd.type = "START_ACTION";
             startCmd.clientId = "ownerClient";
             startCmd.sessionId = "sess1";
-            startCmd.actionId = "arm_sine";
+            startCmd.actionId = "custom_diff_wrist";
             startCmd.argsJson = R"({"durationS": 3.0, "voltageV": 4.0, "heartbeatTimeoutS": 0.25})";
             TEST_EXPECT_TRUE(ctx, sup.HandleCommand(startCmd, 0.0, hw, chunks).ok);
 
-            const auto out1 = sup.Step(0.05, hw);
-            TEST_EXPECT_TRUE(ctx, out1.outputsActive);
+            // Also verify season-code lifecycle callbacks on custom_intake_step
+            {
+                RobotCalibrationSupervisor cbSup("CallbackBot");
+                int sCnt = 0, pCnt = 0, stCnt = 0;
+                RegisterSeasonTestActions(cbSup, &sCnt, &pCnt, &stCnt);
+                ProtocolCommand cStart = startCmd;
+                cStart.actionId = "custom_intake_step";
+                cStart.argsJson = R"({"durationS": 1.2, "voltageV": 4.0, "wheelsOffGround": true})";
+                TEST_EXPECT_TRUE(ctx, cbSup.HandleCommand(cStart, 0.0, hw, chunks).ok);
+                TEST_EXPECT_EQ(ctx, sCnt, 1);
+                cbSup.Step(0.05, hw);
+                TEST_EXPECT_EQ(ctx, pCnt, 1);
+                cbSup.TriggerEmergencyStop("test stop");
+                TEST_EXPECT_EQ(ctx, stCnt, 1);
+            }
+
+            sup.Step(0.05, hw);
             TEST_EXPECT_TRUE(ctx, sup.GetStatus(0.05).state == SupervisorState::Running);
 
             // Competing client rejected
@@ -142,7 +266,8 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, !sup.HandleCommand(hijackCmd, 0.06, hw, chunks).ok);
 
             sup.HandleHeartbeat({"ownerClient", "sess1", 2}, 0.20);
-            TEST_EXPECT_TRUE(ctx, sup.Step(0.22, hw).outputsActive);
+            sup.Step(0.22, hw);
+            TEST_EXPECT_TRUE(ctx, sup.GetStatus(0.22).state == SupervisorState::Running);
 
             // Exceed 0.20 + 0.25 = 0.45 -> fail closed immediately
             const auto outTimeout = sup.Step(0.46, hw);
@@ -156,7 +281,8 @@ namespace FRCBananaSim::Tests
             startCmd.cmdId = 12;
             startCmd.sessionId = "sess2";
             TEST_EXPECT_TRUE(ctx, sup.HandleCommand(startCmd, 1.0, hw, chunks).ok);
-            TEST_EXPECT_TRUE(ctx, sup.Step(1.05, hw).outputsActive);
+            sup.Step(1.05, hw);
+            TEST_EXPECT_TRUE(ctx, sup.GetStatus(1.05).state == SupervisorState::Running);
             hw.sensors.mechPosSI = 3.1; // exceeds defaultLimits maxPositionSI=2.2
             const auto outLimit = sup.Step(1.10, hw);
             TEST_EXPECT_TRUE(ctx, !outLimit.outputsActive);
@@ -237,10 +363,10 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, goodOut.samples.back().batteryVoltageV, orig.samples.back().batteryVoltageV, 1e-9);
         }
 
-        // 4. Full live NT4 client-server loopback: LIST -> PREFLIGHT -> START + HEARTBEAT + LIVE -> DROP + RETRY -> BUNDLE_ACK
+        // 4. Full live NT4 client-server loopback: LIST (v2 metadata) -> PREFLIGHT -> START + HEARTBEAT + LIVE -> DROP + RETRY -> BUNDLE_ACK
         {
             RobotCalibrationSupervisor sup("NT4LoopbackBot");
-            sup.RegisterStandardActions();
+            RegisterSeasonTestActions(sup);
             sup.SetChunkSize(2048);
             sup.SetLiveTelemetryPeriodS(0.05);
 
@@ -259,6 +385,7 @@ namespace FRCBananaSim::Tests
                 {
                     hw.sensors.steerPosRad[0] = 0.5 * simTimeS;
                     hw.sensors.steerVelRadps[0] = 2.0;
+                    hw.sensors.mechPosBSI = 0.25 * simTimeS;
                     host.PollAndStep(simTimeS, hw);
                     simTimeS += 0.01;
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -278,14 +405,20 @@ namespace FRCBananaSim::Tests
                 std::vector<CalibrationActionSpec> actions;
                 std::string err;
                 TEST_EXPECT_TRUE(ctx, client.RequestActionsBlocking(2000, actions, &err));
-                TEST_EXPECT_TRUE(ctx, actions.size() >= 6);
+                TEST_EXPECT_EQ(ctx, actions.size(), static_cast<size_t>(2));
+                TEST_EXPECT_TRUE(ctx, !actions[0].purpose.empty());
+                TEST_EXPECT_TRUE(ctx, !actions[0].hazards.empty());
+                TEST_EXPECT_TRUE(ctx, !actions[0].requiredSetup.empty());
+                TEST_EXPECT_TRUE(ctx, !actions[0].measuredData.empty());
+                TEST_EXPECT_EQ(ctx, actions[0].targetCategory, "intake");
+                TEST_EXPECT_EQ(ctx, actions[0].targetMechanism, "FrontIntake");
 
                 PreflightReport pf;
                 const std::string args = R"({"durationS": 1.6, "voltageV": 5.5, "wheelsOffGround": true, "heartbeatTimeoutS": 0.6})";
-                TEST_EXPECT_TRUE(ctx, client.RunPreflightBlocking("steer_air", args, 2000, pf, &err));
+                TEST_EXPECT_TRUE(ctx, client.RunPreflightBlocking("custom_intake_step", args, 2000, pf, &err));
                 TEST_EXPECT_TRUE(ctx, pf.passed);
 
-                TEST_EXPECT_TRUE(ctx, client.StartActionBlocking("steer_air", args, 2000, &err));
+                TEST_EXPECT_TRUE(ctx, client.StartActionBlocking("custom_intake_step", args, 2000, &err));
 
                 std::vector<CalibrationLogSample> allLive;
                 const auto runDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);

@@ -5,6 +5,7 @@
 
 #include "Robot/Schema/MaterialLibrary.h"
 #include <nlohmann/json.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <cmath>
@@ -139,6 +140,65 @@ namespace FRCBananaSim::Robot::Schema
         return success;
     }
 
+    bool MaterialLibrary::SaveToFile(const std::string& filepath) const
+    {
+        nlohmann::json j = nlohmann::json::object();
+        j["schemaVersion"] = "1.0.0";
+
+        nlohmann::json matsJson = nlohmann::json::array();
+        std::vector<std::string> matNames;
+        matNames.reserve(materials.size());
+        for (const auto& [k, _] : materials) matNames.push_back(k);
+        std::sort(matNames.begin(), matNames.end());
+        for (const auto& name : matNames)
+        {
+            const auto& m = materials.at(name);
+            matsJson.push_back({
+                {"name", m.name},
+                {"density_kg_m3", m.densityKgM3},
+                {"friction", m.friction},
+                {"restitution", m.restitution}
+            });
+        }
+        j["materials"] = std::move(matsJson);
+
+        nlohmann::json pairsJson = nlohmann::json::array();
+        std::vector<std::string> pairKeys;
+        pairKeys.reserve(materialPairs.size());
+        for (const auto& [k, _] : materialPairs) pairKeys.push_back(k);
+        std::sort(pairKeys.begin(), pairKeys.end());
+        for (const auto& key : pairKeys)
+        {
+            const auto& p = materialPairs.at(key);
+            pairsJson.push_back({
+                {"materialA", p.materialA},
+                {"materialB", p.materialB},
+                {"staticFriction", p.staticFriction},
+                {"dynamicFriction", p.dynamicFriction},
+                {"restitution", p.restitution},
+                {"rollingResistance", p.rollingResistance}
+            });
+        }
+        j["materialPairs"] = std::move(pairsJson);
+
+        const std::string tmpPath = filepath + ".tmp";
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) return false;
+        out << j.dump(2) << "\n";
+        out.close();
+        if (!out.good()) return false;
+
+        std::error_code ec;
+        std::filesystem::rename(tmpPath, filepath, ec);
+        if (ec)
+        {
+            std::filesystem::remove(filepath, ec);
+            ec.clear();
+            std::filesystem::rename(tmpPath, filepath, ec);
+        }
+        return !ec;
+    }
+
     void MaterialLibrary::RegisterMaterial(const MaterialProperties& props)
     {
         materials[props.name] = props;
@@ -149,12 +209,33 @@ namespace FRCBananaSim::Robot::Schema
         materialPairs[MakePairKey(pair.materialA, pair.materialB)] = pair;
     }
 
+    namespace
+    {
+        std::string ResolveMaterialAlias(const std::string& name)
+        {
+            if (name == "game_piece") return "game_piece_foam";
+            if (name == "carpet") return "bilinear_carpet";
+            if (name == "tire") return "colson_performa";
+            if (name == "silicone_green") return "silicon_40a";
+            return name;
+        }
+    }
+
     const MaterialProperties* MaterialLibrary::GetMaterial(const std::string& name) const
     {
         auto it = materials.find(name);
         if (it != materials.end())
         {
             return &it->second;
+        }
+        const std::string alias = ResolveMaterialAlias(name);
+        if (alias != name)
+        {
+            auto itAlias = materials.find(alias);
+            if (itAlias != materials.end())
+            {
+                return &itAlias->second;
+            }
         }
         return nullptr;
     }
@@ -166,6 +247,16 @@ namespace FRCBananaSim::Robot::Schema
         if (it != materialPairs.end())
         {
             return &it->second;
+        }
+        const std::string aliasA = ResolveMaterialAlias(materialA);
+        const std::string aliasB = ResolveMaterialAlias(materialB);
+        if (aliasA != materialA || aliasB != materialB)
+        {
+            auto itAlias = materialPairs.find(MakePairKey(aliasA, aliasB));
+            if (itAlias != materialPairs.end())
+            {
+                return &itAlias->second;
+            }
         }
         return nullptr;
     }

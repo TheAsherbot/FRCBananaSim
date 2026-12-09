@@ -99,6 +99,8 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/CalibrationProtocol.cpp
     FRCBananaSim/Source/Calibration/RobotCalibrationSupervisor.cpp
     FRCBananaSim/Source/Calibration/CalibrationPoseReconstructor.cpp
+    FRCBananaSim/Source/Calibration/CalibrationMenuBuilder.cpp
+    FRCBananaSim/Source/Calibration/CalibrationRunArchive.cpp
 )
 
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
@@ -288,51 +290,7 @@ target_link_libraries(SidecarConfigurator PRIVATE
     ole32
 )
 
-# Target 2B: Calibration Configurator (Standalone ImGui + ImPlot + Dual 3D + NT4 Client)
-set(CALIBRATION_CONFIGURATOR_SOURCES
-    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorMain.cpp
-    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorApp.cpp
-    FRCBananaSim/Source/Tools/CalibrationConfigurator/DualViewport3D.cpp
-    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationPlotPanels.cpp
-    External/glad/src/glad.c
-    External/imgui/include/imgui/imgui.cpp
-    External/imgui/include/imgui/imgui_draw.cpp
-    External/imgui/include/imgui/imgui_tables.cpp
-    External/imgui/include/imgui/imgui_widgets.cpp
-    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
-    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
-    ${IMPLOT_SOURCES}
-)
-
-add_executable(CalibrationConfigurator ${CALIBRATION_CONFIGURATOR_SOURCES})
-
-target_compile_definitions(CalibrationConfigurator PRIVATE NO_PROTOBUF)
-
-target_include_directories(CalibrationConfigurator PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glad/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include/imgui
-    ${IMPLOT_INCLUDE_DIR}
-    ${NTCORE_INCLUDES}
-)
-
-target_link_directories(CalibrationConfigurator PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
-)
-
-target_link_libraries(CalibrationConfigurator PRIVATE
-    FRCBananaNT4
-    FRCBananaPlant
-    glfw3
-    opengl32
-    gdi32
-)
-
-# Target 3: Headless CTest Executable
-enable_testing()
-
-set(TEST_SOURCES
+set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
@@ -362,6 +320,59 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointSystem.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp
+)
+
+# Target 2B: Calibration Configurator (Standalone ImGui + ImPlot + Dual 3D + Embedded Sim Engine + NT4 Client)
+set(CALIBRATION_CONFIGURATOR_SOURCES
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorMain.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorApp.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/DualViewport3D.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationPlotPanels.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/SimulatedRobotSession.cpp
+    ${SIM_RUNTIME_SOURCES}
+    External/glad/src/glad.c
+    External/imgui/include/imgui/imgui.cpp
+    External/imgui/include/imgui/imgui_draw.cpp
+    External/imgui/include/imgui/imgui_tables.cpp
+    External/imgui/include/imgui/imgui_widgets.cpp
+    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
+    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+    ${IMPLOT_SOURCES}
+)
+
+add_executable(CalibrationConfigurator ${CALIBRATION_CONFIGURATOR_SOURCES})
+
+target_compile_definitions(CalibrationConfigurator PRIVATE NO_PROTOBUF)
+
+target_include_directories(CalibrationConfigurator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glad/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include/imgui
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/include
+    ${IMPLOT_INCLUDE_DIR}
+    ${NTCORE_INCLUDES}
+)
+
+target_link_directories(CalibrationConfigurator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
+)
+
+target_link_libraries(CalibrationConfigurator PRIVATE
+    FRCBananaNT4
+    FRCBananaPlant
+    Jolt
+    glfw3
+    opengl32
+    gdi32
+)
+
+# Target 3: Headless CTest Executable
+enable_testing()
+
+set(TEST_SOURCES
+    ${SIM_RUNTIME_SOURCES}
     Tests/Support/TestTerrain.cpp
     Tests/MainTests.cpp
     Tests/Core/UnitsTest.cpp

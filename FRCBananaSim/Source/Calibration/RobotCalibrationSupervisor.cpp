@@ -7,72 +7,26 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 
 namespace FRCBananaSim::Calibration
 {
     namespace
     {
-        constexpr double PI = 3.14159265358979323846;
-        constexpr double TWO_PI = 2.0 * PI;
-
-        CalibrationActionArgSpec MakeDoubleArg(
-            std::string name,
-            double defVal,
-            double minVal,
-            double maxVal,
-            std::string unit,
-            std::string desc)
+        std::string CurrentUtcTimestampIso8601()
         {
-            CalibrationActionArgSpec a;
-            a.name = std::move(name);
-            a.type = CalibrationArgType::Double;
-            a.required = false;
-            a.defaultDouble = defVal;
-            a.minValue = minVal;
-            a.maxValue = maxVal;
-            a.unit = std::move(unit);
-            a.description = std::move(desc);
-            return a;
-        }
-
-        CalibrationActionArgSpec MakeBoolArg(std::string name, bool defVal, std::string desc)
-        {
-            CalibrationActionArgSpec a;
-            a.name = std::move(name);
-            a.type = CalibrationArgType::Bool;
-            a.required = false;
-            a.defaultBool = defVal;
-            a.description = std::move(desc);
-            return a;
-        }
-
-        double ClampVoltage(double v, double maxAbsV)
-        {
-            return std::clamp(v, -std::abs(maxAbsV), std::abs(maxAbsV));
-        }
-
-        Control::MotorCommand MakeVoltageCmd(double v)
-        {
-            Control::MotorCommand c;
-            c.mode = Control::MotorControlMode::Voltage;
-            c.demand = v;
-            return c;
-        }
-
-        void SetSteerAll(CalibrationCommandOutput& cmd, double voltageV)
-        {
-            for (auto& s : cmd.steerCmds)
-            {
-                s = MakeVoltageCmd(voltageV);
-            }
-        }
-
-        void SetDriveAll(CalibrationCommandOutput& cmd, double voltageV)
-        {
-            for (auto& d : cmd.driveCmds)
-            {
-                d = MakeVoltageCmd(voltageV);
-            }
+            const std::time_t now = std::time(nullptr);
+            std::tm tmUtc{};
+#ifdef _WIN32
+            gmtime_s(&tmUtc, &now);
+#else
+            gmtime_r(&now, &tmUtc);
+#endif
+            char buf[32]{};
+            std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                tmUtc.tm_year + 1900, tmUtc.tm_mon + 1, tmUtc.tm_mday,
+                tmUtc.tm_hour, tmUtc.tm_min, tmUtc.tm_sec);
+            return std::string(buf);
         }
     } // namespace
 
@@ -121,362 +75,6 @@ namespace FRCBananaSim::Calibration
     void RobotCalibrationSupervisor::ClearActions()
     {
         m_actions.clear();
-    }
-
-    void RobotCalibrationSupervisor::RegisterStandardActions()
-    {
-        // 1. Battery load step
-        RegisterAction({
-            {
-                "battery_load",
-                "Battery Load Pulse",
-                "electrical",
-                "Stage 0: Electrical",
-                LogTestType::BatteryLoad,
-                1.0,
-                10.0,
-                0.5,
-                true,
-                "Stepped balanced motor load pulses on lifted drive/mechanism to identify battery internal resistance (Rint).",
-                CalibrationSafetyLimits{-1e9, 1e9, 1e9, 160.0, 6.0, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 4.0, 1.0, 10.0, "s", "Total test duration"),
-                    MakeDoubleArg("voltageV", 6.0, 1.0, 10.0, "V", "Load pulse voltage amplitude"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 4.0);
-                p.peakCommandV = args.GetDouble("voltageV", 6.0);
-                p.wheelsOffGround = true;
-                p.summary = "Alternating drive current pulses on blocks; no net translation.";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState&) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double v = ClampVoltage(args.GetDouble("voltageV", 6.0), 10.0);
-                // Alternating +/- pulses around 1 Hz so wheels cancel displacement
-                const double phase = std::fmod(t, 1.0);
-                const double cmdV = (phase < 0.35) ? v : ((phase >= 0.5 && phase < 0.85) ? -v : 0.0);
-                SetDriveAll(out, cmdV);
-                return out;
-            }
-        });
-
-        // 2. Swerve Stage 1: Off-ground steer open-loop step + chirp
-        RegisterAction({
-            {
-                "steer_air",
-                "Swerve Steer (Off-Ground)",
-                "swerve",
-                "Stage 1: Steer + Scrub",
-                LogTestType::SteerScrub,
-                1.5,
-                12.0,
-                0.5,
-                true,
-                "All 4 swerve azimuth modules spin with wheels off ground: voltage steps + slow sweep.",
-                CalibrationSafetyLimits{-1e9, 1e9, 1e9, 80.0, 6.5, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 4.5, 1.5, 12.0, "s", "Total steer sweep duration"),
-                    MakeDoubleArg("voltageV", 6.5, 1.0, 11.0, "V", "Peak steer motor voltage"),
-                    MakeBoolArg("wheelsOffGround", true, "Confirm chassis is supported on blocks"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 4.5);
-                p.peakCommandV = args.GetDouble("voltageV", 6.5);
-                p.wheelsOffGround = args.GetBool("wheelsOffGround", true);
-                p.summary = "Steer azimuth +/- steps & reversing chirp (wheels lifted).";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState&) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double dur = args.GetDouble("durationS", 4.5);
-                const double v = ClampVoltage(args.GetDouble("voltageV", 6.5), 11.0);
-                double cmdV = 0.0;
-                if (t < 0.35 * dur)
-                {
-                    cmdV = (std::fmod(t, 1.2) < 0.6) ? v : -v;
-                }
-                else
-                {
-                    const double u = (t - 0.35 * dur) / std::max(0.1, 0.65 * dur);
-                    cmdV = v * std::sin(TWO_PI * (0.4 + 1.8 * u) * t);
-                }
-                SetSteerAll(out, cmdV);
-                return out;
-            }
-        });
-
-        // 3. Swerve Stage 2: On-carpet steer scrub sweep
-        RegisterAction({
-            {
-                "steer_carpet",
-                "Swerve Steer + Scrub (On-Carpet)",
-                "swerve",
-                "Stage 1b: Carpet Scrub",
-                LogTestType::SteerScrub,
-                1.5,
-                12.0,
-                0.5,
-                false,
-                "On-carpet slow-to-fast steer sweep with drive held at 0 V to isolate contact scrub torque.",
-                CalibrationSafetyLimits{-1e9, 1e9, 1e9, 90.0, 6.5, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 5.0, 1.5, 12.0, "s", "Carpet scrub duration"),
-                    MakeDoubleArg("voltageV", 7.5, 1.5, 12.0, "V", "Peak steer excitation voltage"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 5.0);
-                p.peakCommandV = args.GetDouble("voltageV", 7.5);
-                p.wheelsOffGround = false;
-                p.summary = "Chassis stationary on carpet; steer pods sweep CW/CCW to excite breakaway + viscous scrub.";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState&) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double dur = args.GetDouble("durationS", 5.0);
-                const double v = ClampVoltage(args.GetDouble("voltageV", 7.5), 12.0);
-                const double env = std::min(1.0, t / 0.3) * std::min(1.0, std::max(0.0, (dur - t) / 0.2));
-                const double u = t / std::max(0.1, dur);
-                const double cmdV = env * v * std::sin(TWO_PI * (0.35 + 1.25 * u) * t);
-                SetSteerAll(out, cmdV);
-                SetDriveAll(out, 0.0);
-                return out;
-            }
-        });
-
-        // 4. Drive coastdown
-        RegisterAction({
-            {
-                "drive_coast",
-                "Drive Acceleration + Coastdown",
-                "swerve",
-                "Stage 2: Drive & Rolling",
-                LogTestType::DriveCoast,
-                1.5,
-                10.0,
-                0.5,
-                false,
-                "Straight-line drive acceleration followed by 0 V / coastdown to isolate drive inertia and rolling resistance.",
-                CalibrationSafetyLimits{-1e9, 1e9, 1e9, 120.0, 6.5, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 4.0, 1.5, 10.0, "s", "Total test duration"),
-                    MakeDoubleArg("voltageV", 6.0, 1.0, 10.0, "V", "Forward acceleration voltage"),
-                    MakeDoubleArg("accelFraction", 0.45, 0.2, 0.7, "ratio", "Fraction of test spent accelerating"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 4.0);
-                p.peakCommandV = args.GetDouble("voltageV", 6.0);
-                p.maxExcursionSI = 4.5;
-                p.summary = "Straight sprint along field length followed by coastdown.";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState&) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double dur = args.GetDouble("durationS", 4.0);
-                const double v = ClampVoltage(args.GetDouble("voltageV", 6.0), 10.0);
-                const double accelT = dur * std::clamp(args.GetDouble("accelFraction", 0.45), 0.2, 0.7);
-                SetSteerAll(out, 0.0);
-                SetDriveAll(out, (t <= accelT) ? v : 0.0);
-                return out;
-            }
-        });
-
-        // 5. Drive traction ramp
-        RegisterAction({
-            {
-                "drive_traction",
-                "Drive Traction Ramp",
-                "swerve",
-                "Stage 2b: Tire Grip",
-                LogTestType::DriveTraction,
-                1.5,
-                10.0,
-                0.5,
-                false,
-                "Forward/reverse high-torque drive ramp to excite tire longitudinal slip and stiffness.",
-                CalibrationSafetyLimits{-1e9, 1e9, 1e9, 150.0, 6.0, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 4.0, 1.5, 10.0, "s", "Total traction test duration"),
-                    MakeDoubleArg("voltageV", 9.0, 2.0, 12.0, "V", "Peak drive ramp voltage"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 4.0);
-                p.peakCommandV = args.GetDouble("voltageV", 9.0);
-                p.maxExcursionSI = 4.0;
-                p.summary = "Symmetric forward then braking/reverse drive ramp (~3-4m runway needed).";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState&) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double dur = args.GetDouble("durationS", 4.0);
-                const double v = ClampVoltage(args.GetDouble("voltageV", 9.0), 12.0);
-                const double half = 0.5 * dur;
-                double cmdV = 0.0;
-                if (t < half)
-                {
-                    cmdV = v * (t / half);
-                }
-                else
-                {
-                    cmdV = -v * ((t - half) / half);
-                }
-                SetSteerAll(out, 0.0);
-                SetDriveAll(out, cmdV);
-                return out;
-            }
-        });
-
-        // 6. Flywheel step & spin-down
-        RegisterAction({
-            {
-                "flywheel_step",
-                "Flywheel Step + Coast",
-                "mechanisms.shooter",
-                "Stage 3: Flywheel",
-                LogTestType::Flywheel,
-                1.5,
-                12.0,
-                0.5,
-                true,
-                "Flywheel voltage steps followed by open-circuit coastdown to separate inertia, kV, kS, and drag.",
-                CalibrationSafetyLimits{-1e9, 1e9, 1200.0, 100.0, 6.5, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 5.0, 1.5, 12.0, "s", "Total duration"),
-                    MakeDoubleArg("voltageV", 8.0, 1.0, 12.0, "V", "Peak flywheel voltage"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 5.0);
-                p.peakCommandV = args.GetDouble("voltageV", 8.0);
-                p.wheelsOffGround = true;
-                p.summary = "Flywheel ramps/steps to speed then coasts down safely.";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState&) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double dur = args.GetDouble("durationS", 5.0);
-                const double v = ClampVoltage(args.GetDouble("voltageV", 8.0), 12.0);
-                double cmdV = 0.0;
-                if (t < 0.25 * dur) cmdV = 0.5 * v;
-                else if (t < 0.60 * dur) cmdV = v;
-                else cmdV = 0.0;
-                out.mechCmd = MakeVoltageCmd(cmdV);
-                return out;
-            }
-        });
-
-        // 7. Arm soft-limited sine excitation
-        RegisterAction({
-            {
-                "arm_sine",
-                "Arm Multi-Amplitude Sweep",
-                "mechanisms.arm",
-                "Stage 3: Arm",
-                LogTestType::Arm,
-                1.5,
-                12.0,
-                0.4,
-                true,
-                "Slow soft-limited arm oscillation around safe mid-angle to fit m*g*r, inertia, damping, and friction.",
-                CalibrationSafetyLimits{-0.2, 2.2, 12.0, 80.0, 6.5, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 5.0, 1.5, 12.0, "s", "Total sweep duration"),
-                    MakeDoubleArg("voltageV", 3.5, 0.5, 8.0, "V", "Peak arm excitation voltage"),
-                    MakeDoubleArg("minAngleRad", -0.1, -0.5, 1.5, "rad", "Lower soft-stop bound"),
-                    MakeDoubleArg("maxAngleRad", 2.0, 0.2, 3.0, "rad", "Upper soft-stop bound"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.4, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 5.0);
-                p.peakCommandV = args.GetDouble("voltageV", 3.5);
-                p.maxExcursionSI = args.GetDouble("maxAngleRad", 2.0);
-                p.summary = "Smooth reversing voltage waves on arm within configured soft-stop angles.";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState& hw) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double v = ClampVoltage(args.GetDouble("voltageV", 3.5), 8.0);
-                const double minRad = args.GetDouble("minAngleRad", -0.1);
-                const double maxRad = args.GetDouble("maxAngleRad", 2.0);
-                double cmdV = v * std::sin(TWO_PI * 0.55 * t) + 0.5 * v * std::sin(TWO_PI * 1.15 * t);
-                cmdV = ClampVoltage(cmdV, v);
-                if (hw.sensors.mechPosSI <= minRad + 0.05 && cmdV < 0.0) cmdV = 0.0;
-                if (hw.sensors.mechPosSI >= maxRad - 0.05 && cmdV > 0.0) cmdV = 0.0;
-                out.mechCmd = MakeVoltageCmd(cmdV);
-                return out;
-            }
-        });
-
-        // 8. Elevator soft-limited step/sine
-        RegisterAction({
-            {
-                "elevator_step",
-                "Elevator Stroke Sweep",
-                "mechanisms.elevator",
-                "Stage 3: Elevator",
-                LogTestType::Elevator,
-                1.5,
-                12.0,
-                0.4,
-                true,
-                "Bounded vertical elevator pulses within safe min/max height to identify carriage mass, drag, and friction.",
-                CalibrationSafetyLimits{-0.02, 1.4, 4.5, 90.0, 6.5, 12.0, 12.0},
-                {
-                    MakeDoubleArg("durationS", 4.5, 1.5, 12.0, "s", "Total elevator sweep duration"),
-                    MakeDoubleArg("voltageV", 4.0, 0.5, 9.0, "V", "Peak elevator drive voltage"),
-                    MakeDoubleArg("minHeightM", 0.0, -0.02, 0.5, "m", "Lower soft-stop height"),
-                    MakeDoubleArg("maxHeightM", 1.2, 0.2, 2.5, "m", "Upper soft-stop height"),
-                    MakeDoubleArg("heartbeatTimeoutS", 0.4, 0.1, 2.0, "s", "Watchdog timeout")
-                }
-            },
-            [](const ParsedActionArgs& args) {
-                ExpectedMotionPreview p;
-                p.estimatedDurationS = args.GetDouble("durationS", 4.5);
-                p.peakCommandV = args.GetDouble("voltageV", 4.0);
-                p.maxExcursionSI = args.GetDouble("maxHeightM", 1.2);
-                p.summary = "Safe-bounded elevator lift and return sweep.";
-                return p;
-            },
-            [](double t, const ParsedActionArgs& args, const CalibrationHardwareState& hw) {
-                CalibrationCommandOutput out;
-                out.outputsActive = true;
-                const double dur = args.GetDouble("durationS", 4.5);
-                const double v = ClampVoltage(args.GetDouble("voltageV", 4.0), 9.0);
-                const double minM = args.GetDouble("minHeightM", 0.0);
-                const double maxM = args.GetDouble("maxHeightM", 1.2);
-                double cmdV = (t < 0.55 * dur) ? v : -0.6 * v;
-                if (hw.sensors.mechPosSI >= maxM - 0.03 && cmdV > 0.0) cmdV = 0.0;
-                if (hw.sensors.mechPosSI <= minM + 0.02 && cmdV < 0.0) cmdV = 0.0;
-                out.mechCmd = MakeVoltageCmd(cmdV);
-                return out;
-            }
-        });
     }
 
     std::vector<CalibrationActionSpec> RobotCalibrationSupervisor::ListActions() const
@@ -786,6 +384,7 @@ namespace FRCBananaSim::Calibration
         }
         double peakCurrent = std::abs(hw.sensors.totalCurrentA);
         peakCurrent = std::max(peakCurrent, std::abs(hw.sensors.mechCurrentA));
+        peakCurrent = std::max(peakCurrent, std::abs(hw.sensors.mechCurrentBA));
         for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
         {
             peakCurrent = std::max(peakCurrent, std::abs(hw.sensors.steerCurrentA[i]));
@@ -812,6 +411,14 @@ namespace FRCBananaSim::Calibration
 
     void RobotCalibrationSupervisor::EngageSafeStop(SupervisorState newState, const std::string& reason)
     {
+        for (const auto& a : m_actions)
+        {
+            if (a.spec.actionId == m_activeActionId && a.onStopFn)
+            {
+                a.onStopFn();
+                break;
+            }
+        }
         m_lastCmd = CalibrationCommandOutput{};
         m_lastCmd.outputsActive = false;
         m_state = newState;
@@ -835,9 +442,12 @@ namespace FRCBananaSim::Calibration
     {
         const CalibrationActionSpec* spec = FindActionSpec(m_activeActionId);
         CalibrationLogBundle bundle;
-        bundle.schemaVersion = "1.0.0";
+        bundle.schemaVersion = "2.0.0";
         bundle.robotName = m_robotName;
         bundle.subsystem = spec ? spec->subsystem : "unknown";
+        bundle.testId = m_activeActionId;
+        bundle.recordedAtUtc = CurrentUtcTimestampIso8601();
+        bundle.isSimulated = m_isSimulatedHost;
         bundle.testType = spec ? spec->testType : LogTestType::Unknown;
         bundle.holdoutFraction = 0.25;
         bundle.activeModuleMask = 0xFu;
@@ -865,6 +475,8 @@ namespace FRCBananaSim::Calibration
         m_bundleMeta.bundleSeq = seq;
         m_bundleMeta.robotName = m_robotName;
         m_bundleMeta.subsystem = m_lastBundle.subsystem;
+        m_bundleMeta.testId = m_lastBundle.testId;
+        m_bundleMeta.isSimulated = m_isSimulatedHost;
         m_bundleMeta.testType = m_lastBundle.testType;
         m_bundleMeta.totalBytes = jsonText.size();
         m_bundleMeta.chunkSize = chunkSize;
@@ -938,7 +550,16 @@ namespace FRCBananaSim::Calibration
                 return resp;
             }
 
-            const CalibrationActionSpec* spec = FindActionSpec(cmd.actionId);
+            const RegisteredCalibrationAction* regAction = nullptr;
+            for (const auto& a : m_actions)
+            {
+                if (a.spec.actionId == cmd.actionId)
+                {
+                    regAction = &a;
+                    break;
+                }
+            }
+            const CalibrationActionSpec* spec = regAction ? &regAction->spec : nullptr;
             m_ownerClientId = cmd.clientId;
             m_activeSessionId = cmd.sessionId;
             m_activeActionId = cmd.actionId;
@@ -955,6 +576,10 @@ namespace FRCBananaSim::Calibration
             m_hasBundle = false;
             m_bundleAcked = false;
             m_state = SupervisorState::Running;
+            if (regAction && regAction->onStartFn)
+            {
+                regAction->onStartFn(m_activeArgs, hw);
+            }
 
             resp.ok = true;
             resp.payloadJson = CalibrationProtocolCodec::StatusToJsonString(GetStatus(nowS));
@@ -1168,16 +793,25 @@ namespace FRCBananaSim::Calibration
             return m_lastCmd;
         }
 
-        // 5. Generate action command & record deterministic sample
+        // 5. Execute season-code callback or command generator & record deterministic sample
+        if (regAction->onPeriodicFn)
+        {
+            regAction->onPeriodicFn(elapsedS, m_activeArgs, hw);
+        }
+
         CalibrationCommandOutput cmd = regAction->commandFn
             ? regAction->commandFn(elapsedS, m_activeArgs, hw)
             : CalibrationCommandOutput{};
 
         CalibrationLogSample sample = hw.sensors;
         sample.timestampS = elapsedS;
-        sample.steerCmds = cmd.steerCmds;
-        sample.driveCmds = cmd.driveCmds;
-        sample.mechCmd = cmd.mechCmd;
+        if (regAction->commandFn)
+        {
+            sample.steerCmds = cmd.steerCmds;
+            sample.driveCmds = cmd.driveCmds;
+            sample.mechCmd = cmd.mechCmd;
+            sample.mechCmdB = cmd.mechCmdB;
+        }
 
         if (!m_recordedSamples.empty() && sample.timestampS <= m_recordedSamples.back().timestampS)
         {

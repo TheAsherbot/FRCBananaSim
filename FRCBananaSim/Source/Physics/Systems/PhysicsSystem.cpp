@@ -199,6 +199,7 @@ namespace FRCBananaSim::Physics::Systems
                 }
                 if (!bodyID.IsInvalid())
                 {
+                    joltContext.UnregisterBodyMaterial(bodyID);
                     if (lockInterface.TryGetBody(bodyID) != nullptr)
                     {
                         if (bodyInterface.IsAdded(bodyID))
@@ -252,6 +253,7 @@ namespace FRCBananaSim::Physics::Systems
         JPH::BodyID id = rigidBody->bodyID;
         if (joltContext.IsInitialized())
         {
+            joltContext.UnregisterBodyMaterial(id);
             if (joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(id) != nullptr)
             {
                 JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
@@ -502,6 +504,20 @@ namespace FRCBananaSim::Physics::Systems
             if (piece)
             {
                 piece->bodyID = rigidBody->bodyID;
+            }
+            std::string effMat = rigidBody->materialName;
+            if (effMat.empty() && collider && collider->isGround)
+            {
+                effMat = "bilinear_carpet";
+            }
+            else if (effMat.empty() && piece != nullptr)
+            {
+                effMat = "game_piece_foam";
+            }
+            if (!effMat.empty())
+            {
+                rigidBody->materialName = effMat;
+                joltContext.RegisterBodyMaterial(rigidBody->bodyID, effMat);
             }
             bodyInterface.AddBody(rigidBody->bodyID, JPH::EActivation::Activate);
             rigidBody->isCreated = true;

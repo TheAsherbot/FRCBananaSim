@@ -22,7 +22,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             const Calibration::ReplayRmsMetrics* fullMetrics,
             const Calibration::ReplayRmsMetrics* holdoutMetrics,
             double& currentTimeS,
-            int& selectedModule);
+            int& selectedModule,
+            const Calibration::CalibrationLogBundle* baselineSimBundle = nullptr);
 
         void RenderLiveTelemetryPlots(
             const std::vector<Calibration::CalibrationLogSample>& liveSamples);

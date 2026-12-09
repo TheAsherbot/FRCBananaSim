@@ -198,9 +198,11 @@ Across all 3D viewports, CAD exports, and simulation dynamics:
 ## 📚 Documentation & Guides
 
 - [Configuration & Calibration Guide](Configuration%20%26%20Calibration%20Guide.md) — Comprehensive guide to mechanical parameters, electrical models, motor curves, and contact pair friction tables.
+- [CalibrationConfigurator Guide](Docs/CalibrationConfiguratorGuide.md) — Standalone physics calibration, live NT4 `/BananaCal` acquisition, 3D split-view replay, and `calibrated.json` tuning (also see [tool README](FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md)).
+- [Robot-Side Calibration Integration](Docs/RobotIntegration.md) — Drop-in C++ & Java `BananaCalibrationAgent` setup for RoboRIO & desktop WPILib sim (copy of [RobotIntegration/README.md](FRCBananaSim/Resources/RobotIntegration/README.md)).
 - [Shared-Memory Transport](Docs/SharedMemoryTransport.md) — Precision robot-code setup via the `halsim_bananasim` HALSim extension; WebSocket is the fallback.
-- [Sidecar Configurator & CAD Ingestion Guide](SIDECAR_CONFIGURATOR_README.md) — Manual for defining mechanisms, collision hulls, joint limits, and sensor wiring.
-- [Fusion 360 Add-in Guide](FusionAddin/README.md) — Script for exporting CAD assemblies into Schema v1 `manifest.json`.
+- [Sidecar Configurator & CAD Ingestion Guide](Docs/SidecarConfiguratorGuide.md) — Manual for defining mechanisms, collision hulls, joint limits, and sensor wiring (also at [SIDECAR_CONFIGURATOR_README.md](SIDECAR_CONFIGURATOR_README.md) and [Configurator/README.md](FRCBananaSim/Source/Tools/Configurator/README.md)).
+- [Fusion 360 Add-in Guide](Docs/FusionAddinGuide.md) — Script for exporting CAD assemblies into Schema v1 `manifest.json` (copy of [FusionAddin/README.md](FusionAddin/README.md)).
 
 ---
 

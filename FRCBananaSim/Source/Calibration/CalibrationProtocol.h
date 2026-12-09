@@ -15,7 +15,7 @@
 
 namespace FRCBananaSim::Calibration
 {
-    inline constexpr const char* CAL_PROTOCOL_VERSION = "1.0.0";
+    inline constexpr const char* CAL_PROTOCOL_VERSION = "2.0.0";
     inline constexpr const char* TOPIC_CAL_PROTOCOL_VERSION = "/BananaCal/ProtocolVersion";
     inline constexpr const char* TOPIC_CAL_COMMAND = "/BananaCal/Command";
     inline constexpr const char* TOPIC_CAL_RESPONSE = "/BananaCal/Response";
@@ -75,14 +75,21 @@ namespace FRCBananaSim::Calibration
     {
         std::string actionId;
         std::string displayName;
-        std::string subsystem;
+        std::string subsystem;          ///< Overlay subsystem key (e.g. "electrical", "swerve", "mechanisms.FrontIntake")
+        std::string targetCategory;     ///< Mechanism/system type (e.g. "electrical", "swerve_steer", "swerve_drive", "intake", "flywheel", "arm", "hood", "wrist", "turret", "four_bar", "elevator", "differential", "coupling")
+        std::string targetMechanism;    ///< Exact robot sidecar mechanism or coupling name (e.g. "FrontIntake", "Turret", "Hood")
         std::string stageLabel;
         LogTestType testType = LogTestType::Unknown;
         double minDurationS = 0.5;
         double maxDurationS = 20.0;
         double defaultHeartbeatTimeoutS = 0.5;
         bool requiresWheelsOffGround = false;
+        std::string description;        ///< Plain-language explanation of what this registered test does
+        std::string purpose;            ///< What parameters or physical behavior this test isolates
+        std::string requiredSetup;      ///< Physical setup prerequisites (blocks vs carpet, clearance, game piece)
+        std::string hazards;            ///< Safety hazards to watch out for during motion
         std::string expectedMotionSummary;
+        std::vector<std::string> measuredData; ///< Sensor & command channels recorded by this test
         CalibrationSafetyLimits defaultLimits;
         std::vector<CalibrationActionArgSpec> args;
     };
@@ -167,6 +174,8 @@ namespace FRCBananaSim::Calibration
         uint32_t bundleSeq = 0;
         std::string robotName;
         std::string subsystem;
+        std::string testId;
+        bool isSimulated = false;
         LogTestType testType = LogTestType::Unknown;
         uint64_t totalBytes = 0;
         uint32_t chunkSize = 16384;

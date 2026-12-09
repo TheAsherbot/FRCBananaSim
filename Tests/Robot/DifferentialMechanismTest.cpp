@@ -372,6 +372,95 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, noNaNs);
         }
 
+        // -------------------------------------------------------------
+        // Test 4: Cross-Axis Coupled Friction & Viscous Drag
+        // -------------------------------------------------------------
+        {
+            auto runCrossCoupled = [&](double crossFriction, double crossViscous) -> double {
+                JoltContext context;
+                TEST_EXPECT_TRUE(ctx, context.Initialize());
+                Scene scene;
+                constexpr double dt = Physics::PhysicsConfig::fixedDeltaTime;
+                scene.SetFixedDeltaTime(dt);
+                PhysicsSystem physicsSystem(scene, context);
+                JointSystem jointSystem(scene, context);
+                DifferentialMechanismSystem diffSystem(scene, &context);
+
+                auto makeSensorBox = [&](const glm::vec3& pos, bool isStatic, float mass) {
+                    Entity e = scene.CreateEntity();
+                    TransformComponent tf;
+                    tf.position = pos;
+                    scene.AddComponent(e, tf);
+                    RigidBodyComponent rb;
+                    rb.motionType = isStatic ? BodyMotionType::Static : BodyMotionType::Dynamic;
+                    rb.mass = mass;
+                    rb.gravityFactor = 0.0f;
+                    rb.isSensor = true;
+                    scene.AddComponent(e, rb);
+                    ColliderComponent col;
+                    col.shape = ColliderShape::Box;
+                    col.boxHalfExtents = { 0.04f, 0.04f, 0.04f };
+                    scene.AddComponent(e, col);
+                    return e;
+                };
+
+                Entity baseEntity = makeSensorBox({ 0.0f, 1.0f, 0.0f }, true, 1.0f);
+                Entity pitchEntity = makeSensorBox({ 0.0f, 1.0f, 0.05f }, false, 1.0f);
+                Entity rollEntity = makeSensorBox({ 0.0f, 1.0f, 0.15f }, false, 0.5f);
+
+                Entity pitchJoint = scene.CreateEntity();
+                JointComponent jcPitch;
+                jcPitch.type = JointType::Hinge;
+                jcPitch.parentEntity = baseEntity;
+                jcPitch.childEntity = pitchEntity;
+                jcPitch.SetWorldSpace({ 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f });
+                scene.AddComponent(pitchJoint, jcPitch);
+
+                Entity rollJoint = scene.CreateEntity();
+                JointComponent jcRoll;
+                jcRoll.type = JointType::Hinge;
+                jcRoll.parentEntity = pitchEntity;
+                jcRoll.childEntity = rollEntity;
+                jcRoll.SetWorldSpace({ 0.0f, 1.0f, 0.10f }, { 0.0f, 0.0f, 1.0f });
+                scene.AddComponent(rollJoint, jcRoll);
+
+                Entity diffEntity = scene.CreateEntity();
+                DifferentialComponent diff;
+                diff.jointEntityA = pitchJoint;
+                diff.jointEntityB = rollJoint;
+                diff.linkEntityA = pitchEntity;
+                diff.linkEntityB = rollEntity;
+                diff.motorModelA = Actuation::DCMotorModel::KrakenX44();
+                diff.motorModelB = Actuation::DCMotorModel::KrakenX44();
+                diff.efficiency = 1.0;
+                diff.crossAxisFrictionCoupling = crossFriction;
+                diff.crossAxisViscousDragNmsPerRad = crossViscous;
+                DifferentialMechanismSystem::ConfigureSymmetricBevel(diff, 40.0, 25.0, false);
+                scene.AddComponent(diffEntity, diff);
+
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
+                physicsSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
+                jointSystem.FixedUpdate(dt);
+
+                auto* liveDiff = scene.GetComponent<DifferentialComponent>(diffEntity);
+                // Asymmetric motor voltages drive both pitch and roll while cross-coupling opposes motion
+                liveDiff->commandedVoltageA = 7.0;
+                liveDiff->commandedVoltageB = -2.0;
+                for (int i = 0; i < 80; ++i)
+                {
+                    diffSystem.FixedUpdate(dt);
+                    jointSystem.FixedUpdate(dt);
+                    physicsSystem.FixedUpdate(dt);
+                }
+                return std::abs(liveDiff->jointPositionsRad.x);
+            };
+
+            const double uncoupledPitch = runCrossCoupled(0.0, 0.0);
+            const double coupledPitch = runCrossCoupled(0.45, 0.80);
+            TEST_EXPECT_TRUE(ctx, coupledPitch < uncoupledPitch - 0.02);
+        }
+
         std::cout << "[PASS] DifferentialMechanismTest\n";
     }
 }

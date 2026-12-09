@@ -64,6 +64,11 @@ namespace FRCBananaSim::Robot::Schema
         bool LoadFromJson(const nlohmann::json& json);
 
         /**
+         * @brief Atomically serializes all materials and materialPairs to a materials.json file.
+         */
+        bool SaveToFile(const std::string& filepath) const;
+
+        /**
          * @brief Registers or overwrites a named material profile.
          * @param props Material properties to register.
          */

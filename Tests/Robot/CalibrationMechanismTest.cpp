@@ -6,15 +6,19 @@
 
 #include "Robot/CalibrationMechanismTest.h"
 
+#include "Calibration/CalibrationMenuBuilder.h"
+#include "Calibration/CalibrationRunArchive.h"
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/ReplayRunner.h"
 #include "Calibration/StagedCalibrator.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Robot/RobotAssembler.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <random>
@@ -356,6 +360,223 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_TRUE(ctx, elev->stages.size() == 2);
                 }
                 Robot::RobotAssembler::TeardownRobot(robot);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 5. Differential & Coaxial/Coupled 1 kHz Replay + Joint Multi-Run Fit
+        // ---------------------------------------------------------------------
+        {
+            Robot::Mechanisms::Model::DifferentialPlantParams gtDiff;
+            gtDiff.coulombFrictionANm = 0.65;
+            gtDiff.coulombFrictionBNm = 0.45;
+            gtDiff.crossAxisFrictionCoupling = 0.25;
+            gtDiff.crossAxisViscousDragNmsPerRad = 0.08;
+            gtDiff.inertiaAKgM2 = 0.10;
+            gtDiff.inertiaBKgM2 = 0.05;
+
+            Calibration::CalibrationLogBundle diffBundle;
+            diffBundle.robotName = "DiffBot";
+            diffBundle.subsystem = "mechanisms.DiffWrist";
+            diffBundle.testId = "diff_sweep_1";
+            diffBundle.testType = Calibration::LogTestType::Differential;
+            diffBundle.holdoutFraction = 0.25;
+
+            Robot::Mechanisms::Model::DifferentialPlantState dSt;
+            for (int k = 0; k <= 150; ++k) // 1.5 s at 100 Hz
+            {
+                const double t = k * 0.01;
+                Control::MotorCommand cA, cB;
+                cA.mode = Control::MotorControlMode::Voltage;
+                cB.mode = Control::MotorControlMode::Voltage;
+                cA.demand = (t < 0.8) ? 7.5 * std::sin(3.5 * t) : 4.0 * std::cos(2.5 * t);
+                cB.demand = (t > 0.35) ? 5.5 * std::cos(4.2 * t) : 0.0;
+
+                Calibration::CalibrationLogSample s;
+                s.timestampS = t;
+                s.batteryVoltageV = 12.6;
+                s.mechCmd = cA;
+                s.mechCmdB = cB;
+                s.mechPosSI = dSt.posARad;
+                s.mechVelSI = dSt.velARadps;
+                s.mechCurrentA = dSt.currentAA;
+                s.mechPosBSI = dSt.posBRad;
+                s.mechVelBSI = dSt.velBRadps;
+                s.mechCurrentBA = dSt.currentBA;
+                diffBundle.samples.push_back(s);
+
+                if (k < 150)
+                {
+                    Robot::Mechanisms::Model::DifferentialPlantModel::Step(gtDiff, dSt, cA, cB, 12.6, 0.01);
+                }
+            }
+
+            Robot::Mechanisms::Model::DifferentialPlantParams initDiff = gtDiff;
+            initDiff.coulombFrictionANm = 0.25;
+            initDiff.crossAxisFrictionCoupling = 0.05;
+            initDiff.crossAxisViscousDragNmsPerRad = 0.01;
+
+            const auto hashes = Calibration::CalibrationSourceHashes{};
+            const auto fitDiff = Calibration::StagedCalibrator::FitDifferential(
+                "DiffWrist",
+                initDiff,
+                Actuation::BatteryModel{},
+                {diffBundle},
+                {"coulombFrictionANm", "crossAxisFrictionCoupling", "crossAxisViscousDragNmsPerRad"},
+                hashes);
+            TEST_EXPECT_TRUE(ctx, fitDiff.afterHoldoutRms.mechPosRmsSI < 0.05);
+            TEST_EXPECT_TRUE(ctx, fitDiff.afterHoldoutRms.mechBPosRmsSI < 0.05);
+            TEST_EXPECT_TRUE(ctx, fitDiff.runCount == 1);
+            ExpectMechRecoveredWithinGate(ctx, fitDiff, {
+                {"mechanisms.DiffWrist.coulombFrictionANm", gtDiff.coulombFrictionANm},
+                {"mechanisms.DiffWrist.crossAxisFrictionCoupling", gtDiff.crossAxisFrictionCoupling},
+                {"mechanisms.DiffWrist.crossAxisViscousDragNmsPerRad", gtDiff.crossAxisViscousDragNmsPerRad}
+            });
+        }
+
+        // ---------------------------------------------------------------------
+        // 6. Coupled/Coaxial Plant Fit + Multi-Run Joint Spread
+        // ---------------------------------------------------------------------
+        {
+            Robot::Mechanisms::Model::CoupledPlantParams gtCoax;
+            gtCoax.coaxialBearingDragNm = 0.22;
+            gtCoax.coaxialViscousCouplingNmsPerRad = 0.045;
+            gtCoax.kinematicRatio = 0.0;
+
+            auto makeCoaxRun = [&](const std::string& id, double freq) {
+                Calibration::CalibrationLogBundle b;
+                b.robotName = "CoaxBot";
+                b.subsystem = "couplings.CoaxTurret";
+                b.testId = id;
+                b.testType = Calibration::LogTestType::Coupled;
+                b.holdoutFraction = 0.25;
+                Robot::Mechanisms::Model::CoupledPlantState st;
+                for (int k = 0; k <= 120; ++k)
+                {
+                    const double t = k * 0.01;
+                    Control::MotorCommand cA, cB;
+                    cA.mode = Control::MotorControlMode::Voltage;
+                    cB.mode = Control::MotorControlMode::Voltage;
+                    cA.demand = 8.0 * std::sin(freq * t);
+                    cB.demand = -4.0 * std::cos(1.3 * freq * t);
+
+                    Calibration::CalibrationLogSample s;
+                    s.timestampS = t;
+                    s.batteryVoltageV = 12.6;
+                    s.mechCmd = cA;
+                    s.mechCmdB = cB;
+                    s.mechPosSI = st.posASI;
+                    s.mechVelSI = st.velASI;
+                    s.mechPosBSI = st.posBSI;
+                    s.mechVelBSI = st.velBSI;
+                    b.samples.push_back(s);
+                    if (k < 120) Robot::Mechanisms::Model::CoupledPlantModel::Step(gtCoax, st, cA, cB, 12.6, 0.01);
+                }
+                return b;
+            };
+
+            Robot::Mechanisms::Model::CoupledPlantParams initCoax = gtCoax;
+            initCoax.coaxialBearingDragNm = 0.02;
+            initCoax.coaxialViscousCouplingNmsPerRad = 0.005;
+
+            const auto fitCoax = Calibration::StagedCalibrator::FitCoupled(
+                "CoaxTurret",
+                initCoax,
+                Actuation::BatteryModel{},
+                {makeCoaxRun("run1", 3.0), makeCoaxRun("run2", 4.5)},
+                {"coaxialBearingDragNm", "coaxialViscousCouplingNmsPerRad"},
+                Calibration::CalibrationSourceHashes{});
+            TEST_EXPECT_TRUE(ctx, fitCoax.runCount == 2);
+            TEST_EXPECT_TRUE(ctx, fitCoax.runBreakdowns.size() == 2);
+            ExpectMechRecoveredWithinGate(ctx, fitCoax, {
+                {"couplings.CoaxTurret.coaxialBearingDragNm", gtCoax.coaxialBearingDragNm},
+                {"couplings.CoaxTurret.coaxialViscousCouplingNmsPerRad", gtCoax.coaxialViscousCouplingNmsPerRad}
+            });
+        }
+
+        // ---------------------------------------------------------------------
+        // 7. CalibrationRunArchive: Non-destructive Backup/Restore & Reliability Tiers
+        // ---------------------------------------------------------------------
+        {
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::EvaluateReliability(2).tier ==
+                                  Calibration::RunReliabilityTier::ImportantWarning);
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::EvaluateReliability(4).tier ==
+                                  Calibration::RunReliabilityTier::Warning);
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::EvaluateReliability(7).tier ==
+                                  Calibration::RunReliabilityTier::Notice);
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::EvaluateReliability(10).tier ==
+                                  Calibration::RunReliabilityTier::HighConfidence);
+
+            const std::filesystem::path tempRob = std::filesystem::temp_directory_path() / "bananasim_archive_test_bot";
+            std::error_code ec;
+            std::filesystem::remove_all(tempRob, ec);
+
+            Calibration::CalibrationLogBundle sampleB;
+            sampleB.robotName = "ArchiveBot";
+            sampleB.testId = "shooter_step";
+            sampleB.testType = Calibration::LogTestType::Flywheel;
+            Calibration::CalibrationLogSample s0, s1;
+            s0.timestampS = 0.0; s1.timestampS = 0.02;
+            sampleB.samples = {s0, s1};
+
+            std::filesystem::path savedPath;
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::SaveRun(tempRob, "mechanisms.Shooter", sampleB, &savedPath));
+            TEST_EXPECT_TRUE(ctx, std::filesystem::exists(savedPath));
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Shooter").size() == 1);
+
+            std::filesystem::path backupDir;
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ArchiveAllTargetRunsToBackup(
+                                  tempRob, "mechanisms.Shooter", &backupDir));
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Shooter").empty());
+            const auto backups = Calibration::CalibrationRunArchive::ListBackups(tempRob);
+            TEST_EXPECT_TRUE(ctx, backups.size() == 1 && backups[0].runFileCount == 1);
+
+            size_t restoredCount = 0;
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::RestoreBackupBatch(
+                                  tempRob, backups[0].timestampId, "", &restoredCount));
+            TEST_EXPECT_TRUE(ctx, restoredCount == 1);
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Shooter").size() == 1);
+            std::filesystem::remove_all(tempRob, ec);
+        }
+
+        // ---------------------------------------------------------------------
+        // 8. Dynamic CalibrationMenuBuilder across Reference2026, Robot Comp 2, TestAssembly2026
+        // ---------------------------------------------------------------------
+        {
+            const std::string robots[] = {
+                "FRCBananaSim/Resources/Robots/Reference2026",
+                "FRCBananaSim/Resources/Robots/Robot Comp 2",
+                "FRCBananaSim/Resources/Robots/TestAssembly2026"
+            };
+            for (const auto& dirStr : robots)
+            {
+                const std::filesystem::path dir(dirStr);
+                if (!std::filesystem::exists(dir / "sidecar.json")) continue;
+                Robot::Schema::RobotSchemaLoader loader;
+                Robot::Schema::RobotManifest man;
+                Robot::Schema::RobotSidecar side;
+                if (std::filesystem::exists(dir / "manifest.json"))
+                {
+                    TEST_EXPECT_TRUE(ctx, loader.LoadManifestFromFile((dir / "manifest.json").string()));
+                    man = loader.GetManifest();
+                }
+                TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromFile((dir / "sidecar.json").string()));
+                side = loader.GetSidecar();
+                Robot::Schema::MaterialLibrary mats;
+                const auto pages = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats);
+
+                bool hasSteer = false, hasDrive = false, hasMaterials = false;
+                for (const auto& p : pages)
+                {
+                    if (p.kind == Calibration::CalibrationPageKind::SwerveSteering) hasSteer = true;
+                    if (p.kind == Calibration::CalibrationPageKind::SwerveDrivingTires) hasDrive = true;
+                    if (p.kind == Calibration::CalibrationPageKind::Materials) hasMaterials = true;
+                }
+                TEST_EXPECT_TRUE(ctx, hasMaterials);
+                if (!side.swerve.modules.empty())
+                {
+                    TEST_EXPECT_TRUE(ctx, hasSteer && hasDrive);
+                }
             }
         }
 

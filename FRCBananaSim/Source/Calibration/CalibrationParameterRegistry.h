@@ -19,7 +19,8 @@ namespace FRCBananaSim::Calibration
     struct CalibratedParamSpec
     {
         std::string canonicalKey;   ///< Key or pattern (e.g. "swerve.steer.scrubEffectiveRadiusM", "mechanisms.<name>.momentOfInertiaKgM2")
-        std::string subsystem;      ///< Owning subsystem ("electrical", "swerve", "materials", "mechanisms.flywheel", "mechanisms.arm", "mechanisms.elevator")
+        std::string displayName;    ///< Human-friendly label for GUI display
+        std::string subsystem;      ///< Owning subsystem ("electrical", "swerve", "materials", "mechanisms.flywheel", "mechanisms.intake", "mechanisms.arm", "mechanisms.elevator", "mechanisms.differential", "couplings", "rollers")
         std::string unit;           ///< Canonical SI display/storage unit (e.g. "Ohm", "V", "m", "Nm", "Nms/rad", "kg*m^2")
         double defaultValue = 0.0;  ///< Baseline default in canonical SI units
         double priorMean = 0.0;     ///< MAP prior center in SI units
@@ -27,7 +28,8 @@ namespace FRCBananaSim::Calibration
         double minBound = 0.0;      ///< Lower hard physical bound in SI units
         double maxBound = 1.0;      ///< Upper hard physical bound in SI units
         bool fittable = true;       ///< True if eligible for staged automated identification
-        std::string description;
+        std::string description;    ///< Plain-language explanation of what this parameter does
+        std::string quickMeasureHint; ///< Concise instruction for measuring/estimating on the real robot
     };
 
     /**

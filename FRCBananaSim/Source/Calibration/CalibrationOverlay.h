@@ -44,8 +44,20 @@ namespace FRCBananaSim::Calibration
     };
 
     /**
+     * @struct MaterialScalarOverride
+     * @brief Calibrated bulk/surface properties override for an individual material.
+     */
+    struct MaterialScalarOverride
+    {
+        std::string name;
+        double densityKgM3 = 2700.0;
+        double friction = 0.7;
+        double restitution = 0.0;
+    };
+
+    /**
      * @struct MaterialPairOverride
-     * @brief Calibrated interfacial friction/rolling resistance override for a material pair.
+     * @brief Calibrated interfacial friction/restitution/rolling resistance override for a material pair.
      */
     struct MaterialPairOverride
     {
@@ -54,6 +66,7 @@ namespace FRCBananaSim::Calibration
         double staticFriction = 0.7;
         double dynamicFriction = 0.6;
         double rollingResistance = 0.0;
+        double restitution = 0.0;
     };
 
     /**
@@ -68,6 +81,7 @@ namespace FRCBananaSim::Calibration
         std::string fitMode;
         std::unordered_map<std::string, double> residualRms;
         std::unordered_map<std::string, CalibratedParamEntry> parameters;
+        std::vector<MaterialScalarOverride> materialOverrides;
         std::vector<MaterialPairOverride> materialPairs;
     };
 
@@ -93,7 +107,7 @@ namespace FRCBananaSim::Calibration
     class CalibrationOverlay
     {
     public:
-        std::string schemaVersion = "1.0.0";
+        std::string schemaVersion = "2.0.0";
         std::string robotName;
         CalibrationSourceHashes recordedSourceHashes;
         std::unordered_map<std::string, SubsystemCalibration> subsystems;

@@ -30,6 +30,7 @@ namespace FRCBananaSim::Calibration
         std::array<Control::MotorCommand, Control::SWERVE_MODULE_COUNT> steerCmds{};
         std::array<Control::MotorCommand, Control::SWERVE_MODULE_COUNT> driveCmds{};
         Control::MotorCommand mechCmd{};
+        Control::MotorCommand mechCmdB{};
     };
 
     struct ParsedActionArgs
@@ -50,6 +51,17 @@ namespace FRCBananaSim::Calibration
         const ParsedActionArgs& args,
         const CalibrationHardwareState& hw)>;
 
+    using ActionStartCallback = std::function<void(
+        const ParsedActionArgs& args,
+        const CalibrationHardwareState& hw)>;
+
+    using ActionPeriodicCallback = std::function<void(
+        double elapsedS,
+        const ParsedActionArgs& args,
+        const CalibrationHardwareState& hw)>;
+
+    using ActionStopCallback = std::function<void()>;
+
     using ActionPreviewGenerator = std::function<ExpectedMotionPreview(const ParsedActionArgs& args)>;
 
     struct RegisteredCalibrationAction
@@ -57,6 +69,9 @@ namespace FRCBananaSim::Calibration
         CalibrationActionSpec spec;
         ActionPreviewGenerator previewFn;
         ActionCommandGenerator commandFn;
+        ActionStartCallback onStartFn;
+        ActionPeriodicCallback onPeriodicFn;
+        ActionStopCallback onStopFn;
     };
 
     class RobotCalibrationSupervisor
@@ -65,8 +80,9 @@ namespace FRCBananaSim::Calibration
         explicit RobotCalibrationSupervisor(std::string robotName = "FRCRobot");
 
         void RegisterAction(RegisteredCalibrationAction action);
-        void RegisterStandardActions();
         void ClearActions();
+        void SetSimulatedHost(bool isSimulated) { m_isSimulatedHost = isSimulated; }
+        bool IsSimulatedHost() const { return m_isSimulatedHost; }
 
         std::vector<CalibrationActionSpec> ListActions() const;
         const CalibrationActionSpec* FindActionSpec(const std::string& actionId) const;
@@ -132,6 +148,7 @@ namespace FRCBananaSim::Calibration
         bool CheckSafetyLimits(const CalibrationActionSpec& spec, const CalibrationHardwareState& hw, std::string& outViolation) const;
 
         std::string m_robotName;
+        bool m_isSimulatedHost = false;
         std::vector<RegisteredCalibrationAction> m_actions;
         std::function<void()> m_safeStopCallback;
 

@@ -51,7 +51,8 @@ namespace FRCBananaSim::Core::Units
             RotationalStiffness,
             LinearStiffness,
             LinearAcceleration,
-            AngularAcceleration
+            AngularAcceleration,
+            Density
         };
 
         const char* DimensionToString(Dimension d)
@@ -78,6 +79,7 @@ namespace FRCBananaSim::Core::Units
             case Dimension::LinearStiffness: return "Linear Stiffness";
             case Dimension::LinearAcceleration: return "Linear Acceleration";
             case Dimension::AngularAcceleration: return "Angular Acceleration";
+            case Dimension::Density: return "Density";
             }
             return "Unknown";
         }
@@ -237,6 +239,16 @@ namespace FRCBananaSim::Core::Units
             { outDim = Dimension::AngularAcceleration; outFactorToSI = 1.0; return true; }
             if (u == "deg/s^2" || u == "deg/s2" || u == "degps2")
             { outDim = Dimension::AngularAcceleration; outFactorToSI = pi / 180.0; return true; }
+
+            // Density (SI: kg/m^3)
+            if (u == "kg/m^3" || u == "kg/m3")
+            { outDim = Dimension::Density; outFactorToSI = 1.0; return true; }
+            if (u == "g/cm^3" || u == "g/cm3")
+            { outDim = Dimension::Density; outFactorToSI = 1000.0; return true; }
+            if (u == "lb/in^3" || u == "lb/in3")
+            { outDim = Dimension::Density; outFactorToSI = 27679.90471; return true; }
+            if (u == "lb/ft^3" || u == "lb/ft3")
+            { outDim = Dimension::Density; outFactorToSI = 16.01846337; return true; }
 
             return false;
         }

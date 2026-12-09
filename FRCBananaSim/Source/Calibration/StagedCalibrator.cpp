@@ -495,7 +495,50 @@ namespace FRCBananaSim::Calibration
         const CalibrationSourceHashes& currentHashes,
         const SolverOptions& opts)
     {
-        const size_t trainEnd = bundle.GetTrainEndIndex();
+        return FitBattery(baseElectrical, std::vector<CalibrationLogBundle>{bundle}, currentHashes, opts);
+    }
+
+    namespace
+    {
+        void FinalizeRunSpread(FitReport& report)
+        {
+            report.runCount = report.runBreakdowns.size();
+            if (report.runBreakdowns.empty())
+            {
+                report.perRunPrimaryRmsMin = 0.0;
+                report.perRunPrimaryRmsMax = 0.0;
+                report.perRunPrimaryRmsStdDev = 0.0;
+                return;
+            }
+            double sum = 0.0;
+            double lo = std::numeric_limits<double>::infinity();
+            double hi = 0.0;
+            for (const auto& rb : report.runBreakdowns)
+            {
+                sum += rb.afterPrimaryRms;
+                lo = std::min(lo, rb.afterPrimaryRms);
+                hi = std::max(hi, rb.afterPrimaryRms);
+            }
+            const double mean = sum / static_cast<double>(report.runBreakdowns.size());
+            double var = 0.0;
+            for (const auto& rb : report.runBreakdowns)
+            {
+                const double d = rb.afterPrimaryRms - mean;
+                var += d * d;
+            }
+            report.perRunPrimaryRmsMin = lo;
+            report.perRunPrimaryRmsMax = hi;
+            report.perRunPrimaryRmsStdDev = std::sqrt(var / static_cast<double>(report.runBreakdowns.size()));
+        }
+    } // namespace
+
+    FitReport StagedCalibrator::FitBattery(
+        const Robot::Schema::ElectricalConfig& baseElectrical,
+        const std::vector<CalibrationLogBundle>& bundles,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        if (bundles.empty()) return FitReport{};
 
         std::vector<CalibratedParamSpec> specs;
         for (const char* key : { "electrical.openCircuitVoltageV", "electrical.internalResistanceOhm" })
@@ -510,18 +553,24 @@ namespace FRCBananaSim::Calibration
             }
         }
 
-        // Closed-form linear least squares warm start V = V_oc - I * R_int on training data
+        // Closed-form linear least squares warm start V = V_oc - I * R_int on training data across all runs
         double sumI = 0.0, sumV = 0.0, sumII = 0.0, sumIV = 0.0;
-        for (size_t k = 0; k < trainEnd; ++k)
+        size_t totalTrain = 0;
+        for (const auto& bundle : bundles)
         {
-            const double ik = bundle.samples[k].totalCurrentA + baseElectrical.quiescentCurrentA;
-            const double vk = bundle.samples[k].batteryVoltageV;
-            sumI += ik;
-            sumV += vk;
-            sumII += ik * ik;
-            sumIV += ik * vk;
+            const size_t trainEnd = bundle.GetTrainEndIndex();
+            for (size_t k = 0; k < trainEnd; ++k)
+            {
+                const double ik = bundle.samples[k].totalCurrentA + baseElectrical.quiescentCurrentA;
+                const double vk = bundle.samples[k].batteryVoltageV;
+                sumI += ik;
+                sumV += vk;
+                sumII += ik * ik;
+                sumIV += ik * vk;
+                ++totalTrain;
+            }
         }
-        const double cnt = static_cast<double>(trainEnd);
+        const double cnt = static_cast<double>(std::max<size_t>(1, totalTrain));
         const double denom = cnt * sumII - sumI * sumI;
         double vOcInit = baseElectrical.openCircuitVoltageV;
         double rIntInit = baseElectrical.internalResistanceOhm;
@@ -538,42 +587,80 @@ namespace FRCBananaSim::Calibration
                 p[0], p[1], baseElectrical.quiescentCurrentA,
                 60.0, 40.0,
                 baseElectrical.brownoutWarningV, baseElectrical.brownoutShutoffV, baseElectrical.brownoutRecoveryV);
-            const auto rep = ReplayRunner::ReplayBattery(bat, bundle, 0, trainEnd);
             std::vector<double> res;
-            res.reserve(rep.predicted.size());
             constexpr double kSigmaBattV = 0.05;
-            for (size_t i = 0; i < rep.predicted.size(); ++i)
+            for (const auto& bundle : bundles)
             {
-                res.push_back((rep.predicted[i].batteryVoltageV - bundle.samples[i].batteryVoltageV) / kSigmaBattV);
+                const size_t trainEnd = bundle.GetTrainEndIndex();
+                const auto rep = ReplayRunner::ReplayBattery(bat, bundle, 0, trainEnd);
+                const size_t dsStart = res.size();
+                for (size_t i = 0; i < rep.predicted.size(); ++i)
+                {
+                    res.push_back((rep.predicted[i].batteryVoltageV - bundle.samples[i].batteryVoltageV) / kSigmaBattV);
+                }
+                const size_t dsRes = res.size() - dsStart;
+                if (dsRes > 0)
+                {
+                    const double scale = std::sqrt(100.0 / static_cast<double>(dsRes));
+                    for (size_t i = dsStart; i < res.size(); ++i) res[i] *= scale;
+                }
             }
             return res;
+        };
+
+        auto evalSummary = [&](const Actuation::BatteryModel& bat, bool trainSplit) -> ReplayRmsMetrics
+        {
+            ReplayRmsMetrics out;
+            double sumSq = 0.0;
+            size_t totalN = 0;
+            for (const auto& bundle : bundles)
+            {
+                const size_t splitIdx = bundle.GetTrainEndIndex();
+                const size_t lo = trainSplit ? 0 : splitIdx;
+                const size_t hi = trainSplit ? splitIdx : bundle.samples.size();
+                const auto full = ReplayRunner::ReplayBattery(bat, bundle, 0, ReplayRunner::kNoLimit);
+                if (hi > lo && hi <= full.predicted.size())
+                {
+                    std::vector<ReplayPredictedPoint> slice(full.predicted.begin() + lo, full.predicted.begin() + hi);
+                    const auto m = ReplayRunner::ComputeRms(bundle, slice, lo, hi);
+                    sumSq += static_cast<double>(m.sampleCount) * m.batteryVoltageRmsV * m.batteryVoltageRmsV;
+                    totalN += m.sampleCount;
+                }
+            }
+            out.sampleCount = totalN;
+            out.batteryVoltageRmsV = (totalN > 0) ? std::sqrt(sumSq / static_cast<double>(totalN)) : 0.0;
+            return out;
         };
 
         Actuation::BatteryModel baseBat(
             baseElectrical.openCircuitVoltageV, baseElectrical.internalResistanceOhm, baseElectrical.quiescentCurrentA,
             60.0, 40.0,
             baseElectrical.brownoutWarningV, baseElectrical.brownoutShutoffV, baseElectrical.brownoutRecoveryV);
-        const auto beforeFull = ReplayRunner::ReplayBattery(baseBat, bundle, 0, ReplayRunner::kNoLimit);
-        const auto beforeTrainMetrics = ReplayRunner::ComputeRms(bundle, beforeFull.predicted, 0, trainEnd);
-        std::vector<ReplayPredictedPoint> beforeHoldPreds(
-            beforeFull.predicted.begin() + std::min(trainEnd, beforeFull.predicted.size()),
-            beforeFull.predicted.end());
-        const auto beforeHoldMetrics = ReplayRunner::ComputeRms(bundle, beforeHoldPreds, trainEnd, ReplayRunner::kNoLimit);
 
         FitReport report = BoundedLMOptimizer::Solve(specs, { vOcInit, rIntInit }, evalResiduals, opts);
-        report.beforeTrainRms = beforeTrainMetrics;
-        report.beforeHoldoutRms = beforeHoldMetrics;
+        report.beforeTrainRms = evalSummary(baseBat, true);
+        report.beforeHoldoutRms = evalSummary(baseBat, false);
 
         Actuation::BatteryModel fittedBat(
             report.parameters[0].valueSI, report.parameters[1].valueSI, baseElectrical.quiescentCurrentA,
             60.0, 40.0,
             baseElectrical.brownoutWarningV, baseElectrical.brownoutShutoffV, baseElectrical.brownoutRecoveryV);
-        const auto afterFull = ReplayRunner::ReplayBattery(fittedBat, bundle, 0, ReplayRunner::kNoLimit);
-        report.afterTrainRms = ReplayRunner::ComputeRms(bundle, afterFull.predicted, 0, trainEnd);
-        std::vector<ReplayPredictedPoint> afterHoldPreds(
-            afterFull.predicted.begin() + std::min(trainEnd, afterFull.predicted.size()),
-            afterFull.predicted.end());
-        report.afterHoldoutRms = ReplayRunner::ComputeRms(bundle, afterHoldPreds, trainEnd, ReplayRunner::kNoLimit);
+        report.afterTrainRms = evalSummary(fittedBat, true);
+        report.afterHoldoutRms = evalSummary(fittedBat, false);
+
+        for (size_t i = 0; i < bundles.size(); ++i)
+        {
+            const auto bFull = ReplayRunner::ReplayBattery(baseBat, bundles[i], 0, ReplayRunner::kNoLimit);
+            const auto aFull = ReplayRunner::ReplayBattery(fittedBat, bundles[i], 0, ReplayRunner::kNoLimit);
+            RunFitBreakdown rb;
+            rb.runId = bundles[i].testId.empty() ? ("run_" + std::to_string(i + 1)) : bundles[i].testId;
+            rb.beforeRms = bFull.metrics;
+            rb.afterRms = aFull.metrics;
+            rb.beforePrimaryRms = bFull.metrics.batteryVoltageRmsV;
+            rb.afterPrimaryRms = aFull.metrics.batteryVoltageRmsV;
+            report.runBreakdowns.push_back(std::move(rb));
+        }
+        FinalizeRunSpread(report);
 
         PopulateSubsystemCal(report, "electrical", currentHashes);
         return report;
@@ -719,6 +806,20 @@ namespace FRCBananaSim::Calibration
             evaluateDatasets(fittedCfg, true, report.afterTrainRms);
             evaluateDatasets(fittedCfg, false, report.afterHoldoutRms);
 
+            for (size_t i = 0; i < datasets.size(); ++i)
+            {
+                const auto bFull = ReplayRunner::ReplaySwerve(baseCfg, battery, datasets[i].bundle, datasets[i].onGround, nullptr, 0, ReplayRunner::kNoLimit);
+                const auto aFull = ReplayRunner::ReplaySwerve(fittedCfg, battery, datasets[i].bundle, datasets[i].onGround, nullptr, 0, ReplayRunner::kNoLimit);
+                RunFitBreakdown rb;
+                rb.runId = datasets[i].bundle.testId.empty() ? ("run_" + std::to_string(i + 1)) : datasets[i].bundle.testId;
+                rb.beforeRms = bFull.metrics;
+                rb.afterRms = aFull.metrics;
+                rb.beforePrimaryRms = includeSteerChannels ? bFull.metrics.steerVelRmsDegps : bFull.metrics.driveVelRmsRadps;
+                rb.afterPrimaryRms = includeSteerChannels ? aFull.metrics.steerVelRmsDegps : aFull.metrics.driveVelRmsRadps;
+                report.runBreakdowns.push_back(std::move(rb));
+            }
+            FinalizeRunSpread(report);
+
             PopulateSubsystemCal(report, "swerve", currentHashes);
             return report;
         }
@@ -780,6 +881,7 @@ namespace FRCBananaSim::Calibration
 
         template <typename ParamsT, typename ReplayFn, typename SetParamFn, typename GetParamFn, typename ResidualSampleFn>
         FitReport FitMechanismGeneric(
+            const std::string& subsystemPrefix,
             const std::string& mechanismName,
             const std::string& mechanismRole,
             const ParamsT& baseParams,
@@ -792,12 +894,12 @@ namespace FRCBananaSim::Calibration
             GetParamFn&& getParamFn,
             ResidualSampleFn&& resSampleFn)
         {
-            const std::string subsystemName = "mechanisms." + mechanismName;
+            const std::string subsystemName = subsystemPrefix + mechanismName;
             std::vector<CalibratedParamSpec> specs;
             std::vector<double> initParams;
             for (const auto& rawKey : paramKeysToFit)
             {
-                const std::string fullKey = (rawKey.rfind("mechanisms.", 0) == 0)
+                const std::string fullKey = (rawKey.rfind(subsystemPrefix, 0) == 0)
                     ? rawKey
                     : (subsystemName + "." + rawKey);
                 if (const auto* found = CalibrationParameterRegistry::FindSpec(fullKey, mechanismRole))
@@ -889,6 +991,20 @@ namespace FRCBananaSim::Calibration
             evalBundles(fitted, true, report.afterTrainRms);
             evalBundles(fitted, false, report.afterHoldoutRms);
 
+            for (size_t i = 0; i < bundles.size(); ++i)
+            {
+                const auto bFull = replayFn(baseParams, bundles[i], 0, ReplayRunner::kNoLimit);
+                const auto aFull = replayFn(fitted, bundles[i], 0, ReplayRunner::kNoLimit);
+                RunFitBreakdown rb;
+                rb.runId = bundles[i].testId.empty() ? ("run_" + std::to_string(i + 1)) : bundles[i].testId;
+                rb.beforeRms = bFull.metrics;
+                rb.afterRms = aFull.metrics;
+                rb.beforePrimaryRms = (bFull.metrics.mechVelRmsSI > 1e-6) ? bFull.metrics.mechVelRmsSI : bFull.metrics.mechPosRmsSI;
+                rb.afterPrimaryRms = (aFull.metrics.mechVelRmsSI > 1e-6) ? aFull.metrics.mechVelRmsSI : aFull.metrics.mechPosRmsSI;
+                report.runBreakdowns.push_back(std::move(rb));
+            }
+            FinalizeRunSpread(report);
+
             PopulateSubsystemCal(report, subsystemName, currentHashes);
             return report;
         }
@@ -904,7 +1020,7 @@ namespace FRCBananaSim::Calibration
         const SolverOptions& opts)
     {
         return FitMechanismGeneric(
-            mechanismName, "flywheel", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            "mechanisms.", mechanismName, "flywheel", baseParams, bundles, paramKeysToFit, currentHashes, opts,
             [&](const Robot::Mechanisms::Model::FlywheelPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
             {
                 return ReplayRunner::ReplayFlywheel(p, battery, b, lo, hi);
@@ -938,7 +1054,7 @@ namespace FRCBananaSim::Calibration
         const SolverOptions& opts)
     {
         return FitMechanismGeneric(
-            mechanismName, "arm", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            "mechanisms.", mechanismName, "arm", baseParams, bundles, paramKeysToFit, currentHashes, opts,
             [&](const Robot::Mechanisms::Model::ArmPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
             {
                 return ReplayRunner::ReplayArm(p, battery, b, lo, hi);
@@ -981,7 +1097,7 @@ namespace FRCBananaSim::Calibration
         const SolverOptions& opts)
     {
         return FitMechanismGeneric(
-            mechanismName, "elevator", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            "mechanisms.", mechanismName, "elevator", baseParams, bundles, paramKeysToFit, currentHashes, opts,
             [&](const Robot::Mechanisms::Model::ElevatorPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
             {
                 return ReplayRunner::ReplayElevator(p, battery, b, lo, hi);
@@ -1007,6 +1123,96 @@ namespace FRCBananaSim::Calibration
             {
                 outRes.push_back((pred.mechPosSI - ref.mechPosSI) / 0.01);
                 outRes.push_back((pred.mechVelSI - ref.mechVelSI) / 0.08);
+            });
+    }
+
+    FitReport StagedCalibrator::FitDifferential(
+        const std::string& mechanismName,
+        const Robot::Mechanisms::Model::DifferentialPlantParams& baseParams,
+        const Actuation::BatteryModel& battery,
+        const std::vector<CalibrationLogBundle>& bundles,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        return FitMechanismGeneric(
+            "mechanisms.", mechanismName, "differential", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            [&](const Robot::Mechanisms::Model::DifferentialPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
+            {
+                return ReplayRunner::ReplayDifferential(p, battery, b, lo, hi);
+            },
+            [](Robot::Mechanisms::Model::DifferentialPlantParams& p, std::string_view field, double v)
+            {
+                if (field == "coulombFrictionANm") p.coulombFrictionANm = v;
+                else if (field == "coulombFrictionBNm") p.coulombFrictionBNm = v;
+                else if (field == "viscousDampingANmsPerRad") p.viscousDampingANms = v;
+                else if (field == "viscousDampingBNmsPerRad") p.viscousDampingBNms = v;
+                else if (field == "crossAxisFrictionCoupling") p.crossAxisFrictionCoupling = v;
+                else if (field == "crossAxisViscousDragNmsPerRad") p.crossAxisViscousDragNmsPerRad = v;
+                else if (field == "meshEfficiencyLoss") p.meshEfficiencyLoss = v;
+                else if (field == "inertiaAKgM2") p.inertiaAKgM2 = v;
+                else if (field == "inertiaBKgM2") p.inertiaBKgM2 = v;
+            },
+            [](const Robot::Mechanisms::Model::DifferentialPlantParams& p, std::string_view field) -> double
+            {
+                if (field == "coulombFrictionANm") return p.coulombFrictionANm;
+                if (field == "coulombFrictionBNm") return p.coulombFrictionBNm;
+                if (field == "viscousDampingANmsPerRad") return p.viscousDampingANms;
+                if (field == "viscousDampingBNmsPerRad") return p.viscousDampingBNms;
+                if (field == "crossAxisFrictionCoupling") return p.crossAxisFrictionCoupling;
+                if (field == "crossAxisViscousDragNmsPerRad") return p.crossAxisViscousDragNmsPerRad;
+                if (field == "meshEfficiencyLoss") return p.meshEfficiencyLoss;
+                if (field == "inertiaAKgM2") return p.inertiaAKgM2;
+                if (field == "inertiaBKgM2") return p.inertiaBKgM2;
+                return 0.0;
+            },
+            [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
+            {
+                outRes.push_back((pred.mechPosSI - ref.mechPosSI) / 0.02);
+                outRes.push_back((pred.mechVelSI - ref.mechVelSI) / 0.25);
+                outRes.push_back((pred.mechPosBSI - ref.mechPosBSI) / 0.02);
+                outRes.push_back((pred.mechVelBSI - ref.mechVelBSI) / 0.25);
+            });
+    }
+
+    FitReport StagedCalibrator::FitCoupled(
+        const std::string& couplingName,
+        const Robot::Mechanisms::Model::CoupledPlantParams& baseParams,
+        const Actuation::BatteryModel& battery,
+        const std::vector<CalibrationLogBundle>& bundles,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        return FitMechanismGeneric(
+            "couplings.", couplingName, "", baseParams, bundles, paramKeysToFit, currentHashes, opts,
+            [&](const Robot::Mechanisms::Model::CoupledPlantParams& p, const CalibrationLogBundle& b, size_t lo, size_t hi)
+            {
+                return ReplayRunner::ReplayCoupled(p, battery, b, lo, hi);
+            },
+            [](Robot::Mechanisms::Model::CoupledPlantParams& p, std::string_view field, double v)
+            {
+                if (field == "efficiency") p.transmissionEfficiency = v;
+                else if (field == "couplingDampingNmsPerRad") p.couplingDampingNmsPerRad = v;
+                else if (field == "coaxialBearingDragNm") p.coaxialBearingDragNm = v;
+                else if (field == "coaxialViscousCouplingNmsPerRad") p.coaxialViscousCouplingNmsPerRad = v;
+                else if (field == "loadTransferFrictionCoeff") p.loadTransferFrictionCoeff = v;
+            },
+            [](const Robot::Mechanisms::Model::CoupledPlantParams& p, std::string_view field) -> double
+            {
+                if (field == "efficiency") return p.transmissionEfficiency;
+                if (field == "couplingDampingNmsPerRad") return p.couplingDampingNmsPerRad;
+                if (field == "coaxialBearingDragNm") return p.coaxialBearingDragNm;
+                if (field == "coaxialViscousCouplingNmsPerRad") return p.coaxialViscousCouplingNmsPerRad;
+                if (field == "loadTransferFrictionCoeff") return p.loadTransferFrictionCoeff;
+                return 0.0;
+            },
+            [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
+            {
+                outRes.push_back((pred.mechPosSI - ref.mechPosSI) / 0.03);
+                outRes.push_back((pred.mechVelSI - ref.mechVelSI) / 0.5);
+                outRes.push_back((pred.mechPosBSI - ref.mechPosBSI) / 0.03);
+                outRes.push_back((pred.mechVelBSI - ref.mechVelBSI) / 0.5);
             });
     }
 }

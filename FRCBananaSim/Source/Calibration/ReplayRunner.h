@@ -63,6 +63,9 @@ namespace FRCBananaSim::Calibration
         double mechPosSI = 0.0;
         double mechVelSI = 0.0;
         double mechCurrentA = 0.0;
+        double mechPosBSI = 0.0;
+        double mechVelBSI = 0.0;
+        double mechCurrentBA = 0.0;
     };
 
     struct ReplayRmsMetrics
@@ -75,6 +78,8 @@ namespace FRCBananaSim::Calibration
         double chassisYawRateRmsDegps = 0.0;
         double mechPosRmsSI = 0.0;
         double mechVelRmsSI = 0.0;
+        double mechBPosRmsSI = 0.0;
+        double mechBVelRmsSI = 0.0;
         size_t sampleCount = 0;
     };
 
@@ -142,6 +147,20 @@ namespace FRCBananaSim::Calibration
 
         static ReplayResult ReplayElevator(
             const Robot::Mechanisms::Model::ElevatorPlantParams& params,
+            const Actuation::BatteryModel& battery,
+            const CalibrationLogBundle& bundle,
+            size_t startIdx = 0,
+            size_t endIdx = kNoLimit);
+
+        static ReplayResult ReplayDifferential(
+            const Robot::Mechanisms::Model::DifferentialPlantParams& params,
+            const Actuation::BatteryModel& battery,
+            const CalibrationLogBundle& bundle,
+            size_t startIdx = 0,
+            size_t endIdx = kNoLimit);
+
+        static ReplayResult ReplayCoupled(
+            const Robot::Mechanisms::Model::CoupledPlantParams& params,
             const Actuation::BatteryModel& battery,
             const CalibrationLogBundle& bundle,
             size_t startIdx = 0,

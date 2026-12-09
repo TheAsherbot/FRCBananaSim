@@ -5,9 +5,11 @@
 
 #include "JoltContext.h"
 #include "Physics/Components/ColliderComponent.h"
+#include "Robot/Schema/MaterialLibrary.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Utils/Log.h"
 #include <iostream>
+#include <unordered_map>
 
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -187,6 +189,57 @@ namespace FRCBananaSim::Physics
     {
     public:
         bool analyticArcRampsEnabled = false;
+        mutable std::mutex materialMutex;
+        bool hasMaterialLibrary = false;
+        Robot::Schema::MaterialLibrary materialLibrary;
+        std::unordered_map<uint32_t, std::string> bodyMaterials;
+
+        void ApplyMaterialPairSettings(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) const
+        {
+            std::lock_guard<std::mutex> lock(materialMutex);
+            if (!hasMaterialLibrary)
+            {
+                return;
+            }
+            auto it1 = bodyMaterials.find(inBody1.GetID().GetIndexAndSequenceNumber());
+            auto it2 = bodyMaterials.find(inBody2.GetID().GetIndexAndSequenceNumber());
+            if (it1 == bodyMaterials.end() || it2 == bodyMaterials.end())
+            {
+                return;
+            }
+            const auto props = materialLibrary.ResolveContactProperties(it1->second, it2->second);
+
+            // Use static friction near zero tangential slip and dynamic friction once sliding
+            const JPH::Vec3 relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
+            const JPH::Vec3 normalVel = relVel.Dot(inManifold.mWorldSpaceNormal) * inManifold.mWorldSpaceNormal;
+            const float tangentSpeed = (relVel - normalVel).Length();
+            const double mu = (tangentSpeed < 0.05f) ? props.staticFriction : props.dynamicFriction;
+
+            ioSettings.mCombinedFriction = static_cast<float>(std::max(0.0, mu));
+            ioSettings.mCombinedRestitution = static_cast<float>(std::clamp(props.restitution, 0.0, 1.0));
+        }
+
+        virtual void OnContactAdded(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) override
+        {
+            ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+        }
+
+        virtual void OnContactPersisted(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) override
+        {
+            ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+        }
 
         virtual JPH::ValidateResult OnContactValidate(
             const JPH::Body& inBody1,
@@ -430,5 +483,27 @@ namespace FRCBananaSim::Physics
     bool JoltContext::IsAnalyticArcRampsEnabled() const
     {
         return contactListener ? contactListener->analyticArcRampsEnabled : false;
+    }
+
+    void JoltContext::SetMaterialLibrary(const Robot::Schema::MaterialLibrary& materials)
+    {
+        if (!contactListener) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        contactListener->materialLibrary = materials;
+        contactListener->hasMaterialLibrary = true;
+    }
+
+    void JoltContext::RegisterBodyMaterial(JPH::BodyID bodyId, const std::string& materialName)
+    {
+        if (!contactListener || bodyId.IsInvalid() || materialName.empty()) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        contactListener->bodyMaterials[bodyId.GetIndexAndSequenceNumber()] = materialName;
+    }
+
+    void JoltContext::UnregisterBodyMaterial(JPH::BodyID bodyId)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        contactListener->bodyMaterials.erase(bodyId.GetIndexAndSequenceNumber());
     }
 }

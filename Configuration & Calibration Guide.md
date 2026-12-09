@@ -1,7 +1,7 @@
 # FRCBananaSim Robot Configuration & Calibration Guide
 
 > [!NOTE]
-> **Status:** Block 2 & Block 3 Verified — 6-DOF Analytic Swerve Dynamics, Jolt Rigid Body Chassis, Tire Contact Model, Battery Electromechanics, Robot Data Schema v1.0.0 (`manifest.json`, `sidecar.json`, `materials.json`), Multi-Stage Elevators, Rotational Arms & Wrists, Closed-Loop Four-Bar Linkages, High-RPM Flywheels, Full Sensor Suite (`CANcoder`, 6-Axis `Pigeon 2` IMU, Limit Switches, Beam Breaks, Analog Inputs), CTRE Phoenix 6 / REVLib Shared-Memory HALSim Extension (precision path; HALSim WebSocket fallback), Generic 2-DOF Differential Mechanisms (`"role": "differential"`), Universal Servo Actuation System (FTC & FRC hybrid, positional & continuous, 6V regulated bus droop, swerve steer/drive, arms, elevators, 2-DOF differential wrists), and Fusion 360 Exporter Standards.
+> **Status:** Block 2, Block 3 & Block 7 Verified — 6-DOF Analytic Swerve Dynamics, Jolt Rigid Body Chassis, Tire Contact Model, Battery Electromechanics, Robot Data Schema v1 (`manifest.json`, `sidecar.json`, `materials.json`), `calibrated.json` v2 Overlay, Season-Code Calibration Protocol `/BananaCal` v2.0.0 (C++ & Java `BananaCalibrationAgent`), Embedded 1 kHz Sim Engine + `.glb` CAD Rendering in `CalibrationConfigurator`, `DifferentialPlantModel`/`CoupledPlantModel` 1 kHz Auto-Fitters, Per-Robot Offline Run Archive (`calibration_runs/` + non-destructive `backups/`), 3-Column Prior/Auto-Fit/Draft Manual Comparison + Manual Compare Mode, and Editable Materials & Material Pairs.
 >
 > This document is the living reference guide for modeling, measuring, configuring, and calibrating robots in **FRCBananaSim**. It covers the complete modeling pipeline from **Fusion 360 CAD authoring**, to physical workbench measurements, to configuration file dictionaries for **Block 2 Standalone Swerve (`robot_swerve.json`)** and **Block 3 Full-Robot Schema v1 (`manifest.json`, `sidecar.json`, `materials.json`)**.
 
@@ -1249,3 +1249,321 @@ This table lists every single property read by `RobotSpawner` and `SwerveDrivetr
 | **`bumpers.mass_kg`** | `BumperSidecarConfig::mass_kg` | $\text{kg}$ | Total bumper assembly mass (FRC max limit: $15.0\text{ lbs} \approx 6.804\text{ kg}$). |
 | **`bumpers.material`** | `BumperSidecarConfig::material` | string | Surface contact material key in `materials.json` (e.g. `"bumper_fabric"`). |
 | **`bumpers.color`** | `BumperSidecarConfig::color` | string | Viewport visualization wireframe color (`"blue"`, `"red"`, `"black"`). |
+
+---
+
+## 9. Block 7 Calibration Configurator Guide (`CalibrationConfigurator` & `/BananaCal` v2)
+
+### A. Overview: Real Robot vs Embedded Simulated Robot vs Past Data
+
+`CalibrationConfigurator` operates on one unified **three-source workflow** so teams can verify tests before competition, collect real hardware data in the pit, or re-fit past runs offline:
+
+1. **Real Robot (`mDNS` Team # or Host `:5810`)**: Connects over WPILib NT4 `/BananaCal` v2.0.0 to `BananaCalibrationAgent` running inside your season robot code on the roboRIO. Executes **your registered test actions**, streams live telemetry, downloads SHA-256 verified bundles, archives them under `<robotDir>/calibration_runs/<target_id>/`, and fits physics parameters against real behavior.
+2. **Embedded Simulated Robot (`127.0.0.1:5810` + HALSim SharedMemory / WebSocket `:3300`)**: Launches the full `FRCBananaEngine` (ECS + Jolt + 1 kHz substeps + real `.glb` CAD meshes) inside `CalibrationConfigurator`. Run your desktop season code (`simulateNative` / `simulateJava`) against the embedded engine to rehearse tests, test draft overrides, or spawn game pieces (`Spawn Game Piece`) even **before any real-robot logs exist**.
+3. **Past / Offline Recorded Data**: Loads `.json` / directory log bundles from disk or the per-robot run archive, compares **Real Log** vs **1 kHz Sim Replay** side-by-side in 3D + ImPlot, runs **Joint Multi-Run Auto-Fit**, and supports **Manual Comparison Mode** before saving `<robotDir>/calibrated.json`.
+
+> [!IMPORTANT]
+> **Schema Immutability Rule:** `manifest.json` and `sidecar.json` are strictly **read-only** inputs during calibration, and global `FRCBananaSim/Resources/Config/materials.json` is never modified. All calibrated parameters and material overrides are written atomically to `<robotDir>/calibrated.json` (v2.0.0) with per-subsystem SHA-256 provenance digests so stale calibration overlays are automatically flagged if `sidecar.json` or `manifest.json` changes.
+
+---
+
+### B. Registering Calibration Tests in Season Robot Code (C++ & Java `/BananaCal` v2.0.0)
+
+**Zero calibration tests are hardcoded in FRCBananaSim.** Every callable test in the Configurator comes dynamically from tests registered in your robot project via `BananaCalibrationAgent` (`FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h` or `BananaCalibrationAgent.java`). Because tests run inside your own season code callbacks (`onStart`, `onPeriodic`, `onStop`), your **software soft limits, interlocks, homing state, and coordinated multi-joint sequencing remain 100% active**.
+
+#### 1. C++ Season Code Registration (`BananaCalibrationAgent.h`)
+```cpp
+#include "BananaCalibrationAgent.h"
+
+BananaCalibrationAgent calAgent;
+
+// Call in RobotInit():
+{
+    BananaCalibrationAgent::ActionSpec spec;
+    spec.actionId = "shooter_spinup_coast";
+    spec.displayName = "Shooter Flywheel Spinup + Coast";
+    spec.targetCategory = "Flywheel";
+    spec.targetMechanism = "mechanisms.Shooter";
+    spec.description = "Spins flywheel to target voltage then coasts to measure inertia and friction.";
+    spec.purpose = "Identify momentOfInertiaKgM2, coulombFrictionTorqueNm, and viscousDampingNmsPerRad.";
+    spec.requiredSetup = "Clear shooter exit lane; robot disabled -> Arm & Run.";
+    spec.hazards = "High-RPM rotating wheels; stay clear of exit.";
+    spec.expectedMotionSummary = "Spins shooter wheels forward then coasts to rest.";
+    spec.requiresWheelsOffGround = false;
+    spec.measuredData = "Bus V, shooter velocity, stator current.";
+    spec.maxDurationS = 5.0;
+    spec.maxCurrentA = 60.0;
+    calAgent.RegisterAction(spec,
+        [this](const nlohmann::json& args) { m_shooter.SetOpenLoop(args.value("voltage", 8.0)); },
+        [this](double t, CalibrationSample& out) {
+            m_shooter.CheckSoftLimitsAndInterlocks(); // Season safety preserved!
+            if (t > 2.5) m_shooter.Coast();
+            out.batteryVoltageV = RobotController::GetBatteryVoltage();
+            out.mechPosSI = m_shooter.GetAngleRad();
+            out.mechVelSI = m_shooter.GetVelocityRadPerSec();
+            out.mechCurrentA = m_shooter.GetStatorCurrentA();
+        },
+        [this]() { m_shooter.Stop(); });
+}
+```
+
+#### 2. Java Season Code Registration (`BananaCalibrationAgent.java`)
+```java
+BananaCalibrationAgent.ActionSpec spec = new BananaCalibrationAgent.ActionSpec();
+spec.actionId = "arm_quasi_sine";
+spec.displayName = "Arm Shoulder Quasi-Static + Sine";
+spec.targetCategory = "Arm";
+spec.targetMechanism = "mechanisms.Arm";
+spec.description = "Moves arm slowly within safe angles then excites inertial motion.";
+spec.purpose = "Fit effectiveInertiaKgM2, gravityTorquePeakNm, comAngleOffsetRad, coulomb, viscous.";
+spec.requiredSetup = "Verify clear sweep arc above bumper.";
+spec.hazards = "Pinch hazard near frame perimeter.";
+spec.requiresWheelsOffGround = false;
+spec.measuredData = "Arm angle (rad), angular velocity (rad/s), stator current (A), voltage.";
+spec.maxDurationS = 6.0;
+spec.maxCurrentA = 50.0;
+agent.registerTest(spec,
+    args -> arm.runOpenLoop(args.getOrDefault("voltage", 4.0)),
+    (t, sample) -> {
+        arm.enforceSoftLimits();
+        sample.batteryVoltageV = RobotController.getBatteryVoltage();
+        sample.mechPosSI = arm.getAngleRad();
+        sample.mechVelSI = arm.getVelocityRadps();
+        sample.mechCurrentA = arm.getCurrentAmps();
+    },
+    () -> arm.stop());
+```
+
+#### 3. Built-In Safety Interlocks & Fault Trips
+- **Watchdog Heartbeat**: Desktop sends `/BananaCal/Command/Heartbeat` every `0.10 s`. If communication drops for `> 0.35 s`, `RobotCalibrationSupervisor` immediately triggers `SafeStop`.
+- **Overcurrent / Thermal Trip**: Any sample exceeding `maxCurrentA` on drive, steer, `mechCurrentA`, or `mechCurrentBA` immediately aborts the action and disables actuators.
+- **Instant Operator ABORT**: Pressing **ABORT** (red button) or disabling the DriverStation stops the action immediately.
+
+---
+
+### C. Run Archive, Reliability Thresholds & Auto-Fit Workflow
+
+1. **Per-Robot Offline Run Archive (`<robotDir>/calibration_runs/<target_id>/`)**:
+   - Every downloaded NT4 bundle or saved offline bundle is stored per target (`electrical`, `swerve_steering`, `swerve_driving`, `mechanisms.<name>`, `couplings.<name>`).
+   - **Non-Destructive Erase & Restore**: Clicking `Move Selected -> Backup` or `Erase All -> Backup` **never deletes files**; it moves runs into `<robotDir>/calibration_runs/backups/<YYYYMMDD_HHMMSS>/<target_id>/`. Select any backup batch and click **Restore** to bring archived runs back.
+2. **Reliability Threshold Warnings** (evaluated per active target):
+   - `< 3 runs`: **IMPORTANT WARNING (Red)** — Parameters may be severely under-constrained / overfit.
+   - `3–4 runs`: **WARNING (Amber)** — Moderate reliability; 5+ runs recommended.
+   - `5–9 runs`: **Notice (Blue)** — Usable fit; 10+ runs recommended for tight uncertainty bands.
+   - `>= 10 runs`: **High Reliability (Green)**.
+3. **Joint Multi-Run Auto-Fit & Holdout Validation**:
+   - `StagedCalibrator` fits bounded MAP Levenberg-Marquardt with Huber robust loss (`huberDelta = 3.0`) across **all selected runs jointly**, leaving the trailing `25%` (`holdoutFraction = 0.25`) of each run as an out-of-sample check.
+   - Review per-run RMS breakdown (`runId: before -> after`) and cross-run standard deviation (`spread`) plus Jacobi SVD condition number and parameter posterior uncertainty ($\sigma$) before accepting.
+
+---
+
+### D. Prior / Auto-Fit / Draft Manual Table & Manual Comparison Mode
+
+1. **Persistent 3-Column Comparison Table**: Every parameter row shows **Prior** (from `sidecar.json` / `manifest.json`), **Auto-Fit** (with one-click `Use`), and interactive **Draft Manual** (with one-click `Discard` back to Prior). Hover any row for full description, allowed range, and quick-measure hint.
+2. **Manual Comparison Mode (A/B Verification)**:
+   - Click **Enter Manual Comparison Mode** to snapshot the current candidate state as **Baseline-Sim**.
+   - Adjust **Draft Manual** sliders; ImPlot overlays **Real Log (Cyan)**, **Baseline-Sim (Purple)**, and **Candidate-Sim (Gold)** simultaneously.
+   - A live **green `CLOSER to Real (dRMS < 0)`** or **red `FARTHER from Real (dRMS > 0)`** badge reports exact RMS improvement or regression.
+   - Click **Keep Manual Changes** to lock in improvements, or **Discard Manual Changes** to snap back cleanly.
+3. **Atomic Save & Revert**: **Accept & Save calibrated.json** atomically writes `<robotDir>/calibrated.json` via a temp file; **Revert to Saved** restores the on-disk overlay.
+
+---
+
+### E. Complete Parameter Reference Dictionary (Every Modifiable Variable)
+
+Every variable in `CalibrationParameterRegistry` appears in the Configurator right panel with its unit, allowed bounds, tooltip description, and quick-measure hint. Below is the complete reference with all **five required sections**: Plain-Language Meaning, Units & Allowed Range, Real-World Physical Effect, Simulation Effect & Failure Modes (Too Low vs Too High), and Practical Measurement / Auto-Fit Method (plus GUI location).
+
+#### 1. Electrical & Battery (`Electrical & Battery` Page — `electrical.*`)
+- **`electrical.openCircuitVoltageV`** (`V`, `[10.5, 13.8]`):
+  1. *Meaning*: Resting unloaded battery terminal voltage.
+  2. *Range*: $10.5$ to $13.8\text{ V}$.
+  3. *Real Effect*: Shifts every open-loop speed and stall torque proportionally across all motors.
+  4. *Too Low vs Too High*: Too low makes every mechanism sluggish and over-predicts brownouts; too high makes simulated acceleration and peak flywheel RPM faster than reality.
+  5. *Measure & GUI*: Read DriverStation voltage while disabled for 5 s; auto-fit in `Electrical & Battery -> FitBattery`.
+- **`electrical.internalResistanceOhm`** ($\Omega$, `[0.005, 0.120]`):
+  1. *Meaning*: Combined series resistance of battery cells, breaker, Andersons, and wiring to PDB.
+  2. *Range*: $0.005$ to $0.120\ \Omega$.
+  3. *Real Effect*: Governs voltage sag $\Delta V = I R_{\text{int}}$ under heavy drive or elevator surges.
+  4. *Too Low vs Too High*: Too low under-predicts voltage sag during sprints (robot holds impossible power); too high triggers premature brownout shutoffs and sluggish multi-motor transients.
+  5. *Measure & GUI*: Battery Beak / Load Tester or step current draw ($\Delta V / \Delta I$); auto-fit in `Electrical & Battery`.
+- **`electrical.quiescentCurrentA`** (`A`, `[0.1, 8.0]`):
+  1. *Meaning*: Baseline bus draw from roboRIO, VRM, radio, Limelights/coprocessors, and CAN bus when idle.
+  2. *Range*: $0.1$ to $8.0\text{ A}$.
+  3. *Real Effect*: Sets continuous baseline drop even when motors are stopped.
+  4. *Too Low vs Too High*: Too low misses idle sag; too high slightly inflates total bus current and heat-up droop.
+  5. *Measure & GUI*: Read PDH/PDP total current with robot enabled and all motors at 0 V; edit in `Electrical & Battery`.
+- **`electrical.brownoutWarningV`**, **`electrical.brownoutShutoffV`**, **`electrical.brownoutRecoveryV`** (`V`, `[5.5..8.5]`, `[5.0..7.5]`, `[6.0..10.5]`):
+  1. *Meaning*: Voltage thresholds where brownout warnings trigger, motors shut off, and power recovers.
+  2. *Range*: Warning $5.5\text{--}8.5\text{ V}$, Shutoff $5.0\text{--}7.5\text{ V}$, Recovery $6.0\text{--}10.5\text{ V}$.
+  3. *Real Effect*: Determines exact timing of roboRIO stage-1/stage-2 brownout lockouts under heavy load.
+  4. *Too Low vs Too High*: Too low masks real-robot brownout stalls; too high falsely interrupts sprints.
+  5. *Measure & GUI*: Use WPILib/roboRIO spec (`6.8 / 6.3 / 7.5 V`) unless using custom roboRIO brownout config; edit in `Electrical & Battery`.
+- **`electrical.regulatedRailVoltageV`**, **`electrical.regulatedRailCurrentLimitA`**, **`electrical.regulatedRailEfficiency`**:
+  1. *Meaning*: 6V/5V buck converter rail voltage (`[3.0, 9.0] V`), current limit (`[0.5, 15.0] A`), and buck efficiency (`[0.40, 1.00]`).
+  2. *Real Effect*: Controls servo speed/torque ceiling and how servo current load reflects back onto the 12V battery.
+  3. *Too Low vs Too High*: Too low starves servo actuators; too high hides servo stall brownouts.
+  4. *Measure & GUI*: Measure 6V rail with voltmeter + REV SPM / roboRIO datasheet (`6.0 V, 2.2 A, 0.88`); edit in `Electrical & Battery`.
+
+#### 2. Swerve Steering (`Swerve: Steering` Page — `swerve.steer.*`)
+- **`swerve.steer.coulombFrictionTorqueNm`** (`Nm`, `[0.0, 15.0]`):
+  1. *Meaning*: Constant dry friction torque resisting azimuth rotation in bearings and bevel gears.
+  2. *Real Effect*: Creates deadband/stiction before wheel azimuth starts turning and adds steady torque loss.
+  3. *Too Low vs Too High*: Too low makes steer snap too sharply with zero deadband; too high delays small angle corrections.
+  4. *Measure & GUI*: Torque wrench turn-away torque $\times G_{\text{steer}}$ OR ramp voltage until azimuth moves; auto-fit in `Swerve: Steering` (lifted off ground first!).
+- **`swerve.steer.viscousDampingNmsPerRad`** (`Nms/rad`, `[0.0, 5.0]`):
+  1. *Meaning*: Speed-proportional resistive torque ($\tau = b \omega$) inside seals and grease.
+  2. *Real Effect*: Caps peak steer angular velocity and damps overshoot.
+  3. *Too Low vs Too High*: Too low overshoots/oscillates fast azimuth snaps; too high sluggishly caps steer slew rate.
+  4. *Measure & GUI*: Compare steady-state free speed at $6\text{ V}$ and $12\text{ V}$; auto-fit in `Swerve: Steering`.
+- **`swerve.steer.housingInertiaKgM2`** ($\text{kg}\cdot\text{m}^2$, `[0.0005, 0.25]`):
+  1. *Meaning*: Rotational inertia of swerve fork + wheel about the vertical steer kingpin axis.
+  2. *Real Effect*: Governs initial angular acceleration ($\alpha = \tau / J$) on step steer commands.
+  3. *Too Low vs Too High*: Too low makes simulated steer accelerate unrealistically fast; too high lags fast transients.
+  4. *Measure & GUI*: CAD inertia about Z-axis (`manifest.json`) or step-response fit in `Swerve: Steering`.
+- **`swerve.steer.scrubEffectiveRadiusM`** (`m`, `[0.0, 0.08]`) & **`swerve.steer.scrubStaticToKineticRatio`** (`[0.5, 2.5]`):
+  1. *Meaning*: Effective radius of contact patch resisting stationary twist on carpet, and breakaway static/kinetic scrub multiplier.
+  2. *Real Effect*: Increases steer torque needed when pivoting stationary wheels on FRC carpet vs lifted in air.
+  3. *Too Low vs Too High*: Too low under-predicts stationary steer sag/lag on carpet; too high locks modules at small errors on carpet.
+  4. *Measure & GUI*: Compare lifted-air steer test vs on-carpet stationary scrub test in `Swerve: Steering`.
+- **`swerve.steer.efficiency`** (`[0.40, 1.00]`):
+  1. *Meaning*: Mechanical gearbox efficiency between steer motor rotor and fork output.
+  2. *Too Low vs Too High*: Too low over-predicts current draw per unit torque; too high exaggerates available torque.
+  3. *Measure & GUI*: Gearbox manufacturer rating ($0.85\text{--}0.95$); edit in `Swerve: Steering`.
+
+#### 3. Swerve Driving & Tires (`Swerve: Driving & Tires` Page — `swerve.drive.*`, `swerve.tire.*`)
+- **`swerve.drive.coulombFrictionTorqueNm`** (`Nm`, `[0.0, 20.0]`), **`viscousDampingNmsPerRad`** (`Nms/rad`, `[0.0, 8.0]`), **`efficiency`** (`[0.40, 1.00]`):
+  1. *Meaning*: Drive gearbox dry friction, speed damping, and efficiency per wheel.
+  2. *Too Low vs Too High*: Too low lets wheels spin freely too long during lifted coast-down; too high slows top speed and wastes battery current.
+  3. *Measure & GUI*: Lifted wheels-in-air coast-down test -> auto-fit in `Swerve: Driving & Tires`.
+- **`swerve.tire.rollingResistanceCoeff`** (`Crr`, `[0.001, 0.15]`):
+  1. *Meaning*: Dimensionless hysteresis drag of rubber tread rolling on FRC carpet ($\tau_{rr} = C_{rr} N R$).
+  2. *Too Low vs Too High*: Too low causes robot to coast much farther than real robot when disabled/neutral-coast; too high stops prematurely and inflates steady cruise current.
+  3. *Measure & GUI*: Coast-down test on carpet from $3\text{ m/s}$ ($C_{rr} \approx a_{\text{decel}} / g$); auto-fit in `Swerve: Driving & Tires`.
+- **`swerve.tire.muStatic`** (`[0.2, 2.5]`) & **`swerve.tire.muKinetic`** (`[0.15, 2.2]`):
+  1. *Meaning*: Peak static tire-carpet grip coefficient before breakaway, and sustained kinetic grip while sliding.
+  2. *Too Low vs Too High*: Too low causes early wheelspin under full-throttle launch and wide skidding turns; too high lets robot pull impossible pushing/braking forces without wheel slip.
+  3. *Measure & GUI*: Pulling scale / pushing force ($F_{\max} / (mg)$) or full-throttle acceleration traction test in `Swerve: Driving & Tires`.
+- **`swerve.tire.lateralFrictionRatio`** (`[0.4, 1.5]`), **`wheelRadiusM`** (`m`, `[0.025, 0.085]`), **`loadSensitivity`** (`[0.0, 0.5]`), **`stribeckVelocityMps`** (`m/s`, `[0.01, 1.0]`):
+  1. *Meaning*: Cross-tread vs rolling-direction grip anisotropy (`lateralFrictionRatio`), effective loaded radius (`wheelRadiusM`, directly sets odometry $m/\text{rev}$), tire load-sensitivity exponent $\beta$, and Stribeck static->kinetic slip speed.
+  2. *Too Low vs Too High*: Wrong `wheelRadiusM` directly skews driven distance vs encoder rotations; low `lateralFrictionRatio` makes high-speed cornering drift excessively; wrong `loadSensitivity` / `stribeckVelocityMps` alters breakaway snap under weight transfer.
+  3. *Measure & GUI*: Measure loaded axle height or push robot $10\text{ m}$ and divide by wheel revolutions; edit/fit in `Swerve: Driving & Tires`.
+
+#### 4. Flywheel & Shooter (`Shooter: <name>` Page — `mechanisms.<name>.*`)
+- **`momentOfInertiaKgM2`** ($\text{kg}\cdot\text{m}^2$, `[1e-5, 0.5]`):
+  1. *Meaning*: Total rotational inertia of shooter wheels, shafts, pulleys, and reflected rotor.
+  2. *Too Low vs Too High*: Too low causes unrealistically instant spin-up and severe RPM droop per ball; too high makes spin-up sluggish.
+  3. *Measure & GUI*: Step voltage spinup + free coast-down test in `Shooter` page (`FitFlywheel`).
+- **`coulombFrictionTorqueNm`** (`Nm`, `[0.0, 5.0]`), **`viscousDampingNmsPerRad`** (`Nms/rad`, `[0.0, 0.5]`), **`efficiency`** (`[0.40, 1.00]`):
+  1. *Meaning*: Constant bearing/belt drag, windage/grease damping at high RPM, and belt transmission efficiency.
+  2. *Too Low vs Too High*: Too low predicts unrealistically slow coast-down; too high predicts faster slowdown and higher steady-state current than real shooter.
+  3. *Measure & GUI*: High-RPM coast-down to zero (`coulomb` + `viscous`) & loaded steady-state current (`efficiency`) in `Shooter` page.
+- **`gearRatio`** (`[0.1, 100.0]`):
+  1. *Meaning*: Motor rotations per shooter wheel rotation (motor/wheel pulley ratio).
+  2. *Measure & GUI*: Count pulley teeth ($N_{\text{wheel}} / N_{\text{motor}}$); match `sidecar.json` and tune only if pulley ratio changed.
+
+#### 5. Intake (`Intake: <name>` Page — `mechanisms.<name>.*` + Grouped Child `rollers.<r>.*`)
+- **`mechanisms.<name>.momentOfInertiaKgM2`**, **`coulombFrictionTorqueNm`**, **`viscousDampingNmsPerRad`**, **`efficiency`**:
+  1. *Meaning*: Dedicated rotational inertia, dry bearing/belt friction, viscous drag, and transmission efficiency of the intake roller assembly (modeled separately from Shooter so intake calibration never overwrites shooter parameters).
+  2. *Too Low vs Too High*: Wrong values mis-predict intake spin-up lag and belt stall current when capturing a game piece.
+  3. *Measure & GUI*: Run open-loop intake spin-up + coast-down; tune in the dedicated `Intake: <name>` page.
+
+#### 6. Child Rollers (`rollers.<name>.*`, Grouped Under Owning Intake / Shooter Page)
+- **`rollers.<name>.complianceK`** (`N/m`, `[1000, 500000]`):
+  1. *Meaning*: Effective radial compression spring stiffness between roller/tread + hood and the game piece.
+  2. *Too Low vs Too High*: Too low lets balls pass right through the intake without enough pinch; too high causes violent bouncy ejection or stalling at tight compression.
+  3. *Measure & GUI*: Press game piece into roller gap with luggage scale ($F / \Delta x$); tune on owning Intake/Shooter page with `Spawn Game Piece` in Live Sim Engine!
+- **`rollers.<name>.frictionMu`** (`[0.05, 3.0]`):
+  1. *Meaning*: Tangential surface grip coefficient transferring roller tangential speed into ball pull/launch velocity.
+  2. *Too Low vs Too High*: Too low makes rollers slip on the ball cleanly instead of intaking; too high imparts instant full surface velocity even under light touch.
+  3. *Measure & GUI*: Drag game piece against locked roller with scale ($\mu = F_{\text{slip}} / F_{\text{normal}}$); edit under `Child Roller` on Intake/Shooter page.
+- **`rollers.<name>.restitutionE`** (`[0.0, 1.0]`):
+  1. *Meaning*: Bounce factor (0 = dead stop, 1 = elastic rebound) when the game piece hits the spinning roller.
+  2. *Too Low vs Too High*: Too low deadens impacts; too high makes balls bounce back out of the intake mouth instead of getting pulled in.
+  3. *Measure & GUI*: Drop ball onto non-spinning roller and check rebound ratio $e = \sqrt{h_1/h_0}$; edit under `Child Roller`.
+- **`rollers.<name>.speedRatio`** (`[0.05, 20.0]`):
+  1. *Meaning*: Surface/roller shaft speed multiplier relative to the driving mechanism joint.
+  2. *Measure & GUI*: Count stage belt pulley teeth ($N_{\text{motorPulley}} / N_{\text{rollerPulley}}$); edit under `Child Roller`.
+
+#### 7. Arm / Hood / Wrist / Turret / Four-Bar (`Arm / Joint: <name>` Page — `mechanisms.<name>.*`)
+- **`effectiveInertiaKgM2`** ($\text{kg}\cdot\text{m}^2$, `[0.001, 25.0]`):
+  1. *Meaning*: Combined arm link + end-effector inertia about pivot plus reflected rotor inertia.
+  2. *Too Low vs Too High*: Too low causes overly twitchy/oscillatory closed-loop response; too high makes arm feel heavy and slow to reach setpoint.
+  3. *Measure & GUI*: CAD inertia + $J_{\text{rotor}} G^2$, or sine-wave sweep fit (`FitArm`).
+- **`gravityTorquePeakNm`** (`Nm`, `[0.0, 200.0]`) & **`comAngleOffsetRad`** (`rad`, `[-\pi, +\pi]`):
+  1. *Meaning*: Maximum horizontal gravity torque ($m g L_{\text{CoM}}$) and angle offset where CoM sits horizontal ($\tau_{\text{grav}} = -\tau_{\text{peak}} \cos(\theta + \theta_{\text{offset}})$). Note: Turrets set peak $\approx 0$.
+  2. *Too Low vs Too High*: Wrong values tilt hold voltage (`kG`), letting simulated arm droop when held horizontal or drift upward at zero volts.
+  3. *Measure & GUI*: Hold arm steady at horizontal with closed-loop voltage ($k_G$) and read $\tau = k_T G I_{\text{hold}}$; auto-fit in Arm page.
+- **`coulombFrictionTorqueNm`** (`Nm`, `[0.0, 40.0]`) & **`viscousDampingNmsPerRad`** (`Nms/rad`, `[0.0, 30.0]`):
+  1. *Meaning*: Pivot/gearbox dry breakaway torque and velocity damping.
+  2. *Measure & GUI*: Quasi-static slow ramp up/down hysteresis (`(V_up - V_down)/2` = Coulomb, velocity slope = viscous); auto-fit in Arm page.
+- **`springStiffnessNmPerRad`** (`Nm/rad`, `[0.0, 150.0]`) & **`springZeroAngleRad`** (`rad`, `[-\pi, +\pi]`):
+  1. *Meaning*: Counterbalance torsion/bungee/surgical-tubing spring rate and relaxed equilibrium angle.
+  2. *Measure & GUI*: Move arm without power to rest angle (`springZeroAngleRad`), hang known weight at known angle to find Nm/rad slope.
+- **`efficiency`** (`[0.3, 1.0]`) & **`gearRatio`** (`[1.0, 500.0]`):
+  1. *Meaning*: Total transmission efficiency and overall gearbox reduction from motor to pivot.
+
+#### 8. Elevator (`Elevator: <name>` Page — `mechanisms.<name>.*`)
+- **`effectiveMassKg`** (`kg`, `[0.2, 80.0]`):
+  1. *Meaning*: Moving carriage + stage inertial mass (plus cascade stage factor $\sum k^2 m_k$ and reflected rotor inertia).
+  2. *Too Low vs Too High*: Too low accelerates upward too quickly on step voltage; too high lags upward response.
+  3. *Measure & GUI*: Weigh moving carriage + stages + `J_rotor * G^2 / r^2` or fit step response in `Elevator` page.
+- **`gravityScale`** (`[0.0, 2.0]`):
+  1. *Meaning*: Effective gravity multiplier ($\sin(\theta_{\text{tilt}})$ for angled elevators, or `0` if fully constant-force counterbalanced).
+  2. *Too Low vs Too High*: Too low under-predicts upward hold current and downward fall speed; too high stalls climbing.
+  3. *Measure & GUI*: $\sin(\text{elevator angle from horizontal})$; fit with up+down slow sweep in `Elevator` page.
+- **`staticFrictionN`** (`N`, `[0.0, 120.0]`), **`viscousDampingNsPerM`** (`N*s/m`, `[0.0, 200.0]`), **`drumRadiusM`** (`m`, `[0.008, 0.08]`), **`efficiency`** (`[0.3, 1.0]`), **`gearRatio`** (`[1.0, 200.0]`):
+  1. *Meaning*: Linear rail/bearing stiction force, linear viscous drag, winch drum/sprocket pitch radius, efficiency, and gearbox reduction.
+  2. *Measure & GUI*: Check up vs down slow hold force difference (`2 * F_static`) and divide measured travel by drum rotations (`2*pi*r = travel/rev`).
+
+#### 9. Differential Mechanisms (`Differential: <name>` Page — `mechanisms.<name>.*`)
+- **`coulombFrictionANm` / `coulombFrictionBNm`** (`Nm`, `[0.0, 25.0]`) & **`viscousDampingANmsPerRad` / `viscousDampingBNmsPerRad`** (`Nms/rad`, `[0.0, 20.0]`):
+  1. *Meaning*: Independent Coulomb friction and viscous drag along Axis A (e.g. Pitch) and Axis B (e.g. Roll).
+- **`crossAxisFrictionCoupling`** (`[0.0, 1.0]`) & **`crossAxisViscousDragNmsPerRad`** (`Nms/rad`, `[-10.0, 10.0]`):
+  1. *Meaning*: Cross-axis normal-load friction (`crossAxisFrictionCoupling * |tau_B|` added to Axis A stiction) and off-diagonal viscous shear coupling $D_{01}$ between differential axes.
+  2. *Too Low vs Too High*: Too low ignores how heavily loading pitch stiffens bevel roll; too high over-couples pure single-axis motions.
+- **`meshEfficiencyLoss`** (`[0.0, 0.50]`):
+  1. *Meaning*: Additional bevel gear mesh power loss fraction subtracted from base efficiency.
+- **`backlashRad`** (`rad`, `[0.0, 0.15]`):
+  1. *Meaning*: Free mechanical gear tooth deadband play on direction reversals.
+- **`efficiency`**, **`inertiaAKgM2`**, **`inertiaBKgM2`**:
+  1. *Meaning*: Base transmission efficiency and effective axis A/B inertias (`FitDifferential` fits all coupled parameters jointly from excited A+B trajectories!).
+
+#### 10. Couplings & Coaxial Shafts (`Coupling: <name>` Page — `couplings.<name>.*`)
+- **`efficiency`** (`[0.30, 1.00]`), **`couplingDampingNmsPerRad`** (`Nms/rad`, `[0.0, 10.0]`), **`backlashRad`** (`rad`, `[0.0, 0.25]`):
+  1. *Meaning*: Chain/belt/gear transfer efficiency, torsional damping across elastic coupling, and deadband slop.
+- **`coaxialBearingDragNm`** (`Nm`, `[0.0, 15.0]`) & **`coaxialViscousCouplingNmsPerRad`** (`Nms/rad`, `[0.0, 10.0]`):
+  1. *Meaning*: Coulomb and viscous shear torque transmitted across nested coaxial shafts (proportional to relative speed $\omega_A - \omega_B$).
+  2. *Real & Sim Effect*: Explains why spinning an inner shaft slowly drags or speeds up a freewheeling coaxial outer tube!
+- **`loadTransferFrictionCoeff`** (`[0.0, 0.50]`):
+  1. *Meaning*: Additional bearing/sleeve Coulomb drag induced proportional to active shaft torque (`coeff * |tau_driver|`).
+- **`cascadeSlipRatio`** (`[0.50, 1.50]`):
+  1. *Meaning*: Effective stage multiplier trimming real vs ideal cascade ratio due to cable stretch.
+
+#### 11. Materials & Surface Contact Pairs (`Materials & Surface Pairs` Page — `materials.*`)
+- **`materials.<name>.densityKgM3`** (`kg/m^3`, `[10, 20000]`): Bulk mass density (`mass / CAD volume`); scales link weight if overriding uncalibrated density.
+- **`materials.<name>.friction`** (`[0.0, 3.0]`): Default surface friction used when no explicit contact pair matches.
+- **`materials.<name>.restitution`** (`[0.0, 1.0]`): Default bounciness (0 = inelastic thud, 1 = elastic rebound).
+- **Contact Pair Overrides (`materialA <-> materialB`)**: Explicit measured **Static $\mu_s$**, **Dynamic $\mu_k$**, **Restitution $e$**, and **Rolling Resistance $C_{rr}$** evaluated live in **Jolt `ContactListener`** and `MaterialLibrary::ResolveContactProperties` (e.g. `game_piece_foam <-> polycarbonate`, `colson_performa <-> bilinear_carpet`).
+
+---
+
+### F. Material & Material Pair Measurement Guide (Mapped to GUI)
+
+Follow these simple pit-bench experiments and enter the results directly into **Calibration Pages -> Materials & Surface Pairs**:
+
+1. **Measure Pair Static Friction ($\mu_s$) — Ramp Tilt Test**:
+   - Place a flat sample of Material A (e.g., polycarbonate plate or game piece) on Material B.
+   - Slowly tilt the ramp until the top object *just begins to slide* at angle $\theta_{\text{slip}}$.
+   - Calculate $\mu_s = \tan(\theta_{\text{slip}})$ (e.g., $37^\circ \Rightarrow \mu_s \approx 0.75$). Enter in **`Static mu`** for that pair (or `Apply Pair Override` under `+ Add / Override Contact Pair`).
+2. **Measure Pair Kinetic Friction ($\mu_k$) — Constant-Speed Pull Test**:
+   - Hook a digital luggage/fish scale to object A (mass $m$ kg) resting on flat Material B. Pull horizontally at steady walking speed and read steady scale force $F_{\text{pull}}$ (Newtons = $\text{kgf} \times 9.81$, or $\text{lbf} \times 4.448$).
+   - Calculate $\mu_k = \frac{F_{\text{pull}}}{m g}$. Enter in **`Dynamic mu`**.
+3. **Measure Pair Restitution ($e$) — Drop Bounce Test**:
+   - Drop object (e.g., `game_piece_foam`) from height $h_0 = 1.00\text{ m}$ onto rigidly backed Material B (e.g., `polycarbonate`). Record rebound peak height $h_1$ on video.
+   - Calculate $e = \sqrt{h_1 / h_0}$ (e.g., $0.05\text{ m}$ bounce from $1.00\text{ m} \Rightarrow e \approx 0.22$). Enter in **`Restitution`**.
+4. **Measure Rolling Resistance ($C_{rr}$) — Gentle Roll Coast Test**:
+   - Roll ball or wheel at initial speed $v_0$ along level surface and measure stopping distance $d$: $C_{rr} \approx \frac{v_0^2}{2 g d}$. Enter in **`Rolling Res`**.
+5. **Save Workflow**:
+   - By default, all edited materials & pairs save into `<robotDir>/calibrated.json` (reversible anytime via **Reset Material Overrides**).
+   - If you want those measurements baked into the robot's local `materials.json`, click **Save to Robot materials.json** (global `Resources/Config/materials.json` is always left untouched).
+

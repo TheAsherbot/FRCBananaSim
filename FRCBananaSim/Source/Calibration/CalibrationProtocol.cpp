@@ -328,13 +328,20 @@ namespace FRCBananaSim::Calibration
                 {"actionId", s.actionId},
                 {"displayName", s.displayName},
                 {"subsystem", s.subsystem},
+                {"targetCategory", s.targetCategory},
+                {"targetMechanism", s.targetMechanism},
                 {"stageLabel", s.stageLabel},
                 {"testType", LogBundleImporter::TestTypeToString(s.testType)},
                 {"minDurationS", s.minDurationS},
                 {"maxDurationS", s.maxDurationS},
                 {"defaultHeartbeatTimeoutS", s.defaultHeartbeatTimeoutS},
                 {"requiresWheelsOffGround", s.requiresWheelsOffGround},
+                {"description", s.description},
+                {"purpose", s.purpose},
+                {"requiredSetup", s.requiredSetup},
+                {"hazards", s.hazards},
                 {"expectedMotionSummary", s.expectedMotionSummary},
+                {"measuredData", s.measuredData},
                 {"defaultLimits", {
                     {"minPositionSI", FiniteOrNull(s.defaultLimits.minPositionSI)},
                     {"maxPositionSI", FiniteOrNull(s.defaultLimits.maxPositionSI)},
@@ -371,16 +378,31 @@ namespace FRCBananaSim::Calibration
         for (const auto& item : *arrPtr)
         {
             CalibrationActionSpec spec;
-            spec.actionId = item.value("actionId", std::string{});
+            spec.actionId = item.contains("actionId") ? item.value("actionId", std::string{}) : item.value("id", std::string{});
             spec.displayName = item.value("displayName", spec.actionId);
             spec.subsystem = item.value("subsystem", std::string{});
+            spec.targetCategory = item.value("targetCategory", std::string{});
+            spec.targetMechanism = item.value("targetMechanism", std::string{});
             spec.stageLabel = item.value("stageLabel", std::string{});
             spec.testType = LogBundleImporter::ParseTestType(item.value("testType", std::string{}));
             spec.minDurationS = item.value("minDurationS", 0.5);
             spec.maxDurationS = item.value("maxDurationS", 20.0);
             spec.defaultHeartbeatTimeoutS = item.value("defaultHeartbeatTimeoutS", 0.5);
             spec.requiresWheelsOffGround = item.value("requiresWheelsOffGround", false);
-            spec.expectedMotionSummary = item.value("expectedMotionSummary", std::string{});
+            spec.description = item.value("description", std::string{});
+            spec.purpose = item.value("purpose", std::string{});
+            spec.requiredSetup = item.value("requiredSetup", std::string{});
+            spec.hazards = item.value("hazards", std::string{});
+            spec.expectedMotionSummary = item.contains("expectedMotionSummary")
+                ? item.value("expectedMotionSummary", std::string{})
+                : item.value("expectedMotion", std::string{});
+            if (item.contains("measuredData") && item["measuredData"].is_array())
+            {
+                for (const auto& md : item["measuredData"])
+                {
+                    if (md.is_string()) spec.measuredData.push_back(md.get<std::string>());
+                }
+            }
 
             if (item.contains("defaultLimits") && item["defaultLimits"].is_object())
             {
@@ -505,7 +527,11 @@ namespace FRCBananaSim::Calibration
             {"mechCmd", MotorCommandToJson(sample.mechCmd)},
             {"mechPos", sample.mechPosSI},
             {"mechVel", sample.mechVelSI},
-            {"mechCur", sample.mechCurrentA}
+            {"mechCur", sample.mechCurrentA},
+            {"mechCmdB", MotorCommandToJson(sample.mechCmdB)},
+            {"mechPosB", sample.mechPosBSI},
+            {"mechVelB", sample.mechVelBSI},
+            {"mechCurB", sample.mechCurrentBA}
         };
         return j.dump();
     }
@@ -573,6 +599,13 @@ namespace FRCBananaSim::Calibration
         outSample.mechPosSI = j.value("mechPos", 0.0);
         outSample.mechVelSI = j.value("mechVel", 0.0);
         outSample.mechCurrentA = j.value("mechCur", 0.0);
+        if (j.contains("mechCmdB"))
+        {
+            MotorCommandFromJson(j["mechCmdB"], outSample.mechCmdB);
+        }
+        outSample.mechPosBSI = j.value("mechPosB", 0.0);
+        outSample.mechVelBSI = j.value("mechVelB", 0.0);
+        outSample.mechCurrentBA = j.value("mechCurB", 0.0);
         return true;
     }
 
@@ -583,6 +616,8 @@ namespace FRCBananaSim::Calibration
             {"bundleSeq", meta.bundleSeq},
             {"robotName", meta.robotName},
             {"subsystem", meta.subsystem},
+            {"testId", meta.testId},
+            {"isSimulated", meta.isSimulated},
             {"testType", LogBundleImporter::TestTypeToString(meta.testType)},
             {"totalBytes", meta.totalBytes},
             {"chunkSize", meta.chunkSize},
@@ -608,6 +643,8 @@ namespace FRCBananaSim::Calibration
         outMeta.bundleSeq = j.value("bundleSeq", uint32_t{0});
         outMeta.robotName = j.value("robotName", std::string{});
         outMeta.subsystem = j.value("subsystem", std::string{});
+        outMeta.testId = j.value("testId", std::string{});
+        outMeta.isSimulated = j.value("isSimulated", false);
         outMeta.testType = LogBundleImporter::ParseTestType(j.value("testType", std::string{}));
         outMeta.totalBytes = j.value("totalBytes", uint64_t{0});
         outMeta.chunkSize = j.value("chunkSize", uint32_t{16384});

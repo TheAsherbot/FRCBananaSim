@@ -12,6 +12,19 @@
 #include "Core/ECS/Core/Scene.h"
 #include "Robot/RobotAssembler.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Components/ElevatorComponent.h"
+#include "Robot/Mechanisms/Components/DifferentialComponent.h"
+#include "Robot/Mechanisms/Components/CouplingComponent.h"
+#include "Robot/Mechanisms/Systems/DifferentialMechanismSystem.h"
+#include "Robot/Mechanisms/Systems/MechanismSystem.h"
+#include "Physics/JoltContext.h"
+#include "Physics/Systems/PhysicsSystem.h"
+#include "Physics/Systems/JointSystem.h"
+#include "Physics/Components/RigidBodyComponent.h"
+#include "Physics/Components/ColliderComponent.h"
+#include "Physics/Components/JointComponent.h"
+#include "Core/ECS/Components/TransformComponent.h"
 #include "Actuation/Components/BatteryComponent.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
 
@@ -343,6 +356,173 @@ namespace FRCBananaSim::Tests
             }
 
             std::filesystem::remove_all(dir);
+        }
+
+        // 4. Registry completeness: every spec has displayName, unit, description, and quickMeasureHint
+        {
+            const auto& allSpecs = Calibration::CalibrationParameterRegistry::GetAllSpecs();
+            TEST_EXPECT_TRUE(ctx, allSpecs.size() >= 48);
+            bool hasIntake = false, hasDiff = false, hasCoupling = false, hasRoller = false, hasMaterial = false;
+            for (const auto& s : allSpecs)
+            {
+                TEST_EXPECT_TRUE(ctx, !s.canonicalKey.empty());
+                TEST_EXPECT_TRUE(ctx, !s.displayName.empty());
+                TEST_EXPECT_TRUE(ctx, !s.unit.empty());
+                TEST_EXPECT_TRUE(ctx, !s.description.empty());
+                TEST_EXPECT_TRUE(ctx, !s.quickMeasureHint.empty());
+                if (s.subsystem == "mechanisms.intake") hasIntake = true;
+                if (s.subsystem == "mechanisms.differential") hasDiff = true;
+                if (s.subsystem == "couplings") hasCoupling = true;
+                if (s.subsystem == "rollers") hasRoller = true;
+                if (s.subsystem == "materials") hasMaterial = true;
+            }
+            TEST_EXPECT_TRUE(ctx, hasIntake && hasDiff && hasCoupling && hasRoller && hasMaterial);
+        }
+
+        // 5. Material pair override changes Jolt ContactListener sliding friction in real time
+        {
+            auto runSlidingBlockTest = [&](double pairFriction) -> double {
+                Physics::JoltContext jolt;
+                TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+                Robot::Schema::MaterialLibrary mats;
+                mats.RegisterMaterialPair({ "game_piece_foam", "polycarbonate", pairFriction, pairFriction, 0.0, 0.0 });
+                jolt.SetMaterialLibrary(mats);
+
+                Core::ECS::Core::Scene scene;
+                Physics::Systems::PhysicsSystem physSys(scene, jolt);
+
+                // Tilted polycarbonate ramp (25 deg)
+                auto ramp = scene.CreateEntity();
+                Core::ECS::Components::TransformComponent rampTf;
+                rampTf.position = { 0.0f, 0.0f, 0.0f };
+                rampTf.rotation = glm::angleAxis(glm::radians(-25.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+                scene.AddComponent(ramp, rampTf);
+                scene.AddComponent(ramp, Core::ECS::Components::WorldTransformComponent{});
+                Physics::Components::RigidBodyComponent rampRb;
+                rampRb.motionType = Physics::Components::BodyMotionType::Static;
+                rampRb.materialName = "polycarbonate";
+                scene.AddComponent(ramp, rampRb);
+                Physics::Components::ColliderComponent rampCol;
+                rampCol.shape = Physics::Components::ColliderShape::Box;
+                rampCol.boxHalfExtents = { 3.0f, 0.05f, 1.0f };
+                scene.AddComponent(ramp, rampCol);
+
+                // Foam block resting on ramp
+                auto block = scene.CreateEntity();
+                Core::ECS::Components::TransformComponent blockTf;
+                blockTf.position = { 0.0f, 0.25f, 0.0f };
+                blockTf.rotation = rampTf.rotation;
+                scene.AddComponent(block, blockTf);
+                scene.AddComponent(block, Core::ECS::Components::WorldTransformComponent{});
+                Physics::Components::RigidBodyComponent blockRb;
+                blockRb.motionType = Physics::Components::BodyMotionType::Dynamic;
+                blockRb.mass = 0.5f;
+                blockRb.materialName = "game_piece_foam";
+                blockRb.friction = 0.99f; // Deliberately high scalar friction to prove ContactListener overrides it
+                scene.AddComponent(block, blockRb);
+                Physics::Components::ColliderComponent blockCol;
+                blockCol.shape = Physics::Components::ColliderShape::Box;
+                blockCol.boxHalfExtents = { 0.1f, 0.1f, 0.1f };
+                scene.AddComponent(block, blockCol);
+
+                physSys.RegisterOwnedEntities(scene.GetEntities());
+                for (int i = 0; i < 160; ++i)
+                {
+                    physSys.FixedUpdate(0.005);
+                }
+                const float finalX = scene.GetComponent<Core::ECS::Components::TransformComponent>(block)->position.x;
+                return static_cast<double>(finalX);
+            };
+
+            const double lowMuDist = runSlidingBlockTest(0.10);
+            const double highMuDist = runSlidingBlockTest(0.85);
+            TEST_EXPECT_TRUE(ctx, lowMuDist > highMuDist + 0.15);
+        }
+
+        // 6. Coaxial coupling cross-axis drag: spinning master shaft induces motion on free coaxial slave shaft
+        {
+            Physics::JoltContext jolt;
+            TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+            Core::ECS::Core::Scene scene;
+            Physics::Systems::PhysicsSystem physSys(scene, jolt);
+            Physics::Systems::JointSystem jointSys(scene, jolt);
+            Robot::Mechanisms::Systems::MechanismSystem mechSys(scene, &jolt);
+
+            auto makeLink = [&](const glm::vec3& pos, bool isStatic) {
+                auto e = scene.CreateEntity();
+                Core::ECS::Components::TransformComponent tf;
+                tf.position = pos;
+                scene.AddComponent(e, tf);
+                scene.AddComponent(e, Core::ECS::Components::WorldTransformComponent{});
+                Physics::Components::RigidBodyComponent rb;
+                rb.motionType = isStatic ? Physics::Components::BodyMotionType::Static : Physics::Components::BodyMotionType::Dynamic;
+                rb.mass = 1.0f;
+                rb.gravityFactor = 0.0f;
+                rb.isSensor = true;
+                scene.AddComponent(e, rb);
+                Physics::Components::ColliderComponent col;
+                col.shape = Physics::Components::ColliderShape::Box;
+                col.boxHalfExtents = { 0.05f, 0.05f, 0.05f };
+                scene.AddComponent(e, col);
+                return e;
+            };
+
+            auto base = makeLink({ 0, 0, 0 }, true);
+            auto masterBody = makeLink({ 0, 0.3f, 0 }, false);
+            auto slaveBody = makeLink({ 0, 0.6f, 0 }, false);
+
+            auto jMaster = scene.CreateEntity();
+            Physics::Components::JointComponent jcM;
+            jcM.type = Physics::Components::JointType::Hinge;
+            jcM.parentEntity = base;
+            jcM.childEntity = masterBody;
+            jcM.SetWorldSpace({ 0, 0.3f, 0 }, { 0, 0, 1 });
+            jcM.motorMode = Physics::Components::JointMotorMode::Velocity;
+            jcM.targetVelocity = 10.0f;
+            jcM.maxMotorTorque = 20.0f;
+            scene.AddComponent(jMaster, jcM);
+
+            auto jSlave = scene.CreateEntity();
+            Physics::Components::JointComponent jcS;
+            jcS.type = Physics::Components::JointType::Hinge;
+            jcS.parentEntity = base;
+            jcS.childEntity = slaveBody;
+            jcS.SetWorldSpace({ 0, 0.6f, 0 }, { 0, 0, 1 });
+            jcS.motorMode = Physics::Components::JointMotorMode::Torque;
+            scene.AddComponent(jSlave, jcS);
+
+            // Give slave an ArmComponent with 0V so MechanismSystem treats it as an independently actuated coaxial axis
+            auto armE = scene.CreateEntity();
+            Robot::Mechanisms::Components::ArmComponent slaveArm;
+            slaveArm.name = "CoaxSlave";
+            slaveArm.jointEntity = jSlave;
+            slaveArm.linkEntity = slaveBody;
+            slaveArm.lumpedEffectiveInertiaKgm2 = 0.01;
+            slaveArm.brakeMode = false;
+            scene.AddComponent(armE, slaveArm);
+
+            auto coupE = scene.CreateEntity();
+            Robot::Mechanisms::Components::CouplingComponent coup;
+            coup.name = "CoaxShaft";
+            coup.masterJoint = jMaster;
+            coup.slaveJoint = jSlave;
+            coup.coaxialBearingDragNm = 0.15;
+            coup.coaxialViscousCouplingNmsPerRad = 0.08;
+            scene.AddComponent(coupE, coup);
+
+            physSys.RegisterOwnedEntities(scene.GetEntities());
+            physSys.FixedUpdate(0.005);
+            jointSys.RegisterOwnedEntities(scene.GetEntities());
+            jointSys.FixedUpdate(0.005);
+
+            for (int i = 0; i < 60; ++i)
+            {
+                mechSys.FixedUpdate(0.005);
+                jointSys.FixedUpdate(0.005);
+                physSys.FixedUpdate(0.005);
+            }
+            const double slaveVel = scene.GetComponent<Physics::Components::JointComponent>(jSlave)->currentVelocity;
+            TEST_EXPECT_TRUE(ctx, slaveVel > 0.25);
         }
 
         std::cout << "[DONE] CalibrationOverlayTest\n";

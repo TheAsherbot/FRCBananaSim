@@ -103,6 +103,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             effectiveGravityLoadN = -stageMass * 9.80665;
         }
 
+        if (elevator.effectiveMassOverrideKg > 0.0)
+        {
+            elevator.lumpedEffectiveMassKg = elevator.effectiveMassOverrideKg;
+        }
+        effectiveGravityLoadN *= std::max(0.0, elevator.gravityScale);
+
         elevator.lumpedEffectiveMassKg = std::max(elevator.lumpedEffectiveMassKg, 0.1);
 
         // 3. Read Current Kinematics of Primary Stage (Stage 1)
@@ -205,7 +211,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         double dvCoulomb = (elevator.lumpedEffectiveMassKg > 1e-6) ? ((fCoulomb / elevator.lumpedEffectiveMassKg) * dt) : 0.0;
         double vCapture = std::max(1e-3, dvCoulomb);
 
-        if (std::abs(appliedV) < 1e-3 && (elevator.isStickLocked || std::abs(v1) <= vCapture))
+        if (fCoulomb > 1e-6 && std::abs(appliedV) < 1e-3 && (elevator.isStickLocked || std::abs(v1) <= vCapture))
         {
             // Static stick regime: lock slider position with Coulomb holding force to prevent numerical creep
             if (std::abs(fNetConstant) <= fCoulomb)

@@ -134,4 +134,113 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             double busVoltage,
             double dt);
     };
+
+    // =========================================================================
+    // 4. 2-DOF Coupled Differential Plant Model
+    // =========================================================================
+    struct DifferentialPlantParams
+    {
+        Actuation::DCMotorModel motorA = Actuation::DCMotorModel::KrakenX60(1.0, 1.0);
+        Actuation::DCMotorModel motorB = Actuation::DCMotorModel::KrakenX60(1.0, 1.0);
+        double gearRatioA = 50.0;
+        double gearRatioB = 50.0;
+        double efficiency = 0.90;
+        uint32_t motorCountA = 1;
+        uint32_t motorCountB = 1;
+        bool useCustomMatrix = false;
+        /// T_mq rows: [omega_mA; omega_mB] = t_mq * [dqA; dqB]. Default is symmetric bevel if useCustomMatrix == false.
+        double tMq00 = 50.0;
+        double tMq01 = 50.0;
+        double tMq10 = 50.0;
+        double tMq11 = -50.0;
+        double inertiaAKgM2 = 0.08;
+        double inertiaBKgM2 = 0.03;
+        double coulombFrictionANm = 0.25;
+        double coulombFrictionBNm = 0.20;
+        double viscousDampingANms = 0.05;
+        double viscousDampingBNms = 0.04;
+        double crossAxisFrictionCoupling = 0.0;
+        double crossAxisViscousDragNmsPerRad = 0.0;
+        double meshEfficiencyLoss = 0.0;
+        double gravityTorquePeakANm = 0.0;
+        double gravityTorquePeakBNm = 0.0;
+        double minAngleARad = -1e9;
+        double maxAngleARad = 1e9;
+        double minAngleBRad = -1e9;
+        double maxAngleBRad = 1e9;
+        double statorCurrentLimitA = 60.0;
+        double statorCurrentLimitB = 60.0;
+    };
+
+    struct DifferentialPlantState
+    {
+        double posARad = 0.0;
+        double velARadps = 0.0;
+        double currentAA = 0.0;
+        double posBRad = 0.0;
+        double velBRadps = 0.0;
+        double currentBA = 0.0;
+    };
+
+    class DifferentialPlantModel
+    {
+    public:
+        static void Step(
+            const DifferentialPlantParams& params,
+            DifferentialPlantState& state,
+            const Control::MotorCommand& cmdA,
+            const Control::MotorCommand& cmdB,
+            double busVoltage,
+            double dt);
+    };
+
+    // =========================================================================
+    // 5. Coupled / Coaxial Mechanism Plant Model
+    // =========================================================================
+    struct CoupledPlantParams
+    {
+        Actuation::DCMotorModel motorA = Actuation::DCMotorModel::KrakenX60(1.0, 1.0);
+        Actuation::DCMotorModel motorB = Actuation::DCMotorModel::KrakenX44(1.0, 1.0);
+        double gearRatioA = 2.0;
+        double gearRatioB = 2.0;
+        double efficiencyA = 0.92;
+        double efficiencyB = 0.92;
+        double inertiaAKgM2 = 0.015;
+        double inertiaBKgM2 = 0.010;
+        double coulombFrictionANm = 0.08;
+        double coulombFrictionBNm = 0.06;
+        double viscousDampingANms = 0.01;
+        double viscousDampingBNms = 0.01;
+        double transmissionEfficiency = 0.95;
+        double couplingDampingNmsPerRad = 0.0;
+        double coaxialBearingDragNm = 0.0;
+        double coaxialViscousCouplingNmsPerRad = 0.0;
+        double loadTransferFrictionCoeff = 0.0;
+        double kinematicRatio = 0.0; ///< Non-zero locks/springs axis B toward ratio * axis A; 0 = coaxial free shafts
+        double couplingStiffnessNmPerRad = 150.0;
+        double statorCurrentLimitA = 60.0;
+        double statorCurrentLimitB = 40.0;
+    };
+
+    struct CoupledPlantState
+    {
+        double posASI = 0.0;
+        double velASI = 0.0;
+        double currentAA = 0.0;
+        double posBSI = 0.0;
+        double velBSI = 0.0;
+        double currentBA = 0.0;
+    };
+
+    class CoupledPlantModel
+    {
+    public:
+        static void Step(
+            const CoupledPlantParams& params,
+            CoupledPlantState& state,
+            const Control::MotorCommand& cmdA,
+            const Control::MotorCommand& cmdB,
+            double busVoltage,
+            double dt);
+    };
 }

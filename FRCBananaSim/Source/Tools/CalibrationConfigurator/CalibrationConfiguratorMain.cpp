@@ -246,10 +246,26 @@ int RunSmokeTest() {
         return 1;
     }
 
+    // Exercise Manual Comparison Mode (Baseline Snapshot -> Candidate Edit -> Farther Delta -> Discard)
+    app.EnterManualCompareMode();
+    if (!app.IsManualCompareActive()) {
+        std::fprintf(stderr, "Smoke test failed: EnterManualCompareMode did not activate compare mode.\n");
+        return 1;
+    }
     app.SetDraftParamSI("mechanisms.shooter", "mechanisms.shooter.momentOfInertiaKgM2", 0.0080);
     const double editedHoldoutRms = app.GetHoldoutRms().mechVelRmsSI;
     if (!(std::abs(editedHoldoutRms - fittedHoldoutRms) > 1e-3)) {
         std::fprintf(stderr, "Smoke test failed: manual draft parameter edit did not recompute 1 kHz replay.\n");
+        return 1;
+    }
+    if (!(app.GetCompareRmsDelta() > 1e-3)) {
+        std::fprintf(stderr, "Smoke test failed: expected positive compare RMS delta when detuning from fit (delta=%.6f).\n",
+                     app.GetCompareRmsDelta());
+        return 1;
+    }
+    app.DiscardManualChanges();
+    if (app.IsManualCompareActive() || std::abs(app.GetHoldoutRms().mechVelRmsSI - fittedHoldoutRms) > 1e-3) {
+        std::fprintf(stderr, "Smoke test failed: DiscardManualChanges did not restore fitted baseline.\n");
         return 1;
     }
 
