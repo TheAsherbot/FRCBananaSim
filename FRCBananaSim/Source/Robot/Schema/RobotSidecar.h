@@ -257,7 +257,6 @@ namespace FRCBananaSim::Robot::Schema
     {
         std::string name;
         std::string type; ///< "power_coupling", "elevator_cascade", "four_bar_loop"
-        std::string solverMode = "analytic_coupled"; ///< "analytic_coupled" or "jolt_constraint"
 
         PowerCouplingConfig powerCoupling;
         std::vector<StageCouplingConfig> cascadeStages;
@@ -379,8 +378,6 @@ namespace FRCBananaSim::Robot::Schema
         double lower = 0.0;
         double upper = 0.0;
         std::string unit = "rad"; ///< "rad", "deg", "m"
-        double springFrequencyHz = 40.0;
-        double springDampingRatio = 1.0;
 
         std::string parentLink;   ///< Optional parent link override (empty = inherit CAD manifest / mechanism).
         bool hasOriginOverride = false;

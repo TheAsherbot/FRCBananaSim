@@ -9,6 +9,7 @@
 #include "Actuation/DCMotorModel.h"
 #include "Actuation/ServoModel.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Model/MechanismPlantModels.h"
 #include <vector>
 #include <string>
 #include <glm/vec3.hpp>
@@ -101,6 +102,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
          * @return Primary motor slot index, or 0 if empty.
          */
         uint32_t GetPrimaryMotorSlot() const { return motorSlots.empty() ? 0 : motorSlots[0]; }
+
+        // Authoritative ODE plant state. positionM is the driven coordinate:
+        // stage-1 displacement for cascade, total carriage height otherwise.
+        Model::ElevatorPlantState plantState;
+        bool plantStateInitialized = false;
 
         // Static Stick Holding State
         bool isStickLocked = false;              ///< True if Coulomb friction is currently locking the mechanism in static stick.

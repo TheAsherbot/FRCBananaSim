@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include "Core/Units/Units.h"
 #include <string>
 

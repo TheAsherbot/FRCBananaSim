@@ -80,7 +80,7 @@ namespace FRCBananaSim::Physics::Systems
         /**
          * @brief Synchronizes kinematic entity transforms from ECS into Jolt bodies.
          */
-        void PushKinematicTransforms();
+        void PushKinematicTransforms(double dt);
 
         /**
          * @brief Synchronizes dynamic Jolt body poses and velocities back into ECS components.

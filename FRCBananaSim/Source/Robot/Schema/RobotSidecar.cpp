@@ -107,8 +107,6 @@ namespace FRCBananaSim::Robot::Schema
             eff.lower = j->limits.lower;
             eff.upper = j->limits.upper;
             eff.unit = j->limits.unit;
-            eff.springFrequencyHz = (j->limits.springFrequencyHz > 0.0) ? j->limits.springFrequencyHz : 40.0;
-            eff.springDampingRatio = (j->limits.springDampingRatio > 0.0) ? j->limits.springDampingRatio : 1.0;
         }
         else
         {
@@ -126,8 +124,6 @@ namespace FRCBananaSim::Robot::Schema
                 eff.lower = ov.lower;
                 eff.upper = ov.upper;
                 eff.unit = ov.unit;
-                eff.springFrequencyHz = ov.springFrequencyHz;
-                eff.springDampingRatio = ov.springDampingRatio;
             }
             if (!ov.parentLink.empty())
             {

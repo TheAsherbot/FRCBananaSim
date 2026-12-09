@@ -220,6 +220,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             ++outerSteps;
 
             m_transportState = Session::PollTransports(
+                m_transportSession,
                 m_sharedBridge,
                 m_wsServer,
                 m_inputs);

@@ -124,8 +124,6 @@ namespace FRCBananaSim::Robot::Schema
         double lower = 0.0;
         double upper = 0.0;
         std::string unit = "rad"; ///< "rad", "deg", "m"
-        double springFrequencyHz = 40.0;
-        double springDampingRatio = 1.0;
     };
 
     /**

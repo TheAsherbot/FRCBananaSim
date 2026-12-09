@@ -750,6 +750,67 @@ namespace FRCBananaSim::Tools::Configurator
 
             if (isCardOpen)
             {
+                // Never invent differential fields/controllers during render.
+                // Incomplete differentials get an explicit initialize action.
+                if (mech.role == "differential" &&
+                    (mech.targetJoints.size() < 2 || mech.gearRatios.size() < 2 ||
+                     mech.coulombFrictions.size() < 2 || mech.viscousDampings.size() < 2 ||
+                     mech.motorPresets.size() < 2 || mech.actuatorTypes.size() < 2 ||
+                     mech.customMotors.size() < 2 || mech.servos.size() < 2 ||
+                     mech.customServos.size() < 2 || mech.statorCurrentLimits.size() < 2 ||
+                     mech.supplyCurrentLimits.size() < 2 || mech.controllers.size() < 2 ||
+                     (mech.differentialType == "custom_matrix" &&
+                      (mech.couplingMatrix.size() != 2 || mech.couplingMatrix[0].size() != 2 ||
+                       mech.couplingMatrix[1].size() != 2))))
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                        "Differential fields are incomplete in the sidecar. "
+                        "Nothing was changed.");
+                    if (ImGui::Button("Initialize Differential Fields (explicit defaults)"))
+                    {
+                        if (mech.targetJoints.size() < 2) mech.targetJoints.resize(2);
+                        if (mech.gearRatios.size() < 2) mech.gearRatios.resize(2, 50.0);
+                        if (mech.coulombFrictions.size() < 2) mech.coulombFrictions.resize(2, 0.0);
+                        if (mech.viscousDampings.size() < 2) mech.viscousDampings.resize(2, 0.0);
+                        if (mech.motorPresets.size() < 2)
+                            mech.motorPresets.resize(2, mech.motorPreset.empty() ? "KrakenX60" : mech.motorPreset);
+                        if (mech.actuatorTypes.size() < 2)
+                            mech.actuatorTypes.resize(2, mech.actuatorType.empty() ? "motor" : mech.actuatorType);
+                        if (mech.customMotors.size() < 2) mech.customMotors.resize(2);
+                        if (mech.servos.size() < 2)
+                        {
+                            mech.servos.resize(2);
+                            mech.servos[0].pwmChannel = 0;
+                            mech.servos[1].pwmChannel = 1;
+                        }
+                        if (mech.customServos.size() < 2) mech.customServos.resize(2);
+                        if (mech.statorCurrentLimits.size() < 2)
+                            mech.statorCurrentLimits.resize(2, mech.statorCurrentLimitA);
+                        if (mech.supplyCurrentLimits.size() < 2)
+                            mech.supplyCurrentLimits.resize(2, mech.supplyCurrentLimitA);
+                        if (mech.controllers.size() < 2)
+                        {
+                            uint32_t canA = mech.controllers.empty() ? 9 : mech.controllers[0].canId;
+                            Robot::Schema::ControllerConfig cA;
+                            cA.vendor = "CTRE_TalonFX"; cA.canId = canA; cA.canBus = "rio"; cA.role = "leader";
+                            Robot::Schema::ControllerConfig cB;
+                            cB.vendor = "CTRE_TalonFX"; cB.canId = 10; cB.canBus = "rio"; cB.role = "leader";
+                            mech.controllers = { cA, cB };
+                        }
+                        if (mech.differentialType == "custom_matrix" &&
+                            (mech.couplingMatrix.size() != 2 || mech.couplingMatrix[0].size() != 2 ||
+                             mech.couplingMatrix[1].size() != 2))
+                        {
+                            mech.couplingMatrix = { { 50.0, 50.0 }, { 50.0, -50.0 } };
+                        }
+                        state.sidecarVersion++;
+                        state.RunLinter();
+                    }
+                    ImGui::EndGroup();
+                    ImGui::PopID();
+                    continue;
+                }
+
                 // Top Action Row
                 ImGui::TextDisabled("Mechanism Nickname (custom code / telemetry identifier):");
                 char nameBuf[64];
@@ -797,11 +858,6 @@ namespace FRCBananaSim::Tools::Configurator
                 // ---------------------------------------------------------
                 if (mech.role == "differential")
                 {
-                    if (mech.targetJoints.size() < 2) mech.targetJoints.resize(2);
-                    if (mech.gearRatios.size() < 2) mech.gearRatios.resize(2, 50.0);
-                    if (mech.coulombFrictions.size() < 2) mech.coulombFrictions.resize(2, 0.0);
-                    if (mech.viscousDampings.size() < 2) mech.viscousDampings.resize(2, 0.0);
-
                     ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "2-DOF Differential Kinematics & Joint Bindings (Revolute Only):");
 
                     // Filter CAD joints: strictly revolute/continuous
@@ -1008,54 +1064,6 @@ namespace FRCBananaSim::Tools::Configurator
                 // ---------------------------------------------------------
                 if (mech.role == "differential")
                 {
-                    if (mech.motorPresets.size() < 2)
-                    {
-                        mech.motorPresets.resize(2, mech.motorPreset.empty() ? "KrakenX60" : mech.motorPreset);
-                    }
-                    if (mech.actuatorTypes.size() < 2)
-                    {
-                        mech.actuatorTypes.resize(2, mech.actuatorType.empty() ? "motor" : mech.actuatorType);
-                    }
-                    if (mech.customMotors.size() < 2)
-                    {
-                        mech.customMotors.resize(2);
-                    }
-                    if (mech.servos.size() < 2)
-                    {
-                        mech.servos.resize(2);
-                        mech.servos[0].pwmChannel = 0;
-                        mech.servos[1].pwmChannel = 1;
-                    }
-                    if (mech.customServos.size() < 2)
-                    {
-                        mech.customServos.resize(2);
-                    }
-                    if (mech.statorCurrentLimits.size() < 2)
-                    {
-                        mech.statorCurrentLimits.resize(2, mech.statorCurrentLimitA);
-                    }
-                    if (mech.supplyCurrentLimits.size() < 2)
-                    {
-                        mech.supplyCurrentLimits.resize(2, mech.supplyCurrentLimitA);
-                    }
-                    if (mech.controllers.size() < 2)
-                    {
-                        uint32_t canA = 9;
-                        uint32_t canB = 10;
-                        if (!mech.controllers.empty()) canA = mech.controllers[0].canId;
-                        Robot::Schema::ControllerConfig cA;
-                        cA.vendor = "CTRE_TalonFX";
-                        cA.canId = canA;
-                        cA.canBus = "rio";
-                        cA.role = "leader";
-                        Robot::Schema::ControllerConfig cB;
-                        cB.vendor = "CTRE_TalonFX";
-                        cB.canId = canB;
-                        cB.canBus = "rio";
-                        cB.role = "leader";
-                        mech.controllers = { cA, cB };
-                    }
-
                     ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Actuation & Input Power Sources (2 Inputs Required for Differential):");
 
                     const char* kSourceTitles[2] = {
@@ -1641,16 +1649,8 @@ namespace FRCBananaSim::Tools::Configurator
 
                 if (mech.role == "differential")
                 {
-                    if (mech.gearRatios.size() < 2) mech.gearRatios.resize(2, 50.0);
-                    if (mech.coulombFrictions.size() < 2) mech.coulombFrictions.resize(2, 0.0);
-                    if (mech.viscousDampings.size() < 2) mech.viscousDampings.resize(2, 0.0);
-
                     if (mech.differentialType == "custom_matrix")
                     {
-                        if (mech.couplingMatrix.size() != 2 || mech.couplingMatrix[0].size() != 2 || mech.couplingMatrix[1].size() != 2)
-                        {
-                            mech.couplingMatrix = { { 50.0, 50.0 }, { 50.0, -50.0 } };
-                        }
                         ImGui::TextDisabled("2x2 Coupling Matrix [omega_motors = M * omega_joints]:");
                         float m00 = static_cast<float>(mech.couplingMatrix[0][0]);
                         float m01 = static_cast<float>(mech.couplingMatrix[0][1]);

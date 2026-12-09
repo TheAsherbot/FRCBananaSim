@@ -1,6 +1,7 @@
 #pragma once
 #include "Bridge/SharedMemoryProtocol.h"
 #include "Control/SimControlBoundary.h"
+#include <atomic>
 #include <memory>
 #include <string>
 namespace FRCBananaSim::Bridge {
@@ -20,6 +21,10 @@ public:
     void Stop();
     bool IsRunning() const { return state_ != nullptr; }
     bool IsClientConnected() const;
+    // Monotonic session epoch, incremented whenever the extension
+    // client connects or its heartbeat goes stale. Callers holding
+    // SimInputs clear retained demands when it changes.
+    uint64_t SessionEpoch() const { return sessionEpoch_.load(); }
     void SetDispatcher(std::shared_ptr<SimDeviceDispatcher> dispatcher) { dispatcher_ = std::move(dispatcher); }
     bool UpdateInputs(Control::SimInputs& inputs);
     void SendOutputs(const Control::SimOutputs& outputs);
@@ -42,6 +47,12 @@ private:
     bool creator_ = false;
     uint64_t seenCommandSequence_ = 0;
     uint32_t dsFlags_ = 0;
+    // Mutable: heartbeat transitions are detected in the const
+    // IsClientConnected() so PollTransports sees the new epoch
+    // before polling fresh commands into cleared inputs.
+    mutable std::atomic<bool> wasConnected_{false};
+    mutable std::atomic<uint64_t> sessionEpoch_{0};
+    uint64_t lastEpochSeen_ = 0;
     std::shared_ptr<SimDeviceDispatcher> dispatcher_;
 };
 }

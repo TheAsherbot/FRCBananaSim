@@ -24,7 +24,7 @@ goes stale (250 ms) or the bridge stops, after which the WebSocket
 fallback may claim it. Every ownership change clears retained
 per-device commands so nothing stale leaks into the plant.
 
-## Protocol v2 notes
+## Protocol v3 notes
 
 - SparkFlex is a distinct device kind from SparkMax end to end
   (sidecar vendor `REV_SparkFlex`, `SPARK Flex [<id>]` SimDevice,
@@ -50,9 +50,18 @@ per-device commands so nothing stale leaks into the plant.
   `clientAmbiguousDevices` in the shared state, dispatcher
   diagnostics on the BananaSim side); a frame claiming more than 128
   entries is rejected whole. Nothing overwrites another device.
-- There is no v1 compatibility path: rebuild BananaSim and recopy
-  the extension DLL together. A stale v1 DLL fails visibly by
-  heartbeat absence (different mapping name) instead of misrouting.
+- There is no older-version compatibility path: rebuild BananaSim
+  and recopy the extension DLL together (`build_dll.bat`). A stale
+  DLL fails visibly by heartbeat absence (different mapping name)
+  instead of misrouting.
+- V3 adds a demand-valid flag: a device discovered through brake
+  mode alone carries no voltage demand and cannot force 0 V over a
+  live command. Command frames are full snapshots, so a device or
+  PWM channel absent from a frame is retired and its slot demand
+  cleared. The same freshness rule covers both transports:
+  ownership changes, disconnects, reconnects, and WebSocket silence
+  past the 0.5 s packet-age watchdog clear retained motor demands
+  instead of letting stale commands keep driving.
 
 ## Build
 
@@ -110,7 +119,7 @@ MotorType key exists.
   BananaSim DLL; add the Sim GUI and DriverStation socket DLLs back.
 - **No shared-memory heartbeat after updating BananaSim**: the copied
   extension DLL is still protocol v1; rebuild and recopy it (see
-  Protocol v2 notes).
+  Protocol v3 notes).
 
 Protocol: `FRCBananaSim/Source/Bridge/SharedMemoryProtocol.h`
 (magic/version checked, sequence-locked command/feedback frames,

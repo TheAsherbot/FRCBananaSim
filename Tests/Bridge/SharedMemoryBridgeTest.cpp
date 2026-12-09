@@ -7,7 +7,7 @@
 #include <string>
 namespace FRCBananaSim::Tests {
 void RunSharedMemoryBridgeTest(TestContext& ctx) {
-    std::cout << "[TEST] SharedMemoryBridgeTest: protocol v2 round trip\n";
+    std::cout << "[TEST] SharedMemoryBridgeTest: protocol v3 round trip\n";
     auto dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
     TEST_EXPECT_TRUE(ctx, dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false));
     TEST_EXPECT_TRUE(ctx, dispatcher->RegisterMotor(1, 4, "talonfx", "canivore", true));
@@ -31,7 +31,7 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
     TEST_EXPECT_TRUE(ctx, state != nullptr);
     if (!state) return;
     TEST_EXPECT_EQ(ctx, static_cast<int>(state->magic), static_cast<int>(Bridge::Shared::kMagic));
-    TEST_EXPECT_EQ(ctx, static_cast<int>(state->version), 2);
+    TEST_EXPECT_EQ(ctx, static_cast<int>(state->version), 3);
 
     // Simulate extension publishing commands: Talon voltage, inverted
     // drive, SparkFlex duty + brake, and a PWM channel.
@@ -41,15 +41,18 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
     commands.count = 4;
     commands.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
     commands.entries[0].id = 0;
-    commands.entries[0].flags = Bridge::Shared::kCommandPresent;
+    commands.entries[0].flags = Bridge::Shared::kCommandPresent |
+        Bridge::Shared::kCommandDemandValid;
     commands.entries[0].motorVoltage = 3.25;
     commands.entries[1].kind = Bridge::Shared::DeviceKind::TalonFX;
     commands.entries[1].id = 1;
-    commands.entries[1].flags = Bridge::Shared::kCommandPresent;
+    commands.entries[1].flags = Bridge::Shared::kCommandPresent |
+        Bridge::Shared::kCommandDemandValid;
     commands.entries[1].motorVoltage = 6.0;
     commands.entries[2].kind = Bridge::Shared::DeviceKind::SparkFlex;
     commands.entries[2].id = 13;
     commands.entries[2].flags = Bridge::Shared::kCommandPresent |
+        Bridge::Shared::kCommandDemandValid |
         Bridge::Shared::kCommandBrakeValid; // brake bit clear = coast
     commands.entries[2].dutyCycle = 0.5;
     commands.entries[3].kind = Bridge::Shared::DeviceKind::Pwm;
@@ -143,6 +146,58 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
         Control::SimInputs malformedInputs{};
         TEST_EXPECT_FALSE(ctx, malformed.ApplySharedCommands(frame, malformedInputs));
         TEST_EXPECT_TRUE(ctx, malformed.GetDiagnostics().malformedSharedFrame >= 1);
+    }
+
+    // Stale demands: brake-only discovery must not force 0 V, and a
+    // device absent from the next snapshot frame is retired (slot
+    // zeroed/disabled, PWM deactivated) instead of driving forever.
+    {
+        Bridge::SimDeviceDispatcher stale;
+        TEST_EXPECT_TRUE(ctx, stale.RegisterMotor(0, 0, "talonfx", "rio", false));
+        Control::SimInputs staleInputs{};
+        staleInputs.pwmCommands[2].isServo = true;
+        staleInputs.pwmCommands[2].speed = 0.5;
+
+        Bridge::Shared::CommandFrame frame{};
+        frame.count = 2;
+        frame.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+        frame.entries[0].id = 0;
+        frame.entries[0].flags = Bridge::Shared::kCommandPresent |
+            Bridge::Shared::kCommandDemandValid;
+        frame.entries[0].motorVoltage = 5.0;
+        frame.entries[1].kind = Bridge::Shared::DeviceKind::Pwm;
+        frame.entries[1].id = 2;
+        frame.entries[1].flags = Bridge::Shared::kCommandPresent |
+            Bridge::Shared::kCommandPwmSpeedValid;
+        frame.entries[1].pwmSpeed = 0.5;
+        TEST_EXPECT_TRUE(ctx, stale.ApplySharedCommands(frame, staleInputs));
+        TEST_EXPECT_NEAR(ctx, staleInputs.motorCommands[0].demand, 5.0, 1e-9);
+
+        // Brake-only frame for the same device: neutral mode updates,
+        // demand is untouched (not forced to 0 V).
+        frame.count = 1;
+        frame.entries[0].flags = Bridge::Shared::kCommandPresent |
+            Bridge::Shared::kCommandBrakeValid | Bridge::Shared::kCommandBrake;
+        frame.entries[0].motorVoltage = 0.0;
+        TEST_EXPECT_TRUE(ctx, stale.ApplySharedCommands(frame, staleInputs));
+        TEST_EXPECT_NEAR(ctx, staleInputs.motorCommands[0].demand, 5.0, 1e-9);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(staleInputs.motorCommands[0].neutralMode),
+            static_cast<int>(Control::NeutralMode::Brake));
+        // PWM channel absent from that snapshot was retired.
+        TEST_EXPECT_FALSE(ctx, staleInputs.pwmCommands[2].isServo);
+        TEST_EXPECT_NEAR(ctx, staleInputs.pwmCommands[2].speed, 0.0, 1e-9);
+
+        // Empty snapshot: motor retired, slot zeroed and disabled.
+        frame.count = 0;
+        stale.ApplySharedCommands(frame, staleInputs);
+        TEST_EXPECT_NEAR(ctx, staleInputs.motorCommands[0].demand, 0.0, 1e-9);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(staleInputs.motorCommands[0].mode),
+            static_cast<int>(Control::MotorControlMode::Disabled));
+
+        // Ownership/session changes advance the epoch callers watch.
+        const uint64_t epochBefore = stale.SessionEpoch();
+        TEST_EXPECT_TRUE(ctx, stale.SetActiveTransport(Bridge::Transport::None));
+        TEST_EXPECT_TRUE(ctx, stale.SessionEpoch() > epochBefore);
     }
 
     // Feedback overflow past 128 entries is dropped and counted in

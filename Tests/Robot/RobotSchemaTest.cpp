@@ -93,7 +93,6 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_EQ(ctx, elevSlider->childLink, "elevator_stage_1");
                 TEST_EXPECT_TRUE(ctx, elevSlider->limits.hasLimits);
                 TEST_EXPECT_NEAR(ctx, elevSlider->limits.upper, 0.60, tolerance);
-                TEST_EXPECT_NEAR(ctx, elevSlider->limits.springFrequencyHz, 40.0, tolerance);
             }
 
             // Sidecar verifications

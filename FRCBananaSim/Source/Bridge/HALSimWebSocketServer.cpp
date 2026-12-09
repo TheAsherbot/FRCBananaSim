@@ -271,6 +271,9 @@ namespace FRCBananaSim::Bridge
 
     void HALSimWebSocketServer::ResetSessionState()
     {
+        ++sessionEpoch;
+        inputsStale = false;
+        lastPacketTimeS = -1.0;
         dsStateReceived = false;
         dsAttached = false;
         dsEnabled = false;
@@ -413,6 +416,27 @@ namespace FRCBananaSim::Bridge
             if (disp && !disp->TryClaimTransport(Transport::WebSocket))
                 return false; // shared memory owns the dispatcher
         }
+        // Packet-age watchdog: a connected-but-silent client (hung or
+        // paused robot code, dead DS) must not hold its last demands
+        // forever. On expiry the retained inputs are zeroed once and
+        // handed to the caller; IsInputStale stays set until the next
+        // packet so PollTransports keeps the robot disabled.
+        const double lastPacket = lastPacketTimeS.load();
+        if (isConnected && lastPacket >= 0.0 && !inputsStale.load())
+        {
+            const double nowSec = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - startTime).count();
+            if (nowSec - lastPacket > kInputWatchdogTimeoutS)
+            {
+                inputsStale = true;
+                dsEnabled = false;
+                std::lock_guard<std::mutex> lock(inputsMutex);
+                Control::ClearMotorDemands(currentInputs);
+                if (simDispatcher)
+                    simDispatcher->ResetSessionStateFor(Transport::WebSocket);
+                hasNewInputs = true;
+            }
+        }
         std::lock_guard<std::mutex> lock(inputsMutex);
         if (!hasNewInputs)
         {
@@ -431,11 +455,14 @@ namespace FRCBananaSim::Bridge
         dsStateReceived = true;
         dsAttached = true;
         dsUpdatePending = true;
+        inputsStale = false;
+        lastPacketTimeS = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - startTime).count();
     }
 
     bool HALSimWebSocketServer::IsDriverStationEnabled() const
     {
-        return dsEnabled.load() && !dsEstop.load();
+        return dsEnabled.load() && !dsEstop.load() && !inputsStale.load();
     }
 
     bool HALSimWebSocketServer::IsAutonomous() const
@@ -724,6 +751,11 @@ namespace FRCBananaSim::Bridge
                 return false;
             }
         }
+        // Any frame from the owning client refreshes the watchdog.
+        inputsStale = false;
+        lastPacketTimeS = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - startTime).count();
+
         nlohmann::json root;
         try
         {

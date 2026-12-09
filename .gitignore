@@ -21,3 +21,5 @@ banana_sim_log.csv
 
 # Oversized (>100 MB) Debug static libs for ntcore
 External/ntcore/bin/Debug/
+**/sidecar.json.bak*
+**/sidecar.json.tmp

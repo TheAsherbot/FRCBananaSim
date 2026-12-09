@@ -9,7 +9,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include "Physics/JoltContext.h"
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Robot/Mechanisms/Systems/DifferentialMechanismSystem.h"
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
 #include "Robot/Sensors/Systems/SensorSystem.h"
@@ -286,7 +286,7 @@ namespace FRCBananaSim::Playground
 
         // Dedicated Subsystem Pointers
         std::unique_ptr<Physics::Systems::PhysicsSystem> physicsSystem;
-        std::unique_ptr<Physics::Systems::JointSystem> jointSystem;
+        std::unique_ptr<Physics::Systems::JointKinematicsSystem> jointSystem;
         std::unique_ptr<Robot::Mechanisms::Systems::DifferentialMechanismSystem> diffSystem;
         std::unique_ptr<Robot::Mechanisms::Systems::FlywheelSystem> flywheelSystem;
         std::unique_ptr<Robot::Sensors::Systems::SensorSystem> sensorSystem;
@@ -395,6 +395,7 @@ namespace FRCBananaSim::Playground
         std::string robotSelectionError;
         Control::SimInputs robotInputs{};
         Control::SimOutputs robotOutputs{};
+        Session::TransportSession robotTransportSession{};
         bool robotManualEnabled = true;
         bool robotAutonomous = false;
         // Playground-only keyboard swerve drive (robot-centric IK, see SwerveIk.h)

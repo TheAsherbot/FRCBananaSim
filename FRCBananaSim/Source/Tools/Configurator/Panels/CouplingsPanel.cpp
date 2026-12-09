@@ -31,10 +31,6 @@ namespace FRCBananaSim::Tools::Configurator
         "gear", "belt", "chain", "cable", "virtual_fourbar"
     };
 
-    static const char* kSolverModes[] = {
-        "analytic_coupled", "jolt_constraint"
-    };
-
     void CouplingsPanel::Render(ConfiguratorState& state)
     {
         ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "MECHANICAL COUPLINGS & LINKAGES");
@@ -67,7 +63,6 @@ namespace FRCBananaSim::Tools::Configurator
                 Robot::Schema::CouplingConfig newCoup;
                 newCoup.name = newCouplingNameBuf;
                 newCoup.type = kCouplingTypes[newCouplingTypeIdx];
-                newCoup.solverMode = "analytic_coupled";
 
                 if (newCoup.type == "power_coupling")
                 {
@@ -253,14 +248,6 @@ namespace FRCBananaSim::Tools::Configurator
                 {
                     coup.type = kCouplingTypes[typeIdx];
                     state.RunLinter();
-                }
-
-                ImGui::TextDisabled("Solver Kinematics Mode:");
-                int solverIdx = (coup.solverMode == "jolt_constraint") ? 1 : 0;
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::Combo("##SolverMode", &solverIdx, kSolverModes, IM_ARRAYSIZE(kSolverModes)))
-                {
-                    coup.solverMode = kSolverModes[solverIdx];
                 }
 
                 ImGui::Spacing();

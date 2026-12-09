@@ -127,7 +127,7 @@
     <ClCompile Include="Source\Robot\Drivetrain\Model\TireContactModel.cpp" />
     <ClCompile Include="Source\Robot\Drivetrain\Systems\SwerveDriveSystem.cpp" />
     <ClCompile Include="Source\Physics\JoltContext.cpp" />
-    <ClCompile Include="Source\Physics\Systems\JointSystem.cpp" />
+    <ClCompile Include="Source\Physics\Systems\JointKinematicsSystem.cpp" />
     <ClCompile Include="Source\Physics\Systems\PhysicsDebugDrawSystem.cpp" />
     <ClCompile Include="Source\Physics\Systems\PhysicsSystem.cpp" />
     <ClCompile Include="Source\Renderer\Camera.cpp" />
@@ -230,7 +230,7 @@
     <ClInclude Include="Source\Physics\Components\RigidBodyComponent.h" />
     <ClInclude Include="Source\Physics\JoltContext.h" />
     <ClInclude Include="Source\Physics\PhysicsConfig.h" />
-    <ClInclude Include="Source\Physics\Systems\JointSystem.h" />
+    <ClInclude Include="Source\Physics\Systems\JointKinematicsSystem.h" />
     <ClInclude Include="Source\Physics\Systems\PhysicsDebugDrawSystem.h" />
     <ClInclude Include="Source\Physics\Systems\PhysicsSystem.h" />
     <ClInclude Include="Source\Renderer\Camera.h" />

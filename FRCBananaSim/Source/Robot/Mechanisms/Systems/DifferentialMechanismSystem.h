@@ -7,7 +7,6 @@
 
 #include "Core/ECS/Core/System.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
-#include "Physics/JoltContext.h"
 #include <glm/mat2x2.hpp>
 #include <glm/vec2.hpp>
 
@@ -20,12 +19,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
     class DifferentialMechanismSystem : public Core::ECS::Core::ISystem
     {
     public:
-        /**
-         * @brief Constructs the differential mechanism simulation system.
-         * @param scene Reference to the governing ECS scene.
-         * @param jolt Optional pointer to JoltContext for reading physical body transforms.
-         */
-        DifferentialMechanismSystem(Core::ECS::Core::Scene& scene, Physics::JoltContext* jolt = nullptr);
+        explicit DifferentialMechanismSystem(Core::ECS::Core::Scene& scene);
 
         /**
          * @brief Virtual destructor.
@@ -70,20 +64,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          */
         void UpdateDifferential(Components::DifferentialComponent& diff, double dt);
 
-        /**
-         * @brief Calculates vertical plane analytic gravity torques for the coupled joints.
-         * @param diff Const reference to DifferentialComponent.
-         * @return Vector of joint gravity torques [tau_g1, tau_g2] in N*m.
-         */
-        glm::dvec2 CalculateAnalyticGravity(const Components::DifferentialComponent& diff) const;
 
-        /**
-         * @brief Applies Coulomb friction clamping and stick thresholding in joint space.
-         * @param diff Const reference to DifferentialComponent.
-         * @param netTorques In/out vector of net delivered joint torques.
-         */
-        void ApplyFrictionClamping(const Components::DifferentialComponent& diff, glm::dvec2& netTorques) const;
-
-        Physics::JoltContext* joltContext;
     };
 }

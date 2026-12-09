@@ -708,7 +708,8 @@ namespace FRCBananaSim::Tests
             shared.count = 1;
             shared.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
             shared.entries[0].id = 10;
-            shared.entries[0].flags = Bridge::Shared::kCommandPresent;
+            shared.entries[0].flags = Bridge::Shared::kCommandPresent |
+        Bridge::Shared::kCommandDemandValid;
             shared.entries[0].motorVoltage = -2.0;
             TEST_EXPECT_TRUE(ctx, dispatcher.ApplySharedCommands(shared, inputs));
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[8].demand, -2.0, 1e-9);
@@ -737,7 +738,8 @@ namespace FRCBananaSim::Tests
             busFrame.count = 1;
             busFrame.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
             busFrame.entries[0].id = 5;
-            busFrame.entries[0].flags = Bridge::Shared::kCommandPresent;
+            busFrame.entries[0].flags = Bridge::Shared::kCommandPresent |
+        Bridge::Shared::kCommandDemandValid;
             Bridge::Shared::WriteBus(busFrame.entries[0].bus, "canivore");
             busFrame.entries[0].motorVoltage = 3.0;
             TEST_EXPECT_TRUE(ctx, crossBus.ApplySharedCommands(busFrame, crossInputs));
@@ -760,7 +762,8 @@ namespace FRCBananaSim::Tests
                 frame.count = 1;
                 frame.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
                 frame.entries[0].id = 1;
-                frame.entries[0].flags = Bridge::Shared::kCommandPresent;
+                frame.entries[0].flags = Bridge::Shared::kCommandPresent |
+        Bridge::Shared::kCommandDemandValid;
                 frame.entries[0].motorVoltage = 2.0;
                 for (int i = 0; i < 200; ++i)
                 {

@@ -147,7 +147,7 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Physics/JoltContext.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsDebugDrawSystem.cpp
-    FRCBananaSim/Source/Physics/Systems/JointSystem.cpp
+    FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Renderer/Camera.cpp
     FRCBananaSim/Source/Renderer/Input.cpp
     FRCBananaSim/Source/Renderer/Renderer.cpp
@@ -318,7 +318,7 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
     FRCBananaSim/Source/Physics/JoltContext.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
-    FRCBananaSim/Source/Physics/Systems/JointSystem.cpp
+    FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp
 )
 

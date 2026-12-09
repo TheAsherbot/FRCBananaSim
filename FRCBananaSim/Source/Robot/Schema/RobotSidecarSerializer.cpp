@@ -6,6 +6,7 @@
 #include "Robot/Schema/RobotSidecarSerializer.h"
 #include <fstream>
 #include <cmath>
+#include <filesystem>
 
 namespace FRCBananaSim::Robot::Schema
 {
@@ -375,7 +376,6 @@ namespace FRCBananaSim::Robot::Schema
                 nlohmann::json c;
                 c["name"] = coup.name;
                 c["type"] = coup.type;
-                c["solverMode"] = coup.solverMode.empty() ? "analytic_coupled" : coup.solverMode;
 
                 if (coup.type == "power_coupling")
                 {
@@ -632,8 +632,6 @@ namespace FRCBananaSim::Robot::Schema
                     item["lower"] = ov.lower;
                     item["upper"] = ov.upper;
                     item["unit"] = ov.unit;
-                    item["springFrequency_Hz"] = ov.springFrequencyHz;
-                    item["springDampingRatio"] = ov.springDampingRatio;
                 }
                 if (!ov.parentLink.empty())
                 {
@@ -810,13 +808,40 @@ namespace FRCBananaSim::Robot::Schema
 
     bool RobotSidecarSerializer::SerializeToFile(const RobotSidecar& sidecar, const std::string& filepath, int indent)
     {
-        std::ofstream outFile(filepath);
-        if (!outFile.is_open())
+        // Atomic write: serialize to a temp file in the same directory,
+        // then rename over the target so a crash cannot truncate it.
+        const std::string tempPath = filepath + ".tmp";
         {
+            std::ofstream outFile(tempPath, std::ios::trunc);
+            if (!outFile.is_open())
+            {
+                return false;
+            }
+            outFile << SerializeToString(sidecar, indent) << "\n";
+            outFile.flush();
+            if (!outFile.good())
+            {
+                outFile.close();
+                std::error_code ec;
+                std::filesystem::remove(tempPath, ec);
+                return false;
+            }
+        }
+        std::error_code ec;
+        std::filesystem::rename(tempPath, filepath, ec);
+        if (ec)
+        {
+            // Windows rename cannot replace an existing file.
+            std::filesystem::remove(filepath, ec);
+            ec.clear();
+            std::filesystem::rename(tempPath, filepath, ec);
+        }
+        if (ec)
+        {
+            std::error_code cleanupEc;
+            std::filesystem::remove(tempPath, cleanupEc);
             return false;
         }
-
-        outFile << SerializeToString(sidecar, indent) << "\n";
-        return outFile.good();
+        return true;
     }
 }

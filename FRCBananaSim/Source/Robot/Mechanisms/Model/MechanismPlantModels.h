@@ -91,7 +91,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             ArmPlantState& state,
             const Control::MotorCommand& cmd,
             double busVoltage,
-            double dt);
+            double dt,
+            double externalTorqueNm = 0.0);
     };
 
     // =========================================================================
@@ -132,7 +133,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             ElevatorPlantState& state,
             const Control::MotorCommand& cmd,
             double busVoltage,
-            double dt);
+            double dt,
+            double externalForceN = 0.0);
     };
 
     // =========================================================================
@@ -159,6 +161,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
         double coulombFrictionBNm = 0.20;
         double viscousDampingANms = 0.05;
         double viscousDampingBNms = 0.04;
+        double backlashRad = 0.0; ///< Output free play; output link lags drive coordinate by up to backlash/2 per axis
         double crossAxisFrictionCoupling = 0.0;
         double crossAxisViscousDragNmsPerRad = 0.0;
         double meshEfficiencyLoss = 0.0;
@@ -174,7 +177,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
 
     struct DifferentialPlantState
     {
-        double posARad = 0.0;
+        double drivePosARad = 0.0; ///< Internal drive-side coordinate (before backlash)
+        double drivePosBRad = 0.0;
+        double lashOffsetARad = 0.0; ///< Current backlash offset, within +/- backlashRad/2
+        double lashOffsetBRad = 0.0;
+        bool lashInitialized = false;
+        double posARad = 0.0; ///< Output link position (drive coordinate + lash offset)
         double velARadps = 0.0;
         double currentAA = 0.0;
         double posBRad = 0.0;
@@ -191,7 +199,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             const Control::MotorCommand& cmdA,
             const Control::MotorCommand& cmdB,
             double busVoltage,
-            double dt);
+            double dt,
+            double externalJointTorqueANm = 0.0,
+            double externalJointTorqueBNm = 0.0);
     };
 
     // =========================================================================
@@ -216,6 +226,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
         double coaxialBearingDragNm = 0.0;
         double coaxialViscousCouplingNmsPerRad = 0.0;
         double loadTransferFrictionCoeff = 0.0;
+        double backlashRad = 0.0; ///< Transmission deadband: no link torque until |ratio*qA - qB| exceeds backlash/2
         double kinematicRatio = 0.0; ///< Non-zero locks/springs axis B toward ratio * axis A; 0 = coaxial free shafts
         double couplingStiffnessNmPerRad = 150.0;
         double statorCurrentLimitA = 60.0;

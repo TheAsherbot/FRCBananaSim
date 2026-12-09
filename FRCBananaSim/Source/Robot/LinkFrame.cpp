@@ -30,6 +30,26 @@ namespace FRCBananaSim::Robot
         }
 
         auto* rb = scene.GetComponent<RigidBodyComponent>(linkEntity);
+        auto* wt = scene.GetComponent<WorldTransformComponent>(linkEntity);
+        auto* tc = scene.GetComponent<TransformComponent>(linkEntity);
+
+        // Kinematic links (mechanisms) are placed by forward kinematics from
+        // ODE mechanism state; the ECS transform is the truth and the Jolt
+        // body is only a collider pushed to it. Dynamic bodies (chassis
+        // handoff, game pieces) still read back from Jolt.
+        const bool ecsIsTruth = !rb || rb->motionType == BodyMotionType::Kinematic ||
+            rb->motionType == BodyMotionType::Static;
+        if (ecsIsTruth && (wt || tc))
+        {
+            result.position = wt ? wt->worldPosition : tc->position;
+            result.rotation = wt ? wt->worldRotation : tc->rotation;
+            if (rb)
+            {
+                result.linearVelocity = rb->linearVelocity;
+                result.angularVelocity = rb->angularVelocity;
+            }
+            return result;
+        }
 
         if (rb && !rb->bodyID.IsInvalid() && joltContext && joltContext->IsInitialized())
         {
@@ -52,10 +72,6 @@ namespace FRCBananaSim::Robot
                 return result;
             }
         }
-
-        // Fallback to ECS transform components
-        auto* wt = scene.GetComponent<WorldTransformComponent>(linkEntity);
-        auto* tc = scene.GetComponent<TransformComponent>(linkEntity);
 
         if (wt)
         {
@@ -110,7 +126,8 @@ namespace FRCBananaSim::Robot
         }
 
         auto* rb = scene.GetComponent<RigidBodyComponent>(linkEntity);
-        if (rb && !rb->bodyID.IsInvalid() && joltContext && joltContext->IsInitialized())
+        if (rb && rb->motionType == BodyMotionType::Dynamic &&
+            !rb->bodyID.IsInvalid() && joltContext && joltContext->IsInitialized())
         {
             const JPH::BodyInterface& bi = joltContext->GetBodyInterface();
             if (bi.IsAdded(rb->bodyID))

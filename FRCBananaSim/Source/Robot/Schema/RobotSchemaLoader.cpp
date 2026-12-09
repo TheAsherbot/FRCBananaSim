@@ -402,8 +402,6 @@ namespace FRCBananaSim::Robot::Schema
                     joint.limits.lower = lim.value("lower", 0.0);
                     joint.limits.upper = lim.value("upper", 0.0);
                     joint.limits.unit = lim.value("unit", "rad");
-                    joint.limits.springFrequencyHz = lim.value("springFrequency_Hz", 40.0);
-                    joint.limits.springDampingRatio = lim.value("springDampingRatio", 1.0);
                 }
 
                 manifest.joints.push_back(joint);
@@ -751,7 +749,6 @@ namespace FRCBananaSim::Robot::Schema
                 CouplingConfig coup;
                 coup.name = cNode.value("name", "");
                 coup.type = cNode.value("type", "power_coupling");
-                coup.solverMode = cNode.value("solverMode", "analytic_coupled");
 
                 if (coup.type == "power_coupling" && cNode.contains("powerCoupling"))
                 {
@@ -878,7 +875,7 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
-        // Joint Overrides (Hardstop Limits, Compliance Springs, Parenting & Anchor Origin)
+        // Joint Overrides (Hardstop Limits, Parenting & Anchor Origin)
         if (json.contains("jointOverrides") && json["jointOverrides"].is_object())
         {
             for (auto it = json["jointOverrides"].begin(); it != json["jointOverrides"].end(); ++it)
@@ -888,14 +885,11 @@ namespace FRCBananaSim::Robot::Schema
                     const auto& jo = it.value();
                     JointLimitOverride ov;
                     ov.hasLimitOverride = jo.contains("hasLimits") || jo.contains("lower") ||
-                                          jo.contains("upper") || jo.contains("unit") ||
-                                          jo.contains("springFrequency_Hz") || jo.contains("springDampingRatio");
+                                          jo.contains("upper") || jo.contains("unit");
                     ov.hasLimits = jo.value("hasLimits", true);
                     ov.lower = jo.value("lower", 0.0);
                     ov.upper = jo.value("upper", 0.0);
                     ov.unit = jo.value("unit", "rad");
-                    ov.springFrequencyHz = jo.value("springFrequency_Hz", 40.0);
-                    ov.springDampingRatio = jo.value("springDampingRatio", 1.0);
                     if (jo.contains("parentLink") && jo["parentLink"].is_string())
                     {
                         ov.parentLink = jo["parentLink"].get<std::string>();

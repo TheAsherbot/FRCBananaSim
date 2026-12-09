@@ -8,6 +8,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include "Actuation/DCMotorModel.h"
 #include "Actuation/ServoModel.h"
+#include "Robot/Mechanisms/Model/MechanismPlantModels.h"
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -95,6 +96,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         // Static Stick Projection Latch
         bool isStickLocked = false;              ///< True when arm is latched in 1D Coulomb static stick.
         double lockedAngleRad = 0.0;             ///< Coordinate captured upon entering stick regime.
+
+        // Authoritative ODE plant state (single source of truth for joint
+        // angle/velocity; joint telemetry and link visuals mirror this).
+        Model::ArmPlantState plantState;
+        bool plantStateInitialized = false;
+        double externalTorqueNm = 0.0; ///< Coupling/coaxial drag torque for next step; consumed each tick.
 
         // Telemetry Readouts
         double currentAngleRad = 0.0;            ///< Current relative joint angle theta (rad).

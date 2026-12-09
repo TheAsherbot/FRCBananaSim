@@ -815,6 +815,7 @@ int main(int argc, char* argv[])
     bool doSingleStep = false;
     uint64_t totalSimSteps = 0;
     FRCBananaSim::Session::TransportState lastTransportState{};
+    FRCBananaSim::Session::TransportSession transportSession{};
 
     auto executeSimulationStep = [&](double dt)
     {
@@ -824,13 +825,10 @@ int main(int argc, char* argv[])
         // when connected; the WebSocket fallback is not polled then).
         // No transport connected means disabled in Main.
         const auto transport = FRCBananaSim::Session::PollTransports(
-            sharedBridge, wsServer, robotInputs);
+            transportSession, sharedBridge, wsServer, robotInputs);
         lastTransportState = transport;
-        if (!transport.Connected())
-        {
-            robotInputs = SimInputs{};
-            robotInputs.robotEnabled = false;
-        }
+        // PollTransports already cleared demands when disconnected or
+        // stale; Main has no manual fallback, so nothing else to do.
 
         // 2. DriverStation enable/e-stop gate on a working copy.
         SimInputs effectiveInputs =

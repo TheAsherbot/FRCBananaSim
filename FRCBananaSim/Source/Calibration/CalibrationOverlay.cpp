@@ -9,6 +9,7 @@
 #include "Utils/Log.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -264,7 +265,6 @@ namespace FRCBananaSim::Calibration
                     nlohmann::json cJson = {
                         { "name", c.name },
                         { "type", c.type },
-                        { "solverMode", c.solverMode }
                     };
                     if (c.type == "elevator_cascade")
                     {
@@ -377,7 +377,6 @@ namespace FRCBananaSim::Calibration
             nlohmann::json cSig = {
                 { "name", coup.name },
                 { "type", coup.type },
-                { "solverMode", coup.solverMode },
                 { "powerCoupling", {
                     { "masterJoint", coup.powerCoupling.masterJoint },
                     { "slaveJoint", coup.powerCoupling.slaveJoint },
@@ -991,6 +990,24 @@ namespace FRCBananaSim::Calibration
             auto isTireName = [](std::string_view n) {
                 return n == "tire" || n == "colson_performa" || n == "sds_spike_grip_tread" || n == "wheel_sds_mk5_lumped";
             };
+            // Scalar material friction edits (materials page) feed the tire
+            // model through the same geometric-mean mixing MaterialLibrary
+            // uses for unresolved pairs; an explicit pair override below
+            // still takes precedence.
+            double tireMu = -1.0, carpetMu = -1.0;
+            for (const auto& mo : matSub.materialOverrides)
+            {
+                if (isTireName(mo.name)) tireMu = mo.friction;
+                if (isCarpetName(mo.name)) carpetMu = mo.friction;
+            }
+            if (tireMu > 0.0 || carpetMu > 0.0)
+            {
+                const double mu = (tireMu > 0.0 && carpetMu > 0.0)
+                    ? std::sqrt(tireMu * carpetMu)
+                    : std::max(tireMu, carpetMu);
+                cfg.tire.muStatic = mu;
+                cfg.tire.muKinetic = mu * 0.9;
+            }
             for (const auto& mp : matSub.materialPairs)
             {
                 const bool isTireCarpet =

@@ -553,6 +553,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             if (overlay->TryGetValidSI(mechSub, mechSub + ".coulombFrictionTorqueNm", m_sourceHashes, val, true)) p.coulombFrictionNm = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingNmsPerRad", m_sourceHashes, val, true)) p.viscousDampingNms = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".efficiency", m_sourceHashes, val, true)) p.efficiency = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".rollerInertiaKgM2", m_sourceHashes, val, true)) p.rollerInertiaKgm2 = val;
         }
         return p;
     }
@@ -570,6 +571,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             {
                 p.gearRatio = (m.gearRatio > 0.05) ? m.gearRatio : 50.0;
                 p.efficiency = (m.efficiency > 0.1) ? m.efficiency : 0.90;
+                p.constantSpringPreloadNm = m.springAssist.forceN;
+                p.useGasStrutCosine = (m.springAssist.type == "gas_strut");
                 p.coulombFrictionNm = m.coulombFriction;
                 p.viscousDampingNms = m.viscousDamping;
                 break;
@@ -585,6 +588,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingNmsPerRad", m_sourceHashes, val, true)) p.viscousDampingNms = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".springStiffnessNmPerRad", m_sourceHashes, val, true)) p.springStiffnessNmPerRad = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".springZeroAngleRad", m_sourceHashes, val, true)) p.springZeroAngleRad = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".constantSpringPreloadNm", m_sourceHashes, val, true)) p.constantSpringPreloadNm = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".efficiency", m_sourceHashes, val, true)) p.efficiency = val;
         }
         return p;
     }
@@ -602,6 +607,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 p.gearRatio = (m.gearRatio > 0.05) ? m.gearRatio : 10.0;
                 p.efficiency = (m.efficiency > 0.1) ? m.efficiency : 0.90;
                 p.drumRadiusM = (m.drumRadiusM > 0.005) ? m.drumRadiusM : 0.025;
+                p.springPreloadForceN = m.springAssist.forceN;
                 p.staticFrictionN = m.coulombFriction;
                 p.viscousDampingNspm = m.viscousDamping;
                 break;
@@ -619,6 +625,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             if (overlay->TryGetValidSI(mechSub, mechSub + ".staticFrictionN", m_sourceHashes, val, true)) p.staticFrictionN = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".viscousDampingNsPerM", m_sourceHashes, val, true)) p.viscousDampingNspm = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".drumRadiusM", m_sourceHashes, val, true)) p.drumRadiusM = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".springPreloadForceN", m_sourceHashes, val, true)) p.springPreloadForceN = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".efficiency", m_sourceHashes, val, true)) p.efficiency = val;
         }
         return p;
     }
@@ -668,6 +676,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             if (overlay->TryGetValidSI(mechSub, mechSub + ".meshEfficiencyLoss", m_sourceHashes, val, true)) p.meshEfficiencyLoss = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".inertiaAKgM2", m_sourceHashes, val, true)) p.inertiaAKgM2 = val;
             if (overlay->TryGetValidSI(mechSub, mechSub + ".inertiaBKgM2", m_sourceHashes, val, true)) p.inertiaBKgM2 = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".efficiency", m_sourceHashes, val, true)) p.efficiency = val;
+            if (overlay->TryGetValidSI(mechSub, mechSub + ".backlashRad", m_sourceHashes, val, true)) p.backlashRad = val;
         }
         return p;
     }
@@ -684,6 +694,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 if (c.type == "power_coupling")
                 {
                     p.transmissionEfficiency = c.powerCoupling.efficiency;
+                    p.backlashRad = c.powerCoupling.backlashRad;
                     p.kinematicRatio = c.powerCoupling.inverted ? -c.powerCoupling.ratio : c.powerCoupling.ratio;
                 }
                 break;
@@ -697,6 +708,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             if (overlay->TryGetValidSI(coupSub, coupSub + ".coaxialBearingDragNm", m_sourceHashes, val, true)) p.coaxialBearingDragNm = val;
             if (overlay->TryGetValidSI(coupSub, coupSub + ".coaxialViscousCouplingNmsPerRad", m_sourceHashes, val, true)) p.coaxialViscousCouplingNmsPerRad = val;
             if (overlay->TryGetValidSI(coupSub, coupSub + ".loadTransferFrictionCoeff", m_sourceHashes, val, true)) p.loadTransferFrictionCoeff = val;
+            if (overlay->TryGetValidSI(coupSub, coupSub + ".backlashRad", m_sourceHashes, val, true)) p.backlashRad = val;
+            if (overlay->TryGetValidSI(coupSub, coupSub + ".couplingStiffnessNmPerRad", m_sourceHashes, val, true)) p.couplingStiffnessNmPerRad = val;
         }
         return p;
     }

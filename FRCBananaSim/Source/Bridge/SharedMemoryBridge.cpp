@@ -53,6 +53,9 @@ bool SharedMemoryBridge::Start() {
     return true;
 }
 void SharedMemoryBridge::Stop() {
+    if (wasConnected_.exchange(false))
+        ++sessionEpoch_;
+    dsFlags_ = 0;
     // Release dispatcher ownership so the WebSocket fallback can claim
     // it; never reset a dispatcher another transport owns.
     if (dispatcher_ && dispatcher_->ActiveTransport() == Transport::SharedMemory)
@@ -71,9 +74,14 @@ void SharedMemoryBridge::Stop() {
     creator_ = false;
 }
 bool SharedMemoryBridge::IsClientConnected() const {
-    if (!state_) return false;
-    uint64_t heartbeat = state_->clientHeartbeatNs.load(std::memory_order_acquire);
-    return heartbeat != 0 && NowNs() - heartbeat < 250'000'000ULL;
+    bool connected = false;
+    if (state_) {
+        uint64_t heartbeat = state_->clientHeartbeatNs.load(std::memory_order_acquire);
+        connected = heartbeat != 0 && NowNs() - heartbeat < 250'000'000ULL;
+    }
+    if (wasConnected_.exchange(connected) != connected)
+        ++sessionEpoch_; // new session, or old one went silent
+    return connected;
 }
 uint64_t SharedMemoryBridge::ClientDroppedCommands() const {
     return state_ ? state_->clientDroppedCommands.load(std::memory_order_acquire) : 0;
@@ -84,7 +92,15 @@ uint64_t SharedMemoryBridge::ClientAmbiguousDevices() const {
 bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
     if (!state_ || !dispatcher_) return false;
     state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
-    if (!IsClientConnected()) {
+    const bool connected = IsClientConnected();
+    if (sessionEpoch_.load() != lastEpochSeen_) {
+        // New extension session (or the old one went silent): retained
+        // demands from the previous session are stale by definition.
+        lastEpochSeen_ = sessionEpoch_.load();
+        seenCommandSequence_ = 0;
+        if (!connected) dsFlags_ = 0;
+    }
+    if (!connected) {
         // Client gone: release ownership (and retained commands) so
         // the WebSocket fallback may claim the dispatcher.
         if (dispatcher_->ActiveTransport() == Transport::SharedMemory)

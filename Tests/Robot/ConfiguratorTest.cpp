@@ -17,6 +17,7 @@
 #include "Physics/Components/JointComponent.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace FRCBananaSim::Tests
@@ -596,7 +597,6 @@ namespace FRCBananaSim::Tests
             CouplingConfig pCoup;
             pCoup.name = "intake_sync";
             pCoup.type = "power_coupling";
-            pCoup.solverMode = "analytic_coupled";
             pCoup.powerCoupling.transmissionType = "belt";
             pCoup.powerCoupling.masterJoint = "arm_shoulder_hinge";
             pCoup.powerCoupling.slaveJoint = "arm_shoulder_hinge"; // Deliberate self-coupling error
@@ -617,7 +617,6 @@ namespace FRCBananaSim::Tests
             CouplingConfig cCoup;
             cCoup.name = "rigged_elevator";
             cCoup.type = "elevator_cascade";
-            cCoup.solverMode = "analytic_coupled";
 
             // Deliberate invalid test: non-prismatic joint in cascade
             StageCouplingConfig badStage;
@@ -640,7 +639,6 @@ namespace FRCBananaSim::Tests
             CouplingConfig fbCoup;
             fbCoup.name = "intake_fourbar";
             fbCoup.type = "four_bar_loop";
-            fbCoup.solverMode = "analytic_coupled";
             fbCoup.fourBar.crankJoint = "fourbar_crank_hinge";
             fbCoup.fourBar.couplerJoint = "fourbar_coupler_hinge";
             fbCoup.fourBar.followerJoint = "fourbar_follower_hinge";
@@ -2244,6 +2242,66 @@ namespace FRCBananaSim::Tests
             jolt.Shutdown();
 
             std::filesystem::remove(tempPath);
+        }
+
+        // =============================================================
+        // CF-last: Sidecar data-loss guards (failed load, unknown
+        // fields, dirty tracking, backup + atomic save)
+        // =============================================================
+        {
+            std::cout << "  -> CF: Sidecar data-loss guards\n";
+            namespace fs = std::filesystem;
+            fs::path dir = fs::temp_directory_path() / "banana_sidecar_guard_test";
+            fs::remove_all(dir);
+            fs::create_directories(dir);
+            fs::copy_file(refPath + "/manifest.json", dir / "manifest.json");
+
+            auto readAll = [](const fs::path& path) {
+                std::ifstream in(path);
+                return std::string(std::istreambuf_iterator<char>(in),
+                                   std::istreambuf_iterator<char>());
+            };
+
+            // Broken sidecar: load flags it, save over it is refused,
+            // and the original bytes survive untouched.
+            const std::string broken = "{ this is not json";
+            { std::ofstream out(dir / "sidecar.json"); out << broken; }
+            {
+                ConfiguratorState state;
+                TEST_EXPECT_TRUE(ctx, state.LoadCADFolder(dir.string()));
+                TEST_EXPECT_TRUE(ctx, state.sidecarLoadFailed);
+                TEST_EXPECT_FALSE(ctx, state.SaveSidecar());
+                TEST_EXPECT_EQ(ctx, readAll(dir / "sidecar.json"), broken);
+                // Saving somewhere else is still allowed.
+                TEST_EXPECT_TRUE(ctx, state.SaveSidecar((dir / "elsewhere.json").string()));
+            }
+
+            // Unknown/future fields survive a load -> edit -> save round-trip,
+            // dirty tracking flips on edit and clears on save, and the
+            // previous file is backed up.
+            {
+                ConfiguratorState seed;
+                TEST_EXPECT_TRUE(ctx, seed.LoadCADFolder(refPath));
+                std::string validPath = (dir / "sidecar.json").string();
+                TEST_EXPECT_TRUE(ctx, seed.SaveSidecar(validPath));
+                std::string text = readAll(validPath);
+                text.insert(text.find('{') + 1,
+                            "\n  \"futureField\": { \"nested\": 42 },");
+                { std::ofstream out(validPath); out << text; }
+
+                ConfiguratorState state;
+                TEST_EXPECT_TRUE(ctx, state.LoadCADFolder(dir.string()));
+                TEST_EXPECT_FALSE(ctx, state.sidecarLoadFailed);
+                TEST_EXPECT_FALSE(ctx, state.IsSidecarDirty());
+                state.sidecar.electrical.openCircuitVoltageV += 0.1;
+                TEST_EXPECT_TRUE(ctx, state.IsSidecarDirty());
+                TEST_EXPECT_TRUE(ctx, state.SaveSidecar());
+                TEST_EXPECT_FALSE(ctx, state.IsSidecarDirty());
+                TEST_EXPECT_TRUE(ctx, readAll(validPath).find("futureField") != std::string::npos);
+                TEST_EXPECT_TRUE(ctx, fs::exists(validPath + ".bak"));
+                TEST_EXPECT_FALSE(ctx, fs::exists(validPath + ".tmp"));
+            }
+            fs::remove_all(dir);
         }
     }
 }

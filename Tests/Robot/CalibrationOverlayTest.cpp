@@ -20,7 +20,7 @@
 #include "Robot/Mechanisms/Systems/MechanismSystem.h"
 #include "Physics/JoltContext.h"
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
@@ -447,8 +447,8 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, jolt.Initialize());
             Core::ECS::Core::Scene scene;
             Physics::Systems::PhysicsSystem physSys(scene, jolt);
-            Physics::Systems::JointSystem jointSys(scene, jolt);
-            Robot::Mechanisms::Systems::MechanismSystem mechSys(scene, &jolt);
+            Physics::Systems::JointKinematicsSystem jointSys(scene);
+            Robot::Mechanisms::Systems::MechanismSystem mechSys(scene);
 
             auto makeLink = [&](const glm::vec3& pos, bool isStatic) {
                 auto e = scene.CreateEntity();
@@ -479,9 +479,7 @@ namespace FRCBananaSim::Tests
             jcM.parentEntity = base;
             jcM.childEntity = masterBody;
             jcM.SetWorldSpace({ 0, 0.3f, 0 }, { 0, 0, 1 });
-            jcM.motorMode = Physics::Components::JointMotorMode::Velocity;
-            jcM.targetVelocity = 10.0f;
-            jcM.maxMotorTorque = 20.0f;
+            jcM.SetState(0.0, 10.0); // master shaft spinning at 10 rad/s
             scene.AddComponent(jMaster, jcM);
 
             auto jSlave = scene.CreateEntity();
@@ -490,7 +488,6 @@ namespace FRCBananaSim::Tests
             jcS.parentEntity = base;
             jcS.childEntity = slaveBody;
             jcS.SetWorldSpace({ 0, 0.6f, 0 }, { 0, 0, 1 });
-            jcS.motorMode = Physics::Components::JointMotorMode::Torque;
             scene.AddComponent(jSlave, jcS);
 
             // Give slave an ArmComponent with 0V so MechanismSystem treats it as an independently actuated coaxial axis
@@ -517,8 +514,11 @@ namespace FRCBananaSim::Tests
             jointSys.RegisterOwnedEntities(scene.GetEntities());
             jointSys.FixedUpdate(0.005);
 
+            double masterAngle = 0.0;
             for (int i = 0; i < 60; ++i)
             {
+                masterAngle += 10.0 * 0.005;
+                scene.GetComponent<Physics::Components::JointComponent>(jMaster)->SetState(masterAngle, 10.0);
                 mechSys.FixedUpdate(0.005);
                 jointSys.FixedUpdate(0.005);
                 physSys.FixedUpdate(0.005);

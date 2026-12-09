@@ -110,6 +110,30 @@ namespace FRCBananaSim::Control
     };
 
     /**
+     * @brief Zero every actuator demand in place, preserving per-slot
+     * configuration (current limits, neutral mode, gains). This is the
+     * single stale-demand clearing primitive: transport ownership
+     * changes, disconnects, and watchdog expiries all route through it
+     * so no caller-held SimInputs can keep driving motors on demands
+     * from a dead or replaced session.
+     */
+    inline void ClearMotorDemands(SimInputs& inputs)
+    {
+        for (auto& cmd : inputs.motorCommands)
+        {
+            cmd.mode = MotorControlMode::Disabled;
+            cmd.demand = 0.0;
+        }
+        for (auto& pwm : inputs.pwmCommands)
+        {
+            pwm.isServo = false;
+            pwm.speed = 0.0;
+        }
+        inputs.digitalOutputs = 0;
+        inputs.robotEnabled = false;
+    }
+
+    /**
      * @struct SimOutputs
      * @brief Sensory feedback read back from the physical simulation core.
      * Frame contract: every rotor/CANcoder/current/limit field is in the

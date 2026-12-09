@@ -233,7 +233,7 @@ namespace FRCBananaSim::Physics::Systems
         CreatePendingBodies();
 
         // 2. Push transforms from ECS into Jolt kinematic bodies
-        PushKinematicTransforms();
+        PushKinematicTransforms(dt);
 
         // 3. Step the physical world
         joltContext.Step(static_cast<float>(dt));
@@ -525,7 +525,7 @@ namespace FRCBananaSim::Physics::Systems
         }
     }
 
-    void PhysicsSystem::PushKinematicTransforms()
+    void PhysicsSystem::PushKinematicTransforms(double dt)
     {
         JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
         auto entities = scene.Query<RigidBodyComponent, TransformComponent>();
@@ -546,7 +546,16 @@ namespace FRCBananaSim::Physics::Systems
             JPH::RVec3 joltPos(pos.x, pos.y, pos.z);
             JPH::Quat joltRot(rot.x, rot.y, rot.z, rot.w);
 
-            bodyInterface.SetPositionAndRotation(rigidBody->bodyID, joltPos, joltRot, JPH::EActivation::Activate);
+            // MoveKinematic (not teleport) so the kinematic collider carries
+            // the mechanism's velocity into contacts with game pieces.
+            if (dt > 1e-7)
+            {
+                bodyInterface.MoveKinematic(rigidBody->bodyID, joltPos, joltRot, static_cast<float>(dt));
+            }
+            else
+            {
+                bodyInterface.SetPositionAndRotation(rigidBody->bodyID, joltPos, joltRot, JPH::EActivation::Activate);
+            }
         }
     }
 

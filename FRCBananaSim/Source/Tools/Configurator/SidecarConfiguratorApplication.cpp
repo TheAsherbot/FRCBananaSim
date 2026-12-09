@@ -11,6 +11,7 @@
 #include <imgui/backend/imgui_impl_opengl3.h>
 
 #include <fstream>
+#include <functional>
 #include <filesystem>
 #include <iostream>
 
@@ -241,8 +242,20 @@ int main(int argc, char* argv[])
         }
     }
 
+    std::string pendingDestructiveAction;
+    std::string pendingOpenPath;
+    std::function<void(const std::string&, bool)> openRobotImpl;
     auto openRobot = [&](const std::string& path, bool updateRecents = true) {
         if (path.empty()) return;
+        if (updateRecents && state.IsSidecarDirty())
+        {
+            pendingDestructiveAction = "open";
+            pendingOpenPath = path;
+            return; // modal opened in toolbar render below
+        }
+        openRobotImpl(path, updateRecents);
+    };
+    openRobotImpl = [&](const std::string& path, bool updateRecents) {
         bool loaded = state.LoadCADFolder(path);
         if (!loaded) return;
 
@@ -275,6 +288,18 @@ int main(int argc, char* argv[])
     {
         openRobot(availableRobots[selectedRobotIndex].second, false);
     }
+
+    // Unsaved-changes confirmation for destructive actions.
+    auto requestDestructive = [&](const std::string& action, const std::string& openPath = "") {
+        if (state.IsSidecarDirty())
+        {
+            pendingDestructiveAction = action;
+            pendingOpenPath = openPath;
+            ImGui::OpenPopup("Discard unsaved sidecar changes?");
+            return false;
+        }
+        return true;
+    };
 
     // 5. Main Application Loop
     while (!glfwWindowShouldClose(window))
@@ -420,17 +445,58 @@ int main(int argc, char* argv[])
         ImGui::SameLine();
         if (ImGui::Button("Auto-Generate Starter"))
         {
-            state.AutoGenerateStarterSidecar();
+            if (requestDestructive("autogenerate")) state.AutoGenerateStarterSidecar();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Save sidecar.json"))
+        if (ImGui::Button(state.IsSidecarDirty() ? "Save sidecar.json *" : "Save sidecar.json"))
         {
             state.SaveSidecar();
+        }
+        if (state.sidecarLoadFailed)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f),
+                "sidecar failed to load: save over it is blocked");
+        }
+        else if (state.IsSidecarDirty())
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "unsaved changes");
         }
         ImGui::SameLine();
         if (ImGui::Button("Clear"))
         {
-            state.Clear();
+            if (requestDestructive("clear")) state.Clear();
+        }
+
+        // Open-robot requests while dirty land here (openRobot defers them).
+        if (pendingDestructiveAction == "open")
+        {
+            ImGui::OpenPopup("Discard unsaved sidecar changes?");
+        }
+        if (ImGui::BeginPopupModal("Discard unsaved sidecar changes?", nullptr,
+                ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::Text("The sidecar has unsaved changes. Discard them?");
+            if (ImGui::Button("Discard and continue"))
+            {
+                std::string action = pendingDestructiveAction;
+                std::string openPath = pendingOpenPath;
+                pendingDestructiveAction.clear();
+                pendingOpenPath.clear();
+                ImGui::CloseCurrentPopup();
+                if (action == "clear") state.Clear();
+                else if (action == "autogenerate") state.AutoGenerateStarterSidecar();
+                else if (action == "open") openRobotImpl(openPath, true);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Keep editing"))
+            {
+                pendingDestructiveAction.clear();
+                pendingOpenPath.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
         }
 
         ImGui::EndChild();

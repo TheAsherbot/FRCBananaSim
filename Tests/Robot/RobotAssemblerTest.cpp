@@ -15,7 +15,7 @@
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
@@ -420,7 +420,7 @@ namespace FRCBananaSim::Tests
             auto robot = assembler.AssembleFromFiles(manifestPath, sidecarPath, materialsPath, robotSpawnPos);
             TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
-            Physics::Systems::JointSystem jointSystem(scene, jolt);
+            Physics::Systems::JointKinematicsSystem jointSystem(scene);
 
             if (robot.physicsSystem)
             {
@@ -428,7 +428,6 @@ namespace FRCBananaSim::Tests
             }
             jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
-            jointSystem.ReadbackTelemetry();
 
             Control::SimInputs robotInputs;
             Control::SimOutputs robotOutputs;
@@ -441,7 +440,6 @@ namespace FRCBananaSim::Tests
                 jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(0.005);
                 RobotAssembler::StepPipeline(robot, 0.005);
-                jointSystem.ReadbackTelemetry();
             }
 
             // Verify chassis (base_link) remains stable and settled without exploding
@@ -509,7 +507,7 @@ namespace FRCBananaSim::Tests
             auto robot = assembler.AssembleFromFiles(manifestPath, sidecarPath, materialsPath, robotSpawnPos);
             TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
-            Physics::Systems::JointSystem jointSystem(scene, jolt);
+            Physics::Systems::JointKinematicsSystem jointSystem(scene);
 
             if (robot.physicsSystem)
             {
@@ -517,7 +515,6 @@ namespace FRCBananaSim::Tests
             }
             jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
-            jointSystem.ReadbackTelemetry();
 
             Control::SimInputs robotInputs;
             Control::SimOutputs robotOutputs;
@@ -556,7 +553,6 @@ namespace FRCBananaSim::Tests
                 jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(0.005);
                 RobotAssembler::StepPipeline(robot, 0.005);
-                jointSystem.ReadbackTelemetry();
 
                 robotOutputs = robot.sensorSystem->GetOutputs();
                 if (robot.swerveSystem)
@@ -643,7 +639,6 @@ namespace FRCBananaSim::Tests
                     jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
-                    jointSystem.ReadbackTelemetry();
                 }
 
                 TEST_EXPECT_TRUE(ctx, shoulderArm->currentAngleRad > 0.5);
@@ -657,7 +652,6 @@ namespace FRCBananaSim::Tests
                     jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
-                    jointSystem.ReadbackTelemetry();
                 }
 
                 TEST_EXPECT_TRUE(ctx, shoulderArm->currentAngleRad > 0.5);
@@ -699,7 +693,6 @@ namespace FRCBananaSim::Tests
                     jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
-                    jointSystem.ReadbackTelemetry();
 
                     double diff = std::abs(static_cast<double>(crankJc->currentAngle) - static_cast<double>(folJc->currentAngle));
                     maxDeployMismatch = std::max(maxDeployMismatch, diff);
@@ -718,7 +711,6 @@ namespace FRCBananaSim::Tests
                     jointSystem.RegisterOwnedEntities(scene.GetEntities());
                     jointSystem.FixedUpdate(0.005);
                     RobotAssembler::StepPipeline(robot, 0.005);
-                    jointSystem.ReadbackTelemetry();
 
                     double diff = std::abs(static_cast<double>(crankJc->currentAngle) - static_cast<double>(folJc->currentAngle));
                     maxFoldMismatch = std::max(maxFoldMismatch, diff);
@@ -1473,7 +1465,7 @@ namespace FRCBananaSim::Tests
 
             for (int step = 0; step < 120; ++step)
             {
-                robot.jointSystem->FixedUpdate(0.005);
+                robot.jointKinematicsSystem->FixedUpdate(0.005);
                 robot.physicsSystem->FixedUpdate(0.005);
             }
 

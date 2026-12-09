@@ -56,6 +56,12 @@ namespace FRCBananaSim::Tools::Configurator
         bool SaveSidecar(const std::string& filePath = "");
 
         /**
+         * @brief True when the in-memory sidecar differs from the last loaded/saved snapshot.
+         * Computed by serialization diff, so direct panel edits are covered.
+         */
+        bool IsSidecarDirty() const;
+
+        /**
          * @brief Reverts all CAD colliders on a link back to their default CAD values in sidecar.json.
          * @param linkName Name of the link.
          */
@@ -209,6 +215,10 @@ namespace FRCBananaSim::Tools::Configurator
         // Status flags
         bool isCadLoaded{ false };
         bool isSidecarLoaded{ false };
+        // A sidecar file exists on disk but failed to parse. Saving over
+        // blockedSavePath is refused so a blank model can never replace it.
+        bool sidecarLoadFailed{ false };
+        std::string blockedSavePath;
         uint32_t sidecarVersion{ 1 };
 
         // Selection state
@@ -326,6 +336,13 @@ namespace FRCBananaSim::Tools::Configurator
             nextHoveredBumper = false;
         }
 
+    private:
+        std::string savedSidecarJson;     // Snapshot at last load/save (dirty check).
+        std::string originalSidecarJson;  // Raw loaded JSON (unknown-field preservation).
+        void CaptureSavedSnapshot();
+        std::string SerializeWithUnknownFields() const;
+
+    public:
         // Diagnostics
         std::string statusMessage{ "Ready. Open a CAD folder or load Reference2026 to begin." };
         std::vector<std::string> linterErrors;

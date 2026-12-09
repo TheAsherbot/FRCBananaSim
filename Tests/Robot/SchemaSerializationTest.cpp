@@ -128,7 +128,6 @@ namespace FRCBananaSim::Tests
                 const auto& cB = sidecarB.couplings[i];
                 TEST_EXPECT_EQ(ctx, cB.name, cA.name);
                 TEST_EXPECT_EQ(ctx, cB.type, cA.type);
-                TEST_EXPECT_EQ(ctx, cB.solverMode, cA.solverMode);
 
                 if (cA.type == "power_coupling")
                 {
@@ -386,8 +385,6 @@ namespace FRCBananaSim::Tests
             armOv.lower = -1.570796;
             armOv.upper = 2.094395;
             armOv.unit = "rad";
-            armOv.springFrequencyHz = 25.0;
-            armOv.springDampingRatio = 0.85;
             sidecar.jointOverrides["arm_shoulder_hinge"] = armOv;
 
             JointLimitOverride elevOv;
@@ -395,8 +392,6 @@ namespace FRCBananaSim::Tests
             elevOv.lower = 0.05;
             elevOv.upper = 1.25;
             elevOv.unit = "m";
-            elevOv.springFrequencyHz = 35.0;
-            elevOv.springDampingRatio = 0.95;
             sidecar.jointOverrides["elevator_carriage_slider"] = elevOv;
 
             JointLimitOverride contOv;
@@ -404,8 +399,6 @@ namespace FRCBananaSim::Tests
             contOv.lower = 0.0;
             contOv.upper = 0.0;
             contOv.unit = "rad";
-            contOv.springFrequencyHz = 40.0;
-            contOv.springDampingRatio = 1.0;
             sidecar.jointOverrides["intake_roller_joint"] = contOv;
 
             nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
@@ -424,8 +417,6 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, loadedArm->lower, -1.570796, tolerance);
                 TEST_EXPECT_NEAR(ctx, loadedArm->upper, 2.094395, tolerance);
                 TEST_EXPECT_EQ(ctx, loadedArm->unit, "rad");
-                TEST_EXPECT_NEAR(ctx, loadedArm->springFrequencyHz, 25.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, loadedArm->springDampingRatio, 0.85, tolerance);
             }
 
             const auto* loadedElev = loadedSidecar.FindJointOverride("elevator_carriage_slider");
@@ -436,8 +427,6 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, loadedElev->lower, 0.05, tolerance);
                 TEST_EXPECT_NEAR(ctx, loadedElev->upper, 1.25, tolerance);
                 TEST_EXPECT_EQ(ctx, loadedElev->unit, "m");
-                TEST_EXPECT_NEAR(ctx, loadedElev->springFrequencyHz, 35.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, loadedElev->springDampingRatio, 0.95, tolerance);
             }
 
             const auto* loadedCont = loadedSidecar.FindJointOverride("intake_roller_joint");

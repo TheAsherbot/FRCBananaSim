@@ -1,5 +1,5 @@
 #pragma once
-// BananaSim shared-memory protocol, version 2.
+// BananaSim shared-memory protocol, version 3.
 //
 // V2 changes from V1 (no V1 compatibility path; the extension DLL and
 // BananaSim are rebuilt and recopied together, and a stale V1 DLL now
@@ -16,16 +16,22 @@
 //    flags actually produced by the extension, and producer drop
 //    counters: overflow past kMaxDevices is counted, never silent.
 //  - No reserved/unused fields remain.
+// V3: kCommandDemandValid distinguishes "device discovered, brake mode
+// known, no voltage commanded yet" from an actual 0 V demand. Without
+// it a brake-only entry forced 0 V over a live demand. The mapping
+// name and version bump make a stale V2 DLL fail by heartbeat absence
+// instead of silently never commanding motors; rebuild/recopy the DLL
+// (build_dll.bat) together with BananaSim.
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
 namespace FRCBananaSim::Bridge::Shared {
 inline constexpr uint32_t kMagic = 0x42414e41; // BANA
-inline constexpr uint32_t kVersion = 2;
+inline constexpr uint32_t kVersion = 3;
 inline constexpr uint32_t kMaxDevices = 128;
 inline constexpr size_t kBusNameBytes = 16; // including NUL; longer names truncate
-inline constexpr const char* kMappingName = "Local\\BananaSimSharedStateV2";
+inline constexpr const char* kMappingName = "Local\\BananaSimSharedStateV3";
 enum class DeviceKind : uint32_t {
     Unknown = 0, TalonFX = 1, CANcoder = 2, Pigeon2 = 3, SparkMax = 4,
     NavX = 5, DutyCycleEncoder = 6, SparkFlex = 7, Pwm = 8
@@ -37,6 +43,10 @@ inline constexpr uint32_t kCommandBrake = 1U << 2;
 inline constexpr uint32_t kCommandPwmPositionValid = 1U << 3;
 inline constexpr uint32_t kCommandPwmSpeedValid = 1U << 4;
 inline constexpr uint32_t kCommandPwmPulseValid = 1U << 5;
+// Set only after the extension has seen an actual motorVoltage /
+// Applied Output value for this entry. A present entry without it
+// carries brake state only and must not touch the slot demand.
+inline constexpr uint32_t kCommandDemandValid = 1U << 6;
 // FeedbackEntry.flags bits.
 inline constexpr uint32_t kFeedbackPresent = 1U << 0;
 inline constexpr uint32_t kFeedbackForwardLimit = 1U << 1;

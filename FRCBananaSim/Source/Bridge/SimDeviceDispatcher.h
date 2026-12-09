@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace FRCBananaSim::Bridge
@@ -152,6 +153,14 @@ namespace FRCBananaSim::Bridge
          */
         bool SetActiveTransport(Transport transport);
         Transport ActiveTransport() const;
+        /**
+         * @brief Monotonic session epoch, incremented on every
+         * ownership change / session reset. Callers holding SimInputs
+         * compare epochs across polls; a change means every retained
+         * demand belongs to a dead session and must be cleared
+         * (Control::ClearMotorDemands) before new commands apply.
+         */
+        uint64_t SessionEpoch() const;
         /// True when `transport` may route/publish/reset right now
         /// (claiming ownership first if it is free to take).
         bool TryClaimTransport(Transport transport) { return SetActiveTransport(transport); }
@@ -298,6 +307,13 @@ namespace FRCBananaSim::Bridge
         void SeedInputLimitsLocked(Control::SimInputs& inputs) const;
         void ApplySlotContributionLocked(const std::string& deviceKey, const MotorBinding& binding,
             Control::MotorControlMode mode, double signedDemand, Control::SimInputs& inputs);
+        // Recompute one slot from retained contributions; zero/disable
+        // it when none remain (snapshot retirement).
+        void RecomputeSlotLocked(uint32_t slot, Control::SimInputs& inputs);
+        // Resolve a canonical command to its binding key without
+        // applying it. countErrors=false for snapshot presence scans.
+        const MotorBinding* ResolveMotorBindingLocked(const CanonicalMotorCommand& cmd,
+            std::string& deviceKey, bool countErrors) const;
         bool ApplyCanonicalMotorCommandLocked(const CanonicalMotorCommand& cmd,
             Control::SimInputs& inputs);
         CanonicalFeedbackSet BuildCanonicalFeedbackLocked(const Control::SimOutputs& outputs) const;
@@ -305,6 +321,7 @@ namespace FRCBananaSim::Bridge
 
         mutable std::mutex mutex_;
         Transport activeTransport_ = Transport::None;
+        uint64_t sessionEpoch_ = 0;
         std::chrono::steady_clock::time_point lastSharedActivity_{};
         mutable DispatcherDiagnostics diagnostics_;
 

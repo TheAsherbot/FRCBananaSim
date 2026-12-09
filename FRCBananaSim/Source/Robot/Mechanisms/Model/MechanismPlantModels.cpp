@@ -146,7 +146,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
         ArmPlantState& state,
         const Control::MotorCommand& cmd,
         double busVoltage,
-        double dt)
+        double dt,
+        double externalTorqueNm)
     {
         if (dt <= 1e-9) return;
 
@@ -178,7 +179,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
 
             const double dTotal = std::max(0.0, dElec + params.viscousDampingNms);
             const double denom = (jEff / subDt) + dTotal;
-            const double tauDrive = clamped.stallTorqueCommanded + tauGrav + tauSpring;
+            const double tauDrive = clamped.stallTorqueCommanded + tauGrav + tauSpring + externalTorqueNm;
             const double freeOmega = ((jEff * omega / subDt) + tauDrive) / denom;
 
             if (std::abs(freeOmega) * denom <= params.coulombFrictionNm)
@@ -232,7 +233,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
         ElevatorPlantState& state,
         const Control::MotorCommand& cmd,
         double busVoltage,
-        double dt)
+        double dt,
+        double externalForceN)
     {
         if (dt <= 1e-9) return;
 
@@ -262,7 +264,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             const double fCmd = clamped.stallTorqueCommanded / rDrum;
             const double dLin = (dElecRot / (rDrum * rDrum)) + std::max(0.0, params.viscousDampingNspm);
             const double denom = (mEff / subDt) + dLin;
-            const double fConstant = fCmd + params.springPreloadForceN + fGrav;
+            const double fConstant = fCmd + params.springPreloadForceN + fGrav + externalForceN;
             const double freeV = ((mEff * v / subDt) + fConstant) / denom;
 
             if (std::abs(freeV) * denom <= params.staticFrictionN)
@@ -318,7 +320,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
         const Control::MotorCommand& cmdA,
         const Control::MotorCommand& cmdB,
         double busVoltage,
-        double dt)
+        double dt,
+        double externalJointTorqueANm,
+        double externalJointTorqueBNm)
     {
         if (dt <= 1e-9) return;
 
@@ -342,7 +346,15 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
         const double limitA = std::min(params.statorCurrentLimitA, cmdA.statorCurrentLimit);
         const double limitB = std::min(params.statorCurrentLimitB, cmdB.statorCurrentLimit);
 
-        double qA = state.posARad, qB = state.posBRad;
+        if (!state.lashInitialized)
+        {
+            state.drivePosARad = state.posARad;
+            state.drivePosBRad = state.posBRad;
+            state.lashOffsetARad = 0.0;
+            state.lashOffsetBRad = 0.0;
+            state.lashInitialized = true;
+        }
+        double qA = state.drivePosARad, qB = state.drivePosBRad;
         double dqA = state.velARadps, dqB = state.velBRadps;
         double appVA = 0.0, appVB = 0.0;
 
@@ -377,8 +389,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             const double tauGravA = -params.gravityTorquePeakANm * std::cos(qA);
             const double tauGravB = -params.gravityTorquePeakBNm * std::cos(qB);
 
-            double tauDriveA = tauCmdA + tauGravA - (d00 * dqA + d01 * dqB);
-            double tauDriveB = tauCmdB + tauGravB - (d10 * dqA + d11 * dqB);
+            double tauDriveA = tauCmdA + tauGravA + externalJointTorqueANm - (d00 * dqA + d01 * dqB);
+            double tauDriveB = tauCmdB + tauGravB + externalJointTorqueBNm - (d10 * dqA + d11 * dqB);
 
             const double cross = std::clamp(params.crossAxisFrictionCoupling, 0.0, 1.0);
             const double fcA = params.coulombFrictionANm + cross * std::abs(tauDriveB);
@@ -417,9 +429,24 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
 
         const double wmAFinal = t00 * dqA + t01 * dqB;
         const double wmBFinal = t10 * dqA + t11 * dqB;
-        state.posARad = qA;
+        // Backlash: the output link sits within +/- backlash/2 of the drive
+        // coordinate. Moving one way seats it on that flank (lagging by
+        // backlash/2); reversing must traverse the full free play before the
+        // output follows, so the offset slews at the drive speed.
+        const double halfLash = 0.5 * std::max(0.0, params.backlashRad);
+        auto slewLash = [&](double offset, double dq) {
+            if (halfLash <= 0.0 || std::abs(dq) <= 1e-9) return offset;
+            const double target = (dq > 0.0 ? -halfLash : halfLash);
+            const double maxStep = std::abs(dq) * dt;
+            return offset + std::clamp(target - offset, -maxStep, maxStep);
+        };
+        state.lashOffsetARad = slewLash(state.lashOffsetARad, dqA);
+        state.lashOffsetBRad = slewLash(state.lashOffsetBRad, dqB);
+        state.drivePosARad = qA;
+        state.drivePosBRad = qB;
+        state.posARad = qA + state.lashOffsetARad;
         state.velARadps = dqA;
-        state.posBRad = qB;
+        state.posBRad = qB + state.lashOffsetBRad;
         state.velBRadps = dqB;
         state.currentAA = (cmdA.mode == Control::MotorControlMode::Disabled && cmdA.neutralMode == Control::NeutralMode::Coast)
             ? 0.0
@@ -479,7 +506,14 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             double linkTauA = 0.0, linkTauB = 0.0;
             if (std::abs(params.kinematicRatio) > 1e-6)
             {
-                const double posErr = params.kinematicRatio * qA - qB;
+                const double rawPosErr = params.kinematicRatio * qA - qB;
+                // Backlash deadband: inside the free play the transmission
+                // carries no torque; past it, only the excess deflection
+                // beyond backlash/2 loads the coupling spring.
+                const double halfLash = 0.5 * std::max(0.0, params.backlashRad);
+                const double posErr = (std::abs(rawPosErr) <= halfLash)
+                    ? 0.0
+                    : rawPosErr - std::copysign(halfLash, rawPosErr);
                 const double velErr = params.kinematicRatio * wA - wB;
                 const double txTau = (params.couplingStiffnessNmPerRad * posErr +
                                       params.couplingDampingNmsPerRad * velErr) *

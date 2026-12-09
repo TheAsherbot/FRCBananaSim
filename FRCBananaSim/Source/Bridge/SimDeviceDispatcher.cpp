@@ -167,6 +167,13 @@ namespace FRCBananaSim::Bridge
     void SimDeviceDispatcher::ResetSessionStateLocked()
     {
         motorContributionsByKey.clear();
+        ++sessionEpoch_;
+    }
+
+    uint64_t SimDeviceDispatcher::SessionEpoch() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return sessionEpoch_;
     }
 
     void SimDeviceDispatcher::ResetSessionState()
@@ -531,22 +538,18 @@ namespace FRCBananaSim::Bridge
 
     // --- Canonical command application ------------------------------------
 
-    void SimDeviceDispatcher::ApplySlotContributionLocked(const std::string& deviceKey,
-        const MotorBinding& binding, Control::MotorControlMode mode, double signedDemand,
+    void SimDeviceDispatcher::RecomputeSlotLocked(uint32_t slot,
         Control::SimInputs& inputs)
     {
-        const uint32_t slot = binding.motorSlot;
         if (slot >= Control::MAX_MOTOR_SLOTS)
             return;
-
-        motorContributionsByKey[deviceKey] = MotorCommandContribution{ true, mode, signedDemand };
 
         // Combine all active controllers (leader + followers) assigned to
         // this slot without unbounded accumulation across repeated frames
         // from the same CAN ID.
         double sumDemand = 0.0;
         int activeCount = 0;
-        Control::MotorControlMode resolvedMode = mode;
+        Control::MotorControlMode resolvedMode = Control::MotorControlMode::Voltage;
         bool hasLeaderMode = false;
 
         for (const auto& [cid, b] : motorsByKey)
@@ -565,32 +568,47 @@ namespace FRCBananaSim::Bridge
             }
         }
 
-        if (activeCount > 0)
+        if (activeCount == 0)
         {
-            double combinedDemand = sumDemand / static_cast<double>(activeCount);
-            if (resolvedMode == Control::MotorControlMode::Voltage)
-                combinedDemand = std::clamp(combinedDemand, -12.0, 12.0);
-            inputs.motorCommands[slot].mode = resolvedMode;
-            inputs.motorCommands[slot].demand = combinedDemand;
-            SeedInputLimitsLocked(inputs);
+            // No retained contribution: the slot demand is stale by
+            // definition and must not survive in caller-held inputs.
+            inputs.motorCommands[slot].mode = Control::MotorControlMode::Disabled;
+            inputs.motorCommands[slot].demand = 0.0;
+            return;
         }
+        double combinedDemand = sumDemand / static_cast<double>(activeCount);
+        if (resolvedMode == Control::MotorControlMode::Voltage)
+            combinedDemand = std::clamp(combinedDemand, -12.0, 12.0);
+        inputs.motorCommands[slot].mode = resolvedMode;
+        inputs.motorCommands[slot].demand = combinedDemand;
+        SeedInputLimitsLocked(inputs);
     }
 
-    bool SimDeviceDispatcher::ApplyCanonicalMotorCommandLocked(
-        const CanonicalMotorCommand& cmd, Control::SimInputs& inputs)
+    void SimDeviceDispatcher::ApplySlotContributionLocked(const std::string& deviceKey,
+        const MotorBinding& binding, Control::MotorControlMode mode, double signedDemand,
+        Control::SimInputs& inputs)
+    {
+        if (binding.motorSlot >= Control::MAX_MOTOR_SLOTS)
+            return;
+        motorContributionsByKey[deviceKey] = MotorCommandContribution{ true, mode, signedDemand };
+        RecomputeSlotLocked(binding.motorSlot, inputs);
+    }
+
+    const MotorBinding* SimDeviceDispatcher::ResolveMotorBindingLocked(
+        const CanonicalMotorCommand& cmd, std::string& deviceKey, bool countErrors) const
     {
         const auto type = FromCanonicalKind(cmd.kind);
         if (!type || (*type != DeviceType::TalonFX && !IsSpark(*type)))
         {
-            NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
-                "Motor command for non-motor kind");
-            return false;
+            if (countErrors)
+                NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
+                    "Motor command for non-motor kind");
+            return nullptr;
         }
 
         // Exact (bus,type,id) when the wire carries a bus; otherwise a
         // unique (type,id) match. Ambiguous cross-bus duplicates
         // without bus identity fail closed.
-        std::string deviceKey;
         const MotorBinding* binding = nullptr;
         if (!cmd.bus.empty())
         {
@@ -607,10 +625,11 @@ namespace FRCBananaSim::Bridge
                     continue;
                 if (binding)
                 {
-                    NoteErrorLocked(&DispatcherDiagnostics::ambiguousDevice,
-                        "Motor CAN id " + std::to_string(cmd.id) +
-                        " exists on multiple buses and the wire form carries no bus");
-                    return false;
+                    if (countErrors)
+                        NoteErrorLocked(&DispatcherDiagnostics::ambiguousDevice,
+                            "Motor CAN id " + std::to_string(cmd.id) +
+                            " exists on multiple buses and the wire form carries no bus");
+                    return nullptr;
                 }
                 binding = &candidate;
                 deviceKey = key;
@@ -618,10 +637,21 @@ namespace FRCBananaSim::Bridge
         }
         if (!binding || binding->motorSlot >= Control::MAX_MOTOR_SLOTS)
         {
-            NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
-                "No motor binding for CAN id " + std::to_string(cmd.id));
-            return false;
+            if (countErrors)
+                NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
+                    "No motor binding for CAN id " + std::to_string(cmd.id));
+            return nullptr;
         }
+        return binding;
+    }
+
+    bool SimDeviceDispatcher::ApplyCanonicalMotorCommandLocked(
+        const CanonicalMotorCommand& cmd, Control::SimInputs& inputs)
+    {
+        std::string deviceKey;
+        const MotorBinding* binding = ResolveMotorBindingLocked(cmd, deviceKey, true);
+        if (!binding)
+            return false;
 
         if (cmd.brakeValid)
         {
@@ -1019,6 +1049,69 @@ namespace FRCBananaSim::Bridge
                 "Shared command frame count exceeds protocol maximum; frame rejected whole");
             return false;
         }
+        // A shared command frame is a full snapshot (the extension
+        // republishes every discovered entry at 1 kHz), so it is
+        // authoritative for retirement too: a device absent from this
+        // frame has gone away, and its retained contribution and slot
+        // demand are cleared instead of driving forever. PWM channels
+        // absent from the snapshot are deactivated the same way.
+        {
+            std::unordered_set<std::string> presentKeys;
+            std::array<bool, Control::MAX_PWM_CHANNELS> presentPwm{};
+            for (uint32_t i = 0; i < frame.count; ++i)
+            {
+                const auto& entry = frame.entries[i];
+                if (!(entry.flags & Shared::kCommandPresent)) continue;
+                if (entry.kind == Shared::DeviceKind::Pwm)
+                {
+                    if (entry.id < Control::MAX_PWM_CHANNELS)
+                        presentPwm[entry.id] = true;
+                    continue;
+                }
+                CanonicalMotorCommand probe;
+                probe.id = entry.id;
+                probe.bus = std::string(Shared::ReadBus(entry.bus));
+                switch (entry.kind)
+                {
+                    case Shared::DeviceKind::TalonFX:
+                        probe.kind = CanonicalDeviceKind::TalonFX; break;
+                    case Shared::DeviceKind::SparkMax:
+                        probe.kind = CanonicalDeviceKind::SparkMax; break;
+                    case Shared::DeviceKind::SparkFlex:
+                        probe.kind = CanonicalDeviceKind::SparkFlex; break;
+                    default:
+                        continue;
+                }
+                std::string key;
+                if (ResolveMotorBindingLocked(probe, key, false))
+                    presentKeys.insert(std::move(key));
+            }
+            std::unordered_set<uint32_t> retiredSlots;
+            for (auto it = motorContributionsByKey.begin();
+                 it != motorContributionsByKey.end();)
+            {
+                if (presentKeys.count(it->first))
+                {
+                    ++it;
+                    continue;
+                }
+                auto bindingIt = motorsByKey.find(it->first);
+                if (bindingIt != motorsByKey.end())
+                    retiredSlots.insert(bindingIt->second.motorSlot);
+                it = motorContributionsByKey.erase(it);
+            }
+            for (uint32_t slot : retiredSlots)
+                RecomputeSlotLocked(slot, inputs);
+            for (size_t channel = 0; channel < Control::MAX_PWM_CHANNELS; ++channel)
+            {
+                if (!presentPwm[channel])
+                {
+                    inputs.pwmCommands[channel].isServo = false;
+                    inputs.pwmCommands[channel].speed = 0.0;
+                }
+            }
+        }
+
         bool applied = false;
         for (uint32_t i = 0; i < frame.count; ++i)
         {
@@ -1047,7 +1140,10 @@ namespace FRCBananaSim::Bridge
             cmd.bus = std::string(Shared::ReadBus(entry.bus));
             cmd.brakeValid = (entry.flags & Shared::kCommandBrakeValid) != 0;
             cmd.brake = (entry.flags & Shared::kCommandBrake) != 0;
-            cmd.hasVoltageDemand = true;
+            // Brake-only discovery (no voltage seen yet) must not
+            // force 0 V over a live demand.
+            cmd.hasVoltageDemand =
+                (entry.flags & Shared::kCommandDemandValid) != 0;
             switch (entry.kind)
             {
                 case Shared::DeviceKind::TalonFX:

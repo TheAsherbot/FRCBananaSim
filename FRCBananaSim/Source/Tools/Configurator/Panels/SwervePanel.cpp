@@ -829,14 +829,23 @@ namespace FRCBananaSim::Tools::Configurator
         // -------------------------------------------------------------
         if (ImGui::CollapsingHeader("4-Module Layout & Channel Matrix", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            // Ensure 4 modules exist
+            // Never invent modules during render: opening this panel must
+            // not mutate the sidecar. Creation is an explicit action.
             if (swerve.modules.size() != 4)
             {
-                swerve.modules.clear();
-                swerve.modules.push_back({ "FrontLeft",  { -0.28, 0.0,  0.28 }, 1, 2, 21, "rio", 0, 1 });
-                swerve.modules.push_back({ "FrontRight", {  0.28, 0.0,  0.28 }, 3, 4, 22, "rio", 2, 3 });
-                swerve.modules.push_back({ "BackLeft",   { -0.28, 0.0, -0.28 }, 5, 6, 23, "rio", 4, 5 });
-                swerve.modules.push_back({ "BackRight",  {  0.28, 0.0, -0.28 }, 7, 8, 24, "rio", 6, 7 });
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                    "Sidecar defines %zu swerve module(s); exactly 4 are required. "
+                    "Nothing was changed.", swerve.modules.size());
+                if (ImGui::Button("Create 4 Default Modules (replaces current list)"))
+                {
+                    swerve.modules.clear();
+                    swerve.modules.push_back({ "FrontLeft",  { -0.28, 0.0,  0.28 }, 1, 2, 21, "rio", 0, 1 });
+                    swerve.modules.push_back({ "FrontRight", {  0.28, 0.0,  0.28 }, 3, 4, 22, "rio", 2, 3 });
+                    swerve.modules.push_back({ "BackLeft",   { -0.28, 0.0, -0.28 }, 5, 6, 23, "rio", 4, 5 });
+                    swerve.modules.push_back({ "BackRight",  {  0.28, 0.0, -0.28 }, 7, 8, 24, "rio", 6, 7 });
+                    state.sidecarVersion++;
+                    state.RunLinter();
+                }
             }
 
             // Symmetrical Layout Helper with Sliders + Direct Input
@@ -844,7 +853,7 @@ namespace FRCBananaSim::Tools::Configurator
             SliderWithDirectInput("Trackwidth (X / Left-Right) (m)", &trackwidthM, 0.20f, 1.20f, "%.3f");
             SliderWithDirectInput("Wheelbase (Z / Front-Back) (m)", &wheelbaseM, 0.20f, 1.20f, "%.3f");
 
-            if (ImGui::Button("Apply Symmetrical Positions"))
+            if (swerve.modules.size() == 4 && ImGui::Button("Apply Symmetrical Positions"))
             {
                 double hX = trackwidthM * 0.5;
                 double hZ = wheelbaseM * 0.5;

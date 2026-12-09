@@ -588,6 +588,96 @@ namespace FRCBananaSim::Tests
             }
         }
 
+        // Previously-dead editable variables must change simulated output:
+        // arm/elevator/differential efficiency + spring preload, differential
+        // and coupling backlash, coupling stiffness, flywheel roller inertia.
+        {
+            using namespace Robot::Mechanisms::Model;
+            Control::MotorCommand cmd;
+            cmd.mode = Control::MotorControlMode::Voltage;
+            cmd.demand = 6.0;
+            auto differs = [](double a, double b) { return std::abs(a - b) > 1e-6; };
+
+            // Arm efficiency + constant spring preload
+            for (int variant = 0; variant < 2; ++variant)
+            {
+                ArmPlantParams base; base.gravityTorquePeakNm = 5.0;
+                ArmPlantParams changed = base;
+                if (variant == 0) changed.efficiency = 0.5;
+                else changed.constantSpringPreloadNm = 4.0;
+                ArmPlantState sBase, sChanged;
+                for (int i = 0; i < 500; ++i)
+                {
+                    ArmPlantModel::Step(base, sBase, cmd, 12.6, 0.001);
+                    ArmPlantModel::Step(changed, sChanged, cmd, 12.6, 0.001);
+                }
+                TEST_EXPECT_TRUE(ctx, differs(sBase.angleRad, sChanged.angleRad));
+            }
+            // Elevator efficiency + spring preload force
+            for (int variant = 0; variant < 2; ++variant)
+            {
+                ElevatorPlantParams base;
+                ElevatorPlantParams changed = base;
+                if (variant == 0) changed.efficiency = 0.5;
+                else changed.springPreloadForceN = 40.0;
+                ElevatorPlantState sBase, sChanged;
+                sBase.positionM = sChanged.positionM = 0.5;
+                for (int i = 0; i < 500; ++i)
+                {
+                    ElevatorPlantModel::Step(base, sBase, cmd, 12.6, 0.001);
+                    ElevatorPlantModel::Step(changed, sChanged, cmd, 12.6, 0.001);
+                }
+                TEST_EXPECT_TRUE(ctx, differs(sBase.positionM, sChanged.positionM));
+            }
+            // Differential efficiency + backlash
+            for (int variant = 0; variant < 2; ++variant)
+            {
+                DifferentialPlantParams base;
+                DifferentialPlantParams changed = base;
+                if (variant == 0) changed.efficiency = 0.5;
+                else changed.backlashRad = 0.2;
+                DifferentialPlantState sBase, sChanged;
+                for (int i = 0; i < 500; ++i)
+                {
+                    DifferentialPlantModel::Step(base, sBase, cmd, cmd, 12.6, 0.001);
+                    DifferentialPlantModel::Step(changed, sChanged, cmd, cmd, 12.6, 0.001);
+                }
+                TEST_EXPECT_TRUE(ctx, differs(sBase.posARad, sChanged.posARad));
+            }
+            // Coupling backlash + stiffness (kinematic link engaged)
+            for (int variant = 0; variant < 2; ++variant)
+            {
+                CoupledPlantParams base;
+                base.kinematicRatio = 1.0;
+                base.couplingStiffnessNmPerRad = 150.0;
+                CoupledPlantParams changed = base;
+                if (variant == 0) changed.backlashRad = 0.3;
+                else changed.couplingStiffnessNmPerRad = 15.0;
+                CoupledPlantState sBase, sChanged;
+                Control::MotorCommand off;
+                off.mode = Control::MotorControlMode::Disabled;
+                for (int i = 0; i < 500; ++i)
+                {
+                    CoupledPlantModel::Step(base, sBase, cmd, off, 12.6, 0.001);
+                    CoupledPlantModel::Step(changed, sChanged, cmd, off, 12.6, 0.001);
+                }
+                TEST_EXPECT_TRUE(ctx, differs(sBase.posBSI, sChanged.posBSI));
+            }
+            // Flywheel roller inertia
+            {
+                FlywheelPlantParams base;
+                FlywheelPlantParams changed = base;
+                changed.rollerInertiaKgm2 = 0.01;
+                FlywheelPlantState sBase, sChanged;
+                for (int i = 0; i < 500; ++i)
+                {
+                    FlywheelPlantModel::Step(base, sBase, cmd, 12.6, 0.001);
+                    FlywheelPlantModel::Step(changed, sChanged, cmd, 12.6, 0.001);
+                }
+                TEST_EXPECT_TRUE(ctx, differs(sBase.angularVelocityRadps, sChanged.angularVelocityRadps));
+            }
+        }
+
         std::cout << "[DONE] CalibrationMechanismTest\n";
     }
 }

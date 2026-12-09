@@ -414,7 +414,12 @@ namespace FRCBananaSim::Robot
 
             // Add Physical RigidBodyComponent
             Physics::Components::RigidBodyComponent rb;
-            rb.motionType = Physics::Components::BodyMotionType::Dynamic;
+            // Only the chassis root is a Jolt dynamic/kinematic handoff body.
+            // Mechanism links are kinematic colliders placed by forward
+            // kinematics from ODE mechanism state; Jolt never drives them.
+            rb.motionType = link.isRoot
+                ? Physics::Components::BodyMotionType::Dynamic
+                : Physics::Components::BodyMotionType::Kinematic;
 
             double effectiveMass = link.massKg;
             bool hasCustomOverride = false;
@@ -1002,9 +1007,6 @@ namespace FRCBananaSim::Robot
                     {
                         jc.minLimit = static_cast<float>(effLimits.lower);
                         jc.maxLimit = static_cast<float>(effLimits.upper);
-                        jc.hasLimitSpring = true;
-                        jc.limitSpringFrequency = static_cast<float>(effLimits.springFrequencyHz > 0.0 ? effLimits.springFrequencyHz : 40.0);
-                        jc.limitSpringDamping = static_cast<float>(effLimits.springDampingRatio > 0.0 ? effLimits.springDampingRatio : 1.0);
                     }
                 }
                 else if (joint.type == "prismatic")
@@ -1014,11 +1016,6 @@ namespace FRCBananaSim::Robot
                     float maxL = static_cast<float>(effLimits.upper);
                     jc.SetWorldSpaceSlider(worldAnchor, worldAxis, minL, maxL);
                     jc.hasLimits = effLimits.hasLimits;
-                    jc.motorMode = Physics::Components::JointMotorMode::Position;
-                    jc.targetPosition = 0.0f;
-                    jc.springFrequency = 100.0f;
-                    jc.springDamping = 1.0f;
-                    jc.maxMotorForce = 50000.0f;
                 }
                 else if (joint.type == "fixed")
                 {
@@ -1028,6 +1025,16 @@ namespace FRCBananaSim::Robot
                     jc.minLimit = 0.0f;
                     jc.maxLimit = 0.0f;
                 }
+
+                // Rest-pose capture for forward kinematics at spawn (q = 0).
+                jc.restCaptured = true;
+                jc.restParentPosition = linkPoses[effectiveParentLink].worldPos;
+                jc.restParentRotation = linkPoses[effectiveParentLink].worldRot;
+                jc.restChildPosition = linkPoses[joint.childLink].worldPos;
+                jc.restChildRotation = linkPoses[joint.childLink].worldRot;
+                jc.restAnchorWorld = worldAnchor;
+                jc.restAxisWorld = worldAxis;
+                jc.restPosition = 0.0f;
 
                 scene.AddComponent(jointEntity, jc);
             }
@@ -1598,10 +1605,6 @@ namespace FRCBananaSim::Robot
                     comp.transmissionType = Mechanisms::Components::TransmissionType::Gear;
                 }
 
-                comp.solverMode = (coup.solverMode == "jolt_constraint")
-                    ? Mechanisms::Components::CouplingSolverMode::JoltConstraint
-                    : Mechanisms::Components::CouplingSolverMode::AnalyticCoupled;
-
                 if (calibration && !calibration->IsEmpty())
                 {
                     const std::string subKey = "couplings." + coup.name;
@@ -1673,6 +1676,7 @@ namespace FRCBananaSim::Robot
 
                     closureJc.SetWorldSpace(worldClosurePivot, worldClosureAxis);
                     closureJc.hasLimits = false;
+                    closureJc.isLoopClosure = true;
                     scene.AddComponent(closureJointEntity, closureJc);
 
                     fb.closureJoint = closureJointEntity;
@@ -2028,9 +2032,11 @@ namespace FRCBananaSim::Robot
             sidecar.electrical.regulatedRailVoltageV,
             sidecar.electrical.regulatedRailCurrentLimitA,
             sidecar.electrical.regulatedRailEfficiency);
-        result.elevatorSystem = std::make_shared<Mechanisms::Systems::ElevatorSystem>(scene, joltContext);
-        result.mechanismSystem = std::make_shared<Mechanisms::Systems::MechanismSystem>(scene, joltContext);
-        result.differentialSystem = std::make_shared<Mechanisms::Systems::DifferentialMechanismSystem>(scene, joltContext);
+        result.elevatorSystem = std::make_shared<Mechanisms::Systems::ElevatorSystem>(scene);
+        result.mechanismSystem = std::make_shared<Mechanisms::Systems::MechanismSystem>(scene);
+        result.differentialSystem = std::make_shared<Mechanisms::Systems::DifferentialMechanismSystem>(scene);
+        result.jointKinematicsSystem = std::make_shared<Physics::Systems::JointKinematicsSystem>(scene);
+        result.jointKinematicsSystem->RegisterOwnedEntities(result.ownedEntities);
         result.flywheelSystem = std::make_shared<Mechanisms::Systems::FlywheelSystem>(scene, joltContext);
         result.compositeMassSystem = std::make_shared<Mechanisms::Systems::CompositeMassSystem>(
             scene, result.swerveSystem ? result.swerveSystem->GetModel() : nullptr, joltContext);
@@ -2043,10 +2049,6 @@ namespace FRCBananaSim::Robot
             result.physicsSystem->RegisterOwnedEntities(result.ownedEntities);
             result.physicsSystem->RegisterExternalEntities(preExistingEntities);
             result.physicsSystem->FixedUpdate(0.0);
-            result.jointSystem = std::make_shared<Physics::Systems::JointSystem>(scene, *joltContext);
-            result.jointSystem->RegisterOwnedEntities(result.ownedEntities);
-            result.jointSystem->FixedUpdate(0.0);
-            result.jointSystem->ReadbackTelemetry();
         }
 
         result.sensorSystem = std::make_shared<Sensors::Systems::SensorSystem>(scene, joltContext);
@@ -2132,10 +2134,11 @@ namespace FRCBananaSim::Robot
             robot.differentialSystem->FixedUpdate(dt);
         }
 
-        // Stage 3c: JointSystem (Instantiate pending constraints and push freshly computed motor/coupling torques to Jolt)
-        if (robot.jointSystem)
+        // Stage 3c: JointKinematicsSystem (place link visuals/colliders from
+        // ODE mechanism state before roller contact and composite mass)
+        if (robot.jointKinematicsSystem)
         {
-            robot.jointSystem->FixedUpdate(dt);
+            robot.jointKinematicsSystem->FixedUpdate(dt);
         }
 
         // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque)
@@ -2180,10 +2183,11 @@ namespace FRCBananaSim::Robot
             Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
         }
 
-        // Stage 7.5: JointSystem Telemetry (Readback live angles, velocities, and deflections into ECS)
-        if (robot.jointSystem)
+        // Stage 7.5: JointKinematicsSystem again so links follow the chassis
+        // pose Jolt just integrated; what you see is the mechanism state.
+        if (robot.jointKinematicsSystem)
         {
-            robot.jointSystem->ReadbackTelemetry();
+            robot.jointKinematicsSystem->FixedUpdate(dt);
         }
 
         // Stage 8: SensorSystem (Joint telemetry, noisy IMU, debounce beam breaks -> SimOutputs)
@@ -2421,7 +2425,7 @@ namespace FRCBananaSim::Robot
 
     void RobotAssembler::TeardownRobot(AssembledRobot& robot)
     {
-        if (robot.jointSystem) { robot.jointSystem.reset(); }
+        if (robot.jointKinematicsSystem) { robot.jointKinematicsSystem.reset(); }
         robot.swerveSystem.reset();
         robot.dispatcher.reset();
         robot.electricalSystem.reset();

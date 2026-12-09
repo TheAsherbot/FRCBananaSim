@@ -18,6 +18,90 @@ namespace FRCBananaSim::Tools::Configurator
 {
     using namespace Robot::Schema;
 
+    namespace
+    {
+        std::string NormalizePath(const std::string& path)
+        {
+            std::error_code ec;
+            std::filesystem::path p(path);
+            std::filesystem::path abs = std::filesystem::absolute(p, ec);
+            return (ec ? p : abs).lexically_normal().string();
+        }
+
+        bool SamePath(const std::string& a, const std::string& b)
+        {
+            return !a.empty() && !b.empty() && NormalizePath(a) == NormalizePath(b);
+        }
+
+        std::string ReadFileText(const std::string& path)
+        {
+            std::ifstream in(path);
+            if (!in.is_open()) return "";
+            return std::string(std::istreambuf_iterator<char>(in),
+                               std::istreambuf_iterator<char>());
+        }
+
+        // Copy keys present in the original file but absent from the
+        // serialized model (unknown/future fields) back into the output.
+        // Objects recurse; arrays/scalars from the model always win.
+        void MergeUnknownFields(nlohmann::json& out, const nlohmann::json& original)
+        {
+            if (!out.is_object() || !original.is_object()) return;
+            for (auto it = original.begin(); it != original.end(); ++it)
+            {
+                if (!out.contains(it.key()))
+                {
+                    out[it.key()] = it.value();
+                }
+                else
+                {
+                    MergeUnknownFields(out[it.key()], it.value());
+                }
+            }
+        }
+
+        // Non-overwriting backup: sidecar.json.bak, .bak.1, .bak.2, ...
+        bool BackupExistingFile(const std::string& targetPath)
+        {
+            if (!std::filesystem::exists(targetPath)) return true;
+            std::filesystem::path backup = targetPath + ".bak";
+            for (int i = 1; std::filesystem::exists(backup); ++i)
+            {
+                backup = targetPath + ".bak." + std::to_string(i);
+            }
+            std::error_code ec;
+            std::filesystem::copy_file(targetPath, backup, ec);
+            return !ec;
+        }
+    }
+
+    void ConfiguratorState::CaptureSavedSnapshot()
+    {
+        savedSidecarJson = SerializeWithUnknownFields();
+    }
+
+    std::string ConfiguratorState::SerializeWithUnknownFields() const
+    {
+        nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
+        if (!originalSidecarJson.empty())
+        {
+            try
+            {
+                MergeUnknownFields(j, nlohmann::json::parse(originalSidecarJson));
+            }
+            catch (...)
+            {
+                // Original was validated at load; ignore merge on parse failure.
+            }
+        }
+        return j.dump(2);
+    }
+
+    bool ConfiguratorState::IsSidecarDirty() const
+    {
+        return SerializeWithUnknownFields() != savedSidecarJson;
+    }
+
     ConfiguratorState::ConfiguratorState()
     {
         Clear();
@@ -36,6 +120,10 @@ namespace FRCBananaSim::Tools::Configurator
 
         isCadLoaded = false;
         isSidecarLoaded = false;
+        sidecarLoadFailed = false;
+        blockedSavePath.clear();
+        originalSidecarJson.clear();
+        CaptureSavedSnapshot();
 
         selectedLink.clear();
         selectedJoint.clear();
@@ -96,15 +184,26 @@ namespace FRCBananaSim::Tools::Configurator
                 sidecar = loader.GetSidecar();
                 sidecarPath = sPathStr;
                 isSidecarLoaded = true;
+                sidecarLoadFailed = false;
+                blockedSavePath.clear();
+                originalSidecarJson = ReadFileText(sPathStr);
+                CaptureSavedSnapshot();
                 sidecarVersion++;
             }
             else
             {
+                // Never let the blank model overwrite the unparseable file.
                 sidecar = RobotSidecar();
                 sidecarPath = sPathStr;
                 isSidecarLoaded = false;
+                sidecarLoadFailed = true;
+                blockedSavePath = sPathStr;
+                originalSidecarJson.clear();
+                CaptureSavedSnapshot();
                 sidecarVersion++;
-                statusMessage = "CAD loaded. Note: sidecar.json has syntax errors.";
+                statusMessage = "CAD loaded, but sidecar.json failed to parse";
+                if (loader.HasErrors()) statusMessage += ": " + loader.GetErrors()[0];
+                statusMessage += ". Saving over it is blocked; fix the file and reload.";
             }
         }
         else
@@ -112,6 +211,10 @@ namespace FRCBananaSim::Tools::Configurator
             sidecar = RobotSidecar();
             sidecarPath = (folder / "sidecar.json").string();
             isSidecarLoaded = false;
+            sidecarLoadFailed = false;
+            blockedSavePath.clear();
+            originalSidecarJson.clear();
+            CaptureSavedSnapshot();
             sidecarVersion++;
         }
 
@@ -130,9 +233,12 @@ namespace FRCBananaSim::Tools::Configurator
             selectedJoint = manifest.joints[0].name;
         }
 
-        statusMessage = "Loaded CAD robot '" + manifest.robotName + "' with " +
-            std::to_string(manifest.links.size()) + " links, " +
-            std::to_string(manifest.joints.size()) + " joints.";
+        if (!sidecarLoadFailed)
+        {
+            statusMessage = "Loaded CAD robot '" + manifest.robotName + "' with " +
+                std::to_string(manifest.links.size()) + " links, " +
+                std::to_string(manifest.joints.size()) + " joints.";
+        }
 
         RunLinter();
         return true;
@@ -171,13 +277,22 @@ namespace FRCBananaSim::Tools::Configurator
         RobotSchemaLoader loader;
         if (!loader.LoadSidecarFromFile(filePath))
         {
+            // Keep the current model; block saving over the broken file.
+            sidecarLoadFailed = true;
+            blockedSavePath = filePath;
             statusMessage = "Failed to parse sidecar: " + filePath;
+            if (loader.HasErrors()) statusMessage += " (" + loader.GetErrors()[0] + ")";
+            statusMessage += ". Saving over it is blocked; fix the file and reload.";
             return false;
         }
 
         sidecar = loader.GetSidecar();
         sidecarPath = filePath;
         isSidecarLoaded = true;
+        sidecarLoadFailed = false;
+        blockedSavePath.clear();
+        originalSidecarJson = ReadFileText(filePath);
+        CaptureSavedSnapshot();
         sidecarVersion++;
 
         statusMessage = "Loaded sidecar: " + filePath;
@@ -200,12 +315,96 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
-        sidecarPath = targetPath;
-        bool ok = RobotSidecarSerializer::SerializeToFile(sidecar, targetPath);
+        // A file that failed to load must never be overwritten by the
+        // (possibly blank) in-memory model.
+        if (SamePath(targetPath, blockedSavePath))
+        {
+            statusMessage = "Save refused: " + targetPath +
+                " failed to load, so saving would overwrite the original. "
+                "Fix the file and reload it first.";
+            return false;
+        }
+
+        // Validate before writing: the serialized sidecar must round-trip
+        // through the schema loader, and the linter must be error-free.
+        const std::string serialized = SerializeWithUnknownFields();
+        {
+            RobotSchemaLoader validator;
+            bool ok = false;
+            try
+            {
+                ok = validator.LoadSidecarFromJson(nlohmann::json::parse(serialized));
+            }
+            catch (const std::exception& e)
+            {
+                statusMessage = std::string("Save refused: serialized sidecar is invalid JSON: ") + e.what();
+                return false;
+            }
+            if (!ok)
+            {
+                statusMessage = "Save refused: sidecar failed validation";
+                if (validator.HasErrors()) statusMessage += ": " + validator.GetErrors()[0];
+                return false;
+            }
+        }
+        RunLinter();
+        if (!linterErrors.empty())
+        {
+            statusMessage = "Save refused: " + std::to_string(linterErrors.size()) +
+                " linter error(s). First: " + linterErrors[0];
+            return false;
+        }
+
+        // Back up the existing file, then write atomically (temp + rename
+        // in SerializeToFile) so a crash cannot truncate the original.
+        if (!BackupExistingFile(targetPath))
+        {
+            statusMessage = "Save refused: could not back up existing " + targetPath;
+            return false;
+        }
+
+        // Write the unknown-field-merged JSON, not a bare re-serialization.
+        bool ok = false;
+        {
+            const std::string tempPath = targetPath + ".tmp";
+            {
+                std::ofstream out(tempPath, std::ios::trunc);
+                if (out.is_open())
+                {
+                    out << serialized << "\n";
+                    out.flush();
+                    ok = out.good();
+                }
+            }
+            if (ok)
+            {
+                std::error_code ec;
+                std::filesystem::rename(tempPath, targetPath, ec);
+                if (ec)
+                {
+                    // Windows rename cannot replace an existing file; the
+                    // backup above already preserved the original.
+                    std::filesystem::remove(targetPath, ec);
+                    ec.clear();
+                    std::filesystem::rename(tempPath, targetPath, ec);
+                    ok = !ec;
+                }
+            }
+            if (!ok)
+            {
+                std::error_code ec;
+                std::filesystem::remove(tempPath, ec);
+            }
+        }
+
         if (ok)
         {
+            sidecarPath = targetPath;
             isSidecarLoaded = true;
-            statusMessage = "Successfully saved sidecar to " + targetPath;
+            originalSidecarJson = serialized;
+            CaptureSavedSnapshot();
+            statusMessage = "Successfully saved sidecar to " + targetPath +
+                " (previous version backed up alongside it)";
         }
         else
         {

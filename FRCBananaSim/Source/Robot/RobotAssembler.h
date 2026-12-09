@@ -46,7 +46,7 @@
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
 
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 
 #include "Robot/Sensors/Systems/SensorSystem.h"
 
@@ -140,7 +140,7 @@ namespace FRCBananaSim::Robot
         std::shared_ptr<Interaction::Systems::FlightAerodynamicsSystem> flightAerodynamicsSystem;
 
         std::shared_ptr<Physics::Systems::PhysicsSystem> physicsSystem;
-        std::shared_ptr<Physics::Systems::JointSystem> jointSystem;
+        std::shared_ptr<Physics::Systems::JointKinematicsSystem> jointKinematicsSystem;
 
         std::shared_ptr<Sensors::Systems::SensorSystem> sensorSystem;
 

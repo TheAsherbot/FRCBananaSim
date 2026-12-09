@@ -1030,12 +1030,16 @@ namespace FRCBananaSim::Calibration
                 if (field == "momentOfInertiaKgM2") p.flywheelInertiaKgm2 = v;
                 else if (field == "coulombFrictionTorqueNm") p.coulombFrictionNm = v;
                 else if (field == "viscousDampingNmsPerRad") p.viscousDampingNms = v;
+                else if (field == "efficiency") p.efficiency = v;
+                else if (field == "rollerInertiaKgM2") p.rollerInertiaKgm2 = v;
             },
             [](const Robot::Mechanisms::Model::FlywheelPlantParams& p, std::string_view field) -> double
             {
                 if (field == "momentOfInertiaKgM2") return p.flywheelInertiaKgm2;
                 if (field == "coulombFrictionTorqueNm") return p.coulombFrictionNm;
                 if (field == "viscousDampingNmsPerRad") return p.viscousDampingNms;
+                if (field == "efficiency") return p.efficiency;
+                if (field == "rollerInertiaKgM2") return p.rollerInertiaKgm2;
                 return 0.0;
             },
             [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
@@ -1068,6 +1072,8 @@ namespace FRCBananaSim::Calibration
                 else if (field == "viscousDampingNmsPerRad") p.viscousDampingNms = v;
                 else if (field == "springStiffnessNmPerRad") p.springStiffnessNmPerRad = v;
                 else if (field == "springZeroAngleRad") p.springZeroAngleRad = v;
+                else if (field == "constantSpringPreloadNm") p.constantSpringPreloadNm = v;
+                else if (field == "efficiency") p.efficiency = v;
             },
             [](const Robot::Mechanisms::Model::ArmPlantParams& p, std::string_view field) -> double
             {
@@ -1078,6 +1084,8 @@ namespace FRCBananaSim::Calibration
                 if (field == "viscousDampingNmsPerRad") return p.viscousDampingNms;
                 if (field == "springStiffnessNmPerRad") return p.springStiffnessNmPerRad;
                 if (field == "springZeroAngleRad") return p.springZeroAngleRad;
+                if (field == "constantSpringPreloadNm") return p.constantSpringPreloadNm;
+                if (field == "efficiency") return p.efficiency;
                 return 0.0;
             },
             [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
@@ -1109,6 +1117,8 @@ namespace FRCBananaSim::Calibration
                 else if (field == "viscousDampingNsPerM") p.viscousDampingNspm = v;
                 else if (field == "drumRadiusM") p.drumRadiusM = v;
                 else if (field == "gravityScale") p.gravityScale = v;
+                else if (field == "springPreloadForceN") p.springPreloadForceN = v;
+                else if (field == "efficiency") p.efficiency = v;
             },
             [](const Robot::Mechanisms::Model::ElevatorPlantParams& p, std::string_view field) -> double
             {
@@ -1117,6 +1127,8 @@ namespace FRCBananaSim::Calibration
                 if (field == "viscousDampingNsPerM") return p.viscousDampingNspm;
                 if (field == "drumRadiusM") return p.drumRadiusM;
                 if (field == "gravityScale") return p.gravityScale;
+                if (field == "springPreloadForceN") return p.springPreloadForceN;
+                if (field == "efficiency") return p.efficiency;
                 return 0.0;
             },
             [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
@@ -1152,6 +1164,8 @@ namespace FRCBananaSim::Calibration
                 else if (field == "meshEfficiencyLoss") p.meshEfficiencyLoss = v;
                 else if (field == "inertiaAKgM2") p.inertiaAKgM2 = v;
                 else if (field == "inertiaBKgM2") p.inertiaBKgM2 = v;
+                else if (field == "efficiency") p.efficiency = v;
+                else if (field == "backlashRad") p.backlashRad = v;
             },
             [](const Robot::Mechanisms::Model::DifferentialPlantParams& p, std::string_view field) -> double
             {
@@ -1164,6 +1178,8 @@ namespace FRCBananaSim::Calibration
                 if (field == "meshEfficiencyLoss") return p.meshEfficiencyLoss;
                 if (field == "inertiaAKgM2") return p.inertiaAKgM2;
                 if (field == "inertiaBKgM2") return p.inertiaBKgM2;
+                if (field == "efficiency") return p.efficiency;
+                if (field == "backlashRad") return p.backlashRad;
                 return 0.0;
             },
             [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)
@@ -1197,6 +1213,8 @@ namespace FRCBananaSim::Calibration
                 else if (field == "coaxialBearingDragNm") p.coaxialBearingDragNm = v;
                 else if (field == "coaxialViscousCouplingNmsPerRad") p.coaxialViscousCouplingNmsPerRad = v;
                 else if (field == "loadTransferFrictionCoeff") p.loadTransferFrictionCoeff = v;
+                else if (field == "backlashRad") p.backlashRad = v;
+                else if (field == "couplingStiffnessNmPerRad") p.couplingStiffnessNmPerRad = v;
             },
             [](const Robot::Mechanisms::Model::CoupledPlantParams& p, std::string_view field) -> double
             {
@@ -1205,6 +1223,8 @@ namespace FRCBananaSim::Calibration
                 if (field == "coaxialBearingDragNm") return p.coaxialBearingDragNm;
                 if (field == "coaxialViscousCouplingNmsPerRad") return p.coaxialViscousCouplingNmsPerRad;
                 if (field == "loadTransferFrictionCoeff") return p.loadTransferFrictionCoeff;
+                if (field == "backlashRad") return p.backlashRad;
+                if (field == "couplingStiffnessNmPerRad") return p.couplingStiffnessNmPerRad;
                 return 0.0;
             },
             [](const CalibrationLogSample& ref, const ReplayPredictedPoint& pred, std::vector<double>& outRes)

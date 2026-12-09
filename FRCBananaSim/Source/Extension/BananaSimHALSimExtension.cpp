@@ -2,7 +2,7 @@
 //
 // Loaded into the robot-code process by WPILib simulation. It discovers
 // vendor SimDevices, copies motor/PWM/brake commands into BananaSim
-// shared memory (protocol v2), and writes BananaSim feedback back into
+// shared memory (protocol v3), and writes BananaSim feedback back into
 // SimDevice inputs at 1 kHz. It deliberately resolves WPILib HAL
 // symbols at runtime so the DLL has no link-time WPILib dependency and
 // works for Java and C++ robot code.
@@ -59,6 +59,9 @@ using ValueCallback = void (*)(const char*, void*, SimValueHandle, int32_t, cons
 
 struct HalApi {
     int32_t (*registerDeviceCreated)(const char*, void*, DeviceCallback, int32_t) = nullptr;
+    // Optional: when present, destroyed devices retire their command
+    // entry instead of republishing their last demand forever.
+    int32_t (*registerDeviceDestroyed)(const char*, void*, DeviceCallback, int32_t) = nullptr;
     int32_t (*registerValueCreated)(SimDeviceHandle, void*, ValueCallback, int32_t) = nullptr;
     int32_t (*registerValueChanged)(SimValueHandle, void*, ValueCallback, int32_t) = nullptr;
     void (*enumerateDevices)(const char*, void*, DeviceCallback) = nullptr;
@@ -215,11 +218,13 @@ void OnValueChanged(const char* name, void* param, SimValueHandle, int32_t, cons
     if (value->type == kHalDouble && kind == DeviceKind::TalonFX && key == "motorVoltage") {
         if (CommandEntry* entry = CommandForLocked(kind, id)) {
             entry->motorVoltage = value->data.v_double;
+            entry->flags |= kCommandDemandValid;
             PublishCommandsLocked();
         }
     } else if (value->type == kHalDouble && isSpark && key == "Applied Output") {
         if (CommandEntry* entry = CommandForLocked(kind, id)) {
             entry->dutyCycle = value->data.v_double;
+            entry->flags |= kCommandDemandValid;
             PublishCommandsLocked();
         }
     } else if (value->type == kHalDouble && kind == DeviceKind::Pwm &&
@@ -283,6 +288,28 @@ void OnDeviceCreated(const char* name, void*, SimDeviceHandle handle) {
     auto* device = new std::string(name);
     if (g_hal.registerValueCreated) g_hal.registerValueCreated(handle, device, OnValueCreated, 1);
     if (g_hal.enumerateValues) g_hal.enumerateValues(handle, device, OnValueCreated);
+}
+void OnDeviceDestroyed(const char* name, void*, SimDeviceHandle) {
+    if (!name) return;
+    DeviceKind kind; uint32_t id;
+    if (!ParseDevice(name, kind, id)) return;
+    const bool rotor = std::string_view(name).ends_with("/Rotor Sensor");
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_devices.erase(DeviceKey(kind, id, rotor));
+    const std::string valuePrefix = DeviceKey(kind, id, rotor) + "|";
+    for (auto it = g_values.begin(); it != g_values.end();) {
+        if (it->first.starts_with(valuePrefix)) it = g_values.erase(it);
+        else ++it;
+    }
+    if (rotor) return; // command entry belongs to the main device
+    for (uint32_t i = 0; i < g_commands.count; ++i) {
+        if (g_commands.entries[i].kind == kind && g_commands.entries[i].id == id) {
+            g_commands.entries[i] = g_commands.entries[--g_commands.count];
+            g_commands.entries[g_commands.count] = CommandEntry{};
+            break;
+        }
+    }
+    PublishCommandsLocked(); // snapshot without the retired device
 }
 SimValueHandle FindValue(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -422,7 +449,7 @@ bool OpenSharedMemory() {
     g_state = static_cast<State*>(MapViewOfFile(g_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(State)));
     if (!g_state) return false;
 #else
-    std::string name = "/Local_BananaSimSharedStateV2";
+    std::string name = "/Local_BananaSimSharedStateV3";
     g_fd = shm_open(name.c_str(), O_RDWR, 0600);
     bool creator = false;
     if (g_fd < 0) { g_fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600); creator = g_fd >= 0; }
@@ -461,6 +488,7 @@ bool ResolveHal() {
     ok &= Resolve(g_hal.enumerateDevices, "HALSIM_EnumerateSimDevices");
     ok &= Resolve(g_hal.enumerateValues, "HALSIM_EnumerateSimValues");
     ok &= Resolve(g_hal.setValue, "HAL_SetSimValue");
+    Resolve(g_hal.registerDeviceDestroyed, "HALSIM_RegisterSimDeviceDestroyedCallback");
     Resolve(g_hal.dsEnabled, "HALSIM_GetDriverStationEnabled");
     Resolve(g_hal.dsAutonomous, "HALSIM_GetDriverStationAutonomous");
     Resolve(g_hal.dsTest, "HALSIM_GetDriverStationTest");
@@ -481,6 +509,8 @@ __declspec(dllexport)
 int HALSIM_InitExtension(void) {
     if (!OpenSharedMemory() || !ResolveHal()) return 1; // non-fatal: robot code still runs
     g_hal.registerDeviceCreated("", nullptr, OnDeviceCreated, 1);
+    if (g_hal.registerDeviceDestroyed)
+        g_hal.registerDeviceDestroyed("", nullptr, OnDeviceDestroyed, 0);
     g_hal.enumerateDevices("", nullptr, OnDeviceCreated);
     g_running = true;
     g_thread = std::thread(FeedbackLoop);

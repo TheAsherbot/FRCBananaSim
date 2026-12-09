@@ -126,7 +126,7 @@
     <ClCompile Include="Source\Actuation\ServoModel.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Source\Physics\Systems\JointSystem.cpp">
+    <ClCompile Include="Source\Physics\Systems\JointKinematicsSystem.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\Robot\Drivetrain\Systems\SwerveDriveSystem.cpp">
@@ -355,7 +355,7 @@
     <ClInclude Include="Source\Physics\Components\JointComponent.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Source\Physics\Systems\JointSystem.h">
+    <ClInclude Include="Source\Physics\Systems\JointKinematicsSystem.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Control\SimControlBoundary.h">

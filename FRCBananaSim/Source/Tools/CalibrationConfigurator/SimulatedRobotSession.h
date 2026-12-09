@@ -124,6 +124,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         Bridge::SharedMemoryBridge m_sharedBridge;
         Bridge::HALSimWebSocketServer m_wsServer;
         Session::TransportState m_transportState{};
+        Session::TransportSession m_transportSession{};
         Control::SimInputs m_inputs{};
         Control::SimOutputs m_outputs{};
     };

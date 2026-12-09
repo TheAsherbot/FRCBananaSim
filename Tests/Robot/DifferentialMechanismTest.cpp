@@ -10,7 +10,7 @@
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
 #include "Robot/Mechanisms/Systems/DifferentialMechanismSystem.h"
 #include "Core/ECS/Core/Scene.h"
@@ -45,8 +45,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            DifferentialMechanismSystem diffSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            DifferentialMechanismSystem diffSystem(scene);
 
             // Mount Base
             Entity baseEntity = scene.CreateEntity();
@@ -163,8 +163,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            DifferentialMechanismSystem diffSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            DifferentialMechanismSystem diffSystem(scene);
 
             Entity baseEntity = scene.CreateEntity();
             TransformComponent tBase;
@@ -296,8 +296,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            DifferentialMechanismSystem diffSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            DifferentialMechanismSystem diffSystem(scene);
 
             Entity base = scene.CreateEntity();
             TransformComponent tb; tb.position = glm::vec3(0, 1, 0); scene.AddComponent(base, tb);
@@ -383,8 +383,8 @@ namespace FRCBananaSim::Tests
                 constexpr double dt = Physics::PhysicsConfig::fixedDeltaTime;
                 scene.SetFixedDeltaTime(dt);
                 PhysicsSystem physicsSystem(scene, context);
-                JointSystem jointSystem(scene, context);
-                DifferentialMechanismSystem diffSystem(scene, &context);
+                JointKinematicsSystem jointSystem(scene);
+                DifferentialMechanismSystem diffSystem(scene);
 
                 auto makeSensorBox = [&](const glm::vec3& pos, bool isStatic, float mass) {
                     Entity e = scene.CreateEntity();

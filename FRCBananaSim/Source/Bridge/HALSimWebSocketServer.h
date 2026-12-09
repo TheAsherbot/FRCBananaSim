@@ -148,6 +148,24 @@ namespace FRCBananaSim::Bridge
         bool UpdateInputs(Control::SimInputs& outInputs);
 
         /**
+         * @brief Packet-age watchdog: a connected client that has sent
+         * nothing for this long is treated as silent, not as holding
+         * its last demands forever. HALSim traffic (DS/joystick/motor
+         * frames) normally arrives far more often than this.
+         */
+        static constexpr double kInputWatchdogTimeoutS = 0.5;
+
+        /// True after the watchdog fired and until the next packet.
+        bool IsInputStale() const { return inputsStale.load(); }
+
+        /**
+         * @brief Monotonic session epoch, incremented on every
+         * connect/disconnect reset. Callers holding SimInputs clear
+         * retained demands when it changes.
+         */
+        uint64_t SessionEpoch() const { return sessionEpoch.load(); }
+
+        /**
          * @brief Broadcasts current simulation sensory outputs to connected robot code.
          * @param outputs Live physical state (encoders, IMU yaw/pitch/roll, battery voltage).
          */
@@ -264,6 +282,9 @@ namespace FRCBananaSim::Bridge
         std::atomic<bool> dsUpdatePending = false;
         std::atomic<bool> joystickActive = false;
         std::atomic<bool> motorActivityDetected = false;
+        std::atomic<bool> inputsStale = false;
+        std::atomic<uint64_t> sessionEpoch = 0;
+        std::atomic<double> lastPacketTimeS = -1.0; ///< Seconds since startTime; -1 = none this session.
         std::array<std::atomic<bool>, Control::MAX_DUTY_CYCLE_ENCODERS> dutyCycleDetected{};
 
         std::chrono::steady_clock::time_point startTime;

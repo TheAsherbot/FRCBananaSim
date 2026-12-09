@@ -809,29 +809,6 @@ namespace FRCBananaSim::Tools::Configurator
             }
             ImGui::Spacing();
 
-            // Compliance Spring (Collapsible)
-            if (ImGui::TreeNode("Compliance Spring Hardstop##SpringOpts"))
-            {
-                ImGui::TextDisabled("Physics limit stop compliance (Jolt physics):");
-                float freqVal = static_cast<float>(eff.springFrequencyHz);
-                if (SliderWithDirectInput("Spring Freq (Hz)##SpringFreq", &freqVal, 0.0f, 100.0f, "%.1f Hz", 90.0f))
-                {
-                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
-                    {
-                        ov.springFrequencyHz = freqVal;
-                    });
-                }
-
-                float dampVal = static_cast<float>(eff.springDampingRatio);
-                if (SliderWithDirectInput("Damping Ratio##SpringDamp", &dampVal, 0.0f, 5.0f, "%.2f", 90.0f))
-                {
-                    commitLimitsOverride([&](Robot::Schema::JointLimitOverride& ov)
-                    {
-                        ov.springDampingRatio = dampVal;
-                    });
-                }
-                ImGui::TreePop();
-            }
         }
         else
         {

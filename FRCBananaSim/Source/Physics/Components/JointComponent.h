@@ -1,139 +1,107 @@
 /**
  * @file JointComponent.h
- * @brief Component representing a physical mechanical joint connecting two rigid bodies.
+ * @brief Pure kinematic joint definition between two robot links.
+ *
+ * Mechanism motion is simulated by the ODE plant models
+ * (Robot/Mechanisms/Model/MechanismPlantModels) in the mechanism systems.
+ * This component only describes the joint geometry (parent/child, anchor,
+ * axis, limits) and mirrors the authoritative mechanism state
+ * (currentPosition/currentAngle/currentVelocity) so sensors, encoders, and
+ * forward kinematics can read it. There is no Jolt constraint: link poses
+ * are computed by JointKinematicsSystem from mechanism state, and the
+ * links' Jolt bodies are kinematic colliders pushed to those poses.
  */
 
 #pragma once
 
 #include "Core/ECS/Core/Entity.h"
-#include "Core/Units/Units.h"
 
-#include <Jolt/Jolt.h>
-#include <Jolt/Physics/Constraints/Constraint.h>
 #include <glm/vec3.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <cstdint>
 
 namespace FRCBananaSim::Physics::Components
 {
-    using namespace Core::Units::Literals;
-
     /**
      * @enum JointType
-     * @brief Mechanical degrees of freedom for the constraint.
+     * @brief Mechanical degrees of freedom for the joint.
      */
     enum class JointType : uint8_t
     {
-        Hinge = 0,  ///< 1 rotational degree of freedom (swerve steer, wheel axle, arm).
+        Hinge = 0,  ///< 1 rotational degree of freedom (arm, wrist, turret).
         Slider = 1, ///< 1 translational degree of freedom (elevator stage).
         Fixed = 2   ///< 0 degrees of freedom (rigid mounting).
     };
 
     /**
-     * @enum JointMotorMode
-     * @brief Active drive mode applied to the joint constraint.
-     */
-    enum class JointMotorMode : uint8_t
-    {
-        Off = 0,      ///< Passive free joint with optional friction.
-        Velocity = 1, ///< Velocity motor driving towards target speed (rad/s or m/s).
-        Position = 2, ///< Position servo driving towards target angle/position (rad or m).
-        Torque = 3    ///< Direct force or torque drive applied along the joint axis.
-    };
-
-    /**
-     * @enum JointConstraintSpace
-     * @brief Coordinate space used for pivot and axis definitions.
-     */
-    enum class JointConstraintSpace : uint8_t
-    {
-        LocalToBodyCOM = 0, ///< Anchors defined relative to each body's center of mass.
-        WorldSpace = 1      ///< Anchors defined in world coordinates at spawn time.
-    };
-
-    /**
      * @struct JointComponent
-     * @brief Configures and tracks physical constraints between ECS rigid bodies.
+     * @brief Kinematic joint geometry plus mirrored mechanism state.
+     *
+     * Anchors/axes are stored in world space at spawn (rest) pose.
+     * JointKinematicsSystem captures the rest parent/child poses on first
+     * use (or the assembler fills them in) and evaluates
+     *   childWorld = parentWorld * parentRest^-1 * jointMotion(q) * childRest
+     * where jointMotion rotates about (restAnchorWorld, restAxisWorld) for a
+     * hinge and translates along restAxisWorld for a slider.
      */
     struct JointComponent
     {
         JointType type = JointType::Hinge;
-        JointConstraintSpace constraintSpace = JointConstraintSpace::LocalToBodyCOM;
 
-        Core::ECS::Core::Entity parentEntity = Core::ECS::Core::invalidEntity; ///< Parent body (or invalidEntity for world).
-        Core::ECS::Core::Entity childEntity = Core::ECS::Core::invalidEntity;  ///< Dynamic child body.
+        Core::ECS::Core::Entity parentEntity = Core::ECS::Core::invalidEntity; ///< Parent link (or invalidEntity for world).
+        Core::ECS::Core::Entity childEntity = Core::ECS::Core::invalidEntity;  ///< Child link driven through this joint.
 
-        // Anchor points
-        glm::vec3 parentAnchor{ 0.0f, 0.0f, 0.0f }; ///< Pivot/anchor relative to parent COM (or world anchor).
-        glm::vec3 childAnchor{ 0.0f, 0.0f, 0.0f };  ///< Pivot/anchor relative to child COM.
+        // Anchor points and axes in world space at spawn (rest) pose.
+        glm::vec3 parentAnchor{ 0.0f, 0.0f, 0.0f };
+        glm::vec3 childAnchor{ 0.0f, 0.0f, 0.0f };
+        glm::vec3 parentAxis{ 0.0f, 1.0f, 0.0f };
+        glm::vec3 childAxis{ 0.0f, 1.0f, 0.0f };
+        glm::vec3 parentNormal{ 1.0f, 0.0f, 0.0f };
+        glm::vec3 childNormal{ 1.0f, 0.0f, 0.0f };
 
-        // Alignment axes
-        glm::vec3 parentAxis{ 0.0f, 1.0f, 0.0f };   ///< Hinge rotation axis or slider axis in parent space.
-        glm::vec3 childAxis{ 0.0f, 1.0f, 0.0f };    ///< Hinge rotation axis or slider axis in child space.
-        glm::vec3 parentNormal{ 1.0f, 0.0f, 0.0f }; ///< Normal axis perpendicular to joint axis in parent space.
-        glm::vec3 childNormal{ 1.0f, 0.0f, 0.0f };  ///< Normal axis perpendicular to joint axis in child space.
+        // Travel limits (rad for Hinge, meters for Slider). Enforced by the
+        // ODE plant models as hard stops, not by a constraint solver.
+        bool hasLimits = false;
+        float minLimit = -3.14159265f;
+        float maxLimit = 3.14159265f;
 
-        // Travel Limits (rad for Hinge, meters for Slider)
-        bool hasLimits = false;                      ///< If false, unlimited travel.
-        float minLimit = -3.14159265f;               ///< Minimum angle (rad) or slider travel (m).
-        float maxLimit = 3.14159265f;                ///< Maximum angle (rad) or slider travel (m).
-        bool hasLimitSpring = true;                  ///< If true, applies soft spring limits at the travel stops.
-        float limitSpringFrequency = 40.0f;          ///< Hard stop spring frequency (Hz) for critically damped bounce reduction.
-        float limitSpringDamping = 1.0f;            ///< Hard stop spring damping ratio (1.0 = critically damped).
+        /// Loop-closure joints (four-bar coupler) do not drive FK; the
+        /// follower/coupler poses come from their tree joints and closure
+        /// error is measured, not solved.
+        bool isLoopClosure = false;
 
-        // Motor Controls
-        JointMotorMode motorMode = JointMotorMode::Off;
-        float targetVelocity = 0.0f;                 ///< Target speed in rad/s (Hinge) or m/s (Slider).
-        float targetPosition = 0.0f;                 ///< Target position in radians (Hinge) or meters (Slider).
-        float targetAngle = 0.0f;                    ///< Rotational alias for targetPosition.
-        float maxMotorTorque = 1000.0f;              ///< Maximum torque limit in N*m (Hinge).
-        float maxMotorForce = 1000.0f;               ///< Maximum force limit in N (Slider).
-        float appliedTorque = 0.0f;                  ///< Direct torque in N*m applied to child hinge body.
-        float appliedForce = 0.0f;                   ///< Direct linear force in N applied to child slider body.
-        float springFrequency = 10.0f;               ///< Motor drive position spring frequency (Hz).
-        float springDamping = 1.0f;                  ///< Motor drive position damping ratio.
-        float maxFrictionTorque = 0.0f;              ///< Passive bearing friction torque (N*m).
-        float maxFrictionForce = 0.0f;               ///< Passive linear sliding friction force (N).
+        // Mirrored mechanism state, written by the mechanism systems from
+        // their ODE plant state each tick. Read by sensors/encoders/FK.
+        float currentPosition = 0.0f;   ///< Joint coordinate q (rad hinge, m slider).
+        float currentAngle = 0.0f;      ///< Hinge alias of currentPosition.
+        float unwrappedAngle = 0.0f;    ///< Continuous multi-turn hinge angle.
+        float currentVelocity = 0.0f;   ///< dq/dt (rad/s hinge, m/s slider).
 
-        // Runtime Telemetry & State
-        JPH::Ref<JPH::Constraint> constraint;        ///< Allocated Jolt constraint handle.
-        float currentPosition = 0.0f;                ///< Instantaneous relative position (rad for hinge, m for slider).
-        float currentAngle = 0.0f;                   ///< Instantaneous relative rotation angle in radians (Hinge).
-        float unwrappedAngle = 0.0f;                 ///< Continuous multi-turn relative angle in radians (Hinge).
-        float prevWrappedAngle = 0.0f;               ///< Previous wrapped hinge angle for continuous unwrapping.
-        bool hasPrevWrappedAngle = false;            ///< True once prevWrappedAngle has been initialized.
-        float currentVelocity = 0.0f;                ///< Instantaneous relative velocity (rad/s for hinge, m/s for slider).
-        float currentDeflection = 0.0f;              ///< Joint pivot deflection / constraint separation in meters.
-        bool isCreated = false;                      ///< True once instantiated in Jolt PhysicsSystem.
+        // Rest-pose capture for forward kinematics.
+        bool restCaptured = false;
+        glm::vec3 restParentPosition{ 0.0f, 0.0f, 0.0f };
+        glm::quat restParentRotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3 restChildPosition{ 0.0f, 0.0f, 0.0f };
+        glm::quat restChildRotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3 restAnchorWorld{ 0.0f, 0.0f, 0.0f };
+        glm::vec3 restAxisWorld{ 0.0f, 1.0f, 0.0f };
+        float restPosition = 0.0f; ///< Joint coordinate at rest capture; FK uses q - restPosition.
 
-        /**
-         * @brief Configures this joint as a hinge using world-space coordinates.
-         * @param worldPivot World coordinate of the hinge pivot.
-         * @param worldHingeAxis Normalized rotation axis in world coordinates.
-         */
-        void SetWorldSpace(const glm::vec3& worldPivot, const glm::vec3& worldHingeAxis);
+        /** Sets anchor/axis from world-space spawn coordinates. */
+        void SetWorldSpace(const glm::vec3& worldPivot, const glm::vec3& worldAxis);
 
-        /**
-         * @brief Configures this joint as a slider using world-space coordinates.
-         * @param worldAnchor World coordinate of the slider rest point.
-         * @param worldSliderAxis Normalized translation axis in world coordinates.
-         * @param minTravelM Minimum slider limit in meters.
-         * @param maxTravelM Maximum slider limit in meters.
-         */
+        /** Sets a slider anchor/axis and travel limits from world-space spawn coordinates. */
         void SetWorldSpaceSlider(const glm::vec3& worldAnchor, const glm::vec3& worldSliderAxis,
             float minTravelM, float maxTravelM);
 
-        /**
-         * @brief Configures this joint using local center-of-mass offsets.
-         */
-        void SetLocalSpace(const glm::vec3& localPoint1, const glm::vec3& localAxis1,
-            const glm::vec3& localPoint2, const glm::vec3& localAxis2);
-
-        /**
-         * @brief Configures this joint as a slider using local center-of-mass offsets.
-         */
-        void SetLocalSpaceSlider(const glm::vec3& localPoint1, const glm::vec3& localAxis1,
-            const glm::vec3& localPoint2, const glm::vec3& localAxis2,
-            float minTravelM, float maxTravelM);
+        /** Writes mechanism state into the mirrored joint fields. */
+        void SetState(double position, double velocity)
+        {
+            currentPosition = static_cast<float>(position);
+            currentAngle = static_cast<float>(position);
+            unwrappedAngle = static_cast<float>(position);
+            currentVelocity = static_cast<float>(velocity);
+        }
     };
 }

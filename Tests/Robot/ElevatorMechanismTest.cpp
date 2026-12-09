@@ -10,7 +10,7 @@
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Mechanisms/Systems/ElevatorSystem.h"
 #include "Core/ECS/Core/Scene.h"
@@ -47,8 +47,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            ElevatorSystem elevatorSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            ElevatorSystem elevatorSystem(scene);
 
             constexpr double gRatio = 9.0;
             constexpr double rDrum = 0.01905; // 0.75 in radius
@@ -131,7 +131,6 @@ namespace FRCBananaSim::Tests
                 jointSystem.FixedUpdate(dt);
                 physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
             }
 
             auto* jointComp = scene.GetComponent<JointComponent>(jointEntity);
@@ -164,8 +163,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            ElevatorSystem elevatorSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            ElevatorSystem elevatorSystem(scene);
 
             constexpr double gRatio = 9.0;
             constexpr double rDrum = 0.01905;
@@ -277,7 +276,6 @@ namespace FRCBananaSim::Tests
                 jointSystem.FixedUpdate(dt);
                 physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
 
                 auto* j1 = scene.GetComponent<JointComponent>(joint1Entity);
                 auto* j2 = scene.GetComponent<JointComponent>(joint2Entity);
@@ -330,8 +328,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            ElevatorSystem elevatorSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            ElevatorSystem elevatorSystem(scene);
 
             // Stage 1
             Entity stage1Entity = scene.CreateEntity();
@@ -429,7 +427,6 @@ namespace FRCBananaSim::Tests
                 jointSystem.FixedUpdate(dt);
                 physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
 
                 auto* j1 = scene.GetComponent<JointComponent>(joint1Entity);
                 auto* j2 = scene.GetComponent<JointComponent>(joint2Entity);
@@ -478,8 +475,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            ElevatorSystem elevatorSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            ElevatorSystem elevatorSystem(scene);
 
             constexpr double carriageMass = 6.0; // kg
             constexpr double springPreload = 58.8399; // N (exact counterbalance for 6 kg * 9.80665)
@@ -508,8 +505,7 @@ namespace FRCBananaSim::Tests
             joint.type = JointType::Slider;
             joint.parentEntity = invalidEntity;
             joint.childEntity = stageEntity;
-            joint.SetLocalSpaceSlider(
-                glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
+            joint.SetWorldSpaceSlider(
                 glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
                 0.0f,
                 1.5f
@@ -553,7 +549,6 @@ namespace FRCBananaSim::Tests
                 jointSystem.FixedUpdate(dt);
                 physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
             }
 
             auto* jointComp = scene.GetComponent<JointComponent>(jointEntity);

@@ -271,8 +271,8 @@ namespace FRCBananaSim::Playground
 
         // 1. Instantiate Core Subsystems
         physicsSystem = std::make_unique<Physics::Systems::PhysicsSystem>(scene, jolt);
-        jointSystem = std::make_unique<Physics::Systems::JointSystem>(scene, jolt);
-        diffSystem = std::make_unique<DifferentialMechanismSystem>(scene, &jolt);
+        jointSystem = std::make_unique<Physics::Systems::JointKinematicsSystem>(scene);
+        diffSystem = std::make_unique<DifferentialMechanismSystem>(scene);
         flywheelSystem = std::make_unique<FlywheelSystem>(scene, &jolt);
         sensorSystem = std::make_unique<SensorSystem>(scene, &jolt);
         aeroSystem = std::make_unique<Interaction::Systems::FlightAerodynamicsSystem>(scene, &jolt);
@@ -556,8 +556,6 @@ namespace FRCBananaSim::Playground
             jc.hasLimits = true;
             jc.minLimit = glm::radians(-85.0f);
             jc.maxLimit = glm::radians(+85.0f);
-            jc.limitSpringFrequency = 25.0f;
-            jc.limitSpringDamping = 1.0f;
             scene.AddComponent(pitchJointEntity, jc);
         }
 
@@ -598,8 +596,6 @@ namespace FRCBananaSim::Playground
             jc.hasLimits = true;
             jc.minLimit = glm::radians(-175.0f);
             jc.maxLimit = glm::radians(+175.0f);
-            jc.limitSpringFrequency = 25.0f;
-            jc.limitSpringDamping = 1.0f;
             scene.AddComponent(rollJointEntity, jc);
         }
 
@@ -4164,7 +4160,7 @@ namespace FRCBananaSim::Playground
         // controls apply only when no transport is connected.
         if (!robotWsServer || !robotSharedBridge) return;
         const auto transport = Session::PollTransports(
-            *robotSharedBridge, *robotWsServer, robotInputs);
+            robotTransportSession, *robotSharedBridge, *robotWsServer, robotInputs);
         if (!transport.Connected())
         {
             robotInputs.robotEnabled = robotManualEnabled;

@@ -61,19 +61,23 @@ namespace FRCBananaSim::Tests
                 auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(pivotIt->second);
                 if (arm)
                 {
-                    arm->isStickLocked = false;
-                    arm->lockedAngleRad = -0.58;
+                    // Deploy intake down to carpet height: set the arm plant
+                    // state directly and hold it with friction (no gravity).
+                    arm->plantState.angleRad = -0.58;
+                    arm->plantState.angularVelocityRadps = 0.0;
+                    arm->plantStateInitialized = true;
+                    arm->currentAngleRad = -0.58;
+                    arm->currentVelocityRadPerSec = 0.0;
+                    arm->gravityTorquePeakNmOverride = 0.0;
+                    arm->coulombFrictionNm = 1000.0;
+                    arm->commandedVoltage = 0.0;
                     if (arm->jointEntity != Core::ECS::Core::invalidEntity)
                     {
                         auto* jc = scene.GetComponent<Physics::Components::JointComponent>(arm->jointEntity);
                         if (jc)
                         {
                             jc->hasLimits = false;
-                            jc->motorMode = Physics::Components::JointMotorMode::Position;
-                            jc->targetAngle = -0.58f; // Deploy intake down to carpet height
-                            jc->springFrequency = 80.0f;
-                            jc->springDamping = 1.0f;
-                            jc->maxMotorTorque = 10000.0f;
+                            jc->SetState(-0.58, 0.0);
                         }
                     }
                 }
@@ -158,21 +162,8 @@ namespace FRCBananaSim::Tests
                         auto* jc = scene.GetComponent<Physics::Components::JointComponent>(arm->jointEntity);
                         if (jc)
                         {
-                            auto* hinge = static_cast<JPH::HingeConstraint*>(jc->constraint.GetPtr());
                             std::cout << "[INTAKE POST-WARMUP] cur=" << jc->currentAngle
-                                      << " tgt=" << jc->targetAngle
-                                      << " mode=" << (int)jc->motorMode
-                                      << " hingeTgt=" << hinge->GetTargetAngle()
-                                      << " hingeCur=" << hinge->GetCurrentAngle()
-                                      << " torqueLim=" << hinge->GetMotorSettings().mMaxTorqueLimit
-                                      << " motorState=" << (int)hinge->GetMotorState()
-                                      << " hasLimits=" << hinge->HasLimits()
-                                      << " limMin=" << hinge->GetLimitsMin()
-                                      << " limMax=" << hinge->GetLimitsMax()
-                                      << " lambdaLimits=" << hinge->GetTotalLambdaRotationLimits()
-                                      << " lambdaMotor=" << hinge->GetTotalLambdaMotor()
-                                      << " lambdaPos=" << hinge->GetTotalLambdaPosition().Length()
-                                      << std::endl;
+                                      << " vel=" << jc->currentVelocity << std::endl;
 
                             auto sp2It = robot.linkEntities.find("side_plates_2");
                             if (sp2It == robot.linkEntities.end())

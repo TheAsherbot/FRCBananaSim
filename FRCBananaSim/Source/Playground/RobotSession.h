@@ -9,7 +9,9 @@
  * substep rate, field-ground creation, game-piece ball creation/registration,
  * and the per-step pipeline sequence. Main and Playground differ only in
  * presentation and in what they do when no transport is connected
- * (Main: disabled; Playground: manual controls).
+ * (Main: disabled; Playground: manual controls). Demand freshness is
+ * enforced here too: ownership/session changes, disconnects, and
+ * WebSocket silence clear retained demands (see TransportSession).
  *
  * Header-only so both executables share it without build-file changes.
  */
@@ -350,23 +352,74 @@ namespace FRCBananaSim::Session
         bool autonomous = false;
         bool testMode = false;
         bool eStopped = false;
+        bool stale = false;         ///< Connected but silent past the watchdog.
+        uint64_t epoch = 0;         ///< Session epoch demands belong to.
         bool Connected() const { return active != ActiveTransport::None; }
     };
 
     /**
-     * @brief Poll the active transport into inputs. When neither transport
-     * is connected, inputs are left untouched and the caller decides the
-     * fallback (Main zeroes/disables; Playground applies manual controls).
+     * @brief Caller-owned freshness/ownership tracking for one
+     * SimInputs stream. PollTransports compares the active transport
+     * and each bridge's session epoch against this on every poll;
+     * any change (transport switch, disconnect, reconnect, watchdog
+     * expiry) clears retained demands before fresh commands apply,
+     * so stale motor demands can never survive into a new session.
+     * One TransportSession per SimInputs owner (Main, Playground,
+     * calibration simulated robot).
+     */
+    struct TransportSession
+    {
+        ActiveTransport lastActive = ActiveTransport::None;
+        uint64_t lastWebSocketEpoch = 0;
+        uint64_t lastSharedEpoch = 0;
+        uint64_t epoch = 0;
+        bool initialized = false;
+    };
+
+    /**
+     * @brief Poll the active transport into inputs, enforcing demand
+     * freshness. When neither transport is connected, demands are
+     * cleared on every poll and the caller applies its fallback
+     * afterwards (Main: disabled; Playground: manual controls, which
+     * then own exactly the slots they write). A connected-but-silent
+     * WebSocket client past its packet-age watchdog is reported
+     * stale with demands cleared and the robot disabled, rather than
+     * holding its last commands forever.
      */
     inline TransportState PollTransports(
+        TransportSession& session,
         Bridge::SharedMemoryBridge& sharedBridge,
         Bridge::HALSimWebSocketServer& wsServer,
         Control::SimInputs& inputs)
     {
         TransportState state;
-        if (sharedBridge.IsClientConnected())
+        const bool sharedConnected = sharedBridge.IsClientConnected();
+        const bool wsConnected = wsServer.IsClientConnected();
+        state.active = sharedConnected ? ActiveTransport::SharedMemory
+            : wsConnected ? ActiveTransport::WebSocket
+            : ActiveTransport::None;
+
+        const uint64_t wsEpoch = wsServer.SessionEpoch();
+        const uint64_t sharedEpoch = sharedBridge.SessionEpoch();
+        const bool sessionChanged = !session.initialized ||
+            state.active != session.lastActive ||
+            (state.active == ActiveTransport::WebSocket &&
+                wsEpoch != session.lastWebSocketEpoch) ||
+            (state.active == ActiveTransport::SharedMemory &&
+                sharedEpoch != session.lastSharedEpoch);
+        if (sessionChanged)
         {
-            state.active = ActiveTransport::SharedMemory;
+            Control::ClearMotorDemands(inputs);
+            ++session.epoch;
+        }
+        session.initialized = true;
+        session.lastActive = state.active;
+        session.lastWebSocketEpoch = wsEpoch;
+        session.lastSharedEpoch = sharedEpoch;
+        state.epoch = session.epoch;
+
+        if (state.active == ActiveTransport::SharedMemory)
+        {
             sharedBridge.UpdateInputs(inputs);
             state.eStopped = sharedBridge.EStopped();
             state.robotEnabled = sharedBridge.DriverStationEnabled() &&
@@ -374,16 +427,25 @@ namespace FRCBananaSim::Session
             state.autonomous = sharedBridge.Autonomous();
             state.testMode = sharedBridge.TestMode();
         }
-        else if (wsServer.IsClientConnected())
+        else if (state.active == ActiveTransport::WebSocket)
         {
-            state.active = ActiveTransport::WebSocket;
             wsServer.UpdateInputs(inputs);
+            state.stale = wsServer.IsInputStale();
             state.eStopped = wsServer.IsEStopped();
             // No DriverStation packet yet means disabled; never force enabled.
-            state.robotEnabled = wsServer.HasReceivedDriverStationState() &&
+            state.robotEnabled = !state.stale &&
+                wsServer.HasReceivedDriverStationState() &&
                 wsServer.IsDriverStationEnabled() && !state.eStopped;
             state.autonomous = wsServer.IsAutonomous();
             state.testMode = wsServer.IsTestMode();
+            if (state.stale)
+                Control::ClearMotorDemands(inputs);
+        }
+        else
+        {
+            // No owner: nothing may keep driving. Caller fallback
+            // (Playground manual) reapplies after this poll.
+            Control::ClearMotorDemands(inputs);
         }
         if (state.Connected())
         {

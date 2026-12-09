@@ -10,7 +10,7 @@
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
@@ -59,8 +59,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            MechanismSystem mechanismSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            MechanismSystem mechanismSystem(scene);
 
             Entity armEntity = scene.CreateEntity();
             TransformComponent transform;
@@ -125,7 +125,6 @@ namespace FRCBananaSim::Tests
                 jointSystem.FixedUpdate(dt);
                 physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
             }
 
             auto* jComp = scene.GetComponent<JointComponent>(jointEntity);
@@ -145,7 +144,7 @@ namespace FRCBananaSim::Tests
             Scene scene;
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
 
-            DifferentialMechanismSystem diffSystem(scene, nullptr);
+            DifferentialMechanismSystem diffSystem(scene);
 
             Entity jointEntityA = scene.CreateEntity();
             JointComponent jointA;
@@ -179,15 +178,6 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 150; ++i)
             {
                 diffSystem.FixedUpdate(dt);
-                auto* jA = scene.GetComponent<JointComponent>(jointEntityA);
-                auto* jB = scene.GetComponent<JointComponent>(jointEntityB);
-                if (jA && jB)
-                {
-                    jA->currentAngle += jA->targetVelocity * static_cast<float>(dt);
-                    jB->currentAngle += jB->targetVelocity * static_cast<float>(dt);
-                    jA->currentVelocity = jA->targetVelocity;
-                    jB->currentVelocity = jB->targetVelocity;
-                }
             }
 
             auto* finalJA = scene.GetComponent<JointComponent>(jointEntityA);
@@ -208,7 +198,7 @@ namespace FRCBananaSim::Tests
         {
             Scene scene;
             constexpr double dt = PhysicsConfig::fixedDeltaTime;
-            ElevatorSystem elevatorSystem(scene, nullptr);
+            ElevatorSystem elevatorSystem(scene);
 
             Entity jointEntity = scene.CreateEntity();
             JointComponent joint;

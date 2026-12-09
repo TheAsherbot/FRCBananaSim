@@ -9,6 +9,7 @@
 #include "Actuation/DCMotorModel.h"
 #include "Actuation/ServoModel.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Model/MechanismPlantModels.h"
 #include <string>
 #include <vector>
 #include <glm/mat2x2.hpp>
@@ -86,6 +87,10 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double commandedVoltageB = 0.0; ///< Motor B voltage in Volts (-12.0V to +12.0V).
         bool brakeModeA = true;         ///< Motor A electrical back-EMF damping active.
         bool brakeModeB = true;         ///< Motor B electrical back-EMF damping active.
+
+        // Authoritative ODE plant state (single source of truth for both axes).
+        Model::DifferentialPlantState plantState;
+        bool plantStateInitialized = false;
 
         // Runtime Joint-Space State Tracking
         glm::dvec2 jointPositionsRad = { 0.0, 0.0 };       ///< Current joint angles [q1, q2] (rad).
