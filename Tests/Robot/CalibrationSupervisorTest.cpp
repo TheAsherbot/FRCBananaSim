@@ -257,6 +257,47 @@ namespace FRCBananaSim::Tests
             sup.Step(0.05, hw);
             TEST_EXPECT_TRUE(ctx, sup.GetStatus(0.05).state == SupervisorState::Running);
 
+            // Idle safe-stop must not call module stop/safe-stop, and isDone
+            // completes before the nominal duration.
+            {
+                RobotCalibrationSupervisor doneSup("DoneBot");
+                int doneStopCalls = 0;
+                int doneSafeStopCalls = 0;
+                doneSup.SetSafeStopCallback([&]() { ++doneSafeStopCalls; });
+                doneSup.TriggerEmergencyStop("idle");
+                TEST_EXPECT_EQ(ctx, doneSafeStopCalls, 0);
+                RegisteredCalibrationAction doneAction;
+                doneAction.spec.actionId = "done_action";
+                doneAction.spec.minDurationS = 0.1;
+                doneAction.spec.maxDurationS = 5.0;
+                doneAction.spec.args = {
+                    MakeDoubleArg("durationS", 3.0, 0.1, 5.0, "s", "Nominal duration"),
+                    MakeDoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout")
+                };
+                doneAction.isDoneFn = [](double elapsedS, const ParsedActionArgs&, const CalibrationHardwareState&) {
+                    return elapsedS >= 0.1;
+                };
+                doneAction.onStopFn = [&]() { ++doneStopCalls; };
+                doneSup.RegisterAction(std::move(doneAction));
+                ProtocolCommand doneStart;
+                doneStart.cmdId = 20;
+                doneStart.type = "START_ACTION";
+                doneStart.clientId = "doneClient";
+                doneStart.sessionId = "doneSession";
+                doneStart.actionId = "done_action";
+                doneStart.argsJson = R"({"durationS":3.0,"heartbeatTimeoutS":0.5})";
+                TEST_EXPECT_TRUE(ctx, doneSup.HandleCommand(doneStart, 0.0, hw, chunks).ok);
+                doneSup.Step(0.05, hw);
+                TEST_EXPECT_TRUE(ctx, doneSup.GetStatus(0.05).state == SupervisorState::Running);
+                doneSup.Step(0.11, hw);
+                TEST_EXPECT_TRUE(ctx, doneSup.GetStatus(0.11).state == SupervisorState::Completed);
+                TEST_EXPECT_EQ(ctx, doneStopCalls, 1);
+                TEST_EXPECT_EQ(ctx, doneSafeStopCalls, 1);
+                doneSup.TriggerEmergencyStop("repeat");
+                TEST_EXPECT_EQ(ctx, doneStopCalls, 1);
+                TEST_EXPECT_EQ(ctx, doneSafeStopCalls, 1);
+            }
+
             // Competing client rejected
             ProtocolCommand hijackCmd = startCmd;
             hijackCmd.cmdId = 11;

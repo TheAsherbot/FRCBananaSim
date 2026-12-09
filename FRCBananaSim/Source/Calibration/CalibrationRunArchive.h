@@ -110,13 +110,21 @@ namespace FRCBananaSim::Calibration
             std::string* outError = nullptr);
 
         /**
+         * @brief Non-destructively moves ALL active runs for every target into one timestamped backup folder.
+         */
+        static bool ArchiveAllRobotRunsToBackup(
+            const std::filesystem::path& robotDir,
+            std::filesystem::path* outBackupDir = nullptr,
+            std::string* outError = nullptr);
+
+        /**
          * @brief Lists available timestamped backup batches under <robotDir>/calibration_runs/backups/.
          */
         static std::vector<BackupBatchEntry> ListBackups(const std::filesystem::path& robotDir);
 
         /**
-         * @brief Restores all run files (or those for a specific target if targetId non-empty) from a backup batch
-         *        back into <robotDir>/calibration_runs/<target_id>/, removing empty backup directories.
+         * @brief Copies all run files (or those for a specific target if targetId non-empty) from a backup batch
+         *        back into <robotDir>/calibration_runs/<target_id>/. Backup files are never deleted.
          */
         static bool RestoreBackupBatch(
             const std::filesystem::path& robotDir,

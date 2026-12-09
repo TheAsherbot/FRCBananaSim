@@ -9,6 +9,7 @@
 #include "Utils/Log.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -687,6 +688,15 @@ namespace FRCBananaSim::Calibration
         try
         {
             const fs::path target(filepath);
+            std::string filename = target.filename().string();
+            std::transform(filename.begin(), filename.end(), filename.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (filename != "calibrated.json")
+            {
+                if (outError) *outError = "Refusing to overwrite non-calibration file: " + filepath +
+                                          " (export filename must be calibrated.json)";
+                return false;
+            }
             if (target.has_parent_path())
             {
                 fs::create_directories(target.parent_path());

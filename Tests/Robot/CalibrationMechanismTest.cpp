@@ -536,6 +536,14 @@ namespace FRCBananaSim::Tests
                                   tempRob, backups[0].timestampId, "", &restoredCount));
             TEST_EXPECT_TRUE(ctx, restoredCount == 1);
             TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Shooter").size() == 1);
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListBackups(tempRob).size() == 1);
+
+            sampleB.testId = "intake_step";
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::SaveRun(tempRob, "mechanisms.Intake", sampleB, &savedPath));
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ArchiveAllRobotRunsToBackup(tempRob, &backupDir));
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Shooter").empty());
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Intake").empty());
+            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListBackups(tempRob).size() == 2);
             std::filesystem::remove_all(tempRob, ec);
         }
 

@@ -62,6 +62,11 @@ namespace FRCBananaSim::Calibration
 
     using ActionStopCallback = std::function<void()>;
 
+    using ActionIsDoneCallback = std::function<bool(
+        double elapsedS,
+        const ParsedActionArgs& args,
+        const CalibrationHardwareState& hw)>;
+
     using ActionPreviewGenerator = std::function<ExpectedMotionPreview(const ParsedActionArgs& args)>;
 
     struct RegisteredCalibrationAction
@@ -72,6 +77,7 @@ namespace FRCBananaSim::Calibration
         ActionStartCallback onStartFn;
         ActionPeriodicCallback onPeriodicFn;
         ActionStopCallback onStopFn;
+        ActionIsDoneCallback isDoneFn;
     };
 
     class RobotCalibrationSupervisor

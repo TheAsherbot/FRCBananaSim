@@ -38,6 +38,11 @@ namespace FRCBananaSim::Calibration
                             (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
             out.push_back(ok ? c : '_');
         }
+        while (out.find("..") != std::string::npos)
+        {
+            out.replace(out.find(".."), 2, "__");
+        }
+        if (!out.empty() && out.front() == '.') out.front() = '_';
         return out.empty() ? std::string("default") : out;
     }
 
@@ -239,6 +244,54 @@ namespace FRCBananaSim::Calibration
         return MoveRunsToBackup(robotDir, targetId, paths, outBackupDir, outError);
     }
 
+    bool CalibrationRunArchive::ArchiveAllRobotRunsToBackup(
+        const std::filesystem::path& robotDir,
+        std::filesystem::path* outBackupDir,
+        std::string* outError)
+    {
+        if (robotDir.empty())
+        {
+            if (outError) *outError = "Robot directory is empty.";
+            return false;
+        }
+        const std::filesystem::path runsRoot = robotDir / "calibration_runs";
+        std::error_code ec;
+        if (!std::filesystem::exists(runsRoot, ec))
+        {
+            if (outBackupDir) *outBackupDir = runsRoot / "backups";
+            return true;
+        }
+        const std::filesystem::path backupBatch = runsRoot / "backups" / CurrentUtcStampCompact();
+        for (const auto& targetEntry : std::filesystem::directory_iterator(runsRoot, ec))
+        {
+            if (!targetEntry.is_directory() || targetEntry.path().filename() == "backups") continue;
+            const std::filesystem::path dstDir = backupBatch / targetEntry.path().filename();
+            for (const auto& fileEntry : std::filesystem::directory_iterator(targetEntry.path(), ec))
+            {
+                if (!fileEntry.is_regular_file() || fileEntry.path().extension() != ".json") continue;
+                std::filesystem::create_directories(dstDir, ec);
+                if (ec)
+                {
+                    if (outError) *outError = "Failed to create backup directory: " + ec.message();
+                    return false;
+                }
+                std::filesystem::path dst = dstDir / fileEntry.path().filename();
+                for (int suffix = 1; std::filesystem::exists(dst, ec); ++suffix)
+                {
+                    dst = dstDir / (fileEntry.path().stem().string() + "_" + std::to_string(suffix) + ".json");
+                }
+                std::filesystem::rename(fileEntry.path(), dst, ec);
+                if (ec)
+                {
+                    if (outError) *outError = "Failed moving run to backup: " + ec.message();
+                    return false;
+                }
+            }
+        }
+        if (outBackupDir) *outBackupDir = backupBatch;
+        return true;
+    }
+
     std::vector<BackupBatchEntry> CalibrationRunArchive::ListBackups(const std::filesystem::path& robotDir)
     {
         std::vector<BackupBatchEntry> out;
@@ -277,6 +330,12 @@ namespace FRCBananaSim::Calibration
         size_t* outRestoredCount,
         std::string* outError)
     {
+        if (timestampId.empty() || timestampId.find('/') != std::string::npos ||
+            timestampId.find('\\') != std::string::npos || timestampId.find("..") != std::string::npos)
+        {
+            if (outError) *outError = "Invalid backup batch id.";
+            return false;
+        }
         const std::filesystem::path batchDir = robotDir / "calibration_runs" / "backups" / timestampId;
         std::error_code ec;
         if (!std::filesystem::exists(batchDir, ec))
@@ -301,23 +360,15 @@ namespace FRCBananaSim::Calibration
             {
                 if (!fileEntry.is_regular_file()) continue;
                 std::filesystem::path dst = restoreDstDir / fileEntry.path().filename();
-                if (std::filesystem::exists(dst, ec))
+                for (int suffix = 1; std::filesystem::exists(dst, ec); ++suffix)
                 {
-                    dst = restoreDstDir / (fileEntry.path().stem().string() + "_restored.json");
+                    dst = restoreDstDir / (fileEntry.path().stem().string() + "_restored" +
+                                            (suffix == 1 ? std::string() : "_" + std::to_string(suffix)) + ".json");
                 }
-                std::filesystem::rename(fileEntry.path(), dst, ec);
-                if (!ec) ++restored;
-            }
-            if (std::filesystem::is_empty(targetSub.path(), ec))
-            {
-                std::filesystem::remove(targetSub.path(), ec);
+                if (std::filesystem::copy_file(fileEntry.path(), dst, ec)) ++restored;
             }
         }
 
-        if (std::filesystem::is_empty(batchDir, ec))
-        {
-            std::filesystem::remove(batchDir, ec);
-        }
         if (outRestoredCount) *outRestoredCount = restored;
         return true;
     }

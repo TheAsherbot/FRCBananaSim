@@ -200,6 +200,9 @@ public class BananaCalibrationAgent {
     public interface TestLifecycle {
         default void onStart(Map<String, Object> args, CalibrationSample currentSensors) {}
         void onPeriodic(double elapsedS, Map<String, Object> args, CalibrationSample currentSensors);
+        default boolean isDone(double elapsedS, Map<String, Object> args, CalibrationSample currentSensors) {
+            return false;
+        }
         void onStop();
     }
 
@@ -300,6 +303,9 @@ public class BananaCalibrationAgent {
     }
 
     public void stop() {
+        if (state == SupervisorState.RUNNING) {
+            engageSafeStop(SupervisorState.ABORTED, "Calibration agent stopped.");
+        }
         if (!running) return;
         running = false;
         if (connListenerHandle != 0 && ntInst != null) {
@@ -364,10 +370,6 @@ public class BananaCalibrationAgent {
 
         // 3. Step active test
         stepActiveTest(nowS, isCalibrationModeActive, fmsAttached, sensors);
-
-        if (!isCalibrationModeActive) {
-            safeStopCallback.run();
-        }
 
         if (state != lastPubState || (nowS - lastStatusPubS) >= 0.05) {
             publishStatusNow(nowS);
@@ -571,8 +573,10 @@ public class BananaCalibrationAgent {
         }
         double elapsedS = Math.max(0.0, nowS - actionStartS);
         double targetDurationS = numArg(activeArgs, "durationS", rt.desc.minDurationS);
-        if (elapsedS >= targetDurationS) {
-            engageSafeStop(SupervisorState.COMPLETE, "");
+        // isDone has a default false implementation; duration remains the fallback
+        // for lifecycles that do not override it. maxDurationS is always a hard cap.
+        if (elapsedS >= rt.desc.maxDurationS) {
+            engageSafeStop(SupervisorState.FAULT, "Calibration action exceeded maxDurationS.");
             return;
         }
         rt.lifecycle.onPeriodic(elapsedS, activeArgs, sensors);
@@ -581,6 +585,10 @@ public class BananaCalibrationAgent {
             sensors.timestampS = recordedSamples.get(recordedSamples.size() - 1).timestampS + 1e-4;
         }
         recordedSamples.add(copySample(sensors));
+        if (rt.lifecycle.isDone(elapsedS, activeArgs, sensors) || elapsedS >= targetDurationS) {
+            engageSafeStop(SupervisorState.COMPLETE, "");
+            return;
+        }
         if ((nowS - lastLiveTelemetryS) >= liveTelemetryPeriodS) {
             lastLiveTelemetryS = nowS;
             telemetryPub.set(buildProtocolSampleJson(sensors));
@@ -588,6 +596,7 @@ public class BananaCalibrationAgent {
     }
 
     private void engageSafeStop(SupervisorState newState, String reason) {
+        if (state != SupervisorState.RUNNING) return;
         RegisteredTest rt = findTest(activeActionId);
         if (rt != null) {
             rt.lifecycle.onStop();
@@ -602,6 +611,8 @@ public class BananaCalibrationAgent {
         }
         ownerClientId = "";
         activeSessionId = "";
+        activeActionId = "";
+        activeStage = "";
     }
 
     private void finalizeRecordedBundle() {

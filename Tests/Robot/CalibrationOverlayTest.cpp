@@ -230,6 +230,8 @@ namespace FRCBananaSim::Tests
                 overlay.SetSubsystemCalibration("materials", matSub, baseHashes);
             }
             std::string ioErr;
+            TEST_EXPECT_TRUE(ctx, !overlay.SaveToFile(sidecarPath.string(), &ioErr));
+            TEST_EXPECT_TRUE(ctx, Calibration::ComputeFileRawSha256(sidecarPath.string()) == sidecarDiskHashBefore);
             TEST_EXPECT_TRUE(ctx, overlay.SaveToFile(calibratedPath.string(), &ioErr));
 
             // Reload and assemble with calibrated.json present -> calibrated overrides active

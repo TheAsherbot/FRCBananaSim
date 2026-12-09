@@ -128,10 +128,6 @@ int main(int argc, char* argv[])
             runAll = false;
             RunJointStabilityTest(ctx);
         }
-        else if (arg == "--robot-spawner")
-        {
-            runAll = false;
-        }
         else if (arg == "--swerve-model")
         {
             runAll = false;
@@ -312,7 +308,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunCalibrationSplitViewTest(ctx);
         }
-
+        else
+        {
+            std::cerr << "Unknown test flag: " << arg << "\n";
+            return 2;
+        }
     }
 
     if (runAll)

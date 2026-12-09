@@ -411,6 +411,10 @@ namespace FRCBananaSim::Calibration
 
     void RobotCalibrationSupervisor::EngageSafeStop(SupervisorState newState, const std::string& reason)
     {
+        if (m_state != SupervisorState::Running)
+        {
+            return;
+        }
         for (const auto& a : m_actions)
         {
             if (a.spec.actionId == m_activeActionId && a.onStopFn)
@@ -436,6 +440,8 @@ namespace FRCBananaSim::Calibration
         }
         m_ownerClientId.clear();
         m_activeSessionId.clear();
+        m_activeActionId.clear();
+        m_activeStage.clear();
     }
 
     void RobotCalibrationSupervisor::FinalizeRecordedBundle()
@@ -787,9 +793,14 @@ namespace FRCBananaSim::Calibration
         // 4. Completion check
         const double elapsedS = std::max(0.0, nowS - m_actionStartS);
         const double targetDurationS = m_activeArgs.GetDouble("durationS", regAction->spec.minDurationS);
-        if (elapsedS >= targetDurationS)
+        if (!regAction->isDoneFn && elapsedS >= targetDurationS)
         {
             EngageSafeStop(SupervisorState::Completed, "");
+            return m_lastCmd;
+        }
+        if (elapsedS >= regAction->spec.maxDurationS)
+        {
+            EngageSafeStop(SupervisorState::Fault, "Calibration action exceeded maxDurationS.");
             return m_lastCmd;
         }
 
@@ -818,6 +829,12 @@ namespace FRCBananaSim::Calibration
             sample.timestampS = m_recordedSamples.back().timestampS + 1e-4;
         }
         m_recordedSamples.push_back(sample);
+
+        if (regAction->isDoneFn && regAction->isDoneFn(elapsedS, m_activeArgs, hw))
+        {
+            EngageSafeStop(SupervisorState::Completed, "");
+            return m_lastCmd;
+        }
 
         if ((nowS - m_lastLiveTelemetryS) >= m_liveTelemetryPeriodS)
         {

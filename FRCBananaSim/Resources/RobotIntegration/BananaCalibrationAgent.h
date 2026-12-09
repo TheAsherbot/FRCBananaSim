@@ -311,6 +311,11 @@ namespace FRCBananaSim::RobotIntegration
 
     using ActionStopCallback = std::function<void()>;
 
+    using ActionIsDoneCallback = std::function<bool(
+        double elapsedS,
+        const ParsedActionArgs& args,
+        const CalibrationHardwareState& hw)>;
+
     using ActionPreviewGenerator = std::function<ExpectedMotionPreview(const ParsedActionArgs& args)>;
 
     namespace detail
@@ -897,7 +902,8 @@ namespace FRCBananaSim::RobotIntegration
             ActionStartCallback onStart,
             ActionPeriodicCallback onPeriodic,
             ActionStopCallback onStop,
-            ActionPreviewGenerator previewFn = nullptr)
+            ActionPreviewGenerator previewFn = nullptr,
+            ActionIsDoneCallback isDone = nullptr)
         {
             if (spec.actionId.empty())
             {
@@ -909,6 +915,7 @@ namespace FRCBananaSim::RobotIntegration
             entry.onPeriodic = std::move(onPeriodic);
             entry.onStop = std::move(onStop);
             entry.previewFn = std::move(previewFn);
+            entry.isDone = std::move(isDone);
 
             for (auto& existing : m_actions)
             {
@@ -959,6 +966,10 @@ namespace FRCBananaSim::RobotIntegration
 
         void Stop()
         {
+            if (m_state == SupervisorState::Running)
+            {
+                EngageSafeStop(SupervisorState::Aborted, "Calibration agent stopped.");
+            }
             if (!m_running)
             {
                 return;
@@ -1072,11 +1083,6 @@ namespace FRCBananaSim::RobotIntegration
             // 3. Step active test
             StepActiveTest(nowS, hw);
 
-            if (!isCalibrationModeActive && m_safeStopFn)
-            {
-                m_safeStopFn();
-            }
-
             if (m_state != m_lastPubState || (nowS - m_lastStatusPubS) >= 0.05)
             {
                 PublishStatusNow(nowS);
@@ -1100,6 +1106,7 @@ namespace FRCBananaSim::RobotIntegration
             ActionPeriodicCallback onPeriodic;
             ActionStopCallback onStop;
             ActionPreviewGenerator previewFn;
+            ActionIsDoneCallback isDone;
         };
 
         void InitPubSub()
@@ -1539,9 +1546,14 @@ namespace FRCBananaSim::RobotIntegration
 
             const double elapsedS = std::max(0.0, nowS - m_actionStartS);
             const double targetDurationS = m_activeArgs.GetDouble("durationS", act->spec.minDurationS);
-            if (elapsedS >= targetDurationS)
+            if (!act->isDone && elapsedS >= targetDurationS)
             {
                 EngageSafeStop(SupervisorState::Completed, "");
+                return;
+            }
+            if (elapsedS >= act->spec.maxDurationS)
+            {
+                EngageSafeStop(SupervisorState::Fault, "Calibration action exceeded maxDurationS.");
                 return;
             }
 
@@ -1557,6 +1569,12 @@ namespace FRCBananaSim::RobotIntegration
                 sample.timestampS = m_recordedSamples.back().timestampS + 1e-4;
             }
             m_recordedSamples.push_back(sample);
+
+            if (act->isDone && act->isDone(elapsedS, m_activeArgs, hw))
+            {
+                EngageSafeStop(SupervisorState::Completed, "");
+                return;
+            }
 
             if ((nowS - m_lastLiveTelemetryS) >= m_liveTelemetryPeriodS)
             {
@@ -1619,6 +1637,10 @@ namespace FRCBananaSim::RobotIntegration
 
         void EngageSafeStop(SupervisorState newState, const std::string& reason)
         {
+            if (m_state != SupervisorState::Running)
+            {
+                return;
+            }
             if (const RegisteredAction* act = FindAction(m_activeActionId))
             {
                 if (act->onStop)
@@ -1641,6 +1663,8 @@ namespace FRCBananaSim::RobotIntegration
             }
             m_ownerClientId.clear();
             m_activeSessionId.clear();
+            m_activeActionId.clear();
+            m_activeStage.clear();
         }
 
         void FinalizeRecordedBundle()

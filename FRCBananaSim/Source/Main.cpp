@@ -814,6 +814,7 @@ int main(int argc, char* argv[])
     double simAccumulator = 0.0;
     bool doSingleStep = false;
     uint64_t totalSimSteps = 0;
+    FRCBananaSim::Session::TransportState lastTransportState{};
 
     auto executeSimulationStep = [&](double dt)
     {
@@ -824,6 +825,7 @@ int main(int argc, char* argv[])
         // No transport connected means disabled in Main.
         const auto transport = FRCBananaSim::Session::PollTransports(
             sharedBridge, wsServer, robotInputs);
+        lastTransportState = transport;
         if (!transport.Connected())
         {
             robotInputs = SimInputs{};
@@ -1120,13 +1122,29 @@ int main(int argc, char* argv[])
                     std::chrono::milliseconds(250);
             }
             const auto& wsDiag = cachedWsDiag;
-            if (sharedBridge.IsClientConnected())
+            const bool sharedActive =
+                lastTransportState.active == FRCBananaSim::Session::ActiveTransport::SharedMemory;
+            if (sharedActive)
             {
                 ImGui::TextColored(ImVec4(0.15f, 0.95f, 0.35f, 1.0f),
                     "Shared memory: CONNECTED (active transport; WebSocket suppressed)");
+                if (lastTransportState.eStopped)
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.25f, 1.0f), "[DS: E-STOPPED]");
+                }
+                else if (lastTransportState.robotEnabled)
+                {
+                    const char* modeLabel = lastTransportState.autonomous ? "AUTO" :
+                        (lastTransportState.testMode ? "TEST" : "TELEOP");
+                    ImGui::TextColored(ImVec4(0.2f, 0.95f, 0.4f, 1.0f), "[DS: ENABLED %s]", modeLabel);
+                }
+                else
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "[DS: DISABLED]");
+                }
             }
             const bool wsRunning = wsDiag.running;
-            const bool wsConnected = wsDiag.connected;
+            const bool wsConnected = !sharedActive && wsDiag.connected;
             const auto& wsStats = wsDiag.stats;
 
             auto motorCmdUnit = [](MotorControlMode m) -> const char*
@@ -1188,15 +1206,15 @@ int main(int argc, char* argv[])
                     ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "[IDLE / DISABLED]");
                 }
             }
-            else if (wsRunning)
+            else if (!sharedActive && wsRunning)
             {
                 ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.20f, 1.0f),
-                    "HALSim: Waiting on ws://127.0.0.1:3300/wpilibws (Robot Idle)");
+                    "HALSim WebSocket: Waiting on ws://127.0.0.1:3300/wpilibws (Robot Idle)");
             }
-            else
+            else if (!sharedActive)
             {
                 ImGui::TextColored(ImVec4(0.95f, 0.30f, 0.25f, 1.0f),
-                    "HALSim: Port 3300 Unavailable");
+                    "HALSim WebSocket: Port 3300 Unavailable");
             }
 
             // Sim Time & Speed Bar
@@ -1536,6 +1554,11 @@ int main(int argc, char* argv[])
                 // TAB 5: HALSIM BRIDGE DIAGNOSTICS (READ-ONLY)
                 if (ImGui::BeginTabItem("HALSim Bridge"))
                 {
+                    if (sharedActive)
+                    {
+                        ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f),
+                            "Active transport: Shared memory. Values below are WebSocket fallback diagnostics only.");
+                    }
                     const char* protoLabel = "CTRE Phoenix 6 (v6); Spark/navX SimDevice";
 
                     ImGui::Text("Protocol: %s | Discovered Devices: %zu",

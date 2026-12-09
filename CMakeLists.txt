@@ -485,3 +485,10 @@ add_test(NAME IntakeCaptureTest COMMAND FRCBananaSim_Tests --intake-capture)
 add_test(NAME PipelineIntegrationTest COMMAND FRCBananaSim_Tests --pipeline-integration)
 add_test(NAME GamePiecesTest COMMAND FRCBananaSim_Tests --game-pieces)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
+# Tests use fixed ports/shared-memory names and repo-relative fixtures.
+# Run them from the source tree and never in parallel with each other.
+get_property(BANANA_SIM_TESTS DIRECTORY PROPERTY TESTS)
+set_tests_properties(${BANANA_SIM_TESTS} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    RESOURCE_LOCK banana_sim_tests
+)

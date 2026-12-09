@@ -1577,6 +1577,22 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 }
             }
 
+            if (ImGui::Button("Erase Whole Robot -> Backup"))
+            {
+                std::filesystem::path bDir;
+                std::string err;
+                if (Calibration::CalibrationRunArchive::ArchiveAllRobotRunsToBackup(
+                        std::filesystem::path(m_robotDirBuf), &bDir, &err))
+                {
+                    RefreshArchiveList();
+                    m_statusBanner = "Archived all robot runs safely into backups/.";
+                }
+                else
+                {
+                    m_statusBanner = "Whole-robot backup move failed: " + err;
+                }
+            }
+
             if (!m_backupBatches.empty())
             {
                 m_selectedBackupIdx = std::clamp(m_selectedBackupIdx, 0, static_cast<int>(m_backupBatches.size()) - 1);
@@ -1633,7 +1649,18 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         if (m_hasRobot && ImGui::Button("Save to Robot materials.json"))
         {
             const std::filesystem::path matPath = std::filesystem::path(m_robotDirBuf) / "materials.json";
-            if (effMats.SaveToFile(matPath.string()))
+            std::error_code backupEc;
+            bool backupOk = true;
+            if (std::filesystem::exists(matPath, backupEc))
+            {
+                std::filesystem::path backupPath = matPath.string() + ".bak";
+                for (int suffix = 1; std::filesystem::exists(backupPath, backupEc); ++suffix)
+                {
+                    backupPath = matPath.string() + ".bak." + std::to_string(suffix);
+                }
+                backupOk = std::filesystem::copy_file(matPath, backupPath, backupEc);
+            }
+            if (backupOk && effMats.SaveToFile(matPath.string()))
             {
                 m_baseMaterials = effMats;
                 m_sourceHashes = Calibration::CalibrationOverlay::ComputeSourceHashes(m_manifest, m_sidecar, m_baseMaterials);
