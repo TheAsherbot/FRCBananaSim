@@ -282,8 +282,8 @@ namespace FRCBananaSim::RobotIntegration
         double maxAbsVelocitySI = std::numeric_limits<double>::infinity();
         double maxAbsCurrentA = 120.0;
         double minBatteryVoltageV = 6.5;
-        double maxAbsSteerVoltageV = 12.0;
-        double maxAbsDriveVoltageV = 12.0;
+        double maxAbsSteerVoltageV = 16.0; // above max supply; Phoenix saturates at battery voltage
+        double maxAbsDriveVoltageV = 16.0;
     };
 
     struct CalibrationActionSpec

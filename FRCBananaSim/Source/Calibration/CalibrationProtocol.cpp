@@ -412,8 +412,8 @@ namespace FRCBananaSim::Calibration
                 spec.defaultLimits.maxAbsVelocitySI = NumberOrDefault(lim, "maxAbsVelocitySI", std::numeric_limits<double>::infinity());
                 spec.defaultLimits.maxAbsCurrentA = lim.value("maxAbsCurrentA", 120.0);
                 spec.defaultLimits.minBatteryVoltageV = lim.value("minBatteryVoltageV", 6.5);
-                spec.defaultLimits.maxAbsSteerVoltageV = lim.value("maxAbsSteerVoltageV", 12.0);
-                spec.defaultLimits.maxAbsDriveVoltageV = lim.value("maxAbsDriveVoltageV", 12.0);
+                spec.defaultLimits.maxAbsSteerVoltageV = lim.value("maxAbsSteerVoltageV", 16.0);
+                spec.defaultLimits.maxAbsDriveVoltageV = lim.value("maxAbsDriveVoltageV", 16.0);
             }
 
             if (item.contains("args") && item["args"].is_array())

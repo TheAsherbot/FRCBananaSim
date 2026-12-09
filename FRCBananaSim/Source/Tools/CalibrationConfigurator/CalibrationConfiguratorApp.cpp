@@ -1212,6 +1212,14 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
         }
 
+        if (m_ntClient.HasStatus() &&
+            m_ntClient.GetLatestStatus().state != Calibration::SupervisorState::Running &&
+            m_statusBanner.rfind("Running ", 0) == 0)
+        {
+            const auto& st = m_ntClient.GetLatestStatus();
+            m_statusBanner = Calibration::CalibrationProtocolCodec::SupervisorStateToString(st.state) +
+                (st.lastError.empty() ? std::string() : ": " + st.lastError);
+        }
         if (m_ntClient.IsConnected() && m_ntClient.HasStatus() &&
             m_ntClient.GetLatestStatus().state == Calibration::SupervisorState::Running)
         {
@@ -1549,6 +1557,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     ImGui::Text("Robot State: %s  |  Samples: %llu",
                                 Calibration::CalibrationProtocolCodec::SupervisorStateToString(st.state).c_str(),
                                 static_cast<unsigned long long>(st.sampleCount));
+                    if (!st.lastError.empty())
+                    {
+                        ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f),
+                                           "Reason: %s", st.lastError.c_str());
+                    }
                     if (st.bundleAvailable)
                     {
                         if (ImGui::Button(st.bundleAcked ? "Re-Download Verified Bundle" : "Download & Verify Bundle (ACK)"))
