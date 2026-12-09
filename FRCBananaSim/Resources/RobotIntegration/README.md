@@ -6,7 +6,7 @@ Drop [BananaCalibrationAgent.h](BananaCalibrationAgent.h) + [RobotCalibration.h]
 
 **Keep `Robot.cpp` / `Robot.java` clean:** All NT4 setup, `SafeStop` wiring, test registration (`RegisterTest` / `registerTest`), and `CalibrationSample` population live inside `RobotCalibration`, so `Robot` only needs 3 one-line lifecycle calls (`Init` / `init`, `Periodic` / `periodic`, `DisabledInit` / `disabledInit`).
 
-**Important:** Neither agent contains hardcoded tests. You register tests inside `RobotCalibration` that call your own subsystem/module methods, so your robot's existing clamps, interlocks, sequencing, and coordination are always preserved on both the **real RoboRIO** and **desktop WPILib simulation**.
+**Default swerve test included:** `RobotCalibration` already contains a complete swerve calibration test (sequence, arguments, safety limits, and sample logging). You only pass it `SwerveHooks` that call your drivetrain module's normal drive function and report module/chassis state, so your robot's existing clamps, interlocks, sequencing, and coordination are always preserved on both the **real RoboRIO** and **desktop WPILib simulation**. BananaSim never commands raw motors directly. Add your own mechanism tests the same way inside `RobotCalibration`.
 
 This page is intentionally short up top: setup order first, then one **Complete Key** at the end that lists everything you can set or call. If you are looking up a field, callback, argument, limit, or sample channel, go straight to the key instead of hunting through the setup text.
 
@@ -25,7 +25,8 @@ Copy [BananaCalibrationAgent.h](BananaCalibrationAgent.h), [RobotCalibration.h](
 // Robot.h
 #include "RobotCalibration.h"
 
-RobotCalibration m_calibration{m_intake, m_shooter};
+// SwerveHooks wiring is shown in "Default Swerve Calibration Test" below.
+RobotCalibration m_calibration{swerveHooks};
 ```
 
 ```cpp
@@ -52,7 +53,8 @@ import edu.wpi.first.wpilibj.TimedRobot;
 import frc.robot.calibration.RobotCalibration;
 
 public class Robot extends TimedRobot {
-    private final RobotCalibration calibration = new RobotCalibration(/* intake, shooter */);
+    // SwerveHooks wiring is shown in "Default Swerve Calibration Test" below.
+    private final RobotCalibration calibration = new RobotCalibration(swerveHooks);
 
     @Override
     public void robotInit() {
@@ -86,12 +88,59 @@ public class Robot extends TimedRobot {
 
 Edit `RobotCalibration.h`/`.cpp` (C++) or `RobotCalibration.java` (Java) in this order. Each step points at the matching part of the Complete Key below, which is where every field and callback is actually explained.
 
-1. **Wire your subsystems** into the `RobotCalibration` constructor and member fields, and set your robot name. → Key §1
+1. **Wire your drivetrain** by passing `SwerveHooks` to the `RobotCalibration` constructor (see Default Swerve Calibration Test below), and set your robot name. → Key §1
 2. **`Init()` / `init()`** — start NT4, bind `SafeStopAll()` / `safeStopAll()`, register tests. Already written for you in the template. → Key §1–§2
 3. **`SafeStopAll()` / `safeStopAll()`** — put a real stop call for every calibrated subsystem here. → Key §1
 4. **`PopulateSample(...)` / `populateSample(...)`** — fill in the sensor/command channels for whichever mechanism is being tested. → Key §7
 5. **`RegisterTests()` / `registerTests()`** — describe each test, declare its arguments and limits, and bind its lifecycle callbacks. → Key §3–§6
 6. **`Periodic()` / `periodic()` and `DisabledInit()` / `disabledInit()`** — already written for you in the template; just make sure `Robot` calls them. → Key §1–§2
+
+---
+
+## Default Swerve Calibration Test
+
+Pass `SwerveHooks` to `RobotCalibration` and the **Swerve Calibration** test appears in `CalibrationConfigurator` ready to run. No test registration, sequencing, or sample logging to write. The hooks are the only team-specific part:
+
+- `drive(vxMps, vyMps, omegaRadps)` — call your drivetrain module's normal **robot-relative** drive function.
+- `stop()` — optional; defaults to `drive(0, 0, 0)`.
+- `readState(out)` — fill module volts/positions/velocities/currents (order FL, FR, BL, BR) and chassis pose/velocity.
+
+The 13.5 s sequence runs on carpet with wheels on the ground (keep about 3 m x 3 m clear): settle, forward, coast, backward, coast, strafe, coast, rotate CCW, coast, rotate CW, coast. Speeds are Configurator arguments: `driveSpeedMps` (default 1.0) and `rotationRadps` (default 1.0). Commands ramp smoothly at phase edges, and abort/disable/heartbeat loss safe-stops through your hooks.
+
+CTRE Phoenix 6 wiring example (adapt names/constants to your generated drivetrain):
+
+```java
+RobotCalibration.SwerveHooks swerveHooks = new RobotCalibration.SwerveHooks() {
+    @Override public void drive(double vx, double vy, double omega) {
+        drivetrain.setControl(new SwerveRequest.RobotCentric()
+            .withVelocityX(vx).withVelocityY(vy).withRotationalRate(omega));
+    }
+    @Override public void readState(RobotCalibration.SwerveState out) {
+        var state = drivetrain.getState();
+        for (int i = 0; i < 4; i++) {
+            var module = drivetrain.getModule(i);
+            out.steerVolts[i] = module.getSteerMotor().getMotorVoltage().getValueAsDouble();
+            out.driveVolts[i] = module.getDriveMotor().getMotorVoltage().getValueAsDouble();
+            out.steerPosRad[i] = state.ModuleStates[i].angle.getRadians();
+            out.steerVelRadps[i] =
+                module.getSteerMotor().getVelocity().getValueAsDouble() * 2 * Math.PI / STEER_GEAR_RATIO;
+            out.drivePosRad[i] =
+                module.getDriveMotor().getPosition().getValueAsDouble() * 2 * Math.PI / DRIVE_GEAR_RATIO;
+            out.driveVelRadps[i] = state.ModuleStates[i].speedMetersPerSecond / WHEEL_RADIUS_M;
+            out.steerCurrentA[i] = module.getSteerMotor().getStatorCurrent().getValueAsDouble();
+            out.driveCurrentA[i] = module.getDriveMotor().getStatorCurrent().getValueAsDouble();
+        }
+        out.chassisX_m = state.Pose.getX();
+        out.chassisY_m = state.Pose.getY();
+        out.chassisYawRad = state.Pose.getRotation().getRadians();
+        out.chassisVxMps = state.Speeds.vxMetersPerSecond;
+        out.chassisVyMps = state.Speeds.vyMetersPerSecond;
+        out.chassisOmegaRadps = state.Speeds.omegaRadiansPerSecond;
+    }
+};
+```
+
+C++ is the same shape: `RobotCalibration::SwerveHooks{driveLambda, stopLambda, readStateLambda}`, using `drivetrain.SetControl(...)` with a robot-centric request and `GetState()` / `GetModule(i)` for readback.
 
 ---
 
@@ -103,7 +152,7 @@ This is the reference dictionary for the robot-side integration, grouped the sam
 
 | Thing | Meaning | Default / notes |
 | :--- | :--- | :--- |
-| `RobotCalibration(intake, shooter)` constructor | Gives the wrapper access to your real subsystems. Replace the example `IntakeSubsystem` / `ShooterSubsystem` placeholders with your team's types; references, pointers, or whatever fits your project. | Java template takes no arguments until you add your subsystems. |
+| `RobotCalibration(swerveHooks)` constructor | Enables the default swerve calibration test through your drivetrain module (see Default Swerve Calibration Test above). | Without hooks, no swerve test is registered. C++ also accepts `(intake, shooter, swerveHooks)` for the example mechanism test. |
 | `"My2026Robot"` robot name | Label shown in `/BananaCal/Status` and saved into recorded log bundles. Change it to your robot's name. | Passed to `BananaCalibrationAgent(name, isSimulated)` inside the wrapper. |
 | `frc::RobotBase::IsSimulation()` / `RobotBase.isSimulation()` | Tells the agent (and the Configurator) whether this run is desktop simulation or the real RoboRIO. | Already wired in the template; do not hardcode it. |
 | `Init(ntInst)` / `init(ntInst)` | Starts NT4 publishing, binds `SafeStopAll()`, and calls `RegisterTests()`. Call once from `Robot` construction / `robotInit()`. | `ntInst` defaults to the default NetworkTables instance; only pass one if your robot code uses a non-default instance. |

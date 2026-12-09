@@ -10,18 +10,79 @@
 #include <frc/RobotController.h>
 #include <frc/Timer.h>
 
+#include <algorithm>
+#include <cmath>
+
 // Replace with your team's real subsystem headers:
 // #include "subsystems/IntakeSubsystem.h"
 // #include "subsystems/ShooterSubsystem.h"
 
 using namespace FRCBananaSim::RobotIntegration;
 
-RobotCalibration::RobotCalibration(IntakeSubsystem& intake, ShooterSubsystem& shooter)
-    : m_intake(intake),
-      m_shooter(shooter),
+RobotCalibration::RobotCalibration(SwerveHooks swerveHooks)
+    : m_swerveHooks(std::move(swerveHooks)),
       m_calAgent("My2026Robot", frc::RobotBase::IsSimulation())
 {
 }
+
+RobotCalibration::RobotCalibration(IntakeSubsystem& intake, ShooterSubsystem& shooter, SwerveHooks swerveHooks)
+    : m_intake(&intake),
+      m_shooter(&shooter),
+      m_swerveHooks(std::move(swerveHooks)),
+      m_calAgent("My2026Robot", frc::RobotBase::IsSimulation())
+{
+}
+
+namespace
+{
+    struct SwervePhase
+    {
+        double durationS;
+        double vxScale;
+        double vyScale;
+        double omegaScale;
+    };
+
+    // Fixed excitation sequence: settle, drive fwd/back, strafe, rotate both
+    // ways, with stop/coast gaps so steer scrub and coast-down are observable.
+    constexpr SwervePhase kSwervePhases[] = {
+        {0.5, 0.0, 0.0, 0.0},   // settle
+        {2.0, 1.0, 0.0, 0.0},   // forward
+        {0.5, 0.0, 0.0, 0.0},   // coast
+        {2.0, -1.0, 0.0, 0.0},  // backward
+        {0.5, 0.0, 0.0, 0.0},
+        {2.0, 0.0, 0.7, 0.0},   // strafe left
+        {0.5, 0.0, 0.0, 0.0},
+        {2.0, 0.0, 0.0, 1.0},   // rotate CCW
+        {0.5, 0.0, 0.0, 0.0},
+        {2.0, 0.0, 0.0, -1.0},  // rotate CW
+        {1.0, 0.0, 0.0, 0.0},   // final coast
+    };
+    constexpr double kSwerveSequenceS = 13.5;
+
+    void SwerveCommandForTime(
+        double t, double driveSpeedMps, double rotationRadps,
+        double& vxMps, double& vyMps, double& omegaRadps)
+    {
+        vxMps = vyMps = omegaRadps = 0.0;
+        double phaseStart = 0.0;
+        for (const SwervePhase& phase : kSwervePhases)
+        {
+            if (t < phaseStart + phase.durationS)
+            {
+                const double phaseT = t - phaseStart;
+                // Smoothstep ramp at both edges of each motion phase.
+                const double edge = std::min({1.0, phaseT / 0.3, (phase.durationS - phaseT) / 0.3});
+                const double ramp = edge <= 0.0 ? 0.0 : edge * edge * (3.0 - 2.0 * edge);
+                vxMps = phase.vxScale * driveSpeedMps * ramp;
+                vyMps = phase.vyScale * driveSpeedMps * ramp;
+                omegaRadps = phase.omegaScale * rotationRadps * ramp;
+                return;
+            }
+            phaseStart += phase.durationS;
+        }
+    }
+} // namespace
 
 void RobotCalibration::Init(nt::NetworkTableInstance ntInst)
 {
@@ -52,8 +113,16 @@ void RobotCalibration::DisabledInit()
 void RobotCalibration::SafeStopAll()
 {
     // Stop all calibrated subsystems immediately on abort, disable, or watchdog timeout.
-    // m_intake.Stop();
-    // m_shooter.Stop();
+    if (m_swerveHooks.stop)
+    {
+        m_swerveHooks.stop();
+    }
+    else if (m_swerveHooks.drive)
+    {
+        m_swerveHooks.drive(0.0, 0.0, 0.0);
+    }
+    // if (m_intake) m_intake->Stop();
+    // if (m_shooter) m_shooter->Stop();
 }
 
 void RobotCalibration::PopulateSample(CalibrationLogSample& outSample)
@@ -64,23 +133,51 @@ void RobotCalibration::PopulateSample(CalibrationLogSample& outSample)
     {
     case ActiveTarget::Intake:
         // Populate primary mechanism channels for the active Intake test:
-        // outSample.mechCmd.SetVoltage(m_intake.GetAppliedVolts());
-        // outSample.mechPosSI = m_intake.GetPositionRad();
-        // outSample.mechVelSI = m_intake.GetVelocityRadPerSec();
-        // outSample.mechCurrentA = m_intake.GetStatorCurrentAmps();
+        // outSample.mechCmd.SetVoltage(m_intake->GetAppliedVolts());
+        // outSample.mechPosSI = m_intake->GetPositionRad();
+        // outSample.mechVelSI = m_intake->GetVelocityRadPerSec();
+        // outSample.mechCurrentA = m_intake->GetStatorCurrentAmps();
         break;
 
     case ActiveTarget::Shooter:
         // Populate primary mechanism channels for the active Shooter test:
-        // outSample.mechCmd.SetVoltage(m_shooter.GetAppliedVolts());
-        // outSample.mechPosSI = m_shooter.GetPositionRad();
-        // outSample.mechVelSI = m_shooter.GetVelocityRadPerSec();
-        // outSample.mechCurrentA = m_shooter.GetStatorCurrentAmps();
+        // outSample.mechCmd.SetVoltage(m_shooter->GetAppliedVolts());
+        // outSample.mechPosSI = m_shooter->GetPositionRad();
+        // outSample.mechVelSI = m_shooter->GetVelocityRadPerSec();
+        // outSample.mechCurrentA = m_shooter->GetStatorCurrentAmps();
         break;
 
     case ActiveTarget::Swerve:
-        // Populate steerCmds[0..3], driveCmds[0..3], steerPosRad[0..3], drivePosRad[0..3], etc.
+    {
+        SwerveState swerve;
+        if (m_swerveHooks.readState)
+        {
+            m_swerveHooks.readState(swerve);
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            outSample.steerCmds[i].SetVoltage(swerve.steerVolts[i]);
+            outSample.driveCmds[i].SetVoltage(swerve.driveVolts[i]);
+            outSample.steerPosRad[i] = swerve.steerPosRad[i];
+            outSample.steerVelRadps[i] = swerve.steerVelRadps[i];
+            outSample.steerCurrentA[i] = swerve.steerCurrentA[i];
+            outSample.drivePosRad[i] = swerve.drivePosRad[i];
+            outSample.driveVelRadps[i] = swerve.driveVelRadps[i];
+            outSample.driveCurrentA[i] = swerve.driveCurrentA[i];
+        }
+        outSample.chassisX_m = swerve.chassisX_m;
+        outSample.chassisY_m = swerve.chassisY_m;
+        outSample.chassisYawRad = swerve.chassisYawRad;
+        outSample.chassisVxMps = swerve.chassisVxMps;
+        outSample.chassisVyMps = swerve.chassisVyMps;
+        outSample.chassisOmegaRadps = swerve.chassisOmegaRadps;
+        outSample.totalCurrentA = 0.0;
+        for (int i = 0; i < 4; ++i)
+        {
+            outSample.totalCurrentA += std::abs(swerve.steerCurrentA[i]) + std::abs(swerve.driveCurrentA[i]);
+        }
         break;
+    }
 
     case ActiveTarget::None:
     default:
@@ -88,8 +185,71 @@ void RobotCalibration::PopulateSample(CalibrationLogSample& outSample)
     }
 }
 
+void RobotCalibration::RegisterSwerveTest()
+{
+    if (!m_swerveHooks.drive || !m_swerveHooks.readState)
+    {
+        return; // No drivetrain wired: do not offer a test that cannot move or log.
+    }
+
+    CalibrationActionSpec spec;
+    spec.actionId = "swerve_calibration";
+    spec.displayName = "Swerve Calibration";
+    spec.subsystem = "swerve";
+    spec.targetCategory = "swerve";
+    spec.targetMechanism = "SwerveDrive";
+    spec.stageLabel = "Swerve";
+    spec.testType = LogTestType::FullSwerve;
+    spec.description =
+        "Default swerve excitation: drive forward/back, strafe, and rotate both ways "
+        "through your drivetrain module, with coast gaps between phases.";
+    spec.purpose =
+        "Fit steer inertia/scrub, drive friction, tire grip, and rolling resistance.";
+    spec.requiredSetup =
+        "Robot on carpet with about 3 m x 3 m clear. Wheels on the ground.";
+    spec.hazards = "Robot drives and rotates on its own; keep the area clear.";
+    spec.expectedMotionSummary =
+        "13.5 s: settle, forward, coast, backward, coast, strafe, coast, "
+        "rotate CCW, coast, rotate CW, coast.";
+    spec.measuredData = {
+        "steer_cmd_volts", "drive_cmd_volts", "steer_pos_rad", "steer_vel_rad_s",
+        "drive_pos_rad", "drive_vel_rad_s", "steer_current_a", "drive_current_a",
+        "chassis_pose", "chassis_velocity", "battery_voltage_v"};
+    spec.minDurationS = kSwerveSequenceS;
+    spec.maxDurationS = 20.0;
+    spec.defaultLimits.maxAbsCurrentA = 180.0;
+    spec.args.push_back(CalibrationActionArgSpec::DoubleArg(
+        "driveSpeedMps", 1.0, 0.2, 2.5, "m/s", "Translation speed for drive/strafe phases"));
+    spec.args.push_back(CalibrationActionArgSpec::DoubleArg(
+        "rotationRadps", 1.0, 0.2, 3.0, "rad/s", "Rotation speed for rotate phases"));
+    spec.args.push_back(CalibrationActionArgSpec::DoubleArg(
+        "heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout"));
+
+    m_calAgent.RegisterTest(
+        spec,
+        [this](const ParsedActionArgs& /*args*/, const CalibrationHardwareState& /*hw*/) {
+            m_activeTarget = ActiveTarget::Swerve;
+            m_swerveHooks.drive(0.0, 0.0, 0.0);
+        },
+        [this](double t, const ParsedActionArgs& args, const CalibrationHardwareState& /*hw*/) {
+            double vx = 0.0, vy = 0.0, omega = 0.0;
+            SwerveCommandForTime(
+                t, args.GetDouble("driveSpeedMps", 1.0), args.GetDouble("rotationRadps", 1.0),
+                vx, vy, omega);
+            m_swerveHooks.drive(vx, vy, omega);
+        },
+        [this]() {
+            m_activeTarget = ActiveTarget::None;
+            SafeStopAll();
+        },
+        [](double t, const ParsedActionArgs& /*args*/, const CalibrationHardwareState& /*hw*/) {
+            return t >= kSwerveSequenceS;
+        });
+}
+
 void RobotCalibration::RegisterTests()
 {
+    RegisterSwerveTest();
     // Example 1: Front Intake Roller Step
     {
         CalibrationActionSpec intakeSpec;
@@ -131,18 +291,18 @@ void RobotCalibration::RegisterTests()
             intakeSpec,
             [this](const ParsedActionArgs& /*args*/, const CalibrationHardwareState& /*hw*/) {
                 m_activeTarget = ActiveTarget::Intake;
-                // m_intake.Deploy();
+                // m_intake->Deploy();
             },
             [this](double t, const ParsedActionArgs& args, const CalibrationHardwareState& /*hw*/) {
                 const double voltage = args.GetDouble("voltage", 6.0);
                 // Keep your season soft limits & interlocks active:
-                // m_intake.SetRollerVoltage(t < 1.5 ? voltage : 0.0);
+                // m_intake->SetRollerVoltage(t < 1.5 ? voltage : 0.0);
                 (void)t;
                 (void)voltage;
             },
             [this]() {
                 m_activeTarget = ActiveTarget::None;
-                // m_intake.Stop();
+                // m_intake->Stop();
             });
     }
 
