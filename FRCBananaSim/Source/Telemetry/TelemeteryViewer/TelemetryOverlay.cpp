@@ -92,20 +92,6 @@ namespace FRCBananaSim::Telemetry
             ImGui::Text("Other:        %.2f ms", avgOtherMs);
             ImGui::Separator();
             ImGui::Text("Heap Memory:  %.2f MB (Peak: %.2f MB)", currentMb, peakMb);
-            if (ImGui::Button(manager.IsRecordingEnabled() ? "Stop Profiler" : "Start Profiler"))
-            {
-                if (manager.IsRecordingEnabled())
-                {
-                    manager.SetRecordingEnabled(false);
-                }
-                else
-                {
-                    manager.ClearLiveResults();
-                    manager.SetRecordingEnabled(true);
-                }
-            }
-            ImGui::SameLine();
-            ImGui::Text("%zu profiler samples", manager.GetLiveResults().size());
         }
         ImGui::End();
     }

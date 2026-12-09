@@ -1252,7 +1252,7 @@ int main(int argc, char* argv[])
                 clearFloorBalls();
             }
             ImGui::SameLine();
-            if (ImGui::Button(diagnosticLogger.IsRecording() ? "Stop Log" : "Start Log"))
+            if (ImGui::Button(diagnosticLogger.IsRecording() ? "Stop Recording" : "Start Recording"))
             {
                 if (diagnosticLogger.IsRecording())
                 {
@@ -1276,7 +1276,7 @@ int main(int argc, char* argv[])
                 {
                     diagnosticLogStatus = diagnosticLogger.IsRecording()
                         ? "No samples yet; let the sim run, then export"
-                        : "No samples; press Start Log, run the sim, then export";
+                        : "No samples; press Start Recording, run the sim, then export";
                 }
                 else if (diagnosticLogger.ExportToCsv(kDiagnosticLogPath))
                 {
@@ -1290,7 +1290,7 @@ int main(int argc, char* argv[])
                     diagnosticLogStatus = "Failed to write banana_sim_log.csv";
                 }
             }
-            ImGui::Text("Diagnostic log: %s, %zu samples%s%s",
+            ImGui::Text("Diagnostic recording: %s, %zu samples%s%s",
                 diagnosticLogger.IsRecording() ? "recording" : "stopped",
                 diagnosticLogger.GetSampleCount(),
                 diagnosticLogStatus.empty() ? "" : " | ",
