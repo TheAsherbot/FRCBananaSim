@@ -43,8 +43,15 @@ namespace FRCBananaSim::Calibration
             pt.chassisX_m = cs.position.x;
             pt.chassisY_m = cs.position.y;
             pt.chassisYawRad = QuatYawRad(cs.orientation);
-            pt.chassisVxMps = cs.linearVelocity.x;
-            pt.chassisVyMps = cs.linearVelocity.y;
+            // Bundle chassisVx/Vy are robot-frame (CTRE ChassisSpeeds);
+            // model linearVelocity is world-frame. Convert to robot frame
+            // or speed residuals compare opposite signs at yaw ~180 deg.
+            {
+                const double cy = std::cos(pt.chassisYawRad);
+                const double sy = std::sin(pt.chassisYawRad);
+                pt.chassisVxMps = cy * cs.linearVelocity.x + sy * cs.linearVelocity.y;
+                pt.chassisVyMps = -sy * cs.linearVelocity.x + cy * cs.linearVelocity.y;
+            }
             pt.chassisOmegaRadps = cs.angularVelocity.z;
 
             for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
@@ -175,7 +182,13 @@ namespace FRCBananaSim::Calibration
         model.ApplyExternalCorrections(
             glm::vec3(static_cast<float>(s0.chassisX_m), static_cast<float>(s0.chassisY_m), curPos.z),
             initRot,
-            glm::vec3(static_cast<float>(s0.chassisVxMps), static_cast<float>(s0.chassisVyMps), 0.0f),
+            // Seed velocity: bundle is robot-frame, model wants world.
+            glm::vec3(
+                static_cast<float>(std::cos(s0.chassisYawRad) * s0.chassisVxMps -
+                                   std::sin(s0.chassisYawRad) * s0.chassisVyMps),
+                static_cast<float>(std::sin(s0.chassisYawRad) * s0.chassisVxMps +
+                                   std::cos(s0.chassisYawRad) * s0.chassisVyMps),
+                0.0f),
             glm::vec3(0.0f, 0.0f, static_cast<float>(s0.chassisOmegaRadps)));
 
         // Seed module steer/wheel state from the first logged sample.
