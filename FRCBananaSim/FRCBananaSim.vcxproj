@@ -253,6 +253,12 @@
     <ClCompile Include="Source\Utils\DebugDraw.cpp" />
     <ClCompile Include="Source\Utils\FixedTimestep.cpp" />
     <ClCompile Include="Source\Utils\Log.cpp" />
+    <ClCompile Include="Source\Field\FieldSchema.cpp" />
+    <ClCompile Include="Source\Field\FieldLoader.cpp" />
+    <ClCompile Include="Source\Field\ScoringEngine.cpp" />
+    <ClCompile Include="Source\Field\MatchController.cpp" />
+    <ClCompile Include="Source\Field\PieceManager.cpp" />
+    <ClCompile Include="Source\Renderer\GlbMeshLoader.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Source\Actuation\BatteryModel.h" />
