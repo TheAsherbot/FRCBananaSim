@@ -9,6 +9,7 @@
 #include "Actuation/DCMotorModel.h"
 #include "Actuation/ServoModel.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Model/MechanismPlantModels.h"
 #include <vector>
 #include <string>
 #include <glm/vec3.hpp>
@@ -66,10 +67,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double coulombFrictionN = 0.0;           ///< Static/Coulomb mechanical sliding friction (N).
         double viscousDampingNspm = 0.0;         ///< Linear viscous friction damping coefficient (N/(m/s)).
         double statorCurrentLimitA = 80.0;       ///< Stator current clamp threshold (A).
+        double supplyCurrentLimitA = 40.0;       ///< Supply current clamp threshold (A).
 
         // Reflected Linear Mass
         double reflectedLinearMassKg = 0.0;      ///< m_reflected = N * J_rotor * (G / r_drum)^2 (kg).
         double lumpedEffectiveMassKg = 0.0;      ///< Total effective mass including reflected rotor inertia (kg).
+        double effectiveMassOverrideKg = -1.0;   ///< Optional calibrated effective mass override (>0 overrides stage sum).
+        double gravityScale = 1.0;               ///< Dimensionless gravity multiplier (1.0 vertical, sin(tilt) angled).
 
         // Motion Limits & Geometry
         glm::vec3 liftAxis = { 0.0f, 1.0f, 0.0f }; ///< Direction of stage extension in world frame (typically +Y engine).
@@ -98,6 +102,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
          * @return Primary motor slot index, or 0 if empty.
          */
         uint32_t GetPrimaryMotorSlot() const { return motorSlots.empty() ? 0 : motorSlots[0]; }
+
+        // Authoritative ODE plant state. positionM is the driven coordinate:
+        // stage-1 displacement for cascade, total carriage height otherwise.
+        Model::ElevatorPlantState plantState;
+        bool plantStateInitialized = false;
 
         // Static Stick Holding State
         bool isStickLocked = false;              ///< True if Coulomb friction is currently locking the mechanism in static stick.

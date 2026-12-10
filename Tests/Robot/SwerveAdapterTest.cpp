@@ -4,7 +4,11 @@
  */
 
 #include "SwerveAdapterTest.h"
-#include "Robot/RobotSpawner.h"
+#include "Robot/DeviceSlotMap.h"
+#include "Robot/Drivetrain/Components/SwerveModuleComponent.h"
+#include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
+#include "Actuation/Components/BatteryComponent.h"
+#include "Physics/Components/ColliderComponent.h"
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
 #include "Robot/Drivetrain/Systems/SwerveTerrainProbe.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
@@ -71,6 +75,76 @@ namespace FRCBananaSim::Tests
         JPH::Body* body = bi.CreateBody(settings);
         bi.AddBody(body->GetID(), JPH::EActivation::DontActivate);
         return body->GetID();
+    }
+
+
+    // Explicit MK5n test robot (replaces the deleted legacy RobotSpawner
+    // JSON path): every value the old robot_swerve.json carried is stated
+    // here, including the drivetrain model instance.
+    struct AdapterRobot { Entity chassisEntity = invalidEntity; bool isSuccess = false; };
+    static AdapterRobot SpawnAdapterRobot(Scene& scene, const glm::vec3& spawnPosition)
+    {
+        using namespace Robot::Drivetrain::Model;
+        AdapterRobot result;
+        Entity batteryEntity = scene.CreateEntity();
+        Actuation::Components::BatteryComponent batteryComp;
+        batteryComp.bus = std::make_shared<Actuation::BatteryBus>(Actuation::BatteryModel(12.60, 0.023, 1.5, 60.0, 40.0, 6.8, 6.3, 7.5));
+        scene.AddComponent(batteryEntity, batteryComp);
+
+        Entity chassisEntity = scene.CreateEntity();
+        TransformComponent chassisTransform;
+        chassisTransform.position = spawnPosition;
+        chassisTransform.scale = glm::vec3(0.70f, 0.15f, 0.70f);
+        scene.AddComponent(chassisEntity, chassisTransform);
+        WorldTransformComponent chassisWorld;
+        chassisWorld.worldPosition = spawnPosition;
+        chassisWorld.worldScale = glm::vec3(0.70f, 0.15f, 0.70f);
+        scene.AddComponent(chassisEntity, chassisWorld);
+
+        auto config = SwerveDrivetrainConfig::CreateMK5nR3Reference();
+        RigidBodyComponent chassisRb;
+        chassisRb.motionType = BodyMotionType::Dynamic;
+        chassisRb.mass = 50.0f;
+        chassisRb.friction = 0.7f;
+        chassisRb.collisionGroupID = 1;
+        chassisRb.gravityFactor = 0.0f;
+        chassisRb.allowSleeping = false;
+        chassisRb.hasCustomInertia = true;
+        chassisRb.inertiaTensor = config.chassis.GetJoltInertiaTensor();
+        scene.AddComponent(chassisEntity, chassisRb);
+
+        ColliderComponent chassisCol;
+        chassisCol.shape = ColliderShape::Box;
+        chassisCol.boxHalfExtents = glm::vec3(0.35f, 0.075f, 0.35f);
+        scene.AddComponent(chassisEntity, chassisCol);
+
+        SwerveChassisComponent chassisComp;
+        chassisComp.batteryEntity = batteryEntity;
+        chassisComp.trackWidth = 0.56;
+        chassisComp.wheelBase = 0.56;
+        chassisComp.chassisMass = 50.0;
+        chassisComp.drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, batteryComp.bus);
+
+        const glm::vec2 locations[4] = {{0.28f,0.28f},{-0.28f,0.28f},{0.28f,-0.28f},{-0.28f,-0.28f}};
+        for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
+        {
+            Entity moduleEntity = scene.CreateEntity();
+            SwerveModuleComponent moduleComp;
+            moduleComp.moduleIndex = i;
+            moduleComp.moduleLocation = locations[i];
+            moduleComp.steerMotor = config.steer.motor;
+            moduleComp.driveMotor = config.drive.motor;
+            moduleComp.wheelRadius = config.tire.wheelRadius;
+            moduleComp.steerCANId = config.modules[i].steerCANId;
+            moduleComp.driveCANId = config.modules[i].driveCANId;
+            moduleComp.canCoderId = config.modules[i].canCoderId;
+            scene.AddComponent(moduleEntity, moduleComp);
+            chassisComp.moduleEntities[i] = moduleEntity;
+        }
+        scene.AddComponent(chassisEntity, chassisComp);
+        result.chassisEntity = chassisEntity;
+        result.isSuccess = true;
+        return result;
     }
 
     void RunSwerveAdapterTest(TestContext& ctx)
@@ -195,8 +269,7 @@ namespace FRCBananaSim::Tests
             CreateStaticWall(context, JPH::Vec3(0.0f, 0.5f, 1.0f), JPH::Vec3(5.0f, 0.5f, 0.1f));
 
             // Spawn robot at Z = 0.0 m (chassis half-extent = 0.35 m, front bumper at Z = 0.35 m)
-            SpawnedRobot robot = RobotSpawner::SpawnFromJsonFile(scene,
-                "FRCBananaSim/Resources/Robots/robot_swerve.json", glm::vec3(0.0f, 0.20f, 0.0f));
+            AdapterRobot robot = SpawnAdapterRobot(scene, glm::vec3(0.0f, 0.20f, 0.0f));
 
             TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
@@ -206,12 +279,12 @@ namespace FRCBananaSim::Tests
             inputs.robotEnabled = true;
 
             // Full 12V forward on all 4 drive motors
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
             {
-                inputs.motorCommands[i].mode = Control::MotorControlMode::Voltage;
-                inputs.motorCommands[i].demand = 0.0; // Steer straight
-                inputs.motorCommands[4 + i].mode = Control::MotorControlMode::Voltage;
-                inputs.motorCommands[4 + i].demand = 12.0; // Drive full forward
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].demand = 0.0; // Steer straight
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].demand = 12.0; // Drive full forward
             }
 
             swerveSystem.SetInputs(inputs);
@@ -221,6 +294,7 @@ namespace FRCBananaSim::Tests
             for (int tick = 0; tick < 600; ++tick)
             {
                 swerveSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
             }
 
@@ -256,8 +330,7 @@ namespace FRCBananaSim::Tests
 
             CreateStaticFloor(context, 100.0f, 100.0f, 0.0f);
 
-            SpawnedRobot robot = RobotSpawner::SpawnFromJsonFile(scene,
-                "FRCBananaSim/Resources/Robots/robot_swerve.json", glm::vec3(0.0f, 0.20f, 0.0f));
+            AdapterRobot robot = SpawnAdapterRobot(scene, glm::vec3(0.0f, 0.20f, 0.0f));
 
             TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
@@ -267,12 +340,12 @@ namespace FRCBananaSim::Tests
             inputs.robotEnabled = true;
 
             // Full 12V drive + active steer heading hold
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
             {
-                inputs.motorCommands[i].mode = Control::MotorControlMode::Voltage;
-                inputs.motorCommands[i].demand = 2.0; // Azimuth yaw demand
-                inputs.motorCommands[4 + i].mode = Control::MotorControlMode::Voltage;
-                inputs.motorCommands[4 + i].demand = 12.0; // Max forward drive
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].demand = 2.0; // Azimuth yaw demand
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].demand = 12.0; // Max forward drive
             }
 
             swerveSystem.SetInputs(inputs);
@@ -283,6 +356,7 @@ namespace FRCBananaSim::Tests
             for (int tick = 0; tick < 1000; ++tick)
             {
                 swerveSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
 
                 const auto& outputs = swerveSystem.GetOutputs();
@@ -315,8 +389,7 @@ namespace FRCBananaSim::Tests
             constexpr float stepH = 0.02f;
             CreateStaticWall(context, JPH::Vec3(0.0f, stepH * 0.5f, 2.5f), JPH::Vec3(5.0f, stepH * 0.5f, 1.5f), 0.0f);
 
-            SpawnedRobot robot = RobotSpawner::SpawnFromJsonFile(scene,
-                "FRCBananaSim/Resources/Robots/robot_swerve.json", glm::vec3(0.0f, 0.20f, 0.0f));
+            AdapterRobot robot = SpawnAdapterRobot(scene, glm::vec3(0.0f, 0.20f, 0.0f));
 
             TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
@@ -324,12 +397,12 @@ namespace FRCBananaSim::Tests
 
             Control::SimInputs inputs;
             inputs.robotEnabled = true;
-            for (uint32_t i = 0; i < 4; ++i)
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
             {
-                inputs.motorCommands[i].mode = Control::MotorControlMode::Voltage;
-                inputs.motorCommands[i].demand = 0.0;
-                inputs.motorCommands[4 + i].mode = Control::MotorControlMode::Voltage;
-                inputs.motorCommands[4 + i].demand = 6.0; // Controlled forward speed ~2 m/s
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].demand = 0.0;
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].demand = 6.0; // Controlled forward speed ~2 m/s
             }
 
             swerveSystem.SetInputs(inputs);
@@ -338,6 +411,7 @@ namespace FRCBananaSim::Tests
             for (int tick = 0; tick < 300; ++tick)
             {
                 swerveSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
             }
 

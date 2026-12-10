@@ -111,17 +111,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         glm::vec3 posNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(chassisTransform->position);
         glm::quat rotNWU = glm::quat(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(glm::dquat(chassisTransform->rotation)));
 
-        BatteryModel battery = BatteryModel::FRCStandard();
+        std::shared_ptr<BatteryBus> bus;
         if (chassisComp->batteryEntity != invalidEntity)
         {
             auto* batComp = scene.GetComponent<BatteryComponent>(chassisComp->batteryEntity);
             if (batComp)
             {
-                battery = batComp->batteryModel;
+                bus = batComp->bus;
             }
         }
 
-        chassisComp->drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, battery);
+        chassisComp->drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, bus);
         chassisComp->drivetrainModel->GetChassisState().position = posNWU;
         chassisComp->drivetrainModel->GetChassisState().orientation = rotNWU;
 
@@ -187,6 +187,21 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             glm::vec3 linVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(linVelEngine);
             glm::vec3 angVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(angVelEngine);
 
+            // Reference-point consistency: Jolt GetPosition is the body
+            // origin, GetLinearVelocity is the velocity of the Jolt body's
+            // own COM, and the plant state is the composite CG. Convert
+            // all three to the composite CG before handing to the plant;
+            // treating them as one point makes pure rotation integrate
+            // about the wrong center and drift in translation.
+            const glm::vec3 compositeCgNWU = compMass
+                ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
+            const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                chassisRb->centerOfMassOffset);
+            const glm::mat3 rotMatNWU = glm::mat3_cast(rotNWU);
+            posNWU += rotMatNWU * compositeCgNWU;
+            linVelNWU += glm::cross(angVelNWU,
+                rotMatNWU * (compositeCgNWU - bodyComNWU));
+
             // Fold in stored delta to maintain continuous momentum across external collisions
             linVelNWU += velocityDeltaLin;
             angVelNWU += velocityDeltaAng;
@@ -194,8 +209,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             chassis->drivetrainModel->ApplyExternalCorrections(posNWU, rotNWU, linVelNWU, angVelNWU);
         }
 
-        // 2. Advance 6-DOF swerve plant across 4 sub-steps
-        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, 4);
+        // 2. Advance 6-DOF swerve plant at unified 1 kHz rate
+        const uint32_t subSteps = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(dt * 1000.0)));
+        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, subSteps);
 
         // 3. Compute midpoint velocity handoff for symplectic integration in Jolt: V_bar = (V + V') / 2
         glm::vec3 midLinVelNWU{ 0.0f };
@@ -211,10 +227,20 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         {
             JPH::BodyInterface& bodyInterface = joltContext->GetBodyInterface();
 
+            // Plant midpoint velocity is at the composite CG; Jolt
+            // SetLinearAndAngularVelocity expects the Jolt body COM
+            // velocity. Convert between the two reference points.
+            const glm::vec3 compositeCgNWU = compMass
+                ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
+            const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                chassisRb->centerOfMassOffset);
+            const glm::mat3 rotMatNWU = glm::mat3_cast(finalState.orientation);
+            const glm::vec3 bodyComVelNWU = midLinVelNWU - glm::cross(midAngVelNWU,
+                rotMatNWU * (compositeCgNWU - bodyComNWU));
+
             // Convert NWU -> Jolt Engine
-            glm::vec3 midLinVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midLinVelNWU);
+            glm::vec3 midLinVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(bodyComVelNWU);
             glm::vec3 midAngVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midAngVelNWU);
-            midLinVelEng = LinkFrame::ToBodyLinearVelocity(scene, chassisEntity, midLinVelEng, midAngVelEng);
 
             if (std::isfinite(midLinVelEng.x) && std::isfinite(midLinVelEng.y) && std::isfinite(midLinVelEng.z) &&
                 std::isfinite(midAngVelEng.x) && std::isfinite(midAngVelEng.y) && std::isfinite(midAngVelEng.z))
@@ -232,10 +258,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         // 5. Populate feedback telemetry
         chassis->drivetrainModel->PopulateOutputs(currentOutputs);
 
-        chassis->gyroYaw = currentOutputs.gyroYaw;
-        chassis->gyroPitch = currentOutputs.gyroPitch;
-        chassis->gyroRoll = currentOutputs.gyroRoll;
-        chassis->gyroYawRate = currentOutputs.gyroYawRate;
 
         // Synchronize module telemetry
         for (uint32_t i = 0; i < 4; ++i)
@@ -294,22 +316,28 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
             const auto& modState = chassis->drivetrainModel->GetModule(i).GetState();
 
-            // Module local offsets in Jolt frame (+X Right, +Y Up, +Z Forward)
-            float halfChassisH = 0.075f;
+            // Module local offsets in Jolt frame (+X Left, +Y Up, +Z Forward).
+            // chassisPos is the base_link origin at ground level (module
+            // pos_m Y = 0; FixedUpdate adds the composite CG offset to it
+            // to get the plant CG), so the hub sits one wheel radius
+            // above the origin, not a chassis half-height below it.
             float halfSteerH = 0.030f;
             float steerH = 0.060f;
             float airGap = 0.010f;
             float wheelR = static_cast<float>(mod->wheelRadius);
 
-            glm::vec3 localSteerOffset(mod->moduleLocation.x, -halfChassisH - halfSteerH, mod->moduleLocation.y);
-            glm::vec3 localWheelOffset(mod->moduleLocation.x, -halfChassisH - steerH - airGap - wheelR, mod->moduleLocation.y);
+            const float hubLocalY = wheelR;
+            const float steerLocalY = hubLocalY + wheelR + steerH + airGap - halfSteerH;
+            glm::vec3 localSteerOffset(mod->moduleLocation.x, steerLocalY, mod->moduleLocation.y);
+            glm::vec3 localWheelOffset(mod->moduleLocation.x, hubLocalY, mod->moduleLocation.y);
 
             glm::vec3 worldSteerPos = chassisPos + chassisRot * localSteerOffset;
-            glm::quat localSteerRot = glm::angleAxis(static_cast<float>(modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
+            // NWU steer CCW+ is rotation about engine -Y.
+            glm::quat localSteerRot = glm::angleAxis(static_cast<float>(-modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
             glm::quat worldSteerRot = chassisRot * localSteerRot;
 
             glm::vec3 worldWheelPos = chassisPos + chassisRot * localWheelOffset;
-            glm::quat localWheelRot = localSteerRot * glm::angleAxis(static_cast<float>(modState.wheelPosition), glm::vec3(1.0f, 0.0f, 0.0f));
+            glm::quat localWheelRot = localSteerRot * glm::angleAxis(static_cast<float>(-modState.wheelPosition), glm::vec3(1.0f, 0.0f, 0.0f));
             glm::quat worldWheelRot = chassisRot * localWheelRot;
 
             // 1. Update steer housing visual transform

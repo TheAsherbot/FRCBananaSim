@@ -17,6 +17,7 @@
 #include "Physics/Components/JointComponent.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace FRCBananaSim::Tests
@@ -596,7 +597,6 @@ namespace FRCBananaSim::Tests
             CouplingConfig pCoup;
             pCoup.name = "intake_sync";
             pCoup.type = "power_coupling";
-            pCoup.solverMode = "analytic_coupled";
             pCoup.powerCoupling.transmissionType = "belt";
             pCoup.powerCoupling.masterJoint = "arm_shoulder_hinge";
             pCoup.powerCoupling.slaveJoint = "arm_shoulder_hinge"; // Deliberate self-coupling error
@@ -617,7 +617,6 @@ namespace FRCBananaSim::Tests
             CouplingConfig cCoup;
             cCoup.name = "rigged_elevator";
             cCoup.type = "elevator_cascade";
-            cCoup.solverMode = "analytic_coupled";
 
             // Deliberate invalid test: non-prismatic joint in cascade
             StageCouplingConfig badStage;
@@ -640,7 +639,6 @@ namespace FRCBananaSim::Tests
             CouplingConfig fbCoup;
             fbCoup.name = "intake_fourbar";
             fbCoup.type = "four_bar_loop";
-            fbCoup.solverMode = "analytic_coupled";
             fbCoup.fourBar.crankJoint = "fourbar_crank_hinge";
             fbCoup.fourBar.couplerJoint = "fourbar_coupler_hinge";
             fbCoup.fourBar.followerJoint = "fourbar_follower_hinge";
@@ -901,6 +899,46 @@ namespace FRCBananaSim::Tests
             state.RunLinter();
             TEST_EXPECT_TRUE(ctx, state.linterErrors.empty());
 
+            // REV route/mode stale fields: serializer must emit only the
+            // fields belonging to the selected route, even if in-memory
+            // state still carries values from a previous route. Loader
+            // validation itself remains strict.
+            SensorConfig revDutyStale;
+            revDutyStale.name = "pivot_encoder";
+            revDutyStale.type = "rev_through_bore";
+            revDutyStale.bus = "rio";
+            // DIO 0 is already claimed by intake_sensor (beam break);
+            // SaveSidecar refuses linter errors, so use a free channel.
+            revDutyStale.dioChannel = 8;
+            revDutyStale.secondaryDioChannel = 3;
+            revDutyStale.i2cAddress = 1;
+            revDutyStale.customStringParams["encoderMode"] = "duty_cycle";
+            revDutyStale.targetJoint = "arm_shoulder_hinge";
+            state.sidecar.sensors.push_back(revDutyStale);
+
+            SensorConfig revI2cStale = revDutyStale;
+            revI2cStale.name = "rev_i2c_encoder";
+            revI2cStale.bus = "i2c_onboard";
+            revI2cStale.dioChannel = 4;
+            revI2cStale.i2cAddress = 0x36;
+            revI2cStale.attachToControllerCanId = 9;
+            state.sidecar.sensors.push_back(revI2cStale);
+
+            SensorConfig revSparkStale = revDutyStale;
+            revSparkStale.name = "rev_spark_encoder";
+            revSparkStale.dioChannel = 5;
+            revSparkStale.attachToControllerCanId = 9;
+            state.sidecar.sensors.push_back(revSparkStale);
+
+            SensorConfig revQuadStale = revDutyStale;
+            revQuadStale.name = "rev_quad_encoder";
+            revQuadStale.bus = "i2c_mxp";
+            revQuadStale.dioChannel = 6;
+            revQuadStale.secondaryDioChannel = 7;
+            revQuadStale.attachToControllerCanId = 9;
+            revQuadStale.customStringParams["encoderMode"] = "quadrature";
+            state.sidecar.sensors.push_back(revQuadStale);
+
             // 8. Round-trip serialization & reload
             std::string tempSidecar = "test_cf11_sidecar.json";
             bool saved = state.SaveSidecar(tempSidecar);
@@ -911,7 +949,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, reloaded);
 
             const auto& loadedSensors = loader.GetSidecar().sensors;
-            TEST_EXPECT_EQ(ctx, loadedSensors.size(), static_cast<size_t>(7));
+            TEST_EXPECT_EQ(ctx, loadedSensors.size(), static_cast<size_t>(11));
 
             // Verify CANcoder
             const auto* sCancoder = loader.GetSidecar().FindSensor("wrist_encoder");
@@ -992,6 +1030,46 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_EQ(ctx, sRev->targetJoint, std::string("arm_shoulder_hinge"));
                 TEST_EXPECT_EQ(ctx, sRev->cpr, 8192);
                 TEST_EXPECT_NEAR(ctx, sRev->sensorToMechanismRatio, 1.0, 1e-6);
+            }
+
+            // Verify stale REV fields were not serialized/reloaded.
+            const auto* sPivot = loader.GetSidecar().FindSensor("pivot_encoder");
+            TEST_EXPECT_TRUE(ctx, sPivot != nullptr);
+            if (sPivot)
+            {
+                TEST_EXPECT_EQ(ctx, sPivot->bus, std::string("rio"));
+                TEST_EXPECT_EQ(ctx, sPivot->dioChannel, 8);
+                TEST_EXPECT_EQ(ctx, sPivot->secondaryDioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sPivot->i2cAddress, 0);
+                TEST_EXPECT_EQ(ctx, sPivot->attachToControllerCanId, 0);
+            }
+            const auto* sRevI2c = loader.GetSidecar().FindSensor("rev_i2c_encoder");
+            TEST_EXPECT_TRUE(ctx, sRevI2c != nullptr);
+            if (sRevI2c)
+            {
+                TEST_EXPECT_EQ(ctx, sRevI2c->dioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevI2c->secondaryDioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevI2c->i2cAddress, 0x36);
+                TEST_EXPECT_EQ(ctx, sRevI2c->attachToControllerCanId, 0);
+            }
+            const auto* sRevSpark = loader.GetSidecar().FindSensor("rev_spark_encoder");
+            TEST_EXPECT_TRUE(ctx, sRevSpark != nullptr);
+            if (sRevSpark)
+            {
+                TEST_EXPECT_EQ(ctx, sRevSpark->dioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevSpark->secondaryDioChannel, 0);
+                TEST_EXPECT_EQ(ctx, sRevSpark->i2cAddress, 0);
+                TEST_EXPECT_EQ(ctx, sRevSpark->attachToControllerCanId, 9);
+            }
+            const auto* sRevQuad = loader.GetSidecar().FindSensor("rev_quad_encoder");
+            TEST_EXPECT_TRUE(ctx, sRevQuad != nullptr);
+            if (sRevQuad)
+            {
+                TEST_EXPECT_EQ(ctx, sRevQuad->bus, std::string("rio"));
+                TEST_EXPECT_EQ(ctx, sRevQuad->dioChannel, 6);
+                TEST_EXPECT_EQ(ctx, sRevQuad->secondaryDioChannel, 7);
+                TEST_EXPECT_EQ(ctx, sRevQuad->i2cAddress, 0);
+                TEST_EXPECT_EQ(ctx, sRevQuad->attachToControllerCanId, 0);
             }
 
             // Verify AndyMark LIDAR 3
@@ -1474,7 +1552,7 @@ namespace FRCBananaSim::Tests
             ColliderDefinition arcCol;
             arcCol.name = "intake_arc_feeder";
             arcCol.type = "arc_ramp";
-            arcCol.role = "ball_guide";
+            arcCol.roles = { "ball_guide" };
             arcCol.material = "polycarbonate";
             arcCol.source = "manual";
             arcCol.originM = glm::dvec3(0.05, 0.0, 0.15);
@@ -1489,7 +1567,7 @@ namespace FRCBananaSim::Tests
             ColliderDefinition boxCol;
             boxCol.name = "intake_deflector_plate";
             boxCol.type = "box";
-            boxCol.role = "structure";
+            boxCol.roles = { "structure" };
             boxCol.material = "aluminum_6061";
             boxCol.source = "manual";
             boxCol.originM = glm::dvec3(0.10, 0.02, 0.05);
@@ -1499,7 +1577,7 @@ namespace FRCBananaSim::Tests
             ColliderDefinition cylCol;
             cylCol.name = "intake_roller_proxy";
             cylCol.type = "cylinder";
-            cylCol.role = "structure";
+            cylCol.roles = { "structure" };
             cylCol.material = "polycarbonate";
             cylCol.source = "manual";
             cylCol.originM = glm::dvec3(0.15, 0.0, 0.10);
@@ -1533,7 +1611,7 @@ namespace FRCBananaSim::Tests
                     const auto& a = loadedCo.extra[0];
                     TEST_EXPECT_EQ(ctx, a.name, std::string("intake_arc_feeder"));
                     TEST_EXPECT_EQ(ctx, a.type, std::string("arc_ramp"));
-                    TEST_EXPECT_EQ(ctx, a.role, std::string("ball_guide"));
+                    TEST_EXPECT_TRUE(ctx, a.HasRoleFlag("ball_guide"));
                     TEST_EXPECT_EQ(ctx, a.material, std::string("polycarbonate"));
                     TEST_EXPECT_NEAR(ctx, a.radiusM, 0.22, 1e-6);
                     TEST_EXPECT_NEAR(ctx, a.sweepAngleDeg, 70.0, 1e-6);
@@ -1636,7 +1714,7 @@ namespace FRCBananaSim::Tests
 
             // Modify multiple and test RevertLinkCADColliders
             modCol.originM.y += 0.10;
-            modCol.role = "ball_guide";
+            modCol.roles = { "ball_guide" };
             state.sidecar.manifestOverrides.ModifyCADCollider(testLinkName, modCol);
             TEST_EXPECT_TRUE(ctx, state.IsLinkCADModified(testLinkName));
 
@@ -1781,8 +1859,16 @@ namespace FRCBananaSim::Tests
                 mech.parentLink = revJoint->parentLink;
                 mech.mountOffsetM = glm::dvec3(0.0, 0.0, 0.0);
                 mech.spinAxis = revJoint->axis;
-                mech.rollerLengthM = 0.4200;
                 state.sidecar.mechanisms.push_back(mech);
+                RollerConfig explicitRoller;
+                explicitRoller.name = mech.name;
+                explicitRoller.mechanism = mech.name;
+                explicitRoller.link = revJoint->parentLink;
+                explicitRoller.targetJoint = revJoint->name;
+                explicitRoller.axisLocal = revJoint->axis;
+                explicitRoller.radiusM = 0.0254;
+                explicitRoller.lengthM = 0.4200;
+                state.sidecar.rollers.push_back(explicitRoller);
 
                 Physics::JoltContext jolt;
                 TEST_EXPECT_TRUE(ctx, jolt.Initialize());
@@ -1809,7 +1895,7 @@ namespace FRCBananaSim::Tests
 
                 // 2. Mechanism with targetJoint and user mountOffsetM
                 glm::dvec3 userOffsetNWU(0.03, -0.02, 0.01);
-                state.sidecar.mechanisms.back().mountOffsetM = userOffsetNWU;
+                state.sidecar.rollers.back().mountOffsetM = userOffsetNWU;
 
                 Scene scene2;
                 RobotAssembler assembler2(scene2, &jolt);
@@ -1829,32 +1915,18 @@ namespace FRCBananaSim::Tests
                     }
                 }
 
-                // 3. Fallback: Mechanism without targetJoint
-                MechanismConfig fallbackMech;
-                fallbackMech.name = "TestRollerFallback";
-                fallbackMech.role = "intake";
-                fallbackMech.targetJoint.clear();
-                fallbackMech.parentLink = revJoint->parentLink;
-                fallbackMech.mountOffsetM = userOffsetNWU;
-                state.sidecar.mechanisms.push_back(fallbackMech);
+                // 3. No explicit roller: mechanism alone creates no roller
+                MechanismConfig noRollerMech;
+                noRollerMech.name = "TestRollerAbsent";
+                noRollerMech.role = "intake";
+                noRollerMech.parentLink = revJoint->parentLink;
+                noRollerMech.mountOffsetM = userOffsetNWU;
+                state.sidecar.mechanisms.push_back(noRollerMech);
 
                 Scene scene3;
                 RobotAssembler assembler3(scene3, &jolt);
                 auto res3 = assembler3.Assemble(state.manifest, state.sidecar, state.materials);
-                auto rIt3 = res3.rollerEntities.find(fallbackMech.name);
-                TEST_EXPECT_TRUE(ctx, rIt3 != res3.rollerEntities.end());
-                if (rIt3 != res3.rollerEntities.end())
-                {
-                    auto* roller3 = scene3.GetComponent<RollerComponent>(rIt3->second);
-                    TEST_EXPECT_TRUE(ctx, roller3 != nullptr);
-                    if (roller3)
-                    {
-                        glm::vec3 expectedFallback = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(userOffsetNWU));
-                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.x, expectedFallback.x, 1e-4);
-                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.y, expectedFallback.y, 1e-4);
-                        TEST_EXPECT_NEAR(ctx, roller3->centerLocalM.z, expectedFallback.z, 1e-4);
-                    }
-                }
+                TEST_EXPECT_TRUE(ctx, res3.rollerEntities.find(noRollerMech.name) == res3.rollerEntities.end());
             }
         }
 
@@ -2172,6 +2244,66 @@ namespace FRCBananaSim::Tests
             jolt.Shutdown();
 
             std::filesystem::remove(tempPath);
+        }
+
+        // =============================================================
+        // CF-last: Sidecar data-loss guards (failed load, unknown
+        // fields, dirty tracking, backup + atomic save)
+        // =============================================================
+        {
+            std::cout << "  -> CF: Sidecar data-loss guards\n";
+            namespace fs = std::filesystem;
+            fs::path dir = fs::temp_directory_path() / "banana_sidecar_guard_test";
+            fs::remove_all(dir);
+            fs::create_directories(dir);
+            fs::copy_file(refPath + "/manifest.json", dir / "manifest.json");
+
+            auto readAll = [](const fs::path& path) {
+                std::ifstream in(path);
+                return std::string(std::istreambuf_iterator<char>(in),
+                                   std::istreambuf_iterator<char>());
+            };
+
+            // Broken sidecar: load flags it, save over it is refused,
+            // and the original bytes survive untouched.
+            const std::string broken = "{ this is not json";
+            { std::ofstream out(dir / "sidecar.json"); out << broken; }
+            {
+                ConfiguratorState state;
+                TEST_EXPECT_TRUE(ctx, state.LoadCADFolder(dir.string()));
+                TEST_EXPECT_TRUE(ctx, state.sidecarLoadFailed);
+                TEST_EXPECT_FALSE(ctx, state.SaveSidecar());
+                TEST_EXPECT_EQ(ctx, readAll(dir / "sidecar.json"), broken);
+                // Saving somewhere else is still allowed.
+                TEST_EXPECT_TRUE(ctx, state.SaveSidecar((dir / "elsewhere.json").string()));
+            }
+
+            // Unknown/future fields survive a load -> edit -> save round-trip,
+            // dirty tracking flips on edit and clears on save, and the
+            // previous file is backed up.
+            {
+                ConfiguratorState seed;
+                TEST_EXPECT_TRUE(ctx, seed.LoadCADFolder(refPath));
+                std::string validPath = (dir / "sidecar.json").string();
+                TEST_EXPECT_TRUE(ctx, seed.SaveSidecar(validPath));
+                std::string text = readAll(validPath);
+                text.insert(text.find('{') + 1,
+                            "\n  \"futureField\": { \"nested\": 42 },");
+                { std::ofstream out(validPath); out << text; }
+
+                ConfiguratorState state;
+                TEST_EXPECT_TRUE(ctx, state.LoadCADFolder(dir.string()));
+                TEST_EXPECT_FALSE(ctx, state.sidecarLoadFailed);
+                TEST_EXPECT_FALSE(ctx, state.IsSidecarDirty());
+                state.sidecar.electrical.openCircuitVoltageV += 0.1;
+                TEST_EXPECT_TRUE(ctx, state.IsSidecarDirty());
+                TEST_EXPECT_TRUE(ctx, state.SaveSidecar());
+                TEST_EXPECT_FALSE(ctx, state.IsSidecarDirty());
+                TEST_EXPECT_TRUE(ctx, readAll(validPath).find("futureField") != std::string::npos);
+                TEST_EXPECT_TRUE(ctx, fs::exists(validPath + ".bak"));
+                TEST_EXPECT_FALSE(ctx, fs::exists(validPath + ".tmp"));
+            }
+            fs::remove_all(dir);
         }
     }
 }

@@ -6,10 +6,13 @@
 #pragma once
 
 #include "Robot/Schema/RobotManifest.h"
+#include "Control/SimControlBoundary.h"
 
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <cmath>
+#include <optional>
 #include <glm/vec3.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -40,6 +43,16 @@ namespace FRCBananaSim::Robot::Schema
      * @struct SwerveModuleConfig
      * @brief Electromechanical identification and CAN/PWM mapping for one swerve module.
      */
+    /** Single module-location frame conversion shared by assembler and
+     * playground: CAD XZ-plane positions (y~0) map to NWU (z, -x);
+     * otherwise posM is already NWU XY. */
+    inline glm::dvec2 ModuleLocationNWU(const glm::dvec3& posM)
+    {
+        if (std::abs(posM.y) < 1e-4 && (std::abs(posM.x) > 1e-4 || std::abs(posM.z) > 1e-4))
+            return {posM.z, -posM.x};
+        return {posM.x, posM.y};
+    }
+
     struct SwerveModuleConfig
     {
         std::string name;
@@ -50,6 +63,10 @@ namespace FRCBananaSim::Robot::Schema
         std::string canBus = "rio";
         uint32_t drivePwmChannel = 0; ///< For servo-driven drive wheel
         uint32_t steerPwmChannel = 0; ///< For servo-driven steer azimuth
+        bool driveMotorInverted = false; ///< Effective drive inversion for this module (no global XOR).
+        bool steerMotorInverted = false; ///< Effective steer inversion for this module (command + rotor sign).
+        bool cancoderInverted = false;   ///< Independent CANcoder direction (not coupled to steer inversion).
+        double cancoderOffsetRot = 0.0;  ///< Device-frame offset: raw = wrap(sign*physical - offset). Equals robot-code magnet offset.
     };
 
     /**
@@ -175,8 +192,8 @@ namespace FRCBananaSim::Robot::Schema
         double gearRatio = 1.0;
         double efficiency = 1.0;
         double drumRadiusM = 0.0;            ///< Pitch radius for linear spool/sprocket (elevators)
-        double rollerRadiusM = 0.0508;       ///< Roller radius for flywheels and active intake rollers
-        double rollerLengthM = 0.3000;       ///< Roller cylinder axial length (m) for flywheels and active intake rollers
+        double rollerRadiusM = 0.0;          ///< Declared single-roller radius; see ResolveDeclaredRollers
+        double rollerLengthM = 0.0;          ///< Declared single-roller length; see ResolveDeclaredRollers
         double flywheelInertiaKgm2 = 0.0;    ///< Flywheel rotor mass moment of inertia (flywheels)
         glm::dvec3 spinAxis = { 0.0, 1.0, 0.0 }; ///< Local spin axis (flywheels)
         std::string visualLink;              ///< Visual mesh entity name to rotate with flywheel
@@ -240,7 +257,6 @@ namespace FRCBananaSim::Robot::Schema
     {
         std::string name;
         std::string type; ///< "power_coupling", "elevator_cascade", "four_bar_loop"
-        std::string solverMode = "analytic_coupled"; ///< "analytic_coupled" or "jolt_constraint"
 
         PowerCouplingConfig powerCoupling;
         std::vector<StageCouplingConfig> cascadeStages;
@@ -284,6 +300,48 @@ namespace FRCBananaSim::Robot::Schema
         // Custom / vendor-specific metadata for arbitrary sensors
         std::unordered_map<std::string, double> customNumericParams;
         std::unordered_map<std::string, std::string> customStringParams;
+
+        /**
+         * @brief Clears REV Through Bore fields that do not belong to its
+         * explicit encoder mode / hardware route.
+         *
+         * The configurator and serializer share this rule so switching
+         * routes cannot leave stale I2C, quadrature, DIO, or SPARK-attach
+         * fields behind. Missing/unknown modes are left untouched: strict
+         * validation reports them instead of this helper inferring a mode.
+         */
+        void NormalizeRevThroughBoreFields()
+        {
+            if (type != "rev_through_bore") return;
+            auto it = customStringParams.find("encoderMode");
+            if (it == customStringParams.end()) return;
+            if (it->second == "quadrature")
+            {
+                bus = "rio";
+                i2cAddress = 0;
+                attachToControllerCanId = 0;
+            }
+            else if (it->second == "duty_cycle")
+            {
+                secondaryDioChannel = 0;
+                if (bus == "i2c_onboard" || bus == "i2c_mxp")
+                {
+                    dioChannel = 0;
+                    attachToControllerCanId = 0;
+                }
+                else if (attachToControllerCanId > 0)
+                {
+                    bus = "rio";
+                    dioChannel = 0;
+                    i2cAddress = 0;
+                }
+                else
+                {
+                    bus = "rio";
+                    i2cAddress = 0;
+                }
+            }
+        }
     };
 
     /**
@@ -320,8 +378,6 @@ namespace FRCBananaSim::Robot::Schema
         double lower = 0.0;
         double upper = 0.0;
         std::string unit = "rad"; ///< "rad", "deg", "m"
-        double springFrequencyHz = 40.0;
-        double springDampingRatio = 1.0;
 
         std::string parentLink;   ///< Optional parent link override (empty = inherit CAD manifest / mechanism).
         bool hasOriginOverride = false;
@@ -501,4 +557,40 @@ namespace FRCBananaSim::Robot::Schema
          */
         glm::dvec3 GetEffectiveJointOrigin(const std::string& jointName, const RobotManifest& manifest) const;
     };
+
+    /**
+     * @struct DeclaredRollerResolution
+     * @brief Effective explicit roller list after declared-mechanism resolution.
+     */
+    struct DeclaredRollerResolution
+    {
+        std::vector<RollerConfig> rollers;        ///< Top-level rollers plus generated declared rollers
+        std::vector<std::string> generatedNames;  ///< Names generated from mechanism fields (not top-level)
+        std::vector<std::string> warnings;        ///< Partial/invalid declarations that generated nothing
+    };
+
+    /**
+     * @brief Materializes declared mechanism roller geometry as explicit rollers.
+     *
+     * Two explicit declaration forms exist, and only these two:
+     *  - Detailed: top-level sidecar.rollers entries (multi-shaft, per-shaft
+     *    surface/compliance/speedRatio). If a mechanism has any top-level
+     *    roller, that list is canonical for it and its mechanism roller
+     *    fields generate nothing (deduplication).
+     *  - Single-roller shorthand: a flywheel/intake mechanism declaring
+     *    rollerRadius_m + rollerLength_m (with spinAxis/mountOffset_m/
+     *    targetJoint/parentLink) generates exactly one explicit RollerConfig
+     *    named "<mechanism>_DeclaredRoller" copying those declared values.
+     *
+     * No geometry is invented: a partial declaration (only one of
+     * radius/length, or a zero spinAxis) generates nothing and warns.
+     * Surface/compliance are not mechanism fields, so a generated roller
+     * uses the same creation policy as the configurator's "Add Explicit
+     * Roller" action (flywheel: neoprene_black/rigid; intake:
+     * silicone_green, complianceK 25000); add a top-level roller to
+     * customize them. Idempotent: resolving a sidecar whose generated
+     * rollers were already materialized (e.g. by the loader migration, or
+     * persisted by a configurator save) generates nothing further.
+     */
+    DeclaredRollerResolution ResolveDeclaredRollers(const RobotSidecar& sidecar);
 }

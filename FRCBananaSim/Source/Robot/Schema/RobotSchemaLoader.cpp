@@ -77,9 +77,7 @@ namespace FRCBananaSim::Robot::Schema
         col.rotationQuat = ParseOptionalQuat(cNode, "rotation_quat");
         col.dimensionsM = ParseOptionalVec3(cNode, "dimensions_m");
         col.material = cNode.value("material", defaultMaterial);
-        col.role = cNode.value("role", "structure");
-        col.ignoreGround = cNode.value("ignoreGround", false);
-        col.ignoreField = cNode.value("ignoreField", false);
+        col.roles.clear();
         if (cNode.contains("roles") && cNode["roles"].is_array())
         {
             for (const auto& rNode : cNode["roles"])
@@ -110,12 +108,7 @@ namespace FRCBananaSim::Robot::Schema
                 }
             }
         }
-        if (!col.roles.empty() || col.ignoreGround || col.ignoreField ||
-            col.role.find('|') != std::string::npos || col.role.find(',') != std::string::npos)
-        {
-            col.roles = col.GetNormalizedFlags();
-            col.SyncRoleFields();
-        }
+        col.roles = col.GetNormalizedFlags();
         return col;
     }
 
@@ -136,9 +129,11 @@ namespace FRCBananaSim::Robot::Schema
     RobotSchemaLoader::RobotSchemaLoader()
     {}
 
-    bool RobotSchemaLoader::LoadRobot(const std::string& manifestPath, const std::string& sidecarPath, const std::string& materialsPath)
+    bool RobotSchemaLoader::LoadRobot(const std::string& manifestPath, const std::string& sidecarPath, const std::string& materialsPath, const std::string& calibratedPath)
     {
         ClearDiagnostics();
+        calibrationOverlay.Clear();
+        baseSourceHashes = Calibration::CalibrationSourceHashes{};
 
         if (!LoadManifestFromFile(manifestPath))
    
@@ -194,12 +189,47 @@ namespace FRCBananaSim::Robot::Schema
             LoadMaterialsFromFile(resolvedMaterials);
         }
 
+        // Compute base digests BEFORE applying any calibrated.json overlay
+        baseSourceHashes = Calibration::CalibrationOverlay::ComputeSourceHashes(manifest, sidecar, materialLibrary);
+
+        // Optional non-destructive calibration overlay (<manifest_dir>/calibrated.json)
+        std::string resolvedCalibrated = calibratedPath;
+        if (resolvedCalibrated.empty())
+        {
+            std::filesystem::path autoCal = dir / "calibrated.json";
+            if (std::filesystem::exists(autoCal))
+            {
+                resolvedCalibrated = autoCal.string();
+            }
+        }
+        if (!resolvedCalibrated.empty())
+        {
+            std::string calErr;
+            if (calibrationOverlay.LoadFromFile(resolvedCalibrated, &calErr))
+            {
+                for (const auto& st : calibrationOverlay.EvaluateStatuses(baseSourceHashes))
+                {
+                    if (st.present && st.stale)
+                    {
+                        warnings.push_back("Calibration for '" + st.subsystem + "' is stale (" + st.message + ") and will be skipped.");
+                    }
+                }
+                calibrationOverlay.ApplyToMaterialLibrary(materialLibrary, baseSourceHashes);
+            }
+            else
+            {
+                warnings.push_back("Ignoring unreadable calibrated.json (" + resolvedCalibrated + "): " + calErr);
+            }
+        }
+
         return Validate();
     }
 
     bool RobotSchemaLoader::LoadRobotFromStrings(std::string_view manifestJson, std::string_view sidecarJson, std::string_view materialsJson)
     {
         ClearDiagnostics();
+        calibrationOverlay.Clear();
+        baseSourceHashes = Calibration::CalibrationSourceHashes{};
         try
         {
             nlohmann::json mJson = nlohmann::json::parse(manifestJson);
@@ -223,6 +253,7 @@ namespace FRCBananaSim::Robot::Schema
                 materialLibrary.LoadFromJson(matJson);
             }
 
+            baseSourceHashes = Calibration::CalibrationOverlay::ComputeSourceHashes(manifest, sidecar, materialLibrary);
             return Validate();
         }
         catch (const std::exception& e)
@@ -371,8 +402,6 @@ namespace FRCBananaSim::Robot::Schema
                     joint.limits.lower = lim.value("lower", 0.0);
                     joint.limits.upper = lim.value("upper", 0.0);
                     joint.limits.unit = lim.value("unit", "rad");
-                    joint.limits.springFrequencyHz = lim.value("springFrequency_Hz", 40.0);
-                    joint.limits.springDampingRatio = lim.value("springDampingRatio", 1.0);
                 }
 
                 manifest.joints.push_back(joint);
@@ -421,9 +450,15 @@ namespace FRCBananaSim::Robot::Schema
             sidecar.electrical.brownoutWarningV = el.value("brownoutWarning_V", 6.8);
             sidecar.electrical.brownoutShutoffV = el.value("brownoutShutoff_V", 6.3);
             sidecar.electrical.brownoutRecoveryV = el.value("brownoutRecovery_V", 7.5);
-            sidecar.electrical.regulatedRailVoltageV = el.value("regulatedRailVoltage_V", 6.0);
-            sidecar.electrical.regulatedRailCurrentLimitA = el.value("regulatedRailCurrentLimit_A", 2.2);
-            sidecar.electrical.regulatedRailEfficiency = el.value("regulatedRailEfficiency", 0.88);
+            sidecar.electrical.regulatedRailVoltageV = el.contains("regulatedRailVoltage_V")
+                ? el.value("regulatedRailVoltage_V", 6.0)
+                : el.value("servoRailVoltage_V", 6.0);
+            sidecar.electrical.regulatedRailCurrentLimitA = el.contains("regulatedRailCurrentLimit_A")
+                ? el.value("regulatedRailCurrentLimit_A", 2.2)
+                : el.value("servoRailCurrentLimit_A", 2.2);
+            sidecar.electrical.regulatedRailEfficiency = el.contains("regulatedRailEfficiency")
+                ? el.value("regulatedRailEfficiency", 0.88)
+                : el.value("servoRailBuckEfficiency", 0.88);
         }
 
         // Swerve
@@ -498,6 +533,10 @@ namespace FRCBananaSim::Robot::Schema
                     mod.canBus = mNode.value("canBus", "rio");
                     mod.drivePwmChannel = mNode.value("drivePwmChannel", 0);
                     mod.steerPwmChannel = mNode.value("steerPwmChannel", 0);
+                    mod.driveMotorInverted = mNode.value("driveMotorInverted", false);
+                    mod.steerMotorInverted = mNode.value("steerMotorInverted", false);
+                    mod.cancoderInverted = mNode.value("cancoderInverted", false);
+                    mod.cancoderOffsetRot = mNode.value("cancoderOffsetRot", 0.0);
                     sidecar.swerve.modules.push_back(mod);
                 }
             }
@@ -520,8 +559,8 @@ namespace FRCBananaSim::Robot::Schema
                 mech.gearRatio = mNode.value("gearRatio", 1.0);
                 mech.efficiency = mNode.value("efficiency", 1.0);
                 mech.drumRadiusM = mNode.value("drumRadius_m", 0.0);
-                mech.rollerRadiusM = mNode.value("rollerRadius_m", 0.0508);
-                mech.rollerLengthM = mNode.value("rollerLength_m", mech.role == "flywheel" ? 0.0508 : 0.3000);
+                mech.rollerRadiusM = mNode.value("rollerRadius_m", 0.0);
+                mech.rollerLengthM = mNode.value("rollerLength_m", 0.0);
                 mech.flywheelInertiaKgm2 = mNode.value("flywheelInertia_kgm2", 0.0);
                 mech.spinAxis = ParseOptionalVec3(mNode, "spinAxis", glm::dvec3(0.0, 1.0, 0.0));
                 mech.visualLink = mNode.value("visualLink", "");
@@ -710,7 +749,6 @@ namespace FRCBananaSim::Robot::Schema
                 CouplingConfig coup;
                 coup.name = cNode.value("name", "");
                 coup.type = cNode.value("type", "power_coupling");
-                coup.solverMode = cNode.value("solverMode", "analytic_coupled");
 
                 if (coup.type == "power_coupling" && cNode.contains("powerCoupling"))
                 {
@@ -837,7 +875,7 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
-        // Joint Overrides (Hardstop Limits, Compliance Springs, Parenting & Anchor Origin)
+        // Joint Overrides (Hardstop Limits, Parenting & Anchor Origin)
         if (json.contains("jointOverrides") && json["jointOverrides"].is_object())
         {
             for (auto it = json["jointOverrides"].begin(); it != json["jointOverrides"].end(); ++it)
@@ -847,14 +885,11 @@ namespace FRCBananaSim::Robot::Schema
                     const auto& jo = it.value();
                     JointLimitOverride ov;
                     ov.hasLimitOverride = jo.contains("hasLimits") || jo.contains("lower") ||
-                                          jo.contains("upper") || jo.contains("unit") ||
-                                          jo.contains("springFrequency_Hz") || jo.contains("springDampingRatio");
+                                          jo.contains("upper") || jo.contains("unit");
                     ov.hasLimits = jo.value("hasLimits", true);
                     ov.lower = jo.value("lower", 0.0);
                     ov.upper = jo.value("upper", 0.0);
                     ov.unit = jo.value("unit", "rad");
-                    ov.springFrequencyHz = jo.value("springFrequency_Hz", 40.0);
-                    ov.springDampingRatio = jo.value("springDampingRatio", 1.0);
                     if (jo.contains("parentLink") && jo["parentLink"].is_string())
                     {
                         ov.parentLink = jo["parentLink"].get<std::string>();
@@ -897,14 +932,14 @@ namespace FRCBananaSim::Robot::Schema
                 r.link = rj.value("link", "");
                 r.mechanism = rj.value("mechanism", "");
                 r.targetJoint = rj.value("targetJoint", "");
-                r.axisLocal = ParseOptionalVec3(rj, "axisLocal", glm::dvec3(0.0, 1.0, 0.0));
+                r.axisLocal = ParseOptionalVec3(rj, "axisLocal", glm::dvec3(0.0, 0.0, 0.0)); // absent fails explicit-roller validation
                 r.centerLocalM = ParseOptionalVec3(rj, "centerLocal_m", glm::dvec3(0.0, 0.0, 0.0));
                 r.mountOffsetM = ParseOptionalVec3(rj, "mountOffset_m", r.centerLocalM);
-                r.radiusM = rj.value("radius_m", 0.0508);
-                r.lengthM = rj.value("length_m", 0.3000);
-                r.surface = rj.value("surface", "silicone_green");
+                r.radiusM = rj.value("radius_m", 0.0);
+                r.lengthM = rj.value("length_m", 0.0);
+                r.surface = rj.value("surface", "");
                 r.rigid = rj.value("rigid", false);
-                r.complianceK = rj.value("complianceK", 25000.0);
+                r.complianceK = rj.value("complianceK", 0.0);
                 r.speedRatio = rj.value("speedRatio", 1.0);
                 r.inverted = rj.value("inverted", false);
                 sidecar.rollers.push_back(r);
@@ -991,6 +1026,28 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
+        // Declared-roller migration: materialize flywheel/intake mechanism
+        // roller geometry (rollerRadius_m/rollerLength_m/spinAxis/
+        // mountOffset_m) as explicit sidecar.rollers entries, deduplicated
+        // against detailed top-level rollers, so every downstream consumer
+        // (assembler, configurator, serializer on save) sees one explicit
+        // roller list. See ResolveDeclaredRollers.
+        {
+            DeclaredRollerResolution declared = ResolveDeclaredRollers(sidecar);
+            for (const auto& warning : declared.warnings)
+                warnings.push_back(warning);
+            if (!declared.generatedNames.empty())
+            {
+                std::string names;
+                for (const auto& name : declared.generatedNames)
+                    names += (names.empty() ? "" : ", ") + name;
+                warnings.push_back("Materialized declared mechanism roller(s) as explicit "
+                    "sidecar.rollers entries: " + names + ". Add a top-level rollers entry "
+                    "for a mechanism to customize its surface/compliance.");
+                sidecar.rollers = declared.rollers;
+            }
+        }
+
         return true;
     }
 
@@ -1013,6 +1070,17 @@ namespace FRCBananaSim::Robot::Schema
         if (!sidecar.targetManifest.empty() && sidecar.schemaVersion != "1.0.0" && sidecar.schemaVersion != "1.1.0")
         {
             errors.push_back("Unsupported sidecar schemaVersion: '" + sidecar.schemaVersion + "' (Expected '1.0.0' or '1.1.0')");
+            isValid = false;
+        }
+
+        // Swerve module count is an explicit product constraint (slot layout
+        // in SimControlBoundary.h): exactly four modules, or none.
+        if (!sidecar.swerve.modules.empty() &&
+            sidecar.swerve.modules.size() != Control::SWERVE_MODULE_COUNT)
+        {
+            errors.push_back("Swerve module count must be 0 or " +
+                std::to_string(Control::SWERVE_MODULE_COUNT) + ", got " +
+                std::to_string(sidecar.swerve.modules.size()));
             isValid = false;
         }
 

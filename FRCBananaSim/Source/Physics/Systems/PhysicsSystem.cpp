@@ -180,10 +180,26 @@ namespace FRCBananaSim::Physics::Systems
         {
             const auto& lockInterface = joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
             JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
-            for (const auto& bodyID : createdBodies)
+            for (const auto& created : createdBodies)
             {
+                const auto entity = created.entity;
+                const auto bodyID = created.bodyID;
+                // Bodies belonging to entities that are still alive (e.g. the
+                // ground, created by whichever PhysicsSystem stepped first)
+                // must survive this system: destroying them leaves the entity
+                // marked isCreated with a dead body that is never recreated.
+                if (scene.IsEntityValid(entity) &&
+                    scene.GetEntityGeneration(entity) == created.generation)
+                {
+                    const auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
+                    if (rigidBody && rigidBody->isCreated && rigidBody->bodyID == bodyID)
+                    {
+                        continue;
+                    }
+                }
                 if (!bodyID.IsInvalid())
                 {
+                    joltContext.UnregisterBodyMaterial(bodyID);
                     if (lockInterface.TryGetBody(bodyID) != nullptr)
                     {
                         if (bodyInterface.IsAdded(bodyID))
@@ -217,7 +233,7 @@ namespace FRCBananaSim::Physics::Systems
         CreatePendingBodies();
 
         // 2. Push transforms from ECS into Jolt kinematic bodies
-        PushKinematicTransforms();
+        PushKinematicTransforms(dt);
 
         // 3. Step the physical world
         joltContext.Step(static_cast<float>(dt));
@@ -237,6 +253,7 @@ namespace FRCBananaSim::Physics::Systems
         JPH::BodyID id = rigidBody->bodyID;
         if (joltContext.IsInitialized())
         {
+            joltContext.UnregisterBodyMaterial(id);
             if (joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(id) != nullptr)
             {
                 JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
@@ -248,7 +265,8 @@ namespace FRCBananaSim::Physics::Systems
             }
         }
 
-        auto it = std::find(createdBodies.begin(), createdBodies.end(), id);
+        auto it = std::find_if(createdBodies.begin(), createdBodies.end(),
+            [id](const auto& entry) { return entry.bodyID == id; });
         if (it != createdBodies.end())
         {
             createdBodies.erase(it);
@@ -265,6 +283,7 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
+            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
             auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
             if (!rigidBody || rigidBody->isCreated)
             {
@@ -279,13 +298,6 @@ namespace FRCBananaSim::Physics::Systems
 
             if (collider)
             {
-                bool hasArcRamp = (collider->shape == ColliderShape::ArcRamp);
-                for (const auto& sub : collider->subColliders)
-                {
-                    if (sub.shape == ColliderShape::ArcRamp) hasArcRamp = true;
-                }
-
-                if (collider->IsCompound() || hasArcRamp)
                 {
                     JPH::Ref<JPH::StaticCompoundShapeSettings> compoundSettings = new JPH::StaticCompoundShapeSettings();
 
@@ -331,36 +343,6 @@ namespace FRCBananaSim::Physics::Systems
                     }
 
                     auto result = compoundSettings->Create();
-                    if (result.IsValid())
-                    {
-                        shape = result.Get();
-                    }
-                }
-                else if (rigidBody->hasCustomCenterOfMass || collider->shape == ColliderShape::ConvexHull)
-                {
-                    // Single shape with custom CoM or ConvexHull: wrap with compound shape so localOffset/localRotation is anchored to link frame
-                    const uint32_t primaryFlags = collider->GetEffectiveRoleFlags();
-                    JPH::Ref<JPH::StaticCompoundShapeSettings> compoundSettings = new JPH::StaticCompoundShapeSettings();
-                    auto primarySettings = CreatePrimitiveShapeSettings(
-                        collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, primaryFlags);
-                    compoundSettings->AddShape(
-                        JPH::Vec3(collider->localOffset.x, collider->localOffset.y, collider->localOffset.z),
-                        JPH::Quat(collider->localRotation.x, collider->localRotation.y, collider->localRotation.z, collider->localRotation.w),
-                        primarySettings,
-                        static_cast<uint32_t>(PackSubShapeUserData(primaryFlags)));
-
-                    auto result = compoundSettings->Create();
-                    if (result.IsValid())
-                    {
-                        shape = result.Get();
-                    }
-                }
-                else
-                {
-                    // Legacy single shape without custom CoM
-                    auto shapeSettings = CreatePrimitiveShapeSettings(
-                        collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, collider->GetEffectiveRoleFlags());
-                    auto result = shapeSettings->Create();
                     if (result.IsValid())
                     {
                         shape = result.Get();
@@ -448,16 +430,10 @@ namespace FRCBananaSim::Physics::Systems
                 layer = (collider && collider->isGround) ? ObjectLayers::Ground : ObjectLayers::NonMoving;
             }
 
-            // Determine spawn position:
-            // For legacy non-compound bodies without custom CoM, apply local offset to spawn transform.
-            // For compound, convex hull, or custom CoM bodies, the body origin aligns directly with entity transform.
+            // Body origin is always the entity transform; collider
+            // local offsets live inside the compound shape.
             glm::vec3 spawnPos = transform->position;
             glm::quat spawnRot = transform->rotation;
-            if (collider && !collider->IsCompound() && !rigidBody->hasCustomCenterOfMass && collider->shape != ColliderShape::ConvexHull)
-            {
-                spawnPos += spawnRot * collider->localOffset;
-                spawnRot = spawnRot * collider->localRotation;
-            }
 
             JPH::RVec3 joltPos(spawnPos.x, spawnPos.y, spawnPos.z);
             JPH::Quat joltRot(spawnRot.x, spawnRot.y, spawnRot.z, spawnRot.w);
@@ -529,13 +505,27 @@ namespace FRCBananaSim::Physics::Systems
             {
                 piece->bodyID = rigidBody->bodyID;
             }
+            std::string effMat = rigidBody->materialName;
+            if (effMat.empty() && collider && collider->isGround)
+            {
+                effMat = "bilinear_carpet";
+            }
+            else if (effMat.empty() && piece != nullptr)
+            {
+                effMat = "game_piece_foam";
+            }
+            if (!effMat.empty())
+            {
+                rigidBody->materialName = effMat;
+                joltContext.RegisterBodyMaterial(rigidBody->bodyID, effMat);
+            }
             bodyInterface.AddBody(rigidBody->bodyID, JPH::EActivation::Activate);
             rigidBody->isCreated = true;
-            createdBodies.push_back(rigidBody->bodyID);
+            createdBodies.push_back({entity, scene.GetEntityGeneration(entity), rigidBody->bodyID});
         }
     }
 
-    void PhysicsSystem::PushKinematicTransforms()
+    void PhysicsSystem::PushKinematicTransforms(double dt)
     {
         JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
         auto entities = scene.Query<RigidBodyComponent, TransformComponent>();
@@ -549,20 +539,23 @@ namespace FRCBananaSim::Physics::Systems
             }
 
             auto* transform = scene.GetComponent<TransformComponent>(entity);
-            auto* collider = scene.GetComponent<ColliderComponent>(entity);
 
             glm::vec3 pos = transform->position;
             glm::quat rot = transform->rotation;
-            if (collider && !collider->IsCompound() && !rigidBody->hasCustomCenterOfMass && collider->shape != ColliderShape::ConvexHull)
-            {
-                pos += rot * collider->localOffset;
-                rot = rot * collider->localRotation;
-            }
 
             JPH::RVec3 joltPos(pos.x, pos.y, pos.z);
             JPH::Quat joltRot(rot.x, rot.y, rot.z, rot.w);
 
-            bodyInterface.SetPositionAndRotation(rigidBody->bodyID, joltPos, joltRot, JPH::EActivation::Activate);
+            // MoveKinematic (not teleport) so the kinematic collider carries
+            // the mechanism's velocity into contacts with game pieces.
+            if (dt > 1e-7)
+            {
+                bodyInterface.MoveKinematic(rigidBody->bodyID, joltPos, joltRot, static_cast<float>(dt));
+            }
+            else
+            {
+                bodyInterface.SetPositionAndRotation(rigidBody->bodyID, joltPos, joltRot, JPH::EActivation::Activate);
+            }
         }
     }
 
@@ -586,7 +579,6 @@ namespace FRCBananaSim::Physics::Systems
             }
 
             auto* transform = scene.GetComponent<TransformComponent>(entity);
-            auto* collider = scene.GetComponent<ColliderComponent>(entity);
 
             JPH::RVec3 joltPos = body->GetPosition();
             JPH::Quat joltRot = body->GetRotation();
@@ -602,13 +594,6 @@ namespace FRCBananaSim::Physics::Systems
                 joltRot.GetY(),
                 joltRot.GetZ()
             );
-
-            // Invert collider local offset if present on legacy non-compound body without custom CoM
-            if (collider && !collider->IsCompound() && !rigidBody->hasCustomCenterOfMass && collider->shape != ColliderShape::ConvexHull)
-            {
-                worldRot = worldRot * glm::inverse(collider->localRotation);
-                worldPos -= worldRot * collider->localOffset;
-            }
 
             transform->position = worldPos;
             transform->rotation = worldRot;

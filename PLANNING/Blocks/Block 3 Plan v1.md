@@ -1,4 +1,6 @@
 # FRC Simulation — Block 3 Implementation Plan (Revision 2)
+
+> **Superseded-by note (2026-12-06):** Historical Block 3 plan. Current dispatch/device architecture is in `../Architecture Baseline 2026-12-06.md`: canonical per-binding dispatcher frames, protocol v2 device identity (bus, SparkFlex, navX ID), `RobotSpawner` deleted, Playground `RobotSession`/shared memory, and the Phoenix steer loop remains in robot code (no sim-side steer-loop replacement).
 **Mechanisms, Robot Data Schema v1, Sensor Suite & WPILib `SimDevice` Lockstep Dispatch**  
 **Dates:** October 30 – November 5, 2026 (7 Days)  
 **Target Engine:** `FRCBananaSim` (C++20 / Jolt Physics 200 Hz / Analytic 6-DOF Swerve Core)

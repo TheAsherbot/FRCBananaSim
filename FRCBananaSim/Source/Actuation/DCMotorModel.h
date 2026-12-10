@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include "Core/Units/Units.h"
 #include <string>
 
@@ -98,6 +100,14 @@ namespace FRCBananaSim::Actuation
          * @return Maximum permissible output torque magnitude (N*m).
          */
         double CalculateStatorTorqueLimit(double statorCurrentLimit) const;
+
+        /** Single affine stator-current clamp used by swerve + mechanisms.
+         * aggregateLimitA is total slot amps. Shifts intercept so net torque
+         * at outputOmega equals the limit, preserving back-EMF damping.
+         * Finite >=0 caps (0 = no torque); NaN/inf = unlimited. */
+        AffineMotorTorque ApplyStatorCurrentLimit(AffineMotorTorque terms,
+            double outputOmega, double aggregateLimitA) const;
+        static double ClampStatorCurrent(double currentA, double aggregateLimitA);
 
         /**
          * @brief Calculates instantaneous motor winding (stator) current.

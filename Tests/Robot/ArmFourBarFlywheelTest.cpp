@@ -10,7 +10,7 @@
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FourBarComponent.h"
 #include "Robot/Mechanisms/Components/CouplingComponent.h"
@@ -55,8 +55,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            MechanismSystem mechanismSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            MechanismSystem mechanismSystem(scene);
 
             constexpr double armMass = 5.0; // kg
             constexpr double cgDistance = 0.40; // m
@@ -111,16 +111,19 @@ namespace FRCBananaSim::Tests
             arm.brakeMode = true;
             scene.AddComponent(armEntity, arm);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             // Step for 1.0s (200 ticks)
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
             }
 
             auto* armComp = scene.GetComponent<ArmComponent>(armEntity);
@@ -146,8 +149,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            MechanismSystem mechanismSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            MechanismSystem mechanismSystem(scene);
 
             Entity armLink = scene.CreateEntity();
             TransformComponent t;
@@ -167,7 +170,7 @@ namespace FRCBananaSim::Tests
             col.boxHalfExtents = glm::vec3(0.3f, 0.05f, 0.05f);
             scene.AddComponent(armLink, col);
 
-            // Hinge with limits [-1.0, 1.0 rad] and critically damped spring stops
+            // Hinge with limits [-1.0, 1.0 rad]; plant enforces hard stops
             Entity jointEntity = scene.CreateEntity();
             JointComponent joint;
             joint.type = JointType::Hinge;
@@ -177,9 +180,6 @@ namespace FRCBananaSim::Tests
             joint.hasLimits = true;
             joint.minLimit = -1.0f;
             joint.maxLimit = 1.0f; // 1.0 rad (~57.3 deg)
-            joint.hasLimitSpring = true;
-            joint.limitSpringFrequency = 40.0f;
-            joint.limitSpringDamping = 1.0f; // Critically damped
             scene.AddComponent(jointEntity, joint);
 
             Entity armEntity = scene.CreateEntity();
@@ -194,7 +194,9 @@ namespace FRCBananaSim::Tests
             arm.brakeMode = true;
             scene.AddComponent(armEntity, arm);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             double peakVelocity = 0.0;
@@ -204,9 +206,10 @@ namespace FRCBananaSim::Tests
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
 
                 auto* jc = scene.GetComponent<JointComponent>(jointEntity);
                 if (jc)
@@ -250,8 +253,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            MechanismSystem mechanismSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            MechanismSystem mechanismSystem(scene);
 
             // Parallelogram 4-bar:
             // Base pivots: A0 = (0, 0.5, 0.0), B0 = (0, 0.5, 0.40)
@@ -319,9 +322,7 @@ namespace FRCBananaSim::Tests
             joint01.parentEntity = invalidEntity;
             joint01.childEntity = crankLink;
             joint01.SetWorldSpace(glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f));
-            joint01.motorMode = JointMotorMode::Velocity;
-            joint01.targetVelocity = 1.5f; // Drive crank at 1.5 rad/s
-            joint01.maxMotorTorque = 15000.0f; // High torque to lift 15 kg
+            joint01.SetState(0.0, 1.5); // Crank driven at 1.5 rad/s by its arm plant
             scene.AddComponent(j01, joint01);
 
             // Joint J12: Crank -> Coupler at A1 (0, 0.8, 0)
@@ -349,6 +350,7 @@ namespace FRCBananaSim::Tests
             joint32.parentEntity = followerLink;
             joint32.childEntity = couplerLink;
             joint32.SetWorldSpace(glm::vec3(0.0f, 0.8f, 0.40f), glm::vec3(1.0f, 0.0f, 0.0f));
+            joint32.isLoopClosure = true;
             scene.AddComponent(j32, joint32);
 
             // FourBarComponent
@@ -366,18 +368,24 @@ namespace FRCBananaSim::Tests
             fourBar.closureChildAnchor = glm::vec3(0.0f, 0.0f, 0.20f);  // Rear of coupler (B1 relative to COM)
             scene.AddComponent(fourBarEntity, fourBar);
 
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
 
             double maxLoopDrift = 0.0;
 
             // Step for 1.0s (200 ticks) through 1.5 rad of rotation
+            double crankAngle = 0.0;
             for (int i = 0; i < 200; ++i)
             {
+                crankAngle += 1.5 * dt;
+                scene.GetComponent<JointComponent>(j01)->SetState(crankAngle, 1.5);
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
 
                 auto* fb = scene.GetComponent<FourBarComponent>(fourBarEntity);
                 if (fb && fb->loopClosureErrorM > maxLoopDrift)
@@ -464,7 +472,7 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             // Drivetrain configuration
-            Robot::Drivetrain::Model::SwerveDrivetrainConfig config;
+            auto config = Robot::Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference();
             config.chassis.mass = 45.0; // Base chassis
             config.chassis.centerOfMassOffset = glm::vec3(0.0f, 0.0f, 0.20f);
             Robot::Drivetrain::Model::SwerveDrivetrainModel swerveModel(config);
@@ -534,8 +542,8 @@ namespace FRCBananaSim::Tests
             scene.SetFixedDeltaTime(dt);
 
             PhysicsSystem physicsSystem(scene, context);
-            JointSystem jointSystem(scene, context);
-            MechanismSystem mechanismSystem(scene, &context);
+            JointKinematicsSystem jointSystem(scene);
+            MechanismSystem mechanismSystem(scene);
 
             // Carrier flap on [0, 1] rad hinge
             Entity carrier = scene.CreateEntity();
@@ -612,42 +620,45 @@ namespace FRCBananaSim::Tests
             }
 
             // Initialize Jolt bodies and constraints
+            physicsSystem.RegisterOwnedEntities(scene.GetEntities());
             physicsSystem.FixedUpdate(0.0);
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(0.0);
-            jointSystem.ReadbackTelemetry();
 
             // Phase A: Idle coupled chain must not self-excite or shake carrier
             for (int i = 0; i < 200; ++i)
             {
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
             }
 
             auto* carrierJc = scene.GetComponent<JointComponent>(carrierJoint);
             TEST_EXPECT_TRUE(ctx, carrierJc != nullptr);
-            TEST_EXPECT_TRUE(ctx, carrierJc->currentDeflection < 0.002f);
+            TEST_EXPECT_TRUE(ctx, std::abs(carrierJc->currentAngle) < 0.002f);
             TEST_EXPECT_TRUE(ctx, std::abs(carrierJc->currentVelocity) < 0.25f);
             for (int k = 0; k < 3; ++k)
             {
                 auto* sj = scene.GetComponent<JointComponent>(shaftJoints[k]);
                 TEST_EXPECT_TRUE(ctx, sj != nullptr);
-                TEST_EXPECT_TRUE(ctx, std::abs(sj->appliedTorque) < 0.05f);
+                TEST_EXPECT_TRUE(ctx, std::abs(sj->currentVelocity) < 0.05f);
             }
 
             // Phase B: Drive master shaft past +/- pi (12 rad/s for 1.0s = ~12 rad)
             auto* j0 = scene.GetComponent<JointComponent>(shaftJoints[0]);
-            j0->motorMode = JointMotorMode::Velocity;
-            j0->targetVelocity = 12.0f;
-            j0->maxMotorTorque = 20.0f;
 
+            double shaftAngle = 0.0;
             for (int i = 0; i < 200; ++i)
             {
+                shaftAngle += 12.0 * dt;
+                j0->SetState(shaftAngle, 12.0);
                 mechanismSystem.FixedUpdate(dt);
+                jointSystem.RegisterOwnedEntities(scene.GetEntities());
                 jointSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
                 physicsSystem.FixedUpdate(dt);
-                jointSystem.ReadbackTelemetry();
             }
 
             auto* j1 = scene.GetComponent<JointComponent>(shaftJoints[1]);
@@ -655,7 +666,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, j0->unwrappedAngle > 9.0f);
             TEST_EXPECT_NEAR(ctx, j1->unwrappedAngle, j0->unwrappedAngle, 0.25);
             TEST_EXPECT_NEAR(ctx, j2->unwrappedAngle, j0->unwrappedAngle, 0.35);
-            TEST_EXPECT_TRUE(ctx, carrierJc->currentDeflection < 0.005f);
+            TEST_EXPECT_TRUE(ctx, std::abs(carrierJc->currentAngle) < 0.005f);
         }
     }
 }

@@ -62,7 +62,7 @@ namespace FRCBananaSim::Tests
             arcCol.thicknessM = 0.00635;
             arcCol.axis = { 0.0, 1.0, 0.0 };
             arcCol.material = "polycarbonate";
-            arcCol.role = "ball_guide";
+            arcCol.roles = { "ball_guide" };
             arcCol.source = "cad_proxy";
 
             overrideCfg.extra.push_back(arcCol);
@@ -91,7 +91,7 @@ namespace FRCBananaSim::Tests
                     const auto& col = co.extra[0];
                     TEST_EXPECT_EQ(ctx, col.name, std::string("polycarb_feeder_arc"));
                     TEST_EXPECT_EQ(ctx, col.type, std::string("arc_ramp"));
-                    TEST_EXPECT_EQ(ctx, col.role, std::string("ball_guide"));
+                    TEST_EXPECT_TRUE(ctx, col.HasRoleFlag("ball_guide"));
                     TEST_EXPECT_NEAR(ctx, col.radiusM, 0.250, 1e-4);
                     TEST_EXPECT_NEAR(ctx, col.sweepAngleDeg, 65.0, 1e-4);
                     TEST_EXPECT_NEAR(ctx, col.startAngleDeg, -20.0, 1e-4);
@@ -159,7 +159,7 @@ namespace FRCBananaSim::Tests
             rampCol.arcWidth = 0.50f;
             rampCol.arcThickness = 0.010f;
             rampCol.arcAxis = glm::vec3(1.0f, 0.0f, 0.0f); // Curved in Y-Z plane
-            rampCol.role = ColliderRole::BallGuide;
+            rampCol.roleFlags = ColliderRoleFlags::BallGuide;
             scene.AddComponent(rampEntity, rampCol);
 
             // 2. Create Dynamic 6-inch Ball Entity resting on top of the ramp surface
@@ -187,6 +187,7 @@ namespace FRCBananaSim::Tests
 
             // 3. Step Physics Simulation
             // Initial step to register Jolt bodies
+            phys.RegisterOwnedEntities(scene.GetEntities());
             phys.FixedUpdate(0.0);
 
             auto* pRampRb = scene.GetComponent<RigidBodyComponent>(rampEntity);
@@ -203,6 +204,7 @@ namespace FRCBananaSim::Tests
             constexpr double dt = 1.0 / 60.0;
             for (int i = 0; i < 20; ++i)
             {
+                phys.RegisterOwnedEntities(scene.GetEntities());
                 phys.FixedUpdate(dt);
                 glm::vec3 currentPos = pBallTrans->position;
                 // Axis is at (0, 0.50, 0). Check radial distance in Y-Z plane from cylinder axis
@@ -222,6 +224,7 @@ namespace FRCBananaSim::Tests
             // Continue stepping up to 60 frames to allow full ramp transit and exit
             for (int i = 20; i < 60; ++i)
             {
+                phys.RegisterOwnedEntities(scene.GetEntities());
                 phys.FixedUpdate(dt);
             }
 
@@ -262,7 +265,6 @@ namespace FRCBananaSim::Tests
                 ColliderDefinition hoodArc;
                 hoodArc.name = "ChannelArc__ball_guide";
                 hoodArc.type = "arc_ramp";
-                hoodArc.role = "ball_guide";
                 hoodArc.roles = { "ball_guide" };
                 hoodArc.originM = { 0.0, 0.0, 0.40 };
                 hoodArc.rotationQuat = { 1.0, 0.0, 0.0, 0.0 };
@@ -324,7 +326,8 @@ namespace FRCBananaSim::Tests
                 Robot::RobotAssembler assembler(scene, &jolt);
                 auto robot = assembler.Assemble(man, sc, mats, glm::vec3(0.0f));
                 if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
-                if (auto* rb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+                if (auto* rb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity);
+                    rb && !rb->bodyID.IsInvalid())
                 {
                     jolt.GetBodyInterface().SetMotionType(rb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
                 }
@@ -368,6 +371,13 @@ namespace FRCBananaSim::Tests
                 gp.spec.restitutionE = 0.35;
                 gp.spec.surfaceFriction = 0.85;
                 scene.AddComponent(bEnt, gp);
+
+                // Ball was spawned after Assemble, so register it external
+                // or CreatePendingBodies will skip it (invalid BodyID).
+                if (robot.physicsSystem)
+                {
+                    robot.physicsSystem->RegisterExternalEntities({ bEnt });
+                }
 
                 double maxSpeed = 0.0;
                 double maxComp = 0.0;
@@ -473,7 +483,8 @@ namespace FRCBananaSim::Tests
             auto robot = assembler.Assemble(manifest, sidecar, loader.GetMaterials(), glm::vec3(0.0f));
             robot.swerveSystem.reset();
             if (robot.electricalSystem) robot.electricalSystem->SetSwerveSystem(nullptr);
-            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity);
+                baseRb && !baseRb->bodyID.IsInvalid())
             {
                 jolt.GetBodyInterface().SetMotionType(baseRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
                 jolt.GetBodyInterface().SetLinearVelocity(baseRb->bodyID, JPH::Vec3::sZero());
@@ -486,7 +497,7 @@ namespace FRCBananaSim::Tests
             if (robot.electricalSystem) robot.electricalSystem->SetOutputs(&outputs);
             if (robot.sensorSystem) robot.sensorSystem->SetOutputs(&outputs);
             if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
-            if (robot.jointSystem) { robot.jointSystem->FixedUpdate(0.0); robot.jointSystem->ReadbackTelemetry(); }
+            if (robot.jointKinematicsSystem) robot.jointKinematicsSystem->FixedUpdate(0.0);
 
             auto fwIt = robot.mechanismEntities.find("Flywheel");
             auto turIt = robot.mechanismEntities.find("Turret");
@@ -585,6 +596,14 @@ namespace FRCBananaSim::Tests
                     gp.spec.restitutionE = 0.35;
                     gp.spec.surfaceFriction = 0.85;
                     scene.AddComponent(bEnt, gp);
+
+                    // Ball was spawned after Assemble, so register it
+                    // external or CreatePendingBodies will skip it
+                    // (invalid BodyID).
+                    if (robot.physicsSystem)
+                    {
+                        robot.physicsSystem->RegisterExternalEntities({ bEnt });
+                    }
 
                     bool exited = false, landed = false;
                     glm::vec3 landPos(0);
@@ -685,7 +704,8 @@ namespace FRCBananaSim::Tests
             auto robot = assembler.Assemble(loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), glm::vec3(0.0f));
             robot.swerveSystem.reset();
             if (robot.electricalSystem) robot.electricalSystem->SetSwerveSystem(nullptr);
-            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+            if (auto* baseRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity);
+                baseRb && !baseRb->bodyID.IsInvalid())
             {
                 jolt.GetBodyInterface().SetMotionType(baseRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::DontActivate);
             }
@@ -696,7 +716,7 @@ namespace FRCBananaSim::Tests
             if (robot.electricalSystem) robot.electricalSystem->SetOutputs(&outputs);
             if (robot.sensorSystem) robot.sensorSystem->SetOutputs(&outputs);
             if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
-            if (robot.jointSystem) { robot.jointSystem->FixedUpdate(0.0); robot.jointSystem->ReadbackTelemetry(); }
+            if (robot.jointKinematicsSystem) robot.jointKinematicsSystem->FixedUpdate(0.0);
 
             auto turIt = robot.mechanismEntities.find("Turret");
             TEST_EXPECT_TRUE(ctx, turIt != robot.mechanismEntities.end());

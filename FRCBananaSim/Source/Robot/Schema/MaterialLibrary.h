@@ -64,6 +64,11 @@ namespace FRCBananaSim::Robot::Schema
         bool LoadFromJson(const nlohmann::json& json);
 
         /**
+         * @brief Atomically serializes all materials and materialPairs to a materials.json file.
+         */
+        bool SaveToFile(const std::string& filepath) const;
+
+        /**
          * @brief Registers or overwrites a named material profile.
          * @param props Material properties to register.
          */
@@ -117,6 +122,16 @@ namespace FRCBananaSim::Robot::Schema
          * @return Contact pair count.
          */
         size_t GetMaterialPairCount() const;
+
+        /**
+         * @brief Read-only access to all registered individual materials.
+         */
+        const std::unordered_map<std::string, MaterialProperties>& GetAllMaterials() const { return materials; }
+
+        /**
+         * @brief Read-only access to all registered pairwise contact entries.
+         */
+        const std::unordered_map<std::string, MaterialPairProperties>& GetAllMaterialPairs() const { return materialPairs; }
 
         /**
          * @brief Clears all registered materials and pair matrices.

@@ -44,13 +44,7 @@ namespace FRCBananaSim::Actuation::Systems
 
         externalOutputs(nullptr),
 
-        idleCurrentA(1.5),
-
-        currentTerminalVoltage(12.60),
-
         currentTotalCurrent(1.5),
-
-        isBrownedOutState(false),
 
         regulatedRailNominalVoltage(6.0),
 
@@ -98,7 +92,7 @@ namespace FRCBananaSim::Actuation::Systems
 
     {
 
-        return currentTerminalVoltage;
+        return batteryBus->TerminalVoltage();
 
     }
 
@@ -118,18 +112,15 @@ namespace FRCBananaSim::Actuation::Systems
 
     {
 
-        return isBrownedOutState;
+        return batteryBus->IsBrownedOut();
 
     }
 
 
 
-    void ElectricalSystem::SetIdleCurrent(double idleCurrent)
-
+    void ElectricalSystem::SetBatteryBus(std::shared_ptr<BatteryBus> bus)
     {
-
-        idleCurrentA = idleCurrent;
-
+        if (bus) batteryBus = std::move(bus);
     }
 
 
@@ -198,26 +189,21 @@ namespace FRCBananaSim::Actuation::Systems
 
 
 
-        double totalAmps = idleCurrentA;
+        double totalAmps = 0.0; // motor+servo supply only; bus model adds quiescent
+        const double currentTerminalVoltage = batteryBus->TerminalVoltage();
 
 
 
         // 1. Swerve Drivetrain Supply Current Aggregation
-
+        double swerveSupplyAmps = 0.0;
         if (swerveSystem)
-
         {
-
             auto* model = swerveSystem->GetModel();
-
             if (model)
-
             {
-
-                totalAmps += model->GetTotalSupplyCurrent();
-
+                swerveSupplyAmps = model->GetTotalSupplyCurrent();
+                totalAmps += swerveSupplyAmps;
             }
-
         }
 
 
@@ -250,7 +236,7 @@ namespace FRCBananaSim::Actuation::Systems
 
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
 
-                double supply = std::min(elevator->statorCurrentLimitA, duty * statorI);
+                double supply = std::min(elevator->supplyCurrentLimitA, duty * statorI);
 
                 totalAmps += supply;
 
@@ -286,7 +272,7 @@ namespace FRCBananaSim::Actuation::Systems
 
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
 
-                double supply = std::min(arm->statorCurrentLimitA, duty * statorI);
+                double supply = std::min(arm->supplyCurrentLimitA, duty * statorI);
 
                 totalAmps += supply;
 
@@ -322,7 +308,7 @@ namespace FRCBananaSim::Actuation::Systems
 
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
 
-                double supply = std::min(flywheel->statorCurrentLimitA, duty * statorI);
+                double supply = std::min(flywheel->supplyCurrentLimitA, duty * statorI);
 
                 totalAmps += supply;
 
@@ -662,53 +648,22 @@ namespace FRCBananaSim::Actuation::Systems
 
 
 
-        // 5. Battery Model Calculation & Brownout Tripping
-
+        // 5. Single battery update: this system owns the bus and is its
+        // only writer. Swerve/mechanisms read this voltage next pipeline
+        // step, so load changes couple with one step (1 ms) of latency in
+        // both directions rather than each subsystem sagging separately.
         auto batteryEntities = scene.Query<Components::BatteryComponent>();
-
         if (!batteryEntities.empty())
-
         {
-
-            auto* battery = scene.GetComponent<Components::BatteryComponent>(batteryEntities[0]);
-
-            if (battery)
-
+            if (auto* battery = scene.GetComponent<Components::BatteryComponent>(batteryEntities[0]))
             {
-
-                currentTerminalVoltage = battery->batteryModel.CalculateTerminalVoltage(totalAmps);
-
-                battery->terminalVoltage = currentTerminalVoltage;
-
-                battery->totalCurrent = totalAmps;
-
-
-
-                // WPILib standard brownout thresholds: Stage 1 = 6.8V warning, Stage 2 = 6.3V critical shutoff
-
-                battery->isBrownoutWarning = (currentTerminalVoltage < 6.8);
-
-                battery->isBrownoutCritical = (currentTerminalVoltage < 6.3);
-
-                isBrownedOutState = battery->isBrownoutCritical;
-
+                if (battery->bus && battery->bus != batteryBus)
+                    batteryBus = battery->bus;
             }
-
         }
+        batteryBus->Update(dt, totalAmps);
 
-        else
-
-        {
-
-            currentTerminalVoltage = std::max(0.0, 12.60 - (totalAmps * 0.018));
-
-            isBrownedOutState = (currentTerminalVoltage < 6.3);
-
-        }
-
-
-
-        currentTotalCurrent = totalAmps;
+        currentTotalCurrent = batteryBus->TotalCurrentA();
 
 
 
@@ -718,11 +673,11 @@ namespace FRCBananaSim::Actuation::Systems
 
         {
 
-            externalOutputs->batteryTerminalVoltage = currentTerminalVoltage;
+            externalOutputs->batteryTerminalVoltage = batteryBus->TerminalVoltage();
 
             externalOutputs->totalBusCurrent = currentTotalCurrent;
 
-            externalOutputs->isBrownedOut = isBrownedOutState;
+            externalOutputs->isBrownedOut = batteryBus->IsBrownedOut();
 
             externalOutputs->regulatedRailVoltageV = currentRegulatedRailVoltage;
 

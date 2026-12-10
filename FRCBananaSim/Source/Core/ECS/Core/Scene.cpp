@@ -44,6 +44,7 @@ namespace FRCBananaSim::Core::ECS::Core
                 newSize = entityToIndex.size() * 2;
             }
             entityToIndex.resize(newSize, invalidIndex);
+            entityGenerations.resize(newSize, 0);
         }
 
         entityToIndex[id] = entities.size();
@@ -77,6 +78,7 @@ namespace FRCBananaSim::Core::ECS::Core
         UpdateHierarchyOnDestroy(entity);
         RemoveAllComponents(entity);
 
+        if (entity < entityGenerations.size()) ++entityGenerations[entity];
         freeEntities.push_back(entity);
     }
 

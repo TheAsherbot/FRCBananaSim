@@ -8,6 +8,7 @@
 #include "Robot/Schema/RobotManifest.h"
 #include "Robot/Schema/RobotSidecar.h"
 #include "Robot/Schema/MaterialLibrary.h"
+#include "Calibration/CalibrationOverlay.h"
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -33,7 +34,7 @@ namespace FRCBananaSim::Robot::Schema
          * @param materialsPath Filepath to materials.json (or empty to infer from Resources/Config/materials.json).
          * @return True if all files parsed and topological validation passed with zero errors.
          */
-        bool LoadRobot(const std::string& manifestPath, const std::string& sidecarPath = "", const std::string& materialsPath = "");
+        bool LoadRobot(const std::string& manifestPath, const std::string& sidecarPath = "", const std::string& materialsPath = "", const std::string& calibratedPath = "");
 
         /**
          * @brief Loads and validates a robot specification directly from embedded JSON strings.
@@ -90,6 +91,9 @@ namespace FRCBananaSim::Robot::Schema
         const RobotSidecar& GetSidecar() const;
         const MaterialLibrary& GetMaterials() const;
         MaterialLibrary& GetMaterials();
+        const Calibration::CalibrationOverlay& GetCalibrationOverlay() const { return calibrationOverlay; }
+        Calibration::CalibrationOverlay& GetCalibrationOverlay() { return calibrationOverlay; }
+        const Calibration::CalibrationSourceHashes& GetBaseSourceHashes() const { return baseSourceHashes; }
 
         // Diagnostic inspection
         bool HasErrors() const;
@@ -129,6 +133,8 @@ namespace FRCBananaSim::Robot::Schema
         RobotManifest manifest;
         RobotSidecar sidecar;
         MaterialLibrary materialLibrary;
+        Calibration::CalibrationOverlay calibrationOverlay;
+        Calibration::CalibrationSourceHashes baseSourceHashes;
 
         std::vector<std::string> errors;
         std::vector<std::string> warnings;

@@ -9,7 +9,8 @@
 #include "Robot/Drivetrain/Model/SwerveModuleModel.h"
 #include "Robot/Drivetrain/Model/SwerveChassisSolver.h"
 #include "Robot/Drivetrain/Model/TerrainProvider.h"
-#include "Actuation/BatteryModel.h"
+#include "Actuation/BatteryBus.h"
+#include <memory>
 #include "Control/SimControlBoundary.h"
 #include <array>
 
@@ -35,7 +36,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     struct DrivetrainSnapshot
     {
         ChassisMotionState chassisMotion;
-        std::array<SwerveModuleState, 4> moduleStates;
+        std::array<SwerveModuleState, Control::SWERVE_MODULE_COUNT> moduleStates;
         double batteryTerminalVoltage = 12.60;
         bool isBrownedOut = false;
         double cumulativeEnergyJoules = 0.0;
@@ -54,20 +55,31 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          * @param battery Battery electrical characteristics.
          */
         explicit SwerveDrivetrainModel(const SwerveDrivetrainConfig& config,
-            const Actuation::BatteryModel& battery = Actuation::BatteryModel::FRCStandard());
+            std::shared_ptr<Actuation::BatteryBus> batteryBus = nullptr);
+
+        /** Standalone (calibration replay/test) construction from battery
+         * parameters; creates a bus the caller updates from supply current. */
+        SwerveDrivetrainModel(const SwerveDrivetrainConfig& config,
+            const Actuation::BatteryModel& battery);
 
         /**
-         * @brief Advances swerve simulation across physics tick duration using multiple internal sub-steps.
-         * @param tickDeltaTime Main tick duration in seconds (e.g. 0.005 s for 200 Hz).
+         * @brief Advances swerve simulation across physics tick duration using internal sub-steps.
+         * @param tickDeltaTime Main tick duration in seconds (e.g. 0.001 s for 1 kHz or 0.005 s for 200 Hz).
          * @param inputs Incoming motor voltage demands and robot states from robot code or test runner.
          * @param terrain Ground terrain geometry provider for wheel contact probes.
-         * @param subSteps Number of internal integration steps (default 4 = 800 Hz).
+         * @param subSteps Number of internal integration steps (0 = auto 1 kHz: max(1, round(tickDeltaTime * 1000))).
          */
         void Step(double tickDeltaTime, const Control::SimInputs& inputs,
-            const ITerrainProvider& terrain, uint32_t subSteps = 4);
+            const ITerrainProvider& terrain, uint32_t subSteps = 0);
+
+        /** The shared battery bus this drivetrain draws from (read-only here;
+         * ElectricalSystem owns voltage updates in a full robot). */
+        std::shared_ptr<Actuation::BatteryBus> GetBatteryBus() const { return batteryBus; }
 
         /**
-         * @brief Populates standard SimOutputs struct for bridge communication or test validation.
+         * @brief Populates module/battery SimOutputs fields. Gyro/accel are
+         * not written here; SensorSystem's primary IMU is their single
+         * producer (fed this plant's chassis state).
          * @param outOutputs Mutable reference to SimOutputs.
          */
         void PopulateOutputs(Control::SimOutputs& outOutputs) const;
@@ -130,18 +142,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
     private:
         SwerveDrivetrainConfig config;
-        Actuation::BatteryModel batteryModel;
+        std::shared_ptr<Actuation::BatteryBus> batteryBus;
         SwerveChassisSolver chassisSolver;
-        std::array<SwerveModuleModel, 4> modules;
+        std::array<SwerveModuleModel, Control::SWERVE_MODULE_COUNT> modules;
 
         ChassisMotionState chassisMotion;
         glm::vec3 previousLinearVel{ 0.0f };
         glm::vec3 previousAngularVel{ 0.0f };
 
-        double terminalVoltage = 12.60;
-        double totalBusCurrent = 1.5;
         double totalDrivetrainSupplyCurrent = 0.0;
-        bool isBrownedOutState = false;
 
         DrivetrainEnergyLedger energyLedger;
     };

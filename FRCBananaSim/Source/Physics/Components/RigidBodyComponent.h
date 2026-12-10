@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <ostream>
+#include <string>
 
 namespace FRCBananaSim::Physics::Components
 {
@@ -50,6 +51,7 @@ namespace FRCBananaSim::Physics::Components
         float mass{ 1.0f };                                                       ///< Mass in kilograms (used for Dynamic bodies).
         float friction{ 0.7f };                                                   ///< Coulomb friction coefficient.
         float restitution{ 0.1f };                                                ///< Coefficient of restitution (bounciness).
+        std::string materialName;                                                 ///< MaterialLibrary identifier for pairwise contact lookup.
         float linearDamping{ PhysicsConfig::defaultLinearDamping };               ///< Linear drag (strictly 0.0 per project rules).
         float angularDamping{ PhysicsConfig::defaultAngularDamping };             ///< Angular drag (strictly 0.0 per project rules).
         float maxAngularVelocity{ 2000.0f };                                      ///< Max angular velocity in rad/s (~19,000 RPM).

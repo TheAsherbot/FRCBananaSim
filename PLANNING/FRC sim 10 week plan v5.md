@@ -1,5 +1,7 @@
 # FRC Simulation: 10-Week Plan, Revision 5.1 (Oct 21 - Dec 27, 2026)
 
+> **Superseded architecture note (2026-12-06):** This plan's WebSocket-only architecture, 200 Hz physics assumption, and performance budgets are historical. Current architecture is in `Architecture Baseline 2026-12-06.md` (Dev `5721dd3`): native HALSim extension + shared memory primary, protocol v2, single transport ownership, constant 1 kHz plant, 200 Hz outer/Jolt/render, 50 Hz WebSocket fallback.
+
 ## What changed from v4
 
 | Change | Detail |

@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
+#include "Robot/Mechanisms/Model/MechanismPlantModels.h"
 #include "Robot/LinkFrame.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
@@ -126,92 +127,50 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
     void FlywheelSystem::UpdateFlywheel(FlywheelComponent& flywheel, double dt)
     {
-        // 1. Motor Scaling & Reflected Rotor Inertia
-        Actuation::DCMotorModel baseMotor = flywheel.motorModel;
-        Actuation::DCMotorModel motor(
-            baseMotor.GetNominalVoltage(),
-            baseMotor.GetStallTorque(),
-            baseMotor.GetStallCurrent(),
-            baseMotor.GetFreeSpeed(),
-            baseMotor.GetFreeCurrent(),
-            baseMotor.GetRotorInertia(),
-            flywheel.gearRatio,
-            flywheel.efficiency
-        );
-        motor = motor.WithMotorCount(flywheel.motorCount);
+        Model::FlywheelPlantParams params;
+        params.motor = flywheel.motorModel;
+        params.gearRatio = flywheel.gearRatio;
+        params.efficiency = flywheel.efficiency;
+        params.motorCount = flywheel.motorCount;
+        params.flywheelInertiaKgm2 = flywheel.flywheelInertiaKgm2;
+        params.rollerInertiaKgm2 = flywheel.rollerInertiaKgm2;
+        params.rollerRatio = flywheel.rollerRatio;
+        params.coulombFrictionNm = flywheel.coulombFrictionNm;
+        params.viscousDampingNms = flywheel.viscousDampingNms;
+        params.statorCurrentLimitA = flywheel.statorCurrentLimitA;
 
-        double gRatio = flywheel.gearRatio;
-        flywheel.reflectedRotorInertiaKgm2 = motor.GetRotorInertia() * gRatio * gRatio;
+        Model::FlywheelPlantState st;
+        st.angularPositionRad = flywheel.angularPositionRad;
+        st.angularVelocityRadps = flywheel.angularVelocityRadPerSec;
 
-        double rollerReflected = flywheel.rollerInertiaKgm2 * flywheel.rollerRatio * flywheel.rollerRatio;
-        double totalInertia = flywheel.flywheelInertiaKgm2 + rollerReflected + flywheel.reflectedRotorInertiaKgm2;
-        flywheel.totalRotationalInertiaKgm2 = std::max(totalInertia, 1e-6);
+        Control::MotorCommand cmd;
+        cmd.mode = (std::abs(flywheel.commandedVoltage) > 1e-6 || !flywheel.brakeMode)
+            ? (std::abs(flywheel.commandedVoltage) > 1e-6 ? Control::MotorControlMode::Voltage : Control::MotorControlMode::Disabled)
+            : Control::MotorControlMode::Voltage;
+        cmd.demand = flywheel.commandedVoltage;
+        cmd.neutralMode = flywheel.brakeMode ? Control::NeutralMode::Brake : Control::NeutralMode::Coast;
+        cmd.statorCurrentLimit = flywheel.statorCurrentLimitA;
 
-        // 2. Commanded Torque & Electrical Damping
-        double appliedV = flywheel.commandedVoltage;
-        auto affine = motor.CalculateAffineTorqueTerms(appliedV);
-        double tauCmd = affine.stallTorqueCommanded;
+        const double initialOmega = flywheel.angularVelocityRadPerSec;
+        Model::FlywheelPlantModel::Step(params, st, cmd, 12.6, dt, flywheel.externalLoadTorqueNm);
 
-        // In coast mode with zero voltage, back-EMF is open-circuited
-        double dRot = (flywheel.brakeMode || std::abs(appliedV) > 1e-3) ? affine.electricalDamping : 0.0;
-        double dTotal = dRot + flywheel.viscousDampingNms;
-
-        // 3. Stator Current Limit Threshold
-        double maxStatorTorque = motor.CalculateStatorTorqueLimit(flywheel.statorCurrentLimitA);
-
-        // 4. Sub-Stepped 1D Semi-Implicit Integration
-        uint32_t nSub = std::clamp(flywheel.subSteps, 1u, 16u);
-        double subDt = dt / static_cast<double>(nSub);
-
-        double initialOmega = flywheel.angularVelocityRadPerSec;
-        double currentOmega = initialOmega;
-        double currentTheta = flywheel.angularPositionRad;
-        double jTotal = flywheel.totalRotationalInertiaKgm2;
-        double deliveredMotorTorque = 0.0;
-
-        for (uint32_t s = 0; s < nSub; ++s)
-        {
-            double elecDenominator = 1.0 + ((dRot * subDt) / jTotal);
-            double tauMotor = (tauCmd - (dRot * currentOmega)) / elecDenominator;
-            tauMotor = std::clamp(tauMotor, -maxStatorTorque, maxStatorTorque);
-            deliveredMotorTorque = tauMotor;
-
-            double viscDenominator = 1.0 + ((flywheel.viscousDampingNms * subDt) / jTotal);
-            double netTorque = tauMotor - flywheel.externalLoadTorqueNm;
-            currentOmega = (currentOmega + ((netTorque * subDt) / jTotal)) / viscDenominator;
-
-            // 1D Coulomb bearing friction step
-            if (flywheel.coulombFrictionNm > 1e-6)
-            {
-                double frictionDeltaOmega = (flywheel.coulombFrictionNm * subDt) / jTotal;
-                if (std::abs(currentOmega) <= frictionDeltaOmega)
-                {
-                    currentOmega = 0.0;
-                }
-                else
-                {
-                    currentOmega -= (currentOmega > 0.0 ? 1.0 : -1.0) * frictionDeltaOmega;
-                }
-            }
-
-            // Angular position integration
-            currentTheta += currentOmega * subDt;
-        }
+        flywheel.reflectedRotorInertiaKgm2 =
+            flywheel.motorModel.GetRotorInertia() * flywheel.motorCount * flywheel.gearRatio * flywheel.gearRatio;
+        flywheel.totalRotationalInertiaKgm2 = st.totalInertiaKgm2;
 
         // 5. State & Telemetry Updates
-        flywheel.angularVelocityRadPerSec = currentOmega;
+        flywheel.angularVelocityRadPerSec = st.angularVelocityRadps;
         constexpr double radPerSecToRpm = 60.0 / (2.0 * 3.14159265358979323846);
-        flywheel.angularVelocityRpm = currentOmega * radPerSecToRpm;
-        flywheel.angularPositionRad = currentTheta;
-        flywheel.appliedVoltage = appliedV;
-        flywheel.motorTorqueNm = deliveredMotorTorque;
-        double rawCurrent = motor.CalculateCurrent(appliedV, currentOmega);
-        flywheel.statorCurrentA = std::clamp(rawCurrent, -flywheel.statorCurrentLimitA, flywheel.statorCurrentLimitA);
+        flywheel.angularVelocityRpm = st.angularVelocityRadps * radPerSecToRpm;
+        flywheel.angularPositionRad = st.angularPositionRad;
+        flywheel.appliedVoltage = flywheel.commandedVoltage;
+        flywheel.motorTorqueNm = st.deliveredTorqueNm;
+        flywheel.statorCurrentA = st.statorCurrentA;
 
         // 6. Newton's Third Law Recoil Torque Applied to Parent Rigid Body
-        double deltaOmega = currentOmega - initialOmega;
-        double accelTorque = jTotal * (deltaOmega / dt);
-        double recoilTorque = -accelTorque;
+        const double deltaOmega = st.angularVelocityRadps - initialOmega;
+        const double accelTorque = st.totalInertiaKgm2 * (deltaOmega / dt);
+        const double recoilTorque = -accelTorque;
         flywheel.recoilTorqueNm = recoilTorque;
 
         if (flywheel.parentEntity != invalidEntity && joltContext && joltContext->IsInitialized())

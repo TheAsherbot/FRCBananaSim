@@ -8,6 +8,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include <string>
 #include <cstdint>
+#include <optional>
 
 namespace FRCBananaSim::Robot::Sensors::Components
 {
@@ -34,7 +35,7 @@ namespace FRCBananaSim::Robot::Sensors::Components
 
         // Channel & Motor Mapping
         uint32_t dioChannel = 0;              ///< Digital I/O channel [0..31] written to SimOutputs::digitalInputs.
-        uint32_t attachToMotorSlot = 0;       ///< SimInputs motor slot index [0..23] receiving limit flags.
+        std::optional<uint32_t> attachToMotorSlot;       ///< SimInputs motor slot index [0..23] receiving limit flags.
         LimitSwitchDirection direction = LimitSwitchDirection::Forward;
 
         // Trigger Envelope & Hysteresis

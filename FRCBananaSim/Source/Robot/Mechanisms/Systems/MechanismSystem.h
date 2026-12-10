@@ -9,7 +9,6 @@
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FourBarComponent.h"
 #include "Robot/Mechanisms/Components/CouplingComponent.h"
-#include "Physics/JoltContext.h"
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -20,12 +19,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
     class MechanismSystem : public Core::ECS::Core::ISystem
     {
     public:
-        /**
-         * @brief Constructs the mechanism simulation system.
-         * @param scene Reference to the governing ECS scene.
-         * @param jolt Optional pointer to JoltContext for reading physical body transforms.
-         */
-        MechanismSystem(Core::ECS::Core::Scene& scene, Physics::JoltContext* jolt = nullptr);
+        explicit MechanismSystem(Core::ECS::Core::Scene& scene);
 
         /**
          * @brief Virtual destructor.
@@ -59,6 +53,5 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          */
         void UpdateCoupling(Components::CouplingComponent& coupling, double dt);
 
-        Physics::JoltContext* joltContext;
     };
 }

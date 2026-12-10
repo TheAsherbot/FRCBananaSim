@@ -13,6 +13,8 @@
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
+#include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 
@@ -61,6 +63,18 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         }
 
         Control::SimOutputs& out = (externalOutputs != nullptr) ? *externalOutputs : currentOutputs;
+        // Reset every field this system owns so removed/stale producers
+        // cannot persist. Swerve steer/drive slots are overwritten by
+        // AssembleOutputs; gyro/accel below are written only here.
+        out.encoderPositions.fill(0.0); out.encoderVelocities.fill(0.0);
+        out.rotorPositionsRot.fill(0.0); out.rotorVelocitiesRps.fill(0.0);
+        out.motorCurrents.fill(0.0);
+        out.cancoderPositionsRot.fill(0.0); out.cancoderVelocitiesRps.fill(0.0);
+        out.dutyCyclePositionsRot.fill(0.0);
+        out.forwardLimitTriggered.fill(false); out.reverseLimitTriggered.fill(false);
+        out.digitalInputs = 0; out.analogInputs.fill(0.0);
+        out.gyroYaw = out.gyroPitch = out.gyroRoll = out.gyroYawRate = 0.0;
+        out.accelSpecificForceMetersPerSec2 = {0.0, 0.0, 0.0};
 
         // 1. Process Elevators -> Motor Slots Feedback
         auto elevatorEntities = scene.Query<Mechanisms::Components::ElevatorComponent>();
@@ -216,21 +230,53 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                     out.rotorVelocitiesRps[enc->slot] = enc->model.GetVelocityRps();
                 }
             }
-            else if (enc->bindingType == Components::EncoderBindingType::JointOnly)
+            else if (enc->bindingType == Components::EncoderBindingType::DutyCycle)
             {
+                // Duty-cycle encoders report absolute position in [0, 1) rotations.
+                const double posRot = enc->model.GetPositionRotations();
+                const double wrappedRot = posRot - std::floor(posRot);
                 if (enc->slot < Control::MAX_DUTY_CYCLE_ENCODERS)
                 {
-                    out.dutyCyclePositionsRot[enc->slot] = enc->model.GetPositionRotations();
-                }
-                // Mirror primary joint-only encoder to DutyCycleEncoder[0] if slot 0 is not explicitly assigned
-                if (enc->slot != 0 && out.dutyCyclePositionsRot[0] == 0.0)
-                {
-                    out.dutyCyclePositionsRot[0] = enc->model.GetPositionRotations();
+                    out.dutyCyclePositionsRot[enc->slot] = wrappedRot;
                 }
             }
         }
 
-        // 5. Process 6-Axis IMUs (Pigeon 2 / navX)
+        // 5. Process 6-Axis IMUs (Pigeon 2 / navX). Single gyro producer:
+        // the primary IMU model below. When a swerve plant exists it is fed
+        // plant orientation/angular velocity/linear accel (the same state
+        // that drives the chassis), not the Jolt body's half-step-lagged
+        // pose; yaw/pitch/roll/rate/accel therefore agree by construction.
+        bool hasPlantFeed = false;
+        glm::dvec3 plantBodyAngularVelocityNWU(0.0);
+        glm::dvec3 plantWorldLinearAccelNWU(0.0);
+        glm::dquat plantOrientationNWU(1.0, 0.0, 0.0, 0.0);
+        for (auto chassisEntity : scene.Query<Drivetrain::Components::SwerveChassisComponent>())
+        {
+            auto* chassis = scene.GetComponent<Drivetrain::Components::SwerveChassisComponent>(chassisEntity);
+            if (!chassis || !chassis->drivetrainModel) continue;
+            const auto& motion = chassis->drivetrainModel->GetChassisState();
+            plantOrientationNWU = glm::normalize(glm::dquat(
+                motion.orientation.w, motion.orientation.x,
+                motion.orientation.y, motion.orientation.z));
+            // Plant angular velocity is world NWU; the IMU model takes
+            // chassis-body NWU.
+            plantBodyAngularVelocityNWU =
+                glm::transpose(glm::mat3_cast(plantOrientationNWU)) *
+                glm::dvec3(motion.angularVelocity);
+            const glm::dvec3 plantLinearVelocityNWU(motion.linearVelocity);
+            if (hasPreviousPlantLinearVelocity)
+            {
+                plantWorldLinearAccelNWU =
+                    (plantLinearVelocityNWU - previousPlantLinearVelocityNWU) / dt;
+            }
+            previousPlantLinearVelocityNWU = plantLinearVelocityNWU;
+            hasPreviousPlantLinearVelocity = true;
+            hasPlantFeed = true;
+            break;
+        }
+        if (!hasPlantFeed) hasPreviousPlantLinearVelocity = false;
+
         auto imuEntities = scene.Query<Components::IMUComponent>();
         for (auto entity : imuEntities)
         {
@@ -245,6 +291,13 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 imu->model.Update(imu->overrideAngularVelocityNWU,
                     imu->overrideLinearAccelNWU,
                     imu->overrideOrientationNWU,
+                    dt);
+            }
+            else if (hasPlantFeed)
+            {
+                imu->model.Update(plantBodyAngularVelocityNWU,
+                    plantWorldLinearAccelNWU,
+                    plantOrientationNWU,
                     dt);
             }
             else
@@ -275,23 +328,25 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                         previousChassisVelocity = engineLinVel;
                         hasPreviousChassisVelocity = true;
 
-                        angularVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineAngVel);
-                        linearAccelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineLinAccel);
+                        // Jolt angular velocity is world-frame; the IMU
+                        // model takes chassis-body NWU (accel stays world,
+                        // the model rotates it into the body frame).
                         orientationNWU = Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(engineRot);
+                        angularVelNWU = glm::transpose(glm::mat3_cast(orientationNWU)) *
+                            glm::dvec3(Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineAngVel));
+                        linearAccelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineLinAccel);
                     }
                 }
 
                 imu->model.Update(angularVelNWU, linearAccelNWU, orientationNWU, dt);
             }
 
+            if (!imu->isPrimary) continue;
             out.gyroYaw = imu->model.GetYawRad();
             out.gyroPitch = imu->model.GetPitchRad();
             out.gyroRoll = imu->model.GetRollRad();
             out.gyroYawRate = imu->model.GetYawRateRadPerSec();
-            out.gyroAngularVelocityRadPerSec = imu->model.GetAngularVelocityRadPerSec();
             out.accelSpecificForceMetersPerSec2 = imu->model.GetSpecificForceMetersPerSec2();
-            out.imuOrientationQuat = imu->model.GetOrientationQuat();
-            break; // Primary IMU writes to SimOutputs singleton slots
         }
 
         // 6. Process Limit Switches
@@ -332,7 +387,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
 
             limit->dioState = limit->normallyClosed ? !limit->isTriggered : limit->isTriggered;
 
-            if (limit->dioChannel < 32)
+            if (limit->dioChannel < Control::MAX_DIO_CHANNELS)
             {
                 if (limit->dioState)
                 {
@@ -344,15 +399,15 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 }
             }
 
-            if (limit->attachToMotorSlot < Control::MAX_MOTOR_SLOTS)
+            if (limit->attachToMotorSlot && *limit->attachToMotorSlot < Control::MAX_MOTOR_SLOTS)
             {
                 if (limit->direction == Components::LimitSwitchDirection::Forward)
                 {
-                    out.forwardLimitTriggered[limit->attachToMotorSlot] = limit->isTriggered;
+                    out.forwardLimitTriggered[*limit->attachToMotorSlot] = limit->isTriggered;
                 }
                 else if (limit->direction == Components::LimitSwitchDirection::Reverse)
                 {
-                    out.reverseLimitTriggered[limit->attachToMotorSlot] = limit->isTriggered;
+                    out.reverseLimitTriggered[*limit->attachToMotorSlot] = limit->isTriggered;
                 }
             }
         }
@@ -430,7 +485,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 beam->debounceTimerS = 0.0;
             }
 
-            if (beam->dioChannel < 32)
+            if (beam->dioChannel < Control::MAX_DIO_CHANNELS)
             {
                 if (beam->dioState)
                 {

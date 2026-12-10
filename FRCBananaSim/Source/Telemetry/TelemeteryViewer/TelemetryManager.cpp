@@ -22,7 +22,7 @@ namespace FRCBananaSim::Telemetry
     TelemetryManager::TelemetryManager()
         : profileCount(0),
         isInitialized(false),
-        isRecordingEnabled(true),
+        isRecordingEnabled(false), // opt-in: user clicks Start Recording
         currentMode(TelemetryMode::Off)
     {}
 

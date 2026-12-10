@@ -62,10 +62,7 @@ namespace FRCBananaSim::Robot::Schema
         glm::dquat rotationQuat = { 1.0, 0.0, 0.0, 0.0 };
         glm::dvec3 dimensionsM = { 0.0, 0.0, 0.0 }; ///< Box (dx, dy, dz), Cylinder/Sphere (r, h, 0)
         std::string material;
-        std::string role = "structure"; ///< Legacy primary role ("structure", "ball_guide", "roller_housing", "ignore_ball", "bumper")
-        std::vector<std::string> roles; ///< Combinable role/collision flags ("ball_guide", "structure", "roller_housing", "ignore_ball", "bumper", "ignore_ground", "ignore_field")
-        bool ignoreGround = false;      ///< When true, collider ignores static Ground floor contacts while keeping field/dynamic collisions
-        bool ignoreField = false;       ///< When true, collider ignores static NonMoving field wall/obstacle contacts while keeping floor/dynamic collisions
+        std::vector<std::string> roles = { "structure" }; ///< Combinable role/collision flags ("ball_guide", "structure", "roller_housing", "ignore_ball", "bumper", "ignore_ground", "ignore_field")
         std::string source;             ///< Schema v1.1: "cad_proxy", "auto_hulls", "manual"
         std::vector<glm::dvec3> pointsM; ///< Schema v1.1: vertex points for convex_hull
 
@@ -81,10 +78,8 @@ namespace FRCBananaSim::Robot::Schema
         std::vector<std::string> GetNormalizedFlags() const;
         /// Returns true if the specified flag (e.g. "ball_guide", "structure", "ignore_ground") is active.
         bool HasRoleFlag(std::string_view flag) const;
-        /// Enables or disables a collider flag and synchronizes role, roles, and ignoreGround.
+        /// Enables or disables a collider flag.
         void SetRoleFlag(const std::string& flag, bool enabled);
-        /// Synchronizes role and ignoreGround from active flags.
-        void SyncRoleFields();
     };
 
     /**
@@ -129,8 +124,6 @@ namespace FRCBananaSim::Robot::Schema
         double lower = 0.0;
         double upper = 0.0;
         std::string unit = "rad"; ///< "rad", "deg", "m"
-        double springFrequencyHz = 40.0;
-        double springDampingRatio = 1.0;
     };
 
     /**

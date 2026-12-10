@@ -133,7 +133,7 @@ namespace FRCBananaSim::Tests
         // 4. Inbound PWM JSON Message Dispatching
         {
             HALSimWebSocketServer server;
-            std::string pwmJson = "{\"type\":\"PWM\",\"device\":\"4\",\"data\":{\">speed\":0.75}}";
+            std::string pwmJson = "{\"type\":\"PWM\",\"device\":\"4\",\"data\":{\"<speed\":0.75}}";
             bool handled = server.DispatchIncomingJson(pwmJson);
 
             TEST_EXPECT_TRUE(ctx, handled);
@@ -141,37 +141,14 @@ namespace FRCBananaSim::Tests
             Control::SimInputs inputs;
             bool hasInputs = server.UpdateInputs(inputs);
             TEST_EXPECT_TRUE(ctx, hasInputs);
-            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, 9.0, 0.01);
+            TEST_EXPECT_NEAR(ctx, inputs.pwmCommands[4].speed, 0.75, 0.01);
         }
 
-        // 5. Inbound SimDevice (Talon FX) JSON Dispatching
+        // 5. Motor frame with no dispatcher: no hardcoded fallback.
         {
             HALSimWebSocketServer server;
-            // Talon FX[0] = FrontLeft Drive (Index 4)
-            std::string talonJson = "{\"type\":\"SimDevice\",\"device\":\"Talon FX[0]\",\"data\":{\">motorVoltage\":10.5}}";
-            bool handled = server.DispatchIncomingJson(talonJson);
-
-            TEST_EXPECT_TRUE(ctx, handled);
-
-            Control::SimInputs inputs;
-            bool hasInputs = server.UpdateInputs(inputs);
-            TEST_EXPECT_TRUE(ctx, hasInputs);
-            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[4].demand, 10.5, 0.01);
-        }
-
-        // 6. Inbound SimDevice (Steer Talon FX) Dispatching
-        {
-            HALSimWebSocketServer server;
-            // Talon FX[1] = FrontLeft Steer (Index 0)
-            std::string steerJson = "{\"type\":\"SimDevice\",\"device\":\"Talon FX[1]\",\"data\":{\">motorOutputLead\":-0.5}}";
-            bool handled = server.DispatchIncomingJson(steerJson);
-
-            TEST_EXPECT_TRUE(ctx, handled);
-
-            Control::SimInputs inputs;
-            bool hasInputs = server.UpdateInputs(inputs);
-            TEST_EXPECT_TRUE(ctx, hasInputs);
-            TEST_EXPECT_NEAR(ctx, inputs.motorCommands[0].demand, -6.0, 0.01);
+            std::string talonJson = "{\"type\":\"SimDevice\",\"device\":\"Talon FX (v6)[0]\",\"data\":{\">motorVoltage\":10.5}}";
+            TEST_EXPECT_FALSE(ctx, server.DispatchIncomingJson(talonJson));
         }
 
         // 7. DriverStation Detection (bool, numeric 0/1, E-Stop, Test, Joystick presence)
@@ -193,7 +170,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_FALSE(ctx, server.IsDriverStationEnabled());
 
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(
-                "{\"type\":\"DriverStation\",\"device\":\"\",\"data\":{\">estop\":false,\"enabled\":false,\"test\":1}}"));
+                "{\"type\":\"DriverStation\",\"device\":\"\",\"data\":{\">estop\":false,\">enabled\":false,\">test\":1}}"));
             TEST_EXPECT_FALSE(ctx, server.IsEStopped());
             TEST_EXPECT_TRUE(ctx, server.IsTestMode());
             TEST_EXPECT_FALSE(ctx, server.IsDriverStationEnabled());
@@ -213,7 +190,7 @@ namespace FRCBananaSim::Tests
             server.SetDispatcher(disp);
 
             TEST_EXPECT_TRUE(ctx, server.DispatchIncomingJson(
-                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<percentOutput\":0.5}}"));
+                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<dutyCycle\":0.5,\"<motorVoltage\":6.0,\"<torqueCurrent\":12.0,\"<supplyCurrent\":3.0}}"));
 
             // Metadata-only PWM 7 (<zero_latch) and PWM 7 (<speed: 0) must not overwrite CAN slot 7
             server.DispatchIncomingJson("{\"type\":\"PWM\",\"device\":\"7\",\"data\":{\"<zero_latch\":false}}");
@@ -224,8 +201,39 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, inputs.motorCommands[7].demand, 6.0, 1e-4);
         }
 
-        // 9. Live Loopback RFC 6455 Round-Trip (650-device burst, fragmentation, Ping/Pong, Phoenix 6 TX, Close & Reconnect)
+        // 8b. Exact direction prefixes and transport ownership: wrong
+        // direction keys route nothing, and while shared memory owns
+        // the dispatcher the WebSocket server routes nothing at all.
         {
+            HALSimWebSocketServer server;
+            TEST_EXPECT_FALSE(ctx, server.DispatchIncomingJson(
+                "{\"type\":\"PWM\",\"device\":\"4\",\"data\":{\">speed\":0.75}}"));
+            server.DispatchIncomingJson(
+                "{\"type\":\"DriverStation\",\"device\":\"\",\"data\":{\"<enabled\":true}}");
+            TEST_EXPECT_FALSE(ctx, server.HasReceivedDriverStationState());
+            TEST_EXPECT_FALSE(ctx, server.IsDriverStationEnabled());
+
+            auto disp = std::make_shared<SimDeviceDispatcher>();
+            disp->RegisterMotor(7, 7, "talonfx", "canivore", false);
+            HALSimWebSocketServer gated;
+            gated.SetDispatcher(disp);
+            TEST_EXPECT_TRUE(ctx, disp->SetActiveTransport(Transport::SharedMemory));
+            TEST_EXPECT_FALSE(ctx, gated.DispatchIncomingJson(
+                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<motorVoltage\":6.0}}"));
+            TEST_EXPECT_TRUE(ctx, gated.GetStatistics().transportRejectedPackets >= 1);
+            Control::SimInputs gatedInputs;
+            TEST_EXPECT_FALSE(ctx, gated.UpdateInputs(gatedInputs));
+            TEST_EXPECT_TRUE(ctx, disp->SetActiveTransport(Transport::None));
+            TEST_EXPECT_TRUE(ctx, gated.DispatchIncomingJson(
+                "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[7]\",\"data\":{\"<motorVoltage\":6.0}}"));
+            TEST_EXPECT_TRUE(ctx, gated.UpdateInputs(gatedInputs));
+            TEST_EXPECT_NEAR(ctx, gatedInputs.motorCommands[7].demand, 6.0, 1e-4);
+        }
+
+        // 9. Live Loopback RFC 6455 Round-Trip (650-device burst, fragmentation, Ping/Pong, Phoenix 6 TX, Close & Reconnect)
+        // A lambda so a failed Start/connect returns early instead of
+        // running setsockopt/recv/select/FD_SET on INVALID_SOCKET.
+        [&]() {
             auto disp = std::make_shared<SimDeviceDispatcher>();
             disp->RegisterMotor(0, 0, "talonfx", "canivore", false);
             disp->RegisterMotor(1, 4, "talonfx", "canivore", false);
@@ -236,10 +244,12 @@ namespace FRCBananaSim::Tests
 
             BridgeConfig cfg;
             cfg.port = 13347;
-            cfg.publishRateHz = 50.0;
+            TEST_EXPECT_NEAR(ctx, cfg.publishRateHz, 50.0, 1e-9);
             HALSimWebSocketServer server(cfg);
             server.SetDispatcher(disp);
-            TEST_EXPECT_TRUE(ctx, server.Start());
+            const bool started = server.Start();
+            TEST_EXPECT_TRUE(ctx, started);
+            if (!started) return;
 
             Control::SimOutputs out;
             out.batteryTerminalVoltage = 12.45;
@@ -270,7 +280,13 @@ namespace FRCBananaSim::Tests
                     "sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
                     "Sec-WebSocket-Version: 13\r\n\r\n";
                 upgradeReq.append(coalescedBytes.data(), coalescedBytes.size());
-                return SendAllClient(outSock, upgradeReq.data(), upgradeReq.size());
+                if (!SendAllClient(outSock, upgradeReq.data(), upgradeReq.size()))
+                {
+                    closesocket(outSock);
+                    outSock = INVALID_SOCKET;
+                    return false;
+                }
+                return true;
             };
 
             // Coalesce initial DriverStation enable frame immediately after HTTP upgrade
@@ -279,7 +295,13 @@ namespace FRCBananaSim::Tests
             std::string coalesced(reinterpret_cast<const char*>(dsFrame.data()), dsFrame.size());
 
             SOCKET clientSock = INVALID_SOCKET;
-            TEST_EXPECT_TRUE(ctx, connectClient(clientSock, coalesced));
+            const bool connected = connectClient(clientSock, coalesced);
+            TEST_EXPECT_TRUE(ctx, connected);
+            if (!connected || clientSock == INVALID_SOCKET)
+            {
+                server.Stop();
+                return;
+            }
 
             // Read HTTP 101 response + initial server frames
             DWORD recvTimeoutMs = 1500;
@@ -327,9 +349,10 @@ namespace FRCBananaSim::Tests
                     "{\"type\":\"Joystick\",\"device\":\"0\",\"data\":{\">axes\":[0.25,-0.5],\">buttons\":[true],\">povs\":[-1]}}");
                 burst.insert(burst.end(), fJoy.begin(), fJoy.end());
 
-                // TorqueCurrentFOC motor (CAN 4) with 0.0 percentOutput + -40.2 torqueCurrent
+                // Phoenix zero snapshot (CAN 4): all derived outputs at
+                // 0.0 must remain Voltage 0, never inferred TorqueCurrent.
                 auto fM4 = BuildMaskedClientFrame(0x81,
-                    "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<percentOutput\":0.0,\"<torqueCurrent\":-40.2,\"<supplyCurrent\":3.34}}");
+                    "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[4]\",\"data\":{\"<dutyCycle\":0.0,\"<motorVoltage\":0.0,\"<torqueCurrent\":0.0,\"<supplyCurrent\":0.0}}");
                 burst.insert(burst.end(), fM4.begin(), fM4.end());
 
                 auto fM7 = BuildMaskedClientFrame(0x81,
@@ -337,7 +360,7 @@ namespace FRCBananaSim::Tests
                 burst.insert(burst.end(), fM7.begin(), fM7.end());
 
                 // 2-part RFC 6455 fragmented Text frame for CAN 1 with interleaved Ping!
-                std::string fragFull = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\"<percentOutput\":0.75}}";
+                std::string fragFull = "{\"type\":\"CANMotor\",\"device\":\" Talon FX (v6)[1]\",\"data\":{\"<dutyCycle\":0.75,\"<motorVoltage\":9.0,\"<torqueCurrent\":18.0,\"<supplyCurrent\":4.5}}";
                 std::string frag1 = fragFull.substr(0, 32);
                 std::string frag2 = fragFull.substr(32);
                 auto fFrag1 = BuildMaskedClientFrame(0x01, frag1); // FIN=0, opcode=Text
@@ -353,12 +376,12 @@ namespace FRCBananaSim::Tests
             bool gotPong = false;
             bool gotRawPositionInput = false;
             bool gotRawYawInput = false;
-            bool gotBusVoltage = false;
-            bool gotLegacySpam = false;
+            bool gotSupplyVoltage = false;
+            bool gotNonPhoenixCtreSpam = false;
 
             auto readDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (std::chrono::steady_clock::now() < readDeadline &&
-                   !(gotPong && gotRawPositionInput && gotRawYawInput && gotBusVoltage && server.GetStatistics().packetsReceived >= 614))
+                   !(gotPong && gotRawPositionInput && gotRawYawInput && gotSupplyVoltage && server.GetStatistics().packetsReceived >= 614))
             {
                 fd_set rfds;
                 FD_ZERO(&rfds);
@@ -387,9 +410,9 @@ namespace FRCBananaSim::Tests
                                 auto j = nlohmann::json::parse(payload);
                                 std::string t = j.value("type", "");
                                 std::string d = j.value("device", "");
-                                if (t == "SimDevice" && d.find("TalonFX[") != std::string::npos)
+                                if (t == "SimDevice" && d.find("TalonFX") != std::string::npos)
                                 {
-                                    gotLegacySpam = true;
+                                    gotNonPhoenixCtreSpam = true;
                                 }
                                 if (t == "CANEncoder" && j.contains("data") && j["data"].contains(">rawPositionInput"))
                                 {
@@ -399,9 +422,9 @@ namespace FRCBananaSim::Tests
                                 {
                                     gotRawYawInput = true;
                                 }
-                                if (t == "CANMotor" && j.contains("data") && j["data"].contains(">busVoltage"))
+                                if (t == "CANMotor" && j.contains("data") && j["data"].contains(">supplyVoltage"))
                                 {
-                                    gotBusVoltage = true;
+                                    gotSupplyVoltage = true;
                                 }
                             }
                         }
@@ -415,20 +438,18 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, gotPong);
             TEST_EXPECT_TRUE(ctx, gotRawPositionInput);
             TEST_EXPECT_TRUE(ctx, gotRawYawInput);
-            TEST_EXPECT_TRUE(ctx, gotBusVoltage);
-            TEST_EXPECT_FALSE(ctx, gotLegacySpam);
+            TEST_EXPECT_TRUE(ctx, gotSupplyVoltage);
+            TEST_EXPECT_FALSE(ctx, gotNonPhoenixCtreSpam);
 
             Control::SimInputs liveInputs;
             TEST_EXPECT_TRUE(ctx, server.UpdateInputs(liveInputs));
             TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[4].demand, 9.0, 1e-3);  // Fragmented CAN 1 -> slot 4
             TEST_EXPECT_EQ(ctx, static_cast<int>(liveInputs.motorCommands[2].mode),
-                static_cast<int>(Control::MotorControlMode::TorqueCurrent));
-            TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[2].demand, -40.2, 1e-3); // CAN 4 -> slot 2
+                static_cast<int>(Control::MotorControlMode::Voltage));
+            TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[2].demand, 0.0, 1e-3); // CAN 4 -> slot 2
             TEST_EXPECT_NEAR(ctx, liveInputs.motorCommands[7].demand, 5.5, 1e-3);   // CAN 7 -> slot 7
 
             auto diag = server.GetDiagnosticsSnapshot();
-            TEST_EXPECT_TRUE(ctx, diag.phoenix6Detected);
-            TEST_EXPECT_FALSE(ctx, diag.legacySimDeviceDetected);
             TEST_EXPECT_TRUE(ctx, diag.motorDevices.size() >= 3);
 
             // Send WebSocket Close (0x88) and verify server cleanly disconnects & resets state
@@ -447,7 +468,13 @@ namespace FRCBananaSim::Tests
 
             // Verify clean reconnect works after previous disconnect
             SOCKET clientSock2 = INVALID_SOCKET;
-            TEST_EXPECT_TRUE(ctx, connectClient(clientSock2, coalesced));
+            const bool reconnected = connectClient(clientSock2, coalesced);
+            TEST_EXPECT_TRUE(ctx, reconnected);
+            if (!reconnected || clientSock2 == INVALID_SOCKET)
+            {
+                server.Stop();
+                return;
+            }
             auto reconnectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while ((!server.IsClientConnected() || !server.IsDriverStationEnabled()) &&
                    std::chrono::steady_clock::now() < reconnectDeadline)
@@ -459,7 +486,7 @@ namespace FRCBananaSim::Tests
 
             closesocket(clientSock2);
             server.Stop();
-        }
+        }();
 
         std::cout << "[DONE] HALSimBridgeTest\n";
     }

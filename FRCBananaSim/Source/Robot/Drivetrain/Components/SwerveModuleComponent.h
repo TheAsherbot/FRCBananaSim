@@ -8,6 +8,7 @@
 #include "Actuation/DCMotorModel.h"
 #include "Core/ECS/Core/Entity.h"
 #include "Core/Units/Units.h"
+#include <cstdint>
 #include <glm/vec2.hpp>
 
 namespace FRCBananaSim::Robot::Drivetrain::Components
@@ -27,21 +28,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Components
         Core::ECS::Core::Entity steerEntity = Core::ECS::Core::invalidEntity;      ///< Steer housing visual child entity.
         Core::ECS::Core::Entity wheelEntity = Core::ECS::Core::invalidEntity;      ///< Wheel cylinder visual child entity.
 
-        // Deprecated joint entity handles (empty in single-body model)
-        Core::ECS::Core::Entity steerJointEntity = Core::ECS::Core::invalidEntity;
-        Core::ECS::Core::Entity driveJointEntity = Core::ECS::Core::invalidEntity;
-
         // Electromechanical Motor Models
-        Actuation::DCMotorModel steerMotor = Actuation::DCMotorModel::KrakenX44(26.0909, 0.92);
-        Actuation::DCMotorModel driveMotor = Actuation::DCMotorModel::KrakenX60(5.27, 0.96);
+        Actuation::DCMotorModel steerMotor;
+        Actuation::DCMotorModel driveMotor;
 
         // Physical Parameters
-        double wheelRadius = 0.0508_m; ///< Standard 2-inch radius (4-inch wheel).
+        double wheelRadius = 0.0_m;
 
         // Hardware IDs for CTRE Phoenix 6 / WPILib Bridge
-        uint32_t steerCANId = 1;
-        uint32_t driveCANId = 2;
-        uint32_t canCoderId = 1;
+        uint32_t steerCANId = 0;
+        uint32_t driveCANId = 0;
+        uint32_t canCoderId = 0;
 
         // Runtime Feedback Telemetry
         double currentSteerAngle = 0.0_rad;         ///< Azimuth angle in radians (unwrapped continuous).

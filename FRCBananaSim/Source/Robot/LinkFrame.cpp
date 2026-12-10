@@ -30,7 +30,26 @@ namespace FRCBananaSim::Robot
         }
 
         auto* rb = scene.GetComponent<RigidBodyComponent>(linkEntity);
-        auto* col = scene.GetComponent<ColliderComponent>(linkEntity);
+        auto* wt = scene.GetComponent<WorldTransformComponent>(linkEntity);
+        auto* tc = scene.GetComponent<TransformComponent>(linkEntity);
+
+        // Kinematic links (mechanisms) are placed by forward kinematics from
+        // ODE mechanism state; the ECS transform is the truth and the Jolt
+        // body is only a collider pushed to it. Dynamic bodies (chassis
+        // handoff, game pieces) still read back from Jolt.
+        const bool ecsIsTruth = !rb || rb->motionType == BodyMotionType::Kinematic ||
+            rb->motionType == BodyMotionType::Static;
+        if (ecsIsTruth && (wt || tc))
+        {
+            result.position = wt ? wt->worldPosition : tc->position;
+            result.rotation = wt ? wt->worldRotation : tc->rotation;
+            if (rb)
+            {
+                result.linearVelocity = rb->linearVelocity;
+                result.angularVelocity = rb->angularVelocity;
+            }
+            return result;
+        }
 
         if (rb && !rb->bodyID.IsInvalid() && joltContext && joltContext->IsInitialized())
         {
@@ -50,23 +69,9 @@ namespace FRCBananaSim::Robot
                 result.linearVelocity = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
                 result.angularVelocity = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
 
-                // For legacy single primitive bodies without custom CoM, Jolt body was centered on collider.
-                // Invert collider local offset and rotation to recover the CAD link frame origin.
-                if (col && !col->IsCompound() && !rb->hasCustomCenterOfMass)
-                {
-                    result.rotation = glm::normalize(result.rotation * glm::inverse(col->localRotation));
-                    glm::vec3 worldOffset = result.rotation * col->localOffset;
-                    result.position -= worldOffset;
-                    result.linearVelocity -= glm::cross(result.angularVelocity, worldOffset);
-                }
-
                 return result;
             }
         }
-
-        // Fallback to ECS transform components
-        auto* wt = scene.GetComponent<WorldTransformComponent>(linkEntity);
-        auto* tc = scene.GetComponent<TransformComponent>(linkEntity);
 
         if (wt)
         {
@@ -121,7 +126,8 @@ namespace FRCBananaSim::Robot
         }
 
         auto* rb = scene.GetComponent<RigidBodyComponent>(linkEntity);
-        if (rb && !rb->bodyID.IsInvalid() && joltContext && joltContext->IsInitialized())
+        if (rb && rb->motionType == BodyMotionType::Dynamic &&
+            !rb->bodyID.IsInvalid() && joltContext && joltContext->IsInitialized())
         {
             const JPH::BodyInterface& bi = joltContext->GetBodyInterface();
             if (bi.IsAdded(rb->bodyID))
@@ -151,14 +157,8 @@ namespace FRCBananaSim::Robot
             return;
         }
 
-        auto* rb = scene.GetComponent<RigidBodyComponent>(linkEntity);
-        auto* col = scene.GetComponent<ColliderComponent>(linkEntity);
-
-        if (col && !col->IsCompound() && (!rb || !rb->hasCustomCenterOfMass))
-        {
-            outBodyPos += linkWorldRot * col->localOffset;
-            outBodyRot = glm::normalize(linkWorldRot * col->localRotation);
-        }
+        // Bodies are always compound-wrapped with origin at the link frame.
+        (void)scene;
     }
 
     glm::vec3 LinkFrame::ToBodyLinearVelocity(
@@ -172,17 +172,8 @@ namespace FRCBananaSim::Robot
             return linkLinVel;
         }
 
-        auto* rb = scene.GetComponent<RigidBodyComponent>(linkEntity);
-        auto* col = scene.GetComponent<ColliderComponent>(linkEntity);
-
-        if (col && !col->IsCompound() && (!rb || !rb->hasCustomCenterOfMass))
-        {
-            auto* tc = scene.GetComponent<TransformComponent>(linkEntity);
-            glm::quat rot = tc ? tc->rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-            glm::vec3 worldOffset = rot * col->localOffset;
-            return linkLinVel + glm::cross(linkAngVel, worldOffset);
-        }
-
+        (void)scene;
+        (void)linkAngVel;
         return linkLinVel;
     }
 }

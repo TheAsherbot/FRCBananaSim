@@ -40,7 +40,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double muVelocity = params.muKinetic + (params.muStatic - params.muKinetic) * decay;
 
         // 2. Normal load sensitivity: mu(N) = mu0 * (N / N_ref)^(-beta)
-        constexpr double referenceLoad = 125.0; // Nominal ~1/4 robot weight (~12.5 kg * 9.81 m/s^2)
+        const double referenceLoad = std::max(1.0, params.referenceNormalLoad);
         double normalizedLoad = std::max(1.0, normalForce) / referenceLoad;
         double loadFactor = std::pow(normalizedLoad, -params.loadSensitivityBeta);
 
@@ -62,7 +62,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double kBristle = (mu * normalForce) / std::max(1e-5, params.preSlideDisplacement);
 
         // Critical damping for bristle: c = 2 * zeta * sqrt(k * m_eff)
-        constexpr double effectiveQuarterMass = 12.5; // kg
+        const double effectiveQuarterMass = std::max(0.5, params.effectiveQuarterMass);
         constexpr double bristleZeta = 0.707;
         double cBristle = 2.0 * bristleZeta * std::sqrt(kBristle * effectiveQuarterMass);
         double kEff = (kBristle * deltaTime) + cBristle;
@@ -80,9 +80,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         result.stiffnessX = kEff * ((wheelAxleInertia / deltaTime) + driveElectricalDamping) / lambda;
         result.interceptForce.x = (kEff * r * a) - (kBristle * bristleDeflection.x);
 
-        // Lateral (Y): Ky = kEff * lateralFrictionRatio
-        result.stiffnessY = kEff * params.lateralFrictionRatio;
-        result.interceptForce.y = -kBristle * bristleDeflection.y;
+        // Lateral (Y): match UpdateFrictionAndState's kBristleY = lateralFrictionRatio * kBristle
+        // and cBristleY = sqrt(lateralFrictionRatio) * cBristle.
+        const double latRatio = std::max(1e-3, params.lateralFrictionRatio);
+        const double kBristleY = kBristle * latRatio;
+        const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
+        result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
+        result.interceptForce.y = -kBristleY * bristleDeflection.y;
 
         return result;
     }
@@ -100,7 +104,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double mu = CalculateEffectiveFrictionCoefficient(0.0, normalForce);
         double kBristle = (mu * normalForce) / std::max(1e-5, params.preSlideDisplacement);
 
-        constexpr double effectiveQuarterMass = 12.5; // kg
+        const double effectiveQuarterMass = std::max(0.5, params.effectiveQuarterMass);
         constexpr double bristleZeta = 0.707;
         double cBristle = 2.0 * bristleZeta * std::sqrt(kBristle * effectiveQuarterMass);
         double kEff = (kBristle * deltaTime) + cBristle;
@@ -108,8 +112,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         result.stiffnessX = kEff;
         result.interceptForce.x = -kBristle * bristleDeflection.x;
 
-        result.stiffnessY = kEff * params.lateralFrictionRatio;
-        result.interceptForce.y = -kBristle * bristleDeflection.y;
+        const double latRatio = std::max(1e-3, params.lateralFrictionRatio);
+        const double kBristleY = kBristle * latRatio;
+        const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
+        result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
+        result.interceptForce.y = -kBristleY * bristleDeflection.y;
 
         return result;
     }
@@ -137,7 +144,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double kBristleX = (muX * normalForce) / std::max(1e-5, params.preSlideDisplacement);
         double kBristleY = (muY * normalForce) / std::max(1e-5, params.preSlideDisplacement);
 
-        constexpr double effectiveQuarterMass = 12.5;
+        const double effectiveQuarterMass = std::max(0.5, params.effectiveQuarterMass);
         constexpr double bristleZeta = 0.707;
         double cBristleX = 2.0 * bristleZeta * std::sqrt(kBristleX * effectiveQuarterMass);
         double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
@@ -167,9 +174,14 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             finalForce.x /= saturationNorm;
             finalForce.y /= saturationNorm;
 
-            // Invert spring-damper to project consistent bristle deflection state
-            inOutState.bristleDeflection.x = -(finalForce.x + (cBristleX * slipVelocity.x)) / kBristleX;
-            inOutState.bristleDeflection.y = -(finalForce.y + (cBristleY * slipVelocity.y)) / kBristleY;
+            // Radial return applies to the elastic bristle state only.
+            // The damper term is instantaneous, not stored state: inverting
+            // it into deflection makes |z| grow with slip velocity, and the
+            // implicit wheel update then feeds k*z back as unbounded torque
+            // (wheel-speed explosion under sustained wheelspin). Projecting
+            // z = -F/k keeps |z| within the pre-slide displacement ellipse.
+            inOutState.bristleDeflection.x = -finalForce.x / kBristleX;
+            inOutState.bristleDeflection.y = -finalForce.y / kBristleY;
         }
         else
         {
@@ -184,5 +196,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     const TireParams& TireContactModel::GetParams() const
     {
         return params;
+    }
+
+    void TireContactModel::SetMassReference(double referenceNormalLoadN, double effectiveQuarterMassKg)
+    {
+        params.referenceNormalLoad = std::max(1.0, referenceNormalLoadN);
+        params.effectiveQuarterMass = std::max(0.5, effectiveQuarterMassKg);
     }
 }

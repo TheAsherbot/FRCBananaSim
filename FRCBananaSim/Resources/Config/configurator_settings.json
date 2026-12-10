@@ -1,16 +1,21 @@
 {
   "bottomHeight": 60.0,
-  "cameraDistance": 2.200000047683716,
-  "cameraPitch": -29.99998664855957,
+  "calibrationRecentFolders": [
+    "../../FRCBananaSim/Resources/Robots/Robot Comp 2",
+    "",
+    ""
+  ],
+  "cameraDistance": 1.3999998569488525,
+  "cameraPitch": -20.000001907348633,
   "cameraTarget": [
     0.0,
     0.25,
     0.0
   ],
-  "cameraYaw": 240.39999389648438,
+  "cameraYaw": 254.39996337890625,
   "fovDegrees": 45.0,
-  "hierarchyWidth": 392.0,
-  "inspectorWidth": 518.0,
+  "hierarchyWidth": 180.0,
+  "inspectorWidth": 558.0,
   "invertOrbitX": false,
   "invertOrbitY": true,
   "invertScrollZoom": true,

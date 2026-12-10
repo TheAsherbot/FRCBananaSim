@@ -15,7 +15,7 @@
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Control/SimControlBoundary.h"
 
 #include <Jolt/Jolt.h>
@@ -259,12 +259,12 @@ namespace FRCBananaSim::Tests
         TEST_EXPECT_TRUE(ctx, robot.isSuccess);
         TEST_EXPECT_TRUE(ctx, robot.chassisEntity != invalidEntity);
 
-        Physics::Systems::JointSystem jointSystem(scene, jolt);
+        Physics::Systems::JointKinematicsSystem jointSystem(scene);
 
         // Prime the simulation
         if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.0);
+        jointSystem.RegisterOwnedEntities(scene.GetEntities());
         jointSystem.FixedUpdate(0.0);
-        jointSystem.ReadbackTelemetry();
 
         SimInputs robotInputs;
         robotInputs.robotEnabled = true;
@@ -291,8 +291,8 @@ namespace FRCBananaSim::Tests
             if (robot.mechanismSystem) robot.mechanismSystem->FixedUpdate(dt);
             if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(dt);
             jolt.Step(static_cast<float>(dt));
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(dt);
-            jointSystem.ReadbackTelemetry();
             if (robot.sensorSystem) robot.sensorSystem->FixedUpdate(dt);
 
             // Periodic stability checkpoints every 1,000 steps (10 simulated seconds)

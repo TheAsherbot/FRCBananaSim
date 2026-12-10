@@ -6,6 +6,7 @@
 #include "Robot/Schema/RobotSidecarSerializer.h"
 #include <fstream>
 #include <cmath>
+#include <filesystem>
 
 namespace FRCBananaSim::Robot::Schema
 {
@@ -21,29 +22,7 @@ namespace FRCBananaSim::Robot::Schema
         cj["rotation_quat"] = { col.rotationQuat.w, col.rotationQuat.x, col.rotationQuat.y, col.rotationQuat.z };
         cj["dimensions_m"] = { col.dimensionsM.x, col.dimensionsM.y, col.dimensionsM.z };
         cj["material"] = col.material;
-        const auto flags = col.GetNormalizedFlags();
-        std::string primaryRole = col.role.empty() ? "structure" : col.role;
-        for (const auto& f : flags)
-        {
-            if (f != "ignore_ground" && f != "ignore_field")
-            {
-                primaryRole = f;
-                break;
-            }
-        }
-        cj["role"] = primaryRole;
-        if (!flags.empty())
-        {
-            cj["roles"] = flags;
-        }
-        if (col.HasRoleFlag("ignore_ground"))
-        {
-            cj["ignoreGround"] = true;
-        }
-        if (col.HasRoleFlag("ignore_field"))
-        {
-            cj["ignoreField"] = true;
-        }
+        cj["roles"] = col.GetNormalizedFlags();
         cj["source"] = col.source;
         if (col.type == "arc_ramp" || col.type == "cylinder" || col.type == "capsule")
         {
@@ -185,6 +164,10 @@ namespace FRCBananaSim::Robot::Schema
                 m["steerCanId"] = mod.steerCanId;
                 m["cancoderId"] = mod.cancoderId;
                 m["canBus"] = mod.canBus.empty() ? "rio" : mod.canBus;
+                m["driveMotorInverted"] = mod.driveMotorInverted;
+                m["steerMotorInverted"] = mod.steerMotorInverted;
+                m["cancoderInverted"] = mod.cancoderInverted;
+                m["cancoderOffsetRot"] = mod.cancoderOffsetRot;
 
                 if (sidecar.swerve.driveActuatorType == "servo" || mod.drivePwmChannel > 0)
                 {
@@ -393,7 +376,6 @@ namespace FRCBananaSim::Robot::Schema
                 nlohmann::json c;
                 c["name"] = coup.name;
                 c["type"] = coup.type;
-                c["solverMode"] = coup.solverMode.empty() ? "analytic_coupled" : coup.solverMode;
 
                 if (coup.type == "power_coupling")
                 {
@@ -451,8 +433,13 @@ namespace FRCBananaSim::Robot::Schema
         // 5. Sensors
         {
             nlohmann::json sensorArray = nlohmann::json::array();
-            for (const auto& sensor : sidecar.sensors)
+            for (const auto& sensorIn : sidecar.sensors)
             {
+                // Serialize a normalized copy: stale fields from a previous
+                // REV Through Bore route/mode must not be emitted, while
+                // loader/DeviceSlotMap validation of files stays strict.
+                SensorConfig sensor = sensorIn;
+                sensor.NormalizeRevThroughBoreFields();
                 nlohmann::json s;
                 s["name"] = sensor.name;
                 s["type"] = sensor.type;
@@ -473,7 +460,9 @@ namespace FRCBananaSim::Robot::Schema
                 }
 
                 if (sensor.secondaryDioChannel > 0 ||
-                    (sensor.type == "rev_through_bore" && !isRevI2C && sensor.attachToControllerCanId == 0))
+                    (sensor.type == "rev_through_bore" && !isRevI2C && sensor.attachToControllerCanId == 0 &&
+                     sensor.customStringParams.count("encoderMode") &&
+                     sensor.customStringParams.at("encoderMode") == "quadrature"))
                 {
                     s["secondaryDioChannel"] = sensor.secondaryDioChannel;
                 }
@@ -643,8 +632,6 @@ namespace FRCBananaSim::Robot::Schema
                     item["lower"] = ov.lower;
                     item["upper"] = ov.upper;
                     item["unit"] = ov.unit;
-                    item["springFrequency_Hz"] = ov.springFrequencyHz;
-                    item["springDampingRatio"] = ov.springDampingRatio;
                 }
                 if (!ov.parentLink.empty())
                 {
@@ -821,13 +808,40 @@ namespace FRCBananaSim::Robot::Schema
 
     bool RobotSidecarSerializer::SerializeToFile(const RobotSidecar& sidecar, const std::string& filepath, int indent)
     {
-        std::ofstream outFile(filepath);
-        if (!outFile.is_open())
+        // Atomic write: serialize to a temp file in the same directory,
+        // then rename over the target so a crash cannot truncate it.
+        const std::string tempPath = filepath + ".tmp";
         {
+            std::ofstream outFile(tempPath, std::ios::trunc);
+            if (!outFile.is_open())
+            {
+                return false;
+            }
+            outFile << SerializeToString(sidecar, indent) << "\n";
+            outFile.flush();
+            if (!outFile.good())
+            {
+                outFile.close();
+                std::error_code ec;
+                std::filesystem::remove(tempPath, ec);
+                return false;
+            }
+        }
+        std::error_code ec;
+        std::filesystem::rename(tempPath, filepath, ec);
+        if (ec)
+        {
+            // Windows rename cannot replace an existing file.
+            std::filesystem::remove(filepath, ec);
+            ec.clear();
+            std::filesystem::rename(tempPath, filepath, ec);
+        }
+        if (ec)
+        {
+            std::error_code cleanupEc;
+            std::filesystem::remove(tempPath, cleanupEc);
             return false;
         }
-
-        outFile << SerializeToString(sidecar, indent) << "\n";
-        return outFile.good();
+        return true;
     }
 }

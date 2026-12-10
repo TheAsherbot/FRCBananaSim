@@ -14,3 +14,12 @@ imgui.ini
 *.log
 build_test/
 imgui.ini
+# Generated diagnostic log/dump artifacts (never source)
+banana_sim_log.csv
+**/sim_device_dump.json
+**/drivetrain_telemetry.csv
+
+# Oversized (>100 MB) Debug static libs for ntcore
+External/ntcore/bin/Debug/
+**/sidecar.json.bak*
+**/sidecar.json.tmp

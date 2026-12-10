@@ -6,6 +6,9 @@
 #include "Robot/Schema/RobotSidecar.h"
 #include "Robot/Schema/RobotManifest.h"
 
+#include <glm/geometric.hpp>
+#include <unordered_set>
+
 namespace FRCBananaSim::Robot::Schema
 {
     const MechanismConfig* RobotSidecar::FindMechanism(const std::string& mechanismName) const
@@ -104,8 +107,6 @@ namespace FRCBananaSim::Robot::Schema
             eff.lower = j->limits.lower;
             eff.upper = j->limits.upper;
             eff.unit = j->limits.unit;
-            eff.springFrequencyHz = (j->limits.springFrequencyHz > 0.0) ? j->limits.springFrequencyHz : 40.0;
-            eff.springDampingRatio = (j->limits.springDampingRatio > 0.0) ? j->limits.springDampingRatio : 1.0;
         }
         else
         {
@@ -123,8 +124,6 @@ namespace FRCBananaSim::Robot::Schema
                 eff.lower = ov.lower;
                 eff.upper = ov.upper;
                 eff.unit = ov.unit;
-                eff.springFrequencyHz = ov.springFrequencyHz;
-                eff.springDampingRatio = ov.springDampingRatio;
             }
             if (!ov.parentLink.empty())
             {
@@ -351,5 +350,89 @@ namespace FRCBananaSim::Robot::Schema
         const auto* lo = FindLinkOverride(linkName);
         if (!lo) return false;
         return !lo->removedColliders.empty() || !lo->modifiedColliders.empty();
+    }
+
+    DeclaredRollerResolution ResolveDeclaredRollers(const RobotSidecar& sidecar)
+    {
+        // Same threshold assembler validation applies to explicit rollers.
+        constexpr double kMinDeclaredM = 0.001;
+
+        DeclaredRollerResolution result;
+        result.rollers = sidecar.rollers;
+
+        std::unordered_set<std::string> rollerNames;
+        std::unordered_set<std::string> mechsWithRollers;
+        for (const auto& r : sidecar.rollers)
+        {
+            rollerNames.insert(r.name);
+            mechsWithRollers.insert(r.mechanism);
+        }
+
+        for (const auto& mech : sidecar.mechanisms)
+        {
+            const bool hasRadius = mech.rollerRadiusM > kMinDeclaredM;
+            const bool hasLength = mech.rollerLengthM > kMinDeclaredM;
+            if (!hasRadius && !hasLength)
+                continue; // no roller geometry declared on this mechanism
+
+            if (mech.role != "flywheel" && mech.role != "intake")
+            {
+                result.warnings.push_back("Mechanism '" + mech.name + "' (" + mech.role +
+                    ") declares rollerRadius_m/rollerLength_m but only flywheel/intake "
+                    "mechanisms drive rollers; declared roller geometry ignored.");
+                continue;
+            }
+            // Detailed top-level rollers are canonical for this mechanism;
+            // the shorthand fields generate nothing alongside them.
+            if (mechsWithRollers.find(mech.name) != mechsWithRollers.end())
+                continue;
+            if (mech.name.empty() || !hasRadius || !hasLength)
+            {
+                result.warnings.push_back("Mechanism '" + mech.name + "' (" + mech.role +
+                    ") declares partial roller geometry (rollerRadius_m and "
+                    "rollerLength_m must both be > 0); no roller generated. "
+                    "Declare both, or add an explicit sidecar.rollers entry.");
+                continue;
+            }
+            if (glm::length(mech.spinAxis) < 1e-6)
+            {
+                result.warnings.push_back("Mechanism '" + mech.name + "' (" + mech.role +
+                    ") declares roller geometry with a zero spinAxis; no roller generated.");
+                continue;
+            }
+
+            RollerConfig generated;
+            generated.name = mech.name + "_DeclaredRoller";
+            if (rollerNames.find(generated.name) != rollerNames.end())
+            {
+                result.warnings.push_back("Declared roller name '" + generated.name +
+                    "' collides with an existing sidecar.rollers entry; no roller "
+                    "generated for mechanism '" + mech.name + "'.");
+                continue;
+            }
+            generated.mechanism = mech.name;
+            generated.link = mech.parentLink;
+            generated.targetJoint = mech.targetJoint;
+            generated.axisLocal = mech.spinAxis;
+            generated.mountOffsetM = mech.mountOffsetM;
+            // Without a targetJoint the assembler places a roller at
+            // centerLocalM in its link frame; the declared mountOffset_m
+            // is that center (same convention as the flywheel visual).
+            generated.centerLocalM = mech.mountOffsetM;
+            generated.radiusM = mech.rollerRadiusM;
+            generated.lengthM = mech.rollerLengthM;
+            // Not mechanism fields: configurator creation policy (see header).
+            generated.surface = (mech.role == "flywheel") ? "neoprene_black" : "silicone_green";
+            generated.rigid = (mech.role == "flywheel");
+            generated.complianceK = generated.rigid ? 0.0 : 25000.0;
+            generated.speedRatio = 1.0;
+            generated.inverted = false;
+
+            rollerNames.insert(generated.name);
+            mechsWithRollers.insert(mech.name);
+            result.generatedNames.push_back(generated.name);
+            result.rollers.push_back(generated);
+        }
+        return result;
     }
 }

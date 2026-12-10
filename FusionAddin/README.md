@@ -1,5 +1,7 @@
 # FRCBananaExporter: Autodesk Fusion 360 Robot Exporter Add-In
 
+> **Other copy:** [Docs/FusionAddinGuide.md](../Docs/FusionAddinGuide.md) (keep both copies in sync).
+
 `FRCBananaExporter` is an Autodesk Fusion 360 Python add-in that exports jointed FRC/FTC robot CAD assemblies directly into **FRCBananaSim Robot Data Schema v1.0.0** (`manifest.json`, binary `.glb` visual meshes, and diagnostic report).
 
 ---

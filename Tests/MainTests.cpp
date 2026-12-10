@@ -9,7 +9,6 @@
 #include "Physics/PhysicsDeterminismTest.h"
 #include "Actuation/MotorBatteryTest.h"
 #include "Physics/JointStabilityTest.h"
-#include "Robot/RobotSpawnerTest.h"
 #include "Robot/SwerveModelTest.h"
 #include "Robot/SwerveAdapterTest.h"
 #include "Bridge/HALSimBridgeTest.h"
@@ -18,7 +17,9 @@
 #include "Robot/ElevatorMechanismTest.h"
 #include "Robot/ArmFourBarFlywheelTest.h"
 #include "Robot/SensorSuiteTest.h"
+#include "Robot/DeviceSlotMapTest.h"
 #include "Bridge/SimDeviceLockstepTest.h"
+#include "Bridge/SharedMemoryBridgeTest.h"
 #include "Robot/RobotAssemblerTest.h"
 #include "Integration/FullRobotEnduranceTest.h"
 #include "Robot/DifferentialMechanismTest.h"
@@ -39,6 +40,11 @@
 #include "Robot/EngineCollisionTest.h"
 #include "Interaction/RollerContactSpikeTest.h"
 #include "Robot/ArcRampTest.h"
+#include "Robot/CalibrationOverlayTest.h"
+#include "Robot/CalibrationSwerveTest.h"
+#include "Robot/CalibrationMechanismTest.h"
+#include "Robot/CalibrationSupervisorTest.h"
+#include "Robot/CalibrationSplitViewTest.h"
 
 #include <iostream>
 #include <string>
@@ -49,7 +55,6 @@ using FRCBananaSim::Tests::RunParameterStoreTest;
 using FRCBananaSim::Tests::RunPhysicsDeterminismTest;
 using FRCBananaSim::Tests::RunMotorBatteryTest;
 using FRCBananaSim::Tests::RunJointStabilityTest;
-using FRCBananaSim::Tests::RunRobotSpawnerTest;
 using FRCBananaSim::Tests::RunSwerveModelTest;
 using FRCBananaSim::Tests::RunSwerveAdapterTest;
 using FRCBananaSim::Tests::RunHALSimBridgeTest;
@@ -58,7 +63,9 @@ using FRCBananaSim::Tests::RunRobotSchemaTest;
 using FRCBananaSim::Tests::RunElevatorMechanismTest;
 using FRCBananaSim::Tests::RunArmFourBarFlywheelTest;
 using FRCBananaSim::Tests::RunSensorSuiteTest;
+using FRCBananaSim::Tests::RunDeviceSlotMapTest;
 using FRCBananaSim::Tests::RunSimDeviceLockstepTest;
+using FRCBananaSim::Tests::RunSharedMemoryBridgeTest;
 using FRCBananaSim::Tests::RunRobotAssemblerTest;
 using FRCBananaSim::Tests::RunFullRobotEnduranceTest;
 using FRCBananaSim::Tests::RunDifferentialMechanismTest;
@@ -78,6 +85,11 @@ using FRCBananaSim::Tests::RunRobotAcceptanceTest;
 using FRCBananaSim::Tests::RunLinkFrameParityTest;
 using FRCBananaSim::Tests::RunEngineCollisionTest;
 using FRCBananaSim::Tests::RunRollerContactSpikeTest;
+using FRCBananaSim::Tests::RunCalibrationOverlayTest;
+using FRCBananaSim::Tests::RunCalibrationSwerveTest;
+using FRCBananaSim::Tests::RunCalibrationMechanismTest;
+using FRCBananaSim::Tests::RunCalibrationSupervisorTest;
+using FRCBananaSim::Tests::RunCalibrationSplitViewTest;
 
 int main(int argc, char* argv[])
 {
@@ -115,11 +127,6 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunJointStabilityTest(ctx);
-        }
-        else if (arg == "--robot-spawner")
-        {
-            runAll = false;
-            RunRobotSpawnerTest(ctx);
         }
         else if (arg == "--swerve-model")
         {
@@ -160,6 +167,16 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunSensorSuiteTest(ctx);
+        }
+        else if (arg == "--device-slot-map")
+        {
+            runAll = false;
+            RunDeviceSlotMapTest(ctx);
+        }
+        else if (arg == "--shared-memory")
+        {
+            runAll = false;
+            RunSharedMemoryBridgeTest(ctx);
         }
         else if (arg == "--simdevice-lockstep")
         {
@@ -266,7 +283,41 @@ int main(int argc, char* argv[])
             runAll = false;
             RunArcRampTest(ctx);
         }
-
+        else if (arg == "--calibration-overlay")
+        {
+            runAll = false;
+            RunCalibrationOverlayTest(ctx);
+        }
+        else if (arg == "--calibration-swerve")
+        {
+            runAll = false;
+            RunCalibrationSwerveTest(ctx);
+        }
+        else if (arg == "--real-swerve-bench")
+        {
+            runAll = false;
+            FRCBananaSim::Tests::RunRealSwerveBench(ctx);
+        }
+        else if (arg == "--calibration-mechanism")
+        {
+            runAll = false;
+            RunCalibrationMechanismTest(ctx);
+        }
+        else if (arg == "--calibration-supervisor")
+        {
+            runAll = false;
+            RunCalibrationSupervisorTest(ctx);
+        }
+        else if (arg == "--calibration-split-view")
+        {
+            runAll = false;
+            RunCalibrationSplitViewTest(ctx);
+        }
+        else
+        {
+            std::cerr << "Unknown test flag: " << arg << "\n";
+            return 2;
+        }
     }
 
     if (runAll)
@@ -276,7 +327,6 @@ int main(int argc, char* argv[])
         RunPhysicsDeterminismTest(ctx);
         RunMotorBatteryTest(ctx);
         RunJointStabilityTest(ctx);
-        RunRobotSpawnerTest(ctx);
         RunSwerveModelTest(ctx);
         RunSwerveAdapterTest(ctx);
         RunHALSimBridgeTest(ctx);
@@ -285,7 +335,9 @@ int main(int argc, char* argv[])
         RunElevatorMechanismTest(ctx);
         RunArmFourBarFlywheelTest(ctx);
         RunSensorSuiteTest(ctx);
+        RunDeviceSlotMapTest(ctx);
         RunSimDeviceLockstepTest(ctx);
+        RunSharedMemoryBridgeTest(ctx);
         RunRobotAssemblerTest(ctx);
         RunFullRobotEnduranceTest(ctx);
         RunDifferentialMechanismTest(ctx);
@@ -303,6 +355,14 @@ int main(int argc, char* argv[])
         RunEngineCollisionTest(ctx);
         RunRollerContactSpikeTest(ctx);
         RunArcRampTest(ctx);
+        RunPassageClearanceTest(ctx);
+        RunRobotAcceptanceTest(ctx);
+        RunLinkFrameParityTest(ctx);
+        RunCalibrationOverlayTest(ctx);
+        RunCalibrationSwerveTest(ctx);
+        RunCalibrationMechanismTest(ctx);
+        RunCalibrationSupervisorTest(ctx);
+        RunCalibrationSplitViewTest(ctx);
     }
 
     std::cout << "======================================\n";

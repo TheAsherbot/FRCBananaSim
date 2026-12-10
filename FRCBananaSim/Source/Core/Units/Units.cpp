@@ -42,7 +42,17 @@ namespace FRCBananaSim::Core::Units
             Torque,
             Force,
             ElectricalVoltage,
-            ElectricalCurrent
+            ElectricalCurrent,
+            ElectricalResistance,
+            ElectricalPower,
+            RotationalInertia,
+            RotationalDamping,
+            LinearDamping,
+            RotationalStiffness,
+            LinearStiffness,
+            LinearAcceleration,
+            AngularAcceleration,
+            Density
         };
 
         const char* DimensionToString(Dimension d)
@@ -60,6 +70,16 @@ namespace FRCBananaSim::Core::Units
             case Dimension::Force: return "Force";
             case Dimension::ElectricalVoltage: return "Voltage";
             case Dimension::ElectricalCurrent: return "Current";
+            case Dimension::ElectricalResistance: return "Resistance";
+            case Dimension::ElectricalPower: return "Power";
+            case Dimension::RotationalInertia: return "Rotational Inertia";
+            case Dimension::RotationalDamping: return "Rotational Damping";
+            case Dimension::LinearDamping: return "Linear Damping";
+            case Dimension::RotationalStiffness: return "Rotational Stiffness";
+            case Dimension::LinearStiffness: return "Linear Stiffness";
+            case Dimension::LinearAcceleration: return "Linear Acceleration";
+            case Dimension::AngularAcceleration: return "Angular Acceleration";
+            case Dimension::Density: return "Density";
             }
             return "Unknown";
         }
@@ -170,9 +190,65 @@ namespace FRCBananaSim::Core::Units
             if (u == "ma" || u == "milliamp" || u == "milliamps" || u == "milliampere")
             { outDim = Dimension::ElectricalCurrent; outFactorToSI = 0.001; return true; }
             if (u == "ohm" || u == "ohms")
-            { outDim = Dimension::Dimensionless; outFactorToSI = 1.0; return true; }
+            { outDim = Dimension::ElectricalResistance; outFactorToSI = 1.0; return true; }
+            if (u == "mohm" || u == "mohms" || u == "milliohm" || u == "milliohms")
+            { outDim = Dimension::ElectricalResistance; outFactorToSI = 0.001; return true; }
             if (u == "w" || u == "watt" || u == "watts")
-            { outDim = Dimension::Dimensionless; outFactorToSI = 1.0; return true; }
+            { outDim = Dimension::ElectricalPower; outFactorToSI = 1.0; return true; }
+
+            // Rotational Inertia (SI: kg*m^2)
+            if (u == "kg*m^2" || u == "kg*m2" || u == "kgm2" || u == "kg-m^2" || u == "kg_m2")
+            { outDim = Dimension::RotationalInertia; outFactorToSI = 1.0; return true; }
+            if (u == "g*cm^2" || u == "g*cm2" || u == "gcm2")
+            { outDim = Dimension::RotationalInertia; outFactorToSI = 1e-7; return true; }
+            if (u == "lb*in^2" || u == "lb*in2" || u == "lbin2")
+            { outDim = Dimension::RotationalInertia; outFactorToSI = 0.45359237 * 0.0254 * 0.0254; return true; }
+            if (u == "lb*ft^2" || u == "lb*ft2" || u == "lbft2")
+            { outDim = Dimension::RotationalInertia; outFactorToSI = 0.45359237 * 0.3048 * 0.3048; return true; }
+
+            // Rotational Damping (SI: N*m*s/rad)
+            if (u == "n*m*s/rad" || u == "n*m/(rad/s)" || u == "nms/rad" || u == "nm*s/rad")
+            { outDim = Dimension::RotationalDamping; outFactorToSI = 1.0; return true; }
+            if (u == "n*m*s/deg" || u == "n*m/(deg/s)")
+            { outDim = Dimension::RotationalDamping; outFactorToSI = 180.0 / pi; return true; }
+
+            // Linear Damping (SI: N*s/m)
+            if (u == "n*s/m" || u == "n/(m/s)" || u == "ns/m")
+            { outDim = Dimension::LinearDamping; outFactorToSI = 1.0; return true; }
+
+            // Rotational Stiffness (SI: N*m/rad)
+            if (u == "n*m/rad" || u == "nm/rad")
+            { outDim = Dimension::RotationalStiffness; outFactorToSI = 1.0; return true; }
+            if (u == "n*m/deg" || u == "nm/deg")
+            { outDim = Dimension::RotationalStiffness; outFactorToSI = 180.0 / pi; return true; }
+
+            // Linear Stiffness (SI: N/m)
+            if (u == "n/m")
+            { outDim = Dimension::LinearStiffness; outFactorToSI = 1.0; return true; }
+            if (u == "kn/m")
+            { outDim = Dimension::LinearStiffness; outFactorToSI = 1000.0; return true; }
+            if (u == "lbf/in")
+            { outDim = Dimension::LinearStiffness; outFactorToSI = 4.4482216152605 / 0.0254; return true; }
+
+            // Acceleration (SI: m/s^2, rad/s^2)
+            if (u == "m/s^2" || u == "m/s2" || u == "mps2")
+            { outDim = Dimension::LinearAcceleration; outFactorToSI = 1.0; return true; }
+            if (u == "ft/s^2" || u == "ft/s2" || u == "fps2")
+            { outDim = Dimension::LinearAcceleration; outFactorToSI = 0.3048; return true; }
+            if (u == "rad/s^2" || u == "rad/s2" || u == "radps2")
+            { outDim = Dimension::AngularAcceleration; outFactorToSI = 1.0; return true; }
+            if (u == "deg/s^2" || u == "deg/s2" || u == "degps2")
+            { outDim = Dimension::AngularAcceleration; outFactorToSI = pi / 180.0; return true; }
+
+            // Density (SI: kg/m^3)
+            if (u == "kg/m^3" || u == "kg/m3")
+            { outDim = Dimension::Density; outFactorToSI = 1.0; return true; }
+            if (u == "g/cm^3" || u == "g/cm3")
+            { outDim = Dimension::Density; outFactorToSI = 1000.0; return true; }
+            if (u == "lb/in^3" || u == "lb/in3")
+            { outDim = Dimension::Density; outFactorToSI = 27679.90471; return true; }
+            if (u == "lb/ft^3" || u == "lb/ft3")
+            { outDim = Dimension::Density; outFactorToSI = 16.01846337; return true; }
 
             return false;
         }
@@ -191,6 +267,7 @@ namespace FRCBananaSim::Core::Units
             Minus,
             Star,
             Slash,
+            Caret,
             LParen,
             RParen,
             EndOfInput
@@ -204,6 +281,18 @@ namespace FRCBananaSim::Core::Units
         };
 
         static const char* kCompoundUnits[] = {
+            "n*m/(rad/s)", "n*m/(deg/s)",
+            "n*m*s/rad", "n*m*s/deg", "nms/rad", "nm*s/rad",
+            "n*m/rad", "n*m/deg", "nm/rad", "nm/deg",
+            "n/(m/s)", "n*s/m", "ns/m", "lbf/in", "kn/m", "n/m",
+            "kg*m^2", "kg-m^2", "kg*m2", "kgm2", "kg_m2",
+            "g*cm^2", "g*cm2", "gcm2",
+            "lb*in^2", "lb*in2", "lbin2",
+            "lb*ft^2", "lb*ft2", "lbft2",
+            "rad/s^2", "rad/s2", "radps2",
+            "deg/s^2", "deg/s2", "degps2",
+            "m/s^2", "m/s2", "mps2",
+            "ft/s^2", "ft/s2", "fps2",
             "s/60deg", "s/60", "sec/60",
             "rad/s", "deg/s", "m/s", "ft/s", "in/s",
             "radps", "degps", "mps", "fps", "ips",
@@ -252,6 +341,12 @@ namespace FRCBananaSim::Core::Units
                 if (c == '*')
                 {
                     outTokens.push_back({ TokenType::Star, 0.0, "*" });
+                    pos++;
+                    continue;
+                }
+                if (c == '^')
+                {
+                    outTokens.push_back({ TokenType::Caret, 0.0, "^" });
                     pos++;
                     continue;
                 }

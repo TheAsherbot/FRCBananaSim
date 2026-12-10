@@ -36,6 +36,8 @@ namespace FRCBananaSim::Telemetry
         double physicsSum = 0.0;
         double updateSum = 0.0;
         double renderSum = 0.0;
+        double presentSum = 0.0;
+        double waitSum = 0.0;
 
         for (const FrameSummary& summary : history)
         {
@@ -43,6 +45,8 @@ namespace FRCBananaSim::Telemetry
             physicsSum += summary.physicsMs;
             updateSum += summary.updateMs;
             renderSum += summary.renderMs;
+            presentSum += summary.presentMs;
+            waitSum += summary.waitMs;
         }
 
         double count = static_cast<double>(history.size());
@@ -50,6 +54,12 @@ namespace FRCBananaSim::Telemetry
         double avgPhysicsMs = physicsSum / count;
         double avgUpdateMs = updateSum / count;
         double avgRenderMs = renderSum / count;
+        double avgPresentMs = presentSum / count;
+        double avgWaitMs = waitSum / count;
+        // Remainder so the breakdown always adds up to Frame Time.
+        double avgOtherMs = avgFrameMs - avgPhysicsMs - avgUpdateMs -
+            avgRenderMs - avgPresentMs - avgWaitMs;
+        if (avgOtherMs < 0.0) avgOtherMs = 0.0;
         double fps = (avgFrameMs > 0.0) ? (1000.0 / avgFrameMs) : 0.0;
 
         std::size_t currentBytes = MemoryTracker::GetCurrentBytes();
@@ -77,6 +87,9 @@ namespace FRCBananaSim::Telemetry
             ImGui::Text("Physics Step: %.2f ms", avgPhysicsMs);
             ImGui::Text("Update:       %.2f ms", avgUpdateMs);
             ImGui::Text("Render:       %.2f ms", avgRenderMs);
+            ImGui::Text("Present:      %.2f ms", avgPresentMs);
+            ImGui::Text("Wait:         %.2f ms", avgWaitMs);
+            ImGui::Text("Other:        %.2f ms", avgOtherMs);
             ImGui::Separator();
             ImGui::Text("Heap Memory:  %.2f MB (Peak: %.2f MB)", currentMb, peakMb);
         }

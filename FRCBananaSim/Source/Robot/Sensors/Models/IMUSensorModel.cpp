@@ -36,7 +36,7 @@ namespace FRCBananaSim::Robot::Sensors::Models
         hasPreviousAngularVelocity = true;
 
         // 2. Gyroscope Gauss-Markov Bias Drift & White Noise
-        if (config.gyroBiasRandomWalkRadS2 > 1e-9)
+        if (config.enableNoise && config.gyroBiasRandomWalkRadS2 > 1e-9)
         {
             double decay = std::max(0.0, 1.0 - (dt / gyroBiasCorrelationTimeS));
             double biasDiffusion = config.gyroBiasRandomWalkRadS2 * std::sqrt(dt);
@@ -47,7 +47,7 @@ namespace FRCBananaSim::Robot::Sensors::Models
         }
 
         glm::dvec3 gyroNoise(0.0);
-        if (config.gyroNoiseStdDevRadS > 1e-9)
+        if (config.enableNoise && config.gyroNoiseStdDevRadS > 1e-9)
         {
             double noiseScale = config.gyroNoiseStdDevRadS / std::sqrt(dt);
             gyroNoise = glm::dvec3(
@@ -63,17 +63,33 @@ namespace FRCBananaSim::Robot::Sensors::Models
         glm::dmat3 mountRotInv = glm::transpose(glm::mat3_cast(config.mountRotationQuat));
         measuredAngularVelocity = mountRotInv * noisyBodyOmega;
 
-        // 3. Gyroscope Orientation Integration (WPILib NWU Frame)
-        continuousYawRad += measuredAngularVelocity.z * dt;
-
-        // Incremental orientation update
-        double omegaMag = glm::length(measuredAngularVelocity);
-        if (omegaMag > 1e-9)
+        // 3. Yaw anchored to true chassis orientation, unwrapped for
+        // continuity. Open-loop integration of angular velocity diverges
+        // permanently from plant heading whenever the kinematic chassis
+        // body and the swerve plant disagree (settle spin, contact torque,
+        // velocity handoff), which field-centric control then chases. The
+        // orientation passed in is ground truth (SensorSystem feeds the
+        // swerve plant orientation when a drivetrain is present); gyro
+        // rate/noise above still model the transducer output.
+        // Sensor-frame orientation: yaw/pitch/roll, rates, and accel all
+        // describe the same mounted sensor, so the mount rotation applies
+        // here exactly as it does to rates/accel above/below.
+        orientationQuat = glm::normalize(chassisOrientationNWU * config.mountRotationQuat);
         {
-            glm::dvec3 axis = measuredAngularVelocity / omegaMag;
-            double angle = omegaMag * dt;
-            glm::dquat deltaQuat = glm::angleAxis(angle, axis);
-            orientationQuat = glm::normalize(orientationQuat * deltaQuat);
+            glm::dmat3 oMat = glm::mat3_cast(orientationQuat);
+            const double orientationYawRad = std::atan2(oMat[0][1], oMat[0][0]);
+            if (hasPreviousOrientationYaw)
+            {
+                double deltaYaw = orientationYawRad - previousOrientationYawRad;
+                deltaYaw = std::atan2(std::sin(deltaYaw), std::cos(deltaYaw));
+                continuousYawRad += deltaYaw;
+            }
+            else
+            {
+                continuousYawRad = orientationYawRad;
+                hasPreviousOrientationYaw = true;
+            }
+            previousOrientationYawRad = orientationYawRad;
         }
 
         // Extract continuous Euler angles (Yaw, Pitch, Roll)
@@ -105,7 +121,7 @@ namespace FRCBananaSim::Robot::Sensors::Models
         glm::dvec3 mountSpecificForce = mountRotInv * totalBodySpecificForce;
 
         // Accelerometer white noise injection
-        if (config.accelNoiseStdDevMS2 > 1e-9)
+        if (config.enableNoise && config.accelNoiseStdDevMS2 > 1e-9)
         {
             double noiseScale = config.accelNoiseStdDevMS2 / std::sqrt(dt);
             mountSpecificForce.x += noiseScale * normalDist(rng);
@@ -118,23 +134,24 @@ namespace FRCBananaSim::Robot::Sensors::Models
 
     void IMUSensorModel::Reset(const glm::dquat& initialOrientation)
     {
-        orientationQuat = glm::normalize(initialOrientation);
-        continuousYawRad = 0.0;
-        pitchRad = 0.0;
-        rollRad = 0.0;
+        // initialOrientation is the chassis orientation; store sensor frame.
+        orientationQuat = glm::normalize(initialOrientation * config.mountRotationQuat);
+        glm::dmat3 rMat = glm::mat3_cast(orientationQuat);
+        continuousYawRad = std::atan2(rMat[0][1], rMat[0][0]);
+        pitchRad = std::asin(std::clamp(-rMat[0][2], -1.0, 1.0));
+        rollRad = std::atan2(rMat[1][2], rMat[2][2]);
         measuredAngularVelocity = glm::dvec3(0.0);
         measuredSpecificForce = glm::dvec3(0.0, 0.0, 9.80665);
         previousAngularVelocity = glm::dvec3(0.0);
         hasPreviousAngularVelocity = false;
+        previousOrientationYawRad = continuousYawRad;
+        hasPreviousOrientationYaw = true;
         gyroBias = glm::dvec3(0.0);
     }
 
     double IMUSensorModel::GetYawRad() const { return continuousYawRad; }
     double IMUSensorModel::GetPitchRad() const { return pitchRad; }
     double IMUSensorModel::GetRollRad() const { return rollRad; }
-    double IMUSensorModel::GetYawDegrees() const { return continuousYawRad * (180.0 / std::numbers::pi); }
-    double IMUSensorModel::GetPitchDegrees() const { return pitchRad * (180.0 / std::numbers::pi); }
-    double IMUSensorModel::GetRollDegrees() const { return rollRad * (180.0 / std::numbers::pi); }
     double IMUSensorModel::GetYawRateRadPerSec() const { return measuredAngularVelocity.z; }
     glm::dvec3 IMUSensorModel::GetAngularVelocityRadPerSec() const { return measuredAngularVelocity; }
     glm::dquat IMUSensorModel::GetOrientationQuat() const { return orientationQuat; }

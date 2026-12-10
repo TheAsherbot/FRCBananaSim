@@ -22,7 +22,7 @@ namespace FRCBananaSim::Tests
 
         bool IsSuccessful() const
         {
-            return failed == 0;
+            return passed > 0 && failed == 0;
         }
     };
 }

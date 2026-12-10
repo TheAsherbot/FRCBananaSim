@@ -1,11 +1,18 @@
 /**
  * @file Main.cpp
- * @brief Interactive 3D HALSim-driven full-robot test station for Robot Comp 2.
+ * @brief Interactive 3D HALSim-driven full-robot test station.
+ *
+ * The robot is selected with --robot/--manifest, $BANANASIM_ROBOT,
+ * banana_sim.cfg, or single-robot discovery under Resources/Robots/
+ * (see Playground/RobotSession.h); no robot identity is hardcoded.
  *
  * All robot controls (drivetrain, mechanisms, servos) are driven exclusively by
- * WPILib HALSim WebSocket commands (ws://127.0.0.1:3300/wpilibws). The ImGui HUD
+ * robot code through the shared-memory bridge (halsim_bananasim HALSim
+ * extension) when it is connected, falling back to WPILib HALSim WebSocket
+ * commands (ws://127.0.0.1:3300/wpilibws). The ImGui HUD
  * provides read-only live telemetry and basic simulation tools (floor ball spawning,
- * simulation speed/reset, camera, and debug draw toggles).
+ * diagnostic CSV export, simulation speed/reset, camera, and debug draw toggles).
+ * The test station starts and resets with no floor balls; spawn them explicitly.
  */
 
 #include "Core/Engine.h"
@@ -35,11 +42,15 @@
 #include "Renderer/Renderer.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Systems/RenderSystem.h"
+#include "Telemetry/DrivetrainLogger.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 #include "Telemetry/TelemeteryViewer/TelemetryOverlay.h"
 #include "Telemetry/TelemeteryViewer/ProfilerWindow.h"
 #include "Bridge/HALSimWebSocketServer.h"
+#include "Bridge/SharedMemoryBridge.h"
+#include "Playground/RobotSession.h"
+#include "Robot/DeviceSlotMap.h"
 #include "Control/SimControlBoundary.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
@@ -52,6 +63,7 @@
 #include <Jolt/Physics/Body/BodyInterface.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -311,6 +323,7 @@ namespace
                         glm::vec3 finalPos = offset + (rot * pLocal);
                         glm::quat finalRot = rot * qSeg;
 
+
                         attachChildVisual(linkEntity, PrimitiveShape::Cube,
                             finalPos, finalRot, glm::vec3(chordHalf * 2.0f, arcWidth, arcThickness), color);
                     }
@@ -504,20 +517,31 @@ namespace
                 const auto& cfg = model->GetConfig();
                 const float wheelR = static_cast<float>(cfg.tire.wheelRadius);
                 const float wheelW = static_cast<float>(cfg.tire.wheelWidth);
-                const float hubLocalY = static_cast<float>(-cfg.chassis.centerOfMassHeight + cfg.tire.wheelRadius);
+                // chassisT is the base_link origin (at ground level; module
+                // pos_m Y = 0), not the plant CG. The plant hub offset
+                // (-centerOfMassHeight + wheelRadius) is relative to the
+                // CG, which sits centerOfMassOffset.z above the origin, so
+                // relative to the origin the hub is at wheelRadius. Using
+                // the CG-relative offset here drew the wheels one CG
+                // height below the carpet once CompositeMassSystem set
+                // centerOfMassHeight to the composite CG height.
+                const float hubLocalY = static_cast<float>(
+                    cfg.chassis.centerOfMassOffset.z -
+                    cfg.chassis.centerOfMassHeight + cfg.tire.wheelRadius);
 
-                for (uint32_t i = 0; i < 4; ++i)
+                for (uint32_t i = 0; i < SWERVE_MODULE_COUNT; ++i)
                 {
                     const auto& modState = model->GetModule(i).GetState();
                     const auto& modPlacement = model->GetModule(i).GetPlacement();
 
-                    // NWU (+X Forward, +Y Left) -> Engine (+X Right, +Y Up, +Z Forward)
-                    glm::vec3 modHubEng(-modPlacement.locationOnChassis.y, hubLocalY, modPlacement.locationOnChassis.x);
+                    // NWU (+X Forward, +Y Left) -> Engine (+X Left, +Y Up, +Z Forward)
+                    glm::vec3 modHubEng(modPlacement.locationOnChassis.y, hubLocalY, modPlacement.locationOnChassis.x);
                     glm::vec3 worldHubPos = chassisT->position + (chassisT->rotation * modHubEng);
                     glm::vec3 worldContactPos = worldHubPos + (chassisT->rotation * glm::vec3(0.0f, -wheelR, 0.0f));
 
                     // Draw oriented swerve wheel wireframe cylinder
-                    glm::quat steerLocal = glm::angleAxis(static_cast<float>(modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
+                    // NWU steer CCW+ is rotation about engine -Y.
+                    glm::quat steerLocal = glm::angleAxis(static_cast<float>(-modState.steerAngle), glm::vec3(0.0f, 1.0f, 0.0f));
                     glm::quat wheelAlign = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
                     glm::quat worldWheelRot = chassisT->rotation * steerLocal * wheelAlign;
                     FRCBananaSim::Utils::DebugDraw::Cylinder(
@@ -548,6 +572,21 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    // 0. Select the robot (CLI/config/discovery; no hardcoded identity).
+    const auto robotSelection =
+        FRCBananaSim::Session::ResolveRobotSelection(argc, argv);
+    if (robotSelection.helpRequested)
+    {
+        std::cout << FRCBananaSim::Session::RobotSelectionUsage();
+        return 0;
+    }
+    if (!robotSelection.ok)
+    {
+        std::cerr << robotSelection.error;
+        return 2;
+    }
+    const std::string robotDisplayName = robotSelection.paths.displayName;
+
     // 1. Initialize Telemetry & Profiler Subsystems
     FRCBananaSim::Telemetry::TelemetryManager::Get().Initialize();
     FRCBananaSim::Telemetry::TelemetryManager::Get().SetMode(FRCBananaSim::Telemetry::TelemetryMode::Minimal);
@@ -556,7 +595,9 @@ int main(int argc, char* argv[])
     FRCBananaSim::Telemetry::ProfilerWindow profilerWindow;
 
     // 2. Initialize Hardware Renderer (1600x900 OpenGL 3.3 Core)
-    FRCBananaSim::Renderer::Renderer renderer(1600, 900, "FRC Banana Simulator — Robot Comp 2 HALSim Test Station");
+    const std::string windowTitle =
+        "FRC Banana Simulator — " + robotDisplayName + " HALSim Test Station";
+    FRCBananaSim::Renderer::Renderer renderer(1600, 900, windowTitle.c_str());
     if (!renderer.IsValid())
     {
         SIM_LOG_FATAL("Failed to initialize OpenGL renderer window");
@@ -593,65 +634,18 @@ int main(int argc, char* argv[])
         scene.AddComponent(entity, worldTransform);
     };
 
-    // 5. Flat FRC Field Carpet (28m x 18m, Top Surface at Y = 0.0m, no ramp/bump/goal)
-    Entity groundEntity = scene.CreateEntity();
-    {
-        assignTransforms(groundEntity, glm::vec3(0.0f, -0.05f, 0.0f), glm::vec3(28.0f, 0.10f, 18.0f));
+    // 5. Flat FRC Field Carpet (28m x 18m, top surface at Y = 0.0m).
+    // Shared with the Playground robot scene (same carpet friction).
+    FRCBananaSim::Session::CreateFieldGround(scene,
+        glm::vec3(0.0f, 0.0f, 0.0f), glm::vec2(28.0f, 18.0f),
+        glm::vec3(0.18f, 0.45f, 0.22f)); // FRC Carpet Green
 
-        MeshComponent mesh;
-        mesh.shape = PrimitiveShape::Plane;
-        mesh.color = glm::vec3(0.18f, 0.45f, 0.22f); // FRC Carpet Green
-        scene.AddComponent(groundEntity, mesh);
+    // 6. Robot paths from the selection resolved above.
+    const std::string manifestPath = robotSelection.paths.manifestPath;
+    const std::string sidecarPath = robotSelection.paths.sidecarPath;
+    const std::string materialsPath = robotSelection.paths.materialsPath;
 
-        RigidBodyComponent rb;
-        rb.motionType = BodyMotionType::Static;
-        rb.friction = 0.85f;
-        rb.restitution = 0.05f;
-        scene.AddComponent(groundEntity, rb);
-
-        ColliderComponent col;
-        col.shape = ColliderShape::Box;
-        col.boxHalfExtents = glm::vec3(14.0f, 0.05f, 9.0f);
-        col.isGround = true;
-        scene.AddComponent(groundEntity, col);
-    }
-
-    // 6. Resolve Robot Comp 2 Paths
-    std::string manifestPath = "FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
-    std::string sidecarPath = "FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
-    std::string materialsPath = "FRCBananaSim/Resources/Config/materials.json";
-
-    const std::vector<std::string> searchPrefixes = {
-        "",
-        "../",
-        "../../",
-        "../../../",
-        "../../../../",
-        "FRCBananaSim/"
-    };
-
-    for (const auto& prefix : searchPrefixes)
-    {
-        std::string candidate = prefix + "FRCBananaSim/Resources/Robots/Robot Comp 2/manifest.json";
-        if (std::filesystem::exists(candidate))
-        {
-            manifestPath = candidate;
-            sidecarPath = prefix + "FRCBananaSim/Resources/Robots/Robot Comp 2/sidecar.json";
-            materialsPath = prefix + "FRCBananaSim/Resources/Config/materials.json";
-            break;
-        }
-
-        std::string directCandidate = prefix + "Resources/Robots/Robot Comp 2/manifest.json";
-        if (std::filesystem::exists(directCandidate))
-        {
-            manifestPath = directCandidate;
-            sidecarPath = prefix + "Resources/Robots/Robot Comp 2/sidecar.json";
-            materialsPath = prefix + "Resources/Config/materials.json";
-            break;
-        }
-    }
-
-    // 7. Assemble Robot Comp 2 + Sidecar Metadata
+    // 7. Assemble the selected robot + sidecar metadata
     const glm::vec3 robotSpawnPos(0.0f, 0.002f, 0.0f);
     FRCBananaSim::Robot::Schema::RobotSidecar loadedSidecar;
     FRCBananaSim::Robot::AssembledRobot robot;
@@ -669,12 +663,12 @@ int main(int argc, char* argv[])
     bool debugDrawAlwaysOnTop = false;
     bool hideSolidMeshes = false;
 
-    auto assembleComp2Robot = [&]() -> bool
+    auto assembleRobot = [&]() -> bool
     {
         FRCBananaSim::Robot::Schema::RobotSchemaLoader loader;
         if (!loader.LoadRobot(manifestPath, sidecarPath, materialsPath))
         {
-            SIM_LOG_FATAL("Failed to load Robot Comp 2 manifest/sidecar.");
+            SIM_LOG_FATAL("Failed to load " << robotDisplayName << " manifest/sidecar.");
             for (const auto& err : loader.GetErrors())
             {
                 SIM_LOG_ERROR("  Schema error: " << err);
@@ -682,16 +676,33 @@ int main(int argc, char* argv[])
             return false;
         }
 
+        for (const auto& warn : loader.GetWarnings())
+        {
+            SIM_LOG_WARN("  Schema/Calibration warning: " << warn);
+        }
+
+        const auto* calPtr = loader.GetCalibrationOverlay().IsEmpty()
+            ? nullptr
+            : &loader.GetCalibrationOverlay();
         loadedSidecar = loader.GetSidecar();
         FRCBananaSim::Robot::RobotAssembler assembler(scene, &joltContext);
-        robot = assembler.Assemble(loader.GetManifest(), loadedSidecar, loader.GetMaterials(), robotSpawnPos);
+        robot = assembler.Assemble(
+            loader.GetManifest(), loadedSidecar, loader.GetMaterials(),
+            robotSpawnPos, glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+            calPtr, &loader.GetBaseSourceHashes());
         if (!robot.isSuccess)
         {
-            SIM_LOG_FATAL("Failed to assemble Robot Comp 2: " << robot.errorMessage);
+            SIM_LOG_FATAL("Failed to assemble " << robotDisplayName << ": " << robot.errorMessage);
             return false;
+        }
+        if (calPtr)
+        {
+            std::cout << "[Simulator] Applied calibrated.json overlay ("
+                      << calPtr->subsystems.size() << " subsystem(s)).\n";
         }
 
         robotInputs = SimInputs{};
+        if (robot.dispatcher) robot.dispatcher->SeedInputLimits(robotInputs);
         robotOutputs = SimOutputs{};
         if (robot.electricalSystem) robot.electricalSystem->SetOutputs(&robotOutputs);
         if (robot.sensorSystem) robot.sensorSystem->SetOutputs(&robotOutputs);
@@ -700,20 +711,27 @@ int main(int argc, char* argv[])
         return true;
     };
 
-    if (!assembleComp2Robot())
+    if (!assembleRobot())
     {
         return -1;
     }
 
-    std::cout << "[Simulator] Robot Comp 2 assembled successfully.\n";
+    std::cout << "[Simulator] " << robotDisplayName
+              << " assembled successfully.\n";
 
     // 8. Start WPILib HALSim WebSocket Server (:3300/wpilibws) bound to sidecar dispatcher
     FRCBananaSim::Bridge::HALSimWebSocketServer wsServer;
+    FRCBananaSim::Bridge::SharedMemoryBridge sharedBridge;
     if (robot.dispatcher)
     {
         wsServer.SetDispatcher(robot.dispatcher);
+        sharedBridge.SetDispatcher(robot.dispatcher);
     }
     wsServer.Start();
+    if (sharedBridge.Start())
+    {
+        std::cout << "[Simulator] Shared-memory bridge ready (halsim_bananasim extension).\n";
+    }
 
     // 9. Camera Configuration
     auto& camera = renderer.GetCamera();
@@ -727,72 +745,33 @@ int main(int argc, char* argv[])
     glm::vec3 lastChassisPos = robotSpawnPos;
     int cameraModeIndex = 1;
 
-    // 10. Floor 6" Ball Spawner & Ballistic Telemetry
+    // 10. Floor 6" Ball Spawner, Ballistic Telemetry & Diagnostic Log
     std::vector<BallTracker> ballTrackers;
     std::vector<ShotRecord> shotRecords;
     std::unordered_map<Entity, std::vector<glm::vec3>> projectileTrajectoryHistory;
     int totalBallsSpawned = 0;
 
+    // Diagnostic logging is opt-in: nothing records until the user
+    // clicks Start Log in the HUD. Always-on recording cost frames as
+    // samples built up.
+    FRCBananaSim::Telemetry::DrivetrainLogger diagnosticLogger;
+    double diagnosticLogTimeS = 0.0;
+    double nextDiagnosticSampleTimeS = 0.0;
+    double simTimeS = 0.0;
+    std::string diagnosticLogStatus;
+
     auto spawnFloorBall = [&](const glm::vec3& pos) -> Entity
     {
-        constexpr float kBallDiaM = 6.0f * 0.0254f; // 0.1524 m
-        constexpr float kBallRadiusM = 0.5f * kBallDiaM;
-        constexpr float kBallMassKg = 0.250f;
-
-        Entity ball = scene.CreateEntity();
-        assignTransforms(ball, pos, glm::vec3(kBallDiaM));
-
-        MeshComponent mesh;
-        mesh.shape = PrimitiveShape::Sphere;
-        mesh.color = glm::vec3(1.00f, 0.50f, 0.05f);
-        scene.AddComponent(ball, mesh);
-
-        RigidBodyComponent rb;
-        rb.motionType = BodyMotionType::Dynamic;
-        rb.mass = kBallMassKg;
-        rb.gravityFactor = 1.0f;
-        rb.linearDamping = 0.01f;
-        rb.angularDamping = 0.30f;
-        rb.friction = 0.85f;
-        rb.restitution = 0.35f;
-        rb.allowSleeping = false;
-        scene.AddComponent(ball, rb);
-
-        ColliderComponent col;
-        col.shape = ColliderShape::Sphere;
-        col.radius = kBallRadiusM;
-        scene.AddComponent(ball, col);
-
-        GamePieceComponent gp;
-        gp.state = GamePieceState::Free;
-        gp.spec.name = "Ball6Inch";
-        gp.spec.outerRadiusM = static_cast<double>(kBallRadiusM);
-        gp.spec.innerRadiusM = 0.0;
-        gp.spec.thicknessM = static_cast<double>(kBallDiaM);
-        gp.spec.massKg = static_cast<double>(kBallMassKg);
-        gp.spec.crossSectionalAreaM2 = 3.141592653589793 * static_cast<double>(kBallRadiusM) * static_cast<double>(kBallRadiusM);
-        gp.spec.dragCoefficientCd = 0.47;
-        gp.spec.liftSlopeClAlpha = 0.12;
-        gp.spec.complianceK = 45000.0;
-        gp.spec.restitutionE = 0.35;
-        gp.spec.surfaceFriction = 0.85;
-        scene.AddComponent(ball, gp);
+        // Shared ball creation + physics registration (Playground robot
+        // scene uses the same helper and defaults).
+        Entity ball = FRCBananaSim::Session::SpawnGamePieceBall(
+            scene, robot, pos, glm::vec3(0.0f));
 
         BallTracker tracker;
         tracker.entity = ball;
         ballTrackers.push_back(tracker);
         ++totalBallsSpawned;
         return ball;
-    };
-
-    auto spawnInitialFloorBalls = [&]()
-    {
-        constexpr float kRestY = 0.0762f + 0.002f;
-        spawnFloorBall(glm::vec3( 0.00f, kRestY, 1.30f));
-        spawnFloorBall(glm::vec3(-0.35f, kRestY, 1.75f));
-        spawnFloorBall(glm::vec3( 0.35f, kRestY, 1.75f));
-        spawnFloorBall(glm::vec3(-0.20f, kRestY, 2.25f));
-        spawnFloorBall(glm::vec3( 0.20f, kRestY, 2.25f));
     };
 
     auto clearFloorBalls = [&]()
@@ -813,11 +792,19 @@ int main(int argc, char* argv[])
         shotRecords.clear();
     };
 
-    spawnInitialFloorBalls();
-
     auto resetSimulation = [&]()
     {
         clearFloorBalls();
+        // Preserve recording state across reset, but start a fresh capture
+        // so pre-reset timestamps cannot decimate away post-reset samples.
+        if (diagnosticLogger.IsRecording())
+            diagnosticLogger.StartRecording();
+        else
+            diagnosticLogger.Clear();
+        diagnosticLogTimeS = 0.0;
+        nextDiagnosticSampleTimeS = 0.0;
+        simTimeS = 0.0;
+        diagnosticLogStatus.clear();
 
         for (Entity vis : robotVisualEntities)
         {
@@ -831,13 +818,13 @@ int main(int argc, char* argv[])
 
         FRCBananaSim::Robot::RobotAssembler::TeardownRobot(robot);
 
-        if (assembleComp2Robot())
+        if (assembleRobot())
         {
             if (robot.dispatcher)
             {
                 wsServer.SetDispatcher(robot.dispatcher);
+                sharedBridge.SetDispatcher(robot.dispatcher);
             }
-            spawnInitialFloorBalls();
             lastChassisPos = robotSpawnPos;
             if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
             {
@@ -851,71 +838,30 @@ int main(int argc, char* argv[])
     double simAccumulator = 0.0;
     bool doSingleStep = false;
     uint64_t totalSimSteps = 0;
-    bool wasWsConnected = false;
+    FRCBananaSim::Session::TransportState lastTransportState{};
+    FRCBananaSim::Session::TransportSession transportSession{};
 
     auto executeSimulationStep = [&](double dt)
     {
         SIM_PROFILE_SCOPE("SimulationStep");
 
-        // 1. Poll HALSim Inputs (100% HALSim control; pass through commands whenever client is connected)
-        const bool wsConnected = wsServer.IsClientConnected();
-        wasWsConnected = wsConnected;
+        // 1. Poll the active transport (shared memory owns the session
+        // when connected; the WebSocket fallback is not polled then).
+        // No transport connected means disabled in Main.
+        const auto transport = FRCBananaSim::Session::PollTransports(
+            transportSession, sharedBridge, wsServer, robotInputs);
+        lastTransportState = transport;
+        // PollTransports already cleared demands when disconnected or
+        // stale; Main has no manual fallback, so nothing else to do.
 
-        if (wsConnected)
-        {
-            wsServer.UpdateInputs(robotInputs);
-            if (wsServer.HasReceivedDriverStationState())
-            {
-                robotInputs.robotEnabled = wsServer.IsDriverStationEnabled();
-                robotInputs.isAutonomous = wsServer.IsAutonomous();
-            }
-            else
-            {
-                // Some halsim_ws_client filter setups omit DriverStation state packets; WPILib/Phoenix 6
-                // already zeroes motor outputs while disabled on the Driver Station, so allow commands through.
-                robotInputs.robotEnabled = true;
-                robotInputs.isAutonomous = wsServer.IsAutonomous();
-            }
-        }
-        else
-        {
-            robotInputs = SimInputs{};
-            robotInputs.robotEnabled = false;
-        }
+        // 2. DriverStation enable/e-stop gate on a working copy.
+        SimInputs effectiveInputs =
+            FRCBananaSim::Session::ApplyEnableGate(robotInputs);
 
-        // 2. Enforce DriverStation Enable on a working copy before dispatch
-        SimInputs effectiveInputs = robotInputs;
-        if (!effectiveInputs.robotEnabled)
+        // 3. Closed-loop controllers, pipeline, visual/ball hook, outputs.
+        FRCBananaSim::Session::StepRobotSession(robot, scene,
+            effectiveInputs, robotOutputs, dt, [&]()
         {
-            for (size_t s = 0; s < MAX_MOTOR_SLOTS; ++s)
-            {
-                effectiveInputs.motorCommands[s].mode = MotorControlMode::Disabled;
-                effectiveInputs.motorCommands[s].demand = 0.0;
-            }
-            for (size_t c = 0; c < MAX_PWM_CHANNELS; ++c)
-            {
-                effectiveInputs.pwmCommands[c].isServo = false;
-            }
-        }
-        else
-        {
-            for (size_t s = 0; s < MAX_MOTOR_SLOTS; ++s)
-            {
-                if (effectiveInputs.motorCommands[s].mode == MotorControlMode::Disabled)
-                {
-                    effectiveInputs.motorCommands[s].demand = 0.0;
-                }
-            }
-        }
-
-        // 3. Evaluate sim-side closed-loop controllers, apply inputs, and step 8-stage pipeline
-        if (robot.dispatcher)
-        {
-            robot.dispatcher->StepClosedLoopControllers(effectiveInputs, robotOutputs, dt);
-        }
-        FRCBananaSim::Robot::RobotAssembler::ApplyInputs(robot, effectiveInputs, scene);
-        FRCBananaSim::Robot::RobotAssembler::StepPipeline(robot, dt);
-
         // 4. Sync visual roller spins from FlywheelComponent::angularPositionRad
         for (const auto& rv : rollerVisuals)
         {
@@ -981,44 +927,94 @@ int main(int argc, char* argv[])
             }
         }
 
-        // 6. Merge SensorSystem + SwerveDriveSystem + ElectricalSystem -> SimOutputs & Broadcast
-        robotOutputs = robot.sensorSystem->GetOutputs();
-        if (robot.swerveSystem)
-        {
-            const auto& swerveOut = robot.swerveSystem->GetOutputs();
-            for (uint32_t i = 0; i < 8; ++i)
-            {
-                robotOutputs.encoderPositions[i] = swerveOut.encoderPositions[i];
-                robotOutputs.encoderVelocities[i] = swerveOut.encoderVelocities[i];
-                robotOutputs.rotorPositionsRot[i] = swerveOut.rotorPositionsRot[i];
-                robotOutputs.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
-                robotOutputs.motorCurrents[i] = swerveOut.motorCurrents[i];
-                robotOutputs.motorSupplyCurrents[i] = swerveOut.motorSupplyCurrents[i];
-            }
-            for (uint32_t i = 0; i < 4; ++i)
-            {
-                robotOutputs.cancoderPositionsRot[i] = swerveOut.cancoderPositionsRot[i];
-                robotOutputs.cancoderVelocitiesRps[i] = swerveOut.cancoderVelocitiesRps[i];
-            }
-            robotOutputs.gyroYaw = swerveOut.gyroYaw;
-            robotOutputs.gyroPitch = swerveOut.gyroPitch;
-            robotOutputs.gyroRoll = swerveOut.gyroRoll;
-            robotOutputs.gyroYawRate = swerveOut.gyroYawRate;
-        }
-        robotOutputs.batteryTerminalVoltage = robot.electricalSystem->GetTerminalVoltage();
-        robotOutputs.totalBusCurrent = robot.electricalSystem->GetTotalCurrent();
-        robotOutputs.isBrownedOut = robot.electricalSystem->IsBrownedOut();
+        });
 
-        if (wsConnected)
+        // Opt-in diagnostic log, decimated to at most 200 Hz during the
+        // constant 1 kHz plant substeps (logger enforces the same interval).
+        if (diagnosticLogger.IsRecording() &&
+            diagnosticLogTimeS + 1e-9 >= nextDiagnosticSampleTimeS)
         {
-            wsServer.SendOutputs(robotOutputs);
+            nextDiagnosticSampleTimeS = diagnosticLogTimeS +
+                FRCBananaSim::Telemetry::DrivetrainLogger::kMinSampleIntervalS;
+            FRCBananaSim::Telemetry::DrivetrainLogSample sample;
+            sample.timestamp = diagnosticLogTimeS;
+            sample.batteryVoltage = robotOutputs.batteryTerminalVoltage;
+            sample.totalBusCurrent = robotOutputs.totalBusCurrent;
+            sample.dsEnabled = effectiveInputs.robotEnabled;
+            sample.dsAutonomous = transport.autonomous;
+            sample.dsTest = transport.testMode;
+            sample.ballCount = static_cast<int>(ballTrackers.size());
+            sample.gyroYawDeg = glm::degrees(robotOutputs.gyroYaw);
+            sample.gyroPitchDeg = glm::degrees(robotOutputs.gyroPitch);
+            sample.gyroRollDeg = glm::degrees(robotOutputs.gyroRoll);
+            sample.gyroYawRateDegS = glm::degrees(robotOutputs.gyroYawRate);
+
+            if (auto* chassisTransform = scene.GetComponent<TransformComponent>(robot.chassisEntity))
+            {
+                sample.chassisEngineXM = chassisTransform->position.x;
+                sample.chassisEngineYM = chassisTransform->position.y;
+                sample.chassisEngineZM = chassisTransform->position.z;
+                sample.chassisElevation = chassisTransform->position.y;
+            }
+
+            auto* model = robot.swerveSystem ? robot.swerveSystem->GetModel() : nullptr;
+            if (model)
+            {
+                const auto& motion = model->GetChassisState();
+                sample.chassisSpeed = std::hypot(motion.linearVelocity.x, motion.linearVelocity.y);
+                sample.chassisVelocityNwuXMps = motion.linearVelocity.x;
+                sample.chassisVelocityNwuYMps = motion.linearVelocity.y;
+                sample.chassisVelocityNwuZMps = motion.linearVelocity.z;
+            }
+
+            double driveDemandSum = 0.0;
+            for (size_t i = 0; i < SWERVE_MODULE_COUNT; ++i)
+            {
+                const auto& steerCommand = effectiveInputs.motorCommands[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)];
+                const auto& driveCommand = effectiveInputs.motorCommands[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
+                driveDemandSum += driveCommand.demand;
+
+                sample.steerAnglesDeg[i] = glm::degrees(robotOutputs.encoderPositions[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)]);
+                sample.steerVelocitiesDegS[i] = glm::degrees(robotOutputs.encoderVelocities[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)]);
+                sample.steerCommandDemands[i] = steerCommand.demand;
+                sample.steerCommandModes[i] = static_cast<int>(steerCommand.mode);
+                sample.driveCommandDemands[i] = driveCommand.demand;
+                sample.driveCommandModes[i] = static_cast<int>(driveCommand.mode);
+                sample.steerRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)];
+                sample.steerRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)];
+                sample.cancoderPositionsRot[i] = robotOutputs.cancoderPositionsRot[FRCBananaSim::Robot::DeviceSlotMap::CancoderSlot(i)];
+                sample.cancoderVelocitiesRps[i] = robotOutputs.cancoderVelocitiesRps[FRCBananaSim::Robot::DeviceSlotMap::CancoderSlot(i)];
+                sample.driveRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
+                sample.driveRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
+                sample.steerCurrentsA[i] = robotOutputs.motorCurrents[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)];
+                sample.wheelVelocitiesRadS[i] = robotOutputs.encoderVelocities[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
+                sample.driveCurrentsA[i] = robotOutputs.motorCurrents[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
+
+                if (model)
+                {
+                    const auto& moduleState = model->GetModule(static_cast<uint32_t>(i)).GetState();
+                    sample.normalForcesN[i] = moduleState.contactState.normalForce;
+                    sample.slipRatios[i] = moduleState.contactState.saturationRatio;
+                }
+            }
+            sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
+
+            diagnosticLogger.RecordSample(sample);
         }
+        diagnosticLogTimeS += dt;
+        simTimeS += dt;
+
+        FRCBananaSim::Session::SendTransportOutputs(
+            transport, sharedBridge, wsServer, robotOutputs);
 
         ++totalSimSteps;
     };
 
-    // 12. Engine Loop Configuration (200 Hz)
-    FRCBananaSim::Core::Engine engine(200.0, 0.0);
+    // 12. Engine Loop Configuration (200 Hz outer loop; the plant always
+    // substeps at the constant 1 kHz rate in RobotSession.h, regardless of
+    // which transport -- if any -- is connected).
+    FRCBananaSim::Core::Engine engine(
+        FRCBananaSim::Session::kOuterStepHz, 0.0);
 
     engine.SetFixedUpdateCallback([&](double dt)
     {
@@ -1027,7 +1023,12 @@ int main(int argc, char* argv[])
             if (doSingleStep)
             {
                 doSingleStep = false;
-                executeSimulationStep(dt);
+                // Single-step advances one outer step at the same constant
+                // plant substep rate as normal running.
+                constexpr int substeps =
+                    FRCBananaSim::Session::kPlantSubstepsPerOuterStep;
+                for (int substep = 0; substep < substeps; ++substep)
+                    executeSimulationStep(dt / substeps);
             }
         }
         else
@@ -1037,7 +1038,10 @@ int main(int argc, char* argv[])
             while (simAccumulator >= dt && steps < 4)
             {
                 simAccumulator -= dt;
-                executeSimulationStep(dt);
+                constexpr int substeps =
+                    FRCBananaSim::Session::kPlantSubstepsPerOuterStep;
+                for (int substep = 0; substep < substeps; ++substep)
+                    executeSimulationStep(dt / substeps);
                 ++steps;
             }
         }
@@ -1100,36 +1104,75 @@ int main(int argc, char* argv[])
         }
     });
 
+    // Diagnostics snapshot is comparatively expensive to build; refresh the
+    // cached copy at 4 Hz instead of every render frame.
+    auto cachedWsDiag = wsServer.GetDiagnosticsSnapshot();
+    auto nextWsDiagRefresh = std::chrono::steady_clock::now();
+
     engine.SetRenderCallback([&](double alpha)
     {
         if (renderer.ShouldClose()) return;
 
-        // A. Immediate-mode Debug Wireframes
+        // A. Sync mechanism/swerve visual transforms before propagation
+        // and mesh rendering; running these after RenderUpdateSystems
+        // rendered every flywheel/wheel visual one frame stale.
+        if (robot.flywheelSystem) robot.flywheelSystem->RenderUpdate();
+        if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
+
+        // B. Propagate world transforms and render solid 3D meshes.
+        scene.RenderUpdateSystems();
+
+        // C. Immediate-mode debug wireframes (queued lines, flushed
+        // below; after propagation so beam-break world transforms and
+        // link poses are this frame's, not last frame's).
         RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
             showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
             projectileTrajectoryHistory);
 
-        // B. Render Solid 3D Meshes
-        scene.RenderUpdateSystems();
-        if (robot.flywheelSystem) robot.flywheelSystem->RenderUpdate();
-        if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
-
-        // C. Flush Line Buffer to GPU
+        // D. Flush Line Buffer to GPU
         renderer.FlushDebugDraw();
 
-        // D. Telemetry Overlay
+        // E. Telemetry Overlay
         telemetryOverlay.Render();
 
-        // E. Read-Only Telemetry & Sim Tools HUD
+        // F. Read-Only Telemetry & Sim Tools HUD
         ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(560.0f, 800.0f), ImGuiCond_FirstUseEver);
 
-        if (ImGui::Begin("FRCBananaSim — Robot Comp 2 HALSim Test Station"))
+        if (ImGui::Begin(("FRCBananaSim — " + robotDisplayName +
+                " HALSim Test Station").c_str()))
         {
             // HALSim Bridge & DriverStation Status (Read-Only)
-            auto wsDiag = wsServer.GetDiagnosticsSnapshot();
+            if (std::chrono::steady_clock::now() >= nextWsDiagRefresh)
+            {
+                cachedWsDiag = wsServer.GetDiagnosticsSnapshot();
+                nextWsDiagRefresh = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(250);
+            }
+            const auto& wsDiag = cachedWsDiag;
+            const bool sharedActive =
+                lastTransportState.active == FRCBananaSim::Session::ActiveTransport::SharedMemory;
+            if (sharedActive)
+            {
+                ImGui::TextColored(ImVec4(0.15f, 0.95f, 0.35f, 1.0f),
+                    "Shared memory: CONNECTED (active transport; WebSocket suppressed)");
+                if (lastTransportState.eStopped)
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.25f, 1.0f), "[DS: E-STOPPED]");
+                }
+                else if (lastTransportState.robotEnabled)
+                {
+                    const char* modeLabel = lastTransportState.autonomous ? "AUTO" :
+                        (lastTransportState.testMode ? "TEST" : "TELEOP");
+                    ImGui::TextColored(ImVec4(0.2f, 0.95f, 0.4f, 1.0f), "[DS: ENABLED %s]", modeLabel);
+                }
+                else
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "[DS: DISABLED]");
+                }
+            }
             const bool wsRunning = wsDiag.running;
-            const bool wsConnected = wsDiag.connected;
+            const bool wsConnected = !sharedActive && wsDiag.connected;
             const auto& wsStats = wsDiag.stats;
 
             auto motorCmdUnit = [](MotorControlMode m) -> const char*
@@ -1191,20 +1234,19 @@ int main(int argc, char* argv[])
                     ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "[IDLE / DISABLED]");
                 }
             }
-            else if (wsRunning)
+            else if (!sharedActive && wsRunning)
             {
                 ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.20f, 1.0f),
-                    "HALSim: Waiting on ws://127.0.0.1:3300/wpilibws (Robot Idle)");
+                    "HALSim WebSocket: Waiting on ws://127.0.0.1:3300/wpilibws (Robot Idle)");
             }
-            else
+            else if (!sharedActive)
             {
                 ImGui::TextColored(ImVec4(0.95f, 0.30f, 0.25f, 1.0f),
-                    "HALSim: Port 3300 Unavailable");
+                    "HALSim WebSocket: Port 3300 Unavailable");
             }
 
             // Sim Time & Speed Bar
-            ImGui::Text("Sim Time: %.2f s | 200 Hz | Speed: %.2fx",
-                static_cast<double>(totalSimSteps) * 0.005, simSpeed);
+            ImGui::Text("Sim Time: %.2f s | Speed: %.2fx", simTimeS, simSpeed);
 
             if (ImGui::Button("Pause (0)")) simSpeed = 0.0; ImGui::SameLine();
             if (ImGui::Button("0.25x")) simSpeed = 0.25; ImGui::SameLine();
@@ -1243,10 +1285,49 @@ int main(int argc, char* argv[])
                 clearFloorBalls();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Dump SimDevices"))
+            if (ImGui::Button(diagnosticLogger.IsRecording() ? "Stop Recording" : "Start Recording"))
             {
-                wsServer.DumpSimDevices("sim_device_dump.json");
+                if (diagnosticLogger.IsRecording())
+                {
+                    diagnosticLogger.StopRecording();
+                    diagnosticLogStatus = "Stopped with " +
+                        std::to_string(diagnosticLogger.GetSampleCount()) +
+                        " samples; Export Log CSV writes them";
+                }
+                else
+                {
+                    nextDiagnosticSampleTimeS = diagnosticLogTimeS;
+                    diagnosticLogger.StartRecording();
+                    diagnosticLogStatus = "Recording fresh capture";
+                }
             }
+            ImGui::SameLine();
+            if (ImGui::Button("Export Log CSV"))
+            {
+                constexpr const char* kDiagnosticLogPath = "banana_sim_log.csv";
+                if (diagnosticLogger.GetSampleCount() == 0)
+                {
+                    diagnosticLogStatus = diagnosticLogger.IsRecording()
+                        ? "No samples yet; let the sim run, then export"
+                        : "No samples; press Start Recording, run the sim, then export";
+                }
+                else if (diagnosticLogger.ExportToCsv(kDiagnosticLogPath))
+                {
+                    diagnosticLogStatus = "Wrote " +
+                        std::to_string(diagnosticLogger.GetSampleCount()) +
+                        " samples to " +
+                        std::filesystem::absolute(kDiagnosticLogPath).string();
+                }
+                else
+                {
+                    diagnosticLogStatus = "Failed to write banana_sim_log.csv";
+                }
+            }
+            ImGui::Text("Diagnostic recording: %s, %zu samples%s%s",
+                diagnosticLogger.IsRecording() ? "recording" : "stopped",
+                diagnosticLogger.GetSampleCount(),
+                diagnosticLogStatus.empty() ? "" : " | ",
+                diagnosticLogStatus.c_str());
 
             // Battery & Servo Rail Telemetry
             double vBat = robotOutputs.batteryTerminalVoltage;
@@ -1299,27 +1380,27 @@ int main(int argc, char* argv[])
                         ImGui::TableHeadersRow();
 
                         const char* modLabels[] = { "FL", "FR", "BL", "BR" };
-                        for (int i = 0; i < 4; ++i)
+                        for (size_t i = 0; i < SWERVE_MODULE_COUNT; ++i)
                         {
                             ImGui::TableNextRow();
                             ImGui::TableSetColumnIndex(0);
                             ImGui::Text("%s", modLabels[i]);
 
                             ImGui::TableSetColumnIndex(1);
-                            ImGui::Text("%.1f deg", glm::degrees(robotOutputs.encoderPositions[i]));
+                            ImGui::Text("%.1f deg", glm::degrees(robotOutputs.encoderPositions[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)]));
 
                             ImGui::TableSetColumnIndex(2);
                             ImGui::Text("%.1f%s / %.1f%s",
-                                robotInputs.motorCommands[i].demand, motorCmdUnit(robotInputs.motorCommands[i].mode),
-                                robotInputs.motorCommands[4 + i].demand, motorCmdUnit(robotInputs.motorCommands[4 + i].mode));
+                                robotInputs.motorCommands[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)].demand, motorCmdUnit(robotInputs.motorCommands[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)].mode),
+                                robotInputs.motorCommands[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)].demand, motorCmdUnit(robotInputs.motorCommands[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)].mode));
 
                             double vLinear = 0.0;
-                            double driveRpm = (robotOutputs.encoderVelocities[4 + i] * 60.0) / 6.283185307179586;
+                            double driveRpm = (robotOutputs.encoderVelocities[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)] * 60.0) / 6.283185307179586;
                             double normalF = 0.0;
                             double slipRatio = 0.0;
                             if (model)
                             {
-                                const auto& st = model->GetModule(i).GetState();
+                                const auto& st = model->GetModule(static_cast<uint32_t>(i)).GetState();
                                 vLinear = st.linearVelocity;
                                 normalF = st.contactState.normalForce;
                                 slipRatio = st.contactState.saturationRatio;
@@ -1332,7 +1413,7 @@ int main(int argc, char* argv[])
                             ImGui::Text("%.0f", driveRpm);
 
                             ImGui::TableSetColumnIndex(5);
-                            ImGui::Text("%.1f A", robotOutputs.motorCurrents[4 + i]);
+                            ImGui::Text("%.1f A", robotOutputs.motorCurrents[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)]);
 
                             ImGui::TableSetColumnIndex(6);
                             ImGui::Text("%.1f N", normalF);
@@ -1493,7 +1574,7 @@ int main(int argc, char* argv[])
                     }
                     ImGui::BulletText("F3: Toggle Flame Graph Profiler");
                     ImGui::BulletText("0 / 1 / 7 / 8: Sim Speed (Pause / 0.25x / 1x / 2x)");
-                    ImGui::BulletText("R: Reset Robot & Floor Balls");
+                    ImGui::BulletText("R: Reset Robot (floor balls stay cleared)");
 
                     ImGui::EndTabItem();
                 }
@@ -1501,9 +1582,12 @@ int main(int argc, char* argv[])
                 // TAB 5: HALSIM BRIDGE DIAGNOSTICS (READ-ONLY)
                 if (ImGui::BeginTabItem("HALSim Bridge"))
                 {
-                    const char* protoLabel = wsDiag.phoenix6Detected
-                        ? (wsDiag.legacySimDeviceDetected ? "Phoenix 6 + Legacy SimDevice" : "CTRE Phoenix 6 (v6)")
-                        : (wsDiag.legacySimDeviceDetected ? "Legacy SimDevice" : "Auto-Detecting");
+                    if (sharedActive)
+                    {
+                        ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f),
+                            "Active transport: Shared memory. Values below are WebSocket fallback diagnostics only.");
+                    }
+                    const char* protoLabel = "CTRE Phoenix 6 (v6); Spark/navX SimDevice";
 
                     ImGui::Text("Protocol: %s | Discovered Devices: %zu",
                         protoLabel, wsDiag.discoveredDeviceCount);
@@ -1586,11 +1670,14 @@ int main(int argc, char* argv[])
         }
         ImGui::End();
 
-        renderer.EndFrame();
     });
 
+    // Presentation (ImGui draw + buffer swap) runs in the untimed
+    // post-render callback so swap/DWM queue wait is not counted as
+    // CPU render time in the frame summary.
     engine.SetPostRenderCallback([&]()
     {
+        renderer.EndFrame();
         if (FRCBananaSim::Telemetry::TelemetryManager::Get().GetMode() == FRCBananaSim::Telemetry::TelemetryMode::Full
             && profilerWindow.IsOpen())
         {
@@ -1598,10 +1685,12 @@ int main(int argc, char* argv[])
         }
     });
 
+
     // 13. Run Main Engine Loop
     engine.Run();
 
     // 14. Clean Teardown
+    sharedBridge.Stop();
     wsServer.Stop();
     if (profilerWindow.IsOpen())
     {
@@ -1615,6 +1704,6 @@ int main(int argc, char* argv[])
     joltContext.Shutdown();
     FRCBananaSim::Telemetry::TelemetryManager::Get().Shutdown();
 
-    SIM_LOG_INFO("FRC Banana Simulator Robot Comp 2 Test Station shut down cleanly.");
+    SIM_LOG_INFO("FRC Banana Simulator " << robotDisplayName << " Test Station shut down cleanly.");
     return 0;
 }

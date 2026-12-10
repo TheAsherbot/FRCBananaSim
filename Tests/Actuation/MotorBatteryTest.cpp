@@ -8,6 +8,7 @@
 #include "Actuation/ServoModel.h"
 #include "Actuation/DCMotorModel.h"
 #include "Actuation/BatteryModel.h"
+#include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Actuation/Components/MotorComponent.h"
 #include "Actuation/Components/BatteryComponent.h"
 #include "Core/Units/Units.h"
@@ -198,10 +199,35 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, motorComp.statorCurrentLimit, 60.0_A, tolerance);
 
             BatteryComponent batteryComp;
-            TEST_EXPECT_NEAR(ctx, batteryComp.terminalVoltage, 12.60_V, tolerance);
-            TEST_EXPECT_NEAR(ctx, batteryComp.totalCurrent, 1.5_A, tolerance);
-            TEST_EXPECT_FALSE(ctx, batteryComp.isBrownoutWarning);
-            TEST_EXPECT_FALSE(ctx, batteryComp.isBrownoutCritical);
+            TEST_EXPECT_NEAR(ctx, batteryComp.bus->TerminalVoltage(), 12.60_V, tolerance);
+            TEST_EXPECT_NEAR(ctx, batteryComp.bus->TotalCurrentA(), 1.5_A, tolerance);
+            TEST_EXPECT_FALSE(ctx, batteryComp.bus->IsBrownoutWarning());
+            TEST_EXPECT_FALSE(ctx, batteryComp.bus->IsBrownedOut());
+        }
+
+        // -------------------------------------------------------------
+        // 6b. Single shared battery: mechanism load sags the voltage the
+        // swerve drivetrain sees, and drive load sags mechanism voltage,
+        // because both read the one BatteryBus ElectricalSystem updates.
+        // -------------------------------------------------------------
+        {
+            auto bus = std::make_shared<BatteryBus>();
+            Robot::Drivetrain::Model::SwerveDrivetrainModel swerve(
+                Robot::Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference(), bus);
+            TEST_EXPECT_TRUE(ctx, swerve.GetBatteryBus() == bus);
+
+            const double vIdle = bus->TerminalVoltage();
+            // Mechanism-only load (e.g. shooter + intake), no drive current.
+            for (int i = 0; i < 200; ++i) bus->Update(0.001, 80.0);
+            TEST_EXPECT_TRUE(ctx, swerve.GetBatteryTerminalVoltage() < vIdle - 1.0);
+
+            // Drive-only load sags the same bus mechanisms read.
+            auto bus2 = std::make_shared<BatteryBus>();
+            Robot::Drivetrain::Model::SwerveDrivetrainModel swerve2(
+                Robot::Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference(), bus2);
+            for (int i = 0; i < 200; ++i) bus2->Update(0.001, 120.0);
+            TEST_EXPECT_TRUE(ctx, bus2->TerminalVoltage() < vIdle - 2.0);
+            TEST_EXPECT_NEAR(ctx, swerve2.GetBatteryTerminalVoltage(), bus2->TerminalVoltage(), 1e-9);
         }
 
         // -------------------------------------------------------------

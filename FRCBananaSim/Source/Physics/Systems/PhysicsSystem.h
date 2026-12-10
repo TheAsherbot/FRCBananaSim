@@ -10,6 +10,8 @@
 #include "Physics/JoltContext.h"
 
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
+#include <utility>
+#include <unordered_set>
 #include <vector>
 
 namespace FRCBananaSim::Physics::Systems
@@ -44,6 +46,17 @@ namespace FRCBananaSim::Physics::Systems
          * @param entity The entity whose physical body should be deallocated.
          */
         void DestroyBody(Core::ECS::Core::Entity entity);
+        /** Restrict body creation/destruction to these entities. */
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
+        /** Pre-existing scene entities (e.g. ground) whose bodies this system
+         * may create but must never destroy. */
+        void RegisterExternalEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            externalEntities.insert(entities.begin(), entities.end());
+        }
 
         /**
          * @brief Retrieves the shared collision group filter table.
@@ -67,7 +80,7 @@ namespace FRCBananaSim::Physics::Systems
         /**
          * @brief Synchronizes kinematic entity transforms from ECS into Jolt bodies.
          */
-        void PushKinematicTransforms();
+        void PushKinematicTransforms(double dt);
 
         /**
          * @brief Synchronizes dynamic Jolt body poses and velocities back into ECS components.
@@ -75,7 +88,10 @@ namespace FRCBananaSim::Physics::Systems
         void PullSimulatedTransforms();
 
         JoltContext& joltContext;
-        std::vector<JPH::BodyID> createdBodies;
+        struct CreatedBody { Core::ECS::Core::Entity entity; std::uint32_t generation; JPH::BodyID bodyID; };
+        std::vector<CreatedBody> createdBodies;
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        std::unordered_set<Core::ECS::Core::Entity> externalEntities;
         JPH::Ref<JPH::GroupFilterTable> groupFilterTable;
     };
 }

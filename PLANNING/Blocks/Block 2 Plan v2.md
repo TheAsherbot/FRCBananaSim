@@ -1,4 +1,6 @@
 # FRC Simulation — Block 2 Implementation Plan (Revision 2)
+
+> **Superseded-by note (2026-12-06):** Historical Block 2 plan. Transport architecture is superseded by `../Architecture Baseline 2026-12-06.md`: shared-memory HALSim extension is primary, WebSocket is fallback, and `RobotSpawner` has been removed.
 **Motors, Battery, Swerve Dynamics & WPILib HALSim WebSocket Bridge v0**  
 **Dates:** October 23 – October 29, 2026 (7 Days)  
 **Author:** Antigravity (FRCBananaSim Engine Core)

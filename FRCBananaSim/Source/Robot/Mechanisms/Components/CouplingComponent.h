@@ -25,16 +25,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
     };
 
     /**
-     * @enum CouplingSolverMode
-     * @brief Computational approach used to enforce transmission velocity and torque constraints.
-     */
-    enum class CouplingSolverMode : uint8_t
-    {
-        AnalyticCoupled = 0,  ///< Stiff bilateral spring-damper penalty torque applied symmetrically.
-        JoltConstraint = 1    ///< Direct JPH::GearConstraint or physical constraint in Jolt solver.
-    };
-
-    /**
      * @struct CouplingComponent
      * @brief ECS component holding mechanical transmission parameters between two joint entities.
      */
@@ -42,7 +32,6 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
     {
         std::string name;
         TransmissionType transmissionType = TransmissionType::Gear;
-        CouplingSolverMode solverMode = CouplingSolverMode::AnalyticCoupled;
 
         Core::ECS::Core::Entity masterJoint = Core::ECS::Core::invalidEntity; ///< Master/driver joint entity.
         Core::ECS::Core::Entity slaveJoint = Core::ECS::Core::invalidEntity;  ///< Slave/driven joint entity.
@@ -52,7 +41,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double efficiency = 0.95;    ///< Mechanical efficiency eta (0.0 to 1.0).
         double backlashRad = 0.0;    ///< Mechanical backlash / deadband play (rad or meters).
 
-        // Runtime penalty coupling parameters for AnalyticCoupled mode
+        // Coupled cross-axis / coaxial parasitic behavior
+        double coaxialBearingDragNm = 0.0;          ///< Inter-shaft Coulomb drag transferred across relative spin (N*m).
+        double coaxialViscousCouplingNmsPerRad = 0.0; ///< Inter-shaft viscous shear coupling between coaxial axes (N*m*s/rad).
+        double loadTransferFrictionCoeff = 0.0;     ///< Extra friction proportional to transmitted load torque.
+
+        // Coupling compliance parameters (calibration overlay; kinematic drive is exact)
         double couplingStiffness = 50000.0; ///< Bilateral coupling spring stiffness k_couple (N*m/rad or N/m).
         double couplingDamping = 1000.0;    ///< Bilateral coupling damping c_couple (N*m*s/rad or N*s/m).
 

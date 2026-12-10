@@ -223,6 +223,7 @@ namespace FRCBananaSim::Tests
             scene.AddComponent(ballEntity, rbBall);
 
             Physics::Systems::PhysicsSystem physSys(scene, jolt);
+            physSys.RegisterOwnedEntities(scene.GetEntities());
             physSys.FixedUpdate(0.005); // Registers rigid body in Jolt
 
             // Step 2: Ray-cast detects physical ball occlusion

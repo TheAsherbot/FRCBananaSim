@@ -20,7 +20,7 @@ namespace FRCBananaSim::Robot::Sensors::Components
     {
         CANcoder = 0,    ///< Standalone CANcoder slot [0..11] (cancoderPositionsRot / cancoderVelocitiesRps).
         MotorRotor = 1,  ///< Ungeared motor rotor slot [0..23] (rotorPositionsRot / rotorVelocitiesRps).
-        JointOnly = 2    ///< Custom joint feedback without direct SimOutputs slot binding.
+        DutyCycle = 2    ///< DIO duty-cycle channel (dutyCyclePositionsRot[channel]).
     };
 
     /**

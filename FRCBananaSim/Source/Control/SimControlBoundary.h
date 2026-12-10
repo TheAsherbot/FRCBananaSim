@@ -12,11 +12,20 @@
 
 namespace FRCBananaSim::Control
 {
+    // Product constraint: exactly four swerve modules (or none). Slot layout
+    // [0..3] steer, [4..7] drive, [8..23] mechanisms is defined once here and
+    // enforced by DeviceSlotMap validation; do not re-derive it elsewhere.
+    constexpr size_t SWERVE_MODULE_COUNT = 4;
     constexpr size_t MAX_MOTOR_SLOTS = 24;   ///< [0..3] Steer, [4..7] Drive, [8..23] Mechanisms
     constexpr size_t MAX_CANCODER_SLOTS = 12;
     constexpr size_t MAX_ANALOG_INPUTS = 8;  ///< Standard RoboRIO Analog In channels [0..7] (0.0V to 5.0V)
     constexpr size_t MAX_PWM_CHANNELS = 16;  ///< Standard RoboRIO (10) and FTC Control Hub (6..16) PWM channels
     constexpr size_t MAX_DUTY_CYCLE_ENCODERS = 8; ///< RoboRIO DIO DutyCycleEncoder channels [0..7]
+    constexpr size_t MAX_DIO_CHANNELS = 32;       ///< DIO bitfield width in SimOutputs::digitalInputs.
+
+    // Module->slot arithmetic lives in Robot::DeviceSlotMap
+    // (SteerSlot/DriveSlot/CancoderSlot/MechanismBaseSlot); callers must
+    // use those helpers instead of literals such as 4 + i.
 
     /**
      * @enum MotorControlMode
@@ -65,7 +74,8 @@ namespace FRCBananaSim::Control
     {
         MotorControlMode mode = MotorControlMode::Voltage; ///< Commanded control mode.
         double demand = 0.0;                               ///< Volts, fraction (-1..1), Amps, or target setpoint.
-        double statorCurrentLimit = 60.0;                  ///< Stator current clamp threshold (A).
+        double statorCurrentLimit = 60.0;                  ///< Aggregate slot stator clamp (A), seeded from sidecar.
+        double supplyCurrentLimit = 40.0;                  ///< Aggregate slot supply clamp (A), seeded from sidecar.
         NeutralMode neutralMode = NeutralMode::Brake;      ///< Neutral mode setting.
         ClosedLoopGains gains = {};                        ///< Optional closed-loop PID gains for sim-side control.
     };
@@ -80,18 +90,6 @@ namespace FRCBananaSim::Control
         double speed = 0.0;           ///< Normalized -1.0 to +1.0 (for continuous servos / PWM ESCs).
         double pulseWidthUs = 1500.0; ///< Raw pulse duration in microseconds (typically 500 to 2500 us).
         bool isServo = true;          ///< True if channel operates in closed-loop servo mode.
-    };
-
-    /**
-     * @struct PwmFeedback
-     * @brief Telemetry feedback from an individual servo / PWM actuated joint.
-     */
-    struct PwmFeedback
-    {
-        double physicalAngleRad = 0.0;     ///< Current physical joint angle (rad).
-        double angularVelocityRadS = 0.0;  ///< Current physical joint angular velocity (rad/s).
-        double currentDrawA = 0.0;         ///< Instantaneous current drawn from the regulated rail (A).
-        double deliveredTorqueNm = 0.0;    ///< Torque delivered to joint (N*m).
     };
 
     /**
@@ -112,8 +110,39 @@ namespace FRCBananaSim::Control
     };
 
     /**
+     * @brief Zero every actuator demand in place, preserving per-slot
+     * configuration (current limits, neutral mode, gains). This is the
+     * single stale-demand clearing primitive: transport ownership
+     * changes, disconnects, and watchdog expiries all route through it
+     * so no caller-held SimInputs can keep driving motors on demands
+     * from a dead or replaced session.
+     */
+    inline void ClearMotorDemands(SimInputs& inputs)
+    {
+        for (auto& cmd : inputs.motorCommands)
+        {
+            cmd.mode = MotorControlMode::Disabled;
+            cmd.demand = 0.0;
+        }
+        for (auto& pwm : inputs.pwmCommands)
+        {
+            pwm.isServo = false;
+            pwm.speed = 0.0;
+        }
+        inputs.digitalOutputs = 0;
+        inputs.robotEnabled = false;
+    }
+
+    /**
      * @struct SimOutputs
      * @brief Sensory feedback read back from the physical simulation core.
+     * Frame contract: every rotor/CANcoder/current/limit field is in the
+     * PHYSICAL frame. The dispatcher's device-frame transform is the single
+     * place inversion/offset/wrap is applied for the wire. Gyro
+     * yaw/pitch/roll/rate and accel have exactly one producer:
+     * SensorSystem's primary IMU model, fed the swerve plant orientation
+     * when a drivetrain is present (else the chassis rigid body). The plant
+     * itself never writes gyro fields.
      * Sent to WPILib HALSim client or recorded by TelemetryLogger.
      */
     struct SimOutputs
@@ -124,7 +153,6 @@ namespace FRCBananaSim::Control
         std::array<double, MAX_MOTOR_SLOTS> rotorPositionsRot = { 0.0 };     ///< Ungeared rotor rotations.
         std::array<double, MAX_MOTOR_SLOTS> rotorVelocitiesRps = { 0.0 };    ///< Ungeared rotor RPS.
         std::array<double, MAX_MOTOR_SLOTS> motorCurrents = { 0.0 };         ///< Stator current (A).
-        std::array<double, MAX_MOTOR_SLOTS> motorSupplyCurrents = { 0.0 };   ///< Supply current (A).
         std::array<bool, MAX_MOTOR_SLOTS> forwardLimitTriggered = { false }; ///< Forward hardware limit switch state.
         std::array<bool, MAX_MOTOR_SLOTS> reverseLimitTriggered = { false }; ///< Reverse hardware limit switch state.
 
@@ -133,17 +161,12 @@ namespace FRCBananaSim::Control
         std::array<double, MAX_CANCODER_SLOTS> cancoderVelocitiesRps = { 0.0 }; ///< CANcoder velocity (RPS).
         std::array<double, MAX_DUTY_CYCLE_ENCODERS> dutyCyclePositionsRot = { 0.0 }; ///< DutyCycleEncoder positions (rotations).
 
-        // PWM / Servo Feedback per PWM Channel [0..15]
-        std::array<PwmFeedback, MAX_PWM_CHANNELS> pwmFeedbacks = {};
-
         // CTRE Pigeon 2 / navX IMU (WPILib NWU Standard)
-        double gyroYaw = 0.0;                                                ///< Continuous CCW-positive yaw (rad).
-        double gyroPitch = 0.0;                                              ///< Pitch (rad).
-        double gyroRoll = 0.0;                                               ///< Roll (rad).
-        double gyroYawRate = 0.0;                                            ///< Yaw angular rate around vertical (rad/s).
-        glm::dvec3 gyroAngularVelocityRadPerSec = { 0.0, 0.0, 0.0 };          ///< 3-axis angular velocity in NWU (rad/s).
-        glm::dvec3 accelSpecificForceMetersPerSec2 = { 0.0, 0.0, 9.80665 };   ///< 3-axis specific force in NWU (m/s^2).
-        glm::dquat imuOrientationQuat = { 1.0, 0.0, 0.0, 0.0 };               ///< Orientation quaternion in NWU.
+        double gyroYaw = 0.0;                                                ///< CCW-positive continuous yaw (rad), primary IMU.
+        double gyroPitch = 0.0;                                              ///< Pitch (rad), primary IMU.
+        double gyroRoll = 0.0;                                               ///< Roll (rad), primary IMU.
+        double gyroYawRate = 0.0;                                            ///< Yaw angular rate around vertical (rad/s), primary IMU.
+        glm::dvec3 accelSpecificForceMetersPerSec2 = { 0.0, 0.0, 9.80665 };   ///< 3-axis specific force in sensor frame (m/s^2).
 
         // Electrical & Digital/Analog I/O
         double batteryTerminalVoltage = 12.60;                         ///< Terminal voltage post-sag (V).

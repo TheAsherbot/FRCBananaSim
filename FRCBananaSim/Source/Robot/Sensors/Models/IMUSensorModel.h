@@ -23,6 +23,7 @@ namespace FRCBananaSim::Robot::Sensors::Models
         double gyroBiasRandomWalkRadS2 = 0.0;                     ///< Gyroscope bias random walk rate (rad/s^2).
         double accelNoiseStdDevMS2 = 0.0;                         ///< Accelerometer white noise standard deviation (m/s^2).
         uint64_t randomSeed = 1337;                               ///< Deterministic random seed for headless reproducibility.
+        bool enableNoise = true;                                  ///< Set false for deterministic noise-free calibration replay.
     };
 
     /**
@@ -60,9 +61,6 @@ namespace FRCBananaSim::Robot::Sensors::Models
         double GetYawRad() const;
         double GetPitchRad() const;
         double GetRollRad() const;
-        double GetYawDegrees() const;
-        double GetPitchDegrees() const;
-        double GetRollDegrees() const;
         double GetYawRateRadPerSec() const;
         glm::dvec3 GetAngularVelocityRadPerSec() const;
         glm::dquat GetOrientationQuat() const;
@@ -84,6 +82,8 @@ namespace FRCBananaSim::Robot::Sensors::Models
 
         glm::dvec3 previousAngularVelocity = { 0.0, 0.0, 0.0 };
         bool hasPreviousAngularVelocity = false;
+        double previousOrientationYawRad = 0.0;
+        bool hasPreviousOrientationYaw = false;
 
         // Gauss-Markov Bias State
         glm::dvec3 gyroBias = { 0.0, 0.0, 0.0 };

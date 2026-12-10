@@ -128,7 +128,6 @@ namespace FRCBananaSim::Tests
                 const auto& cB = sidecarB.couplings[i];
                 TEST_EXPECT_EQ(ctx, cB.name, cA.name);
                 TEST_EXPECT_EQ(ctx, cB.type, cA.type);
-                TEST_EXPECT_EQ(ctx, cB.solverMode, cA.solverMode);
 
                 if (cA.type == "power_coupling")
                 {
@@ -324,6 +323,12 @@ namespace FRCBananaSim::Tests
             RobotSidecar sidecar;
             sidecar.swerve.driveActuatorType = "motor";
             sidecar.swerve.driveMotorPreset = "Custom";
+            Robot::Schema::SwerveModuleConfig mod;
+            mod.name = "FrontRight";
+            mod.driveMotorInverted = true;
+            mod.steerMotorInverted = true;
+            mod.cancoderOffsetRot = -0.43603515625;
+            sidecar.swerve.modules.push_back(mod);
             sidecar.swerve.customDriveMotor.nominalVoltageV = 14.8;
             sidecar.swerve.customDriveMotor.stallTorqueNm = 4.25;
             sidecar.swerve.customDriveMotor.freeSpeedRpm = 7200.0;
@@ -346,6 +351,12 @@ namespace FRCBananaSim::Tests
 
             const auto& loadedSwerve = loader.GetSidecar().swerve;
             TEST_EXPECT_EQ(ctx, loadedSwerve.driveMotorPreset, "Custom");
+            TEST_EXPECT_FALSE(ctx, j["swerve"].contains("driveMotorInverted"));
+            TEST_EXPECT_FALSE(ctx, j["swerve"].contains("steerMotorInverted"));
+            TEST_EXPECT_EQ(ctx, loadedSwerve.modules.size(), static_cast<size_t>(1));
+            TEST_EXPECT_TRUE(ctx, loadedSwerve.modules[0].driveMotorInverted);
+            TEST_EXPECT_TRUE(ctx, loadedSwerve.modules[0].steerMotorInverted);
+            TEST_EXPECT_NEAR(ctx, loadedSwerve.modules[0].cancoderOffsetRot, -0.43603515625, tolerance);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.nominalVoltageV, 14.8, tolerance);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.stallTorqueNm, 4.25, tolerance);
             TEST_EXPECT_NEAR(ctx, loadedSwerve.customDriveMotor.freeSpeedRpm, 7200.0, tolerance);
@@ -374,8 +385,6 @@ namespace FRCBananaSim::Tests
             armOv.lower = -1.570796;
             armOv.upper = 2.094395;
             armOv.unit = "rad";
-            armOv.springFrequencyHz = 25.0;
-            armOv.springDampingRatio = 0.85;
             sidecar.jointOverrides["arm_shoulder_hinge"] = armOv;
 
             JointLimitOverride elevOv;
@@ -383,8 +392,6 @@ namespace FRCBananaSim::Tests
             elevOv.lower = 0.05;
             elevOv.upper = 1.25;
             elevOv.unit = "m";
-            elevOv.springFrequencyHz = 35.0;
-            elevOv.springDampingRatio = 0.95;
             sidecar.jointOverrides["elevator_carriage_slider"] = elevOv;
 
             JointLimitOverride contOv;
@@ -392,8 +399,6 @@ namespace FRCBananaSim::Tests
             contOv.lower = 0.0;
             contOv.upper = 0.0;
             contOv.unit = "rad";
-            contOv.springFrequencyHz = 40.0;
-            contOv.springDampingRatio = 1.0;
             sidecar.jointOverrides["intake_roller_joint"] = contOv;
 
             nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
@@ -412,8 +417,6 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, loadedArm->lower, -1.570796, tolerance);
                 TEST_EXPECT_NEAR(ctx, loadedArm->upper, 2.094395, tolerance);
                 TEST_EXPECT_EQ(ctx, loadedArm->unit, "rad");
-                TEST_EXPECT_NEAR(ctx, loadedArm->springFrequencyHz, 25.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, loadedArm->springDampingRatio, 0.85, tolerance);
             }
 
             const auto* loadedElev = loadedSidecar.FindJointOverride("elevator_carriage_slider");
@@ -424,8 +427,6 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, loadedElev->lower, 0.05, tolerance);
                 TEST_EXPECT_NEAR(ctx, loadedElev->upper, 1.25, tolerance);
                 TEST_EXPECT_EQ(ctx, loadedElev->unit, "m");
-                TEST_EXPECT_NEAR(ctx, loadedElev->springFrequencyHz, 35.0, tolerance);
-                TEST_EXPECT_NEAR(ctx, loadedElev->springDampingRatio, 0.95, tolerance);
             }
 
             const auto* loadedCont = loadedSidecar.FindJointOverride("intake_roller_joint");
@@ -554,7 +555,7 @@ namespace FRCBananaSim::Tests
         }
 
         // =============================================================
-        // SS9: Collider Combinable Flags & ignoreGround Serialization
+        // SS9: Collider Combinable Flags Serialization
         // =============================================================
         {
             std::cout << "  -> SS9: Collider Combinable Flags Serialization\n";
@@ -570,8 +571,7 @@ namespace FRCBananaSim::Tests
             extraIgnore.name = "Extra_Plate_Ignore";
             extraIgnore.type = "box";
             extraIgnore.dimensionsM = { 0.1, 0.2, 0.3 };
-            extraIgnore.role = "ball_guide";
-            extraIgnore.ignoreGround = true;
+            extraIgnore.roles = { "ball_guide", "ignore_ground" };
             extraIgnore.source = "manual";
             co.extra.push_back(extraIgnore);
 
@@ -579,8 +579,7 @@ namespace FRCBananaSim::Tests
             extraNormal.name = "Extra_Plate_Normal";
             extraNormal.type = "box";
             extraNormal.dimensionsM = { 0.1, 0.2, 0.3 };
-            extraNormal.role = "structure";
-            extraNormal.ignoreGround = false;
+            extraNormal.roles = { "structure" };
             extraNormal.source = "manual";
             co.extra.push_back(extraNormal);
 
@@ -610,12 +609,13 @@ namespace FRCBananaSim::Tests
             sidecar.manifestOverrides.links.push_back(lmo);
 
             nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
-            TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][0].value("ignoreGround", false));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][0].contains("role"));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][0].contains("ignoreGround"));
             TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][1].contains("ignoreGround"));
             TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][1].contains("ignoreField"));
             TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][2].contains("roles"));
-            TEST_EXPECT_TRUE(ctx, j["collisionOverrides"][0]["extra"][2].value("ignoreField", false));
-            TEST_EXPECT_TRUE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].value("ignoreGround", false));
+            TEST_EXPECT_FALSE(ctx, j["collisionOverrides"][0]["extra"][2].contains("ignoreField"));
+            TEST_EXPECT_FALSE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].contains("ignoreGround"));
             TEST_EXPECT_FALSE(ctx, j["manifestOverrides"]["links"][0]["modifiedColliders"][0].contains("ignoreField"));
 
             RobotSchemaLoader loader;
@@ -624,20 +624,20 @@ namespace FRCBananaSim::Tests
             const auto& loaded = loader.GetSidecar();
             TEST_EXPECT_EQ(ctx, loaded.collisionOverrides.size(), static_cast<size_t>(1));
             TEST_EXPECT_EQ(ctx, loaded.collisionOverrides[0].extra.size(), static_cast<size_t>(3));
-            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].ignoreGround);
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ignore_ground"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ball_guide"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[0].HasRoleFlag("ignore_ground"));
-            TEST_EXPECT_FALSE(ctx, loaded.collisionOverrides[0].extra[1].ignoreGround);
+            TEST_EXPECT_FALSE(ctx, loaded.collisionOverrides[0].extra[1].HasRoleFlag("ignore_ground"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ball_guide"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("structure"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_ground"));
             TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_field"));
-            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].ignoreField);
+            TEST_EXPECT_TRUE(ctx, loaded.collisionOverrides[0].extra[2].HasRoleFlag("ignore_field"));
             TEST_EXPECT_EQ(ctx, loaded.manifestOverrides.links.size(), static_cast<size_t>(1));
             TEST_EXPECT_EQ(ctx, loaded.manifestOverrides.links[0].modifiedColliders.size(), static_cast<size_t>(1));
             const auto& reloadedMod = loaded.manifestOverrides.links[0].modifiedColliders[0];
-            TEST_EXPECT_TRUE(ctx, reloadedMod.ignoreGround);
-            TEST_EXPECT_FALSE(ctx, reloadedMod.ignoreField);
+            TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ignore_ground"));
+            TEST_EXPECT_FALSE(ctx, reloadedMod.HasRoleFlag("ignore_field"));
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ball_guide"));
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("structure"));
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ignore_ground"));

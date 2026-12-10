@@ -49,8 +49,14 @@ namespace FRCBananaSim::Telemetry
         /// @brief Elapsed time spent in variable update logic in milliseconds.
         double updateMs;
 
-        /// @brief Elapsed time spent rendering and presenting in milliseconds.
+        /// @brief Elapsed time spent rendering (draw submission only) in milliseconds.
         double renderMs;
+
+        /// @brief Elapsed time in post-render presentation (ImGui draw + swap) in milliseconds.
+        double presentMs = 0.0;
+
+        /// @brief Elapsed time waiting in the frame-rate limiter in milliseconds.
+        double waitMs = 0.0;
     };
 
     /**

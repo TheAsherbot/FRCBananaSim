@@ -8,6 +8,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include "Actuation/DCMotorModel.h"
 #include "Actuation/ServoModel.h"
+#include "Robot/Mechanisms/Model/MechanismPlantModels.h"
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -68,6 +69,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double coulombFrictionNm = 0.0;          ///< Static and dynamic Coulomb friction torque threshold (N*m).
         double viscousDampingNms = 0.0;          ///< Viscous friction damping coefficient (N*m*s/rad).
         double statorCurrentLimitA = 60.0;       ///< Stator current clamp limit in Amperes.
+        double supplyCurrentLimitA = 40.0;       ///< Supply current clamp limit in Amperes.
 
         // Reflected Rotor Inertia & Effective Inertia
         double reflectedRotorInertiaKgm2 = 0.0;  ///< J_reflected = N * J_rotor * G^2 (kg*m^2).
@@ -76,6 +78,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         // Link Mass & Gravity Geometry
         double linkMassKg = 0.0;                 ///< Mass of the articulating arm link (kg).
         double centerOfMassDistanceM = 0.0;      ///< Distance from hinge axis to link center of mass (m).
+        double gravityTorquePeakNmOverride = -1.0; ///< Optional calibrated peak gravity torque m*g*r_com (>= 0 overrides mass*g*L).
+        double comAngleOffsetRad = 0.0;          ///< Center-of-mass phase offset relative to zeroed sensor angle (rad).
         glm::vec3 hingeAxis = { 0.0f, 0.0f, 1.0f }; ///< Hinge axis in local body frame.
 
         // Motion Limits
@@ -92,6 +96,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         // Static Stick Projection Latch
         bool isStickLocked = false;              ///< True when arm is latched in 1D Coulomb static stick.
         double lockedAngleRad = 0.0;             ///< Coordinate captured upon entering stick regime.
+
+        // Authoritative ODE plant state (single source of truth for joint
+        // angle/velocity; joint telemetry and link visuals mirror this).
+        Model::ArmPlantState plantState;
+        bool plantStateInitialized = false;
+        double externalTorqueNm = 0.0; ///< Coupling/coaxial drag torque for next step; consumed each tick.
 
         // Telemetry Readouts
         double currentAngleRad = 0.0;            ///< Current relative joint angle theta (rad).

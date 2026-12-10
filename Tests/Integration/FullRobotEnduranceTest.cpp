@@ -11,7 +11,7 @@
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 #include "Robot/RobotAssembler.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
@@ -93,14 +93,14 @@ namespace FRCBananaSim::Tests
         auto robot = assembler.AssembleFromFiles(manifestPath, sidecarPath, materialsPath, robotSpawnPos);
         TEST_EXPECT_TRUE(ctx, robot.isSuccess);
 
-        Physics::Systems::JointSystem jointSystem(scene, jolt);
+        Physics::Systems::JointKinematicsSystem jointSystem(scene);
 
         if (robot.physicsSystem)
         {
             robot.physicsSystem->FixedUpdate(0.0);
         }
+        jointSystem.RegisterOwnedEntities(scene.GetEntities());
         jointSystem.FixedUpdate(0.0);
-        jointSystem.ReadbackTelemetry();
 
         // 3. Control Boundary & Mechanism References
         SimInputs robotInputs;
@@ -324,9 +324,9 @@ namespace FRCBananaSim::Tests
                 robot.swerveSystem->SetInputs(robotInputs);
             }
 
+            jointSystem.RegisterOwnedEntities(scene.GetEntities());
             jointSystem.FixedUpdate(dt);
             RobotAssembler::StepPipeline(robot, dt);
-            jointSystem.ReadbackTelemetry();
 
             auto stepEnd = std::chrono::high_resolution_clock::now();
             totalPhysicsDurationUs += std::chrono::duration<double, std::micro>(stepEnd - stepStart).count();
@@ -343,7 +343,6 @@ namespace FRCBananaSim::Tests
                     robotOutputs.rotorPositionsRot[i] = swerveOut.rotorPositionsRot[i];
                     robotOutputs.rotorVelocitiesRps[i] = swerveOut.rotorVelocitiesRps[i];
                     robotOutputs.motorCurrents[i] = swerveOut.motorCurrents[i];
-                    robotOutputs.motorSupplyCurrents[i] = swerveOut.motorSupplyCurrents[i];
                 }
             }
             robotOutputs.batteryTerminalVoltage = robot.electricalSystem->GetTerminalVoltage();

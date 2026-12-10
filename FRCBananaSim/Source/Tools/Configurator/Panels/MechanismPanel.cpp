@@ -167,11 +167,6 @@ namespace FRCBananaSim::Tools::Configurator
         }
     }
 
-    static void RenderJointLocalMountOffsetUI(ConfiguratorState& state, Robot::Schema::MechanismConfig& mech, const char* idSuffix)
-    {
-        RenderJointLocalMountOffsetGenericUI(state, mech.targetJoint, mech.parentLink, mech.spinAxis, mech.mountOffsetM, idSuffix);
-    }
-
     static void RenderMechanismRollersUI(ConfiguratorState& state, Robot::Schema::MechanismConfig& mech, const std::vector<const char*>& allLinkNames)
     {
         // 1. Gather all roller indices matching this mechanism
@@ -196,78 +191,28 @@ namespace FRCBananaSim::Tools::Configurator
 
         if (rollerIndices.empty())
         {
-            // Single default roller mode (Schema v1.0 fallback)
-            float diamM = static_cast<float>(mech.rollerRadiusM * 2.0);
-            if (diamM < 0.001f) diamM = 0.0508f * 2.0f;
-            std::string diamId = (mech.role == "flywheel") ? "Flywheel Diameter (m)##FlywheelDiam" : "Roller Diameter (m)##IntakeDiam";
-            if (SliderWithDirectInput(diamId.c_str(), &diamM, 0.010f, 0.400f, "%.4f m"))
-            {
-                mech.rollerRadiusM = static_cast<double>(diamM * 0.5f);
-                state.sidecarVersion++;
-                state.RunLinter();
-            }
-            double diamInches = (mech.rollerRadiusM * 2.0) / 0.0254;
-            double radInches = mech.rollerRadiusM / 0.0254;
-            ImGui::TextDisabled("  Diameter: %.3f in (%.1f mm) | Radius: %.3f in (%.1f mm)",
-                diamInches, diamInches * 25.4, radInches, radInches * 25.4);
-
-            float lenM = static_cast<float>(mech.rollerLengthM);
-            if (lenM < 0.001f) lenM = (mech.role == "flywheel" ? 0.0508f : 0.3000f);
-            std::string lenId = (mech.role == "flywheel") ? "Flywheel Length / Width (m)##FlywheelLen" : "Roller Length (m)##IntakeLen";
-            if (SliderWithDirectInput(lenId.c_str(), &lenM, 0.005f, 1.500f, "%.4f m"))
-            {
-                mech.rollerLengthM = static_cast<double>(lenM);
-                state.sidecarVersion++;
-                state.RunLinter();
-            }
-            double lenInches = mech.rollerLengthM / 0.0254;
-            ImGui::TextDisabled("  Length: %.3f in (%.1f mm)", lenInches, lenInches * 25.4);
-
-            // Joint-local offset
-            RenderJointLocalMountOffsetUI(state, mech, mech.role == "flywheel" ? "Flywheel" : "Intake");
-
-            // Spin Axis
-            const char* axisNames[] = { "Left-Right (+X Robot / +Y NWU)", "Up-Down (+Y Robot / +Z NWU)", "Front-Back (+Z Robot / +X NWU)", "Custom" };
-            int curAxisIdx = 3;
-            if (std::abs(mech.spinAxis.y - 1.0) < 1e-4 && std::abs(mech.spinAxis.x) < 1e-4 && std::abs(mech.spinAxis.z) < 1e-4) curAxisIdx = 0;
-            else if (std::abs(mech.spinAxis.z - 1.0) < 1e-4 && std::abs(mech.spinAxis.x) < 1e-4 && std::abs(mech.spinAxis.y) < 1e-4) curAxisIdx = 1;
-            else if (std::abs(mech.spinAxis.x - 1.0) < 1e-4 && std::abs(mech.spinAxis.y) < 1e-4 && std::abs(mech.spinAxis.z) < 1e-4) curAxisIdx = 2;
-
-            std::string spinComboId = std::string("Spin Axis##") + (mech.role == "flywheel" ? "FlywheelSpinCombo" : "IntakeSpinCombo");
-            if (ImGui::Combo(spinComboId.c_str(), &curAxisIdx, axisNames, 4))
-            {
-                if (curAxisIdx == 0) mech.spinAxis = glm::dvec3(0.0, 1.0, 0.0);
-                else if (curAxisIdx == 1) mech.spinAxis = glm::dvec3(0.0, 0.0, 1.0);
-                else if (curAxisIdx == 2) mech.spinAxis = glm::dvec3(1.0, 0.0, 0.0);
-                state.sidecarVersion++;
-                state.RunLinter();
-            }
-            if (curAxisIdx == 3)
-            {
-                float axisX = static_cast<float>(mech.spinAxis.x);
-                float axisY = static_cast<float>(mech.spinAxis.y);
-                float axisZ = static_cast<float>(mech.spinAxis.z);
-                ImGui::TextDisabled("Custom Spin Axis (NWU: +X=Front, +Y=Left, +Z=Up):");
-                std::string sX = std::string("Axis X (Front)##") + mech.name;
-                std::string sY = std::string("Axis Y (Left)##") + mech.name;
-                std::string sZ = std::string("Axis Z (Up)##") + mech.name;
-                SliderWithDirectInput(sX.c_str(), &axisX, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
-                SliderWithDirectInput(sY.c_str(), &axisY, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
-                SliderWithDirectInput(sZ.c_str(), &axisZ, -1.0f, 1.0f, "%.2f", 75.0f, 45.0f);
-                double len = std::sqrt(axisX * axisX + axisY * axisY + axisZ * axisZ);
-                if (len > 1e-4)
-                {
-                    mech.spinAxis = { axisX / len, axisY / len, axisZ / len };
-                    state.sidecarVersion++;
-                    state.RunLinter();
-                }
-            }
-
-            ImGui::Spacing();
-            std::string addBtnText = "+ Add Another Shaft / Roller Driven by " + mech.name;
+            // No top-level roller: complete declared mechanism geometry
+            // materializes as an explicit roller at load/assembly
+            // (ResolveDeclaredRollers); partial/no declaration simulates
+            // no roller contact.
+            const bool declaredComplete = mech.rollerRadiusM > 0.001 && mech.rollerLengthM > 0.001;
+            const bool declaredPartial = !declaredComplete &&
+                (mech.rollerRadiusM > 0.001 || mech.rollerLengthM > 0.001);
+            if (declaredComplete)
+                ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f),
+                    "Declared roller geometry on %s materializes as explicit roller %s_DeclaredRoller. "
+                    "Add a top-level roller to customize surface/compliance.",
+                    mech.name.c_str(), mech.name.c_str());
+            else if (declaredPartial)
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                    "Partial declared roller geometry on %s (rollerRadius_m and rollerLength_m "
+                    "must both be > 0): no roller contact will be simulated.", mech.name.c_str());
+            else
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                    "No explicit roller for %s: no roller contact will be simulated.", mech.name.c_str());
+            std::string addBtnText = "+ Add Explicit Roller Driven by " + mech.name;
             if (ImGui::Button(addBtnText.c_str()))
             {
-                // Convert to multi-shaft mode: seed Shaft 1 from current mech, plus add Shaft 2
                 Robot::Schema::RollerConfig s1;
                 s1.name = mech.name + "_Shaft_1";
                 s1.mechanism = mech.name;
@@ -275,27 +220,22 @@ namespace FRCBananaSim::Tools::Configurator
                 s1.targetJoint = mech.targetJoint;
                 s1.axisLocal = mech.spinAxis;
                 s1.mountOffsetM = mech.mountOffsetM;
+                // Creation defaults, immediately editable below; not a
+                // runtime fallback.
                 s1.radiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
-                s1.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : (mech.role == "flywheel" ? 0.0508 : 0.3000);
+                s1.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : 0.3000;
                 s1.speedRatio = 1.0;
                 s1.inverted = false;
                 s1.surface = (mech.role == "flywheel") ? "neoprene_black" : "silicone_green";
                 s1.rigid = (mech.role == "flywheel");
-
-                Robot::Schema::RollerConfig s2 = s1;
-                s2.name = mech.name + "_Shaft_2";
-
                 state.sidecar.rollers.push_back(s1);
-                state.sidecar.rollers.push_back(s2);
                 state.sidecarVersion++;
                 state.RunLinter();
             }
-            ImGui::SameLine();
-            ImGui::TextDisabled("(Link multiple driven shafts to this motor)");
         }
         else
         {
-            // Multi-shaft mode (Schema v1.1)
+            // Explicit rollers
             ImGui::Spacing();
             ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Driven Rollers & Shafts (%zu shafts driven by %s):", rollerIndices.size(), mech.name.c_str());
 
@@ -554,12 +494,6 @@ namespace FRCBananaSim::Tools::Configurator
                 state.RunLinter();
             }
 
-            // Keep primary shaft synced to mechanism for backwards compatibility
-            if (!rollerIndices.empty() && rollerIndices[0] < state.sidecar.rollers.size())
-            {
-                mech.rollerRadiusM = state.sidecar.rollers[rollerIndices[0]].radiusM;
-                mech.rollerLengthM = state.sidecar.rollers[rollerIndices[0]].lengthM;
-            }
         }
     }
 
@@ -659,8 +593,8 @@ namespace FRCBananaSim::Tools::Configurator
                 {
                     newMech.gearRatio = 1.0;
                     newMech.flywheelInertiaKgm2 = 0.0025;
-                    newMech.rollerRadiusM = 0.0508;
-                    newMech.rollerLengthM = 0.0508;
+                    newMech.rollerRadiusM = 0.0;
+                    newMech.rollerLengthM = 0.0;
                     newMech.spinAxis = { 0.0, 1.0, 0.0 }; // Default lateral roller axis in NWU (+Y NWU / +X Robot)
                     newMech.motorPreset = "KrakenX60";
                     if (!state.manifest.links.empty())
@@ -671,8 +605,8 @@ namespace FRCBananaSim::Tools::Configurator
                 else if (newMech.role == "intake")
                 {
                     newMech.gearRatio = 3.0;
-                    newMech.rollerRadiusM = 0.0508;
-                    newMech.rollerLengthM = 0.3000;
+                    newMech.rollerRadiusM = 0.0;
+                    newMech.rollerLengthM = 0.0;
                     newMech.motorPreset = "KrakenX44";
                     for (const auto& j : state.manifest.joints)
                     {
@@ -816,6 +750,67 @@ namespace FRCBananaSim::Tools::Configurator
 
             if (isCardOpen)
             {
+                // Never invent differential fields/controllers during render.
+                // Incomplete differentials get an explicit initialize action.
+                if (mech.role == "differential" &&
+                    (mech.targetJoints.size() < 2 || mech.gearRatios.size() < 2 ||
+                     mech.coulombFrictions.size() < 2 || mech.viscousDampings.size() < 2 ||
+                     mech.motorPresets.size() < 2 || mech.actuatorTypes.size() < 2 ||
+                     mech.customMotors.size() < 2 || mech.servos.size() < 2 ||
+                     mech.customServos.size() < 2 || mech.statorCurrentLimits.size() < 2 ||
+                     mech.supplyCurrentLimits.size() < 2 || mech.controllers.size() < 2 ||
+                     (mech.differentialType == "custom_matrix" &&
+                      (mech.couplingMatrix.size() != 2 || mech.couplingMatrix[0].size() != 2 ||
+                       mech.couplingMatrix[1].size() != 2))))
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                        "Differential fields are incomplete in the sidecar. "
+                        "Nothing was changed.");
+                    if (ImGui::Button("Initialize Differential Fields (explicit defaults)"))
+                    {
+                        if (mech.targetJoints.size() < 2) mech.targetJoints.resize(2);
+                        if (mech.gearRatios.size() < 2) mech.gearRatios.resize(2, 50.0);
+                        if (mech.coulombFrictions.size() < 2) mech.coulombFrictions.resize(2, 0.0);
+                        if (mech.viscousDampings.size() < 2) mech.viscousDampings.resize(2, 0.0);
+                        if (mech.motorPresets.size() < 2)
+                            mech.motorPresets.resize(2, mech.motorPreset.empty() ? "KrakenX60" : mech.motorPreset);
+                        if (mech.actuatorTypes.size() < 2)
+                            mech.actuatorTypes.resize(2, mech.actuatorType.empty() ? "motor" : mech.actuatorType);
+                        if (mech.customMotors.size() < 2) mech.customMotors.resize(2);
+                        if (mech.servos.size() < 2)
+                        {
+                            mech.servos.resize(2);
+                            mech.servos[0].pwmChannel = 0;
+                            mech.servos[1].pwmChannel = 1;
+                        }
+                        if (mech.customServos.size() < 2) mech.customServos.resize(2);
+                        if (mech.statorCurrentLimits.size() < 2)
+                            mech.statorCurrentLimits.resize(2, mech.statorCurrentLimitA);
+                        if (mech.supplyCurrentLimits.size() < 2)
+                            mech.supplyCurrentLimits.resize(2, mech.supplyCurrentLimitA);
+                        if (mech.controllers.size() < 2)
+                        {
+                            uint32_t canA = mech.controllers.empty() ? 9 : mech.controllers[0].canId;
+                            Robot::Schema::ControllerConfig cA;
+                            cA.vendor = "CTRE_TalonFX"; cA.canId = canA; cA.canBus = "rio"; cA.role = "leader";
+                            Robot::Schema::ControllerConfig cB;
+                            cB.vendor = "CTRE_TalonFX"; cB.canId = 10; cB.canBus = "rio"; cB.role = "leader";
+                            mech.controllers = { cA, cB };
+                        }
+                        if (mech.differentialType == "custom_matrix" &&
+                            (mech.couplingMatrix.size() != 2 || mech.couplingMatrix[0].size() != 2 ||
+                             mech.couplingMatrix[1].size() != 2))
+                        {
+                            mech.couplingMatrix = { { 50.0, 50.0 }, { 50.0, -50.0 } };
+                        }
+                        state.sidecarVersion++;
+                        state.RunLinter();
+                    }
+                    ImGui::EndGroup();
+                    ImGui::PopID();
+                    continue;
+                }
+
                 // Top Action Row
                 ImGui::TextDisabled("Mechanism Nickname (custom code / telemetry identifier):");
                 char nameBuf[64];
@@ -863,11 +858,6 @@ namespace FRCBananaSim::Tools::Configurator
                 // ---------------------------------------------------------
                 if (mech.role == "differential")
                 {
-                    if (mech.targetJoints.size() < 2) mech.targetJoints.resize(2);
-                    if (mech.gearRatios.size() < 2) mech.gearRatios.resize(2, 50.0);
-                    if (mech.coulombFrictions.size() < 2) mech.coulombFrictions.resize(2, 0.0);
-                    if (mech.viscousDampings.size() < 2) mech.viscousDampings.resize(2, 0.0);
-
                     ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "2-DOF Differential Kinematics & Joint Bindings (Revolute Only):");
 
                     // Filter CAD joints: strictly revolute/continuous
@@ -1074,54 +1064,6 @@ namespace FRCBananaSim::Tools::Configurator
                 // ---------------------------------------------------------
                 if (mech.role == "differential")
                 {
-                    if (mech.motorPresets.size() < 2)
-                    {
-                        mech.motorPresets.resize(2, mech.motorPreset.empty() ? "KrakenX60" : mech.motorPreset);
-                    }
-                    if (mech.actuatorTypes.size() < 2)
-                    {
-                        mech.actuatorTypes.resize(2, mech.actuatorType.empty() ? "motor" : mech.actuatorType);
-                    }
-                    if (mech.customMotors.size() < 2)
-                    {
-                        mech.customMotors.resize(2);
-                    }
-                    if (mech.servos.size() < 2)
-                    {
-                        mech.servos.resize(2);
-                        mech.servos[0].pwmChannel = 0;
-                        mech.servos[1].pwmChannel = 1;
-                    }
-                    if (mech.customServos.size() < 2)
-                    {
-                        mech.customServos.resize(2);
-                    }
-                    if (mech.statorCurrentLimits.size() < 2)
-                    {
-                        mech.statorCurrentLimits.resize(2, mech.statorCurrentLimitA);
-                    }
-                    if (mech.supplyCurrentLimits.size() < 2)
-                    {
-                        mech.supplyCurrentLimits.resize(2, mech.supplyCurrentLimitA);
-                    }
-                    if (mech.controllers.size() < 2)
-                    {
-                        uint32_t canA = 9;
-                        uint32_t canB = 10;
-                        if (!mech.controllers.empty()) canA = mech.controllers[0].canId;
-                        Robot::Schema::ControllerConfig cA;
-                        cA.vendor = "CTRE_TalonFX";
-                        cA.canId = canA;
-                        cA.canBus = "rio";
-                        cA.role = "leader";
-                        Robot::Schema::ControllerConfig cB;
-                        cB.vendor = "CTRE_TalonFX";
-                        cB.canId = canB;
-                        cB.canBus = "rio";
-                        cB.role = "leader";
-                        mech.controllers = { cA, cB };
-                    }
-
                     ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Actuation & Input Power Sources (2 Inputs Required for Differential):");
 
                     const char* kSourceTitles[2] = {
@@ -1707,16 +1649,8 @@ namespace FRCBananaSim::Tools::Configurator
 
                 if (mech.role == "differential")
                 {
-                    if (mech.gearRatios.size() < 2) mech.gearRatios.resize(2, 50.0);
-                    if (mech.coulombFrictions.size() < 2) mech.coulombFrictions.resize(2, 0.0);
-                    if (mech.viscousDampings.size() < 2) mech.viscousDampings.resize(2, 0.0);
-
                     if (mech.differentialType == "custom_matrix")
                     {
-                        if (mech.couplingMatrix.size() != 2 || mech.couplingMatrix[0].size() != 2 || mech.couplingMatrix[1].size() != 2)
-                        {
-                            mech.couplingMatrix = { { 50.0, 50.0 }, { 50.0, -50.0 } };
-                        }
                         ImGui::TextDisabled("2x2 Coupling Matrix [omega_motors = M * omega_joints]:");
                         float m00 = static_cast<float>(mech.couplingMatrix[0][0]);
                         float m01 = static_cast<float>(mech.couplingMatrix[0][1]);

@@ -24,8 +24,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 #pragma comment(lib, "ws2_32.lib")
@@ -60,24 +58,10 @@ namespace FRCBananaSim::Bridge
             return sv;
         }
 
-        std::string NormalizeFieldKey(std::string_view rawKey)
-        {
-            while (!rawKey.empty() && (rawKey.front() == '<' || rawKey.front() == '>'))
-            {
-                rawKey.remove_prefix(1);
-            }
-            std::string out;
-            out.reserve(rawKey.size());
-            for (unsigned char c : rawKey)
-            {
-                if (c == ' ' || c == '_' || c == '-')
-                {
-                    continue;
-                }
-                out.push_back(static_cast<char>(std::tolower(c)));
-            }
-            return out;
-        }
+        // HALSim keys are matched exactly, direction prefix included:
+        // '<' values are robot-code outputs, '>' values are inputs to
+        // robot code. Stripping either prefix would accept the wrong
+        // direction silently, so there is no prefix normalization.
 
         std::vector<uint8_t> EncodeControlOrDataFrame(uint8_t firstByte, std::string_view payload)
         {
@@ -206,28 +190,23 @@ namespace FRCBananaSim::Bridge
             return false;
         }
 
-        bool IsMotorLikeDevice(std::string_view lowerType, std::string_view deviceName)
+        bool IsMotorLikeDevice(std::string_view type, std::string_view deviceName)
         {
-            if (lowerType == "canmotor")
+            // Exact canonical motor devices only; no substring guessing.
+            if (deviceName.ends_with("/Rotor Sensor"))
             {
-                return true;
+                return false;
             }
-            if (lowerType == "simdevice" || lowerType == "simdevices")
+            DeviceType parsedType = DeviceType::Unknown;
+            uint32_t parsedId = 0;
+            std::string parsedBus;
+            if (!SimDeviceDispatcher::ParseDeviceString(deviceName, parsedType, parsedId, parsedBus))
             {
-                std::string lowerDev = ToLowerAscii(deviceName);
-                if (lowerDev.find("/rotor sensor") != std::string::npos ||
-                    lowerDev.find("/fwd limit") != std::string::npos ||
-                    lowerDev.find("/rev limit") != std::string::npos)
-                {
-                    return false;
-                }
-                return lowerDev.find("talon") != std::string::npos ||
-                       lowerDev.find("spark") != std::string::npos ||
-                       lowerDev.find("kraken") != std::string::npos ||
-                       lowerDev.find("falcon") != std::string::npos ||
-                       lowerDev.find("victor") != std::string::npos;
+                return false;
             }
-            return false;
+            return (type == "CANMotor" && parsedType == DeviceType::TalonFX) ||
+                   (type == "SimDevice" && (parsedType == DeviceType::SparkMax ||
+                                            parsedType == DeviceType::SparkFlex));
         }
     }
 
@@ -260,8 +239,41 @@ namespace FRCBananaSim::Bridge
         Stop();
     }
 
+    std::optional<uint32_t> HALSimWebSocketServer::ParseDutyCycleChannel(
+        std::string_view deviceName)
+    {
+        // Exact forms: "DutyCycleEncoder[<channel>]" and the categorized
+        // "DutyCycle:DutyCycleEncoder[<channel>]".
+        if (deviceName.starts_with("DutyCycle:"))
+        {
+            deviceName.remove_prefix(std::string_view("DutyCycle:").size());
+        }
+        const std::string_view prefix = "DutyCycleEncoder[";
+        if (!deviceName.starts_with(prefix) || !deviceName.ends_with("]"))
+        {
+            return std::nullopt;
+        }
+        const std::string_view digits =
+            deviceName.substr(prefix.size(), deviceName.size() - prefix.size() - 1);
+        if (digits.empty())
+        {
+            return std::nullopt;
+        }
+        uint32_t value = 0;
+        for (char c : digits)
+        {
+            if (c < '0' || c > '9') return std::nullopt;
+            value = value * 10 + static_cast<uint32_t>(c - '0');
+            if (value > 9999) return std::nullopt;
+        }
+        return value;
+    }
+
     void HALSimWebSocketServer::ResetSessionState()
     {
+        ++sessionEpoch;
+        inputsStale = false;
+        lastPacketTimeS = -1.0;
         dsStateReceived = false;
         dsAttached = false;
         dsEnabled = false;
@@ -272,9 +284,7 @@ namespace FRCBananaSim::Bridge
         dsUpdatePending = false;
         joystickActive = false;
         motorActivityDetected = false;
-        phoenix6Detected = false;
-        legacySimDeviceDetected = false;
-        dutyCycleEncoderDetected = false;
+        for (auto& detected : dutyCycleDetected) detected = false;
 
         {
             std::lock_guard<std::mutex> lock(inputsMutex);
@@ -282,7 +292,10 @@ namespace FRCBananaSim::Bridge
             hasNewInputs = false;
             if (simDispatcher)
             {
-                simDispatcher->ResetSessionState();
+                // A WebSocket connect/disconnect must not reset the
+                // dispatcher while shared memory owns it.
+                simDispatcher->ResetSessionStateFor(Transport::WebSocket);
+                simDispatcher->SeedInputLimits(currentInputs);
             }
         }
         {
@@ -353,7 +366,7 @@ namespace FRCBananaSim::Bridge
         workerThread = std::thread(&HALSimWebSocketServer::RunServerLoop, this);
 
         SIM_LOG_INFO("WPILib HALSim WebSocket Server listening on ws://127.0.0.1:"
-            << config.port << config.endpoint);
+            << config.port);
         return true;
     }
 
@@ -394,6 +407,36 @@ namespace FRCBananaSim::Bridge
 
     bool HALSimWebSocketServer::UpdateInputs(Control::SimInputs& outInputs)
     {
+        {
+            std::shared_ptr<SimDeviceDispatcher> disp;
+            {
+                std::lock_guard<std::mutex> lock(inputsMutex);
+                disp = simDispatcher;
+            }
+            if (disp && !disp->TryClaimTransport(Transport::WebSocket))
+                return false; // shared memory owns the dispatcher
+        }
+        // Packet-age watchdog: a connected-but-silent client (hung or
+        // paused robot code, dead DS) must not hold its last demands
+        // forever. On expiry the retained inputs are zeroed once and
+        // handed to the caller; IsInputStale stays set until the next
+        // packet so PollTransports keeps the robot disabled.
+        const double lastPacket = lastPacketTimeS.load();
+        if (isConnected && lastPacket >= 0.0 && !inputsStale.load())
+        {
+            const double nowSec = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - startTime).count();
+            if (nowSec - lastPacket > kInputWatchdogTimeoutS)
+            {
+                inputsStale = true;
+                dsEnabled = false;
+                std::lock_guard<std::mutex> lock(inputsMutex);
+                Control::ClearMotorDemands(currentInputs);
+                if (simDispatcher)
+                    simDispatcher->ResetSessionStateFor(Transport::WebSocket);
+                hasNewInputs = true;
+            }
+        }
         std::lock_guard<std::mutex> lock(inputsMutex);
         if (!hasNewInputs)
         {
@@ -412,11 +455,14 @@ namespace FRCBananaSim::Bridge
         dsStateReceived = true;
         dsAttached = true;
         dsUpdatePending = true;
+        inputsStale = false;
+        lastPacketTimeS = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - startTime).count();
     }
 
     bool HALSimWebSocketServer::IsDriverStationEnabled() const
     {
-        return dsEnabled.load() && !dsEstop.load();
+        return dsEnabled.load() && !dsEstop.load() && !inputsStale.load();
     }
 
     bool HALSimWebSocketServer::IsAutonomous() const
@@ -449,11 +495,6 @@ namespace FRCBananaSim::Bridge
         return joystickActive.load();
     }
 
-    bool HALSimWebSocketServer::HasMotorActivity() const
-    {
-        return motorActivityDetected.load();
-    }
-
     BridgeStatistics HALSimWebSocketServer::GetStatistics() const
     {
         std::lock_guard<std::mutex> lock(statsMutex);
@@ -474,8 +515,6 @@ namespace FRCBananaSim::Bridge
         snap.dsFmsAttached = dsFmsAttached.load();
         snap.joystickActive = joystickActive.load();
         snap.motorActivityDetected = motorActivityDetected.load();
-        snap.phoenix6Detected = phoenix6Detected.load();
-        snap.legacySimDeviceDetected = legacySimDeviceDetected.load();
 
         const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
         {
@@ -515,12 +554,11 @@ namespace FRCBananaSim::Bridge
                         continue;
                     }
                     std::string typeStr = payload["type"].get<std::string>();
-                    std::string lowerType = ToLowerAscii(typeStr);
                     std::string devStr = (payload.contains("device") && payload["device"].is_string())
                         ? payload["device"].get<std::string>()
                         : "";
 
-                    if (!IsMotorLikeDevice(lowerType, devStr))
+                    if (!IsMotorLikeDevice(typeStr, devStr))
                     {
                         continue;
                     }
@@ -536,7 +574,7 @@ namespace FRCBananaSim::Bridge
                         entry.canId = static_cast<int>(parsedId);
                         if (disp)
                         {
-                            if (const auto* binding = disp->FindMotorBinding(parsedId))
+                            if (const auto binding = disp->FindMotorBinding(parsedId))
                             {
                                 entry.mappedSlot = static_cast<int>(binding->motorSlot);
                             }
@@ -560,8 +598,7 @@ namespace FRCBananaSim::Bridge
                                 oss << buf;
                                 if (std::abs(num) > 1e-4)
                                 {
-                                    std::string nk = NormalizeFieldKey(dk);
-                                    if (nk != "busvoltage" && nk != "supplyvoltage")
+                                    if (dk != ">Bus Voltage" && dk != ">supplyVoltage")
                                     {
                                         entry.hasActiveCommand = true;
                                     }
@@ -699,6 +736,26 @@ namespace FRCBananaSim::Bridge
 
     bool HALSimWebSocketServer::DispatchIncomingJson(std::string_view jsonText)
     {
+        {
+            // While shared memory owns the dispatcher, WebSocket frames
+            // (DS, joystick, PWM, motors) route nowhere.
+            std::shared_ptr<SimDeviceDispatcher> disp;
+            {
+                std::lock_guard<std::mutex> lock(inputsMutex);
+                disp = simDispatcher;
+            }
+            if (disp && !disp->TryClaimTransport(Transport::WebSocket))
+            {
+                std::lock_guard<std::mutex> sLock(statsMutex);
+                stats.transportRejectedPackets++;
+                return false;
+            }
+        }
+        // Any frame from the owning client refreshes the watchdog.
+        inputsStale = false;
+        lastPacketTimeS = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - startTime).count();
+
         nlohmann::json root;
         try
         {
@@ -710,11 +767,6 @@ namespace FRCBananaSim::Bridge
             return false;
         }
 
-        // Check if lockstep coordinator acknowledges incoming frame
-        if (lockstepCoordinator && lockstepCoordinator->IsEnabled())
-        {
-            lockstepCoordinator->ProcessIncomingFrame(jsonText);
-        }
 
         const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
 
@@ -737,14 +789,13 @@ namespace FRCBananaSim::Bridge
                 auto& merged = it->second;
                 if (j.contains("type")) merged["type"] = j["type"];
                 if (j.contains("device")) merged["device"] = j["device"];
-                const char* dataKey = j.contains("data") ? "data" : (j.contains("values") ? "values" : nullptr);
-                if (dataKey && j[dataKey].is_object())
+                if (j.contains("data") && j["data"].is_object())
                 {
                     if (!merged.contains("data") || !merged["data"].is_object())
                     {
                         merged["data"] = nlohmann::json::object();
                     }
-                    for (const auto& [k, v] : j[dataKey].items())
+                    for (const auto& [k, v] : j["data"].items())
                     {
                         merged["data"][k] = v;
                     }
@@ -760,9 +811,9 @@ namespace FRCBananaSim::Bridge
             }
 
             std::string type = j["type"].get<std::string>();
-            std::string lowerType = ToLowerAscii(type);
 
-            // Extract device identifier (string, integer, or keyed under "name")
+            // Device identifier: exact "device" field (string, or the
+            // numeric channel form for PWM/Joystick).
             std::string device;
             if (j.contains("device"))
             {
@@ -775,54 +826,26 @@ namespace FRCBananaSim::Bridge
                     device = std::to_string(j["device"].get<int64_t>());
                 }
             }
-            else if (j.contains("name") && j["name"].is_string())
-            {
-                device = j["name"].get<std::string>();
-            }
 
-            // Detect client protocol flavor automatically
-            if (lowerType == "canmotor" || lowerType == "canencoder" ||
-                lowerType == "cangyro" || lowerType == "candio" ||
-                device.find("(v6)") != std::string::npos)
+            if (type == "DutyCycle")
             {
-                phoenix6Detected = true;
-            }
-            else if (lowerType == "simdevice" || lowerType == "simdevices")
-            {
-                if (device.find("TalonFX[") != std::string::npos ||
-                    device.find("SPARK") != std::string::npos ||
-                    device.find("CANcoder[") != std::string::npos ||
-                    device.find("Pigeon2[") != std::string::npos ||
-                    device.find("navX") != std::string::npos)
+                if (auto channel = ParseDutyCycleChannel(device);
+                    channel.has_value() && *channel < Control::MAX_DUTY_CYCLE_ENCODERS)
                 {
-                    legacySimDeviceDetected = true;
+                    dutyCycleDetected[*channel] = true;
                 }
-            }
-            else if (lowerType == "dutycycle")
-            {
-                dutyCycleEncoderDetected = true;
             }
 
             recordDeviceInMemory(j, type, device);
 
-            // Extract payload object (under "data" or "values")
-            const nlohmann::json* dataPtr = nullptr;
-            if (j.contains("data") && j["data"].is_object())
+            if (!j.contains("data") || !j["data"].is_object())
             {
-                dataPtr = &j["data"];
+                return false;
             }
-            else if (j.contains("values") && j["values"].is_object())
-            {
-                dataPtr = &j["values"];
-            }
-            else
-            {
-                return !device.empty();
-            }
-            const nlohmann::json& data = *dataPtr;
+            const nlohmann::json& data = j["data"];
 
             // 1. DriverStation
-            if (lowerType == "driverstation" || lowerType == "ds")
+            if (type == "DriverStation")
             {
                 bool prevEn = dsEnabled.load();
                 bool prevAuto = dsAutonomous.load();
@@ -833,39 +856,42 @@ namespace FRCBananaSim::Bridge
                 double matchTimeVal = 0.0;
                 bool hasMatchTime = false;
 
+                // Exact DriverStation input keys only, '>' prefix
+                // included (numeric 0/1 booleans are a real form and
+                // stay accepted).
                 for (const auto& [rawKey, v] : data.items())
                 {
-                    std::string nk = NormalizeFieldKey(rawKey);
+                    const std::string_view key = rawKey;
                     bool bVal = false;
-                    if (nk == "enabled" || nk == "isenabled" || nk == "robotenabled")
+                    if (key == ">enabled")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsEnabled = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "autonomous" || nk == "auto" || nk == "isautonomous")
+                    else if (key == ">autonomous")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsAutonomous = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "test" || nk == "istest")
+                    else if (key == ">test")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsTest = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "estop" || nk == "emergencystop")
+                    else if (key == ">estop")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsEstop = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "ds" || nk == "dsattached")
+                    else if (key == ">ds")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsAttached = bVal; sawExplicitState = true; }
                     }
-                    else if (nk == "fms" || nk == "fmsattached")
+                    else if (key == ">fms")
                     {
                         if (TryJsonValueAsBool(v, bVal)) { dsFmsAttached = bVal; }
                     }
-                    else if (nk == "newdata")
+                    else if (key == ">new_data")
                     {
                         if (TryJsonValueAsBool(v, bVal) && bVal) { dsAttached = true; }
                     }
-                    else if (nk == "matchtime" && v.is_number())
+                    else if (key == ">match_time" && v.is_number())
                     {
                         matchTimeVal = v.get<double>();
                         hasMatchTime = true;
@@ -924,13 +950,12 @@ namespace FRCBananaSim::Bridge
             }
 
             // 2. Joystick (tracks real Driver Station presence even when DS state is not forwarded)
-            if (lowerType == "joystick")
+            if (type == "Joystick")
             {
                 bool hasLiveControls = false;
                 for (const auto& [rawKey, v] : data.items())
                 {
-                    std::string nk = NormalizeFieldKey(rawKey);
-                    if ((nk == "axes" || nk == "buttons" || nk == "povs") && v.is_array() && !v.empty())
+                    if ((rawKey == ">axes" || rawKey == ">buttons" || rawKey == ">povs") && v.is_array() && !v.empty())
                     {
                         hasLiveControls = true;
                         break;
@@ -948,8 +973,10 @@ namespace FRCBananaSim::Bridge
                 return true;
             }
 
-            // 3. PWM (Servos + Legacy PWM ESCs)
-            if (lowerType == "pwm")
+            // 3. PWM (servos and PWM motor controllers). Exact robot
+            // output keys; values go through the canonical PWM frame
+            // and servo-vs-motor is never inferred from value ranges.
+            if (type == "PWM")
             {
                 int channel = -1;
                 try
@@ -960,23 +987,14 @@ namespace FRCBananaSim::Bridge
 
                 if (channel >= 0 && channel < static_cast<int>(Control::MAX_PWM_CHANNELS))
                 {
-                    bool hasPos = false;
-                    double posVal = 0.0;
-                    bool hasSpeed = false;
-                    double spdVal = 0.0;
-                    bool hasPulse = false;
-                    double pulseVal = 0.0;
-                    bool hasVoltage = false;
-                    double voltVal = 0.0;
-
+                    CanonicalPwmCommand pwm;
+                    pwm.channel = static_cast<uint32_t>(channel);
                     for (const auto& [rawKey, v] : data.items())
                     {
                         if (!v.is_number()) continue;
-                        std::string nk = NormalizeFieldKey(rawKey);
-                        if (nk == "position") { hasPos = true; posVal = v.get<double>(); }
-                        else if (nk == "speed") { hasSpeed = true; spdVal = v.get<double>(); }
-                        else if (nk == "raw" || nk == "pulse") { hasPulse = true; pulseVal = v.get<double>(); }
-                        else if (nk == "voltage") { hasVoltage = true; voltVal = v.get<double>(); }
+                        if (rawKey == "<position") { pwm.hasPosition = true; pwm.position = v.get<double>(); }
+                        else if (rawKey == "<speed") { pwm.hasSpeed = true; pwm.speed = v.get<double>(); }
+                        else if (rawKey == "<raw") { pwm.hasPulseWidth = true; pwm.pulseWidthUs = v.get<double>(); }
                     }
 
                     {
@@ -984,52 +1002,15 @@ namespace FRCBananaSim::Bridge
                         stats.pwmPackets++;
                     }
 
-                    if (!hasPos && !hasSpeed && !hasPulse && !hasVoltage)
+                    if (!pwm.HasAnyValue())
                     {
                         // Metadata-only PWM frame (e.g. "<zero_latch": false, "<period_scale": 3)
                         return false;
                     }
 
                     std::lock_guard<std::mutex> lock(inputsMutex);
-                    bool isPositionalServo = false;
-                    if (hasPos)
-                    {
-                        currentInputs.pwmCommands[channel].position = std::clamp(posVal, 0.0, 1.0);
-                        currentInputs.pwmCommands[channel].isServo = true;
-                        currentInputs.pwmCommands[channel].pulseWidthUs = 1000.0 + currentInputs.pwmCommands[channel].position * 1000.0;
-                        isPositionalServo = true;
-                    }
-                    if (hasSpeed)
-                    {
-                        currentInputs.pwmCommands[channel].speed = std::clamp(spdVal, -1.0, 1.0);
-                        if (!isPositionalServo)
-                        {
-                            currentInputs.pwmCommands[channel].isServo = false;
-                        }
-                    }
-                    if (hasPulse)
-                    {
-                        currentInputs.pwmCommands[channel].pulseWidthUs = pulseVal;
-                        if (!isPositionalServo && pulseVal >= 400.0 && pulseVal <= 2600.0)
-                        {
-                            currentInputs.pwmCommands[channel].position = std::clamp((pulseVal - 1000.0) / 1000.0, 0.0, 1.0);
-                            currentInputs.pwmCommands[channel].isServo = true;
-                            isPositionalServo = true;
-                        }
-                    }
-
-                    // Legacy PWM ESC fallback on channels 0..7 ONLY when no CAN SimDeviceDispatcher owns motorSlots[0..7]
-                    if (!simDispatcher && !isPositionalServo && channel < 8 && (hasSpeed || hasVoltage))
-                    {
-                        double demand = hasSpeed ? (spdVal * 12.0) : voltVal;
-                        currentInputs.motorCommands[channel].mode = Control::MotorControlMode::Voltage;
-                        currentInputs.motorCommands[channel].demand = std::clamp(demand, -12.0, 12.0);
-                        if (std::abs(demand) > 1e-4)
-                        {
-                            motorActivityDetected = true;
-                        }
-                    }
-
+                    if (!ApplyCanonicalPwmCommand(pwm, currentInputs))
+                        return false;
                     hasNewInputs = true;
                     return true;
                 }
@@ -1037,7 +1018,7 @@ namespace FRCBananaSim::Bridge
             }
 
             // 4. CANMotor / SimDevice motor routing
-            if (lowerType == "canmotor" || lowerType == "simdevice" || lowerType == "simdevices")
+            if (type == "CANMotor" || type == "SimDevice")
             {
                 SimDeviceDispatcher::SimDeviceFrameFields fields;
                 fields.numbers.reserve(data.size());
@@ -1051,15 +1032,12 @@ namespace FRCBananaSim::Bridge
                         fields.numbers.emplace_back(k, val);
                         if (std::isfinite(val))
                         {
-                            std::string nk = NormalizeFieldKey(k);
-                            if ((nk == "supplycurrent" || nk == "torquecurrent" || nk == "statorcurrent") && std::abs(val) > 0.05)
-                            {
-                                hasNonZeroMotorSignal = true;
-                            }
-                            else if ((nk == "percentoutput" || nk == "dutycycle" || nk == "motorvoltage" ||
-                                      nk == "voltage" || nk == "appliedoutput" || nk == "motoroutput" ||
-                                      nk == "motoroutputlead" || nk == "bridgeoutput" || nk == "output") &&
-                                     std::abs(val) > 1e-4)
+                            // Exact per-device command/current keys only,
+                            // direction prefix included.
+                            if (((k == "<supplyCurrent" || k == "<torqueCurrent") &&
+                                 std::abs(val) > 0.05) ||
+                                ((k == "<motorVoltage" || k == "<Applied Output") &&
+                                 std::abs(val) > 1e-4))
                             {
                                 hasNonZeroMotorSignal = true;
                             }
@@ -1071,7 +1049,7 @@ namespace FRCBananaSim::Bridge
                     }
                 }
 
-                if (hasNonZeroMotorSignal && IsMotorLikeDevice(lowerType, device))
+                if (hasNonZeroMotorSignal && IsMotorLikeDevice(type, device))
                 {
                     motorActivityDetected = true;
                 }
@@ -1087,80 +1065,17 @@ namespace FRCBananaSim::Bridge
                             stats.motorPackets++;
                             lastMotorPacketTime = nowSec;
                         }
-                        if (lockstepCoordinator && lockstepCoordinator->IsEnabled())
-                        {
-                            lockstepCoordinator->OnRobotStepAcknowledged();
-                        }
                         return true;
                     }
-                    if (IsMotorLikeDevice(lowerType, device))
+                    if (IsMotorLikeDevice(type, device))
                     {
                         std::lock_guard<std::mutex> sLock(statsMutex);
                         stats.unmatchedMotorPackets++;
                     }
                     return false;
                 }
-                else
-                {
-                    // Legacy Reference2026 fallback when no SimDeviceDispatcher is attached
-                    DeviceType parsedType = DeviceType::Unknown;
-                    uint32_t canId = 0;
-                    std::string bus;
-                    if (SimDeviceDispatcher::ParseDeviceString(device, parsedType, canId, bus) && canId <= 7)
-                    {
-                        int targetIdx = (canId % 2 == 1)
-                            ? static_cast<int>((canId - 1) / 2)
-                            : static_cast<int>(4 + (canId / 2));
-
-                        if (targetIdx >= 0 && targetIdx < 8)
-                        {
-                            double demand = 0.0;
-                            Control::MotorControlMode mode = Control::MotorControlMode::Voltage;
-                            bool matched = false;
-
-                            for (const auto& [k, val] : fields.numbers)
-                            {
-                                std::string nk = NormalizeFieldKey(k);
-                                if (nk == "motorvoltage" || nk == "voltage")
-                                {
-                                    demand = val;
-                                    mode = Control::MotorControlMode::Voltage;
-                                    matched = true;
-                                    break;
-                                }
-                                if (nk == "percentoutput" || nk == "motoroutputlead" ||
-                                    nk == "appliedoutput" || nk == "dutycycle" || nk == "bridgeoutput")
-                                {
-                                    demand = val * 12.0;
-                                    mode = Control::MotorControlMode::Voltage;
-                                    matched = true;
-                                    break;
-                                }
-                                if (nk == "torquecurrent")
-                                {
-                                    demand = val;
-                                    mode = Control::MotorControlMode::TorqueCurrent;
-                                    matched = true;
-                                }
-                            }
-
-                            if (matched)
-                            {
-                                currentInputs.motorCommands[targetIdx].mode = mode;
-                                currentInputs.motorCommands[targetIdx].demand = (mode == Control::MotorControlMode::Voltage)
-                                    ? std::clamp(demand, -12.0, 12.0)
-                                    : demand;
-                                hasNewInputs = true;
-                                {
-                                    std::lock_guard<std::mutex> sLock(statsMutex);
-                                    stats.motorPackets++;
-                                    lastMotorPacketTime = nowSec;
-                                }
-                                return true;
-                            }
-                        }
-                    }
-                }
+                // No dispatcher: motor frames are unmatched (counted above
+                // when a dispatcher exists); there is no hardcoded fallback.
             }
 
             return false;
@@ -1188,80 +1103,23 @@ namespace FRCBananaSim::Bridge
 
     void HALSimWebSocketServer::SendOutputs(const Control::SimOutputs& outputs)
     {
+        {
+            std::shared_ptr<SimDeviceDispatcher> disp;
+            {
+                std::lock_guard<std::mutex> lock(inputsMutex);
+                disp = simDispatcher;
+            }
+            if (disp && !disp->TryClaimTransport(Transport::WebSocket))
+                return; // shared memory owns publishing
+        }
         std::lock_guard<std::mutex> lock(outputsMutex);
         latestOutputs = outputs;
-    }
-
-    bool HALSimWebSocketServer::DumpSimDevices(const std::string& filepath) const
-    {
-        nlohmann::json dump;
-        {
-            std::lock_guard<std::mutex> lock(devicesMutex);
-            dump["deviceCount"] = deviceRegistry ? deviceRegistry->discoveredKeys.size() : 0;
-            dump["devices"] = nlohmann::json::array();
-
-            if (deviceRegistry)
-            {
-                std::vector<std::string> sortedKeys(
-                    deviceRegistry->discoveredKeys.begin(),
-                    deviceRegistry->discoveredKeys.end());
-                std::sort(sortedKeys.begin(), sortedKeys.end());
-
-                for (const auto& key : sortedKeys)
-                {
-                    nlohmann::json item;
-                    item["name"] = key;
-                    auto it = deviceRegistry->mergedPayloads.find(key);
-                    if (it != deviceRegistry->mergedPayloads.end())
-                    {
-                        item["payload"] = it->second;
-                        item["lastPayload"] = it->second.dump();
-                    }
-                    dump["devices"].push_back(std::move(item));
-                }
-            }
-        }
-
-        std::filesystem::path p(filepath);
-        if (p.has_parent_path())
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(p.parent_path(), ec);
-        }
-
-        std::ofstream out(filepath);
-        if (!out.is_open())
-        {
-            SIM_LOG_ERROR("Failed to open file for SimDevice dump: " << filepath);
-            return false;
-        }
-        out << dump.dump(4);
-        SIM_LOG_INFO("Dumped " << dump["deviceCount"].get<size_t>() << " SimDevices to: " << filepath);
-        return true;
     }
 
     void HALSimWebSocketServer::SetDispatcher(std::shared_ptr<SimDeviceDispatcher> dispatcher)
     {
         std::lock_guard<std::mutex> lock(inputsMutex);
         simDispatcher = dispatcher;
-    }
-
-    std::shared_ptr<SimDeviceDispatcher> HALSimWebSocketServer::GetDispatcher() const
-    {
-        std::lock_guard<std::mutex> lock(inputsMutex);
-        return simDispatcher;
-    }
-
-    void HALSimWebSocketServer::SetLockstepCoordinator(std::shared_ptr<LockstepCoordinator> coordinator)
-    {
-        std::lock_guard<std::mutex> lock(inputsMutex);
-        lockstepCoordinator = coordinator;
-    }
-
-    std::shared_ptr<LockstepCoordinator> HALSimWebSocketServer::GetLockstepCoordinator() const
-    {
-        std::lock_guard<std::mutex> lock(inputsMutex);
-        return lockstepCoordinator;
     }
 
     void HALSimWebSocketServer::RunServerLoop()
@@ -1310,21 +1168,15 @@ namespace FRCBananaSim::Bridge
             bool assemblingFragment = false;
             uint8_t fragmentOpcode = 0;
             std::string fragmentBuffer;
-            int packetLogCount = 0;
 
-            std::unordered_map<std::string, std::string> lastSentByKey;
-            const SimDeviceDispatcher* lastDispatcherPtr = nullptr;
-
-            auto lastPublish = std::chrono::steady_clock::now();
-            auto lastFullRefresh = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+            auto nextPublish = std::chrono::steady_clock::now();
+            std::vector<uint8_t> pendingSend; // coalesced per-iteration sends
 
             auto sendFrameChecked = [&](const std::vector<uint8_t>& frame, bool countStat) -> bool
             {
-                if (!SendAll(clientSock, frame.data(), frame.size(), isRunning))
-                {
-                    clientAlive = false;
-                    return false;
-                }
+                // Coalesce: one send() per loop iteration instead of one
+                // per frame (~33 syscalls per publish).
+                pendingSend.insert(pendingSend.end(), frame.begin(), frame.end());
                 if (countStat)
                 {
                     std::lock_guard<std::mutex> sLock(statsMutex);
@@ -1334,20 +1186,13 @@ namespace FRCBananaSim::Bridge
                 return true;
             };
 
-            auto sendTextIfChanged = [&](const std::string& cacheKey, const std::string& jsonStr, bool forceRefresh) -> bool
+            auto sendText = [&](const std::string& jsonStr) -> bool
             {
-                auto it = lastSentByKey.find(cacheKey);
-                if (!forceRefresh && it != lastSentByKey.end() && it->second == jsonStr)
-                {
-                    return true;
-                }
+                // Publish every frame on every tick: feedback is the
+                // periodic heartbeat robot code samples, so unchanged
+                // values are sent too rather than change-filtered.
                 std::vector<uint8_t> frame = EncodeTextFrame(jsonStr);
-                if (!sendFrameChecked(frame, true))
-                {
-                    return false;
-                }
-                lastSentByKey[cacheKey] = jsonStr;
-                return true;
+                return sendFrameChecked(frame, true);
             };
 
             while (isRunning && clientAlive)
@@ -1356,7 +1201,14 @@ namespace FRCBananaSim::Bridge
                 FD_ZERO(&cFds);
                 FD_SET(clientSock, &cFds);
 
-                timeval cTv = { 0, 5000 }; // 5 ms poll slice
+                // Wake at the publish deadline, not on a fixed 5 ms grid:
+                // poll quantization was adding up to 5 ms phase error to
+                // feedback, amplifying the Phoenix fused-steer limit cycle.
+                const double toPublish = std::chrono::duration<double>(
+                    nextPublish - std::chrono::steady_clock::now()).count();
+                const long sliceUs = static_cast<long>(
+                    std::clamp(toPublish * 1e6, 0.0, 5000.0));
+                timeval cTv = { 0, sliceUs };
                 int cAct = select(0, &cFds, nullptr, nullptr, &cTv);
 
                 if (cAct < 0)
@@ -1367,10 +1219,14 @@ namespace FRCBananaSim::Bridge
 
                 if (cAct > 0 && FD_ISSET(clientSock, &cFds))
                 {
-                    // Drain all buffered bytes up to 2 MiB per iteration
+                    // Bound drain per iteration: the robot echoes every
+                    // feedback frame, so draining until WOULDBLOCK (up to
+                    // 2 MiB) starves the publish step below and feedback
+                    // goes stale. Remaining bytes are picked up next loop,
+                    // after publish has had its turn.
                     char tempBuf[32768];
                     size_t drained = 0;
-                    while (drained < (2ULL * 1024ULL * 1024ULL))
+                    while (drained < (64ULL * 1024ULL))
                     {
                         int bytes = recv(clientSock, tempBuf, sizeof(tempBuf), 0);
                         if (bytes > 0)
@@ -1448,23 +1304,9 @@ namespace FRCBananaSim::Bridge
                             readBuffer.erase(readBuffer.begin(), readBuffer.begin() + static_cast<ptrdiff_t>(headerEnd + 4));
                             handshaked = true;
                             isConnected = true;
-                            lastPublish = std::chrono::steady_clock::now();
+                            nextPublish = std::chrono::steady_clock::now();
                             SIM_LOG_INFO("WPILib robot code client connected successfully.");
 
-                            std::shared_ptr<LockstepCoordinator> lc;
-                            {
-                                std::lock_guard<std::mutex> lock(inputsMutex);
-                                lc = lockstepCoordinator;
-                            }
-                            if (lc && lc->IsEnabled())
-                            {
-                                std::string pauseMsg = lc->GeneratePauseTimingFrame();
-                                std::vector<uint8_t> f = EncodeTextFrame(pauseMsg);
-                                if (!sendFrameChecked(f, true))
-                                {
-                                    break;
-                                }
-                            }
                         }
                         else
                         {
@@ -1485,11 +1327,6 @@ namespace FRCBananaSim::Bridge
                 {
                     auto dispatchCompleteText = [&](const std::string& textPayload)
                     {
-                        if (packetLogCount < 5)
-                        {
-                            SIM_LOG_INFO("WS Incoming #" << packetLogCount << ": " << textPayload);
-                            ++packetLogCount;
-                        }
                         DispatchIncomingJson(textPayload);
                         const double nowSec = std::chrono::duration<double>(
                             std::chrono::steady_clock::now() - startTime).count();
@@ -1503,8 +1340,14 @@ namespace FRCBananaSim::Bridge
                     bool fin = true;
                     bool protocolError = false;
 
-                    while (clientAlive && DecodeFrameEx(readBuffer, payload, opcode, fin, protocolError))
+                    // Bound frames processed per iteration for the same
+                    // reason: publish must interleave with incoming echo
+                    // traffic instead of waiting for a full drain.
+                    int framesThisIteration = 0;
+                    while (clientAlive && framesThisIteration < 512 &&
+                           DecodeFrameEx(readBuffer, payload, opcode, fin, protocolError))
                     {
+                        ++framesThisIteration;
                         if (opcode == 0x08) // Close
                         {
                             std::vector<uint8_t> closeFrame = EncodeControlOrDataFrame(0x88, "");
@@ -1581,9 +1424,21 @@ namespace FRCBananaSim::Bridge
 
                     auto now = std::chrono::steady_clock::now();
 
+                    // While shared memory owns the dispatcher this
+                    // server publishes nothing (no DS update, no sensory
+                    // frames); incoming frames are gated the same way
+                    // in DispatchIncomingJson.
+                    std::shared_ptr<SimDeviceDispatcher> publishDisp;
+                    {
+                        std::lock_guard<std::mutex> lock(inputsMutex);
+                        publishDisp = simDispatcher;
+                    }
+                    const bool wsOwnsTransport = !publishDisp ||
+                        publishDisp->TryClaimTransport(Transport::WebSocket);
+
                     // 3. Send DriverStation update ONLY when explicitly commanded via SetDriverStation()
                     //    (avoid fighting real FRC Driver Station / WPILib Sim GUI state)
-                    if (dsUpdatePending.exchange(false))
+                    if (wsOwnsTransport && dsUpdatePending.exchange(false))
                     {
                         nlohmann::json dsMsg = {
                             { "type", "DriverStation" },
@@ -1604,38 +1459,23 @@ namespace FRCBananaSim::Bridge
                         }
                     }
 
-                    // 4. Send Sensory Outputs (change-filtered + 2 Hz refresh, protocol-aware)
+                    // 4. Send Sensory Outputs every publish tick
                     const double pubInterval = (config.publishRateHz > 0.0) ? (1.0 / config.publishRateHz) : 0.02;
-                    double pubElapsed = std::chrono::duration<double>(now - lastPublish).count();
-                    if (pubElapsed >= pubInterval)
+                    if (wsOwnsTransport && now >= nextPublish)
                     {
-                        lastPublish = now;
-                        const bool forceRefresh =
-                            std::chrono::duration<double>(now - lastFullRefresh).count() >= 0.5;
-                        if (forceRefresh)
-                        {
-                            lastFullRefresh = now;
-                        }
-
+                        // Deadline scheduling: phase does not drift late.
+                        nextPublish += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(pubInterval));
+                        if (nextPublish < now)
+                            nextPublish = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                std::chrono::duration<double>(pubInterval));
                         Control::SimOutputs out;
                         {
                             std::lock_guard<std::mutex> oLock(outputsMutex);
                             out = latestOutputs;
                         }
 
-                        std::shared_ptr<SimDeviceDispatcher> disp;
-                        std::shared_ptr<LockstepCoordinator> lc;
-                        {
-                            std::lock_guard<std::mutex> lock(inputsMutex);
-                            disp = simDispatcher;
-                            lc = lockstepCoordinator;
-                        }
-
-                        if (disp.get() != lastDispatcherPtr)
-                        {
-                            lastSentByKey.clear();
-                            lastDispatcherPtr = disp.get();
-                        }
+                        std::shared_ptr<SimDeviceDispatcher> disp = publishDisp;
 
                         // A. Battery Voltage (prevents robot brownout cutoff)
                         nlohmann::json rioMsg = {
@@ -1643,138 +1483,49 @@ namespace FRCBananaSim::Bridge
                             { "device", "" },
                             { "data", { { ">vin_voltage", out.batteryTerminalVoltage } } }
                         };
-                        if (!sendTextIfChanged("RoboRIO", rioMsg.dump(), forceRefresh))
+                        if (!sendText(rioMsg.dump()))
                         {
                             break;
                         }
 
                         if (disp)
                         {
-                            const bool sendLegacy = legacySimDeviceDetected.load();
-                            const bool sendPhoenix6 = phoenix6Detected.load() || !sendLegacy;
-
-                            if (sendLegacy)
+                            for (const auto& frame : disp->EncodeOutgoingFrames(out))
                             {
-                                auto legacyFrames = disp->DispatchOutgoingFrames(out);
-                                for (size_t idx = 0; idx < legacyFrames.size(); ++idx)
-                                {
-                                    if (!sendTextIfChanged("leg:" + std::to_string(idx), legacyFrames[idx], forceRefresh))
-                                    {
-                                        break;
-                                    }
-                                }
-                                if (!clientAlive) break;
-                            }
-
-                            if (sendPhoenix6)
-                            {
-                                auto p6Frames = disp->DispatchPhoenix6OutgoingFrames(out);
-                                for (size_t idx = 0; idx < p6Frames.size(); ++idx)
-                                {
-                                    if (!sendTextIfChanged("p6:" + std::to_string(idx), p6Frames[idx], forceRefresh))
-                                    {
-                                        break;
-                                    }
-                                }
-                                if (!clientAlive) break;
-                            }
-
-                            if (dutyCycleEncoderDetected.load())
-                            {
-                                nlohmann::json dcMsg = {
-                                    { "type", "DutyCycle" },
-                                    { "device", "DutyCycleEncoder[0]" },
-                                    { "data", {
-                                        { ">Connected", true },
-                                        { ">Position", out.dutyCyclePositionsRot[0] }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("DutyCycle:0", dcMsg.dump(), forceRefresh))
-                                {
+                                if (!sendText(frame))
                                     break;
-                                }
                             }
+                            if (!clientAlive) break;
                         }
-                        else
+                        // DutyCycleEncoder is native HALSim, per DIO channel,
+                        // independent of dispatcher presence.
+                        for (uint32_t channel = 0;
+                             channel < Control::MAX_DUTY_CYCLE_ENCODERS; ++channel)
                         {
-                            // Legacy Reference2026 fallback when no SimDeviceDispatcher is attached
-                            nlohmann::json gyroMsg = {
-                                { "type", "CANGyro" },
-                                { "device", "Pigeon 2 (v6)[24]" },
+                            if (!dutyCycleDetected[channel].load()) continue;
+                            nlohmann::json dcMsg = {
+                                { "type", "DutyCycle" },
+                                { "device", "DutyCycleEncoder[" + std::to_string(channel) + "]" },
                                 { "data", {
-                                    { ">rawYawInput", glm::degrees(out.gyroYaw) },
-                                    { ">yaw", glm::degrees(out.gyroYaw) },
-                                    { ">pitch", glm::degrees(out.gyroPitch) },
-                                    { ">roll", glm::degrees(out.gyroRoll) },
-                                    { ">angularVelZ", glm::degrees(out.gyroYawRate) }
+                                    { ">Connected", true },
+                                    { ">Position", out.dutyCyclePositionsRot[channel] }
                                 } }
                             };
-                            if (!sendTextIfChanged("fb:gyro", gyroMsg.dump(), forceRefresh)) break;
-
-                            constexpr double k2Pi = 6.28318530717958647692;
-                            for (int i = 0; i < 4; ++i)
-                            {
-                                int cancoderId = 20 + i;
-                                double rot = out.encoderPositions[i] / k2Pi;
-                                double rps = out.encoderVelocities[i] / k2Pi;
-
-                                nlohmann::json ccMsg = {
-                                    { "type", "CANEncoder" },
-                                    { "device", "CANcoder (v6)[" + std::to_string(cancoderId) + "]" },
-                                    { "data", {
-                                        { ">rawPositionInput", rot },
-                                        { ">position", rot },
-                                        { ">velocity", rps }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("fb:cc:" + std::to_string(i), ccMsg.dump(), forceRefresh)) break;
-                            }
-                            if (!clientAlive) break;
-
-                            for (int i = 0; i < 4; ++i)
-                            {
-                                int driveId = i * 2;
-                                double driveWheelRot = out.encoderPositions[4 + i] / k2Pi;
-                                double driveWheelRps = out.encoderVelocities[4 + i] / k2Pi;
-                                nlohmann::json driveMsg = {
-                                    { "type", "CANEncoder" },
-                                    { "device", "Talon FX (v6)[" + std::to_string(driveId) + "]/Rotor Sensor" },
-                                    { "data", {
-                                        { ">rawPositionInput", driveWheelRot * 6.12 },
-                                        { ">position", driveWheelRot * 6.12 },
-                                        { ">velocity", driveWheelRps * 6.12 }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("fb:drv:" + std::to_string(i), driveMsg.dump(), forceRefresh)) break;
-
-                                int steerId = i * 2 + 1;
-                                double steerWheelRot = out.encoderPositions[i] / k2Pi;
-                                double steerWheelRps = out.encoderVelocities[i] / k2Pi;
-                                nlohmann::json steerMsg = {
-                                    { "type", "CANEncoder" },
-                                    { "device", "Talon FX (v6)[" + std::to_string(steerId) + "]/Rotor Sensor" },
-                                    { "data", {
-                                        { ">rawPositionInput", steerWheelRot * 21.43 },
-                                        { ">position", steerWheelRot * 21.43 },
-                                        { ">velocity", steerWheelRps * 21.43 }
-                                    } }
-                                };
-                                if (!sendTextIfChanged("fb:str:" + std::to_string(i), steerMsg.dump(), forceRefresh)) break;
-                            }
-                            if (!clientAlive) break;
-                        }
-
-                        if (lc && lc->IsEnabled() && lc->IsBarrierReached())
-                        {
-                            std::string stepMsg = lc->GenerateStepTimingFrame(lc->GetPeriodicIntervalMs());
-                            std::vector<uint8_t> f = EncodeTextFrame(stepMsg);
-                            if (!sendFrameChecked(f, true))
+                            if (!sendText(dcMsg.dump()))
                             {
                                 break;
                             }
-                            lc->NotifyBarrierDispatched();
                         }
+                        if (!clientAlive) break;
+
                     }
+                }
+
+                if (!pendingSend.empty())
+                {
+                    if (!SendAll(clientSock, pendingSend.data(), pendingSend.size(), isRunning))
+                        clientAlive = false;
+                    pendingSend.clear();
                 }
             }
 

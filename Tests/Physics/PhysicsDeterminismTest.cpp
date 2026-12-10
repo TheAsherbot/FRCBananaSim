@@ -152,6 +152,18 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, run1.linearVelocities[i].z, run2.linearVelocities[i].z, tolerance);
         }
 
+        // Concurrent JoltContext lifecycle safety (JPH::Factory::sInstance ref-counting)
+        {
+            Physics::JoltContext joltA;
+            Physics::JoltContext joltB;
+            TEST_EXPECT_TRUE(ctx, joltA.Initialize());
+            TEST_EXPECT_TRUE(ctx, joltB.Initialize());
+            joltB.Shutdown();
+            joltA.Step(static_cast<float>(PhysicsConfig::fixedDeltaTime));
+            TEST_EXPECT_TRUE(ctx, joltA.IsInitialized());
+            joltA.Shutdown();
+        }
+
         std::cout << "[DONE] PhysicsDeterminismTest\n";
     }
 }

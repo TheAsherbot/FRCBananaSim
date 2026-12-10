@@ -5,9 +5,11 @@
 
 #include "JoltContext.h"
 #include "Physics/Components/ColliderComponent.h"
+#include "Robot/Schema/MaterialLibrary.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Utils/Log.h"
 #include <iostream>
+#include <unordered_map>
 
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -18,9 +20,16 @@
 #include <Jolt/Physics/Collision/CollideShape.h>
 
 #include <cstdarg>
+#include <mutex>
 
 namespace FRCBananaSim::Physics
 {
+    namespace
+    {
+        std::mutex g_joltGlobalMutex;
+        int g_joltGlobalRefCount = 0;
+        bool g_joltAllocatorRegistered = false;
+    }
     /**
      * @brief Custom Jolt trace handler routing messages to the SIM_LOG system.
      * @param format Printf-style format string.
@@ -180,6 +189,57 @@ namespace FRCBananaSim::Physics
     {
     public:
         bool analyticArcRampsEnabled = false;
+        mutable std::mutex materialMutex;
+        bool hasMaterialLibrary = false;
+        Robot::Schema::MaterialLibrary materialLibrary;
+        std::unordered_map<uint32_t, std::string> bodyMaterials;
+
+        void ApplyMaterialPairSettings(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) const
+        {
+            std::lock_guard<std::mutex> lock(materialMutex);
+            if (!hasMaterialLibrary)
+            {
+                return;
+            }
+            auto it1 = bodyMaterials.find(inBody1.GetID().GetIndexAndSequenceNumber());
+            auto it2 = bodyMaterials.find(inBody2.GetID().GetIndexAndSequenceNumber());
+            if (it1 == bodyMaterials.end() || it2 == bodyMaterials.end())
+            {
+                return;
+            }
+            const auto props = materialLibrary.ResolveContactProperties(it1->second, it2->second);
+
+            // Use static friction near zero tangential slip and dynamic friction once sliding
+            const JPH::Vec3 relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
+            const JPH::Vec3 normalVel = relVel.Dot(inManifold.mWorldSpaceNormal) * inManifold.mWorldSpaceNormal;
+            const float tangentSpeed = (relVel - normalVel).Length();
+            const double mu = (tangentSpeed < 0.05f) ? props.staticFriction : props.dynamicFriction;
+
+            ioSettings.mCombinedFriction = static_cast<float>(std::max(0.0, mu));
+            ioSettings.mCombinedRestitution = static_cast<float>(std::clamp(props.restitution, 0.0, 1.0));
+        }
+
+        virtual void OnContactAdded(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) override
+        {
+            ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+        }
+
+        virtual void OnContactPersisted(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) override
+        {
+            ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+        }
 
         virtual JPH::ValidateResult OnContactValidate(
             const JPH::Body& inBody1,
@@ -270,10 +330,24 @@ namespace FRCBananaSim::Physics
         JPH::Trace = JoltTraceCallback;
         JPH_IF_ENABLE_ASSERTS(JPH::AssertFailed = JoltAssertCallback;)
 
-        // 2. Global allocation & type registrations
-        JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new JPH::Factory();
-        JPH::RegisterTypes();
+        // 2. Global allocation & type registrations (ref-counted across JoltContext instances)
+        {
+            std::lock_guard<std::mutex> lock(g_joltGlobalMutex);
+            if (g_joltGlobalRefCount == 0)
+            {
+                if (!g_joltAllocatorRegistered)
+                {
+                    JPH::RegisterDefaultAllocator();
+                    g_joltAllocatorRegistered = true;
+                }
+                if (JPH::Factory::sInstance == nullptr)
+                {
+                    JPH::Factory::sInstance = new JPH::Factory();
+                }
+                JPH::RegisterTypes();
+            }
+            ++g_joltGlobalRefCount;
+        }
 
         // 3. Allocators and job system
         tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(PhysicsConfig::tempAllocatorBytes);
@@ -335,9 +409,19 @@ namespace FRCBananaSim::Physics
         jobSystem.reset();
         tempAllocator.reset();
 
-        JPH::UnregisterTypes();
-        delete JPH::Factory::sInstance;
-        JPH::Factory::sInstance = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_joltGlobalMutex);
+            if (g_joltGlobalRefCount > 0)
+            {
+                --g_joltGlobalRefCount;
+                if (g_joltGlobalRefCount == 0)
+                {
+                    JPH::UnregisterTypes();
+                    delete JPH::Factory::sInstance;
+                    JPH::Factory::sInstance = nullptr;
+                }
+            }
+        }
 
         isInitialized = false;
         SIM_LOG_INFO("Jolt Physics shut down cleanly.");
@@ -399,5 +483,27 @@ namespace FRCBananaSim::Physics
     bool JoltContext::IsAnalyticArcRampsEnabled() const
     {
         return contactListener ? contactListener->analyticArcRampsEnabled : false;
+    }
+
+    void JoltContext::SetMaterialLibrary(const Robot::Schema::MaterialLibrary& materials)
+    {
+        if (!contactListener) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        contactListener->materialLibrary = materials;
+        contactListener->hasMaterialLibrary = true;
+    }
+
+    void JoltContext::RegisterBodyMaterial(JPH::BodyID bodyId, const std::string& materialName)
+    {
+        if (!contactListener || bodyId.IsInvalid() || materialName.empty()) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        contactListener->bodyMaterials[bodyId.GetIndexAndSequenceNumber()] = materialName;
+    }
+
+    void JoltContext::UnregisterBodyMaterial(JPH::BodyID bodyId)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        contactListener->bodyMaterials.erase(bodyId.GetIndexAndSequenceNumber());
     }
 }

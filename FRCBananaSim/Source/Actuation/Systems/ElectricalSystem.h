@@ -45,6 +45,11 @@ namespace FRCBananaSim::Actuation::Systems
          */
         void SetSwerveSystem(FRCBananaSim::Robot::Drivetrain::Systems::SwerveDriveSystem* swerveSystem);
 
+        /** The single battery this system owns and updates; swerve and
+         * mechanisms share this exact bus. */
+        void SetBatteryBus(std::shared_ptr<BatteryBus> bus);
+        std::shared_ptr<BatteryBus> GetBatteryBus() const { return batteryBus; }
+
         /**
          * @brief Sets external SimOutputs destination for electrical telemetry.
          * @param outputs Pointer to SimOutputs.
@@ -68,12 +73,6 @@ namespace FRCBananaSim::Actuation::Systems
          * @return True if browned out.
          */
         bool IsBrownedOut() const;
-
-        /**
-         * @brief Sets base static quiescent current draw (e.g. RoboRIO, radio, LEDs).
-         * @param idleCurrentA Quiescent current in Amperes (default: 1.5 A).
-         */
-        void SetIdleCurrent(double idleCurrentA);
 
         /**
          * @brief Configures the regulated power rail (e.g. RoboRIO 6V, REV SPM 6V, or FTC Hub).
@@ -105,10 +104,8 @@ namespace FRCBananaSim::Actuation::Systems
         FRCBananaSim::Robot::Drivetrain::Systems::SwerveDriveSystem* swerveSystem = nullptr;
         Control::SimOutputs* externalOutputs = nullptr;
 
-        double idleCurrentA = 1.5;
-        double currentTerminalVoltage = 12.60;
+        std::shared_ptr<BatteryBus> batteryBus = std::make_shared<BatteryBus>();
         double currentTotalCurrent = 1.5;
-        bool isBrownedOutState = false;
 
         // Regulated 6V / 5V power rail properties
         double regulatedRailNominalVoltage = 6.0;

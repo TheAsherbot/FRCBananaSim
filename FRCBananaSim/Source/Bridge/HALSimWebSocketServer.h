@@ -7,7 +7,6 @@
 
 #include "Control/SimControlBoundary.h"
 #include "Bridge/SimDeviceDispatcher.h"
-#include "Bridge/LockstepCoordinator.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -18,6 +17,8 @@
 #include <thread>
 #include <vector>
 #include <unordered_map>
+#include <array>
+#include <optional>
 #include <unordered_set>
 
 namespace FRCBananaSim::Bridge
@@ -29,9 +30,7 @@ namespace FRCBananaSim::Bridge
     struct BridgeConfig
     {
         uint16_t port = 3300;                ///< TCP listening port (standard: 3300).
-        std::string endpoint = "/wpilibws";  ///< Target WebSocket HTTP URI path.
-        double publishRateHz = 50.0;         ///< Sensory update rate broadcast to robot code (Hz).
-        double heartbeatRateHz = 50.0;       ///< DriverStation heartbeat rate (Hz).
+        double publishRateHz = 50.0; ///< Sensory update rate broadcast to robot code (Hz), matching the robot loop; 200 Hz froze applied commands in Windows HALSim testing.
     };
 
     /**
@@ -50,6 +49,7 @@ namespace FRCBananaSim::Bridge
         uint64_t unmatchedMotorPackets = 0;  ///< CANMotor/SimDevice motor frames with no recognized command key or CAN binding.
         uint64_t pwmPackets = 0;             ///< Total PWM frames received.
         uint64_t joystickPackets = 0;        ///< Total Joystick frames received.
+        uint64_t transportRejectedPackets = 0; ///< Frames dropped while shared memory owns the dispatcher.
     };
 
     /**
@@ -82,8 +82,6 @@ namespace FRCBananaSim::Bridge
         bool dsFmsAttached = false;
         bool joystickActive = false;
         bool motorActivityDetected = false;
-        bool phoenix6Detected = false;
-        bool legacySimDeviceDetected = false;
         double secondsSinceLastPacket = -1.0;
         double secondsSinceLastDsPacket = -1.0;
         double secondsSinceLastMotorPacket = -1.0;
@@ -140,10 +138,32 @@ namespace FRCBananaSim::Bridge
 
         /**
          * @brief Retrieves latest motor control inputs received from robot code.
+         *        While shared memory owns the dispatcher (see
+         *        SimDeviceDispatcher::Transport) this server routes,
+         *        publishes, and resets nothing; UpdateInputs,
+         *        SendOutputs, and DispatchIncomingJson all fail closed.
          * @param outInputs Mutable reference to SimInputs populated with incoming commands.
          * @return True if new inputs were available and written.
          */
         bool UpdateInputs(Control::SimInputs& outInputs);
+
+        /**
+         * @brief Packet-age watchdog: a connected client that has sent
+         * nothing for this long is treated as silent, not as holding
+         * its last demands forever. HALSim traffic (DS/joystick/motor
+         * frames) normally arrives far more often than this.
+         */
+        static constexpr double kInputWatchdogTimeoutS = 0.5;
+
+        /// True after the watchdog fired and until the next packet.
+        bool IsInputStale() const { return inputsStale.load(); }
+
+        /**
+         * @brief Monotonic session epoch, incremented on every
+         * connect/disconnect reset. Callers holding SimInputs clear
+         * retained demands when it changes.
+         */
+        uint64_t SessionEpoch() const { return sessionEpoch.load(); }
 
         /**
          * @brief Broadcasts current simulation sensory outputs to connected robot code.
@@ -196,11 +216,6 @@ namespace FRCBananaSim::Bridge
         bool HasJoystickActivity() const;
 
         /**
-         * @brief Returns true if non-zero motor commands or motor current telemetry have been observed.
-         */
-        bool HasMotorActivity() const;
-
-        /**
          * @brief Retrieves live network statistics.
          * @return BridgeStatistics struct.
          */
@@ -212,35 +227,10 @@ namespace FRCBananaSim::Bridge
         BridgeDiagnosticsSnapshot GetDiagnosticsSnapshot() const;
 
         /**
-         * @brief Exports all discovered SimDevice JSON tree descriptors to file.
-         * @param filepath Destination file path.
-         * @return True on success.
-         */
-        bool DumpSimDevices(const std::string& filepath) const;
-
-        /**
          * @brief Sets custom SimDeviceDispatcher for vendor frame mapping.
          * @param dispatcher Shared pointer to dispatcher.
          */
         void SetDispatcher(std::shared_ptr<SimDeviceDispatcher> dispatcher);
-
-        /**
-         * @brief Gets current SimDeviceDispatcher.
-         * @return Shared pointer to dispatcher.
-         */
-        std::shared_ptr<SimDeviceDispatcher> GetDispatcher() const;
-
-        /**
-         * @brief Sets LockstepCoordinator for 4-tick (20 ms) lockstep synchronization.
-         * @param coordinator Shared pointer to coordinator.
-         */
-        void SetLockstepCoordinator(std::shared_ptr<LockstepCoordinator> coordinator);
-
-        /**
-         * @brief Gets current LockstepCoordinator.
-         * @return Shared pointer to coordinator.
-         */
-        std::shared_ptr<LockstepCoordinator> GetLockstepCoordinator() const;
 
         /**
          * @brief Dispatches raw incoming JSON payload (public for unit testing without live network sockets).
@@ -274,6 +264,8 @@ namespace FRCBananaSim::Bridge
     private:
         struct DeviceRegistry;
 
+        static std::optional<uint32_t> ParseDutyCycleChannel(std::string_view deviceName);
+
         void ResetSessionState();
 
         BridgeConfig config;
@@ -290,9 +282,10 @@ namespace FRCBananaSim::Bridge
         std::atomic<bool> dsUpdatePending = false;
         std::atomic<bool> joystickActive = false;
         std::atomic<bool> motorActivityDetected = false;
-        std::atomic<bool> phoenix6Detected = false;
-        std::atomic<bool> legacySimDeviceDetected = false;
-        std::atomic<bool> dutyCycleEncoderDetected = false;
+        std::atomic<bool> inputsStale = false;
+        std::atomic<uint64_t> sessionEpoch = 0;
+        std::atomic<double> lastPacketTimeS = -1.0; ///< Seconds since startTime; -1 = none this session.
+        std::array<std::atomic<bool>, Control::MAX_DUTY_CYCLE_ENCODERS> dutyCycleDetected{};
 
         std::chrono::steady_clock::time_point startTime;
 
@@ -315,7 +308,6 @@ namespace FRCBananaSim::Bridge
         uintptr_t listenSocket = ~0ULL; // INVALID_SOCKET
 
         std::shared_ptr<SimDeviceDispatcher> simDispatcher;
-        std::shared_ptr<LockstepCoordinator> lockstepCoordinator;
 
         void RunServerLoop();
     };

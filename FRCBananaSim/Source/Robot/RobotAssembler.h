@@ -25,8 +25,10 @@
 #include "Robot/Schema/MaterialLibrary.h"
 
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Calibration/CalibrationOverlay.h"
 
 #include "Bridge/SimDeviceDispatcher.h"
+#include "Robot/DeviceSlotMap.h"
 
 #include "Actuation/Systems/ElectricalSystem.h"
 
@@ -44,7 +46,7 @@
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
 
 #include "Physics/Systems/PhysicsSystem.h"
-#include "Physics/Systems/JointSystem.h"
+#include "Physics/Systems/JointKinematicsSystem.h"
 
 #include "Robot/Sensors/Systems/SensorSystem.h"
 
@@ -59,6 +61,8 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <memory>
+#include <optional>
+#include <vector>
 
 #include <string>
 
@@ -114,6 +118,8 @@ namespace FRCBananaSim::Robot
         // SimDevice Dispatcher configured with CAN IDs from sidecar
 
         std::shared_ptr<Bridge::SimDeviceDispatcher> dispatcher;
+        std::optional<DeviceSlotMap> deviceSlotMap;
+        std::vector<Core::ECS::Core::Entity> ownedEntities; ///< Every entity Assemble created.
 
 
 
@@ -134,7 +140,7 @@ namespace FRCBananaSim::Robot
         std::shared_ptr<Interaction::Systems::FlightAerodynamicsSystem> flightAerodynamicsSystem;
 
         std::shared_ptr<Physics::Systems::PhysicsSystem> physicsSystem;
-        std::shared_ptr<Physics::Systems::JointSystem> jointSystem;
+        std::shared_ptr<Physics::Systems::JointKinematicsSystem> jointKinematicsSystem;
 
         std::shared_ptr<Sensors::Systems::SensorSystem> sensorSystem;
 
@@ -212,7 +218,11 @@ namespace FRCBananaSim::Robot
 
             const glm::vec3& worldSpawnPosition = glm::vec3(0.0f, 0.20f, 0.0f),
 
-            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+
+            const Calibration::CalibrationOverlay* calibration = nullptr,
+
+            const Calibration::CalibrationSourceHashes* baseSourceHashes = nullptr);
 
 
 
@@ -242,7 +252,9 @@ namespace FRCBananaSim::Robot
 
             const glm::vec3& worldSpawnPosition = glm::vec3(0.0f, 0.20f, 0.0f),
 
-            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+
+            const std::string& calibratedPath = "");
 
         /**
          * @brief Convenience overload assembling directly from raw JSON strings (for standalone execution).
@@ -272,6 +284,10 @@ namespace FRCBananaSim::Robot
          */
 
         static void StepPipeline(AssembledRobot& robot, double dt);
+        /** Shared Main/Playground output assembly. The SensorSystem
+         * primary IMU is the single gyro producer; swerve plant gyro
+         * fields are never copied over it. */
+        static void AssembleOutputs(AssembledRobot& robot, Control::SimOutputs& out);
 
 
 

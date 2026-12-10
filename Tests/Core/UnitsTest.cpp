@@ -56,6 +56,15 @@ namespace FRCBananaSim::Tests
         // Validation
         TEST_EXPECT_TRUE(ctx, Units::IsValidUnit("in"));
         TEST_EXPECT_TRUE(ctx, Units::IsValidUnit("rpm"));
+        TEST_EXPECT_TRUE(ctx, Units::IsValidUnit("kg*m^2"));
+        TEST_EXPECT_TRUE(ctx, Units::IsValidUnit("N*m*s/rad"));
+        TEST_EXPECT_TRUE(ctx, Units::IsValidUnit("N/m"));
+        TEST_EXPECT_TRUE(ctx, Units::IsValidUnit("ohm"));
+        TEST_EXPECT_TRUE(ctx, Units::IsValidUnit("W"));
+        TEST_EXPECT_NEAR(ctx, Units::ToSI(1.0, "kg*m^2"), 1.0, tolerance);
+        TEST_EXPECT_NEAR(ctx, Units::ToSI(1.0, "g*cm^2"), 1e-7, 1e-12);
+        TEST_EXPECT_NEAR(ctx, Units::ToSI(2.5, "kN/m"), 2500.0, tolerance);
+        TEST_EXPECT_NEAR(ctx, Units::ToSI(23.0, "mohm"), 0.023, tolerance);
         TEST_EXPECT_FALSE(ctx, Units::IsValidUnit("banana_units"));
 
         // Multi-Unit Mathematical Expressions
