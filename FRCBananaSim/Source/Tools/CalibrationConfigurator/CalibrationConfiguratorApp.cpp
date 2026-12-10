@@ -503,10 +503,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     std::string CalibrationConfiguratorApp::GuessSubsystemForBundle(const Calibration::CalibrationLogBundle& b) const
     {
-        if (!b.subsystem.empty() && b.subsystem != "unknown")
-        {
-            return b.subsystem;
-        }
         switch (b.testType)
         {
         case Calibration::LogTestType::BatteryLoad: return "electrical";
@@ -520,7 +516,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         case Calibration::LogTestType::Elevator: return "mechanisms.elevator";
         case Calibration::LogTestType::Differential: return "mechanisms.differential";
         case Calibration::LogTestType::Coupled: return "couplings.coupled";
-        default: return "swerve";
+        default:
+            return (!b.subsystem.empty() && b.subsystem != "unknown") ? b.subsystem : "swerve";
         }
     }
 
@@ -562,9 +559,12 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
     }
 
-    void CalibrationConfiguratorApp::ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& targetId)
+    void CalibrationConfiguratorApp::ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& /*targetId*/)
     {
         if (!m_hasRobot || bundle.samples.empty()) return;
+        // Archive under the bundle's own subsystem/test type, not whichever
+        // page is selected (that filed every run under electrical).
+        const std::string targetId = GuessSubsystemForBundle(bundle);
         std::filesystem::path saved;
         std::string err;
         if (Calibration::CalibrationRunArchive::SaveRun(std::filesystem::path(m_robotDirBuf), targetId, bundle, &saved, &err))
