@@ -1099,6 +1099,11 @@ namespace FRCBananaSim::RobotIntegration
                 const std::string respJson = HandleCommand(cmdObj, nowS, hw, chunksToSend);
 
                 const std::string type = cmdObj.GetString("type");
+                if (type == "START_ACTION" && m_state == SupervisorState::Running && readSensors)
+                {
+                    hw.sensors = CalibrationLogSample{};
+                    readSensors(hw.sensors);
+                }
                 if (type == "REQUEST_BUNDLE_INFO" && m_hasBundle)
                 {
                     m_transferMetaPub.Set(BuildBundleMetaJson());

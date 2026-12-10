@@ -131,6 +131,37 @@ namespace FRCBananaSim::Calibration
             size_t startIdx = 0,
             size_t endIdx = kNoLimit);
 
+        /**
+         * @brief Finds the first valid sample index in [startIdx, endIdx), skipping leading all-zero
+         *        placeholder sample(s) recorded before hardware state was populated.
+         */
+        static size_t FindFirstValidSampleIndex(
+            const CalibrationLogBundle& bundle,
+            size_t startIdx = 0,
+            size_t endIdx = kNoLimit);
+
+        /**
+         * @brief Detects whether logged steerVelRadps is scale-mismatched against d(steerPosRad)/dt
+         *        (for example, double-divided by steerGearRatio on CTRE FusedCANcoder modules).
+         */
+        static bool DetectSteerVelocityScaleMismatch(
+            const CalibrationLogBundle& bundle,
+            double* outMedianRatio = nullptr);
+
+        /**
+         * @brief Returns steer velocity (rad/s) for sample idx / module mod.
+         *        When scaleMismatch is true and detectedScaleRatio is non-zero, rescales
+         *        logged steerVelRadps by detectedScaleRatio; when logged velocity is missing
+         *        (ratio == 0), falls back to finite-difference d(steerPosRad)/dt.
+         */
+        static double GetConsistentSteerVelRadps(
+            const CalibrationLogBundle& bundle,
+            size_t idx,
+            uint32_t mod,
+            bool scaleMismatch,
+            double detectedScaleRatio = 1.0,
+            size_t firstValidIdx = 0);
+
         static ReplayResult ReplayFlywheel(
             const Robot::Mechanisms::Model::FlywheelPlantParams& params,
             const Actuation::BatteryModel& battery,

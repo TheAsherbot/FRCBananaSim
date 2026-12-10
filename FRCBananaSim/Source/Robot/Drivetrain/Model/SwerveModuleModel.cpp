@@ -194,7 +194,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
     void SwerveModuleModel::StepSteer(const Control::MotorCommand& steerCommand, double busVoltage,
         double chassisYawRate, double deltaTime,
-        double normalForce, double rollingSpeedMps, double driveTractionRatio)
+        double normalForce, double rollingSpeedMps, double driveTractionRatio,
+        const Control::MotorCommand* driveCommand)
     {
         if (deltaTime <= 1e-7)
         {
@@ -310,27 +311,93 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-        // 3. Total effective inertia at azimuth shaft: J_eff = J_housing + J_rotor * G^2
+        // 3. Total effective inertia at azimuth shaft: J_eff = J_housing + J_rotor * G^2 (+ J_drive_rotor * C^2)
+
+        const double cSign = placement.driveMotorInverted ? -1.0 : 1.0;
+        const double cEff = (driveParams.actuatorType == ModuleActuatorType::DCMotor && std::abs(steerParams.coupleRatio) > 1e-6)
+            ? (cSign * steerParams.coupleRatio)
+            : 0.0;
 
         double jEff = steerParams.steerHousingInertia +
 
-            (steerParams.motor.GetRotorInertia() * steerParams.motor.GetGearRatio() * steerParams.motor.GetGearRatio());
+            (steerParams.motor.GetRotorInertia() * steerParams.motor.GetGearRatio() * steerParams.motor.GetGearRatio()) +
+            (driveParams.motor.GetRotorInertia() * cEff * cEff);
 
+        // Coaxial bevel gear reaction torque from drive motor:
+        //   omega_drive_rotor = G_d * wheelVel + cEff * steerVel
+        //   tau_steer_from_drive = cEff * eta_d * kT_d * I_drive
+        double tauCouple0 = 0.0;
+        double dCouple = 0.0;
+        if (std::abs(cEff) > 1e-6)
+        {
+            const Control::MotorCommand defaultDriveCmd{};
+            const Control::MotorCommand& dCmd = driveCommand ? *driveCommand : defaultDriveCmd;
+            const bool driveCoastOff =
+                (dCmd.mode == Control::MotorControlMode::Disabled && dCmd.neutralMode == Control::NeutralMode::Coast);
+            if (!driveCoastOff)
+            {
+                const auto& dm = driveParams.motor;
+                const double rD = dm.GetResistance();
+                const double keD = dm.GetBackEmfConstantKe();
+                const double ktD = dm.GetTorqueConstantKt();
+                const double gD = dm.GetGearRatio();
+                const double etaD = dm.GetGearboxEfficiency();
 
+                double driveAppV = 0.0;
+                switch (dCmd.mode)
+                {
+                case Control::MotorControlMode::Voltage:
+                    driveAppV = std::clamp(dCmd.demand, -busVoltage, busVoltage);
+                    break;
+                case Control::MotorControlMode::DutyCycle:
+                    driveAppV = std::clamp(dCmd.demand, -1.0, 1.0) * busVoltage;
+                    break;
+                case Control::MotorControlMode::TorqueCurrent:
+                {
+                    const double rotorVel = state.wheelVelocity * gD + cEff * state.steerVelocity;
+                    driveAppV = std::clamp(dCmd.demand * rD + keD * rotorVel, -busVoltage, busVoltage);
+                    break;
+                }
+                case Control::MotorControlMode::Disabled:
+                default:
+                    driveAppV = 0.0;
+                    break;
+                }
+
+                if (rD > 1e-9)
+                {
+                    const double vWheelFree = driveAppV - keD * gD * state.wheelVelocity;
+                    const double iNat = (vWheelFree - keD * cEff * state.steerVelocity) / rD;
+                    const double iClamped = Actuation::DCMotorModel::ClampStatorCurrent(
+                        std::clamp(iNat, -dm.GetStallCurrent(), dm.GetStallCurrent()),
+                        dCmd.statorCurrentLimit);
+                    if (std::abs(iNat - iClamped) > 1e-6)
+                    {
+                        tauCouple0 = cEff * etaD * ktD * iClamped;
+                        dCouple = 0.0;
+                    }
+                    else
+                    {
+                        tauCouple0 = cEff * etaD * (ktD / rD) * vWheelFree;
+                        dCouple = (cEff * cEff * etaD * ktD * keD) / rD;
+                    }
+                }
+            }
+        }
 
         // 4. Solve steer azimuth + 5-point contact-patch scrub with 1D Coulomb bearing friction
-        double totalDamping = affine.electricalDamping + steerParams.viscousDamping;
+        double totalDamping = affine.electricalDamping + steerParams.viscousDamping + dCouple;
         const double previousSteerVelocity = state.steerVelocity;
         double newSteerVel = previousSteerVelocity;
         double scrubTorque = 0.0;
         SolveSteerWithScrubBrush(
-            previousSteerVelocity, affine.stallTorqueCommanded, jEff, totalDamping,
+            previousSteerVelocity, affine.stallTorqueCommanded + tauCouple0, jEff, totalDamping,
             steerParams.coulombFrictionTorque, chassisYawRate, deltaTime,
             normalForce, rollingSpeedMps, driveTractionRatio,
             steerParams, tireModel, state.scrubPatchDeflection, newSteerVel, scrubTorque);
         state.steerVelocity = newSteerVel;
         state.lastScrubTorqueNm = scrubTorque;
-        state.steerAppliedTorque = affine.stallTorqueCommanded - (affine.electricalDamping * state.steerVelocity) - scrubTorque;
+        state.steerAppliedTorque = affine.stallTorqueCommanded + tauCouple0 - ((affine.electricalDamping + dCouple) * state.steerVelocity) - scrubTorque;
 
         // 6. Integrate azimuth angle (trapezoidal for O(dt^2) step accuracy)
         state.steerAngle += 0.5 * (previousSteerVelocity + state.steerVelocity) * deltaTime;
@@ -417,6 +484,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
+        const double cEff = (driveParams.actuatorType == ModuleActuatorType::DCMotor && std::abs(steerParams.coupleRatio) > 1e-6)
+            ? ((placement.driveMotorInverted ? -1.0 : 1.0) * steerParams.coupleRatio)
+            : 0.0;
+        const double coupledEmfV = driveMotor.GetBackEmfConstantKe() * cEff * state.steerVelocity;
+
         double appliedVolts = 0.0;
 
         switch (driveCommand.mode)
@@ -443,7 +515,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             double ke = driveMotor.GetBackEmfConstantKe();
 
-            double motorRadps = state.wheelVelocity * driveMotor.GetGearRatio();
+            double motorRadps = state.wheelVelocity * driveMotor.GetGearRatio() + cEff * state.steerVelocity;
 
             appliedVolts = std::clamp(driveCommand.demand * r + ke * motorRadps, -effectiveBusVolts, effectiveBusVolts);
 
@@ -461,7 +533,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-        Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts);
+        Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts - coupledEmfV);
 
         affine = driveMotor.ApplyStatorCurrentLimit(affine, state.wheelVelocity, driveCommand.statorCurrentLimit);
 
@@ -484,7 +556,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         if (std::abs(driveCommand.demand) < 1e-4 && driveCommand.neutralMode == Control::NeutralMode::Brake &&
 
-            std::abs(state.wheelVelocity) < 0.05)
+            std::abs(state.wheelVelocity) < 0.05 && std::abs(coupledEmfV) < 0.05)
 
         {
 
@@ -576,12 +648,21 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
+        const Actuation::DCMotorModel& driveMotorRef = (driveParams.actuatorType == ModuleActuatorType::Servo)
+            ? driveParams.servo.GetInternalMotor()
+            : driveParams.motor;
+        const double cEff = (driveParams.actuatorType == ModuleActuatorType::DCMotor && std::abs(steerParams.coupleRatio) > 1e-6)
+            ? ((placement.driveMotorInverted ? -1.0 : 1.0) * steerParams.coupleRatio)
+            : 0.0;
+        const double coupledEmfV = driveMotorRef.GetBackEmfConstantKe() * cEff * state.steerVelocity;
+
         // 3. Locked axle stick check (grounded only; off-ground wheels coast/brake smoothly)
 
         bool isAxleStick = false;
 
         if (normalForce > 1e-3 &&
             std::abs(driveCommand.demand) < 1e-4 && driveCommand.neutralMode == Control::NeutralMode::Brake &&
+            std::abs(coupledEmfV) < 0.05 &&
 
             (std::abs(state.wheelVelocity) < 0.05 || (std::abs(patchUx) < 0.02 && std::abs(state.wheelVelocity) < 0.15)))
 
@@ -673,7 +754,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             double ke = driveMotor.GetBackEmfConstantKe();
 
-            double motorRadps = state.wheelVelocity * driveMotor.GetGearRatio();
+            double motorRadps = state.wheelVelocity * driveMotor.GetGearRatio() + cEff * state.steerVelocity;
 
             appliedVolts = std::clamp(driveCommand.demand * res + ke * motorRadps, -effectiveBusVolts, effectiveBusVolts);
 
@@ -691,7 +772,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-        Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts);
+        Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts - coupledEmfV);
 
         affine = driveMotor.ApplyStatorCurrentLimit(affine, state.wheelVelocity, driveCommand.statorCurrentLimit);
 
@@ -816,7 +897,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         else
         {
             state.driveStatorCurrent = Actuation::DCMotorModel::ClampStatorCurrent(
-                driveMotor.CalculateCurrent(appliedVolts, state.wheelVelocity),
+                driveMotor.CalculateCurrent(appliedVolts - coupledEmfV, state.wheelVelocity),
                 driveCommand.statorCurrentLimit);
         }
 

@@ -518,11 +518,16 @@ public class BananaCalibrationAgent {
         }
 
         // 2. Drain commands
+        boolean justStarted = false;
         for (TimestampedString cmdMsg : commandSub.readQueue()) {
             Map<String, Object> cmd = JsonMini.parseObject(cmdMsg.value);
             if (cmd == null) continue;
+            SupervisorState prevState = state;
             List<byte[]> chunksToSend = new ArrayList<>();
             String respJson = handleCommand(cmd, nowS, isCalibrationModeActive, fmsAttached, sensors, chunksToSend);
+            if (prevState != SupervisorState.RUNNING && state == SupervisorState.RUNNING) {
+                justStarted = true;
+            }
 
             String type = JsonMini.str(cmd, "type", "");
             if ("REQUEST_BUNDLE_INFO".equals(type) && hasBundle) {
@@ -537,6 +542,12 @@ public class BananaCalibrationAgent {
             responsePub.set(respJson);
             publishStatusNow(nowS);
             ntInst.flush();
+        }
+
+        // Re-read sensors after START_ACTION onStart() activates the target so sample 0 is populated
+        if (justStarted && readSensors != null) {
+            sensors = new CalibrationSample();
+            readSensors.accept(sensors);
         }
 
         // 3. Step active test

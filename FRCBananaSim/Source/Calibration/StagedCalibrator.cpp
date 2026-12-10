@@ -184,6 +184,7 @@ namespace FRCBananaSim::Calibration
             else if (key == "swerve.steer.housingInertiaKgM2") cfg.steer.steerHousingInertia = valSI;
             else if (key == "swerve.steer.scrubEffectiveRadiusM") cfg.steer.scrubEffectiveRadius = valSI;
             else if (key == "swerve.steer.scrubStaticToKineticRatio") cfg.steer.scrubStaticToKineticRatio = valSI;
+            else if (key == "swerve.steer.coupleRatio") cfg.steer.coupleRatio = valSI;
             else if (key == "swerve.drive.coulombFrictionTorqueNm") cfg.drive.coulombFrictionTorque = valSI;
             else if (key == "swerve.drive.viscousDampingNmsPerRad") cfg.drive.viscousDamping = valSI;
             else if (key == "swerve.tire.rollingResistanceCoeff") cfg.tire.rollingResistance = valSI;
@@ -201,6 +202,7 @@ namespace FRCBananaSim::Calibration
             if (key == "swerve.steer.housingInertiaKgM2") return cfg.steer.steerHousingInertia;
             if (key == "swerve.steer.scrubEffectiveRadiusM") return cfg.steer.scrubEffectiveRadius;
             if (key == "swerve.steer.scrubStaticToKineticRatio") return cfg.steer.scrubStaticToKineticRatio;
+            if (key == "swerve.steer.coupleRatio") return cfg.steer.coupleRatio;
             if (key == "swerve.drive.coulombFrictionTorqueNm") return cfg.drive.coulombFrictionTorque;
             if (key == "swerve.drive.viscousDampingNmsPerRad") return cfg.drive.viscousDamping;
             if (key == "swerve.tire.rollingResistanceCoeff") return cfg.tire.rollingResistance;
@@ -683,6 +685,63 @@ namespace FRCBananaSim::Calibration
             initParams.reserve(specs.size());
             for (const auto& s : specs) initParams.push_back(s.priorMean);
 
+            // Precompute per-dataset validity & steer velocity scale checks once
+            std::vector<size_t> dsFirstValid(datasets.size(), 0);
+            std::vector<bool> dsSteerVelMismatch(datasets.size(), false);
+            std::vector<double> dsSteerVelScale(datasets.size(), 1.0);
+            std::vector<std::string> diagnosticWarnings;
+            bool warnedSteerVelScale = false;
+            bool warnedDriveStatorCap = false;
+            bool warnedSteerStatorCap = false;
+            for (size_t di = 0; di < datasets.size(); ++di)
+            {
+                const auto& b = datasets[di].bundle;
+                dsFirstValid[di] = ReplayRunner::FindFirstValidSampleIndex(b, 0, b.samples.size());
+                double medRatio = 1.0;
+                dsSteerVelMismatch[di] = ReplayRunner::DetectSteerVelocityScaleMismatch(b, &medRatio);
+                dsSteerVelScale[di] = medRatio;
+                if (dsSteerVelMismatch[di] && !warnedSteerVelScale)
+                {
+                    warnedSteerVelScale = true;
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf),
+                        "Logged steerVelRadps is scaled by %.2fx vs d(steerPosRad)/dt (likely double-divided by steerGearRatio on FusedCANcoder); rescaling steer velocity consistently for fitting and RMS.",
+                        medRatio);
+                    diagnosticWarnings.emplace_back(buf);
+                }
+
+                double maxDriveI = 0.0;
+                double maxSteerI = 0.0;
+                for (size_t k = dsFirstValid[di]; k < b.samples.size(); ++k)
+                {
+                    for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+                    {
+                        maxDriveI = std::max(maxDriveI, std::abs(b.samples[k].driveCurrentA[m]));
+                        maxSteerI = std::max(maxSteerI, std::abs(b.samples[k].steerCurrentA[m]));
+                    }
+                }
+                if (!warnedDriveStatorCap && baseCfg.drive.statorCurrentLimitA > 0.0 &&
+                    maxDriveI > baseCfg.drive.statorCurrentLimitA * 1.15)
+                {
+                    warnedDriveStatorCap = true;
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf),
+                        "Real log drive stator current peaks at %.1f A, exceeding sidecar driveStatorLimit_A (%.1f A). Check sidecar.json stator limit.",
+                        maxDriveI, baseCfg.drive.statorCurrentLimitA);
+                    diagnosticWarnings.emplace_back(buf);
+                }
+                if (!warnedSteerStatorCap && baseCfg.steer.statorCurrentLimitA > 0.0 &&
+                    maxSteerI > baseCfg.steer.statorCurrentLimitA * 1.15)
+                {
+                    warnedSteerStatorCap = true;
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf),
+                        "Real log steer stator current peaks at %.1f A, exceeding sidecar steerStatorLimit_A (%.1f A). Check sidecar.json stator limit.",
+                        maxSteerI, baseCfg.steer.statorCurrentLimitA);
+                    diagnosticWarnings.emplace_back(buf);
+                }
+            }
+
             auto evaluateDatasets = [&](
                 const Robot::Drivetrain::Model::SwerveDrivetrainConfig& cfg,
                 bool trainSplit,
@@ -692,10 +751,11 @@ namespace FRCBananaSim::Calibration
                 double sumSteerPos = 0.0, sumSteerVel = 0.0, sumDriveVel = 0.0, sumSpeed = 0.0, sumYaw = 0.0;
                 size_t totalN = 0;
 
-                for (const auto& ds : datasets)
+                for (size_t di = 0; di < datasets.size(); ++di)
                 {
+                    const auto& ds = datasets[di];
                     const size_t splitIdx = ds.bundle.GetTrainEndIndex();
-                    const size_t lo = trainSplit ? 0 : splitIdx;
+                    const size_t lo = trainSplit ? dsFirstValid[di] : splitIdx;
                     const size_t hi = trainSplit ? splitIdx : ds.bundle.samples.size();
                     const auto rep = ReplayRunner::ReplaySwerve(
                         cfg, battery, ds.bundle, ds.onGround, nullptr, 0, trainSplit ? splitIdx : ReplayRunner::kNoLimit);
@@ -716,8 +776,10 @@ namespace FRCBananaSim::Calibration
                             for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
                             {
                                 if ((ds.bundle.activeModuleMask & (1u << m)) == 0u) continue;
+                                const double refSteerVel = ReplayRunner::GetConsistentSteerVelRadps(
+                                    ds.bundle, i, m, dsSteerVelMismatch[di], dsSteerVelScale[di], dsFirstValid[di]);
                                 const double errPosDeg = WrapAngleDiffRad(pred.steerPosRad[m], ref.steerPosRad[m]) * kRadToDeg;
-                                const double errVelDegps = (pred.steerVelRadps[m] - ref.steerVelRadps[m]) * kRadToDeg;
+                                const double errVelDegps = (pred.steerVelRadps[m] - refSteerVel) * kRadToDeg;
                                 res.push_back(errPosDeg / 0.5);
                                 res.push_back(errVelDegps / 15.0);
                             }
@@ -791,10 +853,17 @@ namespace FRCBananaSim::Calibration
                     SetSwerveParamByKey(cfg, paramKeysToFit[j], p[j]);
                 }
                 ReplayRmsMetrics dummy;
-                return evaluateDatasets(cfg, true, dummy);
+                std::vector<double> r = evaluateDatasets(cfg, true, dummy);
+                if (cfg.tire.muStatic < cfg.tire.muKinetic)
+                {
+                    // Physical Stribeck constraint: static friction must be >= kinetic sliding friction.
+                    r.push_back((cfg.tire.muKinetic - cfg.tire.muStatic) / 0.005);
+                }
+                return r;
             };
 
             FitReport report = BoundedLMOptimizer::Solve(specs, initParams, residualFn, opts);
+            report.warnings.insert(report.warnings.begin(), diagnosticWarnings.begin(), diagnosticWarnings.end());
             report.beforeTrainRms = beforeTrain;
             report.beforeHoldoutRms = beforeHold;
 
@@ -922,8 +991,9 @@ namespace FRCBananaSim::Calibration
 
                 for (const auto& b : bundles)
                 {
+                    const size_t firstValid = ReplayRunner::FindFirstValidSampleIndex(b, 0, b.samples.size());
                     const size_t splitIdx = b.GetTrainEndIndex();
-                    const size_t lo = trainSplit ? 0 : splitIdx;
+                    const size_t lo = trainSplit ? firstValid : splitIdx;
                     const size_t hi = trainSplit ? splitIdx : b.samples.size();
                     const auto rep = replayFn(params, b, 0, trainSplit ? splitIdx : ReplayRunner::kNoLimit);
 

@@ -124,8 +124,14 @@ RobotCalibration.SwerveHooks swerveHooks = new RobotCalibration.SwerveHooks() {
             out.steerVolts[i] = module.getSteerMotor().getMotorVoltage().getValueAsDouble();
             out.driveVolts[i] = module.getDriveMotor().getMotorVoltage().getValueAsDouble();
             out.steerPosRad[i] = state.ModuleStates[i].angle.getRadians();
+            // CTRE Tuner X swerve uses FusedCANcoder (SensorToMechanismRatio = 1.0,
+            // RotorToSensorRatio = STEER_GEAR_RATIO), so steerMotor.getVelocity() is
+            // ALREADY in azimuth rotations/s — do NOT divide by STEER_GEAR_RATIO!
+            // (Only divide by STEER_GEAR_RATIO if your TalonFX feedback is raw rotor.)
             out.steerVelRadps[i] =
-                module.getSteerMotor().getVelocity().getValueAsDouble() * 2 * Math.PI / STEER_GEAR_RATIO;
+                module.getSteerMotor().getVelocity().getValueAsDouble() * 2 * Math.PI;
+            // For driveMotor, divide by DRIVE_GEAR_RATIO only if SensorToMechanismRatio == 1.0
+            // (check that d(drivePosRad)/dt matches driveVelRadps).
             out.drivePosRad[i] =
                 module.getDriveMotor().getPosition().getValueAsDouble() * 2 * Math.PI / DRIVE_GEAR_RATIO;
             out.driveVelRadps[i] = state.ModuleStates[i].speedMetersPerSecond / WHEEL_RADIUS_M;

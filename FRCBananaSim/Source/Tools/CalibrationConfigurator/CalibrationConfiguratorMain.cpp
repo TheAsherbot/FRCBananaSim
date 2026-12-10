@@ -277,6 +277,60 @@ int RunSmokeTest() {
     return 0;
 }
 
+int RunHeadlessFit(const std::string& robotDir, const std::string& bundlePath) {
+    using namespace FRCBananaSim::Tools::CalibrationConfigurator;
+    IMGUI_CHECKVERSION();
+    ImGuiContext* imguiCtx = ImGui::CreateContext();
+    ImPlotContext* implotCtx = ImPlot::CreateContext();
+    CalibrationConfiguratorApp app;
+    std::string err;
+    if (!app.LoadRobotDirectory(robotDir, &err)) {
+        std::fprintf(stderr, "LoadRobotDirectory failed: %s\n", err.c_str());
+        ImPlot::DestroyContext(implotCtx);
+        ImGui::DestroyContext(imguiCtx);
+        return 1;
+    }
+    if (!app.LoadBundleFile(bundlePath, &err)) {
+        std::fprintf(stderr, "LoadBundleFile failed: %s\n", err.c_str());
+        ImPlot::DestroyContext(implotCtx);
+        ImGui::DestroyContext(imguiCtx);
+        return 1;
+    }
+    const auto beforeFull = app.GetFullRms();
+    const auto beforeHold = app.GetHoldoutRms();
+    std::printf("=== Headless Fit: %s ===\n", bundlePath.c_str());
+    std::printf("BEFORE full   : steerPos=%.2f deg, steerVel=%.1f deg/s, driveVel=%.2f rad/s, speed=%.3f m/s, yawRate=%.1f deg/s\n",
+                beforeFull.steerPosRmsDeg, beforeFull.steerVelRmsDegps, beforeFull.driveVelRmsRadps,
+                beforeFull.chassisSpeedRmsMps, beforeFull.chassisYawRateRmsDegps);
+    std::printf("BEFORE holdout: steerPos=%.2f deg, steerVel=%.1f deg/s, driveVel=%.2f rad/s, speed=%.3f m/s, yawRate=%.1f deg/s\n",
+                beforeHold.steerPosRmsDeg, beforeHold.steerVelRmsDegps, beforeHold.driveVelRmsRadps,
+                beforeHold.chassisSpeedRmsMps, beforeHold.chassisYawRateRmsDegps);
+
+    if (!app.RunAutoFitNow(&err)) {
+        std::fprintf(stderr, "RunAutoFitNow failed: %s\n", err.c_str());
+        ImPlot::DestroyContext(implotCtx);
+        ImGui::DestroyContext(imguiCtx);
+        return 1;
+    }
+    const auto afterFull = app.GetFullRms();
+    const auto afterHold = app.GetHoldoutRms();
+    std::printf("AFTER  full   : steerPos=%.2f deg, steerVel=%.1f deg/s, driveVel=%.2f rad/s, speed=%.3f m/s, yawRate=%.1f deg/s\n",
+                afterFull.steerPosRmsDeg, afterFull.steerVelRmsDegps, afterFull.driveVelRmsRadps,
+                afterFull.chassisSpeedRmsMps, afterFull.chassisYawRateRmsDegps);
+    std::printf("AFTER  holdout: steerPos=%.2f deg, steerVel=%.1f deg/s, driveVel=%.2f rad/s, speed=%.3f m/s, yawRate=%.1f deg/s\n",
+                afterHold.steerPosRmsDeg, afterHold.steerVelRmsDegps, afterHold.driveVelRmsRadps,
+                afterHold.chassisSpeedRmsMps, afterHold.chassisYawRateRmsDegps);
+    for (const auto& [subName, subCal] : app.GetDraftOverlay().subsystems) {
+        std::printf("Overlay [%s]:\n", subName.c_str());
+        for (const auto& [k, entry] : subCal.parameters) {
+            std::printf("  %-42s = %.6f %s (sigma=%.6f)\n", k.c_str(), entry.siValue, entry.unit.c_str(), entry.sigma);
+        }
+    }
+    ImPlot::DestroyContext(implotCtx);
+    ImGui::DestroyContext(imguiCtx);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -286,6 +340,9 @@ int main(int argc, char** argv) {
         }
         if (std::strcmp(argv[i], "--write-examples") == 0 && i + 1 < argc) {
             return WriteExamples(argv[i + 1]);
+        }
+        if (std::strcmp(argv[i], "--fit-headless") == 0 && i + 2 < argc) {
+            return RunHeadlessFit(argv[i + 1], argv[i + 2]);
         }
     }
 

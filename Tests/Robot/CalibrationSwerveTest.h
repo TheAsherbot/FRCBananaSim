@@ -10,4 +10,5 @@
 namespace FRCBananaSim::Tests
 {
     void RunCalibrationSwerveTest(TestContext& ctx);
+    void RunRealSwerveBench(TestContext& ctx);
 }

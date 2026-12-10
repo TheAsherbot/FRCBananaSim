@@ -181,6 +181,14 @@ namespace FRCBananaSim::Calibration
             const CalibrationSourceHashes& currentHashes);
 
         /**
+         * @brief Merges fitted parameters/metrics into an existing subsystem calibration (preserving other keys).
+         */
+        void MergeSubsystemCalibration(
+            const std::string& subsystem,
+            SubsystemCalibration calibration,
+            const CalibrationSourceHashes& currentHashes);
+
+        /**
          * @brief Enables or disables a subsystem overlay without deleting its fitted values.
          */
         bool SetSubsystemEnabled(const std::string& subsystem, bool enabled);

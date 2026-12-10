@@ -293,6 +293,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunCalibrationSwerveTest(ctx);
         }
+        else if (arg == "--real-swerve-bench")
+        {
+            runAll = false;
+            FRCBananaSim::Tests::RunRealSwerveBench(ctx);
+        }
         else if (arg == "--calibration-mechanism")
         {
             runAll = false;

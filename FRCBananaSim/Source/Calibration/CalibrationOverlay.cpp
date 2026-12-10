@@ -529,15 +529,14 @@ namespace FRCBananaSim::Calibration
                             {
                                 SIM_LOG_WARN("CalibrationOverlay: ignoring/clamping parameter '" + paramKey +
                                     "' (" + convErr + ")");
-                                // Fallback: convert ignoring bounds and clamp cleanly
-                                if (!entry.unit.empty() && entry.unit != "dimensionless" && entry.unit != "none")
+                                // Fallback: convert to SI when unit is recognized, then clamp cleanly
+                                double fallbackSI = entry.value;
+                                if (!entry.unit.empty() && entry.unit != "dimensionless" && entry.unit != "none" &&
+                                    Core::Units::Units::IsValidUnit(entry.unit))
                                 {
-                                    entry.siValue = CalibrationParameterRegistry::ClampToBounds(paramKey, entry.value);
+                                    fallbackSI = Core::Units::Units::ToSI(entry.value, entry.unit);
                                 }
-                                else
-                                {
-                                    entry.siValue = CalibrationParameterRegistry::ClampToBounds(paramKey, entry.value);
-                                }
+                                entry.siValue = CalibrationParameterRegistry::ClampToBounds(paramKey, fallbackSI);
                             }
                             sc.parameters[paramKey] = entry;
                         }
@@ -875,6 +874,42 @@ namespace FRCBananaSim::Calibration
         subsystems[subsystem] = std::move(calibration);
     }
 
+    void CalibrationOverlay::MergeSubsystemCalibration(
+        const std::string& subsystem,
+        SubsystemCalibration calibration,
+        const CalibrationSourceHashes& currentHashes)
+    {
+        auto it = subsystems.find(subsystem);
+        if (it == subsystems.end())
+        {
+            SetSubsystemCalibration(subsystem, std::move(calibration), currentHashes);
+            return;
+        }
+        SubsystemCalibration merged = it->second;
+        merged.enabled = true;
+        if (!calibration.fitMode.empty())
+        {
+            merged.fitMode = calibration.fitMode;
+        }
+        for (const auto& [k, e] : calibration.parameters)
+        {
+            merged.parameters[k] = e;
+        }
+        for (const auto& [k, v] : calibration.residualRms)
+        {
+            merged.residualRms[k] = v;
+        }
+        if (!calibration.materialOverrides.empty())
+        {
+            merged.materialOverrides = calibration.materialOverrides;
+        }
+        if (!calibration.materialPairs.empty())
+        {
+            merged.materialPairs = calibration.materialPairs;
+        }
+        SetSubsystemCalibration(subsystem, std::move(merged), currentHashes);
+    }
+
     bool CalibrationOverlay::SetSubsystemEnabled(const std::string& subsystem, bool enabled)
     {
         auto it = subsystems.find(subsystem);
@@ -935,6 +970,8 @@ namespace FRCBananaSim::Calibration
             cfg.steer.scrubEffectiveRadius = v;
         if (TryGetValidSI("swerve", "swerve.steer.scrubStaticToKineticRatio", currentHashes, v, allowStale))
             cfg.steer.scrubStaticToKineticRatio = v;
+        if (TryGetValidSI("swerve", "swerve.steer.coupleRatio", currentHashes, v, allowStale))
+            cfg.steer.coupleRatio = v;
         if (TryGetValidSI("swerve", "swerve.steer.efficiency", currentHashes, v, allowStale))
         {
             cfg.steer.motor = Actuation::DCMotorModel(
@@ -990,10 +1027,6 @@ namespace FRCBananaSim::Calibration
             auto isTireName = [](std::string_view n) {
                 return n == "tire" || n == "colson_performa" || n == "sds_spike_grip_tread" || n == "wheel_sds_mk5_lumped";
             };
-            // Scalar material friction edits (materials page) feed the tire
-            // model through the same geometric-mean mixing MaterialLibrary
-            // uses for unresolved pairs; an explicit pair override below
-            // still takes precedence.
             double tireMu = -1.0, carpetMu = -1.0;
             for (const auto& mo : matSub.materialOverrides)
             {

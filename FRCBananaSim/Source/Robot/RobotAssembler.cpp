@@ -1924,6 +1924,7 @@ namespace FRCBananaSim::Robot
                 swerveCfg.modules[i].driveCANId = mod.driveCanId;
                 swerveCfg.modules[i].steerCANId = mod.steerCanId;
                 swerveCfg.modules[i].canCoderId = mod.cancoderId;
+                swerveCfg.modules[i].driveMotorInverted = mod.driveMotorInverted;
 
                 // Support both Engine frame (+X Right, +Y Up, +Z Front) and NWU (+X Fwd, +Y Left, +Z Up)
                 { auto loc = Schema::ModuleLocationNWU(mod.posM); swerveCfg.modules[i].locationOnChassis = glm::vec2(loc.x, loc.y); }

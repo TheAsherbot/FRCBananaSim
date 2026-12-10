@@ -18,6 +18,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 
 namespace FRCBananaSim::Tools::CalibrationConfigurator
 {
@@ -53,6 +54,56 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 return mechSub.substr(11);
             }
             return fallbackName;
+        }
+
+        Actuation::DCMotorModel CreateSwerveMotorFromPreset(
+            const std::string& preset,
+            double gearRatio,
+            double efficiency,
+            const Robot::Schema::CustomMotorSpec* customSpec = nullptr)
+        {
+            using namespace Actuation;
+            if ((preset == "Custom" || preset == "custom") && customSpec != nullptr)
+            {
+                const double freeSpeedRadS = customSpec->freeSpeedRpm * (6.28318530717958647692 / 60.0);
+                constexpr double defaultRotorInertiaKgm2 = 2.5e-5;
+                return DCMotorModel(
+                    customSpec->nominalVoltageV,
+                    customSpec->stallTorqueNm,
+                    customSpec->stallCurrentA,
+                    freeSpeedRadS,
+                    customSpec->freeCurrentA,
+                    defaultRotorInertiaKgm2,
+                    gearRatio,
+                    efficiency);
+            }
+            if (preset == "KrakenX60FOC") return DCMotorModel::KrakenX60FOC(gearRatio, efficiency);
+            if (preset == "KrakenX44")    return DCMotorModel::KrakenX44(gearRatio, efficiency);
+            if (preset == "KrakenX44FOC") return DCMotorModel::KrakenX44FOC(gearRatio, efficiency);
+            if (preset == "Falcon500")    return DCMotorModel::Falcon500(gearRatio, efficiency);
+            if (preset == "NEO1" || preset == "NEO") return DCMotorModel::NEO1(gearRatio, efficiency);
+            if (preset == "NEO2")         return DCMotorModel::NEO2(gearRatio, efficiency);
+            if (preset == "NEO550")       return DCMotorModel::NEO550(gearRatio, efficiency);
+            if (preset == "NEOVortex")    return DCMotorModel::NEOVortex(gearRatio, efficiency);
+            if (preset == "Minion")       return DCMotorModel::Minion(gearRatio, efficiency);
+            return DCMotorModel::KrakenX60(gearRatio, efficiency);
+        }
+
+        std::string ResolveDefaultMaterialsPath()
+        {
+            std::error_code ec;
+            for (const char* p : {
+                "FRCBananaSim/Resources/Config/materials.json",
+                "../FRCBananaSim/Resources/Config/materials.json",
+                "../../FRCBananaSim/Resources/Config/materials.json",
+                "Resources/Config/materials.json" })
+            {
+                if (std::filesystem::exists(p, ec))
+                {
+                    return std::string(p);
+                }
+            }
+            return {};
         }
 
         std::string ResolveSettingsFilePath()
@@ -142,6 +193,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     void CalibrationConfiguratorApp::Shutdown()
     {
+        if (m_fitThread.joinable())
+        {
+            m_fitThread.join();
+        }
         m_simSession.Stop();
         m_ntClient.Disconnect();
         m_viewport3D.Shutdown();
@@ -327,10 +382,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
         std::error_code ec;
         const std::filesystem::path dir(robotDir);
-        const std::filesystem::path matPath = "FRCBananaSim/Resources/Materials/default_materials.json";
-        if (std::filesystem::exists(matPath, ec))
+        const std::string defaultMatPath = ResolveDefaultMaterialsPath();
+        if (!defaultMatPath.empty())
         {
-            mats.LoadFromFile(matPath.string());
+            mats.LoadFromFile(defaultMatPath);
         }
         if (std::filesystem::exists(dir / "materials.json", ec))
         {
@@ -541,25 +596,83 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return cfg;
         }
 
-        double totalMassKg = 0.0;
+        double rawLinkMassKg = 0.0;
         for (const auto& l : m_manifest.links)
         {
-            totalMassKg += l.massKg;
+            rawLinkMassKg += l.massKg;
+        }
+        const double massMult = (m_sidecar.massReconciliation.linkMassMultiplier > 0.01)
+            ? m_sidecar.massReconciliation.linkMassMultiplier
+            : 1.0;
+        double totalMassKg = rawLinkMassKg * massMult + std::max(0.0, m_sidecar.massReconciliation.unmodeledBallast.massKg);
+        if (m_sidecar.bumpers.enabled && m_sidecar.bumpers.massKg > 0.0)
+        {
+            totalMassKg += m_sidecar.bumpers.massKg;
         }
         if (totalMassKg > 5.0)
         {
+            const double massScale = totalMassKg / std::max(1.0, cfg.chassis.mass);
             cfg.chassis.mass = totalMassKg;
+            cfg.chassis.inertiaTensor *= static_cast<float>(massScale);
+            cfg.tire.referenceNormalLoad = (totalMassKg * 9.80665) / 4.0;
+            cfg.tire.effectiveQuarterMass = totalMassKg / 4.0;
         }
+
+        if (m_sidecar.swerve.steerActuatorType == "servo")
+        {
+            cfg.steer.actuatorType = Robot::Drivetrain::Model::ModuleActuatorType::Servo;
+            cfg.steer.servo = Actuation::ServoModel::FromPreset(
+                m_sidecar.swerve.steerServoPreset, Actuation::ServoMode::Positional);
+        }
+        if (m_sidecar.swerve.driveActuatorType == "servo")
+        {
+            cfg.drive.actuatorType = Robot::Drivetrain::Model::ModuleActuatorType::Servo;
+            cfg.drive.servo = Actuation::ServoModel::FromPreset(
+                m_sidecar.swerve.driveServoPreset, Actuation::ServoMode::Continuous);
+        }
+        if (m_sidecar.swerve.driveGearRatio > 0.1 && m_sidecar.swerve.driveEfficiency > 0.0)
+        {
+            cfg.drive.motor = CreateSwerveMotorFromPreset(
+                m_sidecar.swerve.driveMotorPreset,
+                m_sidecar.swerve.driveGearRatio,
+                m_sidecar.swerve.driveEfficiency,
+                &m_sidecar.swerve.customDriveMotor);
+        }
+        if (m_sidecar.swerve.steerGearRatio > 0.1 && m_sidecar.swerve.steerEfficiency > 0.0)
+        {
+            cfg.steer.motor = CreateSwerveMotorFromPreset(
+                m_sidecar.swerve.steerMotorPreset,
+                m_sidecar.swerve.steerGearRatio,
+                m_sidecar.swerve.steerEfficiency,
+                &m_sidecar.swerve.customSteerMotor);
+        }
+
         cfg.steer.statorCurrentLimitA = m_sidecar.swerve.steerStatorLimitA;
         cfg.drive.statorCurrentLimitA = m_sidecar.swerve.driveStatorLimitA;
         if (m_sidecar.swerve.wheelRadiusM > 0.01)
         {
             cfg.tire.wheelRadius = m_sidecar.swerve.wheelRadiusM;
         }
+
+        // Resolve base MaterialLibrary tire-carpet contact pair before applying calibrated overlay
+        const Robot::Schema::MaterialPairProperties* tirePair = m_baseMaterials.GetMaterialPair("tire", "carpet");
+        if (!tirePair) tirePair = m_baseMaterials.GetMaterialPair("colson_performa", "bilinear_carpet");
+        if (tirePair)
+        {
+            cfg.tire.muStatic = tirePair->staticFriction;
+            cfg.tire.muKinetic = tirePair->dynamicFriction;
+            if (tirePair->rollingResistance > 0.0)
+            {
+                cfg.tire.rollingResistance = tirePair->rollingResistance;
+            }
+        }
+
         for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT && i < m_sidecar.swerve.modules.size(); ++i)
         {
-            const auto& pRob = m_sidecar.swerve.modules[i].posM;
-            cfg.modules[i].locationOnChassis = glm::vec2(static_cast<float>(pRob.z), static_cast<float>(-pRob.x));
+            const auto& mod = m_sidecar.swerve.modules[i];
+            const auto loc = Robot::Schema::ModuleLocationNWU(mod.posM);
+            cfg.modules[i].locationOnChassis = glm::vec2(static_cast<float>(loc.x), static_cast<float>(loc.y));
+            cfg.modules[i].driveMotorInverted = mod.driveMotorInverted;
         }
         if (overlay)
         {
@@ -852,6 +965,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             if (d < 0.0) d += 360.0;
             return d - 180.0;
         };
+        f << std::fixed << std::setprecision(6);
         f << "t_s,real_battery_v,sim_battery_v,real_x_m,sim_x_m,real_y_m,sim_y_m,"
              "real_yaw_deg,sim_yaw_deg,yaw_diff_deg,real_vx_mps,sim_vx_mps,"
              "real_vy_mps,sim_vy_mps,real_omega_radps,sim_omega_radps,pos_diff_mm";
@@ -889,6 +1003,128 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         m_statusBanner = "Exported " + std::to_string(n) + " rows to " + out.string();
     }
 
+    CalibrationConfiguratorApp::PendingFitResult CalibrationConfiguratorApp::ComputeAutoFitSnapshot(
+        std::vector<Calibration::CalibrationLogBundle> fitBundles,
+        bool replayOnGround,
+        Calibration::CalibrationOverlay baseOverlay) const
+    {
+        PendingFitResult out;
+        if (fitBundles.empty())
+        {
+            out.error = "No bundle loaded or archived to fit.";
+            return out;
+        }
+
+        const auto& refBundle = fitBundles.front();
+        const std::string sub = GuessSubsystemForBundle(refBundle);
+        const auto battery = BuildBatteryModel(&baseOverlay);
+        out.subsystem = sub;
+        out.bundleCount = fitBundles.size();
+
+        if (refBundle.testType == Calibration::LogTestType::BatteryLoad)
+        {
+            const auto elec = baseOverlay.ResolveElectrical(m_sidecar.electrical, m_sourceHashes, true);
+            out.report = Calibration::StagedCalibrator::FitBattery(elec, fitBundles, m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::SteerScrub)
+        {
+            const auto cfg = BuildSwerveConfig(&baseOverlay);
+            std::vector<Calibration::SwerveDatasetEntry> ds;
+            for (const auto& b : fitBundles) ds.push_back({b, replayOnGround});
+            const std::vector<std::string> keys = replayOnGround
+                ? std::vector<std::string>{
+                    "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
+                    "swerve.steer.housingInertiaKgM2", "swerve.steer.scrubEffectiveRadiusM",
+                    "swerve.steer.scrubStaticToKineticRatio", "swerve.steer.coupleRatio"}
+                : std::vector<std::string>{
+                    "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
+                    "swerve.steer.housingInertiaKgM2", "swerve.steer.coupleRatio"};
+            out.report = Calibration::StagedCalibrator::FitSwerveSteerAndScrub(cfg, battery, ds, keys, m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::DriveCoast ||
+                 refBundle.testType == Calibration::LogTestType::DriveTraction ||
+                 refBundle.testType == Calibration::LogTestType::FullSwerve)
+        {
+            const auto cfg = BuildSwerveConfig(&baseOverlay);
+            std::vector<Calibration::SwerveDatasetEntry> ds;
+            for (const auto& b : fitBundles) ds.push_back({b, true});
+            const std::vector<std::string> keys = {
+                "swerve.drive.coulombFrictionTorqueNm", "swerve.drive.viscousDampingNmsPerRad",
+                "swerve.tire.rollingResistanceCoeff", "swerve.tire.muStatic", "swerve.tire.muKinetic"};
+            out.report = Calibration::StagedCalibrator::FitSwerveDriveAndTire(cfg, battery, ds, keys, m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::Flywheel ||
+                 refBundle.testType == Calibration::LogTestType::Intake)
+        {
+            const std::string inst = ResolveMechInstanceName(sub, refBundle.testType == Calibration::LogTestType::Intake ? "intake" : "shooter");
+            out.report = Calibration::StagedCalibrator::FitFlywheel(
+                inst, BuildFlywheelParams(sub, nullptr), battery, fitBundles,
+                {"momentOfInertiaKgM2", "coulombFrictionTorqueNm", "viscousDampingNmsPerRad"},
+                m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::Arm)
+        {
+            const std::string inst = ResolveMechInstanceName(sub, "arm");
+            out.report = Calibration::StagedCalibrator::FitArm(
+                inst, BuildArmParams(sub, nullptr), battery, fitBundles,
+                {"effectiveInertiaKgM2", "gravityTorquePeakNm", "coulombFrictionTorqueNm", "viscousDampingNmsPerRad"},
+                m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::Elevator)
+        {
+            const std::string inst = ResolveMechInstanceName(sub, "elevator");
+            out.report = Calibration::StagedCalibrator::FitElevator(
+                inst, BuildElevatorParams(sub, nullptr), battery, fitBundles,
+                {"effectiveMassKg", "staticFrictionN", "viscousDampingNsPerM"},
+                m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::Differential)
+        {
+            const std::string inst = ResolveMechInstanceName(sub, "differential");
+            out.report = Calibration::StagedCalibrator::FitDifferential(
+                inst, BuildDifferentialParams(sub, nullptr), battery, fitBundles,
+                {"coulombFrictionANm", "coulombFrictionBNm", "viscousDampingANmsPerRad", "viscousDampingBNmsPerRad",
+                 "crossAxisFrictionCoupling", "crossAxisViscousDragNmsPerRad"},
+                m_sourceHashes);
+        }
+        else if (refBundle.testType == Calibration::LogTestType::Coupled)
+        {
+            const std::string inst = (sub.rfind("couplings.", 0) == 0) ? sub.substr(10) : "coupled";
+            out.report = Calibration::StagedCalibrator::FitCoupled(
+                inst, BuildCoupledParams(sub, nullptr), battery, fitBundles,
+                {"efficiency", "couplingDampingNmsPerRad", "coaxialBearingDragNm", "coaxialViscousCouplingNmsPerRad"},
+                m_sourceHashes);
+        }
+        out.ok = true;
+        return out;
+    }
+
+    void CalibrationConfiguratorApp::CommitFitResult(PendingFitResult result)
+    {
+        if (!result.ok)
+        {
+            if (!result.error.empty())
+            {
+                m_statusBanner = "Auto-fit failed: " + result.error;
+            }
+            return;
+        }
+        m_fitReport = std::move(result.report);
+        m_hasFitReport = true;
+        for (const auto& pf : m_fitReport.parameters)
+        {
+            m_autoFitValuesSI[pf.key] = pf.valueSI;
+        }
+        m_draftOverlay.MergeSubsystemCalibration(result.subsystem, m_fitReport.toSubsystemCalibration, m_sourceHashes);
+        m_replayDirty = true;
+        m_simNeedsRebuild = true;
+        RunReplayNow();
+
+        m_statusBanner = "Auto-fit (" + std::to_string(result.bundleCount) + " run(s)) converged=" +
+                         std::string(m_fitReport.converged ? "true" : "false") +
+                         " in " + std::to_string(m_fitReport.iterations) + " iters.";
+    }
+
     bool CalibrationConfiguratorApp::RunAutoFitNow(std::string* outError)
     {
         std::vector<Calibration::CalibrationLogBundle> fitBundles =
@@ -914,98 +1150,13 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             else fitBundles = {m_realBundle};
         }
 
-        const auto& refBundle = fitBundles.front();
-        const std::string sub = GuessSubsystemForBundle(refBundle);
-        const auto battery = BuildBatteryModel(&m_draftOverlay);
-
-        if (refBundle.testType == Calibration::LogTestType::BatteryLoad)
+        PendingFitResult res = ComputeAutoFitSnapshot(std::move(fitBundles), m_replayOnGround, m_draftOverlay);
+        if (!res.ok)
         {
-            const auto elec = m_draftOverlay.ResolveElectrical(m_sidecar.electrical, m_sourceHashes, true);
-            m_fitReport = Calibration::StagedCalibrator::FitBattery(elec, fitBundles, m_sourceHashes);
+            if (outError) *outError = res.error;
+            return false;
         }
-        else if (refBundle.testType == Calibration::LogTestType::SteerScrub)
-        {
-            const auto cfg = BuildSwerveConfig(nullptr);
-            std::vector<Calibration::SwerveDatasetEntry> ds;
-            for (const auto& b : fitBundles) ds.push_back({b, m_replayOnGround});
-            const std::vector<std::string> keys = m_replayOnGround
-                ? std::vector<std::string>{
-                    "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
-                    "swerve.steer.housingInertiaKgM2", "swerve.steer.scrubEffectiveRadiusM",
-                    "swerve.steer.scrubStaticToKineticRatio"}
-                : std::vector<std::string>{
-                    "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
-                    "swerve.steer.housingInertiaKgM2"};
-            m_fitReport = Calibration::StagedCalibrator::FitSwerveSteerAndScrub(cfg, battery, ds, keys, m_sourceHashes);
-        }
-        else if (refBundle.testType == Calibration::LogTestType::DriveCoast ||
-                 refBundle.testType == Calibration::LogTestType::DriveTraction ||
-                 refBundle.testType == Calibration::LogTestType::FullSwerve)
-        {
-            const auto cfg = BuildSwerveConfig(nullptr);
-            std::vector<Calibration::SwerveDatasetEntry> ds;
-            for (const auto& b : fitBundles) ds.push_back({b, true});
-            const std::vector<std::string> keys = {
-                "swerve.drive.coulombFrictionTorqueNm", "swerve.drive.viscousDampingNmsPerRad",
-                "swerve.tire.rollingResistanceCoeff", "swerve.tire.muStatic", "swerve.tire.muKinetic"};
-            m_fitReport = Calibration::StagedCalibrator::FitSwerveDriveAndTire(cfg, battery, ds, keys, m_sourceHashes);
-        }
-        else if (refBundle.testType == Calibration::LogTestType::Flywheel ||
-                 refBundle.testType == Calibration::LogTestType::Intake)
-        {
-            const std::string inst = ResolveMechInstanceName(sub, refBundle.testType == Calibration::LogTestType::Intake ? "intake" : "shooter");
-            m_fitReport = Calibration::StagedCalibrator::FitFlywheel(
-                inst, BuildFlywheelParams(sub, nullptr), battery, fitBundles,
-                {"momentOfInertiaKgM2", "coulombFrictionTorqueNm", "viscousDampingNmsPerRad"},
-                m_sourceHashes);
-        }
-        else if (refBundle.testType == Calibration::LogTestType::Arm)
-        {
-            const std::string inst = ResolveMechInstanceName(sub, "arm");
-            m_fitReport = Calibration::StagedCalibrator::FitArm(
-                inst, BuildArmParams(sub, nullptr), battery, fitBundles,
-                {"effectiveInertiaKgM2", "gravityTorquePeakNm", "coulombFrictionTorqueNm", "viscousDampingNmsPerRad"},
-                m_sourceHashes);
-        }
-        else if (refBundle.testType == Calibration::LogTestType::Elevator)
-        {
-            const std::string inst = ResolveMechInstanceName(sub, "elevator");
-            m_fitReport = Calibration::StagedCalibrator::FitElevator(
-                inst, BuildElevatorParams(sub, nullptr), battery, fitBundles,
-                {"effectiveMassKg", "staticFrictionN", "viscousDampingNsPerM"},
-                m_sourceHashes);
-        }
-        else if (refBundle.testType == Calibration::LogTestType::Differential)
-        {
-            const std::string inst = ResolveMechInstanceName(sub, "differential");
-            m_fitReport = Calibration::StagedCalibrator::FitDifferential(
-                inst, BuildDifferentialParams(sub, nullptr), battery, fitBundles,
-                {"coulombFrictionANm", "coulombFrictionBNm", "viscousDampingANmsPerRad", "viscousDampingBNmsPerRad",
-                 "crossAxisFrictionCoupling", "crossAxisViscousDragNmsPerRad"},
-                m_sourceHashes);
-        }
-        else if (refBundle.testType == Calibration::LogTestType::Coupled)
-        {
-            const std::string inst = (sub.rfind("couplings.", 0) == 0) ? sub.substr(10) : "coupled";
-            m_fitReport = Calibration::StagedCalibrator::FitCoupled(
-                inst, BuildCoupledParams(sub, nullptr), battery, fitBundles,
-                {"efficiency", "couplingDampingNmsPerRad", "coaxialBearingDragNm", "coaxialViscousCouplingNmsPerRad"},
-                m_sourceHashes);
-        }
-
-        m_hasFitReport = true;
-        for (const auto& pf : m_fitReport.parameters)
-        {
-            m_autoFitValuesSI[pf.key] = pf.valueSI;
-        }
-        m_draftOverlay.SetSubsystemCalibration(sub, m_fitReport.toSubsystemCalibration, m_sourceHashes);
-        m_replayDirty = true;
-        m_simNeedsRebuild = true;
-        RunReplayNow();
-
-        m_statusBanner = "Auto-fit (" + std::to_string(fitBundles.size()) + " run(s)) converged=" +
-                         std::string(m_fitReport.converged ? "true" : "false") +
-                         " in " + std::to_string(m_fitReport.iterations) + " iters.";
+        CommitFitResult(std::move(res));
         return true;
     }
 
@@ -1034,6 +1185,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 if (key == "swerve.steer.housingInertiaKgM2") return baseCfg.steer.steerHousingInertia;
                 if (key == "swerve.steer.scrubEffectiveRadiusM") return baseCfg.steer.scrubEffectiveRadius;
                 if (key == "swerve.steer.scrubStaticToKineticRatio") return baseCfg.steer.scrubStaticToKineticRatio;
+                if (key == "swerve.steer.coupleRatio") return baseCfg.steer.coupleRatio;
                 if (key == "swerve.steer.efficiency") return m_hasRobot ? m_sidecar.swerve.steerEfficiency : spec->priorMean;
                 if (key == "swerve.drive.coulombFrictionTorqueNm") return baseCfg.drive.coulombFrictionTorque;
                 if (key == "swerve.drive.viscousDampingNmsPerRad") return baseCfg.drive.viscousDamping;
@@ -1043,7 +1195,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 if (key == "swerve.tire.muKinetic") return baseCfg.tire.muKinetic;
                 if (key == "swerve.tire.lateralFrictionRatio") return baseCfg.tire.lateralFrictionRatio;
                 if (key == "swerve.tire.wheelRadiusM") return baseCfg.tire.wheelRadius;
-                if (key == "swerve.tire.loadSensitivity") return baseCfg.tire.loadSensitivityBeta;
+                if (key == "swerve.tire.loadSensitivityBeta") return baseCfg.tire.loadSensitivityBeta;
                 if (key == "swerve.tire.stribeckVelocityMps") return baseCfg.tire.stribeckVelocity;
                 return spec->priorMean;
             }
@@ -1326,6 +1478,17 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     m_playing = false;
                 }
             }
+        }
+
+        if (m_fitDone.exchange(false))
+        {
+            if (m_fitThread.joinable()) m_fitThread.join();
+            PendingFitResult completed;
+            {
+                std::lock_guard<std::mutex> lock(m_fitMutex);
+                completed = std::move(m_pendingFit);
+            }
+            CommitFitResult(std::move(completed));
         }
 
         if (m_replayDirty)
@@ -1821,13 +1984,37 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
             else if (ImGui::Button("Run Joint Multi-Run Auto-Fit", ImVec2(-1.0f, 32.0f)))
             {
+                // Snapshot bundles & draft overlay on the main thread before spawning worker
+                std::vector<Calibration::CalibrationLogBundle> fitBundles =
+                    Calibration::CalibrationRunArchive::LoadSelectedBundles(m_archivedRuns, nullptr);
+                if (fitBundles.empty() && m_hasBundle)
+                {
+                    fitBundles.push_back(m_realBundle);
+                }
+                else if (!fitBundles.empty() && m_hasBundle)
+                {
+                    std::vector<Calibration::CalibrationLogBundle> matching;
+                    for (auto& b : fitBundles)
+                    {
+                        if (b.testType == m_realBundle.testType) matching.push_back(std::move(b));
+                    }
+                    if (!matching.empty()) fitBundles = std::move(matching);
+                    else fitBundles = {m_realBundle};
+                }
+                const bool onGroundSnap = m_replayOnGround;
+                const Calibration::CalibrationOverlay overlaySnap = m_draftOverlay;
+
                 m_fitDone.store(false);
                 m_fitRunning.store(true);
                 m_fitStart = std::chrono::steady_clock::now();
                 m_statusBanner = "Auto-fit running...";
                 if (m_fitThread.joinable()) m_fitThread.join();
-                m_fitThread = std::thread([this]() {
-                    RunAutoFitNow();
+                m_fitThread = std::thread([this, bundles = std::move(fitBundles), onGroundSnap, overlaySnap]() mutable {
+                    PendingFitResult res = ComputeAutoFitSnapshot(std::move(bundles), onGroundSnap, std::move(overlaySnap));
+                    {
+                        std::lock_guard<std::mutex> lock(m_fitMutex);
+                        m_pendingFit = std::move(res);
+                    }
                     m_fitDone.store(true);
                     m_fitRunning.store(false);
                 });

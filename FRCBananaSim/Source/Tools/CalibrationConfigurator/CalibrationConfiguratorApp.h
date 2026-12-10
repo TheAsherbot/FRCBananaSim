@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <thread>
 #include <string>
 #include <unordered_map>
@@ -176,7 +177,23 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         bool m_replayDirty = false;
 
         // Auto-Fit Report (fit runs on a worker thread so UI stays live)
+        struct PendingFitResult
+        {
+            bool ok = false;
+            std::string subsystem;
+            size_t bundleCount = 0;
+            Calibration::FitReport report{};
+            std::string error;
+        };
+        PendingFitResult ComputeAutoFitSnapshot(
+            std::vector<Calibration::CalibrationLogBundle> fitBundles,
+            bool replayOnGround,
+            Calibration::CalibrationOverlay baseOverlay) const;
+        void CommitFitResult(PendingFitResult result);
+
         std::thread m_fitThread;
+        std::mutex m_fitMutex;
+        PendingFitResult m_pendingFit{};
         std::atomic<bool> m_fitRunning{false};
         std::atomic<bool> m_fitDone{false};
         std::chrono::steady_clock::time_point m_fitStart{};

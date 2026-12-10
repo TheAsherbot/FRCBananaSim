@@ -73,7 +73,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          */
         void StepSteer(const Control::MotorCommand& steerCommand, double busVoltage,
             double chassisYawRate, double deltaTime,
-            double normalForce = 0.0, double rollingSpeedMps = 0.0, double driveTractionRatio = 0.0);
+            double normalForce = 0.0, double rollingSpeedMps = 0.0, double driveTractionRatio = 0.0,
+            const Control::MotorCommand* driveCommand = nullptr);
 
         /**
          * @brief Computes effective linearized contact stiffness and intercept force for the 6x6 chassis solve.
