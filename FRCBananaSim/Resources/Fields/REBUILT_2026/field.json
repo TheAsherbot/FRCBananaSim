@@ -1,0 +1,410 @@
+{
+  "schemaVersion": "1.0.0",
+  "seasonName": "REBUILT 2026",
+  "gameRulesId": "rebuilt_2026",
+  "fieldLengthM": 16.54,
+  "fieldWidthM": 8.21,
+  "coordinateFrame": "WPILibBlueOriginNWU",
+  "visualGlb": "visual.glb",
+  "aprilTagLayout": "apriltags.json",
+  "fallbackStaticManifest": "",
+  "carpetMaterial": "bilinear_carpet",
+  "matchTiming": {
+    "autoDurationS": 20,
+    "postAutoGraceS": 3,
+    "teleopDurationS": 140,
+    "segments": [
+      {
+        "name": "Auto",
+        "phase": "Auto",
+        "startS": 0,
+        "endS": 20,
+        "rule": "BothActive"
+      },
+      {
+        "name": "PostAutoGrace",
+        "phase": "AutoGrace",
+        "startS": 20,
+        "endS": 23,
+        "rule": "AutoGraceOnly"
+      },
+      {
+        "name": "Transition",
+        "phase": "Teleop",
+        "startS": 23,
+        "endS": 33,
+        "rule": "BothActive"
+      },
+      {
+        "name": "Shift1",
+        "phase": "Teleop",
+        "startS": 33,
+        "endS": 58,
+        "rule": "AutoWinnerInactive"
+      },
+      {
+        "name": "Shift2",
+        "phase": "Teleop",
+        "startS": 58,
+        "endS": 83,
+        "rule": "AutoWinnerActive"
+      },
+      {
+        "name": "Shift3",
+        "phase": "Teleop",
+        "startS": 83,
+        "endS": 108,
+        "rule": "AutoWinnerInactive"
+      },
+      {
+        "name": "Shift4",
+        "phase": "Teleop",
+        "startS": 108,
+        "endS": 133,
+        "rule": "AutoWinnerActive"
+      },
+      {
+        "name": "Endgame",
+        "phase": "Endgame",
+        "startS": 133,
+        "endS": 163,
+        "rule": "BothActive"
+      }
+    ]
+  },
+  "colliders": [
+    {
+      "name": "PerimeterWallNorth",
+      "shape": "Box",
+      "centerM": [
+        8.27,
+        8.26,
+        0.25
+      ],
+      "halfExtentsM": [
+        8.32,
+        0.05,
+        0.25
+      ],
+      "yawDeg": 0,
+      "material": "polycarbonate"
+    },
+    {
+      "name": "PerimeterWallSouth",
+      "shape": "Box",
+      "centerM": [
+        8.27,
+        -0.05,
+        0.25
+      ],
+      "halfExtentsM": [
+        8.32,
+        0.05,
+        0.25
+      ],
+      "yawDeg": 0,
+      "material": "polycarbonate"
+    },
+    {
+      "name": "BlueBump",
+      "shape": "Ramp",
+      "centerM": [
+        4.62,
+        2.0,
+        0.1
+      ],
+      "halfExtentsM": [
+        0.5,
+        1.0,
+        0.1
+      ],
+      "yawDeg": 0,
+      "material": "bilinear_carpet"
+    },
+    {
+      "name": "RedBump",
+      "shape": "Ramp",
+      "centerM": [
+        11.92,
+        6.21,
+        0.1
+      ],
+      "halfExtentsM": [
+        0.5,
+        1.0,
+        0.1
+      ],
+      "yawDeg": 0,
+      "material": "bilinear_carpet"
+    }
+  ],
+  "gamePieceTypes": [
+    {
+      "id": "fuel",
+      "shape": "Sphere",
+      "diameterM": 0.15,
+      "massKg": 0.22,
+      "friction": 0.65,
+      "restitution": 0.35,
+      "complianceK": 45000,
+      "material": "game_piece_foam",
+      "colorRgb": [
+        1,
+        0.78,
+        0.1
+      ]
+    }
+  ],
+  "pieceSpawns": [
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        1.0,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        1.6,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        2.2,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        2.8,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        3.4,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        4.0,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        4.6,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        5.2,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        5.8,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        6.3999999999999995,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        7.0,
+        0.08
+      ]
+    },
+    {
+      "typeId": "fuel",
+      "positionM": [
+        8.27,
+        7.6,
+        0.08
+      ]
+    }
+  ],
+  "scoringZones": [
+    {
+      "id": "blue_hub",
+      "alliance": "Blue",
+      "type": "PieceEntersZone",
+      "shape": "Cylinder",
+      "centerM": [
+        4.62,
+        4.1,
+        1.83
+      ],
+      "radiusM": 0.53,
+      "halfHeightM": 0.3,
+      "entryPlaneNormal": [
+        0,
+        0,
+        -1
+      ],
+      "requireEntryDirection": true,
+      "gatedByTimeline": true,
+      "points": {
+        "auto": 1,
+        "teleop": 1,
+        "endgame": 1
+      },
+      "onScorePieceAction": "TeleportToExit",
+      "exitPositionM": [
+        4.0,
+        4.1,
+        0.4
+      ],
+      "exitVelocityMps": [
+        -1.5,
+        0,
+        0.2
+      ]
+    },
+    {
+      "id": "red_hub",
+      "alliance": "Red",
+      "type": "PieceEntersZone",
+      "shape": "Cylinder",
+      "centerM": [
+        11.92,
+        4.1,
+        1.83
+      ],
+      "radiusM": 0.53,
+      "halfHeightM": 0.3,
+      "entryPlaneNormal": [
+        0,
+        0,
+        -1
+      ],
+      "requireEntryDirection": true,
+      "gatedByTimeline": true,
+      "points": {
+        "auto": 1,
+        "teleop": 1,
+        "endgame": 1
+      },
+      "onScorePieceAction": "TeleportToExit",
+      "exitPositionM": [
+        12.54,
+        4.1,
+        0.4
+      ],
+      "exitVelocityMps": [
+        1.5,
+        0,
+        0.2
+      ]
+    },
+    {
+      "id": "blue_tower",
+      "alliance": "Blue",
+      "type": "RobotInZone",
+      "shape": "Box",
+      "centerM": [
+        1.05,
+        4.1,
+        1.0
+      ],
+      "halfExtentsM": [
+        0.75,
+        0.9,
+        1.0
+      ],
+      "minRobotZHeightM": 0.76,
+      "evalAtEndOfPhase": true,
+      "gatedByTimeline": false,
+      "points": {
+        "auto": 15,
+        "teleop": 0,
+        "endgame": 30
+      }
+    },
+    {
+      "id": "red_tower",
+      "alliance": "Red",
+      "type": "RobotInZone",
+      "shape": "Box",
+      "centerM": [
+        15.49,
+        4.1,
+        1.0
+      ],
+      "halfExtentsM": [
+        0.75,
+        0.9,
+        1.0
+      ],
+      "minRobotZHeightM": 0.76,
+      "evalAtEndOfPhase": true,
+      "gatedByTimeline": false,
+      "points": {
+        "auto": 15,
+        "teleop": 0,
+        "endgame": 30
+      }
+    }
+  ],
+  "allianceStations": {
+    "Blue1": {
+      "xM": 3.5,
+      "yM": 6,
+      "headingDeg": 0
+    },
+    "Blue2": {
+      "xM": 3.5,
+      "yM": 4.1,
+      "headingDeg": 0
+    },
+    "Blue3": {
+      "xM": 3.5,
+      "yM": 2.2,
+      "headingDeg": 0
+    },
+    "Red1": {
+      "xM": 13.04,
+      "yM": 2.2,
+      "headingDeg": 180
+    },
+    "Red2": {
+      "xM": 13.04,
+      "yM": 4.1,
+      "headingDeg": 180
+    },
+    "Red3": {
+      "xM": 13.04,
+      "yM": 6,
+      "headingDeg": 180
+    }
+  }
+}

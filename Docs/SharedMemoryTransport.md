@@ -124,3 +124,13 @@ MotorType key exists.
 Protocol: `FRCBananaSim/Source/Bridge/SharedMemoryProtocol.h`
 (magic/version checked, sequence-locked command/feedback frames,
 client/server heartbeats, drop/ambiguity counters).
+
+## Protocol v4 (Block 8A)
+Mapping `Local\BananaSimSharedStateV4`; rebuild/recopy DLL via
+`build_dll.bat`. Adds DS match time, alliance station, FMS, match
+type, game-specific message, and lockstep fields
+(`BANANASIM_LOCKSTEP=1`, `BANANASIM_SHM_NAME`, `BANANASIM_STEP_UNIT=auto|us|ns`).
+2026 NI DS: `halsim_ds_socket` + `halsim_bananasim`. 2027 FIRST DS:
+legacy ds_socket is a no-op; DS state arrives via `/Dscomm/*` into HAL
+getters, which the extension reads unchanged. 2027 verification needs
+SystemCore toolchain installed.

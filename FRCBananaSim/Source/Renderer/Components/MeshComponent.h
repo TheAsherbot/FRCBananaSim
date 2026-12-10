@@ -8,6 +8,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <string>
 
 namespace FRCBananaSim::Renderer::Components
 {
@@ -24,7 +25,8 @@ namespace FRCBananaSim::Renderer::Components
         Sphere,    ///< UV sphere centered at origin.
         Plane,     ///< Unit quad on the XZ plane facing +Y.
         Cylinder,  ///< Unit cylinder along vertical Y-axis (steer housing).
-        CylinderX  ///< Unit cylinder along horizontal X-axis (wheel).
+        CylinderX, ///< Unit cylinder along horizontal X-axis (wheel).
+        GlbMesh    ///< Binary glTF model at glbAssetPath (basic lit).
     };
 
     /**
@@ -38,5 +40,6 @@ namespace FRCBananaSim::Renderer::Components
         PrimitiveShape shape{ PrimitiveShape::Cube }; ///< The geometric primitive to draw.
         glm::vec3 color{ 1.0f, 1.0f, 1.0f };          ///< Diffuse surface color multiplier (RGB).
         float alpha{ 1.0f };                          ///< Opacity (1.0 = solid, < 1.0 = translucent).
+        std::string glbAssetPath;                     ///< For PrimitiveShape::GlbMesh.
     };
 }

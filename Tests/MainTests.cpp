@@ -20,6 +20,7 @@
 #include "Robot/DeviceSlotMapTest.h"
 #include "Bridge/SimDeviceLockstepTest.h"
 #include "Bridge/SharedMemoryBridgeTest.h"
+#include "Field/FieldTest.h"
 #include "Robot/RobotAssemblerTest.h"
 #include "Integration/FullRobotEnduranceTest.h"
 #include "Robot/DifferentialMechanismTest.h"
@@ -173,6 +174,9 @@ int main(int argc, char* argv[])
             runAll = false;
             RunDeviceSlotMapTest(ctx);
         }
+        else if (arg == "--field-loader" || arg == "--scoring" || arg == "--piece-manager" ||
+                 arg == "--match-controller" || arg == "--field-builder")
+        { runAll = false; RunFieldTest(ctx); }
         else if (arg == "--shared-memory" || arg == "--shared-memory-v4")
         {
             runAll = false;

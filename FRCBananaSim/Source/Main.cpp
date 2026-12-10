@@ -52,6 +52,8 @@
 #include "Playground/RobotSession.h"
 #include "Robot/DeviceSlotMap.h"
 #include "Control/SimControlBoundary.h"
+#include "Field/FieldLoader.h"
+#include "Field/MatchController.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
 
@@ -1662,6 +1664,63 @@ int main(int argc, char* argv[])
                         ImGui::EndTable();
                     }
 
+                    ImGui::EndTabItem();
+                }
+
+                if (ImGui::BeginTabItem("Practice / Match"))
+                {
+                    static FRCBananaSim::Field::FieldManifest fieldManifest;
+                    static std::unique_ptr<FRCBananaSim::Field::MatchController> matchCtl;
+                    static std::string fieldStatus = "no field pack loaded";
+                    if (!matchCtl) {
+                        auto pack = FRCBananaSim::Field::DiscoverFieldPack(
+                            "", std::filesystem::path("FRCBananaSim/Resources"));
+                        std::string err;
+                        if (pack && FRCBananaSim::Field::LoadFieldManifest(
+                                (pack.value()/"field.json").string(), fieldManifest, err)) {
+                            matchCtl = std::make_unique<FRCBananaSim::Field::MatchController>(fieldManifest);
+                            fieldStatus = fieldManifest.seasonName;
+                        } else fieldStatus = err.empty() ? "no field pack found" : err;
+                    }
+                    ImGui::Text("Field: %s", fieldStatus.c_str());
+                    if (matchCtl) {
+                        static int modeIdx = 0;
+                        if (ImGui::RadioButton("Practice", &modeIdx, 0))
+                            matchCtl->SetMode(FRCBananaSim::Field::Mode::Practice);
+                        ImGui::SameLine();
+                        if (ImGui::RadioButton("Match", &modeIdx, 1))
+                            matchCtl->SetMode(FRCBananaSim::Field::Mode::Match);
+                        auto& pose = matchCtl->PracticePose();
+                        ImGui::InputDouble("X (m)", &pose.xM);
+                        ImGui::InputDouble("Y (m)", &pose.yM);
+                        ImGui::InputDouble("Heading (deg)", &pose.headingDeg);
+                        auto teleport = [&]() {
+                            if (auto* ct = scene.GetComponent<TransformComponent>(robot.chassisEntity)) {
+                                auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                                    {pose.xM, pose.yM, 0.002}, fieldManifest.fieldLengthM,
+                                    fieldManifest.fieldWidthM);
+                                ct->position = glm::vec3((float)e.x, (float)e.y, (float)e.z);
+                                float yaw = glm::radians((float)pose.headingDeg);
+                                ct->rotation = glm::angleAxis(yaw, glm::vec3(0,1,0));
+                            }
+                        };
+                        matchCtl->onTeleport = [&](const FRCBananaSim::Field::PoseConfig&){ teleport(); };
+                        matchCtl->onResetPieces = [&](){ clearFloorBalls(); };
+                        if (ImGui::Button("Teleport")) matchCtl->TeleportRobot();
+                        ImGui::SameLine();
+                        if (ImGui::Button("Reset Field")) matchCtl->ResetField();
+                        ImGui::SameLine();
+                        if (ImGui::Button("Clear Score")) matchCtl->ClearScore();
+                        ImGui::Text("Phase: %s  Blue %d  Red %d", matchCtl->Phase().c_str(),
+                            matchCtl->Scoring().BlueScore(), matchCtl->Scoring().RedScore());
+                        if (!matchCtl->TimingWarning().empty())
+                            ImGui::TextColored(ImVec4(1,0.8f,0.2f,1), "%s",
+                                matchCtl->TimingWarning().c_str());
+                        matchCtl->Update(0.005, {robotInputs.robotEnabled,
+                            robotInputs.isAutonomous, robotInputs.testMode,
+                            robotInputs.eStopped, robotInputs.matchTimeValid,
+                            robotInputs.matchTime});
+                    }
                     ImGui::EndTabItem();
                 }
 

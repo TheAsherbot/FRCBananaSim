@@ -446,6 +446,7 @@ namespace FRCBananaSim::Physics::Systems
             bodySettings.mMaxAngularVelocity = rigidBody->maxAngularVelocity;
             bodySettings.mGravityFactor = rigidBody->gravityFactor;
             bodySettings.mAllowSleeping = rigidBody->allowSleeping;
+            bodySettings.mMotionQuality = rigidBody->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete;
             bodySettings.mAllowDynamicOrKinematic = true;
             bodySettings.mIsSensor = rigidBody->isSensor;
 

@@ -56,7 +56,8 @@ namespace FRCBananaSim::Physics::Components
         float angularDamping{ PhysicsConfig::defaultAngularDamping };             ///< Angular drag (strictly 0.0 per project rules).
         float maxAngularVelocity{ 2000.0f };                                      ///< Max angular velocity in rad/s (~19,000 RPM).
         float gravityFactor{ 1.0f };                                              ///< Gravity acceleration multiplier (0.0 for analytic drivetrain chassis).
-        bool allowSleeping{ true };                                               ///< Whether Jolt can put the body to sleep when stationary (false for chassis).
+        bool allowSleeping{ true };
+        bool useCCD{ false }; ///< Speed-gated LinearCast CCD (game pieces).                                               ///< Whether Jolt can put the body to sleep when stationary (false for chassis).
         bool hasCustomInertia{ false };                                           ///< Whether custom rotational inertia tensor override is provided.
         glm::mat3 inertiaTensor{ 1.0f };                                          ///< Custom 3x3 rotational inertia tensor in local body frame (kg*m^2).
         bool hasCustomCenterOfMass{ false };                                      ///< Whether custom center-of-mass offset override is provided.

@@ -1,0 +1,16 @@
+
+#pragma once
+#include "Field/FieldSchema.h"
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+namespace FRCBananaSim::Field {
+// Season pack discovery: --field / BANANASIM_FIELD / banana_sim.cfg field= /
+// single pack under Resources/Fields. Returns pack dir containing field.json.
+std::optional<std::filesystem::path> DiscoverFieldPack(
+    const std::string& explicitArg, const std::filesystem::path& resourcesDir);
+std::vector<std::string> ListFieldPacks(const std::filesystem::path& resourcesDir);
+struct AprilTag { int id=0; glm::dvec3 pos{0,0,0}; double yawDeg=0; };
+bool LoadAprilTags(const std::filesystem::path& path, std::vector<AprilTag>& out, std::string& error);
+}

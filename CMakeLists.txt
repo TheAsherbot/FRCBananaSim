@@ -101,6 +101,12 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/CalibrationPoseReconstructor.cpp
     FRCBananaSim/Source/Calibration/CalibrationMenuBuilder.cpp
     FRCBananaSim/Source/Calibration/CalibrationRunArchive.cpp
+    FRCBananaSim/Source/Field/FieldSchema.cpp
+    FRCBananaSim/Source/Field/FieldLoader.cpp
+    FRCBananaSim/Source/Field/ScoringEngine.cpp
+    FRCBananaSim/Source/Field/MatchController.cpp
+    FRCBananaSim/Source/Field/PieceManager.cpp
+    FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
 )
 
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
@@ -151,6 +157,7 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Renderer/Camera.cpp
     FRCBananaSim/Source/Renderer/Input.cpp
     FRCBananaSim/Source/Renderer/Renderer.cpp
+    FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
@@ -290,6 +297,22 @@ target_link_libraries(SidecarConfigurator PRIVATE
     ole32
 )
 
+# Target: FieldBuilder GUI
+add_executable(FieldBuilder
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderApplication.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
+    External/glad/src/glad.c
+    External/imgui/include/imgui/imgui.cpp
+    External/imgui/include/imgui/imgui_draw.cpp
+    External/imgui/include/imgui/imgui_tables.cpp
+    External/imgui/include/imgui/imgui_widgets.cpp
+    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
+    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+)
+target_include_directories(FieldBuilder PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+target_link_directories(FieldBuilder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
+target_link_libraries(FieldBuilder PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
+
 set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
@@ -392,6 +415,8 @@ set(TEST_SOURCES
     Tests/Robot/DeviceSlotMapTest.cpp
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Bridge/SharedMemoryBridgeTest.cpp
+    Tests/Field/FieldTest.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
     Tests/Robot/RobotAssemblerTest.cpp
     Tests/Integration/FullRobotEnduranceTest.cpp
     Tests/Robot/ServoMechanismTest.cpp
@@ -484,6 +509,7 @@ add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)
 add_test(NAME IntakeCaptureTest COMMAND FRCBananaSim_Tests --intake-capture)
 add_test(NAME PipelineIntegrationTest COMMAND FRCBananaSim_Tests --pipeline-integration)
 add_test(NAME GamePiecesTest COMMAND FRCBananaSim_Tests --game-pieces)
+add_test(NAME FieldTest COMMAND FRCBananaSim_Tests --field-loader)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.
