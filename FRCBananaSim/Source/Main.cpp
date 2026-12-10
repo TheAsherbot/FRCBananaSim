@@ -676,13 +676,29 @@ int main(int argc, char* argv[])
             return false;
         }
 
+        for (const auto& warn : loader.GetWarnings())
+        {
+            SIM_LOG_WARN("  Schema/Calibration warning: " << warn);
+        }
+
+        const auto* calPtr = loader.GetCalibrationOverlay().IsEmpty()
+            ? nullptr
+            : &loader.GetCalibrationOverlay();
         loadedSidecar = loader.GetSidecar();
         FRCBananaSim::Robot::RobotAssembler assembler(scene, &joltContext);
-        robot = assembler.Assemble(loader.GetManifest(), loadedSidecar, loader.GetMaterials(), robotSpawnPos);
+        robot = assembler.Assemble(
+            loader.GetManifest(), loadedSidecar, loader.GetMaterials(),
+            robotSpawnPos, glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+            calPtr, &loader.GetBaseSourceHashes());
         if (!robot.isSuccess)
         {
             SIM_LOG_FATAL("Failed to assemble " << robotDisplayName << ": " << robot.errorMessage);
             return false;
+        }
+        if (calPtr)
+        {
+            std::cout << "[Simulator] Applied calibrated.json overlay ("
+                      << calPtr->subsystems.size() << " subsystem(s)).\n";
         }
 
         robotInputs = SimInputs{};

@@ -180,14 +180,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             {
 
                 auto resolveModuleVolts = [&](const Control::MotorCommand& cmd,
-                    const Actuation::DCMotorModel& motor, double mechVelRadPerSec) -> double
+                    const Actuation::DCMotorModel& motor, double mechVelRadPerSec, double voltageDeadbandV) -> double
                 {
+                    double v = 0.0;
                     switch (cmd.mode)
                     {
                     case Control::MotorControlMode::Voltage:
-                        return std::clamp(cmd.demand, -terminalVoltage, terminalVoltage);
+                        v = std::clamp(cmd.demand, -terminalVoltage, terminalVoltage);
+                        break;
                     case Control::MotorControlMode::DutyCycle:
-                        return std::clamp(cmd.demand, -1.0, 1.0) * terminalVoltage;
+                        v = std::clamp(cmd.demand, -1.0, 1.0) * terminalVoltage;
+                        break;
                     case Control::MotorControlMode::TorqueCurrent:
                     {
                         double r = motor.GetResistance();
@@ -200,6 +203,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     default:
                         return 0.0;
                     }
+                    if (voltageDeadbandV > 1e-9)
+                    {
+                        if (std::abs(v) <= voltageDeadbandV) v = 0.0;
+                        else v = (v > 0.0) ? (v - voltageDeadbandV) : (v + voltageDeadbandV);
+                    }
+                    return v;
                 };
 
                 for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
@@ -213,7 +222,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     {
 
                         double steerAppliedVolts = resolveModuleVolts(
-                            steerCmds[i], modules[i].GetSteerMotor(), modules[i].GetState().steerVelocity);
+                            steerCmds[i], modules[i].GetSteerMotor(), modules[i].GetState().steerVelocity,
+                            modules[i].GetSteerParams().voltageDeadbandV);
 
                         double steerCurrent = modules[i].GetSteerMotor().CalculateCurrent(
 
@@ -251,7 +261,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                         const double effWheelVel = modules[i].GetState().wheelVelocity + (cEff / gD) * modules[i].GetState().steerVelocity;
 
                         double driveAppliedVolts = resolveModuleVolts(
-                            driveCmds[i], modules[i].GetDriveMotor(), effWheelVel);
+                            driveCmds[i], modules[i].GetDriveMotor(), effWheelVel,
+                            modules[i].GetDriveParams().voltageDeadbandV);
 
                         double driveCurrent = modules[i].GetDriveMotor().CalculateCurrent(
 
@@ -360,12 +371,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 glm::vec3 localHeading(cosA, sinA, 0.0f);
                 wheelContacts[i].wheelHeading = rotMatrix * localHeading;
 
-                // Solver cap must match tire effective mu, not static mu,
-                // or chassis and wheel integrate different forces.
+                // Solver cap must match tire effective mu using the same damped normal load
+                // passed to StepSteer and FinalizeDriveStep.
                 const double effectiveMu = modules[i].GetTireModel()
                     .CalculateEffectiveFrictionCoefficient(
                         modules[i].GetState().contactState.saturationRatio * 0.08,
-                        config.tire.radialStiffness * wheelContacts[i].penetrationDepth);
+                        preSolveNormalForces[i]);
                 wheelContacts[i].muX = effectiveMu;
                 wheelContacts[i].muY = effectiveMu * config.tire.lateralFrictionRatio;
 
@@ -374,7 +385,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     wheelContacts[i].normalStiffnessKn = (config.tire.radialStiffness * subDt) + config.tire.radialDamping;
                     wheelContacts[i].tangentialStiffness = modules[i].ComputeTangentialStiffness(
                         driveCmds[i], terminalVoltage,
-                        config.tire.radialStiffness * wheelContacts[i].penetrationDepth, subDt);
+                        preSolveNormalForces[i], subDt);
                 }
             }
 

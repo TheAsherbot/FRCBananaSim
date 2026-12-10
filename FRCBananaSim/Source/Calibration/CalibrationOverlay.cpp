@@ -972,6 +972,8 @@ namespace FRCBananaSim::Calibration
             cfg.steer.scrubStaticToKineticRatio = v;
         if (TryGetValidSI("swerve", "swerve.steer.coupleRatio", currentHashes, v, allowStale))
             cfg.steer.coupleRatio = v;
+        if (TryGetValidSI("swerve", "swerve.steer.voltageDeadbandV", currentHashes, v, allowStale))
+            cfg.steer.voltageDeadbandV = v;
         if (TryGetValidSI("swerve", "swerve.steer.efficiency", currentHashes, v, allowStale))
         {
             cfg.steer.motor = Actuation::DCMotorModel(
@@ -989,6 +991,8 @@ namespace FRCBananaSim::Calibration
             cfg.drive.coulombFrictionTorque = v;
         if (TryGetValidSI("swerve", "swerve.drive.viscousDampingNmsPerRad", currentHashes, v, allowStale))
             cfg.drive.viscousDamping = v;
+        if (TryGetValidSI("swerve", "swerve.drive.voltageDeadbandV", currentHashes, v, allowStale))
+            cfg.drive.voltageDeadbandV = v;
         if (TryGetValidSI("swerve", "swerve.drive.efficiency", currentHashes, v, allowStale))
         {
             cfg.drive.motor = Actuation::DCMotorModel(

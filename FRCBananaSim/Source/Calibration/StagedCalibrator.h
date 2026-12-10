@@ -139,6 +139,19 @@ namespace FRCBananaSim::Calibration
             const SolverOptions& opts = SolverOptions{});
 
         /**
+         * @brief Joint Steer + Drive + Tire identification for combined driving-and-steering logs
+         *        (e.g. swerve_steer_step with active driving or full_swerve), solving coaxial coupling,
+         *        tire traction, and steer friction self-consistently.
+         */
+        static FitReport FitSwerveJoint(
+            const Robot::Drivetrain::Model::SwerveDrivetrainConfig& baseCfg,
+            const Actuation::BatteryModel& battery,
+            const std::vector<SwerveDatasetEntry>& datasets,
+            const std::vector<std::string>& paramKeysToFit,
+            const CalibrationSourceHashes& currentHashes,
+            const SolverOptions& opts = SolverOptions{});
+
+        /**
          * @brief Stage 4a: Identifies Flywheel inertia, Coulomb friction, and viscous damping.
          */
         static FitReport FitFlywheel(

@@ -3927,9 +3927,15 @@ namespace FRCBananaSim::Playground
             return;
         }
 
+        const auto* calPtr = loader.GetCalibrationOverlay().IsEmpty()
+            ? nullptr
+            : &loader.GetCalibrationOverlay();
         robotSidecar = loader.GetSidecar();
         Robot::RobotAssembler assembler(scene, activeJolt);
-        assembledRobot = assembler.Assemble(loader.GetManifest(), robotSidecar, loader.GetMaterials(), glm::vec3(0.0f, 0.0f, 0.0f));
+        assembledRobot = assembler.Assemble(
+            loader.GetManifest(), robotSidecar, loader.GetMaterials(),
+            glm::vec3(0.0f, 0.0f, 0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+            calPtr, &loader.GetBaseSourceHashes());
         if (!assembledRobot.isSuccess)
         {
             SIM_LOG_ERROR("Robot runthrough failed to assemble " << RobotDisplayName() << ": " << assembledRobot.errorMessage);

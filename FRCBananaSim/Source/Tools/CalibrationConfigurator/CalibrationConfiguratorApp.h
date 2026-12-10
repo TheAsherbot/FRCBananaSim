@@ -166,6 +166,22 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         char m_exportPathBuf[512] = "calibrated_export.json";
 
         // Log Bundle & 1 kHz Sim Replay
+        enum class TestSurfaceMode : int
+        {
+            FRCCarpet = 0,
+            TileConcrete = 1,
+            OffGround = 2
+        };
+        struct TileSurfacePreview
+        {
+            bool active = false;
+            double muStatic = 0.55;
+            double muKinetic = 0.50;
+            double rollingResistance = 0.003;
+            double scrubEffectiveRadius = 0.008;
+            double scrubStaticToKineticRatio = 0.80;
+        };
+
         bool m_hasBundle = false;
         char m_bundlePathBuf[512] = "";
         Calibration::CalibrationLogBundle m_realBundle{};
@@ -173,6 +189,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         Calibration::ReplayResult m_replayResult{};
         Calibration::ReplayRmsMetrics m_fullRms{};
         Calibration::ReplayRmsMetrics m_holdoutRms{};
+        TestSurfaceMode m_testSurface = TestSurfaceMode::FRCCarpet;
+        bool m_protectCarpetSurfaceParams = true;
+        TileSurfacePreview m_tilePreview{};
         bool m_replayOnGround = true;
         bool m_replayDirty = false;
 
@@ -182,12 +201,15 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             bool ok = false;
             std::string subsystem;
             size_t bundleCount = 0;
+            TestSurfaceMode surfaceMode = TestSurfaceMode::FRCCarpet;
+            bool protectCarpet = true;
             Calibration::FitReport report{};
             std::string error;
         };
         PendingFitResult ComputeAutoFitSnapshot(
             std::vector<Calibration::CalibrationLogBundle> fitBundles,
-            bool replayOnGround,
+            TestSurfaceMode surfaceMode,
+            bool protectCarpet,
             Calibration::CalibrationOverlay baseOverlay) const;
         void CommitFitResult(PendingFitResult result);
 

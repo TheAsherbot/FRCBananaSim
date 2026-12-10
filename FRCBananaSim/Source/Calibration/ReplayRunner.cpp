@@ -365,6 +365,7 @@ namespace FRCBananaSim::Calibration
                 ms.steerVelocity = GetConsistentSteerVelRadps(bundle, seedIdx, m, steerVelMismatch, steerVelScaleRatio, seedIdx);
                 ms.wheelPosition = s0.drivePosRad[m] - coupleToWheel * raw;
                 ms.wheelVelocity = s0.driveVelRadps[m] - coupleToWheel * ms.steerVelocity;
+                ms.linearVelocity = ms.wheelVelocity * cfg.tire.wheelRadius;
             }
             model.RestoreSnapshot(snap);
         }

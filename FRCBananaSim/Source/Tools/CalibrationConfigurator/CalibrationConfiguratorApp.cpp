@@ -478,9 +478,19 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         m_hasBundle = !m_realBundle.samples.empty();
         m_hasFitReport = false;
         m_manualCompareActive = false;
-        m_replayOnGround = (m_realBundle.testType != Calibration::LogTestType::BatteryLoad &&
-                            m_realBundle.testType != Calibration::LogTestType::Flywheel &&
-                            m_realBundle.testType != Calibration::LogTestType::Intake);
+        const bool defaultOnGround = (m_realBundle.testType != Calibration::LogTestType::BatteryLoad &&
+                                      m_realBundle.testType != Calibration::LogTestType::Flywheel &&
+                                      m_realBundle.testType != Calibration::LogTestType::Intake);
+        if (!defaultOnGround)
+        {
+            m_testSurface = TestSurfaceMode::OffGround;
+        }
+        else if (m_testSurface == TestSurfaceMode::OffGround)
+        {
+            // Preserve TileConcrete if the user already selected it for their test session
+            m_testSurface = TestSurfaceMode::FRCCarpet;
+        }
+        m_replayOnGround = (m_testSurface != TestSurfaceMode::OffGround);
         if (m_hasBundle)
         {
             m_currentTimeS = m_realBundle.samples.front().timestampS;
@@ -596,24 +606,93 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return cfg;
         }
 
-        double rawLinkMassKg = 0.0;
-        for (const auto& l : m_manifest.links)
-        {
-            rawLinkMassKg += l.massKg;
-        }
         const double massMult = (m_sidecar.massReconciliation.linkMassMultiplier > 0.01)
             ? m_sidecar.massReconciliation.linkMassMultiplier
             : 1.0;
-        double totalMassKg = rawLinkMassKg * massMult + std::max(0.0, m_sidecar.massReconciliation.unmodeledBallast.massKg);
-        if (m_sidecar.bumpers.enabled && m_sidecar.bumpers.massKg > 0.0)
+
+        // Compute composite mass, NWU center of mass, and Parallel-Axis NWU inertia tensor
+        // from manifest links + ballast + bumpers to match CompositeMassSystem in live sim.
+        struct MassPart
         {
-            totalMassKg += m_sidecar.bumpers.massKg;
+            double mass = 0.0;
+            glm::dvec3 comNWU{ 0.0 };
+            glm::dmat3 inertiaNWU{ 0.0 };
+        };
+        std::vector<MassPart> parts;
+        parts.reserve(m_manifest.links.size() + 2);
+        double totalMassKg = 0.0;
+        glm::dvec3 firstMomentNWU(0.0);
+        for (const auto& l : m_manifest.links)
+        {
+            const double m = std::max(0.0, l.massKg * massMult);
+            if (m <= 1e-6) continue;
+            MassPart mp;
+            mp.mass = m;
+            mp.comNWU = l.centerOfMassM;
+            mp.inertiaNWU = l.inertiaTensor.IsPositiveDefinite()
+                ? (l.inertiaTensor.ToMatrix() * massMult)
+                : glm::dmat3(0.05 * m);
+            parts.push_back(mp);
+            totalMassKg += m;
+            firstMomentNWU += m * mp.comNWU;
+        }
+        if (m_sidecar.massReconciliation.unmodeledBallast.massKg > 1e-6)
+        {
+            MassPart mp;
+            mp.mass = m_sidecar.massReconciliation.unmodeledBallast.massKg;
+            const auto& bo = m_sidecar.massReconciliation.unmodeledBallast.offsetM;
+            mp.comNWU = glm::dvec3(bo.z, -bo.x, bo.y);
+            mp.inertiaNWU = glm::dmat3(0.02 * mp.mass);
+            parts.push_back(mp);
+            totalMassKg += mp.mass;
+            firstMomentNWU += mp.mass * mp.comNWU;
+        }
+        if (m_sidecar.bumpers.enabled && m_sidecar.bumpers.massKg > 1e-6)
+        {
+            MassPart mp;
+            mp.mass = m_sidecar.bumpers.massKg;
+            const auto& bo = m_sidecar.bumpers.offsetM;
+            mp.comNWU = glm::dvec3(bo.z, -bo.x, bo.y);
+            const double L = std::max(0.3, m_sidecar.bumpers.lengthM);
+            const double W = std::max(0.3, m_sidecar.bumpers.widthM);
+            const double H = std::max(0.05, m_sidecar.bumpers.heightM);
+            const double ixx = mp.mass * (W * W / 6.0 + H * H / 12.0);
+            const double iyy = mp.mass * (L * L / 6.0 + H * H / 12.0);
+            const double izz = mp.mass * (L * L + W * W) / 6.0;
+            mp.inertiaNWU = glm::dmat3(ixx, 0.0, 0.0, 0.0, iyy, 0.0, 0.0, 0.0, izz);
+            parts.push_back(mp);
+            totalMassKg += mp.mass;
+            firstMomentNWU += mp.mass * mp.comNWU;
         }
         if (totalMassKg > 5.0)
         {
-            const double massScale = totalMassKg / std::max(1.0, cfg.chassis.mass);
+            const glm::dvec3 compComNWU = firstMomentNWU / totalMassKg;
+            glm::dmat3 compInertiaNWU(0.0);
+            for (const auto& mp : parts)
+            {
+                const glm::dvec3 d = mp.comNWU - compComNWU;
+                const double dSq = glm::dot(d, d);
+                const glm::dmat3 iPar(
+                    mp.mass * (dSq - d.x * d.x), -mp.mass * d.x * d.y, -mp.mass * d.x * d.z,
+                    -mp.mass * d.x * d.y, mp.mass * (dSq - d.y * d.y), -mp.mass * d.y * d.z,
+                    -mp.mass * d.x * d.z, -mp.mass * d.y * d.z, mp.mass * (dSq - d.z * d.z));
+                compInertiaNWU += mp.inertiaNWU + iPar;
+            }
+            const double prevMass = std::max(1.0, cfg.chassis.mass);
             cfg.chassis.mass = totalMassKg;
-            cfg.chassis.inertiaTensor *= static_cast<float>(massScale);
+            if (compInertiaNWU[0][0] > 0.2 && compInertiaNWU[1][1] > 0.2 && compInertiaNWU[2][2] > 0.2)
+            {
+                cfg.chassis.inertiaTensor = glm::mat3(compInertiaNWU);
+            }
+            else
+            {
+                cfg.chassis.inertiaTensor *= static_cast<float>(totalMassKg / prevMass);
+            }
+            if (compComNWU.z > 0.03)
+            {
+                cfg.chassis.centerOfMassOffset = glm::vec3(compComNWU);
+                cfg.chassis.centerOfMassHeight = compComNWU.z;
+            }
             cfg.tire.referenceNormalLoad = (totalMassKg * 9.80665) / 4.0;
             cfg.tire.effectiveQuarterMass = totalMassKg / 4.0;
         }
@@ -891,7 +970,20 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         case Calibration::LogTestType::Coupled:
             return Calibration::ReplayRunner::ReplayCoupled(BuildCoupledParams(sub, &overlay), battery, bundle);
         default:
-            return Calibration::ReplayRunner::ReplaySwerve(BuildSwerveConfig(&overlay), battery, bundle, onGround);
+        {
+            auto cfg = BuildSwerveConfig(&overlay);
+            if (onGround && m_testSurface == TestSurfaceMode::TileConcrete && m_protectCarpetSurfaceParams)
+            {
+                // Replay tile/concrete logs using tile contact physics (fitted preview or tile priors)
+                // while keeping FRC carpet tire/scrub values untouched in m_draftOverlay.
+                cfg.tire.muStatic = m_tilePreview.muStatic;
+                cfg.tire.muKinetic = m_tilePreview.muKinetic;
+                cfg.tire.rollingResistance = m_tilePreview.rollingResistance;
+                cfg.steer.scrubEffectiveRadius = m_tilePreview.scrubEffectiveRadius;
+                cfg.steer.scrubStaticToKineticRatio = m_tilePreview.scrubStaticToKineticRatio;
+            }
+            return Calibration::ReplayRunner::ReplaySwerve(cfg, battery, bundle, onGround);
+        }
         }
     }
 
@@ -1005,15 +1097,31 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     CalibrationConfiguratorApp::PendingFitResult CalibrationConfiguratorApp::ComputeAutoFitSnapshot(
         std::vector<Calibration::CalibrationLogBundle> fitBundles,
-        bool replayOnGround,
+        TestSurfaceMode surfaceMode,
+        bool protectCarpet,
         Calibration::CalibrationOverlay baseOverlay) const
     {
         PendingFitResult out;
+        out.surfaceMode = surfaceMode;
+        out.protectCarpet = protectCarpet;
         if (fitBundles.empty())
         {
             out.error = "No bundle loaded or archived to fit.";
             return out;
         }
+
+        const bool replayOnGround = (surfaceMode != TestSurfaceMode::OffGround);
+        auto applyTilePriorsIfNeeded = [&](Robot::Drivetrain::Model::SwerveDrivetrainConfig& cfg)
+        {
+            if (surfaceMode == TestSurfaceMode::TileConcrete)
+            {
+                cfg.tire.muStatic = 0.55;
+                cfg.tire.muKinetic = 0.50;
+                cfg.tire.rollingResistance = 0.003;
+                cfg.steer.scrubEffectiveRadius = 0.008;
+                cfg.steer.scrubStaticToKineticRatio = 0.80;
+            }
+        };
 
         const auto& refBundle = fitBundles.front();
         const std::string sub = GuessSubsystemForBundle(refBundle);
@@ -1028,29 +1136,71 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
         else if (refBundle.testType == Calibration::LogTestType::SteerScrub)
         {
-            const auto cfg = BuildSwerveConfig(&baseOverlay);
+            auto cfg = BuildSwerveConfig(&baseOverlay);
+            applyTilePriorsIfNeeded(cfg);
             std::vector<Calibration::SwerveDatasetEntry> ds;
-            for (const auto& b : fitBundles) ds.push_back({b, replayOnGround});
-            const std::vector<std::string> keys = replayOnGround
-                ? std::vector<std::string>{
+            bool hasDrivingExcitation = false;
+            for (const auto& b : fitBundles)
+            {
+                ds.push_back({b, replayOnGround});
+                for (const auto& smp : b.samples)
+                {
+                    for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+                    {
+                        if (std::abs(smp.driveCmds[m].demand) > 0.5)
+                        {
+                            hasDrivingExcitation = true;
+                            break;
+                        }
+                    }
+                    if (hasDrivingExcitation) break;
+                }
+            }
+            if (replayOnGround && hasDrivingExcitation)
+            {
+                // Driving steer-step runs excite both steer/bevel coupling and drive/tire traction;
+                // solve them jointly so drive slip and bevel reaction torque remain self-consistent.
+                const std::vector<std::string> keys = {
                     "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
                     "swerve.steer.housingInertiaKgM2", "swerve.steer.scrubEffectiveRadiusM",
-                    "swerve.steer.scrubStaticToKineticRatio", "swerve.steer.coupleRatio"}
-                : std::vector<std::string>{
-                    "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
-                    "swerve.steer.housingInertiaKgM2", "swerve.steer.coupleRatio"};
-            out.report = Calibration::StagedCalibrator::FitSwerveSteerAndScrub(cfg, battery, ds, keys, m_sourceHashes);
+                    "swerve.steer.scrubStaticToKineticRatio", "swerve.steer.coupleRatio",
+                    "swerve.steer.voltageDeadbandV",
+                    "swerve.drive.coulombFrictionTorqueNm", "swerve.drive.viscousDampingNmsPerRad",
+                    "swerve.drive.voltageDeadbandV",
+                    "swerve.tire.rollingResistanceCoeff", "swerve.tire.muStatic", "swerve.tire.muKinetic"};
+                out.report = Calibration::StagedCalibrator::FitSwerveJoint(cfg, battery, ds, keys, m_sourceHashes);
+            }
+            else
+            {
+                const std::vector<std::string> keys = replayOnGround
+                    ? std::vector<std::string>{
+                        "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
+                        "swerve.steer.housingInertiaKgM2", "swerve.steer.scrubEffectiveRadiusM",
+                        "swerve.steer.scrubStaticToKineticRatio", "swerve.steer.coupleRatio",
+                        "swerve.steer.voltageDeadbandV"}
+                    : std::vector<std::string>{
+                        "swerve.steer.coulombFrictionTorqueNm", "swerve.steer.viscousDampingNmsPerRad",
+                        "swerve.steer.housingInertiaKgM2", "swerve.steer.coupleRatio",
+                        "swerve.steer.voltageDeadbandV"};
+                out.report = Calibration::StagedCalibrator::FitSwerveSteerAndScrub(cfg, battery, ds, keys, m_sourceHashes);
+            }
         }
         else if (refBundle.testType == Calibration::LogTestType::DriveCoast ||
                  refBundle.testType == Calibration::LogTestType::DriveTraction ||
                  refBundle.testType == Calibration::LogTestType::FullSwerve)
         {
-            const auto cfg = BuildSwerveConfig(&baseOverlay);
+            auto cfg = BuildSwerveConfig(&baseOverlay);
+            applyTilePriorsIfNeeded(cfg);
             std::vector<Calibration::SwerveDatasetEntry> ds;
-            for (const auto& b : fitBundles) ds.push_back({b, true});
-            const std::vector<std::string> keys = {
-                "swerve.drive.coulombFrictionTorqueNm", "swerve.drive.viscousDampingNmsPerRad",
-                "swerve.tire.rollingResistanceCoeff", "swerve.tire.muStatic", "swerve.tire.muKinetic"};
+            for (const auto& b : fitBundles) ds.push_back({b, replayOnGround});
+            const std::vector<std::string> keys = replayOnGround
+                ? std::vector<std::string>{
+                    "swerve.drive.coulombFrictionTorqueNm", "swerve.drive.viscousDampingNmsPerRad",
+                    "swerve.drive.voltageDeadbandV",
+                    "swerve.tire.rollingResistanceCoeff", "swerve.tire.muStatic", "swerve.tire.muKinetic"}
+                : std::vector<std::string>{
+                    "swerve.drive.coulombFrictionTorqueNm", "swerve.drive.viscousDampingNmsPerRad",
+                    "swerve.drive.voltageDeadbandV"};
             out.report = Calibration::StagedCalibrator::FitSwerveDriveAndTire(cfg, battery, ds, keys, m_sourceHashes);
         }
         else if (refBundle.testType == Calibration::LogTestType::Flywheel ||
@@ -1111,18 +1261,63 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
         m_fitReport = std::move(result.report);
         m_hasFitReport = true;
-        for (const auto& pf : m_fitReport.parameters)
+
+        auto isSurfaceKey = [](const std::string& k) -> bool
         {
-            m_autoFitValuesSI[pf.key] = pf.valueSI;
+            return k == "swerve.tire.muStatic" ||
+                   k == "swerve.tire.muKinetic" ||
+                   k == "swerve.tire.rollingResistanceCoeff" ||
+                   k == "swerve.steer.scrubEffectiveRadiusM" ||
+                   k == "swerve.steer.scrubStaticToKineticRatio";
+        };
+
+        const bool filterTileSurface =
+            (result.subsystem == "swerve" &&
+             result.surfaceMode == TestSurfaceMode::TileConcrete &&
+             result.protectCarpet);
+
+        Calibration::SubsystemCalibration subToCommit = m_fitReport.toSubsystemCalibration;
+        if (filterTileSurface)
+        {
+            m_tilePreview.active = true;
+            for (const auto& pf : m_fitReport.parameters)
+            {
+                if (pf.key == "swerve.tire.muStatic") m_tilePreview.muStatic = pf.valueSI;
+                else if (pf.key == "swerve.tire.muKinetic") m_tilePreview.muKinetic = pf.valueSI;
+                else if (pf.key == "swerve.tire.rollingResistanceCoeff") m_tilePreview.rollingResistance = pf.valueSI;
+                else if (pf.key == "swerve.steer.scrubEffectiveRadiusM") m_tilePreview.scrubEffectiveRadius = pf.valueSI;
+                else if (pf.key == "swerve.steer.scrubStaticToKineticRatio") m_tilePreview.scrubStaticToKineticRatio = pf.valueSI;
+                else m_autoFitValuesSI[pf.key] = pf.valueSI;
+            }
+            for (auto it = subToCommit.parameters.begin(); it != subToCommit.parameters.end(); )
+            {
+                if (isSurfaceKey(it->first)) it = subToCommit.parameters.erase(it);
+                else ++it;
+            }
+            m_fitReport.warnings.push_back(
+                "Tile/Concrete mode: saved internal drivetrain params only; FRC carpet tire/scrub values preserved in draft overlay (fitted tile surface kept for replay preview).");
         }
-        m_draftOverlay.MergeSubsystemCalibration(result.subsystem, m_fitReport.toSubsystemCalibration, m_sourceHashes);
+        else
+        {
+            if (result.surfaceMode == TestSurfaceMode::FRCCarpet)
+            {
+                m_tilePreview.active = false;
+            }
+            for (const auto& pf : m_fitReport.parameters)
+            {
+                m_autoFitValuesSI[pf.key] = pf.valueSI;
+            }
+        }
+
+        m_draftOverlay.MergeSubsystemCalibration(result.subsystem, subToCommit, m_sourceHashes);
         m_replayDirty = true;
         m_simNeedsRebuild = true;
         RunReplayNow();
 
         m_statusBanner = "Auto-fit (" + std::to_string(result.bundleCount) + " run(s)) converged=" +
                          std::string(m_fitReport.converged ? "true" : "false") +
-                         " in " + std::to_string(m_fitReport.iterations) + " iters.";
+                         " in " + std::to_string(m_fitReport.iterations) + " iters" +
+                         (filterTileSurface ? " [Tile: carpet tire/scrub protected]." : ".");
     }
 
     bool CalibrationConfiguratorApp::RunAutoFitNow(std::string* outError)
@@ -1150,7 +1345,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             else fitBundles = {m_realBundle};
         }
 
-        PendingFitResult res = ComputeAutoFitSnapshot(std::move(fitBundles), m_replayOnGround, m_draftOverlay);
+        PendingFitResult res = ComputeAutoFitSnapshot(
+            std::move(fitBundles), m_testSurface, m_protectCarpetSurfaceParams, m_draftOverlay);
         if (!res.ok)
         {
             if (outError) *outError = res.error;
@@ -1186,9 +1382,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 if (key == "swerve.steer.scrubEffectiveRadiusM") return baseCfg.steer.scrubEffectiveRadius;
                 if (key == "swerve.steer.scrubStaticToKineticRatio") return baseCfg.steer.scrubStaticToKineticRatio;
                 if (key == "swerve.steer.coupleRatio") return baseCfg.steer.coupleRatio;
+                if (key == "swerve.steer.voltageDeadbandV") return baseCfg.steer.voltageDeadbandV;
                 if (key == "swerve.steer.efficiency") return m_hasRobot ? m_sidecar.swerve.steerEfficiency : spec->priorMean;
                 if (key == "swerve.drive.coulombFrictionTorqueNm") return baseCfg.drive.coulombFrictionTorque;
                 if (key == "swerve.drive.viscousDampingNmsPerRad") return baseCfg.drive.viscousDamping;
+                if (key == "swerve.drive.voltageDeadbandV") return baseCfg.drive.voltageDeadbandV;
                 if (key == "swerve.drive.efficiency") return m_hasRobot ? m_sidecar.swerve.driveEfficiency : spec->priorMean;
                 if (key == "swerve.tire.rollingResistanceCoeff") return baseCfg.tire.rollingResistance;
                 if (key == "swerve.tire.muStatic") return baseCfg.tire.muStatic;
@@ -1968,9 +2166,33 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
         if (m_hasBundle || !m_archivedRuns.empty())
         {
-            if (ImGui::Checkbox("On Carpet (vs Lifted on Blocks)", &m_replayOnGround))
+            int surfaceIdx = static_cast<int>(m_testSurface);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::Combo("##TestSurface", &surfaceIdx,
+                             "Test Surface: FRC Carpet\0Test Surface: Tile / Concrete (Non-Carpet)\0Test Surface: Off-Ground (On Blocks)\0"))
             {
+                m_testSurface = static_cast<TestSurfaceMode>(surfaceIdx);
+                m_replayOnGround = (m_testSurface != TestSurfaceMode::OffGround);
                 m_replayDirty = true;
+            }
+            if (m_testSurface == TestSurfaceMode::TileConcrete)
+            {
+                if (ImGui::Checkbox("Protect Carpet Tire/Scrub Params", &m_protectCarpetSurfaceParams))
+                {
+                    m_replayDirty = true;
+                }
+                if (m_protectCarpetSurfaceParams)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.75f, 0.85f, 1.0f, 1.0f));
+                    ImGui::TextWrapped("Fits tile traction for replay, but keeps carpet mu/Crr/scrub in calibrated.json.");
+                    ImGui::PopStyleColor();
+                }
+                else
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.70f, 0.35f, 1.0f));
+                    ImGui::TextWrapped("Warning: tile traction (mu ~0.5) will overwrite carpet params in calibrated.json.");
+                    ImGui::PopStyleColor();
+                }
             }
             if (m_fitRunning.load())
             {
@@ -2001,7 +2223,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     if (!matching.empty()) fitBundles = std::move(matching);
                     else fitBundles = {m_realBundle};
                 }
-                const bool onGroundSnap = m_replayOnGround;
+                const TestSurfaceMode surfaceSnap = m_testSurface;
+                const bool protectSnap = m_protectCarpetSurfaceParams;
                 const Calibration::CalibrationOverlay overlaySnap = m_draftOverlay;
 
                 m_fitDone.store(false);
@@ -2009,8 +2232,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 m_fitStart = std::chrono::steady_clock::now();
                 m_statusBanner = "Auto-fit running...";
                 if (m_fitThread.joinable()) m_fitThread.join();
-                m_fitThread = std::thread([this, bundles = std::move(fitBundles), onGroundSnap, overlaySnap]() mutable {
-                    PendingFitResult res = ComputeAutoFitSnapshot(std::move(bundles), onGroundSnap, std::move(overlaySnap));
+                m_fitThread = std::thread([this, bundles = std::move(fitBundles), surfaceSnap, protectSnap, overlaySnap]() mutable {
+                    PendingFitResult res = ComputeAutoFitSnapshot(std::move(bundles), surfaceSnap, protectSnap, std::move(overlaySnap));
                     {
                         std::lock_guard<std::mutex> lock(m_fitMutex);
                         m_pendingFit = std::move(res);

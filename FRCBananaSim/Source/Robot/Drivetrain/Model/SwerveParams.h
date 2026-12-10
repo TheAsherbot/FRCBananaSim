@@ -84,6 +84,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double scrubEffectiveRadius = 0.012;                                              ///< Contact patch effective scrub arm radius (m).
         double scrubStaticToKineticRatio = 1.15;                                          ///< Static-to-kinetic Stribeck multiplier for steer scrub.
         double coupleRatio = 0.0;                                                         ///< Coaxial bevel gear coupling ratio (drive rotor rev / azimuth rev, CTRE kCoupleRatio).
+        double voltageDeadbandV = 0.0;                                                    ///< ESC inverter dead-time / static voltage drop (V).
         double statorCurrentLimitA = 0.0;                                                 ///< Replay torque cap; 0 = logged limit.
     };
 
@@ -99,6 +100,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         uint32_t pwmChannel = 0;                                                         ///< Drive PWM channel.
         double coulombFrictionTorque = 0.0;                                              ///< Drive train static Coulomb friction at wheel axle (N*m).
         double viscousDamping = 0.0;                                                     ///< Drive train viscous damping at wheel axle (N*m*s/rad).
+        double voltageDeadbandV = 0.0;                                                   ///< ESC inverter dead-time / static voltage drop (V).
         double statorCurrentLimitA = 0.0; ///< Replay torque cap; 0 = logged limit.
     };
 

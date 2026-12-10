@@ -17,6 +17,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 {
     namespace
     {
+        inline double ApplyVoltageDeadband(double v, double deadbandV)
+        {
+            if (deadbandV <= 1e-9) return v;
+            if (std::abs(v) <= deadbandV) return 0.0;
+            return (v > 0.0) ? (v - deadbandV) : (v + deadbandV);
+        }
+
         /**
          * @brief Integrates steer angular velocity coupled to 5-point convected brush contact-patch scrub.
          * Point 0 sits at patch center (zero yaw lever arm); points 1..4 sit at (+/-rx, 0), (0, +/-ry).
@@ -288,7 +295,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         }
 
-
+        if (steerCommand.mode == Control::MotorControlMode::Voltage ||
+            steerCommand.mode == Control::MotorControlMode::DutyCycle)
+        {
+            appliedVolts = ApplyVoltageDeadband(appliedVolts, steerParams.voltageDeadbandV);
+        }
 
         // 2. Compute affine motor torque terms: tau = tau0 - D * omega
 
@@ -362,6 +373,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 default:
                     driveAppV = 0.0;
                     break;
+                }
+
+                if (dCmd.mode == Control::MotorControlMode::Voltage ||
+                    dCmd.mode == Control::MotorControlMode::DutyCycle)
+                {
+                    driveAppV = ApplyVoltageDeadband(driveAppV, driveParams.voltageDeadbandV);
                 }
 
                 if (rD > 1e-9)
@@ -531,7 +548,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         }
 
-
+        if (driveCommand.mode == Control::MotorControlMode::Voltage ||
+            driveCommand.mode == Control::MotorControlMode::DutyCycle)
+        {
+            appliedVolts = ApplyVoltageDeadband(appliedVolts, driveParams.voltageDeadbandV);
+        }
 
         Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts - coupledEmfV);
 
@@ -770,7 +791,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         }
 
-
+        if (driveCommand.mode == Control::MotorControlMode::Voltage ||
+            driveCommand.mode == Control::MotorControlMode::DutyCycle)
+        {
+            appliedVolts = ApplyVoltageDeadband(appliedVolts, driveParams.voltageDeadbandV);
+        }
 
         Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts - coupledEmfV);
 

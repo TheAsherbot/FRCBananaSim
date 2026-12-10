@@ -488,15 +488,49 @@ namespace FRCBananaSim::Tests
 
         // Build SwerveDrivetrainConfig identically to CalibrationConfiguratorApp::BuildSwerveConfig
         auto baseCfg = Robot::Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference();
-        double rawMass = 0.0;
-        for (const auto& l : manifest.links) rawMass += l.massKg;
         const double mult = (sidecar.massReconciliation.linkMassMultiplier > 0.01)
             ? sidecar.massReconciliation.linkMassMultiplier : 1.0;
-        double massKg = rawMass * mult + std::max(0.0, sidecar.massReconciliation.unmodeledBallast.massKg);
-        if (sidecar.bumpers.enabled && sidecar.bumpers.massKg > 0.0) massKg += sidecar.bumpers.massKg;
-        const double massScale = massKg / std::max(1.0, baseCfg.chassis.mass);
+        struct BenchPart { double m; glm::dvec3 c; glm::dmat3 I; };
+        std::vector<BenchPart> parts;
+        double massKg = 0.0;
+        glm::dvec3 firstMom(0.0);
+        for (const auto& l : manifest.links)
+        {
+            const double m = std::max(0.0, l.massKg * mult);
+            if (m <= 1e-6) continue;
+            glm::dmat3 I = l.inertiaTensor.IsPositiveDefinite() ? (l.inertiaTensor.ToMatrix() * mult) : glm::dmat3(0.05 * m);
+            parts.push_back({m, l.centerOfMassM, I});
+            massKg += m; firstMom += m * l.centerOfMassM;
+        }
+        if (sidecar.bumpers.enabled && sidecar.bumpers.massKg > 1e-6)
+        {
+            const double m = sidecar.bumpers.massKg;
+            const auto& bo = sidecar.bumpers.offsetM;
+            glm::dvec3 c(bo.z, -bo.x, bo.y);
+            const double L = std::max(0.3, sidecar.bumpers.lengthM), W = std::max(0.3, sidecar.bumpers.widthM), H = std::max(0.05, sidecar.bumpers.heightM);
+            glm::dmat3 I(m*(W*W/6.0+H*H/12.0), 0, 0, 0, m*(L*L/6.0+H*H/12.0), 0, 0, 0, m*(L*L+W*W)/6.0);
+            parts.push_back({m, c, I});
+            massKg += m; firstMom += m * c;
+        }
+        const glm::dvec3 compCom = firstMom / massKg;
+        glm::dmat3 compI(0.0);
+        for (const auto& p : parts)
+        {
+            const glm::dvec3 d = p.c - compCom;
+            const double dSq = glm::dot(d, d);
+            glm::dmat3 iPar(
+                p.m*(dSq-d.x*d.x), -p.m*d.x*d.y, -p.m*d.x*d.z,
+                -p.m*d.x*d.y, p.m*(dSq-d.y*d.y), -p.m*d.y*d.z,
+                -p.m*d.x*d.z, -p.m*d.y*d.z, p.m*(dSq-d.z*d.z));
+            compI += p.I + iPar;
+        }
         baseCfg.chassis.mass = massKg;
-        baseCfg.chassis.inertiaTensor *= static_cast<float>(massScale);
+        baseCfg.chassis.inertiaTensor = glm::mat3(compI);
+        if (compCom.z > 0.03)
+        {
+            baseCfg.chassis.centerOfMassOffset = glm::vec3(compCom);
+            baseCfg.chassis.centerOfMassHeight = compCom.z;
+        }
         baseCfg.tire.referenceNormalLoad = (massKg * 9.80665) / 4.0;
         baseCfg.tire.effectiveQuarterMass = massKg / 4.0;
         baseCfg.steer.motor = Actuation::DCMotorModel::KrakenX44(sidecar.swerve.steerGearRatio, sidecar.swerve.steerEfficiency);
@@ -504,6 +538,7 @@ namespace FRCBananaSim::Tests
         baseCfg.steer.statorCurrentLimitA = sidecar.swerve.steerStatorLimitA;
         baseCfg.drive.statorCurrentLimitA = sidecar.swerve.driveStatorLimitA;
         baseCfg.tire.wheelRadius = sidecar.swerve.wheelRadiusM;
+        std::cout << "  Composite inertia Izz=" << compI[2][2] << " kg*m^2, CoM=(" << compCom.x << "," << compCom.y << "," << compCom.z << ")\n";
         for (size_t i = 0; i < 4 && i < sidecar.swerve.modules.size(); ++i)
         {
             const auto loc = Robot::Schema::ModuleLocationNWU(sidecar.swerve.modules[i].posM);
@@ -553,94 +588,111 @@ namespace FRCBananaSim::Tests
         Calibration::CalibrationSourceHashes hashes;
         hashes.subsystemHashes["swerve"] = "bench_swerve";
 
-        // Stage 1: Fit Steer + Scrub + CoupleRatio across all 5 steer_step runs!
-        const std::vector<std::string> steerKeys = {
+        // Joint 1-click FitSwerveJoint across all 5 driving swerve_steer_step runs (matching CalibrationConfigurator)
+        const std::vector<std::string> jointKeys = {
             "swerve.steer.coulombFrictionTorqueNm",
             "swerve.steer.viscousDampingNmsPerRad",
             "swerve.steer.housingInertiaKgM2",
             "swerve.steer.scrubEffectiveRadiusM",
             "swerve.steer.scrubStaticToKineticRatio",
-            "swerve.steer.coupleRatio"
-        };
-        const auto steerRep = Calibration::StagedCalibrator::FitSwerveSteerAndScrub(
-            baseCfg, battery, stepRuns, steerKeys, hashes);
-
-        std::cout << "\n=== Stage 1: FitSwerveSteerAndScrub (all 5 swerve_steer_step runs) ===\n";
-        std::cout << "  converged=" << steerRep.converged << " iters=" << steerRep.iterations
-                  << " cond=" << steerRep.conditionNumber << "\n";
-        std::cout << "  BEFORE train: steerPos=" << steerRep.beforeTrainRms.steerPosRmsDeg
-                  << " deg, steerVel=" << steerRep.beforeTrainRms.steerVelRmsDegps
-                  << " deg/s | holdout: steerPos=" << steerRep.beforeHoldoutRms.steerPosRmsDeg
-                  << " deg, steerVel=" << steerRep.beforeHoldoutRms.steerVelRmsDegps << " deg/s\n";
-        std::cout << "  AFTER  train: steerPos=" << steerRep.afterTrainRms.steerPosRmsDeg
-                  << " deg, steerVel=" << steerRep.afterTrainRms.steerVelRmsDegps
-                  << " deg/s | holdout: steerPos=" << steerRep.afterHoldoutRms.steerPosRmsDeg
-                  << " deg, steerVel=" << steerRep.afterHoldoutRms.steerVelRmsDegps << " deg/s\n";
-        for (const auto& w : steerRep.warnings) std::cout << "  [WARN] " << w << "\n";
-        for (const auto& p : steerRep.parameters)
-        {
-            std::cout << "  param " << p.key << " = " << p.valueSI << " " << p.unit
-                      << " (+/- " << p.posteriorSigmaSI << ", ident=" << p.identifiable << ")\n";
-        }
-        for (size_t i = 0; i < steerRep.runBreakdowns.size(); ++i)
-        {
-            const auto& rb = steerRep.runBreakdowns[i];
-            std::cout << "  run " << stepNames[i] << ": steerPos "
-                      << rb.beforeRms.steerPosRmsDeg << " -> " << rb.afterRms.steerPosRmsDeg
-                      << " deg | steerVel " << rb.beforeRms.steerVelRmsDegps << " -> " << rb.afterRms.steerVelRmsDegps
-                      << " deg/s | driveVel " << rb.beforeRms.driveVelRmsRadps << " -> " << rb.afterRms.driveVelRmsRadps
-                      << " rad/s\n";
-        }
-
-        // Apply Stage 1 steer fit via CalibrationOverlay, then run Stage 2 (Drive & Tire) on all 5 swerve_calibration runs!
-        Calibration::CalibrationOverlay overlay;
-        overlay.MergeSubsystemCalibration("swerve", steerRep.toSubsystemCalibration, hashes);
-        auto afterSteerCfg = baseCfg;
-        overlay.ApplyToSwerveConfig(afterSteerCfg, hashes, true);
-
-        const std::vector<std::string> driveKeys = {
+            "swerve.steer.coupleRatio",
+            "swerve.steer.voltageDeadbandV",
             "swerve.drive.coulombFrictionTorqueNm",
             "swerve.drive.viscousDampingNmsPerRad",
+            "swerve.drive.voltageDeadbandV",
             "swerve.tire.rollingResistanceCoeff",
             "swerve.tire.muStatic",
             "swerve.tire.muKinetic"
         };
-        const auto driveRep = Calibration::StagedCalibrator::FitSwerveDriveAndTire(
-            afterSteerCfg, battery, calRuns, driveKeys, hashes);
 
-        std::cout << "\n=== Stage 2: FitSwerveDriveAndTire (all 5 swerve_calibration runs, AFTER steer fit) ===\n";
-        std::cout << "  converged=" << driveRep.converged << " iters=" << driveRep.iterations << "\n";
-        std::cout << "  BEFORE train: driveVel=" << driveRep.beforeTrainRms.driveVelRmsRadps
-                  << " rad/s, speed=" << driveRep.beforeTrainRms.chassisSpeedRmsMps
-                  << " m/s, steerPos=" << driveRep.beforeTrainRms.steerPosRmsDeg << " deg\n";
-        std::cout << "  AFTER  train: driveVel=" << driveRep.afterTrainRms.driveVelRmsRadps
-                  << " rad/s, speed=" << driveRep.afterTrainRms.chassisSpeedRmsMps
-                  << " m/s, steerPos=" << driveRep.afterTrainRms.steerPosRmsDeg << " deg\n";
-        std::cout << "  BEFORE hold : driveVel=" << driveRep.beforeHoldoutRms.driveVelRmsRadps
-                  << " rad/s, speed=" << driveRep.beforeHoldoutRms.chassisSpeedRmsMps
-                  << " m/s, steerPos=" << driveRep.beforeHoldoutRms.steerPosRmsDeg << " deg\n";
-        std::cout << "  AFTER  hold : driveVel=" << driveRep.afterHoldoutRms.driveVelRmsRadps
-                  << " rad/s, speed=" << driveRep.afterHoldoutRms.chassisSpeedRmsMps
-                  << " m/s, steerPos=" << driveRep.afterHoldoutRms.steerPosRmsDeg << " deg\n";
-        for (const auto& w : driveRep.warnings) std::cout << "  [WARN] " << w << "\n";
-        for (const auto& p : driveRep.parameters)
+        auto printRunDetails = [&](const char* label, const Robot::Drivetrain::Model::SwerveDrivetrainConfig& cfgRun,
+                                   const std::vector<Calibration::SwerveDatasetEntry>& runs,
+                                   const std::vector<std::string>& names)
+        {
+            std::cout << "\n=== Detailed Replay Diagnostics: " << label << " ===\n";
+            for (size_t ri = 0; ri < runs.size(); ++ri)
+            {
+                const auto& b = runs[ri].bundle;
+                const auto rep = Calibration::ReplayRunner::ReplaySwerve(cfgRun, battery, b, true);
+                const size_t lo = Calibration::ReplayRunner::FindFirstValidSampleIndex(b, 0, b.samples.size());
+                double maxYaw = 0.0, sumYawSq = 0.0, maxPosMm = 0.0;
+                double endMod[4] = {0,0,0,0};
+                size_t cnt = 0;
+                for (size_t k = lo; k < b.samples.size() && k < rep.predicted.size(); ++k)
+                {
+                    const auto& ref = b.samples[k];
+                    const auto& pr = rep.predicted[k];
+                    auto wrapDeg = [](double r) {
+                        constexpr double pi = 3.14159265358979323846;
+                        while (r > pi) r -= 2.0 * pi;
+                        while (r < -pi) r += 2.0 * pi;
+                        return r * 57.29577951308232;
+                    };
+                    double ye = wrapDeg(pr.chassisYawRad - ref.chassisYawRad);
+                    if (std::abs(ye) > std::abs(maxYaw)) maxYaw = ye;
+                    sumYawSq += ye * ye;
+                    double pm = std::hypot(pr.chassisX_m - ref.chassisX_m, pr.chassisY_m - ref.chassisY_m) * 1000.0;
+                    if (pm > maxPosMm) maxPosMm = pm;
+                    for (int m = 0; m < 4; ++m) endMod[m] = wrapDeg(pr.steerPosRad[m] - ref.steerPosRad[m]);
+                    ++cnt;
+                }
+                double rmsYaw = (cnt > 0) ? std::sqrt(sumYawSq / static_cast<double>(cnt)) : 0.0;
+                std::cout << "  " << names[ri]
+                          << " | steerRMS=" << rep.metrics.steerPosRmsDeg << "d"
+                          << " driveRMS=" << rep.metrics.driveVelRmsRadps
+                          << " | yawRMS=" << rmsYaw << "d maxYaw=" << maxYaw << "d"
+                          << " maxPos=" << maxPosMm << "mm"
+                          << " | endMod=[" << endMod[0] << "," << endMod[1] << "," << endMod[2] << "," << endMod[3] << "]\n";
+            }
+        };
+
+        const auto jointRep = Calibration::StagedCalibrator::FitSwerveJoint(
+            baseCfg, battery, stepRuns, jointKeys, hashes);
+
+        std::cout << "\n=== FitSwerveJoint (all 5 swerve_steer_step runs, sidecar X44/X60) ===\n";
+        std::cout << "  converged=" << jointRep.converged << " iters=" << jointRep.iterations
+                  << " cond=" << jointRep.conditionNumber << "\n";
+        std::cout << "  AFTER  train: steerPos=" << jointRep.afterTrainRms.steerPosRmsDeg
+                  << " deg, driveVel=" << jointRep.afterTrainRms.driveVelRmsRadps
+                  << " rad/s | holdout: steerPos=" << jointRep.afterHoldoutRms.steerPosRmsDeg
+                  << " deg, driveVel=" << jointRep.afterHoldoutRms.driveVelRmsRadps << " rad/s\n";
+        for (const auto& p : jointRep.parameters)
         {
             std::cout << "  param " << p.key << " = " << p.valueSI << " " << p.unit
                       << " (+/- " << p.posteriorSigmaSI << ", ident=" << p.identifiable << ")\n";
         }
-        for (size_t i = 0; i < driveRep.runBreakdowns.size(); ++i)
-        {
-            const auto& rb = driveRep.runBreakdowns[i];
-            std::cout << "  run " << calNames[i] << ": steerPos "
-                      << rb.beforeRms.steerPosRmsDeg << " -> " << rb.afterRms.steerPosRmsDeg
-                      << " deg | driveVel " << rb.beforeRms.driveVelRmsRadps << " -> " << rb.afterRms.driveVelRmsRadps
-                      << " rad/s | speed " << rb.beforeRms.chassisSpeedRmsMps << " -> " << rb.afterRms.chassisSpeedRmsMps
-                      << " m/s\n";
-        }
 
-        // Verify MergeSubsystemCalibration kept ALL 11 keys (6 steer + 5 drive/tire)!
-        overlay.MergeSubsystemCalibration("swerve", driveRep.toSubsystemCalibration, hashes);
-        TEST_EXPECT_TRUE(ctx, overlay.subsystems["swerve"].parameters.size() == 11);
+        Calibration::CalibrationOverlay overlay;
+        overlay.MergeSubsystemCalibration("swerve", jointRep.toSubsystemCalibration, hashes);
+        TEST_EXPECT_TRUE(ctx, overlay.subsystems["swerve"].parameters.size() == jointKeys.size());
+        auto afterJointCfg = baseCfg;
+        overlay.ApplyToSwerveConfig(afterJointCfg, hashes, true);
+
+        printRunDetails("SteerStep AFTER FitSwerveJoint (sidecar X44/X60)", afterJointCfg, stepRuns, stepNames);
+        printRunDetails("SwerveCal UNSEEN AFTER FitSwerveJoint (sidecar X44/X60)", afterJointCfg, calRuns, calNames);
+
+        // Also benchmark FOC motor presets (KrakenX44FOC / KrakenX60FOC) for comparison
+        auto focBaseCfg = baseCfg;
+        focBaseCfg.steer.motor = Actuation::DCMotorModel::KrakenX44FOC(sidecar.swerve.steerGearRatio, sidecar.swerve.steerEfficiency);
+        focBaseCfg.drive.motor = Actuation::DCMotorModel::KrakenX60FOC(sidecar.swerve.driveGearRatio, sidecar.swerve.driveEfficiency);
+        const auto focRep = Calibration::StagedCalibrator::FitSwerveJoint(
+            focBaseCfg, battery, stepRuns, jointKeys, hashes);
+        std::cout << "\n=== FitSwerveJoint (all 5 swerve_steer_step runs, KrakenX44FOC/KrakenX60FOC) ===\n";
+        std::cout << "  AFTER  train: steerPos=" << focRep.afterTrainRms.steerPosRmsDeg
+                  << " deg, driveVel=" << focRep.afterTrainRms.driveVelRmsRadps
+                  << " rad/s | holdout: steerPos=" << focRep.afterHoldoutRms.steerPosRmsDeg
+                  << " deg, driveVel=" << focRep.afterHoldoutRms.driveVelRmsRadps << " rad/s\n";
+        for (const auto& p : focRep.parameters)
+        {
+            std::cout << "  param " << p.key << " = " << p.valueSI << " " << p.unit << "\n";
+        }
+        Calibration::CalibrationOverlay focOverlay;
+        focOverlay.MergeSubsystemCalibration("swerve", focRep.toSubsystemCalibration, hashes);
+        auto afterFocCfg = focBaseCfg;
+        focOverlay.ApplyToSwerveConfig(afterFocCfg, hashes, true);
+        printRunDetails("SteerStep AFTER FitSwerveJoint (KrakenX44FOC/X60FOC)", afterFocCfg, stepRuns, stepNames);
+        printRunDetails("SwerveCal UNSEEN AFTER FitSwerveJoint (KrakenX44FOC/X60FOC)", afterFocCfg, calRuns, calNames);
+
         std::cout << "[DONE] RealSwerveBench (overlay merged keys=" << overlay.subsystems["swerve"].parameters.size() << ")\n";
     }
 }

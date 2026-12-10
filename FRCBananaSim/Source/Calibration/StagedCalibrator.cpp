@@ -6,9 +6,11 @@
 #include "Calibration/StagedCalibrator.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <thread>
 
 namespace FRCBananaSim::Calibration
 {
@@ -185,8 +187,10 @@ namespace FRCBananaSim::Calibration
             else if (key == "swerve.steer.scrubEffectiveRadiusM") cfg.steer.scrubEffectiveRadius = valSI;
             else if (key == "swerve.steer.scrubStaticToKineticRatio") cfg.steer.scrubStaticToKineticRatio = valSI;
             else if (key == "swerve.steer.coupleRatio") cfg.steer.coupleRatio = valSI;
+            else if (key == "swerve.steer.voltageDeadbandV") cfg.steer.voltageDeadbandV = valSI;
             else if (key == "swerve.drive.coulombFrictionTorqueNm") cfg.drive.coulombFrictionTorque = valSI;
             else if (key == "swerve.drive.viscousDampingNmsPerRad") cfg.drive.viscousDamping = valSI;
+            else if (key == "swerve.drive.voltageDeadbandV") cfg.drive.voltageDeadbandV = valSI;
             else if (key == "swerve.tire.rollingResistanceCoeff") cfg.tire.rollingResistance = valSI;
             else if (key == "swerve.tire.muStatic") cfg.tire.muStatic = valSI;
             else if (key == "swerve.tire.muKinetic") cfg.tire.muKinetic = valSI;
@@ -203,8 +207,10 @@ namespace FRCBananaSim::Calibration
             if (key == "swerve.steer.scrubEffectiveRadiusM") return cfg.steer.scrubEffectiveRadius;
             if (key == "swerve.steer.scrubStaticToKineticRatio") return cfg.steer.scrubStaticToKineticRatio;
             if (key == "swerve.steer.coupleRatio") return cfg.steer.coupleRatio;
+            if (key == "swerve.steer.voltageDeadbandV") return cfg.steer.voltageDeadbandV;
             if (key == "swerve.drive.coulombFrictionTorqueNm") return cfg.drive.coulombFrictionTorque;
             if (key == "swerve.drive.viscousDampingNmsPerRad") return cfg.drive.viscousDamping;
+            if (key == "swerve.drive.voltageDeadbandV") return cfg.drive.voltageDeadbandV;
             if (key == "swerve.tire.rollingResistanceCoeff") return cfg.tire.rollingResistance;
             if (key == "swerve.tire.muStatic") return cfg.tire.muStatic;
             if (key == "swerve.tire.muKinetic") return cfg.tire.muKinetic;
@@ -287,26 +293,89 @@ namespace FRCBananaSim::Calibration
         {
             report.iterations = iter + 1;
 
-            // Compute M x N central-difference Jacobian in normalized scale coordinates
-            std::vector<std::vector<double>> J(m, std::vector<double>(n, 0.0));
-            for (size_t j = 0; j < n; ++j)
+            // Helper: evaluate all 2*n central-difference perturbations in parallel
+            auto computeJacobian = [&](const std::vector<double>& baseTheta, bool normalizedScale,
+                                       std::vector<std::vector<double>>& outJ)
             {
-                const double hNom = opts.finiteDiffRelEps * scale[j];
-                std::vector<double> tp = theta;
-                std::vector<double> tm = theta;
-                tp[j] = std::min(activeSpecs[j].maxBound, theta[j] + hNom);
-                tm[j] = std::max(activeSpecs[j].minBound, theta[j] - hNom);
-                const double actualSpan = tp[j] - tm[j];
-                if (actualSpan <= 1e-15) continue;
-
-                const std::vector<double> rp = residualFn(tp);
-                const std::vector<double> rm = residualFn(tm);
-                const double invSpanScaled = scale[j] / actualSpan;
-                for (size_t i = 0; i < m; ++i)
+                outJ.assign(m, std::vector<double>(n, 0.0));
+                struct PerturbJob
                 {
-                    J[i][j] = (rp[i] - rm[i]) * invSpanScaled;
+                    size_t col = 0;
+                    bool isPlus = true;
+                    std::vector<double> params;
+                };
+                std::vector<PerturbJob> jobs;
+                jobs.reserve(2 * n);
+                std::vector<double> spans(n, 0.0);
+                for (size_t j = 0; j < n; ++j)
+                {
+                    const double hNom = opts.finiteDiffRelEps * scale[j];
+                    std::vector<double> tp = baseTheta;
+                    std::vector<double> tm = baseTheta;
+                    tp[j] = std::min(activeSpecs[j].maxBound, baseTheta[j] + hNom);
+                    tm[j] = std::max(activeSpecs[j].minBound, baseTheta[j] - hNom);
+                    spans[j] = tp[j] - tm[j];
+                    if (spans[j] <= 1e-15) continue;
+                    jobs.push_back({ j, true, std::move(tp) });
+                    jobs.push_back({ j, false, std::move(tm) });
                 }
-            }
+
+                std::vector<std::vector<double>> plusRes(n);
+                std::vector<std::vector<double>> minusRes(n);
+                const unsigned int hw = std::thread::hardware_concurrency();
+                const size_t numWorkers = (jobs.size() > 1 && hw > 1)
+                    ? std::min<size_t>(jobs.size(), static_cast<size_t>(hw))
+                    : 1;
+
+                if (numWorkers <= 1)
+                {
+                    for (const auto& job : jobs)
+                    {
+                        auto res = residualFn(job.params);
+                        if (job.isPlus) plusRes[job.col] = std::move(res);
+                        else minusRes[job.col] = std::move(res);
+                    }
+                }
+                else
+                {
+                    std::atomic<size_t> nextJob{ 0 };
+                    std::vector<std::thread> workers;
+                    workers.reserve(numWorkers);
+                    for (size_t w = 0; w < numWorkers; ++w)
+                    {
+                        workers.emplace_back([&]()
+                        {
+                            while (true)
+                            {
+                                const size_t idx = nextJob.fetch_add(1, std::memory_order_relaxed);
+                                if (idx >= jobs.size()) break;
+                                const auto& job = jobs[idx];
+                                auto res = residualFn(job.params);
+                                if (job.isPlus) plusRes[job.col] = std::move(res);
+                                else minusRes[job.col] = std::move(res);
+                            }
+                        });
+                    }
+                    for (auto& t : workers) t.join();
+                }
+
+                for (size_t j = 0; j < n; ++j)
+                {
+                    if (spans[j] <= 1e-15) continue;
+                    const auto& rp = plusRes[j];
+                    const auto& rm = minusRes[j];
+                    const size_t lim = std::min(m, std::min(rp.size(), rm.size()));
+                    const double invSpan = normalizedScale ? (scale[j] / spans[j]) : (1.0 / spans[j]);
+                    for (size_t i = 0; i < lim; ++i)
+                    {
+                        outJ[i][j] = (rp[i] - rm[i]) * invSpan;
+                    }
+                }
+            };
+
+            // Compute M x N central-difference Jacobian in normalized scale coordinates
+            std::vector<std::vector<double>> J;
+            computeJacobian(theta, true, J);
 
             // Build Normal Equations H = J^T * W * J + P_prior and g = J^T * W * r + g_prior
             std::vector<std::vector<double>> H(n, std::vector<double>(n, 0.0));
@@ -337,7 +406,7 @@ namespace FRCBananaSim::Calibration
 
             // Try trust-region steps
             bool accepted = false;
-            for (int trial = 0; trial < 8; ++trial)
+            for (int trial = 0; trial < 12; ++trial)
             {
                 std::vector<std::vector<double>> dampedH = H;
                 std::vector<double> negG(n);
@@ -390,7 +459,7 @@ namespace FRCBananaSim::Calibration
                 }
                 else
                 {
-                    lambda = std::min(1e8, lambda * 5.0);
+                    lambda = std::min(1e9, lambda * 4.0);
                 }
             }
 
@@ -406,20 +475,69 @@ namespace FRCBananaSim::Calibration
 
         // Posterior covariance & Jacobi identifiability analysis in physical SI coordinates
         std::vector<std::vector<double>> Jsi(m, std::vector<double>(n, 0.0));
-        for (size_t j = 0; j < n; ++j)
         {
-            const double hNom = opts.finiteDiffRelEps * scale[j];
-            std::vector<double> tp = theta;
-            std::vector<double> tm = theta;
-            tp[j] = std::min(activeSpecs[j].maxBound, theta[j] + hNom);
-            tm[j] = std::max(activeSpecs[j].minBound, theta[j] - hNom);
-            const double span = tp[j] - tm[j];
-            if (span <= 1e-15) continue;
-            const auto rp = residualFn(tp);
-            const auto rm = residualFn(tm);
-            for (size_t i = 0; i < m; ++i)
+            struct CovJob { size_t col; bool isPlus; std::vector<double> params; };
+            std::vector<CovJob> jobs;
+            jobs.reserve(2 * n);
+            std::vector<double> spans(n, 0.0);
+            for (size_t j = 0; j < n; ++j)
             {
-                Jsi[i][j] = (rp[i] - rm[i]) / span;
+                const double hNom = opts.finiteDiffRelEps * scale[j];
+                std::vector<double> tp = theta;
+                std::vector<double> tm = theta;
+                tp[j] = std::min(activeSpecs[j].maxBound, theta[j] + hNom);
+                tm[j] = std::max(activeSpecs[j].minBound, theta[j] - hNom);
+                spans[j] = tp[j] - tm[j];
+                if (spans[j] <= 1e-15) continue;
+                jobs.push_back({ j, true, std::move(tp) });
+                jobs.push_back({ j, false, std::move(tm) });
+            }
+            std::vector<std::vector<double>> plusRes(n), minusRes(n);
+            const unsigned int hw = std::thread::hardware_concurrency();
+            const size_t numWorkers = (jobs.size() > 1 && hw > 1)
+                ? std::min<size_t>(jobs.size(), static_cast<size_t>(hw))
+                : 1;
+            if (numWorkers <= 1)
+            {
+                for (const auto& job : jobs)
+                {
+                    auto res = residualFn(job.params);
+                    if (job.isPlus) plusRes[job.col] = std::move(res);
+                    else minusRes[job.col] = std::move(res);
+                }
+            }
+            else
+            {
+                std::atomic<size_t> nextJob{ 0 };
+                std::vector<std::thread> workers;
+                workers.reserve(numWorkers);
+                for (size_t w = 0; w < numWorkers; ++w)
+                {
+                    workers.emplace_back([&]()
+                    {
+                        while (true)
+                        {
+                            const size_t idx = nextJob.fetch_add(1, std::memory_order_relaxed);
+                            if (idx >= jobs.size()) break;
+                            const auto& job = jobs[idx];
+                            auto res = residualFn(job.params);
+                            if (job.isPlus) plusRes[job.col] = std::move(res);
+                            else minusRes[job.col] = std::move(res);
+                        }
+                    });
+                }
+                for (auto& t : workers) t.join();
+            }
+            for (size_t j = 0; j < n; ++j)
+            {
+                if (spans[j] <= 1e-15) continue;
+                const auto& rp = plusRes[j];
+                const auto& rm = minusRes[j];
+                const size_t lim = std::min(m, std::min(rp.size(), rm.size()));
+                for (size_t i = 0; i < lim; ++i)
+                {
+                    Jsi[i][j] = (rp[i] - rm[i]) / spans[j];
+                }
             }
         }
 
@@ -797,6 +915,7 @@ namespace FRCBananaSim::Calibration
                                 res.push_back((pred.chassisVxMps - ref.chassisVxMps) / 0.04);
                                 res.push_back((pred.chassisVyMps - ref.chassisVyMps) / 0.04);
                                 res.push_back(((pred.chassisOmegaRadps - ref.chassisOmegaRadps) * kRadToDeg) / 5.0);
+                                res.push_back((WrapAngleDiffRad(pred.chassisYawRad, ref.chassisYawRad) * kRadToDeg) / 3.0);
                             }
                         }
                     }
@@ -845,24 +964,61 @@ namespace FRCBananaSim::Calibration
             evaluateDatasets(baseCfg, true, beforeTrain);
             evaluateDatasets(baseCfg, false, beforeHold);
 
+            // If both muStatic and muKinetic are fitted, reparameterize muStatic as
+            // deltaMu = muStatic - muKinetic >= 0 so muStatic >= muKinetic holds smoothly
+            // by box constraint without creating a penalty wall along muStatic == muKinetic.
+            int idxMuStatic = -1;
+            int idxMuKinetic = -1;
+            for (size_t j = 0; j < paramKeysToFit.size(); ++j)
+            {
+                if (paramKeysToFit[j] == "swerve.tire.muStatic") idxMuStatic = static_cast<int>(j);
+                else if (paramKeysToFit[j] == "swerve.tire.muKinetic") idxMuKinetic = static_cast<int>(j);
+            }
+            const bool reparamStribeck = (idxMuStatic >= 0 && idxMuKinetic >= 0);
+            std::vector<CalibratedParamSpec> solveSpecs = specs;
+            std::vector<double> solveInit = initParams;
+            double muStaticMaxBound = 2.0;
+            if (reparamStribeck)
+            {
+                muStaticMaxBound = specs[idxMuStatic].maxBound;
+                const double initDelta = std::max(0.0, initParams[idxMuStatic] - initParams[idxMuKinetic]);
+                solveSpecs[idxMuStatic].priorMean = initDelta;
+                solveSpecs[idxMuStatic].priorStd = 0.20;
+                solveSpecs[idxMuStatic].minBound = 0.0;
+                solveSpecs[idxMuStatic].maxBound = 0.80;
+                solveInit[idxMuStatic] = std::clamp(initDelta, 0.0, 0.80);
+            }
+
             auto residualFn = [&](const std::vector<double>& p) -> std::vector<double>
             {
                 Robot::Drivetrain::Model::SwerveDrivetrainConfig cfg = baseCfg;
                 for (size_t j = 0; j < paramKeysToFit.size(); ++j)
                 {
+                    if (reparamStribeck && static_cast<int>(j) == idxMuStatic) continue;
                     SetSwerveParamByKey(cfg, paramKeysToFit[j], p[j]);
                 }
-                ReplayRmsMetrics dummy;
-                std::vector<double> r = evaluateDatasets(cfg, true, dummy);
-                if (cfg.tire.muStatic < cfg.tire.muKinetic)
+                if (reparamStribeck)
                 {
-                    // Physical Stribeck constraint: static friction must be >= kinetic sliding friction.
-                    r.push_back((cfg.tire.muKinetic - cfg.tire.muStatic) / 0.005);
+                    cfg.tire.muStatic = std::min(muStaticMaxBound, cfg.tire.muKinetic + std::max(0.0, p[idxMuStatic]));
                 }
-                return r;
+                ReplayRmsMetrics dummy;
+                return evaluateDatasets(cfg, true, dummy);
             };
 
-            FitReport report = BoundedLMOptimizer::Solve(specs, initParams, residualFn, opts);
+            FitReport report = BoundedLMOptimizer::Solve(solveSpecs, solveInit, residualFn, opts);
+            if (reparamStribeck && static_cast<size_t>(idxMuStatic) < report.parameters.size() &&
+                static_cast<size_t>(idxMuKinetic) < report.parameters.size())
+            {
+                const double deltaMu = std::max(0.0, report.parameters[idxMuStatic].valueSI);
+                const double muK = report.parameters[idxMuKinetic].valueSI;
+                report.parameters[idxMuStatic].valueSI = std::min(muStaticMaxBound, muK + deltaMu);
+                report.parameters[idxMuStatic].priorStdSI = specs[idxMuStatic].priorStd;
+                report.parameters[idxMuStatic].posteriorSigmaSI = std::hypot(
+                    report.parameters[idxMuKinetic].posteriorSigmaSI,
+                    report.parameters[idxMuStatic].posteriorSigmaSI);
+                report.parameters[idxMuStatic].identifiable =
+                    (report.parameters[idxMuStatic].posteriorSigmaSI < 0.85 * specs[idxMuStatic].priorStd);
+            }
             report.warnings.insert(report.warnings.begin(), diagnosticWarnings.begin(), diagnosticWarnings.end());
             report.beforeTrainRms = beforeTrain;
             report.beforeHoldoutRms = beforeHold;
@@ -902,7 +1058,39 @@ namespace FRCBananaSim::Calibration
         const CalibrationSourceHashes& currentHashes,
         const SolverOptions& opts)
     {
-        return FitSwerveSubset(baseCfg, battery, datasets, paramKeysToFit, currentHashes, true, false, opts);
+        // Warm-start core steer dynamics (Coulomb, viscous, bevel coupling) before releasing
+        // contact-patch scrub parameters so LM does not dump bearing friction into an unphysical
+        // scrub radius when starting far from the true friction/coupling operating point.
+        std::vector<std::string> coreKeys;
+        bool hasScrubKeys = false;
+        for (const auto& k : paramKeysToFit)
+        {
+            if (k == "swerve.steer.coulombFrictionTorqueNm" ||
+                k == "swerve.steer.viscousDampingNmsPerRad" ||
+                k == "swerve.steer.coupleRatio" ||
+                k == "swerve.steer.voltageDeadbandV")
+            {
+                coreKeys.push_back(k);
+            }
+            else if (k == "swerve.steer.scrubEffectiveRadiusM" ||
+                     k == "swerve.steer.scrubStaticToKineticRatio")
+            {
+                hasScrubKeys = true;
+            }
+        }
+
+        Robot::Drivetrain::Model::SwerveDrivetrainConfig warmCfg = baseCfg;
+        if (hasScrubKeys && !coreKeys.empty())
+        {
+            SolverOptions warmOpts = opts;
+            warmOpts.maxIterations = std::min(opts.maxIterations, 20);
+            const auto stageCore = FitSwerveSubset(baseCfg, battery, datasets, coreKeys, currentHashes, true, false, warmOpts);
+            for (const auto& p : stageCore.parameters)
+            {
+                SetSwerveParamByKey(warmCfg, p.key, p.valueSI);
+            }
+        }
+        return FitSwerveSubset(warmCfg, battery, datasets, paramKeysToFit, currentHashes, true, false, opts);
     }
 
     FitReport StagedCalibrator::FitSwerveDriveAndTire(
@@ -938,6 +1126,58 @@ namespace FRCBananaSim::Calibration
             }
         }
         return FitSwerveSubset(warmCfg, battery, datasets, paramKeysToFit, currentHashes, false, true, opts);
+    }
+
+    FitReport StagedCalibrator::FitSwerveJoint(
+        const Robot::Drivetrain::Model::SwerveDrivetrainConfig& baseCfg,
+        const Actuation::BatteryModel& battery,
+        const std::vector<SwerveDatasetEntry>& datasets,
+        const std::vector<std::string>& paramKeysToFit,
+        const CalibrationSourceHashes& currentHashes,
+        const SolverOptions& opts)
+    {
+        // Phase 1: Warm-start core steer dynamics (coulomb, viscous, coupleRatio, voltageDeadband)
+        // on steer residuals so wheels point closely along the real trajectory before fitting drive/tire.
+        std::vector<std::string> coreSteerKeys;
+        std::vector<std::string> driveTireKeys;
+        for (const auto& k : paramKeysToFit)
+        {
+            if (k == "swerve.steer.coulombFrictionTorqueNm" ||
+                k == "swerve.steer.viscousDampingNmsPerRad" ||
+                k == "swerve.steer.coupleRatio" ||
+                k == "swerve.steer.voltageDeadbandV")
+            {
+                coreSteerKeys.push_back(k);
+            }
+            else if (k.rfind("swerve.drive.", 0) == 0 || k.rfind("swerve.tire.", 0) == 0)
+            {
+                driveTireKeys.push_back(k);
+            }
+        }
+
+        Robot::Drivetrain::Model::SwerveDrivetrainConfig warmCfg = baseCfg;
+        SolverOptions warmOpts = opts;
+        warmOpts.maxIterations = std::min(opts.maxIterations, 18);
+
+        if (!coreSteerKeys.empty())
+        {
+            const auto s1 = FitSwerveSubset(warmCfg, battery, datasets, coreSteerKeys, currentHashes, true, false, warmOpts);
+            for (const auto& p : s1.parameters) SetSwerveParamByKey(warmCfg, p.key, p.valueSI);
+        }
+
+        // Phase 2: Warm-start drive & tire traction with aligned steer angles so drive velocities
+        // and bevel-coupling reaction torque match reality before the joint polish.
+        if (!driveTireKeys.empty())
+        {
+            const auto s2 = FitSwerveSubset(warmCfg, battery, datasets, driveTireKeys, currentHashes, false, true, warmOpts);
+            for (const auto& p : s2.parameters) SetSwerveParamByKey(warmCfg, p.key, p.valueSI);
+        }
+
+        // Phase 3: Joint optimization over all requested steer + drive + tire parameters against
+        // all steer, drive, chassis velocity, and chassis yaw residuals simultaneously.
+        SolverOptions jointOpts = opts;
+        jointOpts.maxIterations = std::min(opts.maxIterations, 45);
+        return FitSwerveSubset(warmCfg, battery, datasets, paramKeysToFit, currentHashes, true, true, jointOpts);
     }
 
     namespace

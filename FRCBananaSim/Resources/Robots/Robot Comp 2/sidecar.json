@@ -1111,7 +1111,7 @@
     "chassisLink": "base_link",
     "driveEfficiency": 0.96,
     "driveGearRatio": 5.27,
-    "driveMotorPreset": "KrakenX60",
+    "driveMotorPreset": "KrakenX60FOC",
     "driveStatorLimit_A": 60.0,
     "driveSupplyLimit_A": 40.0,
     "modules": [
@@ -1182,7 +1182,7 @@
     ],
     "steerEfficiency": 0.92,
     "steerGearRatio": 26.091,
-    "steerMotorPreset": "KrakenX44",
+    "steerMotorPreset": "KrakenX44FOC",
     "steerStatorLimit_A": 40.0,
     "steerSupplyLimit_A": 30.0,
     "wheelRadius_m": 0.0508

@@ -80,9 +80,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         result.stiffnessX = kEff * ((wheelAxleInertia / deltaTime) + driveElectricalDamping) / lambda;
         result.interceptForce.x = (kEff * r * a) - (kBristle * bristleDeflection.x);
 
-        // Lateral (Y): Ky = kEff * lateralFrictionRatio
-        result.stiffnessY = kEff * params.lateralFrictionRatio;
-        result.interceptForce.y = -kBristle * bristleDeflection.y;
+        // Lateral (Y): match UpdateFrictionAndState's kBristleY = lateralFrictionRatio * kBristle
+        // and cBristleY = sqrt(lateralFrictionRatio) * cBristle.
+        const double latRatio = std::max(1e-3, params.lateralFrictionRatio);
+        const double kBristleY = kBristle * latRatio;
+        const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
+        result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
+        result.interceptForce.y = -kBristleY * bristleDeflection.y;
 
         return result;
     }
@@ -108,8 +112,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         result.stiffnessX = kEff;
         result.interceptForce.x = -kBristle * bristleDeflection.x;
 
-        result.stiffnessY = kEff * params.lateralFrictionRatio;
-        result.interceptForce.y = -kBristle * bristleDeflection.y;
+        const double latRatio = std::max(1e-3, params.lateralFrictionRatio);
+        const double kBristleY = kBristle * latRatio;
+        const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
+        result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
+        result.interceptForce.y = -kBristleY * bristleDeflection.y;
 
         return result;
     }
