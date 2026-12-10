@@ -1807,9 +1807,28 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             {
                 m_replayDirty = true;
             }
-            if (ImGui::Button("Run Joint Multi-Run Auto-Fit", ImVec2(-1.0f, 32.0f)))
+            if (m_fitRunning.load())
             {
-                RunAutoFitNow();
+                const double elapsed = std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - m_fitStart).count();
+                char label[64];
+                std::snprintf(label, sizeof(label), "Auto-fitting... %.0f s", elapsed);
+                // Indeterminate bar: LM iteration count is not known up front.
+                ImGui::ProgressBar(static_cast<float>(std::fmod(elapsed * 0.25, 1.0)),
+                                   ImVec2(-1.0f, 32.0f), label);
+            }
+            else if (ImGui::Button("Run Joint Multi-Run Auto-Fit", ImVec2(-1.0f, 32.0f)))
+            {
+                m_fitDone.store(false);
+                m_fitRunning.store(true);
+                m_fitStart = std::chrono::steady_clock::now();
+                m_statusBanner = "Auto-fit running...";
+                if (m_fitThread.joinable()) m_fitThread.join();
+                m_fitThread = std::thread([this]() {
+                    RunAutoFitNow();
+                    m_fitDone.store(true);
+                    m_fitRunning.store(false);
+                });
             }
             if (ImGui::Button("Export Real vs Sim CSV", ImVec2(-1.0f, 32.0f)))
             {
@@ -2303,6 +2322,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     void CalibrationConfiguratorApp::RenderUI()
     {
+        if (m_fitDone.load() && m_fitThread.joinable())
+        {
+            m_fitThread.join();
+            m_fitDone.store(false);
+        }
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos);
         ImGui::SetNextWindowSize(vp->WorkSize);

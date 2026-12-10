@@ -23,7 +23,9 @@
 #include "DualViewport3D.h"
 #include "SimulatedRobotSession.h"
 
+#include <atomic>
 #include <chrono>
+#include <thread>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -173,7 +175,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         bool m_replayOnGround = true;
         bool m_replayDirty = false;
 
-        // Auto-Fit Report
+        // Auto-Fit Report (fit runs on a worker thread so UI stays live)
+        std::thread m_fitThread;
+        std::atomic<bool> m_fitRunning{false};
+        std::atomic<bool> m_fitDone{false};
+        std::chrono::steady_clock::time_point m_fitStart{};
         bool m_hasFitReport = false;
         Calibration::FitReport m_fitReport{};
         Calibration::FitReport m_baselineReport{};
