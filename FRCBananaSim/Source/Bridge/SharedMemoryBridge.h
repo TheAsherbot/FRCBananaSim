@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <chrono>
 namespace FRCBananaSim::Bridge {
 class SimDeviceDispatcher;
 // Shared-memory transport endpoint. While the extension client is
@@ -35,6 +36,14 @@ public:
     bool Autonomous() const { return (dsFlags_ & Shared::kDsAutonomous) != 0; }
     bool TestMode() const { return (dsFlags_ & Shared::kDsTest) != 0; }
     bool DriverStationAttached() const { return (dsFlags_ & Shared::kDsAttached) != 0; }
+    double MatchTime() const { return matchTime_; }
+    bool MatchTimeValid() const { return (dsFlags_ & Shared::kDsMatchTimeValid) != 0; }
+    Control::AllianceStation GetAllianceStation() const { return allianceStation_; }
+    bool FmsAttached() const { return (dsFlags_ & Shared::kDsFmsAttached) != 0; }
+    Control::MatchType GetMatchType() const { return matchType_; }
+    const std::string& GameSpecificMessage() const { return gameSpecificMessage_; }
+    bool IsClientLockstepEnabled() const;
+    bool StepLockstepSync(uint64_t stepDurationNs, std::chrono::milliseconds timeout);
     // Extension-side loss accounting from the shared state.
     uint64_t ClientDroppedCommands() const;
     uint64_t ClientAmbiguousDevices() const;
@@ -47,6 +56,10 @@ private:
     bool creator_ = false;
     uint64_t seenCommandSequence_ = 0;
     uint32_t dsFlags_ = 0;
+    double matchTime_ = -1.0;
+    Control::AllianceStation allianceStation_ = Control::AllianceStation::Unknown;
+    Control::MatchType matchType_ = Control::MatchType::None;
+    std::string gameSpecificMessage_;
     // Mutable: heartbeat transitions are detected in the const
     // IsClientConnected() so PollTransports sees the new epoch
     // before polling fresh commands into cleared inputs.

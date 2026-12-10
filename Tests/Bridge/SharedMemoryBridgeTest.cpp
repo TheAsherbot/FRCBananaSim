@@ -5,9 +5,11 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <cstring>
+#include <thread>
 namespace FRCBananaSim::Tests {
 void RunSharedMemoryBridgeTest(TestContext& ctx) {
-    std::cout << "[TEST] SharedMemoryBridgeTest: protocol v3 round trip\n";
+    std::cout << "[TEST] SharedMemoryBridgeTest: protocol v4 round trip\n";
     auto dispatcher = std::make_shared<Bridge::SimDeviceDispatcher>();
     TEST_EXPECT_TRUE(ctx, dispatcher->RegisterMotor(0, 0, "talonfx", "canivore", false));
     TEST_EXPECT_TRUE(ctx, dispatcher->RegisterMotor(1, 4, "talonfx", "canivore", true));
@@ -31,13 +33,16 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
     TEST_EXPECT_TRUE(ctx, state != nullptr);
     if (!state) return;
     TEST_EXPECT_EQ(ctx, static_cast<int>(state->magic), static_cast<int>(Bridge::Shared::kMagic));
-    TEST_EXPECT_EQ(ctx, static_cast<int>(state->version), 3);
+    TEST_EXPECT_EQ(ctx, static_cast<int>(state->version), 4);
 
     // Simulate extension publishing commands: Talon voltage, inverted
     // drive, SparkFlex duty + brake, and a PWM channel.
     Bridge::Shared::CommandFrame commands{};
     commands.dsFlags = Bridge::Shared::kDsEnabled | Bridge::Shared::kDsTest |
-        Bridge::Shared::kDsAttached;
+        Bridge::Shared::kDsAttached | Bridge::Shared::kDsMatchTimeValid |
+        Bridge::Shared::kDsFmsAttached | Bridge::Shared::kDsGameDataValid;
+    commands.matchTime = 42.5; commands.allianceStation = 3; commands.matchType = 2;
+    std::strncpy(commands.gameSpecificMessage, "R", 15);
     commands.count = 4;
     commands.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
     commands.entries[0].id = 0;
@@ -85,6 +90,20 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
     TEST_EXPECT_TRUE(ctx, bridge.DriverStationEnabled());
     TEST_EXPECT_TRUE(ctx, bridge.TestMode());
     TEST_EXPECT_TRUE(ctx, bridge.DriverStationAttached());
+    TEST_EXPECT_TRUE(ctx, bridge.MatchTimeValid());
+    TEST_EXPECT_NEAR(ctx, bridge.MatchTime(), 42.5, 1e-9);
+    TEST_EXPECT_TRUE(ctx, bridge.FmsAttached());
+    TEST_EXPECT_EQ(ctx, static_cast<int>(bridge.GetAllianceStation()), 3);
+    TEST_EXPECT_EQ(ctx, static_cast<int>(bridge.GetMatchType()), 2);
+    TEST_EXPECT_TRUE(ctx, bridge.GameSpecificMessage() == "R");
+    TEST_EXPECT_NEAR(ctx, inputs.matchTime, 42.5, 1e-9);
+    TEST_EXPECT_TRUE(ctx, inputs.matchTimeValid && inputs.fmsAttached && inputs.testMode);
+    // Lockstep handshake: fake client acks the request sequence.
+    state->lockstepEnabled.store(1);
+    std::thread acker([state]{ while(state->simStepRequestSeq.load()==0) std::this_thread::yield();
+        state->clientStepAckSeq.store(state->simStepRequestSeq.load()); });
+    TEST_EXPECT_TRUE(ctx, bridge.StepLockstepSync(5000000, std::chrono::milliseconds(2000)));
+    acker.join();
     TEST_EXPECT_EQ(ctx, static_cast<int>(dispatcher->ActiveTransport()),
         static_cast<int>(Bridge::Transport::SharedMemory));
 

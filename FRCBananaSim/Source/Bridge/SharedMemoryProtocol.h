@@ -1,5 +1,8 @@
 #pragma once
-// BananaSim shared-memory protocol, version 3.
+// BananaSim shared-memory protocol, version 4. V4 adds full DS state
+// (match time, alliance station, FMS, match type, game data) and
+// lockstep coordination fields. Stale V3 DLLs fail by heartbeat/
+// version mismatch; rebuild/recopy via build_dll.bat.
 //
 // V2 changes from V1 (no V1 compatibility path; the extension DLL and
 // BananaSim are rebuilt and recopied together, and a stale V1 DLL now
@@ -28,10 +31,10 @@
 #include <string_view>
 namespace FRCBananaSim::Bridge::Shared {
 inline constexpr uint32_t kMagic = 0x42414e41; // BANA
-inline constexpr uint32_t kVersion = 3;
+inline constexpr uint32_t kVersion = 4;
 inline constexpr uint32_t kMaxDevices = 128;
 inline constexpr size_t kBusNameBytes = 16; // including NUL; longer names truncate
-inline constexpr const char* kMappingName = "Local\\BananaSimSharedStateV3";
+inline constexpr const char* kMappingName = "Local\\BananaSimSharedStateV4";
 enum class DeviceKind : uint32_t {
     Unknown = 0, TalonFX = 1, CANcoder = 2, Pigeon2 = 3, SparkMax = 4,
     NavX = 5, DutyCycleEncoder = 6, SparkFlex = 7, Pwm = 8
@@ -58,6 +61,9 @@ inline constexpr uint32_t kDsAutonomous = 1U << 1;
 inline constexpr uint32_t kDsTest = 1U << 2;
 inline constexpr uint32_t kDsEStop = 1U << 3;
 inline constexpr uint32_t kDsAttached = 1U << 4;
+inline constexpr uint32_t kDsMatchTimeValid = 1U << 5;
+inline constexpr uint32_t kDsFmsAttached = 1U << 6;
+inline constexpr uint32_t kDsGameDataValid = 1U << 7;
 
 inline void WriteBus(char (&dst)[kBusNameBytes], std::string_view bus) {
     std::memset(dst, 0, kBusNameBytes);
@@ -102,6 +108,10 @@ struct CommandFrame {
     uint32_t count = 0; // entries in use; > kMaxDevices is malformed, rejected whole
     uint32_t dsFlags = 0;
     uint32_t droppedCount = 0; // producer-side entries dropped for overflow/ambiguity
+    double matchTime = -1.0;
+    uint8_t allianceStation = 255; // 0..5 Red1..Blue3, 255 unknown
+    uint8_t matchType = 0;
+    char gameSpecificMessage[16]{};
     CommandEntry entries[kMaxDevices]{};
 };
 struct FeedbackFrame {
@@ -121,6 +131,10 @@ struct State {
     // Extension-side loss accounting, readable by BananaSim diagnostics.
     std::atomic<uint64_t> clientDroppedCommands{0};
     std::atomic<uint64_t> clientAmbiguousDevices{0};
+    std::atomic<uint32_t> lockstepEnabled{0};
+    std::atomic<uint64_t> simStepRequestSeq{0};
+    std::atomic<uint64_t> simStepDurationNs{20000000ULL};
+    std::atomic<uint64_t> clientStepAckSeq{0};
     CommandFrame commands{};
     FeedbackFrame feedback{};
 };

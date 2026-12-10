@@ -173,7 +173,7 @@ int main(int argc, char* argv[])
             runAll = false;
             RunDeviceSlotMapTest(ctx);
         }
-        else if (arg == "--shared-memory")
+        else if (arg == "--shared-memory" || arg == "--shared-memory-v4")
         {
             runAll = false;
             RunSharedMemoryBridgeTest(ctx);

@@ -2,6 +2,7 @@
 #include "Bridge/SimDeviceDispatcher.h"
 #include <chrono>
 #include <cstring>
+#include <thread>
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -114,7 +115,35 @@ bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
     if (!Shared::Read(state_->commandSequence, state_->commands, frame, seenCommandSequence_))
         return true; // connected, no new frame this tick
     dsFlags_ = frame.dsFlags;
+    matchTime_ = frame.matchTime;
+    allianceStation_ = frame.allianceStation <= 5
+        ? static_cast<Control::AllianceStation>(frame.allianceStation)
+        : Control::AllianceStation::Unknown;
+    matchType_ = frame.matchType <= 3 ? static_cast<Control::MatchType>(frame.matchType)
+                                       : Control::MatchType::None;
+    gameSpecificMessage_.assign(frame.gameSpecificMessage,
+        strnlen(frame.gameSpecificMessage, sizeof(frame.gameSpecificMessage)));
+    inputs.testMode = TestMode(); inputs.eStopped = EStopped();
+    inputs.dsAttached = DriverStationAttached(); inputs.fmsAttached = FmsAttached();
+    inputs.matchTimeValid = MatchTimeValid();
+    if (inputs.matchTimeValid) inputs.matchTime = matchTime_;
+    inputs.allianceStation = allianceStation_; inputs.matchType = matchType_;
+    inputs.gameSpecificMessage = gameSpecificMessage_;
     return dispatcher_->ApplySharedCommands(frame, inputs);
+}
+bool SharedMemoryBridge::IsClientLockstepEnabled() const {
+    return state_ && state_->lockstepEnabled.load(std::memory_order_acquire) != 0;
+}
+bool SharedMemoryBridge::StepLockstepSync(uint64_t stepDurationNs, std::chrono::milliseconds timeout) {
+    if (!IsClientLockstepEnabled()) return false;
+    state_->simStepDurationNs.store(stepDurationNs, std::memory_order_release);
+    uint64_t seq = state_->simStepRequestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (state_->clientStepAckSeq.load(std::memory_order_acquire) < seq) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::yield();
+    }
+    return true;
 }
 void SharedMemoryBridge::SendOutputs(const Control::SimOutputs& outputs) {
     if (!state_ || !dispatcher_) return;

@@ -2,7 +2,7 @@
 //
 // Loaded into the robot-code process by WPILib simulation. It discovers
 // vendor SimDevices, copies motor/PWM/brake commands into BananaSim
-// shared memory (protocol v3), and writes BananaSim feedback back into
+// shared memory (protocol v4), and writes BananaSim feedback back into
 // SimDevice inputs at 1 kHz. It deliberately resolves WPILib HAL
 // symbols at runtime so the DLL has no link-time WPILib dependency and
 // works for Java and C++ robot code.
@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -72,6 +73,14 @@ struct HalApi {
     int32_t (*dsTest)() = nullptr;
     int32_t (*dsEStop)() = nullptr;
     int32_t (*dsAttached)() = nullptr;
+    double (*dsMatchTime)() = nullptr;
+    int32_t (*dsAllianceStation)() = nullptr;
+    int32_t (*dsFmsAttached)() = nullptr;
+    void (*getMatchInfo)(void*) = nullptr;
+    void (*pauseTiming)() = nullptr;
+    void (*resumeTiming)() = nullptr;
+    void (*stepTiming)(uint64_t) = nullptr;
+    int32_t (*isTimingPaused)() = nullptr;
     // Optional PWM polling API (hal/simulation/PWMSim.h). Resolved
     // best-effort: when absent, PWM channels simply never appear in
     // the command frame and CAN devices are unaffected.
@@ -165,6 +174,7 @@ void NoteDroppedLocked() {
     if (g_state)
         g_state->clientDroppedCommands.store(g_droppedCommands, std::memory_order_release);
 }
+struct HalMatchInfo { char eventName[64]; int32_t matchType; int32_t matchNumber; int32_t replayNumber; char gameSpecificMessage[64]; };
 void PublishCommandsLocked() {
     if (!g_state) return;
     g_commands.dsFlags =
@@ -172,7 +182,21 @@ void PublishCommandsLocked() {
         (g_hal.dsAutonomous && g_hal.dsAutonomous() ? kDsAutonomous : 0U) |
         (g_hal.dsTest && g_hal.dsTest() ? kDsTest : 0U) |
         (g_hal.dsEStop && g_hal.dsEStop() ? kDsEStop : 0U) |
-        (g_hal.dsAttached && g_hal.dsAttached() ? kDsAttached : 0U);
+        (g_hal.dsAttached && g_hal.dsAttached() ? kDsAttached : 0U) |
+        (g_hal.dsMatchTime ? kDsMatchTimeValid : 0U) |
+        (g_hal.dsFmsAttached && g_hal.dsFmsAttached() ? kDsFmsAttached : 0U);
+    g_commands.matchTime = g_hal.dsMatchTime ? g_hal.dsMatchTime() : -1.0;
+    if (g_hal.dsAllianceStation) {
+        int32_t id = g_hal.dsAllianceStation();
+        g_commands.allianceStation = (id >= 1 && id <= 6) ? uint8_t(id - 1) : 255;
+    } else g_commands.allianceStation = 255;
+    g_commands.matchType = 0; g_commands.gameSpecificMessage[0] = '\0';
+    if (g_hal.getMatchInfo) {
+        HalMatchInfo info{}; g_hal.getMatchInfo(&info);
+        if (info.matchType >= 0 && info.matchType <= 3) g_commands.matchType = uint8_t(info.matchType);
+        std::strncpy(g_commands.gameSpecificMessage, info.gameSpecificMessage, 15);
+        if (g_commands.gameSpecificMessage[0]) g_commands.dsFlags |= kDsGameDataValid;
+    }
     g_commands.droppedCount = static_cast<uint32_t>(g_droppedCommands);
     Publish(g_state->commandSequence, g_state->commands, g_commands);
     g_state->clientHeartbeatNs.store(NowNs(), std::memory_order_release);
@@ -438,18 +462,47 @@ void FeedbackLoop() {
             next = std::chrono::steady_clock::now();
     }
 }
+std::string ShmName() {
+    const char* env = std::getenv("BANANASIM_SHM_NAME");
+    return (env && *env) ? env : kMappingName;
+}
+bool LockstepRequested() { const char* e = std::getenv("BANANASIM_LOCKSTEP"); return e && std::string(e) == "1"; }
+uint64_t StepDelta(uint64_t durationNs) {
+    const char* unit = std::getenv("BANANASIM_STEP_UNIT");
+    std::string u = unit ? unit : "auto";
+    if (u == "ns") return durationNs;
+    return durationNs / 1000;
+}
+void LockstepLoop() {
+    uint64_t handled = 0;
+    while (g_running.load()) {
+        if (!g_state) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
+        g_state->clientHeartbeatNs.store(NowNs(), std::memory_order_release);
+        uint64_t seq = g_state->simStepRequestSeq.load(std::memory_order_acquire);
+        if (seq <= handled) { std::this_thread::yield(); continue; }
+        FeedbackFrame frame;
+        if (Read(g_state->feedbackSequence, g_state->feedback, frame, g_seenFeedback)) ApplyFeedback(frame);
+        if (g_hal.stepTiming) g_hal.stepTiming(StepDelta(g_state->simStepDurationNs.load()));
+        PwmSample pwm[16]{}; PollPwm(pwm);
+        { std::lock_guard<std::mutex> lock(g_mutex); ApplyPwmSamplesLocked(pwm); PublishCommandsLocked(); }
+        handled = seq;
+        g_state->clientStepAckSeq.store(seq, std::memory_order_release);
+    }
+}
 bool OpenSharedMemory() {
+    std::string shmName = ShmName();
 #if defined(_WIN32)
-    g_mapping = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, kMappingName);
+    g_mapping = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, shmName.c_str());
     if (!g_mapping) {
         g_mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
-            static_cast<DWORD>(sizeof(State)), kMappingName);
+            static_cast<DWORD>(sizeof(State)), shmName.c_str());
     }
     if (!g_mapping) return false;
     g_state = static_cast<State*>(MapViewOfFile(g_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(State)));
     if (!g_state) return false;
 #else
-    std::string name = "/Local_BananaSimSharedStateV3";
+    std::string name = "/" + shmName;
+    for (auto& c : name) if (c == '\\') c = '_';
     g_fd = shm_open(name.c_str(), O_RDWR, 0600);
     bool creator = false;
     if (g_fd < 0) { g_fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600); creator = g_fd >= 0; }
@@ -469,11 +522,17 @@ template <typename T> bool Resolve(T& out, const char* name) {
     if (!hal) hal = GetModuleHandleA("wpiHald.dll");
     if (!hal) hal = LoadLibraryA("wpiHal.dll");
     if (!hal) hal = LoadLibraryA("wpiHald.dll");
+    if (!hal) hal = GetModuleHandleA("hal.dll");
+    if (!hal) hal = GetModuleHandleA("hald.dll");
+    if (!hal) hal = LoadLibraryA("hal.dll");
+    if (!hal) hal = LoadLibraryA("hald.dll");
     if (!hal) return false;
     out = reinterpret_cast<T>(GetProcAddress(hal, name));
 #else
     void* hal = dlopen("libwpiHal.so", RTLD_NOW | RTLD_GLOBAL);
     if (!hal) hal = dlopen("libwpiHald.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!hal) hal = dlopen("libhal.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!hal) hal = dlopen("libhald.so", RTLD_NOW | RTLD_GLOBAL);
     if (!hal) hal = dlopen(nullptr, RTLD_NOW);
     if (!hal) return false;
     out = reinterpret_cast<T>(dlsym(hal, name));
@@ -494,6 +553,14 @@ bool ResolveHal() {
     Resolve(g_hal.dsTest, "HALSIM_GetDriverStationTest");
     Resolve(g_hal.dsEStop, "HALSIM_GetDriverStationEStop");
     Resolve(g_hal.dsAttached, "HALSIM_GetDriverStationDsAttached");
+    Resolve(g_hal.dsMatchTime, "HALSIM_GetDriverStationMatchTime");
+    Resolve(g_hal.dsAllianceStation, "HALSIM_GetDriverStationAllianceStationId");
+    Resolve(g_hal.dsFmsAttached, "HALSIM_GetDriverStationFmsAttached");
+    Resolve(g_hal.getMatchInfo, "HALSIM_GetMatchInfo");
+    Resolve(g_hal.pauseTiming, "HALSIM_PauseTiming");
+    Resolve(g_hal.resumeTiming, "HALSIM_ResumeTiming");
+    Resolve(g_hal.stepTiming, "HALSIM_StepTiming");
+    Resolve(g_hal.isTimingPaused, "HALSIM_IsTimingPaused");
     Resolve(g_hal.pwmInitialized, "HALSIM_GetPwmInitialized");
     Resolve(g_hal.pwmPosition, "HALSIM_GetPwmPosition");
     Resolve(g_hal.pwmSpeed, "HALSIM_GetPwmSpeed");
@@ -513,7 +580,11 @@ int HALSIM_InitExtension(void) {
         g_hal.registerDeviceDestroyed("", nullptr, OnDeviceDestroyed, 0);
     g_hal.enumerateDevices("", nullptr, OnDeviceCreated);
     g_running = true;
-    g_thread = std::thread(FeedbackLoop);
+    if (LockstepRequested() && g_hal.pauseTiming && g_hal.stepTiming) {
+        g_hal.pauseTiming();
+        g_state->lockstepEnabled.store(1, std::memory_order_release);
+        g_thread = std::thread(LockstepLoop);
+    } else g_thread = std::thread(FeedbackLoop);
     g_thread.detach();
     return 0;
 }
