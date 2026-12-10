@@ -550,6 +550,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             cfg.chassis.mass = totalMassKg;
         }
+        cfg.steer.statorCurrentLimitA = m_sidecar.swerve.steerStatorLimitA;
+        cfg.drive.statorCurrentLimitA = m_sidecar.swerve.driveStatorLimitA;
         if (m_sidecar.swerve.wheelRadiusM > 0.01)
         {
             cfg.tire.wheelRadius = m_sidecar.swerve.wheelRadiusM;

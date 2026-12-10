@@ -214,6 +214,14 @@ namespace FRCBananaSim::Calibration
             {
                 inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)] = sk.steerCmds[m];
                 inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)] = sk.driveCmds[m];
+                // Bundle logs agent-default 60/60 A limits; real Phoenix
+                // limits are lower, so cap replay torque at cfg limits.
+                if (cfg.steer.statorCurrentLimitA > 0.0)
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].statorCurrentLimit =
+                        cfg.steer.statorCurrentLimitA;
+                if (cfg.drive.statorCurrentLimitA > 0.0)
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].statorCurrentLimit =
+                        cfg.drive.statorCurrentLimitA;
             }
 
             double remaining = std::max(0.0, bundle.samples[k + 1].timestampS - sk.timestampS);

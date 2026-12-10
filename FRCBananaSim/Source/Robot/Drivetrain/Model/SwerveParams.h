@@ -82,7 +82,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double coulombFrictionTorque = 0.0;                                                ///< Bearing and bevel gear static friction (N*m).
         double viscousDamping = 0.0;                                                      ///< Viscous drag (N*m / (rad/s)).
         double scrubEffectiveRadius = 0.012;                                              ///< Contact patch effective scrub arm radius (m).
-        double scrubStaticToKineticRatio = 1.15;                                          ///< Static-to-kinetic Stribeck multiplier for steer scrub.
+        double scrubStaticToKineticRatio = 1.15;
+        double statorCurrentLimitA = 0.0; ///< Replay torque cap; 0 = logged limit.                                          ///< Static-to-kinetic Stribeck multiplier for steer scrub.
     };
 
     /**
@@ -97,6 +98,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         uint32_t pwmChannel = 0;                                                         ///< Drive PWM channel.
         double coulombFrictionTorque = 0.0;                                              ///< Drive train static Coulomb friction at wheel axle (N*m).
         double viscousDamping = 0.0;                                                     ///< Drive train viscous damping at wheel axle (N*m*s/rad).
+        double statorCurrentLimitA = 0.0; ///< Replay torque cap; 0 = logged limit.
     };
 
     /**
