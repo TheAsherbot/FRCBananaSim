@@ -5,12 +5,12 @@
 [![Graphics](https://img.shields.io/badge/Graphics-OpenGL%203.3%20Core-blue?logo=opengl)](https://www.opengl.org/)
 [![UI](https://img.shields.io/badge/GUI-Dear%20ImGui-7B68EE)](https://github.com/ocornut/imgui)
 [![WPILib](https://img.shields.io/badge/Bridge-Shared--Memory%20HALSim%20Extension-red)](https://github.com/wpilibsuite/allwpilib)
-[![Tests](https://img.shields.io/badge/Tests-23%2F23%20Passing%20(100%25)-success)](Tests/)
+[![Tests](https://img.shields.io/badge/Tests-43%20CTest%20Targets-blue)](Tests/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-brightgreen?logo=windows)](https://github.com/)
 
 A high-fidelity, high-performance 3D robotics simulation platform for **FIRST Robotics Competition (FRC)** robots. Built from scratch in modern C++20 on top of **Jolt Physics**, custom Entity-Component-System (ECS) architecture, and a **shared-memory HALSim extension** for precision robot-code simulation (WPILib HALSim WebSocket remains as a fallback).
 
-Whether you want to test and tune autonomous robot code at blinding speeds (up to 100x+ headless) or interactively debug mechanisms in the 3D simulation test station, FRC Banana Simulator gives you instant, plug-and-play simulation.
+Test and tune autonomous and teleop robot code interactively in the 3D simulation test station, then calibrate the plant against real-robot data with the CalibrationConfigurator.
 
 ---
 
@@ -21,7 +21,9 @@ Whether you want to test and tune autonomous robot code at blinding speeds (up t
 - **🏀 Realistic Game Piece Pipeline**: Compliant Hunt-Crossley contact modeling, aerodynamic drag and Magnus lift, surface traction forces, and optical beam-break sensor detection.
 - **🔌 WPILib Driver Station & HALSim Bridge**: Shared-memory HALSim extension (`halsim_bananasim.dll`, 1 kHz feedback) is the precision path for real robot code; the built-in WebSocket server (`:3300/wpilibws`) is the fallback.
 - **🛠️ Schema v1 CAD Ingestion**: Full pipeline from Autodesk Fusion 360 CAD exports into `manifest.json`, `sidecar.json`, and `materials.json`.
-- **🚀 100% Portable & Self-Contained**: Fallback robot schemas are embedded directly into the binary—download the standalone `.exe` and run immediately anywhere with zero installation!
+- **🎯 Block 7 Calibration**: Robot code registers module-level tests (C++ and Java agents); the CalibrationConfigurator runs them on the real robot, in sim, or against past bundles, replays real vs sim in 3D, auto-fits plant parameters, and exports real-vs-sim CSVs. Calibration writes a separate `calibrated.json` overlay — it never edits your sidecar.
+- **🧰 Sidecar Configurator**: GUI editor for mechanisms, sensors, materials, and wiring with save validation, atomic saves with backups, and unsaved-changes prompts.
+- **📈 Diagnostics**: Opt-in diagnostic recording (Start Recording) with CSV export; frame overlay breaks down Physics / Update / Render / Present / Wait.
 
 ---
 
@@ -57,7 +59,7 @@ fields directly.
 | **`W` / `A` / `S` / `D`** | Camera Fly | Move camera in 3D world space (Free-Fly mode) |
 | **`Scroll Wheel`** | Zoom Camera | Zoom camera in and out |
 | **`Tab`** | Switch Camera Mode | Toggles between **Free-Fly** and **Orbit Robot** camera |
-| **`F3`** | Profiler Window | Toggle Flame Graph Profiler |
+| **`F3`** | Diagnostics | Toggle diagnostics / recording overlay |
 | **`0` .. `9`** | Simulation Speed | Change simulation speed multiplier |
 
 ---
@@ -98,9 +100,11 @@ fallback when the extension is not loaded. The steer loop stays in robot
 code — BananaSim is the plant only.
 
 ### Running with Real Robot Code
-1. Build BananaSim (CMake also builds `halsim_bananasim.dll`) and copy the
-   DLL to a stable path, e.g. `C:\FRC\Libs\halsim_bananasim.dll` — not
+1. Run `build_dll.bat` — it builds `halsim_bananasim.dll` (Release) and
+   copies it to a stable path (`C:\Rototics\FRC\Libs\` by default) — not
    under the robot project's `build/jni`, which Gradle regenerates.
+   Rebuild/recopy after any shared-memory protocol change (currently v3);
+   a stale DLL fails the heartbeat instead of silently misbehaving.
 2. In your robot project's `build.gradle`, set `HALSIM_EXTENSIONS` to all
    three full paths (it replaces the whole list, so listing only the
    BananaSim DLL breaks the Sim GUI and Driver Station). Debug build:
@@ -131,7 +135,11 @@ common failures).
 FRCBananaSim/
 ├── Source/
 │   ├── Actuation/          # Electrical system, battery model, terminal voltage sag
-│   ├── Bridge/             # Shared-memory HALSim extension (precision) + WebSocket fallback (:3300/wpilibws)
+│   ├── Bridge/             # Shared-memory bridge (precision) + WebSocket fallback (:3300/wpilibws)
+│   ├── Calibration/        # Block 7 replay, auto-fit, parameter registry, bundle import
+│   ├── Extension/          # halsim_bananasim HALSim extension DLL (runs in robot process)
+│   ├── Playground/         # Manual-control robot session
+│   ├── Tools/              # CalibrationConfigurator, Sidecar Configurator
 │   ├── Control/            # Motor boundaries, PWM servos, driver station inputs
 │   ├── Core/               # Engine loop, fixed-timestep scheduler, ECS Scene & Systems
 │   ├── Interaction/        # Cargo ball physics, aerodynamics (Magnus lift), compression
@@ -144,7 +152,7 @@ FRCBananaSim/
 │   ├── Config/             # materials.json (friction/restitution)
 │   └── Robots/             # CAD Schema v1 files (manifest.json, sidecar.json)
 ├── FusionAddin/            # Autodesk Fusion 360 automated robot exporter script
-└── Tests/                  # 23 automated unit and endurance regression test suites
+└── Tests/                  # 43 CTest targets: unit, endurance, calibration, configurator
 ```
 
 ---
@@ -161,7 +169,7 @@ FRCBananaSim/
 
 ```powershell
 # 1. Clone repository
-git clone https://github.com/YourUsername/FRCBananaSim.git
+git clone https://github.com/TheAsherbot/FRCBananaSim.git
 cd FRCBananaSim
 
 # 2. Configure with CMake (generates Visual Studio 2022 solution)
@@ -170,7 +178,7 @@ cmake -B build -S .
 # 3. Build Release configuration
 cmake --build build --config Release --target FRCBananaSim
 
-# 4. Run automated test suite (23 tests)
+# 4. Run automated test suite (43 CTest targets)
 ctest --test-dir build -C Release --output-on-failure
 ```
 
