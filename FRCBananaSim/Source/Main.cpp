@@ -1673,8 +1673,12 @@ int main(int argc, char* argv[])
                     static std::unique_ptr<FRCBananaSim::Field::MatchController> matchCtl;
                     static std::string fieldStatus = "no field pack loaded";
                     if (!matchCtl) {
-                        auto pack = FRCBananaSim::Field::DiscoverFieldPack(
-                            "", std::filesystem::path("FRCBananaSim/Resources"));
+                        std::optional<std::filesystem::path> pack;
+                        for (auto root : {"FRCBananaSim/Resources", "Resources",
+                                          "../FRCBananaSim/Resources", "../../FRCBananaSim/Resources"}) {
+                            pack = FRCBananaSim::Field::DiscoverFieldPack("", root);
+                            if (pack) break;
+                        }
                         std::string err;
                         if (pack && FRCBananaSim::Field::LoadFieldManifest(
                                 (pack.value()/"field.json").string(), fieldManifest, err)) {
