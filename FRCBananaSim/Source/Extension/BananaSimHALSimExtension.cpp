@@ -462,14 +462,23 @@ void FeedbackLoop() {
             next = std::chrono::steady_clock::now();
     }
 }
-std::string ShmName() {
-    const char* env = std::getenv("BANANASIM_SHM_NAME");
-    return (env && *env) ? env : kMappingName;
+static std::string EnvVar(const char* name){
+#ifdef _MSC_VER
+    char* v=nullptr; size_t n=0;
+    if(_dupenv_s(&v,&n,name)!=0||!v) return {};
+    std::string out=v; free(v); return out;
+#else
+    const char* v=std::getenv(name); return v?v:"";
+#endif
 }
-bool LockstepRequested() { const char* e = std::getenv("BANANASIM_LOCKSTEP"); return e && std::string(e) == "1"; }
+std::string ShmName() {
+    std::string env = EnvVar("BANANASIM_SHM_NAME");
+    return env.empty() ? kMappingName : env;
+}
+bool LockstepRequested() { return EnvVar("BANANASIM_LOCKSTEP") == "1"; }
 uint64_t StepDelta(uint64_t durationNs) {
-    const char* unit = std::getenv("BANANASIM_STEP_UNIT");
-    std::string u = unit ? unit : "auto";
+    std::string u = EnvVar("BANANASIM_STEP_UNIT");
+    if (u.empty()) u = "auto";
     if (u == "ns") return durationNs;
     return durationNs / 1000;
 }

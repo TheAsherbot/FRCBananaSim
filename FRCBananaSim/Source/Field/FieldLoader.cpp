@@ -6,6 +6,15 @@
 #include <sstream>
 namespace FRCBananaSim::Field {
 namespace fs=std::filesystem;
+static std::string EnvVar(const char* name){
+#ifdef _MSC_VER
+    char* v=nullptr; size_t n=0;
+    if(_dupenv_s(&v,&n,name)!=0||!v) return {};
+    std::string out=v; free(v); return out;
+#else
+    const char* v=std::getenv(name); return v?v:"";
+#endif
+}
 static bool IsPack(const fs::path& d){ return fs::exists(d/"field.json"); }
 std::vector<std::string> ListFieldPacks(const fs::path& resourcesDir){
     std::vector<std::string> out; auto root=resourcesDir/"Fields";
@@ -16,7 +25,7 @@ std::vector<std::string> ListFieldPacks(const fs::path& resourcesDir){
 }
 std::optional<fs::path> DiscoverFieldPack(const std::string& arg,const fs::path& resourcesDir){
     std::string want=arg;
-    if(want.empty()){ const char* env=std::getenv("BANANASIM_FIELD"); if(env) want=env; }
+    if(want.empty()) want=EnvVar("BANANASIM_FIELD");
     if(want.empty()) for(auto cfg:{fs::path("banana_sim.cfg"),resourcesDir/"banana_sim.cfg"}){
         std::ifstream f(cfg); std::string line;
         while(std::getline(f,line)) if(line.rfind("field=",0)==0) want=line.substr(6);
