@@ -97,7 +97,7 @@ namespace FRCBananaSim::Calibration
                 // --- Swerve Steering ---
                 // =============================================================
                 { "swerve.steer.coulombFrictionTorqueNm", "Steer Bearing Coulomb Friction", "swerve", "Nm",
-                  0.08, 0.08, 0.10, 0.0, 2.5, true,
+                  0.08, 0.08, 0.50, 0.0, 8.0, true,
                   "Constant breakaway and sliding friction torque inside the steer gearbox and kingpin bearings.",
                   "Lift robot on blocks and slowly ramp steer voltage until the module just starts turning." },
                 { "swerve.steer.viscousDampingNmsPerRad", "Steer Viscous Damping", "swerve", "Nms/rad",
