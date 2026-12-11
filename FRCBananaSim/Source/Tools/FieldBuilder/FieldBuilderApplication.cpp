@@ -10,6 +10,13 @@
 #include <imgui/backend/imgui_impl_opengl3.h>
 #include <cstring>
 using namespace FRCBananaSim::Tools::FieldBuilder;
+static void InputDouble3(const char* label,double* v){
+    ImGui::PushID(label);
+    ImGui::InputDouble("x",&v[0]); ImGui::SameLine();
+    ImGui::InputDouble("y",&v[1]); ImGui::SameLine();
+    ImGui::InputDouble("z",&v[2]);
+    ImGui::PopID();
+}
 int main(int argc,char**argv){
     if(!glfwInit()) return 1;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);
@@ -23,7 +30,13 @@ int main(int argc,char**argv){
     ImGui_ImplGlfw_InitForOpenGL(win,true); ImGui_ImplOpenGL3_Init("#version 330 core");
     FieldBuilderState state;
     char packPath[512]="FRCBananaSim/Resources/Fields/REBUILT_2026";
-    if(argc>1) std::strncpy(packPath,argv[1],sizeof(packPath)-1);
+    if(argc>1){
+#ifdef _MSC_VER
+        strncpy_s(packPath,sizeof(packPath),argv[1],_TRUNCATE);
+#else
+        std::strncpy(packPath,argv[1],sizeof(packPath)-1);
+#endif
+    }
     state.LoadPack(packPath);
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
@@ -40,7 +53,7 @@ int main(int argc,char**argv){
         ImGui::Begin("Colliders");
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
             ImGui::Text("%s (%s)",c.name.c_str(),c.shape.c_str());
-            ImGui::InputDouble3("center",&c.centerM.x); ImGui::InputDouble3("halfExtents",&c.halfExtentsM.x);
+            InputDouble3("center",&c.centerM.x); InputDouble3("halfExtents",&c.halfExtentsM.x);
             ImGui::InputDouble("yawDeg",&c.yawDeg);
             if(ImGui::Button("Mirror X")) state.MirrorColliderX(i);
             ImGui::SameLine(); if(ImGui::Button("Mirror XY")) state.MirrorColliderXY(i);
@@ -50,7 +63,7 @@ int main(int argc,char**argv){
         ImGui::Begin("Scoring Zones");
         for(size_t i=0;i<m.scoringZones.size();++i){ auto&z=m.scoringZones[i]; ImGui::PushID((int)i);
             ImGui::Text("%s %s %s",z.id.c_str(),z.alliance.c_str(),z.type.c_str());
-            ImGui::InputDouble3("center",&z.centerM.x);
+            InputDouble3("center",&z.centerM.x);
             ImGui::InputInt("auto pts",&z.pointsAuto); ImGui::InputInt("teleop pts",&z.pointsTeleop);
             ImGui::InputInt("endgame pts",&z.pointsEndgame);
             ImGui::Checkbox("gatedByTimeline",&z.gatedByTimeline);
