@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <unordered_map>
 namespace FRCBananaSim::Renderer {
 bool LoadGlbModel(const std::filesystem::path& path, LoadedGlbModel& out) {
     out = LoadedGlbModel{};
@@ -126,6 +127,54 @@ bool LoadGlbModel(const std::filesystem::path& path, LoadedGlbModel& out) {
         for(int i=0;i<(int)gltf["meshes"].size();++i) addMesh(i,glm::mat4(1.0f));
     }
     if(out.subMeshes.empty()) return false;
+    // Batch by exact base color. CAD GLBs (Onshape field: 122,730
+    // submeshes, ~47 tris each) otherwise become one draw call per
+    // primitive per instance in every consumer. Positions/normals are
+    // already world-transformed and color is the only per-submesh
+    // state, so merging same-color submeshes is lossless: same verts,
+    // tris, colors, and bounds, a handful of buffers instead.
+    {
+        struct ColorKey {
+            uint32_t r,g,b,a;
+            bool operator==(const ColorKey& o) const {
+                return r==o.r&&g==o.g&&b==o.b&&a==o.a; }
+        };
+        struct ColorHash {
+            size_t operator()(const ColorKey& k) const {
+                size_t h=k.r*2654435761u; h^=k.g*40503u; h^=k.b*65599u; h^=k.a;
+                return h; }
+        };
+        auto bits=[](float f){ uint32_t u; std::memcpy(&u,&f,4); return u; };
+        std::vector<GlbSubMesh> merged;
+        std::unordered_map<ColorKey,size_t,ColorHash> byColor;
+        // Reserve pass: avoid realloc-copying multi-million-vert buffers.
+        std::vector<size_t> vertCounts, idxCounts;
+        for(auto& sub: out.subMeshes){
+            ColorKey key{bits(sub.baseColor.r),bits(sub.baseColor.g),
+                         bits(sub.baseColor.b),bits(sub.baseColor.a)};
+            auto it=byColor.find(key); size_t dst;
+            if(it==byColor.end()){ dst=merged.size(); byColor[key]=dst;
+                merged.push_back(GlbSubMesh{}); merged.back().baseColor=sub.baseColor;
+                vertCounts.push_back(0); idxCounts.push_back(0); }
+            else dst=it->second;
+            vertCounts[dst]+=sub.positions.size(); idxCounts[dst]+=sub.indices.size();
+        }
+        for(size_t i=0;i<merged.size();++i){
+            merged[i].positions.reserve(vertCounts[i]);
+            merged[i].normals.reserve(vertCounts[i]);
+            merged[i].indices.reserve(idxCounts[i]);
+        }
+        for(auto& sub: out.subMeshes){
+            ColorKey key{bits(sub.baseColor.r),bits(sub.baseColor.g),
+                         bits(sub.baseColor.b),bits(sub.baseColor.a)};
+            GlbSubMesh& m=merged[byColor[key]];
+            uint32_t base=(uint32_t)m.positions.size();
+            m.positions.insert(m.positions.end(),sub.positions.begin(),sub.positions.end());
+            m.normals.insert(m.normals.end(),sub.normals.begin(),sub.normals.end());
+            for(uint32_t i:sub.indices) m.indices.push_back(base+i);
+        }
+        out.subMeshes=std::move(merged);
+    }
     out.boundsMin=mn; out.boundsMax=mx; return true;
 }
 }

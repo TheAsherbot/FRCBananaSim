@@ -86,6 +86,7 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
 // DualViewport3D, shown as an ImGui image. Drag = orbit, wheel = zoom.
 struct Preview3D {
     GLuint prog=0,fbo=0,colorTex=0,depthRbo=0; int fbW=0,fbH=0;
+    GLint uMvp=-1,uModel=-1,uColor=-1; // cached at Init, not per draw
     GLuint cubeVao=0,cubeVbo=0,cubeEbo=0; int cubeIdx=0;
     GLuint cylVao=0,cylVbo=0,cylEbo=0; int cylIdx=0;
     OrbitCamera cam; bool camInit=false;
@@ -135,6 +136,9 @@ struct Preview3D {
           " float hemi=0.25+0.15*max(N.y,0.0);\n"
           " FragColor=vec4(uColor.rgb*(hemi+d*0.72+d2),uColor.a); }\n");
         if(!prog) return false;
+        uMvp=glGetUniformLocation(prog,"uMVP");
+        uModel=glGetUniformLocation(prog,"uModel");
+        uColor=glGetUniformLocation(prog,"uColor");
         // Unit cube centered at origin, 24 verts (pos+normal).
         const float c[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
         std::vector<float> verts; std::vector<unsigned> idx;
@@ -212,9 +216,9 @@ struct Preview3D {
     void Draw(const glm::mat4& vp,GLuint vao,int idx,const glm::mat4& model,
               const glm::vec4& color){
         glm::mat4 mvp=vp*model;
-        glUniformMatrix4fv(glGetUniformLocation(prog,"uMVP"),1,GL_FALSE,glm::value_ptr(mvp));
-        glUniformMatrix4fv(glGetUniformLocation(prog,"uModel"),1,GL_FALSE,glm::value_ptr(model));
-        glUniform4fv(glGetUniformLocation(prog,"uColor"),1,glm::value_ptr(color));
+        glUniformMatrix4fv(uMvp,1,GL_FALSE,glm::value_ptr(mvp));
+        glUniformMatrix4fv(uModel,1,GL_FALSE,glm::value_ptr(model));
+        glUniform4fv(uColor,1,glm::value_ptr(color));
         glBindVertexArray(vao);
         glDrawElements(GL_TRIANGLES,idx,GL_UNSIGNED_INT,nullptr);
     }
