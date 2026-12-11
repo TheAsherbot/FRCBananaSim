@@ -1,0 +1,771 @@
+{
+  "allianceStations": {
+    "Blue1": {
+      "headingDeg": 0.0,
+      "xM": 0.6128213690772418,
+      "yM": 16.916430000000005
+    },
+    "Blue2": {
+      "headingDeg": 0.0,
+      "xM": 0.6128213690772418,
+      "yM": 11.277620000000002
+    },
+    "Blue3": {
+      "headingDeg": 0.0,
+      "xM": 0.6128213690772418,
+      "yM": 5.638810000000001
+    },
+    "Red1": {
+      "headingDeg": 180.0,
+      "xM": 2.451285476308967,
+      "yM": 5.638810000000001
+    },
+    "Red2": {
+      "headingDeg": 180.0,
+      "xM": 2.451285476308967,
+      "yM": 11.277620000000002
+    },
+    "Red3": {
+      "headingDeg": 180.0,
+      "xM": 2.451285476308967,
+      "yM": 16.916430000000005
+    }
+  },
+  "aprilTagLayout": "apriltags.json",
+  "carpetMaterial": "bilinear_carpet",
+  "colliders": [
+    {
+      "centerM": [
+        2.065549345386209,
+        19.845929,
+        -3.977132
+      ],
+      "halfExtentsM": [
+        0.9906100000000001,
+        0.29296724999999935,
+        0.08141700000000007
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: ALLIANCE STATION, RED CORNER UPRIGHT:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.5465618453862087,
+        7.632720000000003,
+        3.3528000000000002
+      ],
+      "halfExtentsM": [
+        0.5095975000000001,
+        0.5969099999999994,
+        0.9017100000000005
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, FIXED, BLUE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.063961845386209,
+        19.836404,
+        -1.8288
+      ],
+      "halfExtentsM": [
+        0.9921975000000001,
+        0.30249224999999935,
+        1.0128350000000002
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: ALLIANCE STATION, RED 3:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.065549345386209,
+        19.000521750000004,
+        -0.288925
+      ],
+      "halfExtentsM": [
+        0.993785,
+        0.5969099999999994,
+        0.6270725
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TOWER, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.797815470386209,
+        11.277620000000002,
+        4.23073512500001
+      ],
+      "halfExtentsM": [
+        0.2615188750000005,
+        8.31860525,
+        0.2171006249999996
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: SIDE WALL, SCORING TABLE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.3782868453862087,
+        14.922520000000002,
+        -2.7297379999999993
+      ],
+      "halfExtentsM": [
+        0.012710000000000277,
+        0.20320999999999967,
+        0.06350999999999996
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, PIN, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.2655743453862085,
+        14.922520000000002,
+        -3.296459625
+      ],
+      "halfExtentsM": [
+        0.22861000000000004,
+        0.20320999999999967,
+        0.8207316249999996
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, HINGED ARM, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.975025148617617,
+        14.922520000000004,
+        1.6345062499999998
+      ],
+      "halfExtentsM": [
+        0.08113419676859374,
+        0.5638279698973212,
+        1.1166412499999998
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: BUMP, RED, SCORING TABLE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.063961845386209,
+        2.718836000000003,
+        1.8288
+      ],
+      "halfExtentsM": [
+        0.9921975000000001,
+        0.30249225000000024,
+        1.0128350000000002
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: ALLIANCE STATION, BLUE 3:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.6021241286223358,
+        11.277620000000002,
+        5.8674
+      ],
+      "halfExtentsM": [
+        0.45721021676387286,
+        3.04801,
+        0.38100999999999985
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: SCORING TABLE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.975025148617617,
+        7.632720000000002,
+        1.6345062499999998
+      ],
+      "halfExtentsM": [
+        0.08113419676859374,
+        0.5638279698973203,
+        1.1166412499999998
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: BUMP, BLUE, SCORING TABLE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.975025148617617,
+        14.922520000000004,
+        -1.6345062499999998
+      ],
+      "halfExtentsM": [
+        0.08113419676859374,
+        0.5638279698973212,
+        1.1166412499999998
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: BUMP, RED, AUDIENCE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.2655743453862085,
+        7.632720000000003,
+        -3.2964596250000047
+      ],
+      "halfExtentsM": [
+        0.22861000000000004,
+        0.20320999999999967,
+        0.8207316250000045
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, HINGED ARM, BLUE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        3.043449345386209,
+        3.349930750000002,
+        -1.9304000000000001
+      ],
+      "halfExtentsM": [
+        0.01271,
+        0.3429099999999998,
+        0.53341
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: DEPOT, BLUE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.065549345386209,
+        3.5547182500000023,
+        0.288925
+      ],
+      "halfExtentsM": [
+        0.993785,
+        0.5969099999999994,
+        0.6270725
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TOWER, BLUE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.063961845386209,
+        2.718836000000003,
+        -2.1483320000000004
+      ],
+      "halfExtentsM": [
+        0.9921975000000001,
+        0.30249225000000113,
+        1.910217
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: ALLIANCE STATION, BLUE 1 & 2:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        3.043449345386209,
+        19.205309250000003,
+        1.9304000000000001
+      ],
+      "halfExtentsM": [
+        0.01271,
+        0.3429099999999998,
+        0.53341
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: DEPOT, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.5932706034697737,
+        14.871720000000003,
+        -2.653505747386274
+      ],
+      "halfExtentsM": [
+        0.1594312580835651,
+        0.14605999999999963,
+        0.08313903143941515
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, COUNTERBALANCE, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.5465618453862087,
+        14.922520000000002,
+        3.3528000000000002
+      ],
+      "halfExtentsM": [
+        0.5095975000000001,
+        0.5969099999999994,
+        0.9017100000000005
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, FIXED, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        1.5280846726931043,
+        7.760353912678758,
+        0.0
+      ],
+      "halfExtentsM": [
+        1.5280746726931043,
+        0.7435611798502548,
+        0.7418551000000001
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: HUB, BLUE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.6799118453862087,
+        14.922520000000002,
+        -2.6034999999999995
+      ],
+      "halfExtentsM": [
+        0.3762475,
+        0.5969099999999992,
+        0.1524099999999997
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, HINGED BASE, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.797815470386209,
+        11.277620000000002,
+        -4.230735125000004
+      ],
+      "halfExtentsM": [
+        0.2615188750000005,
+        8.31860525,
+        0.2171006250000045
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: SIDE WALL, AUDIENCE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.063961845386209,
+        19.836404,
+        2.148332
+      ],
+      "halfExtentsM": [
+        0.9921975000000001,
+        0.30249224999999935,
+        1.910217
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: ALLIANCE STATION, RED 1 & 2:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.065549345386209,
+        2.532320250000005,
+        3.3686749999999996
+      ],
+      "halfExtentsM": [
+        0.993785,
+        0.4824604000000017,
+        0.6254849999999996
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: OUTPOST, BLUE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.975025148617617,
+        7.632720000000002,
+        -1.6345062499999998
+      ],
+      "halfExtentsM": [
+        0.08113419676859374,
+        0.5638279698973203,
+        1.1166412499999998
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: BUMP, BLUE, AUDIENCE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.6799118453862087,
+        7.632720000000003,
+        -2.6034999999999995
+      ],
+      "halfExtentsM": [
+        0.3762475,
+        0.5969099999999994,
+        0.15240999999999993
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: TRENCH, HINGED BASE, BLUE:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.065549345386209,
+        20.022919355840994,
+        -3.3686749999999996
+      ],
+      "halfExtentsM": [
+        0.993785,
+        0.48246079415900756,
+        0.6254849999999996
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: OUTPOST, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        2.065549345386209,
+        2.709311000000003,
+        3.977132
+      ],
+      "halfExtentsM": [
+        0.9906100000000001,
+        0.29296724999999935,
+        0.08141700000000007
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: ALLIANCE STATION, BLUE CORNER UPRIGHT:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        1.5280846726931043,
+        14.794886087321247,
+        0.0
+      ],
+      "halfExtentsM": [
+        1.5280746726931043,
+        0.7435611798502548,
+        0.7418551000000001
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "BLOCK CAD: HUB, RED:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        1.5320534226931044,
+        11.277620000000002,
+        0.8381999999999996
+      ],
+      "halfExtentsM": [
+        1.5320534226931044,
+        11.277620000000002,
+        5.410220000000001
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Block CAD Assembly <1>:1",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    }
+  ],
+  "coordinateFrame": "WPILibBlueOriginNWU",
+  "fallbackStaticManifest": "",
+  "fieldLengthM": 3.064106845386209,
+  "fieldWidthM": 22.555240000000005,
+  "gamePieceTypes": [
+    {
+      "colorRgb": [
+        1.0,
+        0.78,
+        0.1
+      ],
+      "complianceK": 45000.0,
+      "diameterM": 0.15,
+      "friction": 0.65,
+      "id": "game_piece",
+      "massKg": 0.22,
+      "material": "game_piece_foam",
+      "restitution": 0.35,
+      "shape": "Sphere"
+    }
+  ],
+  "gameRulesId": "imported",
+  "matchTiming": {
+    "autoDurationS": 15.0,
+    "postAutoGraceS": 0.0,
+    "segments": [
+      {
+        "endS": 15.0,
+        "name": "Auto",
+        "phase": "Auto",
+        "rule": "BothActive",
+        "startS": 0.0
+      },
+      {
+        "endS": 135.0,
+        "name": "Teleop",
+        "phase": "Teleop",
+        "rule": "BothActive",
+        "startS": 15.0
+      },
+      {
+        "endS": 150.0,
+        "name": "Endgame",
+        "phase": "Endgame",
+        "rule": "BothActive",
+        "startS": 135.0
+      }
+    ],
+    "teleopDurationS": 135.0
+  },
+  "pieceSpawns": [
+    {
+      "positionM": [
+        1.5320534226931044,
+        4.5110480000000015,
+        0.1
+      ],
+      "typeId": "game_piece"
+    },
+    {
+      "positionM": [
+        1.5320534226931044,
+        7.217676800000001,
+        0.1
+      ],
+      "typeId": "game_piece"
+    },
+    {
+      "positionM": [
+        1.5320534226931044,
+        9.924305600000002,
+        0.1
+      ],
+      "typeId": "game_piece"
+    },
+    {
+      "positionM": [
+        1.5320534226931044,
+        12.630934400000005,
+        0.1
+      ],
+      "typeId": "game_piece"
+    },
+    {
+      "positionM": [
+        1.5320534226931044,
+        15.337563200000002,
+        0.1
+      ],
+      "typeId": "game_piece"
+    },
+    {
+      "positionM": [
+        1.5320534226931044,
+        18.044192000000006,
+        0.1
+      ],
+      "typeId": "game_piece"
+    }
+  ],
+  "schemaVersion": "1.0.0",
+  "scoringZones": [
+    {
+      "alliance": "Blue",
+      "centerM": [
+        0.8579499167081386,
+        11.277620000000002,
+        1.5
+      ],
+      "cooldownS": 0.5,
+      "entryPlaneNormal": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "evalAtEndOfPhase": false,
+      "exitPositionM": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "exitVelocityMps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gatedByTimeline": false,
+      "halfExtentsM": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "halfHeightM": 0.3,
+      "id": "blue_score_EDIT_ME",
+      "minRobotZHeightM": 0.0,
+      "onScorePieceAction": "Keep",
+      "points": {
+        "auto": 1,
+        "endgame": 1,
+        "teleop": 1
+      },
+      "radiusM": 0.5,
+      "requireEntryDirection": true,
+      "shape": "Cylinder",
+      "type": "PieceEntersZone"
+    },
+    {
+      "alliance": "Red",
+      "centerM": [
+        2.2061569286780705,
+        11.277620000000002,
+        1.5
+      ],
+      "cooldownS": 0.5,
+      "entryPlaneNormal": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "evalAtEndOfPhase": false,
+      "exitPositionM": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "exitVelocityMps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gatedByTimeline": false,
+      "halfExtentsM": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "halfHeightM": 0.3,
+      "id": "red_score_EDIT_ME",
+      "minRobotZHeightM": 0.0,
+      "onScorePieceAction": "Keep",
+      "points": {
+        "auto": 1,
+        "endgame": 1,
+        "teleop": 1
+      },
+      "radiusM": 0.5,
+      "requireEntryDirection": true,
+      "shape": "Cylinder",
+      "type": "PieceEntersZone"
+    }
+  ],
+  "seasonName": "Block Field",
+  "visualGlb": "visual.glb"
+}

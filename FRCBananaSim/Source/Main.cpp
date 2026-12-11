@@ -333,6 +333,7 @@ namespace
             }
         };
 
+
         // 1. Auto-generate solid primitive visuals from every link's real ColliderComponent
         for (const auto& [linkName, linkEntity] : robot.linkEntities)
         {
@@ -342,6 +343,7 @@ namespace
             emitColliderVisual(linkEntity, col->shape, col->boxHalfExtents, col->radius, col->halfHeight,
                 col->hullPoints, col->localOffset, col->localRotation, col->GetEffectiveRoleFlags(), col->materialName,
                 col->arcRadius, col->arcSweepAngleDeg, col->arcStartAngleDeg, col->arcWidth, col->arcThickness, col->arcAxis);
+
 
             for (const auto& sub : col->subColliders)
             {
