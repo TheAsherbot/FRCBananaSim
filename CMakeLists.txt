@@ -104,6 +104,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Field/FieldSchema.cpp
     FRCBananaSim/Source/Field/FieldImport.cpp
     FRCBananaSim/Source/Field/FieldLoader.cpp
+    FRCBananaSim/Source/Field/WpilibAprilTagImport.cpp
     FRCBananaSim/Source/Field/ScoringEngine.cpp
     FRCBananaSim/Source/Field/MatchController.cpp
     FRCBananaSim/Source/Field/PieceManager.cpp

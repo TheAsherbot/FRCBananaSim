@@ -30,6 +30,9 @@
     <ClCompile Include="Source\Field\FieldLoader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Field\WpilibAprilTagImport.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Field\ScoringEngine.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

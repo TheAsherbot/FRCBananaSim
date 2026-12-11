@@ -2,6 +2,7 @@
 #include "Field/FieldTest.h"
 #include "Field/FieldSchema.h"
 #include "Field/FieldLoader.h"
+#include "Field/WpilibAprilTagImport.h"
 #include "Field/ScoringEngine.h"
 #include "Field/MatchController.h"
 #include "Field/PieceManager.h"
@@ -12,6 +13,28 @@
 #include <iostream>
 namespace FRCBananaSim::Tests {
 using namespace Field;
+
+// Minimal stored-entry zip writer for synthetic WPILib archive fixtures.
+static void WriteStoredZip(const std::filesystem::path& path,
+    const std::vector<std::pair<std::string,std::string>>& entries){
+    std::ofstream f(path,std::ios::binary);
+    auto u16=[&](uint32_t v){ char b[2]={(char)v,(char)(v>>8)}; f.write(b,2); };
+    auto u32=[&](uint32_t v){ char b[4]={(char)v,(char)(v>>8),(char)(v>>16),(char)(v>>24)}; f.write(b,4); };
+    std::vector<uint32_t> offsets;
+    for(auto&[name,data]:entries){ offsets.push_back((uint32_t)f.tellp());
+        u32(0x04034b50); u16(20); u16(0); u16(0); u16(0); u16(0); u32(0);
+        u32((uint32_t)data.size()); u32((uint32_t)data.size());
+        u16((uint32_t)name.size()); u16(0); f<<name<<data; }
+    uint32_t cdStart=(uint32_t)f.tellp();
+    for(size_t i=0;i<entries.size();++i){
+        u32(0x02014b50); u16(20); u16(20); u16(0); u16(0); u16(0); u16(0); u32(0);
+        u32((uint32_t)entries[i].second.size()); u32((uint32_t)entries[i].second.size());
+        u16((uint32_t)entries[i].first.size()); u16(0); u16(0); u16(0); u16(0);
+        u32(0); u32(offsets[i]); f<<entries[i].first; }
+    uint32_t cdSize=(uint32_t)f.tellp()-cdStart;
+    u32(0x06054b50); u16(0); u16(0); u16((uint32_t)entries.size());
+    u16((uint32_t)entries.size()); u32(cdSize); u32(cdStart); u16(0);
+}
 void RunFieldTest(TestContext& ctx){
     std::cout<<"[TEST] FieldTest: schema/scoring/match/pieces/builder\n";
     FieldManifest m; std::string err;
@@ -87,6 +110,57 @@ void RunFieldTest(TestContext& ctx){
     std::vector<AprilTag> tagsOnly;
     TEST_EXPECT_TRUE(ctx, LoadAprilTags(tagPath,tagsOnly,err));
     TEST_EXPECT_EQ(ctx,(int)tagsOnly.size(),2);
+
+    // Season-agnostic WPILib AprilTag import: synthetic maven tree with
+    // two fake seasons in library archives, plus decoys.
+    {
+        namespace fs=std::filesystem;
+        fs::path root=fs::temp_directory_path()/"banana_wpilib_fixture";
+        fs::remove_all(root);
+        auto fieldsDir=root/"2099"/"maven"/"edu"/"wpi"/"first"/"fields"/"fields-java"/"1.0";
+        auto tagDir=root/"2100"/"maven"/"edu"/"wpi"/"first"/"apriltag"/"apriltag-java"/"2.0";
+        fs::create_directories(fieldsDir); fs::create_directories(tagDir);
+        // Fake season A: fields-resource shape (center-origin).
+        WriteStoredZip(fieldsDir/"fields-java-1.0.jar",{
+            {"org/wpilib/fields/frc/2099-alpha-welded.json",
+             R"({"field-tags":[{"ID":1,"pose":{"translation":{"x":1,"y":2,"z":0.5},)"
+             R"("rotation":{"quaternion":{"W":1,"X":0,"Y":0,"Z":0}}}}],)"
+             R"("field-dimensions":{"length":10,"width":6}})"},
+            {"org/wpilib/fields/frc/not-a-layout.json",R"({"hello":1})"},
+            {"org/wpilib/fields/frc/field.png","not json"}});
+        // Fake season B: AprilTagFieldLayout shape (Blue-origin).
+        WriteStoredZip(tagDir/"apriltag-java-2.0.jar",{
+            {"2099-beta-andymark.json",
+             R"({"tags":[{"ID":3,"pose":{"translation":{"x":4,"y":1,"z":1},)"
+             R"("rotation":{"quaternion":{"W":0,"X":0,"Y":0,"Z":1}}}}],)"
+             R"("field":{"length":12,"width":7}})"}});
+        // Decoy archive: not a fields/apriltag library.
+        WriteStoredZip(tagDir/"wpilibj-java-2.0.jar",{
+            {"2099-gamma-welded.json",
+             R"({"tags":[{"ID":9,"pose":{"translation":{"x":0,"y":0,"z":0},)"
+             R"("rotation":{"quaternion":{"W":1,"X":0,"Y":0,"Z":0}}}}],)"
+             R"("field":{"length":1,"width":1}})"}});
+        auto found=ScanWpilibAprilTagLayouts({root});
+        TEST_EXPECT_EQ(ctx,(int)found.size(),2);
+        if(found.size()==2){
+            TEST_EXPECT_TRUE(ctx,found[0].displayName=="2099-alpha-welded.json");
+            TEST_EXPECT_TRUE(ctx,found[1].displayName=="2099-beta-andymark.json");
+            fs::path pack=root/"pack";
+            AprilTagLayout imported;
+            TEST_EXPECT_TRUE(ctx,ImportWpilibAprilTagLayout(found[0],pack,imported,err));
+            TEST_EXPECT_EQ(ctx,(int)imported.tags.size(),1);
+            // Center-origin converted to Blue-origin: x=10/2-1, y=6/2-2.
+            TEST_EXPECT_NEAR(ctx,imported.tags[0].pos.x,4.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,imported.tags[0].pos.y,1.0,1e-9);
+            AprilTagLayout reread;
+            TEST_EXPECT_TRUE(ctx,LoadAprilTagLayout(pack/"apriltags.json",reread,err));
+            TEST_EXPECT_EQ(ctx,reread.tags[0].id,1);
+            TEST_EXPECT_TRUE(ctx,ImportWpilibAprilTagLayout(found[1],pack,imported,err));
+            TEST_EXPECT_NEAR(ctx,imported.tags[0].pos.x,4.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,imported.fieldLengthM,12.0,1e-9);
+        }
+        fs::remove_all(root);
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

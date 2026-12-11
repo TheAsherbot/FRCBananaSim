@@ -105,40 +105,29 @@ on the structures, nothing offset by half a field or rotated 90°.
 If everything is shifted/rotated, the two exports did not share an
 origin — re-export both tabs without moving anything.
 
-## 6. AprilTags: already done for REBUILT
+## 6. AprilTags: one button, any season
 
 AprilTags are the black-and-white squares on the field. The sim needs
-one file that says where each tag is.
+one file that says where each tag is. You never download or hunt for
+that file: WPILib already installed every season's official layout on
+your computer, packed inside its library archives. FieldBuilder finds
+them for you.
 
-**For REBUILT 2026 you do nothing.** The official tag layout is
-already in the pack:
-`FRCBananaSim\Resources\Fields\REBUILT_2026\apriltags.json`
-(32 tags, welded field). It came from WPILib's official source
-(`wpilibsuite/allwpilib`,
-`fields/src/main/native/resources/org/wpilib/fields/frc/2026-rebuilt-welded.json`),
-converted to the Blue-origin layout format the sim reads. Do not
-download, copy, or edit anything for this step.
+1. Open your pack in FieldBuilder (step 5).
+2. Click **Import AprilTags from WPILib**.
+3. It lists every official layout it found in your WPILib install
+   (all seasons, welded and AndyMark). Click **Use** next to the one
+   for your season and perimeter — welded is the normal competition
+   field, AndyMark only if you picked that perimeter in step 4.
+4. Done. It writes `apriltags.json` into your pack folder.
 
-**For a different season** (or the AndyMark perimeter): the official
-file is not loose on your computer. Searching
-`C:\Users\Public\wpilib\2026` will not find
-`2026-rebuilt-welded.json` — WPILib keeps it packed inside its
-library zip/jar. To get it out:
+That is the whole step, this season and every season after: install
+the new WPILib, click the button, pick the new layout. If it says no
+layouts found, WPILib is not installed (or is somewhere unusual —
+set `BANANASIM_WPILIB_ROOT` to your `wpilib` folder and retry).
 
-1. In File Explorer go to `C:\Users\Public\wpilib\2026\maven\edu\wpi\first\apriltag\`
-   and open the newest `apriltag-cpp-...-sources.zip` (double-click;
-   it opens like a folder). The Java jar in the matching
-   `apriltag-java` folder works too.
-2. Inside, find the season's layout file, for example
-   `2026-rebuilt-welded.json` or `2026-rebuilt-andymark.json`
-   (welded is the normal competition field; AndyMark only if you
-   picked that perimeter in step 4).
-3. Drag it out into your pack folder
-   (`FRCBananaSim\Resources\Fields\<FieldName>\`) and rename it to
-   `apriltags.json`. Replace the old one if Windows asks.
-
-The sim reads that file as-is, in either WPILib shape. Do not open or
-edit it.
+REBUILT 2026 also ships with its official layout already in the pack,
+so for that field you can skip this step entirely.
 
 ## 7. Edit only what automation cannot know
 
@@ -182,10 +171,9 @@ Field keeps score. Match: pack timing following the DS clock.
   were hidden or named like carpet/floor/visual-only parts, which are
   skipped. Unhide them in Fusion and re-export.
 - **AprilTags missing or wrong** — do not rely on CAD name detection
-  (`AprilTag_<id>` / `Tag_<id>`). REBUILT tags are already in the pack;
-  for other seasons extract the layout from the WPILib library
-  zip/jar as `apriltags.json` (step 6). There is no loose
-  `2026-rebuilt-welded.json` to find by searching.
+  (`AprilTag_<id>` / `Tag_<id>`). Click **Import AprilTags from
+  WPILib** in FieldBuilder and pick your season/perimeter (step 6).
+  There is no loose layout file to find by searching.
 - **Visuals huge / sim slow** — re-export GLB at medium/coarse
   resolution with the High Performance configuration, Without Fuel.
 - **Baked-in game pieces in visuals** — exported With Fuel. Re-export

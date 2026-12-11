@@ -47,6 +47,22 @@ void FieldBuilderState::AddSpawnGrid(const std::string& typeId,glm::dvec3 o,int 
         manifest.pieceSpawns.push_back({typeId,{o.x+x*sp,o.y+y*sp,o.z}});
 }
 
+void FieldBuilderState::ScanWpilibAprilTags(){
+    wpilibLayouts=Field::ScanWpilibAprilTagLayouts(Field::DefaultWpilibRoots());
+    aprilTagStatus=wpilibLayouts.empty()
+        ? "No WPILib AprilTag layouts found. Is WPILib installed?"
+        : std::to_string(wpilibLayouts.size())+" official layout(s) found - pick one:";
+}
+bool FieldBuilderState::ImportWpilibAprilTags(size_t i){
+    if(i>=wpilibLayouts.size()){ lastError="no layout selected"; return false; }
+    Field::AprilTagLayout layout;
+    if(!Field::ImportWpilibAprilTagLayout(wpilibLayouts[i],packDir,layout,lastError))
+        return false;
+    manifest.aprilTagLayout="apriltags.json";
+    aprilTagStatus="Imported "+wpilibLayouts[i].displayName+" ("+
+        std::to_string(layout.tags.size())+" tags) into "+packDir.string();
+    return true;
+}
 bool FieldBuilderState::ImportFusionExport(const std::filesystem::path& input,
                                            const std::filesystem::path& fieldsRoot){
     return Field::ImportFusionFieldExportToPack(input,fieldsRoot,packDir,manifest,lastImport,lastError);

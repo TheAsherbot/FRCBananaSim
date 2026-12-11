@@ -17,5 +17,9 @@ struct AprilTag { int id=0; glm::dvec3 pos{0,0,0}; double yawDeg=0; };
 // Blue-origin NWU. yawDeg is derived from the quaternion.
 struct AprilTagLayout { std::vector<AprilTag> tags; double fieldLengthM=0, fieldWidthM=0; };
 bool LoadAprilTagLayout(const std::filesystem::path& path, AprilTagLayout& out, std::string& error);
+// Same, from JSON text (e.g. extracted from a WPILib library archive).
+// sourceName is only used in error messages.
+bool ParseAprilTagLayoutJson(const std::string& text, const std::string& sourceName,
+                             AprilTagLayout& out, std::string& error);
 bool LoadAprilTags(const std::filesystem::path& path, std::vector<AprilTag>& out, std::string& error);
 }

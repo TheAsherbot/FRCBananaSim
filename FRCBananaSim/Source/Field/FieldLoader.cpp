@@ -41,10 +41,10 @@ std::optional<fs::path> DiscoverFieldPack(const std::string& arg,const fs::path&
     if(packs.size()==1) return resourcesDir/"Fields"/packs[0];
     return std::nullopt;
 }
-bool LoadAprilTagLayout(const fs::path& path,AprilTagLayout& out,std::string& error){
-    std::ifstream f(path); if(!f){ error="cannot open "+path.string(); return false; }
-    std::stringstream ss; ss<<f.rdbuf();
-    try{ auto j=nlohmann::json::parse(ss.str());
+bool ParseAprilTagLayoutJson(const std::string& text,const std::string& sourceName,
+                             AprilTagLayout& out,std::string& error){
+    out=AprilTagLayout{};
+    try{ auto j=nlohmann::json::parse(text);
         // Two official WPILib shapes: AprilTagFieldLayout JSON (tags[] +
         // field{}, Blue-origin) and the fields resource inside the WPILib
         // library zip/jar (field-tags[] + field-dimensions{}, center-origin
@@ -53,7 +53,7 @@ bool LoadAprilTagLayout(const fs::path& path,AprilTagLayout& out,std::string& er
         std::string tagsKey="tags";
         if(!j.contains("tags")&&j.contains("field-tags")){ tagsKey="field-tags"; centerOrigin=true; }
         if(!j.contains(tagsKey)||!j[tagsKey].is_array()||j[tagsKey].empty()){
-            error="no tags[] in "+path.string()+" (expected WPILib AprilTagFieldLayout JSON)";
+            error="no tags[] in "+sourceName+" (expected WPILib AprilTagFieldLayout JSON)";
             return false; }
         if(j.contains("field")){ out.fieldLengthM=j["field"].value("length",0.0);
             out.fieldWidthM=j["field"].value("width",0.0); }
@@ -74,6 +74,11 @@ bool LoadAprilTagLayout(const fs::path& path,AprilTagLayout& out,std::string& er
             out.tags.push_back(a); }
     }catch(std::exception&e){ error=e.what(); return false; }
     return true;
+}
+bool LoadAprilTagLayout(const fs::path& path,AprilTagLayout& out,std::string& error){
+    std::ifstream f(path); if(!f){ error="cannot open "+path.string(); return false; }
+    std::stringstream ss; ss<<f.rdbuf();
+    return ParseAprilTagLayoutJson(ss.str(),path.string(),out,error);
 }
 bool LoadAprilTags(const fs::path& path,std::vector<AprilTag>& out,std::string& error){
     AprilTagLayout layout; if(!LoadAprilTagLayout(path,layout,error)) return false;

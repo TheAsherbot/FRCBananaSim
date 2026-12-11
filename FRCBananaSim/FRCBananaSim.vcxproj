@@ -256,6 +256,7 @@
     <ClCompile Include="Source\Field\FieldSchema.cpp" />
     <ClCompile Include="Source\Field\FieldImport.cpp" />
     <ClCompile Include="Source\Field\FieldLoader.cpp" />
+    <ClCompile Include="Source\Field\WpilibAprilTagImport.cpp" />
     <ClCompile Include="Source\Field\ScoringEngine.cpp" />
     <ClCompile Include="Source\Field\MatchController.cpp" />
     <ClCompile Include="Source\Field\PieceManager.cpp" />

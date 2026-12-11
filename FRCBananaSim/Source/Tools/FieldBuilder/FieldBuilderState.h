@@ -2,6 +2,7 @@
 #pragma once
 #include "Field/FieldSchema.h"
 #include "Field/FieldImport.h"
+#include "Field/WpilibAprilTagImport.h"
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -17,6 +18,13 @@ struct FieldBuilderState {
     bool ImportFusionExport(const std::filesystem::path& input,
                             const std::filesystem::path& fieldsRoot);
     bool SavePack();
+    // AprilTags, automatic any season: scan the WPILib install for the
+    // official layouts inside its library archives, then import the pick
+    // into the current pack as apriltags.json.
+    std::vector<Field::WpilibLayoutCandidate> wpilibLayouts;
+    std::string aprilTagStatus;
+    void ScanWpilibAprilTags();
+    bool ImportWpilibAprilTags(size_t candidateIndex);
     std::vector<std::string> Validate() const;
     void MirrorColliderX(size_t i);   // Blue<->Red across field length
     void MirrorColliderXY(size_t i);

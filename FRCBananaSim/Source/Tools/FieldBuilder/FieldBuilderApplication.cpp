@@ -73,6 +73,16 @@ int main(int argc,char**argv){
                 state.lastImport.collidersCreated,state.lastImport.skippedVisual,
                 state.lastImport.aprilTagsFound,state.lastImport.visualGlbFound?"yes":"no");
         ImGui::Separator();
+        if(ImGui::Button("Import AprilTags from WPILib")) state.ScanWpilibAprilTags();
+        if(!state.aprilTagStatus.empty()) ImGui::TextWrapped("%s",state.aprilTagStatus.c_str());
+        for(size_t i=0;i<state.wpilibLayouts.size();++i){
+            auto&c=state.wpilibLayouts[i]; ImGui::PushID(2000+(int)i);
+            if(ImGui::Button("Use")){ state.packDir=packPath; state.ImportWpilibAprilTags(i); }
+            ImGui::SameLine();
+            ImGui::Text("%s (%d tags, %.2f x %.2f m)",c.displayName.c_str(),
+                        c.tagCount,c.fieldLengthM,c.fieldWidthM);
+            ImGui::PopID(); }
+        ImGui::Separator();
         ImGui::InputText("Pack dir",packPath,sizeof(packPath));
         if(ImGui::Button("Open")) state.LoadPack(packPath);
         ImGui::SameLine(); if(ImGui::Button("Save")){ state.packDir=packPath; state.SavePack(); }
