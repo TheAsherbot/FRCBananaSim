@@ -26,7 +26,7 @@ static glm::dvec3 Arr(const json& j){
 static void SeedManualDefaults(FieldManifest& m){
     // What CAD cannot tell us: rules. Seeded editable, marked in GUI.
     if(m.pieceTypes.empty())
-        m.pieceTypes.push_back({"game_piece","Sphere","game_piece_foam",0.15,0.22,0.65,0.35,45000,{1,0.78,0.10}});
+        { PieceType pt; pt.id="game_piece"; pt.name="Game Piece"; pt.material="game_piece_foam"; m.pieceTypes.push_back(pt); }
     if(m.pieceSpawns.empty())
         for(int i=0;i<6;i++)
             m.pieceSpawns.push_back({"game_piece",{m.fieldLengthM/2, m.fieldWidthM*(0.2+0.12*i), 0.1}});
@@ -47,13 +47,21 @@ static void SeedManualDefaults(FieldManifest& m){
                                 {"Endgame","Endgame","BothActive",135,150}};
     }
     if(m.allianceStations.empty()){
-        double x1=m.fieldLengthM*0.2, x2=m.fieldLengthM-x1;
-        m.allianceStations={{"Blue1",{x1,m.fieldWidthM*0.75,0}},
-                            {"Blue2",{x1,m.fieldWidthM*0.5,0}},
-                            {"Blue3",{x1,m.fieldWidthM*0.25,0}},
-                            {"Red1",{x2,m.fieldWidthM*0.25,180}},
-                            {"Red2",{x2,m.fieldWidthM*0.5,180}},
-                            {"Red3",{x2,m.fieldWidthM*0.75,180}}};
+        // Behind the alliance walls (driver stations), cameras
+        // further back at eye height looking down the field.
+        auto station=[&](double x,double y,double heading,double camX){
+            AllianceStationPose p; p.xM=x; p.yM=y; p.headingDeg=heading;
+            p.camXM=camX; p.camYM=y; p.camZM=1.7;
+            p.camHeadingDeg=heading; p.camPitchDeg=-8; p.camFovDeg=60;
+            return p; };
+        double W=m.fieldWidthM, L=m.fieldLengthM;
+        m.allianceStations={
+            {"Blue1",station(0.5,W*0.75,0,-1.2)},
+            {"Blue2",station(0.5,W*0.5,0,-1.2)},
+            {"Blue3",station(0.5,W*0.25,0,-1.2)},
+            {"Red1",station(L-0.5,W*0.25,180,L+1.2)},
+            {"Red2",station(L-0.5,W*0.5,180,L+1.2)},
+            {"Red3",station(L-0.5,W*0.75,180,L+1.2)}};
     }
 }
 bool ImportFusionFieldExport(const fs::path& input, FieldManifest& out,

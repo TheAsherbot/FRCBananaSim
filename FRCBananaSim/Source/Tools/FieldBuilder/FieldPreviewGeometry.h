@@ -16,7 +16,24 @@
 #include <vector>
 namespace FRCBananaSim::Tools::FieldBuilder {
 
+enum class PreviewLayer { Carpet, Colliders, Zones, Spawns, Stations, AprilTags };
+// Layer visibility toggles for the preview (visuals = GLB mesh,
+// handled by the application since it owns the GL buffers).
+struct PreviewLayers {
+    bool visuals=true, carpet=true, colliders=true, zones=true,
+         spawns=true, stations=true, aprilTags=true, labels=true;
+    bool Visible(PreviewLayer l) const {
+        switch(l){ case PreviewLayer::Carpet: return carpet;
+            case PreviewLayer::Colliders: return colliders;
+            case PreviewLayer::Zones: return zones;
+            case PreviewLayer::Spawns: return spawns;
+            case PreviewLayer::Stations: return stations;
+            case PreviewLayer::AprilTags: return aprilTags; }
+        return true;
+    }
+};
 struct PreviewBox {
+    PreviewLayer layer=PreviewLayer::Colliders;
     glm::vec3 center{0,0,0};       // engine frame, meters
     glm::vec3 halfExtents{0.5f,0.5f,0.5f};
     float yawDeg=0;                // around engine +Y
@@ -24,6 +41,7 @@ struct PreviewBox {
     bool overlay=false;            // drawn even over a GLB visual
 };
 struct PreviewCylinder {
+    PreviewLayer layer=PreviewLayer::Zones;
     glm::vec3 center{0,0,0};
     float radius=0.5f, halfHeight=0.5f;
     glm::vec4 color{0.3f,0.4f,0.9f,0.45f};
@@ -40,6 +58,8 @@ struct PreviewScene {
 // alliance stations with heading tick, AprilTag plates when loaded.
 PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                                const std::vector<Field::AprilTag>& tags);
+// Copy with hidden layers removed (labels kept only if layers.labels).
+PreviewScene FilterPreviewScene(const PreviewScene& s,const PreviewLayers& layers);
 
 // Model matrix placing a field visual.glb flat on the carpet, centered.
 // Onshape GLB is Z-up (x=length,y=width,z=height); glTF-standard is
@@ -56,12 +76,23 @@ struct OrbitCamera {
     float pitchDeg=38.0f;   // elevation above horizon, clamped [5,85]
     float distance=20.0f;   // meters, clamped [3,80]
     float fovDeg=45.0f;
+    // Free-eye mode (driver-station camera): eye + look target set
+    // directly. Orbit Drag/Pan/Zoom converts back to orbit around
+    // the look target.
+    bool freeEye=false;
+    glm::vec3 eyePos{0,8,14}, lookTarget{0,0,0};
     glm::vec3 Eye() const;
     glm::mat4 View() const;
     glm::mat4 Projection(float aspect) const;
-    void Drag(float dxPixels,float dyPixels);
+    void Drag(float dxPixels,float dyPixels);   // orbit
+    void Pan(float dxPixels,float dyPixels);    // slide target
     void Zoom(float wheelSteps);
+    void SetFov(float fovDegIn);
     void FrameField(double lengthM,double widthM);
+    void PresetTop(double lengthM,double widthM);
+    // Look from a definable driver-station camera saved in the pack.
+    bool PresetStationCamera(const Field::FieldManifest& m,const std::string& stationKey);
+    void LookFrom(glm::vec3 eye,glm::vec3 target,float fovDegIn);
 };
 
 // World -> ImGui screen pixels inside a viewport rect. False when the

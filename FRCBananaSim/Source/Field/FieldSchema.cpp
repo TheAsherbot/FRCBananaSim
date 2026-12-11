@@ -27,10 +27,24 @@ bool ValidateFieldManifest(const FieldManifest& m, std::string& e) {
     for (auto& c: m.colliders)
         if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp")
             { e="collider "+c.name+" bad shape"; return false; }
+    for (size_t i=0;i<m.pieceTypes.size();++i) { auto& t=m.pieceTypes[i];
+        if (t.id.empty()) { e="piece type missing id"; return false; }
+        for (size_t j=i+1;j<m.pieceTypes.size();++j)
+            if (m.pieceTypes[j].id==t.id) { e="duplicate piece type id "+t.id; return false; }
+        if (t.shape!="Sphere"&&t.shape!="Box"&&t.shape!="Cylinder"&&t.shape!="Capsule")
+            { e="piece "+t.id+" bad shape"; return false; }
+        if (t.diameterM<=0||t.massKg<=0) { e="piece "+t.id+" diameter/mass must be positive"; return false; }
+        if (t.friction<0||t.restitution<0||t.restitution>1) { e="piece "+t.id+" friction/restitution out of range"; return false; }
+        if (t.count<0) { e="piece "+t.id+" count negative"; return false; }
+    }
+    for (auto& [k,v]: m.allianceStations) {
+        if (v.camFovDeg<10||v.camFovDeg>170) { e="station "+k+" camera FOV out of range"; return false; }
+        if (v.camPitchDeg<-90||v.camPitchDeg>90) { e="station "+k+" camera pitch out of range"; return false; }
+    }
     for (auto& s: m.pieceSpawns) {
         bool known=false; for (auto& t:m.pieceTypes) known |= t.id==s.typeId;
         if (!known) { e="spawn unknown piece type "+s.typeId; return false; }
-        if (!inBounds(s.positionM)) { e="spawn out of bounds"; return false; }
+        if (!inBounds(s.positionM)) { e="spawn "+s.typeId+" out of bounds at ("+std::to_string(s.positionM.x)+","+std::to_string(s.positionM.y)+")"; return false; }
     }
     double prevEnd=0; bool first=true;
     for (auto& seg: m.matchTiming.segments) {
@@ -63,10 +77,12 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.yawDeg=c.value("yawDeg",0.0); o.radiusM=c.value("radiusM",0.0); o.halfHeightM=c.value("halfHeightM",0.0);
         m.colliders.push_back(o); }
     for (auto& t: j.value("gamePieceTypes",json::array())) { PieceType o;
-        o.id=t.value("id",""); o.shape=t.value("shape","Sphere"); o.material=t.value("material","");
+        o.id=t.value("id",""); o.name=t.value("name",o.id);
+        o.shape=t.value("shape","Sphere"); o.material=t.value("material","");
         o.diameterM=t.value("diameterM",0.15); o.massKg=t.value("massKg",0.22);
         o.friction=t.value("friction",0.65); o.restitution=t.value("restitution",0.35);
         o.complianceK=t.value("complianceK",45000.0); o.colorRgb=Vec(t,"colorRgb",{1,0.78,0.10});
+        o.sizeM=Vec(t,"sizeM"); o.count=t.value("count",0);
         m.pieceTypes.push_back(o); }
     for (auto& s: j.value("pieceSpawns",json::array()))
         m.pieceSpawns.push_back({s.value("typeId",""),Vec(s,"positionM")});
@@ -85,8 +101,13 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.exitPositionM=Vec(z,"exitPositionM"); o.exitVelocityMps=Vec(z,"exitVelocityMps");
         m.scoringZones.push_back(o); }
     if (j.contains("allianceStations"))
-        for (auto& [k,v]: j["allianceStations"].items())
-            m.allianceStations[k]={v.value("xM",0.0),v.value("yM",0.0),v.value("headingDeg",0.0)};
+        for (auto& [k,v]: j["allianceStations"].items()) {
+            AllianceStationPose p; p.xM=v.value("xM",0.0); p.yM=v.value("yM",0.0);
+            p.headingDeg=v.value("headingDeg",0.0);
+            p.camXM=v.value("camXM",p.xM); p.camYM=v.value("camYM",p.yM);
+            p.camZM=v.value("camZM",1.6); p.camHeadingDeg=v.value("camHeadingDeg",p.headingDeg);
+            p.camPitchDeg=v.value("camPitchDeg",-8.0); p.camFovDeg=v.value("camFovDeg",60.0);
+            m.allianceStations[k]=p; }
     return ValidateFieldManifest(m,e);
 }
 bool LoadFieldManifest(const std::string& path, FieldManifest& m, std::string& e) {
@@ -108,8 +129,10 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"centerM",VecJ(c.centerM)},{"halfExtentsM",VecJ(c.halfExtentsM)},{"yawDeg",c.yawDeg},
         {"radiusM",c.radiusM},{"halfHeightM",c.halfHeightM}});
     j["gamePieceTypes"]=json::array();
-    for(auto&t2:m.pieceTypes) j["gamePieceTypes"].push_back({{"id",t2.id},{"shape",t2.shape},{"material",t2.material},
-        {"diameterM",t2.diameterM},{"massKg",t2.massKg},{"friction",t2.friction},{"restitution",t2.restitution},
+    for(auto&t2:m.pieceTypes) j["gamePieceTypes"].push_back({{"id",t2.id},{"name",t2.name.empty()?t2.id:t2.name},
+        {"shape",t2.shape},{"material",t2.material},
+        {"diameterM",t2.diameterM},{"sizeM",VecJ(t2.sizeM)},{"count",t2.count},
+        {"massKg",t2.massKg},{"friction",t2.friction},{"restitution",t2.restitution},
         {"complianceK",t2.complianceK},{"colorRgb",VecJ(t2.colorRgb)}});
     j["pieceSpawns"]=json::array();
     for(auto&s:m.pieceSpawns) j["pieceSpawns"].push_back({{"typeId",s.typeId},{"positionM",VecJ(s.positionM)}});
@@ -124,7 +147,9 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"onScorePieceAction",z.onScorePieceAction},{"exitPositionM",VecJ(z.exitPositionM)},
         {"exitVelocityMps",VecJ(z.exitVelocityMps)}});
     j["allianceStations"]=json::object();
-    for(auto&[k,v]:m.allianceStations) j["allianceStations"][k]={{"xM",v.xM},{"yM",v.yM},{"headingDeg",v.headingDeg}};
+    for(auto&[k,v]:m.allianceStations) j["allianceStations"][k]={{"xM",v.xM},{"yM",v.yM},{"headingDeg",v.headingDeg},
+        {"camXM",v.camXM},{"camYM",v.camYM},{"camZM",v.camZM},
+        {"camHeadingDeg",v.camHeadingDeg},{"camPitchDeg",v.camPitchDeg},{"camFovDeg",v.camFovDeg}};
     return j.dump(2);
 }
 }

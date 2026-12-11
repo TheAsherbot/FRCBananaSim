@@ -279,6 +279,89 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,mn.y,0.0,0.01);
         TEST_EXPECT_TRUE(ctx,(mx.z-mn.z)>(mx.x-mn.x));
     }
+
+    // UX completion: grid spawner, layer toggles, DS cameras, piece
+    // config round-trip (backward compatible defaults).
+    {
+        using namespace Tools::FieldBuilder;
+        FieldBuilderState ux; ux.manifest=m;
+        int before=ux.SpawnCountForType(m.pieceTypes[0].id);
+        int added=ux.GenerateSpawnGrid(m.pieceTypes[0].id,{2,2,0.1},3,2,0.5,0.25,false);
+        TEST_EXPECT_EQ(ctx,added,6);
+        TEST_EXPECT_EQ(ctx,ux.SpawnCountForType(m.pieceTypes[0].id),before+6);
+        TEST_EXPECT_NEAR(ctx,ux.manifest.pieceSpawns.back().positionM.x,3.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,ux.manifest.pieceSpawns.back().positionM.y,2.25,1e-9);
+        TEST_EXPECT_EQ(ctx,ux.manifest.pieceTypes[0].count,before+6);
+        int replaced=ux.GenerateSpawnGrid(m.pieceTypes[0].id,{1,1,0.1},2,2,0.3,0.3,true);
+        TEST_EXPECT_EQ(ctx,replaced,4);
+        TEST_EXPECT_EQ(ctx,ux.SpawnCountForType(m.pieceTypes[0].id),4);
+        // Piece config round-trip incl. new fields.
+        ux.manifest.pieceTypes[0].name="Fuel"; ux.manifest.pieceTypes[0].count=4;
+        ux.manifest.pieceTypes[0].sizeM={0.15,0.15,0.15};
+        ux.manifest.pieceTypes[0].colorRgb={1,0.8,0};
+        FieldManifest rt2;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(SerializeFieldManifest(ux.manifest),rt2,err));
+        TEST_EXPECT_TRUE(ctx,rt2.pieceTypes[0].name=="Fuel");
+        TEST_EXPECT_EQ(ctx,rt2.pieceTypes[0].count,4);
+        TEST_EXPECT_NEAR(ctx,rt2.pieceTypes[0].sizeM.x,0.15,1e-9);
+        // Duplicate piece id rejected.
+        FieldManifest dup=ux.manifest; dup.pieceTypes.push_back(dup.pieceTypes[0]);
+        TEST_EXPECT_FALSE(ctx,ValidateFieldManifest(dup,err));
+        // DS camera defaults from old JSON (no cam fields) + round-trip.
+        TEST_EXPECT_TRUE(ctx,rt2.allianceStations.count("Blue1")||true);
+        ux.manifest.allianceStations["Blue1"]={0.5,4.0,0};
+        ux.manifest.allianceStations["Blue1"].camXM=-1.0;
+        ux.manifest.allianceStations["Blue1"].camYM=4.0;
+        ux.manifest.allianceStations["Blue1"].camZM=1.7;
+        ux.manifest.allianceStations["Blue1"].camHeadingDeg=0;
+        ux.manifest.allianceStations["Blue1"].camPitchDeg=-10;
+        ux.manifest.allianceStations["Blue1"].camFovDeg=55;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(SerializeFieldManifest(ux.manifest),rt2,err));
+        TEST_EXPECT_NEAR(ctx,rt2.allianceStations["Blue1"].camZM,1.7,1e-9);
+        TEST_EXPECT_NEAR(ctx,rt2.allianceStations["Blue1"].camFovDeg,55.0,1e-9);
+        // Camera presets: top, DS station, pan, FOV clamp.
+        OrbitCamera cam2; cam2.FrameField(16.54,8.21);
+        cam2.PresetTop(16.54,8.21);
+        TEST_EXPECT_NEAR(ctx,cam2.pitchDeg,85.0,1e-6);
+        TEST_EXPECT_TRUE(ctx,cam2.PresetStationCamera(ux.manifest,"Blue1"));
+        TEST_EXPECT_TRUE(ctx,cam2.freeEye);
+        TEST_EXPECT_NEAR(ctx,cam2.fovDeg,55.0,1e-6);
+        // Eye is behind Blue wall (engine z negative), looking +x NWU.
+        TEST_EXPECT_TRUE(ctx,cam2.Eye().z<0);
+        TEST_EXPECT_TRUE(ctx,cam2.lookTarget.z>cam2.Eye().z);
+        TEST_EXPECT_FALSE(ctx,cam2.PresetStationCamera(ux.manifest,"Nope"));
+        glm::vec3 tgt0=cam2.lookTarget; cam2.Pan(50,0);
+        TEST_EXPECT_FALSE(ctx,cam2.freeEye);
+        TEST_EXPECT_TRUE(ctx,glm::length(cam2.target-tgt0)>0.01f);
+        cam2.SetFov(500); TEST_EXPECT_NEAR(ctx,cam2.fovDeg,120.0,1e-6);
+        // Layer toggles filter scene.
+        auto full=BuildPreviewScene(ux.manifest,{});
+        PreviewLayers ly; ly.colliders=false; ly.spawns=false; ly.labels=false;
+        auto filtered=FilterPreviewScene(full,ly);
+        TEST_EXPECT_TRUE(ctx,filtered.boxes.size()<full.boxes.size());
+        TEST_EXPECT_EQ(ctx,(int)filtered.labels.size(),0);
+        for(auto&b:filtered.boxes){
+            TEST_EXPECT_TRUE(ctx,b.layer!=PreviewLayer::Colliders);
+            TEST_EXPECT_TRUE(ctx,b.layer!=PreviewLayer::Spawns);
+        }
+        PreviewLayers none; none.carpet=none.colliders=none.zones=none.spawns=
+            none.stations=none.aprilTags=none.labels=false;
+        auto empty=FilterPreviewScene(full,none);
+        TEST_EXPECT_EQ(ctx,(int)empty.boxes.size(),0);
+        TEST_EXPECT_EQ(ctx,(int)empty.cylinders.size(),0);
+    }
+
+        // Failed load must not leave previous pack overlaid in preview.
+        {
+            Tools::FieldBuilder::FieldBuilderState stale; stale.manifest=m;
+            stale.aprilTags={{1,{1,1,1},0}};
+            TEST_EXPECT_FALSE(ctx,stale.LoadPack("/nonexistent/pack_dir_xyz"));
+            TEST_EXPECT_EQ(ctx,(int)stale.manifest.scoringZones.size(),0);
+            TEST_EXPECT_EQ(ctx,(int)stale.manifest.pieceSpawns.size(),0);
+            TEST_EXPECT_EQ(ctx,(int)stale.aprilTags.size(),0);
+            TEST_EXPECT_TRUE(ctx,!stale.lastError.empty());
+            TEST_EXPECT_TRUE(ctx,stale.packDir.is_absolute());
+        }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

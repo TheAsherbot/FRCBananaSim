@@ -20,8 +20,13 @@ struct MatchTiming { double autoDurationS=15, postAutoGraceS=0, teleopDurationS=
     std::vector<TimelineSegment> segments; };
 struct Collider { std::string name, shape="Box", material;
     glm::dvec3 centerM{0,0,0}, halfExtentsM{0.5,0.5,0.5}; double yawDeg=0, radiusM=0, halfHeightM=0; };
-struct PieceType { std::string id, shape="Sphere", material;
+// Game piece configuration lives in the field pack (FieldBuilder
+// Game Pieces tab); the calibration app calibrates these values later.
+struct PieceType { std::string id, name, shape="Sphere", material;
     double diameterM=0.15, massKg=0.22, friction=0.65, restitution=0.35, complianceK=45000;
+    // Full size for non-spherical pieces; zero component = use diameterM.
+    glm::dvec3 sizeM{0,0,0};
+    int count=0; // intended starting count (0 = unspecified)
     glm::dvec3 colorRgb{1,0.78,0.10}; };
 struct PieceSpawn { std::string typeId; glm::dvec3 positionM{0,0,0}; };
 struct ScoringZone { std::string id, alliance, type, shape="Box";
@@ -31,7 +36,10 @@ struct ScoringZone { std::string id, alliance, type, shape="Box";
     int pointsAuto=0, pointsTeleop=0, pointsEndgame=0;
     std::string onScorePieceAction="Keep";
     glm::dvec3 exitPositionM{0,0,0}, exitVelocityMps{0,0,0}; };
-struct AllianceStationPose { double xM=0,yM=0,headingDeg=0; };
+struct AllianceStationPose { double xM=0,yM=0,headingDeg=0;
+    // Driver-station camera for this station (preview / DS view).
+    // Defaults to the station pose at eye height when absent in JSON.
+    double camXM=0,camYM=0,camZM=1.6,camHeadingDeg=0,camPitchDeg=-8,camFovDeg=60; };
 struct FieldManifest {
     std::string schemaVersion="1.0.0", seasonName, gameRulesId;
     double fieldLengthM=16.54, fieldWidthM=8.21;

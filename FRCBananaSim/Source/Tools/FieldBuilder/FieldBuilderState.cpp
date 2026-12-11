@@ -23,13 +23,26 @@ std::filesystem::path FindFieldsRoot(){
     for(auto cand:{"FRCBananaSim/Resources/Fields","../FRCBananaSim/Resources/Fields",
                    "../../FRCBananaSim/Resources/Fields","Resources/Fields"}){
         std::error_code ec;
-        if(std::filesystem::exists(cand,ec)) return cand;
+        // Absolute: a relative pack path breaks (and shows stale
+        // preview + "cannot open ../../...") if cwd differs later.
+        if(std::filesystem::exists(cand,ec))
+            return std::filesystem::weakly_canonical(
+                std::filesystem::absolute(cand,ec),ec);
     }
-    return "FRCBananaSim/Resources/Fields";
+    return std::filesystem::absolute("FRCBananaSim/Resources/Fields");
 }
 bool FieldBuilderState::LoadPack(const std::filesystem::path& dir){
-    packDir=dir;
-    bool ok=Field::LoadFieldManifest((dir/"field.json").string(),manifest,lastError);
+    std::error_code ec;
+    packDir=std::filesystem::weakly_canonical(
+        std::filesystem::absolute(dir,ec),ec);
+    // Load into a temp and commit only on success. On failure clear
+    // everything: showing the previous pack's zones/spawns over a
+    // failed load is how stale overlays happen.
+    Field::FieldManifest loaded;
+    bool ok=Field::LoadFieldManifest((packDir/"field.json").string(),loaded,lastError);
+    manifest=ok?loaded:Field::FieldManifest{};
+    if(ok) lastError.clear();
+    lastImport={};
     ReloadAprilTags();
     return ok;
 }
@@ -80,8 +93,26 @@ void FieldBuilderState::MirrorZoneX(size_t i){
     manifest.scoringZones.push_back(z);
 }
 void FieldBuilderState::AddSpawnGrid(const std::string& typeId,glm::dvec3 o,int nx,int ny,double sp){
-    for(int x=0;x<nx;++x) for(int y=0;y<ny;++y)
-        manifest.pieceSpawns.push_back({typeId,{o.x+x*sp,o.y+y*sp,o.z}});
+    GenerateSpawnGrid(typeId,o,nx,ny,sp,sp,false);
+}
+int FieldBuilderState::SpawnCountForType(const std::string& typeId) const {
+    int n=0; for(auto&s:manifest.pieceSpawns) if(s.typeId==typeId) ++n; return n;
+}
+int FieldBuilderState::GenerateSpawnGrid(const std::string& typeId,glm::dvec3 start,
+        int countX,int countY,double spacingXM,double spacingYM,bool clearExisting){
+    if(clearExisting){
+        auto& v=manifest.pieceSpawns;
+        v.erase(std::remove_if(v.begin(),v.end(),
+            [&](const Field::PieceSpawn& s){ return s.typeId==typeId; }),v.end());
+    }
+    int added=0;
+    for(int x=0;x<countX;++x) for(int y=0;y<countY;++y){
+        manifest.pieceSpawns.push_back({typeId,
+            {start.x+x*spacingXM,start.y+y*spacingYM,start.z}});
+        ++added;
+    }
+    for(auto&t:manifest.pieceTypes) if(t.id==typeId) t.count=SpawnCountForType(typeId);
+    return added;
 }
 
 void FieldBuilderState::ScanWpilibAprilTags(){
@@ -103,8 +134,12 @@ bool FieldBuilderState::ImportWpilibAprilTags(size_t i){
 }
 bool FieldBuilderState::ImportFusionExport(const std::filesystem::path& input,
                                            const std::filesystem::path& fieldsRoot){
-    bool ok=Field::ImportFusionFieldExportToPack(input,fieldsRoot,packDir,manifest,lastImport,lastError);
-    if(ok) ReloadAprilTags();
+    Field::FieldManifest imported; std::filesystem::path importedDir;
+    Field::FieldImportReport rep;
+    bool ok=Field::ImportFusionFieldExportToPack(input,fieldsRoot,importedDir,imported,rep,lastError);
+    if(ok){ manifest=imported; packDir=importedDir; lastImport=rep; lastError.clear();
+            ReloadAprilTags(); }
+    else { manifest=Field::FieldManifest{}; aprilTags.clear(); lastImport={}; }
     return ok;
 }
 }

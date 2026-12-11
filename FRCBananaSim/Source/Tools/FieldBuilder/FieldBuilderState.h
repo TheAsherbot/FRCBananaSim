@@ -51,5 +51,12 @@ struct FieldBuilderState {
     void MirrorColliderXY(size_t i);
     void MirrorZoneX(size_t i);
     void AddSpawnGrid(const std::string& typeId, glm::dvec3 origin, int nx, int ny, double spacingM);
+    // Grid spawner: start point + per-axis spacing/count. Optionally
+    // clears existing spawns of this type first. Returns spawns added;
+    // also syncs the piece type's intended count.
+    int GenerateSpawnGrid(const std::string& typeId, glm::dvec3 start,
+                          int countX, int countY, double spacingXM, double spacingYM,
+                          bool clearExistingOfType);
+    int SpawnCountForType(const std::string& typeId) const;
 };
 }
