@@ -1,21 +1,83 @@
 # Field Setup Guide — automatic first
 
-You should not hand-build a field. Export it from Fusion, import it,
-then edit only the game rules CAD cannot know.
+You should not hand-build a field. The whole process is two exports
+from the official field CAD — one simplified for colliders, one
+detailed for visuals — then one import click, then edit only the game
+rules CAD cannot know.
 
-## 1. Export from Fusion 360 (automatic)
+## Overview
 
-1. Open the field CAD in Fusion.
-2. Run the BananaSim exporter. If the document name contains "field"
-   it asks to use **Field mode** — say yes. (Or set
-   `"exportMode": "field"` in the exporter config.)
-3. It writes `field_import.json` (every visible occurrence's bounding
+| Export | Source tab | Format | Becomes |
+|---|---|---|---|
+| Colliders | **Block CAD** | STEP → Fusion exporter Field mode | `field_import.json` → colliders, AprilTags, field size |
+| Visuals | **FE-2026: REBUILT™ Playing Field** (full field) | GLB | `visual.glb` in the pack |
+
+Both exports must share the **same origin and orientation** or the
+colliders will not line up with the visuals. Export both tabs as-is
+from the same document; do not move anything in either one.
+
+## 1. Open the official field document (Onshape)
+
+Open the official FE-2026 REBUILT Playing Field document. The tabs
+that matter:
+
+- **Block CAD** — one simplified assembly of basic blocks. This is
+  what colliders are made from. Simple geometry = clean colliders.
+- **FE-2026: REBUILT™ Playing Field** — the detailed full field
+  (45 instances: perimeter, Outposts, Bumps, Trenches, Hubs, Towers,
+  Depots, tape, Fuel). This is what visuals are made from.
+- Team Test Elements / Event Test Area / Team Practice Field are
+  practice versions. Do not use them for the sim field.
+
+## 2. Export Block CAD for colliders (STEP)
+
+1. Open the **Block CAD** tab.
+2. Export tab → format **STEP**. Download the file.
+
+## 3. Run the Fusion exporter in Field mode
+
+1. Open the STEP file in Fusion 360.
+2. **Rename the document so the name contains "field"**, for example
+   `REBUILT Field Block`. This is how the exporter knows it is a
+   field, not a robot.
+3. Run the BananaSim exporter. It asks to use **Field mode** — say
+   yes. (Or set `"exportMode": "field"` in the exporter config.)
+4. It writes `field_import.json` (every visible occurrence's bounding
    box + detected AprilTags named `AprilTag_<id>`/`Tag_<id>`) into
-   `Resources/Fields/<FieldName>/`. No joints, mass, or sidecar checks.
+   `Resources/Fields/<FieldName>/`. No joints, mass, or sidecar
+   checks.
 
-## 2. Import in FieldBuilder (one click)
+**Robot-mode trap:** if the exporter dialog says "Export robot" and
+the destination is under `Resources\Robots\`, cancel. The document
+name does not contain "field" — rename it and run again. If it still
+says robot after renaming, your installed add-in is old: pull Dev
+(`git pull`) and update/reinstall the Fusion add-in, then retry.
+
+## 4. Export the full field for visuals (GLB, not GLTF)
+
+1. Open the **FE-2026: REBUILT™ Playing Field** tab.
+2. Set the configurations first:
+   - **Level of detail: High Performance** if offered — the sim does
+     not need fabrication detail.
+   - **Without Fuel** if offered — game pieces are spawned by the
+     sim; baked-in Fuel would be permanent decoration you cannot
+     pick up. (If only "With Fuel" exists, export anyway and accept
+     the static pieces, or hide the Fuel instances before exporting.)
+   - **Welded perimeter**, **Gates Closed** — match the real field.
+3. Export tab → format **GLB**. Not GLTF: GLTF can split into
+   separate `.gltf` + `.bin` + texture files that get separated;
+   GLB is one self-contained binary file, which is what the pack
+   stores as `visual.glb`.
+4. Resolution/tessellation: if the export dialog offers a resolution
+   or quality setting, pick **medium/coarse**, not fine/high. Field
+   structures are big flat shapes; fine tessellation only adds
+   triangles, file size, and frame cost. Medium is plenty at sim
+   viewing distance. If there is no setting, the default is fine.
+
+## 5. Import in FieldBuilder (one click)
 
 ```
+git pull
 cmake --build build --config Release --target FieldBuilder
 build\Release\FieldBuilder.exe
 ```
@@ -31,8 +93,19 @@ Paste the export folder into **Fusion export folder**, click
   `visual.glb` copied if the export has one
 - Primitive field preview shown immediately (colliders gray, zones
   red/blue, spawns yellow, stations white)
+- Import report: colliders created, parts skipped, tags found
 
-## 3. Edit only what automation cannot know
+Then place the visuals: copy the GLB from step 4 into the pack folder
+(`Resources/Fields/<FieldName>/`) renamed to **`visual.glb`**, and
+make sure the Season Pack window's visual GLB filename says
+`visual.glb`.
+
+Sanity-check the preview against the real field: colliders should sit
+on the structures, nothing offset by half a field or rotated 90°.
+If everything is shifted/rotated, the two exports did not share an
+origin — re-export both tabs without moving anything.
+
+## 6. Edit only what automation cannot know
 
 Seeded with defaults, marked in the GUI — this is your part:
 
@@ -49,13 +122,37 @@ Click **Save** when done (no undo — copy the pack folder to experiment).
 Coordinates are meters, WPILib Blue-origin: +X toward Red wall,
 +Y left facing Red, +Z up, heading 0 faces Red.
 
-## 4. Use it in the sim
+## 7. Use it in the sim
 
 BananaSim selects the pack via `--field <name|path>`,
 `BANANASIM_FIELD`, `field=` in `banana_sim.cfg`, or the single pack
 under `Resources/Fields/`. Practice / Match tab shows the season name
 when loaded. Practice: unlimited time, exact pose teleport, Reset
 Field keeps score. Match: pack timing following the DS clock.
+
+## Troubleshooting
+
+- **Exporter says "Export robot" / `Resources\Robots\`** — document
+  name lacks "field". Cancel, rename (e.g. `REBUILT Field Block`),
+  rerun. Still robot mode → pull Dev and update the add-in.
+- **No `field_import.json` after export** — you ran robot mode, or
+  looked in `Resources\Robots\` instead of `Resources\Fields\`.
+- **FieldBuilder says no field pack / cannot open field.json** — build
+  is old; `git pull` and rebuild FieldBuilder (exact command in
+  step 5). Run the exe from the repo so it can find `Resources\`.
+- **Colliders offset or rotated vs visuals** — the STEP and GLB
+  exports did not share an origin/orientation. Re-export both tabs
+  untouched from the same document.
+- **Import report shows 0 colliders** — the Block CAD occurrences
+  were hidden or named like carpet/floor/visual-only parts, which are
+  skipped. Unhide them in Fusion and re-export.
+- **AprilTags missing** — tags are detected by occurrence name
+  (`AprilTag_<id>` / `Tag_<id>`). If the CAD names them differently,
+  rename in Fusion or place tags from the official WPILib layout.
+- **Visuals huge / sim slow** — re-export GLB at medium/coarse
+  resolution with the High Performance configuration, Without Fuel.
+- **Baked-in game pieces in visuals** — exported With Fuel. Re-export
+  Without Fuel if offered; the sim spawns its own pieces.
 
 ## What still cannot be automated, and why
 
@@ -64,6 +161,7 @@ Field keeps score. Match: pack timing following the DS clock.
 - Rotated/angled structures become axis-aligned boxes from their
   bounding box; adjust yaw/size in Colliders if needed.
 - `visual.glb` field tessellation in Fusion export is not wired yet;
-  the primitive preview does not need it.
+  export GLB from Onshape as in step 4. The primitive preview does
+  not need it.
 - Field colliders/pieces are not yet spawned as physics bodies in the
   main sim scene; scoring/match logic and HUD work.
