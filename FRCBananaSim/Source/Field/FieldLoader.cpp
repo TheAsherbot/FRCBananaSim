@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <cmath>
 namespace FRCBananaSim::Field {
 namespace fs=std::filesystem;
 static std::string EnvVar(const char* name){
@@ -40,15 +41,30 @@ std::optional<fs::path> DiscoverFieldPack(const std::string& arg,const fs::path&
     if(packs.size()==1) return resourcesDir/"Fields"/packs[0];
     return std::nullopt;
 }
-bool LoadAprilTags(const fs::path& path,std::vector<AprilTag>& out,std::string& error){
+bool LoadAprilTagLayout(const fs::path& path,AprilTagLayout& out,std::string& error){
     std::ifstream f(path); if(!f){ error="cannot open "+path.string(); return false; }
     std::stringstream ss; ss<<f.rdbuf();
     try{ auto j=nlohmann::json::parse(ss.str());
-        for(auto&t:j.value("tags",nlohmann::json::array())){ AprilTag a; a.id=t.value("ID",0);
+        if(!j.contains("tags")||!j["tags"].is_array()||j["tags"].empty()){
+            error="no tags[] in "+path.string()+" (expected WPILib AprilTagFieldLayout JSON)";
+            return false; }
+        if(j.contains("field")){ out.fieldLengthM=j["field"].value("length",0.0);
+            out.fieldWidthM=j["field"].value("width",0.0); }
+        for(auto&t:j["tags"]){ AprilTag a; a.id=t.value("ID",0);
             if(t.contains("pose")&&t["pose"].contains("translation")){ auto&tr=t["pose"]["translation"];
                 a.pos={tr.value("x",0.0),tr.value("y",0.0),tr.value("z",0.0)}; }
-            out.push_back(a); }
+            if(t.contains("pose")&&t["pose"].contains("rotation")&&
+               t["pose"]["rotation"].contains("quaternion")){
+                auto&q=t["pose"]["rotation"]["quaternion"];
+                double w=q.value("W",q.value("w",1.0)), x=q.value("X",q.value("x",0.0)),
+                       y=q.value("Y",q.value("y",0.0)), z=q.value("Z",q.value("z",0.0));
+                a.yawDeg=std::atan2(2.0*(w*z+x*y),1.0-2.0*(y*y+z*z))*180.0/3.141592653589793; }
+            out.tags.push_back(a); }
     }catch(std::exception&e){ error=e.what(); return false; }
     return true;
+}
+bool LoadAprilTags(const fs::path& path,std::vector<AprilTag>& out,std::string& error){
+    AprilTagLayout layout; if(!LoadAprilTagLayout(path,layout,error)) return false;
+    out=layout.tags; return true;
 }
 }

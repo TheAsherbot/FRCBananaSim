@@ -105,7 +105,49 @@ on the structures, nothing offset by half a field or rotated 90°.
 If everything is shifted/rotated, the two exports did not share an
 origin — re-export both tabs without moving anything.
 
-## 6. Edit only what automation cannot know
+## 6. Official AprilTags from FIRST / WPILib
+
+Do not hand-place tags and do not trust tags detected from CAD names
+alone. The official layout is published by FIRST through WPILib as an
+`AprilTagFieldLayout`, in two perimeter variants:
+
+| Perimeter | WPILib field | Layout file |
+|---|---|---|
+| Welded (competition default) | `k2026RebuiltWelded` | `2026-rebuilt-welded.json` |
+| AndyMark | `k2026RebuiltAndyMark` | `2026-rebuilt-andymark.json` |
+
+Pick the one matching the perimeter you exported in step 4 (welded
+unless you deliberately chose the AndyMark perimeter). The two differ
+in tag positions; mixing them puts every tag slightly wrong.
+
+Where to get the file:
+
+- **From your robot project (easiest, always matches your WPILib
+  version):** load the field and serialize it once, e.g. in C++
+  `frc::AprilTagFieldLayout::LoadField(frc::AprilTagField::k2026RebuiltWelded)`
+  then `layout.Serialize(path)`, or in Java
+  `AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded)`
+  then `layout.serialize(path)`. Run it once (a unit test or a
+  temporary `main`/robot-init line), take the written JSON, remove
+  the temporary code.
+- **From the WPILib install:** the layout JSON ships inside the
+  WPILib AprilTag library under your WPILib home
+  (`C:\Users\Public\wpilib\2026\` on Windows, `~/wpilib/2026/`
+  elsewhere) in the AprilTag artifact — search that folder for
+  `2026-rebuilt-welded.json`. If your version embeds it in the
+  library archive instead of a loose file, use the robot-project
+  export above.
+
+Then copy/rename the file to **`apriltags.json`** in the pack folder
+(`Resources/Fields/<FieldName>/apriltags.json`), replacing any
+placeholder or CAD-detected file. That is the whole install: the
+loader reads the WPILib format directly (`tags[]` with `ID` and
+`pose` translation + rotation quaternion, plus `field` length/width,
+meters, Blue-origin), no conversion or hand editing. If FieldBuilder
+import already copied a detected `apriltags.json`, overwrite it with
+the official one — official beats detected.
+
+## 7. Edit only what automation cannot know
 
 Seeded with defaults, marked in the GUI — this is your part:
 
@@ -122,7 +164,7 @@ Click **Save** when done (no undo — copy the pack folder to experiment).
 Coordinates are meters, WPILib Blue-origin: +X toward Red wall,
 +Y left facing Red, +Z up, heading 0 faces Red.
 
-## 7. Use it in the sim
+## 8. Use it in the sim
 
 BananaSim selects the pack via `--field <name|path>`,
 `BANANASIM_FIELD`, `field=` in `banana_sim.cfg`, or the single pack
@@ -146,9 +188,10 @@ Field keeps score. Match: pack timing following the DS clock.
 - **Import report shows 0 colliders** — the Block CAD occurrences
   were hidden or named like carpet/floor/visual-only parts, which are
   skipped. Unhide them in Fusion and re-export.
-- **AprilTags missing** — tags are detected by occurrence name
-  (`AprilTag_<id>` / `Tag_<id>`). If the CAD names them differently,
-  rename in Fusion or place tags from the official WPILib layout.
+- **AprilTags missing or wrong** — do not rely on CAD name detection
+  (`AprilTag_<id>` / `Tag_<id>`). Install the official WPILib layout
+  as `apriltags.json` in the pack folder (step 6), matching welded
+  vs AndyMark to your perimeter export.
 - **Visuals huge / sim slow** — re-export GLB at medium/coarse
   resolution with the High Performance configuration, Without Fuel.
 - **Baked-in game pieces in visuals** — exported With Fuel. Re-export

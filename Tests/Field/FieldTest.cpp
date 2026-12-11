@@ -72,6 +72,21 @@ void RunFieldTest(TestContext& ctx){
     TEST_EXPECT_EQ(ctx,(int)fb.manifest.scoringZones.size(),3);
     TEST_EXPECT_NEAR(ctx,fb.manifest.scoringZones.back().centerM.x,9.0,1e-9);
     FieldManifest rt; TEST_EXPECT_TRUE(ctx,ParseFieldManifest(SerializeFieldManifest(m),rt,err));
+    // Official WPILib AprilTagFieldLayout JSON (synthetic fixture).
+    std::string tagPath="Tests/Fixtures/Fields/WpiLibAprilTagLayout/apriltags.json";
+    if(!std::filesystem::exists(tagPath)) tagPath="../"+tagPath;
+    AprilTagLayout layout;
+    TEST_EXPECT_TRUE(ctx, LoadAprilTagLayout(tagPath,layout,err));
+    TEST_EXPECT_EQ(ctx,(int)layout.tags.size(),2);
+    TEST_EXPECT_NEAR(ctx,layout.fieldLengthM,16.54,1e-9);
+    TEST_EXPECT_NEAR(ctx,layout.fieldWidthM,8.21,1e-9);
+    TEST_EXPECT_EQ(ctx,layout.tags[0].id,7);
+    TEST_EXPECT_NEAR(ctx,layout.tags[0].pos.x,1.5,1e-9);
+    TEST_EXPECT_NEAR(ctx,layout.tags[0].yawDeg,90.0,1e-6);
+    TEST_EXPECT_NEAR(ctx,layout.tags[1].yawDeg,180.0,1e-6);
+    std::vector<AprilTag> tagsOnly;
+    TEST_EXPECT_TRUE(ctx, LoadAprilTags(tagPath,tagsOnly,err));
+    TEST_EXPECT_EQ(ctx,(int)tagsOnly.size(),2);
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));
