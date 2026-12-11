@@ -161,6 +161,27 @@ void RunFieldTest(TestContext& ctx){
         }
         fs::remove_all(root);
     }
+    // Pack discovery for the FieldBuilder dropdown: only folders with
+    // field.json, sorted by name.
+    {
+        namespace fs=std::filesystem;
+        fs::path root=fs::temp_directory_path()/"banana_fields_fixture";
+        fs::remove_all(root);
+        fs::create_directories(root/"Zeta_2099");
+        fs::create_directories(root/"Alpha_2098");
+        fs::create_directories(root/"NotAPack");
+        { std::ofstream f(root/"Zeta_2099"/"field.json"); f<<"{}"; }
+        { std::ofstream f(root/"Alpha_2098"/"field.json"); f<<"{}"; }
+        auto packs=Tools::FieldBuilder::DiscoverFieldPacks(root);
+        TEST_EXPECT_EQ(ctx,(int)packs.size(),2);
+        if(packs.size()==2){
+            TEST_EXPECT_TRUE(ctx,packs[0].name=="Alpha_2098");
+            TEST_EXPECT_TRUE(ctx,packs[1].name=="Zeta_2099");
+            TEST_EXPECT_TRUE(ctx,packs[0].dir==root/"Alpha_2098");
+        }
+        TEST_EXPECT_EQ(ctx,(int)Tools::FieldBuilder::DiscoverFieldPacks(root/"missing").size(),0);
+        fs::remove_all(root);
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

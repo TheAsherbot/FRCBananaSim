@@ -1,7 +1,30 @@
 
 #include "Tools/FieldBuilder/FieldBuilderState.h"
+#include <algorithm>
 #include <fstream>
 namespace FRCBananaSim::Tools::FieldBuilder {
+std::vector<FieldPackEntry> DiscoverFieldPacks(const std::filesystem::path& fieldsRoot){
+    std::vector<FieldPackEntry> out;
+    std::error_code ec;
+    if(!std::filesystem::is_directory(fieldsRoot,ec)) return out;
+    for(auto&e:std::filesystem::directory_iterator(fieldsRoot,ec)){
+        if(ec) break;
+        if(!e.is_directory(ec)) continue;
+        if(std::filesystem::exists(e.path()/"field.json",ec))
+            out.push_back({e.path().filename().string(),e.path()});
+    }
+    std::sort(out.begin(),out.end(),
+              [](const FieldPackEntry&a,const FieldPackEntry&b){ return a.name<b.name; });
+    return out;
+}
+std::filesystem::path FindFieldsRoot(){
+    for(auto cand:{"FRCBananaSim/Resources/Fields","../FRCBananaSim/Resources/Fields",
+                   "../../FRCBananaSim/Resources/Fields","Resources/Fields"}){
+        std::error_code ec;
+        if(std::filesystem::exists(cand,ec)) return cand;
+    }
+    return "FRCBananaSim/Resources/Fields";
+}
 bool FieldBuilderState::LoadPack(const std::filesystem::path& dir){
     packDir=dir; return Field::LoadFieldManifest((dir/"field.json").string(),manifest,lastError);
 }

@@ -7,6 +7,20 @@
 #include <string>
 #include <vector>
 namespace FRCBananaSim::Tools::FieldBuilder {
+// One selectable field pack: a folder under Resources/Fields that
+// contains field.json. Name is the folder name shown in the dropdown.
+struct FieldPackEntry {
+    std::string name;
+    std::filesystem::path dir;
+};
+// All packs under a Fields root, sorted by name. Folders without
+// field.json are skipped; missing root yields an empty list.
+std::vector<FieldPackEntry> DiscoverFieldPacks(const std::filesystem::path& fieldsRoot);
+// Locate Resources/Fields relative to the working directory (repo root
+// or build folder). Returns the first candidate that exists, else the
+// repo-root candidate.
+std::filesystem::path FindFieldsRoot();
+
 // Headless-testable editor state (no GLFW/OpenGL).
 struct FieldBuilderState {
     Field::FieldManifest manifest;
