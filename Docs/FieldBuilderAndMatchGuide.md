@@ -105,47 +105,43 @@ on the structures, nothing offset by half a field or rotated 90°.
 If everything is shifted/rotated, the two exports did not share an
 origin — re-export both tabs without moving anything.
 
-## 6. Official AprilTags from FIRST / WPILib
+## 6. Get the official AprilTags file
 
-Do not hand-place tags and do not trust tags detected from CAD names
-alone. The official layout is published by FIRST through WPILib as an
-`AprilTagFieldLayout`, in two perimeter variants:
+AprilTags are the black-and-white squares on the field. The sim needs
+one file that says where each tag is. You do not make this file and
+you do not type tag positions. WPILib already put the official file
+on your computer when you installed WPILib 2026. You just copy it
+into your field pack.
 
-| Perimeter | WPILib field | Layout file |
-|---|---|---|
-| Welded (competition default) | `k2026RebuiltWelded` | `2026-rebuilt-welded.json` |
-| AndyMark | `k2026RebuiltAndyMark` | `2026-rebuilt-andymark.json` |
+Use the **welded** file. That is the normal competition field. Only
+use the AndyMark file if you picked the AndyMark perimeter back in
+step 4.
 
-Pick the one matching the perimeter you exported in step 4 (welded
-unless you deliberately chose the AndyMark perimeter). The two differ
-in tag positions; mixing them puts every tag slightly wrong.
+1. Open File Explorer.
+2. Go to `C:\Users\Public\wpilib\2026`.
+3. In the search box at the top right, type `2026-rebuilt-welded.json`
+   and press Enter. Wait for the search to finish.
+4. Right-click the file it finds and click **Copy**.
+5. Go to your field pack folder:
+   `FRCBananaSim\Resources\Fields\<FieldName>\`
+   (`<FieldName>` is the pack you made in step 5, for example
+   `REBUILT_2026`.)
+6. Right-click in that folder and click **Paste**.
+7. Rename the pasted file to `apriltags.json`. If Windows asks if
+   you want to replace a file that is already there, click **Yes**.
+   The old one is a placeholder; the official one replaces it.
 
-Where to get the file:
+Done. Do not open or edit the file. The sim reads it as-is.
 
-- **From your robot project (easiest, always matches your WPILib
-  version):** load the field and serialize it once, e.g. in C++
-  `frc::AprilTagFieldLayout::LoadField(frc::AprilTagField::k2026RebuiltWelded)`
-  then `layout.Serialize(path)`, or in Java
-  `AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded)`
-  then `layout.serialize(path)`. Run it once (a unit test or a
-  temporary `main`/robot-init line), take the written JSON, remove
-  the temporary code.
-- **From the WPILib install:** the layout JSON ships inside the
-  WPILib AprilTag library under your WPILib home
-  (`C:\Users\Public\wpilib\2026\` on Windows, `~/wpilib/2026/`
-  elsewhere) in the AprilTag artifact — search that folder for
-  `2026-rebuilt-welded.json`. If your version embeds it in the
-  library archive instead of a loose file, use the robot-project
-  export above.
-
-Then copy/rename the file to **`apriltags.json`** in the pack folder
-(`Resources/Fields/<FieldName>/apriltags.json`), replacing any
-placeholder or CAD-detected file. That is the whole install: the
-loader reads the WPILib format directly (`tags[]` with `ID` and
-`pose` translation + rotation quaternion, plus `field` length/width,
-meters, Blue-origin), no conversion or hand editing. If FieldBuilder
-import already copied a detected `apriltags.json`, overwrite it with
-the official one — official beats detected.
+**If the search finds nothing:** your WPILib version keeps the file
+packed inside its library instead of as a loose file. Get it from
+your robot project instead: add a temporary line that loads the field
+and writes it out, run the code once, then delete the line. In C++:
+`frc::AprilTagFieldLayout::LoadField(frc::AprilTagField::k2026RebuiltWelded).Serialize("apriltags.json");`
+In Java:
+`AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded).serialize("apriltags.json");`
+Then put the written `apriltags.json` in the pack folder from step 5
+above, replacing the old one if asked.
 
 ## 7. Edit only what automation cannot know
 
