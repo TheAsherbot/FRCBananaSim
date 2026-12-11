@@ -47,7 +47,12 @@ int main(int argc,char**argv){
         if(ImGui::Button("Open")) state.LoadPack(packPath);
         ImGui::SameLine(); if(ImGui::Button("Save")){ state.packDir=packPath; state.SavePack(); }
         if(!state.lastError.empty()) ImGui::TextColored({1,0.4f,0.4f,1},"%s",state.lastError.c_str());
-        ImGui::Text("%s  %.2f x %.2f m  glb: %s",m.seasonName.c_str(),m.fieldLengthM,m.fieldWidthM,m.visualGlb.c_str());
+        { char name[128]; std::snprintf(name,sizeof(name),"%s",m.seasonName.c_str());
+          if(ImGui::InputText("Season name",name,sizeof(name))) m.seasonName=name; }
+        ImGui::InputDouble("Field length (m)",&m.fieldLengthM);
+        ImGui::InputDouble("Field width (m)",&m.fieldWidthM);
+        { char glb[256]; std::snprintf(glb,sizeof(glb),"%s",m.visualGlb.c_str());
+          if(ImGui::InputText("Visual GLB file",glb,sizeof(glb))) m.visualGlb=glb; }
         for(auto&e:state.Validate()) ImGui::TextColored({1,0.7f,0.3f,1},"Validator: %s",e.c_str());
         ImGui::End();
         ImGui::Begin("Colliders");

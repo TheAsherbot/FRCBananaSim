@@ -63,8 +63,10 @@ first if you are experimenting.
 
 1. Copy `Resources/Fields/REBUILT_2026` to
    `Resources/Fields/<NewSeason>`.
-2. Open it in FieldBuilder, change season name/size in `field.json`
-   if needed, then edit colliders, zones, spawns, timing, stations.
+2. Open it in FieldBuilder. In **Season Pack**, set the season name,
+   field length/width, and visual GLB filename. Then edit colliders,
+   zones, spawns, timing, and stations in their windows. Everything
+   is edited in the GUI; you never edit `field.json` by hand.
 3. Mirror Blue elements to Red instead of retyping.
 4. Save, fix any validator warnings, save again.
 
