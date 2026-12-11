@@ -2,6 +2,7 @@
 #include "Field/FieldTest.h"
 #include "Field/FieldSchema.h"
 #include "Field/FieldLoader.h"
+#include "Field/FieldImport.h"
 #include "Field/WpilibAprilTagImport.h"
 #include "Field/ScoringEngine.h"
 #include "Field/MatchController.h"
@@ -236,6 +237,47 @@ void RunFieldTest(TestContext& ctx){
         cam.Drag(0,100000); TEST_EXPECT_NEAR(ctx,cam.pitchDeg,85.0,1e-6);
         cam.Zoom(1000); TEST_EXPECT_NEAR(ctx,cam.distance,3.0,1e-6);
         cam.Zoom(-1000); TEST_EXPECT_NEAR(ctx,cam.distance,80.0,1e-6);
+    }
+    // Legacy scrambled Fusion export (robot +Y-up frame on Z-up field
+    // CAD): height in x, length in y, width in z. Importer must remap
+    // to NWU and infer perimeter size, not 3.06 x 22.56.
+    {
+        namespace fs=std::filesystem;
+        fs::path dir=fs::temp_directory_path()/"banana_legacy_field";
+        fs::create_directories(dir);
+        { std::ofstream f(dir/"field_import.json"); f<<R"({
+          "seasonName":"Legacy","occurrences":[
+           {"name":"ALLIANCE STATION, BLUE","visible":true,"boundingBoxM":{"min":[-2,-8.86,-2],"max":[0,-8.26,2]}},
+           {"name":"ALLIANCE STATION, RED","visible":true,"boundingBoxM":{"min":[-2,8.26,-2],"max":[0,8.86,2]}},
+           {"name":"SIDE WALL, A","visible":true,"boundingBoxM":{"min":[-0.5,-8.3,4.0],"max":[0,8.3,4.45]}},
+           {"name":"SIDE WALL, B","visible":true,"boundingBoxM":{"min":[-0.5,-8.3,-4.45],"max":[0,8.3,-4.0]}},
+           {"name":"CARPET","visible":true,"boundingBoxM":{"min":[0,-11.28,-4.57],"max":[0.01,11.28,4.57]}},
+           {"name":"Block CAD Assembly","visible":true,"boundingBoxM":{"min":[-3,-11.28,-4.57],"max":[0,11.28,6.25]}}
+          ],"apriltags":[]})"; }
+        FieldManifest lm; FieldImportReport rep;
+        TEST_EXPECT_TRUE(ctx, ImportFusionFieldExport(dir,lm,rep,err));
+        TEST_EXPECT_NEAR(ctx,lm.fieldLengthM,16.52,0.05);
+        TEST_EXPECT_NEAR(ctx,lm.fieldWidthM,8.0,0.3);
+        TEST_EXPECT_EQ(ctx,(int)lm.colliders.size(),4);
+        for(auto&c:lm.colliders){
+            TEST_EXPECT_TRUE(ctx,c.centerM.x>-1&&c.centerM.x<lm.fieldLengthM+1);
+            TEST_EXPECT_TRUE(ctx,c.centerM.y>-1&&c.centerM.y<lm.fieldWidthM+1);
+            TEST_EXPECT_TRUE(ctx,c.halfExtentsM.z<1.1);
+        }
+    }
+    // Z-up GLB preview matrix lays the field flat: height becomes Y.
+    {
+        auto model=Tools::FieldBuilder::GlbPreviewModelMatrix(
+            {-11.28f,-4.57f,0.0f},{11.28f,6.25f,3.06f});
+        glm::vec3 mn{1e9,1e9,1e9},mx{-1e9,-1e9,-1e9};
+        for(int i=0;i<8;i++){
+            glm::vec3 c{i&1?11.28f:-11.28f,i&2?6.25f:-4.57f,i&4?3.06f:0.0f};
+            glm::vec3 t=glm::vec3(model*glm::vec4(c,1.0f));
+            mn=glm::min(mn,t); mx=glm::max(mx,t);
+        }
+        TEST_EXPECT_NEAR(ctx,mx.y-mn.y,3.06,0.01);
+        TEST_EXPECT_NEAR(ctx,mn.y,0.0,0.01);
+        TEST_EXPECT_TRUE(ctx,(mx.z-mn.z)>(mx.x-mn.x));
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

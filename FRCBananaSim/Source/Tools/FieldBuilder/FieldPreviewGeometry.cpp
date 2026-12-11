@@ -81,6 +81,25 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
     return s;
 }
 
+glm::mat4 GlbPreviewModelMatrix(glm::vec3 mn, glm::vec3 mx){
+    glm::vec3 ext=mx-mn, ctr=(mn+mx)*0.5f;
+    glm::mat4 rot(1.0f);
+    if(ext.z<=ext.x && ext.z<=ext.y){
+        // Z-up source -> engine (y, z, -x)
+        rot=glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{1,0,0,0},
+                      glm::vec4{0,1,0,0},glm::vec4{0,0,0,1});
+    } else if(ext.y<=ext.x && ext.y<=ext.z){
+        // Y-up source, x=length -> engine (z, y, -x)
+        rot=glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{0,1,0,0},
+                      glm::vec4{1,0,0,0},glm::vec4{0,0,0,1});
+    }
+    glm::vec3 c2=glm::vec3(rot*glm::vec4(ctr,1.0f));
+    float baseY=std::min({(rot*glm::vec4(mn.x,mn.y,mn.z,1)).y,
+        (rot*glm::vec4(mx.x,mx.y,mx.z,1)).y,
+        (rot*glm::vec4(mn.x,mx.y,mn.z,1)).y,
+        (rot*glm::vec4(mx.x,mn.y,mx.z,1)).y});
+    return glm::translate(glm::mat4(1.0f),glm::vec3{-c2.x,-baseY,-c2.z})*rot;
+}
 glm::vec3 OrbitCamera::Eye() const {
     double yaw=yawDeg*3.14159265358979/180.0;
     double pitch=pitchDeg*3.14159265358979/180.0;

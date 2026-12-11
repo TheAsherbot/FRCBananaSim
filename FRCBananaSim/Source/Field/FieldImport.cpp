@@ -1,4 +1,5 @@
 #include "Field/FieldImport.h"
+#include <glm/common.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
@@ -14,6 +15,7 @@ static bool IsVisualOnly(const std::string& name, glm::dvec3 size){
     // Carpet/floor/backdrop visuals must not become colliders.
     for(auto k:{"carpet","floor","ground","backdrop","visual","decal","logo","banner"})
         if(Contains(name,k)) return true;
+    if(Contains(name,": scoring table:")) return true; // off-field table
     if(size.z<0.02 && size.x>3 && size.y>3) return true; // flat sheet = floor
     return false;
 }
@@ -71,19 +73,13 @@ bool ImportFusionFieldExport(const fs::path& input, FieldManifest& out,
     out.gameRulesId="imported";
     out.carpetMaterial="bilinear_carpet";
     out.visualGlb="visual.glb"; out.aprilTagLayout="apriltags.json";
-    glm::dvec3 lo{1e9,1e9,1e9}, hi{-1e9,-1e9,-1e9}; bool haveBox=false;
+    struct RawBox{std::string name; glm::dvec3 mn,mx;};
+    std::vector<RawBox> raw;
     auto addBox=[&](const std::string& name, glm::dvec3 mn, glm::dvec3 mx){
         rep.occurrencesSeen++;
         glm::dvec3 size=mx-mn;
-        if(size.x<=0||size.y<=0||size.z<=0){ rep.skippedVisual++; return; }
-        lo={std::min(lo.x,mn.x),std::min(lo.y,mn.y),std::min(lo.z,mn.z)};
-        hi={std::max(hi.x,mx.x),std::max(hi.y,mx.y),std::max(hi.z,mx.z)};
-        haveBox=true;
-        if(IsVisualOnly(name,size)){ rep.skippedVisual++;
-            rep.notes.push_back("skipped visual-only: "+name); return; }
-        Collider c; c.name=name; c.shape="Box"; c.material="polycarbonate";
-        c.centerM=(mn+mx)*0.5; c.halfExtentsM=size*0.5;
-        out.colliders.push_back(c); rep.collidersCreated++;
+        if(size.x<0||size.y<0||size.z<0){ rep.skippedVisual++; return; }
+        raw.push_back({name,mn,mx});
     };
     if(j.contains("occurrences")){
         for(auto&o:j["occurrences"]){
@@ -106,12 +102,62 @@ bool ImportFusionFieldExport(const fs::path& input, FieldManifest& out,
         }
         rep.notes.push_back("manifest.json import: collider origins taken as field coords");
     } else { error="unrecognized export: no occurrences or links"; return false; }
-    if(!haveBox){ error="export contained no usable bounding boxes"; return false; }
-    // Infer field size from overall extent; shift so Blue corner is origin.
-    out.fieldLengthM=std::max(1.0,hi.x-lo.x);
-    out.fieldWidthM=std::max(1.0,hi.y-lo.y);
-    for(auto&c:out.colliders){ c.centerM.x-=lo.x; c.centerM.y-=lo.y; }
-    rep.notes.push_back("field size inferred from CAD extent");
+    if(raw.empty()){ error="export contained no usable bounding boxes"; return false; }
+    // Legacy exporter bug: robot orientation (+Y up) applied to Z-up
+    // field CAD put height in x (<=0), length in y, width in z.
+    // Detect that signature and remap (x,y,z)->(y,-z,-x) to NWU.
+    glm::dvec3 rlo{1e9,1e9,1e9}, rhi{-1e9,-1e9,-1e9};
+    for(auto&b:raw){ rlo=glm::min(rlo,b.mn); rhi=glm::max(rhi,b.mx); }
+    glm::dvec3 ext=rhi-rlo;
+    if(ext.x<ext.z && ext.z<ext.y && rhi.x<=0.05 && rlo.x<-0.5){
+        rep.notes.push_back("legacy scrambled export axes remapped to NWU");
+        for(auto&b:raw){
+            glm::dvec3 a{b.mn.y,-b.mx.z,-b.mx.x}, c{b.mx.y,-b.mn.z,-b.mn.x};
+            b.mn=a; b.mx=c;
+        }
+        rlo={1e9,1e9,1e9}; rhi={-1e9,-1e9,-1e9};
+        for(auto&b:raw){ rlo=glm::min(rlo,b.mn); rhi=glm::max(rhi,b.mx); }
+        ext=rhi-rlo;
+    }
+    // Colliders only: skip visuals and the root assembly occurrence
+    // (its box contains the whole field). Extent from colliders only,
+    // so carpet/scoring-table overshoot cannot inflate field size.
+    glm::dvec3 lo{1e9,1e9,1e9}, hi{-1e9,-1e9,-1e9};
+    for(auto&b:raw){
+        glm::dvec3 size=b.mx-b.mn;
+        bool root = size.x>0.9*ext.x && size.y>0.9*ext.y && size.z>0.9*ext.z
+                    && raw.size()>3;
+        if(root || IsVisualOnly(b.name,size) || size.x<=0||size.y<=0||size.z<=0){
+            rep.skippedVisual++;
+            rep.notes.push_back("skipped visual-only: "+b.name); continue;
+        }
+        Collider c; c.name=b.name; c.shape="Box"; c.material="polycarbonate";
+        c.centerM=(b.mn+b.mx)*0.5; c.halfExtentsM=size*0.5;
+        out.colliders.push_back(c); rep.collidersCreated++;
+        lo=glm::min(lo,b.mn); hi=glm::max(hi,b.mx);
+    }
+    if(out.colliders.empty()){ error="export contained no usable bounding boxes"; return false; }
+    // Field size = inner faces of perimeter: alliance-station boxes at
+    // the length ends, long thin side walls at the width sides.
+    // Fallback: collider extent.
+    double x0=lo.x, x1=hi.x, y0=lo.y, y1=hi.y;
+    for(auto&c:out.colliders){
+        glm::dvec3 sz=c.halfExtentsM*2.0;
+        if(sz.x<1.2 && sz.y>1.5){
+            if(c.centerM.x<lo.x+1.0) x0=std::max(x0,c.centerM.x+c.halfExtentsM.x);
+            if(c.centerM.x>hi.x-1.0) x1=std::min(x1,c.centerM.x-c.halfExtentsM.x);
+        }
+        if(sz.y<1.0 && sz.x>0.7*(hi.x-lo.x)){
+            if(c.centerM.y<lo.y+1.0) y0=std::max(y0,c.centerM.y+c.halfExtentsM.y);
+            if(c.centerM.y>hi.y-1.0) y1=std::min(y1,c.centerM.y-c.halfExtentsM.y);
+        }
+    }
+    if(x1-x0<1.0){ x0=lo.x; x1=hi.x; }
+    if(y1-y0<1.0){ y0=lo.y; y1=hi.y; }
+    out.fieldLengthM=x1-x0;
+    out.fieldWidthM=y1-y0;
+    for(auto&c:out.colliders){ c.centerM.x-=x0; c.centerM.y-=y0; }
+    rep.notes.push_back("field size inferred from perimeter inner faces");
     SeedManualDefaults(out);
     if(!ValidateFieldManifest(out,error)) return false;
     return true;

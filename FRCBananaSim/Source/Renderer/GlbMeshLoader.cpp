@@ -1,6 +1,10 @@
 
 #include "Renderer/GlbMeshLoader.h"
 #include <glm/common.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/mat4x4.hpp>
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstring>
@@ -59,8 +63,11 @@ bool LoadGlbModel(const std::filesystem::path& path, LoadedGlbModel& out) {
             uint32_t v=0; std::memcpy(&v,binPtr+off,elem); o[i]=v; }
         return true; };
     glm::vec3 mn(std::numeric_limits<float>::max()), mx(-std::numeric_limits<float>::max());
-    for (auto& mesh: gltf["meshes"]) {
-        if(!mesh.contains("primitives")) continue;
+    auto addMesh=[&](int meshIdx, const glm::mat4& world){
+        if(meshIdx<0||meshIdx>=(int)gltf["meshes"].size()) return;
+        const auto& mesh=gltf["meshes"][meshIdx];
+        if(!mesh.contains("primitives")) return;
+        glm::mat3 normalMat=glm::transpose(glm::inverse(glm::mat3(world)));
         for (auto& prim: mesh["primitives"]) {
             if(!prim.contains("attributes")||!prim["attributes"].contains("POSITION")) continue;
             GlbSubMesh sub;
@@ -72,7 +79,11 @@ bool LoadGlbModel(const std::filesystem::path& path, LoadedGlbModel& out) {
             if(prim.contains("indices")){ if(!idxAcc(prim.value("indices",-1),sub.indices)||sub.indices.empty()) continue; }
             else { sub.indices.resize(sub.positions.size());
                    for(uint32_t i=0;i<sub.positions.size();++i) sub.indices[i]=i; }
-            if(flipX){ for(auto&p:sub.positions)p.x=-p.x; for(auto&n:sub.normals)n.x=-n.x;
+            // Node world transform: Onshape GLB places every instance
+            // via node matrices; ignoring them renders a vertical wall.
+            for(auto&pos:sub.positions) pos=glm::vec3(world*glm::vec4(pos,1.0f));
+            for(auto&n:sub.normals) n=glm::normalize(normalMat*n);
+            if(flipX){ for(auto&pos:sub.positions)pos.x=-pos.x; for(auto&n:sub.normals)n.x=-n.x;
                 for(size_t i=0;i+2<sub.indices.size();i+=3) std::swap(sub.indices[i+1],sub.indices[i+2]); }
             if(prim.contains("material")&&gltf.contains("materials")){
                 int mi=prim.value("material",-1);
@@ -82,9 +93,37 @@ bool LoadGlbModel(const std::filesystem::path& path, LoadedGlbModel& out) {
                         const auto& b=mat["pbrMetallicRoughness"]["baseColorFactor"];
                         if(b.is_array()&&b.size()>=4) sub.baseColor={b[0].get<float>(),b[1].get<float>(),b[2].get<float>(),b[3].get<float>()};
                     } } }
-            for(auto&p:sub.positions){ mn=glm::min(mn,p); mx=glm::max(mx,p); }
+            for(auto&pos:sub.positions){ mn=glm::min(mn,pos); mx=glm::max(mx,pos); }
             out.subMeshes.push_back(std::move(sub));
         }
+    };
+    if(gltf.contains("nodes") && !gltf["nodes"].empty()){
+        const auto& nodes=gltf["nodes"];
+        std::function<void(int,const glm::mat4&)> walk=[&](int idx,const glm::mat4& parent){
+            if(idx<0||idx>=(int)nodes.size()) return;
+            const auto& node=nodes[idx];
+            glm::mat4 local(1.0f);
+            if(node.contains("matrix")&&node["matrix"].is_array()&&node["matrix"].size()==16){
+                for(int c=0;c<4;++c) for(int r=0;r<4;++r)
+                    local[c][r]=node["matrix"][c*4+r].get<float>();
+            } else {
+                glm::vec3 t{0,0,0}, sc{1,1,1}; glm::quat q{1,0,0,0};
+                if(node.contains("translation")){ auto&a=node["translation"]; t={a[0].get<float>(),a[1].get<float>(),a[2].get<float>()}; }
+                if(node.contains("scale")){ auto&a=node["scale"]; sc={a[0].get<float>(),a[1].get<float>(),a[2].get<float>()}; }
+                if(node.contains("rotation")){ auto&a=node["rotation"]; q=glm::quat(a[3].get<float>(),a[0].get<float>(),a[1].get<float>(),a[2].get<float>()); }
+                local=glm::translate(glm::mat4(1.0f),t)*glm::mat4_cast(q)*glm::scale(glm::mat4(1.0f),sc);
+            }
+            glm::mat4 world=parent*local;
+            if(node.contains("mesh")) addMesh(node.value("mesh",-1),world);
+            if(node.contains("children")) for(auto&ch:node["children"]) walk(ch.get<int>(),world);
+        };
+        std::vector<int> roots;
+        if(gltf.contains("scenes")&&!gltf["scenes"].empty()&&gltf["scenes"][0].contains("nodes"))
+            for(auto&n:gltf["scenes"][0]["nodes"]) roots.push_back(n.get<int>());
+        if(roots.empty()) roots.push_back(0);
+        for(int r:roots) walk(r,glm::mat4(1.0f));
+    } else {
+        for(int i=0;i<(int)gltf["meshes"].size();++i) addMesh(i,glm::mat4(1.0f));
     }
     if(out.subMeshes.empty()) return false;
     out.boundsMin=mn; out.boundsMax=mx; return true;

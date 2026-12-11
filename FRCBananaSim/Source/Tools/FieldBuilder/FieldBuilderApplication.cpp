@@ -244,9 +244,7 @@ struct Preview3D {
         // Opaque first (GLB replaces primitive colliders/plane), then
         // translucent overlays without depth writes.
         if(usedGlb){
-            glm::vec3 ctr=(glbMin+glbMax)*0.5f;
-            glm::mat4 model=glm::translate(glm::mat4(1.0f),
-                                           glm::vec3{-ctr.x,-glbMin.y,-ctr.z});
+            glm::mat4 model=GlbPreviewModelMatrix(glbMin,glbMax);
             for(auto&b:glb) Draw(vp,b.vao,b.idx,model,b.color);
         }
         for(auto&b:scene.boxes){

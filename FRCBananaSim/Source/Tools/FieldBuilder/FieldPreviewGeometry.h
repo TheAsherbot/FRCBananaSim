@@ -41,6 +41,12 @@ struct PreviewScene {
 PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                                const std::vector<Field::AprilTag>& tags);
 
+// Model matrix placing a field visual.glb flat on the carpet, centered.
+// Onshape GLB is Z-up (x=length,y=width,z=height); glTF-standard is
+// Y-up (x=length,y=height,z=width). Engine is x=width,y=up,z=length.
+// Detected from bounds extents (smallest extent = height axis).
+glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax);
+
 // Orbit camera around a target, same convention family as
 // Renderer::Camera orbit mode (yaw/pitch/distance), panel-local so it
 // can be driven by ImGui drag/wheel over the preview image.

@@ -202,8 +202,10 @@ def run_export_dialog(app: Any, ui: Any):
                        "C:/Game Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Fields"),
             robot_name)
         try:
-            frame_conv = FrameConverter(fusion_up=config.get("fusionUp", "+Y"),
-                                        fusion_forward=config.get("fusionForward", "+Z"))
+            # Field CAD (Onshape STEP) is Z-up, X along field length,
+            # Blue at +X. Robot orientation config (+Y up) scrambles it:
+            # height landed in NWU x, length in y. Force field frame.
+            frame_conv = FrameConverter(fusion_up="+Z", fusion_forward="-X")
             path = export_field(design, field_dir, robot_name, frame_conv)
             ui.messageBox(
                 f"Field export written:\n{path}\n\n"
