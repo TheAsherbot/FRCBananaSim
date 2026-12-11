@@ -95,9 +95,48 @@ int main(int argc,char**argv){
         ImGui::InputDouble("autoDurationS",&m.matchTiming.autoDurationS);
         ImGui::InputDouble("postAutoGraceS",&m.matchTiming.postAutoGraceS);
         ImGui::InputDouble("teleopDurationS",&m.matchTiming.teleopDurationS);
-        for(auto&[k,v]:m.allianceStations){ ImGui::Text("%s",k.c_str());
+        for(auto&[k,v]:m.allianceStations){ ImGui::PushID(k.c_str());
+            ImGui::Text("%s",k.c_str());
             ImGui::InputDouble("xM",&v.xM); ImGui::InputDouble("yM",&v.yM);
-            ImGui::InputDouble("headingDeg",&v.headingDeg); }
+            ImGui::InputDouble("headingDeg",&v.headingDeg); ImGui::PopID(); }
+        ImGui::End();
+
+        ImGui::Begin("Field Preview");
+        {
+            ImVec2 avail=ImGui::GetContentRegionAvail();
+            float pw=avail.x>50?avail.x:600, ph=pw*(float)(m.fieldWidthM/m.fieldLengthM);
+            ImVec2 o=ImGui::GetCursorScreenPos();
+            auto* dl=ImGui::GetWindowDrawList();
+            auto X=[&](double x){ return o.x+(float)(x/m.fieldLengthM)*pw; };
+            auto Y=[&](double y){ return o.y+ph-(float)(y/m.fieldWidthM)*ph; };
+            dl->AddRectFilled(o,{o.x+pw,o.y+ph},IM_COL32(30,90,40,255));
+            dl->AddRect(o,{o.x+pw,o.y+ph},IM_COL32(255,255,255,255));
+            dl->AddLine({X(m.fieldLengthM/2),o.y},{X(m.fieldLengthM/2),o.y+ph},IM_COL32(255,255,255,160));
+            for(auto&c:m.colliders)
+                dl->AddRectFilled({X(c.centerM.x-c.halfExtentsM.x),Y(c.centerM.y+c.halfExtentsM.y)},
+                                  {X(c.centerM.x+c.halfExtentsM.x),Y(c.centerM.y-c.halfExtentsM.y)},
+                                  IM_COL32(180,180,190,220));
+            for(auto&z:m.scoringZones){
+                ImU32 col=z.alliance=="Red"?IM_COL32(220,60,60,200):IM_COL32(60,90,230,200);
+                if(z.radiusM>0) dl->AddCircleFilled({X(z.centerM.x),Y(z.centerM.y)},
+                    (float)(z.radiusM/m.fieldLengthM)*pw,col);
+                else dl->AddRectFilled({X(z.centerM.x-z.halfExtentsM.x),Y(z.centerM.y+z.halfExtentsM.y)},
+                    {X(z.centerM.x+z.halfExtentsM.x),Y(z.centerM.y-z.halfExtentsM.y)},col);
+                dl->AddText({X(z.centerM.x)+4,Y(z.centerM.y)-6},IM_COL32(255,255,255,255),z.id.c_str());
+            }
+            for(auto&sp:m.pieceSpawns)
+                dl->AddCircleFilled({X(sp.positionM.x),Y(sp.positionM.y)},4,IM_COL32(255,200,40,255));
+            for(auto&[k,v]:m.allianceStations){
+                dl->AddCircleFilled({X(v.xM),Y(v.yM)},5,IM_COL32(255,255,255,255));
+                dl->AddText({X(v.xM)+6,Y(v.yM)-6},IM_COL32(255,255,255,255),k.c_str());
+            }
+            ImGui::Dummy({pw,ph});
+            std::error_code ec;
+            bool hasGlb=!m.visualGlb.empty()&&std::filesystem::exists(
+                std::filesystem::path(packPath)/m.visualGlb,ec);
+            ImGui::Text(hasGlb?"visual.glb present (primitive preview above)":
+                                "no visual.glb - primitive preview");
+        }
         ImGui::End();
         int w,h; glfwGetFramebufferSize(win,&w,&h); glViewport(0,0,w,h);
         glClearColor(0.08f,0.09f,0.11f,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
