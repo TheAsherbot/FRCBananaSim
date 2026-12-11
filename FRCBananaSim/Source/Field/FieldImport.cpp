@@ -26,10 +26,15 @@ static glm::dvec3 Arr(const json& j){
 static void SeedManualDefaults(FieldManifest& m){
     // What CAD cannot tell us: rules. Seeded editable, marked in GUI.
     if(m.pieceTypes.empty())
-        { PieceType pt; pt.id="game_piece"; pt.name="Game Piece"; pt.material="game_piece_foam"; m.pieceTypes.push_back(pt); }
-    if(m.pieceSpawns.empty())
+        { PieceType pt; pt.id="game_piece"; pt.name="Game Piece"; pt.material="game_piece_foam";
+          pt.sizeM={pt.diameterM,pt.diameterM,pt.diameterM}; m.pieceTypes.push_back(pt); }
+    if(m.pieceSpawns.empty()){
+        double restZ=m.pieceTypes.empty()?0.075:m.pieceTypes[0].RestHeightM();
         for(int i=0;i<6;i++)
-            m.pieceSpawns.push_back({"game_piece",{m.fieldLengthM/2, m.fieldWidthM*(0.2+0.12*i), 0.1}});
+            m.pieceSpawns.push_back({"game_piece",{m.fieldLengthM/2, m.fieldWidthM*(0.2+0.12*i), restZ}});
+        if(!m.pieceTypes.empty()&&m.pieceTypes[0].count<=0)
+            m.pieceTypes[0].count=6; // intended = seeded spawns
+    }
     if(m.scoringZones.empty()){
         ScoringZone blue; blue.id="blue_score_EDIT_ME"; blue.alliance="Blue";
         blue.type="PieceEntersZone"; blue.shape="Cylinder";

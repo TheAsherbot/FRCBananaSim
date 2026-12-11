@@ -204,8 +204,8 @@ void RunFieldTest(TestContext& ctx){
         pm.allianceStations["Blue1"]={1,6,0};
         std::vector<AprilTag> tags={{7,{0.2,4,0.8},180}};
         auto scene=BuildPreviewScene(pm,tags);
-        // plane+line+2 walls+collider+spawn+station post+tick+tag
-        TEST_EXPECT_EQ(ctx,(int)scene.boxes.size(),9);
+        // plane+line+2 walls+collider+spawn+station post+tick+cam+tag
+        TEST_EXPECT_EQ(ctx,(int)scene.boxes.size(),10);
         TEST_EXPECT_EQ(ctx,(int)scene.cylinders.size(),1);
         // Collider box: engine center (y-W/2, z, x-L/2)=(-2,1,-4),
         // half extents permuted (hy,hz,hx), yaw preserved.
@@ -219,7 +219,7 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,hub.yawDeg,30.0,1e-6);
         TEST_EXPECT_NEAR(ctx,scene.cylinders[0].radius,0.6,1e-6);
         bool tagLabel=false;
-        for(auto&[pos,text]:scene.labels) if(text=="Tag 7") tagLabel=true;
+        for(auto&label:scene.labels) if(label.text=="Tag 7") tagLabel=true;
         TEST_EXPECT_TRUE(ctx,tagLabel);
         // Orbit camera: eye at distance, target projects to center,
         // point behind camera rejected, drag/zoom clamp.
@@ -362,6 +362,184 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,!stale.lastError.empty());
             TEST_EXPECT_TRUE(ctx,stale.packDir.is_absolute());
         }
+
+    // FieldBuilder weak points: undo/redo, full validation list,
+    // grid bounds, count warnings, picking, spawn Z, depth sort,
+    // PieceManager config consumption, label declutter.
+    {
+        using namespace Tools::FieldBuilder;
+        // 1. Undo/redo: discrete + coalesced continuous + bounded.
+        FieldBuilderState fb2; fb2.manifest=m; fb2.ResetHistory();
+        TEST_EXPECT_FALSE(ctx,fb2.CanUndo());
+        fb2.MirrorColliderX(0);
+        TEST_EXPECT_EQ(ctx,(int)fb2.manifest.colliders.size(),(int)m.colliders.size()+1);
+        TEST_EXPECT_TRUE(ctx,fb2.Undo());
+        TEST_EXPECT_EQ(ctx,(int)fb2.manifest.colliders.size(),(int)m.colliders.size());
+        TEST_EXPECT_TRUE(ctx,fb2.Redo());
+        TEST_EXPECT_EQ(ctx,(int)fb2.manifest.colliders.size(),(int)m.colliders.size()+1);
+        TEST_EXPECT_TRUE(ctx,fb2.Undo());
+        // Continuous edit burst coalesces into one step.
+        fb2.manifest.fieldLengthM=11.0; fb2.ObserveManifestEdit(100.0);
+        fb2.manifest.fieldLengthM=12.0; fb2.ObserveManifestEdit(100.2);
+        fb2.ObserveManifestEdit(101.0); // settled >0.6s: checkpoint
+        TEST_EXPECT_TRUE(ctx,fb2.Undo());
+        TEST_EXPECT_NEAR(ctx,fb2.manifest.fieldLengthM,m.fieldLengthM,1e-9);
+        TEST_EXPECT_TRUE(ctx,fb2.Redo());
+        TEST_EXPECT_NEAR(ctx,fb2.manifest.fieldLengthM,12.0,1e-9);
+        // Bounded stack.
+        FieldBuilderState fb3; fb3.manifest=m; fb3.ResetHistory();
+        for(int i=0;i<150;++i){ fb3.PushUndoSnapshot();
+            fb3.manifest.fieldLengthM=10.0+i; fb3.SyncHistoryBaseline(); }
+        TEST_EXPECT_TRUE(ctx,fb3.UndoDepth()<=FieldBuilderState::kMaxUndoSteps);
+        // 2. Full validation error list, not just first.
+        FieldManifest multi=m;
+        multi.scoringZones[0].type="Nope"; multi.scoringZones[0].shape="Nope";
+        multi.pieceTypes[0].shape="Nope"; multi.pieceTypes[0].massKg=-1;
+        multi.pieceSpawns.push_back({"ghost",{1,1,0.1}});
+        auto allErrs=ValidateFieldManifestAll(multi);
+        TEST_EXPECT_TRUE(ctx,allErrs.size()>=4);
+        FieldBuilderState fbBad; fbBad.manifest=multi;
+        fbBad.packDir=std::filesystem::temp_directory_path()/"banana_fb_bad";
+        TEST_EXPECT_FALSE(ctx,fbBad.SavePack());
+        TEST_EXPECT_EQ(ctx,(int)fbBad.lastValidationErrors.size(),(int)allErrs.size());
+        TEST_EXPECT_TRUE(ctx,fbBad.lastError.find("validation error")!=std::string::npos);
+        // 3+6. Grid bounds refuse (no generate, no clear) + spawn Z.
+        FieldBuilderState grid; grid.manifest=m; grid.ResetHistory();
+        int spawnsBefore=(int)grid.manifest.pieceSpawns.size();
+        auto refused=grid.GenerateSpawnGridChecked(m.pieceTypes[0].id,
+            {9.5,5.5,0},3,3,0.5,0.5,true); // runs past 10x6 field
+        TEST_EXPECT_FALSE(ctx,refused.ok);
+        TEST_EXPECT_TRUE(ctx,refused.outOfBounds>0);
+        TEST_EXPECT_EQ(ctx,(int)grid.manifest.pieceSpawns.size(),spawnsBefore);
+        TEST_EXPECT_TRUE(ctx,refused.message.find("refused")!=std::string::npos);
+        auto okGrid=grid.GenerateSpawnGridChecked(m.pieceTypes[0].id,
+            {2,2,99.0},2,2,0.5,0.5,true); // start Z ignored: auto radius
+        TEST_EXPECT_TRUE(ctx,okGrid.ok); TEST_EXPECT_EQ(ctx,okGrid.added,4);
+        TEST_EXPECT_NEAR(ctx,grid.manifest.pieceSpawns[0].positionM.z,0.075,1e-9);
+        // AddSpawn Z auto + bounds refuse.
+        TEST_EXPECT_TRUE(ctx,grid.AddSpawn(m.pieceTypes[0].id,5,3));
+        TEST_EXPECT_NEAR(ctx,grid.manifest.pieceSpawns.back().positionM.z,0.075,1e-9);
+        TEST_EXPECT_FALSE(ctx,grid.AddSpawn(m.pieceTypes[0].id,99,3));
+        // Box piece: Z = sizeZ/2, not diameter/2.
+        grid.manifest.pieceTypes[0].shape="Box";
+        grid.manifest.pieceTypes[0].sizeM={0.4,0.3,0.2};
+        TEST_EXPECT_TRUE(ctx,grid.AddSpawn(m.pieceTypes[0].id,5,3));
+        TEST_EXPECT_NEAR(ctx,grid.manifest.pieceSpawns.back().positionM.z,0.1,1e-9);
+        // 4. Intended vs actual count warning.
+        FieldManifest counted=m; counted.pieceTypes[0].count=10;
+        auto warnings=PieceCountMismatchWarnings(counted);
+        TEST_EXPECT_EQ(ctx,(int)warnings.size(),1);
+        counted.pieceTypes[0].count=4; // fixture has 4 spawns
+        TEST_EXPECT_EQ(ctx,(int)PieceCountMismatchWarnings(counted).size(),0);
+        counted.pieceTypes[0].count=0; // unspecified: no warning
+        TEST_EXPECT_EQ(ctx,(int)PieceCountMismatchWarnings(counted).size(),0);
+        // Generate does not overwrite a user-set intended count.
+        FieldBuilderState keep; keep.manifest=m; keep.ResetHistory();
+        keep.manifest.pieceTypes[0].count=10;
+        keep.GenerateSpawnGridChecked(m.pieceTypes[0].id,{2,2,0},2,1,0.5,0.5,true);
+        TEST_EXPECT_EQ(ctx,keep.manifest.pieceTypes[0].count,10);
+        TEST_EXPECT_EQ(ctx,(int)keep.CountMismatchWarnings().size(),1);
+        // 5. Picking math: ray through collider / zone / spawn.
+        FieldManifest pickM; pickM.fieldLengthM=16; pickM.fieldWidthM=8;
+        Collider pc; pc.name="Wall"; pc.centerM={4,4,0.5};
+        pc.halfExtentsM={0.5,1.0,0.5}; pickM.colliders.push_back(pc);
+        ScoringZone pz; pz.id="hub"; pz.alliance="Blue";
+        pz.centerM={12,4,1.0}; pz.radiusM=0.6; pz.halfHeightM=0.5;
+        pickM.scoringZones.push_back(pz);
+        PieceType pt; pt.id="fuel"; pt.name="Fuel"; pickM.pieceTypes.push_back(pt);
+        pickM.pieceSpawns.push_back({"fuel",{8,4,0.075}});
+        auto pickScene=BuildPreviewScene(pickM,{});
+        auto eng=[&](glm::dvec3 q){ auto e=FieldCoords::WpiNwuToEngine(q,16,8);
+            return glm::vec3{(float)e.x,(float)e.y,(float)e.z}; };
+        // Ray from above straight down onto each item.
+        auto hitCol=PickPreview(pickScene,eng({4,4,5}),{0,-1,0});
+        TEST_EXPECT_TRUE(ctx,hitCol.kind==PickKind::Collider&&hitCol.index==0);
+        auto hitZone=PickPreview(pickScene,eng({12,4,5}),{0,-1,0});
+        TEST_EXPECT_TRUE(ctx,hitZone.kind==PickKind::Zone&&hitZone.index==0);
+        auto hitSpawn=PickPreview(pickScene,eng({8,4,5}),{0,-1,0});
+        TEST_EXPECT_TRUE(ctx,hitSpawn.kind==PickKind::Spawn&&hitSpawn.index==0);
+        auto miss=PickPreview(pickScene,eng({0.2,0.2,5}),{0,-1,0});
+        TEST_EXPECT_FALSE(ctx,miss.Valid());
+        // RayFromScreen center ray + selection highlight color.
+        OrbitCamera pickCam; pickCam.FrameField(16,8);
+        glm::mat4 pvp=pickCam.Projection(1.6f)*pickCam.View();
+        glm::vec3 ro,rd;
+        TEST_EXPECT_TRUE(ctx,RayFromScreen({400,250},{0,0},{800,500},pvp,ro,rd));
+        TEST_EXPECT_NEAR(ctx,glm::length(rd),1.0,1e-5);
+        auto selScene=BuildPreviewScene(pickM,{},hitCol);
+        bool highlighted=false;
+        for(auto&b:selScene.boxes)
+            if(b.pickKind==PickKind::Collider&&b.color.r>0.99f&&b.color.g>0.8f)
+                highlighted=true;
+        TEST_EXPECT_TRUE(ctx,highlighted);
+        // 7. Depth sort back-to-front.
+        PreviewScene sortScene;
+        PreviewBox nearB; nearB.center={0,0,0}; nearB.color={1,0,0,0.5f};
+        PreviewBox farB; farB.center={0,0,-20}; farB.color={0,1,0,0.5f};
+        PreviewCylinder midC; midC.center={0,0,-10}; midC.color={0,0,1,0.5f};
+        sortScene.boxes={nearB,farB}; sortScene.cylinders={midC};
+        auto order=SortTranslucentBackToFront(sortScene,{0,0,5});
+        TEST_EXPECT_EQ(ctx,(int)order.size(),3);
+        if(order.size()==3){
+            TEST_EXPECT_TRUE(ctx,!order[0].isCylinder&&order[0].index==1); // far box
+            TEST_EXPECT_TRUE(ctx,order[1].isCylinder);                     // mid cyl
+            TEST_EXPECT_TRUE(ctx,!order[2].isCylinder&&order[2].index==0); // near box
+        }
+        // 8. PieceManager consumes shape/size/count; old-pack fallback.
+        FieldManifest packM; packM.fieldLengthM=16; packM.fieldWidthM=8;
+        PieceType box; box.id="cube"; box.name="Cube"; box.shape="Box";
+        box.diameterM=0.3; box.sizeM={0.4,0.3,0.2}; box.massKg=0.5;
+        box.friction=0.4; box.restitution=0.2; box.count=3;
+        box.colorRgb={0,1,0}; packM.pieceTypes.push_back(box);
+        packM.pieceSpawns.push_back({"cube",{8,4,0}}); // z auto
+        PieceType cyl; cyl.id="can"; cyl.shape="Cylinder";
+        cyl.diameterM=0.2; cyl.sizeM={0.2,0.2,0.5}; cyl.count=5;
+        packM.pieceTypes.push_back(cyl); // no spawns: count consumed
+        PieceManager pmgr(packM);
+        TEST_EXPECT_EQ(ctx,pmgr.ActualCount("cube"),1);
+        TEST_EXPECT_EQ(ctx,pmgr.ActualCount("can"),5);
+        TEST_EXPECT_EQ(ctx,pmgr.IntendedCount("can"),5);
+        auto cubeCfg=pmgr.ConfigFor("cube");
+        TEST_EXPECT_TRUE(ctx,cubeCfg.shape=="Box");
+        TEST_EXPECT_NEAR(ctx,cubeCfg.sizeM.x,0.4,1e-9);
+        TEST_EXPECT_NEAR(ctx,cubeCfg.sizeM.z,0.2,1e-9);
+        TEST_EXPECT_NEAR(ctx,cubeCfg.massKg,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,pmgr.Pieces()[0].spawn.z,0.1,1e-9);
+        // Mismatch (cube 3 intended, 1 placed) warned, not topped up.
+        TEST_EXPECT_EQ(ctx,(int)pmgr.CountMismatchWarnings().size(),1);
+        // Old pack: diameter only, no size/count/name.
+        FieldManifest oldM; oldM.fieldLengthM=16; oldM.fieldWidthM=8;
+        PieceType old; old.id="ball"; old.diameterM=0.24;
+        oldM.pieceTypes.push_back(old);
+        oldM.pieceSpawns.push_back({"ball",{8,4,0.12}});
+        PieceManager oldPm(oldM);
+        TEST_EXPECT_NEAR(ctx,oldPm.ConfigFor("ball").sizeM.x,0.24,1e-9);
+        TEST_EXPECT_NEAR(ctx,oldPm.ConfigFor("ball").sizeM.z,0.24,1e-9);
+        TEST_EXPECT_EQ(ctx,(int)oldPm.Pieces().size(),1);
+        TEST_EXPECT_NEAR(ctx,oldPm.ConfigFor("unknown").diameterM,0.15,1e-9);
+        // 9. Label declutter: priority wins, overlap hidden/offset.
+        std::vector<ScreenLabel> labels={
+            {{100,100},"blue_hub",30,5.0f},
+            {{102,102},"Tag 7",10,20.0f},
+            {{400,100},"red_hub",30,6.0f},
+        };
+        auto kept=DeclutterLabels(labels);
+        bool hubKept=false,redKept=false;
+        for(auto&l:kept){ hubKept|=l.text=="blue_hub"; redKept|=l.text=="red_hub"; }
+        TEST_EXPECT_TRUE(ctx,hubKept&&redKept);
+        // No two kept labels overlap (approx rect check).
+        for(size_t i=0;i<kept.size();++i) for(size_t j=i+1;j<kept.size();++j){
+            float wi=7.0f*(float)kept[i].text.size()+10.0f;
+            float wj=7.0f*(float)kept[j].text.size()+10.0f;
+            bool overlap=kept[i].pos.x<kept[j].pos.x+wj&&kept[j].pos.x<kept[i].pos.x+wi&&
+                         kept[i].pos.y<kept[j].pos.y+16&&kept[j].pos.y<kept[i].pos.y+16;
+            TEST_EXPECT_FALSE(ctx,overlap);
+        }
+        // Dense pile: many labels at one point -> most hidden.
+        std::vector<ScreenLabel> pile;
+        for(int i=0;i<20;++i) pile.push_back({{200,200},"Tag "+std::to_string(i),10,10.0f});
+        TEST_EXPECT_TRUE(ctx,DeclutterLabels(pile).size()<=5);
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

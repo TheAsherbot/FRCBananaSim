@@ -3,26 +3,61 @@
 #include "Field/FieldSchema.h"
 #include "Field/ScoringEngine.h"
 #include <functional>
+#include <map>
+#include <string>
 #include <vector>
 namespace FRCBananaSim::Field {
+// Fully resolved piece configuration from the pack's PieceType:
+// shape, size XYZ (diameter fallback for old packs), mass,
+// friction, restitution, compliance, color, intended count.
+// The sim spawns bodies from this, not from diameter alone.
+struct ResolvedPieceConfig {
+    std::string typeId, name, shape="Sphere", material;
+    double diameterM=0.15;
+    glm::dvec3 sizeM{0.15,0.15,0.15}; // NWU full size, resolved
+    double massKg=0.22, friction=0.65, restitution=0.35, complianceK=45000;
+    glm::dvec3 colorRgb{1,0.78,0.10};
+    int intendedCount=0; // 0 = unspecified
+    double RestHeightM() const { return sizeM.z*0.5; }
+};
+ResolvedPieceConfig ResolvePieceConfig(const PieceType& t);
+
 // Pooled game pieces. Host owns Jolt bodies; manager owns layout,
 // reset, CCD policy, and scoring state. Body callbacks keep this
 // plant-side (no Jolt include) while PhysicsSystem applies motion
 // quality/sleep via RigidBodyComponent::useCCD + allowSleeping.
 struct ManagedPiece { PieceState state; std::string typeId; glm::dvec3 spawn{0,0,0};
+    ResolvedPieceConfig config;
     double speedMps=0; bool launched=false, intaking=false, stored=false; };
 class PieceManager {
 public:
+    // Pieces come from the pack's spawns. A type with an intended
+    // count but no placed spawns gets that many pieces in a centered
+    // grid (count config is consumed, not ignored); a type with some
+    // spawns but a mismatched count is left as placed and reported
+    // by CountMismatchWarnings() instead of silently topped up.
     explicit PieceManager(const FieldManifest& m);
     std::vector<ManagedPiece>& Pieces(){ return pieces_; }
+    const std::vector<ManagedPiece>& Pieces() const { return pieces_; }
+    // Config for a type id; unknown ids (old/partial packs) resolve
+    // to the documented sphere defaults rather than failing.
+    ResolvedPieceConfig ConfigFor(const std::string& typeId) const;
+    int IntendedCount(const std::string& typeId) const;
+    int ActualCount(const std::string& typeId) const;
+    std::vector<std::string> CountMismatchWarnings() const;
     double CcdThresholdMps=2.5;
     bool NeedsCcd(const ManagedPiece& p) const {
         return p.launched||p.intaking||p.speedMps>CcdThresholdMps; }
     std::function<void(ManagedPiece&)> onBodyReset; // host: wake + SetPositionAndRotation
     void ResetToStartingLayout();
-    ManagedPiece& SpawnBall(const std::string& typeId, glm::dvec3 pos);
+    // pos.z<=0 auto-sets to the piece's resting height.
+    ManagedPiece& SpawnPiece(const std::string& typeId, glm::dvec3 pos);
+    ManagedPiece& SpawnBall(const std::string& typeId, glm::dvec3 pos){
+        return SpawnPiece(typeId,pos); }
     void RecoverOutOfBounds(const FieldManifest& m);
 private:
     std::vector<ManagedPiece> pieces_; int nextId_=0;
+    std::map<std::string,ResolvedPieceConfig> configs_;
+    FieldManifest manifest_; // for count warnings
 };
 }

@@ -24,10 +24,21 @@ struct Collider { std::string name, shape="Box", material;
 // Game Pieces tab); the calibration app calibrates these values later.
 struct PieceType { std::string id, name, shape="Sphere", material;
     double diameterM=0.15, massKg=0.22, friction=0.65, restitution=0.35, complianceK=45000;
-    // Full size for non-spherical pieces; zero component = use diameterM.
+    // Full size XYZ (NWU meters) for non-spherical pieces; a zero
+    // component falls back to diameterM (old packs have no sizeM).
     glm::dvec3 sizeM{0,0,0};
     int count=0; // intended starting count (0 = unspecified)
-    glm::dvec3 colorRgb{1,0.78,0.10}; };
+    glm::dvec3 colorRgb{1,0.78,0.10};
+    // Resolved full size: sizeM where set, diameterM elsewhere.
+    glm::dvec3 EffectiveSizeM() const {
+        double d=diameterM>0?diameterM:0.15;
+        return {sizeM.x>0?sizeM.x:d, sizeM.y>0?sizeM.y:d,
+                sizeM.z>0?sizeM.z:d};
+    }
+    // Center height when resting on the carpet: half the vertical
+    // size (diameter/2 for a sphere). Spawn Z auto-sets to this.
+    double RestHeightM() const { return EffectiveSizeM().z*0.5; }
+};
 struct PieceSpawn { std::string typeId; glm::dvec3 positionM{0,0,0}; };
 struct ScoringZone { std::string id, alliance, type, shape="Box";
     glm::dvec3 centerM{0,0,0}, halfExtentsM{0.5,0.5,0.5}, entryPlaneNormal{0,0,-1};
@@ -56,5 +67,11 @@ struct FieldManifest {
 bool LoadFieldManifest(const std::string& path, FieldManifest& out, std::string& error);
 bool ParseFieldManifest(const std::string& jsonText, FieldManifest& out, std::string& error);
 bool ValidateFieldManifest(const FieldManifest& m, std::string& error);
+// Every validation problem, not just the first (FieldBuilder Save
+// shows the full list). Empty = valid.
+std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m);
+// Non-fatal warnings: intended piece count (count>0) vs actual
+// spawn count per type. Empty = all match / unspecified.
+std::vector<std::string> PieceCountMismatchWarnings(const FieldManifest& m);
 std::string SerializeFieldManifest(const FieldManifest& m);
 }

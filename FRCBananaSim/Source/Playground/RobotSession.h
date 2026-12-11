@@ -580,6 +580,11 @@ namespace FRCBananaSim::Session
         return ground;
     }
 
+    // Game-piece spawn parameters. Defaults are the legacy 6-inch
+    // ball; field-pack pieces fill every field from the pack's
+    // PieceType (shape/size XYZ/color included, not diameter only).
+    // sizeM is NWU full size (x=length, y=width, z=up); a zero
+    // component falls back to diameterM (old packs).
     struct BallParams
     {
         float diameterM = 6.0f * 0.0254f;
@@ -587,6 +592,10 @@ namespace FRCBananaSim::Session
         float friction = 0.85f;
         float restitution = 0.35f;
         double complianceK = 45000.0;
+        std::string shape = "Sphere"; // Sphere|Box|Cylinder|Capsule
+        glm::vec3 sizeM{0.0f, 0.0f, 0.0f};
+        glm::vec3 colorRgb{1.00f, 0.50f, 0.05f};
+        std::string name = "Ball6Inch";
     };
 
     /**
@@ -601,13 +610,23 @@ namespace FRCBananaSim::Session
         const BallParams& params = BallParams{})
     {
         using namespace Physics::Components;
-        const float radiusM = 0.5f * params.diameterM;
+        // Resolved NWU size; engine scale is (width, up, length).
+        glm::vec3 sizeNwu{
+            params.sizeM.x > 0 ? params.sizeM.x : params.diameterM,
+            params.sizeM.y > 0 ? params.sizeM.y : params.diameterM,
+            params.sizeM.z > 0 ? params.sizeM.z : params.diameterM};
+        const float radiusM = 0.5f * std::max(sizeNwu.x, sizeNwu.y);
         auto ball = scene.CreateEntity();
-        AttachTransforms(scene, ball, pos, glm::vec3(params.diameterM));
+        AttachTransforms(scene, ball, pos,
+                         glm::vec3(sizeNwu.y, sizeNwu.z, sizeNwu.x));
 
         Renderer::Components::MeshComponent mesh;
-        mesh.shape = Renderer::Components::PrimitiveShape::Sphere;
-        mesh.color = glm::vec3(1.00f, 0.50f, 0.05f);
+        mesh.shape = params.shape == "Box"
+            ? Renderer::Components::PrimitiveShape::Cube
+            : (params.shape == "Cylinder" || params.shape == "Capsule")
+            ? Renderer::Components::PrimitiveShape::Cylinder
+            : Renderer::Components::PrimitiveShape::Sphere;
+        mesh.color = params.colorRgb;
         scene.AddComponent(ball, mesh);
 
         RigidBodyComponent rb;
@@ -623,16 +642,27 @@ namespace FRCBananaSim::Session
         scene.AddComponent(ball, rb);
 
         ColliderComponent col;
-        col.shape = ColliderShape::Sphere;
-        col.radius = radiusM;
+        if (params.shape == "Box") {
+            col.shape = ColliderShape::Box;
+            col.boxHalfExtents = glm::vec3(sizeNwu.y, sizeNwu.z, sizeNwu.x) * 0.5f;
+        } else if (params.shape == "Cylinder" || params.shape == "Capsule") {
+            col.shape = params.shape == "Capsule" ? ColliderShape::Capsule
+                                                  : ColliderShape::Cylinder;
+            col.radius = radiusM;
+            col.halfHeight = std::max(0.001f, sizeNwu.z * 0.5f -
+                (params.shape == "Capsule" ? radiusM : 0.0f));
+        } else {
+            col.shape = ColliderShape::Sphere;
+            col.radius = 0.5f * sizeNwu.z;
+        }
         scene.AddComponent(ball, col);
 
         Interaction::Components::GamePieceComponent gp;
         gp.state = Interaction::Components::GamePieceState::Free;
-        gp.spec.name = "Ball6Inch";
+        gp.spec.name = params.name;
         gp.spec.outerRadiusM = static_cast<double>(radiusM);
         gp.spec.innerRadiusM = 0.0;
-        gp.spec.thicknessM = static_cast<double>(params.diameterM);
+        gp.spec.thicknessM = static_cast<double>(sizeNwu.z);
         gp.spec.massKg = static_cast<double>(params.massKg);
         gp.spec.crossSectionalAreaM2 = 3.141592653589793 *
             static_cast<double>(radiusM) * static_cast<double>(radiusM);

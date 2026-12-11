@@ -16,7 +16,11 @@ glm::vec3 EngHalf(glm::dvec3 h){
 } // namespace
 
 PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
-                               const std::vector<Field::AprilTag>& tags){
+                               const std::vector<Field::AprilTag>& tags,
+                               PreviewSelection selection){
+    auto highlight=[&](PickKind k,int i,glm::vec4 c){
+        return selection==PreviewSelection{k,i}
+            ? glm::vec4{1.0f,0.85f,0.15f,0.92f} : c; };
     PreviewScene s;
     const double L=m.fieldLengthM, W=m.fieldWidthM;
     if(L<=0||W<=0) return s;
@@ -30,39 +34,45 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
     s.boxes.push_back({PreviewLayer::Carpet,{0,0.25f,(float)L/2},{(float)W/2,0.25f,0.03f},0,
                        {0.9f,0.2f,0.2f,1.0f},false});    // Red wall
     // Colliders: real height and yaw, not flat rectangles.
-    for(auto&c:m.colliders){
+    for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i];
         glm::dvec3 ctr=c.centerM, half=c.halfExtentsM;
         if(half.z<=0){ half.z=0.25; ctr.z=std::max(ctr.z,0.25); }
         s.boxes.push_back({PreviewLayer::Colliders,Eng(ctr,L,W),EngHalf(half),(float)c.yawDeg,
-                           {0.70f,0.70f,0.75f,1.0f},false});
+                           highlight(PickKind::Collider,(int)i,{0.70f,0.70f,0.75f,1.0f}),
+                           false,PickKind::Collider,(int)i});
     }
     // Scoring zones, translucent alliance color.
-    for(auto&z:m.scoringZones){
-        glm::vec4 col=z.alliance=="Red"?glm::vec4{0.9f,0.25f,0.25f,0.45f}
-                                        :glm::vec4{0.25f,0.4f,0.95f,0.45f};
+    for(size_t i=0;i<m.scoringZones.size();++i){ auto&z=m.scoringZones[i];
+        glm::vec4 col=highlight(PickKind::Zone,(int)i,
+            z.alliance=="Red"?glm::vec4{0.9f,0.25f,0.25f,0.45f}
+                             :glm::vec4{0.25f,0.4f,0.95f,0.45f});
         glm::dvec3 ctr=z.centerM;
         if(z.radiusM>0){
             float hh=(float)(z.halfHeightM>0?z.halfHeightM:0.5);
-            s.cylinders.push_back({PreviewLayer::Zones,Eng(ctr,L,W),(float)z.radiusM,hh,col,true});
+            s.cylinders.push_back({PreviewLayer::Zones,Eng(ctr,L,W),(float)z.radiusM,hh,col,true,
+                                   PickKind::Zone,(int)i});
         }else{
             glm::dvec3 half=z.halfExtentsM;
             if(half.z<=0){ half.z=0.5; ctr.z=std::max(ctr.z,0.5); }
-            s.boxes.push_back({PreviewLayer::Zones,Eng(ctr,L,W),EngHalf(half),0,col,true});
+            s.boxes.push_back({PreviewLayer::Zones,Eng(ctr,L,W),EngHalf(half),0,col,true,
+                               PickKind::Zone,(int)i});
         }
-        s.labels.push_back({Eng(ctr,L,W)+glm::vec3{0,0.4f,0},z.id});
+        s.labels.push_back({Eng(ctr,L,W)+glm::vec3{0,0.4f,0},z.id,30});
     }
     // Piece spawns: sized/colored from their piece type config.
-    for(auto&sp:m.pieceSpawns){
-        glm::dvec3 p=sp.positionM; if(p.z<=0) p.z=0.1;
+    for(size_t i=0;i<m.pieceSpawns.size();++i){ auto&sp=m.pieceSpawns[i];
+        glm::dvec3 p=sp.positionM;
         glm::vec3 half{0.075f,0.075f,0.075f}; glm::vec4 col{1.0f,0.78f,0.16f,1.0f};
         for(auto&t2:m.pieceTypes) if(t2.id==sp.typeId){
-            double d=t2.diameterM>0?t2.diameterM:0.15;
-            glm::dvec3 sz=t2.sizeM;
-            half={(float)((sz.y>0?sz.y:d)/2),(float)((sz.z>0?sz.z:d)/2),
-                  (float)((sz.x>0?sz.x:d)/2)};
+            glm::dvec3 sz=t2.EffectiveSizeM(); // size XYZ, diameter fallback
+            half={(float)(sz.y/2),(float)(sz.z/2),(float)(sz.x/2)};
+            if(p.z<=0) p.z=t2.RestHeightM();
             col={(float)t2.colorRgb.x,(float)t2.colorRgb.y,(float)t2.colorRgb.z,1.0f};
         }
-        s.boxes.push_back({PreviewLayer::Spawns,Eng(p,L,W),half,0,col,true});
+        if(p.z<=0) p.z=0.075;
+        s.boxes.push_back({PreviewLayer::Spawns,Eng(p,L,W),half,0,
+                           highlight(PickKind::Spawn,(int)i,col),true,
+                           PickKind::Spawn,(int)i});
     }
     // Alliance stations: white post + heading tick.
     for(auto&[k,v]:m.allianceStations){
@@ -75,7 +85,7 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         float len=glm::length(tip-base);
         s.boxes.push_back({PreviewLayer::Stations,mid,{0.03f,0.03f,len/2},(float)v.headingDeg,
                            {1,1,1,0.9f},true});
-        s.labels.push_back({base+glm::vec3{0,0.65f,0},k});
+        s.labels.push_back({base+glm::vec3{0,0.65f,0},k,20});
     }
     // Driver-station cameras: small cyan boxes at saved eye position.
     for(auto&[k,v]:m.allianceStations){
@@ -89,7 +99,7 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         s.boxes.push_back({PreviewLayer::AprilTags,Eng(p,L,W),{0.09f,0.09f,0.01f},(float)t.yawDeg,
                            {0.05f,0.05f,0.05f,1.0f},true});
         s.labels.push_back({Eng(p,L,W)+glm::vec3{0,0.18f,0},
-                            "Tag "+std::to_string(t.id)});
+                            "Tag "+std::to_string(t.id),10});
     }
     return s;
 }
@@ -204,5 +214,133 @@ bool ProjectToScreen(const glm::vec3& world,const glm::mat4& vp,
     out={vpMin.x+(ndc.x*0.5f+0.5f)*vpSize.x,
          vpMin.y+(0.5f-ndc.y*0.5f)*vpSize.y};
     return true;
+}
+
+bool RayFromScreen(glm::vec2 screen,glm::vec2 vpMin,glm::vec2 vpSize,
+                   const glm::mat4& vp,glm::vec3& outOrigin,glm::vec3& outDir){
+    if(vpSize.x<=0||vpSize.y<=0) return false;
+    float ndcX=((screen.x-vpMin.x)/vpSize.x)*2.0f-1.0f;
+    float ndcY=1.0f-((screen.y-vpMin.y)/vpSize.y)*2.0f;
+    glm::mat4 inv=glm::inverse(vp);
+    glm::vec4 nearP=inv*glm::vec4(ndcX,ndcY,-1.0f,1.0f);
+    glm::vec4 farP=inv*glm::vec4(ndcX,ndcY,1.0f,1.0f);
+    if(std::abs(nearP.w)<1e-9f||std::abs(farP.w)<1e-9f) return false;
+    outOrigin=glm::vec3(nearP)/nearP.w;
+    glm::vec3 far3=glm::vec3(farP)/farP.w;
+    glm::vec3 d=far3-outOrigin;
+    if(glm::length(d)<1e-9f) return false;
+    outDir=glm::normalize(d);
+    return true;
+}
+namespace {
+// Ray vs yaw-rotated box (slab test in box space). t>0 hit distance.
+bool RayBox(glm::vec3 o,glm::vec3 d,const PreviewBox& b,float& outT){
+    float yaw=glm::radians(b.yawDeg);
+    float c=std::cos(-yaw), sn=std::sin(-yaw);
+    glm::vec3 rel=o-b.center;
+    glm::vec3 lo{c*rel.x+sn*rel.z,rel.y,-sn*rel.x+c*rel.z};
+    glm::vec3 ld{c*d.x+sn*d.z,d.y,-sn*d.x+c*d.z};
+    glm::vec3 half=glm::max(b.halfExtents,glm::vec3{0.12f,0.12f,0.12f});
+    float tMin=0.0f,tMax=1e30f;
+    for(int axis=0;axis<3;++axis){
+        if(std::abs(ld[axis])<1e-9f){
+            if(lo[axis]<-half[axis]||lo[axis]>half[axis]) return false;
+        }else{
+            float t1=(-half[axis]-lo[axis])/ld[axis];
+            float t2=( half[axis]-lo[axis])/ld[axis];
+            if(t1>t2) std::swap(t1,t2);
+            tMin=std::max(tMin,t1); tMax=std::min(tMax,t2);
+            if(tMin>tMax) return false;
+        }
+    }
+    outT=tMin; return true;
+}
+bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT){
+    // Vertical cylinder: circle in XZ + height slab in Y.
+    glm::vec3 rel=o-cy.center;
+    float a=d.x*d.x+d.z*d.z;
+    float tEnter=0.0f,tExit=1e30f;
+    if(a<1e-12f){
+        if(rel.x*rel.x+rel.z*rel.z>cy.radius*cy.radius) return false;
+    }else{
+        float b=2.0f*(rel.x*d.x+rel.z*d.z);
+        float cc=rel.x*rel.x+rel.z*rel.z-cy.radius*cy.radius;
+        float disc=b*b-4.0f*a*cc;
+        if(disc<0) return false;
+        float sq=std::sqrt(disc);
+        tEnter=std::max(0.0f,(-b-sq)/(2.0f*a));
+        tExit=(-b+sq)/(2.0f*a);
+        if(tExit<0) return false;
+    }
+    float hh=std::max(cy.halfHeight,0.12f);
+    if(std::abs(d.y)<1e-9f){
+        if(rel.y<-hh||rel.y>hh) return false;
+    }else{
+        float t1=(-hh-rel.y)/d.y, t2=(hh-rel.y)/d.y;
+        if(t1>t2) std::swap(t1,t2);
+        tEnter=std::max(tEnter,t1); tExit=std::min(tExit,t2);
+        if(tEnter>tExit) return false;
+    }
+    outT=tEnter; return true;
+}
+} // namespace
+PreviewSelection PickPreview(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
+    PreviewSelection best; float bestT=1e30f;
+    for(auto&b:scene.boxes){
+        if(b.pickKind==PickKind::None) continue;
+        float t; if(RayBox(o,d,b,t)&&t<bestT){ bestT=t; best={b.pickKind,b.pickIndex}; }
+    }
+    for(auto&cy:scene.cylinders){
+        if(cy.pickKind==PickKind::None) continue;
+        float t; if(RayCylinder(o,d,cy,t)&&t<bestT){ bestT=t; best={cy.pickKind,cy.pickIndex}; }
+    }
+    return best;
+}
+std::vector<TranslucentItem> SortTranslucentBackToFront(
+        const PreviewScene& scene,glm::vec3 eye,bool includeOpaqueBoxes){
+    std::vector<TranslucentItem> out;
+    for(size_t i=0;i<scene.boxes.size();++i){
+        auto&b=scene.boxes[i];
+        if(b.color.a>=0.99f&&!includeOpaqueBoxes) continue;
+        if(b.color.a>=0.99f&&b.layer!=PreviewLayer::Colliders) continue;
+        glm::vec3 d=b.center-eye;
+        out.push_back({false,i,glm::dot(d,d)});
+    }
+    for(size_t i=0;i<scene.cylinders.size();++i){
+        glm::vec3 d=scene.cylinders[i].center-eye;
+        out.push_back({true,i,glm::dot(d,d)});
+    }
+    std::sort(out.begin(),out.end(),
+              [](const TranslucentItem&a,const TranslucentItem&b){
+                  return a.distSq>b.distSq; }); // far first
+    return out;
+}
+std::vector<ScreenLabel> DeclutterLabels(std::vector<ScreenLabel> labels){
+    std::sort(labels.begin(),labels.end(),[](const ScreenLabel&a,const ScreenLabel&b){
+        if(a.priority!=b.priority) return a.priority>b.priority;
+        return a.distanceM<b.distanceM;
+    });
+    struct Rect{ float x0,y0,x1,y1; };
+    std::vector<Rect> placed;
+    std::vector<ScreenLabel> out;
+    for(auto&l:labels){
+        float w=7.0f*(float)l.text.size()+10.0f, h=16.0f;
+        // Try beside, below, left, above the anchor before hiding.
+        const glm::vec2 offsets[]={{4,-6},{4,10},{-w-4,-6},{4,-24},{-w-4,10}};
+        bool done=false;
+        for(auto off:offsets){
+            Rect r{l.pos.x+off.x,l.pos.y+off.y,l.pos.x+off.x+w,l.pos.y+off.y+h};
+            bool clash=false;
+            for(auto&p:placed)
+                if(r.x0<p.x1&&r.x1>p.x0&&r.y0<p.y1&&r.y1>p.y0){ clash=true; break; }
+            if(!clash){
+                placed.push_back(r);
+                ScreenLabel kept=l; kept.pos={r.x0,r.y0};
+                out.push_back(kept); done=true; break;
+            }
+        }
+        (void)done; // no free slot: label hidden (decluttered)
+    }
+    return out;
 }
 }

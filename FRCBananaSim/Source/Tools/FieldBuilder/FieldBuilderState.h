@@ -4,6 +4,7 @@
 #include "Field/FieldImport.h"
 #include "Field/FieldLoader.h"
 #include "Field/WpilibAprilTagImport.h"
+#include <deque>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -39,6 +40,26 @@ struct FieldBuilderState {
     bool ImportFusionExport(const std::filesystem::path& input,
                             const std::filesystem::path& fieldsRoot);
     bool SavePack();
+    // Full validation error list from the last SavePack attempt
+    // (Save refuses and reports every problem, not just the first).
+    std::vector<std::string> lastValidationErrors;
+    // --- Undo/redo: bounded manifest snapshots -------------------
+    // Discrete edits (add/delete/mirror/generate) call
+    // PushUndoSnapshot() before mutating, then SyncHistoryBaseline()
+    // after. Continuous GUI edits (dragging a number) are captured
+    // by ObserveManifestEdit(nowS) each frame, coalesced: a burst of
+    // changes within 0.6 s becomes one undo step.
+    static constexpr size_t kMaxUndoSteps=100;
+    void ResetHistory();
+    void PushUndoSnapshot();
+    void SyncHistoryBaseline();
+    void ObserveManifestEdit(double nowS);
+    bool Undo();
+    bool Redo();
+    bool CanUndo() const { return !undoStack_.empty()||historyDirty_; }
+    bool CanRedo() const { return !redoStack_.empty(); }
+    size_t UndoDepth() const { return undoStack_.size(); }
+    size_t RedoDepth() const { return redoStack_.size(); }
     // AprilTags, automatic any season: scan the WPILib install for the
     // official layouts inside its library archives, then import the pick
     // into the current pack as apriltags.json.
@@ -54,9 +75,32 @@ struct FieldBuilderState {
     // Grid spawner: start point + per-axis spacing/count. Optionally
     // clears existing spawns of this type first. Returns spawns added;
     // also syncs the piece type's intended count.
+    // Bounds-checked grid: every spawn center must land inside the
+    // field rectangle. On any out-of-bounds spawn (or bad counts /
+    // unknown type) NOTHING is generated or cleared and the result
+    // message says why. Spawn Z auto-sets to the piece's resting
+    // height (diameter/2 for a sphere); edit Z afterwards per spawn.
+    struct GridResult { bool ok=false; int added=0; int outOfBounds=0;
+                        std::string message; };
+    GridResult GenerateSpawnGridChecked(const std::string& typeId, glm::dvec3 start,
+                          int countX, int countY, double spacingXM, double spacingYM,
+                          bool clearExistingOfType);
     int GenerateSpawnGrid(const std::string& typeId, glm::dvec3 start,
                           int countX, int countY, double spacingXM, double spacingYM,
                           bool clearExistingOfType);
+    // Single spawn at (x,y) with Z auto-set to resting height.
+    // Refuses out-of-field positions. Returns false + lastError.
+    bool AddSpawn(const std::string& typeId, double xM, double yM);
     int SpawnCountForType(const std::string& typeId) const;
+    // Intended-count vs actual-spawn-count warnings (Game Pieces tab).
+    std::vector<std::string> CountMismatchWarnings() const;
+private:
+    std::deque<Field::FieldManifest> undoStack_, redoStack_;
+    Field::FieldManifest historyBaseline_; // manifest at last checkpoint
+    std::string historyBaselineJson_, historyObservedJson_;
+    bool historyDirty_=false; double historyDirtySinceS_=0;
+    void PushBounded(std::deque<Field::FieldManifest>& stack,
+                     const Field::FieldManifest& snap);
+    void FlushPendingEdit();
 };
 }

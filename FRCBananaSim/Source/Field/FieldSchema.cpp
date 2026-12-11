@@ -11,48 +11,76 @@ static glm::dvec3 Vec(const json& j, const char* k, glm::dvec3 d={0,0,0}) {
     return {j[k][0].get<double>(), j[k][1].get<double>(), j[k][2].get<double>()};
 }
 static json VecJ(glm::dvec3 v){ return {v.x,v.y,v.z}; }
-bool ValidateFieldManifest(const FieldManifest& m, std::string& e) {
-    if (m.schemaVersion!="1.0.0") { e="unsupported schemaVersion "+m.schemaVersion; return false; }
-    if (m.fieldLengthM<=0||m.fieldWidthM<=0) { e="field dimensions must be positive"; return false; }
-    if (m.coordinateFrame!="WPILibBlueOriginNWU") { e="coordinateFrame must be WPILibBlueOriginNWU"; return false; }
+std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
+    std::vector<std::string> errs;
+    if (m.schemaVersion!="1.0.0") errs.push_back("unsupported schemaVersion "+m.schemaVersion);
+    if (m.fieldLengthM<=0||m.fieldWidthM<=0) errs.push_back("field dimensions must be positive");
+    if (m.coordinateFrame!="WPILibBlueOriginNWU") errs.push_back("coordinateFrame must be WPILibBlueOriginNWU");
     auto inBounds=[&](glm::dvec3 p){ return p.x>=-1&&p.x<=m.fieldLengthM+1&&p.y>=-1&&p.y<=m.fieldWidthM+1&&p.z>=-1; };
-    for (auto& z: m.scoringZones) {
-        if (z.id.empty()) { e="scoring zone missing id"; return false; }
-        if (z.type!="PieceEntersZone"&&z.type!="RobotInZone") { e="zone "+z.id+" bad type"; return false; }
-        if (z.shape!="Box"&&z.shape!="Cylinder") { e="zone "+z.id+" bad shape"; return false; }
-        if (!inBounds(z.centerM)) { e="zone "+z.id+" out of bounds"; return false; }
+    for (size_t i=0;i<m.scoringZones.size();++i) { auto& z=m.scoringZones[i];
+        std::string who=z.id.empty()?"scoring zone #"+std::to_string(i):"zone "+z.id;
+        if (z.id.empty()) errs.push_back(who+" missing id");
+        for (size_t j=i+1;j<m.scoringZones.size();++j)
+            if (!z.id.empty()&&m.scoringZones[j].id==z.id)
+                errs.push_back("duplicate zone id "+z.id);
+        if (z.type!="PieceEntersZone"&&z.type!="RobotInZone") errs.push_back(who+" bad type");
+        if (z.shape!="Box"&&z.shape!="Cylinder") errs.push_back(who+" bad shape");
+        if (!inBounds(z.centerM)) errs.push_back(who+" out of bounds");
         if (z.onScorePieceAction!="Keep"&&z.onScorePieceAction!="Despawn"&&z.onScorePieceAction!="TeleportToExit")
-            { e="zone "+z.id+" bad onScorePieceAction"; return false; }
+            errs.push_back(who+" bad onScorePieceAction");
     }
-    for (auto& c: m.colliders)
+    for (auto& c: m.colliders) {
         if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp")
-            { e="collider "+c.name+" bad shape"; return false; }
+            errs.push_back("collider "+c.name+" bad shape");
+        if (c.halfExtentsM.x<0||c.halfExtentsM.y<0||c.halfExtentsM.z<0)
+            errs.push_back("collider "+c.name+" negative half extents");
+    }
     for (size_t i=0;i<m.pieceTypes.size();++i) { auto& t=m.pieceTypes[i];
-        if (t.id.empty()) { e="piece type missing id"; return false; }
+        std::string who=t.id.empty()?"piece type #"+std::to_string(i):"piece "+t.id;
+        if (t.id.empty()) errs.push_back(who+" missing id");
         for (size_t j=i+1;j<m.pieceTypes.size();++j)
-            if (m.pieceTypes[j].id==t.id) { e="duplicate piece type id "+t.id; return false; }
+            if (!t.id.empty()&&m.pieceTypes[j].id==t.id)
+                errs.push_back("duplicate piece type id "+t.id);
         if (t.shape!="Sphere"&&t.shape!="Box"&&t.shape!="Cylinder"&&t.shape!="Capsule")
-            { e="piece "+t.id+" bad shape"; return false; }
-        if (t.diameterM<=0||t.massKg<=0) { e="piece "+t.id+" diameter/mass must be positive"; return false; }
-        if (t.friction<0||t.restitution<0||t.restitution>1) { e="piece "+t.id+" friction/restitution out of range"; return false; }
-        if (t.count<0) { e="piece "+t.id+" count negative"; return false; }
+            errs.push_back(who+" bad shape");
+        if (t.diameterM<=0||t.massKg<=0) errs.push_back(who+" diameter/mass must be positive");
+        if (t.sizeM.x<0||t.sizeM.y<0||t.sizeM.z<0) errs.push_back(who+" sizeM must not be negative (0 = use diameter)");
+        if (t.friction<0||t.restitution<0||t.restitution>1) errs.push_back(who+" friction/restitution out of range");
+        if (t.count<0) errs.push_back(who+" count negative");
     }
     for (auto& [k,v]: m.allianceStations) {
-        if (v.camFovDeg<10||v.camFovDeg>170) { e="station "+k+" camera FOV out of range"; return false; }
-        if (v.camPitchDeg<-90||v.camPitchDeg>90) { e="station "+k+" camera pitch out of range"; return false; }
+        if (v.camFovDeg<10||v.camFovDeg>170) errs.push_back("station "+k+" camera FOV out of range");
+        if (v.camPitchDeg<-90||v.camPitchDeg>90) errs.push_back("station "+k+" camera pitch out of range");
     }
-    for (auto& s: m.pieceSpawns) {
+    for (size_t i=0;i<m.pieceSpawns.size();++i) { auto& s=m.pieceSpawns[i];
         bool known=false; for (auto& t:m.pieceTypes) known |= t.id==s.typeId;
-        if (!known) { e="spawn unknown piece type "+s.typeId; return false; }
-        if (!inBounds(s.positionM)) { e="spawn "+s.typeId+" out of bounds at ("+std::to_string(s.positionM.x)+","+std::to_string(s.positionM.y)+")"; return false; }
+        if (!known) errs.push_back("spawn #"+std::to_string(i)+" unknown piece type "+s.typeId);
+        if (!inBounds(s.positionM)) errs.push_back("spawn #"+std::to_string(i)+" "+s.typeId+" out of bounds at ("+std::to_string(s.positionM.x)+","+std::to_string(s.positionM.y)+")");
     }
     double prevEnd=0; bool first=true;
     for (auto& seg: m.matchTiming.segments) {
-        if (seg.endS<=seg.startS) { e="segment "+seg.name+" end<=start"; return false; }
-        if (!first && std::abs(seg.startS-prevEnd)>1e-6) { e="timeline gap before "+seg.name; return false; }
+        if (seg.endS<=seg.startS) errs.push_back("segment "+seg.name+" end<=start");
+        if (!first && std::abs(seg.startS-prevEnd)>1e-6) errs.push_back("timeline gap before "+seg.name);
         first=false; prevEnd=seg.endS;
     }
-    return true;
+    return errs;
+}
+bool ValidateFieldManifest(const FieldManifest& m, std::string& e) {
+    auto errs=ValidateFieldManifestAll(m);
+    if (errs.empty()) return true;
+    e=errs[0]; return false;
+}
+std::vector<std::string> PieceCountMismatchWarnings(const FieldManifest& m) {
+    std::vector<std::string> out;
+    for (auto& t: m.pieceTypes) {
+        if (t.count<=0) continue; // unspecified
+        int actual=0; for (auto& s: m.pieceSpawns) if (s.typeId==t.id) ++actual;
+        if (actual!=t.count)
+            out.push_back("piece "+(t.name.empty()?t.id:t.name)+" ("+t.id+
+                "): intended count "+std::to_string(t.count)+
+                " but "+std::to_string(actual)+" spawn(s) placed");
+    }
+    return out;
 }
 bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& e) {
     json j; try { j=json::parse(text); } catch(std::exception& ex){ e=ex.what(); return false; }

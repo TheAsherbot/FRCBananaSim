@@ -54,6 +54,7 @@
 #include "Control/SimControlBoundary.h"
 #include "Field/FieldLoader.h"
 #include "Field/MatchController.h"
+#include "Field/PieceManager.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
 
@@ -776,6 +777,44 @@ int main(int argc, char* argv[])
         ballTrackers.push_back(tracker);
         ++totalBallsSpawned;
         return ball;
+    };
+
+    // Spawn one field-pack piece from its resolved pack config
+    // (shape/size XYZ/mass/friction/restitution/color), NWU -> engine.
+    auto spawnPackPiece = [&](const FRCBananaSim::Field::FieldManifest& fm,
+                              const FRCBananaSim::Field::ManagedPiece& piece)
+    {
+        auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+            piece.spawn, fm.fieldLengthM, fm.fieldWidthM);
+        FRCBananaSim::Session::BallParams params;
+        params.diameterM = static_cast<float>(piece.config.diameterM);
+        params.massKg = static_cast<float>(piece.config.massKg);
+        params.friction = static_cast<float>(piece.config.friction);
+        params.restitution = static_cast<float>(piece.config.restitution);
+        params.complianceK = piece.config.complianceK;
+        params.shape = piece.config.shape;
+        params.sizeM = glm::vec3(static_cast<float>(piece.config.sizeM.x),
+                                 static_cast<float>(piece.config.sizeM.y),
+                                 static_cast<float>(piece.config.sizeM.z));
+        params.colorRgb = glm::vec3(static_cast<float>(piece.config.colorRgb.x),
+                                    static_cast<float>(piece.config.colorRgb.y),
+                                    static_cast<float>(piece.config.colorRgb.z));
+        params.name = piece.config.name;
+        Entity ball = FRCBananaSim::Session::SpawnGamePieceBall(
+            scene, robot,
+            glm::vec3(static_cast<float>(e.x), static_cast<float>(e.y),
+                      static_cast<float>(e.z)),
+            glm::vec3(0.0f), params);
+        BallTracker tracker;
+        tracker.entity = ball;
+        ballTrackers.push_back(tracker);
+        ++totalBallsSpawned;
+    };
+    auto spawnPackPieces = [&](const FRCBananaSim::Field::FieldManifest& fm)
+    {
+        // PieceManager consumes spawns + intended count + config.
+        FRCBananaSim::Field::PieceManager pieces(fm);
+        for (const auto& piece : pieces.Pieces()) spawnPackPiece(fm, piece);
     };
 
     auto clearFloorBalls = [&]()
@@ -1686,6 +1725,7 @@ int main(int argc, char* argv[])
                                 (pack.value()/"field.json").string(), fieldManifest, err)) {
                             matchCtl = std::make_unique<FRCBananaSim::Field::MatchController>(fieldManifest);
                             fieldStatus = fieldManifest.seasonName;
+                            spawnPackPieces(fieldManifest);
                         } else fieldStatus = err.empty() ? "no field pack found" : err;
                     }
                     ImGui::Text("Field: %s", fieldStatus.c_str());
@@ -1711,12 +1751,31 @@ int main(int argc, char* argv[])
                             }
                         };
                         matchCtl->onTeleport = [&](const FRCBananaSim::Field::PoseConfig&){ teleport(); };
-                        matchCtl->onResetPieces = [&](){ clearFloorBalls(); };
+                        matchCtl->onResetPieces = [&](){
+                            clearFloorBalls();
+                            spawnPackPieces(fieldManifest);
+                        };
                         if (ImGui::Button("Teleport")) matchCtl->TeleportRobot();
                         ImGui::SameLine();
                         if (ImGui::Button("Reset Field")) matchCtl->ResetField();
                         ImGui::SameLine();
                         if (ImGui::Button("Clear Score")) matchCtl->ClearScore();
+                        for (const auto& t : fieldManifest.pieceTypes) {
+                            auto cfg = FRCBananaSim::Field::ResolvePieceConfig(t);
+                            int placed = 0;
+                            for (const auto& sp : fieldManifest.pieceSpawns)
+                                if (sp.typeId == t.id) ++placed;
+                            ImGui::Text("Piece %s: %s %.3f x %.3f x %.3f m, %.3f kg, "
+                                        "friction %.2f, restitution %.2f, intended %d, placed %d",
+                                cfg.name.c_str(), cfg.shape.c_str(),
+                                cfg.sizeM.x, cfg.sizeM.y, cfg.sizeM.z, cfg.massKg,
+                                cfg.friction, cfg.restitution,
+                                cfg.intendedCount, placed);
+                        }
+                        for (const auto& w :
+                             FRCBananaSim::Field::PieceCountMismatchWarnings(fieldManifest))
+                            ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1),
+                                               "Count warning: %s", w.c_str());
                         ImGui::Text("Phase: %s  Blue %d  Red %d", matchCtl->Phase().c_str(),
                             matchCtl->Scoring().BlueScore(), matchCtl->Scoring().RedScore());
                         if (!matchCtl->TimingWarning().empty())

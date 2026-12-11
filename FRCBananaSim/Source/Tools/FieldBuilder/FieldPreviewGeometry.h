@@ -32,6 +32,14 @@ struct PreviewLayers {
         return true;
     }
 };
+// Click-to-select identity: which editor entry a preview item is.
+enum class PickKind { None, Collider, Zone, Spawn };
+struct PreviewSelection {
+    PickKind kind=PickKind::None; int index=-1;
+    bool Valid() const { return kind!=PickKind::None&&index>=0; }
+    bool operator==(const PreviewSelection& o) const {
+        return kind==o.kind&&index==o.index; }
+};
 struct PreviewBox {
     PreviewLayer layer=PreviewLayer::Colliders;
     glm::vec3 center{0,0,0};       // engine frame, meters
@@ -39,6 +47,7 @@ struct PreviewBox {
     float yawDeg=0;                // around engine +Y
     glm::vec4 color{0.7f,0.7f,0.75f,1.0f};
     bool overlay=false;            // drawn even over a GLB visual
+    PickKind pickKind=PickKind::None; int pickIndex=-1;
 };
 struct PreviewCylinder {
     PreviewLayer layer=PreviewLayer::Zones;
@@ -46,18 +55,46 @@ struct PreviewCylinder {
     float radius=0.5f, halfHeight=0.5f;
     glm::vec4 color{0.3f,0.4f,0.9f,0.45f};
     bool overlay=true;
+    PickKind pickKind=PickKind::None; int pickIndex=-1;
+};
+struct PreviewLabel {
+    glm::vec3 world{0,0,0}; std::string text;
+    int priority=0; // higher wins when labels overlap (zones>stations>tags)
 };
 struct PreviewScene {
     std::vector<PreviewBox> boxes;
     std::vector<PreviewCylinder> cylinders;
-    std::vector<std::pair<glm::vec3,std::string>> labels; // world pos, text
+    std::vector<PreviewLabel> labels;
 };
 
 // Field plane + center line + alliance walls, colliders as boxes with
 // real height/yaw, scoring zones (cylinder or box), piece spawns,
 // alliance stations with heading tick, AprilTag plates when loaded.
+// Selected item (if valid) is highlighted bright in the scene.
 PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
-                               const std::vector<Field::AprilTag>& tags);
+                               const std::vector<Field::AprilTag>& tags,
+                               PreviewSelection selection={});
+// Ray through a screen point inside a viewport rect.
+bool RayFromScreen(glm::vec2 screen,glm::vec2 viewportMin,glm::vec2 viewportSize,
+                   const glm::mat4& viewProj,glm::vec3& outOrigin,glm::vec3& outDir);
+// Nearest pickable collider/zone/spawn along the ray (invalid = miss).
+// Small spawns get a minimum pick size so they are clickable.
+PreviewSelection PickPreview(const PreviewScene& scene,
+                             glm::vec3 rayOrigin,glm::vec3 rayDir);
+// One translucent draw item, for back-to-front sorted rendering.
+struct TranslucentItem { bool isCylinder=false; size_t index=0; float distSq=0; };
+// Translucent boxes/cylinders sorted far-to-near from the eye, so
+// overlapping translucent colliders/zones blend correctly. Boxes
+// with alpha>=0.99 are included only if includeOpaqueBoxes (the
+// GLB-overlay collider pass draws them translucent).
+std::vector<TranslucentItem> SortTranslucentBackToFront(
+    const PreviewScene& scene,glm::vec3 eye,bool includeOpaqueBoxes=false);
+// Label declutter: projected labels in, visible labels out with
+// possibly offset positions. Higher priority / nearer labels win;
+// overlapping lower ones are offset to a free slot or hidden.
+struct ScreenLabel { glm::vec2 pos{0,0}; std::string text;
+                     int priority=0; float distanceM=0; };
+std::vector<ScreenLabel> DeclutterLabels(std::vector<ScreenLabel> labels);
 // Copy with hidden layers removed (labels kept only if layers.labels).
 PreviewScene FilterPreviewScene(const PreviewScene& s,const PreviewLayers& layers);
 

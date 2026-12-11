@@ -32,6 +32,16 @@ static void InputDouble3(const char* label,double* v){
 static void CopyPath(char* dst,size_t cap,const std::filesystem::path& p){
     std::snprintf(dst,cap,"%s",p.string().c_str());
 }
+// Click-to-select state shared by preview + editors.
+struct EditorUiState {
+    PreviewSelection selection;
+    bool scrollPending=false; // scroll editor to selection next render
+};
+// Wrap a discrete edit (add/delete/...) in one undo step.
+template<typename F>
+static void DiscreteEdit(FieldBuilderState& state,F&& fn){
+    state.PushUndoSnapshot(); fn(); state.SyncHistoryBaseline();
+}
 
 // Left panel: automatic import + season settings.
 static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packPathCap,
@@ -70,6 +80,13 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     if(ImGui::Button("Open")) state.LoadPack(packPath);
     ImGui::SameLine(); if(ImGui::Button("Save")){ state.packDir=packPath; state.SavePack(); }
     if(!state.lastError.empty()) ImGui::TextColored({1,0.4f,0.4f,1},"%s",state.lastError.c_str());
+    if(!state.lastValidationErrors.empty()){
+        ImGui::TextColored({1,0.4f,0.4f,1},"Save blocked by %zu error(s):",
+                           state.lastValidationErrors.size());
+        for(size_t i=0;i<state.lastValidationErrors.size();++i)
+            ImGui::TextColored({1,0.55f,0.45f,1},"  %zu. %s",i+1,
+                               state.lastValidationErrors[i].c_str());
+    }
     ImGui::Separator();
     { char name[128]; std::snprintf(name,sizeof(name),"%s",m.seasonName.c_str());
       if(ImGui::InputText("Season name",name,sizeof(name))) m.seasonName=name; }
@@ -78,6 +95,8 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     { char glb[256]; std::snprintf(glb,sizeof(glb),"%s",m.visualGlb.c_str());
       if(ImGui::InputText("Visual GLB file",glb,sizeof(glb))) m.visualGlb=glb; }
     for(auto&e:state.Validate()) ImGui::TextColored({1,0.7f,0.3f,1},"Validator: %s",e.c_str());
+    for(auto&w:state.CountMismatchWarnings())
+        ImGui::TextColored({1,0.85f,0.3f,1},"Count warning: %s",w.c_str());
 }
 
 // Center panel: real 3D preview. Renders BuildPreviewScene boxes/
@@ -224,12 +243,12 @@ struct Preview3D {
         glDrawElements(GL_TRIANGLES,idx,GL_UNSIGNED_INT,nullptr);
     }
     // Renders scene into FBO; returns view-proj for label projection.
-    glm::mat4 Render(FieldBuilderState& state,const char* packPath,int w,int h,bool& usedGlb){
+    glm::mat4 Render(FieldBuilderState& state,const char* packPath,int w,int h,bool& usedGlb,PreviewSelection selection={}){
         usedGlb=false;
         EnsureFbo(w,h);
         auto& m=state.manifest;
         PreviewScene scene=FilterPreviewScene(
-            BuildPreviewScene(m,state.aprilTags),layers);
+            BuildPreviewScene(m,state.aprilTags,selection),layers);
         std::error_code ec;
         auto glbFile=std::filesystem::path(packPath)/m.visualGlb;
         if(layers.visuals&&!m.visualGlb.empty()&&std::filesystem::exists(glbFile,ec))
@@ -259,20 +278,23 @@ struct Preview3D {
             if(usedGlb&&b.layer==PreviewLayer::Colliders) continue; // below, translucent
             Draw(vp,cubeVao,cubeIdx,boxModel(b),b.color);
         }
+        // Translucent pass sorted back-to-front (far first) so
+        // overlapping collider/zone overlays blend correctly.
         glDepthMask(GL_FALSE);
-        for(auto&b:scene.boxes){
-            if(usedGlb&&b.layer==PreviewLayer::Carpet) continue;
-            if(usedGlb&&b.layer==PreviewLayer::Colliders){
-                glm::vec4 c=b.color; c.a=0.45f;
-                Draw(vp,cubeVao,cubeIdx,boxModel(b),c); continue;
+        for(auto&item:SortTranslucentBackToFront(scene,cam.Eye(),usedGlb)){
+            if(item.isCylinder){
+                auto&cy=scene.cylinders[item.index];
+                glm::mat4 model=glm::translate(glm::mat4(1.0f),cy.center);
+                model=glm::scale(model,glm::vec3{cy.radius,cy.halfHeight*2.0f,cy.radius});
+                Draw(vp,cylVao,cylIdx,model,cy.color);
+            }else{
+                auto&b=scene.boxes[item.index];
+                if(usedGlb&&b.layer==PreviewLayer::Carpet) continue;
+                glm::vec4 c=b.color;
+                if(usedGlb&&b.layer==PreviewLayer::Colliders&&c.a>=0.99f) c.a=0.45f;
+                if(c.a>=0.99f) continue;
+                Draw(vp,cubeVao,cubeIdx,boxModel(b),c);
             }
-            if(b.color.a>=0.99f) continue;
-            Draw(vp,cubeVao,cubeIdx,boxModel(b),b.color);
-        }
-        for(auto&cy:scene.cylinders){
-            glm::mat4 model=glm::translate(glm::mat4(1.0f),cy.center);
-            model=glm::scale(model,glm::vec3{cy.radius,cy.halfHeight*2.0f,cy.radius});
-            Draw(vp,cylVao,cylIdx,model,cy.color);
         }
         glDepthMask(GL_TRUE);
         glBindVertexArray(0); glUseProgram(0);
@@ -281,7 +303,7 @@ struct Preview3D {
     }
 };
 
-static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3D& pv){
+static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3D& pv,EditorUiState& ui){
     auto& m=state.manifest;
     ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Field Preview 3D");
     ImGui::SameLine();
@@ -293,7 +315,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         ImGui::PopID();
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("drag=orbit, right-drag=pan, wheel=zoom");
+    ImGui::TextDisabled("drag=orbit, right-drag=pan, wheel=zoom, click=select");
     // Layer toggles.
     auto& ly=pv.layers;
     ImGui::Checkbox("Visuals",&ly.visuals); ImGui::SameLine();
@@ -316,7 +338,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     ImVec2 avail=ImGui::GetContentRegionAvail();
     ImVec2 size{std::max(200.0f,avail.x),std::max(200.0f,avail.y-28.0f)};
     bool usedGlb=false;
-    glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb);
+    glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb,ui.selection);
     ImVec2 pos=ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
     ImGui::SetCursorScreenPos(pos);
@@ -330,15 +352,40 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     }
     if(ImGui::IsItemHovered()&&ImGui::GetIO().MouseWheel!=0.0f)
         pv.cam.Zoom(ImGui::GetIO().MouseWheel);
-    // Labels projected from 3D.
+    // Click (press+release without drag) selects collider/zone/spawn.
+    static ImVec2 pressPos{0,0}; static bool pressValid=false;
+    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
+        pressPos=ImGui::GetIO().MousePos; pressValid=true;
+    }
+    if(pressValid&&ImGui::IsMouseReleased(ImGuiMouseButton_Left)){
+        pressValid=false;
+        ImVec2 mp=ImGui::GetIO().MousePos;
+        float moved=std::abs(mp.x-pressPos.x)+std::abs(mp.y-pressPos.y);
+        if(moved<6.0f&&ImGui::IsItemHovered()){
+            PreviewScene pickScene=FilterPreviewScene(
+                BuildPreviewScene(m,state.aprilTags),pv.layers);
+            glm::vec3 origin,dir;
+            if(RayFromScreen({mp.x,mp.y},{pos.x,pos.y},{size.x,size.y},vp,origin,dir)){
+                ui.selection=PickPreview(pickScene,origin,dir);
+                ui.scrollPending=ui.selection.Valid();
+            }
+        }
+    }
+    // Labels projected from 3D, decluttered (priority + distance;
+    // overlapping labels offset or hidden, esp. at DS views).
     auto* dl=ImGui::GetWindowDrawList();
     PreviewScene scene=FilterPreviewScene(
-        BuildPreviewScene(m,state.aprilTags),pv.layers);
-    for(auto&[world,text]:scene.labels){
+        BuildPreviewScene(m,state.aprilTags,ui.selection),pv.layers);
+    std::vector<ScreenLabel> screenLabels;
+    for(auto&label:scene.labels){
         glm::vec2 sp;
-        if(ProjectToScreen(world,vp,{pos.x,pos.y},{size.x,size.y},sp))
-            dl->AddText({sp.x+4,sp.y-6},IM_COL32(255,255,255,255),text.c_str());
+        if(ProjectToScreen(label.world,vp,{pos.x,pos.y},{size.x,size.y},sp))
+            screenLabels.push_back({sp,label.text,label.priority,
+                                    glm::length(label.world-pv.cam.Eye())});
     }
+    for(auto&label:DeclutterLabels(screenLabels))
+        dl->AddText({label.pos.x,label.pos.y},IM_COL32(255,255,255,255),
+                    label.text.c_str());
     ImGui::Text("%s | %zu colliders, %zu zones, %zu spawns, %zu AprilTags",
         usedGlb?"visual.glb (3D)":"primitive 3D boxes",
         m.colliders.size(),m.scoringZones.size(),m.pieceSpawns.size(),
@@ -346,12 +393,25 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
 }
 
 // Right panel: editors in tabs.
-static void RenderEditors(FieldBuilderState& state,Preview3D& preview){
+static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiState& ui){
+    auto selected=[&](PickKind k,size_t i){
+        return ui.selection==PreviewSelection{k,(int)i}; };
+    auto entryHeader=[&](PickKind k,size_t i,const char* text){
+        if(selected(k,i)){
+            ImGui::TextColored({1.0f,0.85f,0.15f,1.0f},">> %s (selected)",text);
+            if(ui.scrollPending){ ImGui::SetScrollHereY(0.3f); ui.scrollPending=false; }
+        }else ImGui::Text("%s",text);
+    };
+    auto tabFlags=[&](PickKind k){
+        return (ui.scrollPending&&ui.selection.kind==k)
+            ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
     auto& m=state.manifest;
     if(!ImGui::BeginTabBar("##FieldEditors")) return;
-    if(ImGui::BeginTabItem("Colliders")){
+    if(ImGui::BeginTabItem("Colliders",nullptr,tabFlags(PickKind::Collider))){
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
-            ImGui::Text("%s (%s)",c.name.c_str(),c.shape.c_str());
+            { char hdr[256]; std::snprintf(hdr,sizeof(hdr),"%s (%s)",c.name.c_str(),c.shape.c_str());
+              entryHeader(PickKind::Collider,i,hdr); }
+            if(ImGui::SmallButton("Select")) ui.selection={PickKind::Collider,(int)i};
             InputDouble3("center",&c.centerM.x); InputDouble3("halfExtents",&c.halfExtentsM.x);
             ImGui::InputDouble("yawDeg",&c.yawDeg);
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",c.name.c_str());
@@ -359,15 +419,19 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview){
             if(ImGui::Button("Mirror X")) state.MirrorColliderX(i);
             ImGui::SameLine(); if(ImGui::Button("Mirror XY")) state.MirrorColliderXY(i);
             ImGui::SameLine(); if(ImGui::Button("Delete")){
-                m.colliders.erase(m.colliders.begin()+i); ImGui::PopID(); break; }
+                DiscreteEdit(state,[&]{ m.colliders.erase(m.colliders.begin()+i); });
+                ui.selection={}; ImGui::PopID(); break; }
             ImGui::Separator();
             ImGui::PopID(); }
-        if(ImGui::Button("Add Box")) m.colliders.push_back({"Collider","Box","polycarbonate",{1,1,0.25},{0.5,0.05,0.25}});
+        if(ImGui::Button("Add Box")) DiscreteEdit(state,[&]{
+            m.colliders.push_back({"Collider","Box","polycarbonate",{1,1,0.25},{0.5,0.05,0.25}}); });
         ImGui::EndTabItem();
     }
-    if(ImGui::BeginTabItem("Scoring Zones")){
+    if(ImGui::BeginTabItem("Scoring Zones",nullptr,tabFlags(PickKind::Zone))){
         for(size_t i=0;i<m.scoringZones.size();++i){ auto&z=m.scoringZones[i]; ImGui::PushID((int)i);
-            ImGui::Text("%s %s %s",z.id.c_str(),z.alliance.c_str(),z.type.c_str());
+            { char hdr[256]; std::snprintf(hdr,sizeof(hdr),"%s %s %s",z.id.c_str(),z.alliance.c_str(),z.type.c_str());
+              entryHeader(PickKind::Zone,i,hdr); }
+            if(ImGui::SmallButton("Select")) ui.selection={PickKind::Zone,(int)i};
             InputDouble3("center",&z.centerM.x);
             ImGui::InputInt("auto pts",&z.pointsAuto); ImGui::InputInt("teleop pts",&z.pointsTeleop);
             ImGui::InputInt("endgame pts",&z.pointsEndgame);
@@ -378,17 +442,21 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview){
               if(ImGui::InputText("id",nm,sizeof(nm))) z.id=nm; }
             if(ImGui::Button("Mirror X")) state.MirrorZoneX(i);
             ImGui::SameLine(); if(ImGui::Button("Delete")){
-                m.scoringZones.erase(m.scoringZones.begin()+i); ImGui::PopID(); break; }
+                DiscreteEdit(state,[&]{ m.scoringZones.erase(m.scoringZones.begin()+i); });
+                ui.selection={}; ImGui::PopID(); break; }
             ImGui::Separator();
             ImGui::PopID(); }
-        if(ImGui::Button("Add Zone")){ FRCBananaSim::Field::ScoringZone z;
+        if(ImGui::Button("Add Zone")) DiscreteEdit(state,[&]{
+            FRCBananaSim::Field::ScoringZone z;
             z.id="zone"; z.alliance="Blue"; z.type="PieceEntersZone"; z.shape="Box";
-            z.centerM={m.fieldLengthM/2,m.fieldWidthM/2,1}; m.scoringZones.push_back(z); }
+            z.centerM={m.fieldLengthM/2,m.fieldWidthM/2,1}; m.scoringZones.push_back(z); });
         ImGui::EndTabItem();
     }
-    if(ImGui::BeginTabItem("Game Pieces")){
+    if(ImGui::BeginTabItem("Game Pieces",nullptr,tabFlags(PickKind::Spawn))){
         ImGui::TextWrapped("Piece configuration lives in the field pack. "
             "Calibrate mass/friction/restitution in the calibration app.");
+        for(auto&w:state.CountMismatchWarnings())
+            ImGui::TextColored({1,0.85f,0.3f,1},"Count warning: %s",w.c_str());
         // Grid spawner controls.
         static int gridType=0, gridCountX=6, gridCountY=4;
         static double gridStart[3]={0,0,0.1}, gridSpacing[2]={0.3,0.3};
@@ -401,18 +469,32 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview){
                     if(ImGui::Selectable(m.pieceTypes[i].id.c_str(),(int)i==gridType)) gridType=(int)i;
                 ImGui::EndCombo();
             }
-            InputDouble3("Grid start (x,y,z)",gridStart);
+            ImGui::InputDouble("Grid start x (m)",&gridStart[0]); ImGui::SameLine();
+            ImGui::InputDouble("Grid start y (m)",&gridStart[1]);
+            ImGui::TextDisabled("Spawn Z auto-set to resting height %.3f m "
+                "(diameter/2); edit Z per spawn after generating.",
+                m.pieceTypes[gridType].RestHeightM());
             ImGui::InputInt("Count X",&gridCountX); ImGui::SameLine();
             ImGui::InputInt("Count Y",&gridCountY);
             ImGui::InputDouble("Spacing X (m)",&gridSpacing[0]); ImGui::SameLine();
             ImGui::InputDouble("Spacing Y (m)",&gridSpacing[1]);
+            { double endX=gridStart[0]+std::max(0,gridCountX-1)*gridSpacing[0];
+              double endY=gridStart[1]+std::max(0,gridCountY-1)*gridSpacing[1];
+              bool inBounds=gridStart[0]>=0&&gridStart[1]>=0&&
+                  endX>=0&&endY>=0&&endX<=m.fieldLengthM&&endY<=m.fieldWidthM&&
+                  gridCountX>0&&gridCountY>0;
+              ImGui::TextColored(inBounds?ImVec4{0.6f,0.9f,0.6f,1}:ImVec4{1,0.5f,0.4f,1},
+                  "Grid spans x %.2f..%.2f, y %.2f..%.2f (field %.2f x %.2f)%s",
+                  gridStart[0],endX,gridStart[1],endY,
+                  m.fieldLengthM,m.fieldWidthM,
+                  inBounds?"":" - OUT OF BOUNDS, Generate will refuse"); }
             ImGui::Checkbox("Replace existing spawns of this type",&gridClear);
             if(ImGui::Button("Generate Grid")){
-                int n=state.GenerateSpawnGrid(m.pieceTypes[gridType].id,
-                    {gridStart[0],gridStart[1],gridStart[2]},
-                    std::max(0,gridCountX),std::max(0,gridCountY),
+                auto r=state.GenerateSpawnGridChecked(m.pieceTypes[gridType].id,
+                    {gridStart[0],gridStart[1],0},
+                    gridCountX,gridCountY,
                     gridSpacing[0],gridSpacing[1],gridClear);
-                state.lastError="Generated "+std::to_string(n)+" spawns";
+                state.lastError=r.message;
             }
         }
         ImGui::Separator();
@@ -420,6 +502,15 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview){
             ImGui::PushID(1000+(int)i);
             ImGui::Text("%s (%s) - %d spawns",t.name.empty()?t.id.c_str():t.name.c_str(),
                         t.id.c_str(),state.SpawnCountForType(t.id));
+            if(t.count>0&&t.count!=state.SpawnCountForType(t.id))
+                ImGui::TextColored({1,0.85f,0.3f,1},
+                    "Warning: intended count %d, actual spawns %d",
+                    t.count,state.SpawnCountForType(t.id));
+            if(t.id=="fuel")
+                ImGui::TextWrapped("Fuel values are documented estimates "
+                    "(approx 5.91 in / 0.150 m ball, 0.22 kg, friction 0.65, "
+                    "restitution 0.35) - edit here, calibrate in the "
+                    "calibration app.");
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",t.name.c_str());
               if(ImGui::InputText("name",nm,sizeof(nm))) t.name=nm; }
             { char idb[128]; std::snprintf(idb,sizeof(idb),"%s",t.id.c_str());
@@ -441,23 +532,34 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview){
               if(ImGui::ColorEdit3("color",col)) t.colorRgb={col[0],col[1],col[2]}; }
             { char mat[128]; std::snprintf(mat,sizeof(mat),"%s",t.material.c_str());
               if(ImGui::InputText("material",mat,sizeof(mat))) t.material=mat; }
+            if(ImGui::Button("Add spawn at field center"))
+                state.AddSpawn(t.id,m.fieldLengthM/2,m.fieldWidthM/2);
+            ImGui::SameLine();
             if(ImGui::Button("Delete piece type")){
-                m.pieceSpawns.erase(std::remove_if(m.pieceSpawns.begin(),m.pieceSpawns.end(),
-                    [&](const FRCBananaSim::Field::PieceSpawn& s){ return s.typeId==t.id; }),
-                    m.pieceSpawns.end());
-                m.pieceTypes.erase(m.pieceTypes.begin()+i); ImGui::PopID(); break; }
+                DiscreteEdit(state,[&]{
+                    m.pieceSpawns.erase(std::remove_if(m.pieceSpawns.begin(),m.pieceSpawns.end(),
+                        [&](const FRCBananaSim::Field::PieceSpawn& sp){ return sp.typeId==t.id; }),
+                        m.pieceSpawns.end());
+                    m.pieceTypes.erase(m.pieceTypes.begin()+i); });
+                ui.selection={}; ImGui::PopID(); break; }
             ImGui::Separator(); ImGui::PopID(); }
-        if(ImGui::Button("Add piece type")){
+        if(ImGui::Button("Add piece type")) DiscreteEdit(state,[&]{
             FRCBananaSim::Field::PieceType t;
             t.id="piece_"+std::to_string(m.pieceTypes.size()+1); t.name=t.id;
-            m.pieceTypes.push_back(t); }
+            t.sizeM={t.diameterM,t.diameterM,t.diameterM};
+            m.pieceTypes.push_back(t); });
         ImGui::Separator();
         ImGui::Text("Spawns: %zu",m.pieceSpawns.size());
         for(size_t i=0;i<m.pieceSpawns.size();++i){ ImGui::PushID(3000+(int)i);
-            ImGui::Text("%s",m.pieceSpawns[i].typeId.c_str()); ImGui::SameLine();
+            { char hdr[256]; std::snprintf(hdr,sizeof(hdr),"Spawn %zu: %s",i,
+                  m.pieceSpawns[i].typeId.c_str());
+              entryHeader(PickKind::Spawn,i,hdr); }
+            if(ImGui::SmallButton("Select")) ui.selection={PickKind::Spawn,(int)i};
+            ImGui::SameLine();
             InputDouble3("spawn",&m.pieceSpawns[i].positionM.x);
             if(ImGui::Button("Delete spawn")){
-                m.pieceSpawns.erase(m.pieceSpawns.begin()+i); ImGui::PopID(); break; }
+                DiscreteEdit(state,[&]{ m.pieceSpawns.erase(m.pieceSpawns.begin()+i); });
+                ui.selection={}; ImGui::PopID(); break; }
             ImGui::PopID(); }
         ImGui::EndTabItem();
     }
@@ -520,6 +622,7 @@ int main(int argc,char**argv){
     state.LoadPack(packPath);
     float leftWidth=340.0f, rightWidth=420.0f;
     Preview3D preview;
+    EditorUiState ui;
     std::string lastPackPath;
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
@@ -570,6 +673,16 @@ int main(int argc,char**argv){
         ImGui::SameLine();
         if(ImGui::Button("Save")){ state.packDir=packPath; state.SavePack(); }
         ImGui::SameLine(0.0f,16.0f);
+        ImGui::BeginDisabled(!state.CanUndo());
+        if(ImGui::Button("Undo")){ state.Undo(); ui.selection={}; }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!state.CanRedo());
+        if(ImGui::Button("Redo")){ state.Redo(); ui.selection={}; }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("Ctrl+Z / Ctrl+Y");
+        ImGui::SameLine(0.0f,16.0f);
         ImGui::TextDisabled("%s",packPath);
         ImGui::EndChild();
         ImGui::Separator();
@@ -594,7 +707,7 @@ int main(int argc,char**argv){
         if(lastPackPath!=packPath){ lastPackPath=packPath; preview.camInit=false; }
         ImGui::BeginChild("##CenterPanel",ImVec2(centerW,availH),true,
                           ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-        RenderPreview(state,packPath,preview);
+        RenderPreview(state,packPath,preview,ui);
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::InvisibleButton("##SplitterRight",ImVec2(splitterW,availH));
@@ -603,9 +716,20 @@ int main(int argc,char**argv){
         if(ImGui::IsItemActive()) rightWidth-=ImGui::GetIO().MouseDelta.x;
         ImGui::SameLine();
         ImGui::BeginChild("##RightPanel",ImVec2(0.0f,availH),true);
-        RenderEditors(state,preview);
+        RenderEditors(state,preview,ui);
         ImGui::EndChild();
 
+        // Undo/redo shortcuts (not while typing in a text field,
+        // where Ctrl+Z is the field's own text undo).
+        if(!ImGui::GetIO().WantTextInput&&ImGui::GetIO().KeyCtrl){
+            if(ImGui::IsKeyPressed(ImGuiKey_Z,false)){
+                if(ImGui::GetIO().KeyShift){ if(state.Redo()) ui.selection={}; }
+                else if(state.Undo()) ui.selection={};
+            }
+            if(ImGui::IsKeyPressed(ImGuiKey_Y,false)&&state.Redo())
+                ui.selection={};
+        }
+        state.ObserveManifestEdit(ImGui::GetTime());
         ImGui::End(); // ##FieldBuilderRoot
         glViewport(0,0,fbWidth,fbHeight);
         glClearColor(0.08f,0.09f,0.11f,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);

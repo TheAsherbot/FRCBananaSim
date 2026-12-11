@@ -143,12 +143,26 @@ Seeded with defaults, marked in the GUI — this is your part:
 
 - **Scoring Zones**: seeded blue/red zones. Set real positions, points
   per phase, entry direction, timeline gating. Add/Delete/Mirror.
-- **Game Pieces**: configure each piece type here (name, shape,
-  diameter/size, mass, friction, restitution, color, intended
-  count). Calibrate those values later in the calibration app.
-  **Grid spawner**: pick type, set start point, count X/Y and
-  spacing X/Y, Generate Grid (optionally replacing that type's
-  spawns). Individual spawns editable below.
+- **Game Pieces**: configure each piece type here (name, shape
+  Sphere/Box/Cylinder/Capsule, diameter, size X/Y/Z, mass,
+  friction, restitution, color, intended count). The sim spawns
+  pieces from exactly this config (shape and size included, not
+  diameter only). Calibrate mass/friction/restitution later in
+  the calibration app. If intended count and placed spawns
+  disagree, a yellow count warning shows - fix the count or the
+  spawns. **Grid spawner**: pick type, set start X/Y, count X/Y
+  and spacing X/Y, Generate Grid (optionally replacing that
+  type's spawns). The grid span is shown before you generate;
+  a grid that would land outside the field is refused with a
+  message and nothing is generated or cleared. Spawn Z is
+  auto-set to the piece's resting height (diameter/2 for a
+  ball, sizeZ/2 otherwise) on generate/add; edit Z per spawn
+  afterwards if a piece starts stacked or dropped.
+  **Fuel (REBUILT 2026)**: name Fuel, Sphere, diameter/size
+  0.150 m (approx 5.91 in), mass 0.22 kg, friction 0.65,
+  restitution 0.35, color yellow (1, 0.78, 0.10), intended
+  count 12 with 12 spawns. These are documented estimates,
+  editable in this tab - not official manual measurements.
 - **Timing & Stations**: auto/grace/teleop durations, alliance
   station start poses, and each station's **driver-station camera**
   (position, height, heading, pitch, FOV — saved in the pack).
@@ -156,13 +170,23 @@ Seeded with defaults, marked in the GUI — this is your part:
 - **Preview camera/layers**: drag = orbit, right-drag = pan,
   wheel = zoom, FOV slider, Reset View / Top / per-station cam
   preset buttons. Layer checkboxes toggle Visuals (GLB), Colliders
-  (shown translucent over the GLB), Zones, Pieces, Tags, Stations,
-  Labels independently.
+  (shown translucent over the GLB, depth-sorted so overlaps blend
+  correctly), Zones, Pieces, Tags, Stations, Labels independently.
+  **Click a collider, zone, or spawn in the preview** to select it:
+  it highlights yellow, the right panel jumps to its tab and
+  scrolls to its entry. Labels declutter automatically (zones and
+  stations win over AprilTags; overlapping labels move or hide,
+  which matters most at driver-station camera views).
 - **Colliders**: rename, adjust center/size/yaw, Mirror, Delete, Add.
 - **Season Pack**: season name, field size, visual GLB filename.
+- **Undo/redo**: Ctrl+Z / Ctrl+Y (or the toolbar buttons), up to
+  100 steps. Covers editor edits including add/delete/mirror/grid
+  generate; loading or importing a pack starts a fresh history.
 
 Everything is edited in the GUI. Never edit `field.json` by hand.
-Click **Save** when done (no undo — copy the pack folder to experiment).
+Click **Save** when done. If validation fails, Save is refused and
+**every** error is listed in the left panel, not just the first -
+fix them all, then save again.
 
 Coordinates are meters, WPILib Blue-origin: +X toward Red wall,
 +Y left facing Red, +Z up, heading 0 faces Red.
@@ -209,5 +233,10 @@ Field keeps score. Match: pack timing following the DS clock.
 - `visual.glb` field tessellation in Fusion export is not wired yet;
   export GLB from Onshape as in step 4. The 3D primitive preview
   does not need it.
-- Field colliders/pieces are not yet spawned as physics bodies in the
-  main sim scene; scoring/match logic and HUD work.
+- Field colliders are not yet spawned as physics bodies in the main
+  sim scene. Game pieces are: opening Practice / Match spawns the
+  pack's pieces with their configured shape/size/mass/friction/
+  restitution/color, and Reset Field respawns them at the pack
+  layout. A piece type with an intended count but no placed spawns
+  gets that many pieces in a centered grid; a count/spawn mismatch
+  is warned about, never silently topped up.
