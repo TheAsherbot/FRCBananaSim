@@ -8,6 +8,7 @@
 #include "Field/PieceManager.h"
 #include "Renderer/GlbMeshLoader.h"
 #include "Tools/FieldBuilder/FieldBuilderState.h"
+#include "Tools/FieldBuilder/FieldPreviewGeometry.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -161,26 +162,80 @@ void RunFieldTest(TestContext& ctx){
         }
         fs::remove_all(root);
     }
-    // Pack discovery for the FieldBuilder dropdown: only folders with
-    // field.json, sorted by name.
+    // Pack discovery for the FieldBuilder dropdown: packs (field.json)
+    // plus un-imported Fusion exports (field_import.json, "(import)"),
+    // sorted by name. A folder with both counts as a pack.
     {
         namespace fs=std::filesystem;
         fs::path root=fs::temp_directory_path()/"banana_fields_fixture";
         fs::remove_all(root);
         fs::create_directories(root/"Zeta_2099");
         fs::create_directories(root/"Alpha_2098");
+        fs::create_directories(root/"REBUILT Field Block");
         fs::create_directories(root/"NotAPack");
         { std::ofstream f(root/"Zeta_2099"/"field.json"); f<<"{}"; }
+        { std::ofstream f(root/"Zeta_2099"/"field_import.json"); f<<"{}"; }
         { std::ofstream f(root/"Alpha_2098"/"field.json"); f<<"{}"; }
+        { std::ofstream f(root/"REBUILT Field Block"/"field_import.json"); f<<"{}"; }
         auto packs=Tools::FieldBuilder::DiscoverFieldPacks(root);
-        TEST_EXPECT_EQ(ctx,(int)packs.size(),2);
-        if(packs.size()==2){
-            TEST_EXPECT_TRUE(ctx,packs[0].name=="Alpha_2098");
-            TEST_EXPECT_TRUE(ctx,packs[1].name=="Zeta_2099");
+        TEST_EXPECT_EQ(ctx,(int)packs.size(),3);
+        if(packs.size()==3){
+            TEST_EXPECT_TRUE(ctx,packs[0].name=="Alpha_2098"&&!packs[0].isImport);
+            TEST_EXPECT_TRUE(ctx,packs[1].name=="REBUILT Field Block"&&packs[1].isImport);
+            TEST_EXPECT_TRUE(ctx,packs[1].Label()=="REBUILT Field Block (import)");
+            TEST_EXPECT_TRUE(ctx,packs[2].name=="Zeta_2099"&&!packs[2].isImport);
             TEST_EXPECT_TRUE(ctx,packs[0].dir==root/"Alpha_2098");
         }
         TEST_EXPECT_EQ(ctx,(int)Tools::FieldBuilder::DiscoverFieldPacks(root/"missing").size(),0);
         fs::remove_all(root);
+    }
+    // 3D preview geometry + orbit camera (headless).
+    {
+        using namespace Tools::FieldBuilder;
+        FieldManifest pm; pm.fieldLengthM=16.0; pm.fieldWidthM=8.0;
+        Collider col; col.name="Hub"; col.centerM={4,2,1.0};
+        col.halfExtentsM={0.5,0.25,1.0}; col.yawDeg=30;
+        pm.colliders.push_back(col);
+        ScoringZone zone; zone.id="blue_hub"; zone.alliance="Blue";
+        zone.centerM={4,4,1.5}; zone.radiusM=0.6; zone.halfHeightM=0.3;
+        pm.scoringZones.push_back(zone);
+        pm.pieceSpawns.push_back({"game_piece",{8,4,0.1}});
+        pm.allianceStations["Blue1"]={1,6,0};
+        std::vector<AprilTag> tags={{7,{0.2,4,0.8},180}};
+        auto scene=BuildPreviewScene(pm,tags);
+        // plane+line+2 walls+collider+spawn+station post+tick+tag
+        TEST_EXPECT_EQ(ctx,(int)scene.boxes.size(),9);
+        TEST_EXPECT_EQ(ctx,(int)scene.cylinders.size(),1);
+        // Collider box: engine center (y-W/2, z, x-L/2)=(-2,1,-4),
+        // half extents permuted (hy,hz,hx), yaw preserved.
+        const auto& hub=scene.boxes[4];
+        TEST_EXPECT_NEAR(ctx,hub.center.x,-2.0,1e-6);
+        TEST_EXPECT_NEAR(ctx,hub.center.y,1.0,1e-6);
+        TEST_EXPECT_NEAR(ctx,hub.center.z,-4.0,1e-6);
+        TEST_EXPECT_NEAR(ctx,hub.halfExtents.x,0.25,1e-6);
+        TEST_EXPECT_NEAR(ctx,hub.halfExtents.y,1.0,1e-6);
+        TEST_EXPECT_NEAR(ctx,hub.halfExtents.z,0.5,1e-6);
+        TEST_EXPECT_NEAR(ctx,hub.yawDeg,30.0,1e-6);
+        TEST_EXPECT_NEAR(ctx,scene.cylinders[0].radius,0.6,1e-6);
+        bool tagLabel=false;
+        for(auto&[pos,text]:scene.labels) if(text=="Tag 7") tagLabel=true;
+        TEST_EXPECT_TRUE(ctx,tagLabel);
+        // Orbit camera: eye at distance, target projects to center,
+        // point behind camera rejected, drag/zoom clamp.
+        OrbitCamera cam; cam.FrameField(16,8);
+        TEST_EXPECT_NEAR(ctx,glm::length(cam.Eye()-cam.target),cam.distance,1e-4);
+        glm::mat4 vp=cam.Projection(1.6f)*cam.View();
+        glm::vec2 sp;
+        TEST_EXPECT_TRUE(ctx,ProjectToScreen(cam.target,vp,{0,0},{800,500},sp));
+        TEST_EXPECT_NEAR(ctx,sp.x,400.0,1.0);
+        TEST_EXPECT_NEAR(ctx,sp.y,250.0,1.0);
+        glm::vec3 behind=cam.Eye()+(cam.Eye()-cam.target);
+        TEST_EXPECT_FALSE(ctx,ProjectToScreen(behind,vp,{0,0},{800,500},sp));
+        float yaw0=cam.yawDeg; cam.Drag(40,0);
+        TEST_EXPECT_TRUE(ctx,cam.yawDeg!=yaw0);
+        cam.Drag(0,100000); TEST_EXPECT_NEAR(ctx,cam.pitchDeg,85.0,1e-6);
+        cam.Zoom(1000); TEST_EXPECT_NEAR(ctx,cam.distance,3.0,1e-6);
+        cam.Zoom(-1000); TEST_EXPECT_NEAR(ctx,cam.distance,80.0,1e-6);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

@@ -6,6 +6,9 @@
 // left panel (import + season settings), center field preview, right
 // panel with editor tabs. No free-floating draggable windows.
 #include "Tools/FieldBuilder/FieldBuilderState.h"
+#include "Tools/FieldBuilder/FieldPreviewGeometry.h"
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include "Renderer/GlbMeshLoader.h"
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
@@ -77,51 +80,238 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     for(auto&e:state.Validate()) ImGui::TextColored({1,0.7f,0.3f,1},"Validator: %s",e.c_str());
 }
 
-// Center panel: top-down primitive preview, scaled to fit.
-static void RenderPreview(FieldBuilderState& state,const char* packPath){
+// Center panel: real 3D preview. Renders BuildPreviewScene boxes/
+// cylinders (or visual.glb via the shared GlbMeshLoader) into an FBO
+// with the same lit-shader pattern as CalibrationConfigurator's
+// DualViewport3D, shown as an ImGui image. Drag = orbit, wheel = zoom.
+struct Preview3D {
+    GLuint prog=0,fbo=0,colorTex=0,depthRbo=0; int fbW=0,fbH=0;
+    GLuint cubeVao=0,cubeVbo=0,cubeEbo=0; int cubeIdx=0;
+    GLuint cylVao=0,cylVbo=0,cylEbo=0; int cylIdx=0;
+    OrbitCamera cam; bool camInit=false;
+    struct GlbBuf{ GLuint vao=0,vbo=0,ebo=0; int idx=0; glm::vec4 color{1,1,1,1}; };
+    std::vector<GlbBuf> glb; glm::vec3 glbMin{0,0,0},glbMax{0,0,0};
+    std::string glbPath; std::filesystem::file_time_type glbTime{};
+    bool glbLoaded=false;
+
+    static GLuint Compile(const char* vs,const char* fs){
+        auto sh=[&](GLenum ty,const char* src){ GLuint s=glCreateShader(ty);
+            glShaderSource(s,1,&src,nullptr); glCompileShader(s);
+            GLint ok=0; glGetShaderiv(s,GL_COMPILE_STATUS,&ok);
+            if(!ok){ glDeleteShader(s); return 0u; } return s; };
+        GLuint v=sh(GL_VERTEX_SHADER,vs), f=sh(GL_FRAGMENT_SHADER,fs);
+        if(!v||!f) return 0;
+        GLuint pr=glCreateProgram(); glAttachShader(pr,v); glAttachShader(pr,f);
+        glLinkProgram(pr); glDeleteShader(v); glDeleteShader(f);
+        GLint ok=0; glGetProgramiv(pr,GL_LINK_STATUS,&ok);
+        if(!ok){ glDeleteProgram(pr); return 0; } return pr;
+    }
+    static void Upload(GLuint& vao,GLuint& vbo,GLuint& ebo,
+                       const std::vector<float>& verts,
+                       const std::vector<unsigned>& idx){
+        glGenVertexArrays(1,&vao); glGenBuffers(1,&vbo); glGenBuffers(1,&ebo);
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER,vbo);
+        glBufferData(GL_ARRAY_BUFFER,verts.size()*sizeof(float),verts.data(),GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,ebo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,idx.size()*sizeof(unsigned),idx.data(),GL_STATIC_DRAW);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)(3*sizeof(float)));
+        glEnableVertexAttribArray(1);
+        glBindVertexArray(0);
+    }
+    bool Init(){
+        if(prog) return true;
+        prog=Compile(
+          "#version 330 core\nlayout(location=0) in vec3 aPos;\n"
+          "layout(location=1) in vec3 aNormal;\nuniform mat4 uMVP;\nuniform mat4 uModel;\n"
+          "out vec3 vN;\nvoid main(){ vN=mat3(transpose(inverse(uModel)))*aNormal;\n"
+          " gl_Position=uMVP*vec4(aPos,1.0); }\n",
+          "#version 330 core\nin vec3 vN;\nuniform vec4 uColor;\nout vec4 FragColor;\n"
+          "void main(){ vec3 N=normalize(vN);\n"
+          " float d=max(dot(N,normalize(vec3(0.55,0.85,0.45))),0.0);\n"
+          " float d2=max(dot(N,normalize(vec3(-0.65,0.40,-0.55))),0.0)*0.35;\n"
+          " float hemi=0.25+0.15*max(N.y,0.0);\n"
+          " FragColor=vec4(uColor.rgb*(hemi+d*0.72+d2),uColor.a); }\n");
+        if(!prog) return false;
+        // Unit cube centered at origin, 24 verts (pos+normal).
+        const float c[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        std::vector<float> verts; std::vector<unsigned> idx;
+        for(int f=0;f<6;++f){
+            glm::vec3 n{c[f][0],c[f][1],c[f][2]};
+            glm::vec3 u=std::abs(n.y)>0.5f?glm::vec3{1,0,0}:glm::vec3{0,1,0};
+            glm::vec3 t1=glm::normalize(glm::cross(u,n));
+            glm::vec3 t2=glm::cross(n,t1);
+            unsigned base=(unsigned)(verts.size()/6);
+            for(int k=0;k<4;++k){
+                glm::vec3 corner=n*0.5f+t1*((k&1)?0.5f:-0.5f)+t2*((k&2)?0.5f:-0.5f);
+                verts.insert(verts.end(),{corner.x,corner.y,corner.z,n.x,n.y,n.z});
+            }
+            idx.insert(idx.end(),{base,base+1,base+2,base,base+2,base+3});
+        }
+        cubeIdx=(int)idx.size(); Upload(cubeVao,cubeVbo,cubeEbo,verts,idx);
+        // Unit cylinder radius 1, height 1, centered.
+        verts.clear(); idx.clear(); const int SEG=24;
+        for(int i=0;i<=SEG;++i){
+            float a=(float)i/SEG*6.2831853f, ca=std::cos(a), sa=std::sin(a);
+            verts.insert(verts.end(),{ca,-0.5f,sa,ca,0,sa, ca,0.5f,sa,ca,0,sa});
+        }
+        for(int i=0;i<SEG;++i){ unsigned b=i*2;
+            idx.insert(idx.end(),{b,b+1,b+2,b+1,b+3,b+2}); }
+        unsigned capBase=(unsigned)(verts.size()/6);
+        verts.insert(verts.end(),{0,0.5f,0,0,1,0, 0,-0.5f,0,0,-1,0});
+        for(int i=0;i<SEG;++i){
+            idx.insert(idx.end(),{capBase,capBase+2+i*2+1,capBase+2+((i+1)%SEG)*2+1});
+            idx.insert(idx.end(),{capBase+1,capBase+2+((i+1)%SEG)*2,capBase+2+i*2});
+        }
+        cylIdx=(int)idx.size(); Upload(cylVao,cylVbo,cylEbo,verts,idx);
+        return true;
+    }
+    void EnsureFbo(int w,int h){
+        if(w==fbW&&h==fbH&&fbo) return;
+        if(fbo){ glDeleteFramebuffers(1,&fbo); glDeleteTextures(1,&colorTex);
+                 glDeleteRenderbuffers(1,&depthRbo); }
+        fbW=w; fbH=h;
+        glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glGenTextures(1,&colorTex); glBindTexture(GL_TEXTURE_2D,colorTex);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,colorTex,0);
+        glGenRenderbuffers(1,&depthRbo); glBindRenderbuffer(GL_RENDERBUFFER,depthRbo);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,w,h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_RENDERBUFFER,depthRbo);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+    }
+    bool LoadGlb(const std::filesystem::path& path){
+        std::error_code ec;
+        auto mt=std::filesystem::last_write_time(path,ec);
+        if(glbLoaded&&glbPath==path.string()&&mt==glbTime) return true;
+        for(auto&b:glb){ glDeleteVertexArrays(1,&b.vao);
+            glDeleteBuffers(1,&b.vbo); glDeleteBuffers(1,&b.ebo); }
+        glb.clear(); glbLoaded=false; glbPath=path.string(); glbTime=mt;
+        FRCBananaSim::Renderer::LoadedGlbModel model;
+        if(!FRCBananaSim::Renderer::LoadGlbModel(path,model)||model.Empty())
+            return false;
+        glbMin=model.boundsMin; glbMax=model.boundsMax;
+        for(auto&sm:model.subMeshes){
+            std::vector<float> verts; verts.reserve(sm.positions.size()*6);
+            for(size_t i=0;i<sm.positions.size();++i){
+                glm::vec3 n=i<sm.normals.size()?sm.normals[i]:glm::vec3{0,1,0};
+                verts.insert(verts.end(),{sm.positions[i].x,sm.positions[i].y,
+                    sm.positions[i].z,n.x,n.y,n.z});
+            }
+            GlbBuf b; b.idx=(int)sm.indices.size(); b.color=sm.baseColor;
+            Upload(b.vao,b.vbo,b.ebo,verts,sm.indices);
+            glb.push_back(b);
+        }
+        glbLoaded=!glb.empty();
+        return glbLoaded;
+    }
+    void Draw(const glm::mat4& vp,GLuint vao,int idx,const glm::mat4& model,
+              const glm::vec4& color){
+        glm::mat4 mvp=vp*model;
+        glUniformMatrix4fv(glGetUniformLocation(prog,"uMVP"),1,GL_FALSE,glm::value_ptr(mvp));
+        glUniformMatrix4fv(glGetUniformLocation(prog,"uModel"),1,GL_FALSE,glm::value_ptr(model));
+        glUniform4fv(glGetUniformLocation(prog,"uColor"),1,glm::value_ptr(color));
+        glBindVertexArray(vao);
+        glDrawElements(GL_TRIANGLES,idx,GL_UNSIGNED_INT,nullptr);
+    }
+    // Renders scene into FBO; returns view-proj for label projection.
+    glm::mat4 Render(FieldBuilderState& state,const char* packPath,int w,int h,bool& usedGlb){
+        usedGlb=false;
+        EnsureFbo(w,h);
+        auto& m=state.manifest;
+        PreviewScene scene=BuildPreviewScene(m,state.aprilTags);
+        std::error_code ec;
+        auto glbFile=std::filesystem::path(packPath)/m.visualGlb;
+        if(!m.visualGlb.empty()&&std::filesystem::exists(glbFile,ec))
+            usedGlb=LoadGlb(glbFile);
+        glm::mat4 vp=cam.Projection((float)w/(float)std::max(1,h))*cam.View();
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glViewport(0,0,w,h);
+        glEnable(GL_DEPTH_TEST); glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glClearColor(0.10f,0.12f,0.16f,1.0f);
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        glUseProgram(prog);
+        auto boxModel=[&](const PreviewBox& b){
+            glm::mat4 model=glm::translate(glm::mat4(1.0f),b.center);
+            model=glm::rotate(model,glm::radians(b.yawDeg),glm::vec3{0,1,0});
+            return glm::scale(model,b.halfExtents*2.0f);
+        };
+        // Opaque first (GLB replaces primitive colliders/plane), then
+        // translucent overlays without depth writes.
+        if(usedGlb){
+            glm::vec3 ctr=(glbMin+glbMax)*0.5f;
+            glm::mat4 model=glm::translate(glm::mat4(1.0f),
+                                           glm::vec3{-ctr.x,-glbMin.y,-ctr.z});
+            for(auto&b:glb) Draw(vp,b.vao,b.idx,model,b.color);
+        }
+        for(auto&b:scene.boxes){
+            if(usedGlb&&!b.overlay) continue;
+            if(b.color.a<0.99f) continue;
+            Draw(vp,cubeVao,cubeIdx,boxModel(b),b.color);
+        }
+        glDepthMask(GL_FALSE);
+        for(auto&b:scene.boxes){
+            if(usedGlb&&!b.overlay) continue;
+            if(b.color.a>=0.99f) continue;
+            Draw(vp,cubeVao,cubeIdx,boxModel(b),b.color);
+        }
+        for(auto&cy:scene.cylinders){
+            glm::mat4 model=glm::translate(glm::mat4(1.0f),cy.center);
+            model=glm::scale(model,glm::vec3{cy.radius,cy.halfHeight*2.0f,cy.radius});
+            Draw(vp,cylVao,cylIdx,model,cy.color);
+        }
+        glDepthMask(GL_TRUE);
+        glBindVertexArray(0); glUseProgram(0);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        return vp;
+    }
+};
+
+static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3D& pv){
     auto& m=state.manifest;
-    ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Field Preview");
+    ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Field Preview 3D");
+    ImGui::SameLine();
+    if(ImGui::SmallButton("Reset View")) pv.cam.FrameField(m.fieldLengthM,m.fieldWidthM);
+    ImGui::SameLine();
+    ImGui::TextDisabled("drag = orbit, wheel = zoom");
     ImGui::Separator();
     if(m.fieldLengthM<=0||m.fieldWidthM<=0){
         ImGui::TextWrapped("No field loaded. Pick a pack from the dropdown at the top.");
         return;
     }
+    if(!pv.camInit){ pv.cam.FrameField(m.fieldLengthM,m.fieldWidthM); pv.camInit=true; }
+    if(!pv.Init()){ ImGui::TextWrapped("3D preview shader failed to compile."); return; }
     ImVec2 avail=ImGui::GetContentRegionAvail();
-    float scale=std::min(avail.x/(float)m.fieldLengthM,
-                         (avail.y-30.0f)/(float)m.fieldWidthM);
-    float pw=std::max(50.0f,(float)m.fieldLengthM*scale);
-    float ph=std::max(50.0f,(float)m.fieldWidthM*scale);
-    ImVec2 o=ImGui::GetCursorScreenPos();
+    ImVec2 size{std::max(200.0f,avail.x),std::max(200.0f,avail.y-28.0f)};
+    bool usedGlb=false;
+    glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb);
+    ImVec2 pos=ImGui::GetCursorScreenPos();
+    ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton("##PreviewOrbit",size);
+    if(ImGui::IsItemActive()){
+        ImVec2 d=ImGui::GetIO().MouseDelta;
+        pv.cam.Drag(d.x,d.y);
+    }
+    if(ImGui::IsItemHovered()&&ImGui::GetIO().MouseWheel!=0.0f)
+        pv.cam.Zoom(ImGui::GetIO().MouseWheel);
+    // Labels projected from 3D.
     auto* dl=ImGui::GetWindowDrawList();
-    auto X=[&](double x){ return o.x+(float)(x/m.fieldLengthM)*pw; };
-    auto Y=[&](double y){ return o.y+ph-(float)(y/m.fieldWidthM)*ph; };
-    dl->AddRectFilled(o,{o.x+pw,o.y+ph},IM_COL32(30,90,40,255));
-    dl->AddRect(o,{o.x+pw,o.y+ph},IM_COL32(255,255,255,255));
-    dl->AddLine({X(m.fieldLengthM/2),o.y},{X(m.fieldLengthM/2),o.y+ph},IM_COL32(255,255,255,160));
-    for(auto&c:m.colliders)
-        dl->AddRectFilled({X(c.centerM.x-c.halfExtentsM.x),Y(c.centerM.y+c.halfExtentsM.y)},
-                          {X(c.centerM.x+c.halfExtentsM.x),Y(c.centerM.y-c.halfExtentsM.y)},
-                          IM_COL32(180,180,190,220));
-    for(auto&z:m.scoringZones){
-        ImU32 col=z.alliance=="Red"?IM_COL32(220,60,60,200):IM_COL32(60,90,230,200);
-        if(z.radiusM>0) dl->AddCircleFilled({X(z.centerM.x),Y(z.centerM.y)},
-            (float)(z.radiusM/m.fieldLengthM)*pw,col);
-        else dl->AddRectFilled({X(z.centerM.x-z.halfExtentsM.x),Y(z.centerM.y+z.halfExtentsM.y)},
-            {X(z.centerM.x+z.halfExtentsM.x),Y(z.centerM.y-z.halfExtentsM.y)},col);
-        dl->AddText({X(z.centerM.x)+4,Y(z.centerM.y)-6},IM_COL32(255,255,255,255),z.id.c_str());
+    PreviewScene scene=BuildPreviewScene(m,state.aprilTags);
+    for(auto&[world,text]:scene.labels){
+        glm::vec2 sp;
+        if(ProjectToScreen(world,vp,{pos.x,pos.y},{size.x,size.y},sp))
+            dl->AddText({sp.x+4,sp.y-6},IM_COL32(255,255,255,255),text.c_str());
     }
-    for(auto&sp:m.pieceSpawns)
-        dl->AddCircleFilled({X(sp.positionM.x),Y(sp.positionM.y)},4,IM_COL32(255,200,40,255));
-    for(auto&[k,v]:m.allianceStations){
-        dl->AddCircleFilled({X(v.xM),Y(v.yM)},5,IM_COL32(255,255,255,255));
-        dl->AddText({X(v.xM)+6,Y(v.yM)-6},IM_COL32(255,255,255,255),k.c_str());
-    }
-    ImGui::Dummy({pw,ph});
-    std::error_code ec;
-    bool hasGlb=!m.visualGlb.empty()&&std::filesystem::exists(
-        std::filesystem::path(packPath)/m.visualGlb,ec);
-    ImGui::Text(hasGlb?"visual.glb present (primitive preview above)":
-                        "no visual.glb - primitive preview");
+    ImGui::Text("%s | %zu colliders, %zu zones, %zu spawns, %zu AprilTags",
+        usedGlb?"visual.glb (3D)":"primitive 3D boxes",
+        m.colliders.size(),m.scoringZones.size(),m.pieceSpawns.size(),
+        state.aprilTags.size());
 }
 
 // Right panel: editors in tabs.
@@ -216,15 +406,21 @@ int main(int argc,char**argv){
         std::strncpy(packPath,argv[1],sizeof(packPath)-1);
 #endif
     }else if(!packs.empty()){
-        // Default to the first discovered pack (REBUILT_2026 sorts first
-        // among current packs); dropdown switches from there.
-        CopyPath(packPath,sizeof(packPath),packs[0].dir);
-        for(auto&p:packs) if(p.name=="REBUILT_2026") CopyPath(packPath,sizeof(packPath),p.dir);
+        // Default to a real pack (never auto-import an export folder
+        // on startup); REBUILT_2026 preferred when present.
+        bool picked=false;
+        for(auto&p:packs) if(!p.isImport&&p.name=="REBUILT_2026"){
+            CopyPath(packPath,sizeof(packPath),p.dir); picked=true; }
+        if(!picked) for(auto&p:packs) if(!p.isImport){
+            CopyPath(packPath,sizeof(packPath),p.dir); picked=true; break; }
+        if(!picked) CopyPath(packPath,sizeof(packPath),FindFieldsRoot()/"REBUILT_2026");
     }else{
         CopyPath(packPath,sizeof(packPath),FindFieldsRoot()/"REBUILT_2026");
     }
     state.LoadPack(packPath);
     float leftWidth=340.0f, rightWidth=420.0f;
+    Preview3D preview;
+    std::string lastPackPath;
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
         ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
@@ -246,15 +442,24 @@ int main(int argc,char**argv){
         ImGui::Text("Field pack:");
         ImGui::SameLine();
         std::string currentLabel="(none found)";
-        for(auto&p:packs) if(p.dir==std::filesystem::path(packPath)) currentLabel=p.name;
+        for(auto&p:packs) if(p.dir==std::filesystem::path(packPath)) currentLabel=p.Label();
         ImGui::SetNextItemWidth(260.0f);
         if(ImGui::BeginCombo("##FieldPackDropdown",currentLabel.c_str())){
             if(packs.empty()) ImGui::TextDisabled("No packs under Resources/Fields");
             for(auto&p:packs){
                 bool selected=(p.dir==std::filesystem::path(packPath));
-                if(ImGui::Selectable(p.name.c_str(),selected)){
-                    CopyPath(packPath,sizeof(packPath),p.dir);
-                    state.LoadPack(packPath);
+                if(ImGui::Selectable(p.Label().c_str(),selected)){
+                    if(p.isImport){
+                        // Fusion export folder: import it right now,
+                        // then switch to the pack it created.
+                        if(state.ImportFusionExport(p.dir,FindFieldsRoot())){
+                            CopyPath(packPath,sizeof(packPath),state.packDir);
+                            packs=DiscoverFieldPacks(FindFieldsRoot());
+                        }
+                    }else{
+                        CopyPath(packPath,sizeof(packPath),p.dir);
+                        state.LoadPack(packPath);
+                    }
                 }
                 if(selected) ImGui::SetItemDefaultFocus();
             }
@@ -286,8 +491,10 @@ int main(int argc,char**argv){
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         if(ImGui::IsItemActive()) leftWidth+=ImGui::GetIO().MouseDelta.x;
         ImGui::SameLine();
-        ImGui::BeginChild("##CenterPanel",ImVec2(centerW,availH),true);
-        RenderPreview(state,packPath);
+        if(lastPackPath!=packPath){ lastPackPath=packPath; preview.camInit=false; }
+        ImGui::BeginChild("##CenterPanel",ImVec2(centerW,availH),true,
+                          ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+        RenderPreview(state,packPath,preview);
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::InvisibleButton("##SplitterRight",ImVec2(splitterW,availH));

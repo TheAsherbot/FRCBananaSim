@@ -82,8 +82,12 @@ cmake --build build --config Release --target FieldBuilder
 build\Release\FieldBuilder.exe
 ```
 
-Paste the export folder into **Fusion export folder**, click
-**Import Fusion Export**. Automatically done for you:
+Easiest: the **Field pack dropdown** at the top lists every pack and
+every un-imported Fusion export folder under `Resources/Fields/`
+(marked **(import)**). Pick the "(import)" one and it imports
+automatically and switches to the new pack. Or paste the export
+folder into **Fusion export folder** and click **Import Fusion
+Export**. Automatically done for you:
 
 - Colliders from occurrence bounding boxes (carpet/floor/visual-only
   parts skipped)
@@ -91,8 +95,12 @@ Paste the export folder into **Fusion export folder**, click
 - Field length/width inferred from the CAD extent
 - Pack folder created under `Resources/Fields/`, `field.json` written,
   `visual.glb` copied if the export has one
-- Primitive field preview shown immediately (colliders gray, zones
-  red/blue, spawns yellow, stations white)
+- 3D field preview shown immediately in the center panel: drag to
+  orbit, mouse wheel to zoom, **Reset View** to reframe. Colliders
+  are gray 3D boxes with real height, zones red/blue, spawns yellow,
+  stations white, AprilTags shown when loaded. If the pack has
+  `visual.glb`, the real field model is rendered instead of the
+  primitive boxes (zones/spawns/stations/tags still drawn over it)
 - Import report: colliders created, parts skipped, tags found
 
 Then place the visuals: copy the GLB from step 4 into the pack folder
@@ -186,7 +194,7 @@ Field keeps score. Match: pack timing following the DS clock.
 - Rotated/angled structures become axis-aligned boxes from their
   bounding box; adjust yaw/size in Colliders if needed.
 - `visual.glb` field tessellation in Fusion export is not wired yet;
-  export GLB from Onshape as in step 4. The primitive preview does
-  not need it.
+  export GLB from Onshape as in step 4. The 3D primitive preview
+  does not need it.
 - Field colliders/pieces are not yet spawned as physics bodies in the
   main sim scene; scoring/match logic and HUD work.

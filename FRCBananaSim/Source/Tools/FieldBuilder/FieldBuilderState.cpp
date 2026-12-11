@@ -11,7 +11,9 @@ std::vector<FieldPackEntry> DiscoverFieldPacks(const std::filesystem::path& fiel
         if(ec) break;
         if(!e.is_directory(ec)) continue;
         if(std::filesystem::exists(e.path()/"field.json",ec))
-            out.push_back({e.path().filename().string(),e.path()});
+            out.push_back({e.path().filename().string(),e.path(),false});
+        else if(std::filesystem::exists(e.path()/"field_import.json",ec))
+            out.push_back({e.path().filename().string(),e.path(),true});
     }
     std::sort(out.begin(),out.end(),
               [](const FieldPackEntry&a,const FieldPackEntry&b){ return a.name<b.name; });
@@ -26,7 +28,19 @@ std::filesystem::path FindFieldsRoot(){
     return "FRCBananaSim/Resources/Fields";
 }
 bool FieldBuilderState::LoadPack(const std::filesystem::path& dir){
-    packDir=dir; return Field::LoadFieldManifest((dir/"field.json").string(),manifest,lastError);
+    packDir=dir;
+    bool ok=Field::LoadFieldManifest((dir/"field.json").string(),manifest,lastError);
+    ReloadAprilTags();
+    return ok;
+}
+void FieldBuilderState::ReloadAprilTags(){
+    aprilTags.clear();
+    std::error_code ec;
+    auto path=packDir/"apriltags.json";
+    if(!packDir.empty()&&std::filesystem::exists(path,ec)){
+        std::string err;
+        Field::LoadAprilTags(path,aprilTags,err); // preview only, non-fatal
+    }
 }
 bool FieldBuilderState::SavePack(){
     auto errs=Validate(); if(!errs.empty()){ lastError=errs[0]; return false; }
@@ -82,12 +96,15 @@ bool FieldBuilderState::ImportWpilibAprilTags(size_t i){
     if(!Field::ImportWpilibAprilTagLayout(wpilibLayouts[i],packDir,layout,lastError))
         return false;
     manifest.aprilTagLayout="apriltags.json";
+    ReloadAprilTags();
     aprilTagStatus="Imported "+wpilibLayouts[i].displayName+" ("+
         std::to_string(layout.tags.size())+" tags) into "+packDir.string();
     return true;
 }
 bool FieldBuilderState::ImportFusionExport(const std::filesystem::path& input,
                                            const std::filesystem::path& fieldsRoot){
-    return Field::ImportFusionFieldExportToPack(input,fieldsRoot,packDir,manifest,lastImport,lastError);
+    bool ok=Field::ImportFusionFieldExportToPack(input,fieldsRoot,packDir,manifest,lastImport,lastError);
+    if(ok) ReloadAprilTags();
+    return ok;
 }
 }

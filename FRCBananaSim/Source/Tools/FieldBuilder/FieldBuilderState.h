@@ -2,19 +2,24 @@
 #pragma once
 #include "Field/FieldSchema.h"
 #include "Field/FieldImport.h"
+#include "Field/FieldLoader.h"
 #include "Field/WpilibAprilTagImport.h"
 #include <filesystem>
 #include <string>
 #include <vector>
 namespace FRCBananaSim::Tools::FieldBuilder {
-// One selectable field pack: a folder under Resources/Fields that
-// contains field.json. Name is the folder name shown in the dropdown.
+// One selectable entry in the dropdown: either a field pack (folder
+// with field.json) or a Fusion export not yet imported (folder with
+// field_import.json, shown as "<name> (import)"; selecting it runs
+// the import automatically). A folder with both counts as a pack.
 struct FieldPackEntry {
     std::string name;
     std::filesystem::path dir;
+    bool isImport=false;
+    std::string Label() const { return isImport?name+" (import)":name; }
 };
-// All packs under a Fields root, sorted by name. Folders without
-// field.json are skipped; missing root yields an empty list.
+// All packs and un-imported Fusion exports under a Fields root,
+// sorted by name. Missing root yields an empty list.
 std::vector<FieldPackEntry> DiscoverFieldPacks(const std::filesystem::path& fieldsRoot);
 // Locate Resources/Fields relative to the working directory (repo root
 // or build folder). Returns the first candidate that exists, else the
@@ -24,9 +29,11 @@ std::filesystem::path FindFieldsRoot();
 // Headless-testable editor state (no GLFW/OpenGL).
 struct FieldBuilderState {
     Field::FieldManifest manifest;
+    std::vector<Field::AprilTag> aprilTags; // loaded from pack, for preview
     std::filesystem::path packDir;
     std::string lastError;
     bool LoadPack(const std::filesystem::path& dir);
+    void ReloadAprilTags(); // packDir/apriltags.json if present
     Field::FieldImportReport lastImport;
     // One-click automatic setup from a Fusion field export folder/file.
     bool ImportFusionExport(const std::filesystem::path& input,
