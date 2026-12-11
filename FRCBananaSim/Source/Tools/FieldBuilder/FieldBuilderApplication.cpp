@@ -9,6 +9,7 @@
 #include <imgui/backend/imgui_impl_glfw.h>
 #include <imgui/backend/imgui_impl_opengl3.h>
 #include <cstring>
+#include <filesystem>
 using namespace FRCBananaSim::Tools::FieldBuilder;
 static void InputDouble3(const char* label,double* v){
     ImGui::PushID(label);
@@ -36,6 +37,16 @@ int main(int argc,char**argv){
 #else
         std::strncpy(packPath,argv[1],sizeof(packPath)-1);
 #endif
+    }
+    if(argc<=1){
+        for(auto cand:{"FRCBananaSim/Resources/Fields/REBUILT_2026",
+                       "../FRCBananaSim/Resources/Fields/REBUILT_2026",
+                       "../../FRCBananaSim/Resources/Fields/REBUILT_2026",
+                       "Resources/Fields/REBUILT_2026"}){
+            std::error_code ec;
+            if(std::filesystem::exists(std::filesystem::path(cand)/"field.json",ec)){
+                std::snprintf(packPath,sizeof(packPath),"%s",cand); break; }
+        }
     }
     state.LoadPack(packPath);
     while(!glfwWindowShouldClose(win)){
