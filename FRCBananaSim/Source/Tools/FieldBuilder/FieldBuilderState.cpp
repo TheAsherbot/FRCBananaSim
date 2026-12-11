@@ -345,4 +345,105 @@ bool FieldBuilderState::ImportFusionExport(const std::filesystem::path& input,
            packWarning.clear(); ResetHistory(); }
     return ok;
 }
+
+// --- Renaming -----------------------------------------------------
+static std::string TrimName(const std::string& in){
+    size_t b=in.find_first_not_of(" \t\r\n");
+    if(b==std::string::npos) return "";
+    size_t e=in.find_last_not_of(" \t\r\n");
+    return in.substr(b,e-b+1);
+}
+// Make `want` unique against `taken` (excluding the entry itself,
+// already removed by caller) with " (2)", " (3)", ... suffixes.
+static std::string UniqueName(const std::string& want,
+                              const std::vector<std::string>& taken){
+    auto clash=[&](const std::string& n){
+        return std::find(taken.begin(),taken.end(),n)!=taken.end(); };
+    if(!clash(want)) return want;
+    for(int k=2;;++k){
+        std::string cand=want+" ("+std::to_string(k)+")";
+        if(!clash(cand)) return cand;
+    }
+}
+template<typename GetName>
+static std::vector<std::string> OtherNames(size_t count,size_t self,GetName get){
+    std::vector<std::string> out;
+    for(size_t i=0;i<count;++i) if(i!=self) out.push_back(get(i));
+    return out;
+}
+std::string FieldBuilderState::RenameCollider(size_t i,const std::string& newName){
+    if(i>=manifest.colliders.size()) return "";
+    std::string want=TrimName(newName); if(want.empty()) return "";
+    std::string final=UniqueName(want,OtherNames(manifest.colliders.size(),i,
+        [&](size_t j){ return manifest.colliders[j].name; }));
+    if(final==manifest.colliders[i].name) return final;
+    PushUndoSnapshot(); manifest.colliders[i].name=final; SyncHistoryBaseline();
+    return final;
+}
+std::string FieldBuilderState::RenameZone(size_t i,const std::string& newName){
+    if(i>=manifest.scoringZones.size()) return "";
+    std::string want=TrimName(newName); if(want.empty()) return "";
+    std::string final=UniqueName(want,OtherNames(manifest.scoringZones.size(),i,
+        [&](size_t j){ return ZoneLabel(j); }));
+    if(final==manifest.scoringZones[i].name) return final;
+    PushUndoSnapshot(); manifest.scoringZones[i].name=final; SyncHistoryBaseline();
+    return final;
+}
+std::string FieldBuilderState::RenamePieceType(size_t i,const std::string& newName){
+    if(i>=manifest.pieceTypes.size()) return "";
+    std::string want=TrimName(newName); if(want.empty()) return "";
+    std::string final=UniqueName(want,OtherNames(manifest.pieceTypes.size(),i,
+        [&](size_t j){ return PieceTypeLabel(j); }));
+    if(final==manifest.pieceTypes[i].name) return final;
+    PushUndoSnapshot(); manifest.pieceTypes[i].name=final; SyncHistoryBaseline();
+    return final;
+}
+std::string FieldBuilderState::RenameSpawn(size_t i,const std::string& newName){
+    if(i>=manifest.pieceSpawns.size()) return "";
+    std::string want=TrimName(newName); if(want.empty()) return "";
+    std::string final=UniqueName(want,OtherNames(manifest.pieceSpawns.size(),i,
+        [&](size_t j){ return SpawnLabel(j); }));
+    if(final==manifest.pieceSpawns[i].name) return final;
+    PushUndoSnapshot(); manifest.pieceSpawns[i].name=final; SyncHistoryBaseline();
+    return final;
+}
+std::string FieldBuilderState::RenameStation(const std::string& oldName,
+                                             const std::string& newName){
+    auto it=manifest.allianceStations.find(oldName);
+    if(it==manifest.allianceStations.end()) return "";
+    std::string want=TrimName(newName); if(want.empty()) return "";
+    std::vector<std::string> taken;
+    for(auto&[k,v]:manifest.allianceStations) if(k!=oldName) taken.push_back(k);
+    std::string final=UniqueName(want,taken);
+    if(final==oldName) return final;
+    PushUndoSnapshot();
+    auto pose=it->second;
+    manifest.allianceStations.erase(it);
+    manifest.allianceStations[final]=pose;
+    SyncHistoryBaseline();
+    return final;
+}
+std::string FieldBuilderState::ColliderLabel(size_t i) const {
+    if(i>=manifest.colliders.size()) return "";
+    auto&c=manifest.colliders[i];
+    return c.name.empty()?"Collider "+std::to_string(i+1):c.name;
+}
+std::string FieldBuilderState::ZoneLabel(size_t i) const {
+    if(i>=manifest.scoringZones.size()) return "";
+    auto&z=manifest.scoringZones[i];
+    if(!z.name.empty()) return z.name;
+    return z.id.empty()?"Zone "+std::to_string(i+1):z.id;
+}
+std::string FieldBuilderState::PieceTypeLabel(size_t i) const {
+    if(i>=manifest.pieceTypes.size()) return "";
+    auto&t=manifest.pieceTypes[i];
+    if(!t.name.empty()) return t.name;
+    return t.id.empty()?"Piece "+std::to_string(i+1):t.id;
+}
+std::string FieldBuilderState::SpawnLabel(size_t i) const {
+    if(i>=manifest.pieceSpawns.size()) return "";
+    auto&s=manifest.pieceSpawns[i];
+    if(!s.name.empty()) return s.name;
+    return s.typeId+" spawn "+std::to_string(i+1);
+}
 }

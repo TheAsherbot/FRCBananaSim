@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 using namespace FRCBananaSim::Tools::FieldBuilder;
@@ -36,6 +38,10 @@ static void CopyPath(char* dst,size_t cap,const std::filesystem::path& p){
 struct EditorUiState {
     PreviewSelection selection;
     bool scrollPending=false; // scroll editor to selection next render
+    // Per-tab Expand All / Collapse All request for next render:
+    // 0 = none, 1 = expand all, -1 = collapse all. Consumed (reset
+    // to 0) after the tab renders.
+    int forceColliders=0, forceZones=0, forcePieces=0, forceStations=0;
 };
 // Wrap a discrete edit (add/delete/...) in one undo step.
 template<typename F>
@@ -394,16 +400,65 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         state.aprilTags.size());
 }
 
+// Expand All / Collapse All buttons for one editor tab. Sets the
+// tab's force flag; entries consume it this render.
+static void ExpandCollapseButtons(int& force){
+    if(ImGui::SmallButton("Expand All")) force=1;
+    ImGui::SameLine();
+    if(ImGui::SmallButton("Collapse All")) force=-1;
+}
+// Collapsible entry header like Sidecar Configurator: shows the
+// entry name, collapsed by default. Selected entry is highlighted
+// and auto-expanded when click-to-select scrolls to it. Clicking
+// the header also selects (for pickable kinds). Returns open.
+static bool EntryHeader(EditorUiState& ui,PickKind kind,size_t index,
+                        const std::string& label,int force){
+    bool selected=(kind!=PickKind::None&&
+                   ui.selection==PreviewSelection{kind,(int)index});
+    if(force!=0) ImGui::SetNextItemOpen(force>0,ImGuiCond_Always);
+    else if(selected&&ui.scrollPending)
+        ImGui::SetNextItemOpen(true,ImGuiCond_Always);
+    if(selected){
+        ImGui::PushStyleColor(ImGuiCol_Header,{0.55f,0.42f,0.08f,1.0f});
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered,{0.70f,0.54f,0.10f,1.0f});
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive,{0.80f,0.62f,0.12f,1.0f});
+    }
+    std::string hdr=label+(selected?"  (selected)":"")+"###entry";
+    bool open=ImGui::CollapsingHeader(hdr.c_str());
+    if(selected) ImGui::PopStyleColor(3);
+    if(kind!=PickKind::None&&ImGui::IsItemClicked(ImGuiMouseButton_Left))
+        ui.selection={kind,(int)index};
+    if(selected&&ui.scrollPending){
+        ImGui::SetScrollHereY(0.25f); ui.scrollPending=false;
+    }
+    return open;
+}
+// Editable name field: type freely, rename commits on Enter or
+// when the field loses focus (so duplicate-name uniquifying does
+// not fight you mid-typing). Buffer persists per entry key and
+// resyncs when the name changes elsewhere (undo, load, rename).
+static void RenameField(const std::string& key,const std::string& current,
+                        const std::function<void(const std::string&)>& apply){
+    struct Buf{ std::string text,last; };
+    static std::map<std::string,Buf> bufs;
+    auto&b=bufs[key];
+    if(b.last!=current){ b.text=current; b.last=current; }
+    char buf[256]; std::snprintf(buf,sizeof(buf),"%s",b.text.c_str());
+    if(ImGui::InputText("name",buf,sizeof(buf),
+                        ImGuiInputTextFlags_EnterReturnsTrue))
+        b.text=buf;
+    else if(ImGui::IsItemActive()) b.text=buf;
+    if(ImGui::IsItemDeactivatedAfterEdit()){
+        apply(b.text);
+        b.last="\x01"; // force resync to final (possibly uniquified) name
+    }
+}
+
 // Right panel: editors in tabs.
 static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiState& ui){
     auto selected=[&](PickKind k,size_t i){
         return ui.selection==PreviewSelection{k,(int)i}; };
-    auto entryHeader=[&](PickKind k,size_t i,const char* text){
-        if(selected(k,i)){
-            ImGui::TextColored({1.0f,0.85f,0.15f,1.0f},">> %s (selected)",text);
-            if(ui.scrollPending){ ImGui::SetScrollHereY(0.3f); ui.scrollPending=false; }
-        }else ImGui::Text("%s",text);
-    };
+    (void)selected;
     auto tabFlags=[&](PickKind k){
         return (ui.scrollPending&&ui.selection.kind==k)
             ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
@@ -421,29 +476,39 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::SameLine();
         if(ImGui::Button("Rotate 180")) state.RotateAllColliders(2,rotateIncludeRest);
         ImGui::Separator();
+        ExpandCollapseButtons(ui.forceColliders);
+        ImGui::SameLine(); ImGui::TextDisabled("%zu colliders",m.colliders.size());
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
-            { char hdr[256]; std::snprintf(hdr,sizeof(hdr),"%s (%s)",c.name.c_str(),c.shape.c_str());
-              entryHeader(PickKind::Collider,i,hdr); }
+            if(EntryHeader(ui,PickKind::Collider,i,
+                    state.ColliderLabel(i)+"  ("+c.shape+")",ui.forceColliders)){
+            RenameField("collider"+std::to_string(i),c.name,
+                [&](const std::string& n){ state.RenameCollider(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Collider,(int)i};
             InputDouble3("center",&c.centerM.x); InputDouble3("halfExtents",&c.halfExtentsM.x);
             ImGui::InputDouble("yawDeg",&c.yawDeg);
-            { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",c.name.c_str());
-              if(ImGui::InputText("name",nm,sizeof(nm))) c.name=nm; }
             if(ImGui::Button("Mirror X")) state.MirrorColliderX(i);
             ImGui::SameLine(); if(ImGui::Button("Mirror XY")) state.MirrorColliderXY(i);
             ImGui::SameLine(); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.colliders.erase(m.colliders.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
-            ImGui::Separator();
+            }
             ImGui::PopID(); }
+        ui.forceColliders=0;
         if(ImGui::Button("Add Box")) DiscreteEdit(state,[&]{
-            m.colliders.push_back({"Collider","Box","polycarbonate",{1,1,0.25},{0.5,0.05,0.25}}); });
+            std::string nm="Collider"; int k=1;
+            auto taken=[&](const std::string& n){ for(auto&c2:m.colliders) if(c2.name==n) return true; return false; };
+            while(taken(nm)) nm="Collider "+std::to_string(++k);
+            m.colliders.push_back({nm,"Box","polycarbonate",{1,1,0.25},{0.5,0.05,0.25}}); });
         ImGui::EndTabItem();
     }
     if(ImGui::BeginTabItem("Scoring Zones",nullptr,tabFlags(PickKind::Zone))){
+        ExpandCollapseButtons(ui.forceZones);
+        ImGui::SameLine(); ImGui::TextDisabled("%zu zones",m.scoringZones.size());
         for(size_t i=0;i<m.scoringZones.size();++i){ auto&z=m.scoringZones[i]; ImGui::PushID((int)i);
-            { char hdr[256]; std::snprintf(hdr,sizeof(hdr),"%s %s %s",z.id.c_str(),z.alliance.c_str(),z.type.c_str());
-              entryHeader(PickKind::Zone,i,hdr); }
+            if(EntryHeader(ui,PickKind::Zone,i,
+                    state.ZoneLabel(i)+"  ("+z.alliance+" "+z.type+")",ui.forceZones)){
+            RenameField("zone"+std::to_string(i),state.ZoneLabel(i),
+                [&](const std::string& n){ state.RenameZone(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Zone,(int)i};
             InputDouble3("center",&z.centerM.x);
             ImGui::InputInt("auto pts",&z.pointsAuto); ImGui::InputInt("teleop pts",&z.pointsTeleop);
@@ -457,17 +522,26 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             ImGui::SameLine(); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.scoringZones.erase(m.scoringZones.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
-            ImGui::Separator();
+            }
             ImGui::PopID(); }
+        ui.forceZones=0;
         if(ImGui::Button("Add Zone")) DiscreteEdit(state,[&]{
             FRCBananaSim::Field::ScoringZone z;
-            z.id="zone"; z.alliance="Blue"; z.type="PieceEntersZone"; z.shape="Box";
+            z.id="zone"; int k=1;
+            auto taken=[&](const std::string& n){ for(auto&z2:m.scoringZones) if(z2.id==n) return true; return false; };
+            while(taken(z.id)) z.id="zone_"+std::to_string(++k);
+            z.name=z.id;
+            z.alliance="Blue"; z.type="PieceEntersZone"; z.shape="Box";
             z.centerM={m.fieldLengthM/2,m.fieldWidthM/2,1}; m.scoringZones.push_back(z); });
         ImGui::EndTabItem();
     }
     if(ImGui::BeginTabItem("Game Pieces",nullptr,tabFlags(PickKind::Spawn))){
         ImGui::TextWrapped("Piece configuration lives in the field pack. "
             "Calibrate mass/friction/restitution in the calibration app.");
+        ExpandCollapseButtons(ui.forcePieces);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%zu piece types, %zu spawns",
+                            m.pieceTypes.size(),m.pieceSpawns.size());
         for(auto&w:state.CountMismatchWarnings())
             ImGui::TextColored({1,0.85f,0.3f,1},"Count warning: %s",w.c_str());
         // Grid spawner controls.
@@ -513,8 +587,10 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::Separator();
         for(size_t i=0;i<m.pieceTypes.size();++i){ auto&t=m.pieceTypes[i];
             ImGui::PushID(1000+(int)i);
-            ImGui::Text("%s (%s) - %d spawns",t.name.empty()?t.id.c_str():t.name.c_str(),
-                        t.id.c_str(),state.SpawnCountForType(t.id));
+            if(EntryHeader(ui,PickKind::None,i,
+                    state.PieceTypeLabel(i)+"  ("+t.id+", "+
+                    std::to_string(state.SpawnCountForType(t.id))+" spawns)",
+                    ui.forcePieces)){
             if(t.count>0&&t.count!=state.SpawnCountForType(t.id))
                 ImGui::TextColored({1,0.85f,0.3f,1},
                     "Warning: intended count %d, actual spawns %d",
@@ -524,8 +600,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     "(approx 5.91 in / 0.150 m ball, 0.22 kg, friction 0.65, "
                     "restitution 0.35) - edit here, calibrate in the "
                     "calibration app.");
-            { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",t.name.c_str());
-              if(ImGui::InputText("name",nm,sizeof(nm))) t.name=nm; }
+            RenameField("piece"+std::to_string(i),state.PieceTypeLabel(i),
+                [&](const std::string& n){ state.RenamePieceType(i,n); });
             { char idb[128]; std::snprintf(idb,sizeof(idb),"%s",t.id.c_str());
               if(ImGui::InputText("id",idb,sizeof(idb))){
                   for(auto&s:m.pieceSpawns) if(s.typeId==t.id) s.typeId=idb;
@@ -555,36 +631,58 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                         m.pieceSpawns.end());
                     m.pieceTypes.erase(m.pieceTypes.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
-            ImGui::Separator(); ImGui::PopID(); }
+            }
+            ImGui::PopID(); }
         if(ImGui::Button("Add piece type")) DiscreteEdit(state,[&]{
             FRCBananaSim::Field::PieceType t;
-            t.id="piece_"+std::to_string(m.pieceTypes.size()+1); t.name=t.id;
+            t.id="piece_"+std::to_string(m.pieceTypes.size()+1); int k=(int)m.pieceTypes.size()+1;
+            auto taken=[&](const std::string& n){ for(auto&t2:m.pieceTypes) if(t2.id==n) return true; return false; };
+            while(taken(t.id)) t.id="piece_"+std::to_string(++k);
+            t.name=t.id;
             t.sizeM={t.diameterM,t.diameterM,t.diameterM};
             m.pieceTypes.push_back(t); });
         ImGui::Separator();
         ImGui::Text("Spawns: %zu",m.pieceSpawns.size());
         for(size_t i=0;i<m.pieceSpawns.size();++i){ ImGui::PushID(3000+(int)i);
-            { char hdr[256]; std::snprintf(hdr,sizeof(hdr),"Spawn %zu: %s",i,
-                  m.pieceSpawns[i].typeId.c_str());
-              entryHeader(PickKind::Spawn,i,hdr); }
+            if(EntryHeader(ui,PickKind::Spawn,i,
+                    state.SpawnLabel(i)+"  ("+m.pieceSpawns[i].typeId+")",
+                    ui.forcePieces)){
+            RenameField("spawn"+std::to_string(i),state.SpawnLabel(i),
+                [&](const std::string& n){ state.RenameSpawn(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Spawn,(int)i};
-            ImGui::SameLine();
-            InputDouble3("spawn",&m.pieceSpawns[i].positionM.x);
+            InputDouble3("position",&m.pieceSpawns[i].positionM.x);
             if(ImGui::Button("Delete spawn")){
                 DiscreteEdit(state,[&]{ m.pieceSpawns.erase(m.pieceSpawns.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
+            }
             ImGui::PopID(); }
+        ui.forcePieces=0;
         ImGui::EndTabItem();
     }
     if(ImGui::BeginTabItem("Timing & Stations")){
-        ImGui::InputDouble("autoDurationS",&m.matchTiming.autoDurationS);
-        ImGui::InputDouble("postAutoGraceS",&m.matchTiming.postAutoGraceS);
-        ImGui::InputDouble("teleopDurationS",&m.matchTiming.teleopDurationS);
+        ExpandCollapseButtons(ui.forceStations);
+        if(ImGui::CollapsingHeader("Match Timing###timing",
+                                   ImGuiTreeNodeFlags_DefaultOpen)){
+            ImGui::InputDouble("autoDurationS",&m.matchTiming.autoDurationS);
+            ImGui::InputDouble("postAutoGraceS",&m.matchTiming.postAutoGraceS);
+            ImGui::InputDouble("teleopDurationS",&m.matchTiming.teleopDurationS);
+        }
         ImGui::Separator();
         ImGui::TextWrapped("Alliance stations: robot start pose + driver-station "
             "camera (position, heading, pitch, FOV). Cyan box in preview = camera.");
-        for(auto&[k,v]:m.allianceStations){ ImGui::PushID(k.c_str());
-            ImGui::Text("%s",k.c_str());
+        { std::vector<std::string> stationKeys;
+          for(auto&[k,v]:m.allianceStations) stationKeys.push_back(k);
+          size_t stationIdx=0;
+          for(auto&k:stationKeys){ auto it=m.allianceStations.find(k);
+            if(it==m.allianceStations.end()) continue;
+            auto&v=it->second; ImGui::PushID(k.c_str());
+            if(EntryHeader(ui,PickKind::None,stationIdx,k,ui.forceStations)){
+            RenameField("station:"+k,k,
+                [&](const std::string& n){ state.RenameStation(k,n); });
+            // Rename re-keys the map: `v` now dangles. Bail out of
+            // this entry; next frame renders it under the new name.
+            if(m.allianceStations.find(k)==m.allianceStations.end()){
+                ImGui::PopID(); ++stationIdx; continue; }
             ImGui::InputDouble("start xM",&v.xM); ImGui::InputDouble("start yM",&v.yM);
             ImGui::InputDouble("start headingDeg",&v.headingDeg);
             ImGui::InputDouble("cam xM",&v.camXM); ImGui::InputDouble("cam yM",&v.camYM);
@@ -594,7 +692,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             ImGui::InputDouble("cam FOV deg",&v.camFovDeg);
             if(ImGui::Button("View from this camera"))
                 preview.cam.PresetStationCamera(m,k);
-            ImGui::Separator(); ImGui::PopID(); }
+            }
+            ImGui::PopID(); ++stationIdx; }
+          ui.forceStations=0; }
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();

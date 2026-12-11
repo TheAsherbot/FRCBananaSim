@@ -653,6 +653,88 @@ void RunFieldTest(TestContext& ctx){
         FieldBuilderState sane; sane.manifest=rm;
         TEST_EXPECT_TRUE(ctx,sane.DetectLegacyScrambledPack().empty());
     }
+    // Renaming: collapsible-header labels for every entry kind,
+    // duplicate uniquifying, empty rejected, undo, JSON round-trip.
+    {
+        using namespace Tools::FieldBuilder;
+        FieldManifest nm; nm.seasonName="RenameTest";
+        Collider c1; c1.name="Hub"; c1.centerM={4,4,0.5};
+        Collider c2; c2.name="Tower"; c2.centerM={12,4,0.5};
+        nm.colliders={c1,c2};
+        ScoringZone z1; z1.id="blue_hub"; z1.alliance="Blue";
+        z1.type="PieceEntersZone"; z1.centerM={4,4,1};
+        ScoringZone z2; z2.id="red_hub"; z2.alliance="Red";
+        z2.type="PieceEntersZone"; z2.centerM={12,4,1};
+        nm.scoringZones={z1,z2};
+        PieceType fuel; fuel.id="fuel"; fuel.name="Fuel";
+        PieceType cube; cube.id="cube"; cube.name="Cube";
+        nm.pieceTypes={fuel,cube};
+        nm.pieceSpawns={{"fuel",{8,2,0.075}},{"fuel",{8,3,0.075}}};
+        AllianceStationPose bp; bp.xM=-1; bp.yM=4;
+        nm.allianceStations["Blue1"]=bp;
+        nm.allianceStations["Blue2"]=bp;
+
+        FieldBuilderState rn; rn.manifest=nm; rn.ResetHistory();
+        // Labels fall back to id / type+index when unnamed.
+        TEST_EXPECT_TRUE(ctx,rn.ZoneLabel(0)=="blue_hub");
+        TEST_EXPECT_TRUE(ctx,rn.SpawnLabel(1)=="fuel spawn 2");
+        TEST_EXPECT_TRUE(ctx,rn.ColliderLabel(0)=="Hub");
+        // Rename each kind; whitespace trimmed.
+        TEST_EXPECT_TRUE(ctx,rn.RenameCollider(0,"  Blue Hub Wall ")=="Blue Hub Wall");
+        TEST_EXPECT_TRUE(ctx,rn.manifest.colliders[0].name=="Blue Hub Wall");
+        TEST_EXPECT_TRUE(ctx,rn.RenameZone(0,"Blue Hub Zone")=="Blue Hub Zone");
+        TEST_EXPECT_TRUE(ctx,rn.manifest.scoringZones[0].id=="blue_hub"); // id stable
+        TEST_EXPECT_TRUE(ctx,rn.RenamePieceType(0,"Fuel Ball")=="Fuel Ball");
+        TEST_EXPECT_TRUE(ctx,rn.manifest.pieceTypes[0].id=="fuel"); // id stable
+        TEST_EXPECT_TRUE(ctx,rn.RenameSpawn(0,"Center Fuel 1")=="Center Fuel 1");
+        TEST_EXPECT_TRUE(ctx,rn.RenameStation("Blue1","Blue Driver 1")=="Blue Driver 1");
+        TEST_EXPECT_TRUE(ctx,rn.manifest.allianceStations.count("Blue1")==0);
+        TEST_EXPECT_TRUE(ctx,rn.manifest.allianceStations.count("Blue Driver 1")==1);
+        // Duplicates uniquified within kind, not rejected.
+        TEST_EXPECT_TRUE(ctx,rn.RenameCollider(1,"Blue Hub Wall")=="Blue Hub Wall (2)");
+        TEST_EXPECT_TRUE(ctx,rn.RenameZone(1,"Blue Hub Zone")=="Blue Hub Zone (2)");
+        TEST_EXPECT_TRUE(ctx,rn.RenameSpawn(1,"Center Fuel 1")=="Center Fuel 1 (2)");
+        TEST_EXPECT_TRUE(ctx,rn.RenameStation("Blue2","Blue Driver 1")=="Blue Driver 1 (2)");
+        // Empty / whitespace-only rejected, name unchanged, no undo step.
+        size_t depth=rn.UndoDepth();
+        TEST_EXPECT_TRUE(ctx,rn.RenameCollider(0,"   ").empty());
+        TEST_EXPECT_TRUE(ctx,rn.RenameSpawn(0,"").empty());
+        TEST_EXPECT_TRUE(ctx,rn.manifest.colliders[0].name=="Blue Hub Wall");
+        TEST_EXPECT_EQ(ctx,(int)rn.UndoDepth(),(int)depth);
+        // Same name is a no-op (no undo step).
+        TEST_EXPECT_TRUE(ctx,rn.RenameCollider(0,"Blue Hub Wall")=="Blue Hub Wall");
+        TEST_EXPECT_EQ(ctx,(int)rn.UndoDepth(),(int)depth);
+        // Undo restores the previous name.
+        TEST_EXPECT_TRUE(ctx,rn.Undo());
+        TEST_EXPECT_TRUE(ctx,rn.manifest.allianceStations.count("Blue2")==1);
+        TEST_EXPECT_TRUE(ctx,rn.Redo());
+        TEST_EXPECT_TRUE(ctx,rn.manifest.allianceStations.count("Blue Driver 1 (2)")==1);
+        // JSON round-trip: names persist, ids unchanged.
+        std::string json=SerializeFieldManifest(rn.manifest);
+        FieldManifest back; std::string err;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(json,back,err));
+        TEST_EXPECT_TRUE(ctx,back.colliders[0].name=="Blue Hub Wall");
+        TEST_EXPECT_TRUE(ctx,back.colliders[1].name=="Blue Hub Wall (2)");
+        TEST_EXPECT_TRUE(ctx,back.scoringZones[0].name=="Blue Hub Zone");
+        TEST_EXPECT_TRUE(ctx,back.scoringZones[0].id=="blue_hub");
+        TEST_EXPECT_TRUE(ctx,back.pieceTypes[0].name=="Fuel Ball");
+        TEST_EXPECT_TRUE(ctx,back.pieceSpawns[0].name=="Center Fuel 1");
+        TEST_EXPECT_TRUE(ctx,back.pieceSpawns[1].name=="Center Fuel 1 (2)");
+        TEST_EXPECT_TRUE(ctx,back.allianceStations.count("Blue Driver 1")==1);
+        // Old pack JSON without name fields still parses; zone label
+        // falls back to id, spawn label to type+index.
+        FieldManifest old; std::string err2;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            "{\"schemaVersion\":\"1.0.0\",\"fieldLengthM\":16.54,"
+            "\"fieldWidthM\":8.21,\"coordinateFrame\":\"WPILibBlueOriginNWU\","
+            "\"gamePieceTypes\":[{\"id\":\"fuel\"}],"
+            "\"pieceSpawns\":[{\"typeId\":\"fuel\",\"positionM\":[8,4,0.075]}],"
+            "\"scoringZones\":[{\"id\":\"hub\",\"alliance\":\"Blue\","
+            "\"type\":\"PieceEntersZone\",\"centerM\":[4,4,1]}]}",old,err2));
+        FieldBuilderState oldState; oldState.manifest=old;
+        TEST_EXPECT_TRUE(ctx,oldState.ZoneLabel(0)=="hub");
+        TEST_EXPECT_TRUE(ctx,oldState.SpawnLabel(0)=="fuel spawn 1");
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

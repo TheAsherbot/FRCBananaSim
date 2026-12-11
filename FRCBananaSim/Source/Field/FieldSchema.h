@@ -39,8 +39,14 @@ struct PieceType { std::string id, name, shape="Sphere", material;
     // size (diameter/2 for a sphere). Spawn Z auto-sets to this.
     double RestHeightM() const { return EffectiveSizeM().z*0.5; }
 };
-struct PieceSpawn { std::string typeId; glm::dvec3 positionM{0,0,0}; };
+struct PieceSpawn { std::string typeId; glm::dvec3 positionM{0,0,0};
+    // Human-readable label shown in FieldBuilder headers (optional
+    // in JSON; empty = fall back to "<type> spawn #n").
+    std::string name; };
 struct ScoringZone { std::string id, alliance, type, shape="Box";
+    // Human-readable label for FieldBuilder headers (optional in
+    // JSON; empty = fall back to id). id stays the stable key.
+    std::string name;
     glm::dvec3 centerM{0,0,0}, halfExtentsM{0.5,0.5,0.5}, entryPlaneNormal{0,0,-1};
     double radiusM=0, halfHeightM=0, minRobotZHeightM=0, cooldownS=0.5;
     bool requireEntryDirection=false, gatedByTimeline=false, evalAtEndOfPhase=false;

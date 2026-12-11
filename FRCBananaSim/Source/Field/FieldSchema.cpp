@@ -113,9 +113,11 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.sizeM=Vec(t,"sizeM"); o.count=t.value("count",0);
         m.pieceTypes.push_back(o); }
     for (auto& s: j.value("pieceSpawns",json::array()))
-        m.pieceSpawns.push_back({s.value("typeId",""),Vec(s,"positionM")});
+        m.pieceSpawns.push_back({s.value("typeId",""),Vec(s,"positionM"),
+                                 s.value("name","")});
     for (auto& z: j.value("scoringZones",json::array())) { ScoringZone o;
-        o.id=z.value("id",""); o.alliance=z.value("alliance",""); o.type=z.value("type","");
+        o.id=z.value("id",""); o.name=z.value("name",o.id);
+        o.alliance=z.value("alliance",""); o.type=z.value("type","");
         o.shape=z.value("shape","Box"); o.centerM=Vec(z,"centerM");
         o.halfExtentsM=Vec(z,"halfExtentsM",{0.5,0.5,0.5}); o.entryPlaneNormal=Vec(z,"entryPlaneNormal",{0,0,-1});
         o.radiusM=z.value("radiusM",0.0); o.halfHeightM=z.value("halfHeightM",0.0);
@@ -163,9 +165,9 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"massKg",t2.massKg},{"friction",t2.friction},{"restitution",t2.restitution},
         {"complianceK",t2.complianceK},{"colorRgb",VecJ(t2.colorRgb)}});
     j["pieceSpawns"]=json::array();
-    for(auto&s:m.pieceSpawns) j["pieceSpawns"].push_back({{"typeId",s.typeId},{"positionM",VecJ(s.positionM)}});
+    for(auto&s:m.pieceSpawns) j["pieceSpawns"].push_back({{"typeId",s.typeId},{"name",s.name},{"positionM",VecJ(s.positionM)}});
     j["scoringZones"]=json::array();
-    for(auto&z:m.scoringZones) j["scoringZones"].push_back({{"id",z.id},{"alliance",z.alliance},{"type",z.type},
+    for(auto&z:m.scoringZones) j["scoringZones"].push_back({{"id",z.id},{"name",z.name.empty()?z.id:z.name},{"alliance",z.alliance},{"type",z.type},
         {"shape",z.shape},{"centerM",VecJ(z.centerM)},{"halfExtentsM",VecJ(z.halfExtentsM)},
         {"entryPlaneNormal",VecJ(z.entryPlaneNormal)},{"radiusM",z.radiusM},{"halfHeightM",z.halfHeightM},
         {"minRobotZHeightM",z.minRobotZHeightM},{"cooldownS",z.cooldownS},

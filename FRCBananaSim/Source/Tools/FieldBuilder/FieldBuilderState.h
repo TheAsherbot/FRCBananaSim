@@ -110,6 +110,26 @@ struct FieldBuilderState {
     // Refuses out-of-field positions. Returns false + lastError.
     bool AddSpawn(const std::string& typeId, double xM, double yM);
     int SpawnCountForType(const std::string& typeId) const;
+    // --- Renaming (collapsible-header labels) --------------------
+    // Every editor entry has a human-readable name shown in its
+    // collapsible header. Rename* trims whitespace, rejects empty
+    // (returns ""), and makes duplicates unique with a " (2)",
+    // " (3)", ... suffix within that entry kind, so headers are
+    // never ambiguous. Returns the final name; one undo step when
+    // the name actually changes. Station rename re-keys the map
+    // (the key IS the station name). Piece-type rename changes the
+    // display name only; the id (spawn typeId key) is separate.
+    std::string RenameCollider(size_t i,const std::string& newName);
+    std::string RenameZone(size_t i,const std::string& newName);
+    std::string RenamePieceType(size_t i,const std::string& newName);
+    std::string RenameSpawn(size_t i,const std::string& newName);
+    std::string RenameStation(const std::string& oldName,
+                              const std::string& newName);
+    // Header labels with fallbacks for unnamed entries.
+    std::string ColliderLabel(size_t i) const;
+    std::string ZoneLabel(size_t i) const;
+    std::string PieceTypeLabel(size_t i) const;
+    std::string SpawnLabel(size_t i) const;
     // Intended-count vs actual-spawn-count warnings (Game Pieces tab).
     std::vector<std::string> CountMismatchWarnings() const;
 private:

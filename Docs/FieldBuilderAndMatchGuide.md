@@ -141,6 +141,20 @@ so for that field you can skip this step entirely.
 
 Seeded with defaults, marked in the GUI — this is your part:
 
+Every entry in the right-panel tabs (colliders, scoring zones,
+piece types, spawns, stations) is a **collapsible header** like
+Sidecar Configurator, showing its name, collapsed by default so
+long lists stay readable. Click a header to expand/collapse it,
+or use **Expand All / Collapse All** at the top of each tab.
+Clicking a collider/zone/spawn in the 3D preview expands and
+scrolls to its entry. Each entry has a **name** field inside:
+rename it to something you understand (e.g. "Blue Hub Wall",
+"Center Fuel 1") and press Enter or click away — the name is
+saved in the pack. Duplicate names in the same tab get a
+" (2)", " (3)" suffix automatically so headers stay distinct;
+empty names are rejected. Zone/piece ids stay stable underneath
+(renaming changes the label, not the id).
+
 - **Scoring Zones**: seeded blue/red zones. Set real positions, points
   per phase, entry direction, timeline gating. Add/Delete/Mirror.
 - **Game Pieces**: configure each piece type here (name, shape
