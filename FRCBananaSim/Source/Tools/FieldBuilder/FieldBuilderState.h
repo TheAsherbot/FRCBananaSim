@@ -71,6 +71,24 @@ struct FieldBuilderState {
     void MirrorColliderX(size_t i);   // Blue<->Red across field length
     void MirrorColliderXY(size_t i);
     void MirrorZoneX(size_t i);
+    // Rotate ALL colliders by quarter turns around the field center
+    // (viewed from above, +x Blue->Red, +y South->North):
+    //   +1 = 90 CW, -1 = 90 CCW, 2 = 180. Odd turns swap field
+    // length/width so the rotated content still fits the rectangle.
+    // Collider centers rotate and yaw shifts by the turn; half
+    // extents are local (pre-yaw) so they stay. With
+    // includeZonesSpawnsStations, scoring zones (centers, sizes,
+    // exit pose/velocity, entry normal), piece spawns, and alliance
+    // stations + DS cameras rotate together; colliders-only is the
+    // default. One undo step. Returns false for a 0/360 turn.
+    bool RotateAllColliders(int quarterTurnsCW,
+                            bool includeZonesSpawnsStations=false);
+    // Legacy scrambled-pack detection: packs imported before the
+    // coordinate-frame fix have height as length / carpet length as
+    // width (e.g. 3.06 x 22.55 m). Non-empty = warning to show,
+    // suggesting re-import; empty = looks sane.
+    std::string packWarning;
+    std::string DetectLegacyScrambledPack() const;
     void AddSpawnGrid(const std::string& typeId, glm::dvec3 origin, int nx, int ny, double spacingM);
     // Grid spawner: start point + per-axis spacing/count. Optionally
     // clears existing spawns of this type first. Returns spawns added;

@@ -79,6 +79,8 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     ImGui::InputText("Pack dir",packPath,packPathCap);
     if(ImGui::Button("Open")) state.LoadPack(packPath);
     ImGui::SameLine(); if(ImGui::Button("Save")){ state.packDir=packPath; state.SavePack(); }
+    if(!state.packWarning.empty())
+        ImGui::TextColored({1,0.7f,0.25f,1},"Warning: %s",state.packWarning.c_str());
     if(!state.lastError.empty()) ImGui::TextColored({1,0.4f,0.4f,1},"%s",state.lastError.c_str());
     if(!state.lastValidationErrors.empty()){
         ImGui::TextColored({1,0.4f,0.4f,1},"Save blocked by %zu error(s):",
@@ -408,6 +410,17 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
     auto& m=state.manifest;
     if(!ImGui::BeginTabBar("##FieldEditors")) return;
     if(ImGui::BeginTabItem("Colliders",nullptr,tabFlags(PickKind::Collider))){
+        // Rotate the whole collider set around the field center
+        // (one undo step). 90-degree turns swap field length/width.
+        static bool rotateIncludeRest=false;
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Rotate All Colliders");
+        ImGui::Checkbox("Also rotate zones/spawns/stations",&rotateIncludeRest);
+        if(ImGui::Button("Rotate 90 CW")) state.RotateAllColliders(1,rotateIncludeRest);
+        ImGui::SameLine();
+        if(ImGui::Button("Rotate 90 CCW")) state.RotateAllColliders(-1,rotateIncludeRest);
+        ImGui::SameLine();
+        if(ImGui::Button("Rotate 180")) state.RotateAllColliders(2,rotateIncludeRest);
+        ImGui::Separator();
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
             { char hdr[256]; std::snprintf(hdr,sizeof(hdr),"%s (%s)",c.name.c_str(),c.shape.c_str());
               entryHeader(PickKind::Collider,i,hdr); }

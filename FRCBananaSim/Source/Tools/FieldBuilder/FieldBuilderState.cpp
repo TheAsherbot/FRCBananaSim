@@ -43,6 +43,7 @@ bool FieldBuilderState::LoadPack(const std::filesystem::path& dir){
     bool ok=Field::LoadFieldManifest((packDir/"field.json").string(),loaded,lastError);
     manifest=ok?loaded:Field::FieldManifest{};
     if(ok) lastError.clear();
+    packWarning=ok?DetectLegacyScrambledPack():"";
     lastValidationErrors.clear();
     ResetHistory();
     lastImport={};
@@ -158,6 +159,83 @@ void FieldBuilderState::MirrorZoneX(size_t i){
     z.alliance=FlipAlliance(z.alliance); z.id+="_mirrored";
     manifest.scoringZones.push_back(z); SyncHistoryBaseline();
 }
+std::string FieldBuilderState::DetectLegacyScrambledPack() const {
+    double L=manifest.fieldLengthM, W=manifest.fieldWidthM;
+    // Real fields are longer than wide (~2:1). A pack imported
+    // before the frame fix has height as length and carpet length
+    // as width (3.06 x 22.55 m, ratio >7 the wrong way).
+    if(L>0&&W>2.5*L){
+        char buf[512];
+        std::snprintf(buf,sizeof(buf),
+            "This pack looks like a legacy scrambled import: field is "
+            "%.2f x %.2f m (width far larger than length). It was "
+            "probably imported before the coordinate-frame fix. "
+            "Re-import the Fusion export (pick the '(import)' entry "
+            "in the dropdown) instead of editing this pack - or use "
+            "Rotate All Colliders in the Colliders tab if the content "
+            "is simply turned sideways.",L,W);
+        return buf;
+    }
+    return "";
+}
+bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
+                                           bool includeRest){
+    int q=((quarterTurnsCW%4)+4)%4; // 0,1=CW,2,3=CCW
+    if(q==0) return false;
+    const double L=manifest.fieldLengthM, W=manifest.fieldWidthM;
+    if(L<=0||W<=0) return false;
+    // Point in the LxW rectangle -> rotated point in the new
+    // rectangle (WxL for odd turns), rotation about field center.
+    auto rotPoint=[&](glm::dvec3 p)->glm::dvec3{
+        switch(q){
+            case 1: return {p.y, L-p.x, p.z};       // 90 CW
+            case 2: return {L-p.x, W-p.y, p.z};     // 180
+            default:return {W-p.y, p.x, p.z};       // 90 CCW
+        }
+    };
+    auto rotVec=[&](glm::dvec3 v)->glm::dvec3{
+        switch(q){
+            case 1: return {v.y,-v.x,v.z};
+            case 2: return {-v.x,-v.y,v.z};
+            default:return {-v.y,v.x,v.z};
+        }
+    };
+    auto rotHeading=[&](double deg){
+        double d=deg-(q==1?90.0:q==2?180.0:-90.0);
+        while(d<=-180.0) d+=360.0;
+        while(d>180.0) d-=360.0;
+        return d;
+    };
+    PushUndoSnapshot();
+    for(auto&c:manifest.colliders){
+        c.centerM=rotPoint(c.centerM);
+        c.yawDeg=rotHeading(c.yawDeg);
+        // halfExtentsM is local (pre-yaw): unchanged, yaw carries it.
+    }
+    if(includeRest){
+        for(auto&z:manifest.scoringZones){
+            z.centerM=rotPoint(z.centerM);
+            z.exitPositionM=rotPoint(z.exitPositionM);
+            z.exitVelocityMps=rotVec(z.exitVelocityMps);
+            z.entryPlaneNormal=rotVec(z.entryPlaneNormal);
+            if(q!=2) std::swap(z.halfExtentsM.x,z.halfExtentsM.y);
+            // Zones have no yaw field; box sizes swap instead.
+        }
+        for(auto&sp:manifest.pieceSpawns)
+            sp.positionM=rotPoint(sp.positionM);
+        for(auto&[k,v]:manifest.allianceStations){
+            glm::dvec3 p=rotPoint({v.xM,v.yM,0});
+            v.xM=p.x; v.yM=p.y; v.headingDeg=rotHeading(v.headingDeg);
+            glm::dvec3 cam=rotPoint({v.camXM,v.camYM,v.camZM});
+            v.camXM=cam.x; v.camYM=cam.y; // camZM unchanged
+            v.camHeadingDeg=rotHeading(v.camHeadingDeg);
+        }
+    }
+    if(q!=2) std::swap(manifest.fieldLengthM,manifest.fieldWidthM);
+    SyncHistoryBaseline();
+    packWarning=DetectLegacyScrambledPack();
+    return true;
+}
 void FieldBuilderState::AddSpawnGrid(const std::string& typeId,glm::dvec3 o,int nx,int ny,double sp){
     GenerateSpawnGrid(typeId,o,nx,ny,sp,sp,false);
 }
@@ -261,9 +339,10 @@ bool FieldBuilderState::ImportFusionExport(const std::filesystem::path& input,
     Field::FieldImportReport rep;
     bool ok=Field::ImportFusionFieldExportToPack(input,fieldsRoot,importedDir,imported,rep,lastError);
     if(ok){ manifest=imported; packDir=importedDir; lastImport=rep; lastError.clear();
-            lastValidationErrors.clear(); ResetHistory(); ReloadAprilTags(); }
+            lastValidationErrors.clear(); ResetHistory(); ReloadAprilTags();
+            packWarning=DetectLegacyScrambledPack(); }
     else { manifest=Field::FieldManifest{}; aprilTags.clear(); lastImport={};
-           ResetHistory(); }
+           packWarning.clear(); ResetHistory(); }
     return ok;
 }
 }

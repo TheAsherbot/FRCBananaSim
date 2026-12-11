@@ -540,6 +540,119 @@ void RunFieldTest(TestContext& ctx){
         for(int i=0;i<20;++i) pile.push_back({{200,200},"Tag "+std::to_string(i),10,10.0f});
         TEST_EXPECT_TRUE(ctx,DeclutterLabels(pile).size()<=5);
     }
+    // Rotate All Colliders: math, bounds swap, 4x90 identity,
+    // colliders-only vs include-rest, single undo step, and legacy
+    // scrambled-pack detection.
+    {
+        using namespace Tools::FieldBuilder;
+        FieldManifest rm; rm.fieldLengthM=16; rm.fieldWidthM=8;
+        Collider east; east.name="EastWall"; east.centerM={15,4,0.5};
+        east.halfExtentsM={0.5,2.0,0.5}; east.yawDeg=30;
+        rm.colliders.push_back(east);
+        Collider north; north.name="NorthWall"; north.centerM={8,7.5,0.25};
+        north.halfExtentsM={3.0,0.25,0.25}; north.yawDeg=0;
+        rm.colliders.push_back(north);
+        ScoringZone rz; rz.id="hub"; rz.alliance="Blue";
+        rz.centerM={4,4,1}; rz.halfExtentsM={1.0,0.5,0.5};
+        rz.exitPositionM={5,4,1}; rz.exitVelocityMps={1,0,2};
+        rz.entryPlaneNormal={-1,0,0};
+        rm.scoringZones.push_back(rz);
+        PieceType rp; rp.id="fuel"; rm.pieceTypes.push_back(rp);
+        rm.pieceSpawns.push_back({"fuel",{8,2,0.075}});
+        AllianceStationPose st; st.xM=-1; st.yM=4; st.headingDeg=0;
+        st.camXM=-2; st.camYM=4; st.camHeadingDeg=0;
+        rm.allianceStations["Blue2"]=st;
+
+        // 90 CW colliders-only: east point -> south, dims swap,
+        // yaw -90, local half extents unchanged, rest untouched.
+        FieldBuilderState rot; rot.manifest=rm; rot.ResetHistory();
+        TEST_EXPECT_TRUE(ctx,rot.RotateAllColliders(1));
+        TEST_EXPECT_NEAR(ctx,rot.manifest.fieldLengthM,8.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.fieldWidthM,16.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[0].centerM.x,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[0].centerM.y,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[0].yawDeg,-60.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[0].halfExtentsM.x,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[0].halfExtentsM.y,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[1].centerM.x,7.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[1].centerM.y,8.0,1e-9);
+        // Colliders-only: zone/spawn/station unchanged.
+        TEST_EXPECT_NEAR(ctx,rot.manifest.scoringZones[0].centerM.x,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.pieceSpawns[0].positionM.y,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.allianceStations["Blue2"].xM,-1.0,1e-9);
+        // One undo step restores everything.
+        TEST_EXPECT_EQ(ctx,(int)rot.UndoDepth(),1);
+        TEST_EXPECT_TRUE(ctx,rot.Undo());
+        TEST_EXPECT_NEAR(ctx,rot.manifest.fieldLengthM,16.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot.manifest.colliders[0].centerM.x,15.0,1e-9);
+        TEST_EXPECT_TRUE(ctx,rot.Redo());
+        TEST_EXPECT_NEAR(ctx,rot.manifest.fieldLengthM,8.0,1e-9);
+
+        // 90 CCW + include rest: east -> north, zone sizes swap,
+        // spawn/station/camera rotate, headings +90.
+        FieldBuilderState rot2; rot2.manifest=rm; rot2.ResetHistory();
+        TEST_EXPECT_TRUE(ctx,rot2.RotateAllColliders(-1,true));
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.colliders[0].centerM.x,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.colliders[0].centerM.y,15.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.colliders[0].yawDeg,120.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].centerM.x,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].centerM.y,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].halfExtentsM.x,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].halfExtentsM.y,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].exitVelocityMps.x,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].exitVelocityMps.y,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].entryPlaneNormal.y,-1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.pieceSpawns[0].positionM.x,6.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.pieceSpawns[0].positionM.y,8.0,1e-9);
+        auto& st2=rot2.manifest.allianceStations["Blue2"];
+        TEST_EXPECT_NEAR(ctx,st2.xM,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,st2.yM,-1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,st2.headingDeg,90.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,st2.camYM,-2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,st2.camHeadingDeg,90.0,1e-9);
+
+        // 180: dims unchanged, center mirrored both axes.
+        FieldBuilderState rot3; rot3.manifest=rm; rot3.ResetHistory();
+        TEST_EXPECT_TRUE(ctx,rot3.RotateAllColliders(2,true));
+        TEST_EXPECT_NEAR(ctx,rot3.manifest.fieldLengthM,16.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot3.manifest.colliders[0].centerM.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot3.manifest.colliders[0].centerM.y,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot3.manifest.colliders[0].yawDeg,-150.0,1e-9);
+
+        // 4x90 CW = identity (content + dims), bounds stay inside.
+        FieldBuilderState rot4; rot4.manifest=rm; rot4.ResetHistory();
+        for(int i=0;i<4;++i){
+            TEST_EXPECT_TRUE(ctx,rot4.RotateAllColliders(1,true));
+            for(auto&c:rot4.manifest.colliders){
+                TEST_EXPECT_TRUE(ctx,c.centerM.x>=-0.001&&
+                    c.centerM.x<=rot4.manifest.fieldLengthM+0.001);
+                TEST_EXPECT_TRUE(ctx,c.centerM.y>=-0.001&&
+                    c.centerM.y<=rot4.manifest.fieldWidthM+0.001);
+            }
+        }
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.fieldLengthM,16.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.fieldWidthM,8.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.colliders[0].centerM.x,15.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.colliders[0].centerM.y,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.colliders[0].yawDeg,30.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.scoringZones[0].halfExtentsM.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.pieceSpawns[0].positionM.x,8.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot4.manifest.pieceSpawns[0].positionM.y,2.0,1e-9);
+        // 0 / 360 turn is a no-op, no undo step.
+        size_t depthBefore=rot4.UndoDepth();
+        TEST_EXPECT_FALSE(ctx,rot4.RotateAllColliders(0,true));
+        TEST_EXPECT_FALSE(ctx,rot4.RotateAllColliders(4,true));
+        TEST_EXPECT_EQ(ctx,(int)rot4.UndoDepth(),(int)depthBefore);
+
+        // Legacy scrambled pack detection (Asher's 3.06 x 22.55).
+        FieldBuilderState legacy; legacy.manifest=rm;
+        legacy.manifest.fieldLengthM=3.064107;
+        legacy.manifest.fieldWidthM=22.555240;
+        TEST_EXPECT_TRUE(ctx,legacy.DetectLegacyScrambledPack()
+            .find("legacy scrambled")!=std::string::npos);
+        FieldBuilderState sane; sane.manifest=rm;
+        TEST_EXPECT_TRUE(ctx,sane.DetectLegacyScrambledPack().empty());
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

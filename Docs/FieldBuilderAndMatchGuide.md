@@ -178,6 +178,11 @@ Seeded with defaults, marked in the GUI — this is your part:
   stations win over AprilTags; overlapping labels move or hide,
   which matters most at driver-station camera views).
 - **Colliders**: rename, adjust center/size/yaw, Mirror, Delete, Add.
+  **Rotate All Colliders** (top of the Colliders tab) turns the whole
+  collider set 90 CW / 90 CCW / 180 around the field center in one
+  undoable step; 90-degree turns swap field length/width. Tick
+  "Also rotate zones/spawns/stations" to turn those together with
+  the colliders instead of colliders only.
 - **Season Pack**: season name, field size, visual GLB filename.
 - **Undo/redo**: Ctrl+Z / Ctrl+Y (or the toolbar buttons), up to
   100 steps. Covers editor edits including add/delete/mirror/grid
@@ -212,6 +217,11 @@ Field keeps score. Match: pack timing following the DS clock.
 - **Colliders offset or rotated vs visuals** — the STEP and GLB
   exports did not share an origin/orientation. Re-export both tabs
   untouched from the same document.
+- **"Legacy scrambled import" warning / field like 3.06 x 22.55 m** —
+  the pack was imported before the coordinate-frame fix. Re-import
+  the Fusion export (pick the `(import)` entry in the dropdown);
+  do not hand-fix the old pack. Rotate All Colliders only helps if
+  the content is simply turned sideways.
 - **Import report shows 0 colliders** — the Block CAD occurrences
   were hidden or named like carpet/floor/visual-only parts, which are
   skipped. Unhide them in Fusion and re-export.
