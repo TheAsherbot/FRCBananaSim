@@ -1,7 +1,7 @@
 
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
-from fusion.field_export import collect_field_export, extract_apriltag_id
+from fusion.field_export import build_field_import, collect_field_export, extract_apriltag_id
 class Occ:
     def __init__(self, name, visible=True, t=(0,0,0)):
         self.name=name; self.isLightBulbOn=visible; self.translation=t
@@ -16,5 +16,10 @@ class TestFieldExport(unittest.TestCase):
         self.assertEqual(visible,["Hub","AprilTag_3"])
         self.assertEqual(tags[0]["ID"],3)
         self.assertEqual(tags[0]["pose"]["translation"]["x"],1)
+    def test_build_field_import_bbox(self):
+        hub=Occ("Hub"); hub.boundingBoxM={"min":[4,3,0],"max":[5,4,2]}
+        data=build_field_import([hub,Occ("AprilTag_7",t=(1,2,0.3))],"Synthetic")
+        self.assertEqual(data["occurrences"][0]["boundingBoxM"]["max"],[5,4,2])
+        self.assertEqual(data["apriltags"][0]["ID"],7)
 if __name__=="__main__":
     unittest.main()

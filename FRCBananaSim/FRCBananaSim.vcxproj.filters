@@ -24,6 +24,9 @@
     <ClCompile Include="Source\Field\FieldSchema.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Field\FieldImport.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Field\FieldLoader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

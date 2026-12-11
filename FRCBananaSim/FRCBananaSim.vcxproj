@@ -254,6 +254,7 @@
     <ClCompile Include="Source\Utils\FixedTimestep.cpp" />
     <ClCompile Include="Source\Utils\Log.cpp" />
     <ClCompile Include="Source\Field\FieldSchema.cpp" />
+    <ClCompile Include="Source\Field\FieldImport.cpp" />
     <ClCompile Include="Source\Field\FieldLoader.cpp" />
     <ClCompile Include="Source\Field\ScoringEngine.cpp" />
     <ClCompile Include="Source\Field\MatchController.cpp" />

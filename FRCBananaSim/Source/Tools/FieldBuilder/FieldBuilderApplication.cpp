@@ -54,6 +54,25 @@ int main(int argc,char**argv){
         ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplGlfw_NewFrame(); ImGui::NewFrame();
         auto& m=state.manifest;
         ImGui::Begin("Season Pack");
+        ImGui::TextWrapped("Automatic setup: export the field from Fusion "
+            "(Field mode), then import that folder here. Colliders, AprilTags "
+            "and field size are automatic. Scoring zones, pieces, timing and "
+            "stations below are seeded defaults - edit those.");
+        static char importPath[512]="";
+        ImGui::InputText("Fusion export folder",importPath,sizeof(importPath));
+        if(ImGui::Button("Import Fusion Export")){
+            std::filesystem::path root="FRCBananaSim/Resources/Fields";
+            for(auto cand:{"FRCBananaSim/Resources/Fields","../FRCBananaSim/Resources/Fields",
+                           "../../FRCBananaSim/Resources/Fields","Resources/Fields"}){
+                std::error_code ec; if(std::filesystem::exists(cand,ec)){ root=cand; break; } }
+            if(state.ImportFusionExport(importPath,root))
+                std::snprintf(packPath,sizeof(packPath),"%s",state.packDir.string().c_str());
+        }
+        if(state.lastImport.occurrencesSeen>0)
+            ImGui::Text("Imported: %d colliders, %d skipped visual, %d AprilTags, glb %s",
+                state.lastImport.collidersCreated,state.lastImport.skippedVisual,
+                state.lastImport.aprilTagsFound,state.lastImport.visualGlbFound?"yes":"no");
+        ImGui::Separator();
         ImGui::InputText("Pack dir",packPath,sizeof(packPath));
         if(ImGui::Button("Open")) state.LoadPack(packPath);
         ImGui::SameLine(); if(ImGui::Button("Save")){ state.packDir=packPath; state.SavePack(); }
@@ -71,8 +90,12 @@ int main(int argc,char**argv){
             ImGui::Text("%s (%s)",c.name.c_str(),c.shape.c_str());
             InputDouble3("center",&c.centerM.x); InputDouble3("halfExtents",&c.halfExtentsM.x);
             ImGui::InputDouble("yawDeg",&c.yawDeg);
+            { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",c.name.c_str());
+              if(ImGui::InputText("name",nm,sizeof(nm))) c.name=nm; }
             if(ImGui::Button("Mirror X")) state.MirrorColliderX(i);
             ImGui::SameLine(); if(ImGui::Button("Mirror XY")) state.MirrorColliderXY(i);
+            ImGui::SameLine(); if(ImGui::Button("Delete")){
+                m.colliders.erase(m.colliders.begin()+i); ImGui::PopID(); break; }
             ImGui::PopID(); }
         if(ImGui::Button("Add Box")) m.colliders.push_back({"Collider","Box","polycarbonate",{1,1,0.25},{0.5,0.05,0.25}});
         ImGui::End();
@@ -85,11 +108,29 @@ int main(int argc,char**argv){
             ImGui::Checkbox("gatedByTimeline",&z.gatedByTimeline);
             ImGui::Checkbox("requireEntryDirection",&z.requireEntryDirection);
             ImGui::InputDouble("minRobotZHeightM",&z.minRobotZHeightM);
+            { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",z.id.c_str());
+              if(ImGui::InputText("id",nm,sizeof(nm))) z.id=nm; }
             if(ImGui::Button("Mirror X")) state.MirrorZoneX(i);
+            ImGui::SameLine(); if(ImGui::Button("Delete")){
+                m.scoringZones.erase(m.scoringZones.begin()+i); ImGui::PopID(); break; }
             ImGui::PopID(); }
+        if(ImGui::Button("Add Zone")){ FRCBananaSim::Field::ScoringZone z;
+            z.id="zone"; z.alliance="Blue"; z.type="PieceEntersZone"; z.shape="Box";
+            z.centerM={m.fieldLengthM/2,m.fieldWidthM/2,1}; m.scoringZones.push_back(z); }
         ImGui::End();
         ImGui::Begin("Pieces & Timing");
-        ImGui::Text("Spawns: %zu",m.pieceSpawns.size());
+        ImGui::Text("Spawns: %zu (seeded - edit positions)",m.pieceSpawns.size());
+        for(size_t i=0;i<m.pieceSpawns.size();++i){ ImGui::PushID((int)i);
+            InputDouble3("spawn",&m.pieceSpawns[i].positionM.x);
+            if(ImGui::Button("Delete spawn")){
+                m.pieceSpawns.erase(m.pieceSpawns.begin()+i); ImGui::PopID(); break; }
+            ImGui::PopID(); }
+        for(size_t i=0;i<m.pieceTypes.size();++i){ auto&t=m.pieceTypes[i];
+            ImGui::PushID(1000+(int)i); ImGui::Text("Piece %s",t.id.c_str());
+            ImGui::InputDouble("diameterM",&t.diameterM);
+            ImGui::InputDouble("massKg",&t.massKg);
+            ImGui::InputDouble("friction",&t.friction);
+            ImGui::InputDouble("restitution",&t.restitution); ImGui::PopID(); }
         if(ImGui::Button("Add spawn")&&!m.pieceTypes.empty())
             m.pieceSpawns.push_back({m.pieceTypes[0].id,{m.fieldLengthM/2,m.fieldWidthM/2,0.1}});
         ImGui::InputDouble("autoDurationS",&m.matchTiming.autoDurationS);

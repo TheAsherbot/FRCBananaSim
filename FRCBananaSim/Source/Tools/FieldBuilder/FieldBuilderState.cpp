@@ -46,4 +46,9 @@ void FieldBuilderState::AddSpawnGrid(const std::string& typeId,glm::dvec3 o,int 
     for(int x=0;x<nx;++x) for(int y=0;y<ny;++y)
         manifest.pieceSpawns.push_back({typeId,{o.x+x*sp,o.y+y*sp,o.z}});
 }
+
+bool FieldBuilderState::ImportFusionExport(const std::filesystem::path& input,
+                                           const std::filesystem::path& fieldsRoot){
+    return Field::ImportFusionFieldExportToPack(input,fieldsRoot,packDir,manifest,lastImport,lastError);
+}
 }

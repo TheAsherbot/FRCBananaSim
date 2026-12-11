@@ -27,6 +27,7 @@ from writers.manifest_writer import write_manifest_json
 from writers.report_writer import write_export_reports
 from .zero_pose import ExportAborted, ZeroPoseGuard
 from .fusion_reader import read_assembly
+from .field_export import export_field
 from .mesh_reader import export_link_meshes
 
 try:
@@ -180,6 +181,39 @@ def run_export_dialog(app: Any, ui: Any):
     base_output_dir = config.get("outputDir", "C:/Game Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots")
     output_dir = os.path.join(base_output_dir, robot_name)
     os.makedirs(output_dir, exist_ok=True)
+
+    # 3b. Export mode: Robot (default) or Field (automatic field setup).
+    # Config "exportMode": "field", or a document name containing "field".
+    export_mode = str(config.get("exportMode", "robot")).lower()
+    if export_mode != "field" and "field" in robot_name.lower():
+        ask = ui.messageBox(
+            f"'{robot_name}' looks like a field. Export in Field mode?\n\n"
+            "Field mode writes field_import.json (occurrence bounding boxes + "
+            "AprilTags) for one-click automatic setup in FieldBuilder. "
+            "No joints/mass/sidecar checks.",
+            "FRCBananaSim Exporter",
+            adsk.core.MessageBoxButtonTypes.YesNoButtonType,
+            adsk.core.MessageBoxIconTypes.QuestionIconType)
+        if ask == adsk.core.DialogResults.DialogYes:
+            export_mode = "field"
+    if export_mode == "field":
+        field_dir = os.path.join(
+            config.get("fieldOutputDir",
+                       "C:/Game Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Fields"),
+            robot_name)
+        try:
+            frame_conv = FrameConverter(fusion_up=config.get("fusionUp", "+Y"),
+                                        fusion_forward=config.get("fusionForward", "+Z"))
+            path = export_field(design, field_dir, robot_name, frame_conv)
+            ui.messageBox(
+                f"Field export written:\n{path}\n\n"
+                "Open FieldBuilder and click Import Fusion Export on this folder. "
+                "Colliders, AprilTags and field size are automatic; scoring, "
+                "pieces, timing and stations are seeded for you to edit.",
+                "FRCBananaSim Exporter")
+        except Exception:
+            ui.messageBox(f"Field export failed:\n{traceback.format_exc()}")
+        return
 
     # 4. Pre-export confirmation & advisory dialog
     fusion_up = config.get("fusionUp", "+Y")

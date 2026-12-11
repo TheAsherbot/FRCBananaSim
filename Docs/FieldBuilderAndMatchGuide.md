@@ -1,99 +1,69 @@
-# FieldBuilder & Match Guide (Block 8A)
+# Field Setup Guide — automatic first
 
-## What a field pack is
+You should not hand-build a field. Export it from Fusion, import it,
+then edit only the game rules CAD cannot know.
 
-A season pack is a folder under `FRCBananaSim/Resources/Fields/<Season>/`:
+## 1. Export from Fusion 360 (automatic)
 
-- `field.json` — everything BananaSim needs: field size, colliders,
-  game pieces and spawn points, scoring zones, match timing, alliance
-  station start poses.
-- `visual.glb` (optional) — field visuals exported from Fusion 360.
-- `apriltags.json` (optional) — WPILib AprilTag layout.
+1. Open the field CAD in Fusion.
+2. Run the BananaSim exporter. If the document name contains "field"
+   it asks to use **Field mode** — say yes. (Or set
+   `"exportMode": "field"` in the exporter config.)
+3. It writes `field_import.json` (every visible occurrence's bounding
+   box + detected AprilTags named `AprilTag_<id>`/`Tag_<id>`) into
+   `Resources/Fields/<FieldName>/`. No joints, mass, or sidecar checks.
 
-All positions in `field.json` are meters in WPILib field coordinates:
-origin at the Blue alliance wall corner, +X toward the Red wall,
-+Y to the left when facing Red, +Z up. Heading 0 faces Red (+X).
-
-The included pack is `REBUILT_2026`. Its colliders/zones/timing are
-starting values, `visual.glb` is not included yet (needs official field
-CAD exported from Fusion), and `apriltags.json` is a placeholder.
-
-## Building and opening FieldBuilder
+## 2. Import in FieldBuilder (one click)
 
 ```
 cmake --build build --config Release --target FieldBuilder
 build\Release\FieldBuilder.exe
 ```
 
-It opens `FRCBananaSim/Resources/Fields/REBUILT_2026` by default.
-To open another pack, type its folder path in **Pack dir** and click
-**Open**, or pass the path on the command line:
-`FieldBuilder.exe FRCBananaSim/Resources/Fields/MySeason`.
+Paste the export folder into **Fusion export folder**, click
+**Import Fusion Export**. Automatically done for you:
 
-## Editing a pack
+- Colliders from occurrence bounding boxes (carpet/floor/visual-only
+  parts skipped)
+- AprilTags detected and copied into the pack
+- Field length/width inferred from the CAD extent
+- Pack folder created under `Resources/Fields/`, `field.json` written,
+  `visual.glb` copied if the export has one
+- Primitive field preview shown immediately (colliders gray, zones
+  red/blue, spawns yellow, stations white)
 
-Four windows:
+## 3. Edit only what automation cannot know
 
-- **Season Pack** — pack path, Open/Save, season name, field size,
-  validator warnings. Fix validator warnings before saving; they mean
-  a zone or timing value is invalid.
-- **Colliders** — physical field geometry (walls, bumps, structures).
-  Each collider has a center and half extents (half its size in each
-  axis, meters) and a yaw. **Add Box** adds one. **Mirror X** copies
-  it to the other alliance end; **Mirror XY** also flips it across
-  the field width. Use mirroring instead of typing the Red copy by
-  hand — most field elements are symmetric.
-- **Scoring Zones** — where points happen. Two types:
-  - `PieceEntersZone`: a game piece entering the zone scores (hub).
-    Points per phase (auto/teleop/endgame), optional entry-direction
-    requirement (piece must cross moving along the entry plane normal,
-    e.g. downward into a hub), optional timeline gating (zone only
-    active during its alliance's active shifts).
-  - `RobotInZone`: robot inside the zone scores (tower/climb).
-    `minRobotZHeightM` is the minimum robot height that counts.
-- **Pieces & Timing** — piece spawn points (**Add spawn**), match
-  timing (auto duration, post-auto grace, teleop duration), and
-  alliance station start poses (X, Y, heading per station).
+Seeded with defaults, marked in the GUI — this is your part:
 
-Click **Save** in Season Pack when done. That writes `field.json`
-back into the pack folder. There is no undo — copy the pack folder
-first if you are experimenting.
+- **Scoring Zones**: seeded blue/red zones. Set real positions, points
+  per phase, entry direction, timeline gating. Add/Delete/Mirror.
+- **Pieces & Timing**: piece type size/mass/friction, spawn positions,
+  auto/grace/teleop durations, alliance station start poses.
+- **Colliders**: rename, adjust center/size/yaw, Mirror, Delete, Add.
+- **Season Pack**: season name, field size, visual GLB filename.
 
-## Making a new season pack
+Everything is edited in the GUI. Never edit `field.json` by hand.
+Click **Save** when done (no undo — copy the pack folder to experiment).
 
-1. Copy `Resources/Fields/REBUILT_2026` to
-   `Resources/Fields/<NewSeason>`.
-2. Open it in FieldBuilder. In **Season Pack**, set the season name,
-   field length/width, and visual GLB filename. Then edit colliders,
-   zones, spawns, timing, and stations in their windows. Everything
-   is edited in the GUI; you never edit `field.json` by hand.
-3. Mirror Blue elements to Red instead of retyping.
-4. Save, fix any validator warnings, save again.
+Coordinates are meters, WPILib Blue-origin: +X toward Red wall,
++Y left facing Red, +Z up, heading 0 faces Red.
 
-## Using a pack in the sim
+## 4. Use it in the sim
 
-BananaSim picks the pack in this order: `--field <name|path>`,
-`BANANASIM_FIELD` environment variable, `field=` line in
-`banana_sim.cfg`, or the single pack under `Resources/Fields/`.
-If several packs exist and none is selected, no pack loads and the
-Practice / Match tab says "no field pack found" — select one.
+BananaSim selects the pack via `--field <name|path>`,
+`BANANASIM_FIELD`, `field=` in `banana_sim.cfg`, or the single pack
+under `Resources/Fields/`. Practice / Match tab shows the season name
+when loaded. Practice: unlimited time, exact pose teleport, Reset
+Field keeps score. Match: pack timing following the DS clock.
 
-## Practice and Match modes
+## What still cannot be automated, and why
 
-In BananaSim, open the **Practice / Match** tab. It shows the loaded
-season name when a pack is found.
-
-- **Practice**: unlimited time, all zones active. Enter X, Y, heading
-  and teleport the robot to an exact pose. Reset Field restores
-  pieces and robot pose but keeps the score; Clear Score zeroes it.
-- **Match**: uses the pack's timing (auto, grace, teleop shifts,
-  endgame) and follows the Driver Station clock. It never overrides
-  the DS; if DS timing disagrees with the pack it warns.
-
-## Known gaps
-
-- Field colliders and pieces are not yet spawned as physics bodies in
-  the main sim scene; scoring/match logic and the HUD work, full
-  scene integration is still pending.
-- FieldBuilder has no 3D preview yet; it is numeric editors only.
-- REBUILT_2026 needs the official `visual.glb` and AprilTag layout.
+- Scoring rules, piece counts, timing, start poses: game rules are not
+  in CAD geometry, so they are seeded defaults for you to set.
+- Rotated/angled structures become axis-aligned boxes from their
+  bounding box; adjust yaw/size in Colliders if needed.
+- `visual.glb` field tessellation in Fusion export is not wired yet;
+  the primitive preview does not need it.
+- Field colliders/pieces are not yet spawned as physics bodies in the
+  main sim scene; scoring/match logic and HUD work.
