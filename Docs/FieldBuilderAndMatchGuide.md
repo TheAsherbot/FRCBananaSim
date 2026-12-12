@@ -180,10 +180,17 @@ empty names are rejected. Zone/piece ids stay stable underneath
 - **Timing & Stations**: auto/grace/teleop durations, alliance
   station start poses, and each station's **driver-station camera**
   (position, height, heading, pitch, FOV — saved in the pack).
-  "View from this camera" previews exactly that view.
+  "View from this camera" previews exactly that view. To set one
+  by eye: fly the preview to where the driver stands (below),
+  then click **Set alliance camera to current view** in that
+  station's entry - position, heading, pitch, and FOV are captured
+  into the pack in one undoable step.
 - **Preview camera/layers**: drag = orbit, right-drag = pan,
   wheel = zoom, FOV slider, Reset View / Top / per-station cam
-  preset buttons. Layer checkboxes toggle Visuals (GLB), Colliders
+  preset buttons. **WASD flies** while the mouse is over the
+  preview (W/S forward/back along where you look, A/D strafe,
+  E/Space up, Q down, Shift = fast, Alt = slow); it does nothing
+  while you are typing in a text field. Layer checkboxes toggle Visuals (GLB), Colliders
   (shown translucent over the GLB, depth-sorted so overlaps blend
   correctly), Zones, Pieces, Tags, Stations, Labels independently.
   **Click a collider, zone, or spawn in the preview** to select it:
@@ -193,10 +200,20 @@ empty names are rejected. Zone/piece ids stay stable underneath
   which matters most at driver-station camera views).
 - **Colliders**: rename, adjust center/size/yaw, Mirror, Delete, Add.
   **Rotate All Colliders** (top of the Colliders tab) turns the whole
-  collider set 90 CW / 90 CCW / 180 around the field center in one
-  undoable step; 90-degree turns swap field length/width. Tick
-  "Also rotate zones/spawns/stations" to turn those together with
-  the colliders instead of colliders only.
+  collider set 90 degrees around **any** axis, one undoable step.
+  Field axes are NWU (X = length Blue->Red, Y = width
+  South->North, Z = up - not engine Y-up), and the buttons say so:
+  **Roll** around the length axis (width <-> height), **Pitch**
+  around the width axis (length <-> height), **Yaw** around up
+  (90 CW / 90 CCW / 180; yaw quarter turns swap field
+  length/width). Roll/pitch are for an import that came in
+  standing on end or on its side: field size stays, content
+  re-centers and re-grounds on the carpet. Colliders are yaw-only
+  boxes, so an angled collider (yaw not a multiple of 90) or a
+  cylinder/ramp tipped by roll/pitch becomes its axis-aligned
+  bounding box and an orange warning names it - check those by
+  hand. Tick "Also rotate zones/spawns/stations" to turn those
+  together with the colliders instead of colliders only.
 - **Season Pack**: season name, field size, visual GLB filename.
 - **Undo/redo**: Ctrl+Z / Ctrl+Y (or the toolbar buttons), up to
   100 steps. Covers editor edits including add/delete/mirror/grid

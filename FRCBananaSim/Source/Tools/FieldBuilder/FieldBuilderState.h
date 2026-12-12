@@ -83,6 +83,43 @@ struct FieldBuilderState {
     // default. One undo step. Returns false for a 0/360 turn.
     bool RotateAllColliders(int quarterTurnsCW,
                             bool includeZonesSpawnsStations=false);
+    // Rotate ALL colliders 90 degrees around ANY field axis.
+    // Field coords are WPILib NWU: X = length (Blue->Red),
+    // Y = width (South->North), Z = up. (Engine Y-up is a
+    // different frame; the UI labels say roll/pitch/yaw + axis
+    // meaning so nobody has to guess.)
+    //   X = roll around the length axis: width <-> height
+    //   Y = pitch around the width axis: length <-> height
+    //   Z = yaw around up: the original RotateAllColliders
+    // quarterTurns is right-hand-rule about the +axis
+    // (+1 = +90, -1 = -90, 2 = 180); Z +90 = old 90 CCW.
+    // X/Y turns keep field length/width (the carpet does not
+    // move): content is re-centered on the affected horizontal
+    // axis and re-grounded (lowest collider point at z=0), so a
+    // field imported standing on end lays flat on the carpet.
+    // Colliders are yaw-only boxes: a box whose yaw is not a
+    // multiple of 90 (or a Cylinder/Ramp/Capsule) tips into an
+    // orientation a yaw box cannot represent. Those become the
+    // axis-aligned bounding box of the rotated shape (never
+    // smaller) and are counted/named in the result warning -
+    // check them by hand. One undo step.
+    enum class RotateAxis { X, Y, Z };
+    struct RotateResult { bool ok=false; int approximated=0;
+                          std::string warning; };
+    RotateResult RotateAllCollidersAxis(RotateAxis axis,int quarterTurns,
+                            bool includeZonesSpawnsStations=false);
+    // Last X/Y rotation approximation warning ("" = exact).
+    std::string rotateWarning;
+    // Capture the current preview camera as a station's
+    // driver-station camera ("Set alliance camera to current
+    // view"). Eye/look-target are ENGINE frame (+X north/+Y up/
+    // +Z toward Red, field center origin, as OrbitCamera uses);
+    // stored cam* fields are NWU. One undo step. False (no
+    // change) for unknown station or eye==target.
+    bool SetStationCameraFromView(const std::string& stationKey,
+                                  glm::dvec3 eyeEngine,
+                                  glm::dvec3 lookTargetEngine,
+                                  double fovDeg);
     // Legacy scrambled-pack detection: packs imported before the
     // coordinate-frame fix have height as length / carpet length as
     // width (e.g. 3.06 x 22.55 m). Non-empty = warning to show,

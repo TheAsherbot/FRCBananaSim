@@ -653,6 +653,203 @@ void RunFieldTest(TestContext& ctx){
         FieldBuilderState sane; sane.manifest=rm;
         TEST_EXPECT_TRUE(ctx,sane.DetectLegacyScrambledPack().empty());
     }
+    // Rotate around ALL axes (roll X / pitch Y / yaw Z), WASD
+    // camera fly, and set-alliance-camera capture.
+    {
+        using namespace Tools::FieldBuilder;
+        using RA=FieldBuilderState::RotateAxis;
+        FieldManifest am; am.fieldLengthM=16; am.fieldWidthM=8;
+        Collider box; box.name="Box"; box.centerM={8,4,0.5};
+        box.halfExtentsM={2.0,1.0,0.5}; box.yawDeg=0;
+        am.colliders.push_back(box);
+        ScoringZone az; az.id="hub"; az.alliance="Blue";
+        az.centerM={4,4,1}; az.halfExtentsM={1.0,0.5,0.5};
+        am.scoringZones.push_back(az);
+        PieceType ap; ap.id="fuel"; am.pieceTypes.push_back(ap);
+        am.pieceSpawns.push_back({"fuel",{8,2,0.075}});
+        AllianceStationPose ast; ast.xM=-1; ast.yM=4; ast.headingDeg=0;
+        ast.camXM=-2; ast.camYM=4; ast.camZM=1.6;
+        ast.camHeadingDeg=0; ast.camPitchDeg=-8; ast.camFovDeg=60;
+        am.allianceStations["Blue2"]=ast;
+
+        // Pitch +90 (around width axis): length becomes height.
+        // Center re-centers/re-grounds, half extents permute.
+        FieldBuilderState pitch; pitch.manifest=am; pitch.ResetHistory();
+        auto pr=pitch.RotateAllCollidersAxis(RA::Y,1);
+        TEST_EXPECT_TRUE(ctx,pr.ok); TEST_EXPECT_EQ(ctx,pr.approximated,0);
+        TEST_EXPECT_NEAR(ctx,pitch.manifest.fieldLengthM,16.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pitch.manifest.fieldWidthM,8.0,1e-9);
+        auto& pc=pitch.manifest.colliders[0];
+        TEST_EXPECT_NEAR(ctx,pc.centerM.x,8.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.centerM.y,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.centerM.z,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.y,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.z,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.yawDeg,-90.0,1e-9); // =+90, symmetric box
+        // Colliders-only: rest untouched. One undo step.
+        TEST_EXPECT_NEAR(ctx,pitch.manifest.scoringZones[0].centerM.x,4.0,1e-9);
+        TEST_EXPECT_EQ(ctx,(int)pitch.UndoDepth(),1);
+        TEST_EXPECT_TRUE(ctx,pitch.Undo());
+        TEST_EXPECT_NEAR(ctx,pitch.manifest.colliders[0].centerM.z,0.5,1e-9);
+        TEST_EXPECT_TRUE(ctx,pitch.Redo());
+
+        // Roll +90 (around length axis): width becomes height.
+        FieldBuilderState roll; roll.manifest=am; roll.ResetHistory();
+        auto rr=roll.RotateAllCollidersAxis(RA::X,1);
+        TEST_EXPECT_TRUE(ctx,rr.ok); TEST_EXPECT_EQ(ctx,rr.approximated,0);
+        auto& rc=roll.manifest.colliders[0];
+        TEST_EXPECT_NEAR(ctx,rc.centerM.x,8.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.centerM.y,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.centerM.z,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.x,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.y,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.z,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.yawDeg,90.0,1e-9);
+
+        // 4x +90 = identity around X and around Y (centered,
+        // grounded content), grounded after every turn.
+        for(auto axis:{RA::X,RA::Y}){
+            FieldBuilderState s; s.manifest=am; s.ResetHistory();
+            for(int i=0;i<4;++i){
+                TEST_EXPECT_TRUE(ctx,s.RotateAllCollidersAxis(axis,1,true).ok);
+                auto& c=s.manifest.colliders[0];
+                TEST_EXPECT_NEAR(ctx,c.centerM.z-c.halfExtentsM.z,0.0,1e-9);
+            }
+            auto& c=s.manifest.colliders[0];
+            TEST_EXPECT_NEAR(ctx,c.centerM.x,8.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.centerM.y,4.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.centerM.z,0.5,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.x,2.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.y,1.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.z,0.5,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.yawDeg,0.0,1e-9);
+        }
+        // -90 then +90 cancels; 0 turn is a no-op, no undo step.
+        {
+            FieldBuilderState s; s.manifest=am; s.ResetHistory();
+            TEST_EXPECT_TRUE(ctx,s.RotateAllCollidersAxis(RA::X,-1).ok);
+            TEST_EXPECT_TRUE(ctx,s.RotateAllCollidersAxis(RA::X,1).ok);
+            TEST_EXPECT_NEAR(ctx,s.manifest.colliders[0].centerM.z,0.5,1e-9);
+            size_t d=s.UndoDepth();
+            TEST_EXPECT_FALSE(ctx,s.RotateAllCollidersAxis(RA::Y,0).ok);
+            TEST_EXPECT_EQ(ctx,(int)s.UndoDepth(),(int)d);
+        }
+        // Yaw via axis API: Z +90 = old 90 CCW, dims swap.
+        {
+            FieldBuilderState s; s.manifest=am; s.ResetHistory();
+            s.manifest.colliders[0].centerM={15,4,0.5};
+            TEST_EXPECT_TRUE(ctx,s.RotateAllCollidersAxis(RA::Z,1).ok);
+            TEST_EXPECT_NEAR(ctx,s.manifest.fieldLengthM,8.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,s.manifest.colliders[0].centerM.x,4.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,s.manifest.colliders[0].centerM.y,15.0,1e-9);
+        }
+        // Angled yaw box pitching: not yaw-representable, becomes
+        // AABB with a named warning. Cylinder likewise.
+        {
+            FieldBuilderState s; s.manifest=am; s.ResetHistory();
+            s.manifest.colliders[0].name="AngledHub";
+            s.manifest.colliders[0].yawDeg=30;
+            Collider cyl; cyl.name="Post"; cyl.shape="Cylinder";
+            cyl.centerM={12,4,1}; cyl.radiusM=0.3; cyl.halfHeightM=1.0;
+            cyl.halfExtentsM={0.3,0.3,1.0};
+            s.manifest.colliders.push_back(cyl);
+            auto r=s.RotateAllCollidersAxis(RA::Y,1);
+            TEST_EXPECT_TRUE(ctx,r.ok);
+            TEST_EXPECT_EQ(ctx,r.approximated,2);
+            TEST_EXPECT_TRUE(ctx,r.warning.find("AngledHub")!=std::string::npos);
+            TEST_EXPECT_TRUE(ctx,s.rotateWarning==r.warning);
+            auto& c=s.manifest.colliders[0];
+            TEST_EXPECT_NEAR(ctx,c.yawDeg,0.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.y,1.866,1e-3);
+            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.z,2.232,1e-3);
+            TEST_EXPECT_TRUE(ctx,s.manifest.colliders[1].shape=="Box");
+        }
+        // Include-rest pitch: zone/spawn/station/camera rotate
+        // with the same re-center/re-ground shift.
+        {
+            FieldBuilderState s; s.manifest=am; s.ResetHistory();
+            TEST_EXPECT_TRUE(ctx,s.RotateAllCollidersAxis(RA::Y,1,true).ok);
+            auto& z=s.manifest.scoringZones[0];
+            TEST_EXPECT_NEAR(ctx,z.centerM.x,8.5,1e-9);
+            TEST_EXPECT_NEAR(ctx,z.centerM.z,6.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,z.halfExtentsM.x,0.5,1e-9);
+            TEST_EXPECT_NEAR(ctx,z.halfExtentsM.z,1.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,s.manifest.pieceSpawns[0].positionM.x,7.575,1e-9);
+            TEST_EXPECT_NEAR(ctx,s.manifest.pieceSpawns[0].positionM.z,2.0,1e-9);
+            auto& st=s.manifest.allianceStations["Blue2"];
+            TEST_EXPECT_NEAR(ctx,st.xM,7.5,1e-9);
+            TEST_EXPECT_NEAR(ctx,st.camXM,9.1,1e-9);
+            TEST_EXPECT_NEAR(ctx,st.camZM,12.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,st.camPitchDeg,-82.0,1e-6);
+            TEST_EXPECT_NEAR(ctx,std::abs(st.camHeadingDeg),180.0,1e-6);
+        }
+        // WASD fly: forward/right/up translate eye+target, view
+        // direction and eye-target distance preserved.
+        {
+            OrbitCamera cam; cam.FrameField(16,8);
+            glm::vec3 eye0=cam.Eye(), tgt0=cam.LookTarget();
+            glm::vec3 fwd=glm::normalize(tgt0-eye0);
+            cam.MoveLocal(1,0,0,1.0f,6.0f);
+            glm::vec3 d=cam.LookTarget()-tgt0;
+            TEST_EXPECT_NEAR(ctx,glm::length(d),6.0,1e-4);
+            TEST_EXPECT_NEAR(ctx,glm::dot(glm::normalize(d),fwd),1.0,1e-4);
+            TEST_EXPECT_NEAR(ctx,glm::length(cam.Eye()-cam.LookTarget()),
+                             glm::length(eye0-tgt0),1e-4);
+            glm::vec3 tgt1=cam.LookTarget();
+            cam.MoveLocal(0,1,0,1.0f,6.0f);
+            glm::vec3 d2=cam.LookTarget()-tgt1;
+            TEST_EXPECT_NEAR(ctx,glm::length(d2),6.0,1e-4);
+            TEST_EXPECT_NEAR(ctx,glm::dot(glm::normalize(d2),fwd),0.0,1e-4);
+            float y0=cam.LookTarget().y;
+            cam.MoveLocal(0,0,1,0.5f,6.0f);
+            TEST_EXPECT_NEAR(ctx,cam.LookTarget().y-y0,3.0,1e-4);
+            // Free-eye (DS cam) fly moves eye and target together.
+            OrbitCamera ds; ds.LookFrom({0,2,10},{0,2,0},60);
+            ds.MoveLocal(1,0,0,0.5f,6.0f);
+            TEST_EXPECT_NEAR(ctx,ds.Eye().z,7.0,1e-4);
+            TEST_EXPECT_NEAR(ctx,ds.LookTarget().z,-3.0,1e-4);
+            ds.MoveLocal(1,0,0,0.0f,6.0f); // dt 0: no move
+            TEST_EXPECT_NEAR(ctx,ds.Eye().z,7.0,1e-4);
+        }
+        // Set alliance camera to current view: engine eye/target
+        // -> NWU cam fields, undoable, round-trips the preset.
+        {
+            FieldBuilderState s; s.manifest=am; s.ResetHistory();
+            // NWU eye (-2,4,1.6) looking at NWU (8,4,0.8):
+            // engine eye (0,1.6,-10), target (0,0.8,0).
+            TEST_EXPECT_TRUE(ctx,s.SetStationCameraFromView(
+                "Blue2",{0,1.6,-10},{0,0.8,0},70));
+            auto& st=s.manifest.allianceStations["Blue2"];
+            TEST_EXPECT_NEAR(ctx,st.camXM,-2.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,st.camYM,4.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,st.camZM,1.6,1e-9);
+            TEST_EXPECT_NEAR(ctx,st.camHeadingDeg,0.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,st.camPitchDeg,-4.574,1e-3);
+            TEST_EXPECT_NEAR(ctx,st.camFovDeg,70.0,1e-9);
+            TEST_EXPECT_EQ(ctx,(int)s.UndoDepth(),1);
+            // Round-trip: preset from saved cam, capture into a
+            // second station, same values back.
+            OrbitCamera cam;
+            TEST_EXPECT_TRUE(ctx,cam.PresetStationCamera(s.manifest,"Blue2"));
+            s.manifest.allianceStations["Red2"]=AllianceStationPose{};
+            glm::vec3 e=cam.Eye(), t=cam.LookTarget();
+            TEST_EXPECT_TRUE(ctx,s.SetStationCameraFromView(
+                "Red2",{e.x,e.y,e.z},{t.x,t.y,t.z},cam.fovDeg));
+            auto& st2=s.manifest.allianceStations["Red2"];
+            TEST_EXPECT_NEAR(ctx,st2.camXM,st.camXM,1e-4);
+            TEST_EXPECT_NEAR(ctx,st2.camYM,st.camYM,1e-4);
+            TEST_EXPECT_NEAR(ctx,st2.camZM,st.camZM,1e-4);
+            TEST_EXPECT_NEAR(ctx,st2.camHeadingDeg,st.camHeadingDeg,1e-3);
+            TEST_EXPECT_NEAR(ctx,st2.camPitchDeg,st.camPitchDeg,1e-3);
+            TEST_EXPECT_NEAR(ctx,st2.camFovDeg,70.0,1e-4);
+            // Unknown station / degenerate view: refused.
+            TEST_EXPECT_FALSE(ctx,s.SetStationCameraFromView(
+                "Nope",{0,1,0},{0,1,1},60));
+            TEST_EXPECT_FALSE(ctx,s.SetStationCameraFromView(
+                "Blue2",{0,1,0},{0,1,0},60));
+        }
+    }
     // Renaming: collapsible-header labels for every entry kind,
     // duplicate uniquifying, empty rejected, undo, JSON round-trip.
     {

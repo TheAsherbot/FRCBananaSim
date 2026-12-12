@@ -323,7 +323,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         ImGui::PopID();
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("drag=orbit, right-drag=pan, wheel=zoom, click=select");
+    ImGui::TextDisabled("drag=orbit, right-drag=pan, wheel=zoom, click=select, WASD+Q/E=fly (Shift=fast)");
     // Layer toggles.
     auto& ly=pv.layers;
     ImGui::Checkbox("Visuals",&ly.visuals); ImGui::SameLine();
@@ -360,6 +360,22 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     }
     if(ImGui::IsItemHovered()&&ImGui::GetIO().MouseWheel!=0.0f)
         pv.cam.Zoom(ImGui::GetIO().MouseWheel);
+    // WASD fly, only while hovering the preview and not typing
+    // in a text field, so editor inputs keep their keys.
+    if(ImGui::IsItemHovered()&&!ImGui::GetIO().WantTextInput){
+        auto& io=ImGui::GetIO();
+        float fwd=(ImGui::IsKeyDown(ImGuiKey_W)?1.0f:0.0f)-
+                  (ImGui::IsKeyDown(ImGuiKey_S)?1.0f:0.0f);
+        float rgt=(ImGui::IsKeyDown(ImGuiKey_D)?1.0f:0.0f)-
+                  (ImGui::IsKeyDown(ImGuiKey_A)?1.0f:0.0f);
+        float up=(ImGui::IsKeyDown(ImGuiKey_E)||ImGui::IsKeyDown(ImGuiKey_Space)?1.0f:0.0f)-
+                 (ImGui::IsKeyDown(ImGuiKey_Q)?1.0f:0.0f);
+        if(fwd!=0||rgt!=0||up!=0){
+            float speed=6.0f*(io.KeyShift?3.0f:1.0f)*
+                        (io.KeyAlt?0.25f:1.0f);
+            pv.cam.MoveLocal(fwd,rgt,up,io.DeltaTime,speed);
+        }
+    }
     // Click (press+release without drag) selects collider/zone/spawn.
     static ImVec2 pressPos{0,0}; static bool pressValid=false;
     if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
@@ -468,13 +484,36 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // Rotate the whole collider set around the field center
         // (one undo step). 90-degree turns swap field length/width.
         static bool rotateIncludeRest=false;
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Rotate All Colliders");
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Rotate All Colliders 90 deg");
         ImGui::Checkbox("Also rotate zones/spawns/stations",&rotateIncludeRest);
-        if(ImGui::Button("Rotate 90 CW")) state.RotateAllColliders(1,rotateIncludeRest);
+        // Field axes are NWU: X=length Blue->Red, Y=width
+        // South->North, Z=up. Labels name the motion + axis so
+        // "Y" here is not confused with engine Y-up.
+        using RA=FieldBuilderState::RotateAxis;
+        ImGui::TextDisabled("Roll (around length, Blue->Red):");
         ImGui::SameLine();
-        if(ImGui::Button("Rotate 90 CCW")) state.RotateAllColliders(-1,rotateIncludeRest);
+        if(ImGui::Button("Roll +90##rxp")) state.RotateAllCollidersAxis(RA::X,1,rotateIncludeRest);
         ImGui::SameLine();
-        if(ImGui::Button("Rotate 180")) state.RotateAllColliders(2,rotateIncludeRest);
+        if(ImGui::Button("Roll -90##rxm")) state.RotateAllCollidersAxis(RA::X,-1,rotateIncludeRest);
+        ImGui::TextDisabled("Pitch (around width, South->North):");
+        ImGui::SameLine();
+        if(ImGui::Button("Pitch +90##ryp")) state.RotateAllCollidersAxis(RA::Y,1,rotateIncludeRest);
+        ImGui::SameLine();
+        if(ImGui::Button("Pitch -90##rym")) state.RotateAllCollidersAxis(RA::Y,-1,rotateIncludeRest);
+        ImGui::TextDisabled("Yaw (around up):");
+        ImGui::SameLine();
+        if(ImGui::Button("Yaw 90 CW##rzcw")) state.RotateAllColliders(1,rotateIncludeRest);
+        ImGui::SameLine();
+        if(ImGui::Button("Yaw 90 CCW##rzccw")) state.RotateAllColliders(-1,rotateIncludeRest);
+        ImGui::SameLine();
+        if(ImGui::Button("Yaw 180##rz180")) state.RotateAllColliders(2,rotateIncludeRest);
+        ImGui::TextWrapped("Roll/pitch lay a sideways/standing import flat: "
+            "content re-centers and re-grounds, field size unchanged. "
+            "Angled (non-90 yaw) colliders become bounding boxes - "
+            "a warning names them.");
+        if(!state.rotateWarning.empty())
+            ImGui::TextColored({1.0f,0.65f,0.2f,1.0f},"%s",
+                               state.rotateWarning.c_str());
         ImGui::Separator();
         ExpandCollapseButtons(ui.forceColliders);
         ImGui::SameLine(); ImGui::TextDisabled("%zu colliders",m.colliders.size());
@@ -692,6 +731,16 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             ImGui::InputDouble("cam FOV deg",&v.camFovDeg);
             if(ImGui::Button("View from this camera"))
                 preview.cam.PresetStationCamera(m,k);
+            ImGui::SameLine();
+            if(ImGui::Button("Set alliance camera to current view")){
+                glm::vec3 eye=preview.cam.Eye();
+                glm::vec3 tgt=preview.cam.LookTarget();
+                state.SetStationCameraFromView(k,
+                    {eye.x,eye.y,eye.z},{tgt.x,tgt.y,tgt.z},
+                    preview.cam.fovDeg);
+            }
+            ImGui::TextDisabled("Fly with WASD+Q/E over the preview, "
+                                "then set this station's camera to it.");
             }
             ImGui::PopID(); ++stationIdx; }
           ui.forceStations=0; }

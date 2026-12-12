@@ -1,6 +1,7 @@
 
 #include "Tools/FieldBuilder/FieldBuilderState.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 namespace FRCBananaSim::Tools::FieldBuilder {
@@ -234,6 +235,191 @@ bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
     if(q!=2) std::swap(manifest.fieldLengthM,manifest.fieldWidthM);
     SyncHistoryBaseline();
     packWarning=DetectLegacyScrambledPack();
+    return true;
+}
+FieldBuilderState::RotateResult FieldBuilderState::RotateAllCollidersAxis(
+        RotateAxis axis,int quarterTurns,bool includeRest){
+    RotateResult r;
+    int q=((quarterTurns%4)+4)%4; // 0,1=+90 RH,2,3=-90 RH
+    if(q==0) return r;
+    const double L=manifest.fieldLengthM, W=manifest.fieldWidthM;
+    if(L<=0||W<=0) return r;
+    if(axis==RotateAxis::Z){
+        // Yaw around up: existing exact path (swaps L/W on odd
+        // turns). +90 right-hand about +Z is the old 90 CCW.
+        r.ok=RotateAllColliders(q==1?-1:q==2?2:1,includeRest);
+        rotateWarning="";
+        return r;
+    }
+    if(manifest.colliders.empty()&&!includeRest) return r;
+    // Right-hand-rule quarter turns about NWU X (length) or
+    // Y (width), applied q times so 180 works the same way.
+    auto rotVecOnce=[&](glm::dvec3 v)->glm::dvec3{
+        if(axis==RotateAxis::X) return {v.x,-v.z,v.y}; // y->z, z->-y
+        return {v.z,v.y,-v.x};                          // z->x, x->-z
+    };
+    auto rotVec=[&](glm::dvec3 v){
+        for(int i=0;i<q;++i) v=rotVecOnce(v);
+        return v;
+    };
+    const glm::dvec3 pivot{L/2,W/2,0};
+    auto rotPoint=[&](glm::dvec3 p){ return pivot+rotVec(p-pivot); };
+    auto normDeg=[](double d){
+        while(d<=-180.0) d+=360.0;
+        while(d>180.0) d-=360.0;
+        return d;
+    };
+    const double kDeg=3.14159265358979/180.0;
+    PushUndoSnapshot();
+    std::vector<std::string> approxNames;
+    // Rotated collider AABB bounds, for re-center/re-ground.
+    bool haveBounds=false; glm::dvec3 bMin{0,0,0},bMax{0,0,0};
+    auto growBounds=[&](glm::dvec3 c,glm::dvec3 wh){
+        if(!haveBounds){ bMin=c-wh; bMax=c+wh; haveBounds=true; return; }
+        bMin={std::min(bMin.x,c.x-wh.x),std::min(bMin.y,c.y-wh.y),
+              std::min(bMin.z,c.z-wh.z)};
+        bMax={std::max(bMax.x,c.x+wh.x),std::max(bMax.y,c.y+wh.y),
+              std::max(bMax.z,c.z+wh.z)};
+    };
+    for(auto&c:manifest.colliders){
+        // Local box axes (yaw-only): a1/a2 horizontal, a3 up.
+        double th=c.yawDeg*kDeg;
+        glm::dvec3 axes[3]={{std::cos(th),std::sin(th),0},
+                            {-std::sin(th),std::cos(th),0},{0,0,1}};
+        double half[3]={c.halfExtentsM.x,c.halfExtentsM.y,c.halfExtentsM.z};
+        if(c.shape=="Cylinder"||c.shape=="Capsule"){
+            // Vertical-axis shape: radius in x/y, halfHeight in z.
+            half[0]=half[1]=c.radiusM>0?c.radiusM:c.halfExtentsM.x;
+            half[2]=c.halfHeightM>0?c.halfHeightM:c.halfExtentsM.z;
+        }
+        glm::dvec3 ra[3]={rotVec(axes[0]),rotVec(axes[1]),rotVec(axes[2])};
+        // World AABB half extents of the rotated box.
+        glm::dvec3 wh{0,0,0};
+        for(int i=0;i<3;++i)
+            wh+=glm::dvec3{std::abs(ra[i].x),std::abs(ra[i].y),
+                            std::abs(ra[i].z)}*half[i];
+        c.centerM=rotPoint(c.centerM);
+        growBounds(c.centerM,wh);
+        // Representable as a yaw box only if one rotated local
+        // axis is vertical (yaw a multiple of 90) and the shape
+        // is a plain box.
+        int vert=-1;
+        for(int i=0;i<3;++i) if(std::abs(ra[i].z)>0.999) vert=i;
+        if(c.shape=="Box"&&vert>=0){
+            int h1=(vert+1)%3, h2=(vert+2)%3;
+            double yaw=std::atan2(ra[h1].y,ra[h1].x)/kDeg;
+            // Box is symmetric: normalize yaw to (-90,90].
+            while(yaw<=-90.0) yaw+=180.0;
+            while(yaw>90.0) yaw-=180.0;
+            c.yawDeg=yaw;
+            c.halfExtentsM={half[h1],half[h2],half[vert]};
+        }else{
+            // Tipped orientation a yaw box cannot hold: use the
+            // AABB (conservative, never smaller) and warn.
+            approxNames.push_back(c.name.empty()?"(unnamed)":c.name);
+            c.shape="Box"; c.yawDeg=0; c.halfExtentsM=wh;
+            c.radiusM=0; c.halfHeightM=0;
+        }
+    }
+    if(includeRest){
+        for(auto&z:manifest.scoringZones){
+            z.centerM=rotPoint(z.centerM);
+            z.exitPositionM=rotPoint(z.exitPositionM);
+            z.exitVelocityMps=rotVec(z.exitVelocityMps);
+            z.entryPlaneNormal=rotVec(z.entryPlaneNormal);
+            if(z.shape=="Cylinder"&&z.radiusM>0){
+                // Cylinder axis tips horizontal: becomes a box.
+                double rad=z.radiusM;
+                double hh=z.halfHeightM>0?z.halfHeightM:z.halfExtentsM.z;
+                glm::dvec3 wh=rotVec({rad,rad,hh});
+                z.halfExtentsM={std::abs(wh.x),std::abs(wh.y),std::abs(wh.z)};
+                z.shape="Box"; z.radiusM=0; z.halfHeightM=0;
+                approxNames.push_back("zone "+z.id);
+            }else{
+                glm::dvec3 wh=rotVec(z.halfExtentsM);
+                z.halfExtentsM={std::abs(wh.x),std::abs(wh.y),std::abs(wh.z)};
+            }
+        }
+        for(auto&sp:manifest.pieceSpawns)
+            sp.positionM=rotPoint(sp.positionM);
+        for(auto&[k,v]:manifest.allianceStations){
+            glm::dvec3 p=rotPoint({v.xM,v.yM,0});
+            v.xM=p.x; v.yM=p.y;
+            // Start heading: rotate its direction; if it ends up
+            // vertical there is no heading - keep the old one.
+            double h=v.headingDeg*kDeg;
+            glm::dvec3 hd=rotVec({std::cos(h),std::sin(h),0});
+            if(std::hypot(hd.x,hd.y)>1e-6)
+                v.headingDeg=normDeg(std::atan2(hd.y,hd.x)/kDeg);
+            glm::dvec3 cam=rotPoint({v.camXM,v.camYM,v.camZM});
+            v.camXM=cam.x; v.camYM=cam.y; v.camZM=cam.z;
+            double ch=v.camHeadingDeg*kDeg, cp=v.camPitchDeg*kDeg;
+            glm::dvec3 cd=rotVec({std::cos(cp)*std::cos(ch),
+                                  std::cos(cp)*std::sin(ch),std::sin(cp)});
+            v.camPitchDeg=std::asin(std::clamp(cd.z,-1.0,1.0))/kDeg;
+            if(std::hypot(cd.x,cd.y)>1e-6)
+                v.camHeadingDeg=normDeg(std::atan2(cd.y,cd.x)/kDeg);
+        }
+    }
+    // Re-center the affected horizontal axis on the field and
+    // re-ground (lowest collider point at z=0). The other
+    // horizontal axis is untouched. With no colliders, bounds
+    // come from nothing and no shift is applied.
+    glm::dvec3 shift{0,0,0};
+    if(haveBounds){
+        if(axis==RotateAxis::X) shift.y=W/2-(bMin.y+bMax.y)/2;
+        else shift.x=L/2-(bMin.x+bMax.x)/2;
+        shift.z=-bMin.z;
+    }
+    if(shift.x!=0||shift.y!=0||shift.z!=0){
+        for(auto&c:manifest.colliders) c.centerM+=shift;
+        if(includeRest){
+            for(auto&z:manifest.scoringZones){
+                z.centerM+=shift; z.exitPositionM+=shift; }
+            for(auto&sp:manifest.pieceSpawns) sp.positionM+=shift;
+            for(auto&[k,v]:manifest.allianceStations){
+                v.xM+=shift.x; v.yM+=shift.y;
+                v.camXM+=shift.x; v.camYM+=shift.y; v.camZM+=shift.z; }
+        }
+    }
+    SyncHistoryBaseline();
+    packWarning=DetectLegacyScrambledPack();
+    r.ok=true; r.approximated=(int)approxNames.size();
+    if(!approxNames.empty()){
+        r.warning="Rotated, but "+std::to_string(approxNames.size())+
+            " item(s) tipped into an orientation a yaw-only box "
+            "cannot represent and became axis-aligned bounding "
+            "boxes (check by hand): ";
+        for(size_t i=0;i<approxNames.size()&&i<6;++i){
+            if(i) r.warning+=", ";
+            r.warning+=approxNames[i];
+        }
+        if(approxNames.size()>6) r.warning+=", ...";
+    }
+    rotateWarning=r.warning;
+    return r;
+}
+bool FieldBuilderState::SetStationCameraFromView(
+        const std::string& stationKey,glm::dvec3 eyeEngine,
+        glm::dvec3 lookTargetEngine,double fovDeg){
+    auto it=manifest.allianceStations.find(stationKey);
+    if(it==manifest.allianceStations.end()) return false;
+    glm::dvec3 dE=lookTargetEngine-eyeEngine;
+    double len=std::sqrt(dE.x*dE.x+dE.y*dE.y+dE.z*dE.z);
+    if(len<1e-9) return false;
+    const double L=manifest.fieldLengthM, W=manifest.fieldWidthM;
+    glm::dvec3 eyeN=Field::FieldCoords::EngineToWpiNwu(eyeEngine,L,W);
+    // Engine dir (x=north,y=up,z=Red) -> NWU dir (x=Red,y=north,z=up).
+    glm::dvec3 dN{dE.z/len,dE.x/len,dE.y/len};
+    const double kDeg=3.14159265358979/180.0;
+    PushUndoSnapshot();
+    auto&v=it->second;
+    v.camXM=eyeN.x; v.camYM=eyeN.y; v.camZM=eyeN.z;
+    v.camPitchDeg=std::asin(std::clamp(dN.z,-1.0,1.0))/kDeg;
+    if(std::hypot(dN.x,dN.y)>1e-9)
+        v.camHeadingDeg=std::atan2(dN.y,dN.x)/kDeg;
+    v.camFovDeg=std::clamp(fovDeg,15.0,120.0);
+    SyncHistoryBaseline();
     return true;
 }
 void FieldBuilderState::AddSpawnGrid(const std::string& typeId,glm::dvec3 o,int nx,int ny,double sp){

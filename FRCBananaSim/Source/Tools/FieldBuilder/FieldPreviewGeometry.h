@@ -121,6 +121,15 @@ struct OrbitCamera {
     glm::vec3 Eye() const;
     glm::mat4 View() const;
     glm::mat4 Projection(float aspect) const;
+    // Point the camera is looking at (orbit target, or the
+    // free-eye look target). Eye()+LookTarget() is what
+    // "Set alliance camera to current view" captures.
+    glm::vec3 LookTarget() const { return freeEye?lookTarget:target; }
+    // WASD fly: translate eye+target together along the view
+    // direction (forward, incl. pitch), view-right, and world
+    // up. Amounts are -1..1 axes; speedMps is scaled by dt.
+    void MoveLocal(float forward,float right,float up,
+                   float dtSeconds,float speedMps);
     void Drag(float dxPixels,float dyPixels);   // orbit
     void Pan(float dxPixels,float dyPixels);    // slide target
     void Zoom(float wheelSteps);

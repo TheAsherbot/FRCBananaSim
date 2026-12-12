@@ -157,6 +157,20 @@ static void ToOrbit(OrbitCamera& c){
     c.yawDeg=(float)std::atan2(off.x,off.z)*57.29578f;
     c.freeEye=false;
 }
+void OrbitCamera::MoveLocal(float forward,float right,float up,
+                            float dt,float speedMps){
+    if(dt<=0||speedMps<=0) return;
+    glm::vec3 eye=Eye();
+    glm::vec3 fwd=LookTarget()-eye;
+    if(glm::length(fwd)<1e-6f) return;
+    fwd=glm::normalize(fwd);
+    glm::vec3 rgt=glm::cross(fwd,glm::vec3{0,1,0});
+    rgt=glm::length(rgt)<1e-6f?glm::vec3{1,0,0}:glm::normalize(rgt);
+    glm::vec3 delta=(fwd*forward+rgt*right+
+                     glm::vec3{0,1,0}*up)*(speedMps*dt);
+    if(freeEye){ eyePos+=delta; lookTarget+=delta; }
+    else target+=delta; // eye is derived from target: moves too
+}
 void OrbitCamera::Drag(float dx,float dy){
     ToOrbit(*this);
     yawDeg-=dx*0.35f;
