@@ -149,6 +149,98 @@ bool FieldBuilderState::Redo(){
 }
 static std::string FlipAlliance(const std::string& a){
     return a=="Blue"?"Red":a=="Red"?"Blue":a; }
+
+namespace {
+// Place a composite piece: local offset (NWU, hub frame) rotated
+// by the hub yaw around the hub center.
+Field::Collider Piece(const Field::Collider& hub,const std::string& suffix,
+                      const std::string& shape,glm::dvec3 localCenter,
+                      glm::dvec3 half,double extraYawDeg=0){
+    Field::Collider c;
+    c.name=hub.name+" "+suffix; c.shape=shape; c.material=hub.material;
+    c.group=hub.name;
+    double yaw=hub.yawDeg*3.14159265358979/180.0;
+    double cs=std::cos(yaw), sn=std::sin(yaw);
+    c.centerM={hub.centerM.x+localCenter.x*cs-localCenter.y*sn,
+               hub.centerM.y+localCenter.x*sn+localCenter.y*cs,
+               localCenter.z};
+    c.halfExtentsM=half; c.yawDeg=hub.yawDeg+extraYawDeg;
+    return c;
+}
+} // namespace
+int FieldBuilderState::MakeHubComposite(size_t i){
+    if(i>=manifest.colliders.size()) return 0;
+    PushUndoSnapshot();
+    auto hub=manifest.colliders[i];
+    double hx=std::max(0.15,hub.halfExtentsM.x), hy=std::max(0.15,hub.halfExtentsM.y);
+    double hz=std::max(0.15,hub.halfExtentsM.z);
+    double z0=hub.centerM.z-hz, top=hub.centerM.z+hz;
+    const double t=0.05;                    // wall thickness
+    const double exitHalfW=std::min(0.28,hy*0.6);
+    const double exitH=std::min(0.45,2*hz*0.7);
+    std::vector<Field::Collider> pieces;
+    // Side + front walls, full height, open top.
+    pieces.push_back(Piece(hub,"wall left","Box",{0,hy-t/2,hub.centerM.z},{hx,t/2,hz}));
+    pieces.push_back(Piece(hub,"wall right","Box",{0,-(hy-t/2),hub.centerM.z},{hx,t/2,hz}));
+    pieces.push_back(Piece(hub,"wall front","Box",{hx-t/2,0,hub.centerM.z},{t/2,hy,hz}));
+    // Back wall: two segments + lintel leave the exit opening.
+    double segHalfY=(hy-exitHalfW)/2, segY=(hy+exitHalfW)/2;
+    pieces.push_back(Piece(hub,"wall back left","Box",{-(hx-t/2),segY,hub.centerM.z},{t/2,segHalfY,hz}));
+    pieces.push_back(Piece(hub,"wall back right","Box",{-(hx-t/2),-segY,hub.centerM.z},{t/2,segHalfY,hz}));
+    double lintelBottom=z0+exitH;
+    if(top>lintelBottom+0.02)
+        pieces.push_back(Piece(hub,"exit lintel","Box",
+            {-(hx-t/2),0,(lintelBottom+top)/2},{t/2,exitHalfW,(top-lintelBottom)/2}));
+    // Interior ramp: wedge high at front, sloping down to exit.
+    double rampH=std::min(0.65,2*hz*0.65);
+    pieces.push_back(Piece(hub,"ramp floor","Wedge",
+        {0,0,z0+rampH/2},{hx-t,hy-t,rampH/2}));
+    // Funnel guides: wedges along side walls sloping balls to center.
+    pieces.push_back(Piece(hub,"funnel left","Wedge",
+        {0,hy-t-0.10,z0+rampH*0.35},{0.10,hx-t,rampH*0.35},-90));
+    pieces.push_back(Piece(hub,"funnel right","Wedge",
+        {0,-(hy-t-0.10),z0+rampH*0.35},{0.10,hx-t,rampH*0.35},90));
+    manifest.colliders.erase(manifest.colliders.begin()+i);
+    manifest.colliders.insert(manifest.colliders.begin()+i,
+                              pieces.begin(),pieces.end());
+    SyncHistoryBaseline();
+    return (int)pieces.size();
+}
+int FieldBuilderState::MakeBumpComposite(size_t i){
+    if(i>=manifest.colliders.size()) return 0;
+    PushUndoSnapshot();
+    auto bump=manifest.colliders[i];
+    double hx=std::max(0.1,bump.halfExtentsM.x), hy=bump.halfExtentsM.y;
+    double hz=bump.halfExtentsM.z;
+    // Two wedges meeting at the center ridge: drive up one, down
+    // the other. Slope runs along local X.
+    auto up=Piece(bump,"ramp up","Wedge",
+        {-hx/2,0,bump.centerM.z},{hx/2,hy,hz});
+    auto down=Piece(bump,"ramp down","Wedge",
+        {hx/2,0,bump.centerM.z},{hx/2,hy,hz},180);
+    manifest.colliders.erase(manifest.colliders.begin()+i);
+    manifest.colliders.insert(manifest.colliders.begin()+i,{up,down});
+    SyncHistoryBaseline();
+    return 2;
+}
+bool FieldBuilderState::ConvertColliderToRamp(size_t i){
+    if(i>=manifest.colliders.size()) return false;
+    PushUndoSnapshot();
+    manifest.colliders[i].shape="Wedge";
+    SyncHistoryBaseline();
+    return true;
+}
+bool FieldBuilderState::AddColliderPiece(size_t i){
+    if(i>=manifest.colliders.size()) return false;
+    PushUndoSnapshot();
+    auto c=manifest.colliders[i];
+    c.name+=" piece";
+    if(c.group.empty()) c.group=manifest.colliders[i].name;
+    c.centerM.x+=0.2;
+    manifest.colliders.insert(manifest.colliders.begin()+i+1,c);
+    SyncHistoryBaseline();
+    return true;
+}
 void FieldBuilderState::MirrorColliderX(size_t i){
     if(i>=manifest.colliders.size()) return; PushUndoSnapshot();
     auto c=manifest.colliders[i];
@@ -439,7 +531,76 @@ void FieldBuilderState::AddSpawnGrid(const std::string& typeId,glm::dvec3 o,int 
     GenerateSpawnGrid(typeId,o,nx,ny,sp,sp,false);
 }
 int FieldBuilderState::SpawnCountForType(const std::string& typeId) const {
-    int n=0; for(auto&s:manifest.pieceSpawns) if(s.typeId==typeId) ++n; return n;
+    int n=0; for(auto&s:manifest.pieceSpawns) if(s.typeId==typeId) ++n;
+    for(auto&g:manifest.spawnGrids) if(g.typeId==typeId)
+        n+=std::max(0,g.countX)*std::max(0,g.countY);
+    return n;
+}
+bool FieldBuilderState::ApplyConePreset(size_t i){
+    if(i>=manifest.pieceTypes.size()) return false;
+    PushUndoSnapshot();
+    auto&t=manifest.pieceTypes[i];
+    t.shape="Box"; t.diameterM=0.36; t.sizeM={0.36,0.36,0.32};
+    t.subShapes={
+        {"Box",{0,0,-0.1475},{0.36,0.36,0.025},0.05,0.02,0},
+        {"Frustum",{0,0,0.0125},{0.22,0.22,0.295},0.11,0.035,0},
+    };
+    SyncHistoryBaseline(); return true;
+}
+bool FieldBuilderState::ApplyIndentedPrismPreset(size_t i){
+    if(i>=manifest.pieceTypes.size()) return false;
+    PushUndoSnapshot();
+    auto&t=manifest.pieceTypes[i];
+    t.shape="Box"; t.diameterM=0.10; t.sizeM={0.10,0.10,0.10};
+    // Top/bottom plates + narrower core = grip groove around middle.
+    t.subShapes={
+        {"Box",{0,0,0.04},{0.10,0.10,0.02},0.05,0.02,0},
+        {"Box",{0,0,-0.04},{0.10,0.10,0.02},0.05,0.02,0},
+        {"Box",{0,0,0},{0.075,0.075,0.06},0.05,0.02,0},
+    };
+    SyncHistoryBaseline(); return true;
+}
+int FieldBuilderState::AddSpawnGrid(const std::string& typeId){
+    bool known=false;
+    for(auto&t:manifest.pieceTypes) known|=t.id==typeId;
+    if(!known){ lastError="unknown piece type "+typeId; return -1; }
+    PushUndoSnapshot();
+    Field::SpawnGrid g;
+    g.name="Grid"; int k=1;
+    auto taken=[&](const std::string& n){
+        for(auto&g2:manifest.spawnGrids) if(g2.name==n) return true;
+        return false; };
+    while(taken(g.name)) g.name="Grid "+std::to_string(++k);
+    g.typeId=typeId;
+    g.positionM={manifest.fieldLengthM/2,manifest.fieldWidthM/2,0};
+    g.anchor="Center"; g.countX=6; g.countY=4;
+    g.spacingXM=0.3; g.spacingYM=0.3;
+    manifest.spawnGrids.push_back(g);
+    SyncHistoryBaseline();
+    return (int)manifest.spawnGrids.size()-1;
+}
+std::string FieldBuilderState::GridLabel(size_t i) const {
+    if(i>=manifest.spawnGrids.size()) return "";
+    auto&g=manifest.spawnGrids[i];
+    return g.name.empty()?"Grid "+std::to_string(i+1):g.name;
+}
+std::string FieldBuilderState::RenameGrid(size_t i,const std::string& newName){
+    if(i>=manifest.spawnGrids.size()) return "";
+    std::string name=newName;
+    size_t b=name.find_first_not_of(" \t"), e=name.find_last_not_of(" \t");
+    if(b==std::string::npos) return "";
+    name=name.substr(b,e-b+1);
+    if(name==manifest.spawnGrids[i].name) return name;
+    std::string base=name; int k=1;
+    auto taken=[&](const std::string& n){
+        for(size_t j=0;j<manifest.spawnGrids.size();++j)
+            if(j!=i&&manifest.spawnGrids[j].name==n) return true;
+        return false; };
+    while(taken(name)) name=base+" ("+std::to_string(++k)+")";
+    PushUndoSnapshot();
+    manifest.spawnGrids[i].name=name;
+    SyncHistoryBaseline();
+    return name;
 }
 FieldBuilderState::GridResult FieldBuilderState::GenerateSpawnGridChecked(
         const std::string& typeId,glm::dvec3 start,

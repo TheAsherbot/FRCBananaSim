@@ -10,6 +10,12 @@
 #include "Renderer/GlbMeshLoader.h"
 #include "Tools/FieldBuilder/FieldBuilderState.h"
 #include "Tools/FieldBuilder/FieldPreviewGeometry.h"
+#include "Physics/JoltContext.h"
+#include "Physics/FieldColliderBodies.h"
+#include "Physics/PhysicsConfig.h"
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1012,6 +1018,241 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,IsLegacyScrambledPack(st.manifest));
         TEST_EXPECT_TRUE(ctx,st.RepairLegacyPack()); // one-click path
         TEST_EXPECT_TRUE(ctx,st.manifest.fieldLengthM>15.0);
+    }
+
+    // --- GLB alignment: scoring-table outlier must not offset field
+    {
+        using namespace Tools::FieldBuilder;
+        std::vector<GlbSamplePoint> pts;
+        for(float x=-8;x<=8;x+=0.2f) for(float y=-4;y<=4;y+=0.2f)
+            pts.push_back({{x,y,0},0.04f});
+        for(float x=-1;x<=1;x+=0.5f) for(float y=5.5f;y<=6.5f;y+=0.5f)
+            pts.push_back({{x,y,1},0.25f}); // scoring table
+        auto rb=RobustGlbBounds(pts);
+        TEST_EXPECT_TRUE(ctx,rb.valid);
+        TEST_EXPECT_NEAR(ctx,(rb.mn.x+rb.mx.x)/2,0.0,0.15);
+        TEST_EXPECT_NEAR(ctx,(rb.mn.y+rb.mx.y)/2,0.0,0.15);
+        // Old total-bounds centering would be ~0.9 off in y.
+        auto model=GlbPreviewModelMatrix({-8,-4,0},{8,6.5f,3},rb,{0,0,0},0);
+        glm::vec3 c=glm::vec3(model*glm::vec4((rb.mn+rb.mx)*0.5f,1));
+        TEST_EXPECT_NEAR(ctx,c.x,0.0,0.01);
+        TEST_EXPECT_NEAR(ctx,c.z,0.0,0.01);
+        // Nudge: NWU +y -> engine +x.
+        auto nudged=GlbPreviewModelMatrix({-8,-4,0},{8,6.5f,3},rb,{0,0.5,0},0);
+        glm::vec3 nc=glm::vec3(nudged*glm::vec4((rb.mn+rb.mx)*0.5f,1));
+        TEST_EXPECT_NEAR(ctx,nc.x,0.5,0.01);
+        // Visual offset round-trips; old packs default zero.
+        FieldManifest vm=m; vm.visualOffsetM={0.1,-0.2,0.05}; vm.visualYawDeg=3;
+        FieldManifest vm2; std::string verr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(SerializeFieldManifest(vm),vm2,verr));
+        TEST_EXPECT_NEAR(ctx,vm2.visualOffsetM.y,-0.2,1e-9);
+        TEST_EXPECT_NEAR(ctx,vm2.visualYawDeg,3.0,1e-9);
+    }
+    // --- Preview mesh winding: signed volume positive, normals out
+    {
+        using namespace Tools::FieldBuilder;
+        for(auto mesh:{MakeBoxMesh(),MakeWedgeMesh(),MakeCylinderMesh()}){
+            double vol=0;
+            for(size_t i=0;i+2<mesh.indices.size();i+=3){
+                glm::vec3 a,b,c;
+                for(int k=0;k<3;++k){
+                    unsigned idx=mesh.indices[i+k];
+                    glm::vec3 v{mesh.verts[idx*6],mesh.verts[idx*6+1],mesh.verts[idx*6+2]};
+                    if(k==0)a=v; else if(k==1)b=v; else c=v;
+                }
+                vol+=glm::dot(a,glm::cross(b,c))/6.0;
+                glm::vec3 n=glm::cross(b-a,c-a);
+                glm::vec3 stored{mesh.verts[mesh.indices[i]*6+3],
+                                 mesh.verts[mesh.indices[i]*6+4],
+                                 mesh.verts[mesh.indices[i]*6+5]};
+                TEST_EXPECT_TRUE(ctx,glm::dot(n,stored)>0);
+            }
+            TEST_EXPECT_TRUE(ctx,vol>0.05);
+        }
+    }
+    // --- Persistent spawn grid: edit round-trip + expansion
+    {
+        Tools::FieldBuilder::FieldBuilderState gs; gs.manifest=m;
+        int gi=gs.AddSpawnGrid(m.pieceTypes[0].id);
+        TEST_EXPECT_TRUE(ctx,gi>=0);
+        auto&g=gs.manifest.spawnGrids[gi];
+        g.name="Center Fuel"; g.anchor="Corner"; g.yawDeg=90;
+        g.positionM={2,3,0}; g.spacingXM=0.5; g.spacingYM=0.25;
+        g.countX=3; g.countY=2;
+        auto expanded=ExpandSpawnGrid(g);
+        TEST_EXPECT_EQ(ctx,(int)expanded.size(),6);
+        // Corner anchor + yaw 90: +X local -> +Y world.
+        TEST_EXPECT_NEAR(ctx,expanded[0].x,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,expanded[1].y,3.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,expanded[3].x,1.75,1e-9);
+        g.anchor="Center";
+        auto centered=ExpandSpawnGrid(g);
+        double cx=0,cy=0; for(auto&p:centered){cx+=p.x;cy+=p.y;}
+        TEST_EXPECT_NEAR(ctx,cx/6,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,cy/6,3.0,1e-9);
+        // Round-trip through JSON, PieceManager expands, preview too.
+        FieldManifest gm2; std::string gerr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(gs.manifest),gm2,gerr));
+        TEST_EXPECT_EQ(ctx,(int)gm2.spawnGrids.size(),1);
+        TEST_EXPECT_TRUE(ctx,gm2.spawnGrids[0].name=="Center Fuel");
+        PieceManager pm(gm2);
+        TEST_EXPECT_EQ(ctx,pm.ActualCount(m.pieceTypes[0].id),
+                       gs.SpawnCountForType(m.pieceTypes[0].id));
+        auto scene=Tools::FieldBuilder::BuildPreviewScene(gm2,{});
+        int spawnBoxes=0;
+        for(auto&b:scene.boxes)
+            if(b.layer==Tools::FieldBuilder::PreviewLayer::Spawns) ++spawnBoxes;
+        TEST_EXPECT_TRUE(ctx,spawnBoxes>=6);
+        TEST_EXPECT_TRUE(ctx,gs.RenameGrid(gi,"Fuel Grid")=="Fuel Grid");
+        TEST_EXPECT_TRUE(ctx,gs.Undo());
+    }
+    // --- Hub composite + bump + ramp conversion (editor state)
+    FieldManifest hubM=m;
+    {
+        Tools::FieldBuilder::FieldBuilderState hs; hs.manifest=m;
+        hs.manifest.colliders.clear();
+        Field::Collider hub; hub.name="Hub Blue"; hub.shape="Box";
+        hub.centerM={4.7,4.0,0.9}; hub.halfExtentsM={0.7,0.7,0.9};
+        hs.manifest.colliders.push_back(hub);
+        int pieces=hs.MakeHubComposite(0);
+        TEST_EXPECT_TRUE(ctx,pieces>=7);
+        bool hasRamp=false,hasExit=false;
+        for(auto&c:hs.manifest.colliders){
+            TEST_EXPECT_TRUE(ctx,c.group=="Hub Blue");
+            if(c.shape=="Wedge") hasRamp=true;
+            if(c.name.find("lintel")!=std::string::npos) hasExit=true;
+        }
+        TEST_EXPECT_TRUE(ctx,hasRamp&&hasExit);
+        hubM=hs.manifest;
+        TEST_EXPECT_TRUE(ctx,hs.Undo());
+        TEST_EXPECT_EQ(ctx,(int)hs.manifest.colliders.size(),1);
+        // Bump -> two wedges; box -> ramp.
+        Tools::FieldBuilder::FieldBuilderState bs; bs.manifest=m; bs.manifest.colliders.clear();
+        Field::Collider bump; bump.name="Bump"; bump.shape="Box";
+        bump.centerM={8,4,0.15}; bump.halfExtentsM={0.5,1.0,0.15};
+        bs.manifest.colliders.push_back(bump);
+        TEST_EXPECT_EQ(ctx,bs.MakeBumpComposite(0),2);
+        TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[0].shape=="Wedge");
+        TEST_EXPECT_TRUE(ctx,bs.ConvertColliderToRamp(0));
+        // Preview renders wedges as wedges, cylinders as cylinders.
+        auto scene=Tools::FieldBuilder::BuildPreviewScene(bs.manifest,{});
+        int wedges=0;
+        for(auto&b:scene.boxes)
+            if(b.shape==Tools::FieldBuilder::PreviewShape::Wedge) ++wedges;
+        TEST_EXPECT_EQ(ctx,wedges,2);
+    }
+#ifndef BANANA_NO_JOLT_LINK
+    // --- Physics: ball drops into hub, rolls down ramp, exits back;
+    //     ball traverses bump wedges. Real Jolt bodies, no teleport.
+    {
+        Physics::JoltContext jolt;
+        TEST_EXPECT_TRUE(ctx,jolt.Initialize());
+        auto& bi=jolt.GetBodyInterface();
+        // Ground plane body.
+        {
+            JPH::BoxShapeSettings gs(JPH::Vec3(30,0.1f,30));
+            auto shape=gs.Create().Get();
+            JPH::BodyCreationSettings bs(shape,JPH::RVec3(0,-0.1,0),
+                JPH::Quat::sIdentity(),JPH::EMotionType::Static,
+                Physics::ObjectLayers::Ground);
+            bi.CreateAndAddBody(bs,JPH::EActivation::DontActivate);
+        }
+        auto bodies=Physics::CreateFieldColliderBodies(jolt,hubM);
+        TEST_EXPECT_TRUE(ctx,bodies.size()>=7);
+        auto dropBall=[&](glm::dvec3 nwu){
+            auto e=FieldCoords::WpiNwuToEngine(nwu,hubM.fieldLengthM,hubM.fieldWidthM);
+            JPH::SphereShapeSettings ss(0.075f);
+            auto shape=ss.Create().Get();
+            JPH::BodyCreationSettings bs(shape,JPH::RVec3(e.x,e.y,e.z),
+                JPH::Quat::sIdentity(),JPH::EMotionType::Dynamic,
+                Physics::ObjectLayers::GamePiece);
+            bs.mFriction=0.65f; bs.mRestitution=0.35f;
+            bs.mOverrideMassProperties=JPH::EOverrideMassProperties::CalculateInertia;
+            bs.mMassPropertiesOverride.mMass=0.22f;
+            return bi.CreateAndAddBody(bs,JPH::EActivation::Activate);
+        };
+        // Drop into hub top (center 4.7,4.0, top z=1.8).
+        auto ball=dropBall({4.7,4.0,2.4});
+        bool exited=false; double minX=1e9;
+        for(int step=0;step<200*6;++step){
+            jolt.Step(1.0f/200.0f);
+            auto p=bi.GetPosition(ball);
+            auto nwu=FieldCoords::EngineToWpiNwu({p.GetX(),p.GetY(),p.GetZ()},
+                                                 hubM.fieldLengthM,hubM.fieldWidthM);
+            minX=std::min(minX,nwu.x);
+            if(nwu.x<4.7-0.7-0.2&&nwu.z<0.3) exited=true;
+        }
+        TEST_EXPECT_TRUE(ctx,exited); // out the back, on the carpet
+        TEST_EXPECT_TRUE(ctx,minX<3.8);
+        Physics::RemoveFieldColliderBodies(jolt,bodies);
+        // Bump traversal: roll ball at bump wedges with velocity.
+        FieldManifest bumpM=m; bumpM.colliders.clear();
+        Tools::FieldBuilder::FieldBuilderState bs; bs.manifest=bumpM;
+        Field::Collider bump; bump.name="Bump"; bump.shape="Box";
+        bump.centerM={8,4,0.15}; bump.halfExtentsM={0.5,1.0,0.15};
+        bs.manifest.colliders.push_back(bump);
+        bs.MakeBumpComposite(0);
+        auto bumpBodies=Physics::CreateFieldColliderBodies(jolt,bs.manifest);
+        auto ball2=dropBall({6.8,4.0,0.2});
+        // NWU +X velocity = engine +Z.
+        bi.SetLinearVelocity(ball2,JPH::Vec3(0,0,2.5f));
+        bool crossed=false; double maxZ=0;
+        for(int step=0;step<200*4;++step){
+            jolt.Step(1.0f/200.0f);
+            auto p=bi.GetPosition(ball2);
+            auto nwu=FieldCoords::EngineToWpiNwu({p.GetX(),p.GetY(),p.GetZ()},
+                                                 hubM.fieldLengthM,hubM.fieldWidthM);
+            maxZ=std::max(maxZ,nwu.z);
+            if(nwu.x>8.8) crossed=true;
+        }
+        TEST_EXPECT_TRUE(ctx,crossed);
+        TEST_EXPECT_TRUE(ctx,maxZ>0.2); // rode up over the bump
+        Physics::RemoveFieldColliderBodies(jolt,bumpBodies);
+        jolt.Shutdown();
+    }
+#endif
+    // --- Piece size tolerance: validation + seeded variation
+    {
+        FieldManifest tm=m;
+        tm.pieceTypes[0].sizeToleranceM=0.01;
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(tm,err));
+        FieldManifest badTol=tm; badTol.pieceTypes[0].sizeMinM=0.20;
+        TEST_EXPECT_FALSE(ctx,ValidateFieldManifest(badTol,err));
+        PieceManager pm1(tm), pm2(tm);
+        bool varied=false;
+        for(size_t i=0;i<pm1.Pieces().size();++i){
+            double d=pm1.Pieces()[i].config.diameterM;
+            TEST_EXPECT_TRUE(ctx,d>=tm.pieceTypes[0].SizeMinM()-1e-9);
+            TEST_EXPECT_TRUE(ctx,d<=tm.pieceTypes[0].SizeMaxM()+1e-9);
+            TEST_EXPECT_NEAR(ctx,d,pm2.Pieces()[i].config.diameterM,0.0);
+            if(std::abs(d-tm.pieceTypes[0].diameterM)>1e-4) varied=true;
+        }
+        TEST_EXPECT_TRUE(ctx,pm1.Pieces().empty()||varied);
+        // Round-trip.
+        FieldManifest tm2; std::string terr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(SerializeFieldManifest(tm),tm2,terr));
+        TEST_EXPECT_NEAR(ctx,tm2.pieceTypes[0].sizeToleranceM,0.01,1e-9);
+    }
+    // --- Compound pieces: cone / indented prism presets
+    {
+        Tools::FieldBuilder::FieldBuilderState cs; cs.manifest=m;
+        TEST_EXPECT_TRUE(ctx,cs.ApplyConePreset(0));
+        TEST_EXPECT_EQ(ctx,(int)cs.manifest.pieceTypes[0].subShapes.size(),2);
+        TEST_EXPECT_TRUE(ctx,cs.manifest.pieceTypes[0].subShapes[1].shape=="Frustum");
+        FieldManifest cm2; std::string cerr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(cs.manifest),cm2,cerr));
+        TEST_EXPECT_EQ(ctx,(int)cm2.pieceTypes[0].subShapes.size(),2);
+        PieceManager pm(cm2);
+        TEST_EXPECT_TRUE(ctx,!pm.Pieces().empty());
+        TEST_EXPECT_EQ(ctx,(int)pm.Pieces()[0].config.subShapes.size(),2);
+        TEST_EXPECT_TRUE(ctx,cs.ApplyIndentedPrismPreset(0));
+        TEST_EXPECT_EQ(ctx,(int)cs.manifest.pieceTypes[0].subShapes.size(),3);
+        // Core narrower than plates = grip indent.
+        TEST_EXPECT_TRUE(ctx,cs.manifest.pieceTypes[0].subShapes[2].sizeM.x<
+                             cs.manifest.pieceTypes[0].subShapes[0].sizeM.x);
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(cs.manifest,cerr));
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

@@ -69,6 +69,23 @@ struct FieldBuilderState {
     bool ImportWpilibAprilTags(size_t candidateIndex);
     std::vector<std::string> Validate() const;
     void MirrorColliderX(size_t i);   // Blue<->Red across field length
+    // --- Composite colliders -------------------------------------
+    // Convert one solid box into editable pieces (one undo step,
+    // pieces share group = original name). Returns pieces created,
+    // 0 = bad index. Nothing is deleted/respawned at runtime: the
+    // pieces are real colliders the physics consumes.
+    // Hub: 4 walls (back wall split around an exit opening +
+    // lintel), interior wedge ramp sloping down to the exit.
+    // Exit faces local -X (yaw+180); ball drops in the open top,
+    // rolls down the ramp, out the back opening.
+    int MakeHubComposite(size_t i);
+    // Bump: two wedges back to back (up one side, down the other).
+    int MakeBumpComposite(size_t i);
+    // Single box -> wedge/ramp in place (slope down toward -X
+    // local; flip by adding 180 to yawDeg).
+    bool ConvertColliderToRamp(size_t i);
+    // Duplicate a collider as an editable piece of the same group.
+    bool AddColliderPiece(size_t i);
     void MirrorColliderXY(size_t i);
     void MirrorZoneX(size_t i);
     // Rotate ALL colliders by quarter turns around the field center
@@ -153,6 +170,14 @@ struct FieldBuilderState {
     // Refuses out-of-field positions. Returns false + lastError.
     bool AddSpawn(const std::string& typeId, double xM, double yM);
     int SpawnCountForType(const std::string& typeId) const;
+    // Persistent spawn grid object (editable later, expands at
+    // preview/sim load). Returns grid index or -1.
+    int AddSpawnGrid(const std::string& typeId);
+    // Compound piece presets (editable sub-shapes after).
+    bool ApplyConePreset(size_t pieceTypeIndex);
+    bool ApplyIndentedPrismPreset(size_t pieceTypeIndex);
+    std::string RenameGrid(size_t i,const std::string& newName);
+    std::string GridLabel(size_t i) const;
     // --- Renaming (collapsible-header labels) --------------------
     // Every editor entry has a human-readable name shown in its
     // collapsible header. Rename* trims whitespace, rejects empty

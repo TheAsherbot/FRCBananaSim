@@ -1,0 +1,91 @@
+#include "Physics/FieldColliderBodies.h"
+#include "Physics/JoltContext.h"
+#include "Physics/PhysicsConfig.h"
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <algorithm>
+#include <cmath>
+namespace FRCBananaSim::Physics {
+namespace {
+// NWU local point (x length, y width, z up) -> engine local
+// (x width, y up, z length), matching FieldCoords.
+JPH::Vec3 EngLocal(glm::dvec3 p) {
+    return JPH::Vec3((float)p.y, (float)p.z, (float)p.x);
+}
+JPH::Ref<JPH::Shape> MakeShape(const Field::Collider& c) {
+    glm::dvec3 h = c.halfExtentsM;
+    h.x = std::max(0.005, h.x); h.y = std::max(0.005, h.y);
+    h.z = std::max(0.005, h.z);
+    if (c.shape == "Wedge" || c.shape == "Ramp") {
+        // Triangular prism: bottom rectangle, high edge at +X.
+        JPH::Vec3 pts[6] = {
+            EngLocal({-h.x, -h.y, -h.z}), EngLocal({h.x, -h.y, -h.z}),
+            EngLocal({h.x, h.y, -h.z}),   EngLocal({-h.x, h.y, -h.z}),
+            EngLocal({h.x, -h.y, h.z}),   EngLocal({h.x, h.y, h.z}),
+        };
+        JPH::ConvexHullShapeSettings settings(pts, 6, 0.0f);
+        auto result = settings.Create();
+        return result.IsValid() ? result.Get() : nullptr;
+    }
+    if (c.shape == "Cylinder") {
+        float r = (float)(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+        float hh = (float)(c.halfHeightM > 0 ? c.halfHeightM : h.z);
+        JPH::CylinderShapeSettings settings(hh, r);
+        auto result = settings.Create();
+        return result.IsValid() ? result.Get() : nullptr;
+    }
+    if (c.shape == "Capsule") {
+        float r = (float)(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+        float hh = (float)(c.halfHeightM > 0 ? c.halfHeightM
+                                             : std::max(0.01, h.z - r));
+        JPH::CapsuleShapeSettings settings(hh, r);
+        auto result = settings.Create();
+        return result.IsValid() ? result.Get() : nullptr;
+    }
+    // Box (default): engine half extents swap length/width.
+    JPH::BoxShapeSettings settings(
+        JPH::Vec3((float)h.y, (float)h.z, (float)h.x));
+    auto result = settings.Create();
+    return result.IsValid() ? result.Get() : nullptr;
+}
+} // namespace
+
+std::vector<JPH::BodyID> CreateFieldColliderBodies(
+        JoltContext& jolt, const Field::FieldManifest& m) {
+    std::vector<JPH::BodyID> bodies;
+    if (!jolt.IsInitialized()) return bodies;
+    auto& bi = jolt.GetBodyInterface();
+    for (const auto& c : m.colliders) {
+        auto shape = MakeShape(c);
+        if (!shape) continue;
+        auto e = Field::FieldCoords::WpiNwuToEngine(
+            c.centerM, m.fieldLengthM, m.fieldWidthM);
+        // NWU yaw (CCW from above) -> engine rotation about +Y.
+        float yawRad = (float)(c.yawDeg * 3.14159265358979 / 180.0);
+        JPH::Quat rot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yawRad);
+        JPH::BodyCreationSettings settings(
+            shape, JPH::RVec3(e.x, e.y, e.z), rot,
+            JPH::EMotionType::Static, ObjectLayers::NonMoving);
+        settings.mFriction = 0.6f;
+        settings.mRestitution = 0.1f;
+        JPH::BodyID id = bi.CreateAndAddBody(
+            settings, JPH::EActivation::DontActivate);
+        if (!id.IsInvalid()) bodies.push_back(id);
+    }
+    if (!bodies.empty()) jolt.OptimizeBroadPhase();
+    return bodies;
+}
+void RemoveFieldColliderBodies(JoltContext& jolt,
+                               std::vector<JPH::BodyID>& bodies) {
+    if (!jolt.IsInitialized()) { bodies.clear(); return; }
+    auto& bi = jolt.GetBodyInterface();
+    for (auto id : bodies) {
+        bi.RemoveBody(id);
+        bi.DestroyBody(id);
+    }
+    bodies.clear();
+}
+} // namespace FRCBananaSim::Physics

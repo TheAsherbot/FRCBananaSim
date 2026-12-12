@@ -22,6 +22,7 @@
 #include "Core/ECS/Systems/TransformPropagationSystem.h"
 #include "Physics/PhysicsConfig.h"
 #include "Physics/JoltContext.h"
+#include "Physics/FieldColliderBodies.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
@@ -800,6 +801,7 @@ int main(int argc, char* argv[])
                                     static_cast<float>(piece.config.colorRgb.y),
                                     static_cast<float>(piece.config.colorRgb.z));
         params.name = piece.config.name;
+        params.subShapes = piece.config.subShapes;
         Entity ball = FRCBananaSim::Session::SpawnGamePieceBall(
             scene, robot,
             glm::vec3(static_cast<float>(e.x), static_cast<float>(e.y),
@@ -1725,6 +1727,14 @@ int main(int argc, char* argv[])
                                 (pack.value()/"field.json").string(), fieldManifest, err)) {
                             matchCtl = std::make_unique<FRCBananaSim::Field::MatchController>(fieldManifest);
                             fieldStatus = fieldManifest.seasonName;
+                            // Field colliders as static Jolt bodies:
+                            // balls physically enter hub, roll down
+                            // ramp, exit back. No teleport/respawn.
+                            static std::vector<JPH::BodyID> fieldBodies;
+                            FRCBananaSim::Physics::RemoveFieldColliderBodies(
+                                joltContext, fieldBodies);
+                            fieldBodies = FRCBananaSim::Physics::
+                                CreateFieldColliderBodies(joltContext, fieldManifest);
                             spawnPackPieces(fieldManifest);
                         } else fieldStatus = err.empty() ? "no field pack found" : err;
                     }

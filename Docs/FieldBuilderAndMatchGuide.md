@@ -164,14 +164,20 @@ empty names are rejected. Zone/piece ids stay stable underneath
   diameter only). Calibrate mass/friction/restitution later in
   the calibration app. If intended count and placed spawns
   disagree, a yellow count warning shows - fix the count or the
-  spawns. **Grid spawner**: pick type, set start X/Y, count X/Y
-  and spacing X/Y, Generate Grid (optionally replacing that
-  type's spawns). The grid span is shown before you generate;
-  a grid that would land outside the field is refused with a
-  message and nothing is generated or cleared. Spawn Z is
-  auto-set to the piece's resting height (diameter/2 for a
-  ball, sizeZ/2 otherwise) on generate/add; edit Z per spawn
-  afterwards if a piece starts stacked or dropped.
+  spawns. **Spawn grids**: pick a type, click **Add Grid**. The
+  grid is one persistent editable object (collapsible named
+  entry), not a pile of individual spawns: edit its name, piece
+  type, anchor (Center = position is the grid center, Corner =
+  position is the first piece), position, yaw, spacing X/Y and
+  count X/Y any time. Preview and sim expand it to pieces at
+  load. Old individual spawns still work alongside grids.
+  Spawn Z <= 0 means resting height (diameter/2 for a ball).
+  **Compound pieces**: Preset Cone / Preset Indented Prism, or
+  Add sub-shape (Box/Sphere/Cylinder/Cone/Frustum/Wedge with
+  offset/size/radius). Physics is a compound body, so gripper
+  contact uses the indents. Importing a piece mesh GLB with
+  automatic convex decomposition is not supported - build the
+  piece from primitives.
   **Fuel (REBUILT 2026)**: name Fuel, Sphere, diameter/size
   0.150 m (approx 5.91 in), mass 0.22 kg, friction 0.65,
   restitution 0.35, color yellow (1, 0.78, 0.10), intended
@@ -260,6 +266,11 @@ Field keeps score. Match: pack timing following the DS clock.
   (`AprilTag_<id>` / `Tag_<id>`). Click **Import AprilTags from
   WPILib** in FieldBuilder and pick your season/perimeter (step 6).
   There is no loose layout file to find by searching.
+- **Whole field visuals offset sideways** — the GLB contains
+  outlier geometry (scoring table beside the field). Alignment
+  centers the dense field cluster and ignores the table; if a
+  residual offset remains, dial **Visual offset** X/Y/Z and
+  **Visual yaw** in the left panel and Save.
 - **Visuals huge / sim slow** — re-export GLB at medium/coarse
   resolution with the High Performance configuration, Without Fuel.
 - **Baked-in game pieces in visuals** — exported With Fuel. Re-export
@@ -274,8 +285,16 @@ Field keeps score. Match: pack timing following the DS clock.
 - `visual.glb` field tessellation in Fusion export is not wired yet;
   export GLB from Onshape as in step 4. The 3D primitive preview
   does not need it.
-- Field colliders are not yet spawned as physics bodies in the main
-  sim scene. Game pieces are: opening Practice / Match spawns the
+- Field colliders ARE physics bodies in the main sim scene:
+  opening Practice / Match creates static Jolt bodies for every
+  collider (box/wedge/cylinder, including composite pieces).
+  **Hubs**: select the hub collider, click **Make Hub
+  (hollow+ramp+exit)** - it becomes editable wall/ramp/exit
+  pieces (exit faces yaw+180), so balls fall in, roll down the
+  ramp, and exit the back physically. **Bumps**: **Make Bump
+  (2 ramps)** turns the prism into two wedges. Any collider can
+  be Box/Wedge/Cylinder; a wedge slopes down toward yaw+180.
+  Game pieces: opening Practice / Match spawns the
   pack's pieces with their configured shape/size/mass/friction/
   restitution/color, and Reset Field respawns them at the pack
   layout. A piece type with an intended count but no placed spawns

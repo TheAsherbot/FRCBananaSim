@@ -2,6 +2,7 @@
 #include "Field/PieceManager.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 namespace FRCBananaSim::Field {
 ResolvedPieceConfig ResolvePieceConfig(const PieceType& t){
     ResolvedPieceConfig c;
@@ -12,11 +13,16 @@ ResolvedPieceConfig ResolvePieceConfig(const PieceType& t){
     c.massKg=t.massKg; c.friction=t.friction; c.restitution=t.restitution;
     c.complianceK=t.complianceK; c.colorRgb=t.colorRgb;
     c.intendedCount=t.count;
+    c.sizeMinM=t.SizeMinM(); c.sizeMaxM=t.SizeMaxM();
+    c.subShapes=t.subShapes;
     return c;
 }
 PieceManager::PieceManager(const FieldManifest& m): manifest_(m){
     for(auto&t:m.pieceTypes) configs_[t.id]=ResolvePieceConfig(t);
     for(auto&s:m.pieceSpawns) SpawnPiece(s.typeId,s.positionM);
+    // Persistent spawn grids expand to pieces at load.
+    for(auto&g:m.spawnGrids)
+        for(auto&pos:ExpandSpawnGrid(g)) SpawnPiece(g.typeId,pos);
     // Intended count with no placed spawns: lay out a centered grid
     // so the count in the pack actually puts pieces on the field.
     for(auto&t:m.pieceTypes){
@@ -64,6 +70,22 @@ void PieceManager::ResetToStartingLayout(){
 ManagedPiece& PieceManager::SpawnPiece(const std::string& typeId, glm::dvec3 pos){
     ManagedPiece p; p.state.id=nextId_++; p.typeId=typeId;
     p.config=ConfigFor(typeId);
+    // Deterministic seeded size variation within tolerance:
+    // same pack + same spawn order = same sizes every run.
+    if(p.config.sizeMaxM>p.config.sizeMinM&&p.config.diameterM>0){
+        uint64_t h=0x9E3779B97F4A7C15ull*(uint64_t)(p.state.id+1)+2352ull;
+        h=(h^(h>>30))*0xBF58476D1CE4E5B9ull;
+        h=(h^(h>>27))*0x94D049BB133111EBull; h^=h>>31;
+        double u=(h>>11)*(1.0/9007199254740992.0); // [0,1)
+        double varied=p.config.sizeMinM+
+            u*(p.config.sizeMaxM-p.config.sizeMinM);
+        double scale=varied/p.config.diameterM;
+        p.config.diameterM=varied;
+        p.config.sizeM*=scale;
+        for(auto&sub:p.config.subShapes){
+            sub.offsetM*=scale; sub.sizeM*=scale;
+            sub.radiusM*=scale; sub.topRadiusM*=scale; }
+    }
     if(pos.z<=0) pos.z=p.config.RestHeightM();
     p.spawn=pos; p.state.pos=pos; p.state.prevPos=pos;
     pieces_.push_back(p); return pieces_.back();

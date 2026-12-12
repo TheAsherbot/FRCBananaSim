@@ -37,9 +37,18 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
     for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i];
         glm::dvec3 ctr=c.centerM, half=c.halfExtentsM;
         if(half.z<=0){ half.z=0.25; ctr.z=std::max(ctr.z,0.25); }
-        s.boxes.push_back({PreviewLayer::Colliders,Eng(ctr,L,W),EngHalf(half),(float)c.yawDeg,
-                           highlight(PickKind::Collider,(int)i,{0.70f,0.70f,0.75f,1.0f}),
-                           false,PickKind::Collider,(int)i});
+        glm::vec4 col=highlight(PickKind::Collider,(int)i,{0.70f,0.70f,0.75f,1.0f});
+        if(c.shape=="Cylinder"||c.shape=="Capsule"){
+            float r=(float)(c.radiusM>0?c.radiusM:std::max(half.x,half.y));
+            float hh=(float)(c.halfHeightM>0?c.halfHeightM:half.z);
+            s.cylinders.push_back({PreviewLayer::Colliders,Eng(ctr,L,W),r,hh,
+                                   col,false,PickKind::Collider,(int)i});
+        }else{
+            PreviewBox b{PreviewLayer::Colliders,Eng(ctr,L,W),EngHalf(half),
+                         (float)c.yawDeg,col,false,PickKind::Collider,(int)i};
+            if(c.shape=="Wedge"||c.shape=="Ramp") b.shape=PreviewShape::Wedge;
+            s.boxes.push_back(b);
+        }
     }
     // Scoring zones, translucent alliance color.
     for(size_t i=0;i<m.scoringZones.size();++i){ auto&z=m.scoringZones[i];
@@ -70,9 +79,43 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             col={(float)t2.colorRgb.x,(float)t2.colorRgb.y,(float)t2.colorRgb.z,1.0f};
         }
         if(p.z<=0) p.z=0.075;
-        s.boxes.push_back({PreviewLayer::Spawns,Eng(p,L,W),half,0,
-                           highlight(PickKind::Spawn,(int)i,col),true,
-                           PickKind::Spawn,(int)i});
+        const Field::PieceType* typePtr=nullptr;
+        for(auto&t2:m.pieceTypes) if(t2.id==sp.typeId) typePtr=&t2;
+        if(typePtr&&!typePtr->subShapes.empty()){
+            for(auto&sub:typePtr->subShapes){
+                glm::dvec3 ctr=p+sub.offsetM;
+                glm::dvec3 sz=sub.sizeM;
+                if(sub.shape=="Sphere"||sub.shape=="Cylinder"||
+                   sub.shape=="Cone"||sub.shape=="Frustum"){
+                    sz.x=sz.y=2*std::max(sub.radiusM,sub.topRadiusM);
+                }
+                PreviewBox b{PreviewLayer::Spawns,Eng(ctr,L,W),
+                    EngHalf(sz*0.5),(float)sub.yawDeg,
+                    highlight(PickKind::Spawn,(int)i,col),true,
+                    PickKind::Spawn,(int)i};
+                if(sub.shape=="Wedge") b.shape=PreviewShape::Wedge;
+                s.boxes.push_back(b);
+            }
+        }else{
+            s.boxes.push_back({PreviewLayer::Spawns,Eng(p,L,W),half,0,
+                               highlight(PickKind::Spawn,(int)i,col),true,
+                               PickKind::Spawn,(int)i});
+        }
+    }
+    // Spawn grids expand to piece boxes (same as sim load).
+    for(auto&g:m.spawnGrids){
+        glm::vec3 half{0.075f,0.075f,0.075f}; glm::vec4 col{1.0f,0.78f,0.16f,1.0f};
+        double restZ=0.075;
+        for(auto&t2:m.pieceTypes) if(t2.id==g.typeId){
+            glm::dvec3 sz=t2.EffectiveSizeM();
+            half={(float)(sz.y/2),(float)(sz.z/2),(float)(sz.x/2)};
+            restZ=t2.RestHeightM();
+            col={(float)t2.colorRgb.x,(float)t2.colorRgb.y,(float)t2.colorRgb.z,1.0f};
+        }
+        for(auto pos:Field::ExpandSpawnGrid(g)){
+            if(pos.z<=0) pos.z=restZ;
+            s.boxes.push_back({PreviewLayer::Spawns,Eng(pos,L,W),half,0,col,true});
+        }
     }
     // Alliance stations: white post + heading tick.
     for(auto&[k,v]:m.allianceStations){
@@ -104,24 +147,102 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
     return s;
 }
 
-glm::mat4 GlbPreviewModelMatrix(glm::vec3 mn, glm::vec3 mx){
-    glm::vec3 ext=mx-mn, ctr=(mn+mx)*0.5f;
-    glm::mat4 rot(1.0f);
+namespace {
+glm::mat4 GlbAxisRotation(glm::vec3 mn, glm::vec3 mx){
+    glm::vec3 ext=mx-mn;
     if(ext.z<=ext.x && ext.z<=ext.y){
         // Z-up source -> engine (y, z, -x)
-        rot=glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{1,0,0,0},
-                      glm::vec4{0,1,0,0},glm::vec4{0,0,0,1});
-    } else if(ext.y<=ext.x && ext.y<=ext.z){
-        // Y-up source, x=length -> engine (z, y, -x)
-        rot=glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{0,1,0,0},
-                      glm::vec4{1,0,0,0},glm::vec4{0,0,0,1});
+        return glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{1,0,0,0},
+                         glm::vec4{0,1,0,0},glm::vec4{0,0,0,1});
     }
+    if(ext.y<=ext.x && ext.y<=ext.z){
+        // Y-up source, x=length -> engine (z, y, -x)
+        return glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{0,1,0,0},
+                         glm::vec4{1,0,0,0},glm::vec4{0,0,0,1});
+    }
+    return glm::mat4(1.0f);
+}
+float TransformedMinY(const glm::mat4& rot,glm::vec3 mn,glm::vec3 mx){
+    float baseY=1e30f;
+    for(int i=0;i<8;++i){
+        glm::vec3 c{i&1?mx.x:mn.x,i&2?mx.y:mn.y,i&4?mx.z:mn.z};
+        baseY=std::min(baseY,(rot*glm::vec4(c,1.0f)).y);
+    }
+    return baseY;
+}
+} // namespace
+GlbRobustBounds RobustGlbBounds(const std::vector<GlbSamplePoint>& samples){
+    GlbRobustBounds out;
+    if(samples.size()<16) return out;
+    glm::vec3 mn=samples[0].pos, mx=samples[0].pos;
+    double totalWeight=0;
+    for(auto&sp:samples){ mn=glm::min(mn,sp.pos); mx=glm::max(mx,sp.pos);
+                          totalWeight+=sp.weight; }
+    if(totalWeight<=0) return out;
+    // A bin counts as populated above a tiny fraction of total
+    // area; runs break on (near-)empty bins, which is exactly the
+    // gap between the field and a detached scoring table.
+    const double threshold=totalWeight*0.00005;
+    const float binM=0.10f;
+    for(int axis=0;axis<3;++axis){
+        float lo=mn[axis], hi=mx[axis];
+        if(hi-lo<binM){ out.mn[axis]=lo; out.mx[axis]=hi; continue; }
+        int nb=(int)((hi-lo)/binM)+1;
+        std::vector<double> hist(nb,0.0);
+        for(auto&sp:samples){
+            int b=std::clamp((int)((sp.pos[axis]-lo)/binM),0,nb-1);
+            hist[b]+=sp.weight;
+        }
+        // Largest run (by area) of populated bins, allowing up to
+        // two empty bins inside (doorways/gaps in the perimeter).
+        int bestStart=0,bestEnd=nb-1; double bestWeight=-1;
+        int runStart=-1,gap=0; double runWeight=0;
+        auto closeRun=[&](int endExclusive){
+            if(runStart>=0&&runWeight>bestWeight){
+                bestWeight=runWeight; bestStart=runStart;
+                bestEnd=endExclusive-1-gap; // trim trailing gap bins
+            }
+            runStart=-1; gap=0; runWeight=0;
+        };
+        for(int b=0;b<nb;++b){
+            if(hist[b]>=threshold){
+                if(runStart<0) runStart=b;
+                gap=0; runWeight+=hist[b];
+            }else if(runStart>=0){
+                if(++gap>2) closeRun(b);
+            }
+        }
+        closeRun(nb);
+        out.mn[axis]=lo+bestStart*binM;
+        out.mx[axis]=std::min(hi,lo+(bestEnd+1)*binM);
+    }
+    out.valid=true;
+    return out;
+}
+glm::mat4 GlbPreviewModelMatrix(glm::vec3 mn, glm::vec3 mx){
+    glm::mat4 rot=GlbAxisRotation(mn,mx);
+    glm::vec3 ctr=(mn+mx)*0.5f;
     glm::vec3 c2=glm::vec3(rot*glm::vec4(ctr,1.0f));
-    float baseY=std::min({(rot*glm::vec4(mn.x,mn.y,mn.z,1)).y,
-        (rot*glm::vec4(mx.x,mx.y,mx.z,1)).y,
-        (rot*glm::vec4(mn.x,mx.y,mn.z,1)).y,
-        (rot*glm::vec4(mx.x,mn.y,mx.z,1)).y});
-    return glm::translate(glm::mat4(1.0f),glm::vec3{-c2.x,-baseY,-c2.z})*rot;
+    return glm::translate(glm::mat4(1.0f),
+        glm::vec3{-c2.x,-TransformedMinY(rot,mn,mx),-c2.z})*rot;
+}
+glm::mat4 GlbPreviewModelMatrix(glm::vec3 mn, glm::vec3 mx,
+                                const GlbRobustBounds& robust,
+                                glm::dvec3 visualOffsetM, double visualYawDeg){
+    glm::mat4 rot=GlbAxisRotation(mn,mx);
+    glm::vec3 ctr=robust.valid?(robust.mn+robust.mx)*0.5f:(mn+mx)*0.5f;
+    glm::vec3 c2=glm::vec3(rot*glm::vec4(ctr,1.0f));
+    float baseY=robust.valid?TransformedMinY(rot,robust.mn,robust.mx)
+                            :TransformedMinY(rot,mn,mx);
+    glm::mat4 model=glm::translate(glm::mat4(1.0f),
+        glm::vec3{-c2.x,-baseY,-c2.z})*rot;
+    if(visualYawDeg!=0.0)
+        model=glm::rotate(glm::mat4(1.0f),
+            glm::radians((float)visualYawDeg),glm::vec3{0,1,0})*model;
+    // NWU offset (x length, y width, z up) -> engine (y, z, x).
+    glm::vec3 engOff{(float)visualOffsetM.y,(float)visualOffsetM.z,
+                     (float)visualOffsetM.x};
+    return glm::translate(glm::mat4(1.0f),engOff)*model;
 }
 glm::vec3 OrbitCamera::Eye() const {
     if(freeEye) return eyePos;
@@ -211,6 +332,54 @@ bool OrbitCamera::PresetStationCamera(const Field::FieldManifest& m,
     LookFrom({(float)eyeE.x,(float)eyeE.y,(float)eyeE.z},
              {(float)tgtE.x,(float)tgtE.y,(float)tgtE.z},(float)v.camFovDeg);
     return true;
+}
+
+namespace {
+void PushTri(PreviewMesh& m,glm::vec3 a,glm::vec3 b,glm::vec3 c){
+    glm::vec3 n=glm::normalize(glm::cross(b-a,c-a));
+    unsigned base=(unsigned)(m.verts.size()/6);
+    for(auto v:{a,b,c})
+        m.verts.insert(m.verts.end(),{v.x,v.y,v.z,n.x,n.y,n.z});
+    m.indices.insert(m.indices.end(),{base,base+1,base+2});
+}
+void PushQuad(PreviewMesh& m,glm::vec3 a,glm::vec3 b,glm::vec3 c,glm::vec3 d){
+    PushTri(m,a,b,c); PushTri(m,a,c,d);
+}
+} // namespace
+PreviewMesh MakeBoxMesh(){
+    PreviewMesh m; const float h=0.5f;
+    // Outward-wound faces (CCW seen from outside).
+    PushQuad(m,{-h,-h,h},{h,-h,h},{h,h,h},{-h,h,h});       // +Z
+    PushQuad(m,{h,-h,-h},{-h,-h,-h},{-h,h,-h},{h,h,-h});   // -Z
+    PushQuad(m,{h,-h,h},{h,-h,-h},{h,h,-h},{h,h,h});       // +X
+    PushQuad(m,{-h,-h,-h},{-h,-h,h},{-h,h,h},{-h,h,-h});   // -X
+    PushQuad(m,{-h,h,h},{h,h,h},{h,h,-h},{-h,h,-h});       // +Y
+    PushQuad(m,{-h,-h,-h},{h,-h,-h},{h,-h,h},{-h,-h,h});   // -Y
+    return m;
+}
+PreviewMesh MakeWedgeMesh(){
+    // High edge at +Z top, slope down to -Z bottom edge.
+    PreviewMesh m; const float h=0.5f;
+    glm::vec3 a{-h,-h,-h},b{h,-h,-h},c{h,-h,h},d{-h,-h,h};
+    glm::vec3 e{h,h,h},f{-h,h,h};
+    PushQuad(m,a,b,c,d);          // bottom -Y
+    PushQuad(m,d,c,e,f);          // back +Z
+    PushTri(m,a,d,f);             // left triangle -X
+    PushTri(m,b,e,c);             // right triangle +X
+    PushQuad(m,a,f,e,b);          // slope
+    return m;
+}
+PreviewMesh MakeCylinderMesh(){
+    PreviewMesh m; const int SEG=24;
+    for(int i=0;i<SEG;++i){
+        float a0=(float)i/SEG*6.2831853f, a1=(float)(i+1)/SEG*6.2831853f;
+        glm::vec3 p0{std::cos(a0),-0.5f,std::sin(a0)},p1{std::cos(a1),-0.5f,std::sin(a1)};
+        glm::vec3 p2{std::cos(a1),0.5f,std::sin(a1)},p3{std::cos(a0),0.5f,std::sin(a0)};
+        PushQuad(m,p0,p3,p2,p1);
+        PushTri(m,{0,0.5f,0},p3,p2);
+        PushTri(m,{0,-0.5f,0},p1,p0);
+    }
+    return m;
 }
 PreviewScene FilterPreviewScene(const PreviewScene& s,const PreviewLayers& layers){
     PreviewScene out;

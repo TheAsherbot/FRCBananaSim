@@ -108,6 +108,16 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     ImGui::InputDouble("Field width (m)",&m.fieldWidthM);
     { char glb[256]; std::snprintf(glb,sizeof(glb),"%s",m.visualGlb.c_str());
       if(ImGui::InputText("Visual GLB file",glb,sizeof(glb))) m.visualGlb=glb; }
+    // Visual alignment nudge: automatic alignment centers the
+    // GLB's dense field cluster (scoring table ignored); these
+    // dial in any residual offset. Saved only when Asher saves.
+    ImGui::TextDisabled("Visual offset (m, x=Blue->Red y=South->North z=up)");
+    { double off[3]={m.visualOffsetM.x,m.visualOffsetM.y,m.visualOffsetM.z};
+      InputDouble3("Visual offset",off);
+      m.visualOffsetM={off[0],off[1],off[2]}; }
+    ImGui::InputDouble("Visual yaw (deg)",&m.visualYawDeg);
+    if(ImGui::SmallButton("Reset visual offset")){
+        m.visualOffsetM={0,0,0}; m.visualYawDeg=0; }
     for(auto&e:state.Validate()) ImGui::TextColored({1,0.7f,0.3f,1},"Validator: %s",e.c_str());
     for(auto&w:state.ValidateWarnings())
         ImGui::TextColored({1,0.85f,0.3f,1},"Warning (save still allowed): %s",w.c_str());
@@ -124,10 +134,12 @@ struct Preview3D {
     GLint uMvp=-1,uModel=-1,uColor=-1; // cached at Init, not per draw
     GLuint cubeVao=0,cubeVbo=0,cubeEbo=0; int cubeIdx=0;
     GLuint cylVao=0,cylVbo=0,cylEbo=0; int cylIdx=0;
+    GLuint wedgeVao=0,wedgeVbo=0,wedgeEbo=0; int wedgeIdx=0;
     OrbitCamera cam; bool camInit=false;
     PreviewLayers layers;
     struct GlbBuf{ GLuint vao=0,vbo=0,ebo=0; int idx=0; glm::vec4 color{1,1,1,1}; };
     std::vector<GlbBuf> glb; glm::vec3 glbMin{0,0,0},glbMax{0,0,0};
+    GlbRobustBounds glbRobust; // dense-cluster bounds (table ignored)
     std::string glbPath; std::filesystem::file_time_type glbTime{};
     bool glbLoaded=false;
 
@@ -175,37 +187,16 @@ struct Preview3D {
         uMvp=glGetUniformLocation(prog,"uMVP");
         uModel=glGetUniformLocation(prog,"uModel");
         uColor=glGetUniformLocation(prog,"uColor");
-        // Unit cube centered at origin, 24 verts (pos+normal).
-        const float c[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
-        std::vector<float> verts; std::vector<unsigned> idx;
-        for(int f=0;f<6;++f){
-            glm::vec3 n{c[f][0],c[f][1],c[f][2]};
-            glm::vec3 u=std::abs(n.y)>0.5f?glm::vec3{1,0,0}:glm::vec3{0,1,0};
-            glm::vec3 t1=glm::normalize(glm::cross(u,n));
-            glm::vec3 t2=glm::cross(n,t1);
-            unsigned base=(unsigned)(verts.size()/6);
-            for(int k=0;k<4;++k){
-                glm::vec3 corner=n*0.5f+t1*((k&1)?0.5f:-0.5f)+t2*((k&2)?0.5f:-0.5f);
-                verts.insert(verts.end(),{corner.x,corner.y,corner.z,n.x,n.y,n.z});
-            }
-            idx.insert(idx.end(),{base,base+1,base+2,base,base+2,base+3});
-        }
-        cubeIdx=(int)idx.size(); Upload(cubeVao,cubeVbo,cubeEbo,verts,idx);
-        // Unit cylinder radius 1, height 1, centered.
-        verts.clear(); idx.clear(); const int SEG=24;
-        for(int i=0;i<=SEG;++i){
-            float a=(float)i/SEG*6.2831853f, ca=std::cos(a), sa=std::sin(a);
-            verts.insert(verts.end(),{ca,-0.5f,sa,ca,0,sa, ca,0.5f,sa,ca,0,sa});
-        }
-        for(int i=0;i<SEG;++i){ unsigned b=i*2;
-            idx.insert(idx.end(),{b,b+1,b+2,b+1,b+3,b+2}); }
-        unsigned capBase=(unsigned)(verts.size()/6);
-        verts.insert(verts.end(),{0,0.5f,0,0,1,0, 0,-0.5f,0,0,-1,0});
-        for(int i=0;i<SEG;++i){
-            idx.insert(idx.end(),{capBase,capBase+2+i*2+1,capBase+2+((i+1)%SEG)*2+1});
-            idx.insert(idx.end(),{capBase+1,capBase+2+((i+1)%SEG)*2,capBase+2+i*2});
-        }
-        cylIdx=(int)idx.size(); Upload(cylVao,cylVbo,cylEbo,verts,idx);
+        // Unit meshes from headless geometry (winding tested).
+        auto box=MakeBoxMesh();
+        cubeIdx=(int)box.indices.size();
+        Upload(cubeVao,cubeVbo,cubeEbo,box.verts,box.indices);
+        auto wedge=MakeWedgeMesh();
+        wedgeIdx=(int)wedge.indices.size();
+        Upload(wedgeVao,wedgeVbo,wedgeEbo,wedge.verts,wedge.indices);
+        auto cyl=MakeCylinderMesh();
+        cylIdx=(int)cyl.indices.size();
+        Upload(cylVao,cylVbo,cylEbo,cyl.verts,cyl.indices);
         return true;
     }
     void EnsureFbo(int w,int h){
@@ -235,6 +226,25 @@ struct Preview3D {
         if(!FRCBananaSim::Renderer::LoadGlbModel(path,model)||model.Empty())
             return false;
         glbMin=model.boundsMin; glbMax=model.boundsMax;
+        { // Sample triangles (centroid + area, cap ~300k) for
+          // dense-cluster bounds; area weighting makes the field
+          // rectangle dominate over detailed mechanisms/tables.
+          size_t totalTris=0;
+          for(auto&sm:model.subMeshes) totalTris+=sm.indices.size()/3;
+          size_t stride=std::max<size_t>(1,totalTris/300000);
+          std::vector<GlbSamplePoint> sample;
+          sample.reserve(totalTris/stride+1);
+          size_t seen=0;
+          for(auto&sm:model.subMeshes)
+              for(size_t i=0;i+2<sm.indices.size();i+=3){
+                  if(seen++%stride!=0) continue;
+                  glm::vec3 a=sm.positions[sm.indices[i]];
+                  glm::vec3 b=sm.positions[sm.indices[i+1]];
+                  glm::vec3 c=sm.positions[sm.indices[i+2]];
+                  float area=0.5f*glm::length(glm::cross(b-a,c-a));
+                  sample.push_back({(a+b+c)/3.0f,area});
+              }
+          glbRobust=RobustGlbBounds(sample); }
         for(auto&sm:model.subMeshes){
             std::vector<float> verts; verts.reserve(sm.positions.size()*6);
             for(size_t i=0;i<sm.positions.size();++i){
@@ -272,7 +282,9 @@ struct Preview3D {
         glm::mat4 vp=cam.Projection((float)w/(float)std::max(1,h))*cam.View();
         glBindFramebuffer(GL_FRAMEBUFFER,fbo);
         glViewport(0,0,w,h);
-        glEnable(GL_DEPTH_TEST); glEnable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+        glDisable(GL_CULL_FACE); // never cull preview faces
+        glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glClearColor(0.10f,0.12f,0.16f,1.0f);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
@@ -285,14 +297,18 @@ struct Preview3D {
         // Opaque first (GLB replaces primitive colliders/plane), then
         // translucent overlays without depth writes.
         if(usedGlb){
-            glm::mat4 model=GlbPreviewModelMatrix(glbMin,glbMax);
+            glm::mat4 model=GlbPreviewModelMatrix(glbMin,glbMax,glbRobust,
+                m.visualOffsetM,m.visualYawDeg);
             for(auto&b:glb) Draw(vp,b.vao,b.idx,model,b.color);
         }
         for(auto&b:scene.boxes){
             if(usedGlb&&b.layer==PreviewLayer::Carpet) continue;
             if(b.color.a<0.99f) continue;
             if(usedGlb&&b.layer==PreviewLayer::Colliders) continue; // below, translucent
-            Draw(vp,cubeVao,cubeIdx,boxModel(b),b.color);
+            if(b.shape==PreviewShape::Wedge)
+                Draw(vp,wedgeVao,wedgeIdx,boxModel(b),b.color);
+            else
+                Draw(vp,cubeVao,cubeIdx,boxModel(b),b.color);
         }
         // Translucent pass sorted back-to-front (far first) so
         // overlapping collider/zone overlays blend correctly.
@@ -307,9 +323,18 @@ struct Preview3D {
                 auto&b=scene.boxes[item.index];
                 if(usedGlb&&b.layer==PreviewLayer::Carpet) continue;
                 glm::vec4 c=b.color;
-                if(usedGlb&&b.layer==PreviewLayer::Colliders&&c.a>=0.99f) c.a=0.45f;
+                // Collider overlay nearly solid + depth-written so
+                // faces don't vanish through each other (sorting is
+                // per-box, not per-triangle).
+                bool colliderOverlay=usedGlb&&b.layer==PreviewLayer::Colliders;
+                if(colliderOverlay&&c.a>=0.99f) c.a=0.88f;
                 if(c.a>=0.99f) continue;
-                Draw(vp,cubeVao,cubeIdx,boxModel(b),c);
+                if(colliderOverlay) glDepthMask(GL_TRUE);
+                if(b.shape==PreviewShape::Wedge)
+                    Draw(vp,wedgeVao,wedgeIdx,boxModel(b),c);
+                else
+                    Draw(vp,cubeVao,cubeIdx,boxModel(b),c);
+                if(colliderOverlay) glDepthMask(GL_FALSE);
             }
         }
         glDepthMask(GL_TRUE);
@@ -533,6 +558,24 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Collider,(int)i};
             InputDouble3("center",&c.centerM.x); InputDouble3("halfExtents",&c.halfExtentsM.x);
             ImGui::InputDouble("yawDeg",&c.yawDeg);
+            if(!c.group.empty()) ImGui::TextDisabled("group: %s",c.group.c_str());
+            ImGui::TextDisabled("shape:");
+            for(auto*sh:{"Box","Wedge","Cylinder"}){
+                ImGui::SameLine();
+                if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{ c.shape=sh; });
+            }
+            if(ImGui::Button("Make Hub (hollow+ramp+exit)")){
+                state.MakeHubComposite(i); ui.selection={};
+                ImGui::PopID(); break; }
+            ImGui::SameLine();
+            if(ImGui::Button("Make Bump (2 ramps)")){
+                state.MakeBumpComposite(i); ui.selection={};
+                ImGui::PopID(); break; }
+            if(ImGui::Button("Convert to Ramp")) state.ConvertColliderToRamp(i);
+            ImGui::SameLine();
+            if(ImGui::Button("Add Piece")){ state.AddColliderPiece(i);
+                ImGui::PopID(); break; }
+            ImGui::TextDisabled("Wedge slopes down toward yaw+180; hub exit faces yaw+180.");
             if(ImGui::Button("Mirror X")) state.MirrorColliderX(i);
             ImGui::SameLine(); if(ImGui::Button("Mirror XY")) state.MirrorColliderXY(i);
             ImGui::SameLine(); if(ImGui::Button("Delete")){
@@ -591,11 +634,10 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                             m.pieceTypes.size(),m.pieceSpawns.size());
         for(auto&w:state.CountMismatchWarnings())
             ImGui::TextColored({1,0.85f,0.3f,1},"Count warning: %s",w.c_str());
-        // Grid spawner controls.
-        static int gridType=0, gridCountX=6, gridCountY=4;
-        static double gridStart[3]={0,0,0.1}, gridSpacing[2]={0.3,0.3};
-        static bool gridClear=true, gridInit=false;
-        if(!gridInit){ gridStart[0]=m.fieldLengthM/2-0.75; gridStart[1]=m.fieldWidthM/2-0.45; gridInit=true; }
+        // Persistent spawn grids: Add Grid creates ONE editable
+        // grid object (not individual spawns); preview/sim expand
+        // it to pieces at load. Edit it any time below.
+        static int gridType=0;
         if(!m.pieceTypes.empty()){
             gridType=std::clamp(gridType,0,(int)m.pieceTypes.size()-1);
             if(ImGui::BeginCombo("Grid piece type",m.pieceTypes[gridType].id.c_str())){
@@ -603,34 +645,39 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     if(ImGui::Selectable(m.pieceTypes[i].id.c_str(),(int)i==gridType)) gridType=(int)i;
                 ImGui::EndCombo();
             }
-            ImGui::InputDouble("Grid start x (m)",&gridStart[0]); ImGui::SameLine();
-            ImGui::InputDouble("Grid start y (m)",&gridStart[1]);
-            ImGui::TextDisabled("Spawn Z auto-set to resting height %.3f m "
-                "(diameter/2); edit Z per spawn after generating.",
-                m.pieceTypes[gridType].RestHeightM());
-            ImGui::InputInt("Count X",&gridCountX); ImGui::SameLine();
-            ImGui::InputInt("Count Y",&gridCountY);
-            ImGui::InputDouble("Spacing X (m)",&gridSpacing[0]); ImGui::SameLine();
-            ImGui::InputDouble("Spacing Y (m)",&gridSpacing[1]);
-            { double endX=gridStart[0]+std::max(0,gridCountX-1)*gridSpacing[0];
-              double endY=gridStart[1]+std::max(0,gridCountY-1)*gridSpacing[1];
-              bool inBounds=gridStart[0]>=0&&gridStart[1]>=0&&
-                  endX>=0&&endY>=0&&endX<=m.fieldLengthM&&endY<=m.fieldWidthM&&
-                  gridCountX>0&&gridCountY>0;
-              ImGui::TextColored(inBounds?ImVec4{0.6f,0.9f,0.6f,1}:ImVec4{1,0.5f,0.4f,1},
-                  "Grid spans x %.2f..%.2f, y %.2f..%.2f (field %.2f x %.2f)%s",
-                  gridStart[0],endX,gridStart[1],endY,
-                  m.fieldLengthM,m.fieldWidthM,
-                  inBounds?"":" - OUT OF BOUNDS, Generate will refuse"); }
-            ImGui::Checkbox("Replace existing spawns of this type",&gridClear);
-            if(ImGui::Button("Generate Grid")){
-                auto r=state.GenerateSpawnGridChecked(m.pieceTypes[gridType].id,
-                    {gridStart[0],gridStart[1],0},
-                    gridCountX,gridCountY,
-                    gridSpacing[0],gridSpacing[1],gridClear);
-                state.lastError=r.message;
-            }
+            ImGui::SameLine();
+            if(ImGui::Button("Add Grid"))
+                state.AddSpawnGrid(m.pieceTypes[gridType].id);
         }
+        for(size_t gi=0;gi<m.spawnGrids.size();++gi){ auto&g=m.spawnGrids[gi];
+            ImGui::PushID(3000+(int)gi);
+            std::string header=state.GridLabel(gi)+"  ("+g.typeId+" "+
+                std::to_string(g.countX)+"x"+std::to_string(g.countY)+")";
+            if(EntryHeader(ui,PickKind::None,gi,header,ui.forcePieces)){
+            RenameField("grid"+std::to_string(gi),state.GridLabel(gi),
+                [&](const std::string& n){ state.RenameGrid(gi,n); });
+            if(ImGui::BeginCombo("piece type",g.typeId.c_str())){
+                for(auto&t:m.pieceTypes)
+                    if(ImGui::Selectable(t.id.c_str(),t.id==g.typeId)) g.typeId=t.id;
+                ImGui::EndCombo(); }
+            if(ImGui::BeginCombo("anchor",g.anchor.c_str())){
+                for(auto*a:{"Center","Corner"})
+                    if(ImGui::Selectable(a,g.anchor==a)) g.anchor=a;
+                ImGui::EndCombo(); }
+            InputDouble3("position",&g.positionM.x);
+            ImGui::InputDouble("yawDeg",&g.yawDeg);
+            ImGui::InputDouble("spacing X (m)",&g.spacingXM); ImGui::SameLine();
+            ImGui::InputDouble("spacing Y (m)",&g.spacingYM);
+            ImGui::InputInt("count X",&g.countX); ImGui::SameLine();
+            ImGui::InputInt("count Y",&g.countY);
+            g.countX=std::max(1,g.countX); g.countY=std::max(1,g.countY);
+            ImGui::TextDisabled("%d pieces when expanded; Z<=0 = resting height",
+                                g.countX*g.countY);
+            if(ImGui::Button("Delete grid")){
+                DiscreteEdit(state,[&]{ m.spawnGrids.erase(m.spawnGrids.begin()+gi); });
+                ImGui::PopID(); break; }
+            }
+            ImGui::PopID(); }
         ImGui::Separator();
         for(size_t i=0;i<m.pieceTypes.size();++i){ auto&t=m.pieceTypes[i];
             ImGui::PushID(1000+(int)i);
@@ -652,6 +699,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             { char idb[128]; std::snprintf(idb,sizeof(idb),"%s",t.id.c_str());
               if(ImGui::InputText("id",idb,sizeof(idb))){
                   for(auto&s:m.pieceSpawns) if(s.typeId==t.id) s.typeId=idb;
+                  for(auto&g:m.spawnGrids) if(g.typeId==t.id) g.typeId=idb;
                   t.id=idb; } }
             if(ImGui::BeginCombo("shape",t.shape.c_str())){
                 for(auto*sh:{"Sphere","Box","Cylinder","Capsule"})
@@ -659,6 +707,12 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 ImGui::EndCombo(); }
             ImGui::InputDouble("diameter / radius*2 (m)",&t.diameterM);
             InputDouble3("size x,y,z (0=diameter)",&t.sizeM.x);
+            ImGui::InputDouble("size tolerance +/- (m)",&t.sizeToleranceM);
+            ImGui::InputDouble("size min (m, 0=nominal-tol)",&t.sizeMinM);
+            ImGui::SameLine();
+            ImGui::InputDouble("size max (m, 0=nominal+tol)",&t.sizeMaxM);
+            ImGui::TextDisabled("Sim spawns each piece at a seeded size in %.3f..%.3f m",
+                                t.SizeMinM(),t.SizeMaxM());
             ImGui::InputDouble("massKg",&t.massKg);
             ImGui::InputDouble("friction",&t.friction);
             ImGui::InputDouble("restitution",&t.restitution);
@@ -668,6 +722,31 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
               if(ImGui::ColorEdit3("color",col)) t.colorRgb={col[0],col[1],col[2]}; }
             { char mat[128]; std::snprintf(mat,sizeof(mat),"%s",t.material.c_str());
               if(ImGui::InputText("material",mat,sizeof(mat))) t.material=mat; }
+            ImGui::Separator();
+            ImGui::TextDisabled("Compound sub-shapes (%zu) - gripper contact uses these",
+                                t.subShapes.size());
+            if(ImGui::SmallButton("Preset: Cone")) state.ApplyConePreset(i);
+            ImGui::SameLine();
+            if(ImGui::SmallButton("Preset: Indented Prism"))
+                state.ApplyIndentedPrismPreset(i);
+            for(size_t si=0;si<t.subShapes.size();++si){
+                auto&sub=t.subShapes[si]; ImGui::PushID(5000+(int)si);
+                if(ImGui::BeginCombo("sub shape",sub.shape.c_str())){
+                    for(auto*sh:{"Box","Sphere","Cylinder","Cone","Frustum","Wedge"})
+                        if(ImGui::Selectable(sh,sub.shape==sh)) sub.shape=sh;
+                    ImGui::EndCombo(); }
+                InputDouble3("offset",&sub.offsetM.x);
+                InputDouble3("size",&sub.sizeM.x);
+                ImGui::InputDouble("radius (bottom)",&sub.radiusM);
+                ImGui::SameLine();
+                ImGui::InputDouble("top radius",&sub.topRadiusM);
+                ImGui::InputDouble("yawDeg",&sub.yawDeg);
+                if(ImGui::SmallButton("Delete sub-shape")){
+                    DiscreteEdit(state,[&]{ t.subShapes.erase(t.subShapes.begin()+si); });
+                    ImGui::PopID(); break; }
+                ImGui::PopID(); }
+            if(ImGui::SmallButton("Add sub-shape")) DiscreteEdit(state,[&]{
+                t.subShapes.push_back(FRCBananaSim::Field::PieceSubShape{}); });
             if(ImGui::Button("Add spawn at field center"))
                 state.AddSpawn(t.id,m.fieldLengthM/2,m.fieldWidthM/2);
             ImGui::SameLine();
@@ -676,6 +755,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     m.pieceSpawns.erase(std::remove_if(m.pieceSpawns.begin(),m.pieceSpawns.end(),
                         [&](const FRCBananaSim::Field::PieceSpawn& sp){ return sp.typeId==t.id; }),
                         m.pieceSpawns.end());
+                    m.spawnGrids.erase(std::remove_if(m.spawnGrids.begin(),m.spawnGrids.end(),
+                        [&](const FRCBananaSim::Field::SpawnGrid& g){ return g.typeId==t.id; }),
+                        m.spawnGrids.end());
                     m.pieceTypes.erase(m.pieceTypes.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
             }

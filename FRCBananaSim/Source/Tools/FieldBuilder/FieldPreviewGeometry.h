@@ -40,6 +40,7 @@ struct PreviewSelection {
     bool operator==(const PreviewSelection& o) const {
         return kind==o.kind&&index==o.index; }
 };
+enum class PreviewShape { Box, Wedge };
 struct PreviewBox {
     PreviewLayer layer=PreviewLayer::Colliders;
     glm::vec3 center{0,0,0};       // engine frame, meters
@@ -48,6 +49,7 @@ struct PreviewBox {
     glm::vec4 color{0.7f,0.7f,0.75f,1.0f};
     bool overlay=false;            // drawn even over a GLB visual
     PickKind pickKind=PickKind::None; int pickIndex=-1;
+    PreviewShape shape=PreviewShape::Box;
 };
 struct PreviewCylinder {
     PreviewLayer layer=PreviewLayer::Zones;
@@ -95,6 +97,14 @@ std::vector<TranslucentItem> SortTranslucentBackToFront(
 struct ScreenLabel { glm::vec2 pos{0,0}; std::string text;
                      int priority=0; float distanceM=0; };
 std::vector<ScreenLabel> DeclutterLabels(std::vector<ScreenLabel> labels);
+// Unit meshes (centered, size 1) for preview rendering, headless
+// so winding/normals are unit-testable. Wedge: high edge at +Z
+// (engine), slope down toward -Z, matching NWU wedge high at +X.
+struct PreviewMesh { std::vector<float> verts; // pos+normal
+                     std::vector<unsigned> indices; };
+PreviewMesh MakeBoxMesh();
+PreviewMesh MakeWedgeMesh();
+PreviewMesh MakeCylinderMesh();
 // Copy with hidden layers removed (labels kept only if layers.labels).
 PreviewScene FilterPreviewScene(const PreviewScene& s,const PreviewLayers& layers);
 
@@ -103,6 +113,27 @@ PreviewScene FilterPreviewScene(const PreviewScene& s,const PreviewLayers& layer
 // Y-up (x=length,y=height,z=width). Engine is x=width,y=up,z=length.
 // Detected from bounds extents (smallest extent = height axis).
 glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax);
+
+// Dense-cluster bounds of a GLB vertex sample: per axis, the largest
+// contiguous run of populated histogram bins. Outlier geometry that
+// is sparse and separated by empty space (the scoring table beside
+// the field, stray end tables) falls outside the run, so centering
+// on these bounds aligns the FIELD, not the whole export. Centering
+// on total bounds dragged Asher's field ~0.84 m sideways.
+struct GlbRobustBounds { glm::vec3 mn{0,0,0}, mx{0,0,0}; bool valid=false; };
+// Weighted sample point: triangle centroid + triangle area. Area
+// weighting is essential - vertex density is dominated by detailed
+// mechanisms (hubs), while the carpet/perimeter are few huge
+// triangles; area makes the field rectangle the dominant cluster.
+struct GlbSamplePoint { glm::vec3 pos{0,0,0}; float weight=1.0f; };
+GlbRobustBounds RobustGlbBounds(const std::vector<GlbSamplePoint>& samples);
+
+// Alignment-aware matrix: rotation/base from total bounds, center
+// from robust bounds, plus the pack's manual nudge (NWU offset +
+// yaw, FieldManifest::visualOffsetM/visualYawDeg).
+glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax,
+                                const GlbRobustBounds& robust,
+                                glm::dvec3 visualOffsetM, double visualYawDeg);
 
 // Orbit camera around a target, same convention family as
 // Renderer::Camera orbit mode (yaw/pitch/distance), panel-local so it

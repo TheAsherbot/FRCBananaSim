@@ -18,6 +18,8 @@ struct ResolvedPieceConfig {
     double massKg=0.22, friction=0.65, restitution=0.35, complianceK=45000;
     glm::dvec3 colorRgb{1,0.78,0.10};
     int intendedCount=0; // 0 = unspecified
+    double sizeMinM=0, sizeMaxM=0; // tolerance range (diameter)
+    std::vector<PieceSubShape> subShapes;
     double RestHeightM() const { return sizeM.z*0.5; }
 };
 ResolvedPieceConfig ResolvePieceConfig(const PieceType& t);

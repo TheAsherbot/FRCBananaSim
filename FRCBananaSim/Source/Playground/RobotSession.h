@@ -27,6 +27,7 @@
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Physics/Components/ColliderComponent.h"
+#include "Field/FieldSchema.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Robot/RobotAssembler.h"
@@ -596,6 +597,9 @@ namespace FRCBananaSim::Session
         glm::vec3 sizeM{0.0f, 0.0f, 0.0f};
         glm::vec3 colorRgb{1.00f, 0.50f, 0.05f};
         std::string name = "Ball6Inch";
+        // Compound piece primitives (cone/indented prism); empty
+        // = single primitive from shape/size above.
+        std::vector<Field::PieceSubShape> subShapes;
     };
 
     /**
@@ -654,6 +658,65 @@ namespace FRCBananaSim::Session
         } else {
             col.shape = ColliderShape::Sphere;
             col.radius = 0.5f * sizeNwu.z;
+        }
+        if (!params.subShapes.empty()) {
+            // Compound body: first sub-shape is primary, rest are
+            // sub-colliders; gripper contact sees the real indents.
+            bool first = true;
+            for (const auto& sub : params.subShapes) {
+                ColliderPrimitive prim;
+                glm::vec3 off((float)sub.offsetM.y, (float)sub.offsetM.z,
+                              (float)sub.offsetM.x); // NWU -> engine
+                prim.localOffset = off;
+                prim.localRotation = glm::angleAxis(
+                    glm::radians((float)sub.yawDeg), glm::vec3(0,1,0));
+                glm::vec3 sz((float)sub.sizeM.y, (float)sub.sizeM.z,
+                             (float)sub.sizeM.x);
+                if (sub.shape == "Sphere") {
+                    prim.shape = ColliderShape::Sphere;
+                    prim.radius = (float)sub.radiusM;
+                } else if (sub.shape == "Cylinder") {
+                    prim.shape = ColliderShape::Cylinder;
+                    prim.radius = (float)sub.radiusM;
+                    prim.halfHeight = std::max(0.001f, sz.y * 0.5f);
+                } else if (sub.shape == "Cone" || sub.shape == "Frustum" ||
+                           sub.shape == "Wedge") {
+                    prim.shape = ColliderShape::ConvexHull;
+                    if (sub.shape == "Wedge") {
+                        float hx=sz.z/2, hy=sz.x/2, hz=sz.y/2;
+                        prim.hullPoints = {
+                            {-hy,-hz,-hx},{-hy,-hz,hx},{hy,-hz,hx},
+                            {hy,-hz,-hx},{-hy,hz,hx},{hy,hz,hx}};
+                    } else {
+                        float rB=(float)sub.radiusM;
+                        float rT=sub.shape=="Cone" ? 0.001f
+                                                   : (float)sub.topRadiusM;
+                        float hh=sz.y/2;
+                        for (int k=0;k<8;++k) {
+                            float a=k*0.785398f;
+                            prim.hullPoints.push_back(
+                                {rB*std::cos(a),-hh,rB*std::sin(a)});
+                            prim.hullPoints.push_back(
+                                {rT*std::cos(a),hh,rT*std::sin(a)});
+                        }
+                    }
+                } else {
+                    prim.shape = ColliderShape::Box;
+                    prim.boxHalfExtents = sz * 0.5f;
+                }
+                if (first) {
+                    col.shape = prim.shape;
+                    col.boxHalfExtents = prim.boxHalfExtents;
+                    col.radius = prim.radius;
+                    col.halfHeight = prim.halfHeight;
+                    col.hullPoints = prim.hullPoints;
+                    col.localOffset = prim.localOffset;
+                    col.localRotation = prim.localRotation;
+                    first = false;
+                } else {
+                    col.subColliders.push_back(prim);
+                }
+            }
         }
         scene.AddComponent(ball, col);
 
