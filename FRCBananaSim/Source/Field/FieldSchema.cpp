@@ -25,7 +25,6 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
                 errs.push_back("duplicate zone id "+z.id);
         if (z.type!="PieceEntersZone"&&z.type!="RobotInZone") errs.push_back(who+" bad type");
         if (z.shape!="Box"&&z.shape!="Cylinder") errs.push_back(who+" bad shape");
-        if (!inBounds(z.centerM)) errs.push_back(who+" out of bounds");
         if (z.onScorePieceAction!="Keep"&&z.onScorePieceAction!="Despawn"&&z.onScorePieceAction!="TeleportToExit")
             errs.push_back(who+" bad onScorePieceAction");
     }
@@ -55,7 +54,6 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
     for (size_t i=0;i<m.pieceSpawns.size();++i) { auto& s=m.pieceSpawns[i];
         bool known=false; for (auto& t:m.pieceTypes) known |= t.id==s.typeId;
         if (!known) errs.push_back("spawn #"+std::to_string(i)+" unknown piece type "+s.typeId);
-        if (!inBounds(s.positionM)) errs.push_back("spawn #"+std::to_string(i)+" "+s.typeId+" out of bounds at ("+std::to_string(s.positionM.x)+","+std::to_string(s.positionM.y)+")");
     }
     double prevEnd=0; bool first=true;
     for (auto& seg: m.matchTiming.segments) {
@@ -64,6 +62,19 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
         first=false; prevEnd=seg.endS;
     }
     return errs;
+}
+std::vector<std::string> ValidateFieldManifestWarnings(const FieldManifest& m) {
+    std::vector<std::string> out;
+    auto inBounds=[&](glm::dvec3 p){ return p.x>=-1&&p.x<=m.fieldLengthM+1&&p.y>=-1&&p.y<=m.fieldWidthM+1&&p.z>=-1; };
+    for (size_t i=0;i<m.scoringZones.size();++i) { auto& z=m.scoringZones[i];
+        if (!inBounds(z.centerM))
+            out.push_back("zone "+(z.id.empty()?"#"+std::to_string(i):z.id)+" out of bounds");
+    }
+    for (size_t i=0;i<m.pieceSpawns.size();++i) { auto& s=m.pieceSpawns[i];
+        if (!inBounds(s.positionM))
+            out.push_back("spawn #"+std::to_string(i)+" "+s.typeId+" out of bounds at ("+std::to_string(s.positionM.x)+","+std::to_string(s.positionM.y)+")");
+    }
+    return out;
 }
 bool ValidateFieldManifest(const FieldManifest& m, std::string& e) {
     auto errs=ValidateFieldManifestAll(m);

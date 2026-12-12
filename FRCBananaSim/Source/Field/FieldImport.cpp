@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 namespace FRCBananaSim::Field {
@@ -173,6 +174,102 @@ bool ImportFusionFieldExport(const fs::path& input, FieldManifest& out,
     rep.notes.push_back("field size inferred from perimeter inner faces");
     SeedManualDefaults(out);
     if(!ValidateFieldManifest(out,error)) return false;
+    return true;
+}
+
+namespace {
+// Axis extents of the collider set (center +- half extents).
+void ColliderExtents(const FieldManifest& m, glm::dvec3& lo, glm::dvec3& hi){
+    lo={1e9,1e9,1e9}; hi={-1e9,-1e9,-1e9};
+    for(auto&c:m.colliders){
+        lo=glm::min(lo,c.centerM-c.halfExtentsM);
+        hi=glm::max(hi,c.centerM+c.halfExtentsM);
+    }
+}
+// Which axis holds length/width/height, by extent size. A real
+// field is ~16.5 x 8 x 3 m, so the three extents are well
+// separated; identity order (x,y,z) = sane NWU pack.
+bool LegacyAxisOrder(const FieldManifest& m,int order[3]){
+    if(m.colliders.size()<5) return false;
+    glm::dvec3 lo,hi; ColliderExtents(m,lo,hi);
+    glm::dvec3 ext=hi-lo;
+    order[0]=0; order[1]=1; order[2]=2;
+    std::sort(order,order+3,[&](int a,int b){ return ext[a]>ext[b]; });
+    if(ext[order[0]]<10.0) return false;              // not field-scale
+    if(ext[order[0]]<1.4*ext[order[1]]) return false; // extents not separated
+    if(ext[order[1]]<1.8*ext[order[2]]) return false;
+    return !(order[0]==0&&order[1]==1&&order[2]==2);
+}
+} // namespace
+bool IsLegacyScrambledPack(const FieldManifest& m){
+    int order[3]; return LegacyAxisOrder(m,order);
+}
+bool RepairLegacyScrambledPack(FieldManifest& m, std::string& note){
+    int order[3];
+    if(!LegacyAxisOrder(m,order)){ note="pack does not look legacy scrambled"; return false; }
+    glm::dvec3 lo,hi; ColliderExtents(m,lo,hi);
+    glm::dvec3 ext=hi-lo;
+    auto perm=[&](glm::dvec3 v){ return glm::dvec3{v[order[0]],v[order[1]],v[order[2]]}; };
+    std::vector<Collider> kept; int dropped=0;
+    for(auto c:m.colliders){
+        // Effective footprint: a 90-degree yaw swaps local x/y halves.
+        double yaw90=std::fmod(std::abs(c.yawDeg),180.0);
+        if(yaw90>45.0&&yaw90<135.0){
+            std::swap(c.halfExtentsM.x,c.halfExtentsM.y); c.yawDeg=0;
+        }
+        glm::dvec3 size=perm(c.halfExtentsM*2.0);
+        bool root=c.halfExtentsM[order[0]]>0.45*ext[order[0]]&&
+                  c.halfExtentsM[order[1]]>0.45*ext[order[1]]&&
+                  c.halfExtentsM[order[2]]>0.45*ext[order[2]];
+        if(root||IsVisualOnly(c.name,size)){ dropped++; continue; }
+        c.centerM=perm(c.centerM);
+        c.halfExtentsM=perm(c.halfExtentsM);
+        kept.push_back(c);
+    }
+    if(kept.empty()){ note="repair would drop every collider"; return false; }
+    m.colliders=kept;
+    // Ground + origin: min corner at (0,0,0) before perimeter sizing.
+    ColliderExtents(m,lo,hi);
+    for(auto&c:m.colliders) c.centerM-=lo;
+    // Blue alliance at low x (names carry BLUE/RED in CAD imports).
+    double blueX=0,redX=0; int nb=0,nr=0;
+    for(auto&c:m.colliders){
+        if(Contains(c.name,"blue")){ blueX+=c.centerM.x; nb++; }
+        if(Contains(c.name,"red")){ redX+=c.centerM.x; nr++; }
+    }
+    ColliderExtents(m,lo,hi);
+    if(nb&&nr&&blueX/nb>redX/nr)
+        for(auto&c:m.colliders){ c.centerM.x=hi.x-c.centerM.x; c.yawDeg=-c.yawDeg; }
+    // Field size from perimeter inner faces (same rule as import).
+    ColliderExtents(m,lo,hi);
+    double x0=lo.x,x1=hi.x,y0=lo.y,y1=hi.y;
+    for(auto&c:m.colliders){
+        glm::dvec3 sz=c.halfExtentsM*2.0;
+        if(sz.x<1.2&&sz.y>1.5){
+            if(c.centerM.x<lo.x+1.0) x0=std::max(x0,c.centerM.x+c.halfExtentsM.x);
+            if(c.centerM.x>hi.x-1.0) x1=std::min(x1,c.centerM.x-c.halfExtentsM.x);
+        }
+        if(sz.y<1.0&&sz.x>0.7*(hi.x-lo.x)){
+            if(c.centerM.y<lo.y+1.0) y0=std::max(y0,c.centerM.y+c.halfExtentsM.y);
+            if(c.centerM.y>hi.y-1.0) y1=std::min(y1,c.centerM.y-c.halfExtentsM.y);
+        }
+    }
+    if(x1-x0<1.0){ x0=lo.x; x1=hi.x; }
+    if(y1-y0<1.0){ y0=lo.y; y1=hi.y; }
+    m.fieldLengthM=x1-x0; m.fieldWidthM=y1-y0;
+    for(auto&c:m.colliders){ c.centerM.x-=x0; c.centerM.y-=y0; }
+    // Zones/spawns/stations were seeded in scrambled dimensions:
+    // reseed editable defaults in the repaired frame. Piece types
+    // and match timing are frame-independent, keep them.
+    m.scoringZones.clear(); m.pieceSpawns.clear(); m.allianceStations.clear();
+    SeedManualDefaults(m);
+    char buf[256];
+    std::snprintf(buf,sizeof(buf),
+        "repaired legacy scrambled pack: axes permuted to NWU, "
+        "%d root/visual collider(s) dropped, field now %.2f x %.2f m, "
+        "zones/spawns/stations reseeded - Save to keep (Ctrl+Z undoes)",
+        dropped,m.fieldLengthM,m.fieldWidthM);
+    note=buf;
     return true;
 }
 bool ImportFusionFieldExportToPack(const fs::path& input,const fs::path& fieldsRoot,

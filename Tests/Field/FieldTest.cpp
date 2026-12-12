@@ -644,12 +644,7 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_FALSE(ctx,rot4.RotateAllColliders(4,true));
         TEST_EXPECT_EQ(ctx,(int)rot4.UndoDepth(),(int)depthBefore);
 
-        // Legacy scrambled pack detection (Asher's 3.06 x 22.55).
-        FieldBuilderState legacy; legacy.manifest=rm;
-        legacy.manifest.fieldLengthM=3.064107;
-        legacy.manifest.fieldWidthM=22.555240;
-        TEST_EXPECT_TRUE(ctx,legacy.DetectLegacyScrambledPack()
-            .find("legacy scrambled")!=std::string::npos);
+        // Sane pack: no legacy detection.
         FieldBuilderState sane; sane.manifest=rm;
         TEST_EXPECT_TRUE(ctx,sane.DetectLegacyScrambledPack().empty());
     }
@@ -931,6 +926,92 @@ void RunFieldTest(TestContext& ctx){
         FieldBuilderState oldState; oldState.manifest=old;
         TEST_EXPECT_TRUE(ctx,oldState.ZoneLabel(0)=="hub");
         TEST_EXPECT_TRUE(ctx,oldState.SpawnLabel(0)=="fuel spawn 1");
+    }
+
+    // Legacy scrambled pack repair + OOB save warnings (Asher's
+    // Block_Field: 3.06 x 22.55, root-assembly slab covering the
+    // field, save refused by seeded zones/spawns out of bounds).
+    {
+        using namespace Tools::FieldBuilder;
+        // Build a sane field, then scramble axes the legacy way:
+        // (x,y,z) -> (height, length, width-centered), plus a
+        // root-assembly collider containing everything.
+        FieldManifest saneM; saneM.fieldLengthM=16.54; saneM.fieldWidthM=8.07;
+        auto addBox=[&](const char* name,glm::dvec3 c,glm::dvec3 h){
+            Collider col; col.name=name; col.centerM=c; col.halfExtentsM=h;
+            saneM.colliders.push_back(col); };
+        addBox("BLOCK CAD: ALLIANCE STATION, BLUE 1:1",{0.3,4,1},{0.3,3,1});
+        addBox("BLOCK CAD: ALLIANCE STATION, RED 1:1",{16.24,4,1},{0.3,3,1});
+        addBox("BLOCK CAD: SIDE WALL, AUDIENCE:1",{8.27,0.1,0.5},{8,0.1,0.5});
+        addBox("BLOCK CAD: SIDE WALL, SCORING TABLE:1",{8.27,7.97,0.5},{8,0.1,0.5});
+        addBox("BLOCK CAD: HUB, BLUE:1",{4.7,4,1.5},{0.74,0.74,1.5});
+        addBox("BLOCK CAD: HUB, RED:1",{11.8,4,1.5},{0.74,0.74,1.5});
+        addBox("BLOCK CAD: SCORING TABLE:1",{8.27,9.5,1},{3,0.4,1});
+        PieceType fuel; fuel.id="game_piece"; saneM.pieceTypes.push_back(fuel);
+        TEST_EXPECT_FALSE(ctx,IsLegacyScrambledPack(saneM));
+        FieldManifest legacyM=saneM;
+        legacyM.fieldLengthM=3.064107; legacyM.fieldWidthM=22.555240;
+        for(auto&c:legacyM.colliders){
+            c.centerM={3.064-c.centerM.z, c.centerM.x+3.0, c.centerM.y-4.035};
+            c.halfExtentsM={c.halfExtentsM.z,c.halfExtentsM.x,c.halfExtentsM.y};
+        }
+        Collider root; root.name="Block CAD Assembly <1>:1";
+        root.centerM={1.53,11.28,0.84}; root.halfExtentsM={1.53,11.28,5.41};
+        legacyM.colliders.push_back(root);
+        ScoringZone lz; lz.id="blue_score_EDIT_ME"; lz.alliance="Blue";
+        lz.type="PieceEntersZone"; lz.shape="Cylinder";
+        lz.centerM={0.86,11.28,1.5}; legacyM.scoringZones.push_back(lz);
+        for(int i=0;i<6;i++)
+            legacyM.pieceSpawns.push_back({"game_piece",{1.53,4.5+2.7*i,0.1}});
+        TEST_EXPECT_TRUE(ctx,IsLegacyScrambledPack(legacyM));
+        // Save must not be blocked by OOB seeded zones/spawns
+        // (Asher yaw-rotated colliders only: 22.55 x 3.06 dims,
+        // seeded zone/spawns stranded at y up to 18).
+        legacyM.fieldLengthM=22.555240; legacyM.fieldWidthM=3.064107;
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifestAll(legacyM).empty());
+        TEST_EXPECT_EQ(ctx,(int)ValidateFieldManifestWarnings(legacyM).size(),7);
+        // Repair: slab + scoring table dropped, sane dims, blue low x.
+        std::string note;
+        TEST_EXPECT_TRUE(ctx,RepairLegacyScrambledPack(legacyM,note));
+        TEST_EXPECT_EQ(ctx,(int)legacyM.colliders.size(),6);
+        TEST_EXPECT_TRUE(ctx,legacyM.fieldLengthM>15.0&&legacyM.fieldLengthM<17.5);
+        TEST_EXPECT_TRUE(ctx,legacyM.fieldWidthM>7.0&&legacyM.fieldWidthM<9.0);
+        double blueHubX=-1,redHubX=-1,maxHalf=0;
+        for(auto&c:legacyM.colliders){
+            if(c.name.find("HUB, BLUE")!=std::string::npos) blueHubX=c.centerM.x;
+            if(c.name.find("HUB, RED")!=std::string::npos) redHubX=c.centerM.x;
+            maxHalf=std::max({maxHalf,c.halfExtentsM.x,c.halfExtentsM.y,c.halfExtentsM.z});
+            TEST_EXPECT_TRUE(ctx,c.centerM.z-c.halfExtentsM.z>=-0.01);
+        }
+        TEST_EXPECT_TRUE(ctx,blueHubX>0&&blueHubX<redHubX);
+        TEST_EXPECT_TRUE(ctx,maxHalf<8.5); // no slab
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifestAll(legacyM).empty());
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifestWarnings(legacyM).empty());
+        TEST_EXPECT_FALSE(ctx,IsLegacyScrambledPack(legacyM));
+        // Repair is a no-op on a sane pack.
+        TEST_EXPECT_FALSE(ctx,RepairLegacyScrambledPack(legacyM,note));
+        // State: LoadPack auto-repairs; undo restores scrambled.
+        namespace fs=std::filesystem;
+        fs::path dir=fs::temp_directory_path()/"banana_legacy_pack";
+        fs::create_directories(dir);
+        { std::ofstream f(dir/"field.json");
+          FieldManifest scrambled=saneM;
+          scrambled.fieldLengthM=3.064107; scrambled.fieldWidthM=22.555240;
+          for(auto&c:scrambled.colliders){
+              c.centerM={3.064-c.centerM.z,c.centerM.x+3.0,c.centerM.y-4.035};
+              c.halfExtentsM={c.halfExtentsM.z,c.halfExtentsM.x,c.halfExtentsM.y};
+          }
+          scrambled.colliders.push_back(root);
+          f<<SerializeFieldManifest(scrambled); }
+        FieldBuilderState st;
+        TEST_EXPECT_TRUE(ctx,st.LoadPack(dir));
+        TEST_EXPECT_TRUE(ctx,st.manifest.fieldLengthM>15.0);
+        TEST_EXPECT_TRUE(ctx,st.packWarning.find("repaired")!=std::string::npos);
+        TEST_EXPECT_TRUE(ctx,st.SavePack()); // not blocked
+        TEST_EXPECT_TRUE(ctx,st.Undo());
+        TEST_EXPECT_TRUE(ctx,IsLegacyScrambledPack(st.manifest));
+        TEST_EXPECT_TRUE(ctx,st.RepairLegacyPack()); // one-click path
+        TEST_EXPECT_TRUE(ctx,st.manifest.fieldLengthM>15.0);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

@@ -44,9 +44,20 @@ bool FieldBuilderState::LoadPack(const std::filesystem::path& dir){
     bool ok=Field::LoadFieldManifest((packDir/"field.json").string(),loaded,lastError);
     manifest=ok?loaded:Field::FieldManifest{};
     if(ok) lastError.clear();
-    packWarning=ok?DetectLegacyScrambledPack():"";
+    packWarning="";
     lastValidationErrors.clear();
     ResetHistory();
+    // Legacy scrambled pack (giant root-assembly slab, axes
+    // permuted): repair in memory on load instead of just warning.
+    // Undoable - the scrambled original is the first undo step.
+    if(ok&&Field::IsLegacyScrambledPack(manifest)){
+        PushUndoSnapshot();
+        std::string note;
+        if(Field::RepairLegacyScrambledPack(manifest,note)){
+            packWarning=note; SyncHistoryBaseline();
+        } else { manifest=undoStack_.back(); undoStack_.pop_back();
+                 SyncHistoryBaseline(); }
+    }
     lastImport={};
     ReloadAprilTags();
     return ok;
@@ -161,23 +172,25 @@ void FieldBuilderState::MirrorZoneX(size_t i){
     manifest.scoringZones.push_back(z); SyncHistoryBaseline();
 }
 std::string FieldBuilderState::DetectLegacyScrambledPack() const {
-    double L=manifest.fieldLengthM, W=manifest.fieldWidthM;
-    // Real fields are longer than wide (~2:1). A pack imported
-    // before the frame fix has height as length and carpet length
-    // as width (3.06 x 22.55 m, ratio >7 the wrong way).
-    if(L>0&&W>2.5*L){
-        char buf[512];
-        std::snprintf(buf,sizeof(buf),
-            "This pack looks like a legacy scrambled import: field is "
-            "%.2f x %.2f m (width far larger than length). It was "
-            "probably imported before the coordinate-frame fix. "
-            "Re-import the Fusion export (pick the '(import)' entry "
-            "in the dropdown) instead of editing this pack - or use "
-            "Rotate All Colliders in the Colliders tab if the content "
-            "is simply turned sideways.",L,W);
-        return buf;
-    }
+    if(Field::IsLegacyScrambledPack(manifest))
+        return "This pack is a legacy scrambled import (collider axes "
+               "permuted, root-assembly slab). Click Repair Legacy "
+               "Pack to fix it in place.";
     return "";
+}
+bool FieldBuilderState::RepairLegacyPack(){
+    if(!Field::IsLegacyScrambledPack(manifest)) return false;
+    PushUndoSnapshot();
+    std::string note;
+    if(!Field::RepairLegacyScrambledPack(manifest,note)){
+        manifest=undoStack_.back(); undoStack_.pop_back();
+        SyncHistoryBaseline(); return false;
+    }
+    packWarning=note; SyncHistoryBaseline();
+    return true;
+}
+std::vector<std::string> FieldBuilderState::ValidateWarnings() const {
+    return Field::ValidateFieldManifestWarnings(manifest);
 }
 bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
                                            bool includeRest){

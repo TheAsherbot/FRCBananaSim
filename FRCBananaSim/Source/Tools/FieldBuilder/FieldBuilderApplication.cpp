@@ -87,6 +87,12 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     ImGui::SameLine(); if(ImGui::Button("Save")){ state.packDir=packPath; state.SavePack(); }
     if(!state.packWarning.empty())
         ImGui::TextColored({1,0.7f,0.25f,1},"Warning: %s",state.packWarning.c_str());
+    if(FRCBananaSim::Field::IsLegacyScrambledPack(state.manifest)){
+        if(ImGui::Button("Repair Legacy Pack")) state.RepairLegacyPack();
+        ImGui::TextWrapped("Scrambled axes / root slab detected. "
+                           "Repair permutes colliders to NWU and reseeds "
+                           "zones/spawns/stations (undoable).");
+    }
     if(!state.lastError.empty()) ImGui::TextColored({1,0.4f,0.4f,1},"%s",state.lastError.c_str());
     if(!state.lastValidationErrors.empty()){
         ImGui::TextColored({1,0.4f,0.4f,1},"Save blocked by %zu error(s):",
@@ -103,6 +109,8 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     { char glb[256]; std::snprintf(glb,sizeof(glb),"%s",m.visualGlb.c_str());
       if(ImGui::InputText("Visual GLB file",glb,sizeof(glb))) m.visualGlb=glb; }
     for(auto&e:state.Validate()) ImGui::TextColored({1,0.7f,0.3f,1},"Validator: %s",e.c_str());
+    for(auto&w:state.ValidateWarnings())
+        ImGui::TextColored({1,0.85f,0.3f,1},"Warning (save still allowed): %s",w.c_str());
     for(auto&w:state.CountMismatchWarnings())
         ImGui::TextColored({1,0.85f,0.3f,1},"Count warning: %s",w.c_str());
 }

@@ -126,6 +126,12 @@ struct FieldBuilderState {
     // suggesting re-import; empty = looks sane.
     std::string packWarning;
     std::string DetectLegacyScrambledPack() const;
+    // One-click repair of a legacy scrambled pack (also runs
+    // automatically on LoadPack). One undo step. False = pack does
+    // not look legacy, nothing changed.
+    bool RepairLegacyPack();
+    // Non-blocking validator warnings (OOB zones/spawns).
+    std::vector<std::string> ValidateWarnings() const;
     void AddSpawnGrid(const std::string& typeId, glm::dvec3 origin, int nx, int ny, double spacingM);
     // Grid spawner: start point + per-axis spacing/count. Optionally
     // clears existing spawns of this type first. Returns spawns added;

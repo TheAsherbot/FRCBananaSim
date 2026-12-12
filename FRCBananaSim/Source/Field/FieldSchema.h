@@ -76,6 +76,11 @@ bool ValidateFieldManifest(const FieldManifest& m, std::string& error);
 // Every validation problem, not just the first (FieldBuilder Save
 // shows the full list). Empty = valid.
 std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m);
+// Non-blocking problems: scoring zones / piece spawns outside the
+// field rectangle. These are seeded/editable defaults (and a
+// colliders-only rotate can strand them), so they must never block
+// saving a pack - they warn instead. Empty = all in bounds.
+std::vector<std::string> ValidateFieldManifestWarnings(const FieldManifest& m);
 // Non-fatal warnings: intended piece count (count>0) vs actual
 // spawn count per type. Empty = all match / unspecified.
 std::vector<std::string> PieceCountMismatchWarnings(const FieldManifest& m);
