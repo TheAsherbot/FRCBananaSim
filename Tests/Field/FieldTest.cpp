@@ -982,7 +982,8 @@ void RunFieldTest(TestContext& ctx){
     {
         using namespace Tools::FieldBuilder;
         // Build a sane field, then scramble axes the legacy way:
-        // (x,y,z) -> (height, length, width-centered), plus a
+        // (x,y,z) -> (H-height, length, W/2-width) as in the real
+        // Block_Field export, plus a
         // root-assembly collider containing everything.
         FieldManifest saneM; saneM.fieldLengthM=16.54; saneM.fieldWidthM=8.07;
         auto addBox=[&](const char* name,glm::dvec3 c,glm::dvec3 h){
@@ -994,13 +995,20 @@ void RunFieldTest(TestContext& ctx){
         addBox("BLOCK CAD: SIDE WALL, SCORING TABLE:1",{8.27,7.97,0.5},{8,0.1,0.5});
         addBox("BLOCK CAD: HUB, BLUE:1",{4.7,4,1.5},{0.74,0.74,1.5});
         addBox("BLOCK CAD: HUB, RED:1",{11.8,4,1.5},{0.74,0.74,1.5});
-        addBox("BLOCK CAD: SCORING TABLE:1",{8.27,9.5,1},{3,0.4,1});
+        // Rotationally symmetric tower pair (y offset opposite
+        // ends, like real Block_Field 3.72/4.30) and mirror-
+        // symmetric trench pair (same side both ends, y=1.0).
+        addBox("BLOCK CAD: TOWER, BLUE:1",{0.6,3.72,0.99},{0.6,0.63,0.99});
+        addBox("BLOCK CAD: TOWER, RED:1",{15.94,4.30,0.99},{0.6,0.63,0.99});
+        addBox("BLOCK CAD: TRENCH, FIXED, BLUE:1",{4.61,1.0,0.51},{0.6,0.9,0.51});
+        addBox("BLOCK CAD: TRENCH, FIXED, RED:1",{11.9,1.0,0.51},{0.6,0.9,0.51});
+        addBox("BLOCK CAD: SCORING TABLE:1",{8.27,8.8,1},{3,0.4,1});
         PieceType fuel; fuel.id="game_piece"; saneM.pieceTypes.push_back(fuel);
         TEST_EXPECT_FALSE(ctx,IsLegacyScrambledPack(saneM));
         FieldManifest legacyM=saneM;
         legacyM.fieldLengthM=3.064107; legacyM.fieldWidthM=22.555240;
         for(auto&c:legacyM.colliders){
-            c.centerM={3.064-c.centerM.z, c.centerM.x+3.0, c.centerM.y-4.035};
+            c.centerM={3.064-c.centerM.z, c.centerM.x+3.0, 4.035-c.centerM.y};
             c.halfExtentsM={c.halfExtentsM.z,c.halfExtentsM.x,c.halfExtentsM.y};
         }
         Collider root; root.name="Block CAD Assembly <1>:1";
@@ -1021,7 +1029,7 @@ void RunFieldTest(TestContext& ctx){
         // Repair: slab + scoring table dropped, sane dims, blue low x.
         std::string note;
         TEST_EXPECT_TRUE(ctx,RepairLegacyScrambledPack(legacyM,note));
-        TEST_EXPECT_EQ(ctx,(int)legacyM.colliders.size(),6);
+        TEST_EXPECT_EQ(ctx,(int)legacyM.colliders.size(),10);
         TEST_EXPECT_TRUE(ctx,legacyM.fieldLengthM>15.0&&legacyM.fieldLengthM<17.5);
         TEST_EXPECT_TRUE(ctx,legacyM.fieldWidthM>7.0&&legacyM.fieldWidthM<9.0);
         double blueHubX=-1,redHubX=-1,maxHalf=0;
@@ -1032,6 +1040,62 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,c.centerM.z-c.halfExtentsM.z>=-0.01);
         }
         TEST_EXPECT_TRUE(ctx,blueHubX>0&&blueHubX<redHubX);
+        // Signed repair: grounded (not hanging from the top
+        // plane) and not width-mirrored. Bare permute gave
+        // tower bottom 1.07 / trench bottom 2.04 on the real
+        // pack and swapped tower/trench sides.
+        {
+            auto findC=[&](const char* n)->const Collider*{
+                for(auto&c:legacyM.colliders)
+                    if(c.name.find(n)!=std::string::npos) return &c;
+                return nullptr; };
+            const Collider* tb=findC("TOWER, BLUE");
+            const Collider* tr=findC("TOWER, RED");
+            const Collider* fb=findC("TRENCH, FIXED, BLUE");
+            const Collider* fr=findC("TRENCH, FIXED, RED");
+            TEST_EXPECT_TRUE(ctx,tb&&tr&&fb&&fr);
+            if(tb&&tr&&fb&&fr){
+                TEST_EXPECT_NEAR(ctx,tb->centerM.z-tb->halfExtentsM.z,0.0,0.05);
+                TEST_EXPECT_NEAR(ctx,fb->centerM.z-fb->halfExtentsM.z,0.0,0.05);
+                TEST_EXPECT_TRUE(ctx,tb->centerM.y<tr->centerM.y);
+                TEST_EXPECT_TRUE(ctx,fb->centerM.y<legacyM.fieldWidthM/2);
+                TEST_EXPECT_NEAR(ctx,fb->centerM.y,fr->centerM.y,1e-9);
+                // Asher's exact sequence on the repaired pack:
+                // Roll -90 x2 then Yaw CCW x2. Trenches switch
+                // side; towers swap onto each other's spots
+                // (rotational pair), so the climber looks
+                // unmoved - rotate math itself is exact.
+                FieldBuilderState seq; seq.manifest=legacyM;
+                using RA=FieldBuilderState::RotateAxis;
+                TEST_EXPECT_TRUE(ctx,seq.RotateAllCollidersAxis(RA::X,-1).ok);
+                TEST_EXPECT_TRUE(ctx,seq.RotateAllCollidersAxis(RA::X,-1).ok);
+                TEST_EXPECT_TRUE(ctx,seq.RotateAllColliders(-1));
+                TEST_EXPECT_TRUE(ctx,seq.RotateAllColliders(-1));
+                const Collider* stb=nullptr; const Collider* sfb=nullptr;
+                for(auto&c:seq.manifest.colliders){
+                    if(c.name.find("TOWER, BLUE")!=std::string::npos) stb=&c;
+                    if(c.name.find("TRENCH, FIXED, BLUE")!=std::string::npos) sfb=&c;
+                }
+                TEST_EXPECT_TRUE(ctx,stb&&sfb);
+                if(stb&&sfb){
+                    // Net of Roll 180 + Yaw 180 is an x flip:
+                    // y returns to the repaired side.
+                    TEST_EXPECT_NEAR(ctx,sfb->centerM.y,fb->centerM.y,0.05);
+                    TEST_EXPECT_NEAR(ctx,stb->centerM.y,tb->centerM.y,0.05);
+                    TEST_EXPECT_NEAR(ctx,stb->centerM.x,
+                        seq.manifest.fieldLengthM-tb->centerM.x,0.01);
+                    // Roll 180 re-grounds on the tallest
+                    // structure (hub), so the tower hangs.
+                    TEST_EXPECT_TRUE(ctx,stb->centerM.z-stb->halfExtentsM.z>0.5);
+                }
+                // Yaw 180 alone from repaired: same trench switch.
+                FieldBuilderState y180; y180.manifest=legacyM;
+                TEST_EXPECT_TRUE(ctx,y180.RotateAllColliders(2));
+                for(auto&c:y180.manifest.colliders)
+                    if(c.name.find("TRENCH, FIXED, BLUE")!=std::string::npos)
+                        TEST_EXPECT_TRUE(ctx,c.centerM.y>y180.manifest.fieldWidthM/2);
+            }
+        }
         TEST_EXPECT_TRUE(ctx,maxHalf<8.5); // no slab
         TEST_EXPECT_TRUE(ctx,ValidateFieldManifestAll(legacyM).empty());
         TEST_EXPECT_TRUE(ctx,ValidateFieldManifestWarnings(legacyM).empty());
@@ -1046,7 +1110,7 @@ void RunFieldTest(TestContext& ctx){
           FieldManifest scrambled=saneM;
           scrambled.fieldLengthM=3.064107; scrambled.fieldWidthM=22.555240;
           for(auto&c:scrambled.colliders){
-              c.centerM={3.064-c.centerM.z,c.centerM.x+3.0,c.centerM.y-4.035};
+              c.centerM={3.064-c.centerM.z,c.centerM.x+3.0,4.035-c.centerM.y};
               c.halfExtentsM={c.halfExtentsM.z,c.halfExtentsM.x,c.halfExtentsM.y};
           }
           scrambled.colliders.push_back(root);
@@ -1079,6 +1143,23 @@ void RunFieldTest(TestContext& ctx){
         glm::vec3 c=glm::vec3(model*glm::vec4((rb.mn+rb.mx)*0.5f,1));
         TEST_EXPECT_NEAR(ctx,c.x,0.0,0.01);
         TEST_EXPECT_NEAR(ctx,c.z,0.0,0.01);
+        // Z-up GLB orientation is a rotation, not a mirror:
+        // Onshape field GLB has red at -x / blue at +x and the
+        // blue tower at y=+0.289, red tower at y=-0.289.
+        // NWU blue tower y=3.72 (below center), red y=4.30, so
+        // engine x (= NWU y - W/2) must be -0.289 for blue.
+        // The old (y,z,-x) mapping gave +0.289 (mirrored).
+        {
+            auto gm=GlbPreviewModelMatrix({-8.27f,-4.035f,0},
+                                          {8.27f,4.035f,3.08f});
+            glm::vec3 blue=glm::vec3(gm*glm::vec4{7.723f,0.289f,0.995f,1});
+            glm::vec3 red=glm::vec3(gm*glm::vec4{-7.723f,-0.289f,0.995f,1});
+            TEST_EXPECT_NEAR(ctx,blue.x,-0.289,0.01);
+            TEST_EXPECT_NEAR(ctx,blue.z,-7.723,0.01);
+            TEST_EXPECT_NEAR(ctx,red.x,0.289,0.01);
+            TEST_EXPECT_NEAR(ctx,red.z,7.723,0.01);
+            TEST_EXPECT_NEAR(ctx,blue.y,0.995,0.01);
+        }
         // Nudge: NWU +y -> engine +x.
         auto nudged=GlbPreviewModelMatrix({-8,-4,0},{8,6.5f,3},rb,{0,0.5,0},0);
         glm::vec3 nc=glm::vec3(nudged*glm::vec4((rb.mn+rb.mx)*0.5f,1));

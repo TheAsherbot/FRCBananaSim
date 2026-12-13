@@ -217,7 +217,34 @@ bool RepairLegacyScrambledPack(FieldManifest& m, std::string& note){
     if(!LegacyAxisOrder(m,order)){ note="pack does not look legacy scrambled"; return false; }
     glm::dvec3 lo,hi; ColliderExtents(m,lo,hi);
     glm::dvec3 ext=hi-lo;
-    auto perm=[&](glm::dvec3 v){ return glm::dvec3{v[order[0]],v[order[1]],v[order[2]]}; };
+    // Signed permutation, not a bare permute: the legacy frame is
+    // a proper rotation of NWU (real Block_Field: scrambled =
+    // (height-from-top, length, width-from-center-flipped), so
+    // NWU = (y,-z,-x)). Permuting without signs left the pack
+    // upside down (tower bottom 1.07 m, trench 2.04 m) and
+    // width-mirrored; Roll 180 compensated, then Yaw 180 fixed
+    // the mirror-symmetric trenches but landed the rotationally
+    // symmetric towers 0.58 m off in y. Choose the height sign
+    // that grounds the structures (bottoms cluster at one
+    // plane), length sign +, and width sign from det=+1.
+    int parity=((order[1]-order[0])*(order[2]-order[0])*
+                (order[2]-order[1])>0)?1:-1;
+    double bottomSpread[2]={0,0};
+    for(int s=0;s<2;++s){
+        double sign=s?1.0:-1.0, mn=1e9;
+        for(auto&c:m.colliders)
+            mn=std::min(mn,sign*c.centerM[order[2]]-c.halfExtentsM[order[2]]);
+        for(auto&c:m.colliders)
+            bottomSpread[s]+=sign*c.centerM[order[2]]-
+                             c.halfExtentsM[order[2]]-mn;
+    }
+    double signZ=bottomSpread[1]<bottomSpread[0]?1.0:-1.0;
+    double signX=1.0;
+    double signY=parity*signX*signZ;
+    auto perm=[&](glm::dvec3 v){ return glm::dvec3{
+        signX*v[order[0]],signY*v[order[1]],signZ*v[order[2]]}; };
+    auto permHalf=[&](glm::dvec3 v){ return glm::dvec3{
+        v[order[0]],v[order[1]],v[order[2]]}; };
     std::vector<Collider> kept; int dropped=0;
     for(auto c:m.colliders){
         // Effective footprint: a 90-degree yaw swaps local x/y halves.
@@ -231,7 +258,7 @@ bool RepairLegacyScrambledPack(FieldManifest& m, std::string& note){
                   c.halfExtentsM[order[2]]>0.45*ext[order[2]];
         if(root||IsVisualOnly(c.name,size)){ dropped++; continue; }
         c.centerM=perm(c.centerM);
-        c.halfExtentsM=perm(c.halfExtentsM);
+        c.halfExtentsM=permHalf(c.halfExtentsM);
         kept.push_back(c);
     }
     if(kept.empty()){ note="repair would drop every collider"; return false; }
@@ -247,7 +274,14 @@ bool RepairLegacyScrambledPack(FieldManifest& m, std::string& note){
     }
     ColliderExtents(m,lo,hi);
     if(nb&&nr&&blueX/nb>redX/nr)
-        for(auto&c:m.colliders){ c.centerM.x=hi.x-c.centerM.x; c.yawDeg=-c.yawDeg; }
+        // Yaw 180 (flip x AND y), not an x mirror: mirroring
+        // swaps trench sides but leaves towers offset in y.
+        for(auto&c:m.colliders){
+            c.centerM.x=lo.x+hi.x-c.centerM.x;
+            c.centerM.y=lo.y+hi.y-c.centerM.y;
+            c.yawDeg+=180.0;
+            while(c.yawDeg>180.0) c.yawDeg-=360.0;
+        }
     // Field size from perimeter inner faces (same rule as import).
     ColliderExtents(m,lo,hi);
     double x0=lo.x,x1=hi.x,y0=lo.y,y1=hi.y;

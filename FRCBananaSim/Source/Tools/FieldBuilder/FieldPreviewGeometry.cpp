@@ -151,8 +151,14 @@ namespace {
 glm::mat4 GlbAxisRotation(glm::vec3 mn, glm::vec3 mx){
     glm::vec3 ext=mx-mn;
     if(ext.z<=ext.x && ext.z<=ext.y){
-        // Z-up source -> engine (y, z, -x)
-        return glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{1,0,0,0},
+        // Z-up source -> engine (-y, z, -x). Onshape field GLB:
+        // red at -x, blue at +x, so NWU x = L/2 - x_glb; a
+        // proper rotation then also flips width (NWU y =
+        // W/2 - y_glb). The old (y,z,-x) was a mirror (det -1):
+        // trenches looked switchable by Yaw 180 while towers
+        // stayed 0.58 m off in y, because no rotation can match
+        // a mirrored visual.
+        return glm::mat4(glm::vec4{0,0,-1,0},glm::vec4{-1,0,0,0},
                          glm::vec4{0,1,0,0},glm::vec4{0,0,0,1});
     }
     if(ext.y<=ext.x && ext.y<=ext.z){

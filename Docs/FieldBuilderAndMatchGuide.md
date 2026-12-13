@@ -255,10 +255,12 @@ Field keeps score. Match: pack timing following the DS clock.
   exports did not share an origin/orientation. Re-export both tabs
   untouched from the same document.
 - **"Legacy scrambled import" warning / field like 3.06 x 22.55 m** —
-  the pack was imported before the coordinate-frame fix. Re-import
-  the Fusion export (pick the `(import)` entry in the dropdown);
-  do not hand-fix the old pack. Rotate All Colliders only helps if
-  the content is simply turned sideways.
+  the pack was imported before the coordinate-frame fix. Loading it
+  auto-repairs the axes (grounded, not mirrored) as one undoable
+  step; click Save to keep the repair. Do not Roll/Yaw it by hand
+  to compensate - if colliders were already rotated and saved that
+  way, re-import the Fusion export (pick the `(import)` entry in
+  the dropdown) for a clean pack.
 - **Import report shows 0 colliders** — the Block CAD occurrences
   were hidden or named like carpet/floor/visual-only parts, which are
   skipped. Unhide them in Fusion and re-export.
