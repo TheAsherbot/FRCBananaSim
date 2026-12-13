@@ -1377,7 +1377,7 @@ void RunFieldTest(TestContext& ctx){
         }
         auto bodies=Physics::CreateFieldColliderBodies(jolt,rampM);
         // ONE compound body for the whole ramp object.
-        TEST_EXPECT_EQ(ctx,(int)bodies.size(),1);
+        TEST_EXPECT_EQ(ctx,(int)bodies.colliders.size(),1);
         auto dropBall=[&](glm::dvec3 nwu){
             auto e=FieldCoords::WpiNwuToEngine(nwu,rampM.fieldLengthM,rampM.fieldWidthM);
             JPH::SphereShapeSettings ss(0.075f);
@@ -1439,7 +1439,7 @@ void RunFieldTest(TestContext& ctx){
             auto cutBodies=Physics::CreateFieldColliderBodies(
                 jolt,bs.manifest);
             // One compound body; hidden slab + cutter skipped.
-            TEST_EXPECT_EQ(ctx,(int)cutBodies.size(),1);
+            TEST_EXPECT_EQ(ctx,(int)cutBodies.colliders.size(),1);
             auto through=dropBall({5,4,1.2});
             double throughZ=1e9;
             for(int step=0;step<200*3;++step){
@@ -1479,7 +1479,7 @@ void RunFieldTest(TestContext& ctx){
             gateM.colliders={gate};
             auto gateBodies=Physics::CreateFieldColliderBodies(
                 jolt,gateM);
-            TEST_EXPECT_EQ(ctx,(int)gateBodies.size(),1);
+            TEST_EXPECT_EQ(ctx,(int)gateBodies.colliders.size(),1);
             auto nwuOf=[&](JPH::BodyID id){
                 auto p=bi.GetPosition(id);
                 return FieldCoords::EngineToWpiNwu(
@@ -1532,6 +1532,65 @@ void RunFieldTest(TestContext& ctx){
             }
             TEST_EXPECT_TRUE(ctx,robotMinZ>1.1);
             Physics::RemoveFieldColliderBodies(jolt,gateBodies);
+        }
+        // Human Player flap gate: CLOSED is solid both ways
+        // (fed-side ball cannot pass, field-side ball cannot
+        // go back); OPEN passes into the field only.
+        {
+            FieldManifest hpM=m; hpM.colliders.clear();
+            Field::HumanPlayerStation hp;
+            hp.name="Blue Human Player"; hp.alliance="Blue";
+            hp.typeId=hpM.pieceTypes[0].id;
+            hp.positionM={2,4,0}; hp.yawDeg=0; // into field +X
+            hp.dropHeightM=1.2; hp.gateWidthM=0.8;
+            hp.gateHeightM=0.8; hp.gateThicknessM=0.05;
+            hpM.humanPlayerStations={hp};
+            auto hpBodies=Physics::CreateFieldColliderBodies(
+                jolt,hpM);
+            TEST_EXPECT_EQ(ctx,
+                (int)hpBodies.humanPlayerGates.size(),1);
+            TEST_EXPECT_TRUE(ctx,
+                !hpBodies.humanPlayerGates[0].IsInvalid());
+            auto nwuOf2=[&](JPH::BodyID id){
+                auto pp=bi.GetPosition(id);
+                return FieldCoords::EngineToWpiNwu(
+                    {pp.GetX(),pp.GetY(),pp.GetZ()},
+                    rampM.fieldLengthM,rampM.fieldWidthM); };
+            // Closed: ball behind gate pushed into field
+            // (+X NWU = engine +Z) stays behind the flap.
+            auto fedBall=dropBall({1.7,4,1.2});
+            bi.SetLinearVelocity(fedBall,JPH::Vec3(0,0,1.0f));
+            double fedMaxX=0;
+            for(int step=0;step<200;++step){
+                jolt.Step(1.0f/200.0f);
+                fedMaxX=std::max(fedMaxX,nwuOf2(fedBall).x);
+            }
+            TEST_EXPECT_TRUE(ctx,fedMaxX<2.0);
+            // Open: same ball now passes into the field.
+            jolt.SetOneWayBodyOpen(
+                hpBodies.humanPlayerGates[0],true);
+            bi.SetPosition(fedBall,
+                bi.GetPosition(fedBall),
+                JPH::EActivation::Activate);
+            bi.SetLinearVelocity(fedBall,JPH::Vec3(0,0,1.0f));
+            double fedOpenMaxX=0;
+            for(int step=0;step<200;++step){
+                jolt.Step(1.0f/200.0f);
+                fedOpenMaxX=std::max(fedOpenMaxX,
+                                     nwuOf2(fedBall).x);
+            }
+            TEST_EXPECT_TRUE(ctx,fedOpenMaxX>2.2);
+            // Open but reverse: field-side ball shot back at
+            // the flap never crosses to the human side.
+            auto backBall=dropBall({2.4,4,1.2});
+            bi.SetLinearVelocity(backBall,JPH::Vec3(0,0,-4.0f));
+            double backMinX=1e9;
+            for(int step=0;step<200;++step){
+                jolt.Step(1.0f/200.0f);
+                backMinX=std::min(backMinX,nwuOf2(backBall).x);
+            }
+            TEST_EXPECT_TRUE(ctx,backMinX>2.0);
+            Physics::RemoveFieldColliderBodies(jolt,hpBodies);
         }
         jolt.Shutdown();
     }
@@ -3347,6 +3406,114 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,mirrored.oneWay);
         TEST_EXPECT_NEAR(ctx,
             OneWayDirectionNwu(mirrored).x,-1.0,1e-9);
+    }
+    // --- Human Player Station: schema, feed rate/cap/
+    //     blocked/gate state, mirror, preview.
+    {
+        FieldManifest hm=m;
+        hm.pieceSpawns.clear(); hm.spawnGrids.clear();
+        for(auto&t:hm.pieceTypes) t.count=0;
+        Field::HumanPlayerStation hp;
+        hp.name="Blue Human Player"; hp.alliance="Blue";
+        hp.typeId=hm.pieceTypes[0].id;
+        hp.positionM={0.05,4,0}; hp.yawDeg=0;
+        hp.feedRatePerSec=2.0; hp.startDelayS=1.0;
+        hp.maxBalls=3; hp.dropHeightM=1.3;
+        hp.dropVelocityMps=0.5;
+        hp.gateOpenDurationS=0.4; hp.gateIntervalS=0;
+        hm.humanPlayerStations={hp};
+        std::string herr;
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(hm,herr));
+        // Round-trip + old packs (no key) load empty.
+        FieldManifest hm2;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(hm),hm2,herr));
+        TEST_EXPECT_EQ(ctx,
+            (int)hm2.humanPlayerStations.size(),1);
+        TEST_EXPECT_NEAR(ctx,
+            hm2.humanPlayerStations[0].feedRatePerSec,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,
+            hm2.humanPlayerStations[0].dropHeightM,1.3,1e-9);
+        FieldManifest badHp=hm;
+        badHp.humanPlayerStations[0].dropVelocityMps=9.0;
+        TEST_EXPECT_FALSE(ctx,
+            ValidateFieldManifest(badHp,herr)); // no shooting
+        badHp=hm; badHp.humanPlayerStations[0].typeId="nope";
+        TEST_EXPECT_FALSE(ctx,ValidateFieldManifest(badHp,herr));
+        // Feed: nothing before start delay, then 2/s, cap 3.
+        PieceManager hpm(hm);
+        int fed=0; bool sawGateOpen=false,sawGateClosed=false;
+        for(int step=0;step<200*4;++step){
+            auto evs=hpm.UpdateHumanPlayerStations(1.0/200.0);
+            fed+=(int)evs.size();
+            for(auto&ev:evs){
+                TEST_EXPECT_NEAR(ctx,ev.positionM.z,1.3,1e-9);
+                TEST_EXPECT_TRUE(ctx,ev.positionM.x<0.05);
+                TEST_EXPECT_NEAR(ctx,ev.velocityMps.x,0.5,1e-9);
+                TEST_EXPECT_TRUE(ctx,
+                    hpm.Pieces()[ev.pieceIndex].alliance==
+                    "Blue");
+            }
+            if(hpm.HumanPlayerStates()[0].gateOpen)
+                sawGateOpen=true;
+            else if(fed>0) sawGateClosed=true;
+            // Move fed pieces clear so the drop unblocks.
+            for(auto&pc:hpm.Pieces())
+                if(pc.humanPlayerStation==0)
+                    pc.state.pos.x+=1.0/200.0;
+        }
+        TEST_EXPECT_EQ(ctx,fed,3); // cap respected
+        TEST_EXPECT_EQ(ctx,hpm.HumanPlayerFedCount(0),3);
+        TEST_EXPECT_TRUE(ctx,sawGateOpen&&sawGateClosed);
+        // Reset removes fed pieces and restarts the station.
+        size_t beforeReset=hpm.Pieces().size();
+        hpm.ResetToStartingLayout();
+        TEST_EXPECT_TRUE(ctx,
+            hpm.Pieces().size()<beforeReset);
+        TEST_EXPECT_EQ(ctx,hpm.HumanPlayerFedCount(0),0);
+        TEST_EXPECT_TRUE(ctx,
+            !hpm.HumanPlayerStates()[0].gateOpen);
+        // Blocked drop point: feed waits, cap untouched.
+        FieldManifest bm=hm;
+        bm.humanPlayerStations[0].startDelayS=0;
+        bm.humanPlayerStations[0].maxBalls=0;
+        PieceManager bpm(bm);
+        auto first=bpm.UpdateHumanPlayerStations(0.01);
+        TEST_EXPECT_EQ(ctx,(int)first.size(),1);
+        // Piece still at the drop point; rate says feed
+        // again after 0.5 s but it is blocked.
+        int extra=0;
+        for(int step=0;step<200;++step)
+            extra+=(int)bpm.UpdateHumanPlayerStations(
+                1.0/200.0).size();
+        TEST_EXPECT_EQ(ctx,extra,0);
+        TEST_EXPECT_EQ(ctx,bpm.HumanPlayerFedCount(0),1);
+        // Mirror Red<->Blue: position, yaw, alliance flip.
+        Tools::FieldBuilder::FieldBuilderState hms;
+        hms.manifest=hm; hms.ResetHistory();
+        TEST_EXPECT_EQ(ctx,hms.MirrorHumanPlayerStation(0,
+            Tools::FieldBuilder::FieldBuilderState::
+                MirrorMode::RedBlue,false),1);
+        auto&mir=hms.manifest.humanPlayerStations.back();
+        TEST_EXPECT_TRUE(ctx,mir.alliance=="Red");
+        TEST_EXPECT_NEAR(ctx,mir.positionM.x,
+            hm.fieldLengthM-0.05,1e-9);
+        TEST_EXPECT_NEAR(ctx,
+            Field::HumanPlayerForwardNwu(mir).x,-1.0,1e-9);
+        TEST_EXPECT_TRUE(ctx,mir.name.find("Red")!=
+                             std::string::npos);
+        // Preview: gate box + HUMAN PLAYER label, pickable.
+        auto hscene=Tools::FieldBuilder::BuildPreviewScene(hm,{});
+        bool hpLabel=false,hpPick=false;
+        for(auto&lb:hscene.labels)
+            if(lb.text.rfind("HUMAN PLAYER:",0)==0)
+                hpLabel=true;
+        for(auto&b:hscene.boxes)
+            if(b.pickKind==Tools::FieldBuilder::PickKind::
+                   HumanPlayer&&b.pickIndex==0)
+                hpPick=true;
+        TEST_EXPECT_TRUE(ctx,hpLabel);
+        TEST_EXPECT_TRUE(ctx,hpPick);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

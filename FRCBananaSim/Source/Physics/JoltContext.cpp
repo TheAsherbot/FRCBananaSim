@@ -200,6 +200,9 @@ namespace FRCBananaSim::Physics
             JPH::Vec3 allowedDir{0, -1, 0};
             JPH::Vec3 center{0, 0, 0};
             bool piecesOnly = true;
+            // Closed flap (human player): solid both ways.
+            // Open: one-way along allowedDir.
+            bool open = true;
         };
         std::unordered_map<uint32_t, OneWayGate> oneWayGates;
         // Body pairs with an accepted (blocking) one-way
@@ -309,7 +312,8 @@ namespace FRCBananaSim::Physics
                 other->GetLinearVelocity().Dot(gate.allowedDir);
             const JPH::Vec3 rel =
                 JPH::Vec3(other->GetPosition()) - gate.center;
-            if (along > 0.05f && rel.Dot(gate.allowedDir) < 0.0f)
+            if (gate.open && along > 0.05f &&
+                rel.Dot(gate.allowedDir) < 0.0f)
                 ioSettings.mIsSensor = true;
         }
 
@@ -352,7 +356,8 @@ namespace FRCBananaSim::Physics
                             .GetIndexAndSequenceNumber(),
                         inBody2.GetID()
                             .GetIndexAndSequenceNumber());
-                    if (!oneWayBlockedPairs.count(key) &&
+                    if (gate.open &&
+                        !oneWayBlockedPairs.count(key) &&
                         other->GetLinearVelocity()
                                 .Dot(gate.allowedDir) > 0.0f)
                         return JPH::ValidateResult::
@@ -618,7 +623,8 @@ namespace FRCBananaSim::Physics
     void JoltContext::RegisterOneWayBody(JPH::BodyID bodyId,
                                          JPH::Vec3 allowedDirEngine,
                                          JPH::Vec3 centerEngine,
-                                         bool piecesOnly)
+                                         bool piecesOnly,
+                                         bool startOpen)
     {
         if (!contactListener || bodyId.IsInvalid()) return;
         const float len = allowedDirEngine.Length();
@@ -626,7 +632,20 @@ namespace FRCBananaSim::Physics
         std::lock_guard<std::mutex> lock(contactListener->materialMutex);
         contactListener->oneWayGates[
             bodyId.GetIndexAndSequenceNumber()] =
-            {allowedDirEngine / len, centerEngine, piecesOnly};
+            {allowedDirEngine / len, centerEngine, piecesOnly,
+             startOpen};
+    }
+
+    void JoltContext::SetOneWayBodyOpen(JPH::BodyID bodyId,
+                                        bool open)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(
+            contactListener->materialMutex);
+        auto it = contactListener->oneWayGates.find(
+            bodyId.GetIndexAndSequenceNumber());
+        if (it != contactListener->oneWayGates.end())
+            it->second.open = open;
     }
 
     void JoltContext::UnregisterOneWayBody(JPH::BodyID bodyId)

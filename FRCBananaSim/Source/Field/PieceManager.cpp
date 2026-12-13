@@ -1,5 +1,6 @@
 
 #include "Field/PieceManager.h"
+#include <glm/geometric.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +19,10 @@ ResolvedPieceConfig ResolvePieceConfig(const PieceType& t){
     return c;
 }
 PieceManager::PieceManager(const FieldManifest& m): manifest_(m){
+    hpStates_.resize(m.humanPlayerStations.size());
+    for(size_t i=0;i<m.humanPlayerStations.size();++i)
+        hpStates_[i].nextFeedS=
+            m.humanPlayerStations[i].startDelayS;
     for(auto&t:m.pieceTypes) configs_[t.id]=ResolvePieceConfig(t);
     for(auto&s:m.pieceSpawns) SpawnPiece(s.typeId,s.positionM);
     // Persistent spawn grids expand to pieces at load.
@@ -36,6 +41,7 @@ PieceManager::PieceManager(const FieldManifest& m): manifest_(m){
             SpawnPiece(t.id,{x,y,0}); // z auto = resting height
         }
     }
+    startingPieceCount_=(int)pieces_.size();
 }
 ResolvedPieceConfig PieceManager::ConfigFor(const std::string& typeId) const {
     auto it=configs_.find(typeId);
@@ -63,6 +69,15 @@ std::vector<std::string> PieceManager::CountMismatchWarnings() const {
     return out;
 }
 void PieceManager::ResetToStartingLayout(){
+    // Fed pieces leave with the reset (host destroys their
+    // bodies); station clocks/caps/gates restart.
+    pieces_.resize((size_t)startingPieceCount_);
+    nextId_=startingPieceCount_;
+    hpStates_.assign(manifest_.humanPlayerStations.size(),
+                     HumanPlayerStationState{});
+    for(size_t i=0;i<manifest_.humanPlayerStations.size();++i)
+        hpStates_[i].nextFeedS=
+            manifest_.humanPlayerStations[i].startDelayS;
     for(auto&p:pieces_){ p.stored=false; p.launched=false; p.intaking=false;
         p.state.active=true; p.state.pos=p.spawn; p.state.prevPos=p.spawn; p.speedMps=0;
         if(onBodyReset) onBodyReset(p); }
@@ -96,5 +111,56 @@ void PieceManager::RecoverOutOfBounds(const FieldManifest& m){
            p.state.pos.y>m.fieldWidthM+2||p.state.pos.z<-1){
             p.state.pos=p.spawn; p.state.prevPos=p.spawn; p.state.active=true;
             if(onBodyReset) onBodyReset(p); }
+}
+
+std::vector<HumanPlayerFeedEvent>
+PieceManager::UpdateHumanPlayerStations(double dtS){
+    std::vector<HumanPlayerFeedEvent> events;
+    if(dtS<=0) return events;
+    for(size_t i=0;i<manifest_.humanPlayerStations.size();++i){
+        const auto& st=manifest_.humanPlayerStations[i];
+        auto& hs=hpStates_[i];
+        hs.elapsedS+=dtS;
+        if(hs.gateOpen&&hs.elapsedS>=hs.gateCloseS)
+            hs.gateOpen=false;
+        if(!st.enabled) continue;
+        if(st.maxBalls>0&&hs.fedCount>=st.maxBalls) continue;
+        if(hs.elapsedS<hs.nextFeedS) continue;
+        auto cfg=ConfigFor(st.typeId);
+        double radius=std::max({cfg.sizeM.x,cfg.sizeM.y,
+                                cfg.sizeM.z})*0.5;
+        glm::dvec3 drop=HumanPlayerDropPositionM(st,radius);
+        // Blocked drop point: a piece is still sitting where
+        // the next one would appear. Wait, do not stack
+        // pieces inside each other or burn the cap.
+        bool blocked=false;
+        for(auto&p:pieces_){
+            if(!p.state.active||p.stored) continue;
+            double pr=std::max({p.config.sizeM.x,
+                p.config.sizeM.y,p.config.sizeM.z})*0.5;
+            if(glm::distance(p.state.pos,drop)<(radius+pr)*0.9){
+                blocked=true; break; }
+        }
+        if(blocked) continue;
+        ManagedPiece& piece=SpawnPiece(st.typeId,drop);
+        piece.alliance=st.alliance;
+        piece.humanPlayerStation=(int)i;
+        glm::dvec3 vel=HumanPlayerForwardNwu(st)*
+            st.dropVelocityMps;
+        HumanPlayerFeedEvent ev;
+        ev.stationIndex=(int)i;
+        ev.pieceIndex=(int)pieces_.size()-1;
+        ev.positionM=drop; ev.velocityMps=vel;
+        events.push_back(ev);
+        ++hs.fedCount;
+        hs.gateOpen=true;
+        hs.gateCloseS=hs.elapsedS+st.gateOpenDurationS;
+        // Rate paces feeds; the gate cycle (open + closed
+        // interval) can pace them slower, never faster.
+        double period=std::max(1.0/st.feedRatePerSec,
+            st.gateOpenDurationS+st.gateIntervalS);
+        hs.nextFeedS=hs.elapsedS+period;
+    }
+    return events;
 }
 }

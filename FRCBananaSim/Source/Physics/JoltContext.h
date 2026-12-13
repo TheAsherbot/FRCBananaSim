@@ -132,8 +132,14 @@ namespace FRCBananaSim::Physics
         void RegisterOneWayBody(JPH::BodyID bodyId,
                                 JPH::Vec3 allowedDirEngine,
                                 JPH::Vec3 centerEngine,
-                                bool piecesOnly);
+                                bool piecesOnly,
+                                bool startOpen=true);
         void UnregisterOneWayBody(JPH::BodyID bodyId);
+        // Human-player flap: a CLOSED gate is solid both
+        // ways; opening it makes it one-way (pieces pass
+        // along the allowed direction only, never back).
+        // No-op for bodies that are not registered gates.
+        void SetOneWayBodyOpen(JPH::BodyID bodyId,bool open);
 
     private:
         bool isInitialized;

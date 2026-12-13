@@ -317,6 +317,16 @@ struct FieldBuilderState {
     // Persistent spawn grid object (editable later, expands at
     // preview/sim load). Returns grid index or -1.
     int AddSpawnGrid(const std::string& typeId);
+    // Human Player Station object (Game Pieces tab): feeds
+    // pieces at a rate through a one-way flap gate. Add
+    // places a Blue station at the Blue wall facing into
+    // the field; mirror it for Red. Returns index or -1.
+    int AddHumanPlayerStation(const std::string& typeId);
+    int MirrorHumanPlayerStation(size_t i,MirrorMode mode,
+                                 bool replaceExisting=false);
+    std::string RenameHumanPlayerStation(
+        size_t i,const std::string& newName);
+    std::string HumanPlayerStationLabel(size_t i) const;
     // Compound piece presets (editable sub-shapes after).
     bool ApplyConePreset(size_t pieceTypeIndex);
     bool ApplyIndentedPrismPreset(size_t pieceTypeIndex);

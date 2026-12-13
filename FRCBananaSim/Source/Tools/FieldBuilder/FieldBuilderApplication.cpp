@@ -964,6 +964,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 case FaceKind::Spawn: return "spawn";
                 case FaceKind::SpawnGrid: return "grid";
                 case FaceKind::Station: return "station";
+                case FaceKind::HumanPlayer: return "humanplayer";
                 default: return ""; } };
         if(ui.measureFirst.Valid())
             ImGui::Text("Face 1 (magenta): %s%s",faceLabel(ui.measureFirst).c_str(),
@@ -1312,7 +1313,10 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                                 :hit.kind==FaceKind::Zone
                                 ?PickKind::Zone
                                 :hit.kind==FaceKind::Spawn
-                                ?PickKind::Spawn:PickKind::None;
+                                ?PickKind::Spawn
+                                :hit.kind==FaceKind::HumanPlayer
+                                ?PickKind::HumanPlayer
+                                :PickKind::None;
                             if(pk!=PickKind::None){
                                 ui.selection={pk,hit.index};
                                 ui.scrollPending=true;
@@ -2120,7 +2124,10 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             z.centerM={m.fieldLengthM/2,m.fieldWidthM/2,1}; m.scoringZones.push_back(z); });
         ImGui::EndTabItem();
     }
-    if(ImGui::BeginTabItem("Game Pieces",nullptr,tabFlags(PickKind::Spawn))){
+    if(ImGui::BeginTabItem("Game Pieces",nullptr,
+            (tabFlags(PickKind::Spawn)!=0||
+             tabFlags(PickKind::HumanPlayer)!=0)
+                ?ImGuiTabItemFlags_SetSelected:0)){
         ImGui::TextWrapped("Piece configuration lives in the field pack. "
             "Calibrate mass/friction/restitution in the calibration app.");
         ExpandCollapseButtons(ui.forcePieces);
@@ -2173,6 +2180,83 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 ImGui::PopID(); break; }
             }
             ImGui::PopID(); }
+        // Human Player Stations: a person behind the wall
+        // feeds balls in at a rate through a one-way flap
+        // gate (solid closed, one-way open while feeding).
+        ImGui::Separator();
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
+                           "Human Player Stations");
+        ImGui::TextWrapped("Balls appear at the top of the "
+            "station behind the flap and drop/roll in gently "
+            "(no shooting). The flap is a one-way wall: solid "
+            "while closed, and while open for a feed pieces "
+            "pass into the field only, never back out.");
+        if(!m.pieceTypes.empty()&&
+           ImGui::Button("Add Human Player Station")){
+            int ni=state.AddHumanPlayerStation(
+                m.pieceTypes[gridType].id);
+            if(ni>=0) ui.selection={PickKind::HumanPlayer,ni};
+        }
+        for(size_t hi=0;hi<m.humanPlayerStations.size();++hi){
+            auto&h=m.humanPlayerStations[hi];
+            ImGui::PushID(7000+(int)hi);
+            std::string header=state.HumanPlayerStationLabel(hi)+
+                "  ("+h.alliance+", "+h.typeId+")";
+            if(EntryHeader(ui,PickKind::HumanPlayer,hi,header,
+                           ui.forcePieces)){
+            RenameField("humanplayer"+std::to_string(hi),
+                state.HumanPlayerStationLabel(hi),
+                [&](const std::string& n){
+                    state.RenameHumanPlayerStation(hi,n); });
+            if(ImGui::SmallButton("Select"))
+                ui.selection={PickKind::HumanPlayer,(int)hi};
+            ImGui::Checkbox("Enabled (feed + gate)",&h.enabled);
+            if(ImGui::BeginCombo("alliance",h.alliance.c_str())){
+                for(auto*a:{"Blue","Red"})
+                    if(ImGui::Selectable(a,h.alliance==a))
+                        h.alliance=a;
+                ImGui::EndCombo(); }
+            if(ImGui::BeginCombo("piece type",h.typeId.c_str())){
+                for(auto&t:m.pieceTypes)
+                    if(ImGui::Selectable(t.id.c_str(),
+                                         t.id==h.typeId))
+                        h.typeId=t.id;
+                ImGui::EndCombo(); }
+            InputDouble3("Gate position (m)",&h.positionM.x);
+            LabeledInputDouble("Yaw into field (deg)",&h.yawDeg);
+            LabeledInputDouble("Feed rate (balls/s)",
+                               &h.feedRatePerSec);
+            LabeledInputDouble("Start delay (s)",&h.startDelayS);
+            LabeledInputInt("Max balls (0 = unlimited)",
+                            &h.maxBalls);
+            LabeledInputDouble("Drop height (m)",&h.dropHeightM);
+            LabeledInputDouble("Drop velocity into field (m/s)",
+                               &h.dropVelocityMps);
+            LabeledInputDouble("Gate width (m)",&h.gateWidthM);
+            LabeledInputDouble("Gate height (m)",&h.gateHeightM);
+            LabeledInputDouble("Gate thickness (m)",
+                               &h.gateThicknessM);
+            LabeledInputDouble("Gate open duration (s)",
+                               &h.gateOpenDurationS);
+            LabeledInputDouble("Gate closed interval (s)",
+                               &h.gateIntervalS);
+            if(ImGui::Button("Mirror Red<->Blue")){
+                state.MirrorHumanPlayerStation(hi,
+                    FieldBuilderState::MirrorMode::RedBlue,true);
+            }
+            SameLineIfFits("Mirror Left<->Right");
+            if(ImGui::Button("Mirror Left<->Right")){
+                state.MirrorHumanPlayerStation(hi,
+                    FieldBuilderState::MirrorMode::LeftRight,true);
+            }
+            SameLineIfFits("Delete station");
+            if(ImGui::Button("Delete station")){
+                DiscreteEdit(state,[&]{
+                    m.humanPlayerStations.erase(
+                        m.humanPlayerStations.begin()+hi); });
+                ui.selection={}; ImGui::PopID(); break; }
+            }
+            ImGui::PopID(); }
         ImGui::Separator();
         for(size_t i=0;i<m.pieceTypes.size();++i){ auto&t=m.pieceTypes[i];
             ImGui::PushID(1000+(int)i);
@@ -2195,6 +2279,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
               if(ImGui::InputText("id",idb,sizeof(idb))){
                   for(auto&s:m.pieceSpawns) if(s.typeId==t.id) s.typeId=idb;
                   for(auto&g:m.spawnGrids) if(g.typeId==t.id) g.typeId=idb;
+                  for(auto&h:m.humanPlayerStations)
+                      if(h.typeId==t.id) h.typeId=idb;
                   t.id=idb; } }
             if(ImGui::BeginCombo("shape",t.shape.c_str())){
                 for(auto*sh:{"Sphere","Box","Cylinder","Capsule"})
@@ -2258,6 +2344,13 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     m.spawnGrids.erase(std::remove_if(m.spawnGrids.begin(),m.spawnGrids.end(),
                         [&](const FRCBananaSim::Field::SpawnGrid& g){ return g.typeId==t.id; }),
                         m.spawnGrids.end());
+                    m.humanPlayerStations.erase(
+                        std::remove_if(m.humanPlayerStations.begin(),
+                            m.humanPlayerStations.end(),
+                            [&](const FRCBananaSim::Field::
+                                    HumanPlayerStation& h){
+                                return h.typeId==t.id; }),
+                        m.humanPlayerStations.end());
                     m.pieceTypes.erase(m.pieceTypes.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
             }

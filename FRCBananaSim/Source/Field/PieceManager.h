@@ -30,7 +30,21 @@ ResolvedPieceConfig ResolvePieceConfig(const PieceType& t);
 // quality/sleep via RigidBodyComponent::useCCD + allowSleeping.
 struct ManagedPiece { PieceState state; std::string typeId; glm::dvec3 spawn{0,0,0};
     ResolvedPieceConfig config;
-    double speedMps=0; bool launched=false, intaking=false, stored=false; };
+    double speedMps=0; bool launched=false, intaking=false, stored=false;
+    // Human-player-fed pieces: owning alliance + station
+    // index (-1 = placed spawn/grid piece).
+    std::string alliance; int humanPlayerStation=-1; };
+// One piece a Human Player Station just fed. The host
+// creates the physics body at positionM with velocityMps
+// (gentle, into the field - feeding, not shooting).
+struct HumanPlayerFeedEvent {
+    int stationIndex=-1, pieceIndex=-1;
+    glm::dvec3 positionM{0,0,0}, velocityMps{0,0,0};
+};
+struct HumanPlayerStationState {
+    int fedCount=0; bool gateOpen=false;
+    double elapsedS=0, nextFeedS=0, gateCloseS=0;
+};
 class PieceManager {
 public:
     // Pieces come from the pack's spawns. A type with an intended
@@ -57,8 +71,28 @@ public:
     ManagedPiece& SpawnBall(const std::string& typeId, glm::dvec3 pos){
         return SpawnPiece(typeId,pos); }
     void RecoverOutOfBounds(const FieldManifest& m);
+    // Human Player Stations: advance every station's feed
+    // clock by dtS (Practice and Match both call this each
+    // outer step). A station feeds when its start delay has
+    // passed, its rate/gate cycle allows, its maxBalls cap
+    // (0 = unlimited) is not reached, and the drop point is
+    // not blocked by a piece already there (blocked feeds
+    // retry next update, cap/gate untouched). Feeding opens
+    // the flap gate for gateOpenDurationS; the host mirrors
+    // StationState(i).gateOpen onto the gate body. Returns
+    // the pieces fed this update (already in Pieces()).
+    std::vector<HumanPlayerFeedEvent> UpdateHumanPlayerStations(
+        double dtS);
+    const std::vector<HumanPlayerStationState>&
+        HumanPlayerStates() const { return hpStates_; }
+    int HumanPlayerFedCount(int stationIndex) const {
+        return stationIndex>=0&&
+            stationIndex<(int)hpStates_.size()
+            ?hpStates_[stationIndex].fedCount:0; }
 private:
     std::vector<ManagedPiece> pieces_; int nextId_=0;
+    int startingPieceCount_=0; // fed pieces are appended
+    std::vector<HumanPlayerStationState> hpStates_;
     std::map<std::string,ResolvedPieceConfig> configs_;
     FieldManifest manifest_; // for count warnings
 };

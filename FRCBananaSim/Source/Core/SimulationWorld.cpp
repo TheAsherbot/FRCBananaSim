@@ -290,11 +290,11 @@ namespace FRCBananaSim::Core
         }
         managedPieceEntities_.clear();
 
-        if (joltContext_.IsInitialized() && !fieldColliderBodies_.empty())
+        if (joltContext_.IsInitialized() && !fieldColliderBodies_.Empty())
         {
             Physics::RemoveFieldColliderBodies(joltContext_, fieldColliderBodies_);
         }
-        fieldColliderBodies_.clear();
+        fieldColliderBodies_ = Physics::FieldBodies{};
 
         matchController_.reset();
         pieceManager_.reset();
@@ -310,6 +310,15 @@ namespace FRCBananaSim::Core
 
         managedPieceEntities_.reserve(pieceManager_->Pieces().size());
         for (const auto& piece : pieceManager_->Pieces())
+        {
+            managedPieceEntities_.push_back(
+                SpawnManagedPieceEntity(piece, glm::dvec3(0.0)));
+        }
+    }
+
+    ECS::Core::Entity SimulationWorld::SpawnManagedPieceEntity(
+        const Field::ManagedPiece& piece, const glm::dvec3& velNwu)
+    {
         {
             Session::BallParams params;
             params.diameterM = static_cast<float>(piece.config.diameterM);
@@ -330,9 +339,13 @@ namespace FRCBananaSim::Core
             params.subShapes = piece.config.subShapes;
 
             const glm::vec3 posEngine = WorldNwuToEngine(piece.spawn);
-            ECS::Core::Entity e = SpawnPieceEntity(
-                scene_, physicsSystem_.get(), posEngine, glm::vec3(0.0f), params);
-            managedPieceEntities_.push_back(e);
+            // NWU velocity -> engine (x=width, y=up, z=length).
+            const glm::vec3 velEngine(
+                static_cast<float>(velNwu.y),
+                static_cast<float>(velNwu.z),
+                static_cast<float>(velNwu.x));
+            return SpawnPieceEntity(
+                scene_, physicsSystem_.get(), posEngine, velEngine, params);
         }
     }
 
@@ -393,6 +406,30 @@ namespace FRCBananaSim::Core
         if (pieceManager_)
         {
             pieceManager_->ResetToStartingLayout();
+            // Human-player-fed pieces were truncated away by
+            // the reset; destroy their entities to match.
+            while (managedPieceEntities_.size() >
+                   pieceManager_->Pieces().size())
+            {
+                ECS::Core::Entity e = managedPieceEntities_.back();
+                managedPieceEntities_.pop_back();
+                if (e != ECS::Core::invalidEntity &&
+                    scene_.IsEntityValid(e))
+                {
+                    if (physicsSystem_)
+                    {
+                        physicsSystem_->DestroyBody(e);
+                        physicsSystem_->UnregisterExternalEntities({ e });
+                    }
+                    scene_.DestroyEntity(e);
+                }
+            }
+            // Flap gates close on reset.
+            for (JPH::BodyID gate :
+                 fieldColliderBodies_.humanPlayerGates)
+            {
+                joltContext_.SetOneWayBodyOpen(gate, false);
+            }
         }
     }
 
@@ -950,6 +987,57 @@ namespace FRCBananaSim::Core
         if (!pieceManager_ || !matchController_)
         {
             return;
+        }
+
+        // Human Player Stations feed at their rate (Practice
+        // and Match alike): spawn the fed piece bodies with
+        // their gentle drop velocity and mirror each flap
+        // gate's open/closed state onto its physics body.
+        {
+            auto feedEvents =
+                pieceManager_->UpdateHumanPlayerStations(dtS);
+            for (const auto& ev : feedEvents)
+            {
+                if (ev.pieceIndex < 0 ||
+                    ev.pieceIndex >=
+                        static_cast<int>(
+                            pieceManager_->Pieces().size()))
+                {
+                    continue;
+                }
+                // Entities stay index-aligned with Pieces().
+                while (static_cast<int>(
+                           managedPieceEntities_.size()) <
+                       ev.pieceIndex)
+                {
+                    managedPieceEntities_.push_back(
+                        ECS::Core::invalidEntity);
+                }
+                ECS::Core::Entity e = SpawnManagedPieceEntity(
+                    pieceManager_->Pieces()[ev.pieceIndex],
+                    ev.velocityMps);
+                if (static_cast<int>(
+                        managedPieceEntities_.size()) ==
+                    ev.pieceIndex)
+                {
+                    managedPieceEntities_.push_back(e);
+                }
+                else
+                {
+                    managedPieceEntities_[ev.pieceIndex] = e;
+                }
+            }
+            const auto& hpStates =
+                pieceManager_->HumanPlayerStates();
+            for (size_t i = 0;
+                 i < hpStates.size() &&
+                 i < fieldColliderBodies_.humanPlayerGates.size();
+                 ++i)
+            {
+                joltContext_.SetOneWayBodyOpen(
+                    fieldColliderBodies_.humanPlayerGates[i],
+                    hpStates[i].gateOpen);
+            }
         }
 
         std::vector<Field::PieceState> evalPieces;

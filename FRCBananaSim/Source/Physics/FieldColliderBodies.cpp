@@ -109,17 +109,17 @@ JPH::Ref<JPH::Shape> MakeShape(const Field::Collider& c) {
 }
 } // namespace
 
-std::vector<JPH::BodyID> CreateFieldColliderBodies(
+FieldBodies CreateFieldColliderBodies(
         JoltContext& jolt, const Field::FieldManifest& m) {
-    std::vector<JPH::BodyID> bodies;
+    FieldBodies bodies;
+    bodies.humanPlayerGates.assign(
+        m.humanPlayerStations.size(), JPH::BodyID());
     if (!jolt.IsInitialized()) return bodies;
     auto& bi = jolt.GetBodyInterface();
-    for (const auto& c : m.colliders) {
-        // Hidden = kept Boolean originals / disabled pieces:
-        // ghosted in the editor, no physics body.
-        if (c.hidden) continue;
+    auto addBody = [&](const Field::Collider& c,
+                       bool gateStartOpen) -> JPH::BodyID {
         auto shape = MakeShape(c);
-        if (!shape) continue;
+        if (!shape) return JPH::BodyID();
         auto e = Field::FieldCoords::WpiNwuToEngine(
             c.centerM, m.fieldLengthM, m.fieldWidthM);
         // NWU yaw/pitch/roll -> engine Ry(yaw) Rx(-pitch)
@@ -143,7 +143,6 @@ std::vector<JPH::BodyID> CreateFieldColliderBodies(
         JPH::BodyID id = bi.CreateAndAddBody(
             settings, JPH::EActivation::DontActivate);
         if (!id.IsInvalid()) {
-            bodies.push_back(id);
             if (c.oneWay) {
                 // NWU direction -> engine (x=width,y=up,
                 // z=length), same swap as EngLocal.
@@ -152,22 +151,44 @@ std::vector<JPH::BodyID> CreateFieldColliderBodies(
                     id, JPH::Vec3((float)d.y, (float)d.z,
                                   (float)d.x),
                     JPH::Vec3((float)e.x, (float)e.y, (float)e.z),
-                    c.oneWayAppliesTo != "All");
+                    c.oneWayAppliesTo != "All",
+                    gateStartOpen);
             }
         }
+        return id;
+    };
+    for (const auto& c : m.colliders) {
+        // Hidden = kept Boolean originals / disabled pieces:
+        // ghosted in the editor, no physics body.
+        if (c.hidden) continue;
+        JPH::BodyID id = addBody(c, true);
+        if (!id.IsInvalid()) bodies.colliders.push_back(id);
     }
-    if (!bodies.empty()) jolt.OptimizeBroadPhase();
+    // Human Player flap gates: one-way wall, CLOSED (solid
+    // both ways) until the station feeds.
+    for (size_t i = 0; i < m.humanPlayerStations.size(); ++i) {
+        const auto& st = m.humanPlayerStations[i];
+        if (!st.enabled) continue;
+        bodies.humanPlayerGates[i] =
+            addBody(Field::HumanPlayerGateCollider(st), false);
+    }
+    if (!bodies.Empty()) jolt.OptimizeBroadPhase();
     return bodies;
 }
 void RemoveFieldColliderBodies(JoltContext& jolt,
-                               std::vector<JPH::BodyID>& bodies) {
-    if (!jolt.IsInitialized()) { bodies.clear(); return; }
+                               FieldBodies& bodies) {
+    if (!jolt.IsInitialized()) { bodies = FieldBodies{}; return; }
     auto& bi = jolt.GetBodyInterface();
-    for (auto id : bodies) {
-        jolt.UnregisterOneWayBody(id);
-        bi.RemoveBody(id);
-        bi.DestroyBody(id);
-    }
-    bodies.clear();
+    auto removeAll = [&](std::vector<JPH::BodyID>& list) {
+        for (auto id : list) {
+            if (id.IsInvalid()) continue;
+            jolt.UnregisterOneWayBody(id);
+            bi.RemoveBody(id);
+            bi.DestroyBody(id);
+        }
+        list.clear();
+    };
+    removeAll(bodies.colliders);
+    removeAll(bodies.humanPlayerGates);
 }
 } // namespace FRCBananaSim::Physics

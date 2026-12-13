@@ -2,6 +2,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <unordered_map>
 #include <unordered_set>
 namespace FRCBananaSim::Tools::FieldBuilder {
@@ -287,6 +288,50 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                         "\" piece "+std::to_string(pieceNo);
             s.boxes.push_back(b);
         }
+    }
+    // Human Player Stations: flap gate (alliance color,
+    // translucent - solid closed, one-way open while
+    // feeding), the next ball at the drop point behind it,
+    // and a label with the feed rate.
+    for(size_t hi=0;hi<m.humanPlayerStations.size();++hi){
+        auto&h=m.humanPlayerStations[hi];
+        glm::vec4 col=highlight(PickKind::HumanPlayer,(int)hi,
+            h.alliance=="Red"?glm::vec4{0.9f,0.25f,0.25f,0.55f}
+                             :glm::vec4{0.25f,0.4f,0.95f,0.55f});
+        if(!h.enabled) col={0.5f,0.5f,0.5f,0.35f};
+        Field::Collider gate=Field::HumanPlayerGateCollider(h);
+        PreviewBox b{PreviewLayer::Stations,
+            Eng(gate.centerM,L,W),EngHalf(gate.halfExtentsM),
+            (float)h.yawDeg,col,true,
+            PickKind::HumanPlayer,(int)hi};
+        b.faceKind=FaceKind::HumanPlayer; b.faceIndex=(int)hi;
+        b.faceLabel="Human Player gate \""+
+            (h.name.empty()?h.alliance:h.name)+"\"";
+        s.boxes.push_back(b);
+        double radius=0.075;
+        glm::vec4 ballCol{1.0f,0.78f,0.16f,1.0f};
+        for(auto&t2:m.pieceTypes) if(t2.id==h.typeId){
+            glm::dvec3 sz=t2.EffectiveSizeM();
+            radius=std::max({sz.x,sz.y,sz.z})*0.5;
+            ballCol={(float)t2.colorRgb.x,(float)t2.colorRgb.y,
+                     (float)t2.colorRgb.z,1.0f};
+        }
+        glm::dvec3 drop=Field::HumanPlayerDropPositionM(h,radius);
+        PreviewBox ball{PreviewLayer::Stations,Eng(drop,L,W),
+            {(float)radius,(float)radius,(float)radius},0,
+            ballCol,true,PickKind::HumanPlayer,(int)hi};
+        ball.faceKind=FaceKind::HumanPlayer;
+        ball.faceIndex=(int)hi; ball.faceSubIndex=1;
+        ball.faceLabel="Human Player drop \""+
+            (h.name.empty()?h.alliance:h.name)+"\"";
+        s.boxes.push_back(ball);
+        char rate[64];
+        std::snprintf(rate,sizeof(rate)," %.2g/s",
+                      h.feedRatePerSec);
+        s.labels.push_back({Eng(gate.centerM,L,W)+
+            glm::vec3{0,(float)(h.gateHeightM/2)+0.25f,0},
+            "HUMAN PLAYER: "+
+            (h.name.empty()?h.alliance:h.name)+rate,34});
     }
     // Alliance stations: white post + heading tick.
     int stationNo=0;

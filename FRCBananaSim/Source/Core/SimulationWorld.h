@@ -8,6 +8,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Physics/JoltContext.h"
+#include "Physics/FieldColliderBodies.h"
 #include "Physics/Systems/PhysicsSystem.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
 #include "Robot/RobotAssembler.h"
@@ -190,6 +191,9 @@ namespace FRCBananaSim::Core
         void ResolveInitialPoseEngine(const RobotSlotConfig& cfg, glm::vec3& outPosEngine, glm::quat& outRotEngine,
             glm::dvec3& outPosNwu, double& outHeadingRad) const;
         void SpawnManagedPieceEntities();
+        ECS::Core::Entity SpawnManagedPieceEntity(
+            const Field::ManagedPiece& piece,
+            const glm::dvec3& velNwu);
         void SyncManagedPieceStates(double dtS);
         void SyncPieceBodyToManaged(Field::ManagedPiece& mp, ECS::Core::Entity entity);
         void UpdateSlotTransportsPoll(RobotSlot& slot);
@@ -207,7 +211,7 @@ namespace FRCBananaSim::Core
 
         bool hasFieldManifest_ = false;
         Field::FieldManifest fieldManifest_;
-        std::vector<JPH::BodyID> fieldColliderBodies_;
+        Physics::FieldBodies fieldColliderBodies_;
         std::unique_ptr<Field::PieceManager> pieceManager_;
         std::unique_ptr<Field::MatchController> matchController_;
         std::vector<ECS::Core::Entity> managedPieceEntities_;
