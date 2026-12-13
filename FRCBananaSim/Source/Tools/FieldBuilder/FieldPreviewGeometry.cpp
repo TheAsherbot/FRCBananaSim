@@ -457,7 +457,7 @@ bool RayBox(glm::vec3 o,glm::vec3 d,const PreviewBox& b,float& outT){
     }
     outT=tMin; return true;
 }
-bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT){
+bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT,bool exact=false){
     // Finite cylinder, any axis: vertical = engine +Y (Z up);
     // Bar = horizontal, NWU local +Y turned by yaw, which is
     // engine (cos yaw, 0, -sin yaw). Same axis the renderer
@@ -468,8 +468,8 @@ bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT){
         axis={std::cos(y),0,-std::sin(y)};
     }
     glm::vec3 rel=o-cy.center;
-    float hh=std::max(cy.halfHeight,0.12f);
-    float r=std::max(cy.radius,0.05f);
+    float hh=exact?cy.halfHeight:std::max(cy.halfHeight,0.12f);
+    float r=exact?cy.radius:std::max(cy.radius,0.05f);
     // Decompose into axial + perpendicular parts; circle test
     // in the perpendicular plane, slab test along the axis.
     glm::vec3 dPerp=d-axis*glm::dot(d,axis);
@@ -557,8 +557,49 @@ FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
             p[a2]=s[k][1]*b.halfExtents[a2];
             best.corners[k]=toWorld(p);
         }
+        best.center=(best.corners[0]+best.corners[1]+
+                     best.corners[2]+best.corners[3])*0.25f;
+        best.distance=bestT;
+    }
+    // Cylinder / Bar / Capsule colliders: exact surface, radial
+    // or cap normal, face center at mid-height / cap center.
+    for(auto&cy:scene.cylinders){
+        if(cy.pickKind!=PickKind::Collider) continue;
+        float t; if(!RayCylinder(o,d,cy,t,true)||t>=bestT) continue;
+        glm::vec3 axis{0,1,0};
+        if(cy.horizontal){ float y=glm::radians(cy.yawDeg);
+            axis={std::cos(y),0,-std::sin(y)}; }
+        glm::vec3 pt=o+d*t;
+        float ax=glm::dot(pt-cy.center,axis);
+        glm::vec3 radial=pt-cy.center-axis*ax;
+        float rl=glm::length(radial);
+        bool cap=std::abs(ax)>=cy.halfHeight-1e-5f&&rl<cy.radius-1e-5f;
+        bestT=t; best={}; best.kind=FaceKind::Collider;
+        best.index=cy.pickIndex; best.point=pt; best.distance=t;
+        if(cap){
+            float sign=ax>=0?1.0f:-1.0f;
+            best.normal=axis*sign;
+            best.center=cy.center+axis*(sign*cy.halfHeight);
+        }else{
+            best.normal=rl>1e-9f?radial/rl:glm::vec3{1,0,0};
+            best.center=cy.center+best.normal*cy.radius;
+        }
+        // Highlight quad tangent at the hit point.
+        glm::vec3 u=glm::normalize(glm::cross(best.normal,
+            std::abs(best.normal.y)<0.9f?glm::vec3{0,1,0}
+                                        :glm::vec3{1,0,0}));
+        glm::vec3 v=glm::cross(best.normal,u);
+        float q=std::max(cy.radius,0.05f);
+        best.cornerCount=4;
+        best.corners[0]=pt-u*q-v*q; best.corners[1]=pt+u*q-v*q;
+        best.corners[2]=pt+u*q+v*q; best.corners[3]=pt-u*q+v*q;
     }
     return best;
+}
+FaceHit NearestFaceHit(const FaceHit& a,const FaceHit& b){
+    if(!a.Valid()) return b;
+    if(!b.Valid()) return a;
+    return b.distance<a.distance?b:a;
 }
 FaceHit PickVisualFace(const std::vector<glm::vec3>& v,
                        glm::vec3 o,glm::vec3 d){
@@ -587,28 +628,46 @@ FaceHit PickVisualFace(const std::vector<glm::vec3>& v,
         if(glm::dot(best.normal,d)>0) best.normal=-best.normal;
         best.cornerCount=3;
         best.corners[0]=a; best.corners[1]=b; best.corners[2]=cc;
+        best.center=(a+b+cc)/3.0f; best.distance=t;
     }
     return best;
 }
-FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual){
+FaceMeasure MeasureFaces(const FaceHit& first,const FaceHit& second){
     FaceMeasure r;
-    if(!collider.Valid()||!visual.Valid()) return r;
+    if(!first.Valid()||!second.Valid()) return r;
     r.valid=true;
-    r.deltaEngineM=glm::dvec3(visual.point)-glm::dvec3(collider.point);
+    r.deltaEngineM=glm::dvec3(second.point)-glm::dvec3(first.point);
+    auto engToNwu=[](glm::dvec3 e){ return glm::dvec3{e.z,e.x,e.y}; };
     // Engine (x=width,y=up,z=length) -> NWU (x=length,y=width,z=up).
-    r.deltaNwuM={r.deltaEngineM.z,r.deltaEngineM.x,r.deltaEngineM.y};
+    r.deltaNwuM=engToNwu(r.deltaEngineM);
     r.distanceM=glm::length(r.deltaEngineM);
-    glm::dvec3 n=glm::dvec3(collider.normal);
+    glm::dvec3 cd=glm::dvec3(second.center)-glm::dvec3(first.center);
+    r.centerDeltaNwuM=engToNwu(cd);
+    r.centerDistanceM=glm::length(cd);
+    glm::dvec3 n=glm::dvec3(first.normal);
     double nl=glm::length(n);
     n=nl>1e-12?n/nl:glm::dvec3{0,1,0};
     r.planeDistanceM=glm::dot(r.deltaEngineM,n);
-    // Project onto the face normal only: tangential click offset
-    // (different Y/Z click spots on parallel faces) is discarded.
-    glm::dvec3 snapVisualEng=-r.planeDistanceM*n;
-    glm::dvec3 snapColliderEng=r.planeDistanceM*n;
-    auto engToNwu=[](glm::dvec3 e){ return glm::dvec3{e.z,e.x,e.y}; };
-    r.snapVisualDeltaNwuM=engToNwu(snapVisualEng);
-    r.snapColliderDeltaNwuM=engToNwu(snapColliderEng);
+    // Project onto the first face normal only: tangential click
+    // offset (different spots on parallel faces) is discarded.
+    // Moving the second face by -plane*n lands it ON the first;
+    // moving the first by +plane*n lands it on the second.
+    r.moveSecondDeltaNwuM=engToNwu(-r.planeDistanceM*n);
+    r.moveFirstDeltaNwuM=engToNwu(r.planeDistanceM*n);
+    // Legacy mixed-pair fields: the visual side moves onto the
+    // collider face, colliders move onto the visual face,
+    // whichever order they were clicked in.
+    if(first.kind==FaceKind::Collider&&second.kind==FaceKind::Visual){
+        r.snapVisualDeltaNwuM=r.moveSecondDeltaNwuM;
+        r.snapColliderDeltaNwuM=r.moveFirstDeltaNwuM;
+    }else if(first.kind==FaceKind::Visual&&
+             second.kind==FaceKind::Collider){
+        r.snapVisualDeltaNwuM=r.moveFirstDeltaNwuM;
+        r.snapColliderDeltaNwuM=r.moveSecondDeltaNwuM;
+    }else{
+        r.snapVisualDeltaNwuM=r.moveSecondDeltaNwuM;
+        r.snapColliderDeltaNwuM=r.moveSecondDeltaNwuM;
+    }
     r.snapAxis=0;
     for(int i=1;i<3;++i)
         if(std::abs(r.snapVisualDeltaNwuM[i])>

@@ -136,6 +136,8 @@ struct FieldBuilderState {
     // the centroid of a grouped visual face), moving only the
     // axes whose mask entry is true. One undo step. Returns the
     // applied delta (zero when index invalid / nothing to move).
+    // Move one collider by a delta (NWU), one undo step.
+    bool MoveCollider(int colliderIndex,glm::dvec3 deltaNwuM);
     glm::dvec3 AlignColliderCenter(int colliderIndex,
                                    glm::dvec3 targetNwuM,
                                    bool axisMask[3]);

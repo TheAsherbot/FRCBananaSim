@@ -78,18 +78,21 @@ struct EditorUiState {
     // 0 = none, 1 = expand all, -1 = collapse all. Consumed (reset
     // to 0) after the tab renders.
     int forceColliders=0, forceZones=0, forcePieces=0, forceStations=0;
-    // Face measure tool: click collider face, then visual face.
+    // Face measure tool: click any two faces - visual-visual,
+    // collider-collider, or mixed, in any order. Each click
+    // takes the nearest hit of either kind.
     bool measureMode=false;
     bool alignMode=false; // Align to Face button: same picking,
                           // align panel is the goal
-    FaceHit measureCollider, measureVisual;
-    // Grouped visual face (all coplanar connected triangles of
-    // the clicked face, engine frame) + align axis mask (NWU).
-    FaceGroup visualGroup;
-    std::vector<glm::vec3> visualGroupTris; // engine, for highlight
+    FaceHit measureFirst, measureSecond;
+    // Grouped visual face per slot (all coplanar connected
+    // triangles of a clicked visual face, engine frame).
+    FaceGroup groupFirst, groupSecond;
+    std::vector<glm::vec3> groupFirstTris, groupSecondTris;
     bool alignAxis[3]={true,true,true};
-    void ClearMeasure(){ measureCollider={}; measureVisual={};
-        visualGroup={}; visualGroupTris.clear(); }
+    void ClearMeasure(){ measureFirst={}; measureSecond={};
+        groupFirst={}; groupSecond={};
+        groupFirstTris.clear(); groupSecondTris.clear(); }
     // Generate Collider tool: click visual faces to select
     // them (plain click adds, Shift/Ctrl click toggles), fit
     // primitives to the selection + surrounding geometry.
@@ -704,79 +707,136 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     }
     if(ui.measureMode){
         ImGui::SameLine();
-        ImGui::TextDisabled(!ui.measureCollider.Valid()
-            ?(ui.alignMode?"Align: click the COLLIDER to move"
-                          :"click a COLLIDER face")
-            :!ui.measureVisual.Valid()
-                ?(ui.alignMode?"Align: click a VISUAL (GLB) face - "
-                                "collider center moves to its center"
-                              :"click a VISUAL (GLB) face")
+        ImGui::TextDisabled(!ui.measureFirst.Valid()
+            ?"click face 1 - any collider or visual face"
+            :!ui.measureSecond.Valid()
+                ?"click face 2 - any collider or visual face"
                 :"measured - click to restart");
-        auto meas=MeasureFaces(ui.measureCollider,ui.measureVisual);
+        auto faceLabel=[&](const FaceHit& h)->std::string{
+            if(!h.Valid()) return "(none)";
+            if(h.kind==FaceKind::Collider){
+                std::string n=h.index>=0&&
+                    h.index<(int)m.colliders.size()
+                    ?m.colliders[h.index].name:std::string("?");
+                return "Collider \""+n+"\"";
+            }
+            return "Visual face";
+        };
+        if(ui.measureFirst.Valid())
+            ImGui::Text("Face 1 (magenta): %s%s",faceLabel(ui.measureFirst).c_str(),
+                ui.groupFirst.valid?" (whole CAD face)":"");
+        if(ui.measureSecond.Valid())
+            ImGui::Text("Face 2 (green): %s%s",faceLabel(ui.measureSecond).c_str(),
+                ui.groupSecond.valid?" (whole CAD face)":"");
+        // Center distance uses grouped visual centroids when a
+        // visual face grouped, else the picked face centers.
+        FaceHit firstC=ui.measureFirst, secondC=ui.measureSecond;
+        if(ui.groupFirst.valid) firstC.center=glm::vec3(ui.groupFirst.centroid);
+        if(ui.groupSecond.valid) secondC.center=glm::vec3(ui.groupSecond.centroid);
+        auto meas=MeasureFaces(firstC,secondC);
         if(meas.valid){
-            // Snap moves ONLY along the collider face normal; the
-            // tangential click offset is shown for info but never
-            // applied. Axis + signed amount shown before applying.
             const char* axisName=meas.snapAxis==0?"X (Blue->Red)"
                                 :meas.snapAxis==1?"Y (South->North)"
                                 :meas.snapAxis==2?"Z (up)":"none";
-            ImGui::Text("Face separation %.4f m along normal | "
-                        "click distance %.4f m",
-                        meas.planeDistanceM,meas.distanceM);
-            if(meas.snapAxis<0)
-                ImGui::TextDisabled("Faces already coincide - "
-                                    "snap would move 0.");
-            else if(meas.snapAxisAligned)
-                ImGui::Text("Snap moves %s only: visuals %+.4f m, "
-                            "colliders %+.4f m",
-                            axisName,meas.snapAmountM,-meas.snapAmountM);
-            else
-                ImGui::Text("Snap along face normal (mainly %s): "
-                            "visuals x %+.4f y %+.4f z %+.4f m",
-                            axisName,meas.snapVisualDeltaNwuM.x,
-                            meas.snapVisualDeltaNwuM.y,
-                            meas.snapVisualDeltaNwuM.z);
+            ImGui::Text("Face separation %.4f m along face 1 normal | "
+                        "center-to-center %.4f m | click-to-click %.4f m",
+                        meas.planeDistanceM,meas.centerDistanceM,
+                        meas.distanceM);
+            ImGui::TextDisabled("Delta face1->face2 (NWU): x %+.4f "
+                        "y %+.4f z %+.4f m | center delta x %+.4f "
+                        "y %+.4f z %+.4f m",
+                        meas.deltaNwuM.x,meas.deltaNwuM.y,meas.deltaNwuM.z,
+                        meas.centerDeltaNwuM.x,meas.centerDeltaNwuM.y,
+                        meas.centerDeltaNwuM.z);
             char buf[192];
-            if(ImGui::SmallButton("Copy distance")){
+            if(ImGui::SmallButton("Copy plane distance")){
                 std::snprintf(buf,sizeof(buf),"%.6f",
                               std::abs(meas.planeDistanceM));
                 ImGui::SetClipboardText(buf); }
             ImGui::SameLine();
-            if(ImGui::SmallButton("Copy snap delta XYZ")){
-                std::snprintf(buf,sizeof(buf),"%.6f %.6f %.6f",
-                    meas.snapVisualDeltaNwuM.x,
-                    meas.snapVisualDeltaNwuM.y,
-                    meas.snapVisualDeltaNwuM.z);
+            if(ImGui::SmallButton("Copy center distance")){
+                std::snprintf(buf,sizeof(buf),"%.6f",
+                              meas.centerDistanceM);
                 ImGui::SetClipboardText(buf); }
             ImGui::SameLine();
-            std::snprintf(buf,sizeof(buf),
-                "Snap visuals (%s %+.4f m)##snapvis",
-                meas.snapAxis<0?"-":axisName,meas.snapAmountM);
-            if(ImGui::SmallButton(buf)){
-                state.ApplyMeasureSnap(meas.snapVisualDeltaNwuM,true);
-                ui.ClearMeasure(); }
-            ImGui::SameLine();
-            std::snprintf(buf,sizeof(buf),
-                "Move colliders (%s %+.4f m)##snapcol",
-                meas.snapAxis<0?"-":axisName,-meas.snapAmountM);
-            if(ImGui::SmallButton(buf)){
-                state.ApplyMeasureSnap(meas.snapColliderDeltaNwuM,
-                                       false,true);
-                ui.ClearMeasure(); }
+            if(ImGui::SmallButton("Copy delta XYZ")){
+                std::snprintf(buf,sizeof(buf),"%.6f %.6f %.6f",
+                    meas.deltaNwuM.x,meas.deltaNwuM.y,meas.deltaNwuM.z);
+                ImGui::SetClipboardText(buf); }
+            bool mixed=ui.measureFirst.kind!=ui.measureSecond.kind;
+            bool bothCollider=ui.measureFirst.kind==FaceKind::Collider&&
+                              ui.measureSecond.kind==FaceKind::Collider;
+            if(mixed){
+                // Snap moves ONLY along the face normal; axis +
+                // signed amount shown before applying.
+                if(meas.snapAxis<0)
+                    ImGui::TextDisabled("Faces already coincide - "
+                                        "snap would move 0.");
+                else if(meas.snapAxisAligned)
+                    ImGui::Text("Snap moves %s only: visuals %+.4f m, "
+                                "colliders %+.4f m",
+                                axisName,meas.snapAmountM,-meas.snapAmountM);
+                else
+                    ImGui::Text("Snap along face normal (mainly %s): "
+                                "visuals x %+.4f y %+.4f z %+.4f m",
+                                axisName,meas.snapVisualDeltaNwuM.x,
+                                meas.snapVisualDeltaNwuM.y,
+                                meas.snapVisualDeltaNwuM.z);
+                ImGui::SameLine();
+                if(ImGui::SmallButton("Copy snap delta XYZ")){
+                    std::snprintf(buf,sizeof(buf),"%.6f %.6f %.6f",
+                        meas.snapVisualDeltaNwuM.x,
+                        meas.snapVisualDeltaNwuM.y,
+                        meas.snapVisualDeltaNwuM.z);
+                    ImGui::SetClipboardText(buf); }
+                std::snprintf(buf,sizeof(buf),
+                    "Snap visuals (%s %+.4f m)##snapvis",
+                    meas.snapAxis<0?"-":axisName,meas.snapAmountM);
+                if(ImGui::SmallButton(buf)){
+                    state.ApplyMeasureSnap(meas.snapVisualDeltaNwuM,true);
+                    ui.ClearMeasure(); }
+                ImGui::SameLine();
+                std::snprintf(buf,sizeof(buf),
+                    "Move colliders (%s %+.4f m)##snapcol",
+                    meas.snapAxis<0?"-":axisName,-meas.snapAmountM);
+                if(ImGui::SmallButton(buf)){
+                    state.ApplyMeasureSnap(meas.snapColliderDeltaNwuM,
+                                           false,true);
+                    ui.ClearMeasure(); }
+            }else if(bothCollider){
+                ImGui::SameLine();
+                if(ImGui::SmallButton("Move collider 2 onto face 1")){
+                    state.MoveCollider(ui.measureSecond.index,
+                                       meas.moveSecondDeltaNwuM);
+                    ui.ClearMeasure(); }
+                ImGui::SameLine();
+                if(ImGui::SmallButton("Move collider 1 onto face 2")){
+                    state.MoveCollider(ui.measureFirst.index,
+                                       meas.moveFirstDeltaNwuM);
+                    ui.ClearMeasure(); }
+            }else{
+                ImGui::TextDisabled("Two visual faces: measure only - "
+                    "nothing to snap (visuals move as one GLB).");
+            }
         }
-        // Align collider CENTER to the grouped visual face
-        // center (area-weighted centroid of all its triangles).
-        if(ui.visualGroup.valid&&ui.measureCollider.Valid()&&
-           ui.measureCollider.index>=0&&
-           ui.measureCollider.index<(int)m.colliders.size()){
-            auto&g=ui.visualGroup;
+        // Align collider CENTER to the grouped visual face center,
+        // whichever order they were clicked in.
+        const FaceHit* colHit=nullptr; const FaceGroup* visGroup=nullptr;
+        if(ui.measureFirst.kind==FaceKind::Collider&&ui.groupSecond.valid){
+            colHit=&ui.measureFirst; visGroup=&ui.groupSecond;
+        }else if(ui.measureSecond.kind==FaceKind::Collider&&
+                 ui.groupFirst.valid){
+            colHit=&ui.measureSecond; visGroup=&ui.groupFirst;
+        }
+        if(colHit&&visGroup&&colHit->index>=0&&
+           colHit->index<(int)m.colliders.size()){
+            auto&g=*visGroup;
             glm::dvec3 centNwu=FRCBananaSim::Field::FieldCoords::
                 EngineToWpiNwu(g.centroid,m.fieldLengthM,m.fieldWidthM);
             glm::dvec3 boundsNwu=FRCBananaSim::Field::FieldCoords::
                 EngineToWpiNwu(g.boundsCenter,m.fieldLengthM,
                                m.fieldWidthM);
-            glm::dvec3 colCtr=
-                m.colliders[ui.measureCollider.index].centerM;
+            glm::dvec3 colCtr=m.colliders[colHit->index].centerM;
             glm::dvec3 delta=centNwu-colCtr;
             ImGui::Text("Visual face: %zu triangles, %.3f m2 | "
                         "face center NWU x %.4f y %.4f z %.4f",
@@ -797,7 +857,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             ImGui::SameLine();
             if(ImGui::SmallButton(
                     "Align collider center to face center")){
-                state.AlignColliderCenter(ui.measureCollider.index,
+                state.AlignColliderCenter(colHit->index,
                                           centNwu,ui.alignAxis);
                 ui.ClearMeasure();
             }
@@ -825,28 +885,34 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             pv.highlightColors.push_back(col);
         }
     };
-    addHighlight(ui.measureCollider,{1.0f,0.2f,1.0f,0.85f}); // magenta
-    if(ui.visualGroup.valid&&ui.visualGroupTris.size()>=3){
-        // Whole grouped face green, centroid marker yellow.
-        for(size_t t=0;t+2<ui.visualGroupTris.size();t+=3){
+    // Face 1 magenta, face 2 green; grouped visual faces fill
+    // in their slot color with a yellow center marker.
+    auto addSlot=[&](const FaceHit& h,const FaceGroup& g,
+                     const std::vector<glm::vec3>& tris,glm::vec4 col){
+        if(g.valid&&tris.size()>=3){
+            glm::vec4 fill=col; fill.a=0.55f;
+            for(size_t t=0;t+2<tris.size();t+=3){
+                pv.highlightTris.insert(pv.highlightTris.end(),
+                    {tris[t],tris[t+1],tris[t+2]});
+                pv.highlightColors.push_back(fill);
+            }
+            glm::vec3 c=glm::vec3(g.centroid);
+            float r=0.06f;
+            glm::vec3 u=glm::normalize(glm::cross(
+                glm::vec3(g.normal),glm::vec3{0,1,0})
+                +glm::vec3{1e-6f,0,0});
+            glm::vec3 v=glm::cross(glm::vec3(g.normal),u);
             pv.highlightTris.insert(pv.highlightTris.end(),
-                {ui.visualGroupTris[t],ui.visualGroupTris[t+1],
-                 ui.visualGroupTris[t+2]});
-            pv.highlightColors.push_back({0.2f,1.0f,0.4f,0.55f});
-        }
-        glm::vec3 c=glm::vec3(ui.visualGroup.centroid);
-        float r=0.06f;
-        glm::vec3 u=glm::normalize(glm::cross(
-            glm::vec3(ui.visualGroup.normal),glm::vec3{0,1,0})
-            +glm::vec3{1e-6f,0,0});
-        glm::vec3 v=glm::cross(glm::vec3(ui.visualGroup.normal),u);
-        pv.highlightTris.insert(pv.highlightTris.end(),
-            {c-u*r-v*r,c+u*r-v*r,c+u*r+v*r,
-             c-u*r-v*r,c+u*r+v*r,c-u*r+v*r});
-        pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
-        pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
-    }else
-        addHighlight(ui.measureVisual,{0.2f,1.0f,0.4f,0.85f});
+                {c-u*r-v*r,c+u*r-v*r,c+u*r+v*r,
+                 c-u*r-v*r,c+u*r+v*r,c-u*r+v*r});
+            pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
+            pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
+        }else addHighlight(h,col);
+    };
+    addSlot(ui.measureFirst,ui.groupFirst,ui.groupFirstTris,
+            {1.0f,0.2f,1.0f,0.85f});
+    addSlot(ui.measureSecond,ui.groupSecond,ui.groupSecondTris,
+            {0.2f,1.0f,0.4f,0.85f});
     if(ui.genMode&&ui.genDirty&&pv.glbModelValid){
         std::vector<FitTriangle> fitTris;
         ui.genFitTris=pv.CollectGenTriangles(ui.genSelection,
@@ -948,26 +1014,31 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         }
                     }
                 }else if(ui.measureMode){
-                    if(!ui.measureCollider.Valid()||ui.measureVisual.Valid()){
-                        // (Re)start with a collider face. Force
-                        // colliders into the pick scene even if the
-                        // layer is toggled off.
-                        PreviewLayers pl=pv.layers; pl.colliders=true;
-                        PreviewScene cs=FilterPreviewScene(
-                            BuildPreviewScene(m,state.aprilTags),pl);
-                        FaceHit hit=PickColliderFace(cs,origin,dir);
-                        if(hit.Valid()){
-                            ui.ClearMeasure();
-                            ui.measureCollider=hit;
+                    // Any pair, any order: nearest hit of either
+                    // kind wins. Colliders forced into the pick
+                    // scene even if their layer is toggled off.
+                    PreviewLayers pl=pv.layers; pl.colliders=true;
+                    PreviewScene cs=FilterPreviewScene(
+                        BuildPreviewScene(m,state.aprilTags),pl);
+                    FaceHit hit=NearestFaceHit(
+                        PickColliderFace(cs,origin,dir),
+                        pv.PickVisual(origin,dir));
+                    if(hit.Valid()){
+                        bool restart=!ui.measureFirst.Valid()||
+                                     ui.measureSecond.Valid();
+                        if(restart) ui.ClearMeasure();
+                        FaceHit& slot=restart?ui.measureFirst
+                                             :ui.measureSecond;
+                        FaceGroup& grp=restart?ui.groupFirst
+                                              :ui.groupSecond;
+                        std::vector<glm::vec3>& gtris=
+                            restart?ui.groupFirstTris
+                                   :ui.groupSecondTris;
+                        slot=hit;
+                        if(hit.kind==FaceKind::Visual)
+                            grp=pv.GroupVisual(hit,gtris);
+                        else if(hit.index>=0)
                             ui.selection={PickKind::Collider,hit.index};
-                        }
-                    }else{
-                        FaceHit hit=pv.PickVisual(origin,dir);
-                        if(hit.Valid()){
-                            ui.measureVisual=hit;
-                            ui.visualGroup=pv.GroupVisual(
-                                hit,ui.visualGroupTris);
-                        }
                     }
                 }else{
                     ui.selection=PickPreview(pickScene,origin,dir);

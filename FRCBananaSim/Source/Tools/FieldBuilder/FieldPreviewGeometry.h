@@ -96,6 +96,8 @@ struct FaceHit {
     int index=-1;              // collider index / triangle index
     int subIndex=-1;           // visual: GLB submesh of the triangle
     glm::vec3 point{0,0,0};    // exact ray hit, engine frame
+    glm::vec3 center{0,0,0};   // face center, engine frame
+    float distance=1e30f;      // ray distance to hit (nearest wins)
     glm::vec3 normal{0,1,0};   // face plane normal, engine frame
     glm::vec3 corners[4]{}; int cornerCount=0;
     bool Valid() const { return kind!=FaceKind::None; }
@@ -104,6 +106,9 @@ struct FaceHit {
 // the min-pick-size inflated box PickPreview uses).
 FaceHit PickColliderFace(const PreviewScene& scene,
                          glm::vec3 rayOrigin,glm::vec3 rayDir);
+// Nearer of two face hits (either kind) - Measure Faces picks
+// whichever of collider/visual the ray hits first, any pair.
+FaceHit NearestFaceHit(const FaceHit& a,const FaceHit& b);
 // Nearest GLB triangle along the ray. Triangles are ENGINE frame
 // (caller transforms GLB verts by the model matrix); a flat list
 // keeps this headless/testable. Caller may pre-cull by submesh.
@@ -111,10 +116,16 @@ FaceHit PickVisualFace(const std::vector<glm::vec3>& triVerts,
                        glm::vec3 rayOrigin,glm::vec3 rayDir);
 struct FaceMeasure {
     bool valid=false;
-    glm::dvec3 deltaEngineM{0,0,0}; // visual point - collider point
+    glm::dvec3 deltaEngineM{0,0,0}; // second point - first point
     glm::dvec3 deltaNwuM{0,0,0};    // same, NWU axes (x len,y wid,z up)
     double distanceM=0;             // |delta| point to point (clicks)
-    double planeDistanceM=0;        // signed, along collider normal
+    double planeDistanceM=0;        // signed, along first face normal
+    glm::dvec3 centerDeltaNwuM{0,0,0}; // second center - first, NWU
+    double centerDistanceM=0;       // face center to face center
+    // Move second face onto first / first onto second, normal
+    // component only (NWU).
+    glm::dvec3 moveSecondDeltaNwuM{0,0,0};
+    glm::dvec3 moveFirstDeltaNwuM{0,0,0};
     // Snap movement: ONLY the face-normal component of delta.
     // The tangential part is just where on each face you clicked
     // and must never move anything. Visuals move by
@@ -129,8 +140,9 @@ struct FaceMeasure {
     double snapAmountM=0;
     bool snapAxisAligned=false;
 };
-// Exact separation between a collider face and a visual face.
-FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual);
+// Exact separation between any two faces (visual-visual,
+// collider-collider, or mixed, in any order).
+FaceMeasure MeasureFaces(const FaceHit& first,const FaceHit& second);
 // --- Align collider center to a visual face center -------------
 // One CAD face is many triangles. Group = connected coplanar
 // triangles grown from the clicked seed: same plane (normal

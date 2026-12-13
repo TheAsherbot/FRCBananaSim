@@ -1473,6 +1473,76 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,sm3.snapVisualDeltaNwuM.x,0.0,1e-9);
         TEST_EXPECT_NEAR(ctx,sm3.snapVisualDeltaNwuM.y,-0.06,1e-6);
         TEST_EXPECT_NEAR(ctx,sm3.snapVisualDeltaNwuM.z,0.0,1e-9);
+        // Any pair, any order (Asher): visual-visual,
+        // collider-collider, and visual-first mixed.
+        {
+            FaceHit v1; v1.kind=FaceKind::Visual;
+            v1.point={0,0.5f,0.53f}; v1.center={0,0.5f,0.53f};
+            v1.normal={0,0,-1};
+            FaceHit v2; v2.kind=FaceKind::Visual;
+            v2.point={0.1f,0.9f,0.83f}; v2.center={0,0.5f,0.83f};
+            v2.normal={0,0,-1};
+            auto vv=MeasureFaces(v1,v2);
+            TEST_EXPECT_TRUE(ctx,vv.valid);
+            TEST_EXPECT_NEAR(ctx,vv.planeDistanceM,-0.30,1e-6);
+            TEST_EXPECT_NEAR(ctx,vv.centerDistanceM,0.30,1e-6);
+            TEST_EXPECT_NEAR(ctx,vv.centerDeltaNwuM.x,0.30,1e-6);
+            TEST_EXPECT_NEAR(ctx,vv.deltaNwuM.x,0.30,1e-6);
+            FaceHit c2; c2.kind=FaceKind::Collider; c2.index=3;
+            c2.point={0,0.5f,1.5f}; c2.center={0,0.5f,1.5f};
+            c2.normal={0,0,-1};
+            auto cc=MeasureFaces(ch,c2); // ch face z=0.5, n=+Z
+            TEST_EXPECT_TRUE(ctx,cc.valid);
+            TEST_EXPECT_NEAR(ctx,cc.planeDistanceM,1.0,1e-6);
+            TEST_EXPECT_NEAR(ctx,cc.centerDistanceM,1.0,1e-6);
+            // Move second onto first: NWU x -1 (engine z -1).
+            TEST_EXPECT_NEAR(ctx,cc.moveSecondDeltaNwuM.x,-1.0,1e-6);
+            TEST_EXPECT_NEAR(ctx,cc.moveFirstDeltaNwuM.x,1.0,1e-6);
+            Tools::FieldBuilder::FieldBuilderState mv; mv.manifest=m;
+            if(mv.manifest.colliders.size()>1){
+                auto before=mv.manifest.colliders[1].centerM;
+                TEST_EXPECT_TRUE(ctx,mv.MoveCollider(1,
+                    cc.moveSecondDeltaNwuM));
+                TEST_EXPECT_NEAR(ctx,
+                    mv.manifest.colliders[1].centerM.x,
+                    before.x-1.0,1e-6);
+                TEST_EXPECT_TRUE(ctx,mv.Undo());
+                TEST_EXPECT_NEAR(ctx,
+                    mv.manifest.colliders[1].centerM.x,before.x,1e-9);
+            }
+            TEST_EXPECT_FALSE(ctx,mv.MoveCollider(-1,{1,0,0}));
+            // Visual first, collider second: snap signs flip to
+            // match the collider-first result.
+            fv.point={-0.4f,1.3f,0.53f}; fv.center=fv.point;
+            fv.normal={0,0,-1};
+            fc.point={0.2f,0.5f,0.5f}; fc.center=fc.point;
+            fc.normal={0,0,1};
+            auto vc=MeasureFaces(fv,fc);
+            TEST_EXPECT_TRUE(ctx,vc.valid);
+            TEST_EXPECT_NEAR(ctx,vc.snapVisualDeltaNwuM.x,-0.03,1e-6);
+            TEST_EXPECT_NEAR(ctx,vc.snapColliderDeltaNwuM.x,0.03,1e-6);
+            // Nearest hit wins regardless of kind/order.
+            FaceHit nearH=ch; nearH.distance=2.0f;
+            FaceHit farH=vh; farH.distance=5.0f;
+            TEST_EXPECT_EQ(ctx,(int)NearestFaceHit(nearH,farH).kind,
+                           (int)FaceKind::Collider);
+            TEST_EXPECT_EQ(ctx,(int)NearestFaceHit(farH,nearH).kind,
+                           (int)FaceKind::Collider);
+            TEST_EXPECT_TRUE(ctx,NearestFaceHit(FaceHit{},farH).Valid());
+            // Cylinder/bar collider face: horizontal bar along
+            // engine X (yaw 0), ray from +Z hits its side.
+            PreviewScene bs; PreviewCylinder bar;
+            bar.center={0,1,0}; bar.radius=0.05f;
+            bar.halfHeight=0.6f; bar.horizontal=true; bar.yawDeg=0;
+            bar.pickKind=PickKind::Collider; bar.pickIndex=9;
+            bs.cylinders.push_back(bar);
+            FaceHit bh=PickColliderFace(bs,{0.3f,1,5},{0,0,-1});
+            TEST_EXPECT_TRUE(ctx,bh.Valid());
+            TEST_EXPECT_EQ(ctx,bh.index,9);
+            TEST_EXPECT_NEAR(ctx,bh.point.z,0.05,1e-4);
+            TEST_EXPECT_NEAR(ctx,bh.normal.z,1.0,1e-6);
+            TEST_EXPECT_NEAR(ctx,bh.center.z,0.05,1e-4);
+        }
         // Applying snap touches only that axis, either target.
         Tools::FieldBuilder::FieldBuilderState ss; ss.manifest=m;
         auto sc0=ss.manifest.colliders[0].centerM;

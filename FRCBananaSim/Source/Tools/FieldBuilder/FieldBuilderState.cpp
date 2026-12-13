@@ -414,6 +414,14 @@ bool FieldBuilderState::ApplyMeasureSnap(glm::dvec3 d,bool snapVisuals,
     SyncHistoryBaseline();
     return true;
 }
+bool FieldBuilderState::MoveCollider(int index,glm::dvec3 d){
+    if(index<0||index>=(int)manifest.colliders.size()) return false;
+    if(d.x*d.x+d.y*d.y+d.z*d.z<1e-24) return false;
+    PushUndoSnapshot();
+    manifest.colliders[index].centerM+=d;
+    SyncHistoryBaseline();
+    return true;
+}
 glm::dvec3 FieldBuilderState::AlignColliderCenter(int index,
         glm::dvec3 target,bool axisMask[3]){
     if(index<0||index>=(int)manifest.colliders.size()) return {0,0,0};

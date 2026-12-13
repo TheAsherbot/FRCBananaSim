@@ -314,14 +314,21 @@ Field keeps score. Match: pack timing following the DS clock.
   translates colliders by step buttons or a typed delta, with an
   option to also move zones/spawns/stations/grids. The left-panel
   **Visual offset** moves only the GLB visuals - independent.
-  **Measure Faces** (above the preview): click a collider face
-  (magenta), then a visual GLB face (green). It shows the face
-  separation and the snap axis + signed amount first. Snap moves
-  ONLY along the collider face normal (one axis for a flat
-  axis-aligned face) - where on each face you clicked does not
-  matter. **Snap visuals** moves the GLB face onto the collider
-  face; **Move colliders** moves colliders onto the visual face.
-  Copy distance / snap delta, one undo step either way.
+  **Measure Faces** (above the preview): click any two faces -
+  visual-visual, collider-collider, or one of each, in any
+  order (face 1 magenta, face 2 green; each click takes the
+  nearest face of either kind). Both faces are labeled, and it
+  shows face separation along face 1's normal, center-to-center
+  distance, click-to-click distance, and the delta XYZ, with
+  copy buttons for each. For a collider+visual pair it also
+  shows the snap axis + signed amount first: snap moves ONLY
+  along the face normal (one axis for a flat axis-aligned
+  face) - where on each face you clicked does not matter.
+  **Snap visuals** moves the GLB face onto the collider face;
+  **Move colliders** moves colliders onto the visual face.
+  For two colliders, **Move collider 2 onto face 1** / **Move
+  collider 1 onto face 2** moves just that collider. Two
+  visual faces are measure-only. One undo step per move.
   Clicking a visual face also groups the whole CAD face (all
   connected coplanar triangles highlight green, yellow marker =
   face center) and shows its triangle count, area, face center
@@ -330,8 +337,8 @@ Field keeps score. Match: pack timing following the DS clock.
   collider so its center sits on the face center; uncheck X/Y/Z
   to align only some axes (e.g. X+Y keeps the collider height).
   One undo step. The **Align to Face** button (next to Measure
-  Faces) goes straight to this: click the collider to move,
-  then the visual face.
+  Faces) goes straight to this: click the collider and the
+  visual face, in either order.
 - **Generate Collider** (above the preview, next to Measure
   Faces): click visual GLB faces to select them (plain click
   adds the whole CAD face, Shift/Ctrl+click toggles it off,
