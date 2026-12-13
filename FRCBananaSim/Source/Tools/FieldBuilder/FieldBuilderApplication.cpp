@@ -829,6 +829,30 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         static bool moveIncludeRest=false;
         static double moveStep=0.01;
         static double moveDelta[3]={0,0,0};
+        // Add/Duplicate pinned at the TOP of the tab: the old Add
+        // Box button sat below the whole collider list, invisible
+        // without scrolling past every entry.
+        if(ImGui::Button("Add Collider")){
+            size_t ni=state.AddCollider();
+            ui.selection={PickKind::Collider,(int)ni};
+            ui.scrollPending=true;
+        }
+        ImGui::SameLine();
+        bool hasSel=ui.selection.kind==PickKind::Collider&&
+            ui.selection.index>=0&&
+            (size_t)ui.selection.index<m.colliders.size();
+        ImGui::BeginDisabled(!hasSel);
+        if(ImGui::Button("Duplicate Selected")){
+            size_t ni=state.DuplicateCollider((size_t)ui.selection.index);
+            if(ni<m.colliders.size()){
+                ui.selection={PickKind::Collider,(int)ni};
+                ui.scrollPending=true;
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%zu colliders",m.colliders.size());
+        ImGui::Separator();
         ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Move All Colliders");
         ImGui::Checkbox("Also move zones/spawns/stations/grids",
                         &moveIncludeRest);
@@ -934,11 +958,6 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             ImGui::PopID(); }
         ui.forceColliders=0;
-        if(ImGui::Button("Add Box")) DiscreteEdit(state,[&]{
-            std::string nm="Collider"; int k=1;
-            auto taken=[&](const std::string& n){ for(auto&c2:m.colliders) if(c2.name==n) return true; return false; };
-            while(taken(nm)) nm="Collider "+std::to_string(++k);
-            m.colliders.push_back({nm,"Box","polycarbonate",{1,1,0.25},{0.5,0.05,0.25}}); });
         ImGui::EndTabItem();
     }
     if(ImGui::BeginTabItem("Scoring Zones",nullptr,tabFlags(PickKind::Zone))){

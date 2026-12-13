@@ -94,6 +94,12 @@ struct FieldBuilderState {
     bool ConvertColliderToRamp(size_t i);
     // Duplicate a collider as an editable piece of the same group.
     bool AddColliderPiece(size_t i);
+    // Add a new editable box collider at field center (one undo
+    // step). Returns its index.
+    size_t AddCollider();
+    // Duplicate collider i (offset +0.2 m in x, unique name, one
+    // undo step). Returns new index, or colliders.size() if bad i.
+    size_t DuplicateCollider(size_t i);
     void MirrorColliderXY(size_t i);
     void MirrorZoneX(size_t i);
     // Rotate ALL colliders by quarter turns around the field center

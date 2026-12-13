@@ -155,6 +155,10 @@ saved in the pack. Duplicate names in the same tab get a
 empty names are rejected. Zone/piece ids stay stable underneath
 (renaming changes the label, not the id).
 
+- **Colliders**: **Add Collider** and **Duplicate Selected** are
+  pinned at the top of the Colliders tab. Add creates an editable
+  box at field center, selected and expanded; Duplicate copies the
+  selected collider offset slightly. Both are one undo step.
 - **Scoring Zones**: seeded blue/red zones. Set real positions, points
   per phase, entry direction, timeline gating. Add/Delete/Mirror.
 - **Game Pieces**: configure each piece type here (name, shape

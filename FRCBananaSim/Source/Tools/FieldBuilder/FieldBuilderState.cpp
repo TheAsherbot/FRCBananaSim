@@ -231,17 +231,25 @@ int FieldBuilderState::MakeTowerComposite(size_t i){
     double hy=std::max(0.3,tw.halfExtentsM.y);
     double hz=std::max(0.3,tw.halfExtentsM.z);
     double z0=tw.centerM.z-hz, top=tw.centerM.z+hz;
-    const double post=0.05; // post half thickness
+    // Posts are slim uprights at the box's y edges, NOT slabs
+    // filling the footprint: half thickness capped at 0.05 m in
+    // both horizontal axes so they read as posts against the
+    // visual tower. Everything stays inside the original box.
+    const double post=std::min(0.05,hy*0.5); // post half thickness
+    const double postHx=std::min({hx,0.05,post*2});
     std::vector<Field::Collider> pieces;
     pieces.push_back(Piece(tw,"post left","Box",
-        {0,hy-post,tw.centerM.z},{std::min(hx,0.15),post,hz}));
+        {0,hy-post,tw.centerM.z},{postHx,post,hz}));
     pieces.push_back(Piece(tw,"post right","Box",
-        {0,-(hy-post),tw.centerM.z},{std::min(hx,0.15),post,hz}));
-    // Climb bar spanning between posts near the top, open below.
+        {0,-(hy-post),tw.centerM.z},{postHx,post,hz}));
+    // Climb bar spanning between the post centers near the top,
+    // open below. Half length = post center offset, so the bar
+    // ends land inside the posts instead of poking past the box.
     double barR=0.025;
+    double barHalf=std::max(0.05,hy-post);
     auto bar=Piece(tw,"climb bar","Bar",
-        {0,0,top-barR-0.05},{barR,hy,barR});
-    bar.radiusM=barR; bar.halfHeightM=hy; // editable in GUI
+        {0,0,top-barR-0.05},{barR,barHalf,barR});
+    bar.radiusM=barR; bar.halfHeightM=barHalf; // editable in GUI
     pieces.push_back(bar);
     (void)z0;
     manifest.colliders.erase(manifest.colliders.begin()+i);
@@ -292,6 +300,40 @@ bool FieldBuilderState::AddColliderPiece(size_t i){
     manifest.colliders.insert(manifest.colliders.begin()+i+1,c);
     SyncHistoryBaseline();
     return true;
+}
+namespace {
+std::string UniqueColliderName(const Field::FieldManifest& m,
+                               const std::string& base){
+    auto taken=[&](const std::string& n){
+        for(auto&c:m.colliders) if(c.name==n) return true;
+        return false; };
+    if(!taken(base)) return base;
+    for(int k=2;;++k){
+        std::string n=base+" "+std::to_string(k);
+        if(!taken(n)) return n;
+    }
+}
+} // namespace
+size_t FieldBuilderState::AddCollider(){
+    PushUndoSnapshot();
+    Field::Collider c;
+    c.name=UniqueColliderName(manifest,"Collider");
+    c.shape="Box"; c.material="polycarbonate";
+    c.centerM={manifest.fieldLengthM/2,manifest.fieldWidthM/2,0.25};
+    c.halfExtentsM={0.25,0.25,0.25};
+    manifest.colliders.push_back(c);
+    SyncHistoryBaseline();
+    return manifest.colliders.size()-1;
+}
+size_t FieldBuilderState::DuplicateCollider(size_t i){
+    if(i>=manifest.colliders.size()) return manifest.colliders.size();
+    PushUndoSnapshot();
+    auto c=manifest.colliders[i];
+    c.name=UniqueColliderName(manifest,c.name+" copy");
+    c.centerM.x+=0.2;
+    manifest.colliders.insert(manifest.colliders.begin()+i+1,c);
+    SyncHistoryBaseline();
+    return i+1;
 }
 void FieldBuilderState::MirrorColliderX(size_t i){
     if(i>=manifest.colliders.size()) return; PushUndoSnapshot();

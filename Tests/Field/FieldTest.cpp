@@ -1590,6 +1590,56 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,beamBottom>0.6); // robot clearance
         TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(us.manifest,err));
     }
+    // --- Add/Duplicate collider + Make Tower on real tower dims
+    {
+        Tools::FieldBuilder::FieldBuilderState as; as.manifest=m;
+        size_t before=as.manifest.colliders.size();
+        size_t ni=as.AddCollider();
+        TEST_EXPECT_EQ(ctx,(int)as.manifest.colliders.size(),(int)before+1);
+        TEST_EXPECT_EQ(ctx,(int)ni,(int)before);
+        auto&nc=as.manifest.colliders[ni];
+        TEST_EXPECT_NEAR(ctx,nc.centerM.x,m.fieldLengthM/2,1e-9);
+        TEST_EXPECT_NEAR(ctx,nc.centerM.y,m.fieldWidthM/2,1e-9);
+        TEST_EXPECT_TRUE(ctx,nc.shape=="Box"&&nc.halfExtentsM.z>0);
+        size_t ni2=as.AddCollider();
+        TEST_EXPECT_TRUE(ctx,as.manifest.colliders[ni2].name!=nc.name);
+        TEST_EXPECT_TRUE(ctx,as.Undo());
+        TEST_EXPECT_EQ(ctx,(int)as.manifest.colliders.size(),(int)before+1);
+        size_t di=as.DuplicateCollider(ni);
+        TEST_EXPECT_EQ(ctx,(int)di,(int)ni+1);
+        TEST_EXPECT_NEAR(ctx,as.manifest.colliders[di].centerM.x,
+                         as.manifest.colliders[ni].centerM.x+0.2,1e-9);
+        TEST_EXPECT_TRUE(ctx,as.manifest.colliders[di].name!=
+                             as.manifest.colliders[ni].name);
+        TEST_EXPECT_EQ(ctx,(int)as.DuplicateCollider(9999),
+                       (int)as.manifest.colliders.size());
+        // Real Block_Field TOWER, BLUE after legacy repair:
+        // center (0.533,3.725,0.994), half (0.597,0.627,0.994).
+        Tools::FieldBuilder::FieldBuilderState tw; tw.manifest=m;
+        tw.manifest.colliders={{"BLOCK CAD: TOWER, BLUE:1","Box",
+            "polycarbonate",{0.533,3.725,0.994},{0.597,0.627,0.994}}};
+        TEST_EXPECT_EQ(ctx,tw.MakeTowerComposite(0),3);
+        for(auto&c:tw.manifest.colliders){
+            // Every piece inside the original box footprint/height.
+            TEST_EXPECT_TRUE(ctx,std::abs(c.centerM.x-0.533)+
+                                 c.halfExtentsM.x<=0.597+1e-9);
+            TEST_EXPECT_TRUE(ctx,std::abs(c.centerM.y-3.725)+
+                                 c.halfExtentsM.y<=0.627+1e-9);
+            TEST_EXPECT_TRUE(ctx,c.centerM.z-c.halfExtentsM.z>=-1e-9);
+            TEST_EXPECT_TRUE(ctx,c.centerM.z+c.halfExtentsM.z<=
+                                 1.988+1e-9);
+            if(c.shape=="Bar"){
+                // Bar spans Y between post centers, ends inside box.
+                TEST_EXPECT_TRUE(ctx,c.halfHeightM<0.627);
+                TEST_EXPECT_NEAR(ctx,c.halfExtentsM.y,c.halfHeightM,1e-9);
+                TEST_EXPECT_TRUE(ctx,c.centerM.z>1.8);
+            }else{
+                // Posts are slim uprights, not footprint slabs.
+                TEST_EXPECT_TRUE(ctx,c.halfExtentsM.x<=0.05+1e-9);
+                TEST_EXPECT_TRUE(ctx,c.halfExtentsM.y<=0.05+1e-9);
+            }
+        }
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));
