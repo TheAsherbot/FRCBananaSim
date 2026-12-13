@@ -485,6 +485,7 @@ int FieldBuilderState::MirrorAllColliders(MirrorMode mode,
     for(auto z:zsrc){
         mirrorPoint(z.centerM); mirrorPoint(z.exitPositionM);
         mirrorVec(z.exitVelocityMps); mirrorVec(z.entryPlaneNormal);
+        z.yawDeg=(mode==MirrorMode::RedBlue)?z.yawDeg+180.0:-z.yawDeg;
         if(mode==MirrorMode::RedBlue) z.alliance=FlipAlliance(z.alliance);
         z.id=MirroredName(z.id,mode);
         if(!z.name.empty()) z.name=MirroredName(z.name,mode);
@@ -530,6 +531,7 @@ void FieldBuilderState::MirrorZoneX(size_t i){
     z.centerM.x=manifest.fieldLengthM-z.centerM.x;
     z.exitPositionM.x=manifest.fieldLengthM-z.exitPositionM.x;
     z.exitVelocityMps.x=-z.exitVelocityMps.x;
+    z.yawDeg=180.0-z.yawDeg;
     z.alliance=FlipAlliance(z.alliance); z.id+="_mirrored";
     manifest.scoringZones.push_back(z); SyncHistoryBaseline();
 }
@@ -667,8 +669,8 @@ bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
             z.exitPositionM=rotPoint(z.exitPositionM);
             z.exitVelocityMps=rotVec(z.exitVelocityMps);
             z.entryPlaneNormal=rotVec(z.entryPlaneNormal);
-            if(q!=2) std::swap(z.halfExtentsM.x,z.halfExtentsM.y);
-            // Zones have no yaw field; box sizes swap instead.
+            z.yawDeg=rotHeading(z.yawDeg);
+            // halfExtentsM is local pre-yaw: unchanged.
         }
         for(auto&sp:manifest.pieceSpawns)
             sp.positionM=rotPoint(sp.positionM);

@@ -1404,7 +1404,38 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             RenameField("zone"+std::to_string(i),state.ZoneLabel(i),
                 [&](const std::string& n){ state.RenameZone(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Zone,(int)i};
+            ImGui::TextDisabled("Alliance (side):");
+            for(auto*al:{"Blue","Red"}){ ImGui::SameLine();
+                if(ImGui::SmallButton(al)) DiscreteEdit(state,[&]{ z.alliance=al; }); }
+            ImGui::TextDisabled("Scores when:");
+            for(auto*tp:{"PieceEntersZone","RobotInZone"}){ ImGui::SameLine();
+                if(ImGui::SmallButton(tp)) DiscreteEdit(state,[&]{ z.type=tp; }); }
+            ImGui::TextDisabled("Shape:");
+            for(auto*sh:{"Box","Cylinder","Wedge","Sphere"}){ ImGui::SameLine();
+                if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{
+                    z.shape=sh;
+                    // Seed size fields the new shape reads.
+                    if((z.shape=="Cylinder"||z.shape=="Sphere")&&z.radiusM<=0)
+                        z.radiusM=std::max(z.halfExtentsM.x,z.halfExtentsM.y);
+                    if(z.shape=="Cylinder"&&z.halfHeightM<=0)
+                        z.halfHeightM=z.halfExtentsM.z;
+                }); }
+            ImGui::TextDisabled("Current: %s / %s / %s",z.alliance.c_str(),
+                                z.type.c_str(),z.shape.c_str());
             InputDouble3("Center (m)",&z.centerM.x);
+            if(z.shape=="Cylinder"){
+                LabeledInputDouble("Radius (m)",&z.radiusM);
+                LabeledInputDouble("Half height (m, full height is 2x this)",&z.halfHeightM);
+            }else if(z.shape=="Sphere"){
+                LabeledInputDouble("Radius (m)",&z.radiusM);
+            }else{
+                InputDouble3("Half-size (m) - full size is 2x this",&z.halfExtentsM.x);
+                if(z.shape=="Wedge"||z.shape=="Ramp")
+                    ImGui::TextWrapped("Ramp: high edge toward yaw direction, "
+                        "slope falls to zero height opposite. Yaw 0 = high "
+                        "edge toward Red (+X).");
+            }
+            LabeledInputDouble("Yaw (deg, around Z up)",&z.yawDeg);
             LabeledInputInt("Auto points",&z.pointsAuto);
             LabeledInputInt("Teleop points",&z.pointsTeleop);
             LabeledInputInt("Endgame points",&z.pointsEndgame);

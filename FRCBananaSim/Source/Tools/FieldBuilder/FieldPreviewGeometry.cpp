@@ -73,9 +73,13 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             z.alliance=="Red"?glm::vec4{0.9f,0.25f,0.25f,0.45f}
                              :glm::vec4{0.25f,0.4f,0.95f,0.45f});
         glm::dvec3 ctr=z.centerM;
-        if(z.radiusM>0){
-            float hh=(float)(z.halfHeightM>0?z.halfHeightM:0.5);
-            PreviewCylinder pc{PreviewLayer::Zones,Eng(ctr,L,W),(float)z.radiusM,hh,col,true,
+        if(z.shape=="Cylinder"||z.shape=="Sphere"||
+           (z.shape.empty()&&z.radiusM>0)){
+            double r=z.radiusM>0?z.radiusM
+                :std::max(z.halfExtentsM.x,z.halfExtentsM.y);
+            float hh=(float)(z.shape=="Sphere"?r
+                :z.halfHeightM>0?z.halfHeightM:z.halfExtentsM.z);
+            PreviewCylinder pc{PreviewLayer::Zones,Eng(ctr,L,W),(float)r,hh,col,true,
                                    PickKind::Zone,(int)i};
             pc.faceKind=FaceKind::Zone; pc.faceIndex=(int)i;
             pc.faceLabel="Scoring zone \""+(z.name.empty()?z.id:z.name)+"\"";
@@ -83,8 +87,9 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         }else{
             glm::dvec3 half=z.halfExtentsM;
             if(half.z<=0){ half.z=0.5; ctr.z=std::max(ctr.z,0.5); }
-            PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),EngHalf(half),0,col,true,
+            PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),EngHalf(half),(float)z.yawDeg,col,true,
                                PickKind::Zone,(int)i};
+            if(z.shape=="Wedge"||z.shape=="Ramp") b.shape=PreviewShape::Wedge;
             b.faceKind=FaceKind::Zone; b.faceIndex=(int)i;
             b.faceLabel="Scoring zone \""+(z.name.empty()?z.id:z.name)+"\"";
             s.boxes.push_back(b);

@@ -160,8 +160,16 @@ empty names are rejected. Zone/piece ids stay stable underneath
   pinned at the top of the Colliders tab. Add creates an editable
   box at field center, selected and expanded; Duplicate copies the
   selected collider offset slightly. Both are one undo step.
-- **Scoring Zones**: seeded blue/red zones. Set real positions, points
-  per phase, entry direction, timeline gating. Add/Delete/Mirror.
+- **Scoring Zones**: seeded blue/red zones. Each zone has an
+  **Alliance (side)** picker (Blue/Red), a **Scores when** picker
+  (PieceEntersZone / RobotInZone), and a **Shape** picker:
+  **Box** (cube - half-size X/Y/Z, full size is 2x), **Cylinder**
+  (radius + half height), **Wedge** (ramped zone: high edge toward
+  the yaw direction, slope falls to zero height opposite; yaw 0 =
+  high edge toward Red), **Sphere** (radius). Yaw rotates Box/Wedge
+  around Z up. Scoring checks the real shape - a piece above the
+  low end of a wedge zone does not score. Set positions, points per
+  phase, entry direction, timeline gating. Add/Delete/Mirror.
 - **Game Pieces**: configure each piece type here (name, shape
   Sphere/Box/Cylinder/Capsule, diameter, size X/Y/Z, mass,
   friction, restitution, color, intended count). The sim spawns

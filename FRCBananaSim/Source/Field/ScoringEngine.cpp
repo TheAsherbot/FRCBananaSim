@@ -3,13 +3,29 @@
 #include <cmath>
 namespace FRCBananaSim::Field {
 bool ScoringEngine::InsideZone(const ScoringZone& z, glm::dvec3 p){
+    // Local frame: rotate point by -yaw around Z up.
+    double dx=p.x-z.centerM.x, dy=p.y-z.centerM.y, dz=p.z-z.centerM.z;
+    double yaw=z.yawDeg*3.141592653589793/180.0;
+    double c=std::cos(yaw), sn=std::sin(yaw);
+    double lx=c*dx+sn*dy, ly=-sn*dx+c*dy;
+    glm::dvec3 h=z.halfExtentsM;
     if (z.shape=="Cylinder") {
-        double dx=p.x-z.centerM.x, dy=p.y-z.centerM.y;
-        return dx*dx+dy*dy<=z.radiusM*z.radiusM && std::abs(p.z-z.centerM.z)<=z.halfHeightM;
+        double r=z.radiusM>0?z.radiusM:std::max(h.x,h.y);
+        double hh=z.halfHeightM>0?z.halfHeightM:h.z;
+        return lx*lx+ly*ly<=r*r && std::abs(dz)<=hh;
     }
-    return std::abs(p.x-z.centerM.x)<=z.halfExtentsM.x &&
-           std::abs(p.y-z.centerM.y)<=z.halfExtentsM.y &&
-           std::abs(p.z-z.centerM.z)<=z.halfExtentsM.z;
+    if (z.shape=="Sphere") {
+        double r=z.radiusM>0?z.radiusM:h.x;
+        return dx*dx+dy*dy+dz*dz<=r*r;
+    }
+    if (std::abs(lx)>h.x||std::abs(ly)>h.y) return false;
+    if (z.shape=="Wedge"||z.shape=="Ramp") {
+        // High edge local +X (full height), slope to zero height
+        // at local -X; bottom is flat at center.z-half.z.
+        double top=h.z*(h.x>0?(lx/h.x):0.0); // dz ceiling: -h.z..+h.z
+        return dz>=-h.z && dz<=top;
+    }
+    return std::abs(dz)<=h.z; // Box / Cube
 }
 const TimelineSegment* ScoringEngine::SegmentAt(double t) const {
     for (auto& s: manifest_.matchTiming.segments) if (t>=s.startS && t<s.endS) return &s;

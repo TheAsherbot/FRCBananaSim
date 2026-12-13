@@ -2111,6 +2111,37 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,fa.manifest.colliders.back().centerM.y,2.0,1e-9);
         TEST_EXPECT_TRUE(ctx,fa.Undo());
     }
+    // Scoring zone shapes: containment uses the real shape.
+    {
+        ScoringZone z; z.id="z"; z.alliance="Blue";
+        z.type="PieceEntersZone"; z.centerM={5,4,1};
+        z.halfExtentsM={1,0.5,0.5};
+        z.shape="Box";
+        TEST_EXPECT_TRUE(ctx,ScoringEngine::InsideZone(z,{5.9,4.4,1.4}));
+        TEST_EXPECT_FALSE(ctx,ScoringEngine::InsideZone(z,{5.9,4.6,1}));
+        z.yawDeg=90; // local X now points along +Y
+        TEST_EXPECT_TRUE(ctx,ScoringEngine::InsideZone(z,{5,4.9,1}));
+        TEST_EXPECT_FALSE(ctx,ScoringEngine::InsideZone(z,{5.9,4,1}));
+        z.yawDeg=0; z.shape="Cylinder"; z.radiusM=0.5; z.halfHeightM=0.5;
+        TEST_EXPECT_TRUE(ctx,ScoringEngine::InsideZone(z,{5.4,4,1.4}));
+        TEST_EXPECT_FALSE(ctx,ScoringEngine::InsideZone(z,{5.4,4.4,1}));
+        TEST_EXPECT_FALSE(ctx,ScoringEngine::InsideZone(z,{5,4,1.6}));
+        z.shape="Sphere"; z.radiusM=0.5;
+        TEST_EXPECT_TRUE(ctx,ScoringEngine::InsideZone(z,{5,4,1.49}));
+        TEST_EXPECT_FALSE(ctx,ScoringEngine::InsideZone(z,{5.4,4,1.4}));
+        z.shape="Wedge"; // high edge +X, zero height at -X
+        TEST_EXPECT_TRUE(ctx,ScoringEngine::InsideZone(z,{5.9,4,1.4}));
+        TEST_EXPECT_FALSE(ctx,ScoringEngine::InsideZone(z,{4.1,4,1.4}));
+        TEST_EXPECT_TRUE(ctx,ScoringEngine::InsideZone(z,{4.1,4,0.54}));
+        TEST_EXPECT_FALSE(ctx,ScoringEngine::InsideZone(z,{5,4,0.4}));
+        // Round-trip yaw + shape through JSON.
+        FieldManifest zm; zm.scoringZones={z};
+        FieldManifest back; std::string err;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(zm),back,err));
+        TEST_EXPECT_TRUE(ctx,back.scoringZones[0].shape=="Wedge");
+        TEST_EXPECT_NEAR(ctx,back.scoringZones[0].yawDeg,0.0,1e-9);
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

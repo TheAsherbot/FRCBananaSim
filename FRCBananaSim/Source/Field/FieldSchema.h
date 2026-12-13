@@ -88,6 +88,10 @@ struct ScoringZone { std::string id, alliance, type, shape="Box";
     std::string name;
     glm::dvec3 centerM{0,0,0}, halfExtentsM{0.5,0.5,0.5}, entryPlaneNormal{0,0,-1};
     double radiusM=0, halfHeightM=0, minRobotZHeightM=0, cooldownS=0.5;
+    // Yaw around Z up (deg CCW from above). Box/Wedge halfExtents
+    // are local pre-yaw; wedge high edge is local +X, slope falls
+    // toward local -X. Old packs: absent = 0.
+    double yawDeg=0;
     bool requireEntryDirection=false, gatedByTimeline=false, evalAtEndOfPhase=false;
     int pointsAuto=0, pointsTeleop=0, pointsEndgame=0;
     std::string onScorePieceAction="Keep";

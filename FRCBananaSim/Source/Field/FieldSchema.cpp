@@ -40,7 +40,9 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             if (!z.id.empty()&&m.scoringZones[j].id==z.id)
                 errs.push_back("duplicate zone id "+z.id);
         if (z.type!="PieceEntersZone"&&z.type!="RobotInZone") errs.push_back(who+" bad type");
-        if (z.shape!="Box"&&z.shape!="Cylinder") errs.push_back(who+" bad shape");
+        if (z.shape!="Box"&&z.shape!="Cylinder"&&z.shape!="Wedge"&&z.shape!="Ramp"&&z.shape!="Sphere") errs.push_back(who+" bad shape");
+        if (z.halfExtentsM.x<0||z.halfExtentsM.y<0||z.halfExtentsM.z<0||z.radiusM<0||z.halfHeightM<0)
+            errs.push_back(who+" negative size");
         if (z.onScorePieceAction!="Keep"&&z.onScorePieceAction!="Despawn"&&z.onScorePieceAction!="TeleportToExit")
             errs.push_back(who+" bad onScorePieceAction");
     }
@@ -184,6 +186,7 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.shape=z.value("shape","Box"); o.centerM=Vec(z,"centerM");
         o.halfExtentsM=Vec(z,"halfExtentsM",{0.5,0.5,0.5}); o.entryPlaneNormal=Vec(z,"entryPlaneNormal",{0,0,-1});
         o.radiusM=z.value("radiusM",0.0); o.halfHeightM=z.value("halfHeightM",0.0);
+        o.yawDeg=z.value("yawDeg",0.0);
         o.minRobotZHeightM=z.value("minRobotZHeightM",0.0); o.cooldownS=z.value("cooldownS",0.5);
         o.requireEntryDirection=z.value("requireEntryDirection",false);
         o.gatedByTimeline=z.value("gatedByTimeline",false);
@@ -244,7 +247,7 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     j["scoringZones"]=json::array();
     for(auto&z:m.scoringZones) j["scoringZones"].push_back({{"id",z.id},{"name",z.name.empty()?z.id:z.name},{"alliance",z.alliance},{"type",z.type},
         {"shape",z.shape},{"centerM",VecJ(z.centerM)},{"halfExtentsM",VecJ(z.halfExtentsM)},
-        {"entryPlaneNormal",VecJ(z.entryPlaneNormal)},{"radiusM",z.radiusM},{"halfHeightM",z.halfHeightM},
+        {"entryPlaneNormal",VecJ(z.entryPlaneNormal)},{"radiusM",z.radiusM},{"halfHeightM",z.halfHeightM},{"yawDeg",z.yawDeg},
         {"minRobotZHeightM",z.minRobotZHeightM},{"cooldownS",z.cooldownS},
         {"requireEntryDirection",z.requireEntryDirection},{"gatedByTimeline",z.gatedByTimeline},
         {"evalAtEndOfPhase",z.evalAtEndOfPhase},
