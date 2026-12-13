@@ -10,6 +10,7 @@
 #include "Renderer/GlbMeshLoader.h"
 #include "Tools/FieldBuilder/FieldBuilderState.h"
 #include "Tools/FieldBuilder/FieldPreviewGeometry.h"
+#include "Tools/FieldBuilder/ExpressionEval.h"
 #include "Physics/JoltContext.h"
 #include "Physics/FieldColliderBodies.h"
 #include "Physics/PhysicsConfig.h"
@@ -1902,6 +1903,51 @@ void RunFieldTest(TestContext& ctx){
                 bc+glm::vec3{0.8f,2.0f,0},glm::vec3{0,-1,0});
             TEST_EXPECT_TRUE(ctx,miss.index!=0);
         }
+    }
+    // Numeric-field math expressions ("0.901700 / 2").
+    {
+        using Tools::FieldBuilder::EvaluateExpression;
+        double v=0.0; std::string eerr;
+        auto ok=[&](const char* s,double want){
+            v=-999.0;
+            TEST_EXPECT_TRUE(ctx,EvaluateExpression(s,v,&eerr));
+            TEST_EXPECT_NEAR(ctx,v,want,1e-9); };
+        auto bad=[&](const char* s){
+            v=123.0;
+            TEST_EXPECT_FALSE(ctx,EvaluateExpression(s,v,&eerr));
+            TEST_EXPECT_NEAR(ctx,v,123.0,0.0); }; // untouched
+        ok("0.901700 / 2",0.45085);
+        ok("2+3*4",14.0);            // precedence
+        ok("(2+3)*4",20.0);
+        ok("10-4-3",3.0);            // left assoc
+        ok("100/10/2",5.0);
+        ok("-2^2",-4.0);             // unary looser than ^
+        ok("2^-2",0.25);
+        ok("2^3^2",512.0);           // ^ right assoc
+        ok("-(1.5+2.5)",-4.0);
+        ok("--5",5.0);
+        ok("7%3",1.0);
+        ok("pi",3.141592653589793);
+        ok("tau/2",3.141592653589793);
+        ok("2pi",6.283185307179586); // implicit multiply
+        ok("2(3+1)",8.0);
+        ok("1.5e2",150.0);
+        ok("  3 * ( 4 + 1 ) ",15.0);
+        ok(".5+.25",0.75);
+        bad("1/0");                   // division by zero
+        bad("1/(2-2)");
+        bad("5%0");
+        bad("");
+        bad("   ");
+        bad("2+");
+        bad("(2+3");
+        bad("2+3)");
+        bad("2 3 4x");
+        bad("abc");
+        bad("0x10");
+        bad("inf");
+        bad("1e999");                 // non-finite result
+        bad("(-1)^0.5");              // NaN result
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

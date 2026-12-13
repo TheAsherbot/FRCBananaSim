@@ -309,7 +309,12 @@ Field keeps score. Match: pack timing following the DS clock.
   along local Y, turned by yaw). A wedge slopes down toward
   yaw+180. Editor numbers are labeled by axis: X = Blue->Red
   (field length), Y = South->North (width), Z = up; collider
-  size is half-size, so full size is 2x the number.
+  size is half-size, so full size is 2x the number. Every
+  number box accepts a math expression - type `0.901700 / 2`,
+  `(1.2 + 0.3) * 2`, or `pi / 4` and press Enter (or click
+  away) to evaluate; `+ - * / % ^`, parentheses, and `pi`
+  work. Invalid math turns red on Enter so you can fix it;
+  clicking away reverts to the old value.
 - **Alignment**: **Move All Colliders** (top of Colliders tab)
   translates colliders by step buttons or a typed delta, with an
   option to also move zones/spawns/stations/grids. The left-panel
