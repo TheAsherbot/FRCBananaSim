@@ -653,6 +653,48 @@ void RunFieldTest(TestContext& ctx){
         // Sane pack: no legacy detection.
         FieldBuilderState sane; sane.manifest=rm;
         TEST_EXPECT_TRUE(ctx,sane.DetectLegacyScrambledPack().empty());
+
+        // Field-scale pack (>=5 colliders, separated extents):
+        // yaw CW x4 must walk east->south->west->north->east and
+        // never trip legacy-scrambled detection. Regression: after
+        // one CW the extents are x=width,y=length,z=height, which
+        // detection mistook for a scrambled import; repair then
+        // mirrored x/y back, so 180 was unreachable.
+        FieldManifest fm; fm.fieldLengthM=16.5; fm.fieldWidthM=8.0;
+        auto addC=[&](const char* n,glm::dvec3 c,glm::dvec3 h){
+            Collider col; col.name=n; col.centerM=c; col.halfExtentsM=h;
+            fm.colliders.push_back(col); };
+        addC("Climber",{14,6,1.0},{0.3,1.2,1.0});   // east, asymmetric
+        addC("Trench",{8,1,0.5},{2.0,0.4,0.5});
+        addC("BlueWall",{0.25,4,0.5},{0.25,4.0,0.5});
+        addC("RedWall",{16.25,4,0.5},{0.25,4.0,0.5});
+        addC("SouthWall",{8.25,0.25,0.5},{8.25,0.25,0.5});
+        addC("NorthWall",{8.25,7.75,0.5},{8.25,0.25,0.5});
+        FieldBuilderState seq; seq.manifest=fm; seq.ResetHistory();
+        TEST_EXPECT_FALSE(ctx,IsLegacyScrambledPack(seq.manifest));
+        const double expect[4][4]={ // L, W, climber x, climber y
+            {8.0,16.5,6.0,2.5},    // CW1: east -> south
+            {16.5,8.0,2.5,2.0},    // CW2: -> west (180 total)
+            {8.0,16.5,2.0,14.0},   // CW3: -> north
+            {16.5,8.0,14.0,6.0}};  // CW4: -> east, identity
+        for(int i=0;i<4;++i){
+            TEST_EXPECT_TRUE(ctx,seq.RotateAllColliders(1));
+            TEST_EXPECT_NEAR(ctx,seq.manifest.fieldLengthM,expect[i][0],1e-9);
+            TEST_EXPECT_NEAR(ctx,seq.manifest.fieldWidthM,expect[i][1],1e-9);
+            TEST_EXPECT_NEAR(ctx,seq.manifest.colliders[0].centerM.x,expect[i][2],1e-9);
+            TEST_EXPECT_NEAR(ctx,seq.manifest.colliders[0].centerM.y,expect[i][3],1e-9);
+            TEST_EXPECT_NEAR(ctx,seq.manifest.colliders[0].yawDeg,
+                             i==0?-90.0:i==1?180.0:i==2?90.0:0.0,1e-9);
+            TEST_EXPECT_FALSE(ctx,IsLegacyScrambledPack(seq.manifest));
+            TEST_EXPECT_TRUE(ctx,seq.packWarning.empty());
+            TEST_EXPECT_TRUE(ctx,seq.DetectLegacyScrambledPack().empty());
+        }
+        // 180 button from identity lands west, dims unchanged.
+        TEST_EXPECT_TRUE(ctx,seq.RotateAllColliders(2));
+        TEST_EXPECT_NEAR(ctx,seq.manifest.fieldLengthM,16.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,seq.manifest.colliders[0].centerM.x,2.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,seq.manifest.colliders[0].centerM.y,2.0,1e-9);
+        TEST_EXPECT_FALSE(ctx,IsLegacyScrambledPack(seq.manifest));
     }
     // Rotate around ALL axes (roll X / pitch Y / yaw Z), WASD
     // camera fly, and set-alliance-camera capture.

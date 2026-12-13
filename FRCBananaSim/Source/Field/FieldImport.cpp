@@ -198,7 +198,15 @@ bool LegacyAxisOrder(const FieldManifest& m,int order[3]){
     if(ext[order[0]]<10.0) return false;              // not field-scale
     if(ext[order[0]]<1.4*ext[order[1]]) return false; // extents not separated
     if(ext[order[1]]<1.8*ext[order[2]]) return false;
-    return !(order[0]==0&&order[1]==1&&order[2]==2);
+    // Height already up (smallest extent on z): a length/width
+    // swap is an intentional yaw rotation (Rotate All 90 CW
+    // makes fieldLength<fieldWidth), not a scrambled import.
+    // Treating it as legacy made repair/auto-repair permute x/y
+    // (a mirror) and flip the rotation back, so a second 90 CW
+    // never reached 180. Scrambled imports have height in a
+    // horizontal axis, i.e. order[2]!=2.
+    if(order[2]==2) return false;
+    return true;
 }
 } // namespace
 bool IsLegacyScrambledPack(const FieldManifest& m){
