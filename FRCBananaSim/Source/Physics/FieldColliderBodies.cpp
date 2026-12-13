@@ -30,6 +30,15 @@ JPH::Ref<JPH::Shape> MakeShape(const Field::Collider& c) {
         auto result = settings.Create();
         return result.IsValid() ? result.Get() : nullptr;
     }
+    if (c.shape == "Bar") {
+        // Horizontal cylinder along local Y (NWU width = engine X).
+        // CylinderShape axis is engine Y; body rotation tips it.
+        float r = (float)(c.radiusM > 0 ? c.radiusM : h.x);
+        float hh = (float)(c.halfHeightM > 0 ? c.halfHeightM : h.y);
+        JPH::CylinderShapeSettings settings(hh, r);
+        auto result = settings.Create();
+        return result.IsValid() ? result.Get() : nullptr;
+    }
     if (c.shape == "Cylinder") {
         float r = (float)(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
         float hh = (float)(c.halfHeightM > 0 ? c.halfHeightM : h.z);
@@ -66,6 +75,9 @@ std::vector<JPH::BodyID> CreateFieldColliderBodies(
         // NWU yaw (CCW from above) -> engine rotation about +Y.
         float yawRad = (float)(c.yawDeg * 3.14159265358979 / 180.0);
         JPH::Quat rot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yawRad);
+        if (c.shape == "Bar")
+            rot = rot * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),
+                                             1.5707963f);
         JPH::BodyCreationSettings settings(
             shape, JPH::RVec3(e.x, e.y, e.z), rot,
             JPH::EMotionType::Static, ObjectLayers::NonMoving);

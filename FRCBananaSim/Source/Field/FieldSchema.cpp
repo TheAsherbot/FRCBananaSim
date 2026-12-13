@@ -45,7 +45,7 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back(who+" bad onScorePieceAction");
     }
     for (auto& c: m.colliders) {
-        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge")
+        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar")
             errs.push_back("collider "+c.name+" bad shape");
         if (c.halfExtentsM.x<0||c.halfExtentsM.y<0||c.halfExtentsM.z<0)
             errs.push_back("collider "+c.name+" negative half extents");

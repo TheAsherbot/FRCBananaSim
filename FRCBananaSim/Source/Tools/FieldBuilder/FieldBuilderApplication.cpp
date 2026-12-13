@@ -42,6 +42,9 @@ struct EditorUiState {
     // 0 = none, 1 = expand all, -1 = collapse all. Consumed (reset
     // to 0) after the tab renders.
     int forceColliders=0, forceZones=0, forcePieces=0, forceStations=0;
+    // Face measure tool: click collider face, then visual face.
+    bool measureMode=false;
+    FaceHit measureCollider, measureVisual;
 };
 // Wrap a discrete edit (add/delete/...) in one undo step.
 template<typename F>
@@ -111,7 +114,8 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     // Visual alignment nudge: automatic alignment centers the
     // GLB's dense field cluster (scoring table ignored); these
     // dial in any residual offset. Saved only when Asher saves.
-    ImGui::TextDisabled("Visual offset (m, x=Blue->Red y=South->North z=up)");
+    ImGui::TextDisabled("Visual offset - moves GLB only, not colliders "
+                        "(m, x=Blue->Red y=South->North z=up)");
     { double off[3]={m.visualOffsetM.x,m.visualOffsetM.y,m.visualOffsetM.z};
       InputDouble3("Visual offset",off);
       m.visualOffsetM={off[0],off[1],off[2]}; }
@@ -139,6 +143,14 @@ struct Preview3D {
     PreviewLayers layers;
     struct GlbBuf{ GLuint vao=0,vbo=0,ebo=0; int idx=0; glm::vec4 color{1,1,1,1}; };
     std::vector<GlbBuf> glb; glm::vec3 glbMin{0,0,0},glbMax{0,0,0};
+    // CPU copy for face picking (positions+indices per submesh).
+    struct GlbCpu{ std::vector<glm::vec3> pos; std::vector<unsigned> idx;
+                   glm::vec3 mn{0,0,0},mx{0,0,0}; };
+    std::vector<GlbCpu> glbCpu;
+    glm::mat4 glbModel{1.0f}; bool glbModelValid=false;
+    // Highlight triangles (engine frame) drawn bright on top.
+    std::vector<glm::vec3> highlightTris;
+    std::vector<glm::vec4> highlightColors; // per triangle
     GlbRobustBounds glbRobust; // dense-cluster bounds (table ignored)
     std::string glbPath; std::filesystem::file_time_type glbTime{};
     bool glbLoaded=false;
@@ -221,7 +233,8 @@ struct Preview3D {
         if(glbLoaded&&glbPath==path.string()&&mt==glbTime) return true;
         for(auto&b:glb){ glDeleteVertexArrays(1,&b.vao);
             glDeleteBuffers(1,&b.vbo); glDeleteBuffers(1,&b.ebo); }
-        glb.clear(); glbLoaded=false; glbPath=path.string(); glbTime=mt;
+        glb.clear(); glbCpu.clear(); glbLoaded=false;
+        glbPath=path.string(); glbTime=mt;
         FRCBananaSim::Renderer::LoadedGlbModel model;
         if(!FRCBananaSim::Renderer::LoadGlbModel(path,model)||model.Empty())
             return false;
@@ -255,9 +268,50 @@ struct Preview3D {
             GlbBuf b; b.idx=(int)sm.indices.size(); b.color=sm.baseColor;
             Upload(b.vao,b.vbo,b.ebo,verts,sm.indices);
             glb.push_back(b);
+            GlbCpu cpu; cpu.pos=sm.positions; cpu.idx=sm.indices;
+            if(!cpu.pos.empty()){ cpu.mn=cpu.mx=cpu.pos[0];
+                for(auto&v:cpu.pos){ cpu.mn=glm::min(cpu.mn,v);
+                                     cpu.mx=glm::max(cpu.mx,v); } }
+            glbCpu.push_back(std::move(cpu));
         }
         glbLoaded=!glb.empty();
         return glbLoaded;
+    }
+    // Ray vs visual GLB faces (engine frame). Per-submesh AABB
+    // cull first so a 5M-triangle field stays clickable.
+    FaceHit PickVisual(glm::vec3 o,glm::vec3 d) const {
+        FaceHit best; float bestDist=1e30f;
+        if(!glbModelValid) return best;
+        for(auto&cpu:glbCpu){
+            // Transformed AABB slab test.
+            glm::vec3 mn{1e30f},mx{-1e30f};
+            for(int k=0;k<8;++k){
+                glm::vec3 corner{k&1?cpu.mx.x:cpu.mn.x,
+                                 k&2?cpu.mx.y:cpu.mn.y,
+                                 k&4?cpu.mx.z:cpu.mn.z};
+                glm::vec3 w=glm::vec3(glbModel*glm::vec4(corner,1.0f));
+                mn=glm::min(mn,w); mx=glm::max(mx,w);
+            }
+            float t0=0,t1=1e30f; bool miss=false;
+            for(int a=0;a<3&&!miss;++a){
+                if(std::abs(d[a])<1e-9f){ if(o[a]<mn[a]||o[a]>mx[a]) miss=true; }
+                else{ float ta=(mn[a]-o[a])/d[a],tb=(mx[a]-o[a])/d[a];
+                      if(ta>tb) std::swap(ta,tb);
+                      t0=std::max(t0,ta); t1=std::min(t1,tb);
+                      if(t0>t1) miss=true; }
+            }
+            if(miss||t0>bestDist) continue;
+            std::vector<glm::vec3> tris;
+            tris.reserve(cpu.idx.size());
+            for(unsigned id:cpu.idx)
+                tris.push_back(glm::vec3(glbModel*glm::vec4(cpu.pos[id],1.0f)));
+            FaceHit hit=PickVisualFace(tris,o,d);
+            if(hit.Valid()){
+                float dist=glm::length(hit.point-o);
+                if(dist<bestDist){ bestDist=dist; best=hit; }
+            }
+        }
+        return best;
     }
     void Draw(const glm::mat4& vp,GLuint vao,int idx,const glm::mat4& model,
               const glm::vec4& color){
@@ -296,9 +350,11 @@ struct Preview3D {
         };
         // Opaque first (GLB replaces primitive colliders/plane), then
         // translucent overlays without depth writes.
+        glbModelValid=false;
         if(usedGlb){
             glm::mat4 model=GlbPreviewModelMatrix(glbMin,glbMax,glbRobust,
                 m.visualOffsetM,m.visualYawDeg);
+            glbModel=model; glbModelValid=true;
             for(auto&b:glb) Draw(vp,b.vao,b.idx,model,b.color);
         }
         for(auto&b:scene.boxes){
@@ -337,6 +393,40 @@ struct Preview3D {
                 if(colliderOverlay) glDepthMask(GL_FALSE);
             }
         }
+        // Face-measure highlights: bright, depth-test off so the
+        // picked faces are visible even inside the overlay.
+        if(highlightTris.size()>=3){
+            glDisable(GL_DEPTH_TEST);
+            for(size_t t=0;t+2<highlightTris.size();t+=3){
+                std::vector<float> verts;
+                glm::vec3 n=glm::normalize(glm::cross(
+                    highlightTris[t+1]-highlightTris[t],
+                    highlightTris[t+2]-highlightTris[t])+glm::vec3{0,1e-6f,0});
+                for(int k=0;k<3;++k){
+                    auto&v=highlightTris[t+k];
+                    verts.insert(verts.end(),{v.x,v.y,v.z,n.x,n.y,n.z});
+                }
+                GLuint vao,vbo; glGenVertexArrays(1,&vao); glGenBuffers(1,&vbo);
+                glBindVertexArray(vao);
+                glBindBuffer(GL_ARRAY_BUFFER,vbo);
+                glBufferData(GL_ARRAY_BUFFER,verts.size()*sizeof(float),
+                             verts.data(),GL_STREAM_DRAW);
+                glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)0);
+                glEnableVertexAttribArray(0);
+                glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,6*sizeof(float),
+                                      (void*)(3*sizeof(float)));
+                glEnableVertexAttribArray(1);
+                glm::vec4 col=(t/3<highlightColors.size())
+                    ?highlightColors[t/3]:glm::vec4{1,0.2f,1,0.85f};
+                glm::mat4 ident(1.0f);
+                glUniformMatrix4fv(uMvp,1,GL_FALSE,glm::value_ptr(vp));
+                glUniformMatrix4fv(uModel,1,GL_FALSE,glm::value_ptr(ident));
+                glUniform4fv(uColor,1,glm::value_ptr(col));
+                glDrawArrays(GL_TRIANGLES,0,3);
+                glDeleteVertexArrays(1,&vao); glDeleteBuffers(1,&vbo);
+            }
+            glEnable(GL_DEPTH_TEST);
+        }
         glDepthMask(GL_TRUE);
         glBindVertexArray(0); glUseProgram(0);
         glBindFramebuffer(GL_FRAMEBUFFER,0);
@@ -370,6 +460,45 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     if(ImGui::SliderFloat("FOV",&pv.cam.fovDeg,20.0f,100.0f,"%.0f"))
         pv.cam.SetFov(pv.cam.fovDeg);
     ImGui::Separator();
+    // Face measure: click a collider face, then a visual face.
+    if(ImGui::SmallButton(ui.measureMode?"Measure: ON (click faces)"
+                                         :"Measure Faces")){
+        ui.measureMode=!ui.measureMode;
+        if(!ui.measureMode){ ui.measureCollider={}; ui.measureVisual={}; }
+    }
+    if(ui.measureMode){
+        ImGui::SameLine();
+        ImGui::TextDisabled(!ui.measureCollider.Valid()
+            ?"click a COLLIDER face"
+            :!ui.measureVisual.Valid()?"click a VISUAL (GLB) face"
+                                      :"measured - click to restart");
+        auto meas=MeasureFaces(ui.measureCollider,ui.measureVisual);
+        if(meas.valid){
+            ImGui::Text("Distance %.4f m | plane %.4f m | delta NWU "
+                        "x %.4f y %.4f z %.4f (visual - collider)",
+                        meas.distanceM,meas.planeDistanceM,
+                        meas.deltaNwuM.x,meas.deltaNwuM.y,meas.deltaNwuM.z);
+            char buf[160];
+            if(ImGui::SmallButton("Copy distance")){
+                std::snprintf(buf,sizeof(buf),"%.6f",meas.distanceM);
+                ImGui::SetClipboardText(buf); }
+            ImGui::SameLine();
+            if(ImGui::SmallButton("Copy delta XYZ")){
+                std::snprintf(buf,sizeof(buf),"%.6f %.6f %.6f",
+                    meas.deltaNwuM.x,meas.deltaNwuM.y,meas.deltaNwuM.z);
+                ImGui::SetClipboardText(buf); }
+            ImGui::SameLine();
+            if(ImGui::SmallButton("Snap visuals by delta")){
+                state.ApplyMeasureSnap(meas.deltaNwuM,true);
+                ui.measureCollider={}; ui.measureVisual={}; }
+            ImGui::SameLine();
+            if(ImGui::SmallButton("Move colliders by delta")){
+                state.ApplyMeasureSnap(meas.deltaNwuM,false,true);
+                ui.measureCollider={}; ui.measureVisual={}; }
+        }
+        if(ImGui::SmallButton("Clear measure")){
+            ui.measureCollider={}; ui.measureVisual={}; }
+    }
     if(m.fieldLengthM<=0||m.fieldWidthM<=0){
         ImGui::TextWrapped("No field loaded. Pick a pack from the dropdown at the top.");
         return;
@@ -379,6 +508,20 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     ImVec2 avail=ImGui::GetContentRegionAvail();
     ImVec2 size{std::max(200.0f,avail.x),std::max(200.0f,avail.y-28.0f)};
     bool usedGlb=false;
+    pv.highlightTris.clear(); pv.highlightColors.clear();
+    auto addHighlight=[&](const FaceHit& h,glm::vec4 col){
+        if(!h.Valid()||h.cornerCount<3) return;
+        pv.highlightTris.insert(pv.highlightTris.end(),
+            {h.corners[0],h.corners[1],h.corners[2]});
+        pv.highlightColors.push_back(col);
+        if(h.cornerCount==4){
+            pv.highlightTris.insert(pv.highlightTris.end(),
+                {h.corners[0],h.corners[2],h.corners[3]});
+            pv.highlightColors.push_back(col);
+        }
+    };
+    addHighlight(ui.measureCollider,{1.0f,0.2f,1.0f,0.85f}); // magenta
+    addHighlight(ui.measureVisual,{0.2f,1.0f,0.4f,0.85f});   // green
     glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb,ui.selection);
     ImVec2 pos=ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
@@ -423,8 +566,27 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 BuildPreviewScene(m,state.aprilTags),pv.layers);
             glm::vec3 origin,dir;
             if(RayFromScreen({mp.x,mp.y},{pos.x,pos.y},{size.x,size.y},vp,origin,dir)){
-                ui.selection=PickPreview(pickScene,origin,dir);
-                ui.scrollPending=ui.selection.Valid();
+                if(ui.measureMode){
+                    if(!ui.measureCollider.Valid()||ui.measureVisual.Valid()){
+                        // (Re)start with a collider face. Force
+                        // colliders into the pick scene even if the
+                        // layer is toggled off.
+                        PreviewLayers pl=pv.layers; pl.colliders=true;
+                        PreviewScene cs=FilterPreviewScene(
+                            BuildPreviewScene(m,state.aprilTags),pl);
+                        FaceHit hit=PickColliderFace(cs,origin,dir);
+                        if(hit.Valid()){
+                            ui.measureCollider=hit; ui.measureVisual={};
+                            ui.selection={PickKind::Collider,hit.index};
+                        }
+                    }else{
+                        FaceHit hit=pv.PickVisual(origin,dir);
+                        if(hit.Valid()) ui.measureVisual=hit;
+                    }
+                }else{
+                    ui.selection=PickPreview(pickScene,origin,dir);
+                    ui.scrollPending=ui.selection.Valid();
+                }
             }
         }
     }
@@ -517,6 +679,35 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // Rotate the whole collider set around the field center
         // (one undo step). 90-degree turns swap field length/width.
         static bool rotateIncludeRest=false;
+        // Move All: translate colliders (visual offset in the left
+        // panel moves only the GLB - independent on purpose).
+        static bool moveIncludeRest=false;
+        static double moveStep=0.01;
+        static double moveDelta[3]={0,0,0};
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Move All Colliders");
+        ImGui::Checkbox("Also move zones/spawns/stations/grids",
+                        &moveIncludeRest);
+        ImGui::SetNextItemWidth(90.0f);
+        ImGui::InputDouble("step (m)",&moveStep,0.001,0.01,"%.3f");
+        auto moveBtn=[&](const char* label,glm::dvec3 d){
+            if(ImGui::SmallButton(label))
+                state.TranslateAllColliders(d,moveIncludeRest); };
+        ImGui::TextDisabled("X Blue->Red:"); ImGui::SameLine();
+        moveBtn("-X##mxm",{-moveStep,0,0}); ImGui::SameLine();
+        moveBtn("+X##mxp",{ moveStep,0,0}); ImGui::SameLine();
+        ImGui::TextDisabled("Y South->North:"); ImGui::SameLine();
+        moveBtn("-Y##mym",{0,-moveStep,0}); ImGui::SameLine();
+        moveBtn("+Y##myp",{0, moveStep,0}); ImGui::SameLine();
+        ImGui::TextDisabled("Z up:"); ImGui::SameLine();
+        moveBtn("-Z##mzm",{0,0,-moveStep}); ImGui::SameLine();
+        moveBtn("+Z##mzp",{0,0, moveStep});
+        InputDouble3("move delta (m)",moveDelta);
+        if(ImGui::Button("Apply Move"))
+            state.TranslateAllColliders(
+                {moveDelta[0],moveDelta[1],moveDelta[2]},moveIncludeRest);
+        ImGui::TextDisabled("Moves colliders only. Visual offset (left "
+                            "panel) moves only the GLB visuals.");
+        ImGui::Separator();
         ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Rotate All Colliders 90 deg");
         ImGui::Checkbox("Also rotate zones/spawns/stations",&rotateIncludeRest);
         // Field axes are NWU: X=length Blue->Red, Y=width
@@ -571,6 +762,20 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(ImGui::Button("Make Bump (2 ramps)")){
                 state.MakeBumpComposite(i); ui.selection={};
                 ImGui::PopID(); break; }
+            if(ImGui::Button("Make Tower (posts+bar)")){
+                state.MakeTowerComposite(i); ui.selection={};
+                ImGui::PopID(); break; }
+            ImGui::SameLine();
+            if(ImGui::Button("Make Trench (drive under)")){
+                state.MakeTrenchComposite(i); ui.selection={};
+                ImGui::PopID(); break; }
+            if(c.shape=="Bar"||c.shape=="Cylinder"){
+                ImGui::InputDouble("radius (m)",&c.radiusM);
+                ImGui::InputDouble("half length/height (m)",&c.halfHeightM);
+                if(c.shape=="Bar")
+                    ImGui::TextDisabled("Bar height = center z above; "
+                                        "radius/length editable here.");
+            }
             if(ImGui::Button("Convert to Ramp")) state.ConvertColliderToRamp(i);
             ImGui::SameLine();
             if(ImGui::Button("Add Piece")){ state.AddColliderPiece(i);

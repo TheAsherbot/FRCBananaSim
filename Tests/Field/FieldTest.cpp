@@ -1254,6 +1254,94 @@ void RunFieldTest(TestContext& ctx){
                              cs.manifest.pieceTypes[0].subShapes[0].sizeM.x);
         TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(cs.manifest,cerr));
     }
+    // --- Move All + face measure
+    {
+        Tools::FieldBuilder::FieldBuilderState ms; ms.manifest=m;
+        auto c0=ms.manifest.colliders[0].centerM;
+        auto z0=ms.manifest.scoringZones.empty()?glm::dvec3{0,0,0}
+            :ms.manifest.scoringZones[0].centerM;
+        TEST_EXPECT_FALSE(ctx,ms.TranslateAllColliders({0,0,0},true));
+        TEST_EXPECT_TRUE(ctx,ms.TranslateAllColliders({0.1,-0.2,0.05},false));
+        TEST_EXPECT_NEAR(ctx,ms.manifest.colliders[0].centerM.x,c0.x+0.1,1e-9);
+        TEST_EXPECT_NEAR(ctx,ms.manifest.colliders[0].centerM.y,c0.y-0.2,1e-9);
+        if(!ms.manifest.scoringZones.empty())
+            TEST_EXPECT_NEAR(ctx,ms.manifest.scoringZones[0].centerM.x,z0.x,1e-9);
+        TEST_EXPECT_TRUE(ctx,ms.Undo());
+        TEST_EXPECT_NEAR(ctx,ms.manifest.colliders[0].centerM.x,c0.x,1e-9);
+        TEST_EXPECT_TRUE(ctx,ms.TranslateAllColliders({0.1,0,0},true));
+        if(!ms.manifest.scoringZones.empty())
+            TEST_EXPECT_NEAR(ctx,ms.manifest.scoringZones[0].centerM.x,z0.x+0.1,1e-9);
+        // Snap visuals: offset only, colliders untouched.
+        auto c1=ms.manifest.colliders[0].centerM;
+        TEST_EXPECT_TRUE(ctx,ms.ApplyMeasureSnap({0.03,0.04,0},true));
+        TEST_EXPECT_NEAR(ctx,ms.manifest.visualOffsetM.x,0.03,1e-9);
+        TEST_EXPECT_NEAR(ctx,ms.manifest.colliders[0].centerM.x,c1.x,1e-9);
+        // Face picking + measure math (engine frame).
+        using namespace Tools::FieldBuilder;
+        PreviewScene scene;
+        PreviewBox box; box.center={0,0.5f,0};
+        box.halfExtents={0.5f,0.5f,0.5f};
+        box.pickKind=PickKind::Collider; box.pickIndex=7;
+        scene.boxes.push_back(box);
+        // Ray from +Z toward -Z hits +Z face at z=0.5.
+        FaceHit ch=PickColliderFace(scene,{0,0.5f,5},{0,0,-1});
+        TEST_EXPECT_TRUE(ctx,ch.Valid());
+        TEST_EXPECT_EQ(ctx,ch.index,7);
+        TEST_EXPECT_NEAR(ctx,ch.point.z,0.5,1e-6);
+        TEST_EXPECT_NEAR(ctx,ch.normal.z,1.0,1e-6);
+        TEST_EXPECT_EQ(ctx,ch.cornerCount,4);
+        // Visual triangle plane at z=0.53 (3 cm toward Red/+Z eng).
+        std::vector<glm::vec3> tris={{-1,0,0.53f},{1,0,0.53f},{0,2,0.53f}};
+        FaceHit vh=PickVisualFace(tris,{0,0.5f,5},{0,0,-1});
+        TEST_EXPECT_TRUE(ctx,vh.Valid());
+        TEST_EXPECT_NEAR(ctx,vh.point.z,0.53,1e-6);
+        TEST_EXPECT_EQ(ctx,vh.cornerCount,3);
+        auto meas=MeasureFaces(ch,vh);
+        TEST_EXPECT_TRUE(ctx,meas.valid);
+        TEST_EXPECT_NEAR(ctx,meas.distanceM,0.03,1e-6);
+        TEST_EXPECT_NEAR(ctx,meas.planeDistanceM,0.03,1e-6);
+        // Engine +Z = NWU +X (length).
+        TEST_EXPECT_NEAR(ctx,meas.deltaNwuM.x,0.03,1e-6);
+        TEST_EXPECT_NEAR(ctx,meas.deltaNwuM.y,0.0,1e-6);
+        // Misses stay invalid.
+        TEST_EXPECT_FALSE(ctx,PickColliderFace(scene,{5,5,5},{0,1,0}).Valid());
+        TEST_EXPECT_FALSE(ctx,PickVisualFace(tris,{5,5,5},{0,1,0}).Valid());
+        TEST_EXPECT_FALSE(ctx,MeasureFaces(ch,FaceHit{}).valid);
+    }
+    // --- Tower / Trench composites: openings stay clear
+    {
+        Tools::FieldBuilder::FieldBuilderState ts; ts.manifest=m;
+        ts.manifest.colliders={{"Tower","Box","steel",{2,4,1.0},{0.3,0.8,1.0}}};
+        TEST_EXPECT_EQ(ctx,ts.MakeTowerComposite(0),3);
+        bool hasBar=false; double barZ=0,barR=0;
+        for(auto&c:ts.manifest.colliders) if(c.shape=="Bar"){
+            hasBar=true; barZ=c.centerM.z; barR=c.radiusM; }
+        TEST_EXPECT_TRUE(ctx,hasBar);
+        TEST_EXPECT_TRUE(ctx,barZ>1.7&&barR>0);
+        // No collider blocks the middle under the bar.
+        for(auto&c:ts.manifest.colliders){
+            bool blocksMid=std::abs(c.centerM.y-4)<0.3&&
+                c.centerM.z-c.halfExtentsM.z<1.0&&c.shape!="Bar";
+            TEST_EXPECT_FALSE(ctx,blocksMid);
+        }
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(ts.manifest,err));
+        TEST_EXPECT_TRUE(ctx,ts.Undo());
+        TEST_EXPECT_EQ(ctx,(int)ts.manifest.colliders.size(),1);
+
+        Tools::FieldBuilder::FieldBuilderState us; us.manifest=m;
+        us.manifest.colliders={{"Trench","Box","steel",{8,4,0.5},{0.6,1.2,0.5}}};
+        TEST_EXPECT_EQ(ctx,us.MakeTrenchComposite(0),3);
+        double beamBottom=1e9;
+        for(auto&c:us.manifest.colliders){
+            if(c.name.find("beam")!=std::string::npos)
+                beamBottom=c.centerM.z-c.halfExtentsM.z;
+            // Supports only at the sides: passage center clear.
+            if(c.name.find("support")!=std::string::npos)
+                TEST_EXPECT_TRUE(ctx,std::abs(c.centerM.y-4)>0.9);
+        }
+        TEST_EXPECT_TRUE(ctx,beamBottom>0.6); // robot clearance
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(us.manifest,err));
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

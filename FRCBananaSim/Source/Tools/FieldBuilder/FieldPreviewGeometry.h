@@ -83,6 +83,37 @@ bool RayFromScreen(glm::vec2 screen,glm::vec2 viewportMin,glm::vec2 viewportSize
 // Small spawns get a minimum pick size so they are clickable.
 PreviewSelection PickPreview(const PreviewScene& scene,
                              glm::vec3 rayOrigin,glm::vec3 rayDir);
+// --- Face measure tool -------------------------------------------
+// A picked face: exact hit point + face plane (normal), engine
+// frame. corners = face outline for highlight (quad for a box
+// face, triangle for a GLB face).
+enum class FaceKind { None, Collider, Visual };
+struct FaceHit {
+    FaceKind kind=FaceKind::None;
+    int index=-1;              // collider index / triangle index
+    glm::vec3 point{0,0,0};    // exact ray hit, engine frame
+    glm::vec3 normal{0,1,0};   // face plane normal, engine frame
+    glm::vec3 corners[4]{}; int cornerCount=0;
+    bool Valid() const { return kind!=FaceKind::None; }
+};
+// Nearest collider box face along the ray (exact slab face, not
+// the min-pick-size inflated box PickPreview uses).
+FaceHit PickColliderFace(const PreviewScene& scene,
+                         glm::vec3 rayOrigin,glm::vec3 rayDir);
+// Nearest GLB triangle along the ray. Triangles are ENGINE frame
+// (caller transforms GLB verts by the model matrix); a flat list
+// keeps this headless/testable. Caller may pre-cull by submesh.
+FaceHit PickVisualFace(const std::vector<glm::vec3>& triVerts,
+                       glm::vec3 rayOrigin,glm::vec3 rayDir);
+struct FaceMeasure {
+    bool valid=false;
+    glm::dvec3 deltaEngineM{0,0,0}; // visual point - collider point
+    glm::dvec3 deltaNwuM{0,0,0};    // same, NWU axes (x len,y wid,z up)
+    double distanceM=0;             // |delta| point to point
+    double planeDistanceM=0;        // signed, along collider normal
+};
+// Exact separation between a collider face and a visual face.
+FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual);
 // One translucent draw item, for back-to-front sorted rendering.
 struct TranslucentItem { bool isCylinder=false; size_t index=0; float distSq=0; };
 // Translucent boxes/cylinders sorted far-to-near from the eye, so

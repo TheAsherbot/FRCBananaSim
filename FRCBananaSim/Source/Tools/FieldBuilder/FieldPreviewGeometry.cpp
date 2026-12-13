@@ -479,6 +479,95 @@ PreviewSelection PickPreview(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
     }
     return best;
 }
+FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
+    FaceHit best; float bestT=1e30f;
+    for(auto&b:scene.boxes){
+        if(b.pickKind!=PickKind::Collider) continue;
+        float yaw=glm::radians(b.yawDeg);
+        float c=std::cos(-yaw), sn=std::sin(-yaw);
+        glm::vec3 rel=o-b.center;
+        glm::vec3 lo{c*rel.x+sn*rel.z,rel.y,-sn*rel.x+c*rel.z};
+        glm::vec3 ld{c*d.x+sn*d.z,d.y,-sn*d.x+c*d.z};
+        float tMin=0.0f,tMax=1e30f; int hitAxis=-1; float hitSign=0;
+        bool miss=false;
+        for(int axis=0;axis<3&&!miss;++axis){
+            float half=b.halfExtents[axis];
+            if(std::abs(ld[axis])<1e-9f){
+                if(lo[axis]<-half||lo[axis]>half) miss=true;
+            }else{
+                float t1=(-half-lo[axis])/ld[axis];
+                float t2=( half-lo[axis])/ld[axis];
+                float sign=-1.0f;
+                if(t1>t2){ std::swap(t1,t2); sign=1.0f; }
+                if(t1>tMin){ tMin=t1; hitAxis=axis; hitSign=sign; }
+                tMax=std::min(tMax,t2);
+                if(tMin>tMax) miss=true;
+            }
+        }
+        if(miss||hitAxis<0||tMin>=bestT) continue;
+        bestT=tMin;
+        glm::vec3 nLocal{0,0,0}; nLocal[hitAxis]=hitSign;
+        float cy=std::cos(yaw), sy=std::sin(yaw);
+        auto toWorld=[&](glm::vec3 p){
+            return b.center+glm::vec3{cy*p.x+sy*p.z,p.y,-sy*p.x+cy*p.z}; };
+        best.kind=FaceKind::Collider; best.index=b.pickIndex;
+        best.point=o+d*tMin;
+        best.normal=glm::normalize(toWorld(nLocal)-b.center);
+        // Face quad corners (local, then world).
+        int a1=(hitAxis+1)%3, a2=(hitAxis+2)%3;
+        best.cornerCount=4;
+        const float s[4][2]={{-1,-1},{1,-1},{1,1},{-1,1}};
+        for(int k=0;k<4;++k){
+            glm::vec3 p{0,0,0};
+            p[hitAxis]=hitSign*b.halfExtents[hitAxis];
+            p[a1]=s[k][0]*b.halfExtents[a1];
+            p[a2]=s[k][1]*b.halfExtents[a2];
+            best.corners[k]=toWorld(p);
+        }
+    }
+    return best;
+}
+FaceHit PickVisualFace(const std::vector<glm::vec3>& v,
+                       glm::vec3 o,glm::vec3 d){
+    FaceHit best; float bestT=1e30f;
+    for(size_t i=0;i+2<v.size();i+=3){
+        glm::vec3 a=v[i],b=v[i+1],cc=v[i+2];
+        glm::vec3 e1=b-a,e2=cc-a;
+        glm::vec3 p=glm::cross(d,e2);
+        float det=glm::dot(e1,p);
+        if(std::abs(det)<1e-12f) continue;
+        float inv=1.0f/det;
+        glm::vec3 tv=o-a;
+        float u=glm::dot(tv,p)*inv;
+        if(u<0||u>1) continue;
+        glm::vec3 q=glm::cross(tv,e1);
+        float w=glm::dot(d,q)*inv;
+        if(w<0||u+w>1) continue;
+        float t=glm::dot(e2,q)*inv;
+        if(t<=0||t>=bestT) continue;
+        bestT=t;
+        best.kind=FaceKind::Visual; best.index=(int)(i/3);
+        best.point=o+d*t;
+        glm::vec3 n=glm::cross(e1,e2);
+        float len=glm::length(n);
+        best.normal=len>1e-12f?n/len:glm::vec3{0,1,0};
+        if(glm::dot(best.normal,d)>0) best.normal=-best.normal;
+        best.cornerCount=3;
+        best.corners[0]=a; best.corners[1]=b; best.corners[2]=cc;
+    }
+    return best;
+}
+FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual){
+    FaceMeasure r;
+    if(!collider.Valid()||!visual.Valid()) return r;
+    r.valid=true;
+    r.deltaEngineM=glm::dvec3(visual.point)-glm::dvec3(collider.point);
+    // Engine (x=width,y=up,z=length) -> NWU (x=length,y=width,z=up).
+    r.deltaNwuM={r.deltaEngineM.z,r.deltaEngineM.x,r.deltaEngineM.y};
+    r.distanceM=glm::length(r.deltaEngineM);
+    r.planeDistanceM=glm::dot(r.deltaEngineM,glm::dvec3(collider.normal));
+    return r;
+}
 std::vector<TranslucentItem> SortTranslucentBackToFront(
         const PreviewScene& scene,glm::vec3 eye,bool includeOpaqueBoxes){
     std::vector<TranslucentItem> out;

@@ -19,7 +19,9 @@ struct FieldCoords {
 struct TimelineSegment { std::string name, phase, rule; double startS=0,endS=0; };
 struct MatchTiming { double autoDurationS=15, postAutoGraceS=0, teleopDurationS=135;
     std::vector<TimelineSegment> segments; };
-// Shape: Box | Wedge (Ramp alias) | Cylinder | Capsule.
+// Shape: Box | Wedge (Ramp alias) | Cylinder | Capsule | Bar
+// (horizontal cylinder along local Y, e.g. tower climb bar;
+// radiusM = bar radius, halfHeightM = half length).
 // Wedge: triangular prism, high edge at local +X, slope faces
 // down toward local -X; yawDeg rotates the slope direction
 // (downhill = yaw+180). Half extents are the bounding box.

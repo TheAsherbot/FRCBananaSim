@@ -81,6 +81,14 @@ struct FieldBuilderState {
     int MakeHubComposite(size_t i);
     // Bump: two wedges back to back (up one side, down the other).
     int MakeBumpComposite(size_t i);
+    // Tower: two posts + horizontal climb bar (Bar cylinder)
+    // near the top, open under/around the bar. Bar height =
+    // edit bar piece center z; radius = its radiusM.
+    int MakeTowerComposite(size_t i);
+    // Trench/underpass: top beam + two side supports, clear
+    // opening underneath a robot can drive through. Clearance =
+    // beam bottom height; edit beam center/halfExtents z.
+    int MakeTrenchComposite(size_t i);
     // Single box -> wedge/ramp in place (slope down toward -X
     // local; flip by adding 180 to yawDeg).
     bool ConvertColliderToRamp(size_t i);
@@ -98,6 +106,20 @@ struct FieldBuilderState {
     // exit pose/velocity, entry normal), piece spawns, and alliance
     // stations + DS cameras rotate together; colliders-only is the
     // default. One undo step. Returns false for a 0/360 turn.
+    // Move ALL colliders by a NWU delta (x Blue->Red, y
+    // South->North, z up), like Rotate All but translation.
+    // includeRest also moves zones (center+exit), spawns, spawn
+    // grids, stations + DS cameras. One undo step; zero = no-op.
+    // This moves COLLIDERS; visualOffsetM (left panel) moves only
+    // the GLB visuals - the two are independent on purpose.
+    bool TranslateAllColliders(glm::dvec3 deltaM,
+                               bool includeRest=false);
+    // Apply a measured face-to-face delta (NWU, visual minus
+    // collider): snapVisuals adds it to visualOffsetM (GLB moves
+    // onto colliders); otherwise colliders (+rest if asked) move
+    // by it onto the visuals. One undo step.
+    bool ApplyMeasureSnap(glm::dvec3 deltaNwuM,bool snapVisuals,
+                          bool includeRest=false);
     bool RotateAllColliders(int quarterTurnsCW,
                             bool includeZonesSpawnsStations=false);
     // Rotate ALL colliders 90 degrees around ANY field axis.

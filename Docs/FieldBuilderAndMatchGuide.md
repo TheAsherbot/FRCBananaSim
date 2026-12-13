@@ -292,8 +292,22 @@ Field keeps score. Match: pack timing following the DS clock.
   (hollow+ramp+exit)** - it becomes editable wall/ramp/exit
   pieces (exit faces yaw+180), so balls fall in, roll down the
   ramp, and exit the back physically. **Bumps**: **Make Bump
-  (2 ramps)** turns the prism into two wedges. Any collider can
-  be Box/Wedge/Cylinder; a wedge slopes down toward yaw+180.
+  (2 ramps)** turns the prism into two wedges. **Tower**: **Make
+  Tower (posts+bar)** = two posts + horizontal climb bar, open
+  under/around it; bar height is its center z, radius/length
+  editable on the bar piece. **Trench**: **Make Trench (drive
+  under)** = top beam + side supports with a clear opening
+  underneath; clearance is the beam bottom height. Any collider
+  can be Box/Wedge/Cylinder/Bar; a wedge slopes down toward
+  yaw+180.
+- **Alignment**: **Move All Colliders** (top of Colliders tab)
+  translates colliders by step buttons or a typed delta, with an
+  option to also move zones/spawns/stations/grids. The left-panel
+  **Visual offset** moves only the GLB visuals - independent.
+  **Measure Faces** (above the preview): click a collider face
+  (magenta), then a visual GLB face (green) to see the exact
+  distance and XYZ delta; copy it, or **Snap visuals by delta** /
+  **Move colliders by delta** to close the gap in one undo step.
   Game pieces: opening Practice / Match spawns the
   pack's pieces with their configured shape/size/mass/friction/
   restitution/color, and Reset Field respawns them at the pack

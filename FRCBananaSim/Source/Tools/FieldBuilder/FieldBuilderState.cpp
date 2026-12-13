@@ -223,6 +223,58 @@ int FieldBuilderState::MakeBumpComposite(size_t i){
     SyncHistoryBaseline();
     return 2;
 }
+int FieldBuilderState::MakeTowerComposite(size_t i){
+    if(i>=manifest.colliders.size()) return 0;
+    PushUndoSnapshot();
+    auto tw=manifest.colliders[i];
+    double hx=std::max(0.15,tw.halfExtentsM.x);
+    double hy=std::max(0.3,tw.halfExtentsM.y);
+    double hz=std::max(0.3,tw.halfExtentsM.z);
+    double z0=tw.centerM.z-hz, top=tw.centerM.z+hz;
+    const double post=0.05; // post half thickness
+    std::vector<Field::Collider> pieces;
+    pieces.push_back(Piece(tw,"post left","Box",
+        {0,hy-post,tw.centerM.z},{std::min(hx,0.15),post,hz}));
+    pieces.push_back(Piece(tw,"post right","Box",
+        {0,-(hy-post),tw.centerM.z},{std::min(hx,0.15),post,hz}));
+    // Climb bar spanning between posts near the top, open below.
+    double barR=0.025;
+    auto bar=Piece(tw,"climb bar","Bar",
+        {0,0,top-barR-0.05},{barR,hy,barR});
+    bar.radiusM=barR; bar.halfHeightM=hy; // editable in GUI
+    pieces.push_back(bar);
+    (void)z0;
+    manifest.colliders.erase(manifest.colliders.begin()+i);
+    manifest.colliders.insert(manifest.colliders.begin()+i,
+                              pieces.begin(),pieces.end());
+    SyncHistoryBaseline();
+    return (int)pieces.size();
+}
+int FieldBuilderState::MakeTrenchComposite(size_t i){
+    if(i>=manifest.colliders.size()) return 0;
+    PushUndoSnapshot();
+    auto tr=manifest.colliders[i];
+    double hx=std::max(0.2,tr.halfExtentsM.x);
+    double hy=std::max(0.3,tr.halfExtentsM.y);
+    double hz=std::max(0.2,tr.halfExtentsM.z);
+    double z0=tr.centerM.z-hz, top=tr.centerM.z+hz;
+    // Beam occupies top 25% (min 0.1 m); opening below is clear.
+    double beamH=std::max(0.1,2*hz*0.25);
+    double clearance=2*hz-beamH;
+    const double sup=0.06; // support half thickness (Y)
+    std::vector<Field::Collider> pieces;
+    pieces.push_back(Piece(tr,"top beam","Box",
+        {0,0,top-beamH/2},{hx,hy,beamH/2}));
+    pieces.push_back(Piece(tr,"support left","Box",
+        {0,hy-sup,z0+clearance/2},{hx,sup,clearance/2}));
+    pieces.push_back(Piece(tr,"support right","Box",
+        {0,-(hy-sup),z0+clearance/2},{hx,sup,clearance/2}));
+    manifest.colliders.erase(manifest.colliders.begin()+i);
+    manifest.colliders.insert(manifest.colliders.begin()+i,
+                              pieces.begin(),pieces.end());
+    SyncHistoryBaseline();
+    return (int)pieces.size();
+}
 bool FieldBuilderState::ConvertColliderToRamp(size_t i){
     if(i>=manifest.colliders.size()) return false;
     PushUndoSnapshot();
@@ -283,6 +335,32 @@ bool FieldBuilderState::RepairLegacyPack(){
 }
 std::vector<std::string> FieldBuilderState::ValidateWarnings() const {
     return Field::ValidateFieldManifestWarnings(manifest);
+}
+bool FieldBuilderState::TranslateAllColliders(glm::dvec3 d,bool includeRest){
+    if(d.x*d.x+d.y*d.y+d.z*d.z<1e-24) return false;
+    if(manifest.colliders.empty()&&!includeRest) return false;
+    PushUndoSnapshot();
+    for(auto&c:manifest.colliders) c.centerM+=d;
+    if(includeRest){
+        for(auto&z:manifest.scoringZones){
+            z.centerM+=d; z.exitPositionM+=d; }
+        for(auto&sp:manifest.pieceSpawns) sp.positionM+=d;
+        for(auto&g:manifest.spawnGrids) g.positionM+=d;
+        for(auto&[k,v]:manifest.allianceStations){
+            v.xM+=d.x; v.yM+=d.y;
+            v.camXM+=d.x; v.camYM+=d.y; v.camZM+=d.z; }
+    }
+    SyncHistoryBaseline();
+    return true;
+}
+bool FieldBuilderState::ApplyMeasureSnap(glm::dvec3 d,bool snapVisuals,
+                                         bool includeRest){
+    if(d.x*d.x+d.y*d.y+d.z*d.z<1e-24) return false;
+    if(!snapVisuals) return TranslateAllColliders(d,includeRest);
+    PushUndoSnapshot();
+    manifest.visualOffsetM+=d;
+    SyncHistoryBaseline();
+    return true;
 }
 bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
                                            bool includeRest){
