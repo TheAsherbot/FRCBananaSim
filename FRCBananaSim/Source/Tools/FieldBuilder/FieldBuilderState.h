@@ -166,6 +166,23 @@ struct FieldBuilderState {
                         int segments,bool keepOriginalsHidden,
                         std::string& note,
                         size_t* firstPieceOut=nullptr);
+    // Merge collider i plus every collider sharing its
+    // group (old Boolean/decomposition pieces) into ONE
+    // Compound entry, one undo step. Returns sub-hull
+    // parts in the result (0 = nothing to merge / bad i).
+    // firstOut receives the compound's index.
+    int MergeGroupIntoCompound(size_t i,std::string& note,
+                               size_t* firstOut=nullptr);
+    // Hull Simplifier: preview stats for collider i (or
+    // every Hull/Compound when i<0) without mutating, and
+    // apply with one undo step. Returns colliders changed
+    // (apply) / that would change (preview).
+    int PreviewHullSimplify(int i,
+        const Field::HullSimplifyParams& params,
+        Field::HullSimplifyStats& stats,std::string& note) const;
+    int ApplyHullSimplify(int i,
+        const Field::HullSimplifyParams& params,
+        Field::HullSimplifyStats& stats,std::string& note);
     // Move a collider plus every piece of its group (boolean
     // cut pieces, hub composite) by a NWU delta, one undo
     // step. Ungrouped collider moves alone.

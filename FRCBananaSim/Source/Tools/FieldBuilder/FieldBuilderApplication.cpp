@@ -1552,7 +1552,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 mix(c.pitchDeg); mix(c.rollDeg); mix(c.radiusM);
                 mix(c.halfHeightM); mix(c.hidden?1.0:0.0);
                 h^=std::hash<std::string>{}(c.shape)+0x9e3779b9+(h<<6)+(h>>2);
-                h^=std::hash<size_t>{}(c.hullVerticesM.size())+0x9e3779b9+(h<<6)+(h>>2);
+                h^=std::hash<size_t>{}(c.hullVerticesM.size()+c.subHullsM.size()*131)+0x9e3779b9+(h<<6)+(h>>2);
             }
             if(h!=ui.boolOverlapHash){
                 ui.boolOverlapHash=h;
@@ -1630,10 +1630,111 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::EndDisabled();
         if(!boolStatus.empty())
             ImGui::TextWrapped("%s",boolStatus.c_str());
-        ImGui::TextWrapped("Pieces are hull colliders in one "
-            "group (mirror/move together), hole is real "
-            "physics. More segments = rounder hole, more "
-            "pieces. Ctrl+Z undoes the whole cut.");
+        ImGui::TextWrapped("Result is ONE Compound collider "
+            "entry with sub-hull parts (mirror/move/rename/"
+            "delete as one), hole is real physics. More "
+            "segments = rounder hole, more sub-parts. "
+            "Ctrl+Z undoes the whole cut.");
+        ImGui::Separator();
+        // Merge old grouped pieces + Hull Simplifier.
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
+                           "Compound + Hull Simplifier");
+        static std::string mergeStatus;
+        ImGui::BeginDisabled(!hasSel||
+            m.colliders[ui.selection.index].group.empty());
+        if(ImGui::Button("Merge selected group into ONE "
+                         "Compound")){
+            size_t firstOut=0;
+            if(state.MergeGroupIntoCompound(
+                    (size_t)ui.selection.index,mergeStatus,
+                    &firstOut)>0){
+                ui.selection={PickKind::Collider,(int)firstOut};
+                ui.scrollPending=true;
+            }
+        }
+        ImGui::EndDisabled();
+        if(hasSel&&m.colliders[ui.selection.index].group.empty())
+            ImGui::TextDisabled("Select a grouped piece (old "
+                "Boolean/decomposition entries) to merge its "
+                "whole group into one Compound entry.");
+        if(!mergeStatus.empty())
+            ImGui::TextWrapped("%s",mergeStatus.c_str());
+        static float simpTolMm=2.0f, simpCoplanarDeg=5.0f,
+                     simpMinEdgeMm=2.0f;
+        static int simpMaxVerts=64, simpScope=0; // 0 sel,1 all
+        static bool simpMerge=true;
+        static std::string simpStatus, simpPreview;
+        static size_t simpCacheKey=0;
+        ImGui::RadioButton("Selected hull/compound",
+                           &simpScope,0);
+        ImGui::SameLine();
+        ImGui::RadioButton("All hulls/compounds",&simpScope,1);
+        ImGui::SliderFloat("Tolerance (mm)",&simpTolMm,
+                           0.0f,50.0f,"%.1f");
+        ImGui::SliderInt("Max vertices per part",
+                         &simpMaxVerts,4,128);
+        ImGui::SliderFloat("Coplanar angle (deg)",
+                           &simpCoplanarDeg,0.0f,45.0f,"%.1f");
+        ImGui::SliderFloat("Min edge (mm)",&simpMinEdgeMm,
+                           0.0f,50.0f,"%.1f");
+        ImGui::Checkbox("Merge touching parts (never fills "
+                        "a hole past tolerance)",&simpMerge);
+        {
+            FRCBananaSim::Field::HullSimplifyParams prm;
+            prm.toleranceMm=simpTolMm;
+            prm.maxVerticesPerPart=simpMaxVerts;
+            prm.coplanarAngleDeg=simpCoplanarDeg;
+            prm.minEdgeMm=simpMinEdgeMm;
+            prm.mergeParts=simpMerge;
+            int scopeIdx=simpScope==0&&hasSel
+                ?ui.selection.index:-1;
+            // Cache the preview: simplification is a search,
+            // not per-frame work.
+            size_t key=std::hash<double>{}(simpTolMm*131+
+                simpCoplanarDeg*17+simpMinEdgeMm)+
+                (size_t)(simpMaxVerts*1000003+scopeIdx*97+
+                (simpMerge?1:0));
+            for(auto&c:m.colliders){
+                key^=std::hash<size_t>{}(
+                    c.hullVerticesM.size()+
+                    c.subHullsM.size()*131)+0x9e3779b9+
+                    (key<<6)+(key>>2);
+                for(auto&part:c.subHullsM)
+                    key^=std::hash<size_t>{}(part.size())+
+                        0x9e3779b9+(key<<6)+(key>>2);
+            }
+            if(key!=simpCacheKey){
+                simpCacheKey=key;
+                FRCBananaSim::Field::HullSimplifyStats st;
+                std::string note;
+                int changed=state.PreviewHullSimplify(
+                    scopeIdx,prm,st,note);
+                char buf[320];
+                std::snprintf(buf,sizeof(buf),
+                    "Preview: %zu parts / %zu verts / %zu "
+                    "faces -> %zu parts / %zu verts / %zu "
+                    "faces, volume %.4f -> %.4f m3, max "
+                    "surface move %.1f mm (%d collider%s "
+                    "would change)",
+                    st.partsBefore,st.verticesBefore,
+                    st.facesBefore,st.partsAfter,
+                    st.verticesAfter,st.facesAfter,
+                    st.volumeBeforeM3,st.volumeAfterM3,
+                    st.maxErrorMm,changed,
+                    changed==1?"":"s");
+                simpPreview=st.partsBefore?buf:
+                    "Preview: no Hull/Compound in scope";
+            }
+            ImGui::TextWrapped("%s",simpPreview.c_str());
+            if(ImGui::Button("Apply Hull Simplifier")){
+                FRCBananaSim::Field::HullSimplifyStats st;
+                state.ApplyHullSimplify(scopeIdx,prm,st,
+                                        simpStatus);
+                simpCacheKey=0;
+            }
+            if(!simpStatus.empty())
+                ImGui::TextWrapped("%s",simpStatus.c_str());
+        }
         ImGui::Separator();
         ExpandCollapseButtons(ui.forceColliders);
         ImGui::SameLine(); ImGui::TextDisabled("%zu colliders",m.colliders.size());
@@ -1650,12 +1751,14 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                            &c.halfExtentsM.x);
               // Hull: half-size is the vertex bounding box;
               // editing it scales the vertices to match.
-              if(c.shape=="Hull")
+              if(c.shape=="Hull"||c.shape=="Compound")
                   for(int a=0;a<3;++a)
                       if(oldHalf[a]>1e-9&&
                          std::abs(c.halfExtentsM[a]-oldHalf[a])>1e-12){
                           double s=c.halfExtentsM[a]/oldHalf[a];
                           for(auto&v:c.hullVerticesM) v[a]*=s;
+                          for(auto&part:c.subHullsM)
+                              for(auto&v:part) v[a]*=s;
                       } }
             LabeledInputDouble("Yaw (deg, around Z up)",&c.yawDeg);
             LabeledInputDouble("Pitch (deg, +X side raised)",&c.pitchDeg);
@@ -1677,13 +1780,31 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 grpBtn("+Z##gmzp",{0,0, moveStep});
             }
             ImGui::TextDisabled("shape:");
-            for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule","Sphere","Hull"}){
+            for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule","Sphere","Hull","Compound"}){
                 ImGui::SameLine();
                 if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{
                     c.shape=sh;
                     // Hull needs vertices: seed from the
                     // current box corners, then Generate
                     // Collider refits the real outline.
+                    if(c.shape=="Compound"&&c.subHullsM.empty()){
+                        // Seed one sub-hull from the hull
+                        // vertices or box corners.
+                        std::vector<glm::dvec3> seed=
+                            c.hullVerticesM;
+                        if(seed.size()<4){
+                            glm::dvec3 h=glm::max(
+                                c.halfExtentsM,
+                                glm::dvec3{0.01,0.01,0.01});
+                            seed.clear();
+                            for(int k=0;k<8;++k)
+                                seed.push_back(
+                                    {(k&1?h.x:-h.x),
+                                     (k&2?h.y:-h.y),
+                                     (k&4?h.z:-h.z)});
+                        }
+                        c.subHullsM={seed};
+                    }
                     if(c.shape=="Hull"&&c.hullVerticesM.size()<4){
                         c.hullVerticesM.clear();
                         glm::dvec3 h=glm::max(c.halfExtentsM,
@@ -1717,6 +1838,23 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                                  (k&4?h.z:-h.z)});
                     });
                 }
+            }
+            if(c.shape=="Compound"){
+                size_t totalVerts=0,totalFaces=0;
+                for(auto&part:c.subHullsM){
+                    totalVerts+=part.size();
+                    totalFaces+=FRCBananaSim::Field::ConvexHullFaces(
+                        part).size();
+                }
+                ImGui::TextDisabled(
+                    "Compound: %zu sub-hull parts, %zu "
+                    "vertices, %zu faces, volume %.4f m3. "
+                    "ONE entry / one physics body; "
+                    "mirror/move/rename/delete as one; "
+                    "half-size scales all parts. Condense "
+                    "with Hull Simplifier above.",
+                    c.subHullsM.size(),totalVerts,totalFaces,
+                    FRCBananaSim::Field::ColliderVolumeM3(c));
             }
             if(ImGui::Button("Make Hub (hollow+ramp+exit)")){
                 state.MakeHubComposite(i); ui.selection={};

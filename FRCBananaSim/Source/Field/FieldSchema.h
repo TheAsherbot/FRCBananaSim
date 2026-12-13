@@ -50,6 +50,15 @@ struct Collider { std::string name, shape="Box", material;
     // Convex only: concave notches are filled in. Empty for
     // every other shape; absent in old packs.
     std::vector<glm::dvec3> hullVerticesM;
+    // Compound only: sub-hull vertex lists, same local frame
+    // as hullVerticesM. ONE editor entry / one physics body
+    // (Jolt static compound) whose solid is the union of the
+    // convex parts - e.g. a Boolean-cut ramp: the pieces
+    // touch, so they are one collider, not 24 list entries.
+    // halfExtentsM bounds all parts. Absent in old packs;
+    // old grouped hull pieces still load and can be merged
+    // into a Compound from the editor.
+    std::vector<std::vector<glm::dvec3>> subHullsM;
     std::string group;
     // Hidden colliders render ghosted in FieldBuilder and get
     // NO physics body. Boolean Cut keeps the original base +
@@ -113,6 +122,54 @@ bool BuildHullDecomposition(
 // Cylinder/Bar/Capsule/Sphere/Hull) with full yaw/pitch/roll.
 bool ColliderContainsPoint(const Collider& c,glm::dvec3 worldNwu,
                            double epsM=1e-9);
+// Merge hull colliders (Boolean pieces, decomposition
+// parts, an old group) into ONE Compound collider entry:
+// each piece becomes a sub-hull in the compound's local
+// frame (world geometry unchanged). A single piece is
+// returned as-is. name/material/group come from the args /
+// first piece.
+Collider MakeCompoundCollider(
+    const std::vector<Collider>& pieces,
+    const std::string& name);
+// Solid volume estimate (exact for Hull/Compound/Box/Wedge).
+double ColliderVolumeM3(const Collider& c);
+// Hull parts in the solid: Compound = subHullsM count,
+// Hull = 1, anything else = 0.
+size_t ColliderHullPartCount(const Collider& c);
+// Hull Simplifier parameters (editor tool): condense hull
+// meshes without moving the surface more than toleranceMm
+// (vertex-removal error), drop vertices whose incident
+// faces are within coplanarAngleDeg of each other, cluster
+// vertices closer than minEdgeMm, cap each part at
+// maxVerticesPerPart (0 = no cap beyond the 128 stored
+// limit), and merge touching compound parts when the
+// merged hull adds no more volume than the tolerance
+// allows (so a Boolean hole is never filled at sane
+// tolerances). Preview stats are before/after so the user
+// sees the trade before applying.
+struct HullSimplifyParams {
+    double toleranceMm=2.0;
+    int maxVerticesPerPart=64;
+    double coplanarAngleDeg=5.0;
+    double minEdgeMm=2.0;
+    bool mergeParts=true;
+};
+struct HullSimplifyStats {
+    size_t partsBefore=0,partsAfter=0;
+    size_t verticesBefore=0,verticesAfter=0;
+    size_t facesBefore=0,facesAfter=0;
+    double volumeBeforeM3=0,volumeAfterM3=0;
+    double maxErrorMm=0;
+};
+// Simplify a Hull or Compound collider in place-frame (same
+// center/orientation/name). A Compound condensed to one
+// part becomes a plain Hull. False + note for other shapes
+// or degenerate results (input left in `out` unchanged).
+bool SimplifyHullCollider(const Collider& in,
+                          const HullSimplifyParams& params,
+                          Collider& out,
+                          HullSimplifyStats& stats,
+                          std::string& note);
 // Boolean subtract: base minus cutter as a group of convex
 // Hull pieces (e.g. a ramp with a cylinder cut out of the
 // middle - the hole is real, balls fall/roll through it).

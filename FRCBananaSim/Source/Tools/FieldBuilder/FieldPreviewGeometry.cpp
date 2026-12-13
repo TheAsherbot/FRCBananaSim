@@ -58,6 +58,33 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                 PreviewSelection{PickKind::Collider,(int)i}))
             col={1.0f,0.55f,0.10f,0.90f};
         if(isCutter) col={1.0f,0.15f,0.85f,0.55f};
+        if(c.shape=="Compound"&&!c.subHullsM.empty()){
+            // One entry, every sub-hull drawn, all picking
+            // as the same collider index.
+            glm::dmat3 rot=Field::ColliderRotationDeg(c);
+            bool any=false;
+            for(size_t pi=0;pi<c.subHullsM.size();++pi){
+                auto faces=Field::ConvexHullFaces(
+                    c.subHullsM[pi]);
+                if(faces.empty()) continue;
+                PreviewHull ph;
+                ph.center=Eng(c.centerM,L,W); ph.color=col;
+                ph.pickKind=PickKind::Collider;
+                ph.pickIndex=(int)i;
+                ph.faceKind=FaceKind::Collider;
+                ph.faceIndex=(int)i;
+                ph.faceLabel="Collider \""+c.name+
+                    "\" (compound part "+
+                    std::to_string(pi+1)+"/"+
+                    std::to_string(c.subHullsM.size())+")";
+                for(auto&f:faces) for(int k=0;k<3;++k)
+                    ph.tris.push_back(Eng(c.centerM+
+                        rot*c.subHullsM[pi][f.v[k]],L,W));
+                s.hulls.push_back(std::move(ph));
+                any=true;
+            }
+            if(any) continue;
+        }
         if(c.shape=="Hull"&&c.hullVerticesM.size()>=4){
             // Hull faces in local NWU, rotated/translated to
             // world NWU, then engine. Invalid verts fall
@@ -1808,6 +1835,13 @@ std::vector<glm::dvec3> ColliderGhostTriangles(
         for(auto&f:Field::ConvexHullFaces(c.hullVerticesM))
             for(int k=0;k<3;++k)
                 out.push_back(xf(c.hullVerticesM[f.v[k]]));
+        if(!out.empty()) return out;
+    }
+    if(c.shape=="Compound"){
+        for(auto&part:c.subHullsM)
+            for(auto&f:Field::ConvexHullFaces(part))
+                for(int k=0;k<3;++k)
+                    out.push_back(xf(part[f.v[k]]));
         if(!out.empty()) return out;
     }
     if(c.shape=="Wedge"||c.shape=="Ramp"){

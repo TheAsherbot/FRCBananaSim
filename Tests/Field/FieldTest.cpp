@@ -1381,10 +1381,17 @@ void RunFieldTest(TestContext& ctx){
             int made=bs.ApplyBooleanCut(0,1,24,true,bnote,
                                         &firstPiece);
             TEST_EXPECT_TRUE(ctx,made>=8);
+            // ONE Compound entry, not made-many entries.
+            TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),3);
+            TEST_EXPECT_TRUE(ctx,
+                bs.manifest.colliders[firstPiece].shape==
+                "Compound");
+            TEST_EXPECT_EQ(ctx,(int)Field::ColliderHullPartCount(
+                bs.manifest.colliders[firstPiece]),made);
             auto cutBodies=Physics::CreateFieldColliderBodies(
                 jolt,bs.manifest);
-            // Pieces only: hidden slab + cutter skipped.
-            TEST_EXPECT_EQ(ctx,(int)cutBodies.size(),made);
+            // One compound body; hidden slab + cutter skipped.
+            TEST_EXPECT_EQ(ctx,(int)cutBodies.size(),1);
             auto through=dropBall({5,4,1.2});
             double throughZ=1e9;
             for(int step=0;step<200*3;++step){
@@ -2843,24 +2850,35 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[0].hidden);
         TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[1].hidden);
         TEST_EXPECT_EQ(ctx,(int)firstPiece,2);
+        // One Compound entry with made sub-hull parts.
+        TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),3);
+        TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[2].shape==
+                             "Compound");
+        TEST_EXPECT_EQ(ctx,(int)ColliderHullPartCount(
+            bs.manifest.colliders[2]),made);
         TEST_EXPECT_TRUE(ctx,bs.MoveColliderGroup(
             firstPiece,{0.1,0,0}));
         TEST_EXPECT_FALSE(ctx,inAny(
-            std::vector<Collider>(
-                bs.manifest.colliders.begin()+2,
-                bs.manifest.colliders.end()),{5.1,4,0.15}));
+            std::vector<Collider>{
+                bs.manifest.colliders[2]},{5.1,4,0.15}));
         int beforeMirror=(int)bs.manifest.colliders.size();
         int mirrored=bs.MirrorCollider(firstPiece,
             FieldBuilderState::MirrorMode::LeftRight,false);
-        TEST_EXPECT_EQ(ctx,mirrored,made);
+        TEST_EXPECT_EQ(ctx,mirrored,1);
         TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),
-                       beforeMirror+made);
+                       beforeMirror+1);
+        TEST_EXPECT_TRUE(ctx,bs.manifest.colliders.back()
+                             .shape=="Compound");
         // Hidden round-trips through JSON; Sphere validates.
         FieldManifest hm; std::string herr;
         TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
             SerializeFieldManifest(bs.manifest),hm,herr));
         TEST_EXPECT_TRUE(ctx,hm.colliders[0].hidden);
         TEST_EXPECT_FALSE(ctx,hm.colliders[2].hidden);
+        // Compound sub-hulls round-trip through JSON.
+        TEST_EXPECT_TRUE(ctx,hm.colliders[2].shape=="Compound");
+        TEST_EXPECT_EQ(ctx,(int)ColliderHullPartCount(
+            hm.colliders[2]),made);
         FieldManifest sm=m; sm.colliders={sph};
         TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(sm,herr));
         // Undo the mirror, move, and cut: originals back.
@@ -2874,8 +2892,9 @@ void RunFieldTest(TestContext& ctx){
                                 &firstPiece);
         TEST_EXPECT_TRUE(ctx,made>=6);
         TEST_EXPECT_EQ(ctx,(int)firstPiece,0);
-        TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),
-                       made);
+        TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),1);
+        TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[0].shape==
+                             "Compound");
         // Same collider as base and cutter: refused.
         TEST_EXPECT_EQ(ctx,bs.ApplyBooleanCut(
             0,0,24,true,bnote),0);
@@ -2974,13 +2993,14 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[3].hidden);
         TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[4].hidden);
         TEST_EXPECT_EQ(ctx,(int)firstPiece,5);
-        std::vector<Collider> multiPieces(
-            ms.manifest.colliders.begin()+5,
-            ms.manifest.colliders.end());
-        TEST_EXPECT_EQ(ctx,(int)multiPieces.size(),multiMade);
-        for(auto&pc:multiPieces)
-            TEST_EXPECT_TRUE(ctx,
-                pc.group==multiPieces[0].group);
+        // ONE Compound entry for all bases' pieces.
+        TEST_EXPECT_EQ(ctx,(int)ms.manifest.colliders.size(),6);
+        TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[5].shape==
+                             "Compound");
+        TEST_EXPECT_EQ(ctx,(int)ColliderHullPartCount(
+            ms.manifest.colliders[5]),multiMade);
+        std::vector<Collider> multiPieces{
+            ms.manifest.colliders[5]};
         // Holes in both segments, solid away from cutter.
         TEST_EXPECT_FALSE(ctx,inAny(multiPieces,{5,4,0.15}));
         TEST_EXPECT_FALSE(ctx,inAny(multiPieces,{5,4.32,0.15}));
@@ -2997,8 +3017,9 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_EQ(ctx,(int)firstPiece,1);
         TEST_EXPECT_TRUE(ctx,
             ms.manifest.colliders[0].name=="Missed");
-        TEST_EXPECT_EQ(ctx,(int)ms.manifest.colliders.size(),
-                       1+multiMade);
+        TEST_EXPECT_EQ(ctx,(int)ms.manifest.colliders.size(),2);
+        TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[1].shape==
+                             "Compound");
         // Cutter overlapping nothing: refused with reason.
         FieldBuilderState ns; ns.manifest=m;
         ns.manifest.colliders={missed,hubCutter};
@@ -3009,6 +3030,101 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,
             bnote.find("does not overlap any")!=
             std::string::npos);
+        // --- Compound merge + Hull Simplifier ---------------
+        {
+            // Old-style grouped pieces merge into ONE entry.
+            FieldBuilderState gs; gs.manifest=m;
+            std::vector<Collider> rawPieces;
+            TEST_EXPECT_TRUE(ctx,BooleanCutColliders(
+                ramp,hole,24,rawPieces,bnote));
+            gs.manifest.colliders=rawPieces;
+            gs.ResetHistory();
+            size_t mergedAt=999;
+            int parts=gs.MergeGroupIntoCompound(
+                0,bnote,&mergedAt);
+            TEST_EXPECT_TRUE(ctx,parts>=8);
+            TEST_EXPECT_EQ(ctx,
+                (int)gs.manifest.colliders.size(),1);
+            TEST_EXPECT_EQ(ctx,(int)mergedAt,0);
+            TEST_EXPECT_TRUE(ctx,gs.manifest.colliders[0]
+                                 .shape=="Compound");
+            // Hole preserved, solid preserved, volume kept.
+            TEST_EXPECT_FALSE(ctx,inAny(
+                gs.manifest.colliders,{5,4,0.15}));
+            TEST_EXPECT_TRUE(ctx,inAny(
+                gs.manifest.colliders,{5.6,4,0.15}));
+            double volBefore=ColliderVolumeM3(
+                gs.manifest.colliders[0]);
+            TEST_EXPECT_TRUE(ctx,volBefore>0.1);
+            // Simplifier preview: condenses, hole survives.
+            HullSimplifyParams prm;
+            prm.toleranceMm=5; prm.maxVerticesPerPart=32;
+            prm.coplanarAngleDeg=10; prm.minEdgeMm=5;
+            HullSimplifyStats st;
+            int would=gs.PreviewHullSimplify(0,prm,st,bnote);
+            TEST_EXPECT_TRUE(ctx,would>=1);
+            TEST_EXPECT_TRUE(ctx,
+                st.verticesAfter<st.verticesBefore||
+                st.partsAfter<st.partsBefore);
+            TEST_EXPECT_TRUE(ctx,
+                std::abs(st.volumeAfterM3-
+                         st.volumeBeforeM3)<
+                    0.15*st.volumeBeforeM3);
+            int changed=gs.ApplyHullSimplify(0,prm,st,bnote);
+            TEST_EXPECT_EQ(ctx,changed,1);
+            TEST_EXPECT_EQ(ctx,
+                (int)gs.manifest.colliders.size(),1);
+            TEST_EXPECT_FALSE(ctx,inAny(
+                gs.manifest.colliders,{5,4,0.15}));
+            TEST_EXPECT_TRUE(ctx,inAny(
+                gs.manifest.colliders,{5.6,4,0.15}));
+            // Undo restores the unsimplified compound.
+            TEST_EXPECT_TRUE(ctx,gs.Undo());
+            TEST_EXPECT_TRUE(ctx,
+                std::abs(ColliderVolumeM3(
+                    gs.manifest.colliders[0])-volBefore)<1e-9);
+            // All-scope simplify + compound-as-cutter/base.
+            changed=gs.ApplyHullSimplify(-1,prm,st,bnote);
+            TEST_EXPECT_EQ(ctx,changed,1);
+            Collider plug=hole; plug.name="Plug";
+            plug.centerM={5.6,4,0.3}; // in solid material
+            plug.radiusM=0.1; plug.halfExtentsM={0.1,0.1,1};
+            double shared=BooleanOverlapVolumeM3(
+                gs.manifest.colliders[0],plug,24);
+            TEST_EXPECT_TRUE(ctx,shared>=0);
+            std::vector<Collider> recut;
+            TEST_EXPECT_TRUE(ctx,BooleanCutColliders(
+                gs.manifest.colliders[0],plug,12,recut,
+                bnote));
+            TEST_EXPECT_FALSE(ctx,recut.empty());
+            // Dense hull simplifier: many coplanar-ish
+            // vertices condense under the cap.
+            Collider dense; dense.name="Dense";
+            dense.shape="Hull"; dense.centerM={5,4,0.3};
+            for(int iz=0;iz<5;++iz)
+            for(int iy=0;iy<5;++iy)
+            for(int ix=0;ix<5;++ix)
+                dense.hullVerticesM.push_back(
+                    {-0.4+0.2*ix,-0.3+0.15*iy,
+                     -0.2+0.1*iz});
+            dense.halfExtentsM={0.4,0.3,0.2};
+            Collider simpOut; HullSimplifyStats dst;
+            HullSimplifyParams dprm;
+            dprm.toleranceMm=2; dprm.maxVerticesPerPart=16;
+            dprm.coplanarAngleDeg=5; dprm.minEdgeMm=2;
+            TEST_EXPECT_TRUE(ctx,SimplifyHullCollider(
+                dense,dprm,simpOut,dst,bnote));
+            TEST_EXPECT_TRUE(ctx,
+                dst.verticesAfter<dst.verticesBefore);
+            TEST_EXPECT_TRUE(ctx,dst.verticesAfter<=16);
+            TEST_EXPECT_TRUE(ctx,
+                std::abs(dst.volumeAfterM3-
+                         dst.volumeBeforeM3)<
+                    0.05*dst.volumeBeforeM3);
+            // Non-hull refused with a reason.
+            TEST_EXPECT_FALSE(ctx,SimplifyHullCollider(
+                ramp,dprm,simpOut,dst,bnote));
+        }
         // Preview feedback: cutter magenta, overlap orange,
         // selected base yellow, CUTTER label present.
         FieldBuilderState ps; ps.manifest=m;

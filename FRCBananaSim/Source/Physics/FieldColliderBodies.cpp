@@ -7,6 +7,7 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <algorithm>
 #include <cmath>
 namespace FRCBananaSim::Physics {
@@ -20,6 +21,31 @@ JPH::Ref<JPH::Shape> MakeShape(const Field::Collider& c) {
     glm::dvec3 h = c.halfExtentsM;
     h.x = std::max(0.005, h.x); h.y = std::max(0.005, h.y);
     h.z = std::max(0.005, h.z);
+    if (c.shape == "Compound" && !c.subHullsM.empty()) {
+        // One body, one convex hull per sub-part: a Boolean-
+        // cut ramp is ONE collider entry whose hole is real.
+        JPH::StaticCompoundShapeSettings compound;
+        int added = 0;
+        for (auto& part : c.subHullsM) {
+            if (part.size() < 4) continue;
+            std::vector<JPH::Vec3> pts;
+            pts.reserve(part.size());
+            for (auto& v : part) pts.push_back(EngLocal(v));
+            JPH::ConvexHullShapeSettings hull(
+                pts.data(), (int)pts.size(), 0.0f);
+            auto hr = hull.Create();
+            if (!hr.IsValid()) continue;
+            compound.AddShape(JPH::Vec3::sZero(),
+                              JPH::Quat::sIdentity(),
+                              hr.Get());
+            ++added;
+        }
+        if (added > 0) {
+            auto result = compound.Create();
+            if (result.IsValid()) return result.Get();
+        }
+        // Fall through to bounding box rather than vanish.
+    }
     if (c.shape == "Hull" && c.hullVerticesM.size() >= 4) {
         // Convex hull of the local vertices (weird-shaped
         // covers). Body rotation applies yaw/pitch/roll.

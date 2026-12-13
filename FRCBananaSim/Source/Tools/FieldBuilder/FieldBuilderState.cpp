@@ -351,20 +351,15 @@ size_t FieldBuilderState::AddGeneratedColliders(
     if(fitted.empty()) return manifest.colliders.size();
     if(fitted.size()==1) return AddGeneratedCollider(fitted[0]);
     PushUndoSnapshot();
-    size_t first=manifest.colliders.size();
-    // One group so mirror/move/rotate carry the whole
-    // compound; group name from the first part's unique name.
-    std::string group=UniqueColliderName(
-        manifest,"Generated Hull Compound");
-    for(auto&f:fitted){
-        Field::Collider c=f;
-        c.name=UniqueColliderName(manifest,"Generated "+c.shape);
-        if(c.material.empty()) c.material="polycarbonate";
-        c.group=group;
-        manifest.colliders.push_back(c);
-    }
+    // ONE Compound entry with sub-hulls, not a group of
+    // separate list entries: the parts touch, they are one
+    // collider (mirror/move/rename/delete as one).
+    Field::Collider c=Field::MakeCompoundCollider(fitted,
+        UniqueColliderName(manifest,"Generated Hull Compound"));
+    if(c.material.empty()) c.material="polycarbonate";
+    manifest.colliders.push_back(c);
     SyncHistoryBaseline();
-    return first;
+    return manifest.colliders.size()-1;
 }
 
 int FieldBuilderState::ApplyBooleanCut(size_t baseIndex,
@@ -385,24 +380,19 @@ int FieldBuilderState::ApplyBooleanCut(size_t baseIndex,
             cols[cutterIndex],segments,pieces,note))
         return 0;
     PushUndoSnapshot();
-    // Unique piece names/group against the current list
-    // (originals may stay, hidden, with the base name).
-    std::string group=UniqueColliderName(manifest,pieces[0].group);
-    for(auto&piece:pieces){
-        piece.group=group;
-        piece.name=UniqueColliderName(manifest,piece.name);
-        if(piece.material.empty())
-            piece.material="polycarbonate";
-        // Reserve the name so the next piece uniquifies too.
-        manifest.colliders.push_back(piece);
-    }
-    size_t first=cols.size()-pieces.size();
+    // ONE Compound entry: the touching pieces are sub-hulls
+    // of a single collider, not 24 list entries.
+    Field::Collider compound=Field::MakeCompoundCollider(
+        pieces,UniqueColliderName(manifest,
+            cols[baseIndex].name+" (boolean cut)"));
+    if(compound.material.empty())
+        compound.material="polycarbonate";
+    cols.push_back(compound);
+    size_t first=cols.size()-1;
     if(keepOriginalsHidden){
         cols[baseIndex].hidden=true;
         cols[cutterIndex].hidden=true;
     }else{
-        // Erase cutter/base (higher index first); pieces were
-        // appended after both, so they just shift down.
         size_t hi=std::max(baseIndex,cutterIndex);
         size_t lo=std::min(baseIndex,cutterIndex);
         cols.erase(cols.begin()+hi);
@@ -411,6 +401,8 @@ int FieldBuilderState::ApplyBooleanCut(size_t baseIndex,
     }
     if(firstPieceOut) *firstPieceOut=first;
     SyncHistoryBaseline();
+    note+=" - one Compound collider with "+
+        std::to_string(pieces.size())+" sub-hull parts";
     return (int)pieces.size();
 }
 std::vector<std::pair<size_t,double>>
@@ -464,15 +456,15 @@ int FieldBuilderState::ApplyBooleanCutAllOverlapping(
             ++consumed; // covered entirely: nothing left
     }
     PushUndoSnapshot();
-    std::string group=UniqueColliderName(manifest,
-        cols[cutterIndex].name+" boolean cut");
     size_t first=cols.size();
-    for(auto&piece:allPieces){
-        piece.group=group;
-        piece.name=UniqueColliderName(manifest,piece.name);
-        if(piece.material.empty())
-            piece.material="polycarbonate";
-        cols.push_back(piece);
+    if(!allPieces.empty()){
+        // All pieces from all bases: ONE Compound entry.
+        Field::Collider compound=Field::MakeCompoundCollider(
+            allPieces,UniqueColliderName(manifest,
+                cols[cutterIndex].name+" boolean cut"));
+        if(compound.material.empty())
+            compound.material="polycarbonate";
+        cols.push_back(compound);
     }
     std::vector<size_t> originals=baseIndices;
     originals.push_back(cutterIndex);
@@ -483,7 +475,7 @@ int FieldBuilderState::ApplyBooleanCutAllOverlapping(
                   std::greater<size_t>());
         for(size_t idx:originals)
             cols.erase(cols.begin()+idx);
-        first-=originals.size();
+        if(!allPieces.empty()) first-=originals.size();
     }
     if(firstPieceOut)
         *firstPieceOut=allPieces.empty()?cols.size():first;
@@ -491,12 +483,122 @@ int FieldBuilderState::ApplyBooleanCutAllOverlapping(
     char buf[256];
     std::snprintf(buf,sizeof(buf),
         "boolean cut all overlapping: %zu collider%s cut, "
-        "%zu hull piece%s in one group%s, Ctrl+Z undoes it",
+        "ONE Compound collider with %zu sub-hull part%s%s, "
+        "Ctrl+Z undoes it",
         baseIndices.size(),baseIndices.size()==1?"":"s",
         allPieces.size(),allPieces.size()==1?"":"s",
         consumed?" (fully covered ones removed)":"");
     note=buf;
     return (int)allPieces.size();
+}
+int FieldBuilderState::MergeGroupIntoCompound(size_t i,
+        std::string& note,size_t* firstOut){
+    auto& cols=manifest.colliders;
+    if(i>=cols.size()){ note="select a collider first"; return 0; }
+    std::vector<size_t> idx{i};
+    if(!cols[i].group.empty())
+        for(size_t j=0;j<cols.size();++j)
+            if(j!=i&&cols[j].group==cols[i].group)
+                idx.push_back(j);
+    if(idx.size()<2){
+        note=cols[i].name+" has no group pieces to merge "
+             "(Boolean cuts now create one Compound directly)";
+        return 0;
+    }
+    std::vector<Field::Collider> pieces;
+    for(size_t j:idx) pieces.push_back(cols[j]);
+    PushUndoSnapshot();
+    std::string name=cols[i].group;
+    Field::Collider compound=Field::MakeCompoundCollider(
+        pieces,UniqueColliderName(manifest,name));
+    // Replace the first piece in place, erase the rest
+    // (descending so indices stay valid), keep position.
+    size_t keep=*std::min_element(idx.begin(),idx.end());
+    cols[keep]=compound;
+    std::sort(idx.begin(),idx.end(),std::greater<size_t>());
+    for(size_t j:idx) if(j!=keep)
+        cols.erase(cols.begin()+j);
+    if(firstOut) *firstOut=keep;
+    SyncHistoryBaseline();
+    int parts=(int)Field::ColliderHullPartCount(compound);
+    note="merged "+std::to_string(idx.size())+
+         " grouped colliders into ONE Compound entry ("+
+         std::to_string(parts)+" sub-hull parts), "
+         "Ctrl+Z undoes it";
+    return parts;
+}
+namespace {
+void AddStats(Field::HullSimplifyStats& a,
+              const Field::HullSimplifyStats& b){
+    a.partsBefore+=b.partsBefore; a.partsAfter+=b.partsAfter;
+    a.verticesBefore+=b.verticesBefore;
+    a.verticesAfter+=b.verticesAfter;
+    a.facesBefore+=b.facesBefore; a.facesAfter+=b.facesAfter;
+    a.volumeBeforeM3+=b.volumeBeforeM3;
+    a.volumeAfterM3+=b.volumeAfterM3;
+    a.maxErrorMm=std::max(a.maxErrorMm,b.maxErrorMm);
+}
+} // namespace
+int FieldBuilderState::PreviewHullSimplify(int i,
+        const Field::HullSimplifyParams& params,
+        Field::HullSimplifyStats& stats,
+        std::string& note) const{
+    stats=Field::HullSimplifyStats{};
+    int changed=0; std::string last;
+    for(size_t j=0;j<manifest.colliders.size();++j){
+        if(i>=0&&(int)j!=i) continue;
+        auto&c=manifest.colliders[j];
+        if(c.shape!="Hull"&&c.shape!="Compound") continue;
+        Field::Collider out; Field::HullSimplifyStats st;
+        std::string n2;
+        if(!Field::SimplifyHullCollider(c,params,out,st,n2)){
+            last=n2; continue;
+        }
+        AddStats(stats,st);
+        if(st.verticesAfter<st.verticesBefore||
+           st.partsAfter<st.partsBefore) ++changed;
+        last=n2;
+    }
+    note=last;
+    return changed;
+}
+int FieldBuilderState::ApplyHullSimplify(int i,
+        const Field::HullSimplifyParams& params,
+        Field::HullSimplifyStats& stats,std::string& note){
+    // Preview first so a no-op does not eat an undo step.
+    if(PreviewHullSimplify(i,params,stats,note)==0){
+        if(note.empty())
+            note="nothing to simplify at these settings";
+        else
+            note+=" - already condensed at these settings";
+        return 0;
+    }
+    PushUndoSnapshot();
+    int changed=0;
+    for(size_t j=0;j<manifest.colliders.size();++j){
+        if(i>=0&&(int)j!=i) continue;
+        auto&c=manifest.colliders[j];
+        if(c.shape!="Hull"&&c.shape!="Compound") continue;
+        Field::Collider out; Field::HullSimplifyStats st;
+        std::string n2;
+        if(Field::SimplifyHullCollider(c,params,out,st,n2)&&
+           (st.verticesAfter<st.verticesBefore||
+            st.partsAfter<st.partsBefore)){
+            c=out; ++changed;
+        }
+    }
+    SyncHistoryBaseline();
+    char buf[256];
+    std::snprintf(buf,sizeof(buf),
+        "hull simplifier: %d collider%s, %zu parts/%zu verts "
+        "-> %zu parts/%zu verts, volume %.4f -> %.4f m3, "
+        "max surface move %.1f mm, Ctrl+Z undoes it",
+        changed,changed==1?"":"s",stats.partsBefore,
+        stats.verticesBefore,stats.partsAfter,
+        stats.verticesAfter,stats.volumeBeforeM3,
+        stats.volumeAfterM3,stats.maxErrorMm);
+    note=buf;
+    return changed;
 }
 bool FieldBuilderState::MoveColliderGroup(size_t i,
                                           glm::dvec3 deltaNwuM){
@@ -571,6 +673,8 @@ static void MirrorColliderInPlace(Field::Collider& c,
         // the mirrored cover is the mirror image, not a copy.
         // (R' = M R M for M=diag(1,-1,1), so v' = M v.)
         for(auto&v:c.hullVerticesM) v.y=-v.y;
+        for(auto&part:c.subHullsM)
+            for(auto&v:part) v.y=-v.y;
     }
     while(c.yawDeg>180.0) c.yawDeg-=360.0;
     while(c.yawDeg<=-180.0) c.yawDeg+=360.0;
@@ -692,7 +796,9 @@ void FieldBuilderState::MirrorColliderX(size_t i){
     auto c=manifest.colliders[i];
     c.centerM.x=manifest.fieldLengthM-c.centerM.x;
     c.yawDeg=180.0-c.yawDeg; c.pitchDeg=-c.pitchDeg; c.name+="_mirrored";
-    for(auto&v:c.hullVerticesM) v.y=-v.y; // x-mirror, see above
+    for(auto&v:c.hullVerticesM) v.y=-v.y;
+        for(auto&part:c.subHullsM)
+            for(auto&v:part) v.y=-v.y; // x-mirror, see above
     manifest.colliders.push_back(c); SyncHistoryBaseline();
 }
 void FieldBuilderState::MirrorColliderXY(size_t i){

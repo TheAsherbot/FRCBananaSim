@@ -260,6 +260,8 @@ bool RepairLegacyScrambledPack(FieldManifest& m, std::string& note){
         c.centerM=perm(c.centerM);
         c.halfExtentsM=permHalf(c.halfExtentsM);
         for(auto&v:c.hullVerticesM) v=perm(v);
+        for(auto&part:c.subHullsM)
+            for(auto&v:part) v=perm(v);
         kept.push_back(c);
     }
     if(kept.empty()){ note="repair would drop every collider"; return false; }

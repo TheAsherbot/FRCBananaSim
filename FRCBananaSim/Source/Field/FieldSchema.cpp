@@ -595,6 +595,311 @@ bool BuildHullDecomposition(
     note=buf;
     return true;
 }
+// --- Compound colliders + Hull Simplifier ---------------------
+namespace {
+std::vector<std::vector<glm::dvec3>> LocalHullParts(
+        const Collider& c){
+    if(c.shape=="Compound") return c.subHullsM;
+    if(c.shape=="Hull"&&c.hullVerticesM.size()>=4)
+        return {c.hullVerticesM};
+    return {};
+}
+double PartVolume(const std::vector<glm::dvec3>& verts){
+    auto faces=ConvexHullFaces(verts);
+    return faces.empty()?0.0:HullVolumeM3(verts,faces);
+}
+double PartArea(const std::vector<glm::dvec3>& verts){
+    double area=0;
+    for(auto&f:ConvexHullFaces(verts))
+        area+=0.5*glm::length(glm::cross(
+            verts[f.v[1]]-verts[f.v[0]],
+            verts[f.v[2]]-verts[f.v[0]]));
+    return area;
+}
+// Keep only vertices the hull surface actually uses.
+std::vector<glm::dvec3> ExtremeOnly(
+        const std::vector<glm::dvec3>& verts){
+    auto faces=ConvexHullFaces(verts);
+    if(faces.empty()) return verts;
+    std::vector<char> used(verts.size(),0);
+    for(auto&f:faces) for(int k=0;k<3;++k) used[f.v[k]]=1;
+    std::vector<glm::dvec3> out;
+    for(size_t i=0;i<verts.size();++i)
+        if(used[i]) out.push_back(verts[i]);
+    return out.size()>=4?out:verts;
+}
+// Simplify one hull part. Greedy vertex removal: a vertex
+// goes when removing it moves the surface by <= tolM, or
+// its incident faces are near-coplanar (within the angle)
+// and the move is small; the vertex cap forces the
+// cheapest removals past that. maxErr tracks the worst
+// surface move actually taken.
+std::vector<glm::dvec3> SimplifyPart(
+        std::vector<glm::dvec3> verts,
+        const HullSimplifyParams& prm,double& maxErrM){
+    double tolM=std::max(0.0,prm.toleranceMm)/1000.0;
+    double clusterM=std::max(tolM,
+        std::max(0.0,prm.minEdgeMm)/1000.0);
+    size_t cap=prm.maxVerticesPerPart>0
+        ?(size_t)prm.maxVerticesPerPart:128;
+    cap=std::clamp<size_t>(cap,4,128);
+    verts=DedupePoints(verts,1e-9);
+    if(clusterM>0&&verts.size()>4)
+        verts=SimplifyHullPoints(verts,128,clusterM);
+    verts=ExtremeOnly(verts);
+    const double cosCoplanar=std::cos(
+        std::clamp(prm.coplanarAngleDeg,0.0,90.0)*
+        3.14159265358979/180.0);
+    while(verts.size()>4){
+        auto faces=ConvexHullFaces(verts);
+        if(faces.empty()) break;
+        double volBefore=HullVolumeM3(verts,faces);
+        int bestIdx=-1; double bestErr=1e30; bool bestOk=false;
+        for(size_t i=0;i<verts.size();++i){
+            // Incident-face normal spread at this vertex.
+            glm::dvec3 n0{0,0,0}; double minDot=1.0; bool first=true;
+            for(auto&f:faces){
+                if(f.v[0]!=(int)i&&f.v[1]!=(int)i&&
+                   f.v[2]!=(int)i) continue;
+                if(first){ n0=f.normal; first=false; }
+                else minDot=std::min(minDot,
+                                     glm::dot(n0,f.normal));
+            }
+            std::vector<glm::dvec3> trial;
+            trial.reserve(verts.size()-1);
+            for(size_t k=0;k<verts.size();++k)
+                if(k!=i) trial.push_back(verts[k]);
+            auto tf=ConvexHullFaces(trial);
+            if(tf.empty()) continue;
+            double err=std::max(0.0,
+                HullSignedDistanceM(tf,verts[i]));
+            double volAfter=HullVolumeM3(trial,tf);
+            // Volume guard: removal must not collapse the
+            // part (a thin cover losing its thickness).
+            if(volAfter<0.5*volBefore) continue;
+            bool ok=err<=tolM||
+                (minDot>=cosCoplanar&&
+                 err<=std::max(tolM,0.002));
+            if((ok&&!bestOk)||
+               (ok==bestOk&&err<bestErr)){
+                bestIdx=(int)i; bestErr=err; bestOk=ok;
+            }
+        }
+        if(bestIdx<0) break;
+        if(!bestOk&&verts.size()<=cap) break;
+        maxErrM=std::max(maxErrM,bestErr);
+        verts.erase(verts.begin()+bestIdx);
+        verts=ExtremeOnly(verts);
+    }
+    if(verts.size()>cap)
+        verts=ExtremeOnly(SimplifyHullPoints(verts,cap,tolM));
+    return verts;
+}
+} // namespace
+size_t ColliderHullPartCount(const Collider& c){
+    return LocalHullParts(c).size();
+}
+double ColliderVolumeM3(const Collider& c){
+    auto parts=LocalHullParts(c);
+    if(!parts.empty()){
+        double v=0; for(auto&p:parts) v+=PartVolume(p);
+        return v;
+    }
+    glm::dvec3 h=glm::max(c.halfExtentsM,glm::dvec3{0,0,0});
+    if(c.shape=="Wedge"||c.shape=="Ramp")
+        return 4.0*h.x*h.y*h.z;
+    if(c.shape=="Cylinder"||c.shape=="Bar"){
+        double r=c.radiusM>0?c.radiusM:std::max(h.x,h.y);
+        double hh=c.halfHeightM>0?c.halfHeightM:h.z;
+        return 3.14159265358979*r*r*2*hh;
+    }
+    if(c.shape=="Sphere"){
+        double r=c.radiusM>0?c.radiusM:
+            std::max({h.x,h.y,h.z});
+        return 4.0/3.0*3.14159265358979*r*r*r;
+    }
+    return 8.0*h.x*h.y*h.z;
+}
+Collider MakeCompoundCollider(
+        const std::vector<Collider>& pieces,
+        const std::string& name){
+    if(pieces.empty()) return Collider{};
+    if(pieces.size()==1){
+        Collider c=pieces[0];
+        if(!name.empty()) c.name=name;
+        c.group.clear();
+        return c;
+    }
+    // World vertices per piece (a piece may itself be a
+    // Compound: flatten its parts in).
+    std::vector<std::vector<glm::dvec3>> worldParts;
+    glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+    for(auto&piece:pieces){
+        glm::dmat3 rot=ColliderRotationDeg(piece);
+        auto parts=LocalHullParts(piece);
+        if(parts.empty()){
+            // Non-hull piece (box/wedge/...): its corners
+            // as one hull part, exact for box/wedge.
+            glm::dvec3 h=glm::max(piece.halfExtentsM,
+                glm::dvec3{0.005,0.005,0.005});
+            std::vector<glm::dvec3> corners;
+            if(piece.shape=="Wedge"||piece.shape=="Ramp")
+                corners={{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},
+                    {h.x,h.y,-h.z},{-h.x,h.y,-h.z},
+                    {h.x,-h.y,h.z},{h.x,h.y,h.z}};
+            else
+                for(int k=0;k<8;++k)
+                    corners.push_back({k&1?h.x:-h.x,
+                        k&2?h.y:-h.y,k&4?h.z:-h.z});
+            parts={corners};
+        }
+        for(auto&part:parts){
+            std::vector<glm::dvec3> world;
+            for(auto&v:part){
+                glm::dvec3 w=piece.centerM+rot*v;
+                world.push_back(w);
+                mn=glm::min(mn,w); mx=glm::max(mx,w);
+            }
+            if(world.size()>=4) worldParts.push_back(world);
+        }
+    }
+    Collider out;
+    out.name=name.empty()?pieces[0].name:name;
+    out.material=pieces[0].material;
+    out.centerM=(mn+mx)*0.5;
+    out.halfExtentsM=glm::max((mx-mn)*0.5,
+                              glm::dvec3{0.005,0.005,0.005});
+    if(worldParts.size()==1){
+        out.shape="Hull";
+        for(auto&w:worldParts[0])
+            out.hullVerticesM.push_back(w-out.centerM);
+        return out;
+    }
+    out.shape="Compound";
+    for(auto&part:worldParts){
+        std::vector<glm::dvec3> local;
+        for(auto&w:part) local.push_back(w-out.centerM);
+        out.subHullsM.push_back(local);
+    }
+    return out;
+}
+bool SimplifyHullCollider(const Collider& in,
+                          const HullSimplifyParams& params,
+                          Collider& out,
+                          HullSimplifyStats& stats,
+                          std::string& note){
+    out=in; stats=HullSimplifyStats{};
+    auto parts=LocalHullParts(in);
+    if(parts.empty()){
+        note=in.name+" is a "+in.shape+
+             ", not a Hull/Compound - nothing to simplify";
+        return false;
+    }
+    auto tally=[&](const std::vector<std::vector<glm::dvec3>>& ps,
+                   size_t& nParts,size_t& nVerts,
+                   size_t& nFaces,double& vol){
+        nParts=ps.size(); nVerts=0; nFaces=0; vol=0;
+        for(auto&p:ps){
+            nVerts+=p.size();
+            auto f=ConvexHullFaces(p);
+            nFaces+=f.size();
+            vol+=f.empty()?0.0:HullVolumeM3(p,f);
+        } };
+    tally(parts,stats.partsBefore,stats.verticesBefore,
+          stats.facesBefore,stats.volumeBeforeM3);
+    double maxErrM=0;
+    std::vector<std::vector<glm::dvec3>> simp;
+    for(auto&p:parts){
+        auto s=SimplifyPart(p,params,maxErrM);
+        if(s.size()>=4&&PartVolume(s)>1e-12)
+            simp.push_back(s);
+    }
+    if(simp.empty()){
+        note="simplification collapsed "+in.name+
+             " - lower the tolerance";
+        return false;
+    }
+    // Merge touching parts when the merged hull adds no
+    // more than tolerance-worth of volume. This condenses
+    // Boolean sector pieces; the hole survives because
+    // merging across it adds far more than tol*area.
+    if(params.mergeParts){
+        double tolM=std::max(0.0,params.toleranceMm)/1000.0;
+        bool merged=true;
+        while(merged&&simp.size()>1){
+            merged=false;
+            double bestGain=1e30; size_t bi=0,bj=0;
+            std::vector<glm::dvec3> bestVerts;
+            for(size_t i=0;i<simp.size();++i)
+            for(size_t j=i+1;j<simp.size();++j){
+                std::vector<glm::dvec3> all=simp[i];
+                all.insert(all.end(),simp[j].begin(),
+                           simp[j].end());
+                auto cand=ExtremeOnly(DedupePoints(all,1e-9));
+                if(cand.size()>128) continue;
+                double gain=PartVolume(cand)-
+                    PartVolume(simp[i])-PartVolume(simp[j]);
+                // Surface-move error of the merge: how deep
+                // original surface vertices end up inside
+                // the merged hull (merging Boolean sectors
+                // chords across the hole - that depth is
+                // the hole shrinkage, and it must respect
+                // the tolerance, not a volume allowance).
+                auto candFaces=ConvexHullFaces(cand);
+                double mergeErr=0;
+                for(auto&v:all)
+                    mergeErr=std::max(mergeErr,
+                        -HullSignedDistanceM(candFaces,v));
+                double allowance=tolM*std::min(
+                    PartArea(simp[i]),PartArea(simp[j]))+1e-12;
+                if(mergeErr<=tolM+1e-12&&
+                   gain<=allowance&&gain<bestGain){
+                    bestGain=gain; bi=i; bj=j;
+                    bestVerts=cand;
+                    maxErrM=std::max(maxErrM,mergeErr);
+                }
+            }
+            if(bestGain<1e29){
+                auto s=SimplifyPart(bestVerts,params,maxErrM);
+                if(s.size()>=4){
+                    simp[bi]=s;
+                    simp.erase(simp.begin()+bj);
+                    merged=true;
+                }
+            }
+        }
+    }
+    tally(simp,stats.partsAfter,stats.verticesAfter,
+          stats.facesAfter,stats.volumeAfterM3);
+    stats.maxErrorMm=maxErrM*1000.0;
+    out=in;
+    out.hullVerticesM.clear(); out.subHullsM.clear();
+    if(simp.size()==1){
+        out.shape="Hull";
+        out.hullVerticesM=simp[0];
+    }else{
+        out.shape="Compound";
+        out.subHullsM=simp;
+    }
+    // Refresh the local bounding box from the result.
+    glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+    for(auto&p:simp) for(auto&v:p){
+        mn=glm::min(mn,v); mx=glm::max(mx,v); }
+    out.halfExtentsM=glm::max(
+        glm::max(glm::abs(mn),glm::abs(mx)),
+        glm::dvec3{0.005,0.005,0.005});
+    char buf[256];
+    std::snprintf(buf,sizeof(buf),
+        "%s: %zu part%s/%zu verts -> %zu part%s/%zu verts, "
+        "volume %.4f -> %.4f m3, max surface move %.1f mm",
+        in.name.c_str(),stats.partsBefore,
+        stats.partsBefore==1?"":"s",stats.verticesBefore,
+        stats.partsAfter,stats.partsAfter==1?"":"s",
+        stats.verticesAfter,stats.volumeBeforeM3,
+        stats.volumeAfterM3,stats.maxErrorMm);
+    note=buf;
+    return true;
+}
 // --- Boolean subtract (base minus cutter) ---------------------
 // Convex polyhedron as polygon faces (world NWU). Clipping by
 // half-planes is all the Boolean needs: the cutter is convex,
@@ -628,6 +933,11 @@ std::vector<glm::dvec3> ColliderLocalVertices(const Collider& c,
     const double pi=3.14159265358979;
     if(c.shape=="Hull"&&c.hullVerticesM.size()>=4)
         return c.hullVerticesM;
+    if(c.shape=="Compound"){
+        for(auto&part:c.subHullsM)
+            v.insert(v.end(),part.begin(),part.end());
+        if(!v.empty()) return v;
+    }
     if(c.shape=="Wedge"||c.shape=="Ramp"){
         // Triangular prism, high edge at local +X.
         return {{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},{h.x,h.y,-h.z},
@@ -844,12 +1154,46 @@ bool ColliderContainsPoint(const Collider& c,glm::dvec3 worldNwu,
         auto faces=ConvexHullFaces(c.hullVerticesM);
         return !faces.empty()&&HullContains(faces,p,epsM);
     }
+    if(c.shape=="Compound"){
+        for(auto&part:c.subHullsM){
+            auto faces=ConvexHullFaces(part);
+            if(!faces.empty()&&HullContains(faces,p,epsM))
+                return true;
+        }
+        return false;
+    }
     return std::abs(p.x)<=h.x+epsM&&std::abs(p.y)<=h.y+epsM&&
            std::abs(p.z)<=h.z+epsM;
 }
 double BooleanOverlapVolumeM3(const Collider& base,
                               const Collider& cutter,
                               int segments){
+    // Compound: sum over parts (parts are disjoint or
+    // touching, so the sum is the shared volume).
+    if(base.shape=="Compound"||cutter.shape=="Compound"){
+        auto partCollider=[](const Collider& c,
+                const std::vector<glm::dvec3>& part){
+            Collider t=c; t.shape="Hull";
+            t.hullVerticesM=part; t.subHullsM.clear();
+            return t; };
+        double total=0;
+        if(base.shape=="Compound"&&cutter.shape=="Compound"){
+            for(auto&bp:base.subHullsM)
+                for(auto&cp:cutter.subHullsM)
+                    total+=BooleanOverlapVolumeM3(
+                        partCollider(base,bp),
+                        partCollider(cutter,cp),segments);
+        }else if(base.shape=="Compound"){
+            for(auto&bp:base.subHullsM)
+                total+=BooleanOverlapVolumeM3(
+                    partCollider(base,bp),cutter,segments);
+        }else{
+            for(auto&cp:cutter.subHullsM)
+                total+=BooleanOverlapVolumeM3(
+                    base,partCollider(cutter,cp),segments);
+        }
+        return std::min(total,ColliderVolumeM3(base));
+    }
     segments=std::clamp(segments,6,64);
     if(cutter.shape=="Sphere"||cutter.shape=="Capsule")
         segments=std::min(segments,16);
@@ -864,6 +1208,9 @@ double BooleanOverlapVolumeM3(const Collider& base,
                 ColliderHalfHeightM(c,ColliderRadiusM(c))));
         for(auto&v:c.hullVerticesM)
             r=std::max(r,glm::length(v));
+        for(auto&part:c.subHullsM)
+            for(auto&v:part)
+                r=std::max(r,glm::length(v));
         return r; };
     if(glm::length(base.centerM-cutter.centerM)>
        boundR(base)+boundR(cutter))
@@ -883,6 +1230,81 @@ bool BooleanCutColliders(const Collider& base,
                          std::vector<Collider>& out,
                          std::string& note){
     out.clear();
+    // Compound base: cut each part, collect all pieces.
+    // Compound cutter: subtract its parts one at a time
+    // (a convex-hull cutter would fill the compound's
+    // hole/notch, which is exactly what must not happen).
+    if(base.shape=="Compound"||cutter.shape=="Compound"){
+        auto partCollider=[](const Collider& c,
+                const std::vector<glm::dvec3>& part){
+            Collider t=c; t.shape="Hull";
+            t.hullVerticesM=part; t.subHullsM.clear();
+            return t; };
+        if(cutter.shape=="Compound"){
+            std::vector<Collider> cur{base};
+            for(auto&cp:cutter.subHullsM){
+                std::vector<Collider> next;
+                for(auto&piece:cur){
+                    std::vector<Collider> cut;
+                    std::string n2;
+                    if(BooleanCutColliders(piece,
+                            partCollider(cutter,cp),
+                            segments,cut,n2))
+                        next.insert(next.end(),cut.begin(),
+                                    cut.end());
+                    else if(BooleanOverlapVolumeM3(piece,
+                            partCollider(cutter,cp),
+                            segments)<=1e-10)
+                        next.push_back(piece);
+                    // else: covered by this part, consumed
+                }
+                cur=next;
+                if(cur.empty()) break;
+            }
+            if(cur.empty()){
+                note="cutter covers the whole base - "
+                     "nothing left";
+                return false;
+            }
+            if(cur.size()==1&&cur[0].name==base.name&&
+               cur[0].shape==base.shape){
+                note="cutter does not overlap the base";
+                return false;
+            }
+            out=cur;
+            note="boolean cut: compound cutter, "+
+                 std::to_string(out.size())+" hull pieces";
+            return true;
+        }
+        bool anyOverlap=false;
+        for(auto&bp:base.subHullsM){
+            std::vector<Collider> cut; std::string n2;
+            Collider part=partCollider(base,bp);
+            if(BooleanCutColliders(part,cutter,segments,
+                                   cut,n2)){
+                anyOverlap=true;
+                out.insert(out.end(),cut.begin(),cut.end());
+            }else if(BooleanOverlapVolumeM3(part,cutter,
+                                            segments)>1e-10){
+                anyOverlap=true; // part consumed whole
+            }else{
+                out.push_back(part); // untouched part stays
+            }
+        }
+        if(!anyOverlap){
+            out.clear();
+            note="cutter does not overlap the base";
+            return false;
+        }
+        if(out.empty()){
+            note="cutter covers the whole base - "
+                 "nothing left";
+            return false;
+        }
+        note="boolean cut: compound base, "+
+             std::to_string(out.size())+" hull pieces";
+        return true;
+    }
     segments=std::clamp(segments,6,64);
     // Sphere/Capsule cutters facet in two directions, so the
     // same segment count would explode the piece count.
@@ -1014,10 +1436,28 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back(who+" bad onScorePieceAction");
     }
     for (auto& c: m.colliders) {
-        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar"&&c.shape!="Hull"&&c.shape!="Sphere")
+        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar"&&c.shape!="Hull"&&c.shape!="Sphere"&&c.shape!="Compound")
             errs.push_back("collider "+c.name+" bad shape");
         if (c.halfExtentsM.x<0||c.halfExtentsM.y<0||c.halfExtentsM.z<0)
             errs.push_back("collider "+c.name+" negative half extents");
+        if (c.shape=="Compound") {
+            if (c.subHullsM.empty())
+                errs.push_back("collider "+c.name+" Compound needs at least 1 sub-hull");
+            if (c.subHullsM.size()>256)
+                errs.push_back("collider "+c.name+" Compound has too many sub-hulls (max 256)");
+            for (size_t pi=0;pi<c.subHullsM.size();++pi) {
+                auto& part=c.subHullsM[pi];
+                std::string who="collider "+c.name+" sub-hull #"+std::to_string(pi);
+                if (part.size()<4) { errs.push_back(who+" needs at least 4 vertices"); continue; }
+                if (part.size()>128) { errs.push_back(who+" has too many vertices (max 128)"); continue; }
+                bool finite=true;
+                for (auto&v:part) finite=finite&&std::isfinite(v.x+v.y+v.z);
+                auto faces=finite?ConvexHullFaces(part):std::vector<HullFace>{};
+                if (!finite) errs.push_back(who+" vertex not finite");
+                else if (faces.empty()||HullVolumeM3(part,faces)<1e-12)
+                    errs.push_back(who+" vertices are flat/degenerate");
+            }
+        }
         if (c.shape=="Hull") {
             if (c.hullVerticesM.size()<4)
                 errs.push_back("collider "+c.name+" Hull needs at least 4 vertices");
@@ -1141,6 +1581,14 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
             if (v.is_array()&&v.size()>=3)
                 o.hullVerticesM.push_back({v[0].get<double>(),
                     v[1].get<double>(),v[2].get<double>()});
+        for (auto&part: c.value("subHullsM",json::array())) {
+            std::vector<glm::dvec3> verts;
+            for (auto&v: part)
+                if (v.is_array()&&v.size()>=3)
+                    verts.push_back({v[0].get<double>(),
+                        v[1].get<double>(),v[2].get<double>()});
+            if (!verts.empty()) o.subHullsM.push_back(verts);
+        }
         o.group=c.value("group",""); o.hidden=c.value("hidden",false);
         m.colliders.push_back(o); }
     for (auto& t: j.value("gamePieceTypes",json::array())) { PieceType o;
@@ -1221,6 +1669,14 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
             cj["hullVerticesM"]=json::array();
             for(auto&v:c.hullVerticesM)
                 cj["hullVerticesM"].push_back(VecJ(v));
+        }
+        if(!c.subHullsM.empty()){
+            cj["subHullsM"]=json::array();
+            for(auto&part:c.subHullsM){
+                json pj=json::array();
+                for(auto&v:part) pj.push_back(VecJ(v));
+                cj["subHullsM"].push_back(pj);
+            }
         }
         j["colliders"].push_back(cj); }
     j["gamePieceTypes"]=json::array();

@@ -349,10 +349,13 @@ Field keeps score. Match: pack timing following the DS clock.
   dropdown (make a Cylinder/Box/Sphere collider first and
   position it where the hole goes), set **Segments** (hole
   roundness; more = rounder, more pieces), and **Apply
-  Boolean Cut**. The base becomes a group of hull pieces
-  around the cutout - the hole is real physics, balls fall
-  or roll through it. Pieces mirror/move as one group
-  (Move whole group buttons in a piece's editor). With
+  Boolean Cut**. The base becomes ONE **Compound**
+  collider entry whose sub-hull parts surround the cutout
+  - the hole is real physics, balls fall or roll through
+  it, and the entry mirrors/moves/renames/deletes as one
+  (one physics body). Old grouped pieces from earlier
+  cuts merge into one Compound with **Merge selected
+  group into ONE Compound** under the Boolean panel. With
   **Keep originals hidden** the base + cutter stay in the
   list ghosted with no physics, so you can unhide, adjust,
   and cut again; uncheck it to delete both originals.
@@ -364,10 +367,20 @@ Field keeps score. Match: pack timing following the DS clock.
   resize it. If the selected base is not in that list,
   the panel says so instead of failing after Apply; use
   **Select base** next to a listed collider, or **Cut All
-  Overlapping** to cut every overlapped collider in one
-  grouped, one-undo step (e.g. one hub cutter through all
-  the hub hull segments at once). Any collider can be a
-  **Hidden** checkbox ghost with no physics body.
+  Overlapping** to cut every overlapped collider into one
+  Compound entry in one undo step (e.g. one hub cutter
+  through all the hub hull segments at once). Any collider
+  can be a **Hidden** checkbox ghost with no physics body.
+  **Hull Simplifier** (same panel): condense a selected
+  Hull/Compound or all of them. Parameters: tolerance
+  (max surface move, mm), max vertices per part, coplanar
+  angle (drop vertices on near-flat faces), min edge
+  (cluster closer vertices), and merge touching parts
+  (only when the merged hull adds no more than
+  tolerance-worth of volume, so a Boolean hole is not
+  filled). The preview line shows parts/vertices/faces
+  and volume before -> after plus the worst surface move;
+  **Apply Hull Simplifier** is one undo step.
   Editor numbers are labeled by axis: X = Blue->Red
   (field length), Y = South->North (width), Z = up; collider
   size is half-size, so full size is 2x the number. Every
