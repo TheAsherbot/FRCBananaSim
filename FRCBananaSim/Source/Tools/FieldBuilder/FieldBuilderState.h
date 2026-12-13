@@ -114,10 +114,12 @@ struct FieldBuilderState {
     // the GLB visuals - the two are independent on purpose.
     bool TranslateAllColliders(glm::dvec3 deltaM,
                                bool includeRest=false);
-    // Apply a measured face-to-face delta (NWU, visual minus
-    // collider): snapVisuals adds it to visualOffsetM (GLB moves
-    // onto colliders); otherwise colliders (+rest if asked) move
-    // by it onto the visuals. One undo step.
+    // Apply a measured snap movement (NWU, already projected
+    // onto the collider face normal with the correct sign for
+    // the target - see FaceMeasure::snapVisual/ColliderDeltaNwuM):
+    // snapVisuals adds it to visualOffsetM (GLB face lands on the
+    // collider face); otherwise colliders (+rest if asked) move
+    // by it onto the visual face. One undo step.
     bool ApplyMeasureSnap(glm::dvec3 deltaNwuM,bool snapVisuals,
                           bool includeRest=false);
     bool RotateAllColliders(int quarterTurnsCW,

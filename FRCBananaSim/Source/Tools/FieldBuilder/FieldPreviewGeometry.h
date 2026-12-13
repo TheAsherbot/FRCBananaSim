@@ -109,8 +109,21 @@ struct FaceMeasure {
     bool valid=false;
     glm::dvec3 deltaEngineM{0,0,0}; // visual point - collider point
     glm::dvec3 deltaNwuM{0,0,0};    // same, NWU axes (x len,y wid,z up)
-    double distanceM=0;             // |delta| point to point
+    double distanceM=0;             // |delta| point to point (clicks)
     double planeDistanceM=0;        // signed, along collider normal
+    // Snap movement: ONLY the face-normal component of delta.
+    // The tangential part is just where on each face you clicked
+    // and must never move anything. Visuals move by
+    // -planeDistance*normal so the visual face lands ON the
+    // collider face; colliders move the opposite way onto the
+    // visual face. For an axis-aligned face this is a single
+    // NWU axis (snapAxis 0=x,1=y,2=z; snapAmountM is the signed
+    // visual movement along that axis).
+    glm::dvec3 snapVisualDeltaNwuM{0,0,0};
+    glm::dvec3 snapColliderDeltaNwuM{0,0,0};
+    int snapAxis=-1;
+    double snapAmountM=0;
+    bool snapAxisAligned=false;
 };
 // Exact separation between a collider face and a visual face.
 FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual);

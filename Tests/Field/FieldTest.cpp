@@ -1307,6 +1307,66 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_FALSE(ctx,PickColliderFace(scene,{5,5,5},{0,1,0}).Valid());
         TEST_EXPECT_FALSE(ctx,PickVisualFace(tris,{5,5,5},{0,1,0}).Valid());
         TEST_EXPECT_FALSE(ctx,MeasureFaces(ch,FaceHit{}).valid);
+        // Snap regression (Asher): faces offset ONLY in NWU X
+        // (engine Z, +0.03) but clicked at different tangential
+        // spots. Snap must be (-0.03,0,0) for visuals - normal
+        // component only, correct sign - never the raw click
+        // delta, which moved X/Y/Z the wrong way.
+        FaceHit fc; fc.kind=FaceKind::Collider;
+        fc.point={0.2f,0.5f,0.5f}; fc.normal={0,0,1};
+        FaceHit fv; fv.kind=FaceKind::Visual;
+        fv.point={-0.4f,1.3f,0.53f}; fv.normal={0,0,-1};
+        auto sm=MeasureFaces(fc,fv);
+        TEST_EXPECT_TRUE(ctx,sm.valid);
+        TEST_EXPECT_NEAR(ctx,sm.planeDistanceM,0.03,1e-6);
+        TEST_EXPECT_TRUE(ctx,sm.distanceM>0.9); // tangential clicks
+        TEST_EXPECT_NEAR(ctx,sm.snapVisualDeltaNwuM.x,-0.03,1e-6);
+        TEST_EXPECT_NEAR(ctx,sm.snapVisualDeltaNwuM.y,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,sm.snapVisualDeltaNwuM.z,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,sm.snapColliderDeltaNwuM.x,0.03,1e-6);
+        TEST_EXPECT_NEAR(ctx,sm.snapColliderDeltaNwuM.y,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,sm.snapColliderDeltaNwuM.z,0.0,1e-9);
+        TEST_EXPECT_EQ(ctx,sm.snapAxis,0);
+        TEST_EXPECT_NEAR(ctx,sm.snapAmountM,-0.03,1e-6);
+        TEST_EXPECT_TRUE(ctx,sm.snapAxisAligned);
+        // Faces coincide after snap (NWU x = engine z).
+        TEST_EXPECT_NEAR(ctx,fv.point.z+sm.snapVisualDeltaNwuM.x,
+                         fc.point.z,1e-6);
+        TEST_EXPECT_NEAR(ctx,fc.point.z+sm.snapColliderDeltaNwuM.x,
+                         fv.point.z,1e-6);
+        // Visual behind collider: sign flips, still X only.
+        fv.point={0.9f,-0.2f,0.47f};
+        auto sm2=MeasureFaces(fc,fv);
+        TEST_EXPECT_NEAR(ctx,sm2.snapVisualDeltaNwuM.x,0.03,1e-6);
+        TEST_EXPECT_NEAR(ctx,sm2.snapVisualDeltaNwuM.y,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,sm2.snapVisualDeltaNwuM.z,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,fv.point.z+sm2.snapVisualDeltaNwuM.x,
+                         fc.point.z,1e-6);
+        // NWU Y face (engine +X normal): snap is Y only.
+        fc.point={0.5f,0.2f,0.1f}; fc.normal={1,0,0};
+        fv.point={0.56f,0.9f,-0.7f}; fv.normal={-1,0,0};
+        auto sm3=MeasureFaces(fc,fv);
+        TEST_EXPECT_EQ(ctx,sm3.snapAxis,1);
+        TEST_EXPECT_NEAR(ctx,sm3.snapVisualDeltaNwuM.x,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,sm3.snapVisualDeltaNwuM.y,-0.06,1e-6);
+        TEST_EXPECT_NEAR(ctx,sm3.snapVisualDeltaNwuM.z,0.0,1e-9);
+        // Applying snap touches only that axis, either target.
+        Tools::FieldBuilder::FieldBuilderState ss; ss.manifest=m;
+        auto sc0=ss.manifest.colliders[0].centerM;
+        TEST_EXPECT_TRUE(ctx,ss.ApplyMeasureSnap(
+            sm.snapVisualDeltaNwuM,true));
+        TEST_EXPECT_NEAR(ctx,ss.manifest.visualOffsetM.x,-0.03,1e-6);
+        TEST_EXPECT_NEAR(ctx,ss.manifest.visualOffsetM.y,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,ss.manifest.visualOffsetM.z,0.0,1e-9);
+        TEST_EXPECT_TRUE(ctx,ss.Undo());
+        TEST_EXPECT_TRUE(ctx,ss.ApplyMeasureSnap(
+            sm.snapColliderDeltaNwuM,false,false));
+        TEST_EXPECT_NEAR(ctx,ss.manifest.colliders[0].centerM.x,
+                         sc0.x+0.03,1e-6);
+        TEST_EXPECT_NEAR(ctx,ss.manifest.colliders[0].centerM.y,
+                         sc0.y,1e-9);
+        TEST_EXPECT_NEAR(ctx,ss.manifest.colliders[0].centerM.z,
+                         sc0.z,1e-9);
     }
     // --- Tower / Trench composites: openings stay clear
     {

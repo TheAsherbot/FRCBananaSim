@@ -565,7 +565,27 @@ FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual){
     // Engine (x=width,y=up,z=length) -> NWU (x=length,y=width,z=up).
     r.deltaNwuM={r.deltaEngineM.z,r.deltaEngineM.x,r.deltaEngineM.y};
     r.distanceM=glm::length(r.deltaEngineM);
-    r.planeDistanceM=glm::dot(r.deltaEngineM,glm::dvec3(collider.normal));
+    glm::dvec3 n=glm::dvec3(collider.normal);
+    double nl=glm::length(n);
+    n=nl>1e-12?n/nl:glm::dvec3{0,1,0};
+    r.planeDistanceM=glm::dot(r.deltaEngineM,n);
+    // Project onto the face normal only: tangential click offset
+    // (different Y/Z click spots on parallel faces) is discarded.
+    glm::dvec3 snapVisualEng=-r.planeDistanceM*n;
+    glm::dvec3 snapColliderEng=r.planeDistanceM*n;
+    auto engToNwu=[](glm::dvec3 e){ return glm::dvec3{e.z,e.x,e.y}; };
+    r.snapVisualDeltaNwuM=engToNwu(snapVisualEng);
+    r.snapColliderDeltaNwuM=engToNwu(snapColliderEng);
+    r.snapAxis=0;
+    for(int i=1;i<3;++i)
+        if(std::abs(r.snapVisualDeltaNwuM[i])>
+           std::abs(r.snapVisualDeltaNwuM[r.snapAxis])) r.snapAxis=i;
+    r.snapAmountM=r.snapVisualDeltaNwuM[r.snapAxis];
+    int nonzero=0;
+    for(int i=0;i<3;++i)
+        if(std::abs(r.snapVisualDeltaNwuM[i])>1e-9) ++nonzero;
+    r.snapAxisAligned=nonzero<=1;
+    if(nonzero==0){ r.snapAxis=-1; r.snapAmountM=0; }
     return r;
 }
 std::vector<TranslucentItem> SortTranslucentBackToFront(

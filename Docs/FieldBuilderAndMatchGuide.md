@@ -305,9 +305,13 @@ Field keeps score. Match: pack timing following the DS clock.
   option to also move zones/spawns/stations/grids. The left-panel
   **Visual offset** moves only the GLB visuals - independent.
   **Measure Faces** (above the preview): click a collider face
-  (magenta), then a visual GLB face (green) to see the exact
-  distance and XYZ delta; copy it, or **Snap visuals by delta** /
-  **Move colliders by delta** to close the gap in one undo step.
+  (magenta), then a visual GLB face (green). It shows the face
+  separation and the snap axis + signed amount first. Snap moves
+  ONLY along the collider face normal (one axis for a flat
+  axis-aligned face) - where on each face you clicked does not
+  matter. **Snap visuals** moves the GLB face onto the collider
+  face; **Move colliders** moves colliders onto the visual face.
+  Copy distance / snap delta, one undo step either way.
   Game pieces: opening Practice / Match spawns the
   pack's pieces with their configured shape/size/mass/friction/
   restitution/color, and Reset Field respawns them at the pack

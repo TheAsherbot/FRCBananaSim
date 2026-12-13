@@ -474,26 +474,54 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                                       :"measured - click to restart");
         auto meas=MeasureFaces(ui.measureCollider,ui.measureVisual);
         if(meas.valid){
-            ImGui::Text("Distance %.4f m | plane %.4f m | delta NWU "
-                        "x %.4f y %.4f z %.4f (visual - collider)",
-                        meas.distanceM,meas.planeDistanceM,
-                        meas.deltaNwuM.x,meas.deltaNwuM.y,meas.deltaNwuM.z);
-            char buf[160];
+            // Snap moves ONLY along the collider face normal; the
+            // tangential click offset is shown for info but never
+            // applied. Axis + signed amount shown before applying.
+            const char* axisName=meas.snapAxis==0?"X (Blue->Red)"
+                                :meas.snapAxis==1?"Y (South->North)"
+                                :meas.snapAxis==2?"Z (up)":"none";
+            ImGui::Text("Face separation %.4f m along normal | "
+                        "click distance %.4f m",
+                        meas.planeDistanceM,meas.distanceM);
+            if(meas.snapAxis<0)
+                ImGui::TextDisabled("Faces already coincide - "
+                                    "snap would move 0.");
+            else if(meas.snapAxisAligned)
+                ImGui::Text("Snap moves %s only: visuals %+.4f m, "
+                            "colliders %+.4f m",
+                            axisName,meas.snapAmountM,-meas.snapAmountM);
+            else
+                ImGui::Text("Snap along face normal (mainly %s): "
+                            "visuals x %+.4f y %+.4f z %+.4f m",
+                            axisName,meas.snapVisualDeltaNwuM.x,
+                            meas.snapVisualDeltaNwuM.y,
+                            meas.snapVisualDeltaNwuM.z);
+            char buf[192];
             if(ImGui::SmallButton("Copy distance")){
-                std::snprintf(buf,sizeof(buf),"%.6f",meas.distanceM);
+                std::snprintf(buf,sizeof(buf),"%.6f",
+                              std::abs(meas.planeDistanceM));
                 ImGui::SetClipboardText(buf); }
             ImGui::SameLine();
-            if(ImGui::SmallButton("Copy delta XYZ")){
+            if(ImGui::SmallButton("Copy snap delta XYZ")){
                 std::snprintf(buf,sizeof(buf),"%.6f %.6f %.6f",
-                    meas.deltaNwuM.x,meas.deltaNwuM.y,meas.deltaNwuM.z);
+                    meas.snapVisualDeltaNwuM.x,
+                    meas.snapVisualDeltaNwuM.y,
+                    meas.snapVisualDeltaNwuM.z);
                 ImGui::SetClipboardText(buf); }
             ImGui::SameLine();
-            if(ImGui::SmallButton("Snap visuals by delta")){
-                state.ApplyMeasureSnap(meas.deltaNwuM,true);
+            std::snprintf(buf,sizeof(buf),
+                "Snap visuals (%s %+.4f m)##snapvis",
+                meas.snapAxis<0?"-":axisName,meas.snapAmountM);
+            if(ImGui::SmallButton(buf)){
+                state.ApplyMeasureSnap(meas.snapVisualDeltaNwuM,true);
                 ui.measureCollider={}; ui.measureVisual={}; }
             ImGui::SameLine();
-            if(ImGui::SmallButton("Move colliders by delta")){
-                state.ApplyMeasureSnap(meas.deltaNwuM,false,true);
+            std::snprintf(buf,sizeof(buf),
+                "Move colliders (%s %+.4f m)##snapcol",
+                meas.snapAxis<0?"-":axisName,-meas.snapAmountM);
+            if(ImGui::SmallButton(buf)){
+                state.ApplyMeasureSnap(meas.snapColliderDeltaNwuM,
+                                       false,true);
                 ui.measureCollider={}; ui.measureVisual={}; }
         }
         if(ImGui::SmallButton("Clear measure")){
