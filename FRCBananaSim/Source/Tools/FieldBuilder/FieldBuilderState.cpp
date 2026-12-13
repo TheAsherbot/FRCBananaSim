@@ -400,6 +400,7 @@ static void MirrorColliderInPlace(Field::Collider& c,
     } else {
         c.centerM.y=m.fieldWidthM-c.centerM.y;
         c.yawDeg=-c.yawDeg;
+        c.rollDeg=-c.rollDeg; // y-reflection; pitch (slope) stays
     }
     while(c.yawDeg>180.0) c.yawDeg-=360.0;
     while(c.yawDeg<=-180.0) c.yawDeg+=360.0;
@@ -519,7 +520,8 @@ int FieldBuilderState::MirrorAllColliders(MirrorMode mode,
 void FieldBuilderState::MirrorColliderX(size_t i){
     if(i>=manifest.colliders.size()) return; PushUndoSnapshot();
     auto c=manifest.colliders[i];
-    c.centerM.x=manifest.fieldLengthM-c.centerM.x; c.yawDeg=-c.yawDeg; c.name+="_mirrored";
+    c.centerM.x=manifest.fieldLengthM-c.centerM.x;
+    c.yawDeg=180.0-c.yawDeg; c.pitchDeg=-c.pitchDeg; c.name+="_mirrored";
     manifest.colliders.push_back(c); SyncHistoryBaseline();
 }
 void FieldBuilderState::MirrorColliderXY(size_t i){
@@ -732,44 +734,31 @@ FieldBuilderState::RotateResult FieldBuilderState::RotateAllCollidersAxis(
               std::max(bMax.z,c.z+wh.z)};
     };
     for(auto&c:manifest.colliders){
-        // Local box axes (yaw-only): a1/a2 horizontal, a3 up.
-        double th=c.yawDeg*kDeg;
-        glm::dvec3 axes[3]={{std::cos(th),std::sin(th),0},
-                            {-std::sin(th),std::cos(th),0},{0,0,1}};
+        // Full orientation now representable: compose the tip
+        // rotation with the collider's own yaw/pitch/roll and
+        // decompose back. Shape/size/radius stay local, so a
+        // pitched ramp or bar tips exactly instead of
+        // collapsing to a bounding box.
         double half[3]={c.halfExtentsM.x,c.halfExtentsM.y,c.halfExtentsM.z};
         if(c.shape=="Cylinder"||c.shape=="Capsule"){
-            // Vertical-axis shape: radius in x/y, halfHeight in z.
             half[0]=half[1]=c.radiusM>0?c.radiusM:c.halfExtentsM.x;
             half[2]=c.halfHeightM>0?c.halfHeightM:c.halfExtentsM.z;
         }
-        glm::dvec3 ra[3]={rotVec(axes[0]),rotVec(axes[1]),rotVec(axes[2])};
-        // World AABB half extents of the rotated box.
+        if(c.shape=="Bar"){
+            double r=c.radiusM>0?c.radiusM:c.halfExtentsM.x;
+            half[0]=half[2]=r;
+            half[1]=c.halfHeightM>0?c.halfHeightM:c.halfExtentsM.y;
+        }
+        glm::dmat3 tip{rotVec({1,0,0}),rotVec({0,1,0}),
+                       rotVec({0,0,1})};
+        glm::dmat3 rot=tip*Field::ColliderRotationDeg(c);
         glm::dvec3 wh{0,0,0};
         for(int i=0;i<3;++i)
-            wh+=glm::dvec3{std::abs(ra[i].x),std::abs(ra[i].y),
-                            std::abs(ra[i].z)}*half[i];
+            wh+=glm::dvec3{std::abs(rot[i].x),std::abs(rot[i].y),
+                           std::abs(rot[i].z)}*half[i];
         c.centerM=rotPoint(c.centerM);
         growBounds(c.centerM,wh);
-        // Representable as a yaw box only if one rotated local
-        // axis is vertical (yaw a multiple of 90) and the shape
-        // is a plain box.
-        int vert=-1;
-        for(int i=0;i<3;++i) if(std::abs(ra[i].z)>0.999) vert=i;
-        if(c.shape=="Box"&&vert>=0){
-            int h1=(vert+1)%3, h2=(vert+2)%3;
-            double yaw=std::atan2(ra[h1].y,ra[h1].x)/kDeg;
-            // Box is symmetric: normalize yaw to (-90,90].
-            while(yaw<=-90.0) yaw+=180.0;
-            while(yaw>90.0) yaw-=180.0;
-            c.yawDeg=yaw;
-            c.halfExtentsM={half[h1],half[h2],half[vert]};
-        }else{
-            // Tipped orientation a yaw box cannot hold: use the
-            // AABB (conservative, never smaller) and warn.
-            approxNames.push_back(c.name.empty()?"(unnamed)":c.name);
-            c.shape="Box"; c.yawDeg=0; c.halfExtentsM=wh;
-            c.radiusM=0; c.halfHeightM=0;
-        }
+        Field::ColliderEulerDeg(rot,c.yawDeg,c.pitchDeg,c.rollDeg);
     }
     if(includeRest){
         for(auto&z:manifest.scoringZones){

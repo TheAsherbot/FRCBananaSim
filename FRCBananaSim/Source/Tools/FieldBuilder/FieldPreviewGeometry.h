@@ -48,7 +48,7 @@ struct PreviewBox {
     PreviewLayer layer=PreviewLayer::Colliders;
     glm::vec3 center{0,0,0};       // engine frame, meters
     glm::vec3 halfExtents{0.5f,0.5f,0.5f};
-    float yawDeg=0;                // around engine +Y
+    float yawDeg=0;                // NWU yaw (around Z up)
     glm::vec4 color{0.7f,0.7f,0.75f,1.0f};
     bool overlay=false;            // drawn even over a GLB visual
     PickKind pickKind=PickKind::None; int pickIndex=-1;
@@ -56,6 +56,10 @@ struct PreviewBox {
     // Measure identity (kind/index/sub + display label).
     FaceKind faceKind=FaceKind::None; int faceIndex=-1, faceSubIndex=-1;
     std::string faceLabel;
+    // NWU pitch/roll (colliders; 0 for zones/spawns/etc), at
+    // the end so positional aggregate inits keep working.
+    // Engine rotation = Ry(yaw) * Rx(-pitch) * Rz(roll).
+    float pitchDeg=0, rollDeg=0;
 };
 struct PreviewCylinder {
     PreviewLayer layer=PreviewLayer::Zones;
@@ -69,6 +73,7 @@ struct PreviewCylinder {
     bool horizontal=false; float yawDeg=0;
     FaceKind faceKind=FaceKind::None; int faceIndex=-1, faceSubIndex=-1;
     std::string faceLabel;
+    float pitchDeg=0, rollDeg=0; // NWU, colliders only
 };
 struct PreviewLabel {
     glm::vec3 world{0,0,0}; std::string text;
@@ -191,7 +196,7 @@ std::vector<int> ExpandConnectedTriangles(
     const std::vector<glm::vec3>& positions,
     const std::vector<unsigned>& indices,
     const std::vector<int>& seedTris,double marginM,
-    size_t maxTris=100000);
+    size_t maxTris=20000);
 // One triangle in NWU field coords (x Blue->Red, y South->North,
 // z up) - the frame colliders are authored in.
 struct FitTriangle { glm::dvec3 v[3]; };
@@ -209,11 +214,10 @@ struct ColliderCandidate {
 // collider) / Bar (horizontal cylinder, axis from surface
 // normals + PCA) to the triangles and rank by surface
 // residual + coverage. Empty when there is nothing to fit.
-// Only orientations the schema/physics can represent are
-// offered: yaw-only box/wedge, vertical cylinder/capsule,
-// horizontal bar. autoRotate=true (default) fits yaw from
-// PCA / face normals so the candidate rotates to fit the
-// selection; false forces axis-aligned yaw-0 candidates
+// autoRotate=true (default) fits full orientation (yaw/
+// pitch/roll) from PCA / face normals so a sloped ramp face
+// gets a pitched box or a wedge whose slope matches the
+// face; false forces axis-aligned yaw-0 candidates
 // (box/wedge unrotated, bar axis along Y).
 std::vector<ColliderCandidate> FitColliderCandidates(
     const std::vector<FitTriangle>& trisNwu,

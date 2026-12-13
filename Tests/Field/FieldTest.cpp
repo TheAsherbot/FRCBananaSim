@@ -738,10 +738,12 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,pc.centerM.x,8.0,1e-9);
         TEST_EXPECT_NEAR(ctx,pc.centerM.y,4.0,1e-9);
         TEST_EXPECT_NEAR(ctx,pc.centerM.z,2.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.x,1.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.y,0.5,1e-9);
-        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.z,2.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,pc.yawDeg,-90.0,1e-9); // =+90, symmetric box
+        // Local half extents stay; pitch carries the tip
+        // (length axis now vertical, world height 2*2.0).
+        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.x,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.y,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,pc.halfExtentsM.z,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,std::abs(pc.pitchDeg),90.0,1e-9);
         // Colliders-only: rest untouched. One undo step.
         TEST_EXPECT_NEAR(ctx,pitch.manifest.scoringZones[0].centerM.x,4.0,1e-9);
         TEST_EXPECT_EQ(ctx,(int)pitch.UndoDepth(),1);
@@ -757,10 +759,10 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,rc.centerM.x,8.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rc.centerM.y,4.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rc.centerM.z,1.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.x,0.5,1e-9);
-        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.y,2.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.z,1.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,rc.yawDeg,90.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.x,2.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.y,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.z,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,std::abs(rc.rollDeg),90.0,1e-9);
 
         // 4x +90 = identity around X and around Y (centered,
         // grounded content), grounded after every turn.
@@ -769,7 +771,12 @@ void RunFieldTest(TestContext& ctx){
             for(int i=0;i<4;++i){
                 TEST_EXPECT_TRUE(ctx,s.RotateAllCollidersAxis(axis,1,true).ok);
                 auto& c=s.manifest.colliders[0];
-                TEST_EXPECT_NEAR(ctx,c.centerM.z-c.halfExtentsM.z,0.0,1e-9);
+                // Grounded: center height = world AABB half height.
+                auto rot=Field::ColliderRotationDeg(c);
+                double whz=std::abs(rot[0].z)*c.halfExtentsM.x+
+                           std::abs(rot[1].z)*c.halfExtentsM.y+
+                           std::abs(rot[2].z)*c.halfExtentsM.z;
+                TEST_EXPECT_NEAR(ctx,c.centerM.z-whz,0.0,1e-9);
             }
             auto& c=s.manifest.colliders[0];
             TEST_EXPECT_NEAR(ctx,c.centerM.x,8.0,1e-9);
@@ -779,6 +786,8 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_NEAR(ctx,c.halfExtentsM.y,1.0,1e-9);
             TEST_EXPECT_NEAR(ctx,c.halfExtentsM.z,0.5,1e-9);
             TEST_EXPECT_NEAR(ctx,c.yawDeg,0.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.pitchDeg,0.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,c.rollDeg,0.0,1e-9);
         }
         // -90 then +90 cancels; 0 turn is a no-op, no undo step.
         {
@@ -799,8 +808,8 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_NEAR(ctx,s.manifest.colliders[0].centerM.x,4.0,1e-9);
             TEST_EXPECT_NEAR(ctx,s.manifest.colliders[0].centerM.y,15.0,1e-9);
         }
-        // Angled yaw box pitching: not yaw-representable, becomes
-        // AABB with a named warning. Cylinder likewise.
+        // Angled yaw box pitching: full orientation composes,
+        // shape/size preserved, no approximation. Cylinder too.
         {
             FieldBuilderState s; s.manifest=am; s.ResetHistory();
             s.manifest.colliders[0].name="AngledHub";
@@ -811,14 +820,12 @@ void RunFieldTest(TestContext& ctx){
             s.manifest.colliders.push_back(cyl);
             auto r=s.RotateAllCollidersAxis(RA::Y,1);
             TEST_EXPECT_TRUE(ctx,r.ok);
-            TEST_EXPECT_EQ(ctx,r.approximated,2);
-            TEST_EXPECT_TRUE(ctx,r.warning.find("AngledHub")!=std::string::npos);
-            TEST_EXPECT_TRUE(ctx,s.rotateWarning==r.warning);
+            TEST_EXPECT_EQ(ctx,r.approximated,0);
             auto& c=s.manifest.colliders[0];
-            TEST_EXPECT_NEAR(ctx,c.yawDeg,0.0,1e-9);
-            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.y,1.866,1e-3);
-            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.z,2.232,1e-3);
-            TEST_EXPECT_TRUE(ctx,s.manifest.colliders[1].shape=="Box");
+            TEST_EXPECT_TRUE(ctx,c.shape=="Box");
+            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.x,2.0,1e-12);
+            TEST_EXPECT_NEAR(ctx,c.halfExtentsM.y,1.0,1e-12);
+            TEST_EXPECT_TRUE(ctx,s.manifest.colliders[1].shape=="Cylinder");
         }
         // Include-rest pitch: zone/spawn/station/camera rotate
         // with the same re-center/re-ground shift.
@@ -2004,6 +2011,157 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,off[0].collider.shape=="Box");
             TEST_EXPECT_NEAR(ctx,off[0].collider.yawDeg,0,1e-9);
             TEST_EXPECT_TRUE(ctx,off[0].rmsM<1e-6);
+        }
+        // Full orientation: Euler round-trip + schema pitch/roll
+        // round-trip, old packs without them load as 0.
+        {
+            auto r=Field::ColliderRotationDeg(30,25,-40);
+            double y,p2,ro; Field::ColliderEulerDeg(r,y,p2,ro);
+            TEST_EXPECT_NEAR(ctx,y,30,1e-9);
+            TEST_EXPECT_NEAR(ctx,p2,25,1e-9);
+            TEST_EXPECT_NEAR(ctx,ro,-40,1e-9);
+            // Pitch positive raises local +X.
+            TEST_EXPECT_TRUE(ctx,r[0].z>0);
+            FieldManifest om=m;
+            om.colliders[0].pitchDeg=12.5;
+            om.colliders[0].rollDeg=-7.25;
+            std::string js=SerializeFieldManifest(om);
+            FieldManifest back2; std::string e2;
+            TEST_EXPECT_TRUE(ctx,ParseFieldManifest(js,back2,e2));
+            TEST_EXPECT_NEAR(ctx,back2.colliders[0].pitchDeg,12.5,1e-9);
+            TEST_EXPECT_NEAR(ctx,back2.colliders[0].rollDeg,-7.25,1e-9);
+            std::string old=js;
+            for(auto key:{"pitchDeg","rollDeg"}){
+                size_t pos=0;
+                while((pos=old.find(key,pos))!=std::string::npos){
+                    old.replace(pos,std::string(key).size(),
+                                std::string(key)+"Old");
+                    pos+=std::string(key).size()+3;
+                }
+            }
+            FieldManifest oldM;
+            TEST_EXPECT_TRUE(ctx,ParseFieldManifest(old,oldM,e2));
+            TEST_EXPECT_NEAR(ctx,oldM.colliders[0].pitchDeg,0,1e-12);
+            TEST_EXPECT_NEAR(ctx,oldM.colliders[0].rollDeg,0,1e-12);
+        }
+        // Sloped ramp face (25 deg rising toward +X), face only:
+        // slope-matched Wedge wins, pitched Box is offered too.
+        // This is Asher's hub ramp click: yaw-only fit gave a
+        // flat box yaw 0.
+        {
+            std::vector<FitTriangle> t;
+            double tan25=std::tan(25*PI/180);
+            glm::dvec3 a{-1,-0.5,0.5-tan25},b{1,-0.5,0.5+tan25};
+            glm::dvec3 c2{1,0.5,0.5+tan25},d{-1,0.5,0.5-tan25};
+            quad(t,a,b,c2,d);
+            auto c=FitColliderCandidates(t,true);
+            TEST_EXPECT_TRUE(ctx,!c.empty());
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Wedge");
+            double slope=std::atan2(c[0].collider.halfExtentsM.z,
+                                    c[0].collider.halfExtentsM.x);
+            TEST_EXPECT_NEAR(ctx,slope*180/PI,25,0.5);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.yawDeg,0,0.5);
+            bool pitchedBox=false;
+            for(auto&cand:c)
+                if(cand.collider.shape=="Box"&&
+                   std::abs(cand.collider.pitchDeg-25)<0.5)
+                    pitchedBox=true;
+            TEST_EXPECT_TRUE(ctx,pitchedBox);
+            // Auto-rotate off: nothing pitched/rolled.
+            auto off=FitColliderCandidates(t,false);
+            for(auto&cand:off){
+                TEST_EXPECT_NEAR(ctx,cand.collider.pitchDeg,0,1e-9);
+                TEST_EXPECT_NEAR(ctx,cand.collider.rollDeg,0,1e-9);
+            }
+        }
+        // Pitched solid box (yaw 10, pitch 25): Box wins with
+        // the pitch recovered, not a flat bounding box.
+        {
+            std::vector<FitTriangle> t;
+            glm::dvec3 ctr{5,4,1},half{0.6,0.4,0.2};
+            auto rot=Field::ColliderRotationDeg(10,25,0);
+            glm::dvec3 p[8];
+            for(int i=0;i<8;++i)
+                p[i]=ctr+rot*glm::dvec3{i&1?half.x:-half.x,
+                                        i&2?half.y:-half.y,
+                                        i&4?half.z:-half.z};
+            quad(t,p[0],p[1],p[3],p[2]); quad(t,p[4],p[6],p[7],p[5]);
+            quad(t,p[0],p[4],p[5],p[1]); quad(t,p[2],p[3],p[7],p[6]);
+            quad(t,p[0],p[2],p[6],p[4]); quad(t,p[1],p[5],p[7],p[3]);
+            auto c=FitColliderCandidates(t,true);
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Box");
+            TEST_EXPECT_NEAR(ctx,c[0].collider.pitchDeg,25,0.5);
+            TEST_EXPECT_NEAR(ctx,std::abs(c[0].collider.yawDeg),10,0.5);
+            TEST_EXPECT_TRUE(ctx,c[0].rmsM<1e-6);
+        }
+        // Preview picking sees the pitch: top face normal of a
+        // 30 deg pitched collider tilts toward Blue (-Z engine).
+        {
+            FieldManifest pm=m; pm.colliders.clear();
+            Field::Collider pc; pc.name="ramp"; pc.shape="Box";
+            pc.centerM={8,4,1}; pc.halfExtentsM={1,0.5,0.1};
+            pc.pitchDeg=30;
+            pm.colliders={pc};
+            auto scene=Tools::FieldBuilder::BuildPreviewScene(pm,{});
+            // Engine center: x=y-W/2, y=z, z=x-L/2.
+            glm::vec3 ec{(float)(4-pm.fieldWidthM/2),1.0f,
+                         (float)(8-pm.fieldLengthM/2)};
+            auto hit=Tools::FieldBuilder::PickSceneFace(
+                scene,ec+glm::vec3{0,3,0},{0,-1,0});
+            TEST_EXPECT_TRUE(ctx,hit.Valid());
+            TEST_EXPECT_NEAR(ctx,hit.normal.y,std::cos(30*PI/180),1e-4);
+            TEST_EXPECT_NEAR(ctx,hit.normal.z,-std::sin(30*PI/180),1e-4);
+        }
+        // Mirror/rotate keep full orientation.
+        {
+            Tools::FieldBuilder::FieldBuilderState ms;
+            ms.manifest=m; ms.manifest.colliders.clear();
+            Field::Collider mc; mc.name="LEFT ramp"; mc.shape="Box";
+            mc.centerM={4,6,1}; mc.halfExtentsM={1,0.5,0.1};
+            mc.yawDeg=20; mc.pitchDeg=25; mc.rollDeg=10;
+            ms.manifest.colliders={mc};
+            ms.MirrorCollider(0,
+                Tools::FieldBuilder::FieldBuilderState::
+                    MirrorMode::LeftRight,false);
+            auto&mir=ms.manifest.colliders.back();
+            TEST_EXPECT_NEAR(ctx,mir.yawDeg,-20,1e-9);
+            TEST_EXPECT_NEAR(ctx,mir.pitchDeg,25,1e-9);
+            TEST_EXPECT_NEAR(ctx,mir.rollDeg,-10,1e-9);
+            // Roll-all 90 about X composes instead of AABB-ing.
+            Tools::FieldBuilder::FieldBuilderState rs;
+            rs.manifest=m; rs.manifest.colliders={mc};
+            auto before=Field::ColliderRotationDeg(mc);
+            rs.RotateAllCollidersAxis(
+                Tools::FieldBuilder::FieldBuilderState::
+                    RotateAxis::X,1,false);
+            auto&rc=rs.manifest.colliders[0];
+            TEST_EXPECT_TRUE(ctx,rc.shape=="Box");
+            TEST_EXPECT_NEAR(ctx,rc.halfExtentsM.x,1,1e-12);
+            glm::dmat3 tip{glm::dvec3{1,0,0},glm::dvec3{0,0,1},
+                           glm::dvec3{0,-1,0}};
+            auto expect=tip*before;
+            auto got=Field::ColliderRotationDeg(rc);
+            for(int i=0;i<3;++i)
+                TEST_EXPECT_NEAR(ctx,glm::length(got[i]-expect[i]),
+                                 0,1e-9);
+        }
+        // Surrounding expansion is bounded: a long connected
+        // strip does not crawl end to end from one seed, and
+        // the triangle cap holds.
+        {
+            std::vector<glm::vec3> pos; std::vector<unsigned> idx;
+            for(int i=0;i<200;++i){
+                float x0=i*0.1f,x1=x0+0.1f;
+                unsigned base=(unsigned)pos.size();
+                pos.push_back({x0,0,0}); pos.push_back({x1,0,0});
+                pos.push_back({x1,1,0}); pos.push_back({x0,1,0});
+                idx.insert(idx.end(),{base,base+1,base+2,
+                                      base,base+2,base+3});
+            }
+            auto ex=ExpandConnectedTriangles(pos,idx,{0},0.35);
+            TEST_EXPECT_TRUE(ctx,ex.size()<100);
+            auto capped=ExpandConnectedTriangles(pos,idx,{0},5.0,50);
+            TEST_EXPECT_TRUE(ctx,capped.size()<=50);
         }
         // Preview: Bar renders/picks as a HORIZONTAL cylinder
         // (it used to fall through to a box), Cylinder stays

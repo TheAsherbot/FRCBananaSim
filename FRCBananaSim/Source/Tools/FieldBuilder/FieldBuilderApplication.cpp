@@ -491,9 +491,14 @@ struct Preview3D {
                         glm::dvec3 v(cpu.pos[cpu.idx[t*3+k]]);
                         mn=glm::min(mn,v); mx=glm::max(mx,v); }
                 double diag=glm::length(mx-mn);
-                double margin=std::max(0.5,1.0*diag);
+                // Tight bound: a big sloped face used to expand
+                // by its whole diagonal and swallow the entire
+                // hub (40k triangles). Surrounding = the part
+                // touching the selection, not the whole assembly.
+                double margin=std::clamp(0.30*diag,0.10,0.35);
                 tris=ExpandConnectedTriangles(cpu.pos,cpu.idx,
-                                              sel.triIndices,margin);
+                                              sel.triIndices,margin,
+                                              20000);
             }
             for(int t:tris){
                 FitTriangle ft;
@@ -541,7 +546,10 @@ struct Preview3D {
         glUseProgram(prog);
         auto boxModel=[&](const PreviewBox& b){
             glm::mat4 model=glm::translate(glm::mat4(1.0f),b.center);
+            // NWU yaw/pitch/roll -> engine Ry(yaw) Rx(-pitch) Rz(roll)
             model=glm::rotate(model,glm::radians(b.yawDeg),glm::vec3{0,1,0});
+            model=glm::rotate(model,glm::radians(-b.pitchDeg),glm::vec3{1,0,0});
+            model=glm::rotate(model,glm::radians(b.rollDeg),glm::vec3{0,0,1});
             return glm::scale(model,b.halfExtents*2.0f);
         };
         // Opaque first (GLB replaces primitive colliders/plane), then
@@ -573,12 +581,15 @@ struct Preview3D {
                 // engine +X (= NWU +Y width) then yaw, matching
                 // physics (FieldColliderBodies) and the ghost.
                 glm::mat4 model=glm::translate(glm::mat4(1.0f),cy.center);
-                if(cy.horizontal){
-                    model=glm::rotate(model,glm::radians(cy.yawDeg),
-                                      glm::vec3{0,1,0});
+                model=glm::rotate(model,glm::radians(cy.yawDeg),
+                                  glm::vec3{0,1,0});
+                model=glm::rotate(model,glm::radians(-cy.pitchDeg),
+                                  glm::vec3{1,0,0});
+                model=glm::rotate(model,glm::radians(cy.rollDeg),
+                                  glm::vec3{0,0,1});
+                if(cy.horizontal)
                     model=glm::rotate(model,-1.5707963f,
                                       glm::vec3{0,0,1});
-                }
                 model=glm::scale(model,glm::vec3{cy.radius,cy.halfHeight*2.0f,cy.radius});
                 Draw(vp,cylVao,cylIdx,model,cy.color);
             }else{
@@ -716,7 +727,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             ui.genDirty=true;
         if(!ui.genAutoRotate){
             ImGui::SameLine();
-            ImGui::TextDisabled("(axis-aligned, yaw 0)");
+            ImGui::TextDisabled("(axis-aligned, no rotation)");
         }
         ImGui::SameLine();
         if(ImGui::SmallButton("Clear selection")) ui.ClearGen();
@@ -725,6 +736,12 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         "triangles%s",ui.genSelection.size(),
                         ui.genFitTris,
                         ui.genExpand?" (with surrounding)":"");
+        if(ui.genExpand&&ui.genFitTris>8000)
+            ImGui::TextColored({1.0f,0.65f,0.2f,1.0f},
+                "Surrounding grabbed %d triangles - that is a "
+                "whole assembly, not one part. Uncheck Include "
+                "surrounding geometry or select more faces.",
+                ui.genFitTris);
         if(ui.genCandidates.empty()&&!ui.genSelection.empty())
             ImGui::TextDisabled("No fit yet - is the GLB loaded?");
         for(size_t i=0;i<ui.genCandidates.size();++i){
@@ -749,11 +766,12 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                     ?"axis vertical (Z up)":"";
             ImGui::Text("Ghost: %s %s | center X %.3f Y %.3f "
                         "Z %.3f | half-size X %.3f Y %.3f Z %.3f "
-                        "| yaw %.1f deg | radius %.3f",
+                        "| yaw %.1f pitch %.1f roll %.1f deg "
+                        "| radius %.3f",
                         c.shape.c_str(),axisDesc,c.centerM.x,
                         c.centerM.y,c.centerM.z,c.halfExtentsM.x,
                         c.halfExtentsM.y,c.halfExtentsM.z,
-                        c.yawDeg,c.radiusM);
+                        c.yawDeg,c.pitchDeg,c.rollDeg,c.radiusM);
             if(ImGui::Button("Generate collider")){
                 size_t idx=state.AddGeneratedCollider(c);
                 ui.selection={PickKind::Collider,(int)idx};
@@ -1307,8 +1325,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         if(ImGui::Button("Yaw 180##rz180")) state.RotateAllColliders(2,rotateIncludeRest);
         ImGui::TextWrapped("Roll/pitch lay a sideways/standing import flat: "
             "content re-centers and re-grounds, field size unchanged. "
-            "Angled (non-90 yaw) colliders become bounding boxes - "
-            "a warning names them.");
+            "Colliders keep their shape and full yaw/pitch/roll; "
+            "zones may become bounding boxes (warning names them).");
         if(!state.rotateWarning.empty())
             ImGui::TextColored({1.0f,0.65f,0.2f,1.0f},"%s",
                                state.rotateWarning.c_str());
@@ -1365,6 +1383,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             InputDouble3("Half-size (m) - full size is 2x this",
                          &c.halfExtentsM.x);
             LabeledInputDouble("Yaw (deg, around Z up)",&c.yawDeg);
+            LabeledInputDouble("Pitch (deg, +X side raised)",&c.pitchDeg);
+            LabeledInputDouble("Roll (deg, +Y side raised)",&c.rollDeg);
             if(!c.group.empty()) ImGui::TextDisabled("group: %s",c.group.c_str());
             ImGui::TextDisabled("shape:");
             for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule"}){

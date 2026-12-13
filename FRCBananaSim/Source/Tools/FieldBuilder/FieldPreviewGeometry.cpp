@@ -55,12 +55,14 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                 Eng(ctr,L,W),r,hh,col,false,
                 PickKind::Collider,(int)i};
             pc.horizontal=bar; pc.yawDeg=(float)c.yawDeg;
+            pc.pitchDeg=(float)c.pitchDeg; pc.rollDeg=(float)c.rollDeg;
             pc.faceKind=FaceKind::Collider; pc.faceIndex=(int)i;
             pc.faceLabel="Collider \""+c.name+"\"";
             s.cylinders.push_back(pc);
         }else{
             PreviewBox b{PreviewLayer::Colliders,Eng(ctr,L,W),EngHalf(half),
                          (float)c.yawDeg,col,false,PickKind::Collider,(int)i};
+            b.pitchDeg=(float)c.pitchDeg; b.rollDeg=(float)c.rollDeg;
             if(c.shape=="Wedge"||c.shape=="Ramp") b.shape=PreviewShape::Wedge;
             b.faceKind=FaceKind::Collider; b.faceIndex=(int)i;
             b.faceLabel="Collider \""+c.name+"\"";
@@ -459,13 +461,38 @@ bool RayFromScreen(glm::vec2 screen,glm::vec2 vpMin,glm::vec2 vpSize,
     return true;
 }
 namespace {
-// Ray vs yaw-rotated box (slab test in box space). t>0 hit distance.
+// Engine-frame rotation for a preview item from NWU
+// yaw/pitch/roll: Ry(yaw) * Rx(-pitch) * Rz(roll). Columns
+// are local engine axes (x=width,y=up,z=length) in world.
+glm::mat3 PreviewRotation(float yawDeg,float pitchDeg,float rollDeg){
+    float y=glm::radians(yawDeg), p=glm::radians(-pitchDeg),
+          r=glm::radians(rollDeg);
+    glm::mat3 ry{glm::vec3{std::cos(y),0,-std::sin(y)},
+                 glm::vec3{0,1,0},
+                 glm::vec3{std::sin(y),0,std::cos(y)}};
+    glm::mat3 rx{glm::vec3{1,0,0},
+                 glm::vec3{0,std::cos(p),std::sin(p)},
+                 glm::vec3{0,-std::sin(p),std::cos(p)}};
+    glm::mat3 rz{glm::vec3{std::cos(r),std::sin(r),0},
+                 glm::vec3{-std::sin(r),std::cos(r),0},
+                 glm::vec3{0,0,1}};
+    return ry*rx*rz;
+}
+glm::vec3 CylinderAxis(const PreviewCylinder& cy){
+    // Local axis NWU: Bar +Y, Cylinder/Capsule +Z. Rotate by
+    // full orientation, then NWU->engine (y,z,x).
+    glm::dmat3 r=Field::ColliderRotationDeg(
+        cy.yawDeg,cy.pitchDeg,cy.rollDeg);
+    glm::dvec3 a=r*(cy.horizontal?glm::dvec3{0,1,0}
+                                 :glm::dvec3{0,0,1});
+    return glm::normalize(glm::vec3{(float)a.y,(float)a.z,(float)a.x});
+}
+// Ray vs rotated box (slab test in box space). t>0 hit distance.
 bool RayBox(glm::vec3 o,glm::vec3 d,const PreviewBox& b,float& outT){
-    float yaw=glm::radians(b.yawDeg);
-    float c=std::cos(-yaw), sn=std::sin(-yaw);
+    glm::mat3 rot=PreviewRotation(b.yawDeg,b.pitchDeg,b.rollDeg);
     glm::vec3 rel=o-b.center;
-    glm::vec3 lo{c*rel.x+sn*rel.z,rel.y,-sn*rel.x+c*rel.z};
-    glm::vec3 ld{c*d.x+sn*d.z,d.y,-sn*d.x+c*d.z};
+    glm::vec3 lo=glm::transpose(rot)*rel;
+    glm::vec3 ld=glm::transpose(rot)*d;
     glm::vec3 half=glm::max(b.halfExtents,glm::vec3{0.12f,0.12f,0.12f});
     float tMin=0.0f,tMax=1e30f;
     for(int axis=0;axis<3;++axis){
@@ -486,11 +513,7 @@ bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT,b
     // Bar = horizontal, NWU local +Y turned by yaw, which is
     // engine (cos yaw, 0, -sin yaw). Same axis the renderer
     // and physics use, so picking matches what is drawn.
-    glm::vec3 axis{0,1,0};
-    if(cy.horizontal){
-        float y=glm::radians(cy.yawDeg);
-        axis={std::cos(y),0,-std::sin(y)};
-    }
+    glm::vec3 axis=CylinderAxis(cy);
     glm::vec3 rel=o-cy.center;
     float hh=exact?cy.halfHeight:std::max(cy.halfHeight,0.12f);
     float r=exact?cy.radius:std::max(cy.radius,0.05f);
@@ -553,11 +576,10 @@ FaceHit PickSceneFaceImpl(const PreviewScene& scene,glm::vec3 o,
         FaceKind fk=ItemFaceKind(b.faceKind,b.pickKind);
         if(fk==FaceKind::None) continue;
         if(collidersOnly&&fk!=FaceKind::Collider) continue;
-        float yaw=glm::radians(b.yawDeg);
-        float c=std::cos(-yaw), sn=std::sin(-yaw);
+        glm::mat3 rot=PreviewRotation(b.yawDeg,b.pitchDeg,b.rollDeg);
         glm::vec3 rel=o-b.center;
-        glm::vec3 lo{c*rel.x+sn*rel.z,rel.y,-sn*rel.x+c*rel.z};
-        glm::vec3 ld{c*d.x+sn*d.z,d.y,-sn*d.x+c*d.z};
+        glm::vec3 lo=glm::transpose(rot)*rel;
+        glm::vec3 ld=glm::transpose(rot)*d;
         float tMin=0.0f,tMax=1e30f; int hitAxis=-1; float hitSign=0;
         bool miss=false;
         for(int axis=0;axis<3&&!miss;++axis){
@@ -577,9 +599,7 @@ FaceHit PickSceneFaceImpl(const PreviewScene& scene,glm::vec3 o,
         if(miss||hitAxis<0||tMin>=bestT) continue;
         bestT=tMin;
         glm::vec3 nLocal{0,0,0}; nLocal[hitAxis]=hitSign;
-        float cy=std::cos(yaw), sy=std::sin(yaw);
-        auto toWorld=[&](glm::vec3 p){
-            return b.center+glm::vec3{cy*p.x+sy*p.z,p.y,-sy*p.x+cy*p.z}; };
+        auto toWorld=[&](glm::vec3 p){ return b.center+rot*p; };
         best.kind=fk;
         best.index=b.faceIndex>=0?b.faceIndex:b.pickIndex;
         best.subIndex=b.faceSubIndex; best.label=b.faceLabel;
@@ -607,9 +627,7 @@ FaceHit PickSceneFaceImpl(const PreviewScene& scene,glm::vec3 o,
         if(fk==FaceKind::None) continue;
         if(collidersOnly&&fk!=FaceKind::Collider) continue;
         float t; if(!RayCylinder(o,d,cy,t,true)||t>=bestT) continue;
-        glm::vec3 axis{0,1,0};
-        if(cy.horizontal){ float y=glm::radians(cy.yawDeg);
-            axis={std::cos(y),0,-std::sin(y)}; }
+        glm::vec3 axis=CylinderAxis(cy);
         glm::vec3 pt=o+d*t;
         float ax=glm::dot(pt-cy.center,axis);
         glm::vec3 radial=pt-cy.center-axis*ax;
@@ -940,6 +958,11 @@ std::vector<int> ExpandConnectedTriangles(
     }
     if(seeds.empty()) return out;
     double margin=std::max(0.0,marginM);
+    // Hard distance bound from the seed center as well as the
+    // expanded bounds: one face must not crawl across a whole
+    // connected assembly (the 40k-triangle hub grab).
+    glm::dvec3 seedCenter=(mn+mx)*0.5;
+    double maxDist=std::max(1.0,1.25*glm::length(mx-mn)+margin);
     mn-=margin; mx+=margin;
     // Candidates: centroid inside the expanded seed bounds
     // (seeds always in). Adjacency only among candidates, so a
@@ -951,7 +974,8 @@ std::vector<int> ExpandConnectedTriangles(
         if(!in){
             glm::dvec3 c=(tri(t,0)+tri(t,1)+tri(t,2))/3.0;
             in=c.x>=mn.x&&c.x<=mx.x&&c.y>=mn.y&&c.y<=mx.y&&
-               c.z>=mn.z&&c.z<=mx.z;
+               c.z>=mn.z&&c.z<=mx.z&&
+               glm::length(c-seedCenter)<=maxDist;
         }
         if(in){ cand[t]=1; candList.push_back((int)t); }
     }
@@ -1053,6 +1077,48 @@ std::vector<ColliderCandidate> FitColliderCandidates(
         double cs=std::cos(-yaw),sn=std::sin(-yaw);
         return glm::dvec3{cs*d.x-sn*d.y,sn*d.x+cs*d.y,d.z};
     };
+    // Full-orientation frame bounds/scoring (R columns = local
+    // axes in NWU). This is what lets a sloped face fit a
+    // pitched box instead of a flat yaw-only bounding box.
+    auto frameBounds=[&](const glm::dmat3& r,glm::dvec3& center,
+                         glm::dvec3& half){
+        glm::dvec3 lmn{1e30,1e30,1e30},lmx{-1e30,-1e30,-1e30};
+        glm::dmat3 rt=glm::transpose(r);
+        for(auto&tr:tris) for(auto&pt:tr.v){
+            glm::dvec3 l=rt*pt;
+            lmn=glm::min(lmn,l); lmx=glm::max(lmx,l);
+        }
+        glm::dvec3 lc=(lmn+lmx)*0.5;
+        half=glm::max((lmx-lmn)*0.5,glm::dvec3{0.005,0.005,0.005});
+        center=r*lc;
+    };
+    // Dominant sloped normal (area-weighted, sign-aligned,
+    // z>0): the ramp face Asher clicked. slopeN valid when
+    // slopeArea>0.
+    glm::dvec3 slopeN{0,0,1}; double slopeArea=0;
+    if(autoRotate){
+        // Reference = largest sloped face; only near-parallel
+        // normals join the cluster (side faces of a pitched
+        // box are also "sloped" and would skew the average).
+        glm::dvec3 ref{0,0,1}; double refArea=0;
+        for(auto&in:infos){
+            double nz=std::abs(in.n.z);
+            if(nz<0.15||nz>0.97) continue;
+            if(in.area>refArea){ refArea=in.area;
+                ref=in.n.z<0?-in.n:in.n; }
+        }
+        glm::dvec3 acc{0,0,0};
+        if(refArea>0) for(auto&in:infos){
+            double nz=std::abs(in.n.z);
+            if(nz<0.15||nz>0.97) continue;
+            glm::dvec3 n=in.n.z<0?-in.n:in.n;
+            if(glm::dot(n,ref)<0.99) continue;
+            acc+=n*in.area; slopeArea+=in.area;
+        }
+        if(slopeArea>0&&glm::length(acc)>1e-12)
+            slopeN=glm::normalize(acc);
+        else slopeArea=0;
+    }
     // --- Box (best yaw of PCA / axis-aligned) ---
     {
         ColliderCandidate best; bool have=false;
@@ -1086,8 +1152,65 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                 return BoxSdf(toLocal(p,center,yaw),half); });
             if(!have||cand.score<best.score){ best=cand; have=true; }
         }
-        best.note=autoRotate?"bounding box at PCA/axis yaw"
+        std::string bestNote=autoRotate
+            ?"bounding box at PCA/axis yaw"
             :"axis-aligned bounding box (auto-rotate off)";
+        if(autoRotate){
+            // Oriented frames: dominant face normal as local Z
+            // (X = uphill in the face plane) and 3D PCA axes.
+            std::vector<std::pair<glm::dmat3,std::string>> frames;
+            {
+                glm::dvec3 n{0,0,1}; double ba=-1;
+                for(auto&in:infos)
+                    if(in.area>ba){ ba=in.area;
+                        n=in.n.z<0?-in.n:in.n; }
+                if(slopeArea>0) n=slopeN;
+                glm::dvec3 up{0,0,1};
+                glm::dvec3 x=up-n*glm::dot(up,n);
+                if(glm::length(x)<1e-6)
+                    x={std::cos(pcaYaw),std::sin(pcaYaw),0};
+                else x=glm::normalize(x);
+                // x must be perpendicular to n; re-orthogonalize
+                // after the PCA fallback too.
+                x=glm::normalize(x-n*glm::dot(x,n));
+                glm::dvec3 y=glm::cross(n,x);
+                frames.push_back({glm::dmat3{x,y,n},
+                    slopeArea>0?"pitched box matched to sloped face"
+                               :"box matched to dominant face"});
+            }
+            {
+                glm::dvec3 a1=LargestEigenvector(cov);
+                double lam=0;
+                for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+                    lam+=a1[i]*cov[i][j]*a1[j];
+                double def[3][3];
+                for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+                    def[i][j]=cov[i][j]-lam*a1[i]*a1[j];
+                glm::dvec3 a2=LargestEigenvector(def);
+                a2=glm::normalize(a2-a1*glm::dot(a2,a1));
+                glm::dvec3 a3=glm::cross(a1,a2);
+                frames.push_back({glm::dmat3{a1,a2,a3},
+                                  "box at 3D PCA orientation"});
+                frames.push_back({glm::dmat3{a2,a3,a1},
+                                  "box at 3D PCA orientation"});
+            }
+            for(auto&[r,note]:frames){
+                glm::dvec3 center,half; frameBounds(r,center,half);
+                ColliderCandidate cand;
+                cand.collider.shape="Box";
+                cand.collider.centerM=center;
+                cand.collider.halfExtentsM=half;
+                Field::ColliderEulerDeg(r,cand.collider.yawDeg,
+                    cand.collider.pitchDeg,cand.collider.rollDeg);
+                cand.volumeM3=8*half.x*half.y*half.z;
+                glm::dmat3 rt=glm::transpose(r);
+                score(cand,[&](glm::dvec3 pt){
+                    return BoxSdf(rt*(pt-center),half); });
+                if(cand.score<best.score){
+                    best=cand; bestNote=note; }
+            }
+        }
+        best.note=bestNote;
         out.push_back(best);
     }
     // --- Wedge (slope direction from slanted normals) ---
@@ -1130,11 +1253,77 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             });
             if(!have||cand.score<best.score){ best=cand; have=true; }
         }
-        if(have){ best.note=autoRotate
-                      ?"ramp, high edge toward yaw"
-                      :"ramp, high edge toward +X "
-                       "(auto-rotate off)";
-                  out.push_back(best); }
+        std::string wedgeNote=autoRotate
+            ?"ramp, high edge toward yaw"
+            :"ramp, high edge toward +X (auto-rotate off)";
+        if(autoRotate&&slopeArea>0){
+            // Slope-matched wedge: slope angle/direction from
+            // the face normal itself, not from the bounding
+            // box (which made the slope as steep as the whole
+            // hub is tall). Slope plane passes through the
+            // sloped-face centroid.
+            glm::dvec2 downhill{slopeN.x,slopeN.y};
+            double hl=glm::length(downhill);
+            if(hl>1e-9&&slopeN.z>1e-9){
+                downhill/=hl;
+                glm::dvec2 uphill=-downhill;
+                double tanSlope=hl/slopeN.z;
+                double yaw=std::atan2(uphill.y,uphill.x);
+                glm::dvec3 fc{0,0,0}; double fw=0;
+                for(auto&in:infos){
+                    glm::dvec3 n=in.n.z<0?-in.n:in.n;
+                    if(glm::dot(n,slopeN)>0.99){
+                        fc+=in.c*in.area; fw+=in.area; }
+                }
+                if(fw>0) fc/=fw; else fc=centroid;
+                double umn=1e30,umx=-1e30,vmn=1e30,vmx=-1e30;
+                glm::dvec2 side{-uphill.y,uphill.x};
+                for(auto&tr:tris) for(auto&pt:tr.v){
+                    double u=uphill.x*pt.x+uphill.y*pt.y;
+                    double v=side.x*pt.x+side.y*pt.y;
+                    umn=std::min(umn,u); umx=std::max(umx,u);
+                    vmn=std::min(vmn,v); vmx=std::max(vmx,v);
+                }
+                glm::dvec3 half{std::max(0.005,(umx-umn)/2),
+                                std::max(0.005,(vmx-vmn)/2),0};
+                half.z=std::max(0.005,half.x*tanSlope);
+                double umid=(umn+umx)/2, vmid=(vmn+vmx)/2;
+                double fcu=uphill.x*fc.x+uphill.y*fc.y;
+                glm::dvec3 center{
+                    uphill.x*umid+side.x*vmid,
+                    uphill.y*umid+side.y*vmid,
+                    fc.z-tanSlope*(fcu-umid)};
+                ColliderCandidate cand;
+                cand.collider.shape="Wedge";
+                cand.collider.centerM=center;
+                cand.collider.halfExtentsM=half;
+                cand.collider.yawDeg=yaw*180.0/kPi;
+                cand.volumeM3=4*half.x*half.y*half.z;
+                score(cand,[&](glm::dvec3 pt){
+                    glm::dvec3 l=toLocal(pt,center,yaw);
+                    double slope=-(half.z*l.x-half.x*l.z)/
+                        std::sqrt(half.x*half.x+half.z*half.z);
+                    return std::max({-(l.z+half.z),l.x-half.x,
+                                     std::abs(l.y)-half.y,slope});
+                });
+                // A ramp face is the top of a solid wedge far
+                // more often than a floating sloped plate: when
+                // the slope-matched wedge fits about as well as
+                // the pitched slab, prefer the wedge. The slab
+                // stays in the list as the Box candidate.
+                cand.score-=0.01;
+                if(!have||cand.score<best.score){
+                    best=cand; have=true;
+                    char buf[96];
+                    std::snprintf(buf,sizeof(buf),
+                        "ramp, slope %.1f deg matched to face, "
+                        "high edge toward yaw",
+                        std::atan(tanSlope)*180.0/kPi);
+                    wedgeNote=buf;
+                }
+            }
+        }
+        if(have){ best.note=wedgeNote; out.push_back(best); }
     }
     // --- Vertical cylinder + capsule (circle fit in XY) ---
     {
@@ -1246,15 +1435,15 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             if(glm::dot(next,axis)<0) next=-next;
             axis=next;
         }
-        // Schema bars are horizontal: project axis to XY.
-        // Auto-rotate off: axis forced along Y (yaw 0).
+        // Bars can incline now (pitch/roll): keep the full 3D
+        // axis. Auto-rotate off: axis forced along Y (yaw 0).
         if(!autoRotate) axis={0,1,0};
-        glm::dvec2 axisXY{axis.x,axis.y};
-        double axisLen=glm::length(axisXY);
-        if(axisLen>0.5){ // not a vertical cylinder in disguise
-            axisXY/=axisLen;
-            glm::dvec3 a{axisXY.x,axisXY.y,0};
-            glm::dvec3 perp{-a.y,a.x,0};
+        if(glm::length(axis)>1e-9){
+            glm::dvec3 a=glm::normalize(axis);
+            glm::dvec3 ref=std::abs(a.z)<0.9?glm::dvec3{0,0,1}
+                                            :glm::dvec3{1,0,0};
+            glm::dvec3 perp=glm::normalize(glm::cross(ref,a));
+            glm::dvec3 perp2=glm::cross(perp,a); // X cross Y = Z
             double tmn=1e30,tmx=-1e30;
             std::vector<glm::dvec2> pts; std::vector<double> wts;
             for(size_t i=0;i<tris.size();i+=stride){
@@ -1262,7 +1451,8 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                 for(auto&p:tris[i].v){
                     double t=glm::dot(p,a);
                     tmn=std::min(tmn,t); tmx=std::max(tmx,t);
-                    if(side){ pts.push_back({glm::dot(p,perp),p.z});
+                    if(side){ pts.push_back({glm::dot(p,perp),
+                                             glm::dot(p,perp2)});
                               wts.push_back(infos[i].area); }
                 }
             }
@@ -1273,16 +1463,17 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                 r=std::max(r,PercentileRadius(radial));
                 double tmid=(tmn+tmx)/2;
                 double halfLen=std::max(0.005,(tmx-tmn)/2);
-                glm::dvec3 center=a*tmid+perp*cc.x+
-                                  glm::dvec3{0,0,cc.y};
-                double yaw=std::atan2(-a.x,a.y); // local +Y = axis
+                glm::dvec3 center=a*tmid+perp*cc.x+perp2*cc.y;
                 ColliderCandidate bar;
                 bar.collider.shape="Bar";
                 bar.collider.centerM=center;
                 bar.collider.halfExtentsM={r,halfLen,r};
                 bar.collider.radiusM=r;
                 bar.collider.halfHeightM=halfLen;
-                bar.collider.yawDeg=yaw*180.0/kPi;
+                // Local +Y = bar axis; X/Z = perp/perp2 frame.
+                Field::ColliderEulerDeg(
+                    glm::dmat3{perp,a,perp2},bar.collider.yawDeg,
+                    bar.collider.pitchDeg,bar.collider.rollDeg);
                 bar.volumeM3=kPi*r*r*2*halfLen;
                 score(bar,[&](glm::dvec3 p){
                     glm::dvec3 d=p-center;
@@ -1290,8 +1481,7 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                     return glm::length(d-a*t)-r;
                 });
                 bar.note=autoRotate
-                    ?"horizontal bar (axis along yaw), from "
-                     "surface normals"
+                    ?"bar (axis from surface normals, may incline)"
                     :"horizontal bar along Y (auto-rotate off)";
                 out.push_back(bar);
             }
@@ -1299,7 +1489,9 @@ std::vector<ColliderCandidate> FitColliderCandidates(
     }
     for(auto&cand:out){
         // Box/bar axis sign is irrelevant: yaw into (-90,90].
-        if(cand.collider.shape=="Box"||cand.collider.shape=="Bar"){
+        if(cand.collider.shape=="Box"&&
+           std::abs(cand.collider.pitchDeg)<1e-9&&
+           std::abs(cand.collider.rollDeg)<1e-9){
             double y=cand.collider.yawDeg;
             while(y<=-90) y+=180;
             while(y>90) y-=180;
@@ -1315,11 +1507,8 @@ std::vector<ColliderCandidate> FitColliderCandidates(
 std::vector<glm::dvec3> ColliderGhostTriangles(
         const Field::Collider& c){
     std::vector<glm::dvec3> out;
-    double yaw=c.yawDeg*kPi/180.0;
-    double cs=std::cos(yaw),sn=std::sin(yaw);
-    auto xf=[&](glm::dvec3 l){
-        return c.centerM+glm::dvec3{cs*l.x-sn*l.y,
-                                    sn*l.x+cs*l.y,l.z}; };
+    glm::dmat3 rot=Field::ColliderRotationDeg(c);
+    auto xf=[&](glm::dvec3 l){ return c.centerM+rot*l; };
     glm::dvec3 h=glm::max(c.halfExtentsM,
                           glm::dvec3{0.005,0.005,0.005});
     auto quad=[&](glm::dvec3 a,glm::dvec3 b,glm::dvec3 d,glm::dvec3 e){

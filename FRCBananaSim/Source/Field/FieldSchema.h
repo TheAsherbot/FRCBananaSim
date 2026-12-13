@@ -1,5 +1,7 @@
 #pragma once
 #include <glm/vec3.hpp>
+#include <glm/mat3x3.hpp>
+#include <cmath>
 #include <string>
 #include <algorithm>
 #include <vector>
@@ -29,8 +31,49 @@ struct MatchTiming { double autoDurationS=15, postAutoGraceS=0, teleopDurationS=
 // share a group name so the editor shows they belong together;
 // every piece stays individually editable.
 struct Collider { std::string name, shape="Box", material;
-    glm::dvec3 centerM{0,0,0}, halfExtentsM{0.5,0.5,0.5}; double yawDeg=0, radiusM=0, halfHeightM=0;
+    glm::dvec3 centerM{0,0,0}, halfExtentsM{0.5,0.5,0.5};
+    // Full orientation, NWU degrees. yaw about Z up (CCW from
+    // above), pitch about local Y (positive = local +X side
+    // raised, a ramp rising toward yaw), roll about local X
+    // (positive = local +Y side raised). Applied yaw, then
+    // pitch, then roll: R = Rz(yaw) * Ry(-pitch) * Rx(roll).
+    // pitchDeg/rollDeg absent in old packs = 0 (yaw-only).
+    double yawDeg=0, pitchDeg=0, rollDeg=0, radiusM=0, halfHeightM=0;
     std::string group; };
+// Local->world NWU rotation for a collider orientation.
+// Columns are the local X/Y/Z axes in world NWU.
+inline glm::dmat3 ColliderRotationDeg(double yawDeg,double pitchDeg,
+                                      double rollDeg){
+    const double k=3.141592653589793/180.0;
+    double cy=std::cos(yawDeg*k), sy=std::sin(yawDeg*k);
+    double cp=std::cos(pitchDeg*k), sp=std::sin(pitchDeg*k);
+    double cr=std::cos(rollDeg*k), sr=std::sin(rollDeg*k);
+    glm::dmat3 rz{glm::dvec3{cy,sy,0},glm::dvec3{-sy,cy,0},
+                  glm::dvec3{0,0,1}};
+    // Ry(-pitch): local +X tilts up for positive pitch.
+    glm::dmat3 ry{glm::dvec3{cp,0,sp},glm::dvec3{0,1,0},
+                  glm::dvec3{-sp,0,cp}};
+    glm::dmat3 rx{glm::dvec3{1,0,0},glm::dvec3{0,cr,sr},
+                  glm::dvec3{0,-sr,cr}};
+    return rz*ry*rx;
+}
+inline glm::dmat3 ColliderRotationDeg(const Collider& c){
+    return ColliderRotationDeg(c.yawDeg,c.pitchDeg,c.rollDeg);
+}
+// Inverse of ColliderRotationDeg (pitch in [-90,90]).
+inline void ColliderEulerDeg(const glm::dmat3& r,double& yawDeg,
+                             double& pitchDeg,double& rollDeg){
+    const double k=180.0/3.141592653589793;
+    double sp=std::clamp(r[0][2],-1.0,1.0); // local X world z
+    pitchDeg=std::asin(sp)*k;
+    if(std::abs(sp)<0.999999){
+        yawDeg=std::atan2(r[0][1],r[0][0])*k;
+        rollDeg=std::atan2(r[1][2],r[2][2])*k;
+    }else{ // gimbal: fold roll into yaw
+        yawDeg=std::atan2(-r[1][0],r[1][1])*k;
+        rollDeg=0;
+    }
+}
 // Game piece configuration lives in the field pack (FieldBuilder
 // Game Pieces tab); the calibration app calibrates these values later.
 // One primitive of a compound game piece (2023 cone, FTC indented

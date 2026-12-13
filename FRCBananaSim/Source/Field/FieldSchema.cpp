@@ -150,7 +150,8 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
     for (auto& c: j.value("colliders",json::array())) { Collider o;
         o.name=c.value("name",""); o.shape=c.value("shape","Box"); o.material=c.value("material","");
         o.centerM=Vec(c,"centerM"); o.halfExtentsM=Vec(c,"halfExtentsM",{0.5,0.5,0.5});
-        o.yawDeg=c.value("yawDeg",0.0); o.radiusM=c.value("radiusM",0.0); o.halfHeightM=c.value("halfHeightM",0.0);
+        o.yawDeg=c.value("yawDeg",0.0); o.pitchDeg=c.value("pitchDeg",0.0);
+        o.rollDeg=c.value("rollDeg",0.0); o.radiusM=c.value("radiusM",0.0); o.halfHeightM=c.value("halfHeightM",0.0);
         o.group=c.value("group","");
         m.colliders.push_back(o); }
     for (auto& t: j.value("gamePieceTypes",json::array())) { PieceType o;
@@ -224,6 +225,7 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     j["matchTiming"]=t; j["colliders"]=json::array();
     for(auto&c:m.colliders) j["colliders"].push_back({{"name",c.name},{"shape",c.shape},{"material",c.material},
         {"centerM",VecJ(c.centerM)},{"halfExtentsM",VecJ(c.halfExtentsM)},{"yawDeg",c.yawDeg},
+        {"pitchDeg",c.pitchDeg},{"rollDeg",c.rollDeg},
         {"radiusM",c.radiusM},{"halfHeightM",c.halfHeightM},{"group",c.group}});
     j["gamePieceTypes"]=json::array();
     for(auto&t2:m.pieceTypes){ json subs=json::array();

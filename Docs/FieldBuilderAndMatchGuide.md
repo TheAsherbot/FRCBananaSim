@@ -218,7 +218,11 @@ empty names are rejected. Zone/piece ids stay stable underneath
   scrolls to its entry. Labels declutter automatically (zones and
   stations win over AprilTags; overlapping labels move or hide,
   which matters most at driver-station camera views).
-- **Colliders**: rename, adjust center/size/yaw, Mirror, Delete, Add.
+- **Colliders**: rename, adjust center/size/yaw/pitch/roll, Mirror,
+  Delete, Add. Pitch positive raises the +X side (a ramp rising
+  toward yaw), roll positive raises the +Y side; both are saved
+  in the pack (`pitchDeg`/`rollDeg`, absent = 0 in old packs) and
+  used by preview, picking, and physics.
   **Mirror Colliders** (top of the Colliders tab): **Mirror Selected
   Red<->Blue** copies the selected collider (plus its whole group -
   hub walls, tower posts+bar travel together) to the other alliance
@@ -240,11 +244,9 @@ empty names are rejected. Zone/piece ids stay stable underneath
   (90 CW / 90 CCW / 180; yaw quarter turns swap field
   length/width). Roll/pitch are for an import that came in
   standing on end or on its side: field size stays, content
-  re-centers and re-grounds on the carpet. Colliders are yaw-only
-  boxes, so an angled collider (yaw not a multiple of 90) or a
-  cylinder/ramp tipped by roll/pitch becomes its axis-aligned
-  bounding box and an orange warning names it - check those by
-  hand. Tick "Also rotate zones/spawns/stations" to turn those
+  re-centers and re-grounds on the carpet. Colliders keep their
+  shape and full yaw/pitch/roll through the tip; zones (yaw-only)
+  may become bounding boxes, named in an orange warning. Tick "Also rotate zones/spawns/stations" to turn those
   together with the colliders instead of colliders only.
 - **Season Pack**: season name, field size, visual GLB filename.
 - **Undo/redo**: Ctrl+Z / Ctrl+Y (or the toolbar buttons), up to
@@ -374,8 +376,10 @@ Field keeps score. Match: pack timing following the DS clock.
   adds the whole CAD face, Shift/Ctrl+click toggles it off,
   **Clear selection** empties). With **Include surrounding
   geometry** on, the fit also uses the connected triangles
-  around your selection (bounded, so it does not swallow the
-  whole field) - that is how clicking one facet of a climb bar
+  around your selection, tightly bounded by distance from the
+  selection (one face must not swallow a whole hub - an orange
+  warning appears if it grabs thousands of triangles; uncheck
+  it then). That is how clicking one facet of a climb bar
   still finds the whole bar. It fits Box, Wedge, vertical
   Cylinder, vertical Capsule (also the sphere approximation;
   there is no Sphere collider shape), and Bar (horizontal
@@ -387,15 +391,16 @@ Field keeps score. Match: pack timing following the DS clock.
   (Z up - a short one is a flat disc, and says so), Bar is the
   horizontal one along a climb bar.
   **Automatically rotate to fit selection** (on by default)
-  lets the fit rotate (yaw from the face normals / point
-  spread) to match angled parts; uncheck it for axis-aligned
-  yaw-0 candidates only - the ghost and candidate list update
-  live when you toggle it.
+  lets the fit rotate in full yaw/pitch/roll from the face
+  normals / point spread: clicking a sloped ramp face offers a
+  Wedge whose slope angle matches the face (usually best) and
+  a pitched Box slab. Uncheck it for axis-aligned candidates
+  only - the ghost and candidate list update live when you
+  toggle it.
   Pick an alternative if the best guess is wrong, then
   **Generate collider** creates it in the Colliders tab
-  (undoable, edit freely after). Limits: only orientations the
-  physics supports (yaw-only box/wedge, vertical
-  cylinder/capsule, horizontal bar); if the surrounding
+  (undoable, edit freely after). Limits: Cylinder/Capsule
+  candidates stay vertical (Bar may incline); if the surrounding
   expansion grabs a whole frame instead of one part, uncheck
   it and select the part's faces by hand. High RMS / low
   coverage means the selection is not one primitive - split it.

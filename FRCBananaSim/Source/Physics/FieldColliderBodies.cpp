@@ -72,9 +72,16 @@ std::vector<JPH::BodyID> CreateFieldColliderBodies(
         if (!shape) continue;
         auto e = Field::FieldCoords::WpiNwuToEngine(
             c.centerM, m.fieldLengthM, m.fieldWidthM);
-        // NWU yaw (CCW from above) -> engine rotation about +Y.
-        float yawRad = (float)(c.yawDeg * 3.14159265358979 / 180.0);
-        JPH::Quat rot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yawRad);
+        // NWU yaw/pitch/roll -> engine Ry(yaw) Rx(-pitch)
+        // Rz(roll), matching FieldBuilder preview/picking.
+        const float kDeg = 3.14159265358979f / 180.0f;
+        JPH::Quat rot =
+            JPH::Quat::sRotation(JPH::Vec3::sAxisY(),
+                                 (float)c.yawDeg * kDeg) *
+            JPH::Quat::sRotation(JPH::Vec3::sAxisX(),
+                                 -(float)c.pitchDeg * kDeg) *
+            JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),
+                                 (float)c.rollDeg * kDeg);
         if (c.shape == "Bar")
             rot = rot * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),
                                              1.5707963f);
