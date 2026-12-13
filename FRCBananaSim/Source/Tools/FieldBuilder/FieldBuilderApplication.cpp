@@ -757,12 +757,13 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     if(ui.measureMode){
         ImGui::SameLine();
         ImGui::TextDisabled(!ui.measureFirst.Valid()
-            ?"click face 1 - any collider or visual face"
+            ?"click face 1 - visual, collider, zone, spawn, grid, station or tag"
             :!ui.measureSecond.Valid()
-                ?"click face 2 - any collider or visual face"
+                ?"click face 2 - visual, collider, zone, spawn, grid, station or tag"
                 :"measured - click to restart");
         auto faceLabel=[&](const FaceHit& h)->std::string{
             if(!h.Valid()) return "(none)";
+            if(!h.label.empty()) return h.label;
             if(h.kind==FaceKind::Collider){
                 std::string n=h.index>=0&&
                     h.index<(int)m.colliders.size()
@@ -771,6 +772,13 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             }
             return "Visual face";
         };
+        auto moveKind=[](FaceKind k)->const char*{
+            switch(k){ case FaceKind::Collider: return "collider";
+                case FaceKind::Zone: return "zone";
+                case FaceKind::Spawn: return "spawn";
+                case FaceKind::SpawnGrid: return "grid";
+                case FaceKind::Station: return "station";
+                default: return ""; } };
         if(ui.measureFirst.Valid())
             ImGui::Text("Face 1 (magenta): %s%s",faceLabel(ui.measureFirst).c_str(),
                 ui.groupFirst.valid?" (whole CAD face)":"");
@@ -812,19 +820,17 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 std::snprintf(buf,sizeof(buf),"%.6f %.6f %.6f",
                     meas.deltaNwuM.x,meas.deltaNwuM.y,meas.deltaNwuM.z);
                 ImGui::SetClipboardText(buf); }
-            bool mixed=ui.measureFirst.kind!=ui.measureSecond.kind;
-            bool bothCollider=ui.measureFirst.kind==FaceKind::Collider&&
-                              ui.measureSecond.kind==FaceKind::Collider;
-            if(mixed){
-                // Snap moves ONLY along the face normal; axis +
-                // signed amount shown before applying.
+            bool oneVisual=(ui.measureFirst.kind==FaceKind::Visual)!=
+                           (ui.measureSecond.kind==FaceKind::Visual);
+            bool bothVisual=ui.measureFirst.kind==FaceKind::Visual&&
+                            ui.measureSecond.kind==FaceKind::Visual;
+            if(oneVisual){
                 if(meas.snapAxis<0)
                     ImGui::TextDisabled("Faces already coincide - "
                                         "snap would move 0.");
                 else if(meas.snapAxisAligned)
-                    ImGui::Text("Snap moves %s only: visuals %+.4f m, "
-                                "colliders %+.4f m",
-                                axisName,meas.snapAmountM,-meas.snapAmountM);
+                    ImGui::Text("Snap moves %s only: visuals %+.4f m",
+                                axisName,meas.snapAmountM);
                 else
                     ImGui::Text("Snap along face normal (mainly %s): "
                                 "visuals x %+.4f y %+.4f z %+.4f m",
@@ -845,27 +851,35 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                     state.ApplyMeasureSnap(meas.snapVisualDeltaNwuM,true);
                     ui.ClearMeasure(); }
                 ImGui::SameLine();
-                std::snprintf(buf,sizeof(buf),
-                    "Move colliders (%s %+.4f m)##snapcol",
-                    meas.snapAxis<0?"-":axisName,-meas.snapAmountM);
-                if(ImGui::SmallButton(buf)){
-                    state.ApplyMeasureSnap(meas.snapColliderDeltaNwuM,
-                                           false,true);
-                    ui.ClearMeasure(); }
-            }else if(bothCollider){
-                ImGui::SameLine();
-                if(ImGui::SmallButton("Move collider 2 onto face 1")){
-                    state.MoveCollider(ui.measureSecond.index,
-                                       meas.moveSecondDeltaNwuM);
-                    ui.ClearMeasure(); }
-                ImGui::SameLine();
-                if(ImGui::SmallButton("Move collider 1 onto face 2")){
-                    state.MoveCollider(ui.measureFirst.index,
-                                       meas.moveFirstDeltaNwuM);
-                    ui.ClearMeasure(); }
-            }else{
+            }
+            if(bothVisual){
                 ImGui::TextDisabled("Two visual faces: measure only - "
                     "nothing to snap (visuals move as one GLB).");
+            }else{
+                // Move either measured item onto the other face
+                // (normal component only). Tags are official
+                // layout - measure only, no move button.
+                auto moveBtn=[&](const FaceHit& h,glm::dvec3 delta,
+                                 const char* id){
+                    const char* mk=moveKind(h.kind);
+                    if(!mk[0]) return;
+                    std::string lbl="Move "+faceLabel(h)+
+                        " onto other face"+id;
+                    if(ImGui::SmallButton(lbl.c_str())){
+                        state.MoveMeasuredItem(mk,h.index,
+                                               h.subIndex,delta);
+                        ui.ClearMeasure(); }
+                    ImGui::SameLine();
+                };
+                moveBtn(ui.measureSecond,meas.moveSecondDeltaNwuM,
+                        "##move2");
+                moveBtn(ui.measureFirst,meas.moveFirstDeltaNwuM,
+                        "##move1");
+                if(ui.measureFirst.kind==FaceKind::AprilTag||
+                   ui.measureSecond.kind==FaceKind::AprilTag)
+                    ImGui::TextDisabled("AprilTag is official layout "
+                        "- measure only, it does not move.");
+                ImGui::NewLine();
             }
         }
         // Align collider CENTER to the grouped visual face center,
@@ -1061,15 +1075,17 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         }
                     }
                 }else if(ui.measureMode){
-                    // Any pair, any order: nearest hit of either
-                    // kind wins. Colliders forced into the pick
-                    // scene even if their layer is toggled off.
-                    PreviewLayers pl=pv.layers; pl.colliders=true;
+                    // Any pair, any order: nearest hit wins.
+                    // Layer toggles respected - hidden layers
+                    // (incl. visuals) are not pickable, so turn
+                    // a layer off to measure behind it.
                     PreviewScene cs=FilterPreviewScene(
-                        BuildPreviewScene(m,state.aprilTags),pl);
+                        BuildPreviewScene(m,state.aprilTags),
+                        pv.layers);
                     FaceHit hit=NearestFaceHit(
-                        PickColliderFace(cs,origin,dir),
-                        pv.PickVisual(origin,dir));
+                        PickSceneFace(cs,origin,dir),
+                        pv.layers.visuals
+                            ?pv.PickVisual(origin,dir):FaceHit{});
                     if(hit.Valid()){
                         bool restart=!ui.measureFirst.Valid()||
                                      ui.measureSecond.Valid();
@@ -1084,8 +1100,18 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         slot=hit;
                         if(hit.kind==FaceKind::Visual)
                             grp=pv.GroupVisual(hit,gtris);
-                        else if(hit.index>=0)
-                            ui.selection={PickKind::Collider,hit.index};
+                        else if(hit.index>=0){
+                            PickKind pk=hit.kind==FaceKind::Collider
+                                ?PickKind::Collider
+                                :hit.kind==FaceKind::Zone
+                                ?PickKind::Zone
+                                :hit.kind==FaceKind::Spawn
+                                ?PickKind::Spawn:PickKind::None;
+                            if(pk!=PickKind::None){
+                                ui.selection={pk,hit.index};
+                                ui.scrollPending=true;
+                            }
+                        }
                     }
                 }else{
                     ui.selection=PickPreview(pickScene,origin,dir);

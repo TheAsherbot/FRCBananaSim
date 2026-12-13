@@ -55,11 +55,15 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                 Eng(ctr,L,W),r,hh,col,false,
                 PickKind::Collider,(int)i};
             pc.horizontal=bar; pc.yawDeg=(float)c.yawDeg;
+            pc.faceKind=FaceKind::Collider; pc.faceIndex=(int)i;
+            pc.faceLabel="Collider \""+c.name+"\"";
             s.cylinders.push_back(pc);
         }else{
             PreviewBox b{PreviewLayer::Colliders,Eng(ctr,L,W),EngHalf(half),
                          (float)c.yawDeg,col,false,PickKind::Collider,(int)i};
             if(c.shape=="Wedge"||c.shape=="Ramp") b.shape=PreviewShape::Wedge;
+            b.faceKind=FaceKind::Collider; b.faceIndex=(int)i;
+            b.faceLabel="Collider \""+c.name+"\"";
             s.boxes.push_back(b);
         }
     }
@@ -71,13 +75,19 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         glm::dvec3 ctr=z.centerM;
         if(z.radiusM>0){
             float hh=(float)(z.halfHeightM>0?z.halfHeightM:0.5);
-            s.cylinders.push_back({PreviewLayer::Zones,Eng(ctr,L,W),(float)z.radiusM,hh,col,true,
-                                   PickKind::Zone,(int)i});
+            PreviewCylinder pc{PreviewLayer::Zones,Eng(ctr,L,W),(float)z.radiusM,hh,col,true,
+                                   PickKind::Zone,(int)i};
+            pc.faceKind=FaceKind::Zone; pc.faceIndex=(int)i;
+            pc.faceLabel="Scoring zone \""+(z.name.empty()?z.id:z.name)+"\"";
+            s.cylinders.push_back(pc);
         }else{
             glm::dvec3 half=z.halfExtentsM;
             if(half.z<=0){ half.z=0.5; ctr.z=std::max(ctr.z,0.5); }
-            s.boxes.push_back({PreviewLayer::Zones,Eng(ctr,L,W),EngHalf(half),0,col,true,
-                               PickKind::Zone,(int)i});
+            PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),EngHalf(half),0,col,true,
+                               PickKind::Zone,(int)i};
+            b.faceKind=FaceKind::Zone; b.faceIndex=(int)i;
+            b.faceLabel="Scoring zone \""+(z.name.empty()?z.id:z.name)+"\"";
+            s.boxes.push_back(b);
         }
         s.labels.push_back({Eng(ctr,L,W)+glm::vec3{0,0.4f,0},z.id,30});
     }
@@ -107,16 +117,21 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                     highlight(PickKind::Spawn,(int)i,col),true,
                     PickKind::Spawn,(int)i};
                 if(sub.shape=="Wedge") b.shape=PreviewShape::Wedge;
+                b.faceKind=FaceKind::Spawn; b.faceIndex=(int)i;
+                b.faceLabel="Spawn \""+(sp.name.empty()?sp.typeId:sp.name)+"\"";
                 s.boxes.push_back(b);
             }
         }else{
-            s.boxes.push_back({PreviewLayer::Spawns,Eng(p,L,W),half,0,
+            PreviewBox b{PreviewLayer::Spawns,Eng(p,L,W),half,0,
                                highlight(PickKind::Spawn,(int)i,col),true,
-                               PickKind::Spawn,(int)i});
+                               PickKind::Spawn,(int)i};
+            b.faceKind=FaceKind::Spawn; b.faceIndex=(int)i;
+            b.faceLabel="Spawn \""+(sp.name.empty()?sp.typeId:sp.name)+"\"";
+            s.boxes.push_back(b);
         }
     }
     // Spawn grids expand to piece boxes (same as sim load).
-    for(auto&g:m.spawnGrids){
+    for(size_t gi=0;gi<m.spawnGrids.size();++gi){ auto&g=m.spawnGrids[gi];
         glm::vec3 half{0.075f,0.075f,0.075f}; glm::vec4 col{1.0f,0.78f,0.16f,1.0f};
         double restZ=0.075;
         for(auto&t2:m.pieceTypes) if(t2.id==g.typeId){
@@ -125,35 +140,56 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             restZ=t2.RestHeightM();
             col={(float)t2.colorRgb.x,(float)t2.colorRgb.y,(float)t2.colorRgb.z,1.0f};
         }
+        int pieceNo=0;
         for(auto pos:Field::ExpandSpawnGrid(g)){
             if(pos.z<=0) pos.z=restZ;
-            s.boxes.push_back({PreviewLayer::Spawns,Eng(pos,L,W),half,0,col,true});
+            PreviewBox b{PreviewLayer::Spawns,Eng(pos,L,W),half,0,col,true};
+            b.faceKind=FaceKind::SpawnGrid; b.faceIndex=(int)gi;
+            b.faceSubIndex=pieceNo++;
+            b.faceLabel="Grid \""+(g.name.empty()?g.typeId:g.name)+
+                        "\" piece "+std::to_string(pieceNo);
+            s.boxes.push_back(b);
         }
     }
     // Alliance stations: white post + heading tick.
+    int stationNo=0;
     for(auto&[k,v]:m.allianceStations){
         glm::vec3 base=Eng({v.xM,v.yM,0},L,W);
-        s.boxes.push_back({PreviewLayer::Stations,base+glm::vec3{0,0.25f,0},{0.09f,0.25f,0.09f},0,
-                           {1,1,1,1},true});
+        PreviewBox post{PreviewLayer::Stations,base+glm::vec3{0,0.25f,0},{0.09f,0.25f,0.09f},0,
+                           {1,1,1,1},true};
+        post.faceKind=FaceKind::Station; post.faceIndex=stationNo;
+        post.faceLabel="Station "+k;
+        s.boxes.push_back(post);
         double h=v.headingDeg*3.14159265358979/180.0;
         glm::vec3 tip=Eng({v.xM+0.6*std::cos(h),v.yM+0.6*std::sin(h),0.05},L,W);
         glm::vec3 mid=(base+tip)*0.5f; mid.y=0.05f;
         float len=glm::length(tip-base);
-        s.boxes.push_back({PreviewLayer::Stations,mid,{0.03f,0.03f,len/2},(float)v.headingDeg,
-                           {1,1,1,0.9f},true});
+        PreviewBox tick{PreviewLayer::Stations,mid,{0.03f,0.03f,len/2},(float)v.headingDeg,
+                           {1,1,1,0.9f},true};
+        tick.faceKind=FaceKind::Station; tick.faceIndex=stationNo;
+        tick.faceLabel="Station "+k+" heading";
+        s.boxes.push_back(tick);
         s.labels.push_back({base+glm::vec3{0,0.65f,0},k,20});
+        ++stationNo;
     }
     // Driver-station cameras: small cyan boxes at saved eye position.
+    stationNo=0;
     for(auto&[k,v]:m.allianceStations){
-        s.boxes.push_back({PreviewLayer::Stations,Eng({v.camXM,v.camYM,v.camZM},L,W),
+        PreviewBox cam{PreviewLayer::Stations,Eng({v.camXM,v.camYM,v.camZM},L,W),
                            {0.06f,0.06f,0.06f},(float)v.camHeadingDeg,
-                           {0.2f,0.9f,0.9f,1.0f},true});
+                           {0.2f,0.9f,0.9f,1.0f},true};
+        cam.faceKind=FaceKind::Station; cam.faceIndex=stationNo++;
+        cam.faceSubIndex=1; cam.faceLabel="Station "+k+" camera";
+        s.boxes.push_back(cam);
     }
     // AprilTags: dark plates at tag pose.
-    for(auto&t:tags){
+    for(size_t ti=0;ti<tags.size();++ti){ auto&t=tags[ti];
         glm::dvec3 p=t.pos; if(p.z<=0) p.z=0.5;
-        s.boxes.push_back({PreviewLayer::AprilTags,Eng(p,L,W),{0.09f,0.09f,0.01f},(float)t.yawDeg,
-                           {0.05f,0.05f,0.05f,1.0f},true});
+        PreviewBox plate{PreviewLayer::AprilTags,Eng(p,L,W),{0.09f,0.09f,0.01f},(float)t.yawDeg,
+                           {0.05f,0.05f,0.05f,1.0f},true};
+        plate.faceKind=FaceKind::AprilTag; plate.faceIndex=(int)ti;
+        plate.faceLabel="AprilTag "+std::to_string(t.id);
+        s.boxes.push_back(plate);
         s.labels.push_back({Eng(p,L,W)+glm::vec3{0,0.18f,0},
                             "Tag "+std::to_string(t.id),10});
     }
@@ -495,10 +531,23 @@ PreviewSelection PickPreview(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
     }
     return best;
 }
-FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
+namespace {
+// Measure identity of a preview item, falling back to the
+// editor pick identity for hand-built test scenes.
+FaceKind ItemFaceKind(FaceKind fk,PickKind pk){
+    if(fk!=FaceKind::None) return fk;
+    switch(pk){ case PickKind::Collider: return FaceKind::Collider;
+        case PickKind::Zone: return FaceKind::Zone;
+        case PickKind::Spawn: return FaceKind::Spawn;
+        default: return FaceKind::None; }
+}
+FaceHit PickSceneFaceImpl(const PreviewScene& scene,glm::vec3 o,
+                          glm::vec3 d,bool collidersOnly){
     FaceHit best; float bestT=1e30f;
     for(auto&b:scene.boxes){
-        if(b.pickKind!=PickKind::Collider) continue;
+        FaceKind fk=ItemFaceKind(b.faceKind,b.pickKind);
+        if(fk==FaceKind::None) continue;
+        if(collidersOnly&&fk!=FaceKind::Collider) continue;
         float yaw=glm::radians(b.yawDeg);
         float c=std::cos(-yaw), sn=std::sin(-yaw);
         glm::vec3 rel=o-b.center;
@@ -526,7 +575,9 @@ FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
         float cy=std::cos(yaw), sy=std::sin(yaw);
         auto toWorld=[&](glm::vec3 p){
             return b.center+glm::vec3{cy*p.x+sy*p.z,p.y,-sy*p.x+cy*p.z}; };
-        best.kind=FaceKind::Collider; best.index=b.pickIndex;
+        best.kind=fk;
+        best.index=b.faceIndex>=0?b.faceIndex:b.pickIndex;
+        best.subIndex=b.faceSubIndex; best.label=b.faceLabel;
         best.point=o+d*tMin;
         best.normal=glm::normalize(toWorld(nLocal)-b.center);
         // Face quad corners (local, then world).
@@ -547,7 +598,9 @@ FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
     // Cylinder / Bar / Capsule colliders: exact surface, radial
     // or cap normal, face center at mid-height / cap center.
     for(auto&cy:scene.cylinders){
-        if(cy.pickKind!=PickKind::Collider) continue;
+        FaceKind fk=ItemFaceKind(cy.faceKind,cy.pickKind);
+        if(fk==FaceKind::None) continue;
+        if(collidersOnly&&fk!=FaceKind::Collider) continue;
         float t; if(!RayCylinder(o,d,cy,t,true)||t>=bestT) continue;
         glm::vec3 axis{0,1,0};
         if(cy.horizontal){ float y=glm::radians(cy.yawDeg);
@@ -557,8 +610,10 @@ FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
         glm::vec3 radial=pt-cy.center-axis*ax;
         float rl=glm::length(radial);
         bool cap=std::abs(ax)>=cy.halfHeight-1e-5f&&rl<cy.radius-1e-5f;
-        bestT=t; best={}; best.kind=FaceKind::Collider;
-        best.index=cy.pickIndex; best.point=pt; best.distance=t;
+        bestT=t; best={}; best.kind=fk;
+        best.index=cy.faceIndex>=0?cy.faceIndex:cy.pickIndex;
+        best.subIndex=cy.faceSubIndex; best.label=cy.faceLabel;
+        best.point=pt; best.distance=t;
         if(cap){
             float sign=ax>=0?1.0f:-1.0f;
             best.normal=axis*sign;
@@ -578,6 +633,13 @@ FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
         best.corners[2]=pt+u*q+v*q; best.corners[3]=pt-u*q+v*q;
     }
     return best;
+}
+} // namespace
+FaceHit PickColliderFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
+    return PickSceneFaceImpl(scene,o,d,true);
+}
+FaceHit PickSceneFace(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
+    return PickSceneFaceImpl(scene,o,d,false);
 }
 FaceHit NearestFaceHit(const FaceHit& a,const FaceHit& b){
     if(!a.Valid()) return b;

@@ -588,6 +588,34 @@ bool FieldBuilderState::MoveCollider(int index,glm::dvec3 d){
     SyncHistoryBaseline();
     return true;
 }
+bool FieldBuilderState::MoveMeasuredItem(const std::string& kind,
+        int index,int subIndex,glm::dvec3 d){
+    if(d.x*d.x+d.y*d.y+d.z*d.z<1e-24) return false;
+    auto&m=manifest;
+    bool ok=false;
+    if(kind=="collider"&&index>=0&&index<(int)m.colliders.size()) ok=true;
+    else if(kind=="zone"&&index>=0&&index<(int)m.scoringZones.size()) ok=true;
+    else if(kind=="spawn"&&index>=0&&index<(int)m.pieceSpawns.size()) ok=true;
+    else if(kind=="grid"&&index>=0&&index<(int)m.spawnGrids.size()) ok=true;
+    else if(kind=="station"&&index>=0&&
+            index<(int)m.allianceStations.size()) ok=true;
+    if(!ok) return false;
+    PushUndoSnapshot();
+    if(kind=="collider") m.colliders[index].centerM+=d;
+    else if(kind=="zone"){ auto&z=m.scoringZones[index];
+        z.centerM+=d; z.exitPositionM+=d; }
+    else if(kind=="spawn") m.pieceSpawns[index].positionM+=d;
+    else if(kind=="grid") m.spawnGrids[index].positionM+=d;
+    else { int n=0;
+        for(auto&[k,v]:m.allianceStations){
+            if(n++!=index) continue;
+            if(subIndex==1){ v.camXM+=d.x; v.camYM+=d.y; v.camZM+=d.z; }
+            else { v.xM+=d.x; v.yM+=d.y;
+                   v.camXM+=d.x; v.camYM+=d.y; }
+        } }
+    SyncHistoryBaseline();
+    return true;
+}
 glm::dvec3 FieldBuilderState::AlignColliderCenter(int index,
         glm::dvec3 target,bool axisMask[3]){
     if(index<0||index>=(int)manifest.colliders.size()) return {0,0,0};

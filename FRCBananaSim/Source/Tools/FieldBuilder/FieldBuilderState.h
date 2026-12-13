@@ -165,6 +165,13 @@ struct FieldBuilderState {
     // applied delta (zero when index invalid / nothing to move).
     // Move one collider by a delta (NWU), one undo step.
     bool MoveCollider(int colliderIndex,glm::dvec3 deltaNwuM);
+    // Move one measured item by a NWU delta, one undo step.
+    // kind: "collider"|"zone"|"spawn"|"grid"|"station"
+    // (station index = map order; subIndex 1 = its DS camera).
+    // Visuals/AprilTags are not movable here (GLB offset /
+    // official tag layout), returns false for them.
+    bool MoveMeasuredItem(const std::string& kind,int index,
+                          int subIndex,glm::dvec3 deltaNwuM);
     glm::dvec3 AlignColliderCenter(int colliderIndex,
                                    glm::dvec3 targetNwuM,
                                    bool axisMask[3]);

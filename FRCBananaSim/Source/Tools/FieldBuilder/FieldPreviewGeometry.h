@@ -41,6 +41,9 @@ struct PreviewSelection {
         return kind==o.kind&&index==o.index; }
 };
 enum class PreviewShape { Box, Wedge };
+// Measure Faces can pick any of these (plus Visual GLB faces).
+enum class FaceKind { None, Collider, Visual, Zone, Spawn,
+                      SpawnGrid, Station, AprilTag };
 struct PreviewBox {
     PreviewLayer layer=PreviewLayer::Colliders;
     glm::vec3 center{0,0,0};       // engine frame, meters
@@ -50,6 +53,9 @@ struct PreviewBox {
     bool overlay=false;            // drawn even over a GLB visual
     PickKind pickKind=PickKind::None; int pickIndex=-1;
     PreviewShape shape=PreviewShape::Box;
+    // Measure identity (kind/index/sub + display label).
+    FaceKind faceKind=FaceKind::None; int faceIndex=-1, faceSubIndex=-1;
+    std::string faceLabel;
 };
 struct PreviewCylinder {
     PreviewLayer layer=PreviewLayer::Zones;
@@ -61,6 +67,8 @@ struct PreviewCylinder {
     // Bar colliders: axis horizontal (NWU local +Y, turned by
     // yawDeg). Cylinder/capsule/zones: axis vertical (Z up).
     bool horizontal=false; float yawDeg=0;
+    FaceKind faceKind=FaceKind::None; int faceIndex=-1, faceSubIndex=-1;
+    std::string faceLabel;
 };
 struct PreviewLabel {
     glm::vec3 world{0,0,0}; std::string text;
@@ -90,11 +98,11 @@ PreviewSelection PickPreview(const PreviewScene& scene,
 // A picked face: exact hit point + face plane (normal), engine
 // frame. corners = face outline for highlight (quad for a box
 // face, triangle for a GLB face).
-enum class FaceKind { None, Collider, Visual };
 struct FaceHit {
     FaceKind kind=FaceKind::None;
-    int index=-1;              // collider index / triangle index
-    int subIndex=-1;           // visual: GLB submesh of the triangle
+    int index=-1;              // entry index / visual triangle index
+    int subIndex=-1;           // visual submesh / grid piece / station part
+    std::string label;         // e.g. Zone "red_score", Tag 7
     glm::vec3 point{0,0,0};    // exact ray hit, engine frame
     glm::vec3 center{0,0,0};   // face center, engine frame
     float distance=1e30f;      // ray distance to hit (nearest wins)
@@ -106,6 +114,12 @@ struct FaceHit {
 // the min-pick-size inflated box PickPreview uses).
 FaceHit PickColliderFace(const PreviewScene& scene,
                          glm::vec3 rayOrigin,glm::vec3 rayDir);
+// Nearest face of ANY preview item (collider, scoring zone,
+// spawn/piece, spawn-grid piece, station, AprilTag) along the
+// ray. Caller filters the scene by layer toggles first, so
+// hidden layers are not pickable.
+FaceHit PickSceneFace(const PreviewScene& scene,
+                      glm::vec3 rayOrigin,glm::vec3 rayDir);
 // Nearer of two face hits (either kind) - Measure Faces picks
 // whichever of collider/visual the ray hits first, any pair.
 FaceHit NearestFaceHit(const FaceHit& a,const FaceHit& b);

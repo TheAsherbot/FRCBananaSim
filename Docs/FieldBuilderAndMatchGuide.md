@@ -334,20 +334,23 @@ Field keeps score. Match: pack timing following the DS clock.
   option to also move zones/spawns/stations/grids. The left-panel
   **Visual offset** moves only the GLB visuals - independent.
   **Measure Faces** (above the preview): click any two faces -
-  visual-visual, collider-collider, or one of each, in any
-  order (face 1 magenta, face 2 green; each click takes the
-  nearest face of either kind). Both faces are labeled, and it
+  visual, collider, scoring zone, spawn/piece, spawn-grid
+  piece, station (post, heading, or DS camera), or AprilTag,
+  in any pair and any order (face 1 magenta, face 2 green;
+  each click takes the nearest face). Layer toggles are
+  respected: a hidden layer is not pickable, so turn a layer
+  off to measure behind it. Both faces are labeled, and it
   shows face separation along face 1's normal, center-to-center
   distance, click-to-click distance, and the delta XYZ, with
   copy buttons for each. For a collider+visual pair it also
   shows the snap axis + signed amount first: snap moves ONLY
   along the face normal (one axis for a flat axis-aligned
   face) - where on each face you clicked does not matter.
-  **Snap visuals** moves the GLB face onto the collider face;
-  **Move colliders** moves colliders onto the visual face.
-  For two colliders, **Move collider 2 onto face 1** / **Move
-  collider 1 onto face 2** moves just that collider. Two
-  visual faces are measure-only. One undo step per move.
+  **Snap visuals** moves the GLB face onto the other face.
+  **Move <item> onto other face** moves just that collider,
+  zone, spawn, spawn grid, or station onto the other face
+  (normal component only). Two visual faces and AprilTags
+  (official layout) are measure-only. One undo step per move.
   Clicking a visual face also groups the whole CAD face (all
   connected coplanar triangles highlight green, yellow marker =
   face center) and shows its triangle count, area, face center

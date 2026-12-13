@@ -1555,6 +1555,94 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_NEAR(ctx,bh.normal.z,1.0,1e-6);
             TEST_EXPECT_NEAR(ctx,bh.center.z,0.05,1e-4);
         }
+        // Measure ANY preview item (Asher): scoring zone,
+        // spawn, spawn-grid piece, station, AprilTag - vs
+        // anything, labels included, layers respected.
+        {
+            FieldManifest mm; mm.fieldLengthM=16; mm.fieldWidthM=8;
+            ScoringZone z; z.id="blue_score"; z.alliance="Blue";
+            z.centerM={2,4,0.5}; z.halfExtentsM={0.5,0.5,0.5};
+            mm.scoringZones.push_back(z);
+            ScoringZone zc; zc.id="hub_zone"; zc.alliance="Red";
+            zc.centerM={14,4,0.5}; zc.radiusM=0.6; zc.halfHeightM=0.5;
+            mm.scoringZones.push_back(zc);
+            mm.pieceSpawns.push_back({"fuel",{4,4,0.1},"Fuel A"});
+            SpawnGrid g; g.name="Center grid"; g.typeId="fuel";
+            g.positionM={8,4,0.1}; g.countX=2; g.countY=1;
+            g.spacingXM=1; g.spacingYM=1;
+            mm.spawnGrids.push_back(g);
+            mm.allianceStations["Blue1"]={1,6,0};
+            std::vector<AprilTag> tags={{7,{12,2,1.0},0}};
+            PreviewScene sc=BuildPreviewScene(mm,tags);
+            // Engine: x=width-4, y=up, z=length-8.
+            FaceHit zh=PickSceneFace(sc,{0,0.5f,0},{0,0,-1});
+            TEST_EXPECT_TRUE(ctx,zh.Valid());
+            TEST_EXPECT_EQ(ctx,(int)zh.kind,(int)FaceKind::Zone);
+            TEST_EXPECT_TRUE(ctx,zh.label.find("blue_score")!=
+                                 std::string::npos);
+            TEST_EXPECT_NEAR(ctx,zh.point.z,-5.5,1e-5);
+            FaceHit zch=PickSceneFace(sc,{-2,1.0f,10},{0,0,-1});
+            // Nearest from Red side is the tag plate (z=4.01)...
+            TEST_EXPECT_EQ(ctx,(int)zch.kind,(int)FaceKind::AprilTag);
+            TEST_EXPECT_TRUE(ctx,zch.label.find("7")!=
+                                 std::string::npos);
+            // ...zone cylinder behind it at engine z=6.6 face:
+            PreviewLayers noTags; noTags.aprilTags=false;
+            FaceHit zch2=PickSceneFace(
+                FilterPreviewScene(sc,noTags),{0,0.5f,10},{0,0,-1});
+            TEST_EXPECT_EQ(ctx,(int)zch2.kind,(int)FaceKind::Zone);
+            TEST_EXPECT_EQ(ctx,zch2.index,1);
+            TEST_EXPECT_NEAR(ctx,zch2.point.z,6.6,1e-4);
+            FaceHit sph=PickSceneFace(sc,{0,0.1f,-2},{0,0,-1});
+            TEST_EXPECT_EQ(ctx,(int)sph.kind,(int)FaceKind::Spawn);
+            TEST_EXPECT_TRUE(ctx,sph.label.find("Fuel A")!=
+                                 std::string::npos);
+            FaceHit gh=PickSceneFace(sc,{0,0.1f,3},{0,0,-1});
+            TEST_EXPECT_EQ(ctx,(int)gh.kind,(int)FaceKind::SpawnGrid);
+            TEST_EXPECT_EQ(ctx,gh.subIndex,1); // nearer piece x=8.5
+            FaceHit sth=PickSceneFace(sc,{2,0.25f,0},{0,0,-1});
+            TEST_EXPECT_EQ(ctx,(int)sth.kind,(int)FaceKind::Station);
+            TEST_EXPECT_TRUE(ctx,sth.label.find("Blue1")!=
+                                 std::string::npos);
+            // Hidden layer is not pickable.
+            PreviewLayers noZones; noZones.zones=false;
+            TEST_EXPECT_FALSE(ctx,PickSceneFace(
+                FilterPreviewScene(sc,noZones),
+                {0,0.5f,0},{0,0,-1}).Valid());
+            // Zone vs spawn measure + move zone onto spawn face.
+            auto zm=MeasureFaces(zh,sph);
+            TEST_EXPECT_TRUE(ctx,zm.valid);
+            TEST_EXPECT_TRUE(ctx,zm.centerDistanceM>0);
+            Tools::FieldBuilder::FieldBuilderState mvs;
+            mvs.manifest=mm;
+            TEST_EXPECT_TRUE(ctx,mvs.MoveMeasuredItem(
+                "zone",0,-1,zm.moveFirstDeltaNwuM));
+            TEST_EXPECT_NEAR(ctx,
+                mvs.manifest.scoringZones[0].centerM.x,
+                2.0+zm.moveFirstDeltaNwuM.x,1e-9);
+            TEST_EXPECT_TRUE(ctx,mvs.Undo());
+            TEST_EXPECT_NEAR(ctx,
+                mvs.manifest.scoringZones[0].centerM.x,2.0,1e-9);
+            TEST_EXPECT_TRUE(ctx,mvs.MoveMeasuredItem(
+                "spawn",0,-1,{0.25,0,0}));
+            TEST_EXPECT_NEAR(ctx,
+                mvs.manifest.pieceSpawns[0].positionM.x,4.25,1e-9);
+            TEST_EXPECT_TRUE(ctx,mvs.MoveMeasuredItem(
+                "grid",0,1,{0,0.5,0}));
+            TEST_EXPECT_NEAR(ctx,
+                mvs.manifest.spawnGrids[0].positionM.y,4.5,1e-9);
+            TEST_EXPECT_TRUE(ctx,mvs.MoveMeasuredItem(
+                "station",0,-1,{0.1,-0.2,0}));
+            TEST_EXPECT_NEAR(ctx,
+                mvs.manifest.allianceStations["Blue1"].xM,1.1,1e-9);
+            TEST_EXPECT_NEAR(ctx,
+                mvs.manifest.allianceStations["Blue1"].yM,5.8,1e-9);
+            // Tags/visuals never move through this path.
+            TEST_EXPECT_FALSE(ctx,mvs.MoveMeasuredItem(
+                "tag",0,-1,{1,0,0}));
+            TEST_EXPECT_FALSE(ctx,mvs.MoveMeasuredItem(
+                "zone",99,-1,{1,0,0}));
+        }
         // Applying snap touches only that axis, either target.
         Tools::FieldBuilder::FieldBuilderState ss; ss.manifest=m;
         auto sc0=ss.manifest.colliders[0].centerM;
