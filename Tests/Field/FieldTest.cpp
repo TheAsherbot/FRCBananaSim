@@ -2886,6 +2886,56 @@ void RunFieldTest(TestContext& ctx){
             BooleanOverlapVolumeM3(ramp,hole,24)>0.01);
         TEST_EXPECT_TRUE(ctx,
             BooleanOverlapVolumeM3(ramp,far,24)==0);
+        // Regression (Asher's hub Hull 7): a generated hull
+        // base - dozens of near-coplanar surface vertices
+        // with float32-scale noise - cut by a cylinder
+        // inside it at 64 segments. Re-triangulating clipped
+        // vertex sets for volume double-counted surface:
+        // overlap read 0.55 m3 on a 0.0026 m3 hull and Apply
+        // said "cutter does not overlap the base" while the
+        // overlap list showed shared volume. Overlap must
+        // be <= base volume and the cut must succeed.
+        {
+            Collider cover; cover.name="Generated Hull 7";
+            cover.shape="Hull";
+            cover.centerM={4.53,3.84,1.64};
+            const double pi=3.14159265358979;
+            int vi=0;
+            for(int iz=0;iz<4;++iz)
+            for(int ir=0;ir<3;++ir)
+            for(int ia=0;ia<6;++ia){
+                double z=-0.2+0.4*iz/3.0;
+                double r=0.30+0.35*ir/2.0+(z+0.2)*0.25;
+                double a=-pi/6+(pi/3)*ia/5.0;
+                double noise=((vi++*37)%11-5)*2e-8;
+                cover.hullVerticesM.push_back(
+                    {r*std::cos(a)+noise,
+                     r*std::sin(a)-noise,z+noise});
+            }
+            cover.halfExtentsM={0.75,0.4,0.2};
+            Collider hubCut; hubCut.name="Hub Cutter";
+            hubCut.shape="Cylinder";
+            hubCut.centerM={4.53,3.84,1.45};
+            hubCut.radiusM=0.45; hubCut.halfHeightM=0.35;
+            hubCut.halfExtentsM={0.45,0.45,0.35};
+            auto coverFaces=ConvexHullFaces(
+                cover.hullVerticesM);
+            double coverVol=HullVolumeM3(
+                cover.hullVerticesM,coverFaces);
+            double shared=BooleanOverlapVolumeM3(
+                cover,hubCut,64);
+            TEST_EXPECT_TRUE(ctx,coverVol>0);
+            TEST_EXPECT_TRUE(ctx,shared>0);
+            TEST_EXPECT_TRUE(ctx,shared<=coverVol*1.001);
+            TEST_EXPECT_TRUE(ctx,BooleanCutColliders(
+                cover,hubCut,64,pieces,bnote));
+            TEST_EXPECT_TRUE(ctx,bnote.find(
+                "does not overlap")==std::string::npos);
+            TEST_EXPECT_TRUE(ctx,pieces.size()>=4);
+            for(auto&pc:pieces)
+                TEST_EXPECT_TRUE(ctx,
+                    pc.hullVerticesM.size()<=128);
+        }
         Collider segA=ramp; segA.name="Seg A";
         Collider segB=ramp; segB.name="Seg B";
         segB.centerM={5,4.9,0.3};

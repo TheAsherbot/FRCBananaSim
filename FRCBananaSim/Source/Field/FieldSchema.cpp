@@ -698,10 +698,27 @@ std::vector<glm::dvec3> PolyVertices(const Poly& poly){
     return DedupePoints(all,1e-9);
 }
 double PolyVolume(const Poly& poly){
-    auto verts=PolyVertices(poly);
-    if(verts.size()<4) return 0;
-    auto faces=ConvexHullFaces(verts);
-    return faces.empty()?0:HullVolumeM3(verts,faces);
+    // Divergence theorem over the Poly's own faces, NOT a
+    // fresh ConvexHullFaces(PolyVertices): clipped pieces
+    // carry many exactly-coplanar/collinear vertices (cap
+    // crossings on cutter tangent planes, generated-hull
+    // cover faces), and re-triangulating that vertex set
+    // double-counted surface - overlap for Asher's hub hull
+    // read 0.55 m3 against a 0.0026 m3 base, piece volumes
+    // summed past the base, and BooleanCutColliders then
+    // reported "cutter does not overlap the base" while the
+    // overlap list showed a huge shared volume. The Poly
+    // faces are consistently outward-oriented (hull faces
+    // outward; ClipPoly keeps face order and winds its cap
+    // around +n, the kept side's outward normal), so the
+    // signed fan sum is the exact volume and overlap/cut
+    // accounting agree by construction.
+    double vol=0;
+    for(auto&face:poly.faces)
+        for(size_t i=1;i+1<face.size();++i)
+            vol+=glm::dot(face[0],
+                          glm::cross(face[i],face[i+1]));
+    return std::abs(vol)/6.0;
 }
 // Keep the n.x <= d side. Adds the cap polygon where the
 // plane cuts, ordered around its centroid so later clips
@@ -883,6 +900,21 @@ bool BooleanCutColliders(const Collider& base,
         note="cutter collider has no volume";
         return false;
     }
+    // Overlap volume by the exact clipping BooleanOverlap-
+    // VolumeM3 (the overlap list) uses, so Apply can never
+    // disagree with the list: if the list shows shared
+    // volume, the cut proceeds; the status only says
+    // "does not overlap" when this is truly ~0.
+    Poly inter=basePoly;
+    for(auto&pl:planes){
+        inter=ClipPoly(inter,pl.n,pl.d);
+        if(inter.faces.empty()) break;
+    }
+    double overlapVol=PolyVolume(inter);
+    if(overlapVol<=1e-10){
+        note="cutter does not overlap the base";
+        return false;
+    }
     std::vector<Poly> pieces;
     double keptVol=0;
     for(size_t i=0;i<planes.size();++i){
@@ -892,26 +924,36 @@ bool BooleanCutColliders(const Collider& base,
         double vol=PolyVolume(piece);
         if(vol>1e-10){ pieces.push_back(piece); keptVol+=vol; }
     }
-    if(pieces.empty()){
+    if(pieces.empty()||keptVol<=1e-10){
         note="cutter covers the whole base - nothing left";
-        return false;
-    }
-    if(baseVol-keptVol<1e-9){
-        note="cutter does not overlap the base";
         return false;
     }
     std::string group=base.name+" (boolean cut)";
     int k=0;
     for(auto&piece:pieces){
         auto verts=PolyVertices(piece);
-        // Drop interior points the clipping left behind.
+        // Drop interior points the clipping left behind -
+        // but only when the hull triangulation of this
+        // coplanar-heavy vertex set reproduces the piece
+        // volume; otherwise keep every vertex (Jolt's hull
+        // handles interior points) rather than dropping a
+        // real piece or shrinking it.
+        std::vector<glm::dvec3> kept=verts;
         auto faces=ConvexHullFaces(verts);
-        if(faces.empty()) continue;
-        std::vector<char> used(verts.size(),0);
-        for(auto&f:faces) for(int t=0;t<3;++t) used[f.v[t]]=1;
-        std::vector<glm::dvec3> kept;
-        for(size_t i=0;i<verts.size();++i)
-            if(used[i]) kept.push_back(verts[i]);
+        if(!faces.empty()){
+            std::vector<char> used(verts.size(),0);
+            for(auto&f:faces) for(int t=0;t<3;++t) used[f.v[t]]=1;
+            std::vector<glm::dvec3> filtered;
+            for(size_t i=0;i<verts.size();++i)
+                if(used[i]) filtered.push_back(verts[i]);
+            double pieceVol=PolyVolume(piece);
+            if(filtered.size()>=4&&
+               std::abs(HullVolumeM3(verts,faces)-pieceVol)<=
+                   0.01*pieceVol+1e-12)
+                kept=filtered;
+        }
+        if(kept.size()>128)
+            kept=SimplifyHullPoints(kept,128,0.001);
         if(kept.size()<4) continue;
         glm::dvec3 mn=kept[0],mx=kept[0];
         for(auto&p:kept){ mn=glm::min(mn,p); mx=glm::max(mx,p); }
@@ -933,7 +975,7 @@ bool BooleanCutColliders(const Collider& base,
         "boolean cut: %zu hull piece%s, %d segments, "
         "removed %.1f%% of base volume",
         out.size(),out.size()==1?"":"s",segments,
-        100.0*(baseVol-keptVol)/baseVol);
+        100.0*std::clamp(overlapVol/baseVol,0.0,1.0));
     note=buf;
     return true;
 }
