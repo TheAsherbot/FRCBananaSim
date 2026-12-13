@@ -5,7 +5,7 @@
 [![Graphics](https://img.shields.io/badge/Graphics-OpenGL%203.3%20Core-blue?logo=opengl)](https://www.opengl.org/)
 [![UI](https://img.shields.io/badge/GUI-Dear%20ImGui-7B68EE)](https://github.com/ocornut/imgui)
 [![WPILib](https://img.shields.io/badge/Bridge-Shared--Memory%20HALSim%20Extension-red)](https://github.com/wpilibsuite/allwpilib)
-[![Tests](https://img.shields.io/badge/Tests-43%20CTest%20Targets-blue)](Tests/)
+[![Tests](https://img.shields.io/badge/Tests-45%20CTest%20Targets-blue)](Tests/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-brightgreen?logo=windows)](https://github.com/)
 
 A high-fidelity, high-performance 3D robotics simulation platform for **FIRST Robotics Competition (FRC)** robots. Built from scratch in modern C++20 on top of **Jolt Physics**, custom Entity-Component-System (ECS) architecture, and a **shared-memory HALSim extension** for precision robot-code simulation (WPILib HALSim WebSocket remains as a fallback).
@@ -19,7 +19,8 @@ Test and tune autonomous and teleop robot code interactively in the 3D simulatio
 - **⚡ Deterministic Plant**: 200 Hz outer loop with the robot plant always substepped at a constant 1 kHz, regardless of transport (shared memory, WebSocket fallback, Playground manual control, or disconnected), so the same robot code sees the same plant on every path.
 - **🔄 High-Fidelity Swerve Dynamics**: 4-wheel independent steering and driving kinematics, wheel scrub modeling, chassis tilt/roll stabilization, and high-traction carpet physics.
 - **🏀 Realistic Game Piece Pipeline**: Compliant Hunt-Crossley contact modeling, aerodynamic drag and Magnus lift, surface traction forces, and optical beam-break sensor detection.
-- **🔌 WPILib Driver Station & HALSim Bridge**: Shared-memory HALSim extension (`halsim_bananasim.dll`, 1 kHz feedback) is the precision path for real robot code; the built-in WebSocket server (`:3300/wpilibws`) is the fallback.
+- **🤖 Multi-Robot `SimulationWorld` & Field Packs**: Shared `Scene`, `JoltContext`, world-owned `PhysicsSystem`, `PieceManager`, `ScoringEngine`, and `MatchController` supporting up to 6 concurrent robots (`collisionGroupID = 1..6`, isolated electrical/mechanism/sensor/roller ownership, per-slot IPC), authored via the **`FieldBuilder`** season pack app.
+- **🔌 WPILib Driver Station & HALSim Bridge**: Shared-memory HALSim extension (`halsim_bananasim.dll`, protocol v4, 1 kHz feedback) is the precision path for real robot code; the built-in WebSocket server (`:3300/wpilibws`, or `:3300+N` per slot) is the fallback.
 - **🛠️ Schema v1 CAD Ingestion**: Full pipeline from Autodesk Fusion 360 CAD exports into `manifest.json`, `sidecar.json`, and `materials.json`.
 - **🎯 Block 7 Calibration**: Robot code registers module-level tests (C++ and Java agents); the CalibrationConfigurator runs them on the real robot, in sim, or against past bundles, replays real vs sim in 3D, auto-fits plant parameters, and exports real-vs-sim CSVs. Calibration writes a separate `calibrated.json` overlay — it never edits your sidecar.
 - **🧰 Sidecar Configurator**: GUI editor for mechanisms, sensors, materials, and wiring with save validation, atomic saves with backups, and unsaved-changes prompts.
@@ -103,7 +104,7 @@ code — BananaSim is the plant only.
 1. Run `build_dll.bat` — it builds `halsim_bananasim.dll` (Release) and
    copies it to a stable path (`C:\Rototics\FRC\Libs\` by default) — not
    under the robot project's `build/jni`, which Gradle regenerates.
-   Rebuild/recopy after any shared-memory protocol change (currently v3);
+   Rebuild/recopy after any shared-memory protocol change (currently v4);
    a stale DLL fails the heartbeat instead of silently misbehaving.
 2. In your robot project's `build.gradle`, set `HALSIM_EXTENSIONS` to all
    three full paths (it replaces the whole list, so listing only the
@@ -139,20 +140,22 @@ FRCBananaSim/
 │   ├── Calibration/        # Block 7 replay, auto-fit, parameter registry, bundle import
 │   ├── Extension/          # halsim_bananasim HALSim extension DLL (runs in robot process)
 │   ├── Playground/         # Manual-control robot session
-│   ├── Tools/              # CalibrationConfigurator, Sidecar Configurator
+│   ├── Tools/              # CalibrationConfigurator, Sidecar Configurator, FieldBuilder
 │   ├── Control/            # Motor boundaries, PWM servos, driver station inputs
-│   ├── Core/               # Engine loop, fixed-timestep scheduler, ECS Scene & Systems
+│   ├── Core/               # Engine loop, SimulationWorld (1..6 robots), fixed-timestep scheduler, ECS Scene & Systems
+│   ├── Field/              # FieldSchema, FieldLoader, PieceManager, ScoringEngine, MatchController
 │   ├── Interaction/        # Cargo ball physics, aerodynamics (Magnus lift), compression
 │   ├── Physics/            # Jolt Physics context, rigid bodies, colliders, joints
-│   ├── Renderer/           # OpenGL 3.3 Core shaders, camera, procedural primitive meshes
+│   ├── Renderer/           # OpenGL 3.3 Core shaders, camera, procedural primitive & .glb meshes
 │   ├── Robot/              # Schema v1 loader, robot assembler, swerve drive, mechanisms
 │   ├── Telemetry/          # 200 Hz telemetry recorder, profiler window, CSV/FTC export
 │   └── Utils/              # DebugDraw immediate mode renderer, logger, math helpers
 ├── Resources/
 │   ├── Config/             # materials.json (friction/restitution)
+│   ├── Fields/             # Season packs (field.json, visual.glb, apriltags.json)
 │   └── Robots/             # CAD Schema v1 files (manifest.json, sidecar.json)
-├── FusionAddin/            # Autodesk Fusion 360 automated robot exporter script
-└── Tests/                  # 43 CTest targets: unit, endurance, calibration, configurator
+├── FusionAddin/            # Autodesk Fusion 360 automated robot & field exporter script
+└── Tests/                  # 45 CTest targets: unit, endurance, calibration, multi-robot, field, configurator
 ```
 
 ---
@@ -178,7 +181,7 @@ cmake -B build -S .
 # 3. Build Release configuration
 cmake --build build --config Release --target FRCBananaSim
 
-# 4. Run automated test suite (43 CTest targets)
+# 4. Run automated test suite (45 CTest targets)
 ctest --test-dir build -C Release --output-on-failure
 ```
 
@@ -208,7 +211,9 @@ Across all 3D viewports, CAD exports, and simulation dynamics:
 - [Configuration & Calibration Guide](Docs/Configuration%20%26%20Calibration%20Guide.md) — Comprehensive guide to mechanical parameters, electrical models, motor curves, and contact pair friction tables.
 - [CalibrationConfigurator Guide](Docs/CalibrationConfiguratorGuide.md) — Standalone physics calibration, live NT4 `/BananaCal` acquisition, 3D split-view replay, and `calibrated.json` tuning (also see [tool README](FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md)).
 - [Robot-Side Calibration Integration](Docs/RobotIntegration.md) — Drop-in C++ & Java `BananaCalibrationAgent` setup for RoboRIO & desktop WPILib sim (copy of [RobotIntegration/README.md](FRCBananaSim/Resources/RobotIntegration/README.md)).
-- [Shared-Memory Transport](Docs/SharedMemoryTransport.md) — Precision robot-code setup via the `halsim_bananasim` HALSim extension; WebSocket is the fallback.
+- [Shared-Memory Transport](Docs/SharedMemoryTransport.md) — Precision robot-code setup via the `halsim_bananasim` HALSim extension (protocol v4 + multi-robot slots); WebSocket is the fallback.
+- [Multi-Robot `SimulationWorld`](Docs/MultiRobotWorld.md) — Architecture of the 6-slot shared physics world, per-robot entity ownership, IPC channels, and `TeleportRobot`.
+- [FieldBuilder & Match Guide](Docs/FieldBuilderAndMatchGuide.md) — Authoring Season Field Packs (`field.json`, `visual.glb`, WPILib `apriltags.json`) and Practice/Match field rules.
 - [Sidecar Configurator & CAD Ingestion Guide](Docs/SidecarConfiguratorGuide.md) — Manual for defining mechanisms, collision hulls, joint limits, and sensor wiring (copy of [Configurator/README.md](FRCBananaSim/Source/Tools/Configurator/README.md)).
 - [Fusion 360 Add-in Guide](Docs/FusionAddinGuide.md) — Script for exporting CAD assemblies into Schema v1 `manifest.json` (copy of [FusionAddin/README.md](FusionAddin/README.md)).
 

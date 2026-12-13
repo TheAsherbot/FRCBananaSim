@@ -387,6 +387,7 @@ namespace
                 }
             }
 
+
             float radius = static_cast<float>(roller->radiusM > 0.001 ? roller->radiusM : 0.0508);
             float length = static_cast<float>(roller->lengthM > 0.001 ? roller->lengthM : 0.300);
 
@@ -398,7 +399,6 @@ namespace
 
             Entity vis = attachChildVisual(parentLink, PrimitiveShape::Cylinder,
                 roller->centerLocalM, qAlign, glm::vec3(radius * 2.0f, length, radius * 2.0f), rollerColor);
-
 
             if (vis != invalidEntity)
             {

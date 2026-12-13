@@ -1,0 +1,46 @@
+# Multi-Robot `SimulationWorld` Architecture (Block 8B)
+
+[`SimulationWorld`](../FRCBananaSim/Source/Core/SimulationWorld.h) is the multi-robot simulation host that allows 1 to 6 full `AssembledRobot` instances (`kMaxRobots = 6`) to run simultaneously inside one shared physics world.
+
+## World Ownership & Physics Pipeline
+
+Instead of letting each robot allocate and step its own `PhysicsSystem`, `SimulationWorld` owns:
+
+- **One ECS `Scene`** and **one `JoltContext`**.
+- **One world-owned `PhysicsSystem`** (stepped once per substep, managing field colliders, managed/free game pieces, and all active robot bodies).
+- **One `Interaction::Systems::FlightAerodynamicsSystem`**.
+- **Field & Match state** (`Field::FieldManifest`, static field colliders, `Field::PieceManager`, `Field::MatchController`, and `Field::ScoringEngine`).
+- **6 `RobotSlot` entries (`0..5`)**, each holding an optional `Robot::AssembledRobot`, `Control::SimInputs` / `Control::SimOutputs`, `Session::TransportSession`, `Bridge::SharedMemoryBridge`, and `Bridge::HALSimWebSocketServer`.
+
+When assembling a robot inside `SimulationWorld`, `RobotAssembler` injects the world's `PhysicsSystem` and `FlightAerodynamicsSystem` (`usesExternalPhysics = true`, `usesExternalFlightAero = true`), assigns each slot a distinct Jolt collision group (`collisionGroupID = 1 + robotSlotIndex`), and steps each robot via `StepPrePhysicsPipeline` (before the world `PhysicsSystem::FixedUpdate`) and `StepPostPhysicsPipeline` (after Jolt steps). This enables true robot-to-robot and bumper-to-bumper Jolt collisions while each robot's internal `GroupFilterTable` still suppresses self-collisions across its own links.
+
+## Per-Robot Isolation
+
+All per-robot systems scope their ECS queries to their owning robot rather than scanning the entire scene:
+
+- **Ownership tagging:** Every entity created by `RobotAssembler` for a robot is recorded in `AssembledRobot::ownedEntities` and tagged with `RobotOwnershipComponent { uint32_t slotIndex; }`.
+- **Chassis binding:** `SwerveDriveSystem` and `SensorSystem` bind explicitly to the robot's `chassisEntity` (`SetChassisEntity(...)`), removing global `chasses[0]` lookups.
+- **Scoped updates & inputs:** `RobotAssembler::ApplyInputs` and `RegisterOwnedEntities` scope `ElectricalSystem`, `ElevatorSystem`, `MechanismSystem`, `DifferentialMechanismSystem`, `FlywheelSystem`, `CompositeMassSystem`, `SwerveDriveSystem`, `SensorSystem`, and `RollerContactSystem` strictly to each robot's own entities.
+- **Game-piece ownership:** `GamePieceComponent::ownerRobotSlot` (`-1` when unowned) prevents a robot's rollers from manipulating or double-capturing pieces owned by another slot.
+
+## Per-Slot IPC & Starting Poses
+
+- **Shared-Memory & WebSocket channels:**
+  - Slot `0`: `Local\BananaSimSharedStateV4` and `:3300` (preserves single-robot defaults).
+  - Slots `1..5`: `Local\BananaSimSharedStateV4_slot1` .. `Local\BananaSimSharedStateV4_slot5` and `:3301` .. `:3305` (overridable via `RobotSlotConfig::shmMappingName` and `RobotSlotConfig::wsPort`).
+- **Disconnected obstacle/defender slots:** Slots can remain active without an external WPILib process connected (or be driven directly via `SetSlotDirectInputs`).
+- **Station start poses:** When `RobotSlotConfig::hasExplicitStartPose` is `false` and a `FieldManifest` is loaded with a matching `allianceStations` entry (`"Red1"`..`"Blue3"`), `SimulationWorld` seeds the robot's initial pose from that station automatically.
+
+## `TeleportRobot`
+
+`SimulationWorld::TeleportRobot(slotIndex, posWpiNWU, headingRad, rezeroGyro)`:
+
+1. Moves the slot's root chassis Jolt body to the new Engine-frame pose and zeroes linear/angular velocity.
+2. Resets `SwerveDriveSystem` chassis motion state and velocity deltas (`ResetPose(posNWU, yawRad)`).
+3. Resets `SensorSystem` / `IMUSensorModel` (`rezeroGyro = true` zeroes yaw at the new pose; `rezeroGyro = false` sets field-absolute NWU `headingRad`).
+4. Releases any `GamePieceComponent` pieces owned by `slotIndex` back to free state and propagates link transforms immediately.
+
+## Verification & Scope Notes
+
+- Verified by `MultiRobotWorldTest` (`FRCBananaSim_Tests.exe --multi-robot`), covering 6 concurrent full `AssembledRobot` instances in one world, bumper-to-bumper collision impulse, isolated electrical/input/sensor state, and `TeleportRobot`.
+- Multi-slot UI controls (6-slot Match roster GUI) and headless/fleet CLI runners are planned for Block 8C.
