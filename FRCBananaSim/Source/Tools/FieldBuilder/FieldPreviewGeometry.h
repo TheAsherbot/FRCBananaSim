@@ -204,6 +204,10 @@ FaceGroup GroupCoplanarFace(const std::vector<glm::vec3>& positions,
 // from the selected seed triangles, bounded to the seed bounds
 // expanded by marginM (triangle centroids) so a click on one
 // part of a color-batched field GLB does not swallow the field.
+// Growth does not cross sharp feature edges (dihedral > 75 deg):
+// that is where one part ends and the assembly it touches begins
+// (a hub back cover crawled into the whole hub, 7757 triangles,
+// and its hull became a diamond filling the assembly).
 // Same indexed-mesh frame in/out; capped at maxTris.
 std::vector<int> ExpandConnectedTriangles(
     const std::vector<glm::vec3>& positions,
@@ -240,10 +244,16 @@ struct ColliderCandidate {
 // both capped at hullMaxVerts. A flat selection is extruded
 // to a thin solid. Hulls carry a small score penalty so a
 // clean primitive still wins when it fits well.
+// seedTrisNwu: the faces the user actually clicked, when
+// trisNwu also includes surrounding geometry. The Hull
+// candidate is built from the seed faces ONLY (surrounding
+// geometry is for inferring primitives; hulling it fills the
+// whole assembly). Empty = hull uses trisNwu.
 std::vector<ColliderCandidate> FitColliderCandidates(
     const std::vector<FitTriangle>& trisNwu,
     bool autoRotate=true,double hullTolM=0.01,
-    size_t hullMaxVerts=64);
+    size_t hullMaxVerts=64,
+    const std::vector<FitTriangle>& seedTrisNwu={});
 // Ghost-preview triangles (NWU) for a candidate collider.
 std::vector<glm::dvec3> ColliderGhostTriangles(
     const Field::Collider& c);

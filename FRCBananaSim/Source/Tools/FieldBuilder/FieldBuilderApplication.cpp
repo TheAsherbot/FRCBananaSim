@@ -472,8 +472,10 @@ struct Preview3D {
             const std::vector<EditorUiState::GenSel>& selection,
             bool expand,double fieldLengthM,double fieldWidthM,
             std::vector<FitTriangle>& outNwu,
-            std::vector<glm::vec3>& outHighlightEngine) const {
+            std::vector<glm::vec3>& outHighlightEngine,
+            std::vector<FitTriangle>& outSeedNwu) const {
         outNwu.clear(); outHighlightEngine.clear();
+        outSeedNwu.clear();
         if(!glbModelValid) return 0;
         for(auto&sel:selection){
             if(sel.subIndex<0||sel.subIndex>=(int)glbCpu.size())
@@ -496,12 +498,12 @@ struct Preview3D {
                 // by its whole diagonal and swallow the entire
                 // hub (40k triangles). Surrounding = the part
                 // touching the selection, not the whole assembly.
-                double margin=std::clamp(0.30*diag,0.10,0.35);
+                double margin=std::clamp(0.15*diag,0.05,0.15);
                 tris=ExpandConnectedTriangles(cpu.pos,cpu.idx,
                                               sel.triIndices,margin,
                                               20000);
             }
-            for(int t:tris){
+            auto toFit=[&](int t){
                 FitTriangle ft;
                 for(int k=0;k<3;++k){
                     glm::vec3 e=glm::vec3(glbModel*glm::vec4(
@@ -510,8 +512,12 @@ struct Preview3D {
                         EngineToWpiNwu(glm::dvec3(e),
                                        fieldLengthM,fieldWidthM);
                 }
-                outNwu.push_back(ft);
-            }
+                return ft; };
+            for(int t:tris) outNwu.push_back(toFit(t));
+            // Clicked faces only: the Hull candidate follows
+            // these, never the surrounding assembly.
+            for(int t:sel.triIndices)
+                outSeedNwu.push_back(toFit(t));
         }
         return (int)outNwu.size();
     }
@@ -801,8 +807,8 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             ui.genDirty=true;
         ImGui::SameLine();
         ImGui::TextDisabled("Hull candidate follows the "
-            "selection outline (covers); lower = more "
-            "vertices, exact hull also listed");
+            "selected faces only (covers), even with "
+            "surrounding on; lower = more vertices");
         if(!ui.genSelection.empty())
             ImGui::Text("%zu face(s) selected, fit uses %d "
                         "triangles%s",ui.genSelection.size(),
@@ -1085,17 +1091,19 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     addSlot(ui.measureSecond,ui.groupSecond,ui.groupSecondTris,
             {0.2f,1.0f,0.4f,0.85f});
     if(ui.genMode&&ui.genDirty&&pv.glbModelValid){
-        std::vector<FitTriangle> fitTris;
+        std::vector<FitTriangle> fitTris,seedTris;
         ui.genFitTris=pv.CollectGenTriangles(ui.genSelection,
             ui.genExpand,m.fieldLengthM,m.fieldWidthM,fitTris,
-            ui.genSelTris);
+            ui.genSelTris,seedTris);
         std::string prevShape=
             ui.genChoice>=0&&
             ui.genChoice<(int)ui.genCandidates.size()
             ?ui.genCandidates[ui.genChoice].collider.shape
             :std::string{};
         ui.genCandidates=FitColliderCandidates(fitTris,
-            ui.genAutoRotate,ui.genHullTolMm/1000.0,64);
+            ui.genAutoRotate,ui.genHullTolMm/1000.0,64,
+            ui.genExpand?seedTris
+                         :std::vector<FitTriangle>{});
         ui.genChoice=0;
         for(size_t i=0;i<ui.genCandidates.size();++i)
             if(ui.genCandidates[i].collider.shape==prevShape){

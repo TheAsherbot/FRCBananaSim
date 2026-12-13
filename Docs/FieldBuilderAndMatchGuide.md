@@ -388,10 +388,13 @@ Field keeps score. Match: pack timing following the DS clock.
   **Clear selection** empties). With **Include surrounding
   geometry** on, the fit also uses the connected triangles
   around your selection, tightly bounded by distance from the
-  selection (one face must not swallow a whole hub - an orange
-  warning appears if it grabs thousands of triangles; uncheck
-  it then). That is how clicking one facet of a climb bar
-  still finds the whole bar. It fits Box, Wedge, vertical
+  selection and stopping at sharp feature edges (where one
+  part ends and the assembly it touches begins), so one face
+  must not swallow a whole hub - an orange warning appears if
+  it still grabs thousands of triangles; uncheck it then.
+  That is how clicking one facet of a climb bar still finds
+  the whole bar. The **Hull** candidate always follows the
+  faces you selected only, never the surrounding geometry. It fits Box, Wedge, vertical
   Cylinder, vertical Capsule (also the sphere approximation;
   there is no Sphere collider shape), and Bar (horizontal
   cylinder - axis figured from the surface normals, which are

@@ -205,6 +205,7 @@ void RunFieldTest(TestContext& ctx){
         col.halfExtentsM={0.5,0.25,1.0}; col.yawDeg=30;
         pm.colliders.push_back(col);
         ScoringZone zone; zone.id="blue_hub"; zone.alliance="Blue";
+        zone.shape="Cylinder"; // radius/halfHeight below
         zone.centerM={4,4,1.5}; zone.radiusM=0.6; zone.halfHeightM=0.3;
         pm.scoringZones.push_back(zone);
         pm.pieceSpawns.push_back({"game_piece",{8,4,0.1}});
@@ -216,6 +217,11 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_EQ(ctx,(int)scene.cylinders.size(),1);
         // Collider box: engine center (y-W/2, z, x-L/2)=(-2,1,-4),
         // half extents permuted (hy,hz,hx), yaw preserved.
+        // Guarded: a count mismatch must fail cleanly, not
+        // segfault on boxes[4]/cylinders[0] (it did).
+        if(scene.boxes.size()<=4||scene.cylinders.empty()){
+            TEST_EXPECT_TRUE(ctx,false);
+        }else{
         const auto& hub=scene.boxes[4];
         TEST_EXPECT_NEAR(ctx,hub.center.x,-2.0,1e-6);
         TEST_EXPECT_NEAR(ctx,hub.center.y,1.0,1e-6);
@@ -225,6 +231,7 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,hub.halfExtents.z,0.5,1e-6);
         TEST_EXPECT_NEAR(ctx,hub.yawDeg,30.0,1e-6);
         TEST_EXPECT_NEAR(ctx,scene.cylinders[0].radius,0.6,1e-6);
+        }
         bool tagLabel=false;
         for(auto&label:scene.labels) if(label.text=="Tag 7") tagLabel=true;
         TEST_EXPECT_TRUE(ctx,tagLabel);
@@ -1952,7 +1959,12 @@ void RunFieldTest(TestContext& ctx){
                 pos.push_back(glm::vec3(tr.v[k]));
                 idx.push_back((unsigned)pos.size()-1); }
             auto ex=ExpandConnectedTriangles(pos,idx,{0},1.0);
-            TEST_EXPECT_EQ(ctx,(int)ex.size(),(int)barTris);
+            // Smooth side surface only: the 90-degree end
+            // caps are a sharp feature edge and are not
+            // crossed (same gate that stops a cover crawling
+            // into its assembly). Side tris still fit Bar.
+            TEST_EXPECT_TRUE(ctx,ex.size()<barTris);
+            TEST_EXPECT_TRUE(ctx,ex.size()>=32);
             std::vector<FitTriangle> sub;
             for(int i:ex) sub.push_back(bt[i]);
             auto c=FitColliderCandidates(sub);
@@ -2167,6 +2179,87 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,ex.size()<100);
             auto capped=ExpandConnectedTriangles(pos,idx,{0},5.0,50);
             TEST_EXPECT_TRUE(ctx,capped.size()<=50);
+        }
+        // Cover + assembly: a flat cover sheet sharing an edge
+        // with a big perpendicular hub wall must NOT expand
+        // into the wall (Asher: 2 cover faces + surrounding
+        // grabbed 7757 hub triangles, hull became a diamond).
+        {
+            std::vector<glm::vec3> pos; std::vector<unsigned> idx;
+            auto quad=[&](glm::vec3 a,glm::vec3 b,glm::vec3 c,
+                          glm::vec3 d){
+                unsigned base=(unsigned)pos.size();
+                pos.insert(pos.end(),{a,b,c,d});
+                idx.insert(idx.end(),{base,base+1,base+2,
+                                      base,base+2,base+3}); };
+            // Cover: 0.8 x 0.7 sheet at z=1.6, subdivided.
+            for(int i=0;i<4;++i) for(int j=0;j<4;++j){
+                float x0=4.0f+0.2f*i,x1=x0+0.2f;
+                float y0=3.6f+0.175f*j,y1=y0+0.175f;
+                quad({x0,y0,1.6f},{x1,y0,1.6f},
+                     {x1,y1,1.6f},{x0,y1,1.6f});
+            }
+            size_t coverTris=idx.size()/3;
+            // Hub wall hanging from the cover's x=4.8 edge,
+            // subdivided, sharing that edge's vertices.
+            for(int j=0;j<4;++j) for(int k=0;k<8;++k){
+                float y0=3.6f+0.175f*j,y1=y0+0.175f;
+                float z1=1.6f-0.15f*k,z0=z1-0.15f;
+                quad({4.8f,y0,z0},{4.8f,y1,z0},
+                     {4.8f,y1,z1},{4.8f,y0,z1});
+            }
+            // Margin 1.0: bounds include the wall; only the
+            // sharp-edge gate keeps expansion on the cover.
+            auto ex=ExpandConnectedTriangles(pos,idx,{0,1},1.0);
+            TEST_EXPECT_EQ(ctx,(int)ex.size(),(int)coverTris);
+        }
+        // Hull follows selected faces only: fit triangles =
+        // cover + a big surrounding box, seed = cover. Hull
+        // bounds must match the cover, not the assembly.
+        {
+            std::vector<FitTriangle> seed,all;
+            auto quad=[&](std::vector<FitTriangle>&t,
+                          glm::dvec3 a,glm::dvec3 b,
+                          glm::dvec3 c,glm::dvec3 d){
+                t.push_back({{a,b,c}}); t.push_back({{a,c,d}}); };
+            quad(seed,{4,3.6,1.6},{4.8,3.6,1.6},
+                 {4.8,4.3,1.6},{4,4.3,1.6});
+            all=seed;
+            // Surrounding assembly: big box under the cover.
+            glm::dvec3 o{4.4,3.95,0.9},h{0.7,0.7,0.7};
+            glm::dvec3 p[8];
+            for(int i=0;i<8;++i)
+                p[i]=o+glm::dvec3{i&1?h.x:-h.x,i&2?h.y:-h.y,
+                                  i&4?h.z:-h.z};
+            quad(all,p[0],p[1],p[3],p[2]);
+            quad(all,p[4],p[6],p[7],p[5]);
+            quad(all,p[0],p[4],p[5],p[1]);
+            quad(all,p[2],p[3],p[7],p[6]);
+            quad(all,p[0],p[2],p[6],p[4]);
+            quad(all,p[1],p[5],p[7],p[3]);
+            auto cands=FitColliderCandidates(all,true,0.01,64,seed);
+            const ColliderCandidate* hullCand=nullptr;
+            for(auto&cand:cands)
+                if(cand.collider.shape=="Hull"&&!hullCand)
+                    hullCand=&cand;
+            TEST_EXPECT_TRUE(ctx,hullCand!=nullptr);
+            if(hullCand){
+                auto&hc=hullCand->collider;
+                TEST_EXPECT_NEAR(ctx,hc.centerM.x,4.4,0.01);
+                TEST_EXPECT_NEAR(ctx,hc.centerM.y,3.95,0.01);
+                TEST_EXPECT_NEAR(ctx,hc.centerM.z,1.6,0.01);
+                TEST_EXPECT_NEAR(ctx,hc.halfExtentsM.x,0.4,0.01);
+                TEST_EXPECT_NEAR(ctx,hc.halfExtentsM.y,0.35,0.01);
+                TEST_EXPECT_TRUE(ctx,hc.halfExtentsM.z<0.02);
+                // Ghost bounds = hull bounds (no transform
+                // blowup): every ghost vertex inside the
+                // cover bounds + extrusion.
+                for(auto&v:ColliderGhostTriangles(hc)){
+                    TEST_EXPECT_TRUE(ctx,v.x>=3.99&&v.x<=4.81);
+                    TEST_EXPECT_TRUE(ctx,v.y>=3.59&&v.y<=4.31);
+                    TEST_EXPECT_TRUE(ctx,v.z>=1.58&&v.z<=1.62);
+                }
+            }
         }
         // Preview: Bar renders/picks as a HORIZONTAL cylinder
         // (it used to fall through to a box), Cylinder stays

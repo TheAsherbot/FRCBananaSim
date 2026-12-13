@@ -1054,6 +1054,13 @@ std::vector<int> ExpandConnectedTriangles(
     byVert.reserve(candList.size()*3);
     for(int t:candList)
         for(int k=0;k<3;++k) byVert[KeyOf(tri(t,k))].push_back(t);
+    // Face normals for the sharp-edge gate (abs dot: GLB
+    // winding is not consistent across parts).
+    auto triNormal=[&](int t)->glm::dvec3{
+        glm::dvec3 cr=glm::cross(tri(t,1)-tri(t,0),
+                                 tri(t,2)-tri(t,0));
+        double l=glm::length(cr);
+        return l>1e-14?cr/l:glm::dvec3{0,0,1}; };
     std::vector<char> inGroup(triCount,0);
     std::vector<int> stack(seeds.begin(),seeds.end());
     for(int t:stack) inGroup[t]=1;
@@ -1068,8 +1075,12 @@ std::vector<int> ExpandConnectedTriangles(
             for(int nb:it->second)
                 if(nb!=t&&!inGroup[nb]) shared[nb]++;
         }
+        glm::dvec3 n=triNormal(t);
         for(auto&[nb,count]:shared)
-            if(count>=2&&!inGroup[nb]){
+            if(count>=2&&!inGroup[nb]&&
+               std::abs(glm::dot(n,triNormal(nb)))>0.259){
+                // cos(75 deg): smooth/curved surface of the
+                // same part; sharper = part boundary.
                 inGroup[nb]=1; stack.push_back(nb); }
     }
     return out;
@@ -1077,7 +1088,8 @@ std::vector<int> ExpandConnectedTriangles(
 
 std::vector<ColliderCandidate> FitColliderCandidates(
         const std::vector<FitTriangle>& tris,bool autoRotate,
-        double hullTolM,size_t hullMaxVerts){
+        double hullTolM,size_t hullMaxVerts,
+        const std::vector<FitTriangle>& seedTris){
     std::vector<ColliderCandidate> out;
     if(tris.empty()) return out;
     // Area-weighted surface samples (centroid + vertices),
@@ -1565,9 +1577,31 @@ std::vector<ColliderCandidate> FitColliderCandidates(
     // plus an exact-ish 1 mm hull when simplification loses
     // vertices. Flat selections extrude to a thin solid.
     {
+        // Hull from the clicked faces only when surrounding
+        // geometry was mixed in: hulling the surrounding
+        // assembly is what made the hub cover a diamond.
+        const std::vector<FitTriangle>& hullTris=
+            seedTris.empty()?tris:seedTris;
         std::vector<glm::dvec3> points;
-        points.reserve(tris.size()*3);
-        for(auto&tr:tris) for(auto&p:tr.v) points.push_back(p);
+        points.reserve(hullTris.size()*3);
+        for(auto&tr:hullTris) for(auto&p:tr.v) points.push_back(p);
+        // Seed surface samples for scoring the hull against
+        // what the user selected (not the assembly).
+        std::vector<Sample> seedSamples;
+        double seedArea=0;
+        if(!seedTris.empty()){
+            size_t sstride=std::max<size_t>(1,seedTris.size()/20000);
+            for(size_t i=0;i<seedTris.size();i+=sstride){
+                auto&a=seedTris[i].v[0]; auto&b=seedTris[i].v[1];
+                auto&c=seedTris[i].v[2];
+                double area=0.5*glm::length(glm::cross(b-a,c-a));
+                if(area<=0) continue;
+                seedArea+=area*(double)sstride;
+                seedSamples.push_back({(a+b+c)/3.0,area});
+                for(auto&p:seedTris[i].v)
+                    seedSamples.push_back({p,area/3.0});
+            }
+        }
         auto addHull=[&](double tolM,const char* kind){
             Field::Collider c; std::string note;
             if(!Field::BuildHullCollider(points,hullMaxVerts,
@@ -1580,11 +1614,32 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             cand.volumeM3=Field::HullVolumeM3(c.hullVerticesM,
                                               faces);
             glm::dvec3 ctr=c.centerM;
-            score(cand,[&](glm::dvec3 p){
-                return Field::HullSignedDistanceM(faces,p-ctr); });
+            if(seedSamples.empty()){
+                score(cand,[&](glm::dvec3 p){
+                    return Field::HullSignedDistanceM(faces,p-ctr); });
+            }else{
+                double sw=0,se=0,covered=0;
+                for(auto&s:seedSamples){
+                    double d=std::abs(
+                        Field::HullSignedDistanceM(faces,s.p-ctr));
+                    sw+=s.w; se+=s.w*d*d;
+                    if(d<=tol) covered+=s.w;
+                }
+                cand.rmsM=std::sqrt(se/std::max(1e-18,sw));
+                cand.coverage=covered/std::max(1e-18,sw);
+                cand.score=cand.rmsM+
+                    (1.0-cand.coverage)*0.10*diag;
+            }
             // Small complexity penalty: a clean primitive
             // that fits well beats a faceted hull of itself.
+            // Extra penalty when the seed is a small facet of
+            // a big surrounding part (one bar facet): the
+            // primitive inferred from surrounding wins; a
+            // cover selection still beats the assembly box.
             cand.score+=0.004;
+            if(!seedTris.empty()&&totalArea>0)
+                cand.score+=0.02*std::max(0.0,
+                    1.0-seedArea/totalArea);
             // But when the hull follows the outline tighter
             // than the bounding box (much less volume, no
             // worse surface fit - the cover case, where RMS
@@ -1597,6 +1652,7 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                     cand.score=std::min(cand.score,
                                         other.score-0.001);
             cand.note=std::string(kind)+": "+note+
+                (seedTris.empty()?"":" of selected faces only")+
                 " (convex - notches filled)";
             out.push_back(cand);
         };
