@@ -1786,7 +1786,12 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::SameLine(); ImGui::TextDisabled("%zu colliders",m.colliders.size());
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
             if(EntryHeader(ui,PickKind::Collider,i,
-                    state.ColliderLabel(i)+"  ("+c.shape+")"+
+                    state.ColliderLabel(i)+"  ("+
+                    (FRCBananaSim::Field::IsParametricComposite(c)
+                        ?FRCBananaSim::Field::
+                            ParametricCompositeLabel(
+                                c.compositeType)
+                        :c.shape)+")"+
                     (c.hidden?"  (hidden)":"")+
                     (c.oneWay?"  (one-way)":""),ui.forceColliders)){
             RenameField("collider"+std::to_string(i),c.name,
@@ -1796,9 +1801,18 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             { glm::dvec3 oldHalf=c.halfExtentsM;
               InputDouble3("Half-size (m) - full size is 2x this",
                            &c.halfExtentsM.x);
+              // Parametric object: half-size is its overall
+              // size; editing it regenerates the parts.
+              if(FRCBananaSim::Field::IsParametricComposite(c)){
+                  if(c.halfExtentsM.x!=oldHalf.x||
+                     c.halfExtentsM.y!=oldHalf.y||
+                     c.halfExtentsM.z!=oldHalf.z)
+                      state.ResizeParametric(i,oldHalf,
+                                             c.halfExtentsM);
+              }
               // Hull: half-size is the vertex bounding box;
               // editing it scales the vertices to match.
-              if(c.shape=="Hull"||c.shape=="Compound")
+              else if(c.shape=="Hull"||c.shape=="Compound")
                   for(int a=0;a<3;++a)
                       if(oldHalf[a]>1e-9&&
                          std::abs(c.halfExtentsM[a]-oldHalf[a])>1e-12){
@@ -1869,6 +1883,10 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule","Sphere","Hull","Compound"}){
                 SameLineIfFits(sh);
                 if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{
+                    // Picking a plain shape by hand ends the
+                    // parametric object (parts stay as-is).
+                    c.compositeType.clear();
+                    c.compositeParams.clear();
                     c.shape=sh;
                     // Hull needs vertices: seed from the
                     // current box corners, then Generate
@@ -1936,26 +1954,59 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     "Compound: %zu sub-hull parts, %zu "
                     "vertices, %zu faces, volume %.4f m3. "
                     "ONE entry / one physics body; "
-                    "mirror/move/rename/delete as one; "
-                    "half-size scales all parts. Condense "
-                    "with Hull Simplifier above.",
+                    "mirror/move/rename/delete as one. "
+                    "Condense with Hull Simplifier above.",
                     c.subHullsM.size(),totalVerts,totalFaces,
                     FRCBananaSim::Field::ColliderVolumeM3(c));
             }
-            if(ImGui::Button("Make Hub (hollow+ramp+exit)")){
-                state.MakeHubComposite(i); ui.selection={};
-                ImGui::PopID(); break; }
-            SameLineIfFits("Make Bump (2 ramps)");
-            if(ImGui::Button("Make Bump (2 ramps)")){
-                state.MakeBumpComposite(i); ui.selection={};
-                ImGui::PopID(); break; }
-            if(ImGui::Button("Make Tower (posts+bar)")){
-                state.MakeTowerComposite(i); ui.selection={};
-                ImGui::PopID(); break; }
-            SameLineIfFits("Make Trench (drive under)");
-            if(ImGui::Button("Make Trench (drive under)")){
-                state.MakeTrenchComposite(i); ui.selection={};
-                ImGui::PopID(); break; }
+            // Generic composite object: ONE entry edited by
+            // parameters, not a pile of pieces. No game-
+            // specific presets.
+            if(FRCBananaSim::Field::IsParametricComposite(c)){
+                WrappedDisabled(
+                    "%s object: edit the parameters or the "
+                    "half-size above and the parts regenerate "
+                    "live. It mirrors/moves/deletes as one "
+                    "thing. Split it only if you need to "
+                    "hand-edit the individual pieces.",
+                    FRCBananaSim::Field::
+                        ParametricCompositeLabel(
+                            c.compositeType).c_str());
+                for(auto&spec:FRCBananaSim::Field::
+                        ParametricCompositeParams(
+                            c.compositeType,c.halfExtentsM)){
+                    double v=c.compositeParams.count(spec.key)
+                        ?c.compositeParams[spec.key]
+                        :spec.defaultValue;
+                    double old=v;
+                    LabeledInputDouble(spec.label.c_str(),&v);
+                    if(v!=old)
+                        state.SetParametricParam(i,spec.key,v);
+                }
+            }else{
+                if(ImGui::Button(
+                        "Convert to Two-Way Ramp")){
+                    state.ConvertToParametricComposite(
+                        i,"TwoWayRamp");
+                    ui.selection={PickKind::Collider,(int)i};
+                    ImGui::PopID(); break; }
+                WrappedDisabled(
+                    "Two wedges meeting at a ridge, as ONE "
+                    "object edited by ridge offset/height/"
+                    "flat top. Slope runs along local X; "
+                    "yaw turns it.");
+            }
+            if(FRCBananaSim::Field::IsParametricComposite(c)||
+               (c.shape=="Compound"&&c.subHullsM.size()>1)){
+                if(ImGui::Button("Split into parts")){
+                    state.SplitColliderIntoParts(i);
+                    ui.selection={};
+                    ImGui::PopID(); break; }
+                WrappedDisabled(
+                    "Split into ordinary grouped pieces you "
+                    "can edit one by one (they still mirror/"
+                    "move together as a group).");
+            }
             if(c.shape=="Sphere"){
                 WrappedDisabled("Sphere: radius only. "
                     "Handy as a Boolean cutter.");
@@ -1972,11 +2023,15 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     ?"Half length (m, along bar)"
                     :"Half height (m, along Z up)",&c.halfHeightM);
             }
-            if(ImGui::Button("Convert to Ramp")) state.ConvertColliderToRamp(i);
+            if(ImGui::Button("Convert to Wedge"))
+                DiscreteEdit(state,[&]{
+                    c.compositeType.clear();
+                    c.compositeParams.clear();
+                    c.shape="Wedge"; });
             SameLineIfFits("Add Piece");
             if(ImGui::Button("Add Piece")){ state.AddColliderPiece(i);
                 ImGui::PopID(); break; }
-            WrappedDisabled("Wedge slopes down toward yaw+180; hub exit faces yaw+180.");
+            WrappedDisabled("Wedge slopes down toward yaw+180.");
             if(ImGui::Button("Mirror Red<->Blue"))
                 state.MirrorCollider(i,MM::RedBlue,mirrorReplace);
             SameLineIfFits("Mirror Left<->Right");

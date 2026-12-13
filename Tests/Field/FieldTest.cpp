@@ -1256,44 +1256,112 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,gs.RenameGrid(gi,"Fuel Grid")=="Fuel Grid");
         TEST_EXPECT_TRUE(ctx,gs.Undo());
     }
-    // --- Hub composite + bump + ramp conversion (editor state)
-    FieldManifest hubM=m;
+    // --- Parametric Two-Way Ramp: ONE object, edited by
+    //     parameters, split into pieces only on request.
+    //     (No game-specific preset conversions.)
+    FieldManifest rampM=m;
     {
         Tools::FieldBuilder::FieldBuilderState hs; hs.manifest=m;
         hs.manifest.colliders.clear();
-        Field::Collider hub; hub.name="Hub Blue"; hub.shape="Box";
-        hub.centerM={4.7,4.0,0.9}; hub.halfExtentsM={0.7,0.7,0.9};
-        hs.manifest.colliders.push_back(hub);
-        int pieces=hs.MakeHubComposite(0);
-        TEST_EXPECT_TRUE(ctx,pieces>=7);
-        bool hasRamp=false,hasExit=false;
-        for(auto&c:hs.manifest.colliders){
-            TEST_EXPECT_TRUE(ctx,c.group=="Hub Blue");
-            if(c.shape=="Wedge") hasRamp=true;
-            if(c.name.find("lintel")!=std::string::npos) hasExit=true;
-        }
-        TEST_EXPECT_TRUE(ctx,hasRamp&&hasExit);
-        hubM=hs.manifest;
+        Field::Collider ramp; ramp.name="Ramp Blue";
+        ramp.shape="Box";
+        ramp.centerM={8,4,0.15}; ramp.halfExtentsM={0.5,1.0,0.15};
+        hs.manifest.colliders.push_back(ramp);
+        int parts=hs.ConvertToParametricComposite(
+            0,"TwoWayRamp");
+        TEST_EXPECT_EQ(ctx,parts,2);
+        // Still ONE entry, not two wedge entries.
+        TEST_EXPECT_EQ(ctx,(int)hs.manifest.colliders.size(),1);
+        auto&rc=hs.manifest.colliders[0];
+        TEST_EXPECT_TRUE(ctx,rc.shape=="Compound");
+        TEST_EXPECT_TRUE(ctx,rc.compositeType=="TwoWayRamp");
+        TEST_EXPECT_TRUE(ctx,Field::IsParametricComposite(rc));
+        TEST_EXPECT_EQ(ctx,(int)rc.subHullsM.size(),2);
+        TEST_EXPECT_TRUE(ctx,rc.group.empty());
+        // Ridge solid at center top, air above the slopes.
+        TEST_EXPECT_TRUE(ctx,Field::ColliderContainsPoint(
+            rc,{8,4,0.28}));
+        TEST_EXPECT_FALSE(ctx,Field::ColliderContainsPoint(
+            rc,{7.6,4,0.28}));
+        TEST_EXPECT_FALSE(ctx,Field::ColliderContainsPoint(
+            rc,{8.4,4,0.28}));
+        // Parameter edit regenerates live: flat top adds a
+        // third part, ridge offset moves the ridge.
+        TEST_EXPECT_TRUE(ctx,hs.SetParametricParam(
+            0,"flatTopM",0.2));
+        TEST_EXPECT_EQ(ctx,(int)rc.subHullsM.size(),3);
+        TEST_EXPECT_TRUE(ctx,hs.SetParametricParam(
+            0,"ridgeOffsetM",0.2));
+        TEST_EXPECT_TRUE(ctx,Field::ColliderContainsPoint(
+            rc,{8.2,4,0.28}));
+        TEST_EXPECT_FALSE(ctx,hs.SetParametricParam(
+            0,"noSuchParam",1.0));
+        TEST_EXPECT_EQ(ctx,hs.ConvertToParametricComposite(
+            0,"NoSuchType"),0);
+        // Half-size edit resizes the object (parameters
+        // scale with it) and regenerates at the new size.
+        TEST_EXPECT_TRUE(ctx,hs.ResizeParametric(
+            0,rc.halfExtentsM,{0.8,1.0,0.25}));
+        TEST_EXPECT_TRUE(ctx,Field::ColliderContainsPoint(
+            rc,{8.32,4,0.38}));
+        TEST_EXPECT_TRUE(ctx,hs.ResizeParametric(
+            0,rc.halfExtentsM,{0.5,1.0,0.15}));
+        TEST_EXPECT_TRUE(ctx,hs.SetParametricParam(
+            0,"flatTopM",0.0));
+        TEST_EXPECT_TRUE(ctx,hs.SetParametricParam(
+            0,"ridgeOffsetM",0.0));
+        TEST_EXPECT_TRUE(ctx,hs.RegenerateParametric(0));
+        // JSON round-trip: type + params stored, parts
+        // regenerated from them on load.
+        FieldManifest rm2; std::string rerr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(hs.manifest),rm2,rerr));
+        TEST_EXPECT_EQ(ctx,(int)rm2.colliders.size(),1);
+        TEST_EXPECT_TRUE(ctx,
+            rm2.colliders[0].compositeType=="TwoWayRamp");
+        TEST_EXPECT_EQ(ctx,
+            (int)rm2.colliders[0].subHullsM.size(),2);
+        // Mirror carries the one object.
+        TEST_EXPECT_EQ(ctx,hs.MirrorCollider(
+            0,Tools::FieldBuilder::FieldBuilderState::
+                MirrorMode::RedBlue),1);
+        TEST_EXPECT_EQ(ctx,(int)hs.manifest.colliders.size(),2);
+        TEST_EXPECT_TRUE(ctx,
+            hs.manifest.colliders[1].compositeType==
+            "TwoWayRamp");
         TEST_EXPECT_TRUE(ctx,hs.Undo());
         TEST_EXPECT_EQ(ctx,(int)hs.manifest.colliders.size(),1);
-        // Bump -> two wedges; box -> ramp.
-        Tools::FieldBuilder::FieldBuilderState bs; bs.manifest=m; bs.manifest.colliders.clear();
-        Field::Collider bump; bump.name="Bump"; bump.shape="Box";
-        bump.centerM={8,4,0.15}; bump.halfExtentsM={0.5,1.0,0.15};
-        bs.manifest.colliders.push_back(bump);
-        TEST_EXPECT_EQ(ctx,bs.MakeBumpComposite(0),2);
-        TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[0].shape=="Wedge");
-        TEST_EXPECT_TRUE(ctx,bs.ConvertColliderToRamp(0));
-        // Preview renders wedges as wedges, cylinders as cylinders.
-        auto scene=Tools::FieldBuilder::BuildPreviewScene(bs.manifest,{});
-        int wedges=0;
+        rampM=hs.manifest;
+        // Split into ordinary grouped wedge pieces, undoable.
+        TEST_EXPECT_EQ(ctx,hs.SplitColliderIntoParts(0),2);
+        TEST_EXPECT_EQ(ctx,(int)hs.manifest.colliders.size(),2);
+        for(auto&c:hs.manifest.colliders){
+            TEST_EXPECT_TRUE(ctx,c.shape=="Wedge");
+            TEST_EXPECT_TRUE(ctx,c.group=="Ramp Blue");
+            TEST_EXPECT_TRUE(ctx,c.compositeType.empty());
+        }
+        TEST_EXPECT_TRUE(ctx,hs.Undo());
+        TEST_EXPECT_EQ(ctx,(int)hs.manifest.colliders.size(),1);
+        TEST_EXPECT_TRUE(ctx,
+            hs.manifest.colliders[0].compositeType==
+            "TwoWayRamp");
+        TEST_EXPECT_TRUE(ctx,hs.Undo()); // undo the convert
+        TEST_EXPECT_TRUE(ctx,
+            hs.manifest.colliders[0].shape=="Box");
+        // Preview renders the compound parts.
+        Tools::FieldBuilder::FieldBuilderState bs;
+        bs.manifest=rampM;
+        auto scene=Tools::FieldBuilder::BuildPreviewScene(
+            bs.manifest,{});
+        int rampBoxes=0;
         for(auto&b:scene.boxes)
-            if(b.shape==Tools::FieldBuilder::PreviewShape::Wedge) ++wedges;
-        TEST_EXPECT_EQ(ctx,wedges,2);
+            if(b.layer==Tools::FieldBuilder::
+                   PreviewLayer::Colliders) ++rampBoxes;
+        TEST_EXPECT_TRUE(ctx,rampBoxes>=2);
     }
 #ifndef BANANA_NO_JOLT_LINK
-    // --- Physics: ball drops into hub, rolls down ramp, exits back;
-    //     ball traverses bump wedges. Real Jolt bodies, no teleport.
+    // --- Physics: ball traverses the Two-Way Ramp compound.
+    //     Real Jolt bodies, no teleport.
     {
         Physics::JoltContext jolt;
         TEST_EXPECT_TRUE(ctx,jolt.Initialize());
@@ -1307,10 +1375,11 @@ void RunFieldTest(TestContext& ctx){
                 Physics::ObjectLayers::Ground);
             bi.CreateAndAddBody(bs,JPH::EActivation::DontActivate);
         }
-        auto bodies=Physics::CreateFieldColliderBodies(jolt,hubM);
-        TEST_EXPECT_TRUE(ctx,bodies.size()>=7);
+        auto bodies=Physics::CreateFieldColliderBodies(jolt,rampM);
+        // ONE compound body for the whole ramp object.
+        TEST_EXPECT_EQ(ctx,(int)bodies.size(),1);
         auto dropBall=[&](glm::dvec3 nwu){
-            auto e=FieldCoords::WpiNwuToEngine(nwu,hubM.fieldLengthM,hubM.fieldWidthM);
+            auto e=FieldCoords::WpiNwuToEngine(nwu,rampM.fieldLengthM,rampM.fieldWidthM);
             JPH::SphereShapeSettings ss(0.075f);
             auto shape=ss.Create().Get();
             JPH::BodyCreationSettings bs(shape,JPH::RVec3(e.x,e.y,e.z),
@@ -1321,28 +1390,7 @@ void RunFieldTest(TestContext& ctx){
             bs.mMassPropertiesOverride.mMass=0.22f;
             return bi.CreateAndAddBody(bs,JPH::EActivation::Activate);
         };
-        // Drop into hub top (center 4.7,4.0, top z=1.8).
-        auto ball=dropBall({4.7,4.0,2.4});
-        bool exited=false; double minX=1e9;
-        for(int step=0;step<200*6;++step){
-            jolt.Step(1.0f/200.0f);
-            auto p=bi.GetPosition(ball);
-            auto nwu=FieldCoords::EngineToWpiNwu({p.GetX(),p.GetY(),p.GetZ()},
-                                                 hubM.fieldLengthM,hubM.fieldWidthM);
-            minX=std::min(minX,nwu.x);
-            if(nwu.x<4.7-0.7-0.2&&nwu.z<0.3) exited=true;
-        }
-        TEST_EXPECT_TRUE(ctx,exited); // out the back, on the carpet
-        TEST_EXPECT_TRUE(ctx,minX<3.8);
-        Physics::RemoveFieldColliderBodies(jolt,bodies);
-        // Bump traversal: roll ball at bump wedges with velocity.
-        FieldManifest bumpM=m; bumpM.colliders.clear();
-        Tools::FieldBuilder::FieldBuilderState bs; bs.manifest=bumpM;
-        Field::Collider bump; bump.name="Bump"; bump.shape="Box";
-        bump.centerM={8,4,0.15}; bump.halfExtentsM={0.5,1.0,0.15};
-        bs.manifest.colliders.push_back(bump);
-        bs.MakeBumpComposite(0);
-        auto bumpBodies=Physics::CreateFieldColliderBodies(jolt,bs.manifest);
+        // Roll a ball up one slope and down the other.
         // Spawn at resting height (no bounce loss) with speed
         // well above the energy minimum: climbing the 0.30 m
         // ridge needs sqrt(2*g*0.30)=2.43 m/s before slope-
@@ -1356,13 +1404,13 @@ void RunFieldTest(TestContext& ctx){
             jolt.Step(1.0f/200.0f);
             auto p=bi.GetPosition(ball2);
             auto nwu=FieldCoords::EngineToWpiNwu({p.GetX(),p.GetY(),p.GetZ()},
-                                                 hubM.fieldLengthM,hubM.fieldWidthM);
+                                                 rampM.fieldLengthM,rampM.fieldWidthM);
             maxZ=std::max(maxZ,nwu.z);
             if(nwu.x>8.8) crossed=true;
         }
         TEST_EXPECT_TRUE(ctx,crossed);
-        TEST_EXPECT_TRUE(ctx,maxZ>0.2); // rode up over the bump
-        Physics::RemoveFieldColliderBodies(jolt,bumpBodies);
+        TEST_EXPECT_TRUE(ctx,maxZ>0.2); // rode up over the ridge
+        Physics::RemoveFieldColliderBodies(jolt,bodies);
         // Boolean cut physics: ball falls through the hole
         // in a box to the carpet; ball beside the hole lands
         // on top. Hidden originals get no bodies.
@@ -1399,7 +1447,7 @@ void RunFieldTest(TestContext& ctx){
                 auto p=bi.GetPosition(through);
                 auto nwu=FieldCoords::EngineToWpiNwu(
                     {p.GetX(),p.GetY(),p.GetZ()},
-                    hubM.fieldLengthM,hubM.fieldWidthM);
+                    rampM.fieldLengthM,rampM.fieldWidthM);
                 throughZ=std::min(throughZ,nwu.z);
             }
             TEST_EXPECT_TRUE(ctx,throughZ<0.15);
@@ -1410,7 +1458,7 @@ void RunFieldTest(TestContext& ctx){
                 auto p=bi.GetPosition(beside);
                 auto nwu=FieldCoords::EngineToWpiNwu(
                     {p.GetX(),p.GetY(),p.GetZ()},
-                    hubM.fieldLengthM,hubM.fieldWidthM);
+                    rampM.fieldLengthM,rampM.fieldWidthM);
                 besideZ=std::min(besideZ,nwu.z);
             }
             TEST_EXPECT_TRUE(ctx,besideZ>0.4);
@@ -1436,7 +1484,7 @@ void RunFieldTest(TestContext& ctx){
                 auto p=bi.GetPosition(id);
                 return FieldCoords::EngineToWpiNwu(
                     {p.GetX(),p.GetY(),p.GetZ()},
-                    hubM.fieldLengthM,hubM.fieldWidthM); };
+                    rampM.fieldLengthM,rampM.fieldWidthM); };
             // Allowed: drop in from above -> reaches carpet.
             auto inBall=dropBall({5,4,1.8});
             double inMinZ=1e9;
@@ -1461,8 +1509,8 @@ void RunFieldTest(TestContext& ctx){
             JPH::BodyID robotBall;
             {
                 auto e=FieldCoords::WpiNwuToEngine(
-                    {5,4,1.8},hubM.fieldLengthM,
-                    hubM.fieldWidthM);
+                    {5,4,1.8},rampM.fieldLengthM,
+                    rampM.fieldWidthM);
                 JPH::SphereShapeSettings ss(0.075f);
                 auto shape=ss.Create().Get();
                 JPH::BodyCreationSettings bs(shape,
@@ -1867,41 +1915,58 @@ void RunFieldTest(TestContext& ctx){
         auto none=as.AlignColliderCenter(0,{9,9,9},maskNone);
         TEST_EXPECT_NEAR(ctx,none.x+none.y+none.z,0.0,1e-9);
     }
-    // --- Tower / Trench composites: openings stay clear
+    // --- Legacy grouped pieces (old preset conversions in
+    //     existing packs) are unaffected: they load, validate,
+    //     mirror as a group, merge into one Compound, and
+    //     split back into pieces.
     {
         Tools::FieldBuilder::FieldBuilderState ts; ts.manifest=m;
-        ts.manifest.colliders={{"Tower","Box","steel",{2,4,1.0},{0.3,0.8,1.0}}};
-        TEST_EXPECT_EQ(ctx,ts.MakeTowerComposite(0),3);
-        bool hasBar=false; double barZ=0,barR=0;
-        for(auto&c:ts.manifest.colliders) if(c.shape=="Bar"){
-            hasBar=true; barZ=c.centerM.z; barR=c.radiusM; }
-        TEST_EXPECT_TRUE(ctx,hasBar);
-        TEST_EXPECT_TRUE(ctx,barZ>1.7&&barR>0);
-        // No collider blocks the middle under the bar.
-        for(auto&c:ts.manifest.colliders){
-            bool blocksMid=std::abs(c.centerM.y-4)<0.3&&
-                c.centerM.z-c.halfExtentsM.z<1.0&&c.shape!="Bar";
-            TEST_EXPECT_FALSE(ctx,blocksMid);
-        }
-        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(ts.manifest,err));
+        Field::Collider postL; postL.name="Frame post left";
+        postL.shape="Box"; postL.material="steel";
+        postL.centerM={2,4.75,1.0};
+        postL.halfExtentsM={0.05,0.05,1.0};
+        postL.group="Frame";
+        Field::Collider postR=postL;
+        postR.name="Frame post right"; postR.centerM.y=3.25;
+        Field::Collider bar; bar.name="Frame bar";
+        bar.shape="Bar"; bar.material="steel";
+        bar.centerM={2,4,1.9}; bar.radiusM=0.025;
+        bar.halfHeightM=0.75;
+        bar.halfExtentsM={0.025,0.75,0.025};
+        bar.group="Frame";
+        ts.manifest.colliders={postL,postR,bar};
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(
+            ts.manifest,err));
+        // Round-trip through JSON unchanged.
+        FieldManifest lm2; std::string lerr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(ts.manifest),lm2,lerr));
+        TEST_EXPECT_EQ(ctx,(int)lm2.colliders.size(),3);
+        TEST_EXPECT_TRUE(ctx,lm2.colliders[2].shape=="Bar");
+        // Mirror carries the whole group.
+        TEST_EXPECT_EQ(ctx,ts.MirrorCollider(
+            0,Tools::FieldBuilder::FieldBuilderState::
+                MirrorMode::RedBlue),3);
+        TEST_EXPECT_EQ(ctx,(int)ts.manifest.colliders.size(),6);
         TEST_EXPECT_TRUE(ctx,ts.Undo());
+        TEST_EXPECT_EQ(ctx,(int)ts.manifest.colliders.size(),3);
+        // Merge into ONE Compound, then split back out.
+        std::string mnote; size_t firstOut=0;
+        TEST_EXPECT_EQ(ctx,ts.MergeGroupIntoCompound(
+            0,mnote,&firstOut),3);
         TEST_EXPECT_EQ(ctx,(int)ts.manifest.colliders.size(),1);
-
-        Tools::FieldBuilder::FieldBuilderState us; us.manifest=m;
-        us.manifest.colliders={{"Trench","Box","steel",{8,4,0.5},{0.6,1.2,0.5}}};
-        TEST_EXPECT_EQ(ctx,us.MakeTrenchComposite(0),3);
-        double beamBottom=1e9;
-        for(auto&c:us.manifest.colliders){
-            if(c.name.find("beam")!=std::string::npos)
-                beamBottom=c.centerM.z-c.halfExtentsM.z;
-            // Supports only at the sides: passage center clear.
-            if(c.name.find("support")!=std::string::npos)
-                TEST_EXPECT_TRUE(ctx,std::abs(c.centerM.y-4)>0.9);
+        TEST_EXPECT_TRUE(ctx,
+            ts.manifest.colliders[0].shape=="Compound");
+        TEST_EXPECT_EQ(ctx,ts.SplitColliderIntoParts(0),3);
+        TEST_EXPECT_EQ(ctx,(int)ts.manifest.colliders.size(),3);
+        for(auto&c:ts.manifest.colliders){
+            TEST_EXPECT_TRUE(ctx,c.shape=="Hull");
+            TEST_EXPECT_TRUE(ctx,!c.group.empty());
         }
-        TEST_EXPECT_TRUE(ctx,beamBottom>0.6); // robot clearance
-        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(us.manifest,err));
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(
+            ts.manifest,err));
     }
-    // --- Add/Duplicate collider + Make Tower on real tower dims
+    // --- Add/Duplicate collider + Two-Way Ramp split bounds
     {
         Tools::FieldBuilder::FieldBuilderState as; as.manifest=m;
         size_t before=as.manifest.colliders.size();
@@ -1924,14 +1989,17 @@ void RunFieldTest(TestContext& ctx){
                              as.manifest.colliders[ni].name);
         TEST_EXPECT_EQ(ctx,(int)as.DuplicateCollider(9999),
                        (int)as.manifest.colliders.size());
-        // Real Block_Field TOWER, BLUE after legacy repair:
-        // center (0.533,3.725,0.994), half (0.597,0.627,0.994).
+        // A converted Two-Way Ramp splits into pieces that
+        // stay inside the original box footprint/height.
         Tools::FieldBuilder::FieldBuilderState tw; tw.manifest=m;
-        tw.manifest.colliders={{"BLOCK CAD: TOWER, BLUE:1","Box",
+        tw.manifest.colliders={{"Ramp","Box",
             "polycarbonate",{0.533,3.725,0.994},{0.597,0.627,0.994}}};
-        TEST_EXPECT_EQ(ctx,tw.MakeTowerComposite(0),3);
+        TEST_EXPECT_EQ(ctx,tw.ConvertToParametricComposite(
+            0,"TwoWayRamp"),2);
+        TEST_EXPECT_EQ(ctx,(int)tw.manifest.colliders.size(),1);
+        TEST_EXPECT_EQ(ctx,tw.SplitColliderIntoParts(0),2);
         for(auto&c:tw.manifest.colliders){
-            // Every piece inside the original box footprint/height.
+            TEST_EXPECT_TRUE(ctx,c.shape=="Wedge");
             TEST_EXPECT_TRUE(ctx,std::abs(c.centerM.x-0.533)+
                                  c.halfExtentsM.x<=0.597+1e-9);
             TEST_EXPECT_TRUE(ctx,std::abs(c.centerM.y-3.725)+
@@ -1939,16 +2007,6 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,c.centerM.z-c.halfExtentsM.z>=-1e-9);
             TEST_EXPECT_TRUE(ctx,c.centerM.z+c.halfExtentsM.z<=
                                  1.988+1e-9);
-            if(c.shape=="Bar"){
-                // Bar spans Y between post centers, ends inside box.
-                TEST_EXPECT_TRUE(ctx,c.halfHeightM<0.627);
-                TEST_EXPECT_NEAR(ctx,c.halfExtentsM.y,c.halfHeightM,1e-9);
-                TEST_EXPECT_TRUE(ctx,c.centerM.z>1.8);
-            }else{
-                // Posts are slim uprights, not footprint slabs.
-                TEST_EXPECT_TRUE(ctx,c.halfExtentsM.x<=0.05+1e-9);
-                TEST_EXPECT_TRUE(ctx,c.halfExtentsM.y<=0.05+1e-9);
-            }
         }
     }
     // --- Generate Collider: fit primitives to visual faces

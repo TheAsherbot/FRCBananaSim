@@ -151,145 +151,108 @@ bool FieldBuilderState::Redo(){
 static std::string FlipAlliance(const std::string& a){
     return a=="Blue"?"Red":a=="Red"?"Blue":a; }
 
-namespace {
-// Place a composite piece: local offset (NWU, hub frame) rotated
-// by the hub yaw around the hub center.
-Field::Collider Piece(const Field::Collider& hub,const std::string& suffix,
-                      const std::string& shape,glm::dvec3 localCenter,
-                      glm::dvec3 half,double extraYawDeg=0){
-    Field::Collider c;
-    c.name=hub.name+" "+suffix; c.shape=shape; c.material=hub.material;
-    c.group=hub.name;
-    double yaw=hub.yawDeg*3.14159265358979/180.0;
-    double cs=std::cos(yaw), sn=std::sin(yaw);
-    c.centerM={hub.centerM.x+localCenter.x*cs-localCenter.y*sn,
-               hub.centerM.y+localCenter.x*sn+localCenter.y*cs,
-               localCenter.z};
-    c.halfExtentsM=half; c.yawDeg=hub.yawDeg+extraYawDeg;
-    return c;
-}
-} // namespace
-int FieldBuilderState::MakeHubComposite(size_t i){
+int FieldBuilderState::ConvertToParametricComposite(
+        size_t i,const std::string& type){
     if(i>=manifest.colliders.size()) return 0;
+    auto specs=Field::ParametricCompositeParams(
+        type,manifest.colliders[i].halfExtentsM);
+    if(specs.empty()) return 0;
     PushUndoSnapshot();
-    auto hub=manifest.colliders[i];
-    double hx=std::max(0.15,hub.halfExtentsM.x), hy=std::max(0.15,hub.halfExtentsM.y);
-    double hz=std::max(0.15,hub.halfExtentsM.z);
-    double z0=hub.centerM.z-hz, top=hub.centerM.z+hz;
-    const double t=0.05;                    // wall thickness
-    const double exitHalfW=std::min(0.28,hy*0.6);
-    const double exitH=std::min(0.45,2*hz*0.7);
-    std::vector<Field::Collider> pieces;
-    // Side + front walls, full height, open top.
-    pieces.push_back(Piece(hub,"wall left","Box",{0,hy-t/2,hub.centerM.z},{hx,t/2,hz}));
-    pieces.push_back(Piece(hub,"wall right","Box",{0,-(hy-t/2),hub.centerM.z},{hx,t/2,hz}));
-    pieces.push_back(Piece(hub,"wall front","Box",{hx-t/2,0,hub.centerM.z},{t/2,hy,hz}));
-    // Back wall: two segments + lintel leave the exit opening.
-    double segHalfY=(hy-exitHalfW)/2, segY=(hy+exitHalfW)/2;
-    pieces.push_back(Piece(hub,"wall back left","Box",{-(hx-t/2),segY,hub.centerM.z},{t/2,segHalfY,hz}));
-    pieces.push_back(Piece(hub,"wall back right","Box",{-(hx-t/2),-segY,hub.centerM.z},{t/2,segHalfY,hz}));
-    double lintelBottom=z0+exitH;
-    if(top>lintelBottom+0.02)
-        pieces.push_back(Piece(hub,"exit lintel","Box",
-            {-(hx-t/2),0,(lintelBottom+top)/2},{t/2,exitHalfW,(top-lintelBottom)/2}));
-    // Interior ramp: wedge high at front, sloping down to exit.
-    double rampH=std::min(0.65,2*hz*0.65);
-    pieces.push_back(Piece(hub,"ramp floor","Wedge",
-        {0,0,z0+rampH/2},{hx-t,hy-t,rampH/2}));
-    // Funnel guides: wedges along side walls sloping balls to center.
-    pieces.push_back(Piece(hub,"funnel left","Wedge",
-        {0,hy-t-0.10,z0+rampH*0.35},{0.10,hx-t,rampH*0.35},-90));
-    pieces.push_back(Piece(hub,"funnel right","Wedge",
-        {0,-(hy-t-0.10),z0+rampH*0.35},{0.10,hx-t,rampH*0.35},90));
-    manifest.colliders.erase(manifest.colliders.begin()+i);
-    manifest.colliders.insert(manifest.colliders.begin()+i,
-                              pieces.begin(),pieces.end());
+    auto&c=manifest.colliders[i];
+    bool sameType=c.compositeType==type;
+    c.compositeType=type;
+    if(!sameType) c.compositeParams.clear();
+    c.group.clear();
+    std::string note;
+    if(!Field::RegenerateParametricCollider(c,note)){
+        manifest=undoStack_.back(); undoStack_.pop_back();
+        SyncHistoryBaseline();
+        return 0;
+    }
     SyncHistoryBaseline();
-    return (int)pieces.size();
+    return (int)c.subHullsM.size();
 }
-int FieldBuilderState::MakeBumpComposite(size_t i){
-    if(i>=manifest.colliders.size()) return 0;
-    PushUndoSnapshot();
-    auto bump=manifest.colliders[i];
-    double hx=std::max(0.1,bump.halfExtentsM.x), hy=bump.halfExtentsM.y;
-    double hz=bump.halfExtentsM.z;
-    // Two wedges meeting at the center ridge: drive up one, down
-    // the other. Slope runs along local X.
-    auto up=Piece(bump,"ramp up","Wedge",
-        {-hx/2,0,bump.centerM.z},{hx/2,hy,hz});
-    auto down=Piece(bump,"ramp down","Wedge",
-        {hx/2,0,bump.centerM.z},{hx/2,hy,hz},180);
-    manifest.colliders.erase(manifest.colliders.begin()+i);
-    manifest.colliders.insert(manifest.colliders.begin()+i,{up,down});
-    SyncHistoryBaseline();
-    return 2;
-}
-int FieldBuilderState::MakeTowerComposite(size_t i){
-    if(i>=manifest.colliders.size()) return 0;
-    PushUndoSnapshot();
-    auto tw=manifest.colliders[i];
-    double hx=std::max(0.15,tw.halfExtentsM.x);
-    double hy=std::max(0.3,tw.halfExtentsM.y);
-    double hz=std::max(0.3,tw.halfExtentsM.z);
-    double z0=tw.centerM.z-hz, top=tw.centerM.z+hz;
-    // Posts are slim uprights at the box's y edges, NOT slabs
-    // filling the footprint: half thickness capped at 0.05 m in
-    // both horizontal axes so they read as posts against the
-    // visual tower. Everything stays inside the original box.
-    const double post=std::min(0.05,hy*0.5); // post half thickness
-    const double postHx=std::min({hx,0.05,post*2});
-    std::vector<Field::Collider> pieces;
-    pieces.push_back(Piece(tw,"post left","Box",
-        {0,hy-post,tw.centerM.z},{postHx,post,hz}));
-    pieces.push_back(Piece(tw,"post right","Box",
-        {0,-(hy-post),tw.centerM.z},{postHx,post,hz}));
-    // Climb bar spanning between the post centers near the top,
-    // open below. Half length = post center offset, so the bar
-    // ends land inside the posts instead of poking past the box.
-    double barR=0.025;
-    double barHalf=std::max(0.05,hy-post);
-    auto bar=Piece(tw,"climb bar","Bar",
-        {0,0,top-barR-0.05},{barR,barHalf,barR});
-    bar.radiusM=barR; bar.halfHeightM=barHalf; // editable in GUI
-    pieces.push_back(bar);
-    (void)z0;
-    manifest.colliders.erase(manifest.colliders.begin()+i);
-    manifest.colliders.insert(manifest.colliders.begin()+i,
-                              pieces.begin(),pieces.end());
-    SyncHistoryBaseline();
-    return (int)pieces.size();
-}
-int FieldBuilderState::MakeTrenchComposite(size_t i){
-    if(i>=manifest.colliders.size()) return 0;
-    PushUndoSnapshot();
-    auto tr=manifest.colliders[i];
-    double hx=std::max(0.2,tr.halfExtentsM.x);
-    double hy=std::max(0.3,tr.halfExtentsM.y);
-    double hz=std::max(0.2,tr.halfExtentsM.z);
-    double z0=tr.centerM.z-hz, top=tr.centerM.z+hz;
-    // Beam occupies top 25% (min 0.1 m); opening below is clear.
-    double beamH=std::max(0.1,2*hz*0.25);
-    double clearance=2*hz-beamH;
-    const double sup=0.06; // support half thickness (Y)
-    std::vector<Field::Collider> pieces;
-    pieces.push_back(Piece(tr,"top beam","Box",
-        {0,0,top-beamH/2},{hx,hy,beamH/2}));
-    pieces.push_back(Piece(tr,"support left","Box",
-        {0,hy-sup,z0+clearance/2},{hx,sup,clearance/2}));
-    pieces.push_back(Piece(tr,"support right","Box",
-        {0,-(hy-sup),z0+clearance/2},{hx,sup,clearance/2}));
-    manifest.colliders.erase(manifest.colliders.begin()+i);
-    manifest.colliders.insert(manifest.colliders.begin()+i,
-                              pieces.begin(),pieces.end());
-    SyncHistoryBaseline();
-    return (int)pieces.size();
-}
-bool FieldBuilderState::ConvertColliderToRamp(size_t i){
+bool FieldBuilderState::SetParametricParam(size_t i,
+        const std::string& key,double value){
     if(i>=manifest.colliders.size()) return false;
+    auto&c=manifest.colliders[i];
+    if(!Field::IsParametricComposite(c)) return false;
+    bool known=false;
+    for(auto&spec:Field::ParametricCompositeParams(
+            c.compositeType,c.halfExtentsM))
+        known=known||spec.key==key;
+    if(!known) return false;
+    c.compositeParams[key]=value;
+    std::string note;
+    return Field::RegenerateParametricCollider(c,note);
+}
+bool FieldBuilderState::RegenerateParametric(size_t i){
+    if(i>=manifest.colliders.size()) return false;
+    auto&c=manifest.colliders[i];
+    if(!Field::IsParametricComposite(c)) return false;
+    std::string note;
+    return Field::RegenerateParametricCollider(c,note);
+}
+bool FieldBuilderState::ResizeParametric(size_t i,
+        glm::dvec3 oldHalf,glm::dvec3 newHalf){
+    if(i>=manifest.colliders.size()) return false;
+    auto&c=manifest.colliders[i];
+    if(!Field::IsParametricComposite(c)) return false;
+    double rx=oldHalf.x>1e-9?newHalf.x/oldHalf.x:1.0;
+    double rz=oldHalf.z>1e-9?newHalf.z/oldHalf.z:1.0;
+    for(auto&[key,value]:c.compositeParams){
+        if(key=="ridgeOffsetM"||key=="flatTopM") value*=rx;
+        else if(key=="ridgeHeightM") value*=rz;
+    }
+    c.halfExtentsM=newHalf;
+    std::string note;
+    return Field::RegenerateParametricCollider(c,note);
+}
+int FieldBuilderState::SplitColliderIntoParts(size_t i){
+    if(i>=manifest.colliders.size()) return 0;
+    auto src=manifest.colliders[i];
+    std::vector<Field::Collider> pieces;
+    if(Field::IsParametricComposite(src)){
+        // Local pieces -> world: compose orientations so a
+        // yawed/pitched object splits where it stands.
+        glm::dmat3 baseRot=Field::ColliderRotationDeg(src);
+        for(auto piece:Field::BuildParametricPieces(src)){
+            glm::dmat3 rot=baseRot*
+                Field::ColliderRotationDeg(piece.yawDeg,0,0);
+            piece.centerM=src.centerM+baseRot*piece.centerM;
+            Field::ColliderEulerDeg(rot,piece.yawDeg,
+                                    piece.pitchDeg,
+                                    piece.rollDeg);
+            piece.group=src.name;
+            piece.hidden=src.hidden;
+            pieces.push_back(piece);
+        }
+    }else if(src.shape=="Compound"&&src.subHullsM.size()>1){
+        int n=0;
+        for(auto&part:src.subHullsM){
+            Field::Collider piece=src;
+            piece.shape="Hull";
+            piece.compositeType.clear();
+            piece.compositeParams.clear();
+            piece.hullVerticesM=part;
+            piece.subHullsM.clear();
+            piece.name=src.name+" part "+std::to_string(++n);
+            piece.group=src.name;
+            // Half-size = this part's local bounds.
+            glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+            for(auto&v:part){ mn=glm::min(mn,v); mx=glm::max(mx,v); }
+            piece.halfExtentsM=glm::max((mx-mn)*0.5,
+                glm::dvec3{0.002,0.002,0.002});
+            pieces.push_back(piece);
+        }
+    }
+    if(pieces.size()<2) return 0;
     PushUndoSnapshot();
-    manifest.colliders[i].shape="Wedge";
+    manifest.colliders.erase(manifest.colliders.begin()+i);
+    manifest.colliders.insert(manifest.colliders.begin()+i,
+                              pieces.begin(),pieces.end());
     SyncHistoryBaseline();
-    return true;
+    return (int)pieces.size();
 }
 bool FieldBuilderState::AddColliderPiece(size_t i){
     if(i>=manifest.colliders.size()) return false;
@@ -686,7 +649,7 @@ static void MirrorColliderInPlace(Field::Collider& c,
 int FieldBuilderState::MirrorCollider(size_t i,MirrorMode mode,
                                       bool replaceExisting){
     if(i>=manifest.colliders.size()) return 0;
-    // Whole group travels together (hub walls, tower posts+bar).
+    // Whole group travels together (split composite pieces).
     std::vector<size_t> src{i};
     if(!manifest.colliders[i].group.empty())
         for(size_t j=0;j<manifest.colliders.size();++j)

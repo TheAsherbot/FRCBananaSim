@@ -783,12 +783,172 @@ Collider MakeCompoundCollider(
     }
     return out;
 }
+// --- Parametric composite objects ---------------------------
+// A two-way ramp is a two-way ramp whatever season it is:
+// the one generic composite object, replacing the old
+// game-specific preset conversions. The object is ONE
+// Compound collider; its parts are regenerated from type +
+// parameters + half-size whenever either changes, so the
+// editor shows parameters, not a pile of pieces. Split (in
+// FieldBuilderState) turns it back into ordinary pieces.
+std::vector<std::string> ParametricCompositeTypes(){
+    return {"TwoWayRamp"};
+}
+std::string ParametricCompositeLabel(const std::string& type){
+    if(type=="TwoWayRamp") return "Two-Way Ramp";
+    return type;
+}
+std::vector<CompositeParamSpec> ParametricCompositeParams(
+        const std::string& type,glm::dvec3 half){
+    double hx=std::max(0.05,half.x), hy=std::max(0.05,half.y);
+    double hz=std::max(0.05,half.z);
+    if(type=="TwoWayRamp") return {
+        {"ridgeOffsetM","Ridge offset X (m, 0=center)",0,-2,2},
+        {"ridgeHeightM","Ridge height (m)",2*hz,0.02,10},
+        {"flatTopM","Flat top width (m)",0,0,10}};
+    (void)hx;
+    return {};
+}
+bool IsParametricComposite(const Collider& c){
+    if(c.compositeType.empty()) return false;
+    for(auto&t:ParametricCompositeTypes())
+        if(t==c.compositeType) return true;
+    return false;
+}
+namespace {
+// Parameter value with default + clamp from its spec.
+double Param(const Collider& c,const std::string& key){
+    for(auto&spec:ParametricCompositeParams(c.compositeType,
+                                           c.halfExtentsM)){
+        if(spec.key!=key) continue;
+        auto it=c.compositeParams.find(key);
+        double v=it==c.compositeParams.end()
+            ?spec.defaultValue:it->second;
+        if(!std::isfinite(v)) v=spec.defaultValue;
+        return std::clamp(v,spec.minValue,spec.maxValue);
+    }
+    return 0;
+}
+// One local piece: center/half in the object frame, extra
+// yaw about Z (the only rotation pieces ever need).
+Collider LocalPiece(const Collider& base,const std::string& suffix,
+                    const std::string& shape,glm::dvec3 center,
+                    glm::dvec3 half,double extraYawDeg=0){
+    Collider c;
+    c.name=base.name+" "+suffix; c.shape=shape;
+    c.material=base.material; c.centerM=center;
+    c.halfExtentsM=half; c.yawDeg=extraYawDeg;
+    return c;
+}
+// Hull vertices of a local piece, in the object frame.
+std::vector<glm::dvec3> PieceHullVertices(const Collider& piece){
+    glm::dvec3 h=glm::max(piece.halfExtentsM,
+                          glm::dvec3{0.002,0.002,0.002});
+    std::vector<glm::dvec3> local;
+    if(piece.shape=="Wedge"||piece.shape=="Ramp"){
+        // High edge at local +X (see ColliderContainsPoint).
+        local={{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},
+               {h.x,h.y,-h.z},{-h.x,h.y,-h.z},
+               {h.x,-h.y,h.z},{h.x,h.y,h.z}};
+    }else if(piece.shape=="Bar"){
+        // Faceted prism along local Y; circumscribed so the
+        // hull never undersizes the bar.
+        double r=piece.radiusM>0?piece.radiusM:h.x;
+        double hh=piece.halfHeightM>0?piece.halfHeightM:h.y;
+        const int seg=12;
+        double rr=r/std::cos(3.14159265358979/seg);
+        for(int side=-1;side<=1;side+=2)
+            for(int k=0;k<seg;++k){
+                double a=2*3.14159265358979*k/seg;
+                local.push_back({rr*std::cos(a),side*hh,
+                                 rr*std::sin(a)});
+            }
+    }else{
+        for(int k=0;k<8;++k)
+            local.push_back({k&1?h.x:-h.x,k&2?h.y:-h.y,
+                             k&4?h.z:-h.z});
+    }
+    glm::dmat3 rot=ColliderRotationDeg(piece.yawDeg,0,0);
+    std::vector<glm::dvec3> out;
+    for(auto&v:local) out.push_back(piece.centerM+rot*v);
+    return out;
+}
+} // namespace
+std::vector<Collider> BuildParametricPieces(const Collider& c){
+    std::vector<Collider> pieces;
+    double hx=std::max(0.05,c.halfExtentsM.x);
+    double hy=std::max(0.05,c.halfExtentsM.y);
+    double hz=std::max(0.05,c.halfExtentsM.z);
+    const std::string& type=c.compositeType;
+    if(type=="TwoWayRamp"){
+        double ridgeH=std::clamp(Param(c,"ridgeHeightM"),
+                                 0.02,2*hz);
+        double flatHalf=std::clamp(Param(c,"flatTopM")/2,0.0,
+                                   hx*0.9);
+        double ridge=std::clamp(Param(c,"ridgeOffsetM"),
+                                -hx+flatHalf+0.02,
+                                hx-flatHalf-0.02);
+        double zc=-hz+ridgeH/2;
+        double leftSpan=(ridge-flatHalf)-(-hx);
+        double rightSpan=hx-(ridge+flatHalf);
+        pieces.push_back(LocalPiece(c,"ramp up","Wedge",
+            {(-hx+ridge-flatHalf)/2,0,zc},
+            {leftSpan/2,hy,ridgeH/2}));
+        pieces.push_back(LocalPiece(c,"ramp down","Wedge",
+            {(ridge+flatHalf+hx)/2,0,zc},
+            {rightSpan/2,hy,ridgeH/2},180));
+        if(flatHalf>0.001)
+            pieces.push_back(LocalPiece(c,"flat top","Box",
+                {ridge,0,zc},{flatHalf,hy,ridgeH/2}));
+    }
+    return pieces;
+}
+bool RegenerateParametricCollider(Collider& c,std::string& note){
+    auto specs=ParametricCompositeParams(c.compositeType,
+                                         c.halfExtentsM);
+    if(specs.empty()){
+        note="unknown composite type \""+c.compositeType+"\"";
+        return false;
+    }
+    // Fill defaults + clamp, drop unknown keys: the stored
+    // parameters are exactly the type's parameter set.
+    std::map<std::string,double> params;
+    for(auto&spec:specs){
+        auto it=c.compositeParams.find(spec.key);
+        double v=it==c.compositeParams.end()
+            ?spec.defaultValue:it->second;
+        if(!std::isfinite(v)) v=spec.defaultValue;
+        params[spec.key]=std::clamp(v,spec.minValue,
+                                    spec.maxValue);
+    }
+    c.compositeParams=params;
+    c.halfExtentsM=glm::max(c.halfExtentsM,
+                            glm::dvec3{0.05,0.05,0.05});
+    auto pieces=BuildParametricPieces(c);
+    if(pieces.empty()){
+        note=ParametricCompositeLabel(c.compositeType)+
+             " generated no parts";
+        return false;
+    }
+    c.shape="Compound";
+    c.hullVerticesM.clear();
+    c.subHullsM.clear();
+    for(auto&piece:pieces)
+        c.subHullsM.push_back(PieceHullVertices(piece));
+    note=ParametricCompositeLabel(c.compositeType)+": "+
+         std::to_string(pieces.size())+
+         " parts, one collider entry";
+    return true;
+}
 bool SimplifyHullCollider(const Collider& in,
                           const HullSimplifyParams& params,
                           Collider& out,
                           HullSimplifyStats& stats,
                           std::string& note){
     out=in; stats=HullSimplifyStats{};
+    // Simplifying rewrites the parts by hand, so the result is
+    // no longer the parametric object it came from.
+    out.compositeType.clear(); out.compositeParams.clear();
     auto parts=LocalHullParts(in);
     if(parts.empty()){
         note=in.name+" is a "+in.shape+
@@ -1174,6 +1334,7 @@ double BooleanOverlapVolumeM3(const Collider& base,
         auto partCollider=[](const Collider& c,
                 const std::vector<glm::dvec3>& part){
             Collider t=c; t.shape="Hull";
+            t.compositeType.clear(); t.compositeParams.clear();
             t.hullVerticesM=part; t.subHullsM.clear();
             return t; };
         double total=0;
@@ -1238,6 +1399,7 @@ bool BooleanCutColliders(const Collider& base,
         auto partCollider=[](const Collider& c,
                 const std::vector<glm::dvec3>& part){
             Collider t=c; t.shape="Hull";
+            t.compositeType.clear(); t.compositeParams.clear();
             t.hullVerticesM=part; t.subHullsM.clear();
             return t; };
         if(cutter.shape=="Compound"){
@@ -1440,6 +1602,26 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back("collider "+c.name+" bad shape");
         if (c.halfExtentsM.x<0||c.halfExtentsM.y<0||c.halfExtentsM.z<0)
             errs.push_back("collider "+c.name+" negative half extents");
+        if (!c.compositeType.empty()) {
+            auto specs=ParametricCompositeParams(c.compositeType,
+                                                 c.halfExtentsM);
+            if (specs.empty())
+                errs.push_back("collider "+c.name+
+                    " bad compositeType "+c.compositeType);
+            if (c.shape!="Compound")
+                errs.push_back("collider "+c.name+
+                    " parametric composite must be Compound");
+            for (auto&[key,value]:c.compositeParams) {
+                bool known=false;
+                for (auto&spec:specs) known=known||spec.key==key;
+                if (!known)
+                    errs.push_back("collider "+c.name+
+                        " unknown composite param "+key);
+                if (!std::isfinite(value))
+                    errs.push_back("collider "+c.name+
+                        " composite param "+key+" not finite");
+            }
+        }
         if (c.oneWayAppliesTo!="Pieces"&&c.oneWayAppliesTo!="All")
             errs.push_back("collider "+c.name+" bad oneWayAppliesTo");
         if (!std::isfinite(c.oneWayYawDeg+c.oneWayPitchDeg))
@@ -1594,6 +1776,19 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
             if (!verts.empty()) o.subHullsM.push_back(verts);
         }
         o.group=c.value("group",""); o.hidden=c.value("hidden",false);
+        o.compositeType=c.value("compositeType","");
+        if (c.contains("compositeParams")&&
+            c["compositeParams"].is_object())
+            for (auto&[key,value]:c["compositeParams"].items())
+                if (value.is_number())
+                    o.compositeParams[key]=value.get<double>();
+        if (!o.compositeType.empty()) {
+            // Parameters are authoritative: regenerate the
+            // parts so stored sub-hulls can never disagree
+            // with the type/params/half-size that made them.
+            std::string regenNote;
+            RegenerateParametricCollider(o,regenNote);
+        }
         o.oneWay=c.value("oneWay",false);
         o.oneWayYawDeg=c.value("oneWayYawDeg",0.0);
         o.oneWayPitchDeg=c.value("oneWayPitchDeg",-90.0);
@@ -1673,6 +1868,12 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"pitchDeg",c.pitchDeg},{"rollDeg",c.rollDeg},
         {"radiusM",c.radiusM},{"halfHeightM",c.halfHeightM},{"group",c.group}};
         if(c.hidden) cj["hidden"]=true;
+        if(!c.compositeType.empty()){
+            cj["compositeType"]=c.compositeType;
+            cj["compositeParams"]=json::object();
+            for(auto&[key,value]:c.compositeParams)
+                cj["compositeParams"][key]=value;
+        }
         if(c.oneWay){ cj["oneWay"]=true;
             cj["oneWayYawDeg"]=c.oneWayYawDeg;
             cj["oneWayPitchDeg"]=c.oneWayPitchDeg;

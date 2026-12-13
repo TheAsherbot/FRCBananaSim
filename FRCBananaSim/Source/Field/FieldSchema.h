@@ -30,9 +30,11 @@ struct MatchTiming { double autoDurationS=15, postAutoGraceS=0, teleopDurationS=
 // Wedge: triangular prism, high edge at local +X, slope faces
 // down toward local -X; yawDeg rotates the slope direction
 // (downhill = yaw+180). Half extents are the bounding box.
-// group: composite pieces (hub walls/ramp/exit, bump ramps)
-// share a group name so the editor shows they belong together;
-// every piece stays individually editable.
+// group: legacy grouped pieces (old preset conversions) share
+// a group name so the editor shows they belong together; every
+// piece stays individually editable and the group can be merged
+// into one Compound or split back out. New composite objects
+// are parametric (compositeType below), not groups.
 struct Collider { std::string name, shape="Box", material;
     glm::dvec3 centerM{0,0,0}, halfExtentsM{0.5,0.5,0.5};
     // Full orientation, NWU degrees. yaw about Z up (CCW from
@@ -59,6 +61,19 @@ struct Collider { std::string name, shape="Box", material;
     // old grouped hull pieces still load and can be merged
     // into a Compound from the editor.
     std::vector<std::vector<glm::dvec3>> subHullsM;
+    // Parametric composite object: ONE editor entry whose solid
+    // is regenerated from compositeType + compositeParams +
+    // halfExtentsM into subHullsM (shape stays "Compound", so
+    // physics/preview/picking/measure/mirror all reuse the
+    // compound path). One generic type, no game-specific
+    // presets: "TwoWayRamp". Editing a parameter or the
+    // half-size regenerates the parts live; Split converts it
+    // to ordinary grouped pieces when hand-editing is needed.
+    // It is symmetric in local Y, so a Left<->Right mirror
+    // (which reflects sub-hull Y) regenerates identically.
+    // Empty type = ordinary collider; absent in old packs.
+    std::string compositeType;
+    std::map<std::string,double> compositeParams;
     std::string group;
     // Hidden colliders render ghosted in FieldBuilder and get
     // NO physics body. Boolean Cut keeps the original base +
@@ -166,6 +181,37 @@ bool ColliderContainsPoint(const Collider& c,glm::dvec3 worldNwu,
 Collider MakeCompoundCollider(
     const std::vector<Collider>& pieces,
     const std::string& name);
+// --- Parametric composite objects ---------------------------
+// One editable object (a Two-Way Ramp) instead of two
+// separate wedge pieces.
+// Stored as type + parameters; the solid is regenerated into
+// Compound sub-hulls, so it edits/mirrors/moves as one thing
+// and can be split into ordinary pieces later.
+struct CompositeParamSpec {
+    std::string key;    // stored name in compositeParams
+    std::string label;  // editor label (meters)
+    double defaultValue=0, minValue=0, maxValue=10;
+};
+// Known type ids, in editor order.
+std::vector<std::string> ParametricCompositeTypes();
+// Display label ("TwoWayRamp" -> "Two-Way Ramp"); unknown
+// ids return themselves, empty returns "".
+std::string ParametricCompositeLabel(const std::string& type);
+// Parameter specs for a type, defaults sized to the object's
+// half extents. Empty for an unknown type.
+std::vector<CompositeParamSpec> ParametricCompositeParams(
+    const std::string& type,glm::dvec3 halfExtentsM);
+bool IsParametricComposite(const Collider& c);
+// The object's pieces in its LOCAL frame (center at origin,
+// extra yaw only), as ordinary Box/Wedge colliders named
+// "<name> <part>". This is what Split inserts into the pack
+// (transformed to world) and what regeneration hulls.
+std::vector<Collider> BuildParametricPieces(const Collider& c);
+// Regenerate c.subHullsM from compositeType/params/half-size,
+// filling missing params with defaults and clamping values
+// into range. Sets shape="Compound". False + note for an
+// unknown type. Center/orientation/name are untouched.
+bool RegenerateParametricCollider(Collider& c,std::string& note);
 // Solid volume estimate (exact for Hull/Compound/Box/Wedge).
 double ColliderVolumeM3(const Collider& c);
 // Hull parts in the solid: Compound = subHullsM count,

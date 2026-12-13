@@ -225,7 +225,7 @@ empty names are rejected. Zone/piece ids stay stable underneath
   used by preview, picking, and physics.
   **Mirror Colliders** (top of the Colliders tab): **Mirror Selected
   Red<->Blue** copies the selected collider (plus its whole group -
-  hub walls, tower posts+bar travel together) to the other alliance
+  split composite pieces travel together) to the other alliance
   by rotating 180 degrees about field center, which is the symmetry
   real fields have, and swaps RED/BLUE in the name. **Mirror
   Selected Left<->Right** flips it across the width centerline
@@ -318,16 +318,24 @@ Field keeps score. Match: pack timing following the DS clock.
 - Field colliders ARE physics bodies in the main sim scene:
   opening Practice / Match creates static Jolt bodies for every
   collider (box/wedge/cylinder, including composite pieces).
-  **Hubs**: select the hub collider, click **Make Hub
-  (hollow+ramp+exit)** - it becomes editable wall/ramp/exit
-  pieces (exit faces yaw+180), so balls fall in, roll down the
-  ramp, and exit the back physically. **Bumps**: **Make Bump
-  (2 ramps)** turns the prism into two wedges. **Tower**: **Make
-  Tower (posts+bar)** = two posts + horizontal climb bar, open
-  under/around it; bar height is its center z, radius/length
-  editable on the bar piece. **Trench**: **Make Trench (drive
-  under)** = top beam + side supports with a clear opening
-  underneath; clearance is the beam bottom height. Any collider
+  **Two-Way Ramp**: select a box collider, click **Convert
+  to Two-Way Ramp** - it becomes ONE object (two wedges
+  meeting at a ridge) edited by parameters, not two separate
+  pieces: **Ridge offset X** moves the ridge along the slope
+  direction, **Ridge height** sets how tall the ridge is,
+  **Flat top width** adds a flat section at the top. Editing
+  a parameter or the half-size regenerates the parts live;
+  the object mirrors/moves/renames/deletes as one thing.
+  Slope runs along local X; yaw turns it. If you need to
+  hand-edit the pieces, **Split into parts** turns it into
+  ordinary grouped wedges (still mirroring/moving together
+  as a group). There are no game-specific preset
+  conversions - structures are built from the generic
+  shapes (Box/Wedge/Cylinder/Bar/Capsule/Sphere/Hull/
+  Compound), Boolean Cut, and Generate Collider. Colliders
+  already in a pack, including grouped pieces from older
+  versions, are unaffected and keep working as they are.
+Any collider
   can be Box/Wedge/Cylinder/Bar/Capsule/Sphere/Hull; Cylinder and
   Capsule are vertical (axis Z up), Bar is horizontal (axis
   along local Y, turned by yaw). A wedge slopes down toward

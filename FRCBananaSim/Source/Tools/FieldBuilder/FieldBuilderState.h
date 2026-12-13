@@ -97,29 +97,40 @@ struct FieldBuilderState {
     int MirrorAllColliders(MirrorMode mode,bool fromPositiveSide,
                            bool replaceExisting=false,
                            bool includeZonesSpawns=false);
-    // --- Composite colliders -------------------------------------
-    // Convert one solid box into editable pieces (one undo step,
-    // pieces share group = original name). Returns pieces created,
-    // 0 = bad index. Nothing is deleted/respawned at runtime: the
-    // pieces are real colliders the physics consumes.
-    // Hub: 4 walls (back wall split around an exit opening +
-    // lintel), interior wedge ramp sloping down to the exit.
-    // Exit faces local -X (yaw+180); ball drops in the open top,
-    // rolls down the ramp, out the back opening.
-    int MakeHubComposite(size_t i);
-    // Bump: two wedges back to back (up one side, down the other).
-    int MakeBumpComposite(size_t i);
-    // Tower: two posts + horizontal climb bar (Bar cylinder)
-    // near the top, open under/around the bar. Bar height =
-    // edit bar piece center z; radius = its radiusM.
-    int MakeTowerComposite(size_t i);
-    // Trench/underpass: top beam + two side supports, clear
-    // opening underneath a robot can drive through. Clearance =
-    // beam bottom height; edit beam center/halfExtents z.
-    int MakeTrenchComposite(size_t i);
-    // Single box -> wedge/ramp in place (slope down toward -X
-    // local; flip by adding 180 to yawDeg).
-    bool ConvertColliderToRamp(size_t i);
+    // --- Parametric composite objects ------------------------
+    // Convert collider i into ONE parametric Two-Way Ramp
+    // object:
+    // a single Compound entry whose parts regenerate live from
+    // type + parameters + half-size. Nothing is deleted or
+    // respawned at runtime; the parts are real sub-hull
+    // colliders in one physics body. Name/center/size/
+    // orientation/material/one-way carry over. One undo step.
+    // Returns parts generated, 0 = bad index/type.
+    int ConvertToParametricComposite(size_t i,
+                                     const std::string& type);
+    // Edit one parameter of a parametric object and regenerate
+    // its parts. No undo push (continuous GUI edit; the
+    // observe/coalesce history captures the burst). False when
+    // i is not parametric or the key is unknown.
+    bool SetParametricParam(size_t i,const std::string& key,
+                            double value);
+    // Regenerate a parametric object's parts after its
+    // half-size changed in the GUI. No undo push.
+    bool RegenerateParametric(size_t i);
+    // Resize a parametric object: parameters scale with the
+    // half-size (ridge offset/flat top with X, ridge height
+    // with Z) so dragging the size actually resizes the
+    // object instead of leaving a same-height ridge inside a
+    // taller box. No undo push (continuous GUI edit).
+    bool ResizeParametric(size_t i,glm::dvec3 oldHalf,
+                          glm::dvec3 newHalf);
+    // Split collider i into ordinary grouped pieces: a
+    // Two-Way Ramp becomes its wedge/box pieces, a
+    // plain Compound becomes one Hull piece per sub-hull.
+    // Pieces share group = original name and mirror/move
+    // together; edit them freely afterwards. One undo step.
+    // Returns pieces created, 0 = not splittable / bad index.
+    int SplitColliderIntoParts(size_t i);
     // Duplicate a collider as an editable piece of the same group.
     bool AddColliderPiece(size_t i);
     // Add a new editable box collider at field center (one undo
