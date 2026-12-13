@@ -2,6 +2,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
+#include <unordered_set>
 namespace FRCBananaSim::Tools::FieldBuilder {
 namespace {
 glm::vec3 Eng(glm::dvec3 p,double L,double W){
@@ -593,6 +595,121 @@ FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual){
     r.snapAxisAligned=nonzero<=1;
     if(nonzero==0){ r.snapAxis=-1; r.snapAmountM=0; }
     return r;
+}
+FaceGroup GroupCoplanarFace(const std::vector<glm::vec3>& pos,
+                            const std::vector<unsigned>& idx,
+                            int seedTri,double planeTolM){
+    FaceGroup g;
+    size_t triCount=idx.size()/3;
+    if(seedTri<0||(size_t)seedTri>=triCount) return g;
+    auto tri=[&](size_t t,int k)->glm::dvec3{
+        return glm::dvec3(pos[idx[t*3+k]]); };
+    glm::dvec3 a=tri(seedTri,0),b=tri(seedTri,1),cc=tri(seedTri,2);
+    glm::dvec3 n=glm::cross(b-a,cc-a);
+    double nl=glm::length(n);
+    if(nl<1e-14) return g;
+    n/=nl;
+    double planeD=glm::dot(n,a);
+    const double cosTol=0.9995; // ~1.8 degrees
+    // Coplanar candidates.
+    std::vector<char> cand(triCount,0);
+    std::vector<int> candList;
+    for(size_t t=0;t<triCount;++t){
+        glm::dvec3 p0=tri(t,0);
+        if(std::abs(glm::dot(n,p0)-planeD)>planeTolM) continue;
+        glm::dvec3 p1=tri(t,1),p2=tri(t,2);
+        if(std::abs(glm::dot(n,p1)-planeD)>planeTolM) continue;
+        if(std::abs(glm::dot(n,p2)-planeD)>planeTolM) continue;
+        glm::dvec3 m=glm::cross(p1-p0,p2-p0);
+        double ml=glm::length(m);
+        if(ml<1e-14) continue;
+        if(std::abs(glm::dot(n,m/ml))<cosTol) continue;
+        cand[t]=1; candList.push_back((int)t);
+    }
+    if(!cand[seedTri]) return g;
+    // Quantized vertex key (0.1 mm) -> candidate triangles.
+    struct Key{ long long x,y,z;
+        bool operator==(const Key&o) const {
+            return x==o.x&&y==o.y&&z==o.z; } };
+    struct KeyHash{ size_t operator()(const Key&k) const {
+        size_t h=(size_t)(k.x*1000003LL^k.y);
+        return h*1000003u^(size_t)k.z; } };
+    auto keyOf=[&](glm::dvec3 p){
+        return Key{llround(p.x*10000.0),llround(p.y*10000.0),
+                   llround(p.z*10000.0)}; };
+    std::unordered_map<Key,std::vector<int>,KeyHash> byVert;
+    byVert.reserve(candList.size()*3);
+    for(int t:candList)
+        for(int k=0;k<3;++k) byVert[keyOf(tri(t,k))].push_back(t);
+    // BFS over edge-sharing (>=2 shared vertices) neighbors.
+    std::vector<char> inGroup(triCount,0);
+    std::vector<int> stack{seedTri};
+    inGroup[seedTri]=1;
+    std::unordered_map<int,int> shared;
+    while(!stack.empty()){
+        int t=stack.back(); stack.pop_back();
+        g.triIndices.push_back(t);
+        shared.clear();
+        for(int k=0;k<3;++k){
+            auto it=byVert.find(keyOf(tri(t,k)));
+            if(it==byVert.end()) continue;
+            for(int nb:it->second)
+                if(nb!=t&&!inGroup[nb]) shared[nb]++;
+        }
+        for(auto&[nb,count]:shared){
+            if(inGroup[nb]) continue;
+            // Adjacent = shared edge. Either 2 shared vertices,
+            // or a T-junction: collinear overlapping edge parts
+            // (one face's corner lands mid-edge of the other,
+            // common in CAD tessellation). Corner-touching
+            // triangles have zero overlap and stay separate.
+            bool adjacent=count>=2;
+            if(!adjacent){
+                for(int e1=0;e1<3&&!adjacent;++e1){
+                    glm::dvec3 a1=tri(t,e1),a2=tri(t,(e1+1)%3);
+                    glm::dvec3 da=a2-a1; double la=glm::length(da);
+                    if(la<1e-12) continue;
+                    da/=la;
+                    for(int e2=0;e2<3;++e2){
+                        glm::dvec3 b1=tri(nb,e2),b2=tri(nb,(e2+1)%3);
+                        glm::dvec3 db=b2-b1; double lb=glm::length(db);
+                        if(lb<1e-12) continue;
+                        if(std::abs(glm::dot(da,db/lb))<0.9995) continue;
+                        // b1 on a's line?
+                        glm::dvec3 rel=b1-a1;
+                        if(glm::length(rel-da*glm::dot(rel,da))>1e-4)
+                            continue;
+                        double s1=glm::dot(b1-a1,da);
+                        double s2=glm::dot(b2-a1,da);
+                        double lo=std::max(0.0,std::min(s1,s2));
+                        double hi=std::min(la,std::max(s1,s2));
+                        if(hi-lo>1e-4){ adjacent=true; break; }
+                    }
+                }
+            }
+            if(adjacent){ inGroup[nb]=1; stack.push_back(nb); }
+        }
+    }
+    // Area-weighted centroid + bounds.
+    glm::dvec3 weighted{0,0,0};
+    bool first=true;
+    for(int t:g.triIndices){
+        glm::dvec3 p0=tri(t,0),p1=tri(t,1),p2=tri(t,2);
+        double area=0.5*glm::length(glm::cross(p1-p0,p2-p0));
+        weighted+=area*(p0+p1+p2)/3.0;
+        g.areaM2+=area;
+        for(glm::dvec3 p:{p0,p1,p2}){
+            if(first){ g.boundsMin=g.boundsMax=p; first=false; }
+            g.boundsMin=glm::min(g.boundsMin,p);
+            g.boundsMax=glm::max(g.boundsMax,p);
+        }
+    }
+    if(g.areaM2<1e-14) return FaceGroup{};
+    g.centroid=weighted/g.areaM2;
+    g.boundsCenter=(g.boundsMin+g.boundsMax)*0.5;
+    g.normal=n;
+    g.valid=true;
+    return g;
 }
 std::vector<TranslucentItem> SortTranslucentBackToFront(
         const PreviewScene& scene,glm::vec3 eye,bool includeOpaqueBoxes){

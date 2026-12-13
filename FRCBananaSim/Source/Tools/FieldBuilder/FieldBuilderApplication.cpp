@@ -45,6 +45,13 @@ struct EditorUiState {
     // Face measure tool: click collider face, then visual face.
     bool measureMode=false;
     FaceHit measureCollider, measureVisual;
+    // Grouped visual face (all coplanar connected triangles of
+    // the clicked face, engine frame) + align axis mask (NWU).
+    FaceGroup visualGroup;
+    std::vector<glm::vec3> visualGroupTris; // engine, for highlight
+    bool alignAxis[3]={true,true,true};
+    void ClearMeasure(){ measureCollider={}; measureVisual={};
+        visualGroup={}; visualGroupTris.clear(); }
 };
 // Wrap a discrete edit (add/delete/...) in one undo step.
 template<typename F>
@@ -282,7 +289,8 @@ struct Preview3D {
     FaceHit PickVisual(glm::vec3 o,glm::vec3 d) const {
         FaceHit best; float bestDist=1e30f;
         if(!glbModelValid) return best;
-        for(auto&cpu:glbCpu){
+        for(size_t si=0;si<glbCpu.size();++si){
+            auto&cpu=glbCpu[si];
             // Transformed AABB slab test.
             glm::vec3 mn{1e30f},mx{-1e30f};
             for(int k=0;k<8;++k){
@@ -308,10 +316,45 @@ struct Preview3D {
             FaceHit hit=PickVisualFace(tris,o,d);
             if(hit.Valid()){
                 float dist=glm::length(hit.point-o);
-                if(dist<bestDist){ bestDist=dist; best=hit; }
+                if(dist<bestDist){ bestDist=dist; best=hit;
+                                   best.subIndex=(int)si; }
             }
         }
         return best;
+    }
+    // Group the clicked visual triangle's whole CAD face
+    // (connected coplanar triangles) in GLB-local space, then
+    // transform centroid/bounds/triangles to engine frame.
+    FaceGroup GroupVisual(const FaceHit& hit,
+                          std::vector<glm::vec3>& outTrisEngine) const {
+        outTrisEngine.clear();
+        if(!hit.Valid()||hit.subIndex<0||
+           hit.subIndex>=(int)glbCpu.size()||!glbModelValid)
+            return {};
+        auto&cpu=glbCpu[hit.subIndex];
+        FaceGroup g=GroupCoplanarFace(cpu.pos,cpu.idx,hit.index);
+        if(!g.valid) return g;
+        auto xf=[&](glm::dvec3 p){
+            return glm::dvec3(glbModel*glm::vec4(glm::vec3(p),1.0f)); };
+        glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+        for(int k=0;k<8;++k){
+            glm::dvec3 corner{k&1?g.boundsMax.x:g.boundsMin.x,
+                              k&2?g.boundsMax.y:g.boundsMin.y,
+                              k&4?g.boundsMax.z:g.boundsMin.z};
+            glm::dvec3 w=xf(corner);
+            mn=glm::min(mn,w); mx=glm::max(mx,w);
+        }
+        g.centroid=xf(g.centroid);
+        g.boundsCenter=xf(g.boundsCenter);
+        g.boundsMin=mn; g.boundsMax=mx;
+        glm::mat3 rot(glbModel);
+        g.normal=glm::normalize(glm::dvec3(rot*glm::vec3(g.normal)));
+        outTrisEngine.reserve(g.triIndices.size()*3);
+        for(int t:g.triIndices)
+            for(int k=0;k<3;++k)
+                outTrisEngine.push_back(glm::vec3(
+                    glbModel*glm::vec4(cpu.pos[cpu.idx[t*3+k]],1.0f)));
+        return g;
     }
     void Draw(const glm::mat4& vp,GLuint vao,int idx,const glm::mat4& model,
               const glm::vec4& color){
@@ -397,33 +440,46 @@ struct Preview3D {
         // picked faces are visible even inside the overlay.
         if(highlightTris.size()>=3){
             glDisable(GL_DEPTH_TEST);
-            for(size_t t=0;t+2<highlightTris.size();t+=3){
-                std::vector<float> verts;
-                glm::vec3 n=glm::normalize(glm::cross(
-                    highlightTris[t+1]-highlightTris[t],
-                    highlightTris[t+2]-highlightTris[t])+glm::vec3{0,1e-6f,0});
-                for(int k=0;k<3;++k){
-                    auto&v=highlightTris[t+k];
-                    verts.insert(verts.end(),{v.x,v.y,v.z,n.x,n.y,n.z});
-                }
-                GLuint vao,vbo; glGenVertexArrays(1,&vao); glGenBuffers(1,&vbo);
-                glBindVertexArray(vao);
-                glBindBuffer(GL_ARRAY_BUFFER,vbo);
-                glBufferData(GL_ARRAY_BUFFER,verts.size()*sizeof(float),
-                             verts.data(),GL_STREAM_DRAW);
-                glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)0);
-                glEnableVertexAttribArray(0);
-                glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,6*sizeof(float),
-                                      (void*)(3*sizeof(float)));
-                glEnableVertexAttribArray(1);
+            glm::mat4 ident(1.0f);
+            glUniformMatrix4fv(uMvp,1,GL_FALSE,glm::value_ptr(vp));
+            glUniformMatrix4fv(uModel,1,GL_FALSE,glm::value_ptr(ident));
+            size_t t=0;
+            while(t+2<highlightTris.size()){
                 glm::vec4 col=(t/3<highlightColors.size())
                     ?highlightColors[t/3]:glm::vec4{1,0.2f,1,0.85f};
-                glm::mat4 ident(1.0f);
-                glUniformMatrix4fv(uMvp,1,GL_FALSE,glm::value_ptr(vp));
-                glUniformMatrix4fv(uModel,1,GL_FALSE,glm::value_ptr(ident));
+                std::vector<float> verts;
+                size_t run=t;
+                while(run+2<highlightTris.size()&&
+                      (run/3>=highlightColors.size()||
+                       highlightColors[run/3]==col)){
+                    glm::vec3 n=glm::normalize(glm::cross(
+                        highlightTris[run+1]-highlightTris[run],
+                        highlightTris[run+2]-highlightTris[run])
+                        +glm::vec3{0,1e-6f,0});
+                    for(int k=0;k<3;++k){
+                        auto&v=highlightTris[run+k];
+                        verts.insert(verts.end(),
+                            {v.x,v.y,v.z,n.x,n.y,n.z});
+                    }
+                    run+=3;
+                }
+                GLuint vao,vbo; glGenVertexArrays(1,&vao);
+                glGenBuffers(1,&vbo);
+                glBindVertexArray(vao);
+                glBindBuffer(GL_ARRAY_BUFFER,vbo);
+                glBufferData(GL_ARRAY_BUFFER,
+                    verts.size()*sizeof(float),verts.data(),
+                    GL_STREAM_DRAW);
+                glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,
+                    6*sizeof(float),(void*)0);
+                glEnableVertexAttribArray(0);
+                glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,
+                    6*sizeof(float),(void*)(3*sizeof(float)));
+                glEnableVertexAttribArray(1);
                 glUniform4fv(uColor,1,glm::value_ptr(col));
-                glDrawArrays(GL_TRIANGLES,0,3);
+                glDrawArrays(GL_TRIANGLES,0,(GLsizei)(verts.size()/6));
                 glDeleteVertexArrays(1,&vao); glDeleteBuffers(1,&vbo);
+                t=run;
             }
             glEnable(GL_DEPTH_TEST);
         }
@@ -464,7 +520,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     if(ImGui::SmallButton(ui.measureMode?"Measure: ON (click faces)"
                                          :"Measure Faces")){
         ui.measureMode=!ui.measureMode;
-        if(!ui.measureMode){ ui.measureCollider={}; ui.measureVisual={}; }
+        if(!ui.measureMode) ui.ClearMeasure();
     }
     if(ui.measureMode){
         ImGui::SameLine();
@@ -514,7 +570,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 meas.snapAxis<0?"-":axisName,meas.snapAmountM);
             if(ImGui::SmallButton(buf)){
                 state.ApplyMeasureSnap(meas.snapVisualDeltaNwuM,true);
-                ui.measureCollider={}; ui.measureVisual={}; }
+                ui.ClearMeasure(); }
             ImGui::SameLine();
             std::snprintf(buf,sizeof(buf),
                 "Move colliders (%s %+.4f m)##snapcol",
@@ -522,10 +578,46 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             if(ImGui::SmallButton(buf)){
                 state.ApplyMeasureSnap(meas.snapColliderDeltaNwuM,
                                        false,true);
-                ui.measureCollider={}; ui.measureVisual={}; }
+                ui.ClearMeasure(); }
         }
-        if(ImGui::SmallButton("Clear measure")){
-            ui.measureCollider={}; ui.measureVisual={}; }
+        // Align collider CENTER to the grouped visual face
+        // center (area-weighted centroid of all its triangles).
+        if(ui.visualGroup.valid&&ui.measureCollider.Valid()&&
+           ui.measureCollider.index>=0&&
+           ui.measureCollider.index<(int)m.colliders.size()){
+            auto&g=ui.visualGroup;
+            glm::dvec3 centNwu=FRCBananaSim::Field::FieldCoords::
+                EngineToWpiNwu(g.centroid,m.fieldLengthM,m.fieldWidthM);
+            glm::dvec3 boundsNwu=FRCBananaSim::Field::FieldCoords::
+                EngineToWpiNwu(g.boundsCenter,m.fieldLengthM,
+                               m.fieldWidthM);
+            glm::dvec3 colCtr=
+                m.colliders[ui.measureCollider.index].centerM;
+            glm::dvec3 delta=centNwu-colCtr;
+            ImGui::Text("Visual face: %zu triangles, %.3f m2 | "
+                        "face center NWU x %.4f y %.4f z %.4f",
+                        g.triIndices.size(),g.areaM2,
+                        centNwu.x,centNwu.y,centNwu.z);
+            ImGui::TextDisabled("bounds center x %.4f y %.4f z %.4f | "
+                        "collider center x %.4f y %.4f z %.4f",
+                        boundsNwu.x,boundsNwu.y,boundsNwu.z,
+                        colCtr.x,colCtr.y,colCtr.z);
+            ImGui::Text("Align delta x %+.4f y %+.4f z %+.4f m",
+                        delta.x,delta.y,delta.z);
+            ImGui::Checkbox("X##align",&ui.alignAxis[0]);
+            ImGui::SameLine();
+            ImGui::Checkbox("Y##align",&ui.alignAxis[1]);
+            ImGui::SameLine();
+            ImGui::Checkbox("Z##align",&ui.alignAxis[2]);
+            ImGui::SameLine();
+            if(ImGui::SmallButton(
+                    "Align collider center to face center")){
+                state.AlignColliderCenter(ui.measureCollider.index,
+                                          centNwu,ui.alignAxis);
+                ui.ClearMeasure();
+            }
+        }
+        if(ImGui::SmallButton("Clear measure")) ui.ClearMeasure();
     }
     if(m.fieldLengthM<=0||m.fieldWidthM<=0){
         ImGui::TextWrapped("No field loaded. Pick a pack from the dropdown at the top.");
@@ -549,7 +641,27 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         }
     };
     addHighlight(ui.measureCollider,{1.0f,0.2f,1.0f,0.85f}); // magenta
-    addHighlight(ui.measureVisual,{0.2f,1.0f,0.4f,0.85f});   // green
+    if(ui.visualGroup.valid&&ui.visualGroupTris.size()>=3){
+        // Whole grouped face green, centroid marker yellow.
+        for(size_t t=0;t+2<ui.visualGroupTris.size();t+=3){
+            pv.highlightTris.insert(pv.highlightTris.end(),
+                {ui.visualGroupTris[t],ui.visualGroupTris[t+1],
+                 ui.visualGroupTris[t+2]});
+            pv.highlightColors.push_back({0.2f,1.0f,0.4f,0.55f});
+        }
+        glm::vec3 c=glm::vec3(ui.visualGroup.centroid);
+        float r=0.06f;
+        glm::vec3 u=glm::normalize(glm::cross(
+            glm::vec3(ui.visualGroup.normal),glm::vec3{0,1,0})
+            +glm::vec3{1e-6f,0,0});
+        glm::vec3 v=glm::cross(glm::vec3(ui.visualGroup.normal),u);
+        pv.highlightTris.insert(pv.highlightTris.end(),
+            {c-u*r-v*r,c+u*r-v*r,c+u*r+v*r,
+             c-u*r-v*r,c+u*r+v*r,c-u*r+v*r});
+        pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
+        pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
+    }else
+        addHighlight(ui.measureVisual,{0.2f,1.0f,0.4f,0.85f});
     glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb,ui.selection);
     ImVec2 pos=ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
@@ -604,12 +716,17 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                             BuildPreviewScene(m,state.aprilTags),pl);
                         FaceHit hit=PickColliderFace(cs,origin,dir);
                         if(hit.Valid()){
-                            ui.measureCollider=hit; ui.measureVisual={};
+                            ui.ClearMeasure();
+                            ui.measureCollider=hit;
                             ui.selection={PickKind::Collider,hit.index};
                         }
                     }else{
                         FaceHit hit=pv.PickVisual(origin,dir);
-                        if(hit.Valid()) ui.measureVisual=hit;
+                        if(hit.Valid()){
+                            ui.measureVisual=hit;
+                            ui.visualGroup=pv.GroupVisual(
+                                hit,ui.visualGroupTris);
+                        }
                     }
                 }else{
                     ui.selection=PickPreview(pickScene,origin,dir);

@@ -362,6 +362,17 @@ bool FieldBuilderState::ApplyMeasureSnap(glm::dvec3 d,bool snapVisuals,
     SyncHistoryBaseline();
     return true;
 }
+glm::dvec3 FieldBuilderState::AlignColliderCenter(int index,
+        glm::dvec3 target,bool axisMask[3]){
+    if(index<0||index>=(int)manifest.colliders.size()) return {0,0,0};
+    glm::dvec3 delta=target-manifest.colliders[index].centerM;
+    for(int i=0;i<3;++i) if(!axisMask[i]) delta[i]=0;
+    if(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z<1e-24) return {0,0,0};
+    PushUndoSnapshot();
+    manifest.colliders[index].centerM+=delta;
+    SyncHistoryBaseline();
+    return delta;
+}
 bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
                                            bool includeRest){
     int q=((quarterTurnsCW%4)+4)%4; // 0,1=CW,2,3=CCW

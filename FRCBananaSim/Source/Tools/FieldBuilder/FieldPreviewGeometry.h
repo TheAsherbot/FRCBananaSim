@@ -91,6 +91,7 @@ enum class FaceKind { None, Collider, Visual };
 struct FaceHit {
     FaceKind kind=FaceKind::None;
     int index=-1;              // collider index / triangle index
+    int subIndex=-1;           // visual: GLB submesh of the triangle
     glm::vec3 point{0,0,0};    // exact ray hit, engine frame
     glm::vec3 normal{0,1,0};   // face plane normal, engine frame
     glm::vec3 corners[4]{}; int cornerCount=0;
@@ -127,6 +128,29 @@ struct FaceMeasure {
 };
 // Exact separation between a collider face and a visual face.
 FaceMeasure MeasureFaces(const FaceHit& collider,const FaceHit& visual);
+// --- Align collider center to a visual face center -------------
+// One CAD face is many triangles. Group = connected coplanar
+// triangles grown from the clicked seed: same plane (normal
+// within ~1.8 deg, every vertex within planeTolM of the seed
+// plane) AND sharing an edge (2 quantized vertices) with the
+// group, so a separate coplanar face elsewhere is NOT merged.
+// centroid = area-weighted center (the align target);
+// boundsCenter shown too (differs on L-shaped faces).
+struct FaceGroup {
+    bool valid=false;
+    std::vector<int> triIndices; // into the indexed mesh
+    glm::dvec3 centroid{0,0,0}, boundsCenter{0,0,0};
+    glm::dvec3 boundsMin{0,0,0}, boundsMax{0,0,0};
+    glm::dvec3 normal{0,1,0};
+    double areaM2=0;
+};
+// Indexed mesh in any frame; result in the same frame. Candidate
+// scan is O(triangles) with early-out, adjacency only among
+// coplanar candidates, so a multi-million-triangle GLB submesh
+// groups in one click without building a full adjacency graph.
+FaceGroup GroupCoplanarFace(const std::vector<glm::vec3>& positions,
+                            const std::vector<unsigned>& indices,
+                            int seedTri,double planeTolM=0.001);
 // One translucent draw item, for back-to-front sorted rendering.
 struct TranslucentItem { bool isCylinder=false; size_t index=0; float distSq=0; };
 // Translucent boxes/cylinders sorted far-to-near from the eye, so

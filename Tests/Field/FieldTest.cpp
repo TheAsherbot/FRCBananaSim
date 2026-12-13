@@ -1491,6 +1491,71 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,ss.manifest.colliders[0].centerM.z,
                          sc0.z,1e-9);
     }
+    // --- Align: group coplanar triangles into one face, centroid
+    {
+        using namespace Tools::FieldBuilder;
+        // Subdivided 2x1 rectangle in z=0.5 plane (4x2 grid of
+        // quads = 16 tris) + a separate coplanar rectangle at
+        // x 5..6 (disconnected) + a perpendicular wall sharing
+        // the bottom edge. Group from a seed must be exactly the
+        // 16 rectangle tris, centroid exactly (1, 0.5, 0.5).
+        std::vector<glm::vec3> pos; std::vector<unsigned> idx;
+        auto quad=[&](glm::vec3 a,glm::vec3 b,glm::vec3 c,glm::vec3 d){
+            unsigned base=(unsigned)pos.size();
+            pos.insert(pos.end(),{a,b,c,d});
+            idx.insert(idx.end(),{base,base+1,base+2,
+                                  base,base+2,base+3}); };
+        for(int i=0;i<4;++i) for(int j=0;j<2;++j){
+            float x0=i*0.5f,y0=j*0.5f;
+            quad({x0,y0,0.5f},{x0+0.5f,y0,0.5f},
+                 {x0+0.5f,y0+0.5f,0.5f},{x0,y0+0.5f,0.5f}); }
+        quad({5,0,0.5f},{6,0,0.5f},{6,1,0.5f},{5,1,0.5f});
+        quad({0,0,0.5f},{2,0,0.5f},{2,0,1.5f},{0,0,1.5f}); // wall
+        auto g=GroupCoplanarFace(pos,idx,3);
+        TEST_EXPECT_TRUE(ctx,g.valid);
+        TEST_EXPECT_EQ(ctx,(int)g.triIndices.size(),16);
+        TEST_EXPECT_NEAR(ctx,g.centroid.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,g.centroid.y,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,g.centroid.z,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,g.boundsCenter.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,g.areaM2,2.0,1e-9);
+        // Seed on the disconnected rectangle: only its 2 tris.
+        auto g2=GroupCoplanarFace(pos,idx,16);
+        TEST_EXPECT_EQ(ctx,(int)g2.triIndices.size(),2);
+        TEST_EXPECT_NEAR(ctx,g2.centroid.x,5.5,1e-9);
+        // L-shape: 2x1 bar + 1x1 leg on top-left. Area 3,
+        // centroid x=(2*1+1*0.5)/3, y=(2*0.5+1*1.5)/3;
+        // bounds center (1,1) differs - centroid is the target.
+        std::vector<glm::vec3> lp; std::vector<unsigned> li;
+        auto lquad=[&](glm::vec3 a,glm::vec3 b,glm::vec3 c,glm::vec3 d){
+            unsigned base=(unsigned)lp.size();
+            lp.insert(lp.end(),{a,b,c,d});
+            li.insert(li.end(),{base,base+1,base+2,
+                                base,base+2,base+3}); };
+        lquad({0,0,0},{2,0,0},{2,1,0},{0,1,0});
+        lquad({0,1,0},{1,1,0},{1,2,0},{0,2,0});
+        auto lg=GroupCoplanarFace(lp,li,0);
+        TEST_EXPECT_EQ(ctx,(int)lg.triIndices.size(),4);
+        TEST_EXPECT_NEAR(ctx,lg.centroid.x,2.5/3.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,lg.centroid.y,2.5/3.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,lg.boundsCenter.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,lg.boundsCenter.y,1.0,1e-9);
+        TEST_EXPECT_FALSE(ctx,GroupCoplanarFace(lp,li,99).valid);
+        // Align collider center: masked axes only, one undo.
+        Tools::FieldBuilder::FieldBuilderState as; as.manifest=m;
+        auto ac0=as.manifest.colliders[0].centerM;
+        bool maskXY[3]={true,true,false};
+        auto applied=as.AlignColliderCenter(0,{9,9,9},maskXY);
+        TEST_EXPECT_NEAR(ctx,as.manifest.colliders[0].centerM.x,9,1e-9);
+        TEST_EXPECT_NEAR(ctx,as.manifest.colliders[0].centerM.y,9,1e-9);
+        TEST_EXPECT_NEAR(ctx,as.manifest.colliders[0].centerM.z,ac0.z,1e-9);
+        TEST_EXPECT_NEAR(ctx,applied.z,0.0,1e-9);
+        TEST_EXPECT_TRUE(ctx,as.Undo());
+        TEST_EXPECT_NEAR(ctx,as.manifest.colliders[0].centerM.x,ac0.x,1e-9);
+        bool maskNone[3]={false,false,false};
+        auto none=as.AlignColliderCenter(0,{9,9,9},maskNone);
+        TEST_EXPECT_NEAR(ctx,none.x+none.y+none.z,0.0,1e-9);
+    }
     // --- Tower / Trench composites: openings stay clear
     {
         Tools::FieldBuilder::FieldBuilderState ts; ts.manifest=m;

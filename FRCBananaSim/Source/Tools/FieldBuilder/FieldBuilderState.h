@@ -122,6 +122,13 @@ struct FieldBuilderState {
     // by it onto the visual face. One undo step.
     bool ApplyMeasureSnap(glm::dvec3 deltaNwuM,bool snapVisuals,
                           bool includeRest=false);
+    // Align one collider's center to a target point (NWU, e.g.
+    // the centroid of a grouped visual face), moving only the
+    // axes whose mask entry is true. One undo step. Returns the
+    // applied delta (zero when index invalid / nothing to move).
+    glm::dvec3 AlignColliderCenter(int colliderIndex,
+                                   glm::dvec3 targetNwuM,
+                                   bool axisMask[3]);
     bool RotateAllColliders(int quarterTurnsCW,
                             bool includeZonesSpawnsStations=false);
     // Rotate ALL colliders 90 degrees around ANY field axis.

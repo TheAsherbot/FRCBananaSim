@@ -314,6 +314,14 @@ Field keeps score. Match: pack timing following the DS clock.
   matter. **Snap visuals** moves the GLB face onto the collider
   face; **Move colliders** moves colliders onto the visual face.
   Copy distance / snap delta, one undo step either way.
+  Clicking a visual face also groups the whole CAD face (all
+  connected coplanar triangles highlight green, yellow marker =
+  face center) and shows its triangle count, area, face center
+  (area-weighted centroid), bounds center, and the align delta.
+  **Align collider center to face center** moves the clicked
+  collider so its center sits on the face center; uncheck X/Y/Z
+  to align only some axes (e.g. X+Y keeps the collider height).
+  One undo step.
   Game pieces: opening Practice / Match spawns the
   pack's pieces with their configured shape/size/mass/friction/
   restitution/color, and Reset Field respawns them at the pack
