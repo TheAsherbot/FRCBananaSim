@@ -220,6 +220,14 @@ namespace FRCBananaSim::Physics::Systems
         return groupFilterTable.GetPtr();
     }
 
+    void PhysicsSystem::CreateBodiesNow()
+    {
+        if (joltContext.IsInitialized())
+        {
+            CreatePendingBodies();
+        }
+    }
+
     void PhysicsSystem::FixedUpdate(double dt)
     {
         SIM_PROFILE_SCOPE("PhysicsSystem::FixedUpdate");
@@ -533,8 +541,24 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
+            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
             auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
-            if (!rigidBody || !rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Kinematic)
+            if (!rigidBody || !rigidBody->isCreated)
+            {
+                continue;
+            }
+            if (rigidBody->motionType == BodyMotionType::Dynamic)
+            {
+                const JPH::EMotionQuality desiredQuality = rigidBody->useCCD
+                    ? JPH::EMotionQuality::LinearCast
+                    : JPH::EMotionQuality::Discrete;
+                if (bodyInterface.GetMotionQuality(rigidBody->bodyID) != desiredQuality)
+                {
+                    bodyInterface.SetMotionQuality(rigidBody->bodyID, desiredQuality);
+                }
+                continue;
+            }
+            if (rigidBody->motionType != BodyMotionType::Kinematic)
             {
                 continue;
             }
@@ -567,6 +591,7 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
+            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
             auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
             if (!rigidBody || !rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
             {

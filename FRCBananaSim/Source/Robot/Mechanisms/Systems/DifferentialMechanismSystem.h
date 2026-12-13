@@ -6,9 +6,12 @@
 #pragma once
 
 #include "Core/ECS/Core/System.h"
+#include "Core/ECS/Core/Entity.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
 #include <glm/mat2x2.hpp>
 #include <glm/vec2.hpp>
+#include <unordered_set>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -31,6 +34,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          * @param dt Timestep duration in seconds.
          */
         virtual void FixedUpdate(double dt) override;
+
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
 
         /**
          * @brief Configures symmetric bevel differential matrices (pitch/roll) on a component.
@@ -63,6 +71,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          * @param dt Timestep duration in seconds.
          */
         void UpdateDifferential(Components::DifferentialComponent& diff, double dt);
+
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
 
 
     };

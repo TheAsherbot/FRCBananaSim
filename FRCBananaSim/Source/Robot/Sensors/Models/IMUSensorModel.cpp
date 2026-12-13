@@ -132,19 +132,20 @@ namespace FRCBananaSim::Robot::Sensors::Models
         measuredSpecificForce = mountSpecificForce;
     }
 
-    void IMUSensorModel::Reset(const glm::dquat& initialOrientation)
+    void IMUSensorModel::Reset(const glm::dquat& initialOrientation, bool rezeroYaw)
     {
         // initialOrientation is the chassis orientation; store sensor frame.
         orientationQuat = glm::normalize(initialOrientation * config.mountRotationQuat);
         glm::dmat3 rMat = glm::mat3_cast(orientationQuat);
-        continuousYawRad = std::atan2(rMat[0][1], rMat[0][0]);
+        const double orientationYawRad = std::atan2(rMat[0][1], rMat[0][0]);
+        continuousYawRad = rezeroYaw ? 0.0 : orientationYawRad;
         pitchRad = std::asin(std::clamp(-rMat[0][2], -1.0, 1.0));
         rollRad = std::atan2(rMat[1][2], rMat[2][2]);
         measuredAngularVelocity = glm::dvec3(0.0);
         measuredSpecificForce = glm::dvec3(0.0, 0.0, 9.80665);
         previousAngularVelocity = glm::dvec3(0.0);
         hasPreviousAngularVelocity = false;
-        previousOrientationYawRad = continuousYawRad;
+        previousOrientationYawRad = orientationYawRad;
         hasPreviousOrientationYaw = true;
         gyroBias = glm::dvec3(0.0);
     }

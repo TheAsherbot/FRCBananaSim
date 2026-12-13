@@ -14,6 +14,8 @@
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
 #include "Physics/JoltContext.h"
+#include <unordered_set>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Sensors::Systems
 {
@@ -66,16 +68,30 @@ namespace FRCBananaSim::Robot::Sensors::Systems
          */
         void AddRobotLink(Core::ECS::Core::Entity linkEntity) { mRobotLinks.push_back(linkEntity); }
 
-        /**
-         * @brief Sets the list of robot link entities excluded from optical raycasts.
-         * @param links Vector of robot link ECS entities.
-         */
+        /** Restricts sensor evaluation to entities owned by this robot. */
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
+
+        /** Binds this sensor system to its owning robot's chassis entity. */
+        void SetChassisEntity(Core::ECS::Core::Entity entity) { boundChassisEntity = entity; }
+
+        /** Resets owned IMU models and velocity finite-difference state after teleportation. */
+        void ResetPose(const glm::dquat& chassisOrientationNWU, bool rezeroGyro);
 
     private:
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedEntities.empty() || ownedEntities.contains(entity);
+        }
+
         Physics::JoltContext* joltContext = nullptr;
         Control::SimOutputs* externalOutputs = nullptr;
         Control::SimOutputs currentOutputs;
 
+        Core::ECS::Core::Entity boundChassisEntity = Core::ECS::Core::invalidEntity;
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
         std::vector<Core::ECS::Core::Entity> mRobotLinks;
 
         glm::vec3 previousChassisVelocity = { 0.0f, 0.0f, 0.0f };

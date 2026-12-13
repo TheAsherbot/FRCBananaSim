@@ -21,6 +21,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <vector>
 
 namespace FRCBananaSim::Interaction::Systems
@@ -308,6 +309,20 @@ namespace FRCBananaSim::Interaction::Systems
         }
     }
 
+    void RollerContactSystem::BeginTick(Core::ECS::Core::Scene& scene)
+    {
+        for (auto pEntity : scene.Query<GamePieceComponent>())
+        {
+            if (auto* piece = scene.GetComponent<GamePieceComponent>(pEntity))
+            {
+                piece->currentCompressionM = 0.0;
+                piece->currentNormalForceN = 0.0;
+                piece->currentTractionForceN = 0.0;
+                piece->hasAnalyticChannelState = false;
+            }
+        }
+    }
+
     void RollerContactSystem::UpdateRollerContacts(Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot, double dt)
     {
         SIM_PROFILE_SCOPE("RollerContactSystem::UpdateRollerContacts");
@@ -337,25 +352,23 @@ namespace FRCBananaSim::Interaction::Systems
             return;
         }
 
-        // Clear per-tick telemetry and pending post-Jolt analytic state
-        for (auto pEntity : pieceEntities)
+        if (!robot.usesExternalPhysics)
         {
-            if (auto* piece = scene.GetComponent<GamePieceComponent>(pEntity))
-            {
-                piece->currentCompressionM = 0.0;
-                piece->currentNormalForceN = 0.0;
-                piece->currentTractionForceN = 0.0;
-                piece->hasAnalyticChannelState = false;
-            }
+            BeginTick(scene);
         }
 
-        // 1. Collect explicit RollerComponents only. A flywheel/intake
+        const std::unordered_set<Core::ECS::Core::Entity> ownedSet(
+            robot.ownedEntities.begin(), robot.ownedEntities.end());
+        const int32_t robotSlot = static_cast<int32_t>(robot.slotIndex);
+
+        // 1. Collect explicit RollerComponents owned by this robot. A flywheel/intake
         // mechanism without an explicit roller has no roller contact;
         // there is no standalone-flywheel second path.
         std::vector<ActiveRoller> activeRollers;
 
         for (auto rEntity : scene.Query<RollerComponent>())
         {
+            if (!ownedSet.empty() && !ownedSet.contains(rEntity)) continue;
             auto* roller = scene.GetComponent<RollerComponent>(rEntity);
             if (!roller) continue;
 
@@ -413,10 +426,11 @@ namespace FRCBananaSim::Interaction::Systems
             activeRollers.push_back(std::move(ar));
         }
 
-        // 2. Collect all active ArcRamp collider primitives & merge co-planar contiguous curved tracks
+        // 2. Collect all active ArcRamp collider primitives owned by this robot & merge co-planar contiguous curved tracks
         std::vector<ArcWorldPrimitive> arcPrimitives;
         for (auto colEntity : scene.Query<ColliderComponent>())
         {
+            if (!ownedSet.empty() && !ownedSet.contains(colEntity)) continue;
             auto* col = scene.GetComponent<ColliderComponent>(colEntity);
             auto* rb = scene.GetComponent<RigidBodyComponent>(colEntity);
             if (!col) continue;
@@ -456,6 +470,7 @@ namespace FRCBananaSim::Interaction::Systems
             auto* piece = scene.GetComponent<GamePieceComponent>(pEntity);
             auto* pieceRb = scene.GetComponent<RigidBodyComponent>(pEntity);
             if (!piece) continue;
+            if (piece->ownerRobotSlot >= 0 && piece->ownerRobotSlot != robotSlot) continue;
 
             bool isDisk = (piece->spec.innerRadiusM > 0.01 ||
                            piece->spec.name.find("Note") != std::string::npos ||
@@ -813,9 +828,17 @@ namespace FRCBananaSim::Interaction::Systems
             if (!touchedArcThisTick && maxDeltaM <= 1e-7)
             {
                 // Ball neither touched any smooth arc nor any paired roller during the step; leave Jolt untouched
+                if (piece->ownerRobotSlot == robotSlot &&
+                    (piece->state == GamePieceState::Free || piece->state == GamePieceState::Launched))
+                {
+                    piece->ownerRobotSlot = -1;
+                    piece->capturingRobot = Core::ECS::Core::invalidEntity;
+                }
                 std::fill(rollerHandledForPiece[pIdx].begin(), rollerHandledForPiece[pIdx].end(), false);
                 continue;
             }
+            piece->ownerRobotSlot = robotSlot;
+            piece->capturingRobot = robot.chassisEntity;
 
             // Set Jolt pre-step secant velocity so Jolt arrives smoothly at p3d while cheek plates/ball-ball collisions remain active
             glm::dvec3 secantD = (p3d - ballPos0) / dt;
@@ -881,6 +904,7 @@ namespace FRCBananaSim::Interaction::Systems
                 auto* piece = scene.GetComponent<GamePieceComponent>(pEntity);
                 auto* pieceRb = scene.GetComponent<RigidBodyComponent>(pEntity);
                 if (!piece) continue;
+                if (piece->ownerRobotSlot >= 0 && piece->ownerRobotSlot != robotSlot) continue;
 
                 JPH::BodyID ballBodyID = !piece->bodyID.IsInvalid() ? piece->bodyID
                     : (pieceRb && !pieceRb->bodyID.IsInvalid() ? pieceRb->bodyID : JPH::BodyID());
@@ -973,10 +997,12 @@ namespace FRCBananaSim::Interaction::Systems
         }
         auto& bi = robot.physicsSystem->GetJoltContext().GetBodyInterface();
 
+        const int32_t robotSlot = static_cast<int32_t>(robot.slotIndex);
         for (auto pEntity : scene.Query<GamePieceComponent>())
         {
             auto* piece = scene.GetComponent<GamePieceComponent>(pEntity);
             if (!piece || !piece->hasAnalyticChannelState) continue;
+            if (piece->ownerRobotSlot >= 0 && piece->ownerRobotSlot != robotSlot) continue;
             piece->hasAnalyticChannelState = false;
 
             auto* pieceRb = scene.GetComponent<RigidBodyComponent>(pEntity);

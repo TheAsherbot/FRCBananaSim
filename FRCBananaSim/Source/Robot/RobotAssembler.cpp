@@ -4,6 +4,7 @@
  */
 
 #include "Robot/RobotAssembler.h"
+#include "Robot/RobotOwnershipComponent.h"
 #include "Robot/LinkFrame.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
@@ -28,6 +29,7 @@
 #include "Actuation/Components/BatteryComponent.h"
 #include "Actuation/DCMotorModel.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include <unordered_set>
 #include <unordered_set>
 #include "Utils/Log.h"
 
@@ -156,7 +158,10 @@ namespace FRCBananaSim::Robot
         const glm::vec3& worldSpawnPosition,
         const glm::quat& worldSpawnOrientation,
         const Calibration::CalibrationOverlay* calibration,
-        const Calibration::CalibrationSourceHashes* baseSourceHashes)
+        const Calibration::CalibrationSourceHashes* baseSourceHashes,
+        Physics::Systems::PhysicsSystem* externalPhysicsSystem,
+        uint32_t robotSlotIndex,
+        Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::Assemble");
 
@@ -180,6 +185,7 @@ namespace FRCBananaSim::Robot
         AssembledRobot result;
         result.robotName = manifest.robotName;
         result.scene = &scene;
+        result.slotIndex = robotSlotIndex;
 
         if (!sidecar.swerve.modules.empty() &&
             sidecar.swerve.modules.size() != Control::SWERVE_MODULE_COUNT)
@@ -436,7 +442,7 @@ namespace FRCBananaSim::Robot
             }
 
             rb.mass = static_cast<float>(effectiveMass);
-            rb.collisionGroupID = 1; // Robot group: mutual self-collisions disabled via GroupFilterTable
+            rb.collisionGroupID = 1 + robotSlotIndex; // Per-robot group: self-collisions disabled, robot-to-robot collisions active
             rb.collisionSubGroupID = linkSubGroupIndex++;
 
             rb.allowSleeping = false;
@@ -1847,6 +1853,7 @@ namespace FRCBananaSim::Robot
         if (sidecar.swerve.modules.size() == Control::SWERVE_MODULE_COUNT && result.chassisEntity != Core::ECS::Core::invalidEntity)
         {
             result.swerveSystem = std::make_shared<Drivetrain::Systems::SwerveDriveSystem>(scene, joltContext);
+            result.swerveSystem->SetChassisEntity(result.chassisEntity);
 
             Drivetrain::Components::SwerveChassisComponent chassisComp;
             chassisComp.batteryEntity = result.batteryEntity;
@@ -2053,6 +2060,10 @@ namespace FRCBananaSim::Robot
                 preExistingEntities.end())
             {
                 result.ownedEntities.push_back(entity);
+                if (!scene.GetComponent<RobotOwnershipComponent>(entity))
+                {
+                    scene.AddComponent(entity, RobotOwnershipComponent{ robotSlotIndex });
+                }
             }
         }
 
@@ -2062,7 +2073,12 @@ namespace FRCBananaSim::Robot
             SIM_LOG_WARN("SimDeviceDispatcher configuration failed; see dispatcher diagnostics.");
 
         // 13. Instantiate Official 8-Stage Execution Pipeline Systems
+        if (result.swerveSystem)
+        {
+            result.swerveSystem->RegisterOwnedEntities(result.ownedEntities);
+        }
         result.electricalSystem = std::make_shared<Actuation::Systems::ElectricalSystem>(scene, result.swerveSystem.get());
+        result.electricalSystem->RegisterOwnedEntities(result.ownedEntities);
         if (auto* bComp = scene.GetComponent<Actuation::Components::BatteryComponent>(result.batteryEntity))
             result.electricalSystem->SetBatteryBus(bComp->bus);
         result.electricalSystem->SetRegulatedRail(
@@ -2070,25 +2086,54 @@ namespace FRCBananaSim::Robot
             sidecar.electrical.regulatedRailCurrentLimitA,
             sidecar.electrical.regulatedRailEfficiency);
         result.elevatorSystem = std::make_shared<Mechanisms::Systems::ElevatorSystem>(scene);
+        result.elevatorSystem->RegisterOwnedEntities(result.ownedEntities);
         result.mechanismSystem = std::make_shared<Mechanisms::Systems::MechanismSystem>(scene);
+        result.mechanismSystem->RegisterOwnedEntities(result.ownedEntities);
         result.differentialSystem = std::make_shared<Mechanisms::Systems::DifferentialMechanismSystem>(scene);
+        result.differentialSystem->RegisterOwnedEntities(result.ownedEntities);
         result.jointKinematicsSystem = std::make_shared<Physics::Systems::JointKinematicsSystem>(scene);
         result.jointKinematicsSystem->RegisterOwnedEntities(result.ownedEntities);
         result.flywheelSystem = std::make_shared<Mechanisms::Systems::FlywheelSystem>(scene, joltContext);
+        result.flywheelSystem->RegisterOwnedEntities(result.ownedEntities);
         result.compositeMassSystem = std::make_shared<Mechanisms::Systems::CompositeMassSystem>(
             scene, result.swerveSystem ? result.swerveSystem->GetModel() : nullptr, joltContext);
-        result.flightAerodynamicsSystem = std::make_shared<Interaction::Systems::FlightAerodynamicsSystem>(scene, joltContext);
+        result.compositeMassSystem->RegisterOwnedEntities(result.ownedEntities);
+
+        if (externalFlightAeroSystem != nullptr)
+        {
+            result.flightAerodynamicsSystem = std::shared_ptr<Interaction::Systems::FlightAerodynamicsSystem>(
+                externalFlightAeroSystem, [](Interaction::Systems::FlightAerodynamicsSystem*) {});
+            result.usesExternalFlightAero = true;
+        }
+        else
+        {
+            result.flightAerodynamicsSystem = std::make_shared<Interaction::Systems::FlightAerodynamicsSystem>(scene, joltContext);
+        }
 
         if (joltContext && joltContext->IsInitialized())
         {
             joltContext->SetAnalyticArcRampsEnabled(true);
-            result.physicsSystem = std::make_shared<Physics::Systems::PhysicsSystem>(scene, *joltContext);
-            result.physicsSystem->RegisterOwnedEntities(result.ownedEntities);
-            result.physicsSystem->RegisterExternalEntities(preExistingEntities);
-            result.physicsSystem->FixedUpdate(0.0);
+            if (externalPhysicsSystem != nullptr)
+            {
+                result.physicsSystem = std::shared_ptr<Physics::Systems::PhysicsSystem>(
+                    externalPhysicsSystem, [](Physics::Systems::PhysicsSystem*) {});
+                result.usesExternalPhysics = true;
+                externalPhysicsSystem->RegisterOwnedEntities(result.ownedEntities);
+                externalPhysicsSystem->RegisterExternalEntities(preExistingEntities);
+                externalPhysicsSystem->CreateBodiesNow();
+            }
+            else
+            {
+                result.physicsSystem = std::make_shared<Physics::Systems::PhysicsSystem>(scene, *joltContext);
+                result.physicsSystem->RegisterOwnedEntities(result.ownedEntities);
+                result.physicsSystem->RegisterExternalEntities(preExistingEntities);
+                result.physicsSystem->FixedUpdate(0.0);
+            }
         }
 
         result.sensorSystem = std::make_shared<Sensors::Systems::SensorSystem>(scene, joltContext);
+        result.sensorSystem->RegisterOwnedEntities(result.ownedEntities);
+        result.sensorSystem->SetChassisEntity(result.chassisEntity);
         for (const auto& [name, entity] : result.linkEntities)
         {
             result.sensorSystem->AddRobotLink(entity);
@@ -2103,7 +2148,10 @@ namespace FRCBananaSim::Robot
         const std::string& materialsPath,
         const glm::vec3& worldSpawnPosition,
         const glm::quat& worldSpawnOrientation,
-        const std::string& calibratedPath)
+        const std::string& calibratedPath,
+        Physics::Systems::PhysicsSystem* externalPhysicsSystem,
+        uint32_t robotSlotIndex,
+        Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem)
     {
         Schema::RobotSchemaLoader loader;
         if (!loader.LoadRobot(manifestPath, sidecarPath, materialsPath, calibratedPath))
@@ -2116,14 +2164,18 @@ namespace FRCBananaSim::Robot
 
         const auto* calPtr = loader.GetCalibrationOverlay().IsEmpty() ? nullptr : &loader.GetCalibrationOverlay();
         return Assemble(loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(),
-            worldSpawnPosition, worldSpawnOrientation, calPtr, &loader.GetBaseSourceHashes());
+            worldSpawnPosition, worldSpawnOrientation, calPtr, &loader.GetBaseSourceHashes(),
+            externalPhysicsSystem, robotSlotIndex, externalFlightAeroSystem);
     }
 
     AssembledRobot RobotAssembler::AssembleFromStrings(std::string_view manifestStr,
         std::string_view sidecarStr,
         std::string_view materialsStr,
         const glm::vec3& worldSpawnPosition,
-        const glm::quat& worldSpawnOrientation)
+        const glm::quat& worldSpawnOrientation,
+        Physics::Systems::PhysicsSystem* externalPhysicsSystem,
+        uint32_t robotSlotIndex,
+        Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem)
     {
         Schema::RobotSchemaLoader loader;
         if (!loader.LoadRobotFromStrings(manifestStr, sidecarStr, materialsStr))
@@ -2140,12 +2192,13 @@ namespace FRCBananaSim::Robot
         }
 
         return Assemble(loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(),
-            worldSpawnPosition, worldSpawnOrientation);
+            worldSpawnPosition, worldSpawnOrientation, nullptr, nullptr,
+            externalPhysicsSystem, robotSlotIndex, externalFlightAeroSystem);
     }
 
-    void RobotAssembler::StepPipeline(AssembledRobot& robot, double dt)
+    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt)
     {
-        SIM_PROFILE_SCOPE("RobotAssembler::StepPipeline");
+        SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
 
         // Stage 2: ElevatorSystem (Linear motor forces, Coulomb friction stick, cascade/continuous rigging)
         if (robot.elevatorSystem)
@@ -2203,18 +2256,11 @@ namespace FRCBananaSim::Robot
         {
             robot.electricalSystem->FixedUpdate(dt);
         }
+    }
 
-        // Stage 6b: FlightAerodynamicsSystem (Scene-level aerodynamic drag & Magnus lift pass)
-        if (robot.flightAerodynamicsSystem)
-        {
-            robot.flightAerodynamicsSystem->FixedUpdate(dt);
-        }
-
-        // Stage 7: PhysicsSystem (Jolt rigid body step and ECS transform sync)
-        if (robot.physicsSystem)
-        {
-            robot.physicsSystem->FixedUpdate(dt);
-        }
+    void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt)
+    {
+        SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
 
         // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
         if (robot.scene)
@@ -2234,6 +2280,27 @@ namespace FRCBananaSim::Robot
         {
             robot.sensorSystem->FixedUpdate(dt);
         }
+    }
+
+    void RobotAssembler::StepPipeline(AssembledRobot& robot, double dt)
+    {
+        SIM_PROFILE_SCOPE("RobotAssembler::StepPipeline");
+
+        StepPrePhysicsPipeline(robot, dt);
+
+        // Stage 6b: FlightAerodynamicsSystem (Scene-level aerodynamic drag & Magnus lift pass)
+        if (!robot.usesExternalFlightAero && robot.flightAerodynamicsSystem)
+        {
+            robot.flightAerodynamicsSystem->FixedUpdate(dt);
+        }
+
+        // Stage 7: PhysicsSystem (Jolt rigid body step and ECS transform sync)
+        if (!robot.usesExternalPhysics && robot.physicsSystem)
+        {
+            robot.physicsSystem->FixedUpdate(dt);
+        }
+
+        StepPostPhysicsPipeline(robot, dt);
     }
 
     void RobotAssembler::ApplyInputs(AssembledRobot& robot, const Control::SimInputs& inputs, Core::ECS::Core::Scene& scene)
@@ -2267,6 +2334,9 @@ namespace FRCBananaSim::Robot
             }
         };
 
+        const std::unordered_set<Core::ECS::Core::Entity> ownedSet(
+            robot.ownedEntities.begin(), robot.ownedEntities.end());
+
         // 1. Forward to Swerve Drivetrain System
         if (robot.swerveSystem)
         {
@@ -2277,6 +2347,7 @@ namespace FRCBananaSim::Robot
         auto elevatorEntities = scene.Query<Mechanisms::Components::ElevatorComponent>();
         for (auto entity : elevatorEntities)
         {
+            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
             auto* elev = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity);
             if (!elev) continue;
 
@@ -2314,6 +2385,7 @@ namespace FRCBananaSim::Robot
         auto armEntities = scene.Query<Mechanisms::Components::ArmComponent>();
         for (auto entity : armEntities)
         {
+            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
             auto* arm = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity);
             if (!arm) continue;
 
@@ -2350,6 +2422,7 @@ namespace FRCBananaSim::Robot
         auto diffEntities = scene.Query<Mechanisms::Components::DifferentialComponent>();
         for (auto entity : diffEntities)
         {
+            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
             auto* diff = scene.GetComponent<Mechanisms::Components::DifferentialComponent>(entity);
             if (!diff) continue;
 
@@ -2389,6 +2462,7 @@ namespace FRCBananaSim::Robot
         auto servoEntities = scene.Query<Actuation::Components::ServoComponent>();
         for (auto entity : servoEntities)
         {
+            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
             auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity);
             if (!servo) continue;
 
@@ -2409,6 +2483,7 @@ namespace FRCBananaSim::Robot
         auto flywheelEntities = scene.Query<Mechanisms::Components::FlywheelComponent>();
         for (auto entity : flywheelEntities)
         {
+            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
             auto* fw = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity);
             if (!fw) continue;
 
@@ -2490,7 +2565,14 @@ namespace FRCBananaSim::Robot
                 }
             }
         }
+        if (robot.usesExternalPhysics && robot.physicsSystem)
+        {
+            robot.physicsSystem->UnregisterOwnedEntities(robot.ownedEntities);
+        }
         robot.physicsSystem.reset();
+        robot.slotIndex = 0;
+        robot.usesExternalPhysics = false;
+        robot.usesExternalFlightAero = false;
         robot.ownedEntities.clear();
         robot.rollerEntities.clear();
         robot.sensorEntities.clear();

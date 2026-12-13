@@ -6,8 +6,11 @@
 #pragma once
 
 #include "Core/ECS/Core/System.h"
+#include "Core/ECS/Core/Entity.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Physics/JoltContext.h"
+#include <unordered_set>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -41,7 +44,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          */
         virtual void RenderUpdate() override;
 
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
+
     private:
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
         /**
          * @brief Solves 1D semi-implicit rotational ODE across sub-steps for a single flywheel instance.
          * @param flywheel Mutable reference to FlywheelComponent.

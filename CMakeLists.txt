@@ -8,6 +8,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Link against static CRT (/MT in Release, /MTd in Debug) to match Jolt.lib
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib
+# (folds _mm_set_ps(-0.0f,0,0,0) in Quat::operator* into Vec4::SinCos's all-lanes -0.0f mask).
+if (MSVC)
+    add_link_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<NOT:$<CONFIG:Debug>>>:/d2:-ssa-patterns-vect->)
+endif()
+
 # Jolt Physics ABI configuration flags
 add_compile_definitions(
     JPH_PROFILE_ENABLED
@@ -148,6 +154,7 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
     FRCBananaSim/Source/Core/Engine.cpp
+    FRCBananaSim/Source/Core/SimulationWorld.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
     FRCBananaSim/Source/Core/ECS/Core/System.cpp
@@ -339,6 +346,7 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
+    FRCBananaSim/Source/Core/SimulationWorld.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
     FRCBananaSim/Source/Core/ECS/Core/System.cpp
@@ -453,6 +461,7 @@ set(TEST_SOURCES
     Tests/Robot/CalibrationMechanismTest.cpp
     Tests/Robot/CalibrationSupervisorTest.cpp
     Tests/Robot/CalibrationSplitViewTest.cpp
+    Tests/Robot/MultiRobotWorldTest.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -490,6 +499,7 @@ add_test(NAME SensorSuiteTest COMMAND FRCBananaSim_Tests --sensors)
 add_test(NAME SimDeviceLockstepTest COMMAND FRCBananaSim_Tests --simdevice-lockstep)
 add_test(NAME SharedMemoryBridgeTest COMMAND FRCBananaSim_Tests --shared-memory)
 add_test(NAME RobotAssemblerTest COMMAND FRCBananaSim_Tests --robot-assembler)
+add_test(NAME MultiRobotWorldTest COMMAND FRCBananaSim_Tests --multi-robot)
 add_test(NAME FullRobotEnduranceTest COMMAND FRCBananaSim_Tests --full-robot-endurance)
 add_test(NAME ServoMechanismTest COMMAND FRCBananaSim_Tests --servo-mechanism)
 add_test(NAME SchemaSerializationTest COMMAND FRCBananaSim_Tests --schema-serialization)

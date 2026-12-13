@@ -93,6 +93,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         for (auto entity : scene.Query<DifferentialComponent>())
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             if (auto* diff = scene.GetComponent<DifferentialComponent>(entity))
             {
                 UpdateDifferential(*diff, dt);

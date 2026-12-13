@@ -46,6 +46,7 @@
 #include "Robot/CalibrationMechanismTest.h"
 #include "Robot/CalibrationSupervisorTest.h"
 #include "Robot/CalibrationSplitViewTest.h"
+#include "Robot/MultiRobotWorldTest.h"
 
 #include <iostream>
 #include <string>
@@ -91,6 +92,7 @@ using FRCBananaSim::Tests::RunCalibrationSwerveTest;
 using FRCBananaSim::Tests::RunCalibrationMechanismTest;
 using FRCBananaSim::Tests::RunCalibrationSupervisorTest;
 using FRCBananaSim::Tests::RunCalibrationSplitViewTest;
+using FRCBananaSim::Tests::RunMultiRobotWorldTest;
 
 int main(int argc, char* argv[])
 {
@@ -191,6 +193,11 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunRobotAssemblerTest(ctx);
+        }
+        else if (arg == "--multi-robot")
+        {
+            runAll = false;
+            RunMultiRobotWorldTest(ctx);
         }
         else if (arg == "--full-robot-endurance")
         {
