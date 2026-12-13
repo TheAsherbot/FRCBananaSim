@@ -2342,6 +2342,142 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,back.scoringZones[0].shape=="Wedge");
         TEST_EXPECT_NEAR(ctx,back.scoringZones[0].yawDeg,0.0,1e-9);
     }
+    // Convex hull colliders: volume/containment, schema
+    // round-trip, simplification, flat-cover extrusion,
+    // Generate candidate, mirror, picking/measure.
+    {
+        using namespace Tools::FieldBuilder;
+        // Unit cube corners + interior point: 12 triangles,
+        // volume 1, interior point dropped by simplification.
+        std::vector<glm::dvec3> cube;
+        for(int k=0;k<8;++k)
+            cube.push_back({k&1?0.5:-0.5,k&2?0.5:-0.5,
+                            k&4?0.5:-0.5});
+        cube.push_back({0,0,0});
+        auto faces=ConvexHullFaces(cube);
+        TEST_EXPECT_EQ(ctx,(int)faces.size(),12);
+        TEST_EXPECT_NEAR(ctx,HullVolumeM3(cube,faces),1.0,1e-9);
+        TEST_EXPECT_TRUE(ctx,HullContains(faces,{0,0,0}));
+        TEST_EXPECT_FALSE(ctx,HullContains(faces,{0.6,0,0}));
+        TEST_EXPECT_NEAR(ctx,
+            HullSignedDistanceM(faces,{0,0,0}),-0.5,1e-9);
+        auto simp=SimplifyHullPoints(cube,64,0.0);
+        TEST_EXPECT_EQ(ctx,(int)simp.size(),8);
+        // Flat weird polygon (cover outline) extrudes thin.
+        std::vector<glm::dvec3> cover={
+            {0,0,1},{0.6,0.1,1},{0.5,0.5,1},{0.2,0.35,1},
+            {-0.1,0.45,1},{-0.05,0.1,1}};
+        Collider hull; std::string note;
+        TEST_EXPECT_TRUE(ctx,BuildHullCollider(
+            cover,64,0.001,0.012,hull,note));
+        TEST_EXPECT_TRUE(ctx,hull.shape=="Hull");
+        TEST_EXPECT_TRUE(ctx,hull.hullVerticesM.size()>=8);
+        TEST_EXPECT_NEAR(ctx,hull.halfExtentsM.z,0.006,1e-6);
+        auto hfaces=ConvexHullFaces(hull.hullVerticesM);
+        TEST_EXPECT_TRUE(ctx,HullVolumeM3(
+            hull.hullVerticesM,hfaces)>0.001);
+        // Schema round-trip + validation.
+        FieldManifest hm; hm.colliders={hull};
+        FieldManifest back; std::string err;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(hm),back,err));
+        TEST_EXPECT_EQ(ctx,(int)back.colliders[0]
+            .hullVerticesM.size(),
+            (int)hull.hullVerticesM.size());
+        FieldManifest flat=hm;
+        flat.colliders[0].hullVerticesM={
+            {0,0,0},{1,0,0},{0,1,0},{1,1,0}};
+        TEST_EXPECT_FALSE(ctx,ValidateFieldManifest(flat,err));
+        // Simplification caps vertices on a dense sphere.
+        std::vector<glm::dvec3> sphere;
+        for(int i=0;i<40;++i) for(int j=0;j<40;++j){
+            double th=i/40.0*6.283185307, ph=j/40.0*3.14159265;
+            sphere.push_back({std::sin(ph)*std::cos(th),
+                              std::sin(ph)*std::sin(th),
+                              std::cos(ph)});
+        }
+        auto capped=SimplifyHullPoints(sphere,32,0.01);
+        TEST_EXPECT_TRUE(ctx,capped.size()<=32);
+        TEST_EXPECT_TRUE(ctx,capped.size()>=12);
+        auto cfaces=ConvexHullFaces(capped);
+        TEST_EXPECT_TRUE(ctx,HullVolumeM3(capped,cfaces)>3.0);
+        // Generate: an L-shaped cover prism fits Hull best,
+        // exact hull also offered at a loose tolerance.
+        std::vector<FitTriangle> tris;
+        auto quad=[&](glm::dvec3 a,glm::dvec3 b,glm::dvec3 c,
+                      glm::dvec3 d){
+            tris.push_back({{a,b,c}}); tris.push_back({{a,c,d}}); };
+        // Top face of an L prism (z=0.05), outline points.
+        std::vector<glm::dvec3> outline={
+            {0,0,0.05},{0.8,0,0.05},{0.8,0.3,0.05},
+            {0.35,0.3,0.05},{0.35,0.7,0.05},{0,0.7,0.05}};
+        // Top face as two quads (the L, not its convex hull).
+        quad({0,0,0.05},{0.8,0,0.05},{0.8,0.3,0.05},
+             {0,0.3,0.05});
+        quad({0,0.3,0.05},{0.35,0.3,0.05},{0.35,0.7,0.05},
+             {0,0.7,0.05});
+        for(size_t i=0;i<outline.size();++i){
+            glm::dvec3 a=outline[i],
+                       b=outline[(i+1)%outline.size()];
+            quad(a,b,b-glm::dvec3{0,0,0.05},
+                 a-glm::dvec3{0,0,0.05});
+        }
+        auto cands=FitColliderCandidates(tris,true,0.05,64);
+        bool hullOffered=false;
+        for(auto&cand:cands)
+            if(cand.collider.shape=="Hull") hullOffered=true;
+        TEST_EXPECT_TRUE(ctx,hullOffered);
+        TEST_EXPECT_TRUE(ctx,cands[0].collider.shape=="Hull");
+        TEST_EXPECT_TRUE(ctx,
+            cands[0].collider.hullVerticesM.size()>=6);
+        // Ghost triangles exist and are non-degenerate.
+        auto ghost=ColliderGhostTriangles(cands[0].collider);
+        TEST_EXPECT_TRUE(ctx,ghost.size()>=12);
+        // Mirror left<->right reflects hull vertices: world
+        // points of the mirror are the y-mirror of the source.
+        FieldBuilderState ms; ms.ResetHistory();
+        ms.manifest.fieldLengthM=16; ms.manifest.fieldWidthM=8;
+        Collider src=hull; src.name="COVER, LEFT";
+        src.centerM={4,6,1}; src.yawDeg=20; src.pitchDeg=10;
+        ms.manifest.colliders={src};
+        TEST_EXPECT_EQ(ctx,ms.MirrorCollider(0,
+            FieldBuilderState::MirrorMode::LeftRight),1);
+        auto&mir=ms.manifest.colliders.back();
+        auto worldPts=[](const Collider&c){
+            auto r=ColliderRotationDeg(c);
+            std::vector<glm::dvec3> out;
+            for(auto&v:c.hullVerticesM)
+                out.push_back(c.centerM+r*v);
+            return out;
+        };
+        auto srcW=worldPts(src), mirW=worldPts(mir);
+        TEST_EXPECT_EQ(ctx,(int)mirW.size(),(int)srcW.size());
+        for(size_t i=0;i<srcW.size();++i){
+            TEST_EXPECT_NEAR(ctx,mirW[i].x,srcW[i].x,1e-9);
+            TEST_EXPECT_NEAR(ctx,mirW[i].y,8.0-srcW[i].y,1e-9);
+            TEST_EXPECT_NEAR(ctx,mirW[i].z,srcW[i].z,1e-9);
+        }
+        // Preview scene carries the hull; picking + measure
+        // hit its faces.
+        FieldManifest pm; pm.fieldLengthM=16; pm.fieldWidthM=8;
+        Collider pc=hull; pc.name="cover";
+        pc.centerM={8,4,1};
+        pm.colliders={pc};
+        auto scene=BuildPreviewScene(pm,{});
+        TEST_EXPECT_EQ(ctx,(int)scene.hulls.size(),1);
+        // Engine: hull center at origin-ish (8,4,1 NWU ->
+        // engine (0,1,0)); shoot down at its top face.
+        auto sel=PickPreview(scene,{0,3,0},{0,-1,0});
+        TEST_EXPECT_TRUE(ctx,sel.kind==PickKind::Collider);
+        auto hit=PickSceneFace(scene,{0,3,0},{0,-1,0});
+        TEST_EXPECT_TRUE(ctx,hit.Valid());
+        TEST_EXPECT_TRUE(ctx,hit.kind==FaceKind::Collider);
+        TEST_EXPECT_NEAR(ctx,hit.normal.y,1.0,1e-4);
+        // Layer filter drops hulls with colliders off.
+        PreviewLayers layers; layers.colliders=false;
+        TEST_EXPECT_EQ(ctx,(int)FilterPreviewScene(
+            scene,layers).hulls.size(),0);
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

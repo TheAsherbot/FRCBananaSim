@@ -259,6 +259,7 @@ bool RepairLegacyScrambledPack(FieldManifest& m, std::string& note){
         if(root||IsVisualOnly(c.name,size)){ dropped++; continue; }
         c.centerM=perm(c.centerM);
         c.halfExtentsM=permHalf(c.halfExtentsM);
+        for(auto&v:c.hullVerticesM) v=perm(v);
         kept.push_back(c);
     }
     if(kept.empty()){ note="repair would drop every collider"; return false; }

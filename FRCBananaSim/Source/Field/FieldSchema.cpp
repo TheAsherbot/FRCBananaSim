@@ -4,6 +4,8 @@
 #include <fstream>
 #include <sstream>
 #include <cmath>
+#include <cstdio>
+#include <tuple>
 #include <algorithm>
 namespace FRCBananaSim::Field {
 using nlohmann::json;
@@ -12,6 +14,323 @@ static glm::dvec3 Vec(const json& j, const char* k, glm::dvec3 d={0,0,0}) {
     return {j[k][0].get<double>(), j[k][1].get<double>(), j[k][2].get<double>()};
 }
 static json VecJ(glm::dvec3 v){ return {v.x,v.y,v.z}; }
+// --- Convex hull geometry -------------------------------------
+// Brute-force hull: a triple is a hull face when every point
+// lies on one side of its plane. Coplanar triples merge into
+// one plane, whose boundary polygon is the 2D hull of the
+// points on that plane, fan-triangulated. Vertex counts are
+// capped small (<=128) so O(n^4) stays trivial.
+static std::vector<glm::dvec3> DedupePoints(
+        const std::vector<glm::dvec3>& in,double eps){
+    // Sort-based: a Generate selection can carry 60k vertices,
+    // an O(n^2) scan would hang the editor.
+    std::vector<glm::dvec3> sorted;
+    sorted.reserve(in.size());
+    for(auto&p:in)
+        if(std::isfinite(p.x+p.y+p.z)) sorted.push_back(p);
+    std::sort(sorted.begin(),sorted.end(),
+        [](const glm::dvec3&a,const glm::dvec3&b){
+            if(a.x!=b.x) return a.x<b.x;
+            if(a.y!=b.y) return a.y<b.y;
+            return a.z<b.z; });
+    std::vector<glm::dvec3> out;
+    for(auto&p:sorted)
+        if(out.empty()||glm::length(p-out.back())>eps)
+            out.push_back(p);
+    return out;
+}
+// Farthest-point sampling down to cap, seeded with the axis
+// extremes so the bounding box survives.
+static std::vector<glm::dvec3> FarthestSample(
+        const std::vector<glm::dvec3>& pts,size_t cap){
+    if(pts.size()<=cap) return pts;
+    std::vector<glm::dvec3> out;
+    std::vector<char> taken(pts.size(),0);
+    std::vector<double> dist(pts.size(),1e30);
+    auto take=[&](size_t i){
+        taken[i]=1; out.push_back(pts[i]);
+        for(size_t k=0;k<pts.size();++k)
+            if(!taken[k]) dist[k]=std::min(dist[k],
+                glm::length(pts[k]-pts[i]));
+    };
+    for(int axis=0;axis<3;++axis)
+        for(int s=0;s<2;++s){
+            size_t best=0;
+            for(size_t i=1;i<pts.size();++i)
+                if(s?pts[i][axis]>pts[best][axis]
+                    :pts[i][axis]<pts[best][axis]) best=i;
+            if(!taken[best]) take(best);
+        }
+    while(out.size()<cap){
+        size_t best=0; double bestD=-1;
+        for(size_t i=0;i<pts.size();++i)
+            if(!taken[i]&&dist[i]>bestD){
+                bestD=dist[i]; best=i; }
+        if(bestD<=0) break;
+        take(best);
+    }
+    return out;
+}
+std::vector<HullFace> ConvexHullFaces(
+        const std::vector<glm::dvec3>& pointsIn){
+    std::vector<HullFace> faces;
+    // Dedupe keeping a map back to caller indices: face
+    // indices must address pointsIn, not the sorted copy.
+    std::vector<std::pair<glm::dvec3,int>> tagged;
+    for(size_t i=0;i<pointsIn.size();++i)
+        if(std::isfinite(pointsIn[i].x+pointsIn[i].y+
+                         pointsIn[i].z))
+            tagged.push_back({pointsIn[i],(int)i});
+    std::sort(tagged.begin(),tagged.end(),
+        [](const auto&a,const auto&b){
+            if(a.first.x!=b.first.x) return a.first.x<b.first.x;
+            if(a.first.y!=b.first.y) return a.first.y<b.first.y;
+            return a.first.z<b.first.z; });
+    std::vector<glm::dvec3> pts;
+    std::vector<int> origIndex;
+    for(auto&[p,idx]:tagged)
+        if(pts.empty()||glm::length(p-pts.back())>1e-9){
+            pts.push_back(p); origIndex.push_back(idx); }
+    size_t n=pts.size();
+    if(n<4) return faces;
+    glm::dvec3 mn=pts[0],mx=pts[0],centroid{0,0,0};
+    for(auto&p:pts){ mn=glm::min(mn,p); mx=glm::max(mx,p);
+                     centroid+=p; }
+    centroid/=double(n);
+    double diag=std::max(1e-12,glm::length(mx-mn));
+    double eps=1e-9*diag+1e-12;
+    struct Plane{ glm::dvec3 normal; double d; };
+    std::vector<Plane> planes;
+    for(size_t i=0;i<n;++i) for(size_t j=i+1;j<n;++j)
+    for(size_t k=j+1;k<n;++k){
+        glm::dvec3 cr=glm::cross(pts[j]-pts[i],pts[k]-pts[i]);
+        double len=glm::length(cr);
+        if(len<1e-14*diag*diag) continue; // collinear triple
+        glm::dvec3 normal=cr/len;
+        double d=glm::dot(normal,pts[i]);
+        bool allBelow=true,allAbove=true;
+        for(auto&p:pts){
+            double s=glm::dot(normal,p)-d;
+            if(s>eps) allBelow=false;
+            if(s<-eps) allAbove=false;
+            if(!allBelow&&!allAbove) break;
+        }
+        if(!allBelow&&!allAbove) continue;
+        if(allAbove){ normal=-normal; d=-d; } // outward
+        bool known=false;
+        for(auto&pl:planes)
+            if(glm::dot(pl.normal,normal)>1.0-1e-10&&
+               std::abs(pl.d-d)<=1e-7*diag+1e-12){
+                known=true; break; }
+        if(!known) planes.push_back({normal,d});
+    }
+    if(planes.size()<4) return faces; // flat / degenerate
+    double tol=1e-7*diag+1e-12;
+    for(auto&pl:planes){
+        // Boundary polygon: 2D convex hull of on-plane points.
+        glm::dvec3 ref=std::abs(pl.normal.z)<0.9
+            ?glm::dvec3{0,0,1}:glm::dvec3{1,0,0};
+        glm::dvec3 u=glm::normalize(
+            ref-pl.normal*glm::dot(ref,pl.normal));
+        glm::dvec3 v=glm::cross(pl.normal,u); // u x v = normal
+        struct P2{ double x,y; int idx; };
+        std::vector<P2> p2;
+        for(size_t i=0;i<n;++i)
+            if(std::abs(glm::dot(pl.normal,pts[i])-pl.d)<=tol)
+                p2.push_back({glm::dot(u,pts[i]),
+                              glm::dot(v,pts[i]),(int)i});
+        if(p2.size()<3) continue;
+        std::sort(p2.begin(),p2.end(),[](const P2&a,const P2&b){
+            return a.x!=b.x?a.x<b.x:a.y<b.y; });
+        auto cross2=[](const P2&o,const P2&a,const P2&b){
+            return (a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x); };
+        std::vector<P2> lower,upper;
+        for(auto&p:p2){
+            while(lower.size()>=2&&
+                  cross2(lower[lower.size()-2],
+                         lower.back(),p)<=1e-15)
+                lower.pop_back();
+            lower.push_back(p);
+        }
+        for(int i=(int)p2.size()-1;i>=0;--i){
+            auto&p=p2[i];
+            while(upper.size()>=2&&
+                  cross2(upper[upper.size()-2],
+                         upper.back(),p)<=1e-15)
+                upper.pop_back();
+            upper.push_back(p);
+        }
+        // Concatenate without duplicating endpoints: CCW in
+        // (u,v), which faces along +normal.
+        std::vector<int> poly;
+        for(auto&p:lower) poly.push_back(p.idx);
+        for(size_t i=1;i+1<upper.size();++i)
+            poly.push_back(upper[i].idx);
+        if(poly.size()<3) continue;
+        for(size_t i=1;i+1<poly.size();++i){
+            HullFace f; f.v[0]=origIndex[poly[0]];
+            f.v[1]=origIndex[poly[i]];
+            f.v[2]=origIndex[poly[i+1]];
+            f.normal=pl.normal; f.d=pl.d;
+            faces.push_back(f);
+        }
+    }
+    if(faces.size()<4) faces.clear();
+    return faces;
+}
+double HullVolumeM3(const std::vector<glm::dvec3>& points,
+                    const std::vector<HullFace>& faces){
+    double vol=0;
+    for(auto&f:faces)
+        vol+=glm::dot(points[f.v[0]],
+                      glm::cross(points[f.v[1]],points[f.v[2]]));
+    return std::abs(vol)/6.0;
+}
+double HullSignedDistanceM(const std::vector<HullFace>& faces,
+                           glm::dvec3 p){
+    double worst=-1e30;
+    for(auto&f:faces)
+        worst=std::max(worst,glm::dot(f.normal,p)-f.d);
+    return worst;
+}
+bool HullContains(const std::vector<HullFace>& faces,glm::dvec3 p,
+                  double epsM){
+    return !faces.empty()&&
+           HullSignedDistanceM(faces,p)<=epsM;
+}
+std::vector<glm::dvec3> SimplifyHullPoints(
+        const std::vector<glm::dvec3>& pointsIn,size_t maxVerts,
+        double tolM){
+    if(maxVerts<4) maxVerts=4;
+    auto pts=DedupePoints(pointsIn,1e-9);
+    if(pts.size()<=4) return pts;
+    if(tolM>0){
+        // Vertex clustering on a tolM grid, centroid per cell.
+        // Grow the cell only while the cloud is still too big
+        // for the hull pass; the tolerance is the floor, not
+        // something to blow past on a small selection.
+        double cell=tolM;
+        for(int iter=0;iter<24;++iter){
+            std::map<std::tuple<long long,long long,long long>,
+                     std::pair<glm::dvec3,int>> cells;
+            for(auto&p:pts){
+                auto key=std::make_tuple(
+                    (long long)std::floor(p.x/cell),
+                    (long long)std::floor(p.y/cell),
+                    (long long)std::floor(p.z/cell));
+                auto&e=cells[key];
+                e.first+=p; e.second++;
+            }
+            pts.clear();
+            for(auto&[k,e]:cells)
+                pts.push_back(e.first/double(e.second));
+            if(pts.size()<=1024) break;
+            cell*=2.0;
+        }
+    }
+    // Bound the brute-force hull pass (O(n^4) triples): a
+    // dense exact-ish selection samples to a working set
+    // first. 256 keeps it well under a frame of editor time.
+    if(pts.size()>256) pts=FarthestSample(pts,256);
+    // Keep only hull-extreme points (interior points of the
+    // selection never shape the collider).
+    auto faces=ConvexHullFaces(pts);
+    if(!faces.empty()){
+        std::vector<char> used(pts.size(),0);
+        for(auto&f:faces) for(int k=0;k<3;++k) used[f.v[k]]=1;
+        std::vector<glm::dvec3> extreme;
+        for(size_t i=0;i<pts.size();++i)
+            if(used[i]) extreme.push_back(pts[i]);
+        if(extreme.size()>=4) pts=extreme;
+    }
+    if(pts.size()<=maxVerts) return pts;
+    return FarthestSample(pts,maxVerts);
+}
+bool BuildHullCollider(const std::vector<glm::dvec3>& pointsNwu,
+                       size_t maxVerts,double tolM,
+                       double minThicknessM,Collider& out,
+                       std::string& note){
+    auto pts=DedupePoints(pointsNwu,1e-9);
+    if(pts.size()<3){ note="too few points"; return false; }
+    glm::dvec3 mn=pts[0],mx=pts[0],centroid{0,0,0};
+    for(auto&p:pts){ mn=glm::min(mn,p); mx=glm::max(mx,p);
+                     centroid+=p; }
+    centroid/=double(pts.size());
+    // Dominant normal from point covariance (smallest axis):
+    // power iteration on (trace*I - cov) finds it without a
+    // full eigensolver.
+    double cov[3][3]={};
+    for(auto&p:pts){
+        glm::dvec3 d=p-centroid;
+        double v[3]={d.x,d.y,d.z};
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+            cov[i][j]+=v[i]*v[j];
+    }
+    double tr=cov[0][0]+cov[1][1]+cov[2][2];
+    glm::dvec3 normal{0,0,1};
+    for(int iter=0;iter<64;++iter){
+        glm::dvec3 next{
+            tr*normal.x-(cov[0][0]*normal.x+cov[0][1]*normal.y+
+                         cov[0][2]*normal.z),
+            tr*normal.y-(cov[1][0]*normal.x+cov[1][1]*normal.y+
+                         cov[1][2]*normal.z),
+            tr*normal.z-(cov[2][0]*normal.x+cov[2][1]*normal.y+
+                         cov[2][2]*normal.z)};
+        double len=glm::length(next);
+        if(len<1e-18) break;
+        next/=len;
+        if(glm::dot(next,normal)<0) next=-next;
+        if(glm::length(next-normal)<1e-12){ normal=next; break; }
+        normal=next;
+    }
+    double tMin=1e30,tMax=-1e30;
+    for(auto&p:pts){
+        double t=glm::dot(normal,p-centroid);
+        tMin=std::min(tMin,t); tMax=std::max(tMax,t);
+    }
+    double thickness=tMax-tMin;
+    bool extruded=false;
+    if(thickness<minThicknessM){
+        // Thin/flat cover: extrude the polygon both ways so
+        // the hull is a real solid with the cover's outline.
+        double grow=(minThicknessM-thickness)/2.0;
+        std::vector<glm::dvec3> both;
+        both.reserve(pts.size()*2);
+        for(auto&p:pts) both.push_back(p+normal*grow);
+        for(auto&p:pts) both.push_back(p-normal*grow);
+        pts=both; extruded=true;
+    }
+    auto verts=SimplifyHullPoints(pts,maxVerts,tolM);
+    auto faces=ConvexHullFaces(verts);
+    if(faces.empty()||verts.size()<4){
+        note="points do not form a 3D hull"; return false; }
+    // Drop any vertex simplification left interior.
+    {
+        std::vector<char> used(verts.size(),0);
+        for(auto&f:faces) for(int k=0;k<3;++k) used[f.v[k]]=1;
+        std::vector<glm::dvec3> kept;
+        for(size_t i=0;i<verts.size();++i)
+            if(used[i]) kept.push_back(verts[i]);
+        if(kept.size()>=4) verts=kept;
+    }
+    glm::dvec3 vmn=verts[0],vmx=verts[0];
+    for(auto&p:verts){ vmn=glm::min(vmn,p); vmx=glm::max(vmx,p); }
+    out=Collider{};
+    out.shape="Hull";
+    out.centerM=(vmn+vmx)*0.5;
+    out.halfExtentsM=glm::max((vmx-vmn)*0.5,
+                              glm::dvec3{0.005,0.005,0.005});
+    out.hullVerticesM.reserve(verts.size());
+    for(auto&p:verts) out.hullVerticesM.push_back(p-out.centerM);
+    char buf[160];
+    std::snprintf(buf,sizeof(buf),
+        "convex hull, %zu vertices%s, tol %.0f mm",
+        verts.size(),
+        extruded?", flat cover extruded to thickness":"",
+        tolM*1000.0);
+    note=buf;
+    return true;
+}
 std::vector<glm::dvec3> ExpandSpawnGrid(const SpawnGrid& g){
     std::vector<glm::dvec3> out;
     int nx=std::max(0,g.countX), ny=std::max(0,g.countY);
@@ -47,10 +366,28 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back(who+" bad onScorePieceAction");
     }
     for (auto& c: m.colliders) {
-        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar")
+        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar"&&c.shape!="Hull")
             errs.push_back("collider "+c.name+" bad shape");
         if (c.halfExtentsM.x<0||c.halfExtentsM.y<0||c.halfExtentsM.z<0)
             errs.push_back("collider "+c.name+" negative half extents");
+        if (c.shape=="Hull") {
+            if (c.hullVerticesM.size()<4)
+                errs.push_back("collider "+c.name+" Hull needs at least 4 vertices");
+            else if (c.hullVerticesM.size()>128)
+                errs.push_back("collider "+c.name+" Hull has too many vertices (max 128)");
+            else {
+                bool finite=true;
+                for (auto&v:c.hullVerticesM)
+                    finite=finite&&std::isfinite(v.x+v.y+v.z);
+                auto faces=finite?ConvexHullFaces(c.hullVerticesM)
+                                 :std::vector<HullFace>{};
+                if (!finite)
+                    errs.push_back("collider "+c.name+" Hull vertex not finite");
+                else if (faces.empty()||
+                         HullVolumeM3(c.hullVerticesM,faces)<1e-9)
+                    errs.push_back("collider "+c.name+" Hull vertices are flat/degenerate");
+            }
+        }
     }
     for (size_t i=0;i<m.pieceTypes.size();++i) { auto& t=m.pieceTypes[i];
         std::string who=t.id.empty()?"piece type #"+std::to_string(i):"piece "+t.id;
@@ -152,6 +489,10 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.centerM=Vec(c,"centerM"); o.halfExtentsM=Vec(c,"halfExtentsM",{0.5,0.5,0.5});
         o.yawDeg=c.value("yawDeg",0.0); o.pitchDeg=c.value("pitchDeg",0.0);
         o.rollDeg=c.value("rollDeg",0.0); o.radiusM=c.value("radiusM",0.0); o.halfHeightM=c.value("halfHeightM",0.0);
+        for (auto&v: c.value("hullVerticesM",json::array()))
+            if (v.is_array()&&v.size()>=3)
+                o.hullVerticesM.push_back({v[0].get<double>(),
+                    v[1].get<double>(),v[2].get<double>()});
         o.group=c.value("group","");
         m.colliders.push_back(o); }
     for (auto& t: j.value("gamePieceTypes",json::array())) { PieceType o;
@@ -223,10 +564,16 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     for(auto&s:m.matchTiming.segments) t["segments"].push_back({{"name",s.name},{"phase",s.phase},
         {"rule",s.rule},{"startS",s.startS},{"endS",s.endS}});
     j["matchTiming"]=t; j["colliders"]=json::array();
-    for(auto&c:m.colliders) j["colliders"].push_back({{"name",c.name},{"shape",c.shape},{"material",c.material},
+    for(auto&c:m.colliders){ json cj={{"name",c.name},{"shape",c.shape},{"material",c.material},
         {"centerM",VecJ(c.centerM)},{"halfExtentsM",VecJ(c.halfExtentsM)},{"yawDeg",c.yawDeg},
         {"pitchDeg",c.pitchDeg},{"rollDeg",c.rollDeg},
-        {"radiusM",c.radiusM},{"halfHeightM",c.halfHeightM},{"group",c.group}});
+        {"radiusM",c.radiusM},{"halfHeightM",c.halfHeightM},{"group",c.group}};
+        if(!c.hullVerticesM.empty()){
+            cj["hullVerticesM"]=json::array();
+            for(auto&v:c.hullVerticesM)
+                cj["hullVerticesM"].push_back(VecJ(v));
+        }
+        j["colliders"].push_back(cj); }
     j["gamePieceTypes"]=json::array();
     for(auto&t2:m.pieceTypes){ json subs=json::array();
         for(auto&sub:t2.subShapes) subs.push_back({{"shape",sub.shape},

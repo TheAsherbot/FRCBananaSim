@@ -75,6 +75,18 @@ struct PreviewCylinder {
     std::string faceLabel;
     float pitchDeg=0, rollDeg=0; // NWU, colliders only
 };
+// Convex-hull collider: world-space engine triangles (the
+// hull faces, already rotated/translated), drawn solid with
+// wireframe edges so the weird outline reads clearly.
+struct PreviewHull {
+    PreviewLayer layer=PreviewLayer::Colliders;
+    glm::vec3 center{0,0,0};       // engine frame, meters
+    std::vector<glm::vec3> tris;   // engine world, 3 per face
+    glm::vec4 color{0.70f,0.70f,0.75f,1.0f};
+    PickKind pickKind=PickKind::None; int pickIndex=-1;
+    FaceKind faceKind=FaceKind::None; int faceIndex=-1, faceSubIndex=-1;
+    std::string faceLabel;
+};
 struct PreviewLabel {
     glm::vec3 world{0,0,0}; std::string text;
     int priority=0; // higher wins when labels overlap (zones>stations>tags)
@@ -82,6 +94,7 @@ struct PreviewLabel {
 struct PreviewScene {
     std::vector<PreviewBox> boxes;
     std::vector<PreviewCylinder> cylinders;
+    std::vector<PreviewHull> hulls;
     std::vector<PreviewLabel> labels;
 };
 
@@ -212,21 +225,31 @@ struct ColliderCandidate {
 // Fit Box / Wedge / Cylinder (vertical) / Capsule (vertical,
 // also the sphere approximation - the schema has no Sphere
 // collider) / Bar (horizontal cylinder, axis from surface
-// normals + PCA) to the triangles and rank by surface
-// residual + coverage. Empty when there is nothing to fit.
+// normals + PCA) / Hull (convex hull of the selection
+// vertices, for weird-shaped pieces like hub back covers)
+// to the triangles and rank by surface residual + coverage.
+// Empty when there is nothing to fit.
 // autoRotate=true (default) fits full orientation (yaw/
 // pitch/roll) from PCA / face normals so a sloped ramp face
 // gets a pitched box or a wedge whose slope matches the
 // face; false forces axis-aligned yaw-0 candidates
-// (box/wedge unrotated, bar axis along Y).
+// (box/wedge unrotated, bar axis along Y; the Hull keeps the
+// exact outline either way - its vertices carry the shape).
+// Hull candidates: one simplified to hullTolM (editor slider)
+// and, when that loses vertices, an exact-ish one at 1 mm,
+// both capped at hullMaxVerts. A flat selection is extruded
+// to a thin solid. Hulls carry a small score penalty so a
+// clean primitive still wins when it fits well.
 std::vector<ColliderCandidate> FitColliderCandidates(
     const std::vector<FitTriangle>& trisNwu,
-    bool autoRotate=true);
+    bool autoRotate=true,double hullTolM=0.01,
+    size_t hullMaxVerts=64);
 // Ghost-preview triangles (NWU) for a candidate collider.
 std::vector<glm::dvec3> ColliderGhostTriangles(
     const Field::Collider& c);
 // One translucent draw item, for back-to-front sorted rendering.
-struct TranslucentItem { bool isCylinder=false; size_t index=0; float distSq=0; };
+struct TranslucentItem { bool isCylinder=false; bool isHull=false;
+                         size_t index=0; float distSq=0; };
 // Translucent boxes/cylinders sorted far-to-near from the eye, so
 // overlapping translucent colliders/zones blend correctly. Boxes
 // with alpha>=0.99 are included only if includeOpaqueBoxes (the

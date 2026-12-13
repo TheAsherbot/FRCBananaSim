@@ -328,10 +328,21 @@ Field keeps score. Match: pack timing following the DS clock.
   editable on the bar piece. **Trench**: **Make Trench (drive
   under)** = top beam + side supports with a clear opening
   underneath; clearance is the beam bottom height. Any collider
-  can be Box/Wedge/Cylinder/Bar/Capsule; Cylinder and
+  can be Box/Wedge/Cylinder/Bar/Capsule/Hull; Cylinder and
   Capsule are vertical (axis Z up), Bar is horizontal (axis
   along local Y, turned by yaw). A wedge slopes down toward
-  yaw+180. Editor numbers are labeled by axis: X = Blue->Red
+  yaw+180. **Hull** is a convex hull of stored vertices for
+  weird-shaped pieces no primitive fits - like the hub's
+  wire-shaped back covers: generate one per cover from its
+  faces (below), then mirror Red<->Blue / Left<->Right for
+  the others; the mirror reflects the outline, so a left
+  cover becomes a true right cover. Hulls render solid with
+  wireframe edges, collide in Practice/Match as a real Jolt
+  convex hull, and move/rotate/measure like any collider.
+  The editor shows vertex/face count and volume; editing
+  half-size scales the vertices. Convex only: concave
+  notches in the outline are filled in, so a cover with a
+  real notch needs two hulls. Editor numbers are labeled by axis: X = Blue->Red
   (field length), Y = South->North (width), Z = up; collider
   size is half-size, so full size is 2x the number. Every
   number box accepts a math expression - type `0.901700 / 2`,
@@ -384,7 +395,17 @@ Field keeps score. Match: pack timing following the DS clock.
   Cylinder, vertical Capsule (also the sphere approximation;
   there is no Sphere collider shape), and Bar (horizontal
   cylinder - axis figured from the surface normals, which are
-  perpendicular to a cylinder's axis, plus the point spread).
+  perpendicular to a cylinder's axis, plus the point spread),
+  and **Hull**: the convex hull of the selected vertices,
+  following the exact outline of a weird-shaped piece (the
+  hub back covers). The **Hull simplification** slider
+  (0-50 mm) trades vertex count for outline accuracy; an
+  exact-ish hull at 1 mm is listed too when simplification
+  loses vertices, both capped at 64 vertices. Clicking one
+  flat cover face extrudes its polygon to a thin solid
+  (12 mm), so a single face is enough. A clean primitive
+  still ranks above a hull of itself; the hull wins when the
+  outline is genuinely weird.
   Candidates are listed best-first with RMS surface error,
   coverage, and volume; the chosen one shows as a cyan ghost.
   Each candidate names its axis: Cylinder/Capsule are vertical

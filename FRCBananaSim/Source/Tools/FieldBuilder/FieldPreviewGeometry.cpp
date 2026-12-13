@@ -40,6 +40,25 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         glm::dvec3 ctr=c.centerM, half=c.halfExtentsM;
         if(half.z<=0){ half.z=0.25; ctr.z=std::max(ctr.z,0.25); }
         glm::vec4 col=highlight(PickKind::Collider,(int)i,{0.70f,0.70f,0.75f,1.0f});
+        if(c.shape=="Hull"&&c.hullVerticesM.size()>=4){
+            // Hull faces in local NWU, rotated/translated to
+            // world NWU, then engine. Invalid verts fall
+            // through to the box branch below.
+            auto faces=Field::ConvexHullFaces(c.hullVerticesM);
+            if(!faces.empty()){
+                glm::dmat3 rot=Field::ColliderRotationDeg(c);
+                PreviewHull ph;
+                ph.center=Eng(c.centerM,L,W); ph.color=col;
+                ph.pickKind=PickKind::Collider; ph.pickIndex=(int)i;
+                ph.faceKind=FaceKind::Collider; ph.faceIndex=(int)i;
+                ph.faceLabel="Collider \""+c.name+"\" (hull)";
+                for(auto&f:faces) for(int k=0;k<3;++k)
+                    ph.tris.push_back(Eng(
+                        c.centerM+rot*c.hullVerticesM[f.v[k]],L,W));
+                s.hulls.push_back(std::move(ph));
+                continue;
+            }
+        }
         if(c.shape=="Cylinder"||c.shape=="Capsule"||
            c.shape=="Bar"){
             // Bar used to fall through to the box branch and
@@ -430,6 +449,7 @@ PreviewScene FilterPreviewScene(const PreviewScene& s,const PreviewLayers& layer
     PreviewScene out;
     for(auto&b:s.boxes) if(layers.Visible(b.layer)) out.boxes.push_back(b);
     for(auto&c:s.cylinders) if(layers.Visible(c.layer)) out.cylinders.push_back(c);
+    for(auto&h:s.hulls) if(layers.Visible(h.layer)) out.hulls.push_back(h);
     if(layers.labels) out.labels=s.labels;
     return out;
 }
@@ -546,6 +566,24 @@ bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT,b
     }
     outT=tEnter; return true;
 }
+// Ray vs one triangle (Moller-Trumbore, both windings).
+bool RayTriangle(glm::vec3 o,glm::vec3 d,glm::vec3 a,glm::vec3 b,
+                 glm::vec3 c,float& outT){
+    glm::vec3 e1=b-a,e2=c-a;
+    glm::vec3 p=glm::cross(d,e2);
+    float det=glm::dot(e1,p);
+    if(std::abs(det)<1e-12f) return false;
+    float inv=1.0f/det;
+    glm::vec3 tv=o-a;
+    float u=glm::dot(tv,p)*inv;
+    if(u<0||u>1) return false;
+    glm::vec3 q=glm::cross(tv,e1);
+    float w=glm::dot(d,q)*inv;
+    if(w<0||u+w>1) return false;
+    float t=glm::dot(e2,q)*inv;
+    if(t<=0) return false;
+    outT=t; return true;
+}
 } // namespace
 PreviewSelection PickPreview(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
     PreviewSelection best; float bestT=1e30f;
@@ -556,6 +594,14 @@ PreviewSelection PickPreview(const PreviewScene& scene,glm::vec3 o,glm::vec3 d){
     for(auto&cy:scene.cylinders){
         if(cy.pickKind==PickKind::None) continue;
         float t; if(RayCylinder(o,d,cy,t)&&t<bestT){ bestT=t; best={cy.pickKind,cy.pickIndex}; }
+    }
+    for(auto&h:scene.hulls){
+        if(h.pickKind==PickKind::None) continue;
+        for(size_t t=0;t+2<h.tris.size();t+=3){
+            float dist;
+            if(RayTriangle(o,d,h.tris[t],h.tris[t+1],h.tris[t+2],dist)&&
+               dist<bestT){ bestT=dist; best={h.pickKind,h.pickIndex}; }
+        }
     }
     return best;
 }
@@ -654,6 +700,31 @@ FaceHit PickSceneFaceImpl(const PreviewScene& scene,glm::vec3 o,
         best.cornerCount=4;
         best.corners[0]=pt-u*q-v*q; best.corners[1]=pt+u*q-v*q;
         best.corners[2]=pt+u*q+v*q; best.corners[3]=pt-u*q+v*q;
+    }
+    // Hull colliders: exact hull face triangle, outward normal.
+    for(auto&h:scene.hulls){
+        FaceKind fk=ItemFaceKind(h.faceKind,h.pickKind);
+        if(fk==FaceKind::None) continue;
+        if(collidersOnly&&fk!=FaceKind::Collider) continue;
+        for(size_t t=0;t+2<h.tris.size();t+=3){
+            float dist;
+            if(!RayTriangle(o,d,h.tris[t],h.tris[t+1],
+                            h.tris[t+2],dist)||dist>=bestT)
+                continue;
+            bestT=dist; best={}; best.kind=fk;
+            best.index=h.faceIndex>=0?h.faceIndex:h.pickIndex;
+            best.subIndex=h.faceSubIndex; best.label=h.faceLabel;
+            best.point=o+d*dist; best.distance=dist;
+            glm::vec3 n=glm::cross(h.tris[t+1]-h.tris[t],
+                                   h.tris[t+2]-h.tris[t]);
+            float len=glm::length(n);
+            best.normal=len>1e-12f?n/len:glm::vec3{0,1,0};
+            if(glm::dot(best.normal,d)>0) best.normal=-best.normal;
+            best.cornerCount=3;
+            best.corners[0]=h.tris[t]; best.corners[1]=h.tris[t+1];
+            best.corners[2]=h.tris[t+2];
+            best.center=(h.tris[t]+h.tris[t+1]+h.tris[t+2])/3.0f;
+        }
     }
     return best;
 }
@@ -1005,7 +1076,8 @@ std::vector<int> ExpandConnectedTriangles(
 }
 
 std::vector<ColliderCandidate> FitColliderCandidates(
-        const std::vector<FitTriangle>& tris,bool autoRotate){
+        const std::vector<FitTriangle>& tris,bool autoRotate,
+        double hullTolM,size_t hullMaxVerts){
     std::vector<ColliderCandidate> out;
     if(tris.empty()) return out;
     // Area-weighted surface samples (centroid + vertices),
@@ -1487,6 +1559,60 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             }
         }
     }
+    // --- Hull: convex hull of the selection vertices ---
+    // The weird-shaped cover pieces (hub back covers) no
+    // primitive fits. Simplified at the editor tolerance,
+    // plus an exact-ish 1 mm hull when simplification loses
+    // vertices. Flat selections extrude to a thin solid.
+    {
+        std::vector<glm::dvec3> points;
+        points.reserve(tris.size()*3);
+        for(auto&tr:tris) for(auto&p:tr.v) points.push_back(p);
+        auto addHull=[&](double tolM,const char* kind){
+            Field::Collider c; std::string note;
+            if(!Field::BuildHullCollider(points,hullMaxVerts,
+                                         tolM,0.012,c,note))
+                return;
+            auto faces=Field::ConvexHullFaces(c.hullVerticesM);
+            if(faces.empty()) return;
+            ColliderCandidate cand;
+            cand.collider=c;
+            cand.volumeM3=Field::HullVolumeM3(c.hullVerticesM,
+                                              faces);
+            glm::dvec3 ctr=c.centerM;
+            score(cand,[&](glm::dvec3 p){
+                return Field::HullSignedDistanceM(faces,p-ctr); });
+            // Small complexity penalty: a clean primitive
+            // that fits well beats a faceted hull of itself.
+            cand.score+=0.004;
+            // But when the hull follows the outline tighter
+            // than the bounding box (much less volume, no
+            // worse surface fit - the cover case, where RMS
+            // ties because both contain the selection), the
+            // hull is the better collider and ranks first.
+            for(auto&other:out)
+                if(other.collider.shape=="Box"&&
+                   cand.volumeM3<0.92*other.volumeM3&&
+                   cand.rmsM<=other.rmsM+0.002)
+                    cand.score=std::min(cand.score,
+                                        other.score-0.001);
+            cand.note=std::string(kind)+": "+note+
+                " (convex - notches filled)";
+            out.push_back(cand);
+        };
+        addHull(hullTolM,"hull");
+        if(hullTolM>0.0015){
+            size_t before=out.size();
+            addHull(0.001,"exact hull");
+            // Drop the exact one if it is the same hull.
+            if(out.size()>before&&before>0&&
+               out.back().collider.shape=="Hull"&&
+               out[before-1].collider.shape=="Hull"&&
+               out.back().collider.hullVerticesM.size()==
+                   out[before-1].collider.hullVerticesM.size())
+                out.pop_back();
+        }
+    }
     for(auto&cand:out){
         // Box/bar axis sign is irrelevant: yaw into (-90,90].
         if(cand.collider.shape=="Box"&&
@@ -1513,6 +1639,12 @@ std::vector<glm::dvec3> ColliderGhostTriangles(
                           glm::dvec3{0.005,0.005,0.005});
     auto quad=[&](glm::dvec3 a,glm::dvec3 b,glm::dvec3 d,glm::dvec3 e){
         out.insert(out.end(),{xf(a),xf(b),xf(d),xf(a),xf(d),xf(e)}); };
+    if(c.shape=="Hull"&&c.hullVerticesM.size()>=4){
+        for(auto&f:Field::ConvexHullFaces(c.hullVerticesM))
+            for(int k=0;k<3;++k)
+                out.push_back(xf(c.hullVerticesM[f.v[k]]));
+        if(!out.empty()) return out;
+    }
     if(c.shape=="Wedge"||c.shape=="Ramp"){
         glm::dvec3 p[6]={{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},
             {h.x,h.y,-h.z},{-h.x,h.y,-h.z},
@@ -1588,11 +1720,19 @@ std::vector<TranslucentItem> SortTranslucentBackToFront(
         if(b.color.a>=0.99f&&!includeOpaqueBoxes) continue;
         if(b.color.a>=0.99f&&b.layer!=PreviewLayer::Colliders) continue;
         glm::vec3 d=b.center-eye;
-        out.push_back({false,i,glm::dot(d,d)});
+        out.push_back({false,false,i,glm::dot(d,d)});
     }
     for(size_t i=0;i<scene.cylinders.size();++i){
         glm::vec3 d=scene.cylinders[i].center-eye;
-        out.push_back({true,i,glm::dot(d,d)});
+        out.push_back({true,false,i,glm::dot(d,d)});
+    }
+    for(size_t i=0;i<scene.hulls.size();++i){
+        auto&h=scene.hulls[i];
+        if(h.color.a>=0.99f&&!includeOpaqueBoxes) continue;
+        if(h.color.a>=0.99f&&h.layer!=PreviewLayer::Colliders)
+            continue;
+        glm::vec3 d=h.center-eye;
+        out.push_back({false,true,i,glm::dot(d,d)});
     }
     std::sort(out.begin(),out.end(),
               [](const TranslucentItem&a,const TranslucentItem&b){

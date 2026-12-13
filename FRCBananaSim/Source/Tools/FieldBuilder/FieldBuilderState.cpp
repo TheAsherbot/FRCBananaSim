@@ -401,6 +401,10 @@ static void MirrorColliderInPlace(Field::Collider& c,
         c.centerM.y=m.fieldWidthM-c.centerM.y;
         c.yawDeg=-c.yawDeg;
         c.rollDeg=-c.rollDeg; // y-reflection; pitch (slope) stays
+        // Hull vertices are asymmetric: reflect local Y so
+        // the mirrored cover is the mirror image, not a copy.
+        // (R' = M R M for M=diag(1,-1,1), so v' = M v.)
+        for(auto&v:c.hullVerticesM) v.y=-v.y;
     }
     while(c.yawDeg>180.0) c.yawDeg-=360.0;
     while(c.yawDeg<=-180.0) c.yawDeg+=360.0;
@@ -522,6 +526,7 @@ void FieldBuilderState::MirrorColliderX(size_t i){
     auto c=manifest.colliders[i];
     c.centerM.x=manifest.fieldLengthM-c.centerM.x;
     c.yawDeg=180.0-c.yawDeg; c.pitchDeg=-c.pitchDeg; c.name+="_mirrored";
+    for(auto&v:c.hullVerticesM) v.y=-v.y; // x-mirror, see above
     manifest.colliders.push_back(c); SyncHistoryBaseline();
 }
 void FieldBuilderState::MirrorColliderXY(size_t i){

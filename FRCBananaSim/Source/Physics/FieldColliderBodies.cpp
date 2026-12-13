@@ -19,6 +19,19 @@ JPH::Ref<JPH::Shape> MakeShape(const Field::Collider& c) {
     glm::dvec3 h = c.halfExtentsM;
     h.x = std::max(0.005, h.x); h.y = std::max(0.005, h.y);
     h.z = std::max(0.005, h.z);
+    if (c.shape == "Hull" && c.hullVerticesM.size() >= 4) {
+        // Convex hull of the local vertices (weird-shaped
+        // covers). Body rotation applies yaw/pitch/roll.
+        std::vector<JPH::Vec3> pts;
+        pts.reserve(c.hullVerticesM.size());
+        for (auto& v : c.hullVerticesM) pts.push_back(EngLocal(v));
+        JPH::ConvexHullShapeSettings settings(
+            pts.data(), (int)pts.size(), 0.0f);
+        auto result = settings.Create();
+        if (result.IsValid()) return result.Get();
+        // Invalid hull: fall through to the bounding box so
+        // the piece still collides instead of vanishing.
+    }
     if (c.shape == "Wedge" || c.shape == "Ramp") {
         // Triangular prism: bottom rectangle, high edge at +X.
         JPH::Vec3 pts[6] = {

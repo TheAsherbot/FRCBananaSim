@@ -23,7 +23,9 @@ struct MatchTiming { double autoDurationS=15, postAutoGraceS=0, teleopDurationS=
     std::vector<TimelineSegment> segments; };
 // Shape: Box | Wedge (Ramp alias) | Cylinder | Capsule | Bar
 // (horizontal cylinder along local Y, e.g. tower climb bar;
-// radiusM = bar radius, halfHeightM = half length).
+// radiusM = bar radius, halfHeightM = half length) | Hull
+// (convex hull of hullVerticesM, for weird-shaped pieces like
+// the hub's wire-shaped back covers that no primitive fits).
 // Wedge: triangular prism, high edge at local +X, slope faces
 // down toward local -X; yawDeg rotates the slope direction
 // (downhill = yaw+180). Half extents are the bounding box.
@@ -39,7 +41,52 @@ struct Collider { std::string name, shape="Box", material;
     // pitch, then roll: R = Rz(yaw) * Ry(-pitch) * Rx(roll).
     // pitchDeg/rollDeg absent in old packs = 0 (yaw-only).
     double yawDeg=0, pitchDeg=0, rollDeg=0, radiusM=0, halfHeightM=0;
+    // Hull only: convex-hull vertices in LOCAL NWU coords
+    // relative to centerM, before yaw/pitch/roll. World point
+    // = centerM + R(yaw,pitch,roll) * v. halfExtentsM is the
+    // local bounding-box half size (kept in sync by the
+    // generator/editor; editing it scales the vertices).
+    // Convex only: concave notches are filled in. Empty for
+    // every other shape; absent in old packs.
+    std::vector<glm::dvec3> hullVerticesM;
     std::string group; };
+// One triangulated hull face: indices into the vertex list,
+// outward unit normal, plane normal.x = d.
+struct HullFace { int v[3]={0,0,0};
+    glm::dvec3 normal{0,0,1}; double d=0; };
+// Convex hull faces of a point set (coplanar faces merged and
+// fan-triangulated, so a box gives 6 quads = 12 triangles).
+// Empty when the points are degenerate (fewer than 4, flat,
+// or collinear). Brute force over triples: fine for the
+// capped vertex counts colliders carry (<=128).
+std::vector<HullFace> ConvexHullFaces(
+    const std::vector<glm::dvec3>& points);
+double HullVolumeM3(const std::vector<glm::dvec3>& points,
+                    const std::vector<HullFace>& faces);
+// Signed distance estimate: max over faces of (n.p - d).
+// Negative inside (exact depth to nearest face), positive
+// outside. Faces must be in the same frame as p.
+double HullSignedDistanceM(const std::vector<HullFace>& faces,
+                           glm::dvec3 p);
+bool HullContains(const std::vector<HullFace>& faces,glm::dvec3 p,
+                  double epsM=1e-9);
+// Reduce a point cloud to at most maxVerts hull vertices:
+// cluster points within tolM, keep hull-extreme points, then
+// farthest-point-sample down to the cap. tolM<=0 = exact-ish
+// (only duplicate removal). Result has no interior points.
+std::vector<glm::dvec3> SimplifyHullPoints(
+    const std::vector<glm::dvec3>& points,size_t maxVerts,
+    double tolM);
+// Build a Hull collider from world-NWU points: simplified to
+// maxVerts/tolM, centered on the hull bounding-box center.
+// A (nearly) flat selection - one cover face clicked - is
+// extruded to minThicknessM along its dominant normal, so a
+// thin weird polygon becomes a thin solid cover. Returns
+// false when the points cannot form a hull at all.
+bool BuildHullCollider(const std::vector<glm::dvec3>& pointsNwu,
+                       size_t maxVerts,double tolM,
+                       double minThicknessM,Collider& out,
+                       std::string& note);
 // Local->world NWU rotation for a collider orientation.
 // Columns are the local X/Y/Z axes in world NWU.
 inline glm::dmat3 ColliderRotationDeg(double yawDeg,double pitchDeg,

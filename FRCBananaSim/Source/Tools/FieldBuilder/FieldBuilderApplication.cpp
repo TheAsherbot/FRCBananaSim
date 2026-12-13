@@ -150,6 +150,7 @@ struct EditorUiState {
     std::vector<GenSel> genSelection;
     bool genExpand=true;      // include surrounding geometry
     bool genAutoRotate=true;  // rotate fit to match selection
+    float genHullTolMm=10.0f; // hull simplification tolerance
     bool genDirty=false;      // refit needed
     std::vector<ColliderCandidate> genCandidates;
     int genChoice=0;
@@ -514,6 +515,56 @@ struct Preview3D {
         }
         return (int)outNwu.size();
     }
+    // Stream-draw world triangles (hull colliders): solid
+    // faces plus brighter wireframe edges so the outline of
+    // a weird-shaped cover reads against the GLB.
+    void DrawTris(const glm::mat4& vp,
+                  const std::vector<glm::vec3>& tris,
+                  const glm::vec4& color,bool wire){
+        if(tris.size()<3) return;
+        std::vector<float> verts;
+        verts.reserve(tris.size()*6);
+        for(size_t t=0;t+2<tris.size();t+=3){
+            glm::vec3 n=glm::normalize(glm::cross(
+                tris[t+1]-tris[t],tris[t+2]-tris[t])
+                +glm::vec3{0,1e-6f,0});
+            for(int k=0;k<3;++k){
+                auto&v=tris[t+k];
+                verts.insert(verts.end(),
+                    {v.x,v.y,v.z,n.x,n.y,n.z});
+            }
+        }
+        glm::mat4 ident(1.0f);
+        glUniformMatrix4fv(uMvp,1,GL_FALSE,glm::value_ptr(vp));
+        glUniformMatrix4fv(uModel,1,GL_FALSE,glm::value_ptr(ident));
+        GLuint vao,vbo; glGenVertexArrays(1,&vao);
+        glGenBuffers(1,&vbo);
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER,vbo);
+        glBufferData(GL_ARRAY_BUFFER,
+            verts.size()*sizeof(float),verts.data(),
+            GL_STREAM_DRAW);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,
+            6*sizeof(float),(void*)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,
+            6*sizeof(float),(void*)(3*sizeof(float)));
+        glEnableVertexAttribArray(1);
+        glUniform4fv(uColor,1,glm::value_ptr(color));
+        glDrawArrays(GL_TRIANGLES,0,(GLsizei)(verts.size()/6));
+        if(wire){
+            glm::vec4 edge{std::min(1.0f,color.r+0.35f),
+                           std::min(1.0f,color.g+0.35f),
+                           std::min(1.0f,color.b+0.35f),
+                           std::min(1.0f,color.a+0.1f)};
+            glUniform4fv(uColor,1,glm::value_ptr(edge));
+            glPolygonMode(GL_FRONT_AND_BACK,GL_LINE);
+            glDrawArrays(GL_TRIANGLES,0,
+                         (GLsizei)(verts.size()/6));
+            glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+        }
+        glDeleteVertexArrays(1,&vao); glDeleteBuffers(1,&vbo);
+    }
     void Draw(const glm::mat4& vp,GLuint vao,int idx,const glm::mat4& model,
               const glm::vec4& color){
         glm::mat4 mvp=vp*model;
@@ -570,11 +621,24 @@ struct Preview3D {
             else
                 Draw(vp,cubeVao,cubeIdx,boxModel(b),b.color);
         }
+        if(!usedGlb)
+            for(auto&h:scene.hulls)
+                if(h.color.a>=0.99f) DrawTris(vp,h.tris,h.color,true);
         // Translucent pass sorted back-to-front (far first) so
         // overlapping collider/zone overlays blend correctly.
         glDepthMask(GL_FALSE);
         for(auto&item:SortTranslucentBackToFront(scene,cam.Eye(),usedGlb)){
-            if(item.isCylinder){
+            if(item.isHull){
+                auto&h=scene.hulls[item.index];
+                glm::vec4 c=h.color;
+                bool colliderOverlay=usedGlb&&
+                    h.layer==PreviewLayer::Colliders;
+                if(colliderOverlay&&c.a>=0.99f) c.a=0.88f;
+                if(c.a>=0.99f) continue;
+                if(colliderOverlay) glDepthMask(GL_TRUE);
+                DrawTris(vp,h.tris,c,true);
+                if(colliderOverlay) glDepthMask(GL_FALSE);
+            }else if(item.isCylinder){
                 auto&cy=scene.cylinders[item.index];
                 // Unit cylinder axis is engine +Y. Vertical
                 // cylinder/capsule: axis up. Bar: tip axis to
@@ -731,6 +795,14 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         }
         ImGui::SameLine();
         if(ImGui::SmallButton("Clear selection")) ui.ClearGen();
+        ImGui::SetNextItemWidth(180.0f);
+        if(ImGui::SliderFloat("Hull simplification (mm)",
+                              &ui.genHullTolMm,0.0f,50.0f,"%.0f"))
+            ui.genDirty=true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("Hull candidate follows the "
+            "selection outline (covers); lower = more "
+            "vertices, exact hull also listed");
         if(!ui.genSelection.empty())
             ImGui::Text("%zu face(s) selected, fit uses %d "
                         "triangles%s",ui.genSelection.size(),
@@ -760,10 +832,18 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             auto&cand=ui.genCandidates[std::min(
                 ui.genChoice,(int)ui.genCandidates.size()-1)];
             auto&c=cand.collider;
+            std::string hullDesc;
+            if(c.shape=="Hull"){
+                char hb[64];
+                std::snprintf(hb,sizeof(hb),"%zu hull vertices",
+                              c.hullVerticesM.size());
+                hullDesc=hb;
+            }
             const char* axisDesc=
                 c.shape=="Bar"?"axis horizontal (along yaw)"
                 :c.shape=="Cylinder"||c.shape=="Capsule"
-                    ?"axis vertical (Z up)":"";
+                    ?"axis vertical (Z up)"
+                :c.shape=="Hull"?hullDesc.c_str():"";
             ImGui::Text("Ghost: %s %s | center X %.3f Y %.3f "
                         "Z %.3f | half-size X %.3f Y %.3f Z %.3f "
                         "| yaw %.1f pitch %.1f roll %.1f deg "
@@ -1015,7 +1095,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             ?ui.genCandidates[ui.genChoice].collider.shape
             :std::string{};
         ui.genCandidates=FitColliderCandidates(fitTris,
-                                               ui.genAutoRotate);
+            ui.genAutoRotate,ui.genHullTolMm/1000.0,64);
         ui.genChoice=0;
         for(size_t i=0;i<ui.genCandidates.size();++i)
             if(ui.genCandidates[i].collider.shape==prevShape){
@@ -1380,16 +1460,63 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 [&](const std::string& n){ state.RenameCollider(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Collider,(int)i};
             InputDouble3("Center (m)",&c.centerM.x);
-            InputDouble3("Half-size (m) - full size is 2x this",
-                         &c.halfExtentsM.x);
+            { glm::dvec3 oldHalf=c.halfExtentsM;
+              InputDouble3("Half-size (m) - full size is 2x this",
+                           &c.halfExtentsM.x);
+              // Hull: half-size is the vertex bounding box;
+              // editing it scales the vertices to match.
+              if(c.shape=="Hull")
+                  for(int a=0;a<3;++a)
+                      if(oldHalf[a]>1e-9&&
+                         std::abs(c.halfExtentsM[a]-oldHalf[a])>1e-12){
+                          double s=c.halfExtentsM[a]/oldHalf[a];
+                          for(auto&v:c.hullVerticesM) v[a]*=s;
+                      } }
             LabeledInputDouble("Yaw (deg, around Z up)",&c.yawDeg);
             LabeledInputDouble("Pitch (deg, +X side raised)",&c.pitchDeg);
             LabeledInputDouble("Roll (deg, +Y side raised)",&c.rollDeg);
             if(!c.group.empty()) ImGui::TextDisabled("group: %s",c.group.c_str());
             ImGui::TextDisabled("shape:");
-            for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule"}){
+            for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule","Hull"}){
                 ImGui::SameLine();
-                if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{ c.shape=sh; });
+                if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{
+                    c.shape=sh;
+                    // Hull needs vertices: seed from the
+                    // current box corners, then Generate
+                    // Collider refits the real outline.
+                    if(c.shape=="Hull"&&c.hullVerticesM.size()<4){
+                        c.hullVerticesM.clear();
+                        glm::dvec3 h=glm::max(c.halfExtentsM,
+                            glm::dvec3{0.01,0.01,0.01});
+                        for(int k=0;k<8;++k)
+                            c.hullVerticesM.push_back(
+                                {(k&1?h.x:-h.x),(k&2?h.y:-h.y),
+                                 (k&4?h.z:-h.z)});
+                    }
+                });
+            }
+            if(c.shape=="Hull"){
+                auto faces=FRCBananaSim::Field::ConvexHullFaces(
+                    c.hullVerticesM);
+                ImGui::TextDisabled(
+                    "Hull: %zu vertices, %zu faces, volume %.4f m3. "
+                    "Convex outline (notches filled). Move/rotate/"
+                    "mirror like any collider; half-size scales it; "
+                    "refit the outline with Generate Collider.",
+                    c.hullVerticesM.size(),faces.size(),
+                    FRCBananaSim::Field::HullVolumeM3(
+                        c.hullVerticesM,faces));
+                if(ImGui::SmallButton("Reset hull to box")){
+                    DiscreteEdit(state,[&]{
+                        c.hullVerticesM.clear();
+                        glm::dvec3 h=glm::max(c.halfExtentsM,
+                            glm::dvec3{0.01,0.01,0.01});
+                        for(int k=0;k<8;++k)
+                            c.hullVerticesM.push_back(
+                                {(k&1?h.x:-h.x),(k&2?h.y:-h.y),
+                                 (k&4?h.z:-h.z)});
+                    });
+                }
             }
             if(ImGui::Button("Make Hub (hollow+ramp+exit)")){
                 state.MakeHubComposite(i); ui.selection={};
