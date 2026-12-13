@@ -1963,6 +1963,48 @@ void RunFieldTest(TestContext& ctx){
                            (int)before);
         }
         TEST_EXPECT_TRUE(ctx,FitColliderCandidates({}).empty());
+        // Auto-rotate on/off: rotated box and diagonal bar fit
+        // rotated when on, axis-aligned yaw 0 when off.
+        {
+            std::vector<FitTriangle> t;
+            box(t,{2,3,0.5},{0.6,0.4,0.5},30);
+            auto on=FitColliderCandidates(t,true);
+            auto off=FitColliderCandidates(t,false);
+            TEST_EXPECT_TRUE(ctx,!on.empty()&&!off.empty());
+            TEST_EXPECT_NEAR(ctx,std::abs(on[0].collider.yawDeg),
+                             30,1e-4);
+            for(auto&cand:off)
+                TEST_EXPECT_NEAR(ctx,cand.collider.yawDeg,0,1e-9);
+            // Axis-aligned box is bigger / worse on a rotated
+            // selection; that is the point of the toggle.
+            TEST_EXPECT_TRUE(ctx,off[0].rmsM>on[0].rmsM);
+            TEST_EXPECT_TRUE(ctx,off[0].volumeM3>on[0].volumeM3);
+        }
+        {
+            std::vector<FitTriangle> t;
+            cyl(t,{5,4,1.8},{1,1,0},0.04,0.7);
+            auto on=FitColliderCandidates(t,true);
+            auto off=FitColliderCandidates(t,false);
+            TEST_EXPECT_TRUE(ctx,on[0].collider.shape=="Bar");
+            TEST_EXPECT_NEAR(ctx,std::abs(on[0].collider.yawDeg),
+                             45,0.5);
+            for(auto&cand:off)
+                TEST_EXPECT_NEAR(ctx,cand.collider.yawDeg,0,1e-9);
+            bool offBar=false;
+            for(auto&cand:off)
+                if(cand.collider.shape=="Bar") offBar=true;
+            TEST_EXPECT_TRUE(ctx,offBar);
+            TEST_EXPECT_TRUE(ctx,off[0].rmsM>on[0].rmsM);
+        }
+        // Axis-aligned selection: off still fits exactly.
+        {
+            std::vector<FitTriangle> t;
+            box(t,{2,3,0.5},{0.6,0.4,0.5},0);
+            auto off=FitColliderCandidates(t,false);
+            TEST_EXPECT_TRUE(ctx,off[0].collider.shape=="Box");
+            TEST_EXPECT_NEAR(ctx,off[0].collider.yawDeg,0,1e-9);
+            TEST_EXPECT_TRUE(ctx,off[0].rmsM<1e-6);
+        }
         // Preview: Bar renders/picks as a HORIZONTAL cylinder
         // (it used to fall through to a box), Cylinder stays
         // vertical (axis Z up). Physics uses the same axes.

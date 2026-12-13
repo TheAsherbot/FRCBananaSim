@@ -981,7 +981,7 @@ std::vector<int> ExpandConnectedTriangles(
 }
 
 std::vector<ColliderCandidate> FitColliderCandidates(
-        const std::vector<FitTriangle>& tris){
+        const std::vector<FitTriangle>& tris,bool autoRotate){
     std::vector<ColliderCandidate> out;
     if(tris.empty()) return out;
     // Area-weighted surface samples (centroid + vertices),
@@ -1059,8 +1059,10 @@ std::vector<ColliderCandidate> FitColliderCandidates(
         // Yaw candidates: PCA, axis-aligned, and the dominant
         // horizontal face normals (exact for a rotated box,
         // where sample PCA is biased by tessellation).
-        std::vector<double> boxYaws={pcaYaw,0.0};
-        {
+        std::vector<double> boxYaws=autoRotate
+            ?std::vector<double>{pcaYaw,0.0}
+            :std::vector<double>{0.0};
+        if(autoRotate){
             std::vector<std::pair<double,double>> byArea;
             for(auto&in:infos){
                 if(std::abs(in.n.z)>0.3) continue;
@@ -1084,7 +1086,8 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                 return BoxSdf(toLocal(p,center,yaw),half); });
             if(!have||cand.score<best.score){ best=cand; have=true; }
         }
-        best.note="bounding box at PCA/axis yaw";
+        best.note=autoRotate?"bounding box at PCA/axis yaw"
+            :"axis-aligned bounding box (auto-rotate off)";
         out.push_back(best);
     }
     // --- Wedge (slope direction from slanted normals) ---
@@ -1101,8 +1104,10 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             if(slopeW>0&&glm::dot(u,slopeDir)<0) u=-u;
             slopeDir+=u*in.area; slopeW+=in.area;
         }
-        std::vector<double> yaws={pcaYaw,0,kPi/2,kPi,3*kPi/2};
-        if(slopeW>0){
+        std::vector<double> yaws=autoRotate
+            ?std::vector<double>{pcaYaw,0,kPi/2,kPi,3*kPi/2}
+            :std::vector<double>{0.0};
+        if(autoRotate&&slopeW>0){
             // High edge local +X = uphill = -downhill normal.
             double uphill=std::atan2(-slopeDir.y,-slopeDir.x);
             yaws.insert(yaws.begin(),uphill);
@@ -1125,7 +1130,10 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             });
             if(!have||cand.score<best.score){ best=cand; have=true; }
         }
-        if(have){ best.note="ramp, high edge toward yaw";
+        if(have){ best.note=autoRotate
+                      ?"ramp, high edge toward yaw"
+                      :"ramp, high edge toward +X "
+                       "(auto-rotate off)";
                   out.push_back(best); }
     }
     // --- Vertical cylinder + capsule (circle fit in XY) ---
@@ -1239,6 +1247,8 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             axis=next;
         }
         // Schema bars are horizontal: project axis to XY.
+        // Auto-rotate off: axis forced along Y (yaw 0).
+        if(!autoRotate) axis={0,1,0};
         glm::dvec2 axisXY{axis.x,axis.y};
         double axisLen=glm::length(axisXY);
         if(axisLen>0.5){ // not a vertical cylinder in disguise
@@ -1279,8 +1289,10 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                     double t=glm::clamp(glm::dot(d,a),-halfLen,halfLen);
                     return glm::length(d-a*t)-r;
                 });
-                bar.note="horizontal bar (axis along yaw), from "
-                         "surface normals";
+                bar.note=autoRotate
+                    ?"horizontal bar (axis along yaw), from "
+                     "surface normals"
+                    :"horizontal bar along Y (auto-rotate off)";
                 out.push_back(bar);
             }
         }

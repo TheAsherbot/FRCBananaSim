@@ -386,6 +386,11 @@ Field keeps score. Match: pack timing following the DS clock.
   Each candidate names its axis: Cylinder/Capsule are vertical
   (Z up - a short one is a flat disc, and says so), Bar is the
   horizontal one along a climb bar.
+  **Automatically rotate to fit selection** (on by default)
+  lets the fit rotate (yaw from the face normals / point
+  spread) to match angled parts; uncheck it for axis-aligned
+  yaw-0 candidates only - the ghost and candidate list update
+  live when you toggle it.
   Pick an alternative if the best guess is wrong, then
   **Generate collider** creates it in the Colliders tab
   (undoable, edit freely after). Limits: only orientations the

@@ -211,9 +211,13 @@ struct ColliderCandidate {
 // residual + coverage. Empty when there is nothing to fit.
 // Only orientations the schema/physics can represent are
 // offered: yaw-only box/wedge, vertical cylinder/capsule,
-// horizontal bar.
+// horizontal bar. autoRotate=true (default) fits yaw from
+// PCA / face normals so the candidate rotates to fit the
+// selection; false forces axis-aligned yaw-0 candidates
+// (box/wedge unrotated, bar axis along Y).
 std::vector<ColliderCandidate> FitColliderCandidates(
-    const std::vector<FitTriangle>& trisNwu);
+    const std::vector<FitTriangle>& trisNwu,
+    bool autoRotate=true);
 // Ghost-preview triangles (NWU) for a candidate collider.
 std::vector<glm::dvec3> ColliderGhostTriangles(
     const Field::Collider& c);

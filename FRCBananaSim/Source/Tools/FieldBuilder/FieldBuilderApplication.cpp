@@ -149,6 +149,7 @@ struct EditorUiState {
     struct GenSel{ int subIndex=-1; std::vector<int> triIndices; };
     std::vector<GenSel> genSelection;
     bool genExpand=true;      // include surrounding geometry
+    bool genAutoRotate=true;  // rotate fit to match selection
     bool genDirty=false;      // refit needed
     std::vector<ColliderCandidate> genCandidates;
     int genChoice=0;
@@ -709,6 +710,15 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                            &ui.genExpand))
             ui.genDirty=true;
         ImGui::SameLine();
+        if(ImGui::Checkbox(
+                "Automatically rotate to fit selection",
+                &ui.genAutoRotate))
+            ui.genDirty=true;
+        if(!ui.genAutoRotate){
+            ImGui::SameLine();
+            ImGui::TextDisabled("(axis-aligned, yaw 0)");
+        }
+        ImGui::SameLine();
         if(ImGui::SmallButton("Clear selection")) ui.ClearGen();
         if(!ui.genSelection.empty())
             ImGui::Text("%zu face(s) selected, fit uses %d "
@@ -981,8 +991,17 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         ui.genFitTris=pv.CollectGenTriangles(ui.genSelection,
             ui.genExpand,m.fieldLengthM,m.fieldWidthM,fitTris,
             ui.genSelTris);
-        ui.genCandidates=FitColliderCandidates(fitTris);
+        std::string prevShape=
+            ui.genChoice>=0&&
+            ui.genChoice<(int)ui.genCandidates.size()
+            ?ui.genCandidates[ui.genChoice].collider.shape
+            :std::string{};
+        ui.genCandidates=FitColliderCandidates(fitTris,
+                                               ui.genAutoRotate);
         ui.genChoice=0;
+        for(size_t i=0;i<ui.genCandidates.size();++i)
+            if(ui.genCandidates[i].collider.shape==prevShape){
+                ui.genChoice=(int)i; break; }
         ui.genDirty=false;
     }
     if(ui.genMode){
