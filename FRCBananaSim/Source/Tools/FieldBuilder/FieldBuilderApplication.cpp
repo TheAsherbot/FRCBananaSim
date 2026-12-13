@@ -1741,7 +1741,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
             if(EntryHeader(ui,PickKind::Collider,i,
                     state.ColliderLabel(i)+"  ("+c.shape+")"+
-                    (c.hidden?"  (hidden)":""),ui.forceColliders)){
+                    (c.hidden?"  (hidden)":"")+
+                    (c.oneWay?"  (one-way)":""),ui.forceColliders)){
             RenameField("collider"+std::to_string(i),c.name,
                 [&](const std::string& n){ state.RenameCollider(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Collider,(int)i};
@@ -1766,6 +1767,45 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(!c.group.empty()) ImGui::TextDisabled("group: %s",c.group.c_str());
             ImGui::Checkbox("Hidden (ghosted, no physics)",
                             &c.hidden);
+            ImGui::Checkbox("One-way (pass one direction, "
+                            "collide the other)",&c.oneWay);
+            if(c.oneWay){
+                ImGui::TextWrapped("Arrow in preview = allowed "
+                    "travel. Balls moving along it pass "
+                    "through; moving against it they collide "
+                    "(hub deposit: set pitch -90, balls drop "
+                    "in but cannot be shot back out). Make "
+                    "the gate thick enough that a fast ball "
+                    "cannot step over it in one tick.");
+                LabeledInputDouble("One-way yaw (deg, 0=+X "
+                    "Blue->Red, 90=+Y South->North)",
+                    &c.oneWayYawDeg);
+                LabeledInputDouble("One-way pitch (deg, "
+                    "-90=down, 0=level, 90=up)",
+                    &c.oneWayPitchDeg);
+                ImGui::TextDisabled("Applies to:");
+                for(auto*ap:{"Pieces","All"}){
+                    ImGui::SameLine();
+                    if(ImGui::SmallButton(
+                            ap==std::string("Pieces")
+                            ?"Pieces only":"Pieces + robot"))
+                        DiscreteEdit(state,[&]{
+                            c.oneWayAppliesTo=ap; });
+                }
+                ImGui::TextDisabled("Current: %s",
+                    c.oneWayAppliesTo.c_str());
+                if(ImGui::SmallButton("Allow down (drop-in)"))
+                    DiscreteEdit(state,[&]{
+                        c.oneWayPitchDeg=-90; });
+                ImGui::SameLine();
+                if(ImGui::SmallButton("Allow toward Red (+X)"))
+                    DiscreteEdit(state,[&]{
+                        c.oneWayYawDeg=0; c.oneWayPitchDeg=0; });
+                ImGui::SameLine();
+                if(ImGui::SmallButton("Allow toward Blue (-X)"))
+                    DiscreteEdit(state,[&]{
+                        c.oneWayYawDeg=180; c.oneWayPitchDeg=0; });
+            }
             if(!c.group.empty()){
                 ImGui::TextDisabled("Move whole group by step:");
                 auto grpBtn=[&](const char* label,glm::dvec3 d){
@@ -1950,6 +1990,14 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             LabeledInputInt("Endgame points",&z.pointsEndgame);
             ImGui::Checkbox("Gated by match timeline",&z.gatedByTimeline);
             ImGui::Checkbox("Require entry direction",&z.requireEntryDirection);
+            if(z.requireEntryDirection){
+                ImGui::TextWrapped("Only scores when the piece "
+                    "enters moving along this NWU direction "
+                    "(0,0,-1 = dropping in from above; a shot "
+                    "in from the deposit side does not score).");
+                InputDouble3("Entry direction (NWU)",
+                             &z.entryPlaneNormal.x);
+            }
             LabeledInputDouble("Min robot Z height (m)",
                                &z.minRobotZHeightM);
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",z.id.c_str());

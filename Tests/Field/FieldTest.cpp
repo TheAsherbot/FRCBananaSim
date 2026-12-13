@@ -1416,6 +1416,75 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,besideZ>0.4);
             Physics::RemoveFieldColliderBodies(jolt,cutBodies);
         }
+        // One-way gate: ball dropped from above passes down
+        // through it; ball shot up from below (deposit side)
+        // collides and never crosses; rebound off the
+        // blocked side cannot slip through. Pieces-only gate
+        // still blocks a Moving (robot) body both ways.
+        {
+            FieldManifest gateM=m; gateM.colliders.clear();
+            Field::Collider gate; gate.name="HubGate";
+            gate.shape="Box"; gate.centerM={5,4,1.0};
+            gate.halfExtentsM={0.6,0.6,0.15};
+            gate.oneWay=true; gate.oneWayPitchDeg=-90;
+            gate.oneWayAppliesTo="Pieces";
+            gateM.colliders={gate};
+            auto gateBodies=Physics::CreateFieldColliderBodies(
+                jolt,gateM);
+            TEST_EXPECT_EQ(ctx,(int)gateBodies.size(),1);
+            auto nwuOf=[&](JPH::BodyID id){
+                auto p=bi.GetPosition(id);
+                return FieldCoords::EngineToWpiNwu(
+                    {p.GetX(),p.GetY(),p.GetZ()},
+                    hubM.fieldLengthM,hubM.fieldWidthM); };
+            // Allowed: drop in from above -> reaches carpet.
+            auto inBall=dropBall({5,4,1.8});
+            double inMinZ=1e9;
+            for(int step=0;step<200*3;++step){
+                jolt.Step(1.0f/200.0f);
+                inMinZ=std::min(inMinZ,nwuOf(inBall).z);
+            }
+            TEST_EXPECT_TRUE(ctx,inMinZ<0.15);
+            // Blocked: shot up from below at 6 m/s -> stays
+            // below the gate underside (z=0.85, ball r=0.075).
+            auto outBall=dropBall({5,4,0.3});
+            bi.SetLinearVelocity(outBall,JPH::Vec3(0,6.0f,0));
+            double outMaxZ=0;
+            for(int step=0;step<200*3;++step){
+                jolt.Step(1.0f/200.0f);
+                outMaxZ=std::max(outMaxZ,nwuOf(outBall).z);
+            }
+            TEST_EXPECT_TRUE(ctx,outMaxZ<0.85);
+            TEST_EXPECT_TRUE(ctx,outMaxZ>0.5); // reached it
+            // Pieces-only: a Moving body dropped from above
+            // lands ON the gate instead of passing.
+            JPH::BodyID robotBall;
+            {
+                auto e=FieldCoords::WpiNwuToEngine(
+                    {5,4,1.8},hubM.fieldLengthM,
+                    hubM.fieldWidthM);
+                JPH::SphereShapeSettings ss(0.075f);
+                auto shape=ss.Create().Get();
+                JPH::BodyCreationSettings bs(shape,
+                    JPH::RVec3(e.x,e.y,e.z),
+                    JPH::Quat::sIdentity(),
+                    JPH::EMotionType::Dynamic,
+                    Physics::ObjectLayers::Moving);
+                bs.mOverrideMassProperties=
+                    JPH::EOverrideMassProperties::
+                        CalculateInertia;
+                bs.mMassPropertiesOverride.mMass=10.0f;
+                robotBall=bi.CreateAndAddBody(bs,
+                    JPH::EActivation::Activate);
+            }
+            double robotMinZ=1e9;
+            for(int step=0;step<200*2;++step){
+                jolt.Step(1.0f/200.0f);
+                robotMinZ=std::min(robotMinZ,nwuOf(robotBall).z);
+            }
+            TEST_EXPECT_TRUE(ctx,robotMinZ>1.1);
+            Physics::RemoveFieldColliderBodies(jolt,gateBodies);
+        }
         jolt.Shutdown();
     }
 #endif
@@ -3150,6 +3219,52 @@ void RunFieldTest(TestContext& ctx){
                     b.color.g>0.4f&&b.color.g<0.7f&&
                     b.color.b<0.3f;
         TEST_EXPECT_TRUE(ctx,overlapOrange);
+    }
+    // One-way collider: JSON round-trip, direction math,
+    // preview arrow, mirror carries the direction, bad
+    // appliesTo rejected.
+    {
+        FieldManifest om=m; om.colliders.clear();
+        Collider gate; gate.name="HubGate"; gate.shape="Box";
+        gate.centerM={5,4,1}; gate.halfExtentsM={0.6,0.6,0.15};
+        gate.oneWay=true; gate.oneWayYawDeg=30;
+        gate.oneWayPitchDeg=-90; gate.oneWayAppliesTo="All";
+        om.colliders={gate};
+        auto d0=OneWayDirectionNwu(gate);
+        TEST_EXPECT_NEAR(ctx,d0.z,-1.0,1e-9); // straight down
+        FieldManifest om2; std::string oerr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(om),om2,oerr));
+        TEST_EXPECT_TRUE(ctx,om2.colliders[0].oneWay);
+        TEST_EXPECT_NEAR(ctx,om2.colliders[0].oneWayYawDeg,30,1e-9);
+        TEST_EXPECT_TRUE(ctx,
+            om2.colliders[0].oneWayAppliesTo=="All");
+        FieldManifest badGate=om;
+        badGate.colliders[0].oneWayAppliesTo="Robots";
+        TEST_EXPECT_FALSE(ctx,ValidateFieldManifest(badGate,oerr));
+        // Preview: green arrow hull + ONE-WAY label.
+        auto oscene=Tools::FieldBuilder::BuildPreviewScene(om,{});
+        bool arrowLabel=false,arrowGreen=false;
+        for(auto&lb:oscene.labels)
+            if(lb.text.rfind("ONE-WAY:",0)==0) arrowLabel=true;
+        for(auto&h:oscene.hulls)
+            if(h.pickIndex==0&&h.color.g>0.8f&&h.color.r<0.4f)
+                arrowGreen=true;
+        TEST_EXPECT_TRUE(ctx,arrowLabel);
+        TEST_EXPECT_TRUE(ctx,arrowGreen);
+        // Mirror Red<->Blue flips a horizontal gate direction.
+        Tools::FieldBuilder::FieldBuilderState ms;
+        ms.manifest=om;
+        ms.manifest.colliders[0].oneWayYawDeg=0;
+        ms.manifest.colliders[0].oneWayPitchDeg=0;
+        ms.ResetHistory();
+        TEST_EXPECT_TRUE(ctx,ms.MirrorCollider(0,
+            Tools::FieldBuilder::FieldBuilderState::
+                MirrorMode::RedBlue,false)>0);
+        auto& mirrored=ms.manifest.colliders.back();
+        TEST_EXPECT_TRUE(ctx,mirrored.oneWay);
+        TEST_EXPECT_NEAR(ctx,
+            OneWayDirectionNwu(mirrored).x,-1.0,1e-9);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

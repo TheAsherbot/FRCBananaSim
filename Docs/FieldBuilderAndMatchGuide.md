@@ -381,6 +381,28 @@ Field keeps score. Match: pack timing following the DS clock.
   filled). The preview line shows parts/vertices/faces
   and volume before -> after plus the worst surface move;
   **Apply Hull Simplifier** is one undo step.
+  **One-way colliders**: check **One-way** on any collider
+  to make it a gate - bodies moving along the allowed
+  direction pass through it, bodies moving against it
+  collide. The preview draws a green arrow through the
+  collider showing the allowed travel direction. Set it
+  with **One-way yaw** (0 = toward Red, 90 = toward
+  North) and **One-way pitch** (-90 = straight down,
+  0 = level, 90 = up), or the preset buttons. Hub
+  deposit: put a box across the hub opening, One-way on,
+  pitch -90 (Allow down) - balls drop in, but a ball shot
+  from the deposit side hits the gate and cannot score
+  back out. **Applies to** chooses Pieces only (the robot
+  still collides both ways) or Pieces + robot. Make the
+  gate thick enough that a fast ball cannot step over it
+  in one physics tick (a few cm at shot speeds). Pair it
+  with the scoring zone's **Require entry direction**
+  (Scoring Zones tab, entry direction 0,0,-1 = dropping
+  in) so even a ball that gets in the wrong way does not
+  score. Jolt has no native one-way shape; BananaSim
+  rejects the contact when the approach velocity is along
+  the allowed direction, and latches a blocking contact
+  until separation so a rebound cannot slip through.
   Editor numbers are labeled by axis: X = Blue->Red
   (field length), Y = South->North (width), Z = up; collider
   size is half-size, so full size is 2x the number. Every

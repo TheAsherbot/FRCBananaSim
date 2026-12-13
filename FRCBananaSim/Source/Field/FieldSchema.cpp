@@ -1440,6 +1440,10 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back("collider "+c.name+" bad shape");
         if (c.halfExtentsM.x<0||c.halfExtentsM.y<0||c.halfExtentsM.z<0)
             errs.push_back("collider "+c.name+" negative half extents");
+        if (c.oneWayAppliesTo!="Pieces"&&c.oneWayAppliesTo!="All")
+            errs.push_back("collider "+c.name+" bad oneWayAppliesTo");
+        if (!std::isfinite(c.oneWayYawDeg+c.oneWayPitchDeg))
+            errs.push_back("collider "+c.name+" one-way direction not finite");
         if (c.shape=="Compound") {
             if (c.subHullsM.empty())
                 errs.push_back("collider "+c.name+" Compound needs at least 1 sub-hull");
@@ -1590,6 +1594,10 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
             if (!verts.empty()) o.subHullsM.push_back(verts);
         }
         o.group=c.value("group",""); o.hidden=c.value("hidden",false);
+        o.oneWay=c.value("oneWay",false);
+        o.oneWayYawDeg=c.value("oneWayYawDeg",0.0);
+        o.oneWayPitchDeg=c.value("oneWayPitchDeg",-90.0);
+        o.oneWayAppliesTo=c.value("oneWayAppliesTo","Pieces");
         m.colliders.push_back(o); }
     for (auto& t: j.value("gamePieceTypes",json::array())) { PieceType o;
         o.id=t.value("id",""); o.name=t.value("name",o.id);
@@ -1665,6 +1673,10 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"pitchDeg",c.pitchDeg},{"rollDeg",c.rollDeg},
         {"radiusM",c.radiusM},{"halfHeightM",c.halfHeightM},{"group",c.group}};
         if(c.hidden) cj["hidden"]=true;
+        if(c.oneWay){ cj["oneWay"]=true;
+            cj["oneWayYawDeg"]=c.oneWayYawDeg;
+            cj["oneWayPitchDeg"]=c.oneWayPitchDeg;
+            cj["oneWayAppliesTo"]=c.oneWayAppliesTo; }
         if(!c.hullVerticesM.empty()){
             cj["hullVerticesM"]=json::array();
             for(auto&v:c.hullVerticesM)

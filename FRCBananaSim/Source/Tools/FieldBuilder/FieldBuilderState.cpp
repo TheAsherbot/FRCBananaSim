@@ -665,9 +665,13 @@ static void MirrorColliderInPlace(Field::Collider& c,
         c.centerM.x=m.fieldLengthM-c.centerM.x;
         c.centerM.y=m.fieldWidthM-c.centerM.y;
         c.yawDeg+=180.0;
+        if(c.oneWay){ auto d=Field::OneWayDirectionNwu(c);
+            Field::SetOneWayDirectionNwu(c,{-d.x,-d.y,d.z}); }
     } else {
         c.centerM.y=m.fieldWidthM-c.centerM.y;
         c.yawDeg=-c.yawDeg;
+        if(c.oneWay){ auto d=Field::OneWayDirectionNwu(c);
+            Field::SetOneWayDirectionNwu(c,{d.x,-d.y,d.z}); }
         c.rollDeg=-c.rollDeg; // y-reflection; pitch (slope) stays
         // Hull vertices are asymmetric: reflect local Y so
         // the mirrored cover is the mirror image, not a copy.
@@ -796,6 +800,8 @@ void FieldBuilderState::MirrorColliderX(size_t i){
     auto c=manifest.colliders[i];
     c.centerM.x=manifest.fieldLengthM-c.centerM.x;
     c.yawDeg=180.0-c.yawDeg; c.pitchDeg=-c.pitchDeg; c.name+="_mirrored";
+    if(c.oneWay){ auto d=Field::OneWayDirectionNwu(c);
+        Field::SetOneWayDirectionNwu(c,{-d.x,d.y,d.z}); }
     for(auto&v:c.hullVerticesM) v.y=-v.y;
         for(auto&part:c.subHullsM)
             for(auto&v:part) v.y=-v.y; // x-mirror, see above
@@ -940,6 +946,8 @@ bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
     for(auto&c:manifest.colliders){
         c.centerM=rotPoint(c.centerM);
         c.yawDeg=rotHeading(c.yawDeg);
+        if(c.oneWay) Field::SetOneWayDirectionNwu(c,
+            rotVec(Field::OneWayDirectionNwu(c)));
         // halfExtentsM is local (pre-yaw): unchanged, yaw carries it.
     }
     if(includeRest){
@@ -1035,6 +1043,8 @@ FieldBuilderState::RotateResult FieldBuilderState::RotateAllCollidersAxis(
                            std::abs(rot[i].z)}*half[i];
         c.centerM=rotPoint(c.centerM);
         growBounds(c.centerM,wh);
+        if(c.oneWay) Field::SetOneWayDirectionNwu(c,
+            rotVec(Field::OneWayDirectionNwu(c)));
         Field::ColliderEulerDeg(rot,c.yawDeg,c.pitchDeg,c.rollDeg);
     }
     if(includeRest){

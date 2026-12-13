@@ -134,6 +134,50 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             s.boxes.push_back(b);
         }
     }
+    // One-way gates: green arrow along the allowed travel
+    // direction through the collider center (shaft + head
+    // as hull triangles), so the pass direction reads at a
+    // glance. Picking it selects the collider.
+    for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i];
+        if(!c.oneWay||c.hidden) continue;
+        glm::dvec3 dir=Field::OneWayDirectionNwu(c);
+        glm::dvec3 up=std::abs(dir.z)>0.9
+            ? glm::dvec3{1,0,0} : glm::dvec3{0,0,1};
+        glm::dvec3 side=glm::normalize(glm::cross(dir,up));
+        glm::dvec3 side2=glm::cross(dir,side);
+        double reach=std::max({c.halfExtentsM.x,
+            c.halfExtentsM.y,c.halfExtentsM.z,0.25})+0.25;
+        glm::dvec3 tail=c.centerM-dir*reach;
+        glm::dvec3 tip=c.centerM+dir*reach;
+        glm::dvec3 neck=c.centerM+dir*(reach-0.22);
+        PreviewHull ph;
+        ph.center=Eng(c.centerM,L,W);
+        ph.color={0.15f,0.95f,0.35f,0.95f};
+        ph.pickKind=PickKind::Collider; ph.pickIndex=(int)i;
+        ph.faceLabel="One-way arrow: "+c.name;
+        auto quad=[&](glm::dvec3 a,glm::dvec3 b,
+                      glm::dvec3 cc,glm::dvec3 d){
+            for(auto&p:{a,b,cc,a,cc,d})
+                ph.tris.push_back(Eng(p,L,W)); };
+        double sw=0.035, hw=0.11;
+        // Shaft: two crossed quads tail->neck.
+        quad(tail+side*sw,neck+side*sw,neck-side*sw,
+             tail-side*sw);
+        quad(tail+side2*sw,neck+side2*sw,neck-side2*sw,
+             tail-side2*sw);
+        // Head: pyramid neck square -> tip.
+        glm::dvec3 corners[4]={neck+side*hw+side2*hw,
+            neck-side*hw+side2*hw,neck-side*hw-side2*hw,
+            neck+side*hw-side2*hw};
+        for(int k=0;k<4;++k){
+            glm::dvec3 a=corners[k],b=corners[(k+1)%4];
+            for(auto&p:{a,b,tip}) ph.tris.push_back(Eng(p,L,W));
+        }
+        quad(corners[0],corners[1],corners[2],corners[3]);
+        s.hulls.push_back(std::move(ph));
+        s.labels.push_back({Eng(tip,L,W),
+            "ONE-WAY: "+c.name,1});
+    }
     if(booleanCutterIndex>=0&&
        booleanCutterIndex<(int)m.colliders.size()){
         auto&cc=m.colliders[booleanCutterIndex];

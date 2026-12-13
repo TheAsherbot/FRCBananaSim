@@ -142,7 +142,19 @@ std::vector<JPH::BodyID> CreateFieldColliderBodies(
         settings.mRestitution = 0.1f;
         JPH::BodyID id = bi.CreateAndAddBody(
             settings, JPH::EActivation::DontActivate);
-        if (!id.IsInvalid()) bodies.push_back(id);
+        if (!id.IsInvalid()) {
+            bodies.push_back(id);
+            if (c.oneWay) {
+                // NWU direction -> engine (x=width,y=up,
+                // z=length), same swap as EngLocal.
+                glm::dvec3 d = Field::OneWayDirectionNwu(c);
+                jolt.RegisterOneWayBody(
+                    id, JPH::Vec3((float)d.y, (float)d.z,
+                                  (float)d.x),
+                    JPH::Vec3((float)e.x, (float)e.y, (float)e.z),
+                    c.oneWayAppliesTo != "All");
+            }
+        }
     }
     if (!bodies.empty()) jolt.OptimizeBroadPhase();
     return bodies;
@@ -152,6 +164,7 @@ void RemoveFieldColliderBodies(JoltContext& jolt,
     if (!jolt.IsInitialized()) { bodies.clear(); return; }
     auto& bi = jolt.GetBodyInterface();
     for (auto id : bodies) {
+        jolt.UnregisterOneWayBody(id);
         bi.RemoveBody(id);
         bi.DestroyBody(id);
     }

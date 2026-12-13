@@ -65,7 +65,42 @@ struct Collider { std::string name, shape="Box", material;
     // cutter hidden this way so the cut can be redone from
     // them without the originals double-colliding. Absent in
     // old packs = false.
-    bool hidden=false; };
+    bool hidden=false;
+    // One-way gate: bodies may pass through this collider
+    // moving along the allowed direction, and collide with
+    // it moving against that direction (hub deposit: balls
+    // drop in, a shot from the deposit side cannot score
+    // back out). Jolt has no one-way shape; the contact
+    // listener rejects contacts whose approach velocity is
+    // along the allowed direction. Direction is world NWU:
+    // oneWayYawDeg CCW from +X (Blue->Red) seen from above,
+    // oneWayPitchDeg up from horizontal (-90 = straight
+    // down, the drop-in gate). oneWayAppliesTo: "Pieces"
+    // (game pieces only, robot still collides both ways) or
+    // "All" (pieces + robot). Absent in old packs = off.
+    bool oneWay=false;
+    double oneWayYawDeg=0, oneWayPitchDeg=-90;
+    std::string oneWayAppliesTo="Pieces"; };
+// Allowed travel direction of a one-way collider, unit NWU.
+inline glm::dvec3 OneWayDirectionNwu(const Collider& c){
+    const double k=3.141592653589793/180.0;
+    double cp=std::cos(c.oneWayPitchDeg*k);
+    return {cp*std::cos(c.oneWayYawDeg*k),
+            cp*std::sin(c.oneWayYawDeg*k),
+            std::sin(c.oneWayPitchDeg*k)};
+}
+// Set oneWayYawDeg/PitchDeg from a NWU direction vector
+// (mirror/rotate transforms carry the gate with the field).
+inline void SetOneWayDirectionNwu(Collider& c,glm::dvec3 d){
+    double len=std::sqrt(d.x*d.x+d.y*d.y+d.z*d.z);
+    if(len<1e-12) return;
+    d/=len;
+    const double k=180.0/3.141592653589793;
+    c.oneWayPitchDeg=std::asin(std::clamp(d.z,-1.0,1.0))*k;
+    if(std::abs(d.z)<0.999999)
+        c.oneWayYawDeg=std::atan2(d.y,d.x)*k;
+    // Straight up/down: yaw is meaningless, keep it.
+}
 // One triangulated hull face: indices into the vertex list,
 // outward unit normal, plane normal.x = d.
 struct HullFace { int v[3]={0,0,0};
