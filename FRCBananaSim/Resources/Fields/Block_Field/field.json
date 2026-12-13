@@ -630,12 +630,88 @@
       "group": "",
       "halfExtentsM": [
         0.2046043872833252,
-        0.9017,
+        0.45085,
         0.022224992513656616
       ],
       "halfHeightM": 0.0,
       "material": "polycarbonate",
       "name": "Generated Box",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        0.3890205650787344,
+        3.9813345343799638,
+        0.9192471802
+      ],
+      "group": "",
+      "halfExtentsM": [
+        0.5334,
+        0.025400012731552124,
+        0.02222499251
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Generated Box 2",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        0.3890205651,
+        3.13043455973,
+        0.9192471802
+      ],
+      "group": "Generated Box 2",
+      "halfExtentsM": [
+        0.5334,
+        0.025400012731552124,
+        0.02222499251
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Generated Box 2 piece",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        0.9671245842437733,
+        3.1240845889778184,
+        0.9233708493411541
+      ],
+      "group": "",
+      "halfExtentsM": [
+        0.04445004463195795,
+        0.019050002098083496,
+        0.9134513027966022
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Generated Box 3",
+      "radiusM": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        0.9668704300384512,
+        3.981334564182286,
+        0.9233708493411541
+      ],
+      "group": "",
+      "halfExtentsM": [
+        0.04445004463195801,
+        0.019050002098083496,
+        0.9134513027966022
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Generated Box 4",
       "radiusM": 0.0,
       "shape": "Box",
       "yawDeg": 0.0
