@@ -223,6 +223,11 @@ struct FitTriangle { glm::dvec3 v[3]; };
 // candidates (lower = better, best first).
 struct ColliderCandidate {
     Field::Collider collider;
+    // Compound candidate (convex decomposition): when parts
+    // has >1 entry, Generate creates all of them as one
+    // grouped set; collider then carries the parts' bounding
+    // box for display. Empty = single collider candidate.
+    std::vector<Field::Collider> parts;
     double rmsM=0,coverage=0,volumeM3=0,score=0;
     std::string note;
 };
@@ -257,6 +262,9 @@ std::vector<ColliderCandidate> FitColliderCandidates(
 // Ghost-preview triangles (NWU) for a candidate collider.
 std::vector<glm::dvec3> ColliderGhostTriangles(
     const Field::Collider& c);
+// Ghost triangles for a whole candidate (all compound parts).
+std::vector<glm::dvec3> CandidateGhostTriangles(
+    const ColliderCandidate& cand);
 // One translucent draw item, for back-to-front sorted rendering.
 struct TranslucentItem { bool isCylinder=false; bool isHull=false;
                          size_t index=0; float distSq=0; };

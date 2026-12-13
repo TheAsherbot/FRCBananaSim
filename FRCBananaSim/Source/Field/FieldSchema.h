@@ -54,11 +54,12 @@ struct Collider { std::string name, shape="Box", material;
 // outward unit normal, plane normal.x = d.
 struct HullFace { int v[3]={0,0,0};
     glm::dvec3 normal{0,0,1}; double d=0; };
-// Convex hull faces of a point set (coplanar faces merged and
-// fan-triangulated, so a box gives 6 quads = 12 triangles).
-// Empty when the points are degenerate (fewer than 4, flat,
-// or collinear). Brute force over triples: fine for the
-// capped vertex counts colliders carry (<=128).
+// Convex hull faces of a point set (a box gives 12
+// triangles). Empty when the points are degenerate (fewer
+// than 4, flat, or collinear). Incremental beneath-beyond
+// triangulation: near-coplanar vertices (float32 GLB noise
+// on flat cover faces) cannot open holes in the surface,
+// unlike the old supporting-plane polygon merge.
 std::vector<HullFace> ConvexHullFaces(
     const std::vector<glm::dvec3>& points);
 double HullVolumeM3(const std::vector<glm::dvec3>& points,
@@ -87,6 +88,20 @@ bool BuildHullCollider(const std::vector<glm::dvec3>& pointsNwu,
                        size_t maxVerts,double tolM,
                        double minThicknessM,Collider& out,
                        std::string& note);
+// Convex decomposition: recursively split the point set at
+// the median along its largest PCA axis (points near the
+// split plane go to BOTH sides, so parts overlap at the seam
+// instead of leaving a slit) and keep the split only when
+// the parts' total hull volume beats the single hull by
+// >=12% - i.e. the selection is genuinely concave/curved
+// (a funnel cover segment, an L) and one convex hull would
+// fill the notch. Returns 1 part when a single hull is
+// already tight. Parts are ordinary Hull colliders; group
+// them in the editor so they mirror/move together.
+bool BuildHullDecomposition(
+    const std::vector<glm::dvec3>& pointsNwu,size_t maxParts,
+    size_t maxVertsPerPart,double tolM,double minThicknessM,
+    std::vector<Collider>& out,std::string& note);
 // Local->world NWU rotation for a collider orientation.
 // Columns are the local X/Y/Z axes in world NWU.
 inline glm::dmat3 ColliderRotationDeg(double yawDeg,double pitchDeg,

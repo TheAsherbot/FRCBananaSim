@@ -15,11 +15,17 @@ static glm::dvec3 Vec(const json& j, const char* k, glm::dvec3 d={0,0,0}) {
 }
 static json VecJ(glm::dvec3 v){ return {v.x,v.y,v.z}; }
 // --- Convex hull geometry -------------------------------------
-// Brute-force hull: a triple is a hull face when every point
-// lies on one side of its plane. Coplanar triples merge into
-// one plane, whose boundary polygon is the 2D hull of the
-// points on that plane, fan-triangulated. Vertex counts are
-// capped small (<=128) so O(n^4) stays trivial.
+// Incremental (beneath-beyond) hull. The previous brute-force
+// supporting-plane hull merged coplanar triples into one
+// plane and took the 2D hull of points within 1e-7*diag of
+// it; on the hub covers - flat faces whose many vertices
+// deviate ~1e-7 m (float32 GLB quantization) - that tolerance
+// arbitrarily cut polygon vertices and left visible gaps in
+// the preview (Hull 3 lost 40% of its surface area) even
+// though the Jolt hull from the same vertices was fine.
+// Beneath-beyond triangulates topologically, so near-coplanar
+// vertices cannot open holes. The brute-force version stays
+// as a fallback if the incremental result fails validation.
 static std::vector<glm::dvec3> DedupePoints(
         const std::vector<glm::dvec3>& in,double eps){
     // Sort-based: a Generate selection can carry 60k vertices,
@@ -71,7 +77,7 @@ static std::vector<glm::dvec3> FarthestSample(
     }
     return out;
 }
-std::vector<HullFace> ConvexHullFaces(
+static std::vector<HullFace> BruteForceHullFaces(
         const std::vector<glm::dvec3>& pointsIn){
     std::vector<HullFace> faces;
     // Dedupe keeping a map back to caller indices: face
@@ -178,6 +184,138 @@ std::vector<HullFace> ConvexHullFaces(
     if(faces.size()<4) faces.clear();
     return faces;
 }
+std::vector<HullFace> ConvexHullFaces(
+        const std::vector<glm::dvec3>& pointsIn){
+    // Dedupe keeping a map back to caller indices.
+    std::vector<std::pair<glm::dvec3,int>> tagged;
+    for(size_t i=0;i<pointsIn.size();++i)
+        if(std::isfinite(pointsIn[i].x+pointsIn[i].y+
+                         pointsIn[i].z))
+            tagged.push_back({pointsIn[i],(int)i});
+    std::sort(tagged.begin(),tagged.end(),
+        [](const auto&a,const auto&b){
+            if(a.first.x!=b.first.x) return a.first.x<b.first.x;
+            if(a.first.y!=b.first.y) return a.first.y<b.first.y;
+            return a.first.z<b.first.z; });
+    std::vector<glm::dvec3> pts;
+    std::vector<int> origIndex;
+    for(auto&[pt,idx]:tagged)
+        if(pts.empty()||glm::length(pt-pts.back())>1e-9){
+            pts.push_back(pt); origIndex.push_back(idx); }
+    size_t n=pts.size();
+    if(n<4) return {};
+    glm::dvec3 mn=pts[0],mx=pts[0];
+    for(auto&pt:pts){ mn=glm::min(mn,pt); mx=glm::max(mx,pt); }
+    double diag=glm::length(mx-mn);
+    if(diag<1e-12) return {};
+    // Visibility epsilon: far below float32 vertex noise
+    // (~1e-7 m on cover faces) so near-coplanar points still
+    // triangulate instead of being treated as on-plane.
+    double eps=1e-10*diag;
+    // Initial tetrahedron from extreme points.
+    size_t i0=0;
+    for(size_t i=1;i<n;++i) if(pts[i].x<pts[i0].x) i0=i;
+    size_t i1=i0; double best=-1;
+    for(size_t i=0;i<n;++i){
+        double d=glm::length(pts[i]-pts[i0]);
+        if(d>best){ best=d; i1=i; } }
+    size_t i2=i0; best=-1;
+    for(size_t i=0;i<n;++i){
+        double d=glm::length(glm::cross(pts[i]-pts[i0],
+                                        pts[i1]-pts[i0]));
+        if(d>best){ best=d; i2=i; } }
+    glm::dvec3 tetN=glm::cross(pts[i1]-pts[i0],pts[i2]-pts[i0]);
+    if(glm::length(tetN)<1e-14*diag*diag) return {};
+    tetN=glm::normalize(tetN);
+    size_t i3=i0; best=-1;
+    for(size_t i=0;i<n;++i){
+        double d=std::abs(glm::dot(pts[i]-pts[i0],tetN));
+        if(d>best){ best=d; i3=i; } }
+    if(best<=eps) return {}; // flat / degenerate
+    // Interior reference: the seed tetrahedron centroid stays
+    // inside the hull as it grows, so it orients every face.
+    glm::dvec3 ref=(pts[i0]+pts[i1]+pts[i2]+pts[i3])*0.25;
+    struct Tri{ size_t v[3]; };
+    auto orient=[&](size_t a,size_t b,size_t c){
+        glm::dvec3 nrm=glm::cross(pts[b]-pts[a],pts[c]-pts[a]);
+        if(glm::dot(nrm,ref-pts[a])>0) return Tri{{a,c,b}};
+        return Tri{{a,b,c}};
+    };
+    std::vector<Tri> tris;
+    tris.push_back(orient(i0,i1,i2));
+    tris.push_back(orient(i0,i3,i1));
+    tris.push_back(orient(i1,i3,i2));
+    tris.push_back(orient(i2,i3,i0));
+    std::vector<char> used(n,0);
+    used[i0]=used[i1]=used[i2]=used[i3]=1;
+    std::vector<char> visible;
+    for(size_t pi=0;pi<n;++pi){
+        if(used[pi]) continue;
+        visible.assign(tris.size(),0);
+        bool anyVisible=false;
+        for(size_t fi=0;fi<tris.size();++fi){
+            auto&t=tris[fi];
+            glm::dvec3 nrm=glm::cross(pts[t.v[1]]-pts[t.v[0]],
+                                      pts[t.v[2]]-pts[t.v[0]]);
+            double len=glm::length(nrm);
+            if(len<1e-18) continue;
+            if(glm::dot(nrm/len,pts[pi]-pts[t.v[0]])>eps){
+                visible[fi]=1; anyVisible=true; }
+        }
+        if(!anyVisible) continue; // interior / coplanar point
+        // Horizon: directed edges of visible faces whose
+        // reverse edge is not also visible.
+        std::map<std::pair<size_t,size_t>,int> edgeCount;
+        for(size_t fi=0;fi<tris.size();++fi) if(visible[fi]){
+            auto&t=tris[fi];
+            for(int k=0;k<3;++k)
+                edgeCount[{t.v[k],t.v[(k+1)%3]}]++;
+        }
+        std::vector<std::pair<size_t,size_t>> horizon;
+        for(auto&[e,cnt]:edgeCount)
+            if(!edgeCount.count({e.second,e.first}))
+                horizon.push_back(e);
+        std::vector<Tri> kept;
+        kept.reserve(tris.size()+horizon.size());
+        for(size_t fi=0;fi<tris.size();++fi)
+            if(!visible[fi]) kept.push_back(tris[fi]);
+        tris=std::move(kept);
+        for(auto&e:horizon)
+            tris.push_back(orient(e.first,e.second,pi));
+    }
+    std::vector<HullFace> faces;
+    for(auto&t:tris){
+        glm::dvec3 nrm=glm::cross(pts[t.v[1]]-pts[t.v[0]],
+                                  pts[t.v[2]]-pts[t.v[0]]);
+        double len=glm::length(nrm);
+        if(len<1e-18) continue; // degenerate sliver
+        HullFace f;
+        for(int k=0;k<3;++k) f.v[k]=origIndex[t.v[k]];
+        f.normal=nrm/len;
+        f.d=glm::dot(f.normal,pts[t.v[0]]);
+        faces.push_back(f);
+    }
+    // Validate: closed edge pairing and every point inside.
+    // A numeric surprise falls back to the brute-force hull
+    // rather than shipping a holed preview/picking surface.
+    bool ok=faces.size()>=4;
+    if(ok){
+        std::map<std::pair<int,int>,int> edges;
+        for(auto&f:faces) for(int k=0;k<3;++k)
+            edges[{f.v[k],f.v[(k+1)%3]}]++;
+        for(auto&[e,cnt]:edges)
+            if(cnt!=1||edges.count({e.second,e.first})==0){
+                ok=false; break; }
+    }
+    if(ok){
+        double tol=1e-6*diag+1e-9;
+        for(auto&pt:pts)
+            if(HullSignedDistanceM(faces,pt)>tol){
+                ok=false; break; }
+    }
+    if(!ok) return BruteForceHullFaces(pointsIn);
+    return faces;
+}
 double HullVolumeM3(const std::vector<glm::dvec3>& points,
                     const std::vector<HullFace>& faces){
     double vol=0;
@@ -205,25 +343,34 @@ std::vector<glm::dvec3> SimplifyHullPoints(
     auto pts=DedupePoints(pointsIn,1e-9);
     if(pts.size()<=4) return pts;
     if(tolM>0){
-        // Vertex clustering on a tolM grid, centroid per cell.
-        // Grow the cell only while the cloud is still too big
-        // for the hull pass; the tolerance is the floor, not
-        // something to blow past on a small selection.
+        // Vertex clustering on a tolM grid. The representative
+        // is the cell point farthest from the cloud centroid,
+        // NOT the cell centroid: centroids shrink the outline
+        // inward by up to half a cell on every side, which
+        // clipped cover corners and opened slits at the seams
+        // between adjacent hull segments. Grow the cell only
+        // while the cloud is still too big for the hull pass;
+        // the tolerance is the floor, not something to blow
+        // past on a small selection.
         double cell=tolM;
         for(int iter=0;iter<24;++iter){
+            glm::dvec3 centroid{0,0,0};
+            for(auto&p:pts) centroid+=p;
+            centroid/=double(pts.size());
             std::map<std::tuple<long long,long long,long long>,
-                     std::pair<glm::dvec3,int>> cells;
+                     std::pair<glm::dvec3,double>> cells;
             for(auto&p:pts){
                 auto key=std::make_tuple(
                     (long long)std::floor(p.x/cell),
                     (long long)std::floor(p.y/cell),
                     (long long)std::floor(p.z/cell));
-                auto&e=cells[key];
-                e.first+=p; e.second++;
+                double d=glm::length(p-centroid);
+                auto it=cells.find(key);
+                if(it==cells.end()||d>it->second.second)
+                    cells[key]={p,d};
             }
             pts.clear();
-            for(auto&[k,e]:cells)
-                pts.push_back(e.first/double(e.second));
+            for(auto&[k,e]:cells) pts.push_back(e.first);
             if(pts.size()<=1024) break;
             cell*=2.0;
         }
@@ -328,6 +475,123 @@ bool BuildHullCollider(const std::vector<glm::dvec3>& pointsNwu,
         verts.size(),
         extruded?", flat cover extruded to thickness":"",
         tolM*1000.0);
+    note=buf;
+    return true;
+}
+namespace {
+// Largest-eigenvector (principal axis) of the point cloud.
+glm::dvec3 PrincipalAxis(const std::vector<glm::dvec3>& pts,
+                         glm::dvec3 centroid){
+    double cov[3][3]={};
+    for(auto&p:pts){
+        glm::dvec3 d=p-centroid;
+        double v[3]={d.x,d.y,d.z};
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+            cov[i][j]+=v[i]*v[j];
+    }
+    // Power iteration from each axis seed, keep the largest
+    // Rayleigh quotient: a single seed can sit exactly on a
+    // minor eigenvector for symmetric clouds (an arc sheet
+    // seeded on +X never rotates toward its width axis).
+    glm::dvec3 best{1,0,0}; double bestQ=-1;
+    for(int seed=0;seed<3;++seed){
+        glm::dvec3 axis{0,0,0}; axis[seed]=1;
+        for(int iter=0;iter<64;++iter){
+            glm::dvec3 next{
+                cov[0][0]*axis.x+cov[0][1]*axis.y+cov[0][2]*axis.z,
+                cov[1][0]*axis.x+cov[1][1]*axis.y+cov[1][2]*axis.z,
+                cov[2][0]*axis.x+cov[2][1]*axis.y+cov[2][2]*axis.z};
+            double len=glm::length(next);
+            if(len<1e-18) break;
+            next/=len;
+            if(glm::dot(next,axis)<0) next=-next;
+            if(glm::length(next-axis)<1e-12){ axis=next; break; }
+            axis=next;
+        }
+        glm::dvec3 ca{
+            cov[0][0]*axis.x+cov[0][1]*axis.y+cov[0][2]*axis.z,
+            cov[1][0]*axis.x+cov[1][1]*axis.y+cov[1][2]*axis.z,
+            cov[2][0]*axis.x+cov[2][1]*axis.y+cov[2][2]*axis.z};
+        double q=glm::dot(axis,ca);
+        if(q>bestQ){ bestQ=q; best=axis; }
+    }
+    return best;
+}
+double HullColliderVolume(const Collider& c){
+    auto faces=ConvexHullFaces(c.hullVerticesM);
+    return faces.empty()?0.0:HullVolumeM3(c.hullVerticesM,faces);
+}
+bool DecomposeRecursive(const std::vector<glm::dvec3>& points,
+                        size_t maxParts,size_t maxVerts,
+                        double tolM,double minThicknessM,
+                        std::vector<Collider>& out){
+    Collider single; std::string note;
+    if(!BuildHullCollider(points,maxVerts,tolM,
+                          minThicknessM,single,note))
+        return false;
+    double singleVol=HullColliderVolume(single);
+    if(maxParts<2||points.size()<24||singleVol<=0){
+        out={single}; return true;
+    }
+    glm::dvec3 centroid{0,0,0};
+    for(auto&p:points) centroid+=p;
+    centroid/=double(points.size());
+    glm::dvec3 axis=PrincipalAxis(points,centroid);
+    std::vector<double> proj;
+    proj.reserve(points.size());
+    for(auto&p:points) proj.push_back(glm::dot(p-centroid,axis));
+    std::vector<double> sorted=proj;
+    std::sort(sorted.begin(),sorted.end());
+    double median=sorted[sorted.size()/2];
+    double extent=sorted.back()-sorted.front();
+    if(extent<1e-9){ out={single}; return true; }
+    // Overlap band: seam points belong to both parts, so the
+    // compound has no slit where the parts meet.
+    double band=std::max(tolM,0.03*extent);
+    std::vector<glm::dvec3> left,right;
+    for(size_t i=0;i<points.size();++i){
+        if(proj[i]<=median+band) left.push_back(points[i]);
+        if(proj[i]>=median-band) right.push_back(points[i]);
+    }
+    if(left.size()<12||right.size()<12||
+       left.size()>=points.size()||right.size()>=points.size()){
+        out={single}; return true;
+    }
+    std::vector<Collider> lp,rp;
+    if(!DecomposeRecursive(left,maxParts/2,maxVerts,tolM,
+                           minThicknessM,lp)||
+       !DecomposeRecursive(right,maxParts-maxParts/2,maxVerts,
+                           tolM,minThicknessM,rp)){
+        out={single}; return true;
+    }
+    double partsVol=0;
+    for(auto&c:lp) partsVol+=HullColliderVolume(c);
+    for(auto&c:rp) partsVol+=HullColliderVolume(c);
+    // Keep the split only for a real concavity win; a convex
+    // selection stays one hull (no compound clutter).
+    if(partsVol>=0.88*singleVol){ out={single}; return true; }
+    out=lp;
+    out.insert(out.end(),rp.begin(),rp.end());
+    return true;
+}
+} // namespace
+bool BuildHullDecomposition(
+        const std::vector<glm::dvec3>& pointsNwu,size_t maxParts,
+        size_t maxVertsPerPart,double tolM,
+        double minThicknessM,std::vector<Collider>& out,
+        std::string& note){
+    out.clear();
+    if(maxParts<1) maxParts=1;
+    if(!DecomposeRecursive(pointsNwu,maxParts,
+                           maxVertsPerPart,tolM,
+                           minThicknessM,out)||out.empty()){
+        note="points do not form a 3D hull";
+        return false;
+    }
+    char buf[160];
+    std::snprintf(buf,sizeof(buf),
+        "convex decomposition, %zu hull part%s, tol %.0f mm",
+        out.size(),out.size()==1?"":"s",tolM*1000.0);
     note=buf;
     return true;
 }

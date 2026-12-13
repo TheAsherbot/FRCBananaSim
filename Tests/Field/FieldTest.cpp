@@ -2576,6 +2576,138 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_EQ(ctx,(int)FilterPreviewScene(
             scene,layers).hulls.size(),0);
     }
+    // Hull gap regression (hub covers): flat faces whose
+    // many vertices deviate ~1e-7 m (float32 GLB noise) used
+    // to lose polygon vertices to the on-plane tolerance and
+    // render with holes. Plus compound decomposition for
+    // concave/curved selections and outline-preserving
+    // simplification.
+    {
+        using namespace Tools::FieldBuilder;
+        // Thin plate 0.8 x 0.6 x 0.012, top/bottom grids with
+        // deterministic +-6e-8 m z noise (cover-face-like).
+        std::vector<glm::dvec3> plate;
+        for(int layer=0;layer<2;++layer)
+            for(int i=0;i<=8;++i) for(int j=0;j<=6;++j){
+                double noise=((i*7+j*13+layer*3)%5-2)*3e-8;
+                plate.push_back({i*0.1,j*0.1,
+                    layer*0.012+noise});
+            }
+        auto pfaces=ConvexHullFaces(plate);
+        TEST_EXPECT_TRUE(ctx,pfaces.size()>=12);
+        double parea=0;
+        for(auto&f:pfaces){
+            auto&a=plate[f.v[0]]; auto&b=plate[f.v[1]];
+            auto&c=plate[f.v[2]];
+            parea+=0.5*glm::length(glm::cross(b-a,c-a));
+        }
+        // True area: 2*(0.48) + perimeter*thickness ~ 0.994.
+        // The old merge gave ~60% of this on cover hulls.
+        TEST_EXPECT_TRUE(ctx,parea>0.95);
+        TEST_EXPECT_TRUE(ctx,parea<1.05);
+        TEST_EXPECT_NEAR(ctx,HullVolumeM3(plate,pfaces),
+                         0.8*0.6*0.012,0.0005);
+        // Closed surface: every directed edge has its reverse.
+        {
+            std::map<std::pair<int,int>,int> edges;
+            for(auto&f:pfaces) for(int k=0;k<3;++k)
+                edges[{f.v[k],f.v[(k+1)%3]}]++;
+            bool closed=true;
+            for(auto&[e,cnt]:edges)
+                if(cnt!=1||!edges.count({e.second,e.first}))
+                    closed=false;
+            TEST_EXPECT_TRUE(ctx,closed);
+        }
+        // Every plate point inside its own hull faces.
+        for(auto&pt:plate)
+            TEST_EXPECT_TRUE(ctx,
+                HullSignedDistanceM(pfaces,pt)<=1e-6);
+        // Curved funnel segment (arc sheet): compound
+        // decomposition beats one hull and parts overlap.
+        std::vector<FitTriangle> arcTris;
+        std::vector<glm::dvec3> arcPts;
+        const double R=0.55;
+        auto arcPt=[&](double angDeg,double z,double r){
+            double a=angDeg*3.14159265358979/180.0;
+            return glm::dvec3{R+0.0,0,0}+
+                glm::dvec3{std::cos(a)*r,std::sin(a)*r,z};
+        };
+        for(int i=0;i<12;++i){
+            double a0=-30.0+i*5.0, a1=a0+5.0;
+            for(int j=0;j<4;++j){
+                double z0=j*0.1, z1=z0+0.1;
+                // Outer + inner sheet surfaces (12 mm thick).
+                for(double r:{R,R-0.012}){
+                    glm::dvec3 A=arcPt(a0,z0,r),B=arcPt(a1,z0,r);
+                    glm::dvec3 C=arcPt(a1,z1,r),D=arcPt(a0,z1,r);
+                    arcTris.push_back({{A,B,C}});
+                    arcTris.push_back({{A,C,D}});
+                    arcPts.insert(arcPts.end(),{A,B,C,D});
+                }
+            }
+        }
+        std::vector<Collider> parts; std::string dnote;
+        TEST_EXPECT_TRUE(ctx,BuildHullDecomposition(
+            arcPts,4,64,0.01,0.012,parts,dnote));
+        TEST_EXPECT_TRUE(ctx,parts.size()>=2);
+        Collider single; std::string snote;
+        TEST_EXPECT_TRUE(ctx,BuildHullCollider(
+            arcPts,64,0.01,0.012,single,snote));
+        auto volOf=[](const Collider&c){
+            return HullVolumeM3(c.hullVerticesM,
+                ConvexHullFaces(c.hullVerticesM)); };
+        double partsVol=0;
+        for(auto&part:parts) partsVol+=volOf(part);
+        TEST_EXPECT_TRUE(ctx,partsVol<0.92*volOf(single));
+        // Compound candidate offered by Generate fitting.
+        auto arcCands=FitColliderCandidates(arcTris,true,0.01,64);
+        const ColliderCandidate* compound=nullptr;
+        for(auto&cand:arcCands)
+            if(cand.parts.size()>1) compound=&cand;
+        TEST_EXPECT_TRUE(ctx,compound!=nullptr);
+        if(compound){
+            TEST_EXPECT_TRUE(ctx,
+                CandidateGhostTriangles(*compound).size()>=36);
+            // Grouped generate: all parts, one group, undoable.
+            FieldBuilderState gs; gs.ResetHistory();
+            gs.manifest.fieldLengthM=16;
+            gs.manifest.fieldWidthM=8;
+            size_t first=gs.AddGeneratedColliders(
+                compound->parts);
+            TEST_EXPECT_EQ(ctx,(int)first,0);
+            TEST_EXPECT_EQ(ctx,(int)gs.manifest.colliders.size(),
+                           (int)compound->parts.size());
+            for(auto&c:gs.manifest.colliders){
+                TEST_EXPECT_TRUE(ctx,c.shape=="Hull");
+                TEST_EXPECT_TRUE(ctx,!c.group.empty());
+                TEST_EXPECT_TRUE(ctx,
+                    c.group==gs.manifest.colliders[0].group);
+            }
+        }
+        // Convex selection stays a single hull (no compound).
+        std::vector<glm::dvec3> boxPts;
+        for(int k=0;k<8;++k)
+            boxPts.push_back({k&1?0.4:-0.4,k&2?0.3:-0.3,
+                              k&4?0.2:-0.2});
+        std::vector<Collider> boxParts;
+        TEST_EXPECT_TRUE(ctx,BuildHullDecomposition(
+            boxPts,4,64,0.01,0.012,boxParts,dnote));
+        TEST_EXPECT_EQ(ctx,(int)boxParts.size(),1);
+        // Simplification keeps the outline: points on a unit
+        // circle clustered at 0.1 m must not shrink inward
+        // (centroid representatives used to).
+        std::vector<glm::dvec3> ring;
+        for(int i=0;i<360;++i){
+            double a=i*3.14159265358979/180.0;
+            ring.push_back({std::cos(a),std::sin(a),0.0});
+            ring.push_back({std::cos(a),std::sin(a),0.05});
+        }
+        auto ringSimp=SimplifyHullPoints(ring,64,0.1);
+        double maxR=0;
+        for(auto&pt:ringSimp)
+            maxR=std::max(maxR,std::hypot(pt.x,pt.y));
+        TEST_EXPECT_TRUE(ctx,maxR>0.99);
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

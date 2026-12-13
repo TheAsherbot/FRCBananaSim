@@ -408,7 +408,12 @@ Field keeps score. Match: pack timing following the DS clock.
   flat cover face extrudes its polygon to a thin solid
   (12 mm), so a single face is enough. A clean primitive
   still ranks above a hull of itself; the hull wins when the
-  outline is genuinely weird.
+  outline is genuinely weird. When the selection is concave
+  or curved (a funnel segment, an L), a **Hull xN compound**
+  candidate also appears: the selection split into
+  overlapping hull parts that hug the notch one convex hull
+  would fill. Generating it creates all parts as one group,
+  so mirror/move carry them together.
   Candidates are listed best-first with RMS surface error,
   coverage, and volume; the chosen one shows as a cyan ghost.
   Each candidate names its axis: Cylinder/Capsule are vertical

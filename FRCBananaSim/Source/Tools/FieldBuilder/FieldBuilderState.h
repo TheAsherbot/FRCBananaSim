@@ -131,6 +131,10 @@ struct FieldBuilderState {
     // Collider tool): unique name from its shape, one undo
     // step. Returns its index.
     size_t AddGeneratedCollider(const Field::Collider& fitted);
+    // Add a compound generated set (convex decomposition
+    // parts) as one group, one undo step. Returns first index.
+    size_t AddGeneratedColliders(
+        const std::vector<Field::Collider>& fitted);
     void MirrorColliderXY(size_t i);
     void MirrorZoneX(size_t i);
     // Rotate ALL colliders by quarter turns around the field center

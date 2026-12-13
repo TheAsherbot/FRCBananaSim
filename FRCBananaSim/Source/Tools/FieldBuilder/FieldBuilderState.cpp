@@ -346,6 +346,26 @@ size_t FieldBuilderState::AddGeneratedCollider(
     SyncHistoryBaseline();
     return manifest.colliders.size()-1;
 }
+size_t FieldBuilderState::AddGeneratedColliders(
+        const std::vector<Field::Collider>& fitted){
+    if(fitted.empty()) return manifest.colliders.size();
+    if(fitted.size()==1) return AddGeneratedCollider(fitted[0]);
+    PushUndoSnapshot();
+    size_t first=manifest.colliders.size();
+    // One group so mirror/move/rotate carry the whole
+    // compound; group name from the first part's unique name.
+    std::string group=UniqueColliderName(
+        manifest,"Generated Hull Compound");
+    for(auto&f:fitted){
+        Field::Collider c=f;
+        c.name=UniqueColliderName(manifest,"Generated "+c.shape);
+        if(c.material.empty()) c.material="polycarbonate";
+        c.group=group;
+        manifest.colliders.push_back(c);
+    }
+    SyncHistoryBaseline();
+    return first;
+}
 
 // Swap whole-word tokens in a name, preserving case style
 // (RED<->BLUE, Red<->Blue, red<->blue; LEFT<->RIGHT, L<->R as

@@ -1656,16 +1656,99 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                 " (convex - notches filled)";
             out.push_back(cand);
         };
+        size_t hullCandIdx=out.size();
         addHull(hullTolM,"hull");
+        // Compound decomposition: a concave/curved selection
+        // (funnel cover segment, L) split into overlapping
+        // hull parts that hug the notch one convex hull
+        // fills. Offered only when it actually beats the
+        // single hull's volume.
+        {
+            std::vector<Field::Collider> parts;
+            std::string note;
+            if(Field::BuildHullDecomposition(
+                   points,4,hullMaxVerts,hullTolM,0.012,
+                   parts,note)&&parts.size()>=2){
+                struct PartFaces{
+                    std::vector<Field::HullFace> faces;
+                    glm::dvec3 ctr; };
+                std::vector<PartFaces> pf;
+                double vol=0; bool ok=true;
+                glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+                for(auto&part:parts){
+                    auto faces=Field::ConvexHullFaces(
+                        part.hullVerticesM);
+                    if(faces.empty()){ ok=false; break; }
+                    vol+=Field::HullVolumeM3(
+                        part.hullVerticesM,faces);
+                    pf.push_back({faces,part.centerM});
+                    mn=glm::min(mn,part.centerM-part.halfExtentsM);
+                    mx=glm::max(mx,part.centerM+part.halfExtentsM);
+                }
+                double singleVol=hullCandIdx<out.size()
+                    ?out[hullCandIdx].volumeM3:0.0;
+                if(ok&&(singleVol<=0||vol<0.92*singleVol)){
+                    ColliderCandidate cand;
+                    cand.parts=parts;
+                    cand.collider.shape="Hull";
+                    cand.collider.centerM=(mn+mx)*0.5;
+                    cand.collider.halfExtentsM=(mx-mn)*0.5;
+                    cand.volumeM3=vol;
+                    auto dist=[&](glm::dvec3 pt){
+                        double best=1e30;
+                        for(auto&part:pf)
+                            best=std::min(best,
+                                Field::HullSignedDistanceM(
+                                    part.faces,pt-part.ctr));
+                        return best;
+                    };
+                    if(seedSamples.empty()){
+                        score(cand,dist);
+                    }else{
+                        double sw=0,se=0,covered=0;
+                        for(auto&sm:seedSamples){
+                            double d=std::abs(dist(sm.p));
+                            sw+=sm.w; se+=sm.w*d*d;
+                            if(d<=tol) covered+=sm.w;
+                        }
+                        cand.rmsM=std::sqrt(se/std::max(1e-18,sw));
+                        cand.coverage=covered/std::max(1e-18,sw);
+                        cand.score=cand.rmsM+
+                            (1.0-cand.coverage)*0.10*diag;
+                    }
+                    cand.score+=0.004+0.002*double(parts.size());
+                    if(!seedTris.empty()&&totalArea>0)
+                        cand.score+=0.02*std::max(0.0,
+                            1.0-seedArea/totalArea);
+                    for(auto&other:out)
+                        if(other.collider.shape=="Box"&&
+                           cand.volumeM3<0.92*other.volumeM3&&
+                           cand.rmsM<=other.rmsM+0.002)
+                            cand.score=std::min(cand.score,
+                                                other.score-0.001);
+                    cand.note="compound hull x"+
+                        std::to_string(parts.size())+": "+note+
+                        (seedTris.empty()?""
+                            :" of selected faces only")+
+                        " (parts overlap at seams)";
+                    out.push_back(cand);
+                }
+            }
+        }
         if(hullTolM>0.0015){
             size_t before=out.size();
             addHull(0.001,"exact hull");
-            // Drop the exact one if it is the same hull.
-            if(out.size()>before&&before>0&&
+            // Drop the exact one if it is the same hull as
+            // the simplified single hull (compound candidate
+            // may sit between them in the list).
+            if(out.size()>before&&
+               hullCandIdx<out.size()&&
                out.back().collider.shape=="Hull"&&
-               out[before-1].collider.shape=="Hull"&&
+               out[hullCandIdx].collider.shape=="Hull"&&
+               out[hullCandIdx].parts.empty()&&
                out.back().collider.hullVerticesM.size()==
-                   out[before-1].collider.hullVerticesM.size())
+                   out[hullCandIdx].collider
+                       .hullVerticesM.size())
                 out.pop_back();
         }
     }
@@ -1768,6 +1851,18 @@ std::vector<glm::dvec3> ColliderGhostTriangles(
     quad(p[0],p[2],p[6],p[4]); quad(p[1],p[5],p[7],p[3]);
     return out;
 }
+std::vector<glm::dvec3> CandidateGhostTriangles(
+        const ColliderCandidate& cand){
+    if(cand.parts.size()<=1)
+        return ColliderGhostTriangles(cand.collider);
+    std::vector<glm::dvec3> out;
+    for(auto&part:cand.parts){
+        auto tris=ColliderGhostTriangles(part);
+        out.insert(out.end(),tris.begin(),tris.end());
+    }
+    return out;
+}
+
 std::vector<TranslucentItem> SortTranslucentBackToFront(
         const PreviewScene& scene,glm::vec3 eye,bool includeOpaqueBoxes){
     std::vector<TranslucentItem> out;

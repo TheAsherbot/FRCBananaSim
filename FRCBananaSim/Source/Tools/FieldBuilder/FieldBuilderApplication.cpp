@@ -825,10 +825,13 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         for(size_t i=0;i<ui.genCandidates.size();++i){
             auto&cand=ui.genCandidates[i];
             char label[256];
+            std::string shapeLabel=cand.parts.size()>1
+                ?"Hull x"+std::to_string(cand.parts.size())
+                :cand.collider.shape;
             std::snprintf(label,sizeof(label),
                 "%s%s  rms %.1f mm, coverage %.0f%%, vol %.3f m3"
                 " - %s##gencand%zu",
-                i==0?"Best: ":"",cand.collider.shape.c_str(),
+                i==0?"Best: ":"",shapeLabel.c_str(),
                 cand.rmsM*1000.0,cand.coverage*100.0,
                 cand.volumeM3,cand.note.c_str(),i);
             if(ImGui::RadioButton(label,ui.genChoice==(int)i))
@@ -839,7 +842,16 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 ui.genChoice,(int)ui.genCandidates.size()-1)];
             auto&c=cand.collider;
             std::string hullDesc;
-            if(c.shape=="Hull"){
+            if(cand.parts.size()>1){
+                size_t totalVerts=0;
+                for(auto&part:cand.parts)
+                    totalVerts+=part.hullVerticesM.size();
+                char hb[96];
+                std::snprintf(hb,sizeof(hb),
+                    "%zu hull parts, %zu vertices total",
+                    cand.parts.size(),totalVerts);
+                hullDesc=hb;
+            }else if(c.shape=="Hull"){
                 char hb[64];
                 std::snprintf(hb,sizeof(hb),"%zu hull vertices",
                               c.hullVerticesM.size());
@@ -859,7 +871,9 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         c.halfExtentsM.y,c.halfExtentsM.z,
                         c.yawDeg,c.pitchDeg,c.rollDeg,c.radiusM);
             if(ImGui::Button("Generate collider")){
-                size_t idx=state.AddGeneratedCollider(c);
+                size_t idx=cand.parts.size()>1
+                    ?state.AddGeneratedColliders(cand.parts)
+                    :state.AddGeneratedCollider(c);
                 ui.selection={PickKind::Collider,(int)idx};
                 ui.scrollPending=true;
             }
@@ -1100,13 +1114,18 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             ui.genChoice<(int)ui.genCandidates.size()
             ?ui.genCandidates[ui.genChoice].collider.shape
             :std::string{};
+        bool prevCompound=
+            ui.genChoice>=0&&
+            ui.genChoice<(int)ui.genCandidates.size()&&
+            ui.genCandidates[ui.genChoice].parts.size()>1;
         ui.genCandidates=FitColliderCandidates(fitTris,
             ui.genAutoRotate,ui.genHullTolMm/1000.0,64,
             ui.genExpand?seedTris
                          :std::vector<FitTriangle>{});
         ui.genChoice=0;
         for(size_t i=0;i<ui.genCandidates.size();++i)
-            if(ui.genCandidates[i].collider.shape==prevShape){
+            if(ui.genCandidates[i].collider.shape==prevShape&&
+               (ui.genCandidates[i].parts.size()>1)==prevCompound){
                 ui.genChoice=(int)i; break; }
         ui.genDirty=false;
     }
@@ -1120,7 +1139,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         if(!ui.genCandidates.empty()){
             auto&cand=ui.genCandidates[std::min(
                 ui.genChoice,(int)ui.genCandidates.size()-1)];
-            for(auto&v:ColliderGhostTriangles(cand.collider)){
+            for(auto&v:CandidateGhostTriangles(cand)){
                 auto e=FRCBananaSim::Field::FieldCoords::
                     WpiNwuToEngine(v,m.fieldLengthM,m.fieldWidthM);
                 pv.highlightTris.push_back(glm::vec3(e));
