@@ -3252,6 +3252,30 @@ void RunFieldTest(TestContext& ctx){
                 arrowGreen=true;
         TEST_EXPECT_TRUE(ctx,arrowLabel);
         TEST_EXPECT_TRUE(ctx,arrowGreen);
+        // Wide thin down-gate (Asher screenshot): arrow must
+        // scale to extent along travel and cap, not span
+        // 1.7 m from the 0.60 m width; label near center.
+        {
+            FieldManifest wm=om;
+            wm.colliders[0].halfExtentsM={0.005,0.597,0.141};
+            wm.colliders[0].centerM={5.125,3.842,1.137};
+            auto wscene=Tools::FieldBuilder::BuildPreviewScene(wm,{});
+            double minY=1e9,maxY=-1e9; bool wlabel=false;
+            for(auto&h:wscene.hulls) if(h.pickIndex==0&&
+                    h.color.g>0.8f)
+                for(auto&v:h.tris){
+                    minY=std::min(minY,(double)v.y);
+                    maxY=std::max(maxY,(double)v.y); }
+            // Engine Y is up: total arrow height <= 2*0.52.
+            TEST_EXPECT_TRUE(ctx,maxY-minY<=1.05);
+            TEST_EXPECT_TRUE(ctx,maxY-minY>0.3);
+            for(auto&lb:wscene.labels)
+                if(lb.text.rfind("ONE-WAY:",0)==0){
+                    wlabel=true;
+                    TEST_EXPECT_TRUE(ctx,
+                        std::abs(lb.world.y-1.137f)<0.45f); }
+            TEST_EXPECT_TRUE(ctx,wlabel);
+        }
         // Mirror Red<->Blue flips a horizontal gate direction.
         Tools::FieldBuilder::FieldBuilderState ms;
         ms.manifest=om;

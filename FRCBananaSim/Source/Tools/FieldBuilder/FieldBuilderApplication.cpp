@@ -18,6 +18,7 @@
 #include <imgui/backend/imgui_impl_opengl3.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -73,21 +74,42 @@ static bool ExprInputDouble(const char* id,double* v){
     }
     return changed;
 }
+// Long labels stack ABOVE the box instead of running under
+// it (fixed 210px label column overlapped one-way yaw/pitch
+// labels in the 420px right panel).
+static bool LabelStacks(const char* label){
+    return ImGui::CalcTextSize(label).x>
+        ImGui::GetContentRegionAvail().x-130.0f;
+}
 static void LabeledInputDouble(const char* label,double* v){
     ImGui::PushID(label);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(210.0f);
-    ImGui::SetNextItemWidth(110.0f);
+    if(LabelStacks(label)){
+        ImGui::TextWrapped("%s",label);
+        ImGui::SetNextItemWidth(
+            std::min(180.0f,ImGui::GetContentRegionAvail().x));
+    }else{
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(210.0f);
+        ImGui::SetNextItemWidth(std::max(80.0f,
+            ImGui::GetContentRegionAvail().x));
+    }
     ExprInputDouble("##v",v);
     ImGui::PopID();
 }
 static void LabeledInputInt(const char* label,int* v){
     ImGui::PushID(label);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(210.0f);
-    ImGui::SetNextItemWidth(110.0f);
+    if(LabelStacks(label)){
+        ImGui::TextWrapped("%s",label);
+        ImGui::SetNextItemWidth(
+            std::min(180.0f,ImGui::GetContentRegionAvail().x));
+    }else{
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(210.0f);
+        ImGui::SetNextItemWidth(std::max(80.0f,
+            ImGui::GetContentRegionAvail().x));
+    }
     double d=(double)*v;
     if(ExprInputDouble("##v",&d)){
         double r=std::round(d);
@@ -110,11 +132,31 @@ static void InputDouble3(const char* label,double* v){
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s",axes[i]);
         ImGui::SameLine(150.0f);
-        ImGui::SetNextItemWidth(110.0f);
+        ImGui::SetNextItemWidth(std::max(80.0f,
+            ImGui::GetContentRegionAvail().x));
         char id[8]; std::snprintf(id,sizeof(id),"##a%d",i);
         ExprInputDouble(id,&v[i]);
     }
     ImGui::PopID();
+}
+// Wrapped dim text (TextDisabled does not wrap: long hull/
+// compound info ran off the right panel).
+static void WrappedDisabled(const char* fmt,...){
+    char buf[512]; va_list ap; va_start(ap,fmt);
+    std::vsnprintf(buf,sizeof(buf),fmt,ap); va_end(ap);
+    ImGui::PushStyleColor(ImGuiCol_Text,
+        ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s",buf);
+    ImGui::PopStyleColor();
+}
+// SameLine only when the next button actually fits the
+// remaining panel width; otherwise it wraps to a new row.
+static void SameLineIfFits(const char* nextLabel){
+    float need=ImGui::CalcTextSize(nextLabel).x+
+        ImGui::GetStyle().FramePadding.x*2.0f+
+        ImGui::GetStyle().ItemSpacing.x;
+    if(need<=ImGui::GetContentRegionAvail().x)
+        ImGui::SameLine();
 }
 static void CopyPath(char* dst,size_t cap,const std::filesystem::path& p){
     std::snprintf(dst,cap,"%s",p.string().c_str());
@@ -1669,16 +1711,20 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                            &simpScope,0);
         ImGui::SameLine();
         ImGui::RadioButton("All hulls/compounds",&simpScope,1);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x*0.52f);
         ImGui::SliderFloat("Tolerance (mm)",&simpTolMm,
                            0.0f,50.0f,"%.1f");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x*0.52f);
         ImGui::SliderInt("Max vertices per part",
                          &simpMaxVerts,4,128);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x*0.52f);
         ImGui::SliderFloat("Coplanar angle (deg)",
                            &simpCoplanarDeg,0.0f,45.0f,"%.1f");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x*0.52f);
         ImGui::SliderFloat("Min edge (mm)",&simpMinEdgeMm,
                            0.0f,50.0f,"%.1f");
-        ImGui::Checkbox("Merge touching parts (never fills "
-                        "a hole past tolerance)",&simpMerge);
+        ImGui::Checkbox("Merge touching parts",&simpMerge);
+        WrappedDisabled("Merging never fills a hole past tolerance.");
         {
             FRCBananaSim::Field::HullSimplifyParams prm;
             prm.toleranceMm=simpTolMm;
@@ -1767,8 +1813,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(!c.group.empty()) ImGui::TextDisabled("group: %s",c.group.c_str());
             ImGui::Checkbox("Hidden (ghosted, no physics)",
                             &c.hidden);
-            ImGui::Checkbox("One-way (pass one direction, "
-                            "collide the other)",&c.oneWay);
+            ImGui::Checkbox("One-way",&c.oneWay);
+            WrappedDisabled("Pass one direction, collide the other.");
             if(c.oneWay){
                 ImGui::TextWrapped("Arrow in preview = allowed "
                     "travel. Balls moving along it pass "
@@ -1797,11 +1843,11 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 if(ImGui::SmallButton("Allow down (drop-in)"))
                     DiscreteEdit(state,[&]{
                         c.oneWayPitchDeg=-90; });
-                ImGui::SameLine();
+                SameLineIfFits("Allow toward Red (+X)");
                 if(ImGui::SmallButton("Allow toward Red (+X)"))
                     DiscreteEdit(state,[&]{
                         c.oneWayYawDeg=0; c.oneWayPitchDeg=0; });
-                ImGui::SameLine();
+                SameLineIfFits("Allow toward Blue (-X)");
                 if(ImGui::SmallButton("Allow toward Blue (-X)"))
                     DiscreteEdit(state,[&]{
                         c.oneWayYawDeg=180; c.oneWayPitchDeg=0; });
@@ -1821,7 +1867,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             ImGui::TextDisabled("shape:");
             for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule","Sphere","Hull","Compound"}){
-                ImGui::SameLine();
+                SameLineIfFits(sh);
                 if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{
                     c.shape=sh;
                     // Hull needs vertices: seed from the
@@ -1859,7 +1905,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(c.shape=="Hull"){
                 auto faces=FRCBananaSim::Field::ConvexHullFaces(
                     c.hullVerticesM);
-                ImGui::TextDisabled(
+                WrappedDisabled(
                     "Hull: %zu vertices, %zu faces, volume %.4f m3. "
                     "Convex outline (notches filled). Move/rotate/"
                     "mirror like any collider; half-size scales it; "
@@ -1886,7 +1932,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     totalFaces+=FRCBananaSim::Field::ConvexHullFaces(
                         part).size();
                 }
-                ImGui::TextDisabled(
+                WrappedDisabled(
                     "Compound: %zu sub-hull parts, %zu "
                     "vertices, %zu faces, volume %.4f m3. "
                     "ONE entry / one physics body; "
@@ -1899,25 +1945,25 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(ImGui::Button("Make Hub (hollow+ramp+exit)")){
                 state.MakeHubComposite(i); ui.selection={};
                 ImGui::PopID(); break; }
-            ImGui::SameLine();
+            SameLineIfFits("Make Bump (2 ramps)");
             if(ImGui::Button("Make Bump (2 ramps)")){
                 state.MakeBumpComposite(i); ui.selection={};
                 ImGui::PopID(); break; }
             if(ImGui::Button("Make Tower (posts+bar)")){
                 state.MakeTowerComposite(i); ui.selection={};
                 ImGui::PopID(); break; }
-            ImGui::SameLine();
+            SameLineIfFits("Make Trench (drive under)");
             if(ImGui::Button("Make Trench (drive under)")){
                 state.MakeTrenchComposite(i); ui.selection={};
                 ImGui::PopID(); break; }
             if(c.shape=="Sphere"){
-                ImGui::TextDisabled("Sphere: radius only. "
+                WrappedDisabled("Sphere: radius only. "
                     "Handy as a Boolean cutter.");
                 LabeledInputDouble("Radius (m)",&c.radiusM);
             }
             if(c.shape=="Bar"||c.shape=="Cylinder"||
                c.shape=="Capsule"){
-                ImGui::TextDisabled(c.shape=="Bar"
+                WrappedDisabled("%s",c.shape=="Bar"
                     ?"Bar: horizontal cylinder, axis along local Y "
                      "(width), turned by yaw. Height = center Z."
                     :"Vertical: axis along Z (up), radius in X/Y.");
@@ -1927,16 +1973,16 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     :"Half height (m, along Z up)",&c.halfHeightM);
             }
             if(ImGui::Button("Convert to Ramp")) state.ConvertColliderToRamp(i);
-            ImGui::SameLine();
+            SameLineIfFits("Add Piece");
             if(ImGui::Button("Add Piece")){ state.AddColliderPiece(i);
                 ImGui::PopID(); break; }
-            ImGui::TextDisabled("Wedge slopes down toward yaw+180; hub exit faces yaw+180.");
+            WrappedDisabled("Wedge slopes down toward yaw+180; hub exit faces yaw+180.");
             if(ImGui::Button("Mirror Red<->Blue"))
                 state.MirrorCollider(i,MM::RedBlue,mirrorReplace);
-            ImGui::SameLine();
+            SameLineIfFits("Mirror Left<->Right");
             if(ImGui::Button("Mirror Left<->Right"))
                 state.MirrorCollider(i,MM::LeftRight,mirrorReplace);
-            ImGui::SameLine(); if(ImGui::Button("Delete")){
+            SameLineIfFits("Delete"); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.colliders.erase(m.colliders.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
             }
@@ -2003,7 +2049,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",z.id.c_str());
               if(ImGui::InputText("Zone ID",nm,sizeof(nm))) z.id=nm; }
             if(ImGui::Button("Mirror X")) state.MirrorZoneX(i);
-            ImGui::SameLine(); if(ImGui::Button("Delete")){
+            SameLineIfFits("Delete"); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.scoringZones.erase(m.scoringZones.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
             }

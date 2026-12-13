@@ -145,11 +145,19 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             ? glm::dvec3{1,0,0} : glm::dvec3{0,0,1};
         glm::dvec3 side=glm::normalize(glm::cross(dir,up));
         glm::dvec3 side2=glm::cross(dir,side);
-        double reach=std::max({c.halfExtentsM.x,
-            c.halfExtentsM.y,c.halfExtentsM.z,0.25})+0.25;
+        // Scale to the extent ALONG travel, capped: using
+        // the largest half-extent made a wide thin gate
+        // (half Y 0.60, half Z 0.14, arrow down) draw a
+        // 1.7 m arrow spanning the hub. Support extent of
+        // the (unrotated) box along dir, then clamp.
+        double extent=std::abs(dir.x)*c.halfExtentsM.x+
+            std::abs(dir.y)*c.halfExtentsM.y+
+            std::abs(dir.z)*c.halfExtentsM.z;
+        double reach=std::clamp(extent+0.16,0.26,0.52);
+        double headLen=std::min(0.16,reach*0.42);
         glm::dvec3 tail=c.centerM-dir*reach;
         glm::dvec3 tip=c.centerM+dir*reach;
-        glm::dvec3 neck=c.centerM+dir*(reach-0.22);
+        glm::dvec3 neck=tip-dir*headLen;
         PreviewHull ph;
         ph.center=Eng(c.centerM,L,W);
         ph.color={0.15f,0.95f,0.35f,0.95f};
@@ -159,7 +167,8 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                       glm::dvec3 cc,glm::dvec3 d){
             for(auto&p:{a,b,cc,a,cc,d})
                 ph.tris.push_back(Eng(p,L,W)); };
-        double sw=0.035, hw=0.11;
+        double sw=std::clamp(reach*0.07,0.018,0.035);
+        double hw=sw*2.6;
         // Shaft: two crossed quads tail->neck.
         quad(tail+side*sw,neck+side*sw,neck-side*sw,
              tail-side*sw);
@@ -175,8 +184,13 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         }
         quad(corners[0],corners[1],corners[2],corners[3]);
         s.hulls.push_back(std::move(ph));
-        s.labels.push_back({Eng(tip,L,W),
-            "ONE-WAY: "+c.name,1});
+        // Label beside the arrow midpoint, not at the tip
+        // (tip of a down arrow projected to the panel
+        // bottom, detached from the gate).
+        glm::dvec3 labelPos=c.centerM+dir*(reach*0.35)+
+            side*(hw+0.10);
+        s.labels.push_back({Eng(labelPos,L,W),
+            "ONE-WAY: "+c.name,35});
     }
     if(booleanCutterIndex>=0&&
        booleanCutterIndex<(int)m.colliders.size()){
