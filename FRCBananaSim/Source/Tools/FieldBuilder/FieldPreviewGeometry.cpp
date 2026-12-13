@@ -40,6 +40,10 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         glm::dvec3 ctr=c.centerM, half=c.halfExtentsM;
         if(half.z<=0){ half.z=0.25; ctr.z=std::max(ctr.z,0.25); }
         glm::vec4 col=highlight(PickKind::Collider,(int)i,{0.70f,0.70f,0.75f,1.0f});
+        // Hidden (kept Boolean originals): ghosted, still
+        // pickable so it can be selected and unhidden.
+        if(c.hidden&&!(selection==PreviewSelection{PickKind::Collider,(int)i}))
+            col={0.55f,0.55f,0.60f,0.22f};
         if(c.shape=="Hull"&&c.hullVerticesM.size()>=4){
             // Hull faces in local NWU, rotated/translated to
             // world NWU, then engine. Invalid verts fall
@@ -60,7 +64,7 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             }
         }
         if(c.shape=="Cylinder"||c.shape=="Capsule"||
-           c.shape=="Bar"){
+           c.shape=="Bar"||c.shape=="Sphere"){
             // Bar used to fall through to the box branch and
             // render as a box. Axis: Bar horizontal along NWU
             // local +Y (halfHeight = half length); Cylinder/
@@ -68,7 +72,8 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             bool bar=c.shape=="Bar";
             float r=(float)(c.radiusM>0?c.radiusM
                 :bar?half.x:std::max(half.x,half.y));
-            float hh=(float)(c.halfHeightM>0?c.halfHeightM
+            float hh=c.shape=="Sphere"?r
+                :(float)(c.halfHeightM>0?c.halfHeightM
                 :bar?half.y:half.z);
             PreviewCylinder pc{PreviewLayer::Colliders,
                 Eng(ctr,L,W),r,hh,col,false,

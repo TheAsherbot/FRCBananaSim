@@ -595,6 +595,317 @@ bool BuildHullDecomposition(
     note=buf;
     return true;
 }
+// --- Boolean subtract (base minus cutter) ---------------------
+// Convex polyhedron as polygon faces (world NWU). Clipping by
+// half-planes is all the Boolean needs: the cutter is convex,
+// so base-minus-cutter partitions into convex pieces, one per
+// cutter face (outside that face, inside all previous ones).
+namespace {
+struct Poly { std::vector<std::vector<glm::dvec3>> faces; };
+double ColliderRadiusM(const Collider& c){
+    if(c.radiusM>0) return c.radiusM;
+    if(c.shape=="Bar") return std::max(0.005,c.halfExtentsM.x);
+    if(c.shape=="Sphere")
+        return std::max({0.005,c.halfExtentsM.x,c.halfExtentsM.y,
+                         c.halfExtentsM.z});
+    return std::max(0.005,std::max(c.halfExtentsM.x,
+                                   c.halfExtentsM.y));
+}
+double ColliderHalfHeightM(const Collider& c,double radiusM){
+    if(c.halfHeightM>0) return c.halfHeightM;
+    if(c.shape=="Bar") return std::max(0.005,c.halfExtentsM.y);
+    if(c.shape=="Capsule")
+        return std::max(0.01,c.halfExtentsM.z-radiusM);
+    return std::max(0.005,c.halfExtentsM.z);
+}
+// Local (pre-rotation) surface vertices approximating the
+// collider solid; exact for Box/Wedge/Hull.
+std::vector<glm::dvec3> ColliderLocalVertices(const Collider& c,
+                                              int segments){
+    glm::dvec3 h=glm::max(c.halfExtentsM,
+                          glm::dvec3{0.005,0.005,0.005});
+    std::vector<glm::dvec3> v;
+    const double pi=3.14159265358979;
+    if(c.shape=="Hull"&&c.hullVerticesM.size()>=4)
+        return c.hullVerticesM;
+    if(c.shape=="Wedge"||c.shape=="Ramp"){
+        // Triangular prism, high edge at local +X.
+        return {{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},{h.x,h.y,-h.z},
+                {-h.x,h.y,-h.z},{h.x,-h.y,h.z},{h.x,h.y,h.z}};
+    }
+    if(c.shape=="Cylinder"||c.shape=="Capsule"||
+       c.shape=="Bar"||c.shape=="Sphere"){
+        double r=ColliderRadiusM(c);
+        double hh=ColliderHalfHeightM(c,r);
+        int n=std::max(6,segments);
+        auto ring=[&](glm::dvec3 center,glm::dvec3 axisU,
+                      glm::dvec3 axisV,double radius){
+            for(int i=0;i<n;++i){
+                double a=2*pi*i/n;
+                v.push_back(center+axisU*(radius*std::cos(a))+
+                            axisV*(radius*std::sin(a)));
+            } };
+        if(c.shape=="Bar"){ // axis local Y, rings in XZ
+            ring({0,-hh,0},{1,0,0},{0,0,1},r);
+            ring({0, hh,0},{1,0,0},{0,0,1},r);
+        }else if(c.shape=="Cylinder"){
+            ring({0,0,-hh},{1,0,0},{0,1,0},r);
+            ring({0,0, hh},{1,0,0},{0,1,0},r);
+        }else if(c.shape=="Capsule"){
+            ring({0,0,-hh},{1,0,0},{0,1,0},r);
+            ring({0,0, hh},{1,0,0},{0,1,0},r);
+            for(double sgn:{-1.0,1.0}){
+                for(double deg:{30.0,60.0}){
+                    double a=deg*pi/180.0;
+                    ring({0,0,sgn*(hh+r*std::sin(a))},
+                         {1,0,0},{0,1,0},r*std::cos(a));
+                }
+                v.push_back({0,0,sgn*(hh+r)});
+            }
+        }else{ // Sphere: latitude rings + poles
+            int rings=std::max(3,segments/6);
+            for(int k=1;k<rings;++k){
+                double a=pi*k/rings; // from +Z pole
+                ring({0,0,r*std::cos(a)},{1,0,0},{0,1,0},
+                     r*std::sin(a));
+            }
+            v.push_back({0,0,r}); v.push_back({0,0,-r});
+        }
+        return v;
+    }
+    for(int k=0;k<8;++k) // Box (default)
+        v.push_back({k&1?h.x:-h.x,k&2?h.y:-h.y,k&4?h.z:-h.z});
+    return v;
+}
+std::vector<glm::dvec3> ColliderWorldVertices(const Collider& c,
+                                              int segments){
+    glm::dmat3 rot=ColliderRotationDeg(c);
+    auto v=ColliderLocalVertices(c,segments);
+    for(auto&p:v) p=c.centerM+rot*p;
+    return v;
+}
+Poly PolyFromVertices(const std::vector<glm::dvec3>& verts){
+    Poly poly;
+    auto faces=ConvexHullFaces(verts);
+    for(auto&f:faces)
+        poly.faces.push_back({verts[f.v[0]],verts[f.v[1]],
+                              verts[f.v[2]]});
+    return poly;
+}
+std::vector<glm::dvec3> PolyVertices(const Poly& poly){
+    std::vector<glm::dvec3> all;
+    for(auto&f:poly.faces) for(auto&p:f) all.push_back(p);
+    return DedupePoints(all,1e-9);
+}
+double PolyVolume(const Poly& poly){
+    auto verts=PolyVertices(poly);
+    if(verts.size()<4) return 0;
+    auto faces=ConvexHullFaces(verts);
+    return faces.empty()?0:HullVolumeM3(verts,faces);
+}
+// Keep the n.x <= d side. Adds the cap polygon where the
+// plane cuts, ordered around its centroid so later clips
+// see a proper loop.
+Poly ClipPoly(const Poly& in,glm::dvec3 n,double d){
+    const double eps=1e-10;
+    Poly out;
+    std::vector<glm::dvec3> cap;
+    for(auto&face:in.faces){
+        std::vector<glm::dvec3> kept;
+        size_t m=face.size();
+        for(size_t i=0;i<m;++i){
+            glm::dvec3 a=face[i], b=face[(i+1)%m];
+            double da=glm::dot(n,a)-d, db=glm::dot(n,b)-d;
+            if(da<=eps) kept.push_back(a);
+            if((da<0&&db>0)||(da>0&&db<0)){
+                double t=da/(da-db);
+                glm::dvec3 hit=a+(b-a)*t;
+                kept.push_back(hit);
+                cap.push_back(hit);
+            }
+        }
+        if(kept.size()>=3) out.faces.push_back(kept);
+    }
+    cap=DedupePoints(cap,1e-9);
+    if(cap.size()>=3){
+        glm::dvec3 centroid{0,0,0};
+        for(auto&p:cap) centroid+=p;
+        centroid/=double(cap.size());
+        glm::dvec3 seed=std::abs(n.z)<0.9?glm::dvec3{0,0,1}
+                                         :glm::dvec3{1,0,0};
+        glm::dvec3 u=glm::normalize(glm::cross(n,seed));
+        glm::dvec3 w=glm::cross(n,u);
+        std::sort(cap.begin(),cap.end(),
+            [&](const glm::dvec3&a,const glm::dvec3&b){
+                return std::atan2(glm::dot(a-centroid,w),
+                                  glm::dot(a-centroid,u))<
+                       std::atan2(glm::dot(b-centroid,w),
+                                  glm::dot(b-centroid,u)); });
+        out.faces.push_back(cap);
+    }
+    return out;
+}
+struct Plane { glm::dvec3 n; double d; }; // inside: n.x <= d
+// Cutter as outward face planes. Cylinder/Bar facets are
+// tangent planes (circumscribed prism: hole never smaller
+// than the cylinder); Sphere hull is scaled so its closest
+// facet sits at the radius (hole contains the sphere).
+std::vector<Plane> CutterPlanes(const Collider& cutter,
+                                int segments){
+    std::vector<Plane> planes;
+    glm::dmat3 rot=ColliderRotationDeg(cutter);
+    if(cutter.shape=="Cylinder"||cutter.shape=="Bar"){
+        double r=ColliderRadiusM(cutter);
+        double hh=ColliderHalfHeightM(cutter,r);
+        glm::dvec3 axis=rot*(cutter.shape=="Bar"
+            ?glm::dvec3{0,1,0}:glm::dvec3{0,0,1});
+        glm::dvec3 u=rot*(cutter.shape=="Bar"
+            ?glm::dvec3{1,0,0}:glm::dvec3{1,0,0});
+        glm::dvec3 w=glm::cross(axis,u);
+        const double pi=3.14159265358979;
+        for(int i=0;i<segments;++i){
+            double a=2*pi*i/segments;
+            glm::dvec3 n=u*std::cos(a)+w*std::sin(a);
+            planes.push_back({n,glm::dot(n,cutter.centerM)+r});
+        }
+        planes.push_back({axis,glm::dot(axis,cutter.centerM)+hh});
+        planes.push_back({-axis,glm::dot(-axis,cutter.centerM)+hh});
+        return planes;
+    }
+    auto verts=ColliderWorldVertices(cutter,segments);
+    auto faces=ConvexHullFaces(verts);
+    if(cutter.shape=="Sphere"&&!faces.empty()){
+        double r=ColliderRadiusM(cutter), minDist=1e30;
+        for(auto&f:faces)
+            minDist=std::min(minDist,
+                f.d-glm::dot(f.normal,cutter.centerM));
+        if(minDist>1e-9&&minDist<r){
+            double scale=r/minDist;
+            for(auto&p:verts)
+                p=cutter.centerM+(p-cutter.centerM)*scale;
+            faces=ConvexHullFaces(verts);
+        }
+    }
+    for(auto&f:faces) planes.push_back({f.normal,f.d});
+    return planes;
+}
+} // namespace
+bool ColliderContainsPoint(const Collider& c,glm::dvec3 worldNwu,
+                           double epsM){
+    glm::dmat3 rot=ColliderRotationDeg(c);
+    // R is orthonormal: inverse = transpose (glm column-major,
+    // rot[i] is column i, so local component i = dot(col i, d)).
+    glm::dvec3 d=worldNwu-c.centerM;
+    glm::dvec3 p{glm::dot(rot[0],d),glm::dot(rot[1],d),
+                 glm::dot(rot[2],d)};
+    glm::dvec3 h=c.halfExtentsM;
+    if(c.shape=="Wedge"||c.shape=="Ramp"){
+        if(h.x<=0) return false;
+        return std::abs(p.y)<=h.y+epsM&&p.x<=h.x+epsM&&
+               p.x>=-h.x-epsM&&p.z>=-h.z-epsM&&
+               p.z<=h.z*p.x/h.x+epsM;
+    }
+    if(c.shape=="Cylinder"){
+        double r=ColliderRadiusM(c);
+        return std::hypot(p.x,p.y)<=r+epsM&&
+               std::abs(p.z)<=ColliderHalfHeightM(c,r)+epsM;
+    }
+    if(c.shape=="Bar"){
+        double r=ColliderRadiusM(c);
+        return std::hypot(p.x,p.z)<=r+epsM&&
+               std::abs(p.y)<=ColliderHalfHeightM(c,r)+epsM;
+    }
+    if(c.shape=="Capsule"){
+        double r=ColliderRadiusM(c);
+        double hh=ColliderHalfHeightM(c,r);
+        double cz=std::clamp(p.z,-hh,hh);
+        return glm::length(p-glm::dvec3{0,0,cz})<=r+epsM;
+    }
+    if(c.shape=="Sphere")
+        return glm::length(p)<=ColliderRadiusM(c)+epsM;
+    if(c.shape=="Hull"&&c.hullVerticesM.size()>=4){
+        auto faces=ConvexHullFaces(c.hullVerticesM);
+        return !faces.empty()&&HullContains(faces,p,epsM);
+    }
+    return std::abs(p.x)<=h.x+epsM&&std::abs(p.y)<=h.y+epsM&&
+           std::abs(p.z)<=h.z+epsM;
+}
+bool BooleanCutColliders(const Collider& base,
+                         const Collider& cutter,int segments,
+                         std::vector<Collider>& out,
+                         std::string& note){
+    out.clear();
+    segments=std::clamp(segments,6,64);
+    // Sphere/Capsule cutters facet in two directions, so the
+    // same segment count would explode the piece count.
+    if(cutter.shape=="Sphere"||cutter.shape=="Capsule")
+        segments=std::min(segments,16);
+    Poly basePoly=PolyFromVertices(
+        ColliderWorldVertices(base,segments));
+    double baseVol=PolyVolume(basePoly);
+    if(basePoly.faces.empty()||baseVol<=1e-12){
+        note="base collider has no volume to cut";
+        return false;
+    }
+    auto planes=CutterPlanes(cutter,segments);
+    if(planes.empty()){
+        note="cutter collider has no volume";
+        return false;
+    }
+    std::vector<Poly> pieces;
+    double keptVol=0;
+    for(size_t i=0;i<planes.size();++i){
+        Poly piece=ClipPoly(basePoly,-planes[i].n,-planes[i].d);
+        for(size_t j=0;j<i&&!piece.faces.empty();++j)
+            piece=ClipPoly(piece,planes[j].n,planes[j].d);
+        double vol=PolyVolume(piece);
+        if(vol>1e-10){ pieces.push_back(piece); keptVol+=vol; }
+    }
+    if(pieces.empty()){
+        note="cutter covers the whole base - nothing left";
+        return false;
+    }
+    if(baseVol-keptVol<1e-9){
+        note="cutter does not overlap the base";
+        return false;
+    }
+    std::string group=base.name+" (boolean cut)";
+    int k=0;
+    for(auto&piece:pieces){
+        auto verts=PolyVertices(piece);
+        // Drop interior points the clipping left behind.
+        auto faces=ConvexHullFaces(verts);
+        if(faces.empty()) continue;
+        std::vector<char> used(verts.size(),0);
+        for(auto&f:faces) for(int t=0;t<3;++t) used[f.v[t]]=1;
+        std::vector<glm::dvec3> kept;
+        for(size_t i=0;i<verts.size();++i)
+            if(used[i]) kept.push_back(verts[i]);
+        if(kept.size()<4) continue;
+        glm::dvec3 mn=kept[0],mx=kept[0];
+        for(auto&p:kept){ mn=glm::min(mn,p); mx=glm::max(mx,p); }
+        Collider c;
+        c.name=base.name+" cut "+std::to_string(++k);
+        c.shape="Hull"; c.material=base.material; c.group=group;
+        c.centerM=(mn+mx)*0.5;
+        c.halfExtentsM=glm::max((mx-mn)*0.5,
+                                glm::dvec3{0.005,0.005,0.005});
+        for(auto&p:kept) c.hullVerticesM.push_back(p-c.centerM);
+        out.push_back(c);
+    }
+    if(out.empty()){
+        note="cut produced no solid pieces";
+        return false;
+    }
+    char buf[200];
+    std::snprintf(buf,sizeof(buf),
+        "boolean cut: %zu hull piece%s, %d segments, "
+        "removed %.1f%% of base volume",
+        out.size(),out.size()==1?"":"s",segments,
+        100.0*(baseVol-keptVol)/baseVol);
+    note=buf;
+    return true;
+}
 std::vector<glm::dvec3> ExpandSpawnGrid(const SpawnGrid& g){
     std::vector<glm::dvec3> out;
     int nx=std::max(0,g.countX), ny=std::max(0,g.countY);
@@ -630,7 +941,7 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back(who+" bad onScorePieceAction");
     }
     for (auto& c: m.colliders) {
-        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar"&&c.shape!="Hull")
+        if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar"&&c.shape!="Hull"&&c.shape!="Sphere")
             errs.push_back("collider "+c.name+" bad shape");
         if (c.halfExtentsM.x<0||c.halfExtentsM.y<0||c.halfExtentsM.z<0)
             errs.push_back("collider "+c.name+" negative half extents");
@@ -757,7 +1068,7 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
             if (v.is_array()&&v.size()>=3)
                 o.hullVerticesM.push_back({v[0].get<double>(),
                     v[1].get<double>(),v[2].get<double>()});
-        o.group=c.value("group","");
+        o.group=c.value("group",""); o.hidden=c.value("hidden",false);
         m.colliders.push_back(o); }
     for (auto& t: j.value("gamePieceTypes",json::array())) { PieceType o;
         o.id=t.value("id",""); o.name=t.value("name",o.id);
@@ -832,6 +1143,7 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"centerM",VecJ(c.centerM)},{"halfExtentsM",VecJ(c.halfExtentsM)},{"yawDeg",c.yawDeg},
         {"pitchDeg",c.pitchDeg},{"rollDeg",c.rollDeg},
         {"radiusM",c.radiusM},{"halfHeightM",c.halfHeightM},{"group",c.group}};
+        if(c.hidden) cj["hidden"]=true;
         if(!c.hullVerticesM.empty()){
             cj["hullVerticesM"]=json::array();
             for(auto&v:c.hullVerticesM)

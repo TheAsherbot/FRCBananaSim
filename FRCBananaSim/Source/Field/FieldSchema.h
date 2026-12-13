@@ -21,7 +21,8 @@ struct FieldCoords {
 struct TimelineSegment { std::string name, phase, rule; double startS=0,endS=0; };
 struct MatchTiming { double autoDurationS=15, postAutoGraceS=0, teleopDurationS=135;
     std::vector<TimelineSegment> segments; };
-// Shape: Box | Wedge (Ramp alias) | Cylinder | Capsule | Bar
+// Shape: Box | Wedge (Ramp alias) | Cylinder | Capsule | Bar |
+// Sphere (radiusM; handy as a Boolean cutter)
 // (horizontal cylinder along local Y, e.g. tower climb bar;
 // radiusM = bar radius, halfHeightM = half length) | Hull
 // (convex hull of hullVerticesM, for weird-shaped pieces like
@@ -49,7 +50,13 @@ struct Collider { std::string name, shape="Box", material;
     // Convex only: concave notches are filled in. Empty for
     // every other shape; absent in old packs.
     std::vector<glm::dvec3> hullVerticesM;
-    std::string group; };
+    std::string group;
+    // Hidden colliders render ghosted in FieldBuilder and get
+    // NO physics body. Boolean Cut keeps the original base +
+    // cutter hidden this way so the cut can be redone from
+    // them without the originals double-colliding. Absent in
+    // old packs = false.
+    bool hidden=false; };
 // One triangulated hull face: indices into the vertex list,
 // outward unit normal, plane normal.x = d.
 struct HullFace { int v[3]={0,0,0};
@@ -102,6 +109,29 @@ bool BuildHullDecomposition(
     const std::vector<glm::dvec3>& pointsNwu,size_t maxParts,
     size_t maxVertsPerPart,double tolM,double minThicknessM,
     std::vector<Collider>& out,std::string& note);
+// Point-in-collider test, world NWU, every shape (Box/Wedge/
+// Cylinder/Bar/Capsule/Sphere/Hull) with full yaw/pitch/roll.
+bool ColliderContainsPoint(const Collider& c,glm::dvec3 worldNwu,
+                           double epsM=1e-9);
+// Boolean subtract: base minus cutter as a group of convex
+// Hull pieces (e.g. a ramp with a cylinder cut out of the
+// middle - the hole is real, balls fall/roll through it).
+// The cutter is a convex polyhedron (Box/Wedge/Hull exact;
+// Cylinder/Bar as a circumscribed `segments`-gon prism, so
+// the hole is never smaller than the cylinder; Sphere as a
+// scaled sampled hull containing the sphere; Capsule as a
+// sampled hull). The base polyhedron is partitioned by the
+// cutter's face planes - piece i is outside cutter face i
+// and inside faces 0..i-1 - so pieces are convex, disjoint,
+// and their union is exactly base minus the cutter
+// polyhedron. Higher `segments` (6..64) = rounder hole, more
+// pieces. Pieces share a group so mirror/move carry them
+// together; each is an ordinary Hull collider with real
+// Jolt physics. False (note says why) when the cutter does
+// not overlap the base or covers it entirely.
+bool BooleanCutColliders(const Collider& base,const Collider& cutter,
+                         int segments,std::vector<Collider>& out,
+                         std::string& note);
 // Local->world NWU rotation for a collider orientation.
 // Columns are the local X/Y/Z axes in world NWU.
 inline glm::dmat3 ColliderRotationDeg(double yawDeg,double pitchDeg,

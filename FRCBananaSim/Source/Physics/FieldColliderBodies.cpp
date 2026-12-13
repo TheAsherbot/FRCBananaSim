@@ -6,6 +6,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <algorithm>
 #include <cmath>
 namespace FRCBananaSim::Physics {
@@ -67,6 +68,13 @@ JPH::Ref<JPH::Shape> MakeShape(const Field::Collider& c) {
         auto result = settings.Create();
         return result.IsValid() ? result.Get() : nullptr;
     }
+    if (c.shape == "Sphere") {
+        float r = (float)(c.radiusM > 0 ? c.radiusM
+            : std::max({h.x, h.y, h.z}));
+        JPH::SphereShapeSettings settings(r);
+        auto result = settings.Create();
+        return result.IsValid() ? result.Get() : nullptr;
+    }
     // Box (default): engine half extents swap length/width.
     JPH::BoxShapeSettings settings(
         JPH::Vec3((float)h.y, (float)h.z, (float)h.x));
@@ -81,6 +89,9 @@ std::vector<JPH::BodyID> CreateFieldColliderBodies(
     if (!jolt.IsInitialized()) return bodies;
     auto& bi = jolt.GetBodyInterface();
     for (const auto& c : m.colliders) {
+        // Hidden = kept Boolean originals / disabled pieces:
+        // ghosted in the editor, no physics body.
+        if (c.hidden) continue;
         auto shape = MakeShape(c);
         if (!shape) continue;
         auto e = Field::FieldCoords::WpiNwuToEngine(

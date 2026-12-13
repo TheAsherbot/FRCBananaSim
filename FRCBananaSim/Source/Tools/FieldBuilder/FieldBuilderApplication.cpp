@@ -1478,11 +1478,74 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             "half (y > width/2); Left<->Right flips y and swaps "
             "LEFT/RIGHT. Group pieces mirror together. One undo step.");
         ImGui::Separator();
+        // Boolean subtract: selected collider is the base,
+        // pick a cutter (cylinder/box/sphere/...), Apply
+        // replaces the base with hull pieces around the
+        // cutout - a ramp with a real hole in the middle.
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
+                           "Boolean Cut (subtract)");
+        static int boolCutter=-1;
+        static int boolSegments=24;
+        static bool boolKeepHidden=true;
+        static std::string boolStatus;
+        if(hasSel)
+            ImGui::TextWrapped("Base (selected): %s (%s)",
+                m.colliders[ui.selection.index].name.c_str(),
+                m.colliders[ui.selection.index].shape.c_str());
+        else
+            ImGui::TextWrapped("Select the base collider in "
+                "the preview or list first (e.g. the ramp).");
+        if(boolCutter>=(int)m.colliders.size()) boolCutter=-1;
+        const char* cutterLabel=
+            (boolCutter>=0&&boolCutter<(int)m.colliders.size())
+            ?m.colliders[boolCutter].name.c_str()
+            :"pick cutter collider...";
+        if(ImGui::BeginCombo("Cutter",cutterLabel)){
+            for(size_t ci=0;ci<m.colliders.size();++ci){
+                if(hasSel&&(int)ci==ui.selection.index) continue;
+                std::string lbl=m.colliders[ci].name+" ("+
+                    m.colliders[ci].shape+")##cutter"+
+                    std::to_string(ci);
+                if(ImGui::Selectable(lbl.c_str(),
+                                     boolCutter==(int)ci))
+                    boolCutter=(int)ci;
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SliderInt("Segments (hole roundness)",
+                         &boolSegments,6,64);
+        ImGui::Checkbox("Keep originals hidden (no physics, "
+                        "redo the cut later)",&boolKeepHidden);
+        bool canCut=hasSel&&boolCutter>=0&&
+            boolCutter<(int)m.colliders.size()&&
+            boolCutter!=ui.selection.index;
+        ImGui::BeginDisabled(!canCut);
+        if(ImGui::Button("Apply Boolean Cut")){
+            size_t firstPiece=0;
+            int made=state.ApplyBooleanCut(
+                (size_t)ui.selection.index,(size_t)boolCutter,
+                boolSegments,boolKeepHidden,boolStatus,
+                &firstPiece);
+            if(made>0){
+                ui.selection={PickKind::Collider,(int)firstPiece};
+                ui.scrollPending=true;
+                boolCutter=-1;
+            }
+        }
+        ImGui::EndDisabled();
+        if(!boolStatus.empty())
+            ImGui::TextWrapped("%s",boolStatus.c_str());
+        ImGui::TextWrapped("Pieces are hull colliders in one "
+            "group (mirror/move together), hole is real "
+            "physics. More segments = rounder hole, more "
+            "pieces. Ctrl+Z undoes the whole cut.");
+        ImGui::Separator();
         ExpandCollapseButtons(ui.forceColliders);
         ImGui::SameLine(); ImGui::TextDisabled("%zu colliders",m.colliders.size());
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
             if(EntryHeader(ui,PickKind::Collider,i,
-                    state.ColliderLabel(i)+"  ("+c.shape+")",ui.forceColliders)){
+                    state.ColliderLabel(i)+"  ("+c.shape+")"+
+                    (c.hidden?"  (hidden)":""),ui.forceColliders)){
             RenameField("collider"+std::to_string(i),c.name,
                 [&](const std::string& n){ state.RenameCollider(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Collider,(int)i};
@@ -1503,8 +1566,23 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             LabeledInputDouble("Pitch (deg, +X side raised)",&c.pitchDeg);
             LabeledInputDouble("Roll (deg, +Y side raised)",&c.rollDeg);
             if(!c.group.empty()) ImGui::TextDisabled("group: %s",c.group.c_str());
+            ImGui::Checkbox("Hidden (ghosted, no physics)",
+                            &c.hidden);
+            if(!c.group.empty()){
+                ImGui::TextDisabled("Move whole group by step:");
+                auto grpBtn=[&](const char* label,glm::dvec3 d){
+                    ImGui::SameLine();
+                    if(ImGui::SmallButton(label))
+                        state.MoveColliderGroup(i,d); };
+                grpBtn("-X##gmxm",{-moveStep,0,0});
+                grpBtn("+X##gmxp",{ moveStep,0,0});
+                grpBtn("-Y##gmym",{0,-moveStep,0});
+                grpBtn("+Y##gmyp",{0, moveStep,0});
+                grpBtn("-Z##gmzm",{0,0,-moveStep});
+                grpBtn("+Z##gmzp",{0,0, moveStep});
+            }
             ImGui::TextDisabled("shape:");
-            for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule","Hull"}){
+            for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule","Sphere","Hull"}){
                 ImGui::SameLine();
                 if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{
                     c.shape=sh;
@@ -1559,6 +1637,11 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(ImGui::Button("Make Trench (drive under)")){
                 state.MakeTrenchComposite(i); ui.selection={};
                 ImGui::PopID(); break; }
+            if(c.shape=="Sphere"){
+                ImGui::TextDisabled("Sphere: radius only. "
+                    "Handy as a Boolean cutter.");
+                LabeledInputDouble("Radius (m)",&c.radiusM);
+            }
             if(c.shape=="Bar"||c.shape=="Cylinder"||
                c.shape=="Capsule"){
                 ImGui::TextDisabled(c.shape=="Bar"

@@ -367,6 +367,67 @@ size_t FieldBuilderState::AddGeneratedColliders(
     return first;
 }
 
+int FieldBuilderState::ApplyBooleanCut(size_t baseIndex,
+        size_t cutterIndex,int segments,
+        bool keepOriginalsHidden,std::string& note,
+        size_t* firstPieceOut){
+    auto& cols=manifest.colliders;
+    if(baseIndex>=cols.size()||cutterIndex>=cols.size()){
+        note="select a base collider and a cutter collider";
+        return 0;
+    }
+    if(baseIndex==cutterIndex){
+        note="base and cutter must be different colliders";
+        return 0;
+    }
+    std::vector<Field::Collider> pieces;
+    if(!Field::BooleanCutColliders(cols[baseIndex],
+            cols[cutterIndex],segments,pieces,note))
+        return 0;
+    PushUndoSnapshot();
+    // Unique piece names/group against the current list
+    // (originals may stay, hidden, with the base name).
+    std::string group=UniqueColliderName(manifest,pieces[0].group);
+    for(auto&piece:pieces){
+        piece.group=group;
+        piece.name=UniqueColliderName(manifest,piece.name);
+        if(piece.material.empty())
+            piece.material="polycarbonate";
+        // Reserve the name so the next piece uniquifies too.
+        manifest.colliders.push_back(piece);
+    }
+    size_t first=cols.size()-pieces.size();
+    if(keepOriginalsHidden){
+        cols[baseIndex].hidden=true;
+        cols[cutterIndex].hidden=true;
+    }else{
+        // Erase cutter/base (higher index first); pieces were
+        // appended after both, so they just shift down.
+        size_t hi=std::max(baseIndex,cutterIndex);
+        size_t lo=std::min(baseIndex,cutterIndex);
+        cols.erase(cols.begin()+hi);
+        cols.erase(cols.begin()+lo);
+        first-=2;
+    }
+    if(firstPieceOut) *firstPieceOut=first;
+    SyncHistoryBaseline();
+    return (int)pieces.size();
+}
+bool FieldBuilderState::MoveColliderGroup(size_t i,
+                                          glm::dvec3 deltaNwuM){
+    auto& cols=manifest.colliders;
+    if(i>=cols.size()) return false;
+    if(deltaNwuM.x*deltaNwuM.x+deltaNwuM.y*deltaNwuM.y+
+       deltaNwuM.z*deltaNwuM.z<1e-24) return false;
+    PushUndoSnapshot();
+    std::string group=cols[i].group;
+    for(size_t j=0;j<cols.size();++j)
+        if(j==i||(!group.empty()&&cols[j].group==group))
+            cols[j].centerM+=deltaNwuM;
+    SyncHistoryBaseline();
+    return true;
+}
+
 // Swap whole-word tokens in a name, preserving case style
 // (RED<->BLUE, Red<->Blue, red<->blue; LEFT<->RIGHT, L<->R as
 // standalone tokens only, so "ALLIANCE" is untouched).

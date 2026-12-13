@@ -135,6 +135,22 @@ struct FieldBuilderState {
     // parts) as one group, one undo step. Returns first index.
     size_t AddGeneratedColliders(
         const std::vector<Field::Collider>& fitted);
+    // Boolean subtract: base collider minus cutter collider
+    // (ramp with a cylinder cut out of the middle). Creates
+    // the hull pieces as one group, one undo step. With
+    // keepOriginalsHidden the base + cutter stay in the list
+    // hidden (ghosted preview, no physics) so the cut can be
+    // redone; otherwise both are deleted. Returns pieces
+    // created (0 = failed, note says why). firstPieceOut
+    // receives the first piece index when non-null.
+    int ApplyBooleanCut(size_t baseIndex,size_t cutterIndex,
+                        int segments,bool keepOriginalsHidden,
+                        std::string& note,
+                        size_t* firstPieceOut=nullptr);
+    // Move a collider plus every piece of its group (boolean
+    // cut pieces, hub composite) by a NWU delta, one undo
+    // step. Ungrouped collider moves alone.
+    bool MoveColliderGroup(size_t i,glm::dvec3 deltaNwuM);
     void MirrorColliderXY(size_t i);
     void MirrorZoneX(size_t i);
     // Rotate ALL colliders by quarter turns around the field center

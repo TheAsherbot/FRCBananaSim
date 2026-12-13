@@ -1363,6 +1363,52 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,crossed);
         TEST_EXPECT_TRUE(ctx,maxZ>0.2); // rode up over the bump
         Physics::RemoveFieldColliderBodies(jolt,bumpBodies);
+        // Boolean cut physics: ball falls through the hole
+        // in a box to the carpet; ball beside the hole lands
+        // on top. Hidden originals get no bodies.
+        {
+            Tools::FieldBuilder::FieldBuilderState bs;
+            bs.manifest=m; bs.manifest.colliders.clear();
+            Field::Collider slab; slab.name="Slab";
+            slab.shape="Box"; slab.centerM={5,4,0.25};
+            slab.halfExtentsM={1,0.6,0.25};
+            Field::Collider hole; hole.name="Hole";
+            hole.shape="Cylinder"; hole.centerM={5,4,0.25};
+            hole.radiusM=0.2; hole.halfHeightM=1.0;
+            hole.halfExtentsM={0.2,0.2,1};
+            bs.manifest.colliders={slab,hole};
+            std::string bnote; size_t firstPiece=0;
+            int made=bs.ApplyBooleanCut(0,1,24,true,bnote,
+                                        &firstPiece);
+            TEST_EXPECT_TRUE(ctx,made>=8);
+            auto cutBodies=Physics::CreateFieldColliderBodies(
+                jolt,bs.manifest);
+            // Pieces only: hidden slab + cutter skipped.
+            TEST_EXPECT_EQ(ctx,(int)cutBodies.size(),made);
+            auto through=dropBall({5,4,1.2});
+            double throughZ=1e9;
+            for(int step=0;step<200*3;++step){
+                jolt.Step(1.0f/200.0f);
+                auto p=bi.GetPosition(through);
+                auto nwu=FieldCoords::EngineToWpiNwu(
+                    {p.GetX(),p.GetY(),p.GetZ()},
+                    hubM.fieldLengthM,hubM.fieldWidthM);
+                throughZ=std::min(throughZ,nwu.z);
+            }
+            TEST_EXPECT_TRUE(ctx,throughZ<0.15);
+            auto beside=dropBall({5.7,4,1.2});
+            double besideZ=1e9;
+            for(int step=0;step<200*2;++step){
+                jolt.Step(1.0f/200.0f);
+                auto p=bi.GetPosition(beside);
+                auto nwu=FieldCoords::EngineToWpiNwu(
+                    {p.GetX(),p.GetY(),p.GetZ()},
+                    hubM.fieldLengthM,hubM.fieldWidthM);
+                besideZ=std::min(besideZ,nwu.z);
+            }
+            TEST_EXPECT_TRUE(ctx,besideZ>0.4);
+            Physics::RemoveFieldColliderBodies(jolt,cutBodies);
+        }
         jolt.Shutdown();
     }
 #endif
@@ -2707,6 +2753,132 @@ void RunFieldTest(TestContext& ctx){
         for(auto&pt:ringSimp)
             maxR=std::max(maxR,std::hypot(pt.x,pt.y));
         TEST_EXPECT_TRUE(ctx,maxR>0.99);
+    }
+    // --- Boolean subtract: ramp with a cylinder cut out ----
+    {
+        auto inAny=[](const std::vector<Collider>& ps,
+                      glm::dvec3 p){
+            for(auto&c:ps)
+                if(ColliderContainsPoint(c,p,1e-7)) return true;
+            return false; };
+        Collider ramp; ramp.name="Ramp"; ramp.shape="Wedge";
+        ramp.centerM={5,4,0.3}; ramp.halfExtentsM={1,0.6,0.3};
+        Collider hole; hole.name="Hole"; hole.shape="Cylinder";
+        hole.centerM={5,4,0.3}; hole.radiusM=0.2;
+        hole.halfHeightM=1.0; hole.halfExtentsM={0.2,0.2,1};
+        std::vector<Collider> pieces; std::string bnote;
+        TEST_EXPECT_TRUE(ctx,BooleanCutColliders(
+            ramp,hole,24,pieces,bnote));
+        TEST_EXPECT_TRUE(ctx,pieces.size()>=8&&
+                             pieces.size()<=30);
+        for(auto&pc:pieces){
+            TEST_EXPECT_TRUE(ctx,pc.shape=="Hull");
+            TEST_EXPECT_TRUE(ctx,pc.group==pieces[0].group);
+            TEST_EXPECT_FALSE(ctx,pc.hidden);
+        }
+        // Inside ramp + inside cylinder = empty; inside ramp
+        // outside cylinder = solid; ball column clear.
+        TEST_EXPECT_TRUE(ctx,ColliderContainsPoint(
+            ramp,{5,4,0.15}));
+        TEST_EXPECT_FALSE(ctx,inAny(pieces,{5,4,0.15}));
+        TEST_EXPECT_FALSE(ctx,inAny(pieces,{5.1,4,0.15}));
+        TEST_EXPECT_TRUE(ctx,inAny(pieces,{5.6,4,0.15}));
+        TEST_EXPECT_TRUE(ctx,inAny(pieces,{5,4.45,0.15}));
+        bool columnClear=true;
+        for(double z=0.01;z<0.6;z+=0.02)
+            if(inAny(pieces,{5,4,z})) columnClear=false;
+        TEST_EXPECT_TRUE(ctx,columnClear);
+        // Sampled volume = base minus cutter.
+        int inPieces=0,expect=0;
+        for(double x=4.02;x<6;x+=0.04)
+        for(double y=3.42;y<4.6;y+=0.04)
+        for(double z=0.02;z<0.6;z+=0.04){
+            glm::dvec3 p{x,y,z};
+            if(inAny(pieces,p)) ++inPieces;
+            if(ColliderContainsPoint(ramp,p)&&
+               !ColliderContainsPoint(hole,p)) ++expect;
+        }
+        TEST_EXPECT_TRUE(ctx,
+            std::abs(inPieces-expect)<=expect/50+2);
+        // Box / Sphere / Hull-base / Bar-tunnel cutters.
+        Collider box; box.name="B"; box.shape="Box";
+        box.centerM={5,4,0.5}; box.halfExtentsM={1,1,0.5};
+        Collider notch=box; notch.name="N";
+        notch.halfExtentsM={0.3,0.3,1};
+        TEST_EXPECT_TRUE(ctx,BooleanCutColliders(
+            box,notch,24,pieces,bnote));
+        TEST_EXPECT_FALSE(ctx,inAny(pieces,{5,4,0.5}));
+        TEST_EXPECT_TRUE(ctx,inAny(pieces,{5.8,4,0.5}));
+        Collider sph; sph.name="S"; sph.shape="Sphere";
+        sph.centerM={5,4,0.5}; sph.radiusM=0.35;
+        sph.halfExtentsM={0.35,0.35,0.35};
+        TEST_EXPECT_TRUE(ctx,BooleanCutColliders(
+            box,sph,24,pieces,bnote));
+        TEST_EXPECT_FALSE(ctx,inAny(pieces,{5,4,0.5}));
+        TEST_EXPECT_TRUE(ctx,inAny(pieces,{5,4,0.95}));
+        Collider bar; bar.name="Bar"; bar.shape="Bar";
+        bar.centerM={5,4,0.5}; bar.radiusM=0.2;
+        bar.halfHeightM=2; bar.halfExtentsM={0.2,2,0.2};
+        TEST_EXPECT_TRUE(ctx,BooleanCutColliders(
+            box,bar,24,pieces,bnote));
+        TEST_EXPECT_FALSE(ctx,inAny(pieces,{5,3.2,0.5}));
+        TEST_EXPECT_TRUE(ctx,inAny(pieces,{5,4,0.9}));
+        // No overlap / covers everything: refused, no pieces.
+        Collider far=hole; far.centerM={10,4,0.3};
+        TEST_EXPECT_FALSE(ctx,BooleanCutColliders(
+            ramp,far,24,pieces,bnote));
+        Collider big=box; big.halfExtentsM={5,5,5};
+        TEST_EXPECT_FALSE(ctx,BooleanCutColliders(
+            ramp,big,24,pieces,bnote));
+        // Editor state: keep originals hidden, group move,
+        // mirror group, undo restores, delete mode.
+        using namespace Tools::FieldBuilder;
+        FieldBuilderState bs; bs.manifest=m;
+        bs.manifest.colliders={ramp,hole};
+        bs.ResetHistory();
+        size_t firstPiece=0;
+        int made=bs.ApplyBooleanCut(0,1,24,true,bnote,
+                                    &firstPiece);
+        TEST_EXPECT_TRUE(ctx,made>=8);
+        TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[0].hidden);
+        TEST_EXPECT_TRUE(ctx,bs.manifest.colliders[1].hidden);
+        TEST_EXPECT_EQ(ctx,(int)firstPiece,2);
+        TEST_EXPECT_TRUE(ctx,bs.MoveColliderGroup(
+            firstPiece,{0.1,0,0}));
+        TEST_EXPECT_FALSE(ctx,inAny(
+            std::vector<Collider>(
+                bs.manifest.colliders.begin()+2,
+                bs.manifest.colliders.end()),{5.1,4,0.15}));
+        int beforeMirror=(int)bs.manifest.colliders.size();
+        int mirrored=bs.MirrorCollider(firstPiece,
+            FieldBuilderState::MirrorMode::LeftRight,false);
+        TEST_EXPECT_EQ(ctx,mirrored,made);
+        TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),
+                       beforeMirror+made);
+        // Hidden round-trips through JSON; Sphere validates.
+        FieldManifest hm; std::string herr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(bs.manifest),hm,herr));
+        TEST_EXPECT_TRUE(ctx,hm.colliders[0].hidden);
+        TEST_EXPECT_FALSE(ctx,hm.colliders[2].hidden);
+        FieldManifest sm=m; sm.colliders={sph};
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(sm,herr));
+        // Undo the mirror, move, and cut: originals back.
+        TEST_EXPECT_TRUE(ctx,bs.Undo());
+        TEST_EXPECT_TRUE(ctx,bs.Undo());
+        TEST_EXPECT_TRUE(ctx,bs.Undo());
+        TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),2);
+        TEST_EXPECT_FALSE(ctx,bs.manifest.colliders[0].hidden);
+        // Delete-originals mode.
+        made=bs.ApplyBooleanCut(0,1,12,false,bnote,
+                                &firstPiece);
+        TEST_EXPECT_TRUE(ctx,made>=6);
+        TEST_EXPECT_EQ(ctx,(int)firstPiece,0);
+        TEST_EXPECT_EQ(ctx,(int)bs.manifest.colliders.size(),
+                       made);
+        // Same collider as base and cutter: refused.
+        TEST_EXPECT_EQ(ctx,bs.ApplyBooleanCut(
+            0,0,24,true,bnote),0);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

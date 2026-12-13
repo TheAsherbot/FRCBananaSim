@@ -328,7 +328,7 @@ Field keeps score. Match: pack timing following the DS clock.
   editable on the bar piece. **Trench**: **Make Trench (drive
   under)** = top beam + side supports with a clear opening
   underneath; clearance is the beam bottom height. Any collider
-  can be Box/Wedge/Cylinder/Bar/Capsule/Hull; Cylinder and
+  can be Box/Wedge/Cylinder/Bar/Capsule/Sphere/Hull; Cylinder and
   Capsule are vertical (axis Z up), Bar is horizontal (axis
   along local Y, turned by yaw). A wedge slopes down toward
   yaw+180. **Hull** is a convex hull of stored vertices for
@@ -342,7 +342,23 @@ Field keeps score. Match: pack timing following the DS clock.
   The editor shows vertex/face count and volume; editing
   half-size scales the vertices. Convex only: concave
   notches in the outline are filled in, so a cover with a
-  real notch needs two hulls. Editor numbers are labeled by axis: X = Blue->Red
+  real notch needs two hulls.
+  **Boolean Cut (subtract)** (Colliders tab): yes, a ramp can
+  have a cylinder cut out of the middle. Select the base
+  collider (the ramp), pick a cutter collider in the Cutter
+  dropdown (make a Cylinder/Box/Sphere collider first and
+  position it where the hole goes), set **Segments** (hole
+  roundness; more = rounder, more pieces), and **Apply
+  Boolean Cut**. The base becomes a group of hull pieces
+  around the cutout - the hole is real physics, balls fall
+  or roll through it. Pieces mirror/move as one group
+  (Move whole group buttons in a piece's editor). With
+  **Keep originals hidden** the base + cutter stay in the
+  list ghosted with no physics, so you can unhide, adjust,
+  and cut again; uncheck it to delete both originals.
+  Ctrl+Z undoes the whole cut. Any collider can be a
+  **Hidden** checkbox ghost with no physics body.
+  Editor numbers are labeled by axis: X = Blue->Red
   (field length), Y = South->North (width), Z = up; collider
   size is half-size, so full size is 2x the number. Every
   number box accepts a math expression - type `0.901700 / 2`,
