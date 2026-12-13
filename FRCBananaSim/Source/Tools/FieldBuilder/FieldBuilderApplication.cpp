@@ -24,11 +24,47 @@
 #include <vector>
 using namespace FRCBananaSim::Tools::FieldBuilder;
 
+// Labeled numeric row: label on the LEFT, box on the right.
+// (ImGui's own label renders right of the box and long labels
+// ran off the panel - Asher saw only a stray "x" between boxes
+// with no idea which box was X, Y or Z.)
+static void LabeledInputDouble(const char* label,double* v){
+    ImGui::PushID(label);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(210.0f);
+    ImGui::SetNextItemWidth(110.0f);
+    ImGui::InputDouble("##v",v);
+    ImGui::PopID();
+}
+static void LabeledInputInt(const char* label,int* v){
+    ImGui::PushID(label);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(210.0f);
+    ImGui::SetNextItemWidth(110.0f);
+    ImGui::InputInt("##v",v);
+    ImGui::PopID();
+}
+// XYZ stacked, axis named BEFORE each box (one per line so
+// nothing runs off the panel):
+//   Center (m)
+//     X Blue->Red    [ ]
+//     Y South->North [ ]
+//     Z up           [ ]
 static void InputDouble3(const char* label,double* v){
     ImGui::PushID(label);
-    ImGui::InputDouble("x",&v[0]); ImGui::SameLine();
-    ImGui::InputDouble("y",&v[1]); ImGui::SameLine();
-    ImGui::InputDouble("z",&v[2]);
+    ImGui::TextDisabled("%s",label);
+    const char* axes[3]={"  X Blue->Red","  Y South->North",
+                         "  Z up"};
+    for(int i=0;i<3;++i){
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s",axes[i]);
+        ImGui::SameLine(150.0f);
+        ImGui::SetNextItemWidth(110.0f);
+        char id[8]; std::snprintf(id,sizeof(id),"##a%d",i);
+        ImGui::InputDouble(id,&v[i]);
+    }
     ImGui::PopID();
 }
 static void CopyPath(char* dst,size_t cap,const std::filesystem::path& p){
@@ -44,6 +80,8 @@ struct EditorUiState {
     int forceColliders=0, forceZones=0, forcePieces=0, forceStations=0;
     // Face measure tool: click collider face, then visual face.
     bool measureMode=false;
+    bool alignMode=false; // Align to Face button: same picking,
+                          // align panel is the goal
     FaceHit measureCollider, measureVisual;
     // Grouped visual face (all coplanar connected triangles of
     // the clicked face, engine frame) + align axis mask (NWU).
@@ -129,19 +167,18 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
     ImGui::Separator();
     { char name[128]; std::snprintf(name,sizeof(name),"%s",m.seasonName.c_str());
       if(ImGui::InputText("Season name",name,sizeof(name))) m.seasonName=name; }
-    ImGui::InputDouble("Field length (m)",&m.fieldLengthM);
-    ImGui::InputDouble("Field width (m)",&m.fieldWidthM);
+    LabeledInputDouble("Field length X (m)",&m.fieldLengthM);
+    LabeledInputDouble("Field width Y (m)",&m.fieldWidthM);
     { char glb[256]; std::snprintf(glb,sizeof(glb),"%s",m.visualGlb.c_str());
       if(ImGui::InputText("Visual GLB file",glb,sizeof(glb))) m.visualGlb=glb; }
     // Visual alignment nudge: automatic alignment centers the
     // GLB's dense field cluster (scoring table ignored); these
     // dial in any residual offset. Saved only when Asher saves.
-    ImGui::TextDisabled("Visual offset - moves GLB only, not colliders "
-                        "(m, x=Blue->Red y=South->North z=up)");
+    ImGui::TextDisabled("Moves GLB only, not colliders:");
     { double off[3]={m.visualOffsetM.x,m.visualOffsetM.y,m.visualOffsetM.z};
-      InputDouble3("Visual offset",off);
+      InputDouble3("Visual offset (m)",off);
       m.visualOffsetM={off[0],off[1],off[2]}; }
-    ImGui::InputDouble("Visual yaw (deg)",&m.visualYawDeg);
+    LabeledInputDouble("Visual yaw (deg)",&m.visualYawDeg);
     if(ImGui::SmallButton("Reset visual offset")){
         m.visualOffsetM={0,0,0}; m.visualYawDeg=0; }
     for(auto&e:state.Validate()) ImGui::TextColored({1,0.7f,0.3f,1},"Validator: %s",e.c_str());
@@ -478,7 +515,17 @@ struct Preview3D {
         for(auto&item:SortTranslucentBackToFront(scene,cam.Eye(),usedGlb)){
             if(item.isCylinder){
                 auto&cy=scene.cylinders[item.index];
+                // Unit cylinder axis is engine +Y. Vertical
+                // cylinder/capsule: axis up. Bar: tip axis to
+                // engine +X (= NWU +Y width) then yaw, matching
+                // physics (FieldColliderBodies) and the ghost.
                 glm::mat4 model=glm::translate(glm::mat4(1.0f),cy.center);
+                if(cy.horizontal){
+                    model=glm::rotate(model,glm::radians(cy.yawDeg),
+                                      glm::vec3{0,1,0});
+                    model=glm::rotate(model,-1.5707963f,
+                                      glm::vec3{0,0,1});
+                }
                 model=glm::scale(model,glm::vec3{cy.radius,cy.halfHeight*2.0f,cy.radius});
                 Draw(vp,cylVao,cylIdx,model,cy.color);
             }else{
@@ -580,9 +627,18 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         pv.cam.SetFov(pv.cam.fovDeg);
     ImGui::Separator();
     // Face measure: click a collider face, then a visual face.
-    if(ImGui::SmallButton(ui.measureMode?"Measure: ON (click faces)"
-                                         :"Measure Faces")){
-        ui.measureMode=!ui.measureMode;
+    if(ImGui::SmallButton(ui.measureMode&&!ui.alignMode
+            ?"Measure: ON (click faces)":"Measure Faces")){
+        ui.measureMode=!ui.measureMode||ui.alignMode;
+        ui.alignMode=false;
+        if(ui.measureMode) ui.genMode=false;
+        if(!ui.measureMode) ui.ClearMeasure();
+    }
+    ImGui::SameLine();
+    if(ImGui::SmallButton(ui.measureMode&&ui.alignMode
+            ?"Align to Face: ON":"Align to Face")){
+        ui.measureMode=!ui.measureMode||!ui.alignMode;
+        ui.alignMode=ui.measureMode;
         if(ui.measureMode) ui.genMode=false;
         if(!ui.measureMode) ui.ClearMeasure();
     }
@@ -591,7 +647,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             ?"Generate Collider: ON (click visual faces)"
             :"Generate Collider")){
         ui.genMode=!ui.genMode;
-        if(ui.genMode){ ui.measureMode=false; ui.ClearMeasure(); }
+        if(ui.genMode){ ui.measureMode=false; ui.alignMode=false; ui.ClearMeasure(); }
     }
     if(ui.genMode){
         ImGui::SameLine();
@@ -625,10 +681,15 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             auto&cand=ui.genCandidates[std::min(
                 ui.genChoice,(int)ui.genCandidates.size()-1)];
             auto&c=cand.collider;
-            ImGui::Text("Ghost: %s center x %.3f y %.3f z %.3f, "
-                        "half %.3f/%.3f/%.3f, yaw %.1f, r %.3f",
-                        c.shape.c_str(),c.centerM.x,c.centerM.y,
-                        c.centerM.z,c.halfExtentsM.x,
+            const char* axisDesc=
+                c.shape=="Bar"?"axis horizontal (along yaw)"
+                :c.shape=="Cylinder"||c.shape=="Capsule"
+                    ?"axis vertical (Z up)":"";
+            ImGui::Text("Ghost: %s %s | center X %.3f Y %.3f "
+                        "Z %.3f | half-size X %.3f Y %.3f Z %.3f "
+                        "| yaw %.1f deg | radius %.3f",
+                        c.shape.c_str(),axisDesc,c.centerM.x,
+                        c.centerM.y,c.centerM.z,c.halfExtentsM.x,
                         c.halfExtentsM.y,c.halfExtentsM.z,
                         c.yawDeg,c.radiusM);
             if(ImGui::Button("Generate collider")){
@@ -644,9 +705,13 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     if(ui.measureMode){
         ImGui::SameLine();
         ImGui::TextDisabled(!ui.measureCollider.Valid()
-            ?"click a COLLIDER face"
-            :!ui.measureVisual.Valid()?"click a VISUAL (GLB) face"
-                                      :"measured - click to restart");
+            ?(ui.alignMode?"Align: click the COLLIDER to move"
+                          :"click a COLLIDER face")
+            :!ui.measureVisual.Valid()
+                ?(ui.alignMode?"Align: click a VISUAL (GLB) face - "
+                                "collider center moves to its center"
+                              :"click a VISUAL (GLB) face")
+                :"measured - click to restart");
         auto meas=MeasureFaces(ui.measureCollider,ui.measureVisual);
         if(meas.valid){
             // Snap moves ONLY along the collider face normal; the
@@ -723,11 +788,12 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         colCtr.x,colCtr.y,colCtr.z);
             ImGui::Text("Align delta x %+.4f y %+.4f z %+.4f m",
                         delta.x,delta.y,delta.z);
-            ImGui::Checkbox("X##align",&ui.alignAxis[0]);
+            ImGui::TextDisabled("Move on axes:");
+            ImGui::Checkbox("X Blue->Red##align",&ui.alignAxis[0]);
             ImGui::SameLine();
-            ImGui::Checkbox("Y##align",&ui.alignAxis[1]);
+            ImGui::Checkbox("Y South->North##align",&ui.alignAxis[1]);
             ImGui::SameLine();
-            ImGui::Checkbox("Z##align",&ui.alignAxis[2]);
+            ImGui::Checkbox("Z up##align",&ui.alignAxis[2]);
             ImGui::SameLine();
             if(ImGui::SmallButton(
                     "Align collider center to face center")){
@@ -1045,7 +1111,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::TextDisabled("Z up:"); ImGui::SameLine();
         moveBtn("-Z##mzm",{0,0,-moveStep}); ImGui::SameLine();
         moveBtn("+Z##mzp",{0,0, moveStep});
-        InputDouble3("move delta (m)",moveDelta);
+        InputDouble3("Move delta (m)",moveDelta);
         if(ImGui::Button("Apply Move"))
             state.TranslateAllColliders(
                 {moveDelta[0],moveDelta[1],moveDelta[2]},moveIncludeRest);
@@ -1091,11 +1157,13 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             RenameField("collider"+std::to_string(i),c.name,
                 [&](const std::string& n){ state.RenameCollider(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Collider,(int)i};
-            InputDouble3("center",&c.centerM.x); InputDouble3("halfExtents",&c.halfExtentsM.x);
-            ImGui::InputDouble("yawDeg",&c.yawDeg);
+            InputDouble3("Center (m)",&c.centerM.x);
+            InputDouble3("Half-size (m) - full size is 2x this",
+                         &c.halfExtentsM.x);
+            LabeledInputDouble("Yaw (deg, around Z up)",&c.yawDeg);
             if(!c.group.empty()) ImGui::TextDisabled("group: %s",c.group.c_str());
             ImGui::TextDisabled("shape:");
-            for(auto*sh:{"Box","Wedge","Cylinder"}){
+            for(auto*sh:{"Box","Wedge","Cylinder","Bar","Capsule"}){
                 ImGui::SameLine();
                 if(ImGui::SmallButton(sh)) DiscreteEdit(state,[&]{ c.shape=sh; });
             }
@@ -1113,12 +1181,16 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(ImGui::Button("Make Trench (drive under)")){
                 state.MakeTrenchComposite(i); ui.selection={};
                 ImGui::PopID(); break; }
-            if(c.shape=="Bar"||c.shape=="Cylinder"){
-                ImGui::InputDouble("radius (m)",&c.radiusM);
-                ImGui::InputDouble("half length/height (m)",&c.halfHeightM);
-                if(c.shape=="Bar")
-                    ImGui::TextDisabled("Bar height = center z above; "
-                                        "radius/length editable here.");
+            if(c.shape=="Bar"||c.shape=="Cylinder"||
+               c.shape=="Capsule"){
+                ImGui::TextDisabled(c.shape=="Bar"
+                    ?"Bar: horizontal cylinder, axis along local Y "
+                     "(width), turned by yaw. Height = center Z."
+                    :"Vertical: axis along Z (up), radius in X/Y.");
+                LabeledInputDouble("Radius (m)",&c.radiusM);
+                LabeledInputDouble(c.shape=="Bar"
+                    ?"Half length (m, along bar)"
+                    :"Half height (m, along Z up)",&c.halfHeightM);
             }
             if(ImGui::Button("Convert to Ramp")) state.ConvertColliderToRamp(i);
             ImGui::SameLine();
@@ -1144,14 +1216,16 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             RenameField("zone"+std::to_string(i),state.ZoneLabel(i),
                 [&](const std::string& n){ state.RenameZone(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Zone,(int)i};
-            InputDouble3("center",&z.centerM.x);
-            ImGui::InputInt("auto pts",&z.pointsAuto); ImGui::InputInt("teleop pts",&z.pointsTeleop);
-            ImGui::InputInt("endgame pts",&z.pointsEndgame);
-            ImGui::Checkbox("gatedByTimeline",&z.gatedByTimeline);
-            ImGui::Checkbox("requireEntryDirection",&z.requireEntryDirection);
-            ImGui::InputDouble("minRobotZHeightM",&z.minRobotZHeightM);
+            InputDouble3("Center (m)",&z.centerM.x);
+            LabeledInputInt("Auto points",&z.pointsAuto);
+            LabeledInputInt("Teleop points",&z.pointsTeleop);
+            LabeledInputInt("Endgame points",&z.pointsEndgame);
+            ImGui::Checkbox("Gated by match timeline",&z.gatedByTimeline);
+            ImGui::Checkbox("Require entry direction",&z.requireEntryDirection);
+            LabeledInputDouble("Min robot Z height (m)",
+                               &z.minRobotZHeightM);
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",z.id.c_str());
-              if(ImGui::InputText("id",nm,sizeof(nm))) z.id=nm; }
+              if(ImGui::InputText("Zone ID",nm,sizeof(nm))) z.id=nm; }
             if(ImGui::Button("Mirror X")) state.MirrorZoneX(i);
             ImGui::SameLine(); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.scoringZones.erase(m.scoringZones.begin()+i); });
@@ -1208,12 +1282,12 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 for(auto*a:{"Center","Corner"})
                     if(ImGui::Selectable(a,g.anchor==a)) g.anchor=a;
                 ImGui::EndCombo(); }
-            InputDouble3("position",&g.positionM.x);
-            ImGui::InputDouble("yawDeg",&g.yawDeg);
-            ImGui::InputDouble("spacing X (m)",&g.spacingXM); ImGui::SameLine();
-            ImGui::InputDouble("spacing Y (m)",&g.spacingYM);
-            ImGui::InputInt("count X",&g.countX); ImGui::SameLine();
-            ImGui::InputInt("count Y",&g.countY);
+            InputDouble3("Grid position (m)",&g.positionM.x);
+            LabeledInputDouble("Grid yaw (deg)",&g.yawDeg);
+            LabeledInputDouble("Spacing X Blue->Red (m)",&g.spacingXM);
+            LabeledInputDouble("Spacing Y South->North (m)",&g.spacingYM);
+            LabeledInputInt("Count along X",&g.countX);
+            LabeledInputInt("Count along Y",&g.countY);
             g.countX=std::max(1,g.countX); g.countY=std::max(1,g.countY);
             ImGui::TextDisabled("%d pieces when expanded; Z<=0 = resting height",
                                 g.countX*g.countY);
@@ -1249,19 +1323,22 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 for(auto*sh:{"Sphere","Box","Cylinder","Capsule"})
                     if(ImGui::Selectable(sh,t.shape==sh)) t.shape=sh;
                 ImGui::EndCombo(); }
-            ImGui::InputDouble("diameter / radius*2 (m)",&t.diameterM);
-            InputDouble3("size x,y,z (0=diameter)",&t.sizeM.x);
-            ImGui::InputDouble("size tolerance +/- (m)",&t.sizeToleranceM);
-            ImGui::InputDouble("size min (m, 0=nominal-tol)",&t.sizeMinM);
-            ImGui::SameLine();
-            ImGui::InputDouble("size max (m, 0=nominal+tol)",&t.sizeMaxM);
+            LabeledInputDouble("Diameter (m)",&t.diameterM);
+            InputDouble3("Full size (m, 0 = use diameter)",
+                         &t.sizeM.x);
+            LabeledInputDouble("Size tolerance +/- (m)",
+                               &t.sizeToleranceM);
+            LabeledInputDouble("Size min (m, 0=auto)",&t.sizeMinM);
+            LabeledInputDouble("Size max (m, 0=auto)",&t.sizeMaxM);
             ImGui::TextDisabled("Sim spawns each piece at a seeded size in %.3f..%.3f m",
                                 t.SizeMinM(),t.SizeMaxM());
-            ImGui::InputDouble("massKg",&t.massKg);
-            ImGui::InputDouble("friction",&t.friction);
-            ImGui::InputDouble("restitution",&t.restitution);
-            ImGui::InputDouble("complianceK",&t.complianceK);
-            ImGui::InputInt("intended count",&t.count);
+            LabeledInputDouble("Mass (kg)",&t.massKg);
+            LabeledInputDouble("Friction",&t.friction);
+            LabeledInputDouble("Restitution (bounciness)",
+                               &t.restitution);
+            LabeledInputDouble("Compliance (stiffness K)",
+                               &t.complianceK);
+            LabeledInputInt("Intended count",&t.count);
             { float col[3]={(float)t.colorRgb.x,(float)t.colorRgb.y,(float)t.colorRgb.z};
               if(ImGui::ColorEdit3("color",col)) t.colorRgb={col[0],col[1],col[2]}; }
             { char mat[128]; std::snprintf(mat,sizeof(mat),"%s",t.material.c_str());
@@ -1279,12 +1356,14 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     for(auto*sh:{"Box","Sphere","Cylinder","Cone","Frustum","Wedge"})
                         if(ImGui::Selectable(sh,sub.shape==sh)) sub.shape=sh;
                     ImGui::EndCombo(); }
-                InputDouble3("offset",&sub.offsetM.x);
-                InputDouble3("size",&sub.sizeM.x);
-                ImGui::InputDouble("radius (bottom)",&sub.radiusM);
-                ImGui::SameLine();
-                ImGui::InputDouble("top radius",&sub.topRadiusM);
-                ImGui::InputDouble("yawDeg",&sub.yawDeg);
+                InputDouble3("Offset from piece center (m)",
+                             &sub.offsetM.x);
+                InputDouble3("Full size (m)",&sub.sizeM.x);
+                LabeledInputDouble("Radius, bottom (m)",
+                                   &sub.radiusM);
+                LabeledInputDouble("Radius, top (m)",
+                                   &sub.topRadiusM);
+                LabeledInputDouble("Yaw (deg)",&sub.yawDeg);
                 if(ImGui::SmallButton("Delete sub-shape")){
                     DiscreteEdit(state,[&]{ t.subShapes.erase(t.subShapes.begin()+si); });
                     ImGui::PopID(); break; }
@@ -1323,7 +1402,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             RenameField("spawn"+std::to_string(i),state.SpawnLabel(i),
                 [&](const std::string& n){ state.RenameSpawn(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Spawn,(int)i};
-            InputDouble3("position",&m.pieceSpawns[i].positionM.x);
+            InputDouble3("Spawn position (m)",&m.pieceSpawns[i].positionM.x);
             if(ImGui::Button("Delete spawn")){
                 DiscreteEdit(state,[&]{ m.pieceSpawns.erase(m.pieceSpawns.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
@@ -1336,9 +1415,12 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ExpandCollapseButtons(ui.forceStations);
         if(ImGui::CollapsingHeader("Match Timing###timing",
                                    ImGuiTreeNodeFlags_DefaultOpen)){
-            ImGui::InputDouble("autoDurationS",&m.matchTiming.autoDurationS);
-            ImGui::InputDouble("postAutoGraceS",&m.matchTiming.postAutoGraceS);
-            ImGui::InputDouble("teleopDurationS",&m.matchTiming.teleopDurationS);
+            LabeledInputDouble("Auto duration (s)",
+                               &m.matchTiming.autoDurationS);
+            LabeledInputDouble("Post-auto grace (s)",
+                               &m.matchTiming.postAutoGraceS);
+            LabeledInputDouble("Teleop duration (s)",
+                               &m.matchTiming.teleopDurationS);
         }
         ImGui::Separator();
         ImGui::TextWrapped("Alliance stations: robot start pose + driver-station "
@@ -1356,13 +1438,17 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             // this entry; next frame renders it under the new name.
             if(m.allianceStations.find(k)==m.allianceStations.end()){
                 ImGui::PopID(); ++stationIdx; continue; }
-            ImGui::InputDouble("start xM",&v.xM); ImGui::InputDouble("start yM",&v.yM);
-            ImGui::InputDouble("start headingDeg",&v.headingDeg);
-            ImGui::InputDouble("cam xM",&v.camXM); ImGui::InputDouble("cam yM",&v.camYM);
-            ImGui::InputDouble("cam zM (height)",&v.camZM);
-            ImGui::InputDouble("cam headingDeg",&v.camHeadingDeg);
-            ImGui::InputDouble("cam pitchDeg",&v.camPitchDeg);
-            ImGui::InputDouble("cam FOV deg",&v.camFovDeg);
+            LabeledInputDouble("Robot start X Blue->Red (m)",&v.xM);
+            LabeledInputDouble("Robot start Y South->North (m)",&v.yM);
+            LabeledInputDouble("Robot start heading (deg)",
+                               &v.headingDeg);
+            LabeledInputDouble("Camera X Blue->Red (m)",&v.camXM);
+            LabeledInputDouble("Camera Y South->North (m)",&v.camYM);
+            LabeledInputDouble("Camera Z height (m)",&v.camZM);
+            LabeledInputDouble("Camera heading (deg)",
+                               &v.camHeadingDeg);
+            LabeledInputDouble("Camera pitch (deg)",&v.camPitchDeg);
+            LabeledInputDouble("Camera FOV (deg)",&v.camFovDeg);
             if(ImGui::Button("View from this camera"))
                 preview.cam.PresetStationCamera(m,k);
             ImGui::SameLine();

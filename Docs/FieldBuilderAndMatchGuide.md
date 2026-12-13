@@ -304,8 +304,12 @@ Field keeps score. Match: pack timing following the DS clock.
   editable on the bar piece. **Trench**: **Make Trench (drive
   under)** = top beam + side supports with a clear opening
   underneath; clearance is the beam bottom height. Any collider
-  can be Box/Wedge/Cylinder/Bar; a wedge slopes down toward
-  yaw+180.
+  can be Box/Wedge/Cylinder/Bar/Capsule; Cylinder and
+  Capsule are vertical (axis Z up), Bar is horizontal (axis
+  along local Y, turned by yaw). A wedge slopes down toward
+  yaw+180. Editor numbers are labeled by axis: X = Blue->Red
+  (field length), Y = South->North (width), Z = up; collider
+  size is half-size, so full size is 2x the number.
 - **Alignment**: **Move All Colliders** (top of Colliders tab)
   translates colliders by step buttons or a typed delta, with an
   option to also move zones/spawns/stations/grids. The left-panel
@@ -325,7 +329,9 @@ Field keeps score. Match: pack timing following the DS clock.
   **Align collider center to face center** moves the clicked
   collider so its center sits on the face center; uncheck X/Y/Z
   to align only some axes (e.g. X+Y keeps the collider height).
-  One undo step.
+  One undo step. The **Align to Face** button (next to Measure
+  Faces) goes straight to this: click the collider to move,
+  then the visual face.
 - **Generate Collider** (above the preview, next to Measure
   Faces): click visual GLB faces to select them (plain click
   adds the whole CAD face, Shift/Ctrl+click toggles it off,
@@ -340,6 +346,9 @@ Field keeps score. Match: pack timing following the DS clock.
   perpendicular to a cylinder's axis, plus the point spread).
   Candidates are listed best-first with RMS surface error,
   coverage, and volume; the chosen one shows as a cyan ghost.
+  Each candidate names its axis: Cylinder/Capsule are vertical
+  (Z up - a short one is a flat disc, and says so), Bar is the
+  horizontal one along a climb bar.
   Pick an alternative if the best guess is wrong, then
   **Generate collider** creates it in the Colliders tab
   (undoable, edit freely after). Limits: only orientations the

@@ -58,6 +58,9 @@ struct PreviewCylinder {
     glm::vec4 color{0.3f,0.4f,0.9f,0.45f};
     bool overlay=true;
     PickKind pickKind=PickKind::None; int pickIndex=-1;
+    // Bar colliders: axis horizontal (NWU local +Y, turned by
+    // yawDeg). Cylinder/capsule/zones: axis vertical (Z up).
+    bool horizontal=false; float yawDeg=0;
 };
 struct PreviewLabel {
     glm::vec3 world{0,0,0}; std::string text;

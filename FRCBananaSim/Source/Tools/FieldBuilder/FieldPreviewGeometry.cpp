@@ -40,11 +40,22 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         glm::dvec3 ctr=c.centerM, half=c.halfExtentsM;
         if(half.z<=0){ half.z=0.25; ctr.z=std::max(ctr.z,0.25); }
         glm::vec4 col=highlight(PickKind::Collider,(int)i,{0.70f,0.70f,0.75f,1.0f});
-        if(c.shape=="Cylinder"||c.shape=="Capsule"){
-            float r=(float)(c.radiusM>0?c.radiusM:std::max(half.x,half.y));
-            float hh=(float)(c.halfHeightM>0?c.halfHeightM:half.z);
-            s.cylinders.push_back({PreviewLayer::Colliders,Eng(ctr,L,W),r,hh,
-                                   col,false,PickKind::Collider,(int)i});
+        if(c.shape=="Cylinder"||c.shape=="Capsule"||
+           c.shape=="Bar"){
+            // Bar used to fall through to the box branch and
+            // render as a box. Axis: Bar horizontal along NWU
+            // local +Y (halfHeight = half length); Cylinder/
+            // Capsule vertical along Z up. Matches physics.
+            bool bar=c.shape=="Bar";
+            float r=(float)(c.radiusM>0?c.radiusM
+                :bar?half.x:std::max(half.x,half.y));
+            float hh=(float)(c.halfHeightM>0?c.halfHeightM
+                :bar?half.y:half.z);
+            PreviewCylinder pc{PreviewLayer::Colliders,
+                Eng(ctr,L,W),r,hh,col,false,
+                PickKind::Collider,(int)i};
+            pc.horizontal=bar; pc.yawDeg=(float)c.yawDeg;
+            s.cylinders.push_back(pc);
         }else{
             PreviewBox b{PreviewLayer::Colliders,Eng(ctr,L,W),EngHalf(half),
                          (float)c.yawDeg,col,false,PickKind::Collider,(int)i};
@@ -447,15 +458,29 @@ bool RayBox(glm::vec3 o,glm::vec3 d,const PreviewBox& b,float& outT){
     outT=tMin; return true;
 }
 bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT){
-    // Vertical cylinder: circle in XZ + height slab in Y.
+    // Finite cylinder, any axis: vertical = engine +Y (Z up);
+    // Bar = horizontal, NWU local +Y turned by yaw, which is
+    // engine (cos yaw, 0, -sin yaw). Same axis the renderer
+    // and physics use, so picking matches what is drawn.
+    glm::vec3 axis{0,1,0};
+    if(cy.horizontal){
+        float y=glm::radians(cy.yawDeg);
+        axis={std::cos(y),0,-std::sin(y)};
+    }
     glm::vec3 rel=o-cy.center;
-    float a=d.x*d.x+d.z*d.z;
+    float hh=std::max(cy.halfHeight,0.12f);
+    float r=std::max(cy.radius,0.05f);
+    // Decompose into axial + perpendicular parts; circle test
+    // in the perpendicular plane, slab test along the axis.
+    glm::vec3 dPerp=d-axis*glm::dot(d,axis);
+    glm::vec3 relPerp=rel-axis*glm::dot(rel,axis);
+    float a=glm::dot(dPerp,dPerp);
     float tEnter=0.0f,tExit=1e30f;
     if(a<1e-12f){
-        if(rel.x*rel.x+rel.z*rel.z>cy.radius*cy.radius) return false;
+        if(glm::dot(relPerp,relPerp)>r*r) return false;
     }else{
-        float b=2.0f*(rel.x*d.x+rel.z*d.z);
-        float cc=rel.x*rel.x+rel.z*rel.z-cy.radius*cy.radius;
+        float b=2.0f*glm::dot(relPerp,dPerp);
+        float cc=glm::dot(relPerp,relPerp)-r*r;
         float disc=b*b-4.0f*a*cc;
         if(disc<0) return false;
         float sq=std::sqrt(disc);
@@ -463,11 +488,11 @@ bool RayCylinder(glm::vec3 o,glm::vec3 d,const PreviewCylinder& cy,float& outT){
         tExit=(-b+sq)/(2.0f*a);
         if(tExit<0) return false;
     }
-    float hh=std::max(cy.halfHeight,0.12f);
-    if(std::abs(d.y)<1e-9f){
-        if(rel.y<-hh||rel.y>hh) return false;
+    float dAx=glm::dot(d,axis), relAx=glm::dot(rel,axis);
+    if(std::abs(dAx)<1e-9f){
+        if(relAx<-hh||relAx>hh) return false;
     }else{
-        float t1=(-hh-rel.y)/d.y, t2=(hh-rel.y)/d.y;
+        float t1=(-hh-relAx)/dAx, t2=(hh-relAx)/dAx;
         if(t1>t2) std::swap(t1,t2);
         tEnter=std::max(tEnter,t1); tExit=std::min(tExit,t2);
         if(tEnter>tExit) return false;
@@ -1030,7 +1055,10 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                 return glm::length(glm::max(q,glm::dvec2{0,0}))+
                        std::min(std::max(q.x,q.y),0.0);
             });
-            cyl.note="vertical cylinder, circle fit to side faces";
+            cyl.note="vertical cylinder (axis Z up), circle fit "
+                     "to side faces";
+            if(hh<0.25*r)
+                cyl.note+=" - FLAT DISC, not along a bar";
             out.push_back(cyl);
             // Capsule: same radius, hemispherical ends; a
             // sphere-ish selection lands here (no Sphere shape).
@@ -1045,7 +1073,8 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                 double radial=glm::length(glm::dvec2{p.x-cc.x,p.y-cc.y});
                 return std::sqrt(radial*radial+dz*dz)-r;
             });
-            cap.note="vertical capsule (sphere approximation)";
+            cap.note="vertical capsule, axis Z up (sphere "
+                     "approximation)";
             // Sphere-ish: radius from 3D distance to center
             // (XY circle fit underestimates a ball).
             {
@@ -1141,7 +1170,8 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                     double t=glm::clamp(glm::dot(d,a),-halfLen,halfLen);
                     return glm::length(d-a*t)-r;
                 });
-                bar.note="horizontal bar, axis from surface normals";
+                bar.note="horizontal bar (axis along yaw), from "
+                         "surface normals";
                 out.push_back(bar);
             }
         }

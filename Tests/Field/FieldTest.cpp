@@ -1793,6 +1793,45 @@ void RunFieldTest(TestContext& ctx){
                            (int)before);
         }
         TEST_EXPECT_TRUE(ctx,FitColliderCandidates({}).empty());
+        // Preview: Bar renders/picks as a HORIZONTAL cylinder
+        // (it used to fall through to a box), Cylinder stays
+        // vertical (axis Z up). Physics uses the same axes.
+        {
+            FieldManifest pm=m; pm.colliders.clear();
+            Field::Collider bar; bar.name="bar"; bar.shape="Bar";
+            bar.centerM={8,4,1.1}; bar.halfExtentsM={0.03,0.6,0.03};
+            bar.radiusM=0.03; bar.halfHeightM=0.6; bar.yawDeg=0;
+            Field::Collider cyl2; cyl2.name="cyl";
+            cyl2.shape="Cylinder"; cyl2.centerM={4,4,0.5};
+            cyl2.halfExtentsM={0.3,0.3,0.5};
+            cyl2.radiusM=0.3; cyl2.halfHeightM=0.5;
+            pm.colliders={bar,cyl2};
+            auto scene=Tools::FieldBuilder::BuildPreviewScene(pm,{});
+            const Tools::FieldBuilder::PreviewCylinder* barPc=nullptr;
+            const Tools::FieldBuilder::PreviewCylinder* cylPc=nullptr;
+            for(auto&pc:scene.cylinders){
+                if(pc.pickKind!=Tools::FieldBuilder::PickKind::Collider)
+                    continue;
+                if(pc.pickIndex==0) barPc=&pc;
+                if(pc.pickIndex==1) cylPc=&pc;
+            }
+            TEST_EXPECT_TRUE(ctx,barPc!=nullptr&&cylPc!=nullptr);
+            TEST_EXPECT_TRUE(ctx,barPc->horizontal);
+            TEST_EXPECT_FALSE(ctx,cylPc->horizontal);
+            TEST_EXPECT_NEAR(ctx,barPc->halfHeight,0.6,1e-6);
+            // Bar axis NWU +Y = engine +X: a ray down engine
+            // -Y (from above) at the bar end (engine x offset
+            // +0.5 from center) hits the bar, not empty space
+            // where a vertical disc/box would end.
+            auto bc=barPc->center;
+            auto hit=Tools::FieldBuilder::PickPreview(scene,
+                bc+glm::vec3{0.5f,2.0f,0},glm::vec3{0,-1,0});
+            TEST_EXPECT_EQ(ctx,hit.index,0);
+            // Past the bar end (+0.8) misses the bar.
+            auto miss=Tools::FieldBuilder::PickPreview(scene,
+                bc+glm::vec3{0.8f,2.0f,0},glm::vec3{0,-1,0});
+            TEST_EXPECT_TRUE(ctx,miss.index!=0);
+        }
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
