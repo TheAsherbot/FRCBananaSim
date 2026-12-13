@@ -52,6 +52,21 @@ struct EditorUiState {
     bool alignAxis[3]={true,true,true};
     void ClearMeasure(){ measureCollider={}; measureVisual={};
         visualGroup={}; visualGroupTris.clear(); }
+    // Generate Collider tool: click visual faces to select
+    // them (plain click adds, Shift/Ctrl click toggles), fit
+    // primitives to the selection + surrounding geometry.
+    bool genMode=false;
+    struct GenSel{ int subIndex=-1; std::vector<int> triIndices; };
+    std::vector<GenSel> genSelection;
+    bool genExpand=true;      // include surrounding geometry
+    bool genDirty=false;      // refit needed
+    std::vector<ColliderCandidate> genCandidates;
+    int genChoice=0;
+    int genFitTris=0;         // triangles the fit used
+    std::vector<glm::vec3> genSelTris; // engine, highlight
+    void ClearGen(){ genSelection.clear(); genCandidates.clear();
+        genChoice=0; genFitTris=0; genSelTris.clear();
+        genDirty=false; }
 };
 // Wrap a discrete edit (add/delete/...) in one undo step.
 template<typename F>
@@ -356,6 +371,54 @@ struct Preview3D {
                     glbModel*glm::vec4(cpu.pos[cpu.idx[t*3+k]],1.0f)));
         return g;
     }
+    // Collect NWU fit triangles for the Generate Collider
+    // selection: selected faces, optionally expanded to the
+    // connected surrounding geometry (bounded by the selection
+    // bounds + margin so the whole field is not swallowed).
+    // Also fills engine-frame highlight triangles (selected
+    // faces only). Returns triangles used for the fit.
+    int CollectGenTriangles(
+            const std::vector<EditorUiState::GenSel>& selection,
+            bool expand,double fieldLengthM,double fieldWidthM,
+            std::vector<FitTriangle>& outNwu,
+            std::vector<glm::vec3>& outHighlightEngine) const {
+        outNwu.clear(); outHighlightEngine.clear();
+        if(!glbModelValid) return 0;
+        for(auto&sel:selection){
+            if(sel.subIndex<0||sel.subIndex>=(int)glbCpu.size())
+                continue;
+            auto&cpu=glbCpu[sel.subIndex];
+            for(int t:sel.triIndices)
+                for(int k=0;k<3;++k)
+                    outHighlightEngine.push_back(glm::vec3(
+                        glbModel*glm::vec4(
+                            cpu.pos[cpu.idx[t*3+k]],1.0f)));
+            std::vector<int> tris=sel.triIndices;
+            if(expand){
+                glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+                for(int t:sel.triIndices)
+                    for(int k=0;k<3;++k){
+                        glm::dvec3 v(cpu.pos[cpu.idx[t*3+k]]);
+                        mn=glm::min(mn,v); mx=glm::max(mx,v); }
+                double diag=glm::length(mx-mn);
+                double margin=std::max(0.5,1.0*diag);
+                tris=ExpandConnectedTriangles(cpu.pos,cpu.idx,
+                                              sel.triIndices,margin);
+            }
+            for(int t:tris){
+                FitTriangle ft;
+                for(int k=0;k<3;++k){
+                    glm::vec3 e=glm::vec3(glbModel*glm::vec4(
+                        cpu.pos[cpu.idx[t*3+k]],1.0f));
+                    ft.v[k]=FRCBananaSim::Field::FieldCoords::
+                        EngineToWpiNwu(glm::dvec3(e),
+                                       fieldLengthM,fieldWidthM);
+                }
+                outNwu.push_back(ft);
+            }
+        }
+        return (int)outNwu.size();
+    }
     void Draw(const glm::mat4& vp,GLuint vao,int idx,const glm::mat4& model,
               const glm::vec4& color){
         glm::mat4 mvp=vp*model;
@@ -520,7 +583,63 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     if(ImGui::SmallButton(ui.measureMode?"Measure: ON (click faces)"
                                          :"Measure Faces")){
         ui.measureMode=!ui.measureMode;
+        if(ui.measureMode) ui.genMode=false;
         if(!ui.measureMode) ui.ClearMeasure();
+    }
+    ImGui::SameLine();
+    if(ImGui::SmallButton(ui.genMode
+            ?"Generate Collider: ON (click visual faces)"
+            :"Generate Collider")){
+        ui.genMode=!ui.genMode;
+        if(ui.genMode){ ui.measureMode=false; ui.ClearMeasure(); }
+    }
+    if(ui.genMode){
+        ImGui::SameLine();
+        ImGui::TextDisabled("click visual faces to add, "
+            "Shift/Ctrl+click toggles");
+        if(ImGui::Checkbox("Include surrounding geometry",
+                           &ui.genExpand))
+            ui.genDirty=true;
+        ImGui::SameLine();
+        if(ImGui::SmallButton("Clear selection")) ui.ClearGen();
+        if(!ui.genSelection.empty())
+            ImGui::Text("%zu face(s) selected, fit uses %d "
+                        "triangles%s",ui.genSelection.size(),
+                        ui.genFitTris,
+                        ui.genExpand?" (with surrounding)":"");
+        if(ui.genCandidates.empty()&&!ui.genSelection.empty())
+            ImGui::TextDisabled("No fit yet - is the GLB loaded?");
+        for(size_t i=0;i<ui.genCandidates.size();++i){
+            auto&cand=ui.genCandidates[i];
+            char label[256];
+            std::snprintf(label,sizeof(label),
+                "%s%s  rms %.1f mm, coverage %.0f%%, vol %.3f m3"
+                " - %s##gencand%zu",
+                i==0?"Best: ":"",cand.collider.shape.c_str(),
+                cand.rmsM*1000.0,cand.coverage*100.0,
+                cand.volumeM3,cand.note.c_str(),i);
+            if(ImGui::RadioButton(label,ui.genChoice==(int)i))
+                ui.genChoice=(int)i;
+        }
+        if(!ui.genCandidates.empty()){
+            auto&cand=ui.genCandidates[std::min(
+                ui.genChoice,(int)ui.genCandidates.size()-1)];
+            auto&c=cand.collider;
+            ImGui::Text("Ghost: %s center x %.3f y %.3f z %.3f, "
+                        "half %.3f/%.3f/%.3f, yaw %.1f, r %.3f",
+                        c.shape.c_str(),c.centerM.x,c.centerM.y,
+                        c.centerM.z,c.halfExtentsM.x,
+                        c.halfExtentsM.y,c.halfExtentsM.z,
+                        c.yawDeg,c.radiusM);
+            if(ImGui::Button("Generate collider")){
+                size_t idx=state.AddGeneratedCollider(c);
+                ui.selection={PickKind::Collider,(int)idx};
+                ui.scrollPending=true;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("creates it in the Colliders "
+                                "tab, undoable; edit freely after");
+        }
     }
     if(ui.measureMode){
         ImGui::SameLine();
@@ -662,6 +781,35 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
     }else
         addHighlight(ui.measureVisual,{0.2f,1.0f,0.4f,0.85f});
+    if(ui.genMode&&ui.genDirty&&pv.glbModelValid){
+        std::vector<FitTriangle> fitTris;
+        ui.genFitTris=pv.CollectGenTriangles(ui.genSelection,
+            ui.genExpand,m.fieldLengthM,m.fieldWidthM,fitTris,
+            ui.genSelTris);
+        ui.genCandidates=FitColliderCandidates(fitTris);
+        ui.genChoice=0;
+        ui.genDirty=false;
+    }
+    if(ui.genMode){
+        for(size_t t=0;t+2<ui.genSelTris.size();t+=3){
+            pv.highlightTris.insert(pv.highlightTris.end(),
+                {ui.genSelTris[t],ui.genSelTris[t+1],
+                 ui.genSelTris[t+2]});
+            pv.highlightColors.push_back({1.0f,0.55f,0.1f,0.75f});
+        }
+        if(!ui.genCandidates.empty()){
+            auto&cand=ui.genCandidates[std::min(
+                ui.genChoice,(int)ui.genCandidates.size()-1)];
+            for(auto&v:ColliderGhostTriangles(cand.collider)){
+                auto e=FRCBananaSim::Field::FieldCoords::
+                    WpiNwuToEngine(v,m.fieldLengthM,m.fieldWidthM);
+                pv.highlightTris.push_back(glm::vec3(e));
+                if(pv.highlightTris.size()%3==0)
+                    pv.highlightColors.push_back(
+                        {0.1f,0.9f,1.0f,0.35f});
+            }
+        }
+    }
     glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb,ui.selection);
     ImVec2 pos=ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
@@ -706,7 +854,34 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 BuildPreviewScene(m,state.aprilTags),pv.layers);
             glm::vec3 origin,dir;
             if(RayFromScreen({mp.x,mp.y},{pos.x,pos.y},{size.x,size.y},vp,origin,dir)){
-                if(ui.measureMode){
+                if(ui.genMode){
+                    FaceHit hit=pv.PickVisual(origin,dir);
+                    if(hit.Valid()){
+                        std::vector<glm::vec3> groupTris;
+                        FaceGroup g=pv.GroupVisual(hit,groupTris);
+                        std::vector<int> faceTris=
+                            g.valid?g.triIndices
+                                   :std::vector<int>{hit.index};
+                        bool toggle=ImGui::GetIO().KeyShift||
+                                    ImGui::GetIO().KeyCtrl;
+                        int found=-1;
+                        for(size_t i=0;i<ui.genSelection.size();++i){
+                            auto&sel=ui.genSelection[i];
+                            if(sel.subIndex!=hit.subIndex) continue;
+                            for(int t:sel.triIndices)
+                                if(t==hit.index) found=(int)i;
+                        }
+                        if(found>=0&&toggle){
+                            ui.genSelection.erase(
+                                ui.genSelection.begin()+found);
+                            ui.genDirty=true;
+                        }else if(found<0){
+                            ui.genSelection.push_back(
+                                {hit.subIndex,faceTris});
+                            ui.genDirty=true;
+                        }
+                    }
+                }else if(ui.measureMode){
                     if(!ui.measureCollider.Valid()||ui.measureVisual.Valid()){
                         // (Re)start with a collider face. Force
                         // colliders into the pick scene even if the

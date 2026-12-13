@@ -100,6 +100,10 @@ struct FieldBuilderState {
     // Duplicate collider i (offset +0.2 m in x, unique name, one
     // undo step). Returns new index, or colliders.size() if bad i.
     size_t DuplicateCollider(size_t i);
+    // Add a collider fitted from visual faces (Generate
+    // Collider tool): unique name from its shape, one undo
+    // step. Returns its index.
+    size_t AddGeneratedCollider(const Field::Collider& fitted);
     void MirrorColliderXY(size_t i);
     void MirrorZoneX(size_t i);
     // Rotate ALL colliders by quarter turns around the field center

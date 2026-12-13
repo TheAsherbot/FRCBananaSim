@@ -151,6 +151,43 @@ struct FaceGroup {
 FaceGroup GroupCoplanarFace(const std::vector<glm::vec3>& positions,
                             const std::vector<unsigned>& indices,
                             int seedTri,double planeTolM=0.001);
+
+// --- Generate collider from visual faces ----------------------
+// Surrounding geometry: connected triangles (shared edge) grown
+// from the selected seed triangles, bounded to the seed bounds
+// expanded by marginM (triangle centroids) so a click on one
+// part of a color-batched field GLB does not swallow the field.
+// Same indexed-mesh frame in/out; capped at maxTris.
+std::vector<int> ExpandConnectedTriangles(
+    const std::vector<glm::vec3>& positions,
+    const std::vector<unsigned>& indices,
+    const std::vector<int>& seedTris,double marginM,
+    size_t maxTris=100000);
+// One triangle in NWU field coords (x Blue->Red, y South->North,
+// z up) - the frame colliders are authored in.
+struct FitTriangle { glm::dvec3 v[3]; };
+// A fitted primitive candidate. rmsM = area-weighted RMS
+// distance from the sampled surface points to the candidate
+// surface; coverage = fraction within tolerance; score ranks
+// candidates (lower = better, best first).
+struct ColliderCandidate {
+    Field::Collider collider;
+    double rmsM=0,coverage=0,volumeM3=0,score=0;
+    std::string note;
+};
+// Fit Box / Wedge / Cylinder (vertical) / Capsule (vertical,
+// also the sphere approximation - the schema has no Sphere
+// collider) / Bar (horizontal cylinder, axis from surface
+// normals + PCA) to the triangles and rank by surface
+// residual + coverage. Empty when there is nothing to fit.
+// Only orientations the schema/physics can represent are
+// offered: yaw-only box/wedge, vertical cylinder/capsule,
+// horizontal bar.
+std::vector<ColliderCandidate> FitColliderCandidates(
+    const std::vector<FitTriangle>& trisNwu);
+// Ghost-preview triangles (NWU) for a candidate collider.
+std::vector<glm::dvec3> ColliderGhostTriangles(
+    const Field::Collider& c);
 // One translucent draw item, for back-to-front sorted rendering.
 struct TranslucentItem { bool isCylinder=false; size_t index=0; float distSq=0; };
 // Translucent boxes/cylinders sorted far-to-near from the eye, so

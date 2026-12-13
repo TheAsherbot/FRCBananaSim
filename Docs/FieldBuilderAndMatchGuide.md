@@ -326,6 +326,28 @@ Field keeps score. Match: pack timing following the DS clock.
   collider so its center sits on the face center; uncheck X/Y/Z
   to align only some axes (e.g. X+Y keeps the collider height).
   One undo step.
+- **Generate Collider** (above the preview, next to Measure
+  Faces): click visual GLB faces to select them (plain click
+  adds the whole CAD face, Shift/Ctrl+click toggles it off,
+  **Clear selection** empties). With **Include surrounding
+  geometry** on, the fit also uses the connected triangles
+  around your selection (bounded, so it does not swallow the
+  whole field) - that is how clicking one facet of a climb bar
+  still finds the whole bar. It fits Box, Wedge, vertical
+  Cylinder, vertical Capsule (also the sphere approximation;
+  there is no Sphere collider shape), and Bar (horizontal
+  cylinder - axis figured from the surface normals, which are
+  perpendicular to a cylinder's axis, plus the point spread).
+  Candidates are listed best-first with RMS surface error,
+  coverage, and volume; the chosen one shows as a cyan ghost.
+  Pick an alternative if the best guess is wrong, then
+  **Generate collider** creates it in the Colliders tab
+  (undoable, edit freely after). Limits: only orientations the
+  physics supports (yaw-only box/wedge, vertical
+  cylinder/capsule, horizontal bar); if the surrounding
+  expansion grabs a whole frame instead of one part, uncheck
+  it and select the part's faces by hand. High RMS / low
+  coverage means the selection is not one primitive - split it.
   Game pieces: opening Practice / Match spawns the
   pack's pieces with their configured shape/size/mass/friction/
   restitution/color, and Reset Field respawns them at the pack

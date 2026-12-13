@@ -711,6 +711,535 @@ FaceGroup GroupCoplanarFace(const std::vector<glm::vec3>& pos,
     g.valid=true;
     return g;
 }
+// --- Generate collider from visual faces ----------------------
+namespace {
+// Quantized vertex key (0.1 mm), shared by expansion adjacency.
+struct VKey{ long long x,y,z;
+    bool operator==(const VKey&o) const {
+        return x==o.x&&y==o.y&&z==o.z; } };
+struct VKeyHash{ size_t operator()(const VKey&k) const {
+    size_t h=(size_t)(k.x*1000003LL^k.y);
+    return h*1000003u^(size_t)k.z; } };
+VKey KeyOf(glm::dvec3 p){
+    return {llround(p.x*10000.0),llround(p.y*10000.0),
+            llround(p.z*10000.0)}; }
+constexpr double kPi=3.141592653589793;
+// Largest eigenvector of a symmetric 3x3 (power iteration with
+// shifts so a zero/negative-dominant spectrum still converges).
+glm::dvec3 LargestEigenvector(double m[3][3]){
+    double shift=std::abs(m[0][0])+std::abs(m[1][1])+std::abs(m[2][2])+1e-12;
+    glm::dvec3 v{1,0.37,0.73};
+    for(int it=0;it<200;++it){
+        glm::dvec3 w{m[0][0]*v.x+m[0][1]*v.y+m[0][2]*v.z+shift*v.x,
+                     m[1][0]*v.x+m[1][1]*v.y+m[1][2]*v.z+shift*v.y,
+                     m[2][0]*v.x+m[2][1]*v.y+m[2][2]*v.z+shift*v.z};
+        double l=glm::length(w);
+        if(l<1e-18) break;
+        w/=l;
+        if(glm::length(w-v)<1e-12||glm::length(w+v)<1e-12){ v=w; break; }
+        v=w;
+    }
+    return v;
+}
+// Algebraic (Kasa) circle fit; false when degenerate.
+bool FitCircle2D(const std::vector<glm::dvec2>& pts,
+                 const std::vector<double>& wts,
+                 glm::dvec2& center,double& radius){
+    double sw=0,sx=0,sy=0,sxx=0,syy=0,sxy=0,sxz=0,syz=0,sz=0;
+    for(size_t i=0;i<pts.size();++i){
+        double w=wts[i],x=pts[i].x,y=pts[i].y,z=x*x+y*y;
+        sw+=w; sx+=w*x; sy+=w*y; sxx+=w*x*x; syy+=w*y*y;
+        sxy+=w*x*y; sxz+=w*x*z; syz+=w*y*z; sz+=w*z;
+    }
+    if(sw<=0) return false;
+    // Solve [sxx sxy sx; sxy syy sy; sx sy sw] [A B C]^T =
+    // [sxz syz sz]^T, center=(A/2,B/2), r=sqrt(C+|center|^2).
+    double a[3][4]={{sxx,sxy,sx,sxz},{sxy,syy,sy,syz},{sx,sy,sw,sz}};
+    for(int col=0;col<3;++col){
+        int piv=col;
+        for(int r=col+1;r<3;++r)
+            if(std::abs(a[r][col])>std::abs(a[piv][col])) piv=r;
+        if(std::abs(a[piv][col])<1e-18) return false;
+        if(piv!=col) for(int k=0;k<4;++k) std::swap(a[piv][k],a[col][k]);
+        for(int r=0;r<3;++r){ if(r==col) continue;
+            double f=a[r][col]/a[col][col];
+            for(int k=col;k<4;++k) a[r][k]-=f*a[col][k]; }
+    }
+    center={a[0][3]/a[0][0]/2,a[1][3]/a[1][1]/2};
+    double r2=a[2][3]/a[2][2]+glm::dot(center,center);
+    if(r2<=0) return false;
+    radius=std::sqrt(r2);
+    return radius>1e-6&&radius<100.0;
+}
+struct Sample{ glm::dvec3 p; double w; };
+double PercentileRadius(std::vector<double> d,double q=0.95){
+    if(d.empty()) return 0;
+    std::sort(d.begin(),d.end());
+    size_t i=std::min(d.size()-1,(size_t)(q*d.size()));
+    return d[i];
+}
+
+double BoxSdf(glm::dvec3 local,glm::dvec3 half){
+    glm::dvec3 q=glm::abs(local)-half;
+    glm::dvec3 o=glm::max(q,glm::dvec3{0,0,0});
+    return glm::length(o)+std::min(std::max(q.x,std::max(q.y,q.z)),0.0);
+}
+} // namespace
+
+std::vector<int> ExpandConnectedTriangles(
+        const std::vector<glm::vec3>& pos,
+        const std::vector<unsigned>& idx,
+        const std::vector<int>& seedTris,double marginM,
+        size_t maxTris){
+    std::vector<int> out;
+    size_t triCount=idx.size()/3;
+    if(triCount==0||seedTris.empty()) return out;
+    auto tri=[&](size_t t,int k)->glm::dvec3{
+        return glm::dvec3(pos[idx[t*3+k]]); };
+    glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+    std::unordered_set<int> seeds;
+    for(int t:seedTris){
+        if(t<0||(size_t)t>=triCount) continue;
+        seeds.insert(t);
+        for(int k=0;k<3;++k){ glm::dvec3 p=tri(t,k);
+            mn=glm::min(mn,p); mx=glm::max(mx,p); }
+    }
+    if(seeds.empty()) return out;
+    double margin=std::max(0.0,marginM);
+    mn-=margin; mx+=margin;
+    // Candidates: centroid inside the expanded seed bounds
+    // (seeds always in). Adjacency only among candidates, so a
+    // multi-million-triangle submesh stays one scan + small BFS.
+    std::vector<char> cand(triCount,0);
+    std::vector<int> candList;
+    for(size_t t=0;t<triCount;++t){
+        bool in=seeds.count((int)t)>0;
+        if(!in){
+            glm::dvec3 c=(tri(t,0)+tri(t,1)+tri(t,2))/3.0;
+            in=c.x>=mn.x&&c.x<=mx.x&&c.y>=mn.y&&c.y<=mx.y&&
+               c.z>=mn.z&&c.z<=mx.z;
+        }
+        if(in){ cand[t]=1; candList.push_back((int)t); }
+    }
+    std::unordered_map<VKey,std::vector<int>,VKeyHash> byVert;
+    byVert.reserve(candList.size()*3);
+    for(int t:candList)
+        for(int k=0;k<3;++k) byVert[KeyOf(tri(t,k))].push_back(t);
+    std::vector<char> inGroup(triCount,0);
+    std::vector<int> stack(seeds.begin(),seeds.end());
+    for(int t:stack) inGroup[t]=1;
+    std::unordered_map<int,int> shared;
+    while(!stack.empty()&&out.size()<maxTris){
+        int t=stack.back(); stack.pop_back();
+        out.push_back(t);
+        shared.clear();
+        for(int k=0;k<3;++k){
+            auto it=byVert.find(KeyOf(tri(t,k)));
+            if(it==byVert.end()) continue;
+            for(int nb:it->second)
+                if(nb!=t&&!inGroup[nb]) shared[nb]++;
+        }
+        for(auto&[nb,count]:shared)
+            if(count>=2&&!inGroup[nb]){
+                inGroup[nb]=1; stack.push_back(nb); }
+    }
+    return out;
+}
+
+std::vector<ColliderCandidate> FitColliderCandidates(
+        const std::vector<FitTriangle>& tris){
+    std::vector<ColliderCandidate> out;
+    if(tris.empty()) return out;
+    // Area-weighted surface samples (centroid + vertices),
+    // strided so huge expansions stay fast; bounds/normals use
+    // every triangle.
+    std::vector<Sample> samples;
+    glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+    glm::dvec3 centroid{0,0,0}; double totalArea=0;
+    struct TriInfo{ glm::dvec3 n; double area; glm::dvec3 c; };
+    std::vector<TriInfo> infos; infos.reserve(tris.size());
+    size_t stride=std::max<size_t>(1,tris.size()/20000);
+    for(size_t i=0;i<tris.size();++i){
+        auto&a=tris[i].v[0]; auto&b=tris[i].v[1]; auto&c=tris[i].v[2];
+        glm::dvec3 cr=glm::cross(b-a,c-a);
+        double area=0.5*glm::length(cr);
+        glm::dvec3 n=area>1e-14?cr/(2*area):glm::dvec3{0,0,1};
+        glm::dvec3 ctr=(a+b+c)/3.0;
+        infos.push_back({n,area,ctr});
+        centroid+=area*ctr; totalArea+=area;
+        for(auto&p:tris[i].v){ mn=glm::min(mn,p); mx=glm::max(mx,p); }
+        if(i%stride==0&&area>0){
+            samples.push_back({ctr,area});
+            for(auto&p:tris[i].v) samples.push_back({p,area/3.0});
+        }
+    }
+    if(totalArea<1e-12||samples.empty()) return out;
+    centroid/=totalArea;
+    glm::dvec3 extent=mx-mn;
+    double diag=std::max(1e-6,glm::length(extent));
+    double tol=std::max(0.003,0.003*diag);
+    auto score=[&](ColliderCandidate& cand,auto&& sdf){
+        double sw=0,se=0,covered=0;
+        for(auto&s:samples){
+            double d=std::abs(sdf(s.p));
+            sw+=s.w; se+=s.w*d*d;
+            if(d<=tol) covered+=s.w;
+        }
+        cand.rmsM=std::sqrt(se/std::max(1e-18,sw));
+        cand.coverage=covered/std::max(1e-18,sw);
+        cand.score=cand.rmsM+(1.0-cand.coverage)*0.10*diag;
+    };
+    // Horizontal PCA yaw (points, area-weighted samples).
+    double cov[3][3]={};
+    for(auto&s:samples){
+        glm::dvec3 d=s.p-centroid;
+        double v[3]={d.x,d.y,d.z};
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+            cov[i][j]+=s.w*v[i]*v[j];
+    }
+    double covXY[3][3]={{cov[0][0],cov[0][1],0},
+                        {cov[1][0],cov[1][1],0},{0,0,0}};
+    glm::dvec3 pca=LargestEigenvector(covXY);
+    double pcaYaw=std::atan2(pca.y,pca.x);
+    auto localBounds=[&](double yaw,glm::dvec3& center,
+                         glm::dvec3& half){
+        double cs=std::cos(-yaw),sn=std::sin(-yaw);
+        glm::dvec3 lmn{1e30,1e30,1e30},lmx{-1e30,-1e30,-1e30};
+        for(auto&t:tris) for(auto&p:t.v){
+            glm::dvec3 l{cs*p.x-sn*p.y,sn*p.x+cs*p.y,p.z};
+            lmn=glm::min(lmn,l); lmx=glm::max(lmx,l);
+        }
+        glm::dvec3 lc=(lmn+lmx)*0.5;
+        half=glm::max((lmx-lmn)*0.5,glm::dvec3{0.005,0.005,0.005});
+        double c2=std::cos(yaw),s2=std::sin(yaw);
+        center={c2*lc.x-s2*lc.y,s2*lc.x+c2*lc.y,lc.z};
+    };
+    auto toLocal=[&](glm::dvec3 p,glm::dvec3 center,double yaw){
+        glm::dvec3 d=p-center;
+        double cs=std::cos(-yaw),sn=std::sin(-yaw);
+        return glm::dvec3{cs*d.x-sn*d.y,sn*d.x+cs*d.y,d.z};
+    };
+    // --- Box (best yaw of PCA / axis-aligned) ---
+    {
+        ColliderCandidate best; bool have=false;
+        // Yaw candidates: PCA, axis-aligned, and the dominant
+        // horizontal face normals (exact for a rotated box,
+        // where sample PCA is biased by tessellation).
+        std::vector<double> boxYaws={pcaYaw,0.0};
+        {
+            std::vector<std::pair<double,double>> byArea;
+            for(auto&in:infos){
+                if(std::abs(in.n.z)>0.3) continue;
+                byArea.push_back({in.area,
+                    std::atan2(in.n.y,in.n.x)});
+            }
+            std::sort(byArea.rbegin(),byArea.rend());
+            for(size_t i=0;i<byArea.size()&&i<8;++i){
+                boxYaws.push_back(byArea[i].second);
+                boxYaws.push_back(byArea[i].second+kPi/2);
+            }
+        }
+        for(double yaw:boxYaws){
+            glm::dvec3 center,half; localBounds(yaw,center,half);
+            ColliderCandidate cand;
+            cand.collider.shape="Box"; cand.collider.centerM=center;
+            cand.collider.halfExtentsM=half;
+            cand.collider.yawDeg=yaw*180.0/kPi;
+            cand.volumeM3=8*half.x*half.y*half.z;
+            score(cand,[&](glm::dvec3 p){
+                return BoxSdf(toLocal(p,center,yaw),half); });
+            if(!have||cand.score<best.score){ best=cand; have=true; }
+        }
+        best.note="bounding box at PCA/axis yaw";
+        out.push_back(best);
+    }
+    // --- Wedge (slope direction from slanted normals) ---
+    {
+        glm::dvec2 slopeDir{0,0}; double slopeW=0;
+        for(auto&in:infos){
+            double nz=std::abs(in.n.z);
+            if(nz<0.15||nz>0.97) continue;
+            glm::dvec2 h{in.n.x,in.n.y};
+            double hl=glm::length(h);
+            if(hl<1e-9) continue;
+            // Slope normal tilts downhill; sign-align to first.
+            glm::dvec2 u=h/hl;
+            if(slopeW>0&&glm::dot(u,slopeDir)<0) u=-u;
+            slopeDir+=u*in.area; slopeW+=in.area;
+        }
+        std::vector<double> yaws={pcaYaw,0,kPi/2,kPi,3*kPi/2};
+        if(slopeW>0){
+            // High edge local +X = uphill = -downhill normal.
+            double uphill=std::atan2(-slopeDir.y,-slopeDir.x);
+            yaws.insert(yaws.begin(),uphill);
+        }
+        ColliderCandidate best; bool have=false;
+        for(double yaw:yaws){
+            glm::dvec3 center,half; localBounds(yaw,center,half);
+            if(half.z<0.01) continue;
+            ColliderCandidate cand;
+            cand.collider.shape="Wedge"; cand.collider.centerM=center;
+            cand.collider.halfExtentsM=half;
+            cand.collider.yawDeg=yaw*180.0/kPi;
+            cand.volumeM3=4*half.x*half.y*half.z;
+            score(cand,[&](glm::dvec3 p){
+                glm::dvec3 l=toLocal(p,center,yaw);
+                double slope=-(half.z*l.x-half.x*l.z)/
+                    std::sqrt(half.x*half.x+half.z*half.z);
+                return std::max({-(l.z+half.z),l.x-half.x,
+                                 std::abs(l.y)-half.y,slope});
+            });
+            if(!have||cand.score<best.score){ best=cand; have=true; }
+        }
+        if(have){ best.note="ramp, high edge toward yaw";
+                  out.push_back(best); }
+    }
+    // --- Vertical cylinder + capsule (circle fit in XY) ---
+    {
+        std::vector<glm::dvec2> pts; std::vector<double> wts;
+        for(size_t i=0;i<tris.size();i+=stride){
+            if(std::abs(infos[i].n.z)>0.6) continue; // caps/top
+            for(auto&p:tris[i].v){
+                pts.push_back({p.x,p.y}); wts.push_back(infos[i].area);
+            }
+        }
+        if(pts.size()<12){ // fall back to all points
+            pts.clear(); wts.clear();
+            for(auto&s:samples){ pts.push_back({s.p.x,s.p.y});
+                                 wts.push_back(s.w); }
+        }
+        glm::dvec2 cc; double r=0;
+        if(FitCircle2D(pts,wts,cc,r)){
+            // Kasa radius is biased low when cap/sphere points
+            // creep in; the surface radius is the outer shell.
+            std::vector<double> radial;
+            for(auto&q:pts) radial.push_back(glm::length(q-cc));
+            r=std::max(r,PercentileRadius(radial));
+            double hh=std::max(0.005,extent.z/2);
+            double cz=(mn.z+mx.z)/2;
+            ColliderCandidate cyl;
+            cyl.collider.shape="Cylinder";
+            cyl.collider.centerM={cc.x,cc.y,cz};
+            cyl.collider.halfExtentsM={r,r,hh};
+            cyl.collider.radiusM=r; cyl.collider.halfHeightM=hh;
+            cyl.volumeM3=kPi*r*r*2*hh;
+            score(cyl,[&](glm::dvec3 p){
+                double radial=glm::length(glm::dvec2{p.x-cc.x,p.y-cc.y})-r;
+                double axial=std::abs(p.z-cz)-hh;
+                glm::dvec2 q{radial,axial};
+                return glm::length(glm::max(q,glm::dvec2{0,0}))+
+                       std::min(std::max(q.x,q.y),0.0);
+            });
+            cyl.note="vertical cylinder, circle fit to side faces";
+            out.push_back(cyl);
+            // Capsule: same radius, hemispherical ends; a
+            // sphere-ish selection lands here (no Sphere shape).
+            double capHh=std::max(0.005,extent.z/2-r);
+            ColliderCandidate cap=cyl;
+            cap.collider.shape="Capsule";
+            cap.collider.halfHeightM=capHh;
+            cap.collider.halfExtentsM={r,r,capHh+r};
+            cap.volumeM3=kPi*r*r*2*capHh+4.0/3.0*kPi*r*r*r;
+            score(cap,[&](glm::dvec3 p){
+                double dz=std::max(0.0,std::abs(p.z-cz)-capHh);
+                double radial=glm::length(glm::dvec2{p.x-cc.x,p.y-cc.y});
+                return std::sqrt(radial*radial+dz*dz)-r;
+            });
+            cap.note="vertical capsule (sphere approximation)";
+            // Sphere-ish: radius from 3D distance to center
+            // (XY circle fit underestimates a ball).
+            {
+                std::vector<double> dist;
+                for(auto&sm:samples)
+                    dist.push_back(glm::length(sm.p-
+                        glm::dvec3{cc.x,cc.y,cz}));
+                double rSph=PercentileRadius(dist);
+                if(rSph>r*1.01&&std::abs(extent.z-2*rSph)<
+                        0.35*std::max(extent.z,2*rSph)){
+                    ColliderCandidate sph=cap;
+                    double hh2=std::max(0.005,extent.z/2-rSph);
+                    sph.collider.radiusM=rSph;
+                    sph.collider.halfHeightM=hh2;
+                    sph.collider.halfExtentsM={rSph,rSph,hh2+rSph};
+                    sph.volumeM3=kPi*rSph*rSph*2*hh2+
+                                 4.0/3.0*kPi*rSph*rSph*rSph;
+                    score(sph,[&](glm::dvec3 p){
+                        double dz=std::max(0.0,
+                            std::abs(p.z-cz)-hh2);
+                        double radial=glm::length(
+                            glm::dvec2{p.x-cc.x,p.y-cc.y});
+                        return std::sqrt(radial*radial+dz*dz)-rSph;
+                    });
+                    if(sph.score<cap.score) cap=sph;
+                }
+            }
+            out.push_back(cap);
+        }
+    }
+    // --- Bar: horizontal cylinder, axis from normals + PCA ---
+    {
+        glm::dvec3 axis=LargestEigenvector(cov);
+        for(int iter=0;iter<3;++iter){
+            // Side normals are perpendicular to the axis: axis =
+            // smallest eigenvector of their covariance =
+            // largest eigenvector of (trace*I - covN).
+            double covN[3][3]={}; double used=0;
+            for(auto&in:infos){
+                if(std::abs(glm::dot(in.n,axis))>0.5) continue;
+                double v[3]={in.n.x,in.n.y,in.n.z};
+                for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+                    covN[i][j]+=in.area*v[i]*v[j];
+                used+=in.area;
+            }
+            if(used<=0) break;
+            double tr=covN[0][0]+covN[1][1]+covN[2][2];
+            double m[3][3];
+            for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+                m[i][j]=(i==j?tr:0.0)-covN[i][j];
+            glm::dvec3 next=LargestEigenvector(m);
+            if(glm::dot(next,axis)<0) next=-next;
+            axis=next;
+        }
+        // Schema bars are horizontal: project axis to XY.
+        glm::dvec2 axisXY{axis.x,axis.y};
+        double axisLen=glm::length(axisXY);
+        if(axisLen>0.5){ // not a vertical cylinder in disguise
+            axisXY/=axisLen;
+            glm::dvec3 a{axisXY.x,axisXY.y,0};
+            glm::dvec3 perp{-a.y,a.x,0};
+            double tmn=1e30,tmx=-1e30;
+            std::vector<glm::dvec2> pts; std::vector<double> wts;
+            for(size_t i=0;i<tris.size();i+=stride){
+                bool side=std::abs(glm::dot(infos[i].n,a))<0.6;
+                for(auto&p:tris[i].v){
+                    double t=glm::dot(p,a);
+                    tmn=std::min(tmn,t); tmx=std::max(tmx,t);
+                    if(side){ pts.push_back({glm::dot(p,perp),p.z});
+                              wts.push_back(infos[i].area); }
+                }
+            }
+            glm::dvec2 cc; double r=0;
+            if(pts.size()>=12&&FitCircle2D(pts,wts,cc,r)){
+                std::vector<double> radial;
+                for(auto&q:pts) radial.push_back(glm::length(q-cc));
+                r=std::max(r,PercentileRadius(radial));
+                double tmid=(tmn+tmx)/2;
+                double halfLen=std::max(0.005,(tmx-tmn)/2);
+                glm::dvec3 center=a*tmid+perp*cc.x+
+                                  glm::dvec3{0,0,cc.y};
+                double yaw=std::atan2(-a.x,a.y); // local +Y = axis
+                ColliderCandidate bar;
+                bar.collider.shape="Bar";
+                bar.collider.centerM=center;
+                bar.collider.halfExtentsM={r,halfLen,r};
+                bar.collider.radiusM=r;
+                bar.collider.halfHeightM=halfLen;
+                bar.collider.yawDeg=yaw*180.0/kPi;
+                bar.volumeM3=kPi*r*r*2*halfLen;
+                score(bar,[&](glm::dvec3 p){
+                    glm::dvec3 d=p-center;
+                    double t=glm::clamp(glm::dot(d,a),-halfLen,halfLen);
+                    return glm::length(d-a*t)-r;
+                });
+                bar.note="horizontal bar, axis from surface normals";
+                out.push_back(bar);
+            }
+        }
+    }
+    for(auto&cand:out){
+        // Box/bar axis sign is irrelevant: yaw into (-90,90].
+        if(cand.collider.shape=="Box"||cand.collider.shape=="Bar"){
+            double y=cand.collider.yawDeg;
+            while(y<=-90) y+=180;
+            while(y>90) y-=180;
+            cand.collider.yawDeg=y;
+        }
+    }
+    std::sort(out.begin(),out.end(),
+              [](const ColliderCandidate&a,const ColliderCandidate&b){
+                  return a.score<b.score; });
+    return out;
+}
+
+std::vector<glm::dvec3> ColliderGhostTriangles(
+        const Field::Collider& c){
+    std::vector<glm::dvec3> out;
+    double yaw=c.yawDeg*kPi/180.0;
+    double cs=std::cos(yaw),sn=std::sin(yaw);
+    auto xf=[&](glm::dvec3 l){
+        return c.centerM+glm::dvec3{cs*l.x-sn*l.y,
+                                    sn*l.x+cs*l.y,l.z}; };
+    glm::dvec3 h=glm::max(c.halfExtentsM,
+                          glm::dvec3{0.005,0.005,0.005});
+    auto quad=[&](glm::dvec3 a,glm::dvec3 b,glm::dvec3 d,glm::dvec3 e){
+        out.insert(out.end(),{xf(a),xf(b),xf(d),xf(a),xf(d),xf(e)}); };
+    if(c.shape=="Wedge"||c.shape=="Ramp"){
+        glm::dvec3 p[6]={{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},
+            {h.x,h.y,-h.z},{-h.x,h.y,-h.z},
+            {h.x,-h.y,h.z},{h.x,h.y,h.z}};
+        quad(p[0],p[1],p[2],p[3]);       // bottom
+        quad(p[1],p[4],p[5],p[2]);       // back
+        quad(p[0],p[3],p[5],p[4]);       // slope (approx quad)
+        out.insert(out.end(),{xf(p[0]),xf(p[4]),xf(p[1]),
+                              xf(p[3]),xf(p[2]),xf(p[5])});
+        return out;
+    }
+    if(c.shape=="Cylinder"||c.shape=="Capsule"||c.shape=="Bar"){
+        double r=c.radiusM>0?c.radiusM:std::max(h.x,h.y);
+        double hh=c.halfHeightM>0?c.halfHeightM:h.z;
+        const int seg=24;
+        // Local frame: cylinder/capsule axis +Z; bar axis +Y.
+        bool bar=c.shape=="Bar";
+        auto ring=[&](double along,double rad){
+            std::vector<glm::dvec3> pts;
+            for(int i=0;i<seg;++i){
+                double t=2*kPi*i/seg;
+                double u=rad*std::cos(t),v=rad*std::sin(t);
+                pts.push_back(bar?glm::dvec3{u,along,v}
+                                  :glm::dvec3{u,v,along});
+            }
+            return pts;
+        };
+        std::vector<std::pair<double,double>> profile;
+        if(c.shape=="Capsule"){
+            for(int i=0;i<=4;++i){ double t=-kPi/2+kPi/2*i/4;
+                profile.push_back({-hh+r*std::sin(t),r*std::cos(t)}); }
+            for(int i=1;i<=4;++i){ double t=kPi/2*i/4;
+                profile.push_back({hh+r*std::sin(t),r*std::cos(t)}); }
+        }else{
+            profile.push_back({-hh,r});
+            profile.push_back({hh,r});
+        }
+        for(size_t s=0;s+1<profile.size();++s){
+            auto r0=ring(profile[s].first,profile[s].second);
+            auto r1=ring(profile[s+1].first,profile[s+1].second);
+            for(int i=0;i<seg;++i){
+                int j=(i+1)%seg;
+                out.insert(out.end(),{xf(r0[i]),xf(r0[j]),xf(r1[j]),
+                                      xf(r0[i]),xf(r1[j]),xf(r1[i])});
+            }
+        }
+        if(c.shape!="Capsule"){
+            auto r0=ring(-hh,r),r1=ring(hh,r);
+            glm::dvec3 c0=bar?glm::dvec3{0,-hh,0}:glm::dvec3{0,0,-hh};
+            glm::dvec3 c1=bar?glm::dvec3{0,hh,0}:glm::dvec3{0,0,hh};
+            for(int i=0;i<seg;++i){
+                int j=(i+1)%seg;
+                out.insert(out.end(),{xf(c0),xf(r0[j]),xf(r0[i]),
+                                      xf(c1),xf(r1[i]),xf(r1[j])});
+            }
+        }
+        return out;
+    }
+    // Box.
+    glm::dvec3 p[8];
+    for(int i=0;i<8;++i)
+        p[i]={(i&1?h.x:-h.x),(i&2?h.y:-h.y),(i&4?h.z:-h.z)};
+    quad(p[0],p[1],p[3],p[2]); quad(p[4],p[6],p[7],p[5]);
+    quad(p[0],p[4],p[5],p[1]); quad(p[2],p[3],p[7],p[6]);
+    quad(p[0],p[2],p[6],p[4]); quad(p[1],p[5],p[7],p[3]);
+    return out;
+}
 std::vector<TranslucentItem> SortTranslucentBackToFront(
         const PreviewScene& scene,glm::vec3 eye,bool includeOpaqueBoxes){
     std::vector<TranslucentItem> out;

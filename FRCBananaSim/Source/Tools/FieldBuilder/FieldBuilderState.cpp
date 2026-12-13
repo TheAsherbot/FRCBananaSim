@@ -335,6 +335,16 @@ size_t FieldBuilderState::DuplicateCollider(size_t i){
     SyncHistoryBaseline();
     return i+1;
 }
+size_t FieldBuilderState::AddGeneratedCollider(
+        const Field::Collider& fitted){
+    PushUndoSnapshot();
+    Field::Collider c=fitted;
+    c.name=UniqueColliderName(manifest,"Generated "+c.shape);
+    if(c.material.empty()) c.material="polycarbonate";
+    manifest.colliders.push_back(c);
+    SyncHistoryBaseline();
+    return manifest.colliders.size()-1;
+}
 void FieldBuilderState::MirrorColliderX(size_t i){
     if(i>=manifest.colliders.size()) return; PushUndoSnapshot();
     auto c=manifest.colliders[i];

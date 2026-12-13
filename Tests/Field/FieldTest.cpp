@@ -1640,6 +1640,160 @@ void RunFieldTest(TestContext& ctx){
             }
         }
     }
+    // --- Generate Collider: fit primitives to visual faces
+    {
+        using namespace Tools::FieldBuilder;
+        const double PI=3.141592653589793;
+        auto quad=[&](std::vector<FitTriangle>&t,glm::dvec3 a,
+                      glm::dvec3 b,glm::dvec3 c,glm::dvec3 d){
+            t.push_back({{a,b,c}}); t.push_back({{a,c,d}}); };
+        auto box=[&](std::vector<FitTriangle>&t,glm::dvec3 ctr,
+                     glm::dvec3 h,double yawDeg){
+            double y=yawDeg*PI/180,cs=std::cos(y),sn=std::sin(y);
+            auto xf=[&](glm::dvec3 l){ return ctr+glm::dvec3{
+                cs*l.x-sn*l.y,sn*l.x+cs*l.y,l.z}; };
+            glm::dvec3 p[8];
+            for(int i=0;i<8;++i) p[i]=xf({(i&1?h.x:-h.x),
+                (i&2?h.y:-h.y),(i&4?h.z:-h.z)});
+            quad(t,p[0],p[1],p[3],p[2]); quad(t,p[4],p[6],p[7],p[5]);
+            quad(t,p[0],p[4],p[5],p[1]); quad(t,p[2],p[3],p[7],p[6]);
+            quad(t,p[0],p[2],p[6],p[4]); quad(t,p[1],p[5],p[7],p[3]);
+        };
+        auto cyl=[&](std::vector<FitTriangle>&t,glm::dvec3 ctr,
+                     glm::dvec3 axis,double r,double halfLen){
+            glm::dvec3 a=glm::normalize(axis);
+            glm::dvec3 u=glm::length(glm::cross(a,glm::dvec3{0,0,1}))<0.1
+                ?glm::dvec3{1,0,0}
+                :glm::normalize(glm::cross(a,glm::dvec3{0,0,1}));
+            glm::dvec3 v=glm::cross(a,u);
+            const int seg=32;
+            for(int i=0;i<seg;++i){
+                double t0=2*PI*i/seg,t1=2*PI*(i+1)/seg;
+                auto pt=[&](double tt,double s){ return ctr+a*s+
+                    (u*std::cos(tt)+v*std::sin(tt))*r; };
+                quad(t,pt(t0,-halfLen),pt(t1,-halfLen),
+                     pt(t1,halfLen),pt(t0,halfLen));
+                t.push_back({{ctr-a*halfLen,pt(t1,-halfLen),
+                              pt(t0,-halfLen)}});
+                t.push_back({{ctr+a*halfLen,pt(t0,halfLen),
+                              pt(t1,halfLen)}});
+            }
+        };
+        // Rotated box: best is Box, exact center/half/yaw.
+        {
+            std::vector<FitTriangle> t;
+            box(t,{2,3,0.5},{0.6,0.4,0.5},30);
+            auto c=FitColliderCandidates(t);
+            TEST_EXPECT_TRUE(ctx,!c.empty());
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Box");
+            TEST_EXPECT_NEAR(ctx,c[0].collider.centerM.x,2,1e-6);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.centerM.y,3,1e-6);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.halfExtentsM.x,0.6,1e-6);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.halfExtentsM.y,0.4,1e-6);
+            TEST_EXPECT_NEAR(ctx,std::abs(c[0].collider.yawDeg),30,1e-4);
+            TEST_EXPECT_TRUE(ctx,c[0].rmsM<1e-6);
+            TEST_EXPECT_TRUE(ctx,c.size()>=4); // alternatives shown
+        }
+        // Horizontal bar (tower climb bar along Y): best is Bar
+        // with axis from normals, radius/length exact. A plain
+        // box must NOT win on a cylinder.
+        {
+            std::vector<FitTriangle> t;
+            cyl(t,{0.533,3.725,1.85},{0,1,0},0.025,0.58);
+            auto c=FitColliderCandidates(t);
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Bar");
+            TEST_EXPECT_NEAR(ctx,c[0].collider.radiusM,0.025,1e-6);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.halfHeightM,0.58,1e-6);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.centerM.z,1.85,1e-6);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.yawDeg,0,1e-4);
+            TEST_EXPECT_TRUE(ctx,c[0].coverage>0.9);
+        }
+        // Diagonal bar: yaw follows the axis.
+        {
+            std::vector<FitTriangle> t;
+            cyl(t,{5,4,1.8},{1,1,0},0.04,0.7);
+            auto c=FitColliderCandidates(t);
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Bar");
+            TEST_EXPECT_NEAR(ctx,std::abs(c[0].collider.yawDeg),45,0.5);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.radiusM,0.04,1e-6);
+        }
+        // Vertical cylinder.
+        {
+            std::vector<FitTriangle> t;
+            cyl(t,{5,4,0.5},{0,0,1},0.3,0.5);
+            auto c=FitColliderCandidates(t);
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Cylinder");
+            TEST_EXPECT_NEAR(ctx,c[0].collider.radiusM,0.3,1e-6);
+            TEST_EXPECT_NEAR(ctx,c[0].collider.halfHeightM,0.5,1e-6);
+        }
+        // Wedge ramp, high edge +X.
+        {
+            std::vector<FitTriangle> t;
+            glm::dvec3 o{5,4,0};
+            glm::dvec3 p[6]={{-1,-0.5,0},{1,-0.5,0},{1,0.5,0},
+                {-1,0.5,0},{1,-0.5,1},{1,0.5,1}};
+            for(auto&q:p) q+=o;
+            quad(t,p[0],p[1],p[2],p[3]); quad(t,p[1],p[4],p[5],p[2]);
+            quad(t,p[0],p[3],p[5],p[4]);
+            t.push_back({{p[0],p[4],p[1]}});
+            t.push_back({{p[3],p[2],p[5]}});
+            auto c=FitColliderCandidates(t);
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Wedge");
+            TEST_EXPECT_NEAR(ctx,c[0].collider.yawDeg,0,1e-4);
+            TEST_EXPECT_TRUE(ctx,c[0].rmsM<1e-6);
+        }
+        // Sphere-ish: capsule approximation (no Sphere shape).
+        {
+            std::vector<FitTriangle> t;
+            const int la=16,lo=24;
+            auto pt=[&](int i,int j){
+                double th=PI*i/la,ph=2*PI*j/lo;
+                return glm::dvec3{5,4,1}+0.25*glm::dvec3{
+                    std::sin(th)*std::cos(ph),
+                    std::sin(th)*std::sin(ph),std::cos(th)}; };
+            for(int i=0;i<la;++i) for(int j=0;j<lo;++j)
+                quad(t,pt(i,j),pt(i,j+1),pt(i+1,j+1),pt(i+1,j));
+            auto c=FitColliderCandidates(t);
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Capsule");
+            TEST_EXPECT_NEAR(ctx,c[0].collider.radiusM,0.25,0.01);
+        }
+        // Partial selection + surrounding expansion: one facet
+        // of a bar expands to the whole bar, not the nearby
+        // disconnected box; fit then finds the Bar.
+        {
+            std::vector<FitTriangle> bt;
+            cyl(bt,{0,0,1},{0,1,0},0.03,0.6);
+            size_t barTris=bt.size();
+            box(bt,{2,0,0.5},{0.3,0.3,0.5},0);
+            std::vector<glm::vec3> pos; std::vector<unsigned> idx;
+            for(auto&tr:bt) for(int k=0;k<3;++k){
+                pos.push_back(glm::vec3(tr.v[k]));
+                idx.push_back((unsigned)pos.size()-1); }
+            auto ex=ExpandConnectedTriangles(pos,idx,{0},1.0);
+            TEST_EXPECT_EQ(ctx,(int)ex.size(),(int)barTris);
+            std::vector<FitTriangle> sub;
+            for(int i:ex) sub.push_back(bt[i]);
+            auto c=FitColliderCandidates(sub);
+            TEST_EXPECT_TRUE(ctx,c[0].collider.shape=="Bar");
+            TEST_EXPECT_NEAR(ctx,c[0].collider.radiusM,0.03,1e-6);
+            // Ghost triangles exist for every candidate shape.
+            for(auto&cand:c)
+                TEST_EXPECT_TRUE(ctx,
+                    ColliderGhostTriangles(cand.collider).size()>=12);
+            // Generate: adds undoable collider with unique name.
+            Tools::FieldBuilder::FieldBuilderState gs;
+            gs.manifest=m;
+            size_t before=gs.manifest.colliders.size();
+            size_t gi=gs.AddGeneratedCollider(c[0].collider);
+            TEST_EXPECT_EQ(ctx,(int)gi,(int)before);
+            TEST_EXPECT_TRUE(ctx,
+                gs.manifest.colliders[gi].shape=="Bar");
+            TEST_EXPECT_TRUE(ctx,gs.Undo());
+            TEST_EXPECT_EQ(ctx,(int)gs.manifest.colliders.size(),
+                           (int)before);
+        }
+        TEST_EXPECT_TRUE(ctx,FitColliderCandidates({}).empty());
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));
