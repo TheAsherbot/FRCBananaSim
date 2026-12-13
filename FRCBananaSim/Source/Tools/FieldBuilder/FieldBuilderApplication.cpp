@@ -243,14 +243,14 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
 // Center panel: real 3D preview. Renders BuildPreviewScene boxes/
 // cylinders (or visual.glb via the shared GlbMeshLoader) into an FBO
 // with the same lit-shader pattern as CalibrationConfigurator's
-// DualViewport3D, shown as an ImGui image. Drag = orbit, wheel = zoom.
+// DualViewport3D, shown as an ImGui image. Drag = look, WASD = fly, wheel = fly speed.
 struct Preview3D {
     GLuint prog=0,fbo=0,colorTex=0,depthRbo=0; int fbW=0,fbH=0;
     GLint uMvp=-1,uModel=-1,uColor=-1; // cached at Init, not per draw
     GLuint cubeVao=0,cubeVbo=0,cubeEbo=0; int cubeIdx=0;
     GLuint cylVao=0,cylVbo=0,cylEbo=0; int cylIdx=0;
     GLuint wedgeVao=0,wedgeVbo=0,wedgeEbo=0; int wedgeIdx=0;
-    OrbitCamera cam; bool camInit=false;
+    FreeFlyCamera cam; bool camInit=false;
     PreviewLayers layers;
     struct GlbBuf{ GLuint vao=0,vbo=0,ebo=0; int idx=0; glm::vec4 color{1,1,1,1}; };
     std::vector<GlbBuf> glb; glm::vec3 glbMin{0,0,0},glbMax{0,0,0};
@@ -664,7 +664,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         ImGui::PopID();
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("drag=orbit, right-drag=pan, wheel=zoom, click=select, WASD+Q/E=fly (Shift=fast)");
+    ImGui::TextDisabled("drag=look, WASD+Q/E/Space=fly, wheel=fly speed (%.1f m/s), click=select, Shift=fast Alt=slow",pv.cam.flySpeedMps);
     // Layer toggles.
     auto& ly=pv.layers;
     ImGui::Checkbox("Visuals",&ly.visuals); ImGui::SameLine();
@@ -995,16 +995,14 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     ImVec2 pos=ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
     ImGui::SetCursorScreenPos(pos);
-    ImGui::InvisibleButton("##PreviewOrbit",size);
+    ImGui::InvisibleButton("##PreviewFly",size);
     if(ImGui::IsItemActive()||(ImGui::IsItemHovered()&&
         (ImGui::IsMouseDown(ImGuiMouseButton_Right)||ImGui::IsMouseDown(ImGuiMouseButton_Middle)))){
         ImVec2 d=ImGui::GetIO().MouseDelta;
-        if(ImGui::IsMouseDown(ImGuiMouseButton_Right)||ImGui::IsMouseDown(ImGuiMouseButton_Middle))
-            pv.cam.Pan(d.x,d.y);
-        else pv.cam.Drag(d.x,d.y);
+        pv.cam.Look(d.x,d.y); // free-fly look, eye stays put
     }
     if(ImGui::IsItemHovered()&&ImGui::GetIO().MouseWheel!=0.0f)
-        pv.cam.Zoom(ImGui::GetIO().MouseWheel);
+        pv.cam.AdjustFlySpeed(ImGui::GetIO().MouseWheel);
     // WASD fly, only while hovering the preview and not typing
     // in a text field, so editor inputs keep their keys.
     if(ImGui::IsItemHovered()&&!ImGui::GetIO().WantTextInput){
@@ -1016,7 +1014,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
         float up=(ImGui::IsKeyDown(ImGuiKey_E)||ImGui::IsKeyDown(ImGuiKey_Space)?1.0f:0.0f)-
                  (ImGui::IsKeyDown(ImGuiKey_Q)?1.0f:0.0f);
         if(fwd!=0||rgt!=0||up!=0){
-            float speed=6.0f*(io.KeyShift?3.0f:1.0f)*
+            float speed=pv.cam.flySpeedMps*(io.KeyShift?3.0f:1.0f)*
                         (io.KeyAlt?0.25f:1.0f);
             pv.cam.MoveLocal(fwd,rgt,up,io.DeltaTime,speed);
         }

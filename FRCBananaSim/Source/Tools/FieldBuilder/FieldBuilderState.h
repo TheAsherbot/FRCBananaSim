@@ -200,7 +200,7 @@ struct FieldBuilderState {
     // Capture the current preview camera as a station's
     // driver-station camera ("Set alliance camera to current
     // view"). Eye/look-target are ENGINE frame (+X north/+Y up/
-    // +Z toward Red, field center origin, as OrbitCamera uses);
+    // +Z toward Red, field center origin, as FreeFlyCamera uses);
     // stored cam* fields are NWU. One undo step. False (no
     // change) for unknown station or eye==target.
     bool SetStationCameraFromView(const std::string& stationKey,

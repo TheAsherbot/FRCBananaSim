@@ -197,7 +197,7 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_EQ(ctx,(int)Tools::FieldBuilder::DiscoverFieldPacks(root/"missing").size(),0);
         fs::remove_all(root);
     }
-    // 3D preview geometry + orbit camera (headless).
+    // 3D preview geometry + free-fly camera (headless).
     {
         using namespace Tools::FieldBuilder;
         FieldManifest pm; pm.fieldLengthM=16.0; pm.fieldWidthM=8.0;
@@ -228,22 +228,31 @@ void RunFieldTest(TestContext& ctx){
         bool tagLabel=false;
         for(auto&label:scene.labels) if(label.text=="Tag 7") tagLabel=true;
         TEST_EXPECT_TRUE(ctx,tagLabel);
-        // Orbit camera: eye at distance, target projects to center,
-        // point behind camera rejected, drag/zoom clamp.
-        OrbitCamera cam; cam.FrameField(16,8);
-        TEST_EXPECT_NEAR(ctx,glm::length(cam.Eye()-cam.target),cam.distance,1e-4);
+        // Free-fly camera: look target projects to center, point
+        // behind camera rejected, drag looks without moving the
+        // eye (no orbit), pitch and fly-speed clamp.
+        FreeFlyCamera cam; cam.FrameField(16,8);
         glm::mat4 vp=cam.Projection(1.6f)*cam.View();
         glm::vec2 sp;
-        TEST_EXPECT_TRUE(ctx,ProjectToScreen(cam.target,vp,{0,0},{800,500},sp));
+        TEST_EXPECT_TRUE(ctx,ProjectToScreen(cam.LookTarget(),vp,{0,0},{800,500},sp));
         TEST_EXPECT_NEAR(ctx,sp.x,400.0,1.0);
         TEST_EXPECT_NEAR(ctx,sp.y,250.0,1.0);
-        glm::vec3 behind=cam.Eye()+(cam.Eye()-cam.target);
+        glm::vec3 behind=cam.Eye()-cam.Forward()*5.0f;
         TEST_EXPECT_FALSE(ctx,ProjectToScreen(behind,vp,{0,0},{800,500},sp));
-        float yaw0=cam.yawDeg; cam.Drag(40,0);
-        TEST_EXPECT_TRUE(ctx,cam.yawDeg!=yaw0);
-        cam.Drag(0,100000); TEST_EXPECT_NEAR(ctx,cam.pitchDeg,85.0,1e-6);
-        cam.Zoom(1000); TEST_EXPECT_NEAR(ctx,cam.distance,3.0,1e-6);
-        cam.Zoom(-1000); TEST_EXPECT_NEAR(ctx,cam.distance,80.0,1e-6);
+        glm::vec3 eye0=cam.Eye();
+        float yaw0=cam.yawDeg; cam.Look(40,0);
+        TEST_EXPECT_TRUE(ctx,cam.yawDeg>yaw0); // drag right looks right
+        TEST_EXPECT_NEAR(ctx,glm::length(cam.Eye()-eye0),0.0,1e-6);
+        cam.Look(0,-100000); TEST_EXPECT_NEAR(ctx,cam.pitchDeg,89.0,1e-6);
+        cam.Look(0,100000); TEST_EXPECT_NEAR(ctx,cam.pitchDeg,-89.0,1e-6);
+        TEST_EXPECT_NEAR(ctx,glm::length(cam.Eye()-eye0),0.0,1e-6);
+        cam.AdjustFlySpeed(1000); TEST_EXPECT_NEAR(ctx,cam.flySpeedMps,30.0,1e-6);
+        cam.AdjustFlySpeed(-1000); TEST_EXPECT_NEAR(ctx,cam.flySpeedMps,0.5,1e-6);
+        // Forward convention: yaw 0 / pitch 0 looks toward -Z.
+        FreeFlyCamera flat; flat.LookFrom({0,2,10},{0,2,0},60);
+        TEST_EXPECT_NEAR(ctx,flat.yawDeg,0.0,1e-4);
+        TEST_EXPECT_NEAR(ctx,flat.pitchDeg,0.0,1e-4);
+        TEST_EXPECT_NEAR(ctx,flat.Forward().z,-1.0,1e-6);
     }
     // Legacy scrambled Fusion export (robot +Y-up frame on Z-up field
     // CAD): height in x, length in y, width in z. Importer must remap
@@ -326,20 +335,22 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,ParseFieldManifest(SerializeFieldManifest(ux.manifest),rt2,err));
         TEST_EXPECT_NEAR(ctx,rt2.allianceStations["Blue1"].camZM,1.7,1e-9);
         TEST_EXPECT_NEAR(ctx,rt2.allianceStations["Blue1"].camFovDeg,55.0,1e-9);
-        // Camera presets: top, DS station, pan, FOV clamp.
-        OrbitCamera cam2; cam2.FrameField(16.54,8.21);
+        // Camera presets: top, DS station, look, FOV clamp.
+        FreeFlyCamera cam2; cam2.FrameField(16.54,8.21);
         cam2.PresetTop(16.54,8.21);
-        TEST_EXPECT_NEAR(ctx,cam2.pitchDeg,85.0,1e-6);
+        TEST_EXPECT_NEAR(ctx,cam2.pitchDeg,-85.0,0.1);
         TEST_EXPECT_TRUE(ctx,cam2.PresetStationCamera(ux.manifest,"Blue1"));
-        TEST_EXPECT_TRUE(ctx,cam2.freeEye);
         TEST_EXPECT_NEAR(ctx,cam2.fovDeg,55.0,1e-6);
         // Eye is behind Blue wall (engine z negative), looking +x NWU.
         TEST_EXPECT_TRUE(ctx,cam2.Eye().z<0);
-        TEST_EXPECT_TRUE(ctx,cam2.lookTarget.z>cam2.Eye().z);
+        TEST_EXPECT_TRUE(ctx,cam2.LookTarget().z>cam2.Eye().z);
         TEST_EXPECT_FALSE(ctx,cam2.PresetStationCamera(ux.manifest,"Nope"));
-        glm::vec3 tgt0=cam2.lookTarget; cam2.Pan(50,0);
-        TEST_EXPECT_FALSE(ctx,cam2.freeEye);
-        TEST_EXPECT_TRUE(ctx,glm::length(cam2.target-tgt0)>0.01f);
+        // Dragging after a preset looks from the preset eye; the
+        // eye does not orbit away from the driver station.
+        glm::vec3 eyeDs=cam2.Eye(); float yawDs=cam2.yawDeg;
+        cam2.Look(50,0);
+        TEST_EXPECT_TRUE(ctx,cam2.yawDeg!=yawDs);
+        TEST_EXPECT_NEAR(ctx,glm::length(cam2.Eye()-eyeDs),0.0,1e-6);
         cam2.SetFov(500); TEST_EXPECT_NEAR(ctx,cam2.fovDeg,120.0,1e-6);
         // Layer toggles filter scene.
         auto full=BuildPreviewScene(ux.manifest,{});
@@ -468,7 +479,7 @@ void RunFieldTest(TestContext& ctx){
         auto miss=PickPreview(pickScene,eng({0.2,0.2,5}),{0,-1,0});
         TEST_EXPECT_FALSE(ctx,miss.Valid());
         // RayFromScreen center ray + selection highlight color.
-        OrbitCamera pickCam; pickCam.FrameField(16,8);
+        FreeFlyCamera pickCam; pickCam.FrameField(16,8);
         glm::mat4 pvp=pickCam.Projection(1.6f)*pickCam.View();
         glm::vec3 ro,rd;
         TEST_EXPECT_TRUE(ctx,RayFromScreen({400,250},{0,0},{800,500},pvp,ro,rd));
@@ -831,7 +842,7 @@ void RunFieldTest(TestContext& ctx){
         // WASD fly: forward/right/up translate eye+target, view
         // direction and eye-target distance preserved.
         {
-            OrbitCamera cam; cam.FrameField(16,8);
+            FreeFlyCamera cam; cam.FrameField(16,8);
             glm::vec3 eye0=cam.Eye(), tgt0=cam.LookTarget();
             glm::vec3 fwd=glm::normalize(tgt0-eye0);
             cam.MoveLocal(1,0,0,1.0f,6.0f);
@@ -848,8 +859,8 @@ void RunFieldTest(TestContext& ctx){
             float y0=cam.LookTarget().y;
             cam.MoveLocal(0,0,1,0.5f,6.0f);
             TEST_EXPECT_NEAR(ctx,cam.LookTarget().y-y0,3.0,1e-4);
-            // Free-eye (DS cam) fly moves eye and target together.
-            OrbitCamera ds; ds.LookFrom({0,2,10},{0,2,0},60);
+            // DS-cam pose fly moves the eye along the look direction.
+            FreeFlyCamera ds; ds.LookFrom({0,2,10},{0,2,0},60);
             ds.MoveLocal(1,0,0,0.5f,6.0f);
             TEST_EXPECT_NEAR(ctx,ds.Eye().z,7.0,1e-4);
             TEST_EXPECT_NEAR(ctx,ds.LookTarget().z,-3.0,1e-4);
@@ -874,7 +885,7 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_EQ(ctx,(int)s.UndoDepth(),1);
             // Round-trip: preset from saved cam, capture into a
             // second station, same values back.
-            OrbitCamera cam;
+            FreeFlyCamera cam;
             TEST_EXPECT_TRUE(ctx,cam.PresetStationCamera(s.manifest,"Blue2"));
             s.manifest.allianceStations["Red2"]=AllianceStationPose{};
             glm::vec3 e=cam.Eye(), t=cam.LookTarget();

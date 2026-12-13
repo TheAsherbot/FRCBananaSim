@@ -96,7 +96,8 @@ Export**. Automatically done for you:
 - Pack folder created under `Resources/Fields/`, `field.json` written,
   `visual.glb` copied if the export has one
 - 3D field preview shown immediately in the center panel: drag to
-  orbit, mouse wheel to zoom, **Reset View** to reframe. Colliders
+  look around, **WASD+Q/E** to fly, mouse wheel to set fly
+  speed, **Reset View** to reframe. Colliders
   are gray 3D boxes with real height, zones red/blue, spawns yellow,
   stations white, AprilTags shown when loaded. If the pack has
   `visual.glb`, the real field model is rendered instead of the
@@ -195,9 +196,10 @@ empty names are rejected. Zone/piece ids stay stable underneath
   then click **Set alliance camera to current view** in that
   station's entry - position, heading, pitch, and FOV are captured
   into the pack in one undoable step.
-- **Preview camera/layers**: drag = orbit, right-drag = pan,
-  wheel = zoom, FOV slider, Reset View / Top / per-station cam
-  preset buttons. **WASD flies** while the mouse is over the
+- **Preview camera/layers**: free-fly camera, no orbiting.
+  Drag = look around from where the camera is, wheel = fly
+  speed, FOV slider, Reset View / Top / per-station cam preset
+  buttons set the camera pose. **WASD flies** while the mouse is over the
   preview (W/S forward/back along where you look, A/D strafe,
   E/Space up, Q down, Shift = fast, Alt = slow); it does nothing
   while you are typing in a text field. Layer checkboxes toggle Visuals (GLB), Colliders

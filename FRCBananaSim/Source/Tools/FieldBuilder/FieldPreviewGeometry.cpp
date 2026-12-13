@@ -263,81 +263,64 @@ glm::mat4 GlbPreviewModelMatrix(glm::vec3 mn, glm::vec3 mx,
                      (float)visualOffsetM.x};
     return glm::translate(glm::mat4(1.0f),engOff)*model;
 }
-glm::vec3 OrbitCamera::Eye() const {
-    if(freeEye) return eyePos;
+glm::vec3 FreeFlyCamera::Forward() const {
     double yaw=yawDeg*3.14159265358979/180.0;
     double pitch=pitchDeg*3.14159265358979/180.0;
-    glm::vec3 off{(float)(std::cos(pitch)*std::sin(yaw)),
-                  (float)std::sin(pitch),
-                  (float)(std::cos(pitch)*std::cos(yaw))};
-    return target+off*distance;
+    return {(float)(std::sin(yaw)*std::cos(pitch)),
+            (float)std::sin(pitch),
+            (float)(-std::cos(yaw)*std::cos(pitch))};
 }
-glm::mat4 OrbitCamera::View() const {
-    if(freeEye){
-        glm::vec3 up{0,1,0};
-        if(std::abs(glm::normalize(lookTarget-eyePos).y)>0.99f) up={0,0,-1};
-        return glm::lookAt(eyePos,lookTarget,up);
-    }
-    return glm::lookAt(Eye(),target,glm::vec3{0,1,0});
+glm::mat4 FreeFlyCamera::View() const {
+    glm::vec3 fwd=Forward();
+    glm::vec3 up{0,1,0};
+    if(std::abs(fwd.y)>0.99f) up={0,0,-1};
+    return glm::lookAt(eyePos,eyePos+fwd,up);
 }
-glm::mat4 OrbitCamera::Projection(float aspect) const {
+glm::mat4 FreeFlyCamera::Projection(float aspect) const {
     return glm::perspective(glm::radians(fovDeg),
                             std::max(0.1f,aspect),0.05f,300.0f);
 }
-void OrbitCamera::LookFrom(glm::vec3 eye,glm::vec3 tgt,float fov){
-    freeEye=true; eyePos=eye; lookTarget=tgt; SetFov(fov);
+void FreeFlyCamera::LookFrom(glm::vec3 eye,glm::vec3 tgt,float fov){
+    eyePos=eye; SetFov(fov);
+    glm::vec3 dir=tgt-eye;
+    if(glm::length(dir)<1e-6f) return;
+    dir=glm::normalize(dir);
+    pitchDeg=std::clamp((float)std::asin(std::clamp(dir.y,-1.0f,1.0f))*57.29578f,-89.0f,89.0f);
+    yawDeg=(float)std::atan2(dir.x,-dir.z)*57.29578f;
 }
-void OrbitCamera::SetFov(float f){ fovDeg=std::clamp(f,15.0f,120.0f); }
-static void ToOrbit(OrbitCamera& c){
-    if(!c.freeEye) return;
-    glm::vec3 off=c.eyePos-c.lookTarget;
-    c.target=c.lookTarget;
-    c.distance=std::clamp(glm::length(off),3.0f,80.0f);
-    c.pitchDeg=std::clamp((float)std::asin(std::clamp(off.y/std::max(0.001f,glm::length(off)),-1.0f,1.0f))*57.29578f,5.0f,85.0f);
-    c.yawDeg=(float)std::atan2(off.x,off.z)*57.29578f;
-    c.freeEye=false;
+void FreeFlyCamera::SetFov(float f){ fovDeg=std::clamp(f,15.0f,120.0f); }
+void FreeFlyCamera::Look(float dx,float dy){
+    yawDeg+=dx*0.25f;
+    pitchDeg=std::clamp(pitchDeg-dy*0.25f,-89.0f,89.0f);
 }
-void OrbitCamera::MoveLocal(float forward,float right,float up,
+void FreeFlyCamera::MoveLocal(float forward,float right,float up,
                             float dt,float speedMps){
     if(dt<=0||speedMps<=0) return;
-    glm::vec3 eye=Eye();
-    glm::vec3 fwd=LookTarget()-eye;
-    if(glm::length(fwd)<1e-6f) return;
-    fwd=glm::normalize(fwd);
+    glm::vec3 fwd=Forward();
     glm::vec3 rgt=glm::cross(fwd,glm::vec3{0,1,0});
     rgt=glm::length(rgt)<1e-6f?glm::vec3{1,0,0}:glm::normalize(rgt);
-    glm::vec3 delta=(fwd*forward+rgt*right+
-                     glm::vec3{0,1,0}*up)*(speedMps*dt);
-    if(freeEye){ eyePos+=delta; lookTarget+=delta; }
-    else target+=delta; // eye is derived from target: moves too
+    eyePos+=(fwd*forward+rgt*right+glm::vec3{0,1,0}*up)*(speedMps*dt);
 }
-void OrbitCamera::Drag(float dx,float dy){
-    ToOrbit(*this);
-    yawDeg-=dx*0.35f;
-    pitchDeg=std::clamp(pitchDeg+dy*0.35f,5.0f,85.0f);
+void FreeFlyCamera::AdjustFlySpeed(float wheelSteps){
+    flySpeedMps=std::clamp(flySpeedMps*std::pow(1.2f,wheelSteps),0.5f,30.0f);
 }
-void OrbitCamera::Pan(float dx,float dy){
-    ToOrbit(*this);
-    glm::vec3 fwd=glm::normalize(target-Eye());
-    glm::vec3 right=glm::normalize(glm::cross(fwd,glm::vec3{0,1,0}));
-    glm::vec3 up=glm::cross(right,fwd);
-    float scale=distance*0.0016f;
-    target+=(-right*dx+up*dy)*scale;
+void FreeFlyCamera::FrameField(double lengthM,double widthM){
+    // Same starting viewpoint the old orbit default framed:
+    // eye up and to the Red side, looking at field center.
+    float distance=std::clamp((float)std::max(lengthM,widthM)*1.15f,6.0f,60.0f);
+    double yaw=-35.0*3.14159265358979/180.0;
+    double pitch=38.0*3.14159265358979/180.0;
+    glm::vec3 eye{(float)(std::cos(pitch)*std::sin(yaw)),
+                  (float)std::sin(pitch),
+                  (float)(std::cos(pitch)*std::cos(yaw))};
+    LookFrom(eye*distance,{0,0,0},fovDeg);
 }
-void OrbitCamera::Zoom(float wheelSteps){
-    ToOrbit(*this);
-    distance=std::clamp(distance*std::pow(0.88f,wheelSteps),3.0f,80.0f);
+void FreeFlyCamera::PresetTop(double lengthM,double widthM){
+    float distance=std::clamp((float)std::max(lengthM,widthM)*1.05f,6.0f,60.0f);
+    // Nearly straight down (pitch -85) so view up stays defined.
+    LookFrom({0,distance*0.996f,distance*0.087f},{0,0,0},fovDeg);
 }
-void OrbitCamera::FrameField(double lengthM,double widthM){
-    freeEye=false; target={0,0,0};
-    distance=std::clamp((float)std::max(lengthM,widthM)*1.15f,6.0f,60.0f);
-    yawDeg=-35.0f; pitchDeg=38.0f;
-}
-void OrbitCamera::PresetTop(double lengthM,double widthM){
-    freeEye=false; target={0,0,0}; yawDeg=0.0f; pitchDeg=85.0f;
-    distance=std::clamp((float)std::max(lengthM,widthM)*1.05f,6.0f,60.0f);
-}
-bool OrbitCamera::PresetStationCamera(const Field::FieldManifest& m,
+bool FreeFlyCamera::PresetStationCamera(const Field::FieldManifest& m,
                                       const std::string& stationKey){
     auto it=m.allianceStations.find(stationKey);
     if(it==m.allianceStations.end()) return false;

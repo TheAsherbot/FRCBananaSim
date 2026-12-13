@@ -1,5 +1,5 @@
 #pragma once
-// Headless 3D preview geometry + orbit camera for FieldBuilder.
+// Headless 3D preview geometry + free-fly camera for FieldBuilder.
 // No GL/ImGui here so the projection and scene-building logic is
 // unit-testable; FieldBuilderApplication only uploads/draws this.
 //
@@ -255,36 +255,35 @@ glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax,
                                 const GlbRobustBounds& robust,
                                 glm::dvec3 visualOffsetM, double visualYawDeg);
 
-// Orbit camera around a target, same convention family as
-// Renderer::Camera orbit mode (yaw/pitch/distance), panel-local so it
-// can be driven by ImGui drag/wheel over the preview image.
-struct OrbitCamera {
-    glm::vec3 target{0,0,0};
-    float yawDeg=-35.0f;    // 0 = eye on +Z (Red side), looking to center
-    float pitchDeg=38.0f;   // elevation above horizon, clamped [5,85]
-    float distance=20.0f;   // meters, clamped [3,80]
+// Free-fly camera: an eye position plus look yaw/pitch. There is
+// no orbit target - dragging turns the view from where the eye
+// is, WASD/QE translates the eye. Engine coords: +Y up, +Z
+// toward Red. yawDeg 0 looks toward -Z (Blue), positive yaw
+// turns right; pitchDeg positive looks up, clamped [-89,89].
+struct FreeFlyCamera {
+    glm::vec3 eyePos{0,8,14};
+    float yawDeg=0.0f;
+    float pitchDeg=-25.0f;
     float fovDeg=45.0f;
-    // Free-eye mode (driver-station camera): eye + look target set
-    // directly. Orbit Drag/Pan/Zoom converts back to orbit around
-    // the look target.
-    bool freeEye=false;
-    glm::vec3 eyePos{0,8,14}, lookTarget{0,0,0};
-    glm::vec3 Eye() const;
+    float flySpeedMps=6.0f;   // wheel adjusts, clamped [0.5,30]
+    glm::vec3 Eye() const { return eyePos; }
+    glm::vec3 Forward() const;
+    // Point 10 m ahead of the eye. Eye()+LookTarget() is what
+    // "Set alliance camera to current view" captures.
+    glm::vec3 LookTarget() const { return eyePos+Forward()*10.0f; }
     glm::mat4 View() const;
     glm::mat4 Projection(float aspect) const;
-    // Point the camera is looking at (orbit target, or the
-    // free-eye look target). Eye()+LookTarget() is what
-    // "Set alliance camera to current view" captures.
-    glm::vec3 LookTarget() const { return freeEye?lookTarget:target; }
-    // WASD fly: translate eye+target together along the view
-    // direction (forward, incl. pitch), view-right, and world
-    // up. Amounts are -1..1 axes; speedMps is scaled by dt.
+    // Drag = look around from the eye (eye does not move).
+    void Look(float dxPixels,float dyPixels);
+    // WASD fly: translate the eye along the view direction
+    // (forward, incl. pitch), view-right, and world up.
+    // Amounts are -1..1 axes; speedMps is scaled by dt.
     void MoveLocal(float forward,float right,float up,
                    float dtSeconds,float speedMps);
-    void Drag(float dxPixels,float dyPixels);   // orbit
-    void Pan(float dxPixels,float dyPixels);    // slide target
-    void Zoom(float wheelSteps);
+    // Mouse wheel: adjust fly speed (multiplicative per step).
+    void AdjustFlySpeed(float wheelSteps);
     void SetFov(float fovDegIn);
+    // Presets set a free-fly pose (eye + look direction).
     void FrameField(double lengthM,double widthM);
     void PresetTop(double lengthM,double widthM);
     // Look from a definable driver-station camera saved in the pack.
