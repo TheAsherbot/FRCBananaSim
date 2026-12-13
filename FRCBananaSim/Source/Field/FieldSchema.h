@@ -132,6 +132,14 @@ bool ColliderContainsPoint(const Collider& c,glm::dvec3 worldNwu,
 bool BooleanCutColliders(const Collider& base,const Collider& cutter,
                          int segments,std::vector<Collider>& out,
                          std::string& note);
+// Volume (m3) shared by base and cutter, using the same
+// faceted cutter polyhedron BooleanCutColliders subtracts.
+// 0 = they do not touch, so a cut would remove nothing.
+// FieldBuilder uses this to list which colliders a cutter
+// actually overlaps before the user applies a cut.
+double BooleanOverlapVolumeM3(const Collider& base,
+                              const Collider& cutter,
+                              int segments);
 // Local->world NWU rotation for a collider orientation.
 // Columns are the local X/Y/Z axes in world NWU.
 inline glm::dmat3 ColliderRotationDeg(double yawDeg,double pitchDeg,

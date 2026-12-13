@@ -830,6 +830,37 @@ bool ColliderContainsPoint(const Collider& c,glm::dvec3 worldNwu,
     return std::abs(p.x)<=h.x+epsM&&std::abs(p.y)<=h.y+epsM&&
            std::abs(p.z)<=h.z+epsM;
 }
+double BooleanOverlapVolumeM3(const Collider& base,
+                              const Collider& cutter,
+                              int segments){
+    segments=std::clamp(segments,6,64);
+    if(cutter.shape=="Sphere"||cutter.shape=="Capsule")
+        segments=std::min(segments,16);
+    // Cheap reject: bounding spheres (center + farthest
+    // half-extent corner) before any clipping. Hull pieces
+    // in a big field mostly fail here.
+    auto boundR=[](const Collider& c){
+        double r=glm::length(c.halfExtentsM);
+        if(c.shape=="Cylinder"||c.shape=="Bar"||
+           c.shape=="Capsule"||c.shape=="Sphere")
+            r=std::max(r,std::hypot(ColliderRadiusM(c),
+                ColliderHalfHeightM(c,ColliderRadiusM(c))));
+        for(auto&v:c.hullVerticesM)
+            r=std::max(r,glm::length(v));
+        return r; };
+    if(glm::length(base.centerM-cutter.centerM)>
+       boundR(base)+boundR(cutter))
+        return 0;
+    Poly inter=PolyFromVertices(
+        ColliderWorldVertices(base,segments));
+    if(inter.faces.empty()) return 0;
+    for(auto&pl:CutterPlanes(cutter,segments)){
+        inter=ClipPoly(inter,pl.n,pl.d);
+        if(inter.faces.empty()) return 0;
+    }
+    double vol=PolyVolume(inter);
+    return vol>1e-10?vol:0;
+}
 bool BooleanCutColliders(const Collider& base,
                          const Collider& cutter,int segments,
                          std::vector<Collider>& out,

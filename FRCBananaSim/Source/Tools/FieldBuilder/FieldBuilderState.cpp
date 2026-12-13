@@ -413,6 +413,91 @@ int FieldBuilderState::ApplyBooleanCut(size_t baseIndex,
     SyncHistoryBaseline();
     return (int)pieces.size();
 }
+std::vector<std::pair<size_t,double>>
+FieldBuilderState::BooleanOverlaps(size_t cutterIndex,
+                                   int segments) const{
+    std::vector<std::pair<size_t,double>> out;
+    auto& cols=manifest.colliders;
+    if(cutterIndex>=cols.size()) return out;
+    for(size_t i=0;i<cols.size();++i){
+        if(i==cutterIndex||cols[i].hidden) continue;
+        double vol=Field::BooleanOverlapVolumeM3(
+            cols[i],cols[cutterIndex],segments);
+        if(vol>0) out.push_back({i,vol});
+    }
+    std::sort(out.begin(),out.end(),
+        [](auto&a,auto&b){ return a.second>b.second; });
+    return out;
+}
+int FieldBuilderState::ApplyBooleanCutAllOverlapping(
+        size_t cutterIndex,int segments,
+        bool keepOriginalsHidden,std::string& note,
+        size_t* firstPieceOut){
+    auto& cols=manifest.colliders;
+    if(cutterIndex>=cols.size()){
+        note="pick a cutter collider first";
+        return 0;
+    }
+    auto overlaps=BooleanOverlaps(cutterIndex,segments);
+    if(overlaps.empty()){
+        note="cutter \""+cols[cutterIndex].name+
+            "\" does not overlap any collider - move or "
+            "resize it so it passes through what you want "
+            "to cut (it is drawn magenta in the preview)";
+        return 0;
+    }
+    // Cut every overlapping base against copies first; a
+    // base fully inside the cutter is consumed whole.
+    std::vector<Field::Collider> allPieces;
+    std::vector<size_t> baseIndices;
+    int consumed=0;
+    for(auto&[idx,vol]:overlaps){
+        (void)vol;
+        baseIndices.push_back(idx);
+        std::vector<Field::Collider> pieces;
+        std::string oneNote;
+        if(Field::BooleanCutColliders(cols[idx],
+                cols[cutterIndex],segments,pieces,oneNote))
+            allPieces.insert(allPieces.end(),
+                             pieces.begin(),pieces.end());
+        else
+            ++consumed; // covered entirely: nothing left
+    }
+    PushUndoSnapshot();
+    std::string group=UniqueColliderName(manifest,
+        cols[cutterIndex].name+" boolean cut");
+    size_t first=cols.size();
+    for(auto&piece:allPieces){
+        piece.group=group;
+        piece.name=UniqueColliderName(manifest,piece.name);
+        if(piece.material.empty())
+            piece.material="polycarbonate";
+        cols.push_back(piece);
+    }
+    std::vector<size_t> originals=baseIndices;
+    originals.push_back(cutterIndex);
+    if(keepOriginalsHidden){
+        for(size_t idx:originals) cols[idx].hidden=true;
+    }else{
+        std::sort(originals.begin(),originals.end(),
+                  std::greater<size_t>());
+        for(size_t idx:originals)
+            cols.erase(cols.begin()+idx);
+        first-=originals.size();
+    }
+    if(firstPieceOut)
+        *firstPieceOut=allPieces.empty()?cols.size():first;
+    SyncHistoryBaseline();
+    char buf[256];
+    std::snprintf(buf,sizeof(buf),
+        "boolean cut all overlapping: %zu collider%s cut, "
+        "%zu hull piece%s in one group%s, Ctrl+Z undoes it",
+        baseIndices.size(),baseIndices.size()==1?"":"s",
+        allPieces.size(),allPieces.size()==1?"":"s",
+        consumed?" (fully covered ones removed)":"");
+    note=buf;
+    return (int)allPieces.size();
+}
 bool FieldBuilderState::MoveColliderGroup(size_t i,
                                           glm::dvec3 deltaNwuM){
     auto& cols=manifest.colliders;

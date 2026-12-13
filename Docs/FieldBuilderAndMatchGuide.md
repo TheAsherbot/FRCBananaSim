@@ -356,7 +356,17 @@ Field keeps score. Match: pack timing following the DS clock.
   **Keep originals hidden** the base + cutter stay in the
   list ghosted with no physics, so you can unhide, adjust,
   and cut again; uncheck it to delete both originals.
-  Ctrl+Z undoes the whole cut. Any collider can be a
+  Ctrl+Z undoes the whole cut. The cutter is drawn
+  **magenta** in the preview with a CUTTER label, and
+  every collider it overlaps is drawn **orange** and
+  listed under the cutter with its shared volume - if the
+  list is empty, the cutter touches nothing, so move or
+  resize it. If the selected base is not in that list,
+  the panel says so instead of failing after Apply; use
+  **Select base** next to a listed collider, or **Cut All
+  Overlapping** to cut every overlapped collider in one
+  grouped, one-undo step (e.g. one hub cutter through all
+  the hub hull segments at once). Any collider can be a
   **Hidden** checkbox ghost with no physics body.
   Editor numbers are labeled by axis: X = Blue->Red
   (field length), Y = South->North (width), Z = up; collider

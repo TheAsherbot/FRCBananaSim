@@ -2879,6 +2879,111 @@ void RunFieldTest(TestContext& ctx){
         // Same collider as base and cutter: refused.
         TEST_EXPECT_EQ(ctx,bs.ApplyBooleanCut(
             0,0,24,true,bnote),0);
+        // Overlap listing + Cut All Overlapping: one cutter
+        // through two bases (hub segments), a third base it
+        // misses, and a fourth it covers entirely.
+        TEST_EXPECT_TRUE(ctx,
+            BooleanOverlapVolumeM3(ramp,hole,24)>0.01);
+        TEST_EXPECT_TRUE(ctx,
+            BooleanOverlapVolumeM3(ramp,far,24)==0);
+        Collider segA=ramp; segA.name="Seg A";
+        Collider segB=ramp; segB.name="Seg B";
+        segB.centerM={5,4.9,0.3};
+        Collider missed=ramp; missed.name="Missed";
+        missed.centerM={9,4,0.3};
+        Collider tiny=box; tiny.name="Tiny";
+        tiny.centerM={5,4,0.3};
+        tiny.halfExtentsM={0.05,0.05,0.05};
+        Collider hubCutter=hole; hubCutter.name="Hub Cutter";
+        hubCutter.radiusM=0.35; hubCutter.halfHeightM=1.0;
+        hubCutter.halfExtentsM={0.35,0.35,1};
+        FieldBuilderState ms; ms.manifest=m;
+        ms.manifest.colliders={segA,segB,missed,tiny,
+                               hubCutter};
+        ms.ResetHistory();
+        auto overlaps=ms.BooleanOverlaps(4,24);
+        // Seg A, Seg B and Tiny overlap; Missed does not.
+        TEST_EXPECT_EQ(ctx,(int)overlaps.size(),3);
+        bool sawMissed=false;
+        for(auto&[idx,vol]:overlaps){
+            TEST_EXPECT_TRUE(ctx,vol>0);
+            if(idx==2) sawMissed=true;
+        }
+        TEST_EXPECT_FALSE(ctx,sawMissed);
+        // Largest overlap first.
+        TEST_EXPECT_TRUE(ctx,
+            overlaps[0].second>=overlaps[1].second);
+        int multiMade=ms.ApplyBooleanCutAllOverlapping(
+            4,24,true,bnote,&firstPiece);
+        TEST_EXPECT_TRUE(ctx,multiMade>=8);
+        // Originals kept hidden (incl. consumed Tiny and
+        // the cutter); Missed untouched, still solid.
+        TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[0].hidden);
+        TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[1].hidden);
+        TEST_EXPECT_FALSE(ctx,ms.manifest.colliders[2].hidden);
+        TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[3].hidden);
+        TEST_EXPECT_TRUE(ctx,ms.manifest.colliders[4].hidden);
+        TEST_EXPECT_EQ(ctx,(int)firstPiece,5);
+        std::vector<Collider> multiPieces(
+            ms.manifest.colliders.begin()+5,
+            ms.manifest.colliders.end());
+        TEST_EXPECT_EQ(ctx,(int)multiPieces.size(),multiMade);
+        for(auto&pc:multiPieces)
+            TEST_EXPECT_TRUE(ctx,
+                pc.group==multiPieces[0].group);
+        // Holes in both segments, solid away from cutter.
+        TEST_EXPECT_FALSE(ctx,inAny(multiPieces,{5,4,0.15}));
+        TEST_EXPECT_FALSE(ctx,inAny(multiPieces,{5,4.32,0.15}));
+        TEST_EXPECT_TRUE(ctx,inAny(multiPieces,{5.6,4,0.15}));
+        TEST_EXPECT_TRUE(ctx,inAny(multiPieces,{5.6,4.9,0.15}));
+        // One undo restores all originals.
+        TEST_EXPECT_TRUE(ctx,ms.Undo());
+        TEST_EXPECT_EQ(ctx,(int)ms.manifest.colliders.size(),5);
+        TEST_EXPECT_FALSE(ctx,ms.manifest.colliders[0].hidden);
+        // Delete-originals mode: only Missed + pieces remain.
+        multiMade=ms.ApplyBooleanCutAllOverlapping(
+            4,12,false,bnote,&firstPiece);
+        TEST_EXPECT_TRUE(ctx,multiMade>=8);
+        TEST_EXPECT_EQ(ctx,(int)firstPiece,1);
+        TEST_EXPECT_TRUE(ctx,
+            ms.manifest.colliders[0].name=="Missed");
+        TEST_EXPECT_EQ(ctx,(int)ms.manifest.colliders.size(),
+                       1+multiMade);
+        // Cutter overlapping nothing: refused with reason.
+        FieldBuilderState ns; ns.manifest=m;
+        ns.manifest.colliders={missed,hubCutter};
+        ns.ResetHistory();
+        TEST_EXPECT_EQ(ctx,(int)ns.BooleanOverlaps(1,24).size(),0);
+        TEST_EXPECT_EQ(ctx,ns.ApplyBooleanCutAllOverlapping(
+            1,24,true,bnote),0);
+        TEST_EXPECT_TRUE(ctx,
+            bnote.find("does not overlap any")!=
+            std::string::npos);
+        // Preview feedback: cutter magenta, overlap orange,
+        // selected base yellow, CUTTER label present.
+        FieldBuilderState ps; ps.manifest=m;
+        ps.manifest.colliders={segA,hubCutter};
+        auto pscene=BuildPreviewScene(ps.manifest,{},
+            {PickKind::Collider,0},1,{0});
+        bool cutterMagenta=false,cutLabel=false;
+        for(auto&cy:pscene.cylinders)
+            if(cy.pickIndex==1)
+                cutterMagenta=cy.color.r>0.9f&&
+                    cy.color.g<0.3f&&cy.color.b>0.7f&&
+                    cy.color.a<0.9f;
+        for(auto&lb:pscene.labels)
+            if(lb.text.rfind("CUTTER:",0)==0) cutLabel=true;
+        TEST_EXPECT_TRUE(ctx,cutterMagenta);
+        TEST_EXPECT_TRUE(ctx,cutLabel);
+        auto pscene2=BuildPreviewScene(ps.manifest,{},
+            {},1,{0});
+        bool overlapOrange=false;
+        for(auto&b:pscene2.boxes)
+            if(b.pickIndex==0)
+                overlapOrange=b.color.r>0.9f&&
+                    b.color.g>0.4f&&b.color.g<0.7f&&
+                    b.color.b<0.3f;
+        TEST_EXPECT_TRUE(ctx,overlapOrange);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

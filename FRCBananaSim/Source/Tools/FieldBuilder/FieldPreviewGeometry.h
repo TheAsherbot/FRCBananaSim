@@ -102,9 +102,17 @@ struct PreviewScene {
 // real height/yaw, scoring zones (cylinder or box), piece spawns,
 // alliance stations with heading tick, AprilTag plates when loaded.
 // Selected item (if valid) is highlighted bright in the scene.
+// Boolean Cut feedback: booleanCutterIndex >= 0 draws that
+// collider magenta translucent with a CUTTER label (even if
+// hidden), and booleanOverlapIndices draw orange, so the
+// user can see the cutter and exactly what it touches
+// instead of guessing why a cut was refused.
 PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                                const std::vector<Field::AprilTag>& tags,
-                               PreviewSelection selection={});
+                               PreviewSelection selection={},
+                               int booleanCutterIndex=-1,
+                               const std::vector<int>&
+                                   booleanOverlapIndices={});
 // Ray through a screen point inside a viewport rect.
 bool RayFromScreen(glm::vec2 screen,glm::vec2 viewportMin,glm::vec2 viewportSize,
                    const glm::mat4& viewProj,glm::vec3& outOrigin,glm::vec3& outDir);

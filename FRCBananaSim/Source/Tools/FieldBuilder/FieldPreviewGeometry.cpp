@@ -19,7 +19,10 @@ glm::vec3 EngHalf(glm::dvec3 h){
 
 PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                                const std::vector<Field::AprilTag>& tags,
-                               PreviewSelection selection){
+                               PreviewSelection selection,
+                               int booleanCutterIndex,
+                               const std::vector<int>&
+                                   booleanOverlapIndices){
     auto highlight=[&](PickKind k,int i,glm::vec4 c){
         return selection==PreviewSelection{k,i}
             ? glm::vec4{1.0f,0.85f,0.15f,0.92f} : c; };
@@ -44,6 +47,17 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         // pickable so it can be selected and unhidden.
         if(c.hidden&&!(selection==PreviewSelection{PickKind::Collider,(int)i}))
             col={0.55f,0.55f,0.60f,0.22f};
+        // Boolean Cut feedback wins over hidden ghosting:
+        // cutter magenta, overlapped bases orange, selected
+        // base keeps its yellow highlight.
+        bool isCutter=(int)i==booleanCutterIndex;
+        bool isOverlap=std::find(booleanOverlapIndices.begin(),
+            booleanOverlapIndices.end(),(int)i)!=
+            booleanOverlapIndices.end();
+        if(isOverlap&&!(selection==
+                PreviewSelection{PickKind::Collider,(int)i}))
+            col={1.0f,0.55f,0.10f,0.90f};
+        if(isCutter) col={1.0f,0.15f,0.85f,0.55f};
         if(c.shape=="Hull"&&c.hullVerticesM.size()>=4){
             // Hull faces in local NWU, rotated/translated to
             // world NWU, then engine. Invalid verts fall
@@ -76,7 +90,7 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                 :(float)(c.halfHeightM>0?c.halfHeightM
                 :bar?half.y:half.z);
             PreviewCylinder pc{PreviewLayer::Colliders,
-                Eng(ctr,L,W),r,hh,col,false,
+                Eng(ctr,L,W),r,hh,col,isCutter,
                 PickKind::Collider,(int)i};
             pc.horizontal=bar; pc.yawDeg=(float)c.yawDeg;
             pc.pitchDeg=(float)c.pitchDeg; pc.rollDeg=(float)c.rollDeg;
@@ -85,13 +99,20 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             s.cylinders.push_back(pc);
         }else{
             PreviewBox b{PreviewLayer::Colliders,Eng(ctr,L,W),EngHalf(half),
-                         (float)c.yawDeg,col,false,PickKind::Collider,(int)i};
+                         (float)c.yawDeg,col,isCutter,PickKind::Collider,(int)i};
             b.pitchDeg=(float)c.pitchDeg; b.rollDeg=(float)c.rollDeg;
             if(c.shape=="Wedge"||c.shape=="Ramp") b.shape=PreviewShape::Wedge;
             b.faceKind=FaceKind::Collider; b.faceIndex=(int)i;
             b.faceLabel="Collider \""+c.name+"\"";
             s.boxes.push_back(b);
         }
+    }
+    if(booleanCutterIndex>=0&&
+       booleanCutterIndex<(int)m.colliders.size()){
+        auto&cc=m.colliders[booleanCutterIndex];
+        s.labels.push_back({Eng(cc.centerM,L,W)+
+            glm::vec3{0,(float)std::max(0.3,cc.halfExtentsM.z)+0.15f,0},
+            "CUTTER: "+cc.name,40});
     }
     // Scoring zones, translucent alliance color.
     for(size_t i=0;i<m.scoringZones.size();++i){ auto&z=m.scoringZones[i];

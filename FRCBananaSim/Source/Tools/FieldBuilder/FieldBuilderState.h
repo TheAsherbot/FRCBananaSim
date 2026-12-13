@@ -7,6 +7,7 @@
 #include <deque>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 namespace FRCBananaSim::Tools::FieldBuilder {
 // One selectable entry in the dropdown: either a field pack (folder
@@ -144,6 +145,24 @@ struct FieldBuilderState {
     // created (0 = failed, note says why). firstPieceOut
     // receives the first piece index when non-null.
     int ApplyBooleanCut(size_t baseIndex,size_t cutterIndex,
+                        int segments,bool keepOriginalsHidden,
+                        std::string& note,
+                        size_t* firstPieceOut=nullptr);
+    // Every non-hidden collider (except the cutter itself)
+    // the cutter overlaps, as (index, shared volume m3),
+    // largest overlap first. This is what the Boolean Cut
+    // panel lists so "cutter does not overlap the base" is
+    // never a mystery: the user sees which colliders the
+    // cutter actually touches.
+    std::vector<std::pair<size_t,double>> BooleanOverlaps(
+        size_t cutterIndex,int segments) const;
+    // Cut EVERY collider the cutter overlaps in one undo
+    // step (e.g. one Hub Cutter through all 6 hub hull
+    // segments). All pieces land in one group. A base the
+    // cutter covers entirely is consumed (hidden/deleted
+    // with the other originals, no pieces). Returns total
+    // pieces created; 0 = nothing overlapped, note says so.
+    int ApplyBooleanCutAllOverlapping(size_t cutterIndex,
                         int segments,bool keepOriginalsHidden,
                         std::string& note,
                         size_t* firstPieceOut=nullptr);

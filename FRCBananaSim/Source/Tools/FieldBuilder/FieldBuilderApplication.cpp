@@ -159,6 +159,18 @@ struct EditorUiState {
     void ClearGen(){ genSelection.clear(); genCandidates.clear();
         genChoice=0; genFitTris=0; genSelTris.clear();
         genDirty=false; }
+    // Boolean Cut panel state (shared with the preview so the
+    // cutter draws magenta and overlapped bases orange).
+    int boolCutter=-1;
+    int boolSegments=24;
+    bool boolKeepHidden=true;
+    std::string boolStatus;
+    // Cached overlap list for boolCutter (index, volume m3),
+    // recomputed only when the hash of cutter/segments/
+    // collider transforms changes - clipping every hull
+    // every frame would be wasteful.
+    std::vector<std::pair<size_t,double>> boolOverlaps;
+    size_t boolOverlapHash=0;
 };
 // Wrap a discrete edit (add/delete/...) in one undo step.
 template<typename F>
@@ -581,12 +593,16 @@ struct Preview3D {
         glDrawElements(GL_TRIANGLES,idx,GL_UNSIGNED_INT,nullptr);
     }
     // Renders scene into FBO; returns view-proj for label projection.
-    glm::mat4 Render(FieldBuilderState& state,const char* packPath,int w,int h,bool& usedGlb,PreviewSelection selection={}){
+    glm::mat4 Render(FieldBuilderState& state,const char* packPath,int w,int h,bool& usedGlb,PreviewSelection selection={},
+                     int booleanCutterIndex=-1,
+                     const std::vector<int>& booleanOverlapIndices={}){
         usedGlb=false;
         EnsureFbo(w,h);
         auto& m=state.manifest;
         PreviewScene scene=FilterPreviewScene(
-            BuildPreviewScene(m,state.aprilTags,selection),layers);
+            BuildPreviewScene(m,state.aprilTags,selection,
+                              booleanCutterIndex,
+                              booleanOverlapIndices),layers);
         std::error_code ec;
         auto glbFile=std::filesystem::path(packPath)/m.visualGlb;
         if(layers.visuals&&!m.visualGlb.empty()&&std::filesystem::exists(glbFile,ec))
@@ -1149,7 +1165,11 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             }
         }
     }
-    glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb,ui.selection);
+    std::vector<int> boolOverlapIdx;
+    for(auto&[idx,vol]:ui.boolOverlaps){
+        (void)vol; boolOverlapIdx.push_back((int)idx); }
+    glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb,ui.selection,
+                           ui.boolCutter,boolOverlapIdx);
     ImVec2 pos=ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
     ImGui::SetCursorScreenPos(pos);
@@ -1484,18 +1504,19 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // cutout - a ramp with a real hole in the middle.
         ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
                            "Boolean Cut (subtract)");
-        static int boolCutter=-1;
-        static int boolSegments=24;
-        static bool boolKeepHidden=true;
-        static std::string boolStatus;
+        int& boolCutter=ui.boolCutter;
+        int& boolSegments=ui.boolSegments;
+        bool& boolKeepHidden=ui.boolKeepHidden;
+        std::string& boolStatus=ui.boolStatus;
+        if(boolCutter>=(int)m.colliders.size()) boolCutter=-1;
         if(hasSel)
             ImGui::TextWrapped("Base (selected): %s (%s)",
                 m.colliders[ui.selection.index].name.c_str(),
                 m.colliders[ui.selection.index].shape.c_str());
         else
             ImGui::TextWrapped("Select the base collider in "
-                "the preview or list first (e.g. the ramp).");
-        if(boolCutter>=(int)m.colliders.size()) boolCutter=-1;
+                "the preview or list first (e.g. the ramp), "
+                "or use Cut All Overlapping below.");
         const char* cutterLabel=
             (boolCutter>=0&&boolCutter<(int)m.colliders.size())
             ?m.colliders[boolCutter].name.c_str()
@@ -1516,9 +1537,66 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                          &boolSegments,6,64);
         ImGui::Checkbox("Keep originals hidden (no physics, "
                         "redo the cut later)",&boolKeepHidden);
+        // What does the cutter actually touch? Cached by a
+        // hash of segments + every collider transform/shape,
+        // so moving the cutter updates the list but idle
+        // frames do not re-clip every hull.
+        if(boolCutter>=0){
+            size_t h=std::hash<int>{}(boolCutter*131+boolSegments);
+            auto mix=[&](double v){
+                h^=std::hash<double>{}(v)+0x9e3779b9+(h<<6)+(h>>2); };
+            for(auto&c:m.colliders){
+                mix(c.centerM.x); mix(c.centerM.y); mix(c.centerM.z);
+                mix(c.halfExtentsM.x); mix(c.halfExtentsM.y);
+                mix(c.halfExtentsM.z); mix(c.yawDeg);
+                mix(c.pitchDeg); mix(c.rollDeg); mix(c.radiusM);
+                mix(c.halfHeightM); mix(c.hidden?1.0:0.0);
+                h^=std::hash<std::string>{}(c.shape)+0x9e3779b9+(h<<6)+(h>>2);
+                h^=std::hash<size_t>{}(c.hullVerticesM.size())+0x9e3779b9+(h<<6)+(h>>2);
+            }
+            if(h!=ui.boolOverlapHash){
+                ui.boolOverlapHash=h;
+                ui.boolOverlaps=state.BooleanOverlaps(
+                    (size_t)boolCutter,boolSegments);
+            }
+        }else{
+            ui.boolOverlaps.clear(); ui.boolOverlapHash=0;
+        }
+        bool selOverlaps=false;
+        if(boolCutter>=0){
+            ImGui::TextWrapped("Cutter \"%s\" is magenta in "
+                "the preview. It overlaps %zu collider%s "
+                "(orange):",
+                m.colliders[boolCutter].name.c_str(),
+                ui.boolOverlaps.size(),
+                ui.boolOverlaps.size()==1?"":"s");
+            if(ui.boolOverlaps.empty())
+                ImGui::TextWrapped("  (none - move or resize "
+                    "the cutter so it passes through what "
+                    "you want to cut; check its center/size "
+                    "in its editor entry)");
+            for(auto&[idx,vol]:ui.boolOverlaps){
+                if(hasSel&&(int)idx==ui.selection.index)
+                    selOverlaps=true;
+                ImGui::PushID((int)idx);
+                if(ImGui::SmallButton("Select base"))
+                    ui.selection={PickKind::Collider,(int)idx};
+                ImGui::SameLine();
+                ImGui::TextWrapped("%s (%s) - %.4f m3 shared",
+                    m.colliders[idx].name.c_str(),
+                    m.colliders[idx].shape.c_str(),vol);
+                ImGui::PopID();
+            }
+            if(hasSel&&!selOverlaps&&!ui.boolOverlaps.empty())
+                ImGui::TextWrapped("Selected base \"%s\" does "
+                    "NOT overlap the cutter, so Apply Boolean "
+                    "Cut would remove nothing. Pick a base "
+                    "above, or Cut All Overlapping.",
+                    m.colliders[ui.selection.index].name.c_str());
+        }
         bool canCut=hasSel&&boolCutter>=0&&
             boolCutter<(int)m.colliders.size()&&
-            boolCutter!=ui.selection.index;
+            boolCutter!=ui.selection.index&&selOverlaps;
         ImGui::BeginDisabled(!canCut);
         if(ImGui::Button("Apply Boolean Cut")){
             size_t firstPiece=0;
@@ -1529,7 +1607,24 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(made>0){
                 ui.selection={PickKind::Collider,(int)firstPiece};
                 ui.scrollPending=true;
-                boolCutter=-1;
+                boolCutter=-1; ui.boolOverlaps.clear();
+                ui.boolOverlapHash=0;
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        bool canCutAll=boolCutter>=0&&!ui.boolOverlaps.empty();
+        ImGui::BeginDisabled(!canCutAll);
+        if(ImGui::Button("Cut All Overlapping")){
+            size_t firstPiece=0;
+            int made=state.ApplyBooleanCutAllOverlapping(
+                (size_t)boolCutter,boolSegments,
+                boolKeepHidden,boolStatus,&firstPiece);
+            if(made>0){
+                ui.selection={PickKind::Collider,(int)firstPiece};
+                ui.scrollPending=true;
+                boolCutter=-1; ui.boolOverlaps.clear();
+                ui.boolOverlapHash=0;
             }
         }
         ImGui::EndDisabled();
