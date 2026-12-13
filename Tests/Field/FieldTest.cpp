@@ -1336,9 +1336,14 @@ void RunFieldTest(TestContext& ctx){
         bs.manifest.colliders.push_back(bump);
         bs.MakeBumpComposite(0);
         auto bumpBodies=Physics::CreateFieldColliderBodies(jolt,bs.manifest);
-        auto ball2=dropBall({6.8,4.0,0.2});
+        // Spawn at resting height (no bounce loss) with speed
+        // well above the energy minimum: climbing the 0.30 m
+        // ridge needs sqrt(2*g*0.30)=2.43 m/s before slope-
+        // impact and rolling losses on the 31-degree wedge, so
+        // 2.5 m/s physically rolls back (Windows failure).
+        auto ball2=dropBall({6.8,4.0,0.08});
         // NWU +X velocity = engine +Z.
-        bi.SetLinearVelocity(ball2,JPH::Vec3(0,0,2.5f));
+        bi.SetLinearVelocity(ball2,JPH::Vec3(0,0,4.0f));
         bool crossed=false; double maxZ=0;
         for(int step=0;step<200*4;++step){
             jolt.Step(1.0f/200.0f);
