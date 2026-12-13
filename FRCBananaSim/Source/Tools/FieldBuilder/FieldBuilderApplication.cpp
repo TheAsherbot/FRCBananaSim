@@ -1270,6 +1270,46 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             ImGui::TextColored({1.0f,0.65f,0.2f,1.0f},"%s",
                                state.rotateWarning.c_str());
         ImGui::Separator();
+        // Mirror red<->blue (180 deg about field center, the
+        // rotational symmetry real fields have) and left<->right
+        // (across the width centerline). Selected mirrors the
+        // selected collider plus its whole group; All mirrors
+        // every collider on one side to the other.
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Mirror Colliders");
+        static bool mirrorReplace=true;
+        static bool mirrorIncludeRest=false;
+        ImGui::Checkbox("Replace existing counterpart",&mirrorReplace);
+        ImGui::Checkbox("Mirror All also zones/spawns/grids",
+                        &mirrorIncludeRest);
+        using MM=FieldBuilderState::MirrorMode;
+        ImGui::BeginDisabled(!hasSel);
+        if(ImGui::Button("Mirror Selected Red<->Blue"))
+            state.MirrorCollider((size_t)ui.selection.index,
+                                 MM::RedBlue,mirrorReplace);
+        ImGui::SameLine();
+        if(ImGui::Button("Mirror Selected Left<->Right"))
+            state.MirrorCollider((size_t)ui.selection.index,
+                                 MM::LeftRight,mirrorReplace);
+        ImGui::EndDisabled();
+        if(ImGui::Button("Mirror All Red -> Blue"))
+            state.MirrorAllColliders(MM::RedBlue,true,
+                                     mirrorReplace,mirrorIncludeRest);
+        ImGui::SameLine();
+        if(ImGui::Button("Mirror All Blue -> Red"))
+            state.MirrorAllColliders(MM::RedBlue,false,
+                                     mirrorReplace,mirrorIncludeRest);
+        if(ImGui::Button("Mirror All Left -> Right"))
+            state.MirrorAllColliders(MM::LeftRight,true,
+                                     mirrorReplace,mirrorIncludeRest);
+        ImGui::SameLine();
+        if(ImGui::Button("Mirror All Right -> Left"))
+            state.MirrorAllColliders(MM::LeftRight,false,
+                                     mirrorReplace,mirrorIncludeRest);
+        ImGui::TextWrapped("Red<->Blue rotates 180 deg about field "
+            "center and swaps RED/BLUE in names. Left is the north "
+            "half (y > width/2); Left<->Right flips y and swaps "
+            "LEFT/RIGHT. Group pieces mirror together. One undo step.");
+        ImGui::Separator();
         ExpandCollapseButtons(ui.forceColliders);
         ImGui::SameLine(); ImGui::TextDisabled("%zu colliders",m.colliders.size());
         for(size_t i=0;i<m.colliders.size();++i){ auto&c=m.colliders[i]; ImGui::PushID((int)i);
@@ -1318,8 +1358,11 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(ImGui::Button("Add Piece")){ state.AddColliderPiece(i);
                 ImGui::PopID(); break; }
             ImGui::TextDisabled("Wedge slopes down toward yaw+180; hub exit faces yaw+180.");
-            if(ImGui::Button("Mirror X")) state.MirrorColliderX(i);
-            ImGui::SameLine(); if(ImGui::Button("Mirror XY")) state.MirrorColliderXY(i);
+            if(ImGui::Button("Mirror Red<->Blue"))
+                state.MirrorCollider(i,MM::RedBlue,mirrorReplace);
+            ImGui::SameLine();
+            if(ImGui::Button("Mirror Left<->Right"))
+                state.MirrorCollider(i,MM::LeftRight,mirrorReplace);
             ImGui::SameLine(); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.colliders.erase(m.colliders.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }

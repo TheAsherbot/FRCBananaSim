@@ -1,6 +1,7 @@
 
 #include "Tools/FieldBuilder/FieldBuilderState.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -345,6 +346,175 @@ size_t FieldBuilderState::AddGeneratedCollider(
     SyncHistoryBaseline();
     return manifest.colliders.size()-1;
 }
+
+// Swap whole-word tokens in a name, preserving case style
+// (RED<->BLUE, Red<->Blue, red<->blue; LEFT<->RIGHT, L<->R as
+// standalone tokens only, so "ALLIANCE" is untouched).
+static bool SwapToken(std::string& name,const std::string& a,
+                      const std::string& b){
+    auto lower=[](std::string v){ for(char&ch:v)
+        ch=(char)std::tolower((unsigned char)ch); return v; };
+    std::string hay=lower(name), la=lower(a), lb=lower(b);
+    bool changed=false;
+    for(size_t pos=0;pos<name.size();){
+        size_t pa=hay.find(la,pos), pb=hay.find(lb,pos);
+        size_t p=std::min(pa,pb);
+        if(p==std::string::npos) break;
+        bool isA=(p==pa);
+        size_t len=isA?la.size():lb.size();
+        auto alpha=[&](size_t k){ return k<name.size()&&
+            std::isalpha((unsigned char)name[k]); };
+        if((p>0&&alpha(p-1))||alpha(p+len)){ pos=p+1; continue; }
+        std::string from=name.substr(p,len);
+        std::string to=isA?b:a;
+        bool allUpper=true,allLower=true;
+        for(char ch:from){ if(std::islower((unsigned char)ch)) allUpper=false;
+                           if(std::isupper((unsigned char)ch)) allLower=false; }
+        if(allLower) to=lower(to);
+        else if(!allUpper&&!to.empty()){
+            to=lower(to); to[0]=(char)std::toupper((unsigned char)to[0]); }
+        name.replace(p,len,to);
+        hay=lower(name); pos=p+to.size(); changed=true;
+    }
+    return changed;
+}
+static std::string MirroredName(std::string name,
+        FieldBuilderState::MirrorMode mode){
+    bool changed=false;
+    if(mode==FieldBuilderState::MirrorMode::RedBlue)
+        changed=SwapToken(name,"RED","BLUE");
+    else {
+        changed=SwapToken(name,"LEFT","RIGHT");
+        changed=SwapToken(name,"L","R")||changed;
+    }
+    if(!changed) name+=" mirrored";
+    return name;
+}
+static void MirrorColliderInPlace(Field::Collider& c,
+        const Field::FieldManifest& m,
+        FieldBuilderState::MirrorMode mode){
+    if(mode==FieldBuilderState::MirrorMode::RedBlue){
+        c.centerM.x=m.fieldLengthM-c.centerM.x;
+        c.centerM.y=m.fieldWidthM-c.centerM.y;
+        c.yawDeg+=180.0;
+    } else {
+        c.centerM.y=m.fieldWidthM-c.centerM.y;
+        c.yawDeg=-c.yawDeg;
+    }
+    while(c.yawDeg>180.0) c.yawDeg-=360.0;
+    while(c.yawDeg<=-180.0) c.yawDeg+=360.0;
+}
+int FieldBuilderState::MirrorCollider(size_t i,MirrorMode mode,
+                                      bool replaceExisting){
+    if(i>=manifest.colliders.size()) return 0;
+    // Whole group travels together (hub walls, tower posts+bar).
+    std::vector<size_t> src{i};
+    if(!manifest.colliders[i].group.empty())
+        for(size_t j=0;j<manifest.colliders.size();++j)
+            if(j!=i&&manifest.colliders[j].group==
+                     manifest.colliders[i].group) src.push_back(j);
+    PushUndoSnapshot();
+    int done=0;
+    for(size_t j:src){
+        Field::Collider c=manifest.colliders[j];
+        MirrorColliderInPlace(c,manifest,mode);
+        c.name=MirroredName(c.name,mode);
+        if(!c.group.empty()) c.group=MirroredName(c.group,mode);
+        bool placed=false;
+        if(replaceExisting)
+            for(size_t k=0;k<manifest.colliders.size();++k)
+                if(k!=j&&manifest.colliders[k].name==c.name){
+                    manifest.colliders[k]=c; placed=true; break; }
+        if(!placed){
+            c.name=UniqueColliderName(manifest,c.name);
+            manifest.colliders.push_back(c);
+        }
+        ++done;
+    }
+    SyncHistoryBaseline();
+    return done;
+}
+int FieldBuilderState::MirrorAllColliders(MirrorMode mode,
+        bool fromPositiveSide,bool replaceExisting,
+        bool includeZonesSpawns){
+    auto onSourceSide=[&](glm::dvec3 p){
+        double half=(mode==MirrorMode::RedBlue)
+            ?manifest.fieldLengthM/2:manifest.fieldWidthM/2;
+        double v=(mode==MirrorMode::RedBlue)?p.x:p.y;
+        return fromPositiveSide?v>half+1e-9:v<half-1e-9; };
+    std::vector<Field::Collider> src;
+    for(auto&c:manifest.colliders)
+        if(onSourceSide(c.centerM)) src.push_back(c);
+    std::vector<Field::ScoringZone> zsrc;
+    std::vector<Field::PieceSpawn> ssrc;
+    std::vector<Field::SpawnGrid> gsrc;
+    if(includeZonesSpawns){
+        for(auto&z:manifest.scoringZones)
+            if(onSourceSide(z.centerM)) zsrc.push_back(z);
+        for(auto&sp:manifest.pieceSpawns)
+            if(onSourceSide(sp.positionM)) ssrc.push_back(sp);
+        for(auto&g:manifest.spawnGrids)
+            if(onSourceSide(g.positionM)) gsrc.push_back(g);
+    }
+    if(src.empty()&&zsrc.empty()&&ssrc.empty()&&gsrc.empty())
+        return 0;
+    PushUndoSnapshot();
+    int done=0;
+    for(auto c:src){
+        MirrorColliderInPlace(c,manifest,mode);
+        c.name=MirroredName(c.name,mode);
+        if(!c.group.empty()) c.group=MirroredName(c.group,mode);
+        bool placed=false;
+        if(replaceExisting)
+            for(auto&e:manifest.colliders)
+                if(e.name==c.name){ e=c; placed=true; break; }
+        if(!placed){
+            c.name=UniqueColliderName(manifest,c.name);
+            manifest.colliders.push_back(c);
+        }
+        ++done;
+    }
+    auto mirrorPoint=[&](glm::dvec3& p){
+        if(mode==MirrorMode::RedBlue){
+            p.x=manifest.fieldLengthM-p.x;
+            p.y=manifest.fieldWidthM-p.y;
+        } else p.y=manifest.fieldWidthM-p.y; };
+    auto mirrorVec=[&](glm::dvec3& v){
+        if(mode==MirrorMode::RedBlue){ v.x=-v.x; v.y=-v.y; }
+        else v.y=-v.y; };
+    for(auto z:zsrc){
+        mirrorPoint(z.centerM); mirrorPoint(z.exitPositionM);
+        mirrorVec(z.exitVelocityMps); mirrorVec(z.entryPlaneNormal);
+        if(mode==MirrorMode::RedBlue) z.alliance=FlipAlliance(z.alliance);
+        z.id=MirroredName(z.id,mode);
+        if(!z.name.empty()) z.name=MirroredName(z.name,mode);
+        bool placed=false;
+        if(replaceExisting)
+            for(auto&e:manifest.scoringZones)
+                if(e.id==z.id){ e=z; placed=true; break; }
+        if(!placed){
+            std::string base=z.id; int k=2;
+            auto taken=[&](const std::string& n){
+                for(auto&e:manifest.scoringZones)
+                    if(e.id==n) return true; return false; };
+            while(taken(z.id)) z.id=base+" ("+std::to_string(k++)+")";
+            manifest.scoringZones.push_back(z);
+        }
+    }
+    for(auto sp:ssrc){
+        mirrorPoint(sp.positionM);
+        if(!sp.name.empty()) sp.name=MirroredName(sp.name,mode);
+        manifest.pieceSpawns.push_back(sp);
+    }
+    for(auto g:gsrc){
+        mirrorPoint(g.positionM);
+        g.yawDeg=(mode==MirrorMode::RedBlue)?g.yawDeg+180.0:-g.yawDeg;
+        if(!g.name.empty()) g.name=MirroredName(g.name,mode);
+        manifest.spawnGrids.push_back(g);
+    }
+    SyncHistoryBaseline();
+    return done;
+}
 void FieldBuilderState::MirrorColliderX(size_t i){
     if(i>=manifest.colliders.size()) return; PushUndoSnapshot();
     auto c=manifest.colliders[i];
@@ -352,11 +522,7 @@ void FieldBuilderState::MirrorColliderX(size_t i){
     manifest.colliders.push_back(c); SyncHistoryBaseline();
 }
 void FieldBuilderState::MirrorColliderXY(size_t i){
-    if(i>=manifest.colliders.size()) return; PushUndoSnapshot();
-    auto c=manifest.colliders[i];
-    c.centerM.x=manifest.fieldLengthM-c.centerM.x;
-    c.centerM.y=manifest.fieldWidthM-c.centerM.y; c.name+="_mirroredXY";
-    manifest.colliders.push_back(c); SyncHistoryBaseline();
+    MirrorCollider(i,MirrorMode::RedBlue);
 }
 void FieldBuilderState::MirrorZoneX(size_t i){
     if(i>=manifest.scoringZones.size()) return; PushUndoSnapshot();

@@ -1949,6 +1949,69 @@ void RunFieldTest(TestContext& ctx){
         bad("1e999");                 // non-finite result
         bad("(-1)^0.5");              // NaN result
     }
+    // Mirror red<->blue (180 about center) and left<->right.
+    {
+        using namespace Tools::FieldBuilder;
+        using MM=FieldBuilderState::MirrorMode;
+        FieldBuilderState fb; fb.ResetHistory();
+        fb.manifest.fieldLengthM=16.0; fb.manifest.fieldWidthM=8.0;
+        Field::Collider tower; tower.name="BLOCK CAD: TOWER, RED:1";
+        tower.centerM={15.0,3.0,1.0}; tower.yawDeg=30;
+        tower.group="TOWER, RED";
+        Field::Collider bar; bar.name="TOWER, RED bar";
+        bar.shape="Bar"; bar.centerM={15.0,3.0,1.8}; bar.yawDeg=30;
+        bar.group="TOWER, RED";
+        Field::Collider stale; stale.name="BLOCK CAD: TOWER, BLUE:1";
+        stale.centerM={9,9,9};
+        Field::Collider left; left.name="TRENCH, LEFT L";
+        left.centerM={4.0,7.0,0.5}; left.yawDeg=20;
+        fb.manifest.colliders={tower,bar,stale,left};
+        // Group mirrors together, replace overwrites stale BLUE.
+        TEST_EXPECT_EQ(ctx,fb.MirrorCollider(0,MM::RedBlue,true),2);
+        TEST_EXPECT_EQ(ctx,(int)fb.manifest.colliders.size(),5);
+        TEST_EXPECT_NEAR(ctx,fb.manifest.colliders[2].centerM.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,fb.manifest.colliders[2].centerM.y,5.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,fb.manifest.colliders[2].yawDeg,-150.0,1e-9);
+        TEST_EXPECT_TRUE(ctx,fb.manifest.colliders[2].group=="TOWER, BLUE");
+        TEST_EXPECT_TRUE(ctx,fb.manifest.colliders[4].name=="TOWER, BLUE bar");
+        TEST_EXPECT_TRUE(ctx,fb.Undo());
+        TEST_EXPECT_EQ(ctx,(int)fb.manifest.colliders.size(),4);
+        TEST_EXPECT_TRUE(ctx,fb.Redo());
+        // Left<->right: y flips, yaw negates, LEFT->RIGHT.
+        TEST_EXPECT_EQ(ctx,fb.MirrorCollider(3,MM::LeftRight),1);
+        auto& rc=fb.manifest.colliders.back();
+        TEST_EXPECT_TRUE(ctx,rc.name=="TRENCH, RIGHT R");
+        TEST_EXPECT_NEAR(ctx,rc.centerM.x,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.centerM.y,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rc.yawDeg,-20.0,1e-9);
+        // Mirror all Red->Blue with zones/spawns, replace on.
+        FieldBuilderState fa; fa.ResetHistory();
+        fa.manifest.fieldLengthM=16.0; fa.manifest.fieldWidthM=8.0;
+        Field::Collider hub; hub.name="HUB, RED:1";
+        hub.centerM={12.0,2.0,1.0}; hub.yawDeg=0;
+        Field::Collider mid; mid.name="CENTER";
+        mid.centerM={8.0,4.0,1.0};
+        fa.manifest.colliders={hub,mid};
+        Field::ScoringZone z; z.id="red_score"; z.alliance="Red";
+        z.centerM={12.0,2.0,1.0}; z.exitPositionM={13.0,2.0,0.5};
+        z.exitVelocityMps={1.0,0.5,0.0};
+        fa.manifest.scoringZones={z};
+        fa.manifest.pieceSpawns={{"fuel",{12.0,2.0,0.1},"red spawn"}};
+        TEST_EXPECT_EQ(ctx,fa.MirrorAllColliders(MM::RedBlue,true,true,true),1);
+        TEST_EXPECT_EQ(ctx,(int)fa.manifest.colliders.size(),3);
+        TEST_EXPECT_TRUE(ctx,fa.manifest.colliders[2].name=="HUB, BLUE:1");
+        TEST_EXPECT_NEAR(ctx,fa.manifest.colliders[2].centerM.x,4.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,fa.manifest.colliders[2].centerM.y,6.0,1e-9);
+        TEST_EXPECT_EQ(ctx,(int)fa.manifest.scoringZones.size(),2);
+        TEST_EXPECT_TRUE(ctx,fa.manifest.scoringZones[1].alliance=="Blue");
+        TEST_EXPECT_NEAR(ctx,fa.manifest.scoringZones[1].exitVelocityMps.x,-1.0,1e-9);
+        TEST_EXPECT_EQ(ctx,(int)fa.manifest.pieceSpawns.size(),2);
+        TEST_EXPECT_NEAR(ctx,fa.manifest.pieceSpawns[1].positionM.x,4.0,1e-9);
+        // Mirror all Left->Right (north half to south).
+        TEST_EXPECT_EQ(ctx,fa.MirrorAllColliders(MM::LeftRight,true),1);
+        TEST_EXPECT_NEAR(ctx,fa.manifest.colliders.back().centerM.y,2.0,1e-9);
+        TEST_EXPECT_TRUE(ctx,fa.Undo());
+    }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));

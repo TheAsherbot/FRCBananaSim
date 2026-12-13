@@ -69,6 +69,33 @@ struct FieldBuilderState {
     bool ImportWpilibAprilTags(size_t candidateIndex);
     std::vector<std::string> Validate() const;
     void MirrorColliderX(size_t i);   // Blue<->Red across field length
+    // --- Mirror red<->blue / left<->right ------------------------
+    // RedBlue: rotational symmetry of a real field - 180 deg yaw
+    // about field center (x'=L-x, y'=W-y, yaw+=180), names swap
+    // RED<->BLUE. LeftRight: mirror across the width centerline
+    // (y'=W-y, yaw=-yaw), names swap LEFT<->RIGHT / L<->R.
+    // MirrorCollider mirrors collider i plus every collider in
+    // its group (composite pieces travel together). The copy's
+    // group name is swapped the same way. With replaceExisting,
+    // a collider already carrying the target name is overwritten
+    // in place instead of adding a duplicate. One undo step.
+    // Returns pieces created/replaced (0 = bad index).
+    enum class MirrorMode { RedBlue, LeftRight };
+    int MirrorCollider(size_t i,MirrorMode mode,
+                       bool replaceExisting=false);
+    // Mirror every collider on one side to the other:
+    //   RedBlue, fromPositiveSide=true  -> Red half to Blue
+    //   RedBlue, fromPositiveSide=false -> Blue half to Red
+    //   LeftRight, true  -> Left (north, y>W/2) to Right
+    //   LeftRight, false -> Right (south) to Left
+    // Source side is decided by collider center; centerline
+    // colliders are skipped. includeZonesSpawns also mirrors
+    // scoring zones (alliance flips for RedBlue) and piece
+    // spawns/grids from that side. One undo step. Returns
+    // colliders created/replaced.
+    int MirrorAllColliders(MirrorMode mode,bool fromPositiveSide,
+                           bool replaceExisting=false,
+                           bool includeZonesSpawns=false);
     // --- Composite colliders -------------------------------------
     // Convert one solid box into editable pieces (one undo step,
     // pieces share group = original name). Returns pieces created,

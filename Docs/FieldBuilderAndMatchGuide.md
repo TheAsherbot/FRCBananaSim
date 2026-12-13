@@ -209,6 +209,18 @@ empty names are rejected. Zone/piece ids stay stable underneath
   stations win over AprilTags; overlapping labels move or hide,
   which matters most at driver-station camera views).
 - **Colliders**: rename, adjust center/size/yaw, Mirror, Delete, Add.
+  **Mirror Colliders** (top of the Colliders tab): **Mirror Selected
+  Red<->Blue** copies the selected collider (plus its whole group -
+  hub walls, tower posts+bar travel together) to the other alliance
+  by rotating 180 degrees about field center, which is the symmetry
+  real fields have, and swaps RED/BLUE in the name. **Mirror
+  Selected Left<->Right** flips it across the width centerline
+  (Left = north half) and swaps LEFT/RIGHT. **Mirror All Red ->
+  Blue** (and Blue -> Red, Left -> Right, Right -> Left) rebuilds
+  one whole side from the other; tick **Replace existing
+  counterpart** to overwrite the old copies instead of duplicating,
+  and **Mirror All also zones/spawns/grids** to carry those along.
+  Every mirror is one undo step.
   **Rotate All Colliders** (top of the Colliders tab) turns the whole
   collider set 90 degrees around **any** axis, one undoable step.
   Field axes are NWU (X = length Blue->Red, Y = width
