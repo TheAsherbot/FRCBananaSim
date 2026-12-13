@@ -7,6 +7,7 @@
 // panel with editor tabs. No free-floating draggable windows.
 #include "Tools/FieldBuilder/FieldBuilderState.h"
 #include "Tools/FieldBuilder/FieldPreviewGeometry.h"
+#include "Tools/FieldBuilder/ExpressionEval.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Renderer/GlbMeshLoader.h"
@@ -16,6 +17,8 @@
 #include <imgui/backend/imgui_impl_glfw.h>
 #include <imgui/backend/imgui_impl_opengl3.h>
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -28,13 +31,55 @@ using namespace FRCBananaSim::Tools::FieldBuilder;
 // (ImGui's own label renders right of the box and long labels
 // ran off the panel - Asher saw only a stray "x" between boxes
 // with no idea which box was X, Y or Z.)
+// Numeric field that accepts math expressions: type
+// "0.901700 / 2" (also + - * / % ^, parentheses, pi) and
+// press Enter or click away to evaluate. The value only
+// changes on commit, so undo coalescing (which polls the
+// manifest) sees one edit per commit. Invalid input turns
+// red on Enter and stays editable; clicking away reverts.
+static bool ExprInputDouble(const char* id,double* v){
+    struct EditState{ char buf[160]=""; bool invalid=false;
+                      bool refocus=false; std::string error; };
+    static std::map<ImGuiID,EditState> edits;
+    EditState& st=edits[ImGui::GetID(id)];
+    if(st.refocus){ ImGui::SetKeyboardFocusHere(0); st.refocus=false; }
+    if(st.invalid)
+        ImGui::PushStyleColor(ImGuiCol_FrameBg,
+                              ImVec4(0.45f,0.12f,0.12f,1.0f));
+    bool entered=ImGui::InputText(id,st.buf,sizeof(st.buf),
+                                  ImGuiInputTextFlags_EnterReturnsTrue);
+    if(st.invalid) ImGui::PopStyleColor();
+    if(ImGui::IsItemEdited()) st.invalid=false;
+    bool changed=false;
+    if(entered||ImGui::IsItemDeactivatedAfterEdit()){
+        double result=0.0; std::string err;
+        if(EvaluateExpression(st.buf,result,&err)){
+            if(result!=*v){ *v=result; changed=true; }
+            st.invalid=false;
+        }else if(entered){
+            // Keep the text so it can be fixed; refocus.
+            st.invalid=true; st.error=err; st.refocus=true;
+        }
+        // Invalid on blur: fall through to the reseed below,
+        // which reverts the text to the current value.
+    }
+    if(st.invalid&&ImGui::IsItemHovered())
+        ImGui::SetTooltip("Invalid expression: %s",st.error.c_str());
+    if(!ImGui::IsItemActive()&&!st.refocus){
+        // Not editing: always show the live value (covers
+        // undo/align/rotate changing it, Esc, invalid blur).
+        std::snprintf(st.buf,sizeof(st.buf),"%.10g",*v);
+        st.invalid=false;
+    }
+    return changed;
+}
 static void LabeledInputDouble(const char* label,double* v){
     ImGui::PushID(label);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
     ImGui::SameLine(210.0f);
     ImGui::SetNextItemWidth(110.0f);
-    ImGui::InputDouble("##v",v);
+    ExprInputDouble("##v",v);
     ImGui::PopID();
 }
 static void LabeledInputInt(const char* label,int* v){
@@ -43,7 +88,11 @@ static void LabeledInputInt(const char* label,int* v){
     ImGui::TextUnformatted(label);
     ImGui::SameLine(210.0f);
     ImGui::SetNextItemWidth(110.0f);
-    ImGui::InputInt("##v",v);
+    double d=(double)*v;
+    if(ExprInputDouble("##v",&d)){
+        double r=std::round(d);
+        if(r>= -2147483648.0&&r<=2147483647.0) *v=(int)r;
+    }
     ImGui::PopID();
 }
 // XYZ stacked, axis named BEFORE each box (one per line so
@@ -63,7 +112,7 @@ static void InputDouble3(const char* label,double* v){
         ImGui::SameLine(150.0f);
         ImGui::SetNextItemWidth(110.0f);
         char id[8]; std::snprintf(id,sizeof(id),"##a%d",i);
-        ImGui::InputDouble(id,&v[i]);
+        ExprInputDouble(id,&v[i]);
     }
     ImGui::PopID();
 }
@@ -1169,7 +1218,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::Checkbox("Also move zones/spawns/stations/grids",
                         &moveIncludeRest);
         ImGui::SetNextItemWidth(90.0f);
-        ImGui::InputDouble("step (m)",&moveStep,0.001,0.01,"%.3f");
+        ExprInputDouble("##movestep",&moveStep);
+        ImGui::SameLine(); ImGui::TextDisabled("step (m)");
         auto moveBtn=[&](const char* label,glm::dvec3 d){
             if(ImGui::SmallButton(label))
                 state.TranslateAllColliders(d,moveIncludeRest); };

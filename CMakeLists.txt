@@ -312,6 +312,7 @@ add_executable(FieldBuilder
     FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderApplication.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldPreviewGeometry.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/ExpressionEval.cpp
     External/glad/src/glad.c
     External/imgui/include/imgui/imgui.cpp
     External/imgui/include/imgui/imgui_draw.cpp
@@ -431,6 +432,7 @@ set(TEST_SOURCES
     Tests/Field/FieldTest.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldPreviewGeometry.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/ExpressionEval.cpp
     Tests/Robot/RobotAssemblerTest.cpp
     Tests/Integration/FullRobotEnduranceTest.cpp
     Tests/Robot/ServoMechanismTest.cpp
