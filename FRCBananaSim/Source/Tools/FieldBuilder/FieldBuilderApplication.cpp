@@ -2803,8 +2803,10 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             "Field center (normal +X)"};
         ImGui::SetNextItemWidth(-1);
         ImGui::Combo("##planemode",&planeMode,planeModes,7);
-        LabeledInputDouble("Offset (m)",&ui.planeOffsetM);
-        LabeledInputDouble("Angle (deg)",&ui.planeAngleDeg);
+        if(planeMode==0||planeMode==4)
+            LabeledInputDouble("Offset (m)",&ui.planeOffsetM);
+        if(planeMode==2||planeMode==3)
+            LabeledInputDouble("Angle (deg)",&ui.planeAngleDeg);
         static double custPt[3]={0,0,0};
         static double custYaw=0,custPitch=0;
         if(planeMode==5){
@@ -2814,23 +2816,38 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         }
         bool face1=ui.measureFirst.Valid();
         bool face2=ui.measureSecond.Valid();
-        if(ImGui::Button(ui.pickTarget==1
-                ?"Click a face for Face 1..."
-                :"Select Face 1")){
-            ui.measureMode=true; ui.pickTarget=1; }
-        ImGui::SameLine();
-        if(ImGui::Button(ui.pickTarget==2
-                ?"Click a face for Face 2..."
-                :"Select Face 2")){
-            ui.measureMode=true; ui.pickTarget=2; }
-        ImGui::SameLine();
-        if(ImGui::Button(ui.pickTarget==3
-                ?"Click near an edge..."
-                :"Select Edge")){
-            ui.measureMode=true; ui.pickTarget=3; }
-        ImGui::TextDisabled("Face 1: %s | Face 2: %s | Edge: %s",
-            face1?"picked":"none",face2?"picked":"none",
-            ui.edgeValid?"picked":"none");
+        bool needFace1=planeMode==0||planeMode==1||planeMode==2;
+        bool needFace2=planeMode==1;
+        bool needEdge=planeMode==3;
+        if(needFace1){
+            if(ImGui::Button(ui.pickTarget==1
+                    ?"Click a face for Face 1..."
+                    :"Select Face 1")){
+                ui.measureMode=true; ui.pickTarget=1; }
+            ImGui::SameLine();
+            ImGui::TextDisabled(face1?"picked":"not picked");
+        }
+        if(needFace2){
+            if(ImGui::Button(ui.pickTarget==2
+                    ?"Click a face for Face 2..."
+                    :"Select Face 2")){
+                ui.measureMode=true; ui.pickTarget=2; }
+            ImGui::SameLine();
+            ImGui::TextDisabled(face2?"picked":"not picked");
+        }
+        if(needEdge){
+            if(ImGui::Button(ui.pickTarget==3
+                    ?"Click near an edge..."
+                    :"Select Edge")){
+                ui.measureMode=true; ui.pickTarget=3; }
+            ImGui::SameLine();
+            ImGui::TextDisabled(ui.edgeValid?"picked":"not picked");
+        }
+        if(planeMode==4)
+            ImGui::TextDisabled(ui.selectedPlane>=0&&
+                ui.selectedPlane<(int)m.mirrorPlanes.size()
+                ?"Uses the selected plane above"
+                :"Select a plane above first");
         auto faceNwu=[&](const FaceHit& h,glm::dvec3& pt,
                          glm::dvec3& n){
             pt=FRCBananaSim::Field::FieldCoords::
