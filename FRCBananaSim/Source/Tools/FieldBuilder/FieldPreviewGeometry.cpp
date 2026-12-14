@@ -1707,6 +1707,10 @@ std::vector<ColliderCandidate> FitColliderCandidates(
         if(!autoRotate) axis={0,1,0};
         if(glm::length(axis)>1e-9){
             glm::dvec3 a=glm::normalize(axis);
+            // Axis is undirected: pick the sign with +Y so
+            // yaw lands in (-90,90] instead of 135 for a
+            // 45-degree bar.
+            if(a.y<0||(a.y==0&&a.x<0)) a=-a;
             glm::dvec3 ref=std::abs(a.z)<0.9?glm::dvec3{0,0,1}
                                             :glm::dvec3{1,0,0};
             glm::dvec3 perp=glm::normalize(glm::cross(ref,a));
@@ -1936,8 +1940,16 @@ std::vector<ColliderCandidate> FitColliderCandidates(
         }
     }
     for(auto&cand:out){
+        // Bar Euler can come out yaw+180/roll 180 for the
+        // same axis: fold it back.
+        if(cand.collider.shape=="Bar"&&
+           std::abs(std::abs(cand.collider.rollDeg)-180)<1e-6){
+            cand.collider.yawDeg-=180;
+            cand.collider.rollDeg=0;
+        }
         // Box/bar axis sign is irrelevant: yaw into (-90,90].
-        if(cand.collider.shape=="Box"&&
+        if((cand.collider.shape=="Box"||
+            cand.collider.shape=="Bar")&&
            std::abs(cand.collider.pitchDeg)<1e-9&&
            std::abs(cand.collider.rollDeg)<1e-9){
             double y=cand.collider.yawDeg;
@@ -1945,6 +1957,15 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             while(y>90) y-=180;
             cand.collider.yawDeg=y;
         }
+    }
+    // Complexity penalty: a hull fits anything exactly, so
+    // without this it always wins and Generate never offers
+    // the editable Box/Bar the user actually wants. Simple
+    // shapes win unless they fit clearly worse.
+    for(auto&cand:out){
+        if(cand.collider.shape=="Hull") cand.score+=0.02;
+        else if(cand.collider.shape=="Compound")
+            cand.score+=0.015;
     }
     std::sort(out.begin(),out.end(),
               [](const ColliderCandidate&a,const ColliderCandidate&b){

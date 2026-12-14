@@ -622,8 +622,11 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,rot2.manifest.colliders[0].yawDeg,120.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].centerM.x,4.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].centerM.y,4.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].halfExtentsM.x,0.5,1e-9);
-        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].halfExtentsM.y,1.0,1e-9);
+        // halfExtents are local pre-yaw: unchanged, yaw
+        // carries the rotation (swapping would double it).
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].halfExtentsM.x,1.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].halfExtentsM.y,0.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].yawDeg,90.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].exitVelocityMps.x,0.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].exitVelocityMps.y,1.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rot2.manifest.scoringZones[0].entryPlaneNormal.y,-1.0,1e-9);
@@ -1369,11 +1372,12 @@ void RunFieldTest(TestContext& ctx){
         bs.manifest=rampM;
         auto scene=Tools::FieldBuilder::BuildPreviewScene(
             bs.manifest,{});
-        int rampBoxes=0;
-        for(auto&b:scene.boxes)
-            if(b.layer==Tools::FieldBuilder::
-                   PreviewLayer::Colliders) ++rampBoxes;
-        TEST_EXPECT_TRUE(ctx,rampBoxes>=2);
+        // Compound preview: one hull per sub-part.
+        int rampParts=0;
+        for(auto&h:scene.hulls)
+            if(h.pickKind==Tools::FieldBuilder::
+                   PickKind::Collider) ++rampParts;
+        TEST_EXPECT_TRUE(ctx,rampParts>=2);
     }
 #ifndef BANANA_NO_JOLT_LINK
     // --- Physics: ball traverses the Two-Way Ramp compound.
@@ -1402,6 +1406,10 @@ void RunFieldTest(TestContext& ctx){
                 JPH::Quat::sIdentity(),JPH::EMotionType::Dynamic,
                 Physics::ObjectLayers::GamePiece);
             bs.mFriction=0.65f; bs.mRestitution=0.35f;
+            // Fast pieces use LinearCast CCD in the sim;
+            // mirror that so thin gates cannot tunnel.
+            bs.mMotionQuality=
+                JPH::EMotionQuality::LinearCast;
             bs.mOverrideMassProperties=JPH::EOverrideMassProperties::CalculateInertia;
             bs.mMassPropertiesOverride.mMass=0.22f;
             return bi.CreateAndAddBody(bs,JPH::EActivation::Activate);
@@ -1822,6 +1830,7 @@ void RunFieldTest(TestContext& ctx){
             z.centerM={2,4,0.5}; z.halfExtentsM={0.5,0.5,0.5};
             mm.scoringZones.push_back(z);
             ScoringZone zc; zc.id="hub_zone"; zc.alliance="Red";
+            zc.shape="Cylinder";
             zc.centerM={14,4,0.5}; zc.radiusM=0.6; zc.halfHeightM=0.5;
             mm.scoringZones.push_back(zc);
             mm.pieceSpawns.push_back({"fuel",{4,4,0.1},"Fuel A"});
@@ -2959,14 +2968,13 @@ void RunFieldTest(TestContext& ctx){
             size_t first=gs.AddGeneratedColliders(
                 compound->parts);
             TEST_EXPECT_EQ(ctx,(int)first,0);
-            TEST_EXPECT_EQ(ctx,(int)gs.manifest.colliders.size(),
-                           (int)compound->parts.size());
-            for(auto&c:gs.manifest.colliders){
-                TEST_EXPECT_TRUE(ctx,c.shape=="Hull");
-                TEST_EXPECT_TRUE(ctx,!c.group.empty());
-                TEST_EXPECT_TRUE(ctx,
-                    c.group==gs.manifest.colliders[0].group);
-            }
+            // One Compound entry holding every part.
+            TEST_EXPECT_EQ(ctx,(int)gs.manifest.colliders.size(),1);
+            TEST_EXPECT_TRUE(ctx,
+                gs.manifest.colliders[0].shape=="Compound");
+            TEST_EXPECT_EQ(ctx,
+                (int)gs.manifest.colliders[0].subHullsM.size(),
+                (int)compound->parts.size());
         }
         // Convex selection stays a single hull (no compound).
         std::vector<glm::dvec3> boxPts;
@@ -3376,10 +3384,11 @@ void RunFieldTest(TestContext& ctx){
             {},1,{0});
         bool overlapOrange=false;
         for(auto&b:pscene2.boxes)
-            if(b.pickIndex==0)
-                overlapOrange=b.color.r>0.9f&&
-                    b.color.g>0.4f&&b.color.g<0.7f&&
-                    b.color.b<0.3f;
+            if(b.pickKind==PickKind::Collider&&
+               b.pickIndex==0)
+                overlapOrange=overlapOrange||
+                    (b.color.r>0.9f&&b.color.g>0.4f&&
+                     b.color.g<0.7f&&b.color.b<0.3f);
         TEST_EXPECT_TRUE(ctx,overlapOrange);
     }
     // One-way collider: JSON round-trip, direction math,

@@ -965,6 +965,9 @@ bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
         for(auto&h:manifest.pieceSpawners){
             h.positionM=rotPoint(h.positionM);
             h.yawDeg=rotHeading(h.yawDeg); }
+        for(auto&z:manifest.startZones){
+            z.centerM=rotPoint(z.centerM);
+            z.yawDeg=rotHeading(z.yawDeg); }
         for(auto&[k,v]:manifest.allianceStations){
             glm::dvec3 p=rotPoint({v.xM,v.yM,0});
             v.xM=p.x; v.yM=p.y; v.headingDeg=rotHeading(v.headingDeg);
