@@ -955,6 +955,24 @@ FaceHit PickVisualFace(const std::vector<glm::vec3>& v,
     }
     return best;
 }
+FaceGroup ConnectedObjectGroup(const std::vector<glm::vec3>& positions,
+                               const std::vector<unsigned>& indices,
+                               int seedTri){
+    FaceGroup g;
+    std::vector<int> tris=ExpandConnectedTriangles(
+        positions,indices,{seedTri},2.0,100000);
+    if(tris.empty()) return g;
+    glm::dvec3 mn{1e30,1e30,1e30},mx{-1e30,-1e30,-1e30};
+    for(int t:tris) for(int k=0;k<3;++k){
+        glm::dvec3 v=positions[indices[t*3+k]];
+        mn=glm::min(mn,v); mx=glm::max(mx,v);
+    }
+    g.valid=true; g.triIndices=tris;
+    g.boundsMin=mn; g.boundsMax=mx;
+    g.boundsCenter=(mn+mx)*0.5;
+    g.centroid=g.boundsCenter;
+    return g;
+}
 FaceMeasure MeasureFaces(const FaceHit& first,const FaceHit& second){
     FaceMeasure r;
     if(!first.Valid()||!second.Valid()) return r;

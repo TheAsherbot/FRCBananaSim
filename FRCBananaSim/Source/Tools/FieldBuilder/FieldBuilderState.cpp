@@ -882,6 +882,8 @@ bool FieldBuilderState::MoveMeasuredItem(const std::string& kind,
             index<(int)m.pieceSpawners.size()) ok=true;
     else if(kind=="station"&&index>=0&&
             index<(int)m.allianceStations.size()) ok=true;
+    else if(kind=="start zone"&&index>=0&&
+            index<(int)m.startZones.size()) ok=true;
     if(!ok) return false;
     PushUndoSnapshot();
     if(kind=="collider") m.colliders[index].centerM+=d;
@@ -891,6 +893,7 @@ bool FieldBuilderState::MoveMeasuredItem(const std::string& kind,
     else if(kind=="grid") m.spawnGrids[index].positionM+=d;
     else if(kind=="spawner")
         m.pieceSpawners[index].positionM+=d;
+    else if(kind=="start zone") m.startZones[index].centerM+=d;
     else { int n=0;
         for(auto&[k,v]:m.allianceStations){
             if(n++!=index) continue;
@@ -899,6 +902,38 @@ bool FieldBuilderState::MoveMeasuredItem(const std::string& kind,
                    v.camXM+=d.x; v.camYM+=d.y; }
         } }
     SyncHistoryBaseline();
+    return true;
+}
+bool FieldBuilderState::MeasuredItemCenter(
+        const std::string& kind,int index,int subIndex,
+        glm::dvec3& out) const {
+    const auto&m=manifest;
+    if(kind=="collider"&&index>=0&&index<(int)m.colliders.size())
+        out=m.colliders[index].centerM;
+    else if(kind=="zone"&&index>=0&&index<(int)m.scoringZones.size())
+        out=m.scoringZones[index].centerM;
+    else if(kind=="spawn"&&index>=0&&index<(int)m.pieceSpawns.size())
+        out=m.pieceSpawns[index].positionM;
+    else if(kind=="grid"&&index>=0&&index<(int)m.spawnGrids.size())
+        out=m.spawnGrids[index].positionM;
+    else if(kind=="spawner"&&index>=0&&
+            index<(int)m.pieceSpawners.size())
+        out=m.pieceSpawners[index].positionM;
+    else if(kind=="start zone"&&index>=0&&
+            index<(int)m.startZones.size())
+        out=m.startZones[index].centerM;
+    else if(kind=="station"&&index>=0&&
+            index<(int)m.allianceStations.size()){
+        int n=0; bool found=false;
+        for(auto&[k,v]:m.allianceStations){
+            if(n++!=index) continue;
+            out=subIndex==1?glm::dvec3{v.camXM,v.camYM,v.camZM}
+                           :glm::dvec3{v.xM,v.yM,0};
+            found=true;
+        }
+        return found;
+    }
+    else return false;
     return true;
 }
 glm::dvec3 FieldBuilderState::AlignColliderCenter(int index,

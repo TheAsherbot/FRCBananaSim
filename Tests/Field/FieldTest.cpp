@@ -2012,6 +2012,13 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,lg.boundsCenter.x,1.0,1e-9);
         TEST_EXPECT_NEAR(ctx,lg.boundsCenter.y,1.0,1e-9);
         TEST_EXPECT_FALSE(ctx,GroupCoplanarFace(lp,li,99).valid);
+        // Whole-object group: disconnected rectangle only,
+        // bounds center is the object center.
+        auto og=ConnectedObjectGroup(pos,idx,16);
+        TEST_EXPECT_TRUE(ctx,og.valid);
+        TEST_EXPECT_EQ(ctx,(int)og.triIndices.size(),2);
+        TEST_EXPECT_NEAR(ctx,og.boundsCenter.x,5.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,og.boundsCenter.y,0.5,1e-9);
         // Align collider center: masked axes only, one undo.
         Tools::FieldBuilder::FieldBuilderState as; as.manifest=m;
         auto ac0=as.manifest.colliders[0].centerM;

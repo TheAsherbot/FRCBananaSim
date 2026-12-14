@@ -194,10 +194,14 @@ struct EditorUiState {
     // Grouped visual face per slot (all coplanar connected
     // triangles of a clicked visual face, engine frame).
     FaceGroup groupFirst, groupSecond;
+    // Whole visual object (connected triangles) per slot:
+    // bounds center = object center, e.g. one Fuel ball.
+    FaceGroup objectFirst, objectSecond;
     std::vector<glm::vec3> groupFirstTris, groupSecondTris;
     bool alignAxis[3]={true,true,true};
     void ClearMeasure(){ measureFirst={}; measureSecond={};
         groupFirst={}; groupSecond={};
+        objectFirst={}; objectSecond={};
         groupFirstTris.clear(); groupSecondTris.clear(); }
     // Generate Collider tool: click visual faces to select
     // them (plain click adds, Shift/Ctrl click toggles), fit
@@ -501,13 +505,16 @@ struct Preview3D {
     // (connected coplanar triangles) in GLB-local space, then
     // transform centroid/bounds/triangles to engine frame.
     FaceGroup GroupVisual(const FaceHit& hit,
-                          std::vector<glm::vec3>& outTrisEngine) const {
+                          std::vector<glm::vec3>& outTrisEngine,
+                          bool wholeObject=false) const {
         outTrisEngine.clear();
         if(!hit.Valid()||hit.subIndex<0||
            hit.subIndex>=(int)glbCpu.size()||!glbModelValid)
             return {};
         auto&cpu=glbCpu[hit.subIndex];
-        FaceGroup g=GroupCoplanarFace(cpu.pos,cpu.idx,hit.index);
+        FaceGroup g=wholeObject
+            ?ConnectedObjectGroup(cpu.pos,cpu.idx,hit.index)
+            :GroupCoplanarFace(cpu.pos,cpu.idx,hit.index);
         if(!g.valid) return g;
         auto xf=[&](glm::dvec3 p){
             return glm::dvec3(glbModel*glm::vec4(glm::vec3(p),1.0f)); };
@@ -1085,48 +1092,74 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 ImGui::NewLine();
             }
         }
-        // Align collider CENTER to the grouped visual face center,
-        // whichever order they were clicked in.
-        const FaceHit* colHit=nullptr; const FaceGroup* visGroup=nullptr;
-        if(ui.measureFirst.kind==FaceKind::Collider&&ui.groupSecond.valid){
-            colHit=&ui.measureFirst; visGroup=&ui.groupSecond;
-        }else if(ui.measureSecond.kind==FaceKind::Collider&&
-                 ui.groupFirst.valid){
-            colHit=&ui.measureSecond; visGroup=&ui.groupFirst;
+        // Align any item CENTER (collider, grid, spawn, zone,
+        // spawner, start zone, station) to the visual face
+        // center or whole visual object center (e.g. center
+        // of one Fuel ball), whichever order clicked.
+        const FaceHit* itemHit=nullptr;
+        const FaceGroup* visGroup=nullptr;
+        const FaceGroup* visObject=nullptr;
+        auto isItem=[&](const FaceHit& h){
+            return h.Valid()&&h.kind!=FaceKind::Visual&&
+                   h.kind!=FaceKind::AprilTag&&
+                   moveKind(h.kind)[0]; };
+        if(isItem(ui.measureFirst)&&ui.groupSecond.valid){
+            itemHit=&ui.measureFirst; visGroup=&ui.groupSecond;
+            visObject=&ui.objectSecond;
+        }else if(isItem(ui.measureSecond)&&ui.groupFirst.valid){
+            itemHit=&ui.measureSecond; visGroup=&ui.groupFirst;
+            visObject=&ui.objectFirst;
         }
-        if(colHit&&visGroup&&colHit->index>=0&&
-           colHit->index<(int)m.colliders.size()){
+        glm::dvec3 itemCtr;
+        if(itemHit&&visGroup&&state.MeasuredItemCenter(
+               moveKind(itemHit->kind),itemHit->index,
+               itemHit->subIndex,itemCtr)){
             auto&g=*visGroup;
-            glm::dvec3 centNwu=FRCBananaSim::Field::FieldCoords::
-                EngineToWpiNwu(g.centroid,m.fieldLengthM,m.fieldWidthM);
-            glm::dvec3 boundsNwu=FRCBananaSim::Field::FieldCoords::
-                EngineToWpiNwu(g.boundsCenter,m.fieldLengthM,
-                               m.fieldWidthM);
-            glm::dvec3 colCtr=m.colliders[colHit->index].centerM;
-            glm::dvec3 delta=centNwu-colCtr;
-            ImGui::Text("Visual face: %zu triangles, %.3f m2 | "
-                        "face center NWU x %.4f y %.4f z %.4f",
-                        g.triIndices.size(),g.areaM2,
+            auto toNwu=[&](glm::dvec3 e){
+                return FRCBananaSim::Field::FieldCoords::
+                    EngineToWpiNwu(e,m.fieldLengthM,
+                                   m.fieldWidthM); };
+            glm::dvec3 centNwu=toNwu(g.centroid);
+            glm::dvec3 objNwu=visObject&&visObject->valid
+                ?toNwu(visObject->boundsCenter):centNwu;
+            ImGui::Text("Visual face: %zu triangles | face "
+                        "center NWU x %.4f y %.4f z %.4f",
+                        g.triIndices.size(),
                         centNwu.x,centNwu.y,centNwu.z);
-            ImGui::TextDisabled("bounds center x %.4f y %.4f z %.4f | "
-                        "collider center x %.4f y %.4f z %.4f",
-                        boundsNwu.x,boundsNwu.y,boundsNwu.z,
-                        colCtr.x,colCtr.y,colCtr.z);
-            ImGui::Text("Align delta x %+.4f y %+.4f z %+.4f m",
-                        delta.x,delta.y,delta.z);
+            if(visObject&&visObject->valid)
+                ImGui::Text("Visual object: %zu triangles | "
+                            "object center x %.4f y %.4f z %.4f",
+                            visObject->triIndices.size(),
+                            objNwu.x,objNwu.y,objNwu.z);
+            ImGui::TextDisabled("%s center x %.4f y %.4f z %.4f",
+                        moveKind(itemHit->kind),
+                        itemCtr.x,itemCtr.y,itemCtr.z);
             ImGui::TextDisabled("Move on axes:");
             ImGui::Checkbox("X Blue->Red##align",&ui.alignAxis[0]);
             ImGui::SameLine();
             ImGui::Checkbox("Y South->North##align",&ui.alignAxis[1]);
             ImGui::SameLine();
             ImGui::Checkbox("Z up##align",&ui.alignAxis[2]);
-            ImGui::SameLine();
-            if(ImGui::SmallButton(
-                    "Align collider center to face center")){
-                state.AlignColliderCenter(colHit->index,
-                                          centNwu,ui.alignAxis);
-                ui.ClearMeasure();
-            }
+            auto alignBtn=[&](const char* what,glm::dvec3 target){
+                char lbl[128];
+                std::snprintf(lbl,sizeof(lbl),
+                    "Align %s center to %s",
+                    moveKind(itemHit->kind),what);
+                if(ImGui::SmallButton(lbl)){
+                    glm::dvec3 d=target-itemCtr;
+                    for(int i=0;i<3;++i)
+                        if(!ui.alignAxis[i]) d[i]=0;
+                    state.MoveMeasuredItem(
+                        moveKind(itemHit->kind),itemHit->index,
+                        itemHit->subIndex,d);
+                    ui.ClearMeasure();
+                }
+                ImGui::SameLine();
+            };
+            alignBtn("face center",centNwu);
+            if(visObject&&visObject->valid)
+                alignBtn("visual object center",objNwu);
+            ImGui::NewLine();
         }
         if(ImGui::SmallButton("Clear measure")) ui.ClearMeasure();
     }
@@ -1317,12 +1350,17 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                                              :ui.measureSecond;
                         FaceGroup& grp=restart?ui.groupFirst
                                               :ui.groupSecond;
+                        FaceGroup& obj=restart?ui.objectFirst
+                                              :ui.objectSecond;
                         std::vector<glm::vec3>& gtris=
                             restart?ui.groupFirstTris
                                    :ui.groupSecondTris;
                         slot=hit;
-                        if(hit.kind==FaceKind::Visual)
+                        if(hit.kind==FaceKind::Visual){
                             grp=pv.GroupVisual(hit,gtris);
+                            std::vector<glm::vec3> dummy;
+                            obj=pv.GroupVisual(hit,dummy,true);
+                        }
                         else if(hit.index>=0){
                             PickKind pk=hit.kind==FaceKind::Collider
                                 ?PickKind::Collider

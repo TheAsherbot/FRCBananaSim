@@ -239,6 +239,10 @@ struct FieldBuilderState {
     // official tag layout), returns false for them.
     bool MoveMeasuredItem(const std::string& kind,int index,
                           int subIndex,glm::dvec3 deltaNwuM);
+    // Center of a measured item (collider/zone/spawn/grid/
+    // spawner/start zone/station), NWU. False if unknown.
+    bool MeasuredItemCenter(const std::string& kind,int index,
+                            int subIndex,glm::dvec3& out) const;
     glm::dvec3 AlignColliderCenter(int colliderIndex,
                                    glm::dvec3 targetNwuM,
                                    bool axisMask[3]);

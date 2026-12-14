@@ -207,6 +207,13 @@ struct FaceGroup {
 FaceGroup GroupCoplanarFace(const std::vector<glm::vec3>& positions,
                             const std::vector<unsigned>& indices,
                             int seedTri,double planeTolM=0.001);
+// Whole visual object containing the seed triangle: connected
+// triangles (shared edges, no sharp-edge crossing), bounds
+// center = object center (e.g. center of one Fuel ball in a
+// grid). centroid is set to boundsCenter.
+FaceGroup ConnectedObjectGroup(const std::vector<glm::vec3>& positions,
+                               const std::vector<unsigned>& indices,
+                               int seedTri);
 
 // --- Generate collider from visual faces ----------------------
 // Surrounding geometry: connected triangles (shared edge) grown
