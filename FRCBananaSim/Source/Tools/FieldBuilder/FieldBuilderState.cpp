@@ -1250,6 +1250,13 @@ int FieldBuilderState::MirrorHumanPlayerStation(
     while(h.yawDeg>180.0) h.yawDeg-=360.0;
     while(h.yawDeg<=-180.0) h.yawDeg+=360.0;
     h.name=MirroredName(h.name,mode);
+    // Event names follow the alliance: hp_blue_open
+    // mirrors to hp_red_open, so each gate listens to its
+    // own events. No alliance token = shared event, kept.
+    if(mode==MirrorMode::RedBlue){
+        SwapToken(h.gateOpenEvent,"RED","BLUE");
+        SwapToken(h.gateCloseEvent,"RED","BLUE");
+    }
     bool placed=false;
     if(replaceExisting)
         for(size_t j=0;j<manifest.humanPlayerStations.size();++j)

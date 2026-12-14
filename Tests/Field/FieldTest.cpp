@@ -3518,6 +3518,25 @@ void RunFieldTest(TestContext& ctx){
             Field::HumanPlayerForwardNwu(mir).x,-1.0,1e-9);
         TEST_EXPECT_TRUE(ctx,mir.name.find("Red")!=
                              std::string::npos);
+        // Mirrored event names swap alliance token.
+        {
+            FieldManifest vm=hm;
+            vm.humanPlayerStations[0].gateOpenEvent=
+                "hp_blue_open";
+            vm.humanPlayerStations[0].gateCloseEvent=
+                "hp_blue_close";
+            Tools::FieldBuilder::FieldBuilderState vms;
+            vms.manifest=vm; vms.ResetHistory();
+            TEST_EXPECT_EQ(ctx,
+                vms.MirrorHumanPlayerStation(0,
+                    Tools::FieldBuilder::FieldBuilderState::
+                        MirrorMode::RedBlue,false),1);
+            auto&vmir=vms.manifest.humanPlayerStations.back();
+            TEST_EXPECT_TRUE(ctx,
+                vmir.gateOpenEvent=="hp_red_open");
+            TEST_EXPECT_TRUE(ctx,
+                vmir.gateCloseEvent=="hp_red_close");
+        }
         // Preview: gate box + HUMAN PLAYER label, pickable.
         auto hscene=Tools::FieldBuilder::BuildPreviewScene(hm,{});
         bool hpLabel=false,hpPick=false;
