@@ -2422,7 +2422,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 state.PushUndoSnapshot();
                 auto&segs=m.matchTiming.segments;
                 double start=segs.empty()?0:segs.back().endS;
-                Field::TimelineSegment seg;
+                FRCBananaSim::Field::TimelineSegment seg;
                 seg.name="Segment "+
                     std::to_string(segs.size()+1);
                 seg.phase="Teleop";
