@@ -309,6 +309,8 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             (float)h.yawDeg,col,true,
             PickKind::Spawner,(int)hi};
         b.faceKind=FaceKind::Spawner; b.faceIndex=(int)hi;
+        b.pitchDeg=(float)h.pitchDeg;
+        b.rollDeg=(float)h.rollDeg;
         b.faceLabel="Spawner \""+
             (h.name.empty()?h.typeId:h.name)+"\"";
         s.boxes.push_back(b);
@@ -320,6 +322,8 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             PickKind::Spawner,(int)hi};
         area.faceKind=FaceKind::Spawner;
         area.faceIndex=(int)hi; area.faceSubIndex=1;
+        area.pitchDeg=(float)h.pitchDeg;
+        area.rollDeg=(float)h.rollDeg;
         area.faceLabel="Spawner area \""+
             (h.name.empty()?h.typeId:h.name)+"\"";
         s.boxes.push_back(area);

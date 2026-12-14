@@ -394,7 +394,7 @@ struct PieceSpawner {
     // position (specific drop, or random within the area)
     // is clamped so the WHOLE piece fits inside it.
     glm::dvec3 spawnAreaSizeM{0.6,0.6,0.6};
-    double yawDeg=0;
+    double yawDeg=0, pitchDeg=0, rollDeg=0;
     std::string spawnEvent, addEvent;
     int capacity=0;      // max stock, 0 = unlimited
     int startingStock=0;

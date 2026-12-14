@@ -1,6 +1,7 @@
 
 #include "Field/PieceManager.h"
 #include <glm/geometric.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -126,6 +127,19 @@ bool PieceManager::AddToSpawner(int spawnerIndex,int count){
     st.stock+=added;
     return added>0;
 }
+namespace {
+// Spawner local frame (NWU): yaw around Z up, pitch
+// raises +X, roll raises +Y - same convention as
+// colliders/preview.
+glm::dmat3 SpawnerRotation(const PieceSpawner& sp){
+    const double k=3.141592653589793/180.0;
+    glm::dmat4 r=glm::rotate(glm::dmat4(1.0),sp.yawDeg*k,
+                             glm::dvec3(0,0,1));
+    r=glm::rotate(r,-sp.pitchDeg*k,glm::dvec3(0,1,0));
+    r=glm::rotate(r,sp.rollDeg*k,glm::dvec3(1,0,0));
+    return glm::dmat3(r);
+}
+} // namespace
 glm::dvec3 PieceManager::ClampToSpawnArea(
         int spawnerIndex, glm::dvec3 requestedM) const {
     if(spawnerIndex<0||
@@ -133,17 +147,15 @@ glm::dvec3 PieceManager::ClampToSpawnArea(
         return requestedM;
     const auto& sp=manifest_.pieceSpawners[spawnerIndex];
     auto cfg=ConfigFor(sp.typeId);
-    glm::dvec3 out=requestedM;
+    glm::dmat3 rot=SpawnerRotation(sp);
+    glm::dvec3 local=glm::transpose(rot)*
+        (requestedM-sp.positionM);
     for(int a=0;a<3;++a){
-        double half=sp.spawnAreaSizeM[a]/2;
-        double pieceHalf=cfg.sizeM[a]/2;
-        double room=half-pieceHalf;
-        out[a]=room<=0?sp.positionM[a]
-            :std::clamp(requestedM[a],
-                        sp.positionM[a]-room,
-                        sp.positionM[a]+room);
+        double room=sp.spawnAreaSizeM[a]/2-cfg.sizeM[a]/2;
+        local[a]=room<=0?0.0
+            :std::clamp(local[a],-room,room);
     }
-    return out;
+    return sp.positionM+rot*local;
 }
 std::vector<SpawnerSpawnEvent>
 PieceManager::SpawnFromSpawner(int spawnerIndex,
@@ -160,13 +172,15 @@ PieceManager::SpawnFromSpawner(int spawnerIndex,
     glm::dvec3 pos=sp.positionM;
     if(randomPosition){
         auto cfg0=ConfigFor(sp.typeId);
+        glm::dvec3 local(0.0);
         for(int a=0;a<3;++a){
             double room=std::max(0.0,
                 sp.spawnAreaSizeM[a]/2-cfg0.sizeM[a]/2);
             std::uniform_real_distribution<double> dist(
                 -room,room);
-            pos[a]=sp.positionM[a]+dist(rng_);
+            local[a]=dist(rng_);
         }
+        pos=sp.positionM+SpawnerRotation(sp)*local;
     }else if(positionM){
         pos=ClampToSpawnArea(spawnerIndex,*positionM);
     }

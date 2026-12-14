@@ -1852,6 +1852,8 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.positionM=Vec(h,"positionM",{0,0,0.3});
         o.spawnAreaSizeM=Vec(h,"spawnAreaSizeM",{0.6,0.6,0.6});
         o.yawDeg=h.value("yawDeg",0.0);
+        o.pitchDeg=h.value("pitchDeg",0.0);
+        o.rollDeg=h.value("rollDeg",0.0);
         o.spawnEvent=h.value("spawnEvent","");
         o.addEvent=h.value("addEvent","");
         o.capacity=h.value("capacity",0);
@@ -1954,8 +1956,8 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
             {"typeId",h.typeId},
             {"positionM",VecJ(h.positionM)},
             {"spawnAreaSizeM",VecJ(h.spawnAreaSizeM)},
-            {"yawDeg",h.yawDeg},
-            {"spawnEvent",h.spawnEvent},{"addEvent",h.addEvent},
+            {"yawDeg",h.yawDeg},{"pitchDeg",h.pitchDeg},
+            {"rollDeg",h.rollDeg},{"spawnEvent",h.spawnEvent},{"addEvent",h.addEvent},
             {"capacity",h.capacity},
             {"startingStock",h.startingStock},
             {"enabled",h.enabled}});

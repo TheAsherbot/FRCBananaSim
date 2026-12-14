@@ -3511,6 +3511,23 @@ void RunFieldTest(TestContext& ctx){
                     .state.pos.x+=3;
             }
         }
+        // Rotated spawner: pitch 90 turns local +X to
+        // world +Z, clamp follows the rotated area.
+        {
+            FieldManifest rm2=hm;
+            rm2.pieceSpawners[0].pitchDeg=90;
+            rm2.pieceSpawners[0].rollDeg=0;
+            rm2.pieceSpawners[0].spawnAreaSizeM={2,0.6,0.6};
+            rm2.pieceSpawners[0].startingStock=1;
+            PieceManager rpm(rm2);
+            auto rev=rpm.FireEvent("blue_spawn",{0,0,0},
+                glm::dvec3{0.3,4,99});
+            TEST_EXPECT_EQ(ctx,(int)rev.size(),1);
+            // Room along local X: 1 - 0.075 = 0.925 up.
+            TEST_EXPECT_NEAR(ctx,rev[0].positionM.z,
+                             1.3+0.925,1e-6);
+            TEST_EXPECT_NEAR(ctx,rev[0].positionM.x,0.3,1e-6);
+        }
         // Reset: spawned pieces gone, stock restored.
         hpm.ResetToStartingLayout();
         TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),1);

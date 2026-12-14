@@ -8,6 +8,7 @@
 #include "Tools/FieldBuilder/FieldBuilderState.h"
 #include "Tools/FieldBuilder/FieldPreviewGeometry.h"
 #include "Tools/FieldBuilder/ExpressionEval.h"
+#include "Core/Units/Units.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Renderer/GlbMeshLoader.h"
@@ -38,7 +39,16 @@ using namespace FRCBananaSim::Tools::FieldBuilder;
 // changes on commit, so undo coalescing (which polls the
 // manifest) sees one edit per commit. Invalid input turns
 // red on Enter and stays editable; clicking away reverts.
-static bool ExprInputDouble(const char* id,double* v){
+static const char* UnitForLabel(const char* label){
+    std::string l=label;
+    if(l.find("(deg")!=std::string::npos) return "deg";
+    if(l.find("(kg")!=std::string::npos) return "kg";
+    if(l.find("(s)")!=std::string::npos) return "s";
+    if(l.find("(m")!=std::string::npos) return "m";
+    return "";
+}
+static bool ExprInputDouble(const char* id,double* v,
+                            const char* unit=""){
     struct EditState{ char buf[160]=""; bool invalid=false;
                       bool refocus=false; std::string error; };
     static std::map<ImGuiID,EditState> edits;
@@ -54,7 +64,12 @@ static bool ExprInputDouble(const char* id,double* v){
     bool changed=false;
     if(entered||ImGui::IsItemDeactivatedAfterEdit()){
         double result=0.0; std::string err;
-        if(EvaluateExpression(st.buf,result,&err)){
+        // Units first (5mm + 7", 1/4rad + 72deg), plain
+        // math parser as fallback (^, %, 2pi).
+        bool ok=FRCBananaSim::Core::Units::Units::
+            EvaluateExpression(st.buf,unit,result,err);
+        if(!ok) ok=EvaluateExpression(st.buf,result,&err);
+        if(ok){
             if(result!=*v){ *v=result; changed=true; }
             st.invalid=false;
         }else if(entered){
@@ -94,7 +109,7 @@ static void LabeledInputDouble(const char* label,double* v){
         ImGui::SetNextItemWidth(std::max(80.0f,
             ImGui::GetContentRegionAvail().x));
     }
-    ExprInputDouble("##v",v);
+    ExprInputDouble("##v",v,UnitForLabel(label));
     ImGui::PopID();
 }
 static void LabeledInputInt(const char* label,int* v){
@@ -135,7 +150,7 @@ static void InputDouble3(const char* label,double* v){
         ImGui::SetNextItemWidth(std::max(80.0f,
             ImGui::GetContentRegionAvail().x));
         char id[8]; std::snprintf(id,sizeof(id),"##a%d",i);
-        ExprInputDouble(id,&v[i]);
+        ExprInputDouble(id,&v[i],UnitForLabel(label));
     }
     ImGui::PopID();
 }
@@ -1452,7 +1467,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::Checkbox("Also move zones/spawns/stations/grids",
                         &moveIncludeRest);
         ImGui::SetNextItemWidth(90.0f);
-        ExprInputDouble("##movestep",&moveStep);
+        ExprInputDouble("##movestep",&moveStep,"m");
         ImGui::SameLine(); ImGui::TextDisabled("step (m)");
         auto moveBtn=[&](const char* label,glm::dvec3 d){
             if(ImGui::SmallButton(label))
@@ -2225,6 +2240,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 "the event (specific or random drop) is "
                 "clamped so the whole piece fits in here.");
             LabeledInputDouble("Yaw (deg)",&h.yawDeg);
+            LabeledInputDouble("Pitch (deg)",&h.pitchDeg);
+            LabeledInputDouble("Roll (deg)",&h.rollDeg);
             { char ev[128];
               std::snprintf(ev,sizeof(ev),"%s",
                             h.spawnEvent.c_str());

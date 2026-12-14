@@ -771,6 +771,7 @@ int FieldBuilderState::MirrorAllColliders(MirrorMode mode,
     for(auto h:hsrc){
         mirrorPoint(h.positionM);
         h.yawDeg=(mode==MirrorMode::RedBlue)?h.yawDeg+180.0:-h.yawDeg;
+        if(mode!=MirrorMode::RedBlue) h.rollDeg=-h.rollDeg;
         while(h.yawDeg>180.0) h.yawDeg-=360.0;
         while(h.yawDeg<=-180.0) h.yawDeg+=360.0;
         if(mode==MirrorMode::RedBlue){
@@ -1241,6 +1242,7 @@ int FieldBuilderState::MirrorPieceSpawner(
     }else{
         h.positionM.y=manifest.fieldWidthM-h.positionM.y;
         h.yawDeg=-h.yawDeg;
+        h.rollDeg=-h.rollDeg;
     }
     while(h.yawDeg>180.0) h.yawDeg-=360.0;
     while(h.yawDeg<=-180.0) h.yawDeg+=360.0;
