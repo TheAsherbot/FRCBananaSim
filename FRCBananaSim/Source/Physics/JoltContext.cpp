@@ -327,15 +327,14 @@ namespace FRCBananaSim::Physics
         virtual void OnContactRemoved(
             const JPH::SubShapeIDPair& inSubShapePair) override
         {
-            std::lock_guard<std::mutex> lock(materialMutex);
-            auto it = oneWayBlockedPairs.find(PairKey(
-                inSubShapePair.GetBody1ID()
-                    .GetIndexAndSequenceNumber(),
-                inSubShapePair.GetBody2ID()
-                    .GetIndexAndSequenceNumber()));
-            if (it != oneWayBlockedPairs.end() &&
-                --it->second <= 0)
-                oneWayBlockedPairs.erase(it);
+            // Deliberately do NOT clear the one-way latch
+            // here: contact points churn (removed+re-added)
+            // while a ball is still penetrating/rebounding,
+            // and clearing then lets validate reject the
+            // re-added contact and the ball slips through.
+            // The latch clears in OnContactValidate once
+            // the ball is clearly separated from the gate.
+            (void)inSubShapePair;
         }
 
         virtual JPH::ValidateResult OnContactValidate(
@@ -363,6 +362,14 @@ namespace FRCBananaSim::Physics
                             .GetIndexAndSequenceNumber(),
                         inBody2.GetID()
                             .GetIndexAndSequenceNumber());
+                    if (oneWayBlockedPairs.count(key)) {
+                        const JPH::Vec3 rel =
+                            JPH::Vec3(other->GetPosition()) -
+                            gate.center;
+                        if (std::abs(rel.Dot(gate.allowedDir)) >
+                                0.30f)
+                            oneWayBlockedPairs.erase(key);
+                    }
                     if (gate.open &&
                         !oneWayBlockedPairs.count(key) &&
                         other->GetLinearVelocity()
