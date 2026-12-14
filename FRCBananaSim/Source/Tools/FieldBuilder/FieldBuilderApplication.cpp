@@ -2444,23 +2444,29 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                   int pi=seg.phase=="Auto"?0
                         :seg.phase=="AutoGrace"?1
                         :seg.phase=="Endgame"?3:2;
-                  if(ImGui::Combo("Phase",&pi,phases,4))
+                  ImGui::TextDisabled("Phase");
+                  ImGui::SetNextItemWidth(-1);
+                  if(ImGui::Combo("##phase",&pi,phases,4))
                       seg.phase=phases[pi]; }
                 { const char* allies[6]={"Both","Blue","Red",
                         "AutoWinner","AutoLoser","None"};
                   int ai=0;
                   for(int i=0;i<6;++i)
                       if(seg.activeAlliance==allies[i]) ai=i;
-                  if(ImGui::Combo("Gated zones active for",
-                                  &ai,allies,6))
+                  ImGui::TextDisabled(
+                      "Gated zones active for");
+                  ImGui::SetNextItemWidth(-1);
+                  if(ImGui::Combo("##activefor",&ai,allies,6))
                       seg.activeAlliance=allies[ai]; }
                 LabeledInputDouble("Points multiplier",
                                    &seg.pointsMultiplier);
                 { char buf[64];
                   std::snprintf(buf,sizeof(buf),"%s",
                                 seg.zoneTypeFilter.c_str());
-                  if(ImGui::InputText(
-                         "Zone type filter (blank=all)",
+                  ImGui::TextDisabled(
+                      "Zone type filter (blank = all)");
+                  ImGui::SetNextItemWidth(-1);
+                  if(ImGui::InputText("##zonefilter",
                          buf,sizeof(buf)))
                       seg.zoneTypeFilter=buf; }
                 LabeledInputDouble("Start (s)",&seg.startS);
