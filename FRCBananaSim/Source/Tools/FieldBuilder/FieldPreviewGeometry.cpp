@@ -23,9 +23,17 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                                PreviewSelection selection,
                                int booleanCutterIndex,
                                const std::vector<int>&
-                                   booleanOverlapIndices){
+                                   booleanOverlapIndices,
+                               const std::vector<PreviewSelection>&
+                                   multiSelection){
+    auto isSelected=[&](PickKind k,int i){
+        PreviewSelection self{k,i};
+        return selection==self||
+            std::find(multiSelection.begin(),
+                      multiSelection.end(),self)!=
+                multiSelection.end(); };
     auto highlight=[&](PickKind k,int i,glm::vec4 c){
-        return selection==PreviewSelection{k,i}
+        return isSelected(k,i)
             ? glm::vec4{1.0f,0.85f,0.15f,0.92f} : c; };
     PreviewScene s;
     const double L=m.fieldLengthM, W=m.fieldWidthM;
@@ -46,7 +54,7 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         glm::vec4 col=highlight(PickKind::Collider,(int)i,{0.70f,0.70f,0.75f,1.0f});
         // Hidden (kept Boolean originals): ghosted, still
         // pickable so it can be selected and unhidden.
-        if(c.hidden&&!(selection==PreviewSelection{PickKind::Collider,(int)i}))
+        if(c.hidden&&!isSelected(PickKind::Collider,(int)i))
             col={0.55f,0.55f,0.60f,0.22f};
         // Boolean Cut feedback wins over hidden ghosting:
         // cutter magenta, overlapped bases orange, selected
@@ -55,8 +63,7 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         bool isOverlap=std::find(booleanOverlapIndices.begin(),
             booleanOverlapIndices.end(),(int)i)!=
             booleanOverlapIndices.end();
-        if(isOverlap&&!(selection==
-                PreviewSelection{PickKind::Collider,(int)i}))
+        if(isOverlap&&!isSelected(PickKind::Collider,(int)i))
             col={1.0f,0.55f,0.10f,0.90f};
         if(isCutter) col={1.0f,0.15f,0.85f,0.55f};
         if(c.shape=="Compound"&&!c.subHullsM.empty()){

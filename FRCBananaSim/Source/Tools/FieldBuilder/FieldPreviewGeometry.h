@@ -113,7 +113,9 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                                PreviewSelection selection={},
                                int booleanCutterIndex=-1,
                                const std::vector<int>&
-                                   booleanOverlapIndices={});
+                                   booleanOverlapIndices={},
+                               const std::vector<PreviewSelection>&
+                                   multiSelection={});
 // Ray through a screen point inside a viewport rect.
 bool RayFromScreen(glm::vec2 screen,glm::vec2 viewportMin,glm::vec2 viewportSize,
                    const glm::mat4& viewProj,glm::vec3& outOrigin,glm::vec3& outDir);

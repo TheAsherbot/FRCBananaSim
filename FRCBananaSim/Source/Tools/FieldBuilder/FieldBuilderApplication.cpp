@@ -1542,7 +1542,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     // overlapping labels offset or hidden, esp. at DS views).
     auto* dl=ImGui::GetWindowDrawList();
     PreviewScene scene=FilterPreviewScene(
-        BuildPreviewScene(m,state.aprilTags,ui.selection),pv.layers);
+        BuildPreviewScene(m,state.aprilTags,ui.selection,-1,{},ui.multiSelection),pv.layers);
     std::vector<ScreenLabel> screenLabels;
     for(auto&label:scene.labels){
         glm::vec2 sp;
