@@ -347,9 +347,10 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
                 ?glm::vec4{0.9f,0.25f,0.25f,0.30f}
                 :glm::vec4{0.25f,0.4f,0.95f,0.30f});
         if(!z.enabled) col={0.5f,0.5f,0.5f,0.20f};
-        glm::dvec3 ctr=z.centerM; ctr.z=0.05;
+        glm::dvec3 ctr=z.centerM;
         PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),
-            EngHalf({z.sizeM.x/2,z.sizeM.y/2,0.05}),
+            EngHalf({z.sizeM.x/2,z.sizeM.y/2,
+                     std::max(0.05,z.sizeM.z/2)}),
             (float)z.yawDeg,col,true,
             PickKind::StartZone,(int)zi};
         b.faceKind=FaceKind::StartZone; b.faceIndex=(int)zi;
