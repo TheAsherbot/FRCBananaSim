@@ -31,30 +31,15 @@ ResolvedPieceConfig ResolvePieceConfig(const PieceType& t);
 struct ManagedPiece { PieceState state; std::string typeId; glm::dvec3 spawn{0,0,0};
     ResolvedPieceConfig config;
     double speedMps=0; bool launched=false, intaking=false, stored=false;
-    // Human-player-fed pieces: owning alliance + station
-    // index (-1 = placed spawn/grid piece).
-    std::string alliance; int humanPlayerStation=-1;
-    // On a station lift queue: station index (-1 = free),
-    // progress 0 (intake) .. 1 (staging behind the gate),
-    // and a short post-release capture grace so an exiting
-    // piece is not instantly re-captured.
-    int liftStation=-1; double liftProgress=0;
-    double liftCooldownS=0; };
-// One piece a Human Player Station just fed. The host
-// creates the physics body at positionM with velocityMps
-// (gentle, into the field - feeding, not shooting).
-struct HumanPlayerFeedEvent {
-    int stationIndex=-1, pieceIndex=-1;
+    int spawnerIndex=-1; }; // -1 = placed spawn/grid piece
+// One piece a spawner just released. Host creates the
+// physics body at positionM with velocityMps (whatever
+// the caller passed when firing; default zero).
+struct SpawnerSpawnEvent {
+    int spawnerIndex=-1, pieceIndex=-1;
     glm::dvec3 positionM{0,0,0}, velocityMps{0,0,0};
-    // True: an existing piece was released from the lift
-    // queue (host sets its body pose/velocity, no spawn).
-    bool releasedExisting=false;
 };
-struct HumanPlayerStationState {
-    int fedCount=0; bool gateOpen=false;
-    double elapsedS=0, nextFeedS=0, gateCloseS=0;
-    std::vector<int> liftQueue; // piece indices, front first
-};
+struct PieceSpawnerState { int stock=0; int spawnedCount=0; };
 class PieceManager {
 public:
     // Pieces come from the pack's spawns. A type with an intended
@@ -81,36 +66,27 @@ public:
     ManagedPiece& SpawnBall(const std::string& typeId, glm::dvec3 pos){
         return SpawnPiece(typeId,pos); }
     void RecoverOutOfBounds(const FieldManifest& m);
-    // Human Player Stations: advance every station's feed
-    // clock by dtS (Practice and Match both call this each
-    // outer step). A station feeds when its start delay has
-    // passed, its rate/gate cycle allows, its maxBalls cap
-    // (0 = unlimited) is not reached, and the drop point is
-    // not blocked by a piece already there (blocked feeds
-    // retry next update, cap/gate untouched). Feeding opens
-    // the flap gate for gateOpenDurationS; the host mirrors
-    // StationState(i).gateOpen onto the gate body. Returns
-    // the pieces fed this update (already in Pieces()).
-    std::vector<HumanPlayerFeedEvent> UpdateHumanPlayerStations(
-        double dtS);
-    const std::vector<HumanPlayerStationState>&
-        HumanPlayerStates() const { return hpStates_; }
-    // Fire a named event: every station whose gateOpenEvent
-    // matches opens its gate (latched), every station whose
-    // gateCloseEvent matches closes it. Returns how many
-    // stations reacted. Event source is the caller's
-    // business (match clock, scoring, key, robot code...).
-    int FireEvent(const std::string& name);
-    // Direct gate control for one station (same latch).
-    bool SetStationGateOpen(int stationIndex, bool open);
-    int HumanPlayerFedCount(int stationIndex) const {
-        return stationIndex>=0&&
-            stationIndex<(int)hpStates_.size()
-            ?hpStates_[stationIndex].fedCount:0; }
+    // Fire a named event. Spawners whose addEvent matches
+    // gain one stock (up to capacity); spawners whose
+    // spawnEvent matches release one piece at their
+    // position with velocityMps (default zero), if they
+    // have stock and the spawn point is not blocked.
+    // Returns the pieces spawned (already in Pieces()).
+    std::vector<SpawnerSpawnEvent> FireEvent(
+        const std::string& name,
+        glm::dvec3 velocityMps={0,0,0});
+    // Direct calls, same rules as the events.
+    bool AddToSpawner(int spawnerIndex, int count=1);
+    std::vector<SpawnerSpawnEvent> SpawnFromSpawner(
+        int spawnerIndex, glm::dvec3 velocityMps={0,0,0});
+    int SpawnerStock(int spawnerIndex) const {
+        return spawnerIndex>=0&&
+            spawnerIndex<(int)spawnerStates_.size()
+            ?spawnerStates_[spawnerIndex].stock:0; }
 private:
     std::vector<ManagedPiece> pieces_; int nextId_=0;
-    int startingPieceCount_=0; // fed pieces are appended
-    std::vector<HumanPlayerStationState> hpStates_;
+    int startingPieceCount_=0; // spawned pieces are appended
+    std::vector<PieceSpawnerState> spawnerStates_;
     std::map<std::string,ResolvedPieceConfig> configs_;
     FieldManifest manifest_; // for count warnings
 };

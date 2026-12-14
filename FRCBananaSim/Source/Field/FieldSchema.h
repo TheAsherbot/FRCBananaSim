@@ -377,113 +377,25 @@ struct ScoringZone { std::string id, alliance, type, shape="Box";
     int pointsAuto=0, pointsTeleop=0, pointsEndgame=0;
     std::string onScorePieceAction="Keep";
     glm::dvec3 exitPositionM{0,0,0}, exitVelocityMps{0,0,0}; };
-// Human Player Station: a person behind the alliance wall
-// feeds game pieces in at a rate. Balls appear at the TOP of
-// the station (dropHeightM), just behind the flap gate, with
-// a gentle forward velocity (dropVelocityMps, capped by
-// validation - feeding, never shooting) and fall/roll in.
-// positionM is the gate center on the wall (z ignored, the
-// gate/drop use dropHeightM); yawDeg is the direction balls
-// travel INTO the field (CCW from +X Blue->Red, from above).
-// The flap gate is a one-way wall: SOLID both ways while
-// closed, and only while it is open for a feed can a piece
-// pass - and then only outward (into the field), so a ball
-// shot from the field side can never go back through it.
-// The robot collides with the gate both ways always.
-// maxBalls 0 = unlimited. gateIntervalS is the closed time
-// between gate openings (0 = feed rate alone paces it).
-// enabled=false removes the feed AND the gate body.
-struct HumanPlayerStation {
-    std::string name, alliance="Blue", typeId;
-    glm::dvec3 positionM{0,0,0};
+// Piece Spawner (generic, any season/piece): a stocked
+// section that releases pieces on events. Firing addEvent
+// puts one piece into stock (up to capacity; 0 =
+// unlimited); firing spawnEvent takes one from stock and
+// spawns it at positionM with whatever velocity the
+// caller passes at call time (default zero - if it should
+// roll out, build a ramp under it). Event names are
+// per-spawner, so blue/red is just naming (hp_blue_spawn
+// vs hp_red_spawn); where events come from is the
+// caller's business.
+struct PieceSpawner {
+    std::string name, typeId;
+    glm::dvec3 positionM{0,0,0.3};
     double yawDeg=0;
-    double feedRatePerSec=1.0, startDelayS=0;
-    int maxBalls=0;
-    double dropHeightM=1.2, dropVelocityMps=0.5;
-    double gateWidthM=0.6, gateHeightM=0.6, gateThicknessM=0.05;
-    double gateOpenDurationS=0.8, gateIntervalS=0;
+    std::string spawnEvent, addEvent;
+    int capacity=0;      // max stock, 0 = unlimited
+    int startingStock=0;
     bool enabled=true;
-    // Event-driven gate (generic, any season/piece): when
-    // either name is set, the gate no longer cycles on its
-    // own - FireEvent(gateOpenEvent) opens it (latched) and
-    // FireEvent(gateCloseEvent) closes it. Where events come
-    // from (match clock, scoring, a key, robot code) is the
-    // caller's business; the station only listens by name.
-    // Spawn-feeding (coral/note style) then runs only while
-    // the gate is open. Empty names = legacy auto-cycle.
-    std::string gateOpenEvent, gateCloseEvent;
-    bool gateStartsOpen=false;
-    // Return intake + lift (generic): pieces of typeId that
-    // enter the intake box are carried - still real bodies,
-    // never deleted/teleported - along the straight path
-    // from intakePositionM to the staging point behind the
-    // gate, taking liftTimeS per piece, queueing behind
-    // each other, and exit through the gate only while it
-    // is open. With intakeEnabled the station does not
-    // spawn-feed; it only returns pieces that came in.
-    bool intakeEnabled=false;
-    glm::dvec3 intakePositionM{0,0,0.3};
-    double intakeWidthM=0.6, intakeHeightM=0.6,
-           intakeDepthM=0.6;
-    double liftTimeS=0.5;
-    int queueCapacity=0; // 0 = as many as fit on the path
 };
-// Direction balls travel into the field, unit NWU.
-inline glm::dvec3 HumanPlayerForwardNwu(
-        const HumanPlayerStation& s){
-    const double k=3.141592653589793/180.0;
-    return {std::cos(s.yawDeg*k),std::sin(s.yawDeg*k),0};
-}
-// Where a fed piece appears: just behind the gate plane at
-// drop height, clear of the flap by its own radius.
-inline glm::dvec3 HumanPlayerDropPositionM(
-        const HumanPlayerStation& s,double pieceRadiusM){
-    glm::dvec3 p=s.positionM-
-        HumanPlayerForwardNwu(s)*
-            (s.gateThicknessM/2+pieceRadiusM+0.03);
-    p.z=s.dropHeightM;
-    return p;
-}
-// The flap gate as an ordinary one-way Box collider (local
-// +X = into the field, turned by yawDeg), so physics,
-// preview and measure all reuse the collider path. The
-// runtime registers it CLOSED and opens it per feed.
-inline Collider HumanPlayerGateCollider(
-        const HumanPlayerStation& s){
-    Collider c;
-    c.name=(s.name.empty()?"Human Player":s.name)+" gate";
-    c.shape="Box";
-    c.centerM={s.positionM.x,s.positionM.y,s.dropHeightM};
-    c.halfExtentsM={s.gateThicknessM/2,s.gateWidthM/2,
-                    s.gateHeightM/2};
-    c.yawDeg=s.yawDeg;
-    c.oneWay=true; c.oneWayYawDeg=s.yawDeg;
-    c.oneWayPitchDeg=0; c.oneWayAppliesTo="Pieces";
-    return c;
-}
-// Intake flap: one-way wall across the intake mouth.
-// Pieces pass INTO the station (against the feed
-// direction) and cannot bounce back out; robot collides
-// both ways. Always "open" in its one allowed direction.
-inline Collider HumanPlayerIntakeCollider(
-        const HumanPlayerStation& s){
-    Collider c;
-    c.name=(s.name.empty()?"Human Player":s.name)+" intake";
-    c.shape="Box";
-    glm::dvec3 fwd=HumanPlayerForwardNwu(s);
-    c.centerM=s.intakePositionM+fwd*(s.intakeDepthM/2);
-    c.halfExtentsM={0.025,s.intakeWidthM/2,
-                    s.intakeHeightM/2};
-    c.yawDeg=s.yawDeg;
-    c.oneWay=true; c.oneWayYawDeg=s.yawDeg+180.0;
-    c.oneWayPitchDeg=0; c.oneWayAppliesTo="Pieces";
-    return c;
-}
-inline bool HumanPlayerEventDriven(
-        const HumanPlayerStation& s){
-    return !s.gateOpenEvent.empty()||
-           !s.gateCloseEvent.empty();
-}
 struct AllianceStationPose { double xM=0,yM=0,headingDeg=0;
     // Driver-station camera for this station (preview / DS view).
     // Defaults to the station pose at eye height when absent in JSON.
@@ -505,7 +417,7 @@ struct FieldManifest {
     std::vector<PieceType> pieceTypes;
     std::vector<PieceSpawn> pieceSpawns;
     std::vector<SpawnGrid> spawnGrids;
-    std::vector<HumanPlayerStation> humanPlayerStations;
+    std::vector<PieceSpawner> pieceSpawners;
     std::vector<ScoringZone> scoringZones;
     std::map<std::string, AllianceStationPose> allianceStations;
 };

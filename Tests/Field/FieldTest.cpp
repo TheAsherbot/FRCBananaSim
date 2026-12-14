@@ -1549,31 +1549,28 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,robotMinZ>1.1);
             Physics::RemoveFieldColliderBodies(jolt,gateBodies);
         }
-        // Human Player flap gate: CLOSED is solid both ways
-        // (fed-side ball cannot pass, field-side ball cannot
-        // go back); OPEN passes into the field only.
+        // One-way flap collider: CLOSED is solid both ways;
+        // OPEN passes in its allowed direction only.
         {
             FieldManifest hpM=m; hpM.colliders.clear();
-            Field::HumanPlayerStation hp;
-            hp.name="Blue Human Player"; hp.alliance="Blue";
-            hp.typeId=hpM.pieceTypes[0].id;
-            hp.positionM={2,4,0}; hp.yawDeg=0; // into field +X
-            hp.dropHeightM=1.2; hp.gateWidthM=0.8;
-            hp.gateHeightM=0.8; hp.gateThicknessM=0.05;
-            hpM.humanPlayerStations={hp};
+            Field::Collider flap;
+            flap.name="flap"; flap.shape="Box";
+            flap.centerM={2,4,1.2};
+            flap.halfExtentsM={0.025,0.4,0.4};
+            flap.oneWay=true; flap.oneWayYawDeg=0;
+            flap.oneWayAppliesTo="Pieces";
+            hpM.colliders={flap};
             auto hpBodies=Physics::CreateFieldColliderBodies(
                 jolt,hpM);
             TEST_EXPECT_EQ(ctx,
-                (int)hpBodies.humanPlayerGates.size(),1);
-            TEST_EXPECT_TRUE(ctx,
-                !hpBodies.humanPlayerGates[0].IsInvalid());
+                (int)hpBodies.colliders.size(),1);
+            jolt.SetOneWayBodyOpen(hpBodies.colliders[0],
+                                   false);
             auto nwuOf2=[&](JPH::BodyID id){
                 auto pp=bi.GetPosition(id);
                 return FieldCoords::EngineToWpiNwu(
                     {pp.GetX(),pp.GetY(),pp.GetZ()},
                     rampM.fieldLengthM,rampM.fieldWidthM); };
-            // Closed: ball behind gate pushed into field
-            // (+X NWU = engine +Z) stays behind the flap.
             auto fedBall=dropBall({1.7,4,1.2});
             bi.SetLinearVelocity(fedBall,JPH::Vec3(0,0,1.0f));
             double fedMaxX=0;
@@ -1582,9 +1579,8 @@ void RunFieldTest(TestContext& ctx){
                 fedMaxX=std::max(fedMaxX,nwuOf2(fedBall).x);
             }
             TEST_EXPECT_TRUE(ctx,fedMaxX<2.0);
-            // Open: same ball now passes into the field.
             jolt.SetOneWayBodyOpen(
-                hpBodies.humanPlayerGates[0],true);
+                hpBodies.colliders[0],true);
             bi.SetPosition(fedBall,
                 bi.GetPosition(fedBall),
                 JPH::EActivation::Activate);
@@ -1596,8 +1592,6 @@ void RunFieldTest(TestContext& ctx){
                                      nwuOf2(fedBall).x);
             }
             TEST_EXPECT_TRUE(ctx,fedOpenMaxX>2.2);
-            // Open but reverse: field-side ball shot back at
-            // the flap never crosses to the human side.
             auto backBall=dropBall({2.4,4,1.2});
             bi.SetLinearVelocity(backBall,JPH::Vec3(0,0,-4.0f));
             double backMinX=1e9;
@@ -3423,232 +3417,94 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,
             OneWayDirectionNwu(mirrored).x,-1.0,1e-9);
     }
-    // --- Human Player Station: schema, feed rate/cap/
-    //     blocked/gate state, mirror, preview.
+    // --- Piece Spawner: schema, stock/capacity, events,
+    //     velocity at call time, mirror, preview.
     {
         FieldManifest hm=m;
         hm.pieceSpawns.clear(); hm.spawnGrids.clear();
         for(auto&t:hm.pieceTypes) t.count=0;
-        Field::HumanPlayerStation hp;
-        hp.name="Blue Human Player"; hp.alliance="Blue";
+        Field::PieceSpawner hp;
+        hp.name="Blue Spawner";
         hp.typeId=hm.pieceTypes[0].id;
-        hp.positionM={0.05,4,0}; hp.yawDeg=0;
-        hp.feedRatePerSec=2.0; hp.startDelayS=1.0;
-        hp.maxBalls=3; hp.dropHeightM=1.3;
-        hp.dropVelocityMps=0.5;
-        hp.gateOpenDurationS=0.4; hp.gateIntervalS=0;
-        hm.humanPlayerStations={hp};
+        hp.positionM={0.3,4,1.3}; hp.yawDeg=0;
+        hp.spawnEvent="blue_spawn";
+        hp.addEvent="blue_add";
+        hp.capacity=2; hp.startingStock=1;
+        hm.pieceSpawners={hp};
         std::string herr;
         TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(hm,herr));
-        // Round-trip + old packs (no key) load empty.
         FieldManifest hm2;
         TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
             SerializeFieldManifest(hm),hm2,herr));
-        TEST_EXPECT_EQ(ctx,
-            (int)hm2.humanPlayerStations.size(),1);
-        TEST_EXPECT_NEAR(ctx,
-            hm2.humanPlayerStations[0].feedRatePerSec,2.0,1e-9);
-        TEST_EXPECT_NEAR(ctx,
-            hm2.humanPlayerStations[0].dropHeightM,1.3,1e-9);
+        TEST_EXPECT_EQ(ctx,(int)hm2.pieceSpawners.size(),1);
+        TEST_EXPECT_TRUE(ctx,
+            hm2.pieceSpawners[0].spawnEvent=="blue_spawn");
+        TEST_EXPECT_EQ(ctx,hm2.pieceSpawners[0].capacity,2);
         FieldManifest badHp=hm;
-        badHp.humanPlayerStations[0].dropVelocityMps=9.0;
+        badHp.pieceSpawners[0].startingStock=5;
         TEST_EXPECT_FALSE(ctx,
-            ValidateFieldManifest(badHp,herr)); // no shooting
-        badHp=hm; badHp.humanPlayerStations[0].typeId="nope";
+            ValidateFieldManifest(badHp,herr));
+        badHp=hm; badHp.pieceSpawners[0].typeId="nope";
         TEST_EXPECT_FALSE(ctx,ValidateFieldManifest(badHp,herr));
-        // Feed: nothing before start delay, then 2/s, cap 3.
         PieceManager hpm(hm);
-        int fed=0; bool sawGateOpen=false,sawGateClosed=false;
-        for(int step=0;step<200*4;++step){
-            auto evs=hpm.UpdateHumanPlayerStations(1.0/200.0);
-            fed+=(int)evs.size();
-            for(auto&ev:evs){
-                TEST_EXPECT_NEAR(ctx,ev.positionM.z,1.3,1e-9);
-                TEST_EXPECT_TRUE(ctx,ev.positionM.x<0.05);
-                TEST_EXPECT_NEAR(ctx,ev.velocityMps.x,0.5,1e-9);
-                TEST_EXPECT_TRUE(ctx,
-                    hpm.Pieces()[ev.pieceIndex].alliance==
-                    "Blue");
-            }
-            if(hpm.HumanPlayerStates()[0].gateOpen)
-                sawGateOpen=true;
-            else if(fed>0) sawGateClosed=true;
-            // Move fed pieces clear so the drop unblocks.
-            for(auto&pc:hpm.Pieces())
-                if(pc.humanPlayerStation==0)
-                    pc.state.pos.x+=1.0/200.0;
-        }
-        TEST_EXPECT_EQ(ctx,fed,3); // cap respected
-        TEST_EXPECT_EQ(ctx,hpm.HumanPlayerFedCount(0),3);
-        TEST_EXPECT_TRUE(ctx,sawGateOpen&&sawGateClosed);
-        // Reset removes fed pieces and restarts the station.
-        size_t beforeReset=hpm.Pieces().size();
+        TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),1);
+        // Spawn with no velocity given: zero velocity.
+        auto evs=hpm.FireEvent("blue_spawn");
+        TEST_EXPECT_EQ(ctx,(int)evs.size(),1);
+        TEST_EXPECT_NEAR(ctx,evs[0].velocityMps.x,0.0,1e-9);
+        TEST_EXPECT_NEAR(ctx,evs[0].positionM.z,1.3,1e-9);
+        TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),0);
+        // Empty stock: spawn event does nothing.
+        hpm.Pieces()[evs[0].pieceIndex].state.pos.x+=2;
+        TEST_EXPECT_EQ(ctx,
+            (int)hpm.FireEvent("blue_spawn").size(),0);
+        // Add event stocks up to capacity, then stops.
+        hpm.FireEvent("blue_add");
+        hpm.FireEvent("blue_add");
+        hpm.FireEvent("blue_add");
+        TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),2);
+        // Velocity defined at call time.
+        auto evs2=hpm.FireEvent("blue_spawn",{1.5,0,0.5});
+        TEST_EXPECT_EQ(ctx,(int)evs2.size(),1);
+        TEST_EXPECT_NEAR(ctx,evs2[0].velocityMps.x,1.5,1e-9);
+        TEST_EXPECT_NEAR(ctx,evs2[0].velocityMps.z,0.5,1e-9);
+        TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),1);
+        // Blocked spawn point: no spawn, stock untouched.
+        TEST_EXPECT_EQ(ctx,
+            (int)hpm.FireEvent("blue_spawn").size(),0);
+        TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),1);
+        // Unknown event: nothing.
+        TEST_EXPECT_EQ(ctx,(int)hpm.FireEvent("nope").size(),0);
+        // Reset: spawned pieces gone, stock restored.
         hpm.ResetToStartingLayout();
-        TEST_EXPECT_TRUE(ctx,
-            hpm.Pieces().size()<beforeReset);
-        TEST_EXPECT_EQ(ctx,hpm.HumanPlayerFedCount(0),0);
-        TEST_EXPECT_TRUE(ctx,
-            !hpm.HumanPlayerStates()[0].gateOpen);
-        // Blocked drop point: feed waits, cap untouched.
-        FieldManifest bm=hm;
-        bm.humanPlayerStations[0].startDelayS=0;
-        bm.humanPlayerStations[0].maxBalls=0;
-        PieceManager bpm(bm);
-        auto first=bpm.UpdateHumanPlayerStations(0.01);
-        TEST_EXPECT_EQ(ctx,(int)first.size(),1);
-        // Piece still at the drop point; rate says feed
-        // again after 0.5 s but it is blocked.
-        int extra=0;
-        for(int step=0;step<200;++step)
-            extra+=(int)bpm.UpdateHumanPlayerStations(
-                1.0/200.0).size();
-        TEST_EXPECT_EQ(ctx,extra,0);
-        TEST_EXPECT_EQ(ctx,bpm.HumanPlayerFedCount(0),1);
-        // Mirror Red<->Blue: position, yaw, alliance flip.
+        TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),1);
+        TEST_EXPECT_EQ(ctx,(int)hpm.Pieces().size(),0);
+        // Mirror Red<->Blue: position, name, event tokens.
         Tools::FieldBuilder::FieldBuilderState hms;
         hms.manifest=hm; hms.ResetHistory();
-        TEST_EXPECT_EQ(ctx,hms.MirrorHumanPlayerStation(0,
+        TEST_EXPECT_EQ(ctx,hms.MirrorPieceSpawner(0,
             Tools::FieldBuilder::FieldBuilderState::
                 MirrorMode::RedBlue,false),1);
-        auto&mir=hms.manifest.humanPlayerStations.back();
-        TEST_EXPECT_TRUE(ctx,mir.alliance=="Red");
+        auto&mir=hms.manifest.pieceSpawners.back();
         TEST_EXPECT_NEAR(ctx,mir.positionM.x,
-            hm.fieldLengthM-0.05,1e-9);
-        TEST_EXPECT_NEAR(ctx,
-            Field::HumanPlayerForwardNwu(mir).x,-1.0,1e-9);
+            hm.fieldLengthM-0.3,1e-9);
+        TEST_EXPECT_TRUE(ctx,
+            mir.spawnEvent=="red_spawn");
+        TEST_EXPECT_TRUE(ctx,mir.addEvent=="red_add");
         TEST_EXPECT_TRUE(ctx,mir.name.find("Red")!=
                              std::string::npos);
-        // Mirrored event names swap alliance token.
-        {
-            FieldManifest vm=hm;
-            vm.humanPlayerStations[0].gateOpenEvent=
-                "hp_blue_open";
-            vm.humanPlayerStations[0].gateCloseEvent=
-                "hp_blue_close";
-            Tools::FieldBuilder::FieldBuilderState vms;
-            vms.manifest=vm; vms.ResetHistory();
-            TEST_EXPECT_EQ(ctx,
-                vms.MirrorHumanPlayerStation(0,
-                    Tools::FieldBuilder::FieldBuilderState::
-                        MirrorMode::RedBlue,false),1);
-            auto&vmir=vms.manifest.humanPlayerStations.back();
-            TEST_EXPECT_TRUE(ctx,
-                vmir.gateOpenEvent=="hp_red_open");
-            TEST_EXPECT_TRUE(ctx,
-                vmir.gateCloseEvent=="hp_red_close");
-        }
-        // Preview: gate box + HUMAN PLAYER label, pickable.
+        // Preview: spawner box + label, pickable.
         auto hscene=Tools::FieldBuilder::BuildPreviewScene(hm,{});
         bool hpLabel=false,hpPick=false;
         for(auto&lb:hscene.labels)
-            if(lb.text.rfind("HUMAN PLAYER:",0)==0)
+            if(lb.text.rfind("SPAWNER:",0)==0)
                 hpLabel=true;
         for(auto&b:hscene.boxes)
             if(b.pickKind==Tools::FieldBuilder::PickKind::
-                   HumanPlayer&&b.pickIndex==0)
+                   Spawner&&b.pickIndex==0)
                 hpPick=true;
         TEST_EXPECT_TRUE(ctx,hpLabel);
         TEST_EXPECT_TRUE(ctx,hpPick);
-        // --- Event-driven gate + return intake/lift.
-        //     Generic: same code feeds any piece type out
-        //     (spawn) or returns entered pieces (lift).
-        FieldManifest em=hm;
-        auto&ehp=em.humanPlayerStations[0];
-        ehp.startDelayS=0; ehp.maxBalls=0;
-        ehp.gateOpenEvent="hp_open";
-        ehp.gateCloseEvent="hp_close";
-        // Round-trip keeps events/intake settings.
-        FieldManifest em2;
-        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
-            SerializeFieldManifest(em),em2,herr));
-        TEST_EXPECT_TRUE(ctx,
-            em2.humanPlayerStations[0].gateOpenEvent==
-            "hp_open");
-        PieceManager epm(em);
-        // Closed gate: no spawn feeding, however long.
-        int efed=0;
-        for(int step=0;step<200;++step)
-            efed+=(int)epm.UpdateHumanPlayerStations(
-                1.0/200.0).size();
-        TEST_EXPECT_EQ(ctx,efed,0);
-        TEST_EXPECT_EQ(ctx,epm.FireEvent("nope"),0);
-        TEST_EXPECT_EQ(ctx,epm.FireEvent("hp_open"),1);
-        TEST_EXPECT_TRUE(ctx,
-            epm.HumanPlayerStates()[0].gateOpen);
-        for(int step=0;step<200;++step){
-            efed+=(int)epm.UpdateHumanPlayerStations(
-                1.0/200.0).size();
-            for(auto&pc:epm.Pieces())
-                if(pc.humanPlayerStation==0)
-                    pc.state.pos.x+=1.0/200.0;
-        }
-        TEST_EXPECT_TRUE(ctx,efed>=1);
-        // Latched open until the close event fires.
-        TEST_EXPECT_TRUE(ctx,
-            epm.HumanPlayerStates()[0].gateOpen);
-        TEST_EXPECT_EQ(ctx,epm.FireEvent("hp_close"),1);
-        int efedAtClose=efed;
-        for(int step=0;step<200;++step)
-            efed+=(int)epm.UpdateHumanPlayerStations(
-                1.0/200.0).size();
-        TEST_EXPECT_EQ(ctx,efed,efedAtClose);
-        // Intake + lift: piece enters at the bottom, rides
-        // 0.5 s to staging, waits held, exits on open.
-        FieldManifest lm=hm;
-        auto&lhp=lm.humanPlayerStations[0];
-        lhp.startDelayS=0; lhp.maxBalls=0;
-        lhp.gateOpenEvent="hp_open";
-        lhp.gateCloseEvent="hp_close";
-        lhp.intakeEnabled=true;
-        lhp.intakePositionM={0.05,4,0.3};
-        lhp.liftTimeS=0.5;
-        lm.pieceSpawns.push_back(
-            {lhp.typeId,{0.05,4,0.3}});
-        lm.pieceSpawns.push_back(
-            {lhp.typeId,{0.05,4,0.3}});
-        PieceManager lpm(lm);
-        TEST_EXPECT_EQ(ctx,(int)lpm.Pieces().size(),2);
-        int released=0;
-        // 0.4 s: captured, partway up, nothing released.
-        for(int step=0;step<80;++step)
-            released+=(int)lpm.UpdateHumanPlayerStations(
-                1.0/200.0).size();
-        TEST_EXPECT_EQ(ctx,released,0);
-        TEST_EXPECT_TRUE(ctx,
-            lpm.Pieces()[0].liftStation==0);
-        TEST_EXPECT_TRUE(ctx,
-            lpm.Pieces()[0].state.pos.z>0.3&&
-            lpm.Pieces()[0].state.pos.z<1.3);
-        // Second piece queues behind the first.
-        TEST_EXPECT_TRUE(ctx,
-            lpm.Pieces()[1].liftProgress<
-            lpm.Pieces()[0].liftProgress);
-        // Past 0.5 s the front piece is staged but HELD
-        // while the gate is closed; no spawn feeding.
-        for(int step=0;step<200;++step)
-            released+=(int)lpm.UpdateHumanPlayerStations(
-                1.0/200.0).size();
-        TEST_EXPECT_EQ(ctx,released,0);
-        TEST_EXPECT_EQ(ctx,(int)lpm.Pieces().size(),2);
-        TEST_EXPECT_NEAR(ctx,lpm.Pieces()[0].state.pos.z,
-                         1.3,1e-9);
-        // Open event releases exactly the front piece.
-        TEST_EXPECT_EQ(ctx,lpm.FireEvent("hp_open"),1);
-        auto rel=lpm.UpdateHumanPlayerStations(1.0/200.0);
-        TEST_EXPECT_EQ(ctx,(int)rel.size(),1);
-        TEST_EXPECT_TRUE(ctx,rel[0].releasedExisting);
-        TEST_EXPECT_EQ(ctx,rel[0].pieceIndex,0);
-        TEST_EXPECT_NEAR(ctx,rel[0].velocityMps.x,0.5,1e-9);
-        TEST_EXPECT_TRUE(ctx,lpm.Pieces()[0].liftStation<0);
-        // Close again: second piece advances but is held.
-        TEST_EXPECT_EQ(ctx,lpm.FireEvent("hp_close"),1);
-        released=0;
-        for(int step=0;step<200;++step)
-            released+=(int)lpm.UpdateHumanPlayerStations(
-                1.0/200.0).size();
-        TEST_EXPECT_EQ(ctx,released,0);
-        TEST_EXPECT_NEAR(ctx,lpm.Pieces()[1].state.pos.z,
-                         1.3,1e-9);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

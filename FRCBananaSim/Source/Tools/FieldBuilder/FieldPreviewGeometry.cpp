@@ -289,63 +289,40 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             s.boxes.push_back(b);
         }
     }
-    // Human Player Stations: flap gate (alliance color,
-    // translucent - solid closed, one-way open while
-    // feeding), the next ball at the drop point behind it,
-    // and a label with the feed rate.
-    for(size_t hi=0;hi<m.humanPlayerStations.size();++hi){
-        auto&h=m.humanPlayerStations[hi];
-        glm::vec4 col=highlight(PickKind::HumanPlayer,(int)hi,
-            h.alliance=="Red"?glm::vec4{0.9f,0.25f,0.25f,0.55f}
-                             :glm::vec4{0.25f,0.4f,0.95f,0.55f});
-        if(!h.enabled) col={0.5f,0.5f,0.5f,0.35f};
-        Field::Collider gate=Field::HumanPlayerGateCollider(h);
-        PreviewBox b{PreviewLayer::Stations,
-            Eng(gate.centerM,L,W),EngHalf(gate.halfExtentsM),
-            (float)h.yawDeg,col,true,
-            PickKind::HumanPlayer,(int)hi};
-        b.faceKind=FaceKind::HumanPlayer; b.faceIndex=(int)hi;
-        b.faceLabel="Human Player gate \""+
-            (h.name.empty()?h.alliance:h.name)+"\"";
-        s.boxes.push_back(b);
+    // Piece Spawners: translucent piece-sized box at the
+    // spawn point + label with stock/capacity.
+    for(size_t hi=0;hi<m.pieceSpawners.size();++hi){
+        auto&h=m.pieceSpawners[hi];
         double radius=0.075;
-        glm::vec4 ballCol{1.0f,0.78f,0.16f,1.0f};
+        glm::vec4 col{1.0f,0.78f,0.16f,0.55f};
         for(auto&t2:m.pieceTypes) if(t2.id==h.typeId){
             glm::dvec3 sz=t2.EffectiveSizeM();
             radius=std::max({sz.x,sz.y,sz.z})*0.5;
-            ballCol={(float)t2.colorRgb.x,(float)t2.colorRgb.y,
-                     (float)t2.colorRgb.z,1.0f};
+            col={(float)t2.colorRgb.x,(float)t2.colorRgb.y,
+                 (float)t2.colorRgb.z,0.55f};
         }
-        glm::dvec3 drop=Field::HumanPlayerDropPositionM(h,radius);
-        PreviewBox ball{PreviewLayer::Stations,Eng(drop,L,W),
-            {(float)radius,(float)radius,(float)radius},0,
-            ballCol,true,PickKind::HumanPlayer,(int)hi};
-        ball.faceKind=FaceKind::HumanPlayer;
-        ball.faceIndex=(int)hi; ball.faceSubIndex=1;
-        ball.faceLabel="Human Player drop \""+
-            (h.name.empty()?h.alliance:h.name)+"\"";
-        s.boxes.push_back(ball);
-        if(h.intakeEnabled){
-            PreviewBox in{PreviewLayer::Stations,
-                Eng(h.intakePositionM,L,W),
-                {(float)(h.intakeDepthM/2),
-                 (float)(h.intakeWidthM/2),
-                 (float)(h.intakeHeightM/2)},
-                (float)h.yawDeg,col,true,
-                PickKind::HumanPlayer,(int)hi};
-            in.faceKind=FaceKind::HumanPlayer;
-            in.faceIndex=(int)hi; in.faceSubIndex=2;
-            in.faceLabel="Human Player intake \""+
-                (h.name.empty()?h.alliance:h.name)+"\"";
-            s.boxes.push_back(in);
-        }
-        char rate[64];
-        std::snprintf(rate,sizeof(rate)," %.2g/s",
-                      h.feedRatePerSec);
-        s.labels.push_back({Eng(gate.centerM,L,W)+
-            glm::vec3{0,(float)(h.gateHeightM/2)+0.25f,0},
-            "HUMAN PLAYER: "+
-            (h.name.empty()?h.alliance:h.name)+rate,34});
+        col=highlight(PickKind::Spawner,(int)hi,col);
+        if(!h.enabled) col={0.5f,0.5f,0.5f,0.35f};
+        PreviewBox b{PreviewLayer::Stations,
+            Eng(h.positionM,L,W),
+            {(float)radius,(float)radius,(float)radius},
+            (float)h.yawDeg,col,true,
+            PickKind::Spawner,(int)hi};
+        b.faceKind=FaceKind::Spawner; b.faceIndex=(int)hi;
+        b.faceLabel="Spawner \""+
+            (h.name.empty()?h.typeId:h.name)+"\"";
+        s.boxes.push_back(b);
+        char stock[64];
+        if(h.capacity>0)
+            std::snprintf(stock,sizeof(stock)," %d/%d",
+                          h.startingStock,h.capacity);
+        else
+            std::snprintf(stock,sizeof(stock)," %d/inf",
+                          h.startingStock);
+        s.labels.push_back({Eng(h.positionM,L,W)+
+            glm::vec3{0,(float)radius+0.25f,0},
+            "SPAWNER: "+
+            (h.name.empty()?h.typeId:h.name)+stock,34});
     }
     // Alliance stations: white post + heading tick.
     int stationNo=0;

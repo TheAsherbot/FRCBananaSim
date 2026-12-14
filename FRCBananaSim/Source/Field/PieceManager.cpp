@@ -19,13 +19,10 @@ ResolvedPieceConfig ResolvePieceConfig(const PieceType& t){
     return c;
 }
 PieceManager::PieceManager(const FieldManifest& m): manifest_(m){
-    hpStates_.resize(m.humanPlayerStations.size());
-    for(size_t i=0;i<m.humanPlayerStations.size();++i){
-        hpStates_[i].nextFeedS=
-            m.humanPlayerStations[i].startDelayS;
-        hpStates_[i].gateOpen=
-            m.humanPlayerStations[i].gateStartsOpen;
-    }
+    spawnerStates_.resize(m.pieceSpawners.size());
+    for(size_t i=0;i<m.pieceSpawners.size();++i)
+        spawnerStates_[i].stock=
+            m.pieceSpawners[i].startingStock;
     for(auto&t:m.pieceTypes) configs_[t.id]=ResolvePieceConfig(t);
     for(auto&s:m.pieceSpawns) SpawnPiece(s.typeId,s.positionM);
     // Persistent spawn grids expand to pieces at load.
@@ -76,16 +73,12 @@ void PieceManager::ResetToStartingLayout(){
     // bodies); station clocks/caps/gates restart.
     pieces_.resize((size_t)startingPieceCount_);
     nextId_=startingPieceCount_;
-    hpStates_.assign(manifest_.humanPlayerStations.size(),
-                     HumanPlayerStationState{});
-    for(size_t i=0;i<manifest_.humanPlayerStations.size();++i){
-        hpStates_[i].nextFeedS=
-            manifest_.humanPlayerStations[i].startDelayS;
-        hpStates_[i].gateOpen=
-            manifest_.humanPlayerStations[i].gateStartsOpen;
-    }
+    spawnerStates_.assign(manifest_.pieceSpawners.size(),
+                          PieceSpawnerState{});
+    for(size_t i=0;i<manifest_.pieceSpawners.size();++i)
+        spawnerStates_[i].stock=
+            manifest_.pieceSpawners[i].startingStock;
     for(auto&p:pieces_){ p.stored=false; p.launched=false; p.intaking=false;
-        p.liftStation=-1; p.liftProgress=0; p.liftCooldownS=0;
         p.state.active=true; p.state.pos=p.spawn; p.state.prevPos=p.spawn; p.speedMps=0;
         if(onBodyReset) onBodyReset(p); }
 }
@@ -114,175 +107,71 @@ ManagedPiece& PieceManager::SpawnPiece(const std::string& typeId, glm::dvec3 pos
 }
 void PieceManager::RecoverOutOfBounds(const FieldManifest& m){
     for(auto&p:pieces_){
-        if(p.liftStation>=0) continue; // carried, not lost
         if(p.state.pos.x<-2||p.state.pos.x>m.fieldLengthM+2||p.state.pos.y<-2||
            p.state.pos.y>m.fieldWidthM+2||p.state.pos.z<-1){
             p.state.pos=p.spawn; p.state.prevPos=p.spawn; p.state.active=true;
             if(onBodyReset) onBodyReset(p); } }
 }
 
-int PieceManager::FireEvent(const std::string& name){
-    if(name.empty()) return 0;
-    int reacted=0;
-    for(size_t i=0;i<manifest_.humanPlayerStations.size();++i){
-        const auto& st=manifest_.humanPlayerStations[i];
-        if(!st.enabled) continue;
-        if(st.gateOpenEvent==name){
-            hpStates_[i].gateOpen=true; ++reacted;
-        }else if(st.gateCloseEvent==name){
-            hpStates_[i].gateOpen=false; ++reacted;
-        }
+bool PieceManager::AddToSpawner(int spawnerIndex,int count){
+    if(spawnerIndex<0||
+       spawnerIndex>=(int)spawnerStates_.size()||count<=0)
+        return false;
+    const auto& sp=manifest_.pieceSpawners[spawnerIndex];
+    if(!sp.enabled) return false;
+    auto& st=spawnerStates_[spawnerIndex];
+    int room=sp.capacity>0
+        ?std::max(0,sp.capacity-st.stock):count;
+    int added=std::min(count,room);
+    st.stock+=added;
+    return added>0;
+}
+std::vector<SpawnerSpawnEvent>
+PieceManager::SpawnFromSpawner(int spawnerIndex,
+                               glm::dvec3 velocityMps){
+    std::vector<SpawnerSpawnEvent> events;
+    if(spawnerIndex<0||
+       spawnerIndex>=(int)spawnerStates_.size())
+        return events;
+    const auto& sp=manifest_.pieceSpawners[spawnerIndex];
+    auto& st=spawnerStates_[spawnerIndex];
+    if(!sp.enabled||st.stock<=0) return events;
+    auto cfg=ConfigFor(sp.typeId);
+    double radius=std::max({cfg.sizeM.x,cfg.sizeM.y,
+                            cfg.sizeM.z})*0.5;
+    // Blocked spawn point: wait, stock untouched.
+    for(auto&p:pieces_){
+        if(!p.state.active||p.stored) continue;
+        double pr=std::max({p.config.sizeM.x,
+            p.config.sizeM.y,p.config.sizeM.z})*0.5;
+        if(glm::distance(p.state.pos,sp.positionM)<
+           (radius+pr)*0.9)
+            return events;
     }
-    return reacted;
+    ManagedPiece& piece=SpawnPiece(sp.typeId,sp.positionM);
+    piece.spawnerIndex=spawnerIndex;
+    --st.stock; ++st.spawnedCount;
+    SpawnerSpawnEvent ev;
+    ev.spawnerIndex=spawnerIndex;
+    ev.pieceIndex=(int)pieces_.size()-1;
+    ev.positionM=sp.positionM;
+    ev.velocityMps=velocityMps;
+    events.push_back(ev);
+    return events;
 }
-bool PieceManager::SetStationGateOpen(int stationIndex,
-                                      bool open){
-    if(stationIndex<0||
-       stationIndex>=(int)hpStates_.size()) return false;
-    hpStates_[stationIndex].gateOpen=open;
-    return true;
-}
-std::vector<HumanPlayerFeedEvent>
-PieceManager::UpdateHumanPlayerStations(double dtS){
-    std::vector<HumanPlayerFeedEvent> events;
-    if(dtS<=0) return events;
-    for(auto&p:pieces_)
-        if(p.liftCooldownS>0) p.liftCooldownS-=dtS;
-    for(size_t i=0;i<manifest_.humanPlayerStations.size();++i){
-        const auto& st=manifest_.humanPlayerStations[i];
-        auto& hs=hpStates_[i];
-        hs.elapsedS+=dtS;
-        // Event-driven gates latch; only auto-cycle gates
-        // close themselves after gateOpenDurationS.
-        if(!HumanPlayerEventDriven(st)&&hs.gateOpen&&
-           hs.elapsedS>=hs.gateCloseS)
-            hs.gateOpen=false;
-        if(!st.enabled) continue;
-        if(st.intakeEnabled){
-            // --- Return intake + lift queue ---
-            auto cfg=ConfigFor(st.typeId);
-            double radius=std::max({cfg.sizeM.x,cfg.sizeM.y,
-                                    cfg.sizeM.z})*0.5;
-            glm::dvec3 staging=
-                HumanPlayerDropPositionM(st,radius);
-            glm::dvec3 path=staging-st.intakePositionM;
-            double pathLen=glm::length(path);
-            if(pathLen<1e-6) continue;
-            double spacing=std::clamp(
-                (2*radius+0.02)/pathLen,0.02,1.0);
-            int capacity=st.queueCapacity>0
-                ?st.queueCapacity
-                :std::max(1,(int)std::floor(1.0/spacing));
-            // Capture: matching piece fully in the intake
-            // box (station-local frame), queue not full.
-            glm::dvec3 fwd=HumanPlayerForwardNwu(st);
-            glm::dvec3 side{-fwd.y,fwd.x,0};
-            if((int)hs.liftQueue.size()<capacity)
-                for(size_t pi=0;pi<pieces_.size();++pi){
-                    auto&pc=pieces_[pi];
-                    if(!pc.state.active||pc.stored||
-                       pc.intaking||pc.liftStation>=0||
-                       pc.liftCooldownS>0||
-                       pc.typeId!=st.typeId) continue;
-                    glm::dvec3 d=pc.state.pos-
-                        st.intakePositionM;
-                    if(std::abs(glm::dot(d,fwd))<=
-                           st.intakeDepthM/2&&
-                       std::abs(glm::dot(d,side))<=
-                           st.intakeWidthM/2&&
-                       std::abs(d.z)<=st.intakeHeightM/2){
-                        pc.liftStation=(int)i;
-                        pc.liftProgress=0;
-                        pc.launched=false;
-                        hs.liftQueue.push_back((int)pi);
-                        if((int)hs.liftQueue.size()>=capacity)
-                            break;
-                    }
-                }
-            // Advance: liftTimeS for the full path, never
-            // passing the piece ahead (one spacing behind).
-            double step=dtS/std::max(0.01,st.liftTimeS);
-            for(size_t q=0;q<hs.liftQueue.size();++q){
-                auto&pc=pieces_[hs.liftQueue[q]];
-                double cap=q==0?1.0
-                    :pieces_[hs.liftQueue[q-1]].liftProgress
-                        -spacing;
-                pc.liftProgress=std::clamp(
-                    std::min(cap,pc.liftProgress+step),
-                    0.0,1.0);
-                pc.state.prevPos=pc.state.pos;
-                pc.state.pos=st.intakePositionM+
-                    path*pc.liftProgress;
-                pc.speedMps=pathLen/
-                    std::max(0.01,st.liftTimeS);
-            }
-            // Release the front piece only while the gate
-            // is open; it exits gently, never shot.
-            if(hs.gateOpen&&!hs.liftQueue.empty()&&
-               pieces_[hs.liftQueue[0]].liftProgress>=1.0){
-                int pi=hs.liftQueue[0];
-                hs.liftQueue.erase(hs.liftQueue.begin());
-                auto&pc=pieces_[pi];
-                pc.liftStation=-1; pc.liftProgress=0;
-                pc.liftCooldownS=1.0;
-                pc.alliance=st.alliance;
-                pc.humanPlayerStation=(int)i;
-                pc.state.pos=staging;
-                HumanPlayerFeedEvent ev;
-                ev.stationIndex=(int)i; ev.pieceIndex=pi;
-                ev.positionM=staging;
-                ev.velocityMps=fwd*st.dropVelocityMps;
-                ev.releasedExisting=true;
-                events.push_back(ev);
-                ++hs.fedCount;
-            }
-            continue; // intake stations never spawn-feed
+std::vector<SpawnerSpawnEvent>
+PieceManager::FireEvent(const std::string& name,
+                        glm::dvec3 velocityMps){
+    std::vector<SpawnerSpawnEvent> events;
+    if(name.empty()) return events;
+    for(size_t i=0;i<manifest_.pieceSpawners.size();++i){
+        const auto& sp=manifest_.pieceSpawners[i];
+        if(!sp.enabled) continue;
+        if(sp.addEvent==name) AddToSpawner((int)i);
+        if(sp.spawnEvent==name){
+            auto evs=SpawnFromSpawner((int)i,velocityMps);
+            events.insert(events.end(),evs.begin(),evs.end());
         }
-        // Event-driven spawn feeding runs only while the
-        // gate is open (coral/note style).
-        if(HumanPlayerEventDriven(st)&&!hs.gateOpen)
-            continue;
-        if(st.maxBalls>0&&hs.fedCount>=st.maxBalls) continue;
-        if(hs.elapsedS<hs.nextFeedS) continue;
-        auto cfg=ConfigFor(st.typeId);
-        double radius=std::max({cfg.sizeM.x,cfg.sizeM.y,
-                                cfg.sizeM.z})*0.5;
-        glm::dvec3 drop=HumanPlayerDropPositionM(st,radius);
-        // Blocked drop point: a piece is still sitting where
-        // the next one would appear. Wait, do not stack
-        // pieces inside each other or burn the cap.
-        bool blocked=false;
-        for(auto&p:pieces_){
-            if(!p.state.active||p.stored) continue;
-            double pr=std::max({p.config.sizeM.x,
-                p.config.sizeM.y,p.config.sizeM.z})*0.5;
-            if(glm::distance(p.state.pos,drop)<(radius+pr)*0.9){
-                blocked=true; break; }
-        }
-        if(blocked) continue;
-        ManagedPiece& piece=SpawnPiece(st.typeId,drop);
-        piece.alliance=st.alliance;
-        piece.humanPlayerStation=(int)i;
-        glm::dvec3 vel=HumanPlayerForwardNwu(st)*
-            st.dropVelocityMps;
-        HumanPlayerFeedEvent ev;
-        ev.stationIndex=(int)i;
-        ev.pieceIndex=(int)pieces_.size()-1;
-        ev.positionM=drop; ev.velocityMps=vel;
-        events.push_back(ev);
-        ++hs.fedCount;
-        if(!HumanPlayerEventDriven(st)){
-            hs.gateOpen=true;
-            hs.gateCloseS=hs.elapsedS+st.gateOpenDurationS;
-        }
-        // Rate paces feeds; the gate cycle (open + closed
-        // interval) can pace them slower, never faster.
-        // Event-driven: rate alone paces while open.
-        double period=HumanPlayerEventDriven(st)
-            ?1.0/st.feedRatePerSec
-            :std::max(1.0/st.feedRatePerSec,
-                st.gateOpenDurationS+st.gateIntervalS);
-        hs.nextFeedS=hs.elapsedS+period;
     }
     return events;
 }

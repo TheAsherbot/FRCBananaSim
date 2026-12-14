@@ -191,29 +191,19 @@ empty names are rejected. Zone/piece ids stay stable underneath
   contact uses the indents. Importing a piece mesh GLB with
   automatic convex decomposition is not supported - build the
   piece from primitives.
-  **Human Player Stations**: in the Game Pieces tab, pick a
-  piece type and click **Add Human Player Station**. It starts
-  at the Blue wall facing into the field; set its gate
-  position and **Yaw into field**, then **Mirror Red<->Blue**
-  for the other alliance. The human player feeds balls in at
-  the **Feed rate (balls/s)** after the **Start delay**, up to
-  **Max balls** (0 = unlimited): each ball appears at the top
-  of the station (**Drop height**) just behind the flap gate
-  with a gentle **Drop velocity** into the field (capped at
-  2 m/s - feeding, never shooting) and drops/rolls in. The
-  flap is a one-way wall: **solid both ways while closed**,
-  and only while it is open for a feed (**Gate open duration**,
-  plus **Gate closed interval** between openings) can a piece
-  pass - and then only into the field, so a ball shot from the
-  field side can never score back through it. The robot
-  collides with the gate both ways always. If a ball is still
-  sitting at the drop point, feeding waits instead of stacking
-  balls inside each other. Feeding runs in Practice and Match;
-  Reset Field removes fed balls, closes the gates, and restarts
-  the feed clocks. Untick **Enabled** to remove both the feed
-  and the gate. The preview shows the translucent flap, the
-  next ball at the drop point, and a HUMAN PLAYER label with
-  the rate; click it to select the station.
+  **Piece Spawners**: in the Game Pieces tab, pick a piece
+  type and click **Add Piece Spawner**, place it, then
+  **Mirror Red<->Blue** for the other alliance (blue/red in
+  the event names swaps automatically). A spawner is a
+  stocked section: firing its **Add event** puts one piece
+  into stock up to **Capacity** (0 = unlimited; **Starting
+  stock** is what it begins with), and firing its **Spawn
+  event** releases one piece at the spawn position. Velocity
+  is whatever the caller passes when firing
+  (`FireFieldEvent(name, velocity)`, default zero) - if the
+  piece should roll out, build a ramp under the spawner. A
+  blocked spawn point waits with stock untouched. Reset
+  Field restores starting stock.
   **Fuel (REBUILT 2026)**: name Fuel, Sphere, diameter/size
   0.150 m (approx 5.91 in), mass 0.22 kg, friction 0.65,
   restitution 0.35, color yellow (1, 0.78, 0.10), intended

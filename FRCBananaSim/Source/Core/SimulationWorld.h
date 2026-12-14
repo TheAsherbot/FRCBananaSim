@@ -143,10 +143,12 @@ namespace FRCBananaSim::Core
         /** Respawns all PieceManager field pieces at their starting layout. */
         void ResetFieldPieces();
 
-        /** Fire a named field event (e.g. a station gate's
-         *  gateOpenEvent/gateCloseEvent). Returns how many
-         *  stations reacted. Source of events is caller's. */
-        int FireFieldEvent(const std::string& name);
+        /** Fire a named field event: spawners stock up on
+         *  their addEvent and release a piece on their
+         *  spawnEvent, with velocityNwu (default zero).
+         *  Returns how many pieces spawned. */
+        int FireFieldEvent(const std::string& name,
+            const glm::dvec3& velocityNwu = glm::dvec3(0.0));
 
         /** Advances all active robots, shared aerodynamics, shared Jolt physics, pieces, scoring, and match state by outerDtS. */
         void Step(double outerDtS);
@@ -201,9 +203,6 @@ namespace FRCBananaSim::Core
             const glm::dvec3& velNwu);
         void SyncManagedPieceStates(double dtS);
         void SyncPieceBodyToManaged(Field::ManagedPiece& mp, ECS::Core::Entity entity);
-        void SetPieceBodyPose(ECS::Core::Entity entity,
-            const glm::dvec3& posNwu, const glm::dvec3& velNwu,
-            bool carried);
         void UpdateSlotTransportsPoll(RobotSlot& slot);
         void StartSlotTransports(RobotSlot& slot);
         void StopSlotTransports(RobotSlot& slot);

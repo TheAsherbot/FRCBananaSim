@@ -112,14 +112,10 @@ JPH::Ref<JPH::Shape> MakeShape(const Field::Collider& c) {
 FieldBodies CreateFieldColliderBodies(
         JoltContext& jolt, const Field::FieldManifest& m) {
     FieldBodies bodies;
-    bodies.humanPlayerGates.assign(
-        m.humanPlayerStations.size(), JPH::BodyID());
-    bodies.humanPlayerIntakes.assign(
-        m.humanPlayerStations.size(), JPH::BodyID());
     if (!jolt.IsInitialized()) return bodies;
     auto& bi = jolt.GetBodyInterface();
     auto addBody = [&](const Field::Collider& c,
-                       bool gateStartOpen) -> JPH::BodyID {
+                       bool oneWayStartOpen) -> JPH::BodyID {
         auto shape = MakeShape(c);
         if (!shape) return JPH::BodyID();
         auto e = Field::FieldCoords::WpiNwuToEngine(
@@ -154,7 +150,7 @@ FieldBodies CreateFieldColliderBodies(
                                   (float)d.x),
                     JPH::Vec3((float)e.x, (float)e.y, (float)e.z),
                     c.oneWayAppliesTo != "All",
-                    gateStartOpen);
+                    oneWayStartOpen);
             }
         }
         return id;
@@ -165,19 +161,6 @@ FieldBodies CreateFieldColliderBodies(
         if (c.hidden) continue;
         JPH::BodyID id = addBody(c, true);
         if (!id.IsInvalid()) bodies.colliders.push_back(id);
-    }
-    // Human Player flap gates: one-way wall, CLOSED (solid
-    // both ways) until the station feeds.
-    for (size_t i = 0; i < m.humanPlayerStations.size(); ++i) {
-        const auto& st = m.humanPlayerStations[i];
-        if (!st.enabled) continue;
-        bodies.humanPlayerGates[i] =
-            addBody(Field::HumanPlayerGateCollider(st),
-                    st.gateStartsOpen);
-        if (st.intakeEnabled)
-            bodies.humanPlayerIntakes[i] =
-                addBody(Field::HumanPlayerIntakeCollider(st),
-                        true);
     }
     if (!bodies.Empty()) jolt.OptimizeBroadPhase();
     return bodies;
@@ -196,7 +179,5 @@ void RemoveFieldColliderBodies(JoltContext& jolt,
         list.clear();
     };
     removeAll(bodies.colliders);
-    removeAll(bodies.humanPlayerGates);
-    removeAll(bodies.humanPlayerIntakes);
 }
 } // namespace FRCBananaSim::Physics

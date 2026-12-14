@@ -1700,42 +1700,23 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
         if (g.anchor!="Center"&&g.anchor!="Corner")
             errs.push_back("grid "+g.name+" anchor must be Center or Corner");
     }
-    for (auto& s:m.humanPlayerStations) {
-        std::string who="human player station "+
+    for (auto& s:m.pieceSpawners) {
+        std::string who="piece spawner "+
             (s.name.empty()?std::string("(unnamed)"):s.name);
         bool known=false;
         for (auto& t:m.pieceTypes) known |= t.id==s.typeId;
         if (!known) errs.push_back(who+" unknown piece type "+s.typeId);
-        if (s.alliance!="Blue"&&s.alliance!="Red")
-            errs.push_back(who+" alliance must be Blue or Red");
-        if (!std::isfinite(s.positionM.x+s.positionM.y+s.yawDeg))
+        if (!std::isfinite(s.positionM.x+s.positionM.y+
+                s.positionM.z+s.yawDeg))
             errs.push_back(who+" position/yaw not finite");
-        if (s.feedRatePerSec<=0||s.feedRatePerSec>20)
-            errs.push_back(who+" feed rate must be in (0,20] balls/s");
-        if (s.startDelayS<0) errs.push_back(who+" start delay negative");
-        if (s.maxBalls<0) errs.push_back(who+" max balls negative (0 = unlimited)");
-        if (s.dropHeightM<=0||s.dropHeightM>4)
-            errs.push_back(who+" drop height must be in (0,4] m");
-        if (s.dropVelocityMps<0||s.dropVelocityMps>2)
-            errs.push_back(who+" drop velocity must be in [0,2] m/s (feeding, not shooting)");
-        if (s.gateWidthM<=0||s.gateHeightM<=0||s.gateThicknessM<=0)
-            errs.push_back(who+" gate size must be positive");
-        if (s.gateOpenDurationS<=0)
-            errs.push_back(who+" gate open duration must be positive");
-        if (s.gateIntervalS<0)
-            errs.push_back(who+" gate interval negative");
-        if (s.intakeEnabled) {
-            if (!std::isfinite(s.intakePositionM.x+
-                    s.intakePositionM.y+s.intakePositionM.z))
-                errs.push_back(who+" intake position not finite");
-            if (s.intakeWidthM<=0||s.intakeHeightM<=0||
-                s.intakeDepthM<=0)
-                errs.push_back(who+" intake size must be positive");
-            if (s.liftTimeS<=0||s.liftTimeS>30)
-                errs.push_back(who+" lift time must be in (0,30] s");
-            if (s.queueCapacity<0)
-                errs.push_back(who+" queue capacity negative (0 = auto)");
-        }
+        if (s.capacity<0)
+            errs.push_back(who+" capacity negative (0 = unlimited)");
+        if (s.startingStock<0)
+            errs.push_back(who+" starting stock negative");
+        if (s.capacity>0&&s.startingStock>s.capacity)
+            errs.push_back(who+" starting stock over capacity");
+        if (!s.spawnEvent.empty()&&s.spawnEvent==s.addEvent)
+            errs.push_back(who+" spawn and add events must differ");
     }
     double prevEnd=0; bool first=true;
     for (auto& seg: m.matchTiming.segments) {
@@ -1752,9 +1733,9 @@ std::vector<std::string> ValidateFieldManifestWarnings(const FieldManifest& m) {
         if (!inBounds(z.centerM))
             out.push_back("zone "+(z.id.empty()?"#"+std::to_string(i):z.id)+" out of bounds");
     }
-    for (auto& s:m.humanPlayerStations) {
+    for (auto& s:m.pieceSpawners) {
         if (!inBounds(s.positionM))
-            out.push_back("human player station "+s.name+" out of bounds");
+            out.push_back("piece spawner "+s.name+" out of bounds");
     }
     for (size_t i=0;i<m.pieceSpawns.size();++i) { auto& s=m.pieceSpawns[i];
         if (!inBounds(s.positionM))
@@ -1862,33 +1843,17 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.spacingXM=g.value("spacingXM",0.3); o.spacingYM=g.value("spacingYM",0.3);
         o.countX=g.value("countX",1); o.countY=g.value("countY",1);
         m.spawnGrids.push_back(o); }
-    for (auto& h: j.value("humanPlayerStations",json::array())) {
-        HumanPlayerStation o;
-        o.name=h.value("name",""); o.alliance=h.value("alliance","Blue");
-        o.typeId=h.value("typeId",""); o.positionM=Vec(h,"positionM");
+    for (auto& h: j.value("pieceSpawners",json::array())) {
+        PieceSpawner o;
+        o.name=h.value("name",""); o.typeId=h.value("typeId","");
+        o.positionM=Vec(h,"positionM",{0,0,0.3});
         o.yawDeg=h.value("yawDeg",0.0);
-        o.feedRatePerSec=h.value("feedRatePerSec",1.0);
-        o.startDelayS=h.value("startDelayS",0.0);
-        o.maxBalls=h.value("maxBalls",0);
-        o.dropHeightM=h.value("dropHeightM",1.2);
-        o.dropVelocityMps=h.value("dropVelocityMps",0.5);
-        o.gateWidthM=h.value("gateWidthM",0.6);
-        o.gateHeightM=h.value("gateHeightM",0.6);
-        o.gateThicknessM=h.value("gateThicknessM",0.05);
-        o.gateOpenDurationS=h.value("gateOpenDurationS",0.8);
-        o.gateIntervalS=h.value("gateIntervalS",0.0);
+        o.spawnEvent=h.value("spawnEvent","");
+        o.addEvent=h.value("addEvent","");
+        o.capacity=h.value("capacity",0);
+        o.startingStock=h.value("startingStock",0);
         o.enabled=h.value("enabled",true);
-        o.gateOpenEvent=h.value("gateOpenEvent","");
-        o.gateCloseEvent=h.value("gateCloseEvent","");
-        o.gateStartsOpen=h.value("gateStartsOpen",false);
-        o.intakeEnabled=h.value("intakeEnabled",false);
-        o.intakePositionM=Vec(h,"intakePositionM",{0,0,0.3});
-        o.intakeWidthM=h.value("intakeWidthM",0.6);
-        o.intakeHeightM=h.value("intakeHeightM",0.6);
-        o.intakeDepthM=h.value("intakeDepthM",0.6);
-        o.liftTimeS=h.value("liftTimeS",0.5);
-        o.queueCapacity=h.value("queueCapacity",0);
-        m.humanPlayerStations.push_back(o); }
+        m.pieceSpawners.push_back(o); }
     for (auto& z: j.value("scoringZones",json::array())) { ScoringZone o;
         o.id=z.value("id",""); o.name=z.value("name",o.id);
         o.alliance=z.value("alliance",""); o.type=z.value("type","");
@@ -1979,29 +1944,15 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"positionM",VecJ(g.positionM)},{"anchor",g.anchor},{"yawDeg",g.yawDeg},
         {"spacingXM",g.spacingXM},{"spacingYM",g.spacingYM},
         {"countX",g.countX},{"countY",g.countY}});
-    j["humanPlayerStations"]=json::array();
-    for(auto&h:m.humanPlayerStations)
-        j["humanPlayerStations"].push_back({{"name",h.name},
-            {"alliance",h.alliance},{"typeId",h.typeId},
+    j["pieceSpawners"]=json::array();
+    for(auto&h:m.pieceSpawners)
+        j["pieceSpawners"].push_back({{"name",h.name},
+            {"typeId",h.typeId},
             {"positionM",VecJ(h.positionM)},{"yawDeg",h.yawDeg},
-            {"feedRatePerSec",h.feedRatePerSec},
-            {"startDelayS",h.startDelayS},{"maxBalls",h.maxBalls},
-            {"dropHeightM",h.dropHeightM},
-            {"dropVelocityMps",h.dropVelocityMps},
-            {"gateWidthM",h.gateWidthM},{"gateHeightM",h.gateHeightM},
-            {"gateThicknessM",h.gateThicknessM},
-            {"gateOpenDurationS",h.gateOpenDurationS},
-            {"gateIntervalS",h.gateIntervalS},{"enabled",h.enabled},
-            {"gateOpenEvent",h.gateOpenEvent},
-            {"gateCloseEvent",h.gateCloseEvent},
-            {"gateStartsOpen",h.gateStartsOpen},
-            {"intakeEnabled",h.intakeEnabled},
-            {"intakePositionM",VecJ(h.intakePositionM)},
-            {"intakeWidthM",h.intakeWidthM},
-            {"intakeHeightM",h.intakeHeightM},
-            {"intakeDepthM",h.intakeDepthM},
-            {"liftTimeS",h.liftTimeS},
-            {"queueCapacity",h.queueCapacity}});
+            {"spawnEvent",h.spawnEvent},{"addEvent",h.addEvent},
+            {"capacity",h.capacity},
+            {"startingStock",h.startingStock},
+            {"enabled",h.enabled}});
     j["scoringZones"]=json::array();
     for(auto&z:m.scoringZones) j["scoringZones"].push_back({{"id",z.id},{"name",z.name.empty()?z.id:z.name},{"alliance",z.alliance},{"type",z.type},
         {"shape",z.shape},{"centerM",VecJ(z.centerM)},{"halfExtentsM",VecJ(z.halfExtentsM)},

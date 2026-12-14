@@ -699,7 +699,7 @@ int FieldBuilderState::MirrorAllColliders(MirrorMode mode,
     std::vector<Field::ScoringZone> zsrc;
     std::vector<Field::PieceSpawn> ssrc;
     std::vector<Field::SpawnGrid> gsrc;
-    std::vector<Field::HumanPlayerStation> hsrc;
+    std::vector<Field::PieceSpawner> hsrc;
     if(includeZonesSpawns){
         for(auto&z:manifest.scoringZones)
             if(onSourceSide(z.centerM)) zsrc.push_back(z);
@@ -707,7 +707,7 @@ int FieldBuilderState::MirrorAllColliders(MirrorMode mode,
             if(onSourceSide(sp.positionM)) ssrc.push_back(sp);
         for(auto&g:manifest.spawnGrids)
             if(onSourceSide(g.positionM)) gsrc.push_back(g);
-        for(auto&h:manifest.humanPlayerStations)
+        for(auto&h:manifest.pieceSpawners)
             if(onSourceSide(h.positionM)) hsrc.push_back(h);
     }
     if(src.empty()&&zsrc.empty()&&ssrc.empty()&&gsrc.empty()&&
@@ -773,14 +773,16 @@ int FieldBuilderState::MirrorAllColliders(MirrorMode mode,
         h.yawDeg=(mode==MirrorMode::RedBlue)?h.yawDeg+180.0:-h.yawDeg;
         while(h.yawDeg>180.0) h.yawDeg-=360.0;
         while(h.yawDeg<=-180.0) h.yawDeg+=360.0;
-        if(mode==MirrorMode::RedBlue)
-            h.alliance=FlipAlliance(h.alliance);
+        if(mode==MirrorMode::RedBlue){
+            SwapToken(h.spawnEvent,"RED","BLUE");
+            SwapToken(h.addEvent,"RED","BLUE");
+        }
         if(!h.name.empty()) h.name=MirroredName(h.name,mode);
         bool placed=false;
         if(replaceExisting)
-            for(auto&e:manifest.humanPlayerStations)
+            for(auto&e:manifest.pieceSpawners)
                 if(e.name==h.name){ e=h; placed=true; break; }
-        if(!placed) manifest.humanPlayerStations.push_back(h);
+        if(!placed) manifest.pieceSpawners.push_back(h);
     }
     SyncHistoryBaseline();
     return done;
@@ -841,7 +843,7 @@ bool FieldBuilderState::TranslateAllColliders(glm::dvec3 d,bool includeRest){
             z.centerM+=d; z.exitPositionM+=d; }
         for(auto&sp:manifest.pieceSpawns) sp.positionM+=d;
         for(auto&g:manifest.spawnGrids) g.positionM+=d;
-        for(auto&h:manifest.humanPlayerStations) h.positionM+=d;
+        for(auto&h:manifest.pieceSpawners) h.positionM+=d;
         for(auto&[k,v]:manifest.allianceStations){
             v.xM+=d.x; v.yM+=d.y;
             v.camXM+=d.x; v.camYM+=d.y; v.camZM+=d.z; }
@@ -875,8 +877,8 @@ bool FieldBuilderState::MoveMeasuredItem(const std::string& kind,
     else if(kind=="zone"&&index>=0&&index<(int)m.scoringZones.size()) ok=true;
     else if(kind=="spawn"&&index>=0&&index<(int)m.pieceSpawns.size()) ok=true;
     else if(kind=="grid"&&index>=0&&index<(int)m.spawnGrids.size()) ok=true;
-    else if(kind=="humanplayer"&&index>=0&&
-            index<(int)m.humanPlayerStations.size()) ok=true;
+    else if(kind=="spawner"&&index>=0&&
+            index<(int)m.pieceSpawners.size()) ok=true;
     else if(kind=="station"&&index>=0&&
             index<(int)m.allianceStations.size()) ok=true;
     if(!ok) return false;
@@ -886,8 +888,8 @@ bool FieldBuilderState::MoveMeasuredItem(const std::string& kind,
         z.centerM+=d; z.exitPositionM+=d; }
     else if(kind=="spawn") m.pieceSpawns[index].positionM+=d;
     else if(kind=="grid") m.spawnGrids[index].positionM+=d;
-    else if(kind=="humanplayer")
-        m.humanPlayerStations[index].positionM+=d;
+    else if(kind=="spawner")
+        m.pieceSpawners[index].positionM+=d;
     else { int n=0;
         for(auto&[k,v]:m.allianceStations){
             if(n++!=index) continue;
@@ -959,7 +961,7 @@ bool FieldBuilderState::RotateAllColliders(int quarterTurnsCW,
         for(auto&g:manifest.spawnGrids){
             g.positionM=rotPoint(g.positionM);
             g.yawDeg=rotHeading(g.yawDeg); }
-        for(auto&h:manifest.humanPlayerStations){
+        for(auto&h:manifest.pieceSpawners){
             h.positionM=rotPoint(h.positionM);
             h.yawDeg=rotHeading(h.yawDeg); }
         for(auto&[k,v]:manifest.allianceStations){
@@ -1069,7 +1071,7 @@ FieldBuilderState::RotateResult FieldBuilderState::RotateAllCollidersAxis(
         }
         for(auto&sp:manifest.pieceSpawns)
             sp.positionM=rotPoint(sp.positionM);
-        for(auto&h:manifest.humanPlayerStations)
+        for(auto&h:manifest.pieceSpawners)
             h.positionM=rotPoint(h.positionM);
         for(auto&[k,v]:manifest.allianceStations){
             glm::dvec3 p=rotPoint({v.xM,v.yM,0});
@@ -1106,7 +1108,7 @@ FieldBuilderState::RotateResult FieldBuilderState::RotateAllCollidersAxis(
             for(auto&z:manifest.scoringZones){
                 z.centerM+=shift; z.exitPositionM+=shift; }
             for(auto&sp:manifest.pieceSpawns) sp.positionM+=shift;
-            for(auto&h:manifest.humanPlayerStations)
+            for(auto&h:manifest.pieceSpawners)
                 h.positionM+=shift;
             for(auto&[k,v]:manifest.allianceStations){
                 v.xM+=shift.x; v.yM+=shift.y;
@@ -1205,93 +1207,85 @@ int FieldBuilderState::AddSpawnGrid(const std::string& typeId){
     SyncHistoryBaseline();
     return (int)manifest.spawnGrids.size()-1;
 }
-int FieldBuilderState::AddHumanPlayerStation(
+int FieldBuilderState::AddPieceSpawner(
         const std::string& typeId){
     bool known=false;
     for(auto&t:manifest.pieceTypes) known|=t.id==typeId;
     if(!known){ lastError="unknown piece type "+typeId; return -1; }
     PushUndoSnapshot();
-    Field::HumanPlayerStation h;
-    h.name="Blue Human Player"; int k=1;
+    Field::PieceSpawner h;
+    h.name="Blue Spawner"; int k=1;
     auto taken=[&](const std::string& n){
-        for(auto&h2:manifest.humanPlayerStations)
+        for(auto&h2:manifest.pieceSpawners)
             if(h2.name==n) return true;
         return false; };
     while(taken(h.name))
-        h.name="Blue Human Player "+std::to_string(++k);
-    h.alliance="Blue"; h.typeId=typeId;
-    // Blue wall, facing into the field (+X Blue->Red).
-    h.positionM={0.05,manifest.fieldWidthM/2,0};
-    h.yawDeg=0;
-    manifest.humanPlayerStations.push_back(h);
+        h.name="Blue Spawner "+std::to_string(++k);
+    h.typeId=typeId;
+    h.positionM={0.3,manifest.fieldWidthM/2,0.3};
+    h.spawnEvent="blue_spawn";
+    h.addEvent="blue_add";
+    manifest.pieceSpawners.push_back(h);
     SyncHistoryBaseline();
-    return (int)manifest.humanPlayerStations.size()-1;
+    return (int)manifest.pieceSpawners.size()-1;
 }
-int FieldBuilderState::MirrorHumanPlayerStation(
+int FieldBuilderState::MirrorPieceSpawner(
         size_t i,MirrorMode mode,bool replaceExisting){
-    if(i>=manifest.humanPlayerStations.size()) return 0;
+    if(i>=manifest.pieceSpawners.size()) return 0;
     PushUndoSnapshot();
-    auto h=manifest.humanPlayerStations[i];
+    auto h=manifest.pieceSpawners[i];
     if(mode==MirrorMode::RedBlue){
         h.positionM.x=manifest.fieldLengthM-h.positionM.x;
         h.positionM.y=manifest.fieldWidthM-h.positionM.y;
-        h.intakePositionM.x=
-            manifest.fieldLengthM-h.intakePositionM.x;
-        h.intakePositionM.y=
-            manifest.fieldWidthM-h.intakePositionM.y;
         h.yawDeg+=180.0;
-        h.alliance=FlipAlliance(h.alliance);
     }else{
         h.positionM.y=manifest.fieldWidthM-h.positionM.y;
-        h.intakePositionM.y=
-            manifest.fieldWidthM-h.intakePositionM.y;
         h.yawDeg=-h.yawDeg;
     }
     while(h.yawDeg>180.0) h.yawDeg-=360.0;
     while(h.yawDeg<=-180.0) h.yawDeg+=360.0;
     h.name=MirroredName(h.name,mode);
-    // Event names follow the alliance: hp_blue_open
-    // mirrors to hp_red_open, so each gate listens to its
-    // own events. No alliance token = shared event, kept.
+    // Event names follow the alliance: blue_spawn mirrors
+    // to red_spawn. No alliance token = shared, kept.
     if(mode==MirrorMode::RedBlue){
-        SwapToken(h.gateOpenEvent,"RED","BLUE");
-        SwapToken(h.gateCloseEvent,"RED","BLUE");
+        SwapToken(h.spawnEvent,"RED","BLUE");
+        SwapToken(h.addEvent,"RED","BLUE");
     }
     bool placed=false;
     if(replaceExisting)
-        for(size_t j=0;j<manifest.humanPlayerStations.size();++j)
-            if(j!=i&&manifest.humanPlayerStations[j].name==h.name){
-                manifest.humanPlayerStations[j]=h;
+        for(size_t j=0;j<manifest.pieceSpawners.size();++j)
+            if(j!=i&&manifest.pieceSpawners[j].name==h.name){
+                manifest.pieceSpawners[j]=h;
                 placed=true; break; }
-    if(!placed) manifest.humanPlayerStations.push_back(h);
+    if(!placed) manifest.pieceSpawners.push_back(h);
     SyncHistoryBaseline();
     return 1;
 }
-std::string FieldBuilderState::HumanPlayerStationLabel(
+std::string FieldBuilderState::PieceSpawnerLabel(
         size_t i) const {
-    if(i>=manifest.humanPlayerStations.size()) return "";
-    auto&h=manifest.humanPlayerStations[i];
+    if(i>=manifest.pieceSpawners.size()) return "";
+    auto&h=manifest.pieceSpawners[i];
     return h.name.empty()
-        ?"Human Player "+std::to_string(i+1):h.name;
+        ?"Spawner "+std::to_string(i+1):h.name;
 }
-std::string FieldBuilderState::RenameHumanPlayerStation(
+std::string FieldBuilderState::RenamePieceSpawner(
         size_t i,const std::string& newName){
-    if(i>=manifest.humanPlayerStations.size()) return "";
+    if(i>=manifest.pieceSpawners.size()) return "";
     std::string name=newName;
     size_t b=name.find_first_not_of(" \t"),
            e=name.find_last_not_of(" \t");
     if(b==std::string::npos) return "";
     name=name.substr(b,e-b+1);
-    if(name==manifest.humanPlayerStations[i].name) return name;
+    if(name==manifest.pieceSpawners[i].name) return name;
     std::string base=name; int k=1;
     auto taken=[&](const std::string& n){
-        for(size_t j=0;j<manifest.humanPlayerStations.size();++j)
-            if(j!=i&&manifest.humanPlayerStations[j].name==n)
+        for(size_t j=0;j<manifest.pieceSpawners.size();++j)
+            if(j!=i&&manifest.pieceSpawners[j].name==n)
                 return true;
         return false; };
     while(taken(name)) name=base+" ("+std::to_string(++k)+")";
     PushUndoSnapshot();
-    manifest.humanPlayerStations[i].name=name;
+    manifest.pieceSpawners[i].name=name;
     SyncHistoryBaseline();
     return name;
 }
