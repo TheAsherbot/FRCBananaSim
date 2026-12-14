@@ -602,6 +602,7 @@ int main(int argc, char* argv[])
     FRCBananaSim::Telemetry::TelemetryOverlay telemetryOverlay;
     FRCBananaSim::Telemetry::ProfilerWindow profilerWindow;
 
+
     // 2. Initialize Hardware Renderer (1600x900 OpenGL 3.3 Core)
     const std::string windowTitle =
         "FRC Banana Simulator — " + robotDisplayName + " HALSim Test Station";
@@ -1702,7 +1703,6 @@ int main(int argc, char* argv[])
             profilerWindow.Render(renderer.GetWindow());
         }
     });
-
 
     // 13. Run Main Engine Loop
     engine.Run();
