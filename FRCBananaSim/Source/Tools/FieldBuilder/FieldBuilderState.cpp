@@ -13,10 +13,11 @@ std::vector<FieldPackEntry> DiscoverFieldPacks(const std::filesystem::path& fiel
     for(auto&e:std::filesystem::directory_iterator(fieldsRoot,ec)){
         if(ec) break;
         if(!e.is_directory(ec)) continue;
+        // Only real packs. Import folders must NOT appear in
+        // the dropdown: selecting one re-imported and
+        // overwrote the tuned pack with a fresh import.
         if(std::filesystem::exists(e.path()/"field.json",ec))
             out.push_back({e.path().filename().string(),e.path(),false});
-        else if(std::filesystem::exists(e.path()/"field_import.json",ec))
-            out.push_back({e.path().filename().string(),e.path(),true});
     }
     std::sort(out.begin(),out.end(),
               [](const FieldPackEntry&a,const FieldPackEntry&b){ return a.name<b.name; });

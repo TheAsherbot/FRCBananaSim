@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <ctime>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -332,6 +333,17 @@ bool ImportFusionFieldExportToPack(const fs::path& input,const fs::path& fieldsR
                           fs::copy_options::overwrite_existing,ec);
             if(std::string(name)=="visual.glb") rep.visualGlbFound=true;
         }
+    }
+    // Never silently destroy a tuned pack: back up any
+    // existing field.json before overwriting it.
+    if(fs::exists(packDirOut/"field.json",ec)){
+        std::time_t now=std::time(nullptr);
+        char stamp[32];
+        std::strftime(stamp,sizeof(stamp),"%Y%m%d-%H%M%S",
+                      std::localtime(&now));
+        fs::copy_file(packDirOut/"field.json",
+            packDirOut/("field.json.bak-"+std::string(stamp)),
+            fs::copy_options::overwrite_existing,ec);
     }
     std::ofstream f(packDirOut/"field.json");
     if(!f){ error="cannot write "+(packDirOut/"field.json").string(); return false; }
