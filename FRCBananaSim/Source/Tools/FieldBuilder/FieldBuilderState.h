@@ -32,6 +32,13 @@ std::filesystem::path FindFieldsRoot();
 struct FieldBuilderState {
     Field::FieldManifest manifest;
     std::vector<Field::AprilTag> aprilTags; // loaded from pack, for preview
+    bool aprilTagsDirty=false;
+    void MoveAllAprilTags(double dx,double dy,double dz,
+                          double yawDeltaDeg);
+    void UndoAprilTagMove();
+private:
+    std::vector<Field::AprilTag> aprilTagUndo_;
+public:
     std::filesystem::path packDir;
     std::string lastError;
     bool LoadPack(const std::filesystem::path& dir);

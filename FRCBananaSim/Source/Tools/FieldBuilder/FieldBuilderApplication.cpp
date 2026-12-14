@@ -1650,69 +1650,6 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         if(!state.rotateWarning.empty())
             ImGui::TextColored({1.0f,0.65f,0.2f,1.0f},"%s",
                                state.rotateWarning.c_str());
-        ImGui::Separator();
-        // Mirror red<->blue (180 deg about field center, the
-        // rotational symmetry real fields have) and left<->right
-        // (across the width centerline). Selected mirrors the
-        // selected collider plus its whole group; All mirrors
-        // every collider on one side to the other.
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Mirror Planes");
-        static bool mirrorReplace=true;
-        static bool mirrorIncludeRest=false;
-        ImGui::Checkbox("Replace existing counterpart",&mirrorReplace);
-        ImGui::Checkbox("Mirror All also zones/spawns/grids/spawners",
-                        &mirrorIncludeRest);
-        if(m.mirrorPlanes.empty())
-            ImGui::TextWrapped("No mirror planes yet. Add one here, "
-                "or create one from measured faces (Measure Faces: "
-                "offset from a face, between two faces, at an angle "
-                "from a face/edge, offset from another plane).");
-        for(size_t pi=0;pi<m.mirrorPlanes.size();++pi){
-            auto&plane=m.mirrorPlanes[pi];
-            ImGui::PushID(7000+(int)pi);
-            if(ImGui::RadioButton(plane.name.c_str(),
-                                  ui.selectedPlane==(int)pi))
-                ui.selectedPlane=(int)pi;
-            if(ui.selectedPlane==(int)pi){
-                InputDouble3("Plane point (m)",&plane.pointM.x);
-                InputDouble3("Plane normal (NWU)",&plane.normal.x);
-                double nl=glm::length(plane.normal);
-                if(nl>1e-9) plane.normal/=nl;
-                if(ImGui::SmallButton("Delete plane")){
-                    DiscreteEdit(state,[&]{
-                        m.mirrorPlanes.erase(
-                            m.mirrorPlanes.begin()+pi); });
-                    ui.selectedPlane=0; ImGui::PopID(); break;
-                }
-            }
-            ImGui::PopID();
-        }
-        if(ImGui::Button("Add plane (field center, normal +X)"))
-            ui.selectedPlane=state.AddMirrorPlane(
-                {m.fieldLengthM/2,m.fieldWidthM/2,0},{1,0,0});
-        ImGui::SameLine();
-        if(ImGui::Button("Add plane (normal +Y)"))
-            ui.selectedPlane=state.AddMirrorPlane(
-                {m.fieldLengthM/2,m.fieldWidthM/2,0},{0,1,0});
-        bool hasPlane=ui.selectedPlane>=0&&
-            ui.selectedPlane<(int)m.mirrorPlanes.size();
-        ImGui::BeginDisabled(!hasSel||!hasPlane);
-        if(ImGui::Button("Mirror Selected Collider Across Plane"))
-            state.MirrorItemAcrossPlane("collider",
-                (size_t)ui.selection.index,
-                (size_t)ui.selectedPlane,mirrorReplace);
-        ImGui::EndDisabled();
-        ImGui::BeginDisabled(!hasPlane);
-        if(ImGui::Button("Mirror All Across Plane"))
-            state.MirrorAllAcrossPlane((size_t)ui.selectedPlane,
-                                       mirrorIncludeRest,
-                                       mirrorReplace);
-        ImGui::EndDisabled();
-        ImGui::TextWrapped("Reflection across the selected plane. "
-            "Names/alliance/event tokens swap when the copy lands "
-            "on the other field half. Group pieces mirror "
-            "together. One undo step per item.");
-        ImGui::Separator();
         // Boolean subtract: selected collider is the base,
         // pick a cutter (cylinder/box/sphere/...), Apply
         // replaces the base with hull pieces around the
@@ -2751,6 +2688,91 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             ImGui::PopID();
         }
+        ImGui::EndTabItem();
+    }
+    if(ImGui::BeginTabItem("Mirror Planes")){
+        ImGui::Separator();
+        // Mirror red<->blue (180 deg about field center, the
+        // rotational symmetry real fields have) and left<->right
+        // (across the width centerline). Selected mirrors the
+        // selected collider plus its whole group; All mirrors
+        // every collider on one side to the other.
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Mirror Planes");
+        static bool mirrorReplace=true;
+        static bool mirrorIncludeRest=false;
+        ImGui::Checkbox("Replace existing counterpart",&mirrorReplace);
+        ImGui::Checkbox("Mirror All also zones/spawns/grids/spawners",
+                        &mirrorIncludeRest);
+        if(m.mirrorPlanes.empty())
+            ImGui::TextWrapped("No mirror planes yet. Add one here, "
+                "or create one from measured faces (Measure Faces: "
+                "offset from a face, between two faces, at an angle "
+                "from a face/edge, offset from another plane).");
+        for(size_t pi=0;pi<m.mirrorPlanes.size();++pi){
+            auto&plane=m.mirrorPlanes[pi];
+            ImGui::PushID(7000+(int)pi);
+            if(ImGui::RadioButton(plane.name.c_str(),
+                                  ui.selectedPlane==(int)pi))
+                ui.selectedPlane=(int)pi;
+            if(ui.selectedPlane==(int)pi){
+                InputDouble3("Plane point (m)",&plane.pointM.x);
+                InputDouble3("Plane normal (NWU)",&plane.normal.x);
+                double nl=glm::length(plane.normal);
+                if(nl>1e-9) plane.normal/=nl;
+                if(ImGui::SmallButton("Delete plane")){
+                    DiscreteEdit(state,[&]{
+                        m.mirrorPlanes.erase(
+                            m.mirrorPlanes.begin()+pi); });
+                    ui.selectedPlane=0; ImGui::PopID(); break;
+                }
+            }
+            ImGui::PopID();
+        }
+        if(ImGui::Button("Add plane (field center, normal +X)"))
+            ui.selectedPlane=state.AddMirrorPlane(
+                {m.fieldLengthM/2,m.fieldWidthM/2,0},{1,0,0});
+        ImGui::SameLine();
+        if(ImGui::Button("Add plane (normal +Y)"))
+            ui.selectedPlane=state.AddMirrorPlane(
+                {m.fieldLengthM/2,m.fieldWidthM/2,0},{0,1,0});
+        bool hasPlane=ui.selectedPlane>=0&&
+            ui.selectedPlane<(int)m.mirrorPlanes.size();
+        ImGui::BeginDisabled(!(ui.selection.kind==PickKind::Collider&&
+            ui.selection.index>=0&&
+            ui.selection.index<(int)m.colliders.size())||!hasPlane);
+        if(ImGui::Button("Mirror Selected Collider Across Plane"))
+            state.MirrorItemAcrossPlane("collider",
+                (size_t)ui.selection.index,
+                (size_t)ui.selectedPlane,mirrorReplace);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!hasPlane);
+        if(ImGui::Button("Mirror All Across Plane"))
+            state.MirrorAllAcrossPlane((size_t)ui.selectedPlane,
+                                       mirrorIncludeRest,
+                                       mirrorReplace);
+        ImGui::EndDisabled();
+        ImGui::TextWrapped("Reflection across the selected plane. "
+            "Names/alliance/event tokens swap when the copy lands "
+            "on the other field half. Group pieces mirror "
+            "together. One undo step per item.");
+        ImGui::Separator();
+        ImGui::Separator();
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"AprilTags");
+        ImGui::Text("%zu tags loaded",state.aprilTags.size());
+        static double tagDx=0,tagDy=0,tagDz=0,tagYaw=0;
+        LabeledInputDouble("Move all X Blue->Red (m)",&tagDx);
+        LabeledInputDouble("Move all Y South->North (m)",&tagDy);
+        LabeledInputDouble("Move all Z up (m)",&tagDz);
+        LabeledInputDouble("Rotate all yaw (deg, about field center)",&tagYaw);
+        ImGui::BeginDisabled(state.aprilTags.empty());
+        if(ImGui::Button("Move All AprilTags"))
+            state.MoveAllAprilTags(tagDx,tagDy,tagDz,tagYaw);
+        ImGui::SameLine();
+        if(ImGui::Button("Undo tag move")) state.UndoAprilTagMove();
+        ImGui::EndDisabled();
+        ImGui::TextWrapped("Moves every tag together. Saved to "
+            "apriltags.json when you Save the pack (previous file "
+            "backed up first).");
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();

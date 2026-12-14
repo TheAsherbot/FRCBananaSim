@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 namespace FRCBananaSim::Tools::FieldBuilder {
 std::vector<FieldPackEntry> DiscoverFieldPacks(const std::filesystem::path& fieldsRoot){
@@ -73,6 +74,30 @@ void FieldBuilderState::ReloadAprilTags(){
         Field::LoadAprilTags(path,aprilTags,err); // preview only, non-fatal
     }
 }
+void FieldBuilderState::MoveAllAprilTags(double dx,double dy,
+        double dz,double yawDeltaDeg){
+    if(aprilTags.empty()) return;
+    aprilTagUndo_=aprilTags;
+    const double k=3.141592653589793/180.0;
+    double c=cos(yawDeltaDeg*k),sn=sin(yawDeltaDeg*k);
+    double cx=manifest.fieldLengthM/2,cy=manifest.fieldWidthM/2;
+    for(auto&t:aprilTags){
+        double x=t.pos.x-cx,y=t.pos.y-cy;
+        t.pos.x=cx+x*c-y*sn+dx;
+        t.pos.y=cy+x*sn+y*c+dy;
+        t.pos.z+=dz;
+        t.yawDeg+=yawDeltaDeg;
+        while(t.yawDeg>180.0) t.yawDeg-=360.0;
+        while(t.yawDeg<=-180.0) t.yawDeg+=360.0;
+    }
+    aprilTagsDirty=true;
+}
+void FieldBuilderState::UndoAprilTagMove(){
+    if(aprilTagUndo_.empty()) return;
+    aprilTags=aprilTagUndo_;
+    aprilTagUndo_.clear();
+    aprilTagsDirty=true;
+}
 bool FieldBuilderState::SavePack(){
     // Parametric parameters are authoritative (same rule as
     // load): regenerate their parts before validating, so a
@@ -93,7 +118,38 @@ bool FieldBuilderState::SavePack(){
     }
     std::error_code ec; std::filesystem::create_directories(packDir,ec);
     std::ofstream f(packDir/"field.json"); if(!f){ lastError="cannot write field.json"; return false; }
-    f<<Field::SerializeFieldManifest(manifest); lastError.clear(); return true;
+    f<<Field::SerializeFieldManifest(manifest);
+    if(aprilTagsDirty&&!aprilTags.empty()){
+        // Back up the previous tag file before overwriting.
+        auto tagPath=packDir/"apriltags.json";
+        if(std::filesystem::exists(tagPath,ec)){
+            std::time_t now=std::time(nullptr);
+            char stamp[32];
+            std::strftime(stamp,sizeof(stamp),"%Y%m%d-%H%M%S",
+                          std::localtime(&now));
+            std::filesystem::copy_file(tagPath,
+                packDir/("apriltags.json.bak-"+std::string(stamp)),
+                std::filesystem::copy_options::overwrite_existing,ec);
+        }
+        std::ofstream tf(tagPath);
+        if(!tf){ lastError="cannot write apriltags.json"; return false; }
+        const double k=3.141592653589793/180.0;
+        tf<<"{\n  \"field\": {\"length\": "<<manifest.fieldLengthM
+          <<", \"width\": "<<manifest.fieldWidthM<<"},\n  \"tags\": [";
+        for(size_t i=0;i<aprilTags.size();++i){
+            auto&t=aprilTags[i];
+            double half=t.yawDeg*k/2;
+            tf<<(i?",":"")<<"\n    {\"ID\": "<<t.id
+              <<", \"pose\": {\"translation\": {\"x\": "<<t.pos.x
+              <<", \"y\": "<<t.pos.y<<", \"z\": "<<t.pos.z
+              <<"}, \"rotation\": {\"quaternion\": {\"W\": "
+              <<cos(half)<<", \"X\": 0, \"Y\": 0, \"Z\": "
+              <<sin(half)<<"}}}}";
+        }
+        tf<<"\n  ]\n}\n";
+        aprilTagsDirty=false;
+    }
+    lastError.clear(); return true;
 }
 std::vector<std::string> FieldBuilderState::Validate() const {
     return Field::ValidateFieldManifestAll(manifest);
