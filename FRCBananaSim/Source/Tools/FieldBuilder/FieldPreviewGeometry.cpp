@@ -325,6 +325,20 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         ball.faceLabel="Human Player drop \""+
             (h.name.empty()?h.alliance:h.name)+"\"";
         s.boxes.push_back(ball);
+        if(h.intakeEnabled){
+            PreviewBox in{PreviewLayer::Stations,
+                Eng(h.intakePositionM,L,W),
+                {(float)(h.intakeDepthM/2),
+                 (float)(h.intakeWidthM/2),
+                 (float)(h.intakeHeightM/2)},
+                (float)h.yawDeg,col,true,
+                PickKind::HumanPlayer,(int)hi};
+            in.faceKind=FaceKind::HumanPlayer;
+            in.faceIndex=(int)hi; in.faceSubIndex=2;
+            in.faceLabel="Human Player intake \""+
+                (h.name.empty()?h.alliance:h.name)+"\"";
+            s.boxes.push_back(in);
+        }
         char rate[64];
         std::snprintf(rate,sizeof(rate)," %.2g/s",
                       h.feedRatePerSec);

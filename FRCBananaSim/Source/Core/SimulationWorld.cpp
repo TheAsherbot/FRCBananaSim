@@ -401,6 +401,64 @@ namespace FRCBananaSim::Core
         }
     }
 
+    int SimulationWorld::FireFieldEvent(const std::string& name)
+    {
+        return pieceManager_ ? pieceManager_->FireEvent(name) : 0;
+    }
+
+    void SimulationWorld::SetPieceBodyPose(
+        ECS::Core::Entity entity, const glm::dvec3& posNwu,
+        const glm::dvec3& velNwu, bool carried)
+    {
+        if (entity == ECS::Core::invalidEntity ||
+            !scene_.IsEntityValid(entity)) return;
+        const glm::vec3 posEngine = WorldNwuToEngine(posNwu);
+        const glm::vec3 velEngine(
+            static_cast<float>(velNwu.y),
+            static_cast<float>(velNwu.z),
+            static_cast<float>(velNwu.x));
+        if (auto* t = scene_.GetComponent<
+                ECS::Components::TransformComponent>(entity))
+            t->position = posEngine;
+        if (auto* wt = scene_.GetComponent<
+                ECS::Components::WorldTransformComponent>(entity))
+            wt->worldPosition = posEngine;
+        if (auto* gp = scene_.GetComponent<
+                Interaction::Components::GamePieceComponent>(entity))
+        {
+            gp->state = carried
+                ? Interaction::Components::GamePieceState::Stored
+                : Interaction::Components::GamePieceState::Free;
+            gp->linearVelocity = velEngine;
+            gp->angularVelocity = glm::vec3(0.0f);
+        }
+        if (auto* rb = scene_.GetComponent<
+                Physics::Components::RigidBodyComponent>(entity))
+        {
+            rb->linearVelocity = velEngine;
+            rb->angularVelocity = glm::vec3(0.0f);
+            if (!rb->bodyID.IsInvalid() &&
+                joltContext_.IsInitialized())
+            {
+                auto& bi = joltContext_.GetBodyInterface();
+                if (bi.IsAdded(rb->bodyID))
+                {
+                    bi.SetPositionAndRotation(
+                        rb->bodyID,
+                        JPH::RVec3(posEngine.x, posEngine.y,
+                                   posEngine.z),
+                        bi.GetRotation(rb->bodyID),
+                        JPH::EActivation::Activate);
+                    bi.SetLinearAndAngularVelocity(
+                        rb->bodyID,
+                        JPH::Vec3(velEngine.x, velEngine.y,
+                                  velEngine.z),
+                        JPH::Vec3::sZero());
+                }
+            }
+        }
+    }
+
     void SimulationWorld::ResetFieldPieces()
     {
         if (pieceManager_)
@@ -424,11 +482,18 @@ namespace FRCBananaSim::Core
                     scene_.DestroyEntity(e);
                 }
             }
-            // Flap gates close on reset.
-            for (JPH::BodyID gate :
-                 fieldColliderBodies_.humanPlayerGates)
+            // Flap gates return to their start state.
+            for (size_t gi = 0;
+                 gi < fieldColliderBodies_.humanPlayerGates.size();
+                 ++gi)
             {
-                joltContext_.SetOneWayBodyOpen(gate, false);
+                bool startOpen =
+                    gi < fieldManifest_.humanPlayerStations.size() &&
+                    fieldManifest_.humanPlayerStations[gi]
+                        .gateStartsOpen;
+                joltContext_.SetOneWayBodyOpen(
+                    fieldColliderBodies_.humanPlayerGates[gi],
+                    startOpen);
             }
         }
     }
@@ -1005,6 +1070,16 @@ namespace FRCBananaSim::Core
                 {
                     continue;
                 }
+                if (ev.releasedExisting)
+                {
+                    if (ev.pieceIndex <
+                        static_cast<int>(
+                            managedPieceEntities_.size()))
+                        SetPieceBodyPose(
+                            managedPieceEntities_[ev.pieceIndex],
+                            ev.positionM, ev.velocityMps, false);
+                    continue;
+                }
                 // Entities stay index-aligned with Pieces().
                 while (static_cast<int>(
                            managedPieceEntities_.size()) <
@@ -1026,6 +1101,20 @@ namespace FRCBananaSim::Core
                 {
                     managedPieceEntities_[ev.pieceIndex] = e;
                 }
+            }
+            // Carried lift pieces: body follows the queue
+            // path (real body, kinematically guided).
+            for (size_t pi = 0;
+                 pi < pieceManager_->Pieces().size() &&
+                 pi < managedPieceEntities_.size(); ++pi)
+            {
+                const auto& mp = pieceManager_->Pieces()[pi];
+                if (mp.liftStation < 0) continue;
+                glm::dvec3 vel(0.0);
+                if (dtS > 0)
+                    vel = (mp.state.pos - mp.state.prevPos) / dtS;
+                SetPieceBodyPose(managedPieceEntities_[pi],
+                                 mp.state.pos, vel, true);
             }
             const auto& hpStates =
                 pieceManager_->HumanPlayerStates();

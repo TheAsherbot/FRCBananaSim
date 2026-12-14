@@ -403,6 +403,30 @@ struct HumanPlayerStation {
     double gateWidthM=0.6, gateHeightM=0.6, gateThicknessM=0.05;
     double gateOpenDurationS=0.8, gateIntervalS=0;
     bool enabled=true;
+    // Event-driven gate (generic, any season/piece): when
+    // either name is set, the gate no longer cycles on its
+    // own - FireEvent(gateOpenEvent) opens it (latched) and
+    // FireEvent(gateCloseEvent) closes it. Where events come
+    // from (match clock, scoring, a key, robot code) is the
+    // caller's business; the station only listens by name.
+    // Spawn-feeding (coral/note style) then runs only while
+    // the gate is open. Empty names = legacy auto-cycle.
+    std::string gateOpenEvent, gateCloseEvent;
+    bool gateStartsOpen=false;
+    // Return intake + lift (generic): pieces of typeId that
+    // enter the intake box are carried - still real bodies,
+    // never deleted/teleported - along the straight path
+    // from intakePositionM to the staging point behind the
+    // gate, taking liftTimeS per piece, queueing behind
+    // each other, and exit through the gate only while it
+    // is open. With intakeEnabled the station does not
+    // spawn-feed; it only returns pieces that came in.
+    bool intakeEnabled=false;
+    glm::dvec3 intakePositionM{0,0,0.3};
+    double intakeWidthM=0.6, intakeHeightM=0.6,
+           intakeDepthM=0.6;
+    double liftTimeS=0.5;
+    int queueCapacity=0; // 0 = as many as fit on the path
 };
 // Direction balls travel into the field, unit NWU.
 inline glm::dvec3 HumanPlayerForwardNwu(
@@ -436,6 +460,29 @@ inline Collider HumanPlayerGateCollider(
     c.oneWay=true; c.oneWayYawDeg=s.yawDeg;
     c.oneWayPitchDeg=0; c.oneWayAppliesTo="Pieces";
     return c;
+}
+// Intake flap: one-way wall across the intake mouth.
+// Pieces pass INTO the station (against the feed
+// direction) and cannot bounce back out; robot collides
+// both ways. Always "open" in its one allowed direction.
+inline Collider HumanPlayerIntakeCollider(
+        const HumanPlayerStation& s){
+    Collider c;
+    c.name=(s.name.empty()?"Human Player":s.name)+" intake";
+    c.shape="Box";
+    glm::dvec3 fwd=HumanPlayerForwardNwu(s);
+    c.centerM=s.intakePositionM+fwd*(s.intakeDepthM/2);
+    c.halfExtentsM={0.025,s.intakeWidthM/2,
+                    s.intakeHeightM/2};
+    c.yawDeg=s.yawDeg;
+    c.oneWay=true; c.oneWayYawDeg=s.yawDeg+180.0;
+    c.oneWayPitchDeg=0; c.oneWayAppliesTo="Pieces";
+    return c;
+}
+inline bool HumanPlayerEventDriven(
+        const HumanPlayerStation& s){
+    return !s.gateOpenEvent.empty()||
+           !s.gateCloseEvent.empty();
 }
 struct AllianceStationPose { double xM=0,yM=0,headingDeg=0;
     // Driver-station camera for this station (preview / DS view).

@@ -114,6 +114,8 @@ FieldBodies CreateFieldColliderBodies(
     FieldBodies bodies;
     bodies.humanPlayerGates.assign(
         m.humanPlayerStations.size(), JPH::BodyID());
+    bodies.humanPlayerIntakes.assign(
+        m.humanPlayerStations.size(), JPH::BodyID());
     if (!jolt.IsInitialized()) return bodies;
     auto& bi = jolt.GetBodyInterface();
     auto addBody = [&](const Field::Collider& c,
@@ -170,7 +172,12 @@ FieldBodies CreateFieldColliderBodies(
         const auto& st = m.humanPlayerStations[i];
         if (!st.enabled) continue;
         bodies.humanPlayerGates[i] =
-            addBody(Field::HumanPlayerGateCollider(st), false);
+            addBody(Field::HumanPlayerGateCollider(st),
+                    st.gateStartsOpen);
+        if (st.intakeEnabled)
+            bodies.humanPlayerIntakes[i] =
+                addBody(Field::HumanPlayerIntakeCollider(st),
+                        true);
     }
     if (!bodies.Empty()) jolt.OptimizeBroadPhase();
     return bodies;
@@ -190,5 +197,6 @@ void RemoveFieldColliderBodies(JoltContext& jolt,
     };
     removeAll(bodies.colliders);
     removeAll(bodies.humanPlayerGates);
+    removeAll(bodies.humanPlayerIntakes);
 }
 } // namespace FRCBananaSim::Physics

@@ -1235,10 +1235,16 @@ int FieldBuilderState::MirrorHumanPlayerStation(
     if(mode==MirrorMode::RedBlue){
         h.positionM.x=manifest.fieldLengthM-h.positionM.x;
         h.positionM.y=manifest.fieldWidthM-h.positionM.y;
+        h.intakePositionM.x=
+            manifest.fieldLengthM-h.intakePositionM.x;
+        h.intakePositionM.y=
+            manifest.fieldWidthM-h.intakePositionM.y;
         h.yawDeg+=180.0;
         h.alliance=FlipAlliance(h.alliance);
     }else{
         h.positionM.y=manifest.fieldWidthM-h.positionM.y;
+        h.intakePositionM.y=
+            manifest.fieldWidthM-h.intakePositionM.y;
         h.yawDeg=-h.yawDeg;
     }
     while(h.yawDeg>180.0) h.yawDeg-=360.0;

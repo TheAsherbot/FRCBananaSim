@@ -2240,6 +2240,46 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                                &h.gateOpenDurationS);
             LabeledInputDouble("Gate closed interval (s)",
                                &h.gateIntervalS);
+            ImGui::Checkbox("Gate starts open",
+                            &h.gateStartsOpen);
+            { char ev[128];
+              std::snprintf(ev,sizeof(ev),"%s",
+                            h.gateOpenEvent.c_str());
+              if(ImGui::InputText("Gate open event",ev,
+                                  sizeof(ev)))
+                  h.gateOpenEvent=ev; }
+            { char ev[128];
+              std::snprintf(ev,sizeof(ev),"%s",
+                            h.gateCloseEvent.c_str());
+              if(ImGui::InputText("Gate close event",ev,
+                                  sizeof(ev)))
+                  h.gateCloseEvent=ev; }
+            WrappedDisabled("Set event names and the gate "
+                "only opens/closes when that event is fired "
+                "(no auto-cycle; spawn feeding runs only "
+                "while open). Leave empty for auto-cycle.");
+            ImGui::Checkbox("Return intake + lift",
+                            &h.intakeEnabled);
+            if(h.intakeEnabled){
+                WrappedDisabled("Pieces entering the intake "
+                    "box are carried to behind the gate "
+                    "(lift time per piece, queueing) and "
+                    "exit only while the gate is open. No "
+                    "spawn feeding in this mode.");
+                InputDouble3("Intake center (m)",
+                             &h.intakePositionM.x);
+                LabeledInputDouble("Intake width (m)",
+                                   &h.intakeWidthM);
+                LabeledInputDouble("Intake height (m)",
+                                   &h.intakeHeightM);
+                LabeledInputDouble("Intake depth (m)",
+                                   &h.intakeDepthM);
+                LabeledInputDouble("Lift time per piece (s)",
+                                   &h.liftTimeS);
+                LabeledInputInt(
+                    "Queue capacity (0 = auto)",
+                    &h.queueCapacity);
+            }
             if(ImGui::Button("Mirror Red<->Blue")){
                 state.MirrorHumanPlayerStation(hi,
                     FieldBuilderState::MirrorMode::RedBlue,true);

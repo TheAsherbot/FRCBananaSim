@@ -18,8 +18,11 @@ class JoltContext;
 struct FieldBodies {
     std::vector<JPH::BodyID> colliders;
     std::vector<JPH::BodyID> humanPlayerGates;
+    // Parallel to stations; invalid unless intakeEnabled.
+    std::vector<JPH::BodyID> humanPlayerIntakes;
     bool Empty() const {
-        return colliders.empty()&&humanPlayerGates.empty(); }
+        return colliders.empty()&&humanPlayerGates.empty()&&
+               humanPlayerIntakes.empty(); }
 };
 // Create one static body per manifest collider in engine
 // frame, plus one flap-gate body per enabled Human Player

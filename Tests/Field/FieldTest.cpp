@@ -3530,6 +3530,106 @@ void RunFieldTest(TestContext& ctx){
                 hpPick=true;
         TEST_EXPECT_TRUE(ctx,hpLabel);
         TEST_EXPECT_TRUE(ctx,hpPick);
+        // --- Event-driven gate + return intake/lift.
+        //     Generic: same code feeds any piece type out
+        //     (spawn) or returns entered pieces (lift).
+        FieldManifest em=hm;
+        auto&ehp=em.humanPlayerStations[0];
+        ehp.startDelayS=0; ehp.maxBalls=0;
+        ehp.gateOpenEvent="hp_open";
+        ehp.gateCloseEvent="hp_close";
+        // Round-trip keeps events/intake settings.
+        FieldManifest em2;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(em),em2,herr));
+        TEST_EXPECT_TRUE(ctx,
+            em2.humanPlayerStations[0].gateOpenEvent==
+            "hp_open");
+        PieceManager epm(em);
+        // Closed gate: no spawn feeding, however long.
+        int efed=0;
+        for(int step=0;step<200;++step)
+            efed+=(int)epm.UpdateHumanPlayerStations(
+                1.0/200.0).size();
+        TEST_EXPECT_EQ(ctx,efed,0);
+        TEST_EXPECT_EQ(ctx,epm.FireEvent("nope"),0);
+        TEST_EXPECT_EQ(ctx,epm.FireEvent("hp_open"),1);
+        TEST_EXPECT_TRUE(ctx,
+            epm.HumanPlayerStates()[0].gateOpen);
+        for(int step=0;step<200;++step){
+            efed+=(int)epm.UpdateHumanPlayerStations(
+                1.0/200.0).size();
+            for(auto&pc:epm.Pieces())
+                if(pc.humanPlayerStation==0)
+                    pc.state.pos.x+=1.0/200.0;
+        }
+        TEST_EXPECT_TRUE(ctx,efed>=1);
+        // Latched open until the close event fires.
+        TEST_EXPECT_TRUE(ctx,
+            epm.HumanPlayerStates()[0].gateOpen);
+        TEST_EXPECT_EQ(ctx,epm.FireEvent("hp_close"),1);
+        int efedAtClose=efed;
+        for(int step=0;step<200;++step)
+            efed+=(int)epm.UpdateHumanPlayerStations(
+                1.0/200.0).size();
+        TEST_EXPECT_EQ(ctx,efed,efedAtClose);
+        // Intake + lift: piece enters at the bottom, rides
+        // 0.5 s to staging, waits held, exits on open.
+        FieldManifest lm=hm;
+        auto&lhp=lm.humanPlayerStations[0];
+        lhp.startDelayS=0; lhp.maxBalls=0;
+        lhp.gateOpenEvent="hp_open";
+        lhp.gateCloseEvent="hp_close";
+        lhp.intakeEnabled=true;
+        lhp.intakePositionM={0.05,4,0.3};
+        lhp.liftTimeS=0.5;
+        lm.pieceSpawns.push_back(
+            {lhp.typeId,{0.05,4,0.3}});
+        lm.pieceSpawns.push_back(
+            {lhp.typeId,{0.05,4,0.3}});
+        PieceManager lpm(lm);
+        TEST_EXPECT_EQ(ctx,(int)lpm.Pieces().size(),2);
+        int released=0;
+        // 0.4 s: captured, partway up, nothing released.
+        for(int step=0;step<80;++step)
+            released+=(int)lpm.UpdateHumanPlayerStations(
+                1.0/200.0).size();
+        TEST_EXPECT_EQ(ctx,released,0);
+        TEST_EXPECT_TRUE(ctx,
+            lpm.Pieces()[0].liftStation==0);
+        TEST_EXPECT_TRUE(ctx,
+            lpm.Pieces()[0].state.pos.z>0.3&&
+            lpm.Pieces()[0].state.pos.z<1.3);
+        // Second piece queues behind the first.
+        TEST_EXPECT_TRUE(ctx,
+            lpm.Pieces()[1].liftProgress<
+            lpm.Pieces()[0].liftProgress);
+        // Past 0.5 s the front piece is staged but HELD
+        // while the gate is closed; no spawn feeding.
+        for(int step=0;step<200;++step)
+            released+=(int)lpm.UpdateHumanPlayerStations(
+                1.0/200.0).size();
+        TEST_EXPECT_EQ(ctx,released,0);
+        TEST_EXPECT_EQ(ctx,(int)lpm.Pieces().size(),2);
+        TEST_EXPECT_NEAR(ctx,lpm.Pieces()[0].state.pos.z,
+                         1.3,1e-9);
+        // Open event releases exactly the front piece.
+        TEST_EXPECT_EQ(ctx,lpm.FireEvent("hp_open"),1);
+        auto rel=lpm.UpdateHumanPlayerStations(1.0/200.0);
+        TEST_EXPECT_EQ(ctx,(int)rel.size(),1);
+        TEST_EXPECT_TRUE(ctx,rel[0].releasedExisting);
+        TEST_EXPECT_EQ(ctx,rel[0].pieceIndex,0);
+        TEST_EXPECT_NEAR(ctx,rel[0].velocityMps.x,0.5,1e-9);
+        TEST_EXPECT_TRUE(ctx,lpm.Pieces()[0].liftStation<0);
+        // Close again: second piece advances but is held.
+        TEST_EXPECT_EQ(ctx,lpm.FireEvent("hp_close"),1);
+        released=0;
+        for(int step=0;step<200;++step)
+            released+=(int)lpm.UpdateHumanPlayerStations(
+                1.0/200.0).size();
+        TEST_EXPECT_EQ(ctx,released,0);
+        TEST_EXPECT_NEAR(ctx,lpm.Pieces()[1].state.pos.z,
+                         1.3,1e-9);
     }
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;

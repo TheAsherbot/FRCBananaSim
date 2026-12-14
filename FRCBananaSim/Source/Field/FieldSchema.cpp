@@ -1724,6 +1724,18 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back(who+" gate open duration must be positive");
         if (s.gateIntervalS<0)
             errs.push_back(who+" gate interval negative");
+        if (s.intakeEnabled) {
+            if (!std::isfinite(s.intakePositionM.x+
+                    s.intakePositionM.y+s.intakePositionM.z))
+                errs.push_back(who+" intake position not finite");
+            if (s.intakeWidthM<=0||s.intakeHeightM<=0||
+                s.intakeDepthM<=0)
+                errs.push_back(who+" intake size must be positive");
+            if (s.liftTimeS<=0||s.liftTimeS>30)
+                errs.push_back(who+" lift time must be in (0,30] s");
+            if (s.queueCapacity<0)
+                errs.push_back(who+" queue capacity negative (0 = auto)");
+        }
     }
     double prevEnd=0; bool first=true;
     for (auto& seg: m.matchTiming.segments) {
@@ -1866,6 +1878,16 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.gateOpenDurationS=h.value("gateOpenDurationS",0.8);
         o.gateIntervalS=h.value("gateIntervalS",0.0);
         o.enabled=h.value("enabled",true);
+        o.gateOpenEvent=h.value("gateOpenEvent","");
+        o.gateCloseEvent=h.value("gateCloseEvent","");
+        o.gateStartsOpen=h.value("gateStartsOpen",false);
+        o.intakeEnabled=h.value("intakeEnabled",false);
+        o.intakePositionM=Vec(h,"intakePositionM",{0,0,0.3});
+        o.intakeWidthM=h.value("intakeWidthM",0.6);
+        o.intakeHeightM=h.value("intakeHeightM",0.6);
+        o.intakeDepthM=h.value("intakeDepthM",0.6);
+        o.liftTimeS=h.value("liftTimeS",0.5);
+        o.queueCapacity=h.value("queueCapacity",0);
         m.humanPlayerStations.push_back(o); }
     for (auto& z: j.value("scoringZones",json::array())) { ScoringZone o;
         o.id=z.value("id",""); o.name=z.value("name",o.id);
@@ -1969,7 +1991,17 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
             {"gateWidthM",h.gateWidthM},{"gateHeightM",h.gateHeightM},
             {"gateThicknessM",h.gateThicknessM},
             {"gateOpenDurationS",h.gateOpenDurationS},
-            {"gateIntervalS",h.gateIntervalS},{"enabled",h.enabled}});
+            {"gateIntervalS",h.gateIntervalS},{"enabled",h.enabled},
+            {"gateOpenEvent",h.gateOpenEvent},
+            {"gateCloseEvent",h.gateCloseEvent},
+            {"gateStartsOpen",h.gateStartsOpen},
+            {"intakeEnabled",h.intakeEnabled},
+            {"intakePositionM",VecJ(h.intakePositionM)},
+            {"intakeWidthM",h.intakeWidthM},
+            {"intakeHeightM",h.intakeHeightM},
+            {"intakeDepthM",h.intakeDepthM},
+            {"liftTimeS",h.liftTimeS},
+            {"queueCapacity",h.queueCapacity}});
     j["scoringZones"]=json::array();
     for(auto&z:m.scoringZones) j["scoringZones"].push_back({{"id",z.id},{"name",z.name.empty()?z.id:z.name},{"alliance",z.alliance},{"type",z.type},
         {"shape",z.shape},{"centerM",VecJ(z.centerM)},{"halfExtentsM",VecJ(z.halfExtentsM)},

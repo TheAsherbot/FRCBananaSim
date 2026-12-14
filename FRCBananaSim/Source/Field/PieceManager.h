@@ -33,17 +33,27 @@ struct ManagedPiece { PieceState state; std::string typeId; glm::dvec3 spawn{0,0
     double speedMps=0; bool launched=false, intaking=false, stored=false;
     // Human-player-fed pieces: owning alliance + station
     // index (-1 = placed spawn/grid piece).
-    std::string alliance; int humanPlayerStation=-1; };
+    std::string alliance; int humanPlayerStation=-1;
+    // On a station lift queue: station index (-1 = free),
+    // progress 0 (intake) .. 1 (staging behind the gate),
+    // and a short post-release capture grace so an exiting
+    // piece is not instantly re-captured.
+    int liftStation=-1; double liftProgress=0;
+    double liftCooldownS=0; };
 // One piece a Human Player Station just fed. The host
 // creates the physics body at positionM with velocityMps
 // (gentle, into the field - feeding, not shooting).
 struct HumanPlayerFeedEvent {
     int stationIndex=-1, pieceIndex=-1;
     glm::dvec3 positionM{0,0,0}, velocityMps{0,0,0};
+    // True: an existing piece was released from the lift
+    // queue (host sets its body pose/velocity, no spawn).
+    bool releasedExisting=false;
 };
 struct HumanPlayerStationState {
     int fedCount=0; bool gateOpen=false;
     double elapsedS=0, nextFeedS=0, gateCloseS=0;
+    std::vector<int> liftQueue; // piece indices, front first
 };
 class PieceManager {
 public:
@@ -85,6 +95,14 @@ public:
         double dtS);
     const std::vector<HumanPlayerStationState>&
         HumanPlayerStates() const { return hpStates_; }
+    // Fire a named event: every station whose gateOpenEvent
+    // matches opens its gate (latched), every station whose
+    // gateCloseEvent matches closes it. Returns how many
+    // stations reacted. Event source is the caller's
+    // business (match clock, scoring, key, robot code...).
+    int FireEvent(const std::string& name);
+    // Direct gate control for one station (same latch).
+    bool SetStationGateOpen(int stationIndex, bool open);
     int HumanPlayerFedCount(int stationIndex) const {
         return stationIndex>=0&&
             stationIndex<(int)hpStates_.size()
