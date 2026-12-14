@@ -2120,7 +2120,12 @@ namespace FRCBananaSim::Robot
                 result.usesExternalPhysics = true;
                 externalPhysicsSystem->RegisterOwnedEntities(result.ownedEntities);
                 externalPhysicsSystem->RegisterExternalEntities(preExistingEntities);
-                externalPhysicsSystem->CreateBodiesNow();
+                // Match pre-multi-bot init exactly: create bodies,
+                // push kinematic transforms, zero-step Jolt, pull
+                // transforms back. CreateBodiesNow alone left the
+                // chassis/plant handoff in a state that tipped the
+                // robot over from rest.
+                externalPhysicsSystem->FixedUpdate(0.0);
             }
             else
             {
