@@ -1860,6 +1860,31 @@ std::vector<std::string> ValidateFieldManifestWarnings(const FieldManifest& m) {
         if (!inBounds(s.positionM))
             out.push_back("spawn #"+std::to_string(i)+" "+s.typeId+" out of bounds at ("+std::to_string(s.positionM.x)+","+std::to_string(s.positionM.y)+")");
     }
+    // Timeline overlaps/gaps are legal (overlays stack)
+    // but worth flagging: an accidental overlap changes
+    // who can score, a gap leaves gated zones inactive.
+    auto& segs=m.matchTiming.segments;
+    for (size_t i=0;i<segs.size();++i)
+        for (size_t j=i+1;j<segs.size();++j)
+            if (segs[i].startS<segs[j].endS&&
+                segs[j].startS<segs[i].endS)
+                out.push_back("timeline segments "+
+                    segs[i].name+" and "+segs[j].name+
+                    " overlap (stacked)");
+    if (!segs.empty()) {
+        std::vector<std::pair<double,double>> spans;
+        for (auto& sg:segs) spans.push_back({sg.startS,sg.endS});
+        std::sort(spans.begin(),spans.end());
+        double covered=spans[0].second;
+        for (size_t i=1;i<spans.size();++i) {
+            if (spans[i].first>covered+1e-6)
+                out.push_back("timeline gap "+
+                    std::to_string((int)covered)+"s-"+
+                    std::to_string((int)spans[i].first)+
+                    "s (gated zones inactive)");
+            covered=std::max(covered,spans[i].second);
+        }
+    }
     return out;
 }
 bool ValidateFieldManifest(const FieldManifest& m, std::string& e) {
