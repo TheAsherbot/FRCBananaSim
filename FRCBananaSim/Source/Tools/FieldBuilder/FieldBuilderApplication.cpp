@@ -179,6 +179,7 @@ static void CopyPath(char* dst,size_t cap,const std::filesystem::path& p){
 // Click-to-select state shared by preview + editors.
 struct EditorUiState {
     PreviewSelection selection;
+    std::vector<PreviewSelection> multiSelection;
     bool scrollPending=false; // scroll editor to selection next render
     // Per-tab Expand All / Collapse All request for next render:
     // 0 = none, 1 = expand all, -1 = collapse all. Consumed (reset
@@ -1571,8 +1572,12 @@ static void ExpandCollapseButtons(int& force){
 // the header also selects (for pickable kinds). Returns open.
 static bool EntryHeader(EditorUiState& ui,PickKind kind,size_t index,
                         const std::string& label,int force){
+    PreviewSelection self{kind,(int)index};
     bool selected=(kind!=PickKind::None&&
-                   ui.selection==PreviewSelection{kind,(int)index});
+        (ui.selection==self||
+         std::find(ui.multiSelection.begin(),
+                   ui.multiSelection.end(),self)!=
+             ui.multiSelection.end()));
     if(force!=0) ImGui::SetNextItemOpen(force>0,ImGuiCond_Always);
     else if(selected&&ui.scrollPending)
         ImGui::SetNextItemOpen(true,ImGuiCond_Always);
@@ -1582,10 +1587,36 @@ static bool EntryHeader(EditorUiState& ui,PickKind kind,size_t index,
         ImGui::PushStyleColor(ImGuiCol_HeaderActive,{0.80f,0.62f,0.12f,1.0f});
     }
     std::string hdr=label+(selected?"  (selected)":"")+"###entry";
-    bool open=ImGui::CollapsingHeader(hdr.c_str());
+    // Only the arrow collapses/expands; clicking the header
+    // body just selects (shift = range, ctrl = toggle).
+    bool open=ImGui::TreeNodeEx(hdr.c_str(),
+        ImGuiTreeNodeFlags_CollapsingHeader|
+        ImGuiTreeNodeFlags_OpenOnArrow|
+        ImGuiTreeNodeFlags_SpanAvailWidth);
     if(selected) ImGui::PopStyleColor(3);
-    if(kind!=PickKind::None&&ImGui::IsItemClicked(ImGuiMouseButton_Left))
-        ui.selection={kind,(int)index};
+    if(kind!=PickKind::None&&
+       ImGui::IsItemClicked(ImGuiMouseButton_Left)){
+        bool ctrl=ImGui::GetIO().KeyCtrl;
+        bool shift=ImGui::GetIO().KeyShift;
+        if(ctrl){
+            auto it=std::find(ui.multiSelection.begin(),
+                              ui.multiSelection.end(),self);
+            if(it!=ui.multiSelection.end())
+                ui.multiSelection.erase(it);
+            else ui.multiSelection.push_back(self);
+            ui.selection=self;
+        }else if(shift&&ui.selection.kind==kind&&
+                 ui.selection.index>=0){
+            int a=std::min(ui.selection.index,(int)index);
+            int b=std::max(ui.selection.index,(int)index);
+            ui.multiSelection.clear();
+            for(int i2=a;i2<=b;++i2)
+                ui.multiSelection.push_back({kind,i2});
+        }else{
+            ui.selection=self;
+            ui.multiSelection={self};
+        }
+    }
     if(selected&&ui.scrollPending){
         ImGui::SetScrollHereY(0.25f); ui.scrollPending=false;
     }
@@ -2914,13 +2945,25 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::EndDisabled();
         bool hasPlane=ui.selectedPlane>=0&&
             ui.selectedPlane<(int)m.mirrorPlanes.size();
-        ImGui::BeginDisabled(!(ui.selection.kind==PickKind::Collider&&
-            ui.selection.index>=0&&
-            ui.selection.index<(int)m.colliders.size())||!hasPlane);
-        if(ImGui::Button("Mirror Selected Collider Across Plane"))
-            state.MirrorItemAcrossPlane("collider",
-                (size_t)ui.selection.index,
-                (size_t)ui.selectedPlane,mirrorReplace);
+        ImGui::TextDisabled("%zu item(s) selected (shift/ctrl "
+            "click headers to multi-select)",
+            ui.multiSelection.size());
+        ImGui::BeginDisabled(ui.multiSelection.empty()||!hasPlane);
+        if(ImGui::Button("Mirror Selected Across Plane")){
+            auto kindName=[](PickKind k)->const char*{
+                switch(k){
+                    case PickKind::Collider: return "collider";
+                    case PickKind::Zone: return "zone";
+                    case PickKind::Spawn: return "spawn";
+                    case PickKind::Spawner: return "spawner";
+                    case PickKind::StartZone: return "start zone";
+                    default: return ""; } };
+            for(auto&sel:ui.multiSelection)
+                if(kindName(sel.kind)[0]&&sel.index>=0)
+                    state.MirrorItemAcrossPlane(kindName(sel.kind),
+                        (size_t)sel.index,
+                        (size_t)ui.selectedPlane,mirrorReplace);
+        }
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!hasPlane);
         if(ImGui::Button("Mirror All Across Plane"))
