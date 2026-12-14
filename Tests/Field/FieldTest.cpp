@@ -94,6 +94,24 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_EQ(ctx,(int)aev.size(),1);
         TEST_EXPECT_EQ(ctx,ampEng.BlueScore(),2);
     }
+    // Overlapping overlay segment stacks on a base shift.
+    {
+        FieldManifest om=m;
+        TimelineSegment overlay; overlay.name="Boost";
+        overlay.phase="Teleop"; overlay.startS=30;
+        overlay.endS=40; overlay.activeAlliance="Both";
+        overlay.pointsMultiplier=3.0;
+        om.matchTiming.segments.push_back(overlay);
+        std::string oerr;
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(om,oerr));
+        ScoringEngine ov(om); ov.SetMode(Mode::Match);
+        // t=35: Shift2 (AutoWinner=Blue) + Boost overlay.
+        TEST_EXPECT_TRUE(ctx,ov.ZoneActive(om.scoringZones[0],35));
+        TEST_EXPECT_TRUE(ctx,
+            ov.PointsMultiplierAt(om.scoringZones[0],35)==3.0);
+        TEST_EXPECT_TRUE(ctx,
+            ov.PointsMultiplierAt(om.scoringZones[0],45)==1.0);
+    }
     // MatchController practice reset keeps score.
     MatchController mc(m); mc.SetMode(Mode::Practice);
     bool teleported=false, reset=false;

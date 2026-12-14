@@ -23,6 +23,10 @@ public:
     const std::map<std::string,int>& ZonePoints() const { return zonePoints_; }
     std::string AutoWinner() const;
     bool ZoneActive(const ScoringZone& z, double matchTimeS) const;
+    // Product of pointsMultiplier over all overlapping
+    // segments covering t that apply to this zone.
+    double PointsMultiplierAt(const ScoringZone& z,
+                              double t) const;
     const TimelineSegment* SegmentAt(double t) const;
     // Evaluate one tick. dsAuto used in Practice for point values.
     // Returns events scored this tick; piece actions applied to pieces.

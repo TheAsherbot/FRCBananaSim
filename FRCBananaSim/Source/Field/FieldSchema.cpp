@@ -1735,7 +1735,7 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
         if (z.touchToleranceM<0)
             errs.push_back(who+" touch tolerance negative");
     }
-    double prevEnd=0; bool first=true;
+    // Segments may overlap / leave gaps (overlays stack).
     for (auto& seg: m.matchTiming.segments) {
         if (seg.endS<=seg.startS) errs.push_back("segment "+seg.name+" end<=start");
         if (seg.activeAlliance!="Both"&&seg.activeAlliance!="Blue"&&
@@ -1744,8 +1744,6 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back("segment "+seg.name+" activeAlliance invalid");
         if (seg.pointsMultiplier<0)
             errs.push_back("segment "+seg.name+" pointsMultiplier negative");
-        if (!first && std::abs(seg.startS-prevEnd)>1e-6) errs.push_back("timeline gap before "+seg.name);
-        first=false; prevEnd=seg.endS;
     }
     return errs;
 }

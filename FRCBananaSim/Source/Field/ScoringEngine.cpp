@@ -39,17 +39,39 @@ std::string ScoringEngine::AutoWinner() const {
 }
 bool ScoringEngine::ZoneActive(const ScoringZone& z, double t) const {
     if (mode_==Mode::Practice || !z.gatedByTimeline) return true;
-    const auto* seg=SegmentAt(t); if(!seg) return false;
-    if (!seg->zoneTypeFilter.empty()&&
-        seg->zoneTypeFilter!=z.type) return true;
-    const std::string& a=seg->activeAlliance;
-    if (a=="Both") return true;
-    if (a=="None") return false;
-    if (a=="Blue"||a=="Red") return z.alliance==a;
-    std::string winner=AutoWinner();
-    if (a=="AutoWinner") return z.alliance==winner;
-    if (a=="AutoLoser") return z.alliance!=winner;
-    return true;
+    // Segments may overlap (e.g. a multiplier window on
+    // top of a shift): every applicable covering segment
+    // must allow this alliance.
+    bool anyCovering=false, anyApplicable=false;
+    for (auto& seg: manifest_.matchTiming.segments) {
+        if (t<seg.startS||t>=seg.endS) continue;
+        anyCovering=true;
+        if (!seg.zoneTypeFilter.empty()&&
+            seg.zoneTypeFilter!=z.type) continue;
+        anyApplicable=true;
+        const std::string& a=seg.activeAlliance;
+        bool ok = a=="Both" ? true
+            : a=="None" ? false
+            : (a=="Blue"||a=="Red") ? z.alliance==a
+            : a=="AutoWinner" ? z.alliance==AutoWinner()
+            : a=="AutoLoser" ? z.alliance!=AutoWinner()
+            : true;
+        if (!ok) return false;
+    }
+    if (!anyCovering) return false;
+    (void)anyApplicable; // covered only by other-type
+    return true;         // segments: not governed, active
+}
+double ScoringEngine::PointsMultiplierAt(
+        const ScoringZone& z, double t) const {
+    double mult=1.0;
+    for (auto& seg: manifest_.matchTiming.segments) {
+        if (t<seg.startS||t>=seg.endS) continue;
+        if (!seg.zoneTypeFilter.empty()&&
+            seg.zoneTypeFilter!=z.type) continue;
+        mult*=seg.pointsMultiplier;
+    }
+    return mult;
 }
 std::vector<ScoreEvent> ScoringEngine::Update(double timeS,double matchTimeS,bool dsAuto,
     std::vector<PieceState>& pieces,const std::vector<RobotState>& robots,bool phaseEnding){
@@ -62,10 +84,9 @@ std::vector<ScoreEvent> ScoringEngine::Update(double timeS,double matchTimeS,boo
         return z.pointsTeleop; };
     auto award=[&](const ScoringZone& z,int pieceId){
         int pts=pointsFor(z);
-        if (seg&&z.gatedByTimeline&&
-            (seg->zoneTypeFilter.empty()||
-             seg->zoneTypeFilter==z.type))
-            pts=(int)std::lround(pts*seg->pointsMultiplier);
+        if (mode_==Mode::Match&&z.gatedByTimeline)
+            pts=(int)std::lround(pts*
+                PointsMultiplierAt(z,matchTimeS));
         if(pts==0) return;
         ScoreEvent ev{timeS,z.id,z.alliance,phase,pts,pieceId};
         events_.push_back(ev); scored.push_back(ev); zonePoints_[z.id]+=pts;
