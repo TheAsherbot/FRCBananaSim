@@ -2664,25 +2664,76 @@
     "postAutoGraceS": 10.0,
     "segments": [
       {
-        "endS": 15.0,
+        "activeAlliance": "Both",
+        "endS": 20.0,
         "name": "Auto",
         "phase": "Auto",
-        "rule": "BothActive",
-        "startS": 0.0
+        "pointsMultiplier": 1.0,
+        "startS": 0.0,
+        "zoneTypeFilter": ""
       },
       {
-        "endS": 135.0,
-        "name": "Teleop",
+        "activeAlliance": "Both",
+        "endS": 30.0,
+        "name": "Auto Grace Period",
+        "phase": "AutoGrace",
+        "pointsMultiplier": 1.0,
+        "startS": 20.0,
+        "zoneTypeFilter": ""
+      },
+      {
+        "activeAlliance": "Both",
+        "endS": 40.0,
+        "name": "Transition Shift",
         "phase": "Teleop",
-        "rule": "BothActive",
-        "startS": 15.0
+        "pointsMultiplier": 1.0,
+        "startS": 30.0,
+        "zoneTypeFilter": ""
       },
       {
-        "endS": 150.0,
-        "name": "Endgame",
-        "phase": "Endgame",
-        "rule": "BothActive",
-        "startS": 135.0
+        "activeAlliance": "AutoLoser",
+        "endS": 65.0,
+        "name": "Shift 1",
+        "phase": "Teleop",
+        "pointsMultiplier": 1.0,
+        "startS": 40.0,
+        "zoneTypeFilter": ""
+      },
+      {
+        "activeAlliance": "AutoWinner",
+        "endS": 90.0,
+        "name": "Shift 2",
+        "phase": "Teleop",
+        "pointsMultiplier": 1.0,
+        "startS": 65.0,
+        "zoneTypeFilter": ""
+      },
+      {
+        "activeAlliance": "AutoLoser",
+        "endS": 115.0,
+        "name": "Shift 3",
+        "phase": "Teleop",
+        "pointsMultiplier": 1.0,
+        "startS": 90.0,
+        "zoneTypeFilter": ""
+      },
+      {
+        "activeAlliance": "AutoWinner",
+        "endS": 140.0,
+        "name": "Shift 4",
+        "phase": "Teleop",
+        "pointsMultiplier": 1.0,
+        "startS": 115.0,
+        "zoneTypeFilter": ""
+      },
+      {
+        "activeAlliance": "Both",
+        "endS": 160.0,
+        "name": "End Game",
+        "phase": "Teleop",
+        "pointsMultiplier": 1.0,
+        "startS": 140.0,
+        "zoneTypeFilter": ""
       }
     ],
     "teleopDurationS": 140.0
@@ -2762,7 +2813,53 @@
     }
   ],
   "seasonName": "Block Field",
-  "spawnGrids": [],
+  "spawnGrids": [
+    {
+      "anchor": "Corner",
+      "countX": 12,
+      "countY": 15,
+      "name": "Center Balls -- Scoring Table Side",
+      "positionM": [
+        7.33716867,
+        1.606460559,
+        0.0
+      ],
+      "spacingXM": 0.15239999999999998,
+      "spacingYM": 0.1524,
+      "typeId": "game_piece",
+      "yawDeg": 0.0
+    },
+    {
+      "anchor": "Corner",
+      "countX": 12,
+      "countY": 15,
+      "name": "Center Balls -- Audience Side",
+      "positionM": [
+        7.33716867,
+        3.943260559,
+        0.0
+      ],
+      "spacingXM": 0.1524,
+      "spacingYM": 0.1524,
+      "typeId": "game_piece",
+      "yawDeg": 0.0
+    },
+    {
+      "anchor": "Corner",
+      "countX": 4,
+      "countY": 6,
+      "name": "Blue Strting Balls",
+      "positionM": [
+        -0.00472308040000001,
+        5.3910345322,
+        0.0
+      ],
+      "spacingXM": 0.15239999999999998,
+      "spacingYM": 0.1524,
+      "typeId": "game_piece",
+      "yawDeg": 0.0
+    }
+  ],
   "startZones": [
     {
       "alliance": "Blue",
