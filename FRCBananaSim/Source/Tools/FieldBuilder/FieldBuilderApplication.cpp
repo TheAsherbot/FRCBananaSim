@@ -1534,7 +1534,37 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         }
                     }
                 }else{
-                    ui.selection=PickPreview(pickScene,origin,dir);
+                    PreviewSelection picked=
+                        PickPreview(pickScene,origin,dir);
+                    bool ctrl=ImGui::GetIO().KeyCtrl;
+                    bool shift=ImGui::GetIO().KeyShift;
+                    if(picked.Valid()&&ctrl){
+                        auto it=std::find(
+                            ui.multiSelection.begin(),
+                            ui.multiSelection.end(),picked);
+                        if(it!=ui.multiSelection.end())
+                            ui.multiSelection.erase(it);
+                        else ui.multiSelection.push_back(picked);
+                        ui.selection=picked;
+                    }else if(picked.Valid()&&shift&&
+                             ui.selection.kind==picked.kind&&
+                             ui.selection.index>=0){
+                        int a=std::min(ui.selection.index,
+                                       picked.index);
+                        int b=std::max(ui.selection.index,
+                                       picked.index);
+                        ui.multiSelection.clear();
+                        for(int i2=a;i2<=b;++i2)
+                            ui.multiSelection.push_back(
+                                {picked.kind,i2});
+                    }else{
+                        // Plain click: select only this
+                        // (or nothing on empty space).
+                        ui.selection=picked;
+                        ui.multiSelection=picked.Valid()
+                            ?std::vector<PreviewSelection>{picked}
+                            :std::vector<PreviewSelection>{};
+                    }
                     ui.scrollPending=ui.selection.Valid();
                 }
             }
