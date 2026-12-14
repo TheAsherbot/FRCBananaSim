@@ -1738,6 +1738,12 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
     double prevEnd=0; bool first=true;
     for (auto& seg: m.matchTiming.segments) {
         if (seg.endS<=seg.startS) errs.push_back("segment "+seg.name+" end<=start");
+        if (seg.activeAlliance!="Both"&&seg.activeAlliance!="Blue"&&
+            seg.activeAlliance!="Red"&&seg.activeAlliance!="AutoWinner"&&
+            seg.activeAlliance!="AutoLoser"&&seg.activeAlliance!="None")
+            errs.push_back("segment "+seg.name+" activeAlliance invalid");
+        if (seg.pointsMultiplier<0)
+            errs.push_back("segment "+seg.name+" pointsMultiplier negative");
         if (!first && std::abs(seg.startS-prevEnd)>1e-6) errs.push_back("timeline gap before "+seg.name);
         first=false; prevEnd=seg.endS;
     }
@@ -1891,9 +1897,26 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         m.matchTiming.autoDurationS=t.value("autoDurationS",15.0);
         m.matchTiming.postAutoGraceS=t.value("postAutoGraceS",0.0);
         m.matchTiming.teleopDurationS=t.value("teleopDurationS",135.0);
-        for (auto& s: t.value("segments",json::array()))
-            m.matchTiming.segments.push_back({s.value("name",""),s.value("phase",""),s.value("rule",""),
-                s.value("startS",0.0),s.value("endS",0.0)});
+        for (auto& s: t.value("segments",json::array())){
+            TimelineSegment seg;
+            seg.name=s.value("name","");
+            seg.phase=s.value("phase","");
+            seg.startS=s.value("startS",0.0);
+            seg.endS=s.value("endS",0.0);
+            seg.activeAlliance=s.value("activeAlliance","");
+            if(seg.activeAlliance.empty()){
+                // Old game-specific rule names.
+                std::string rule=s.value("rule","");
+                seg.activeAlliance=
+                    rule=="AutoWinnerInactive"?"AutoLoser"
+                    :rule=="AutoWinnerActive"?"AutoWinner"
+                    :"Both";
+            }
+            seg.pointsMultiplier=
+                s.value("pointsMultiplier",1.0);
+            seg.zoneTypeFilter=s.value("zoneTypeFilter","");
+            m.matchTiming.segments.push_back(seg);
+        }
     }
     for (auto& c: j.value("colliders",json::array())) { Collider o;
         o.name=c.value("name",""); o.shape=c.value("shape","Box"); o.material=c.value("material","");
@@ -2023,7 +2046,10 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     json t; t["autoDurationS"]=m.matchTiming.autoDurationS; t["postAutoGraceS"]=m.matchTiming.postAutoGraceS;
     t["teleopDurationS"]=m.matchTiming.teleopDurationS; t["segments"]=json::array();
     for(auto&s:m.matchTiming.segments) t["segments"].push_back({{"name",s.name},{"phase",s.phase},
-        {"rule",s.rule},{"startS",s.startS},{"endS",s.endS}});
+        {"startS",s.startS},{"endS",s.endS},
+        {"activeAlliance",s.activeAlliance},
+        {"pointsMultiplier",s.pointsMultiplier},
+        {"zoneTypeFilter",s.zoneTypeFilter}});
     j["matchTiming"]=t; j["colliders"]=json::array();
     for(auto&c:m.colliders){ json cj={{"name",c.name},{"shape",c.shape},{"material",c.material},
         {"centerM",VecJ(c.centerM)},{"halfExtentsM",VecJ(c.halfExtentsM)},{"yawDeg",c.yawDeg},

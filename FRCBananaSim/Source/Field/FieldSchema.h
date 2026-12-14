@@ -18,7 +18,21 @@ struct FieldCoords {
         return {p.z + lengthM/2, p.x + widthM/2, p.y};
     }
 };
-struct TimelineSegment { std::string name, phase, rule; double startS=0,endS=0; };
+// Generic match timeline segment (any season): during
+// [startS,endS) gated scoring zones are active only for
+// activeAlliance (Both|Blue|Red|AutoWinner|AutoLoser|None)
+// and score pointsMultiplier x. Examples: 2026 hub shifts
+// = AutoLoser/AutoWinner alternating; 2024 amplification =
+// Both with multiplier 2 for the amplifying alliance's
+// segment. zoneTypeFilter limits the effect to one zone
+// type ("" = all gated zones).
+struct TimelineSegment {
+    std::string name, phase;
+    double startS=0,endS=0;
+    std::string activeAlliance="Both";
+    double pointsMultiplier=1.0;
+    std::string zoneTypeFilter;
+};
 struct MatchTiming { double autoDurationS=15, postAutoGraceS=0, teleopDurationS=135;
     std::vector<TimelineSegment> segments; };
 // Shape: Box | Wedge (Ramp alias) | Cylinder | Capsule | Bar |

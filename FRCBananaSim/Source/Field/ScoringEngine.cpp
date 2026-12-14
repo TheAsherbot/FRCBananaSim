@@ -40,11 +40,15 @@ std::string ScoringEngine::AutoWinner() const {
 bool ScoringEngine::ZoneActive(const ScoringZone& z, double t) const {
     if (mode_==Mode::Practice || !z.gatedByTimeline) return true;
     const auto* seg=SegmentAt(t); if(!seg) return false;
-    if (seg->rule=="BothActive") return true;
-    if (seg->rule=="AutoGraceOnly") return seg->phase=="AutoGrace";
+    if (!seg->zoneTypeFilter.empty()&&
+        seg->zoneTypeFilter!=z.type) return true;
+    const std::string& a=seg->activeAlliance;
+    if (a=="Both") return true;
+    if (a=="None") return false;
+    if (a=="Blue"||a=="Red") return z.alliance==a;
     std::string winner=AutoWinner();
-    if (seg->rule=="AutoWinnerInactive") return z.alliance!=winner;
-    if (seg->rule=="AutoWinnerActive") return z.alliance==winner;
+    if (a=="AutoWinner") return z.alliance==winner;
+    if (a=="AutoLoser") return z.alliance!=winner;
     return true;
 }
 std::vector<ScoreEvent> ScoringEngine::Update(double timeS,double matchTimeS,bool dsAuto,
@@ -57,7 +61,12 @@ std::vector<ScoreEvent> ScoringEngine::Update(double timeS,double matchTimeS,boo
         if (phase=="Endgame") return z.pointsEndgame;
         return z.pointsTeleop; };
     auto award=[&](const ScoringZone& z,int pieceId){
-        int pts=pointsFor(z); if(pts==0) return;
+        int pts=pointsFor(z);
+        if (seg&&z.gatedByTimeline&&
+            (seg->zoneTypeFilter.empty()||
+             seg->zoneTypeFilter==z.type))
+            pts=(int)std::lround(pts*seg->pointsMultiplier);
+        if(pts==0) return;
         ScoreEvent ev{timeS,z.id,z.alliance,phase,pts,pieceId};
         events_.push_back(ev); scored.push_back(ev); zonePoints_[z.id]+=pts;
         if (z.alliance=="Blue"){ blue_+=pts; if(phase=="Auto") autoBlue_+=pts; }

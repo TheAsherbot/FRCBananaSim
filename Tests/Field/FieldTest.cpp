@@ -79,6 +79,21 @@ void RunFieldTest(TestContext& ctx){
     // Blue won auto by tiebreak; blue hub gated off in Shift1.
     TEST_EXPECT_FALSE(ctx, match.ZoneActive(m.scoringZones[0],25));
     TEST_EXPECT_TRUE(ctx, match.ZoneActive(m.scoringZones[0],35));
+    // Generic segment: amplification-style multiplier.
+    {
+        FieldManifest am=m;
+        am.matchTiming.segments.clear();
+        TimelineSegment amp; amp.name="Amp"; amp.phase="Teleop";
+        amp.startS=0; amp.endS=150; amp.activeAlliance="Both";
+        amp.pointsMultiplier=2.0;
+        am.matchTiming.segments={amp};
+        ScoringEngine ampEng(am); ampEng.SetMode(Mode::Match);
+        std::vector<PieceState> ap={{0,{1,3,2.0},{1,3,2.0},true}};
+        ap[0].prevPos={1,3,2.0}; ap[0].pos={1,3,1.5};
+        auto aev=ampEng.Update(1,50,false,ap,{});
+        TEST_EXPECT_EQ(ctx,(int)aev.size(),1);
+        TEST_EXPECT_EQ(ctx,ampEng.BlueScore(),2);
+    }
     // MatchController practice reset keeps score.
     MatchController mc(m); mc.SetMode(Mode::Practice);
     bool teleported=false, reset=false;

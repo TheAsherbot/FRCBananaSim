@@ -2412,21 +2412,22 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                                &m.matchTiming.postAutoGraceS);
             LabeledInputDouble("Teleop duration (s)",
                                &m.matchTiming.teleopDurationS);
-            ImGui::TextWrapped("Timeline segments (hub active "
-                "cycles): mark the hub zone 'Gated by match "
-                "timeline', then add segments - e.g. Shift 1 "
-                "rule AutoWinnerInactive makes the auto "
-                "winner's hub inactive first, Shift 2 "
-                "AutoWinnerActive, alternating. Times are "
+            ImGui::TextWrapped("Timeline segments (any season): "
+                "mark a scoring zone 'Gated by match timeline', "
+                "then segments control which alliance it is "
+                "active for and its points multiplier - hub "
+                "shifts, amplification windows, etc. Times are "
                 "match seconds from auto start.");
             if(ImGui::Button("Add Timeline Segment")){
                 state.PushUndoSnapshot();
                 auto&segs=m.matchTiming.segments;
                 double start=segs.empty()?0:segs.back().endS;
-                segs.push_back({"Shift "+
-                    std::to_string(segs.size()+1),
-                    "Teleop","AutoWinnerInactive",
-                    start,start+25});
+                TimelineSegment seg;
+                seg.name="Segment "+
+                    std::to_string(segs.size()+1);
+                seg.phase="Teleop";
+                seg.startS=start; seg.endS=start+25;
+                segs.push_back(seg);
                 state.SyncHistoryBaseline();
             }
             for(size_t si=0;si<m.matchTiming.segments.size();
@@ -2445,14 +2446,23 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                         :seg.phase=="Endgame"?3:2;
                   if(ImGui::Combo("Phase",&pi,phases,4))
                       seg.phase=phases[pi]; }
-                { const char* rules[4]={"BothActive",
-                        "AutoWinnerInactive",
-                        "AutoWinnerActive","AutoGraceOnly"};
-                  int ri=seg.rule=="AutoWinnerInactive"?1
-                        :seg.rule=="AutoWinnerActive"?2
-                        :seg.rule=="AutoGraceOnly"?3:0;
-                  if(ImGui::Combo("Rule",&ri,rules,4))
-                      seg.rule=rules[ri]; }
+                { const char* allies[6]={"Both","Blue","Red",
+                        "AutoWinner","AutoLoser","None"};
+                  int ai=0;
+                  for(int i=0;i<6;++i)
+                      if(seg.activeAlliance==allies[i]) ai=i;
+                  if(ImGui::Combo("Gated zones active for",
+                                  &ai,allies,6))
+                      seg.activeAlliance=allies[ai]; }
+                LabeledInputDouble("Points multiplier",
+                                   &seg.pointsMultiplier);
+                { char buf[64];
+                  std::snprintf(buf,sizeof(buf),"%s",
+                                seg.zoneTypeFilter.c_str());
+                  if(ImGui::InputText(
+                         "Zone type filter (blank=all)",
+                         buf,sizeof(buf)))
+                      seg.zoneTypeFilter=buf; }
                 LabeledInputDouble("Start (s)",&seg.startS);
                 LabeledInputDouble("End (s)",&seg.endS);
                 if(ImGui::Button("Delete segment")){

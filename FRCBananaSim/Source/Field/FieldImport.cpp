@@ -48,9 +48,9 @@ static void SeedManualDefaults(FieldManifest& m){
     }
     if(m.matchTiming.segments.empty()){
         m.matchTiming={15,0,135,{}};
-        m.matchTiming.segments={{"Auto","Auto","BothActive",0,15},
-                                {"Teleop","Teleop","BothActive",15,135},
-                                {"Endgame","Endgame","BothActive",135,150}};
+        m.matchTiming.segments={{"Auto","Auto",0,15},
+                                {"Teleop","Teleop",15,135},
+                                {"Endgame","Endgame",135,150}};
     }
     if(m.allianceStations.empty()){
         // Behind the alliance walls (driver stations), cameras
