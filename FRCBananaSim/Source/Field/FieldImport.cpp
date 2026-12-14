@@ -339,8 +339,13 @@ bool ImportFusionFieldExportToPack(const fs::path& input,const fs::path& fieldsR
     if(fs::exists(packDirOut/"field.json",ec)){
         std::time_t now=std::time(nullptr);
         char stamp[32];
-        std::strftime(stamp,sizeof(stamp),"%Y%m%d-%H%M%S",
-                      std::localtime(&now));
+        std::tm tmv{};
+#ifdef _MSC_VER
+        localtime_s(&tmv,&now);
+#else
+        localtime_r(&now,&tmv);
+#endif
+        std::strftime(stamp,sizeof(stamp),"%Y%m%d-%H%M%S",&tmv);
         fs::copy_file(packDirOut/"field.json",
             packDirOut/("field.json.bak-"+std::string(stamp)),
             fs::copy_options::overwrite_existing,ec);

@@ -125,8 +125,13 @@ bool FieldBuilderState::SavePack(){
         if(std::filesystem::exists(tagPath,ec)){
             std::time_t now=std::time(nullptr);
             char stamp[32];
-            std::strftime(stamp,sizeof(stamp),"%Y%m%d-%H%M%S",
-                          std::localtime(&now));
+            std::tm tmv{};
+#ifdef _MSC_VER
+            localtime_s(&tmv,&now);
+#else
+            localtime_r(&now,&tmv);
+#endif
+            std::strftime(stamp,sizeof(stamp),"%Y%m%d-%H%M%S",&tmv);
             std::filesystem::copy_file(tagPath,
                 packDir/("apriltags.json.bak-"+std::string(stamp)),
                 std::filesystem::copy_options::overwrite_existing,ec);
@@ -1386,7 +1391,7 @@ int FieldBuilderState::AddMirrorPlane(glm::dvec3 point,
 }
 int FieldBuilderState::MirrorItemAcrossPlane(
         const std::string& kind,size_t i,size_t planeIdx,
-        bool replaceExisting){
+        bool replaceExisting,bool inPlace){
     if(planeIdx>=manifest.mirrorPlanes.size()) return 0;
     auto& plane=manifest.mirrorPlanes[planeIdx];
     double len=glm::length(plane.normal);
@@ -1406,11 +1411,15 @@ int FieldBuilderState::MirrorItemAcrossPlane(
         if(i>=m.colliders.size()){ Undo(); return 0; }
         std::string group=m.colliders[i].group;
         std::vector<Field::Collider> src;
-        for(auto&c:m.colliders)
-            if(&c==&m.colliders[i]||
-               (!group.empty()&&c.group==group))
-                src.push_back(c);
-        for(auto c:src){
+        std::vector<size_t> srcIdx;
+        for(size_t ci=0;ci<m.colliders.size();++ci)
+            if(ci==i||(!group.empty()&&
+                       m.colliders[ci].group==group)){
+                src.push_back(m.colliders[ci]);
+                srcIdx.push_back(ci);
+            }
+        for(size_t si=0;si<src.size();++si){
+            auto c=src[si];
             glm::dvec3 from=c.centerM;
             c.centerM=rf.Point(c.centerM);
             glm::dmat3 R=YawPitchRollMat(c.yawDeg,c.pitchDeg,
@@ -1428,14 +1437,18 @@ int FieldBuilderState::MirrorItemAcrossPlane(
             c.name=swapName(c.name,cross);
             if(!c.group.empty())
                 c.group=swapName(c.group,cross);
-            bool placed=false;
-            if(replaceExisting)
-                for(auto&e:m.colliders)
-                    if(e.name==c.name&&
-                       &e!=&m.colliders[i]){ e=c; placed=true; break; }
-            if(!placed){
-                c.name=UniqueColliderName(m,c.name);
-                m.colliders.push_back(c);
+            if(inPlace){
+                m.colliders[srcIdx[si]]=c;
+            }else{
+                bool placed=false;
+                if(replaceExisting)
+                    for(auto&e:m.colliders)
+                        if(e.name==c.name&&
+                           &e!=&m.colliders[i]){ e=c; placed=true; break; }
+                if(!placed){
+                    c.name=UniqueColliderName(m,c.name);
+                    m.colliders.push_back(c);
+                }
             }
             ++done;
         }
@@ -1451,6 +1464,8 @@ int FieldBuilderState::MirrorItemAcrossPlane(
         if(cross) z.alliance=FlipAlliance(z.alliance);
         z.id=swapName(z.id,cross);
         if(!z.name.empty()) z.name=swapName(z.name,cross);
+        if(inPlace){ m.scoringZones[i]=z; done=1; }
+        else{
         bool placed=false;
         if(replaceExisting)
             for(size_t j=0;j<m.scoringZones.size();++j)
@@ -1465,7 +1480,7 @@ int FieldBuilderState::MirrorItemAcrossPlane(
                 z.id=base+" ("+std::to_string(k++)+")";
             m.scoringZones.push_back(z);
         }
-        done=1;
+        done=1; }
     }else if(kind=="spawn"&&i<m.pieceSpawns.size()){
         auto sp=m.pieceSpawns[i];
         glm::dvec3 from=sp.positionM;
@@ -1473,13 +1488,15 @@ int FieldBuilderState::MirrorItemAcrossPlane(
         if(!sp.name.empty())
             sp.name=swapName(sp.name,
                              crossesHalf(from,sp.positionM));
+        if(inPlace){ m.pieceSpawns[i]=sp; done=1; }
+        else{
         bool placed=false;
         if(replaceExisting&&!sp.name.empty())
             for(size_t j=0;j<m.pieceSpawns.size();++j)
                 if(j!=i&&m.pieceSpawns[j].name==sp.name){
                     m.pieceSpawns[j]=sp; placed=true; break; }
         if(!placed) m.pieceSpawns.push_back(sp);
-        done=1;
+        done=1; }
     }else if(kind=="grid"&&i<m.spawnGrids.size()){
         auto g=m.spawnGrids[i];
         glm::dvec3 from=g.positionM;
@@ -1488,13 +1505,15 @@ int FieldBuilderState::MirrorItemAcrossPlane(
         if(!g.name.empty())
             g.name=swapName(g.name,
                             crossesHalf(from,g.positionM));
+        if(inPlace){ m.spawnGrids[i]=g; done=1; }
+        else{
         bool placed=false;
         if(replaceExisting&&!g.name.empty())
             for(size_t j=0;j<m.spawnGrids.size();++j)
                 if(j!=i&&m.spawnGrids[j].name==g.name){
                     m.spawnGrids[j]=g; placed=true; break; }
         if(!placed) m.spawnGrids.push_back(g);
-        done=1;
+        done=1; }
     }else if(kind=="spawner"&&i<m.pieceSpawners.size()){
         auto h=m.pieceSpawners[i];
         glm::dvec3 from=h.positionM;
@@ -1509,13 +1528,15 @@ int FieldBuilderState::MirrorItemAcrossPlane(
             SwapToken(h.addEvent,"RED","BLUE");
         }
         if(!h.name.empty()) h.name=swapName(h.name,cross);
+        if(inPlace){ m.pieceSpawners[i]=h; done=1; }
+        else{
         bool placed=false;
         if(replaceExisting)
             for(size_t j=0;j<m.pieceSpawners.size();++j)
                 if(j!=i&&m.pieceSpawners[j].name==h.name){
                     m.pieceSpawners[j]=h; placed=true; break; }
         if(!placed) m.pieceSpawners.push_back(h);
-        done=1;
+        done=1; }
     }else if(kind=="start zone"&&i<m.startZones.size()){
         auto z=m.startZones[i];
         glm::dvec3 from=z.centerM;
@@ -1524,13 +1545,15 @@ int FieldBuilderState::MirrorItemAcrossPlane(
         bool cross=crossesHalf(from,z.centerM);
         if(cross) z.alliance=FlipAlliance(z.alliance);
         if(!z.name.empty()) z.name=swapName(z.name,cross);
+        if(inPlace){ m.startZones[i]=z; done=1; }
+        else{
         bool placed=false;
         if(replaceExisting)
             for(size_t j=0;j<m.startZones.size();++j)
                 if(j!=i&&m.startZones[j].name==z.name){
                     m.startZones[j]=z; placed=true; break; }
         if(!placed) m.startZones.push_back(z);
-        done=1;
+        done=1; }
     }
     if(!done){ Undo(); return 0; }
     SyncHistoryBaseline();

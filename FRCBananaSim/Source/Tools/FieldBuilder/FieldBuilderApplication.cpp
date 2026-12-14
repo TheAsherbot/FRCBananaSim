@@ -2824,6 +2824,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         static bool mirrorReplace=true;
         static bool mirrorIncludeRest=false;
         ImGui::Checkbox("Replace existing counterpart",&mirrorReplace);
+        static bool mirrorInPlace=false;
+        ImGui::Checkbox("Mirror in place (no copy)",&mirrorInPlace);
         ImGui::Checkbox("Mirror All also zones/spawns/grids/spawners",
                         &mirrorIncludeRest);
         if(m.mirrorPlanes.empty())
@@ -2994,7 +2996,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 if(kindName(sel.kind)[0]&&sel.index>=0)
                     state.MirrorItemAcrossPlane(kindName(sel.kind),
                         (size_t)sel.index,
-                        (size_t)ui.selectedPlane,mirrorReplace);
+                        (size_t)ui.selectedPlane,mirrorReplace,
+                        mirrorInPlace);
         }
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!hasPlane);

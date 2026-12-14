@@ -347,7 +347,8 @@ public:
     // tokens swap when the copy lands on the other field
     // half. One undo step. Returns copies made.
     int MirrorItemAcrossPlane(const std::string& kind,size_t i,
-                              size_t plane,bool replaceExisting=true);
+                              size_t plane,bool replaceExisting=true,
+                              bool inPlace=false);
     int MirrorAllAcrossPlane(size_t plane,bool includeRest,
                              bool replaceExisting=true);
     int AddMirrorPlane(glm::dvec3 point,glm::dvec3 normal,
