@@ -400,6 +400,32 @@ struct PieceSpawner {
     int startingStock=0;
     bool enabled=true;
 };
+// Start Zone (generic): where robots of an alliance may
+// start, plus the rule toggles that season uses. Checked
+// warn-only against the robot footprint - never blocks.
+struct StartZone {
+    std::string name, alliance="Blue";
+    glm::dvec3 centerM{0,0,0};
+    glm::dvec3 sizeM{1.0,3.0,0.1}; // full size, local frame
+    double yawDeg=0;
+    bool fullyInside=true;
+    // "", "MinX", "MaxX", "MinY", "MaxY" (zone-local edge
+    // the footprint must touch, e.g. the alliance wall).
+    std::string mustTouchEdge;
+    double touchToleranceM=0.02;
+    bool noOverlap=true;
+    bool enabled=true;
+};
+struct RobotStartPose {
+    std::string alliance, label;
+    glm::dvec2 centerM{0,0};
+    double headingDeg=0, lengthM=0.9, widthM=0.9;
+};
+// Warn-only start rule check. Empty = all good (or no
+// zones defined for that alliance).
+std::vector<std::string> CheckStartZones(
+    const struct FieldManifest& m,
+    const std::vector<RobotStartPose>& robots);
 struct AllianceStationPose { double xM=0,yM=0,headingDeg=0;
     // Driver-station camera for this station (preview / DS view).
     // Defaults to the station pose at eye height when absent in JSON.
@@ -422,6 +448,7 @@ struct FieldManifest {
     std::vector<PieceSpawn> pieceSpawns;
     std::vector<SpawnGrid> spawnGrids;
     std::vector<PieceSpawner> pieceSpawners;
+    std::vector<StartZone> startZones;
     std::vector<ScoringZone> scoringZones;
     std::map<std::string, AllianceStationPose> allianceStations;
 };

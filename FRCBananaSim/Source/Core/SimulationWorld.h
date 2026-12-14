@@ -153,6 +153,11 @@ namespace FRCBananaSim::Core
             std::optional<glm::dvec3> positionNwu = std::nullopt,
             bool randomPosition = false);
 
+        /** Warn-only start-zone rule check for every
+         *  configured robot (footprint from module layout).
+         *  Empty = legal or no zones defined. */
+        std::vector<std::string> StartPositionWarnings() const;
+
         /** Advances all active robots, shared aerodynamics, shared Jolt physics, pieces, scoring, and match state by outerDtS. */
         void Step(double outerDtS);
 

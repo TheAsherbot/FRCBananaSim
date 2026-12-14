@@ -1721,6 +1721,20 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
         if (!s.spawnEvent.empty()&&s.spawnEvent==s.addEvent)
             errs.push_back(who+" spawn and add events must differ");
     }
+    for (auto& z:m.startZones) {
+        std::string who="start zone "+
+            (z.name.empty()?std::string("(unnamed)"):z.name);
+        if (z.alliance!="Blue"&&z.alliance!="Red")
+            errs.push_back(who+" alliance must be Blue or Red");
+        if (z.sizeM.x<=0||z.sizeM.y<=0)
+            errs.push_back(who+" size must be positive");
+        if (!z.mustTouchEdge.empty()&&
+            z.mustTouchEdge!="MinX"&&z.mustTouchEdge!="MaxX"&&
+            z.mustTouchEdge!="MinY"&&z.mustTouchEdge!="MaxY")
+            errs.push_back(who+" mustTouchEdge invalid");
+        if (z.touchToleranceM<0)
+            errs.push_back(who+" touch tolerance negative");
+    }
     double prevEnd=0; bool first=true;
     for (auto& seg: m.matchTiming.segments) {
         if (seg.endS<=seg.startS) errs.push_back("segment "+seg.name+" end<=start");
@@ -1728,6 +1742,104 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
         first=false; prevEnd=seg.endS;
     }
     return errs;
+}
+std::vector<std::string> CheckStartZones(
+        const FieldManifest& m,
+        const std::vector<RobotStartPose>& robots){
+    std::vector<std::string> out;
+    const double k=3.141592653589793/180.0;
+    auto corners=[&](const RobotStartPose& r){
+        std::vector<glm::dvec2> cs;
+        double c=std::cos(r.headingDeg*k),
+               sn=std::sin(r.headingDeg*k);
+        for(double sx:{-1.0,1.0}) for(double sy:{-1.0,1.0}){
+            glm::dvec2 local{sx*r.lengthM/2,sy*r.widthM/2};
+            cs.push_back(r.centerM+glm::dvec2{
+                c*local.x-sn*local.y,sn*local.x+c*local.y});
+        }
+        return cs;
+    };
+    for(auto&r:robots){
+        std::vector<const StartZone*> zones;
+        for(auto&z:m.startZones)
+            if(z.enabled&&z.alliance==r.alliance)
+                zones.push_back(&z);
+        if(zones.empty()) continue;
+        auto cs=corners(r);
+        bool anyOk=false; std::string best;
+        for(auto*z:zones){
+            double c=std::cos(-z->yawDeg*k),
+                   sn=std::sin(-z->yawDeg*k);
+            std::vector<glm::dvec2> local;
+            for(auto&pt:cs){
+                glm::dvec2 d=pt-glm::dvec2(z->centerM.x,
+                                           z->centerM.y);
+                local.push_back({c*d.x-sn*d.y,
+                                 sn*d.x+c*d.y});
+            }
+            std::string why;
+            if(z->fullyInside)
+                for(auto&lp:local)
+                    if(std::abs(lp.x)>z->sizeM.x/2+1e-9||
+                       std::abs(lp.y)>z->sizeM.y/2+1e-9)
+                        why="not fully inside start zone "+
+                            z->name;
+            if(why.empty()&&!z->mustTouchEdge.empty()){
+                double gap=1e9;
+                for(auto&lp:local){
+                    double g=z->mustTouchEdge=="MinX"
+                        ?lp.x+z->sizeM.x/2
+                        :z->mustTouchEdge=="MaxX"
+                        ?z->sizeM.x/2-lp.x
+                        :z->mustTouchEdge=="MinY"
+                        ?lp.y+z->sizeM.y/2
+                        :z->sizeM.y/2-lp.y;
+                    gap=std::min(gap,g);
+                }
+                if(gap>z->touchToleranceM)
+                    why="not touching "+z->mustTouchEdge+
+                        " edge of start zone "+z->name;
+            }
+            if(why.empty()){ anyOk=true; break; }
+            if(best.empty()) best=why;
+        }
+        if(!anyOk)
+            out.push_back((r.label.empty()?r.alliance:r.label)+
+                          ": "+best);
+    }
+    // Pairwise overlap (OBB SAT), if any zone asks for it.
+    bool checkOverlap=false;
+    for(auto&z:m.startZones)
+        if(z.enabled&&z.noOverlap) checkOverlap=true;
+    if(checkOverlap)
+        for(size_t i=0;i<robots.size();++i)
+            for(size_t j=i+1;j<robots.size();++j){
+                auto a=corners(robots[i]), b=corners(robots[j]);
+                bool separated=false;
+                for(double h:{robots[i].headingDeg,
+                              robots[j].headingDeg})
+                    for(double off:{0.0,90.0}){
+                        glm::dvec2 axis{std::cos((h+off)*k),
+                                        std::sin((h+off)*k)};
+                        double aMin=1e9,aMax=-1e9,
+                               bMin=1e9,bMax=-1e9;
+                        for(auto&pt:a){
+                            double d=glm::dot(pt,axis);
+                            aMin=std::min(aMin,d);
+                            aMax=std::max(aMax,d); }
+                        for(auto&pt:b){
+                            double d=glm::dot(pt,axis);
+                            bMin=std::min(bMin,d);
+                            bMax=std::max(bMax,d); }
+                        if(aMax<bMin||bMax<aMin)
+                            separated=true;
+                    }
+                if(!separated)
+                    out.push_back(robots[i].label+" overlaps "+
+                                  robots[j].label+
+                                  " at start");
+            }
+    return out;
 }
 std::vector<std::string> ValidateFieldManifestWarnings(const FieldManifest& m) {
     std::vector<std::string> out;
@@ -1860,6 +1972,17 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         o.startingStock=h.value("startingStock",0);
         o.enabled=h.value("enabled",true);
         m.pieceSpawners.push_back(o); }
+    for (auto& h: j.value("startZones",json::array())) {
+        StartZone o;
+        o.name=h.value("name",""); o.alliance=h.value("alliance","Blue");
+        o.centerM=Vec(h,"centerM"); o.sizeM=Vec(h,"sizeM",{1,3,0.1});
+        o.yawDeg=h.value("yawDeg",0.0);
+        o.fullyInside=h.value("fullyInside",true);
+        o.mustTouchEdge=h.value("mustTouchEdge","");
+        o.touchToleranceM=h.value("touchToleranceM",0.02);
+        o.noOverlap=h.value("noOverlap",true);
+        o.enabled=h.value("enabled",true);
+        m.startZones.push_back(o); }
     for (auto& z: j.value("scoringZones",json::array())) { ScoringZone o;
         o.id=z.value("id",""); o.name=z.value("name",o.id);
         o.alliance=z.value("alliance",""); o.type=z.value("type","");
@@ -1961,6 +2084,15 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
             {"capacity",h.capacity},
             {"startingStock",h.startingStock},
             {"enabled",h.enabled}});
+    j["startZones"]=json::array();
+    for(auto&h:m.startZones)
+        j["startZones"].push_back({{"name",h.name},
+            {"alliance",h.alliance},
+            {"centerM",VecJ(h.centerM)},{"sizeM",VecJ(h.sizeM)},
+            {"yawDeg",h.yawDeg},{"fullyInside",h.fullyInside},
+            {"mustTouchEdge",h.mustTouchEdge},
+            {"touchToleranceM",h.touchToleranceM},
+            {"noOverlap",h.noOverlap},{"enabled",h.enabled}});
     j["scoringZones"]=json::array();
     for(auto&z:m.scoringZones) j["scoringZones"].push_back({{"id",z.id},{"name",z.name.empty()?z.id:z.name},{"alliance",z.alliance},{"type",z.type},
         {"shape",z.shape},{"centerM",VecJ(z.centerM)},{"halfExtentsM",VecJ(z.halfExtentsM)},

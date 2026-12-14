@@ -327,6 +327,12 @@ struct FieldBuilderState {
     std::string RenamePieceSpawner(
         size_t i,const std::string& newName);
     std::string PieceSpawnerLabel(size_t i) const;
+    int AddStartZone();
+    int MirrorStartZone(size_t i,MirrorMode mode,
+                        bool replaceExisting=false);
+    std::string RenameStartZone(size_t i,
+                                const std::string& newName);
+    std::string StartZoneLabel(size_t i) const;
     // Compound piece presets (editable sub-shapes after).
     bool ApplyConePreset(size_t pieceTypeIndex);
     bool ApplyIndentedPrismPreset(size_t pieceTypeIndex);

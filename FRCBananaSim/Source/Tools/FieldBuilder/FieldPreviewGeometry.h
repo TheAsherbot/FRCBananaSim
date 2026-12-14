@@ -33,7 +33,7 @@ struct PreviewLayers {
     }
 };
 // Click-to-select identity: which editor entry a preview item is.
-enum class PickKind { None, Collider, Zone, Spawn, Spawner };
+enum class PickKind { None, Collider, Zone, Spawn, Spawner, StartZone };
 struct PreviewSelection {
     PickKind kind=PickKind::None; int index=-1;
     bool Valid() const { return kind!=PickKind::None&&index>=0; }
@@ -44,7 +44,7 @@ enum class PreviewShape { Box, Wedge };
 // Measure Faces can pick any of these (plus Visual GLB faces).
 enum class FaceKind { None, Collider, Visual, Zone, Spawn,
                       SpawnGrid, Station, AprilTag,
-                      Spawner };
+                      Spawner, StartZone };
 struct PreviewBox {
     PreviewLayer layer=PreviewLayer::Colliders;
     glm::vec3 center{0,0,0};       // engine frame, meters

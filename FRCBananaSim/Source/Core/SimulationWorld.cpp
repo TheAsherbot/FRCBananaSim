@@ -503,6 +503,50 @@ namespace FRCBananaSim::Core
         }
     }
 
+    std::vector<std::string>
+    SimulationWorld::StartPositionWarnings() const
+    {
+        std::vector<Field::RobotStartPose> robots;
+        for (const auto& slot : slots_)
+        {
+            if (!slot.active) continue;
+            glm::vec3 posE; glm::quat rotE;
+            glm::dvec3 posNwu; double headingRad = 0;
+            ResolveInitialPoseEngine(slot.config, posE, rotE,
+                                     posNwu, headingRad);
+            Field::RobotStartPose r;
+            r.alliance = AllianceName(slot.config.allianceStation);
+            r.label = AllianceStationKey(
+                slot.config.allianceStation);
+            if (r.label.empty())
+                r.label = "Slot " +
+                    std::to_string(slot.slotIndex);
+            r.centerM = {posNwu.x, posNwu.y};
+            r.headingDeg = glm::degrees(headingRad);
+            // Footprint from swerve module extent + bumper
+            // margin; fall back to a typical frame.
+            double minX = 1e9, maxX = -1e9,
+                   minY = 1e9, maxY = -1e9;
+            for (const auto& mod :
+                 slot.loadedSidecar.swerve.modules)
+            {
+                glm::dvec2 loc =
+                    Robot::Schema::ModuleLocationNWU(mod.posM);
+                minX = std::min(minX, loc.x);
+                maxX = std::max(maxX, loc.x);
+                minY = std::min(minY, loc.y);
+                maxY = std::max(maxY, loc.y);
+            }
+            if (maxX > minX)
+            {
+                r.lengthM = (maxX - minX) + 0.18;
+                r.widthM = (maxY - minY) + 0.18;
+            }
+            robots.push_back(r);
+        }
+        return Field::CheckStartZones(fieldManifest_, robots);
+    }
+
     bool SimulationWorld::ConfigureRobotSlot(uint32_t slotIndex, const RobotSlotConfig& cfg, std::string& outError)
     {
         if (!initialized_)

@@ -339,6 +339,26 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             "SPAWNER: "+
             (h.name.empty()?h.typeId:h.name)+stock,34});
     }
+    // Start zones: translucent alliance slab on the floor.
+    for(size_t zi=0;zi<m.startZones.size();++zi){
+        auto&z=m.startZones[zi];
+        glm::vec4 col=highlight(PickKind::StartZone,(int)zi,
+            z.alliance=="Red"
+                ?glm::vec4{0.9f,0.25f,0.25f,0.30f}
+                :glm::vec4{0.25f,0.4f,0.95f,0.30f});
+        if(!z.enabled) col={0.5f,0.5f,0.5f,0.20f};
+        glm::dvec3 ctr=z.centerM; ctr.z=0.05;
+        PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),
+            EngHalf({z.sizeM.x/2,z.sizeM.y/2,0.05}),
+            (float)z.yawDeg,col,true,
+            PickKind::StartZone,(int)zi};
+        b.faceKind=FaceKind::StartZone; b.faceIndex=(int)zi;
+        b.faceLabel="Start zone \""+
+            (z.name.empty()?z.alliance:z.name)+"\"";
+        s.boxes.push_back(b);
+        s.labels.push_back({Eng(ctr,L,W)+glm::vec3{0,0.3f,0},
+            "START: "+(z.name.empty()?z.alliance:z.name),34});
+    }
     // Alliance stations: white post + heading tick.
     int stationNo=0;
     for(auto&[k,v]:m.allianceStations){

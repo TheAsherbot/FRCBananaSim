@@ -980,6 +980,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 case FaceKind::SpawnGrid: return "grid";
                 case FaceKind::Station: return "station";
                 case FaceKind::Spawner: return "spawner";
+                case FaceKind::StartZone: return "start zone";
                 default: return ""; } };
         if(ui.measureFirst.Valid())
             ImGui::Text("Face 1 (magenta): %s%s",faceLabel(ui.measureFirst).c_str(),
@@ -1331,6 +1332,8 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                                 ?PickKind::Spawn
                                 :hit.kind==FaceKind::Spawner
                                 ?PickKind::Spawner
+                                :hit.kind==FaceKind::StartZone
+                                ?PickKind::StartZone
                                 :PickKind::None;
                             if(pk!=PickKind::None){
                                 ui.selection={pk,hit.index};
@@ -2452,6 +2455,64 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             ImGui::PopID(); ++stationIdx; }
           ui.forceStations=0; }
+        ImGui::Separator();
+        ImGui::TextWrapped("Start zones: where each alliance may "
+            "start + that season's rules. Checked warn-only "
+            "against the robot footprint - never blocks.");
+        if(ImGui::Button("Add Start Zone")){
+            int ni=state.AddStartZone();
+            if(ni>=0) ui.selection={PickKind::StartZone,ni};
+        }
+        for(size_t zi=0;zi<m.startZones.size();++zi){
+            auto&z=m.startZones[zi];
+            ImGui::PushID((int)zi+9000);
+            if(EntryHeader(ui,PickKind::StartZone,zi,
+                           state.StartZoneLabel(zi),0)){
+            RenameField("startzone:"+std::to_string(zi),z.name,
+                [&](const std::string& n){
+                    state.RenameStartZone(zi,n); });
+            { const char* allies[2]={"Blue","Red"};
+              int ai=z.alliance=="Red"?1:0;
+              if(ImGui::Combo("Alliance",&ai,allies,2))
+                  z.alliance=allies[ai]; }
+            double ctr[3]={z.centerM.x,z.centerM.y,z.centerM.z};
+            InputDouble3("Center (m)",ctr);
+            z.centerM={ctr[0],ctr[1],ctr[2]};
+            double sz[3]={z.sizeM.x,z.sizeM.y,z.sizeM.z};
+            InputDouble3("Full size (m)",sz);
+            z.sizeM={sz[0],sz[1],sz[2]};
+            LabeledInputDouble("Yaw (deg)",&z.yawDeg);
+            ImGui::Checkbox("Fully inside zone",&z.fullyInside);
+            { const char* edges[5]={"(none)","MinX","MaxX",
+                                    "MinY","MaxY"};
+              int ei=z.mustTouchEdge=="MinX"?1
+                    :z.mustTouchEdge=="MaxX"?2
+                    :z.mustTouchEdge=="MinY"?3
+                    :z.mustTouchEdge=="MaxY"?4:0;
+              if(ImGui::Combo("Must touch edge",&ei,edges,5))
+                  z.mustTouchEdge=ei==0?"":edges[ei]; }
+            LabeledInputDouble("Touch tolerance (m)",
+                               &z.touchToleranceM);
+            ImGui::Checkbox("No overlap with other robots",
+                            &z.noOverlap);
+            ImGui::Checkbox("Enabled",&z.enabled);
+            if(ImGui::Button("Mirror Red<->Blue"))
+                state.MirrorStartZone(zi,
+                    FieldBuilderState::MirrorMode::RedBlue,true);
+            ImGui::SameLine();
+            if(ImGui::Button("Mirror Left<->Right"))
+                state.MirrorStartZone(zi,
+                    FieldBuilderState::MirrorMode::LeftRight,true);
+            ImGui::SameLine();
+            if(ImGui::Button("Delete")){
+                state.PushUndoSnapshot();
+                m.startZones.erase(m.startZones.begin()+zi);
+                state.SyncHistoryBaseline();
+                ImGui::PopID(); break;
+            }
+            }
+            ImGui::PopID();
+        }
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();

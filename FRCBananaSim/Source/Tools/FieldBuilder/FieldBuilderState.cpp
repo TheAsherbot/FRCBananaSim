@@ -1291,6 +1291,80 @@ std::string FieldBuilderState::RenamePieceSpawner(
     SyncHistoryBaseline();
     return name;
 }
+int FieldBuilderState::AddStartZone(){
+    PushUndoSnapshot();
+    Field::StartZone z;
+    z.name="Blue Start Zone"; int k=1;
+    auto taken=[&](const std::string& n){
+        for(auto&z2:manifest.startZones)
+            if(z2.name==n) return true;
+        return false; };
+    while(taken(z.name))
+        z.name="Blue Start Zone "+std::to_string(++k);
+    z.centerM={0.5,manifest.fieldWidthM/2,0.05};
+    z.sizeM={1.0,manifest.fieldWidthM,0.1};
+    z.mustTouchEdge="MinX";
+    manifest.startZones.push_back(z);
+    SyncHistoryBaseline();
+    return (int)manifest.startZones.size()-1;
+}
+int FieldBuilderState::MirrorStartZone(
+        size_t i,MirrorMode mode,bool replaceExisting){
+    if(i>=manifest.startZones.size()) return 0;
+    PushUndoSnapshot();
+    auto z=manifest.startZones[i];
+    if(mode==MirrorMode::RedBlue){
+        z.centerM.x=manifest.fieldLengthM-z.centerM.x;
+        z.centerM.y=manifest.fieldWidthM-z.centerM.y;
+        z.yawDeg+=180.0;
+        z.alliance=FlipAlliance(z.alliance);
+    }else{
+        z.centerM.y=manifest.fieldWidthM-z.centerM.y;
+        z.yawDeg=-z.yawDeg;
+        if(z.mustTouchEdge=="MinY") z.mustTouchEdge="MaxY";
+        else if(z.mustTouchEdge=="MaxY")
+            z.mustTouchEdge="MinY";
+    }
+    while(z.yawDeg>180.0) z.yawDeg-=360.0;
+    while(z.yawDeg<=-180.0) z.yawDeg+=360.0;
+    z.name=MirroredName(z.name,mode);
+    bool placed=false;
+    if(replaceExisting)
+        for(size_t j=0;j<manifest.startZones.size();++j)
+            if(j!=i&&manifest.startZones[j].name==z.name){
+                manifest.startZones[j]=z;
+                placed=true; break; }
+    if(!placed) manifest.startZones.push_back(z);
+    SyncHistoryBaseline();
+    return 1;
+}
+std::string FieldBuilderState::StartZoneLabel(size_t i) const {
+    if(i>=manifest.startZones.size()) return "";
+    auto&z=manifest.startZones[i];
+    return z.name.empty()
+        ?"Start Zone "+std::to_string(i+1):z.name;
+}
+std::string FieldBuilderState::RenameStartZone(
+        size_t i,const std::string& newName){
+    if(i>=manifest.startZones.size()) return "";
+    std::string name=newName;
+    size_t b=name.find_first_not_of(" \t"),
+           e=name.find_last_not_of(" \t");
+    if(b==std::string::npos) return "";
+    name=name.substr(b,e-b+1);
+    if(name==manifest.startZones[i].name) return name;
+    std::string base=name; int k=1;
+    auto taken=[&](const std::string& n){
+        for(size_t j=0;j<manifest.startZones.size();++j)
+            if(j!=i&&manifest.startZones[j].name==n)
+                return true;
+        return false; };
+    while(taken(name)) name=base+" ("+std::to_string(++k)+")";
+    PushUndoSnapshot();
+    manifest.startZones[i].name=name;
+    SyncHistoryBaseline();
+    return name;
+}
 std::string FieldBuilderState::GridLabel(size_t i) const {
     if(i>=manifest.spawnGrids.size()) return "";
     auto&g=manifest.spawnGrids[i];

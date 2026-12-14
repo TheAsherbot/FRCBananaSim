@@ -2550,6 +2550,41 @@ void RunFieldTest(TestContext& ctx){
             TEST_EXPECT_TRUE(ctx,miss.index!=0);
         }
     }
+    // Start zones: warn-only rule checks.
+    {
+        FieldManifest zm;
+        StartZone z; z.name="Blue Start"; z.alliance="Blue";
+        z.centerM={0.5,4,0}; z.sizeM={1,8,0.1};
+        z.mustTouchEdge="MinX";
+        zm.startZones={z};
+        RobotStartPose ok; ok.alliance="Blue"; ok.label="Blue1";
+        ok.centerM={0.45,4}; ok.lengthM=0.9; ok.widthM=0.9;
+        TEST_EXPECT_TRUE(ctx,CheckStartZones(zm,{ok}).empty());
+        RobotStartPose off=ok; off.centerM={0.55,4};
+        auto w=CheckStartZones(zm,{off});
+        TEST_EXPECT_EQ(ctx,(int)w.size(),1);
+        TEST_EXPECT_TRUE(ctx,w[0].find("touching")!=
+                             std::string::npos);
+        RobotStartPose out=ok; out.centerM={2,4};
+        w=CheckStartZones(zm,{out});
+        TEST_EXPECT_TRUE(ctx,!w.empty()&&
+            w[0].find("fully inside")!=std::string::npos);
+        RobotStartPose twin=ok; twin.label="Blue2";
+        w=CheckStartZones(zm,{ok,twin});
+        TEST_EXPECT_TRUE(ctx,!w.empty()&&
+            w.back().find("overlaps")!=std::string::npos);
+        // No zones for Red = no warnings.
+        RobotStartPose red=ok; red.alliance="Red";
+        red.centerM={9,4};
+        TEST_EXPECT_TRUE(ctx,CheckStartZones(zm,{red}).empty());
+        // JSON round trip.
+        FieldManifest zm2; std::string zerr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(zm),zm2,zerr));
+        TEST_EXPECT_EQ(ctx,(int)zm2.startZones.size(),1);
+        TEST_EXPECT_TRUE(ctx,zm2.startZones[0].mustTouchEdge==
+                             "MinX");
+    }
     // Numeric-field math expressions ("0.901700 / 2").
     {
         using Tools::FieldBuilder::EvaluateExpression;

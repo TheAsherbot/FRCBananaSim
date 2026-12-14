@@ -683,6 +683,8 @@ int main(int argc, char* argv[])
 
     std::cout << "[Simulator] " << robotDisplayName
               << " assembled successfully.\n";
+    for (const auto& w : world.StartPositionWarnings())
+        std::cout << "[StartZone] WARNING: " << w << "\n";
     if (slot0->sharedBridge && slot0->sharedBridge->IsRunning())
     {
         std::cout << "[Simulator] Shared-memory bridge ready (halsim_bananasim extension).\n";
@@ -766,6 +768,10 @@ int main(int argc, char* argv[])
         std::string err;
         if (world.ConfigureRobotSlot(0, slot0Config, err))
         {
+            for (const auto& w :
+                 world.StartPositionWarnings())
+                std::cout << "[StartZone] WARNING: " << w
+                          << "\n";
             lastChassisPos = robotSpawnPos;
             if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
             {
