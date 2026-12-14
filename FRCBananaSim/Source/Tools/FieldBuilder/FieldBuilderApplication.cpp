@@ -693,14 +693,16 @@ struct Preview3D {
     // Renders scene into FBO; returns view-proj for label projection.
     glm::mat4 Render(FieldBuilderState& state,const char* packPath,int w,int h,bool& usedGlb,PreviewSelection selection={},
                      int booleanCutterIndex=-1,
-                     const std::vector<int>& booleanOverlapIndices={}){
+                     const std::vector<int>& booleanOverlapIndices={},
+                     const std::vector<PreviewSelection>& multiSelection={}){
         usedGlb=false;
         EnsureFbo(w,h);
         auto& m=state.manifest;
         PreviewScene scene=FilterPreviewScene(
             BuildPreviewScene(m,state.aprilTags,selection,
                               booleanCutterIndex,
-                              booleanOverlapIndices),layers);
+                              booleanOverlapIndices,
+                              multiSelection),layers);
         std::error_code ec;
         auto glbFile=std::filesystem::path(packPath)/m.visualGlb;
         if(layers.visuals&&!m.visualGlb.empty()&&std::filesystem::exists(glbFile,ec))
@@ -1384,7 +1386,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     for(auto&[idx,vol]:ui.boolOverlaps){
         (void)vol; boolOverlapIdx.push_back((int)idx); }
     glm::mat4 vp=pv.Render(state,packPath,(int)size.x,(int)size.y,usedGlb,ui.selection,
-                           ui.boolCutter,boolOverlapIdx);
+                           ui.boolCutter,boolOverlapIdx,ui.multiSelection);
     ImVec2 pos=ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)pv.colorTex,size,ImVec2(0,1),ImVec2(1,0));
     ImGui::SetCursorScreenPos(pos);
