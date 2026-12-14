@@ -1617,9 +1617,38 @@ int main(int argc, char* argv[])
                         if (ImGui::RadioButton("Match", &modeIdx, 1))
                             matchCtl->SetMode(FRCBananaSim::Field::Mode::Match);
                         auto& pose = matchCtl->PracticePose();
+                        ImGui::TextWrapped("Robot start: pick it here "
+                            "for match/practice (field pack only "
+                            "defines start zones/rules).");
+                        for (const auto& [key, st] :
+                             fieldManifest.allianceStations) {
+                            if (!st.hasStartPose) continue;
+                            std::string label = "Use " + key + " pose";
+                            if (ImGui::Button(label.c_str())) {
+                                pose.xM = st.xM; pose.yM = st.yM;
+                                pose.headingDeg = st.headingDeg;
+                            }
+                            ImGui::SameLine();
+                        }
+                        ImGui::NewLine();
                         ImGui::InputDouble("X (m)", &pose.xM);
                         ImGui::InputDouble("Y (m)", &pose.yM);
                         ImGui::InputDouble("Heading (deg)", &pose.headingDeg);
+                        {
+                            FRCBananaSim::Field::RobotStartPose rp;
+                            rp.alliance = pose.xM <
+                                fieldManifest.fieldLengthM / 2
+                                ? "Blue" : "Red";
+                            rp.label = "Robot";
+                            rp.centerM = {pose.xM, pose.yM};
+                            rp.headingDeg = pose.headingDeg;
+                            for (const auto& w :
+                                 FRCBananaSim::Field::CheckStartZones(
+                                     fieldManifest, {rp}))
+                                ImGui::TextColored(
+                                    ImVec4(1, 0.8f, 0.2f, 1),
+                                    "Start warning: %s", w.c_str());
+                        }
                         if (ImGui::Button("Teleport")) matchCtl->TeleportRobot();
                         ImGui::SameLine();
                         if (ImGui::Button("Reset Field")) {

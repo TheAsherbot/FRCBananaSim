@@ -2001,7 +2001,7 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         m.scoringZones.push_back(o); }
     if (j.contains("allianceStations"))
         for (auto& [k,v]: j["allianceStations"].items()) {
-            AllianceStationPose p; p.xM=v.value("xM",0.0); p.yM=v.value("yM",0.0);
+            AllianceStationPose p; p.hasStartPose=v.value("hasStartPose",true); p.xM=v.value("xM",0.0); p.yM=v.value("yM",0.0);
             p.headingDeg=v.value("headingDeg",0.0);
             p.camXM=v.value("camXM",p.xM); p.camYM=v.value("camYM",p.yM);
             p.camZM=v.value("camZM",1.6); p.camHeadingDeg=v.value("camHeadingDeg",p.headingDeg);

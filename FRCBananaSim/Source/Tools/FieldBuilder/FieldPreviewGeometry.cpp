@@ -363,6 +363,7 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
     // Alliance stations: white post + heading tick.
     int stationNo=0;
     for(auto&[k,v]:m.allianceStations){
+        if(!v.hasStartPose){ ++stationNo; continue; }
         glm::vec3 base=Eng({v.xM,v.yM,0},L,W);
         PreviewBox post{PreviewLayer::Stations,base+glm::vec3{0,0.25f,0},{0.09f,0.25f,0.09f},0,
                            {1,1,1,1},true};
@@ -1759,6 +1760,7 @@ std::vector<ColliderCandidate> FitColliderCandidates(
         }
     }
     // --- Hull: convex hull of the selection vertices ---
+    if(autoRotate)
     // The weird-shaped cover pieces (hub back covers) no
     // primitive fits. Simplified at the editor tolerance,
     // plus an exact-ish 1 mm hull when simplification loses
@@ -1834,6 +1836,7 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             // hull is the better collider and ranks first.
             for(auto&other:out)
                 if(other.collider.shape=="Box"&&
+                   other.coverage>=0.9&&
                    cand.volumeM3<0.92*other.volumeM3&&
                    cand.rmsM<=other.rmsM+0.002)
                     cand.score=std::min(cand.score,
@@ -1909,6 +1912,7 @@ std::vector<ColliderCandidate> FitColliderCandidates(
                             1.0-seedArea/totalArea);
                     for(auto&other:out)
                         if(other.collider.shape=="Box"&&
+                           other.coverage>=0.9&&
                            cand.volumeM3<0.92*other.volumeM3&&
                            cand.rmsM<=other.rmsM+0.002)
                             cand.score=std::min(cand.score,
@@ -1957,15 +1961,6 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             while(y>90) y-=180;
             cand.collider.yawDeg=y;
         }
-    }
-    // Complexity penalty: a hull fits anything exactly, so
-    // without this it always wins and Generate never offers
-    // the editable Box/Bar the user actually wants. Simple
-    // shapes win unless they fit clearly worse.
-    for(auto&cand:out){
-        if(cand.collider.shape=="Hull") cand.score+=0.02;
-        else if(cand.collider.shape=="Compound")
-            cand.score+=0.015;
     }
     std::sort(out.begin(),out.end(),
               [](const ColliderCandidate&a,const ColliderCandidate&b){

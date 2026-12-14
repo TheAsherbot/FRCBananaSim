@@ -2429,10 +2429,15 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             // this entry; next frame renders it under the new name.
             if(m.allianceStations.find(k)==m.allianceStations.end()){
                 ImGui::PopID(); ++stationIdx; continue; }
+            ImGui::Checkbox("Has robot start pose (optional - "
+                            "user picks start at match time)",
+                            &v.hasStartPose);
+            ImGui::BeginDisabled(!v.hasStartPose);
             LabeledInputDouble("Robot start X Blue->Red (m)",&v.xM);
             LabeledInputDouble("Robot start Y South->North (m)",&v.yM);
             LabeledInputDouble("Robot start heading (deg)",
                                &v.headingDeg);
+            ImGui::EndDisabled();
             LabeledInputDouble("Camera X Blue->Red (m)",&v.camXM);
             LabeledInputDouble("Camera Y South->North (m)",&v.camYM);
             LabeledInputDouble("Camera Z height (m)",&v.camZM);
@@ -2452,7 +2457,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             ImGui::TextDisabled("Fly with WASD+Q/E over the preview, "
                                 "then set this station's camera to it.");
-            if(ImGui::Button("Delete this start pose")){
+            if(ImGui::Button("Delete this station (camera + pose)")){
                 state.DeleteStation(k);
                 ImGui::PopID(); ++stationIdx; continue;
             }
@@ -2464,7 +2469,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
           for(auto key:allKeys)
               if(!m.allianceStations.count(key)){
                   std::string label=
-                      std::string("Add ")+key+" start pose";
+                      std::string("Add ")+key+" station";
                   if(ImGui::Button(label.c_str()))
                       state.AddStation(key);
                   ImGui::SameLine();

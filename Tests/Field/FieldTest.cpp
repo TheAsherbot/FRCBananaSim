@@ -1600,6 +1600,7 @@ void RunFieldTest(TestContext& ctx){
                                      nwuOf2(fedBall).x);
             }
             TEST_EXPECT_TRUE(ctx,fedOpenMaxX>2.2);
+            bi.RemoveBody(fedBall); // keep the lane clear
             auto backBall=dropBall({2.4,4,1.2});
             bi.SetLinearVelocity(backBall,JPH::Vec3(0,0,-4.0f));
             double backMinX=1e9;

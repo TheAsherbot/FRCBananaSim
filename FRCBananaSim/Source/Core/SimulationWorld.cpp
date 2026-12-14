@@ -209,7 +209,8 @@ namespace FRCBananaSim::Core
             if (!key.empty())
             {
                 auto it = fieldManifest_.allianceStations.find(key);
-                if (it != fieldManifest_.allianceStations.end())
+                if (it != fieldManifest_.allianceStations.end() &&
+                    it->second.hasStartPose)
                 {
                     xM = it->second.xM;
                     yM = it->second.yM;

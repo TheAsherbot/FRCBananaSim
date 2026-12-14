@@ -426,7 +426,13 @@ struct RobotStartPose {
 std::vector<std::string> CheckStartZones(
     const struct FieldManifest& m,
     const std::vector<RobotStartPose>& robots);
-struct AllianceStationPose { double xM=0,yM=0,headingDeg=0;
+struct AllianceStationPose {
+    // Robot start pose is OPTIONAL: rules may only require
+    // bumpers on a start line, and the user picks the actual
+    // start at match/practice time. Camera below is always
+    // defined per driver station.
+    double xM=0,yM=0,headingDeg=0;
+    bool hasStartPose=true;
     // Driver-station camera for this station (preview / DS view).
     // Defaults to the station pose at eye height when absent in JSON.
     double camXM=0,camYM=0,camZM=1.6,camHeadingDeg=0,camPitchDeg=-8,camFovDeg=60; };
