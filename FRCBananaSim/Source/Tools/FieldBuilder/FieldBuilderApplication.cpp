@@ -2728,13 +2728,85 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             ImGui::PopID();
         }
-        if(ImGui::Button("Add plane (field center, normal +X)"))
-            ui.selectedPlane=state.AddMirrorPlane(
-                {m.fieldLengthM/2,m.fieldWidthM/2,0},{1,0,0});
-        ImGui::SameLine();
-        if(ImGui::Button("Add plane (normal +Y)"))
-            ui.selectedPlane=state.AddMirrorPlane(
-                {m.fieldLengthM/2,m.fieldWidthM/2,0},{0,1,0});
+        // Create a plane by definition. Face modes use the
+        // faces clicked in Measure Faces mode.
+        ImGui::Separator();
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
+                           "Create Plane");
+        static int planeMode=0;
+        const char* planeModes[6]={
+            "Offset from face 1","Between faces 1-2",
+            "At angle from face 1 (around its edge)",
+            "Offset from selected plane",
+            "Custom point + normal yaw/pitch",
+            "Field center (normal +X)"};
+        ImGui::SetNextItemWidth(-1);
+        ImGui::Combo("##planemode",&planeMode,planeModes,6);
+        LabeledInputDouble("Offset (m)",&ui.planeOffsetM);
+        LabeledInputDouble("Angle (deg)",&ui.planeAngleDeg);
+        static double custPt[3]={0,0,0};
+        static double custYaw=0,custPitch=0;
+        if(planeMode==4){
+            InputDouble3("Point (m)",custPt);
+            LabeledInputDouble("Normal yaw (deg)",&custYaw);
+            LabeledInputDouble("Normal pitch (deg)",&custPitch);
+        }
+        bool face1=ui.measureFirst.Valid();
+        bool face2=ui.measureSecond.Valid();
+        ImGui::TextDisabled("Face 1: %s | Face 2: %s (click in "
+            "Measure Faces mode)",face1?"picked":"none",
+            face2?"picked":"none");
+        auto faceNwu=[&](const FaceHit& h,glm::dvec3& pt,
+                         glm::dvec3& n){
+            pt=FRCBananaSim::Field::FieldCoords::
+                EngineToWpiNwu(glm::dvec3(h.center),
+                    m.fieldLengthM,m.fieldWidthM);
+            n={h.normal.z,h.normal.x,h.normal.y};
+            double l=glm::length(n); if(l>1e-9) n/=l;
+        };
+        bool canCreate=planeMode==4||planeMode==5||
+            (planeMode==0&&face1)||(planeMode==1&&face1&&face2)||
+            (planeMode==2&&face1)||
+            (planeMode==3&&ui.selectedPlane>=0&&
+             ui.selectedPlane<(int)m.mirrorPlanes.size());
+        ImGui::BeginDisabled(!canCreate);
+        if(ImGui::Button("Create plane")){
+            glm::dvec3 p1{0,0,0},n1{1,0,0},p2{0,0,0},n2{1,0,0};
+            if(face1) faceNwu(ui.measureFirst,p1,n1);
+            if(face2) faceNwu(ui.measureSecond,p2,n2);
+            if(planeMode==0)
+                ui.selectedPlane=state.AddMirrorPlane(
+                    p1+n1*ui.planeOffsetM,n1);
+            else if(planeMode==1){
+                glm::dvec3 n=n1+n2;
+                if(glm::length(n)<1e-6) n=n1;
+                ui.selectedPlane=state.AddMirrorPlane(
+                    (p1+p2)*0.5,n);
+            }else if(planeMode==2){
+                glm::dvec3 axis=glm::cross(n1,glm::dvec3{0,0,1});
+                if(glm::length(axis)<1e-6) axis={1,0,0};
+                axis=glm::normalize(axis);
+                double a=ui.planeAngleDeg*3.141592653589793/180.0;
+                glm::dvec3 n=n1*cos(a)+
+                    glm::cross(axis,n1)*sin(a)+
+                    axis*glm::dot(axis,n1)*(1-cos(a));
+                ui.selectedPlane=state.AddMirrorPlane(p1,n);
+            }else if(planeMode==3){
+                auto&sp=m.mirrorPlanes[ui.selectedPlane];
+                ui.selectedPlane=state.AddMirrorPlane(
+                    sp.pointM+sp.normal*ui.planeOffsetM,sp.normal);
+            }else if(planeMode==4){
+                double y=custYaw*3.141592653589793/180.0;
+                double pp=custPitch*3.141592653589793/180.0;
+                glm::dvec3 n{cos(pp)*cos(y),cos(pp)*sin(y),
+                              sin(pp)};
+                ui.selectedPlane=state.AddMirrorPlane(
+                    {custPt[0],custPt[1],custPt[2]},n);
+            }else
+                ui.selectedPlane=state.AddMirrorPlane(
+                    {m.fieldLengthM/2,m.fieldWidthM/2,0},{1,0,0});
+        }
+        ImGui::EndDisabled();
         bool hasPlane=ui.selectedPlane>=0&&
             ui.selectedPlane<(int)m.mirrorPlanes.size();
         ImGui::BeginDisabled(!(ui.selection.kind==PickKind::Collider&&
