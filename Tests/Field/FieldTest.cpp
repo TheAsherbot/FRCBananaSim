@@ -3475,6 +3475,42 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),1);
         // Unknown event: nothing.
         TEST_EXPECT_EQ(ctx,(int)hpm.FireEvent("nope").size(),0);
+        // Spawn area: specific position inside stays exact;
+        // outside clamps so the WHOLE piece fits; random
+        // drops always fit. Area 0.6 wide, piece ~0.15:
+        // center may move at most 0.3-0.075=0.225 per axis.
+        {
+            PieceManager apm(hm);
+            apm.FireEvent("blue_add"); // stock 2
+            auto exact=apm.FireEvent("blue_spawn",{0,0,0},
+                glm::dvec3{0.4,4.1,1.3});
+            TEST_EXPECT_EQ(ctx,(int)exact.size(),1);
+            TEST_EXPECT_NEAR(ctx,exact[0].positionM.x,0.4,1e-9);
+            TEST_EXPECT_NEAR(ctx,exact[0].positionM.y,4.1,1e-9);
+            apm.Pieces()[exact[0].pieceIndex].state.pos.x+=3;
+            auto clamped=apm.FireEvent("blue_spawn",{0,0,0},
+                glm::dvec3{99,-99,99});
+            TEST_EXPECT_EQ(ctx,(int)clamped.size(),1);
+            TEST_EXPECT_NEAR(ctx,clamped[0].positionM.x,
+                             0.3+0.225,1e-6);
+            TEST_EXPECT_NEAR(ctx,clamped[0].positionM.y,
+                             4-0.225,1e-6);
+            TEST_EXPECT_NEAR(ctx,clamped[0].positionM.z,
+                             1.3+0.225,1e-6);
+            for(int trial=0;trial<20;++trial){
+                apm.FireEvent("blue_add");
+                auto rnd=apm.FireEvent("blue_spawn",{0,0,0},
+                    std::nullopt,true);
+                TEST_EXPECT_EQ(ctx,(int)rnd.size(),1);
+                auto&rp=rnd[0].positionM;
+                TEST_EXPECT_TRUE(ctx,
+                    std::abs(rp.x-0.3)<=0.225+1e-9&&
+                    std::abs(rp.y-4)<=0.225+1e-9&&
+                    std::abs(rp.z-1.3)<=0.225+1e-9);
+                apm.Pieces()[rnd[0].pieceIndex]
+                    .state.pos.x+=3;
+            }
+        }
         // Reset: spawned pieces gone, stock restored.
         hpm.ResetToStartingLayout();
         TEST_EXPECT_EQ(ctx,hpm.SpawnerStock(0),1);

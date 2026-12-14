@@ -389,7 +389,11 @@ struct ScoringZone { std::string id, alliance, type, shape="Box";
 // caller's business.
 struct PieceSpawner {
     std::string name, typeId;
-    glm::dvec3 positionM{0,0,0.3};
+    glm::dvec3 positionM{0,0,0.3}; // spawn area center
+    // Full size of the spawn area. A caller-supplied spawn
+    // position (specific drop, or random within the area)
+    // is clamped so the WHOLE piece fits inside it.
+    glm::dvec3 spawnAreaSizeM{0.6,0.6,0.6};
     double yawDeg=0;
     std::string spawnEvent, addEvent;
     int capacity=0;      // max stock, 0 = unlimited

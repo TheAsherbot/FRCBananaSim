@@ -1715,6 +1715,9 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             errs.push_back(who+" starting stock negative");
         if (s.capacity>0&&s.startingStock>s.capacity)
             errs.push_back(who+" starting stock over capacity");
+        if (s.spawnAreaSizeM.x<=0||s.spawnAreaSizeM.y<=0||
+            s.spawnAreaSizeM.z<=0)
+            errs.push_back(who+" spawn area size must be positive");
         if (!s.spawnEvent.empty()&&s.spawnEvent==s.addEvent)
             errs.push_back(who+" spawn and add events must differ");
     }
@@ -1847,6 +1850,7 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         PieceSpawner o;
         o.name=h.value("name",""); o.typeId=h.value("typeId","");
         o.positionM=Vec(h,"positionM",{0,0,0.3});
+        o.spawnAreaSizeM=Vec(h,"spawnAreaSizeM",{0.6,0.6,0.6});
         o.yawDeg=h.value("yawDeg",0.0);
         o.spawnEvent=h.value("spawnEvent","");
         o.addEvent=h.value("addEvent","");
@@ -1948,7 +1952,9 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     for(auto&h:m.pieceSpawners)
         j["pieceSpawners"].push_back({{"name",h.name},
             {"typeId",h.typeId},
-            {"positionM",VecJ(h.positionM)},{"yawDeg",h.yawDeg},
+            {"positionM",VecJ(h.positionM)},
+            {"spawnAreaSizeM",VecJ(h.spawnAreaSizeM)},
+            {"yawDeg",h.yawDeg},
             {"spawnEvent",h.spawnEvent},{"addEvent",h.addEvent},
             {"capacity",h.capacity},
             {"startingStock",h.startingStock},

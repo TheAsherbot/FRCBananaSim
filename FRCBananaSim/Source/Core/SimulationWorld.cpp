@@ -402,10 +402,13 @@ namespace FRCBananaSim::Core
     }
 
     int SimulationWorld::FireFieldEvent(
-        const std::string& name, const glm::dvec3& velocityNwu)
+        const std::string& name, const glm::dvec3& velocityNwu,
+        std::optional<glm::dvec3> positionNwu,
+        bool randomPosition)
     {
         if (!pieceManager_) return 0;
-        auto events = pieceManager_->FireEvent(name, velocityNwu);
+        auto events = pieceManager_->FireEvent(
+            name, velocityNwu, positionNwu, randomPosition);
         for (const auto& ev : events)
         {
             if (ev.pieceIndex < 0 ||

@@ -4,6 +4,8 @@
 #include "Field/ScoringEngine.h"
 #include <functional>
 #include <map>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 namespace FRCBananaSim::Field {
@@ -68,17 +70,29 @@ public:
     void RecoverOutOfBounds(const FieldManifest& m);
     // Fire a named event. Spawners whose addEvent matches
     // gain one stock (up to capacity); spawners whose
-    // spawnEvent matches release one piece at their
-    // position with velocityMps (default zero), if they
-    // have stock and the spawn point is not blocked.
-    // Returns the pieces spawned (already in Pieces()).
+    // spawnEvent matches release one piece with
+    // velocityMps (default zero), if they have stock and
+    // the spawn point is not blocked. Position: caller
+    // may pass a specific drop position, or randomPosition
+    // for a random drop - either way the piece is clamped
+    // so the WHOLE piece fits inside the spawner's spawn
+    // area. No position = area center.
     std::vector<SpawnerSpawnEvent> FireEvent(
         const std::string& name,
-        glm::dvec3 velocityMps={0,0,0});
+        glm::dvec3 velocityMps={0,0,0},
+        std::optional<glm::dvec3> positionM=std::nullopt,
+        bool randomPosition=false);
     // Direct calls, same rules as the events.
     bool AddToSpawner(int spawnerIndex, int count=1);
     std::vector<SpawnerSpawnEvent> SpawnFromSpawner(
-        int spawnerIndex, glm::dvec3 velocityMps={0,0,0});
+        int spawnerIndex, glm::dvec3 velocityMps={0,0,0},
+        std::optional<glm::dvec3> positionM=std::nullopt,
+        bool randomPosition=false);
+    // Clamp a requested center so the whole piece fits in
+    // the spawner's area (area smaller than the piece on
+    // an axis pins that axis to the area center).
+    glm::dvec3 ClampToSpawnArea(int spawnerIndex,
+                                glm::dvec3 requestedM) const;
     int SpawnerStock(int spawnerIndex) const {
         return spawnerIndex>=0&&
             spawnerIndex<(int)spawnerStates_.size()
@@ -89,5 +103,6 @@ private:
     std::vector<PieceSpawnerState> spawnerStates_;
     std::map<std::string,ResolvedPieceConfig> configs_;
     FieldManifest manifest_; // for count warnings
+    std::mt19937 rng_{2352};
 };
 }

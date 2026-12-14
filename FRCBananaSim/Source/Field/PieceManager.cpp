@@ -126,9 +126,30 @@ bool PieceManager::AddToSpawner(int spawnerIndex,int count){
     st.stock+=added;
     return added>0;
 }
+glm::dvec3 PieceManager::ClampToSpawnArea(
+        int spawnerIndex, glm::dvec3 requestedM) const {
+    if(spawnerIndex<0||
+       spawnerIndex>=(int)manifest_.pieceSpawners.size())
+        return requestedM;
+    const auto& sp=manifest_.pieceSpawners[spawnerIndex];
+    auto cfg=ConfigFor(sp.typeId);
+    glm::dvec3 out=requestedM;
+    for(int a=0;a<3;++a){
+        double half=sp.spawnAreaSizeM[a]/2;
+        double pieceHalf=cfg.sizeM[a]/2;
+        double room=half-pieceHalf;
+        out[a]=room<=0?sp.positionM[a]
+            :std::clamp(requestedM[a],
+                        sp.positionM[a]-room,
+                        sp.positionM[a]+room);
+    }
+    return out;
+}
 std::vector<SpawnerSpawnEvent>
 PieceManager::SpawnFromSpawner(int spawnerIndex,
-                               glm::dvec3 velocityMps){
+                               glm::dvec3 velocityMps,
+                               std::optional<glm::dvec3> positionM,
+                               bool randomPosition){
     std::vector<SpawnerSpawnEvent> events;
     if(spawnerIndex<0||
        spawnerIndex>=(int)spawnerStates_.size())
@@ -136,6 +157,19 @@ PieceManager::SpawnFromSpawner(int spawnerIndex,
     const auto& sp=manifest_.pieceSpawners[spawnerIndex];
     auto& st=spawnerStates_[spawnerIndex];
     if(!sp.enabled||st.stock<=0) return events;
+    glm::dvec3 pos=sp.positionM;
+    if(randomPosition){
+        auto cfg0=ConfigFor(sp.typeId);
+        for(int a=0;a<3;++a){
+            double room=std::max(0.0,
+                sp.spawnAreaSizeM[a]/2-cfg0.sizeM[a]/2);
+            std::uniform_real_distribution<double> dist(
+                -room,room);
+            pos[a]=sp.positionM[a]+dist(rng_);
+        }
+    }else if(positionM){
+        pos=ClampToSpawnArea(spawnerIndex,*positionM);
+    }
     auto cfg=ConfigFor(sp.typeId);
     double radius=std::max({cfg.sizeM.x,cfg.sizeM.y,
                             cfg.sizeM.z})*0.5;
@@ -144,24 +178,26 @@ PieceManager::SpawnFromSpawner(int spawnerIndex,
         if(!p.state.active||p.stored) continue;
         double pr=std::max({p.config.sizeM.x,
             p.config.sizeM.y,p.config.sizeM.z})*0.5;
-        if(glm::distance(p.state.pos,sp.positionM)<
+        if(glm::distance(p.state.pos,pos)<
            (radius+pr)*0.9)
             return events;
     }
-    ManagedPiece& piece=SpawnPiece(sp.typeId,sp.positionM);
+    ManagedPiece& piece=SpawnPiece(sp.typeId,pos);
     piece.spawnerIndex=spawnerIndex;
     --st.stock; ++st.spawnedCount;
     SpawnerSpawnEvent ev;
     ev.spawnerIndex=spawnerIndex;
     ev.pieceIndex=(int)pieces_.size()-1;
-    ev.positionM=sp.positionM;
+    ev.positionM=pos;
     ev.velocityMps=velocityMps;
     events.push_back(ev);
     return events;
 }
 std::vector<SpawnerSpawnEvent>
 PieceManager::FireEvent(const std::string& name,
-                        glm::dvec3 velocityMps){
+                        glm::dvec3 velocityMps,
+                        std::optional<glm::dvec3> positionM,
+                        bool randomPosition){
     std::vector<SpawnerSpawnEvent> events;
     if(name.empty()) return events;
     for(size_t i=0;i<manifest_.pieceSpawners.size();++i){
@@ -169,7 +205,9 @@ PieceManager::FireEvent(const std::string& name,
         if(!sp.enabled) continue;
         if(sp.addEvent==name) AddToSpawner((int)i);
         if(sp.spawnEvent==name){
-            auto evs=SpawnFromSpawner((int)i,velocityMps);
+            auto evs=SpawnFromSpawner((int)i,velocityMps,
+                                      positionM,
+                                      randomPosition);
             events.insert(events.end(),evs.begin(),evs.end());
         }
     }

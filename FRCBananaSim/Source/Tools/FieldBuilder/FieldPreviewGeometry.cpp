@@ -312,6 +312,17 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         b.faceLabel="Spawner \""+
             (h.name.empty()?h.typeId:h.name)+"\"";
         s.boxes.push_back(b);
+        PreviewBox area{PreviewLayer::Stations,
+            Eng(h.positionM,L,W),
+            EngHalf(h.spawnAreaSizeM/2.0),
+            (float)h.yawDeg,
+            {col.x,col.y,col.z,0.18f},true,
+            PickKind::Spawner,(int)hi};
+        area.faceKind=FaceKind::Spawner;
+        area.faceIndex=(int)hi; area.faceSubIndex=1;
+        area.faceLabel="Spawner area \""+
+            (h.name.empty()?h.typeId:h.name)+"\"";
+        s.boxes.push_back(area);
         char stock[64];
         if(h.capacity>0)
             std::snprintf(stock,sizeof(stock)," %d/%d",

@@ -2218,7 +2218,12 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                                          t.id==h.typeId))
                         h.typeId=t.id;
                 ImGui::EndCombo(); }
-            InputDouble3("Spawn position (m)",&h.positionM.x);
+            InputDouble3("Spawn area center (m)",&h.positionM.x);
+            InputDouble3("Spawn area size (m)",
+                         &h.spawnAreaSizeM.x);
+            WrappedDisabled("A spawn position sent with "
+                "the event (specific or random drop) is "
+                "clamped so the whole piece fits in here.");
             LabeledInputDouble("Yaw (deg)",&h.yawDeg);
             { char ev[128];
               std::snprintf(ev,sizeof(ev),"%s",

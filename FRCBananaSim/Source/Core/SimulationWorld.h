@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -148,7 +149,9 @@ namespace FRCBananaSim::Core
          *  spawnEvent, with velocityNwu (default zero).
          *  Returns how many pieces spawned. */
         int FireFieldEvent(const std::string& name,
-            const glm::dvec3& velocityNwu = glm::dvec3(0.0));
+            const glm::dvec3& velocityNwu = glm::dvec3(0.0),
+            std::optional<glm::dvec3> positionNwu = std::nullopt,
+            bool randomPosition = false);
 
         /** Advances all active robots, shared aerodynamics, shared Jolt physics, pieces, scoring, and match state by outerDtS. */
         void Step(double outerDtS);
