@@ -1556,6 +1556,31 @@ std::string FieldBuilderState::RenameSpawn(size_t i,const std::string& newName){
     PushUndoSnapshot(); manifest.pieceSpawns[i].name=final; SyncHistoryBaseline();
     return final;
 }
+bool FieldBuilderState::DeleteStation(
+        const std::string& key){
+    auto it=manifest.allianceStations.find(key);
+    if(it==manifest.allianceStations.end()) return false;
+    PushUndoSnapshot();
+    manifest.allianceStations.erase(it);
+    SyncHistoryBaseline();
+    return true;
+}
+bool FieldBuilderState::AddStation(const std::string& key){
+    if(key.empty()||
+       manifest.allianceStations.count(key)) return false;
+    PushUndoSnapshot();
+    Field::AllianceStationPose pose;
+    bool red=key.rfind("Red",0)==0;
+    pose.xM=red?manifest.fieldLengthM-0.5:0.5;
+    pose.yM=manifest.fieldWidthM/2;
+    pose.headingDeg=red?180:0;
+    pose.camXM=red?manifest.fieldLengthM+1.0:-1.0;
+    pose.camYM=pose.yM; pose.camZM=1.5;
+    pose.camHeadingDeg=pose.headingDeg;
+    manifest.allianceStations[key]=pose;
+    SyncHistoryBaseline();
+    return true;
+}
 std::string FieldBuilderState::RenameStation(const std::string& oldName,
                                              const std::string& newName){
     auto it=manifest.allianceStations.find(oldName);

@@ -277,6 +277,11 @@ struct FieldBuilderState {
     // +Z toward Red, field center origin, as FreeFlyCamera uses);
     // stored cam* fields are NWU. One undo step. False (no
     // change) for unknown station or eye==target.
+    // Start poses are optional (rules may only require
+    // bumpers on a start line = a start zone): delete a
+    // station, or add one back with seeded defaults.
+    bool DeleteStation(const std::string& key);
+    bool AddStation(const std::string& key);
     bool SetStationCameraFromView(const std::string& stationKey,
                                   glm::dvec3 eyeEngine,
                                   glm::dvec3 lookTargetEngine,

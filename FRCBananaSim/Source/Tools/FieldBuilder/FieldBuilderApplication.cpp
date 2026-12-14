@@ -2452,9 +2452,24 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             ImGui::TextDisabled("Fly with WASD+Q/E over the preview, "
                                 "then set this station's camera to it.");
+            if(ImGui::Button("Delete this start pose")){
+                state.DeleteStation(k);
+                ImGui::PopID(); ++stationIdx; continue;
+            }
             }
             ImGui::PopID(); ++stationIdx; }
           ui.forceStations=0; }
+        { const char* allKeys[6]={"Blue1","Blue2","Blue3",
+                                  "Red1","Red2","Red3"};
+          for(auto key:allKeys)
+              if(!m.allianceStations.count(key)){
+                  std::string label=
+                      std::string("Add ")+key+" start pose";
+                  if(ImGui::Button(label.c_str()))
+                      state.AddStation(key);
+                  ImGui::SameLine();
+              }
+          ImGui::NewLine(); }
         ImGui::Separator();
         ImGui::TextWrapped("Start zones: where each alliance may "
             "start + that season's rules. Checked warn-only "
