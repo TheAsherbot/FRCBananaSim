@@ -1321,6 +1321,22 @@ void RunFieldTest(TestContext& ctx){
             rm2.colliders[0].compositeType=="TwoWayRamp");
         TEST_EXPECT_EQ(ctx,
             (int)rm2.colliders[0].subHullsM.size(),2);
+        // Save regenerates parametric parts before validating:
+        // a stale non-Compound shape in memory must not block
+        // saving (params are authoritative, same as load).
+        {
+            Tools::FieldBuilder::FieldBuilderState stale;
+            stale.manifest=hs.manifest;
+            stale.manifest.colliders[0].shape="Box";
+            stale.manifest.colliders[0].subHullsM.clear();
+            stale.packDir=std::filesystem::temp_directory_path()/
+                "banana_fb_parametric_stale";
+            TEST_EXPECT_TRUE(ctx,stale.SavePack());
+            TEST_EXPECT_TRUE(ctx,
+                stale.manifest.colliders[0].shape=="Compound");
+            TEST_EXPECT_EQ(ctx,
+                (int)stale.manifest.colliders[0].subHullsM.size(),2);
+        }
         // Mirror carries the one object.
         TEST_EXPECT_EQ(ctx,hs.MirrorCollider(
             0,Tools::FieldBuilder::FieldBuilderState::

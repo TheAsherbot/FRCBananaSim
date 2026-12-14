@@ -73,6 +73,15 @@ void FieldBuilderState::ReloadAprilTags(){
     }
 }
 bool FieldBuilderState::SavePack(){
+    // Parametric parameters are authoritative (same rule as
+    // load): regenerate their parts before validating, so a
+    // stale shape/sub-hulls in memory can never block saving
+    // a collider whose type+params are perfectly valid.
+    for(auto&c:manifest.colliders)
+        if(Field::IsParametricComposite(c)){
+            std::string note;
+            Field::RegenerateParametricCollider(c,note);
+        }
     lastValidationErrors=Validate();
     if(!lastValidationErrors.empty()){
         lastError="Save refused - "+std::to_string(lastValidationErrors.size())+
