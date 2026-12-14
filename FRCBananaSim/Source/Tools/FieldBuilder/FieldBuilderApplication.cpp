@@ -188,6 +188,10 @@ struct EditorUiState {
     // collider-collider, or mixed, in any order. Each click
     // takes the nearest hit of either kind.
     bool measureMode=false;
+    // Plane creation picking: 0=off 1=face1 2=face2 3=edge
+    int pickTarget=0;
+    bool edgeValid=false;
+    glm::dvec3 edgePointNwu{0,0,0}, edgeAxisNwu{1,0,0};
     bool alignMode=false; // Align to Face button: same picking,
                           // align panel is the goal
     FaceHit measureFirst, measureSecond;
@@ -539,6 +543,33 @@ struct Preview3D {
                 outTrisEngine.push_back(glm::vec3(
                     glbModel*glm::vec4(cpu.pos[cpu.idx[t*3+k]],1.0f)));
         return g;
+    }
+    // Nearest triangle edge to a visual hit: midpoint +
+    // axis in engine frame.
+    bool EdgeNear(const FaceHit& hit,glm::dvec3& mid,
+                  glm::dvec3& axis) const {
+        if(!hit.Valid()||hit.subIndex<0||
+           hit.subIndex>=(int)glbCpu.size()||!glbModelValid)
+            return false;
+        auto&cpu=glbCpu[hit.subIndex];
+        if(hit.index<0||hit.index*3+2>=(int)cpu.idx.size())
+            return false;
+        glm::dvec3 v[3];
+        for(int k=0;k<3;++k)
+            v[k]=glm::dvec3(glbModel*glm::vec4(
+                cpu.pos[cpu.idx[hit.index*3+k]],1.0f));
+        glm::dvec3 p=hit.point;
+        double best=1e30;
+        for(int e=0;e<3;++e){
+            glm::dvec3 a=v[e],b=v[(e+1)%3];
+            glm::dvec3 ab=b-a;
+            double t=glm::dot(p-a,ab)/glm::dot(ab,ab);
+            t=std::clamp(t,0.0,1.0);
+            double d=glm::length(p-(a+ab*t));
+            if(d<best){ best=d; mid=(a+b)*0.5;
+                        axis=glm::normalize(ab); }
+        }
+        return true;
     }
     // Collect NWU fit triangles for the Generate Collider
     // selection: selected faces, optionally expanded to the
@@ -1433,7 +1464,36 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         PickSceneFace(cs,origin,dir),
                         pv.layers.visuals
                             ?pv.PickVisual(origin,dir):FaceHit{});
-                    if(hit.Valid()){
+                    if(hit.Valid()&&ui.pickTarget==3){
+                        glm::dvec3 mid,axis;
+                        if(pv.EdgeNear(hit,mid,axis)){
+                            ui.edgePointNwu=
+                                FRCBananaSim::Field::FieldCoords::
+                                EngineToWpiNwu(mid,m.fieldLengthM,
+                                               m.fieldWidthM);
+                            ui.edgeAxisNwu={axis.z,axis.x,axis.y};
+                            ui.edgeValid=true;
+                        }
+                        ui.pickTarget=0;
+                    }else if(hit.Valid()&&ui.pickTarget!=0){
+                        bool first=ui.pickTarget==1;
+                        FaceHit& slot=first?ui.measureFirst
+                                           :ui.measureSecond;
+                        FaceGroup& grp=first?ui.groupFirst
+                                            :ui.groupSecond;
+                        FaceGroup& obj=first?ui.objectFirst
+                                            :ui.objectSecond;
+                        std::vector<glm::vec3>& gtris=
+                            first?ui.groupFirstTris
+                                 :ui.groupSecondTris;
+                        slot=hit;
+                        if(hit.kind==FaceKind::Visual){
+                            grp=pv.GroupVisual(hit,gtris);
+                            std::vector<glm::vec3> dummy;
+                            obj=pv.GroupVisual(hit,dummy,true);
+                        }else{ grp={}; obj={}; }
+                        ui.pickTarget=0;
+                    }else if(hit.Valid()){
                         bool restart=!ui.measureFirst.Valid()||
                                      ui.measureSecond.Valid();
                         if(restart) ui.ClearMeasure();
@@ -2734,28 +2794,43 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
                            "Create Plane");
         static int planeMode=0;
-        const char* planeModes[6]={
+        const char* planeModes[7]={
             "Offset from face 1","Between faces 1-2",
             "At angle from face 1 (around its edge)",
+            "At angle from edge",
             "Offset from selected plane",
             "Custom point + normal yaw/pitch",
             "Field center (normal +X)"};
         ImGui::SetNextItemWidth(-1);
-        ImGui::Combo("##planemode",&planeMode,planeModes,6);
+        ImGui::Combo("##planemode",&planeMode,planeModes,7);
         LabeledInputDouble("Offset (m)",&ui.planeOffsetM);
         LabeledInputDouble("Angle (deg)",&ui.planeAngleDeg);
         static double custPt[3]={0,0,0};
         static double custYaw=0,custPitch=0;
-        if(planeMode==4){
+        if(planeMode==5){
             InputDouble3("Point (m)",custPt);
             LabeledInputDouble("Normal yaw (deg)",&custYaw);
             LabeledInputDouble("Normal pitch (deg)",&custPitch);
         }
         bool face1=ui.measureFirst.Valid();
         bool face2=ui.measureSecond.Valid();
-        ImGui::TextDisabled("Face 1: %s | Face 2: %s (click in "
-            "Measure Faces mode)",face1?"picked":"none",
-            face2?"picked":"none");
+        if(ImGui::Button(ui.pickTarget==1
+                ?"Click a face for Face 1..."
+                :"Select Face 1")){
+            ui.measureMode=true; ui.pickTarget=1; }
+        ImGui::SameLine();
+        if(ImGui::Button(ui.pickTarget==2
+                ?"Click a face for Face 2..."
+                :"Select Face 2")){
+            ui.measureMode=true; ui.pickTarget=2; }
+        ImGui::SameLine();
+        if(ImGui::Button(ui.pickTarget==3
+                ?"Click near an edge..."
+                :"Select Edge")){
+            ui.measureMode=true; ui.pickTarget=3; }
+        ImGui::TextDisabled("Face 1: %s | Face 2: %s | Edge: %s",
+            face1?"picked":"none",face2?"picked":"none",
+            ui.edgeValid?"picked":"none");
         auto faceNwu=[&](const FaceHit& h,glm::dvec3& pt,
                          glm::dvec3& n){
             pt=FRCBananaSim::Field::FieldCoords::
@@ -2764,10 +2839,10 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             n={h.normal.z,h.normal.x,h.normal.y};
             double l=glm::length(n); if(l>1e-9) n/=l;
         };
-        bool canCreate=planeMode==4||planeMode==5||
+        bool canCreate=planeMode==5||planeMode==6||
             (planeMode==0&&face1)||(planeMode==1&&face1&&face2)||
-            (planeMode==2&&face1)||
-            (planeMode==3&&ui.selectedPlane>=0&&
+            (planeMode==2&&face1)||(planeMode==3&&ui.edgeValid)||
+            (planeMode==4&&ui.selectedPlane>=0&&
              ui.selectedPlane<(int)m.mirrorPlanes.size());
         ImGui::BeginDisabled(!canCreate);
         if(ImGui::Button("Create plane")){
@@ -2792,10 +2867,23 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     axis*glm::dot(axis,n1)*(1-cos(a));
                 ui.selectedPlane=state.AddMirrorPlane(p1,n);
             }else if(planeMode==3){
+                // Plane containing the edge, normal rotated
+                // by angle around the edge axis from the
+                // horizontal-perpendicular reference.
+                glm::dvec3 axis=glm::normalize(ui.edgeAxisNwu);
+                glm::dvec3 ref=glm::cross(axis,glm::dvec3{0,0,1});
+                if(glm::length(ref)<1e-6) ref={1,0,0};
+                ref=glm::normalize(ref);
+                double a=ui.planeAngleDeg*3.141592653589793/180.0;
+                glm::dvec3 n=ref*cos(a)+
+                    glm::cross(axis,ref)*sin(a);
+                ui.selectedPlane=state.AddMirrorPlane(
+                    ui.edgePointNwu,n);
+            }else if(planeMode==4){
                 auto&sp=m.mirrorPlanes[ui.selectedPlane];
                 ui.selectedPlane=state.AddMirrorPlane(
                     sp.pointM+sp.normal*ui.planeOffsetM,sp.normal);
-            }else if(planeMode==4){
+            }else if(planeMode==5){
                 double y=custYaw*3.141592653589793/180.0;
                 double pp=custPitch*3.141592653589793/180.0;
                 glm::dvec3 n{cos(pp)*cos(y),cos(pp)*sin(y),
