@@ -1941,6 +1941,13 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
             m.matchTiming.segments.push_back(seg);
         }
     }
+    for (auto& mp: j.value("mirrorPlanes",json::array())) {
+        MirrorPlane plane; plane.name=mp.value("name","");
+        plane.pointM=Vec(mp,"pointM"); plane.normal=Vec(mp,"normal",{1,0,0});
+        double len=glm::length(plane.normal);
+        if(len>1e-9) plane.normal/=len;
+        m.mirrorPlanes.push_back(plane);
+    }
     for (auto& c: j.value("colliders",json::array())) { Collider o;
         o.name=c.value("name",""); o.shape=c.value("shape","Box"); o.material=c.value("material","");
         o.centerM=Vec(c,"centerM"); o.halfExtentsM=Vec(c,"halfExtentsM",{0.5,0.5,0.5});
@@ -2073,7 +2080,12 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"activeAlliance",s.activeAlliance},
         {"pointsMultiplier",s.pointsMultiplier},
         {"zoneTypeFilter",s.zoneTypeFilter}});
-    j["matchTiming"]=t; j["colliders"]=json::array();
+    j["matchTiming"]=t;
+    j["mirrorPlanes"]=json::array();
+    for(auto&mp:m.mirrorPlanes) j["mirrorPlanes"].push_back(
+        {{"name",mp.name},{"pointM",VecJ(mp.pointM)},
+         {"normal",VecJ(mp.normal)}});
+    j["colliders"]=json::array();
     for(auto&c:m.colliders){ json cj={{"name",c.name},{"shape",c.shape},{"material",c.material},
         {"centerM",VecJ(c.centerM)},{"halfExtentsM",VecJ(c.halfExtentsM)},{"yawDeg",c.yawDeg},
         {"pitchDeg",c.pitchDeg},{"rollDeg",c.rollDeg},

@@ -199,6 +199,8 @@ struct EditorUiState {
     FaceGroup objectFirst, objectSecond;
     std::vector<glm::vec3> groupFirstTris, groupSecondTris;
     bool alignAxis[3]={true,true,true};
+    int selectedPlane=0;
+    double planeOffsetM=0.0, planeAngleDeg=45.0;
     void ClearMeasure(){ measureFirst={}; measureSecond={};
         groupFirst={}; groupSecond={};
         objectFirst={}; objectSecond={};
@@ -1161,6 +1163,68 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 alignBtn("visual object center",objNwu);
             ImGui::NewLine();
         }
+        // Create mirror planes from measured faces.
+        if(ui.measureFirst.Valid()){
+            auto faceNwu=[&](const FaceHit& h,glm::dvec3& pt,
+                             glm::dvec3& n){
+                pt=FRCBananaSim::Field::FieldCoords::
+                    EngineToWpiNwu(glm::dvec3(h.center),
+                        m.fieldLengthM,m.fieldWidthM);
+                n={h.normal.z,h.normal.x,h.normal.y};
+                double l=glm::length(n);
+                if(l>1e-9) n/=l;
+            };
+            glm::dvec3 p1,n1; faceNwu(ui.measureFirst,p1,n1);
+            ImGui::Separator();
+            ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
+                               "Create Mirror Plane");
+            LabeledInputDouble("Offset from face/plane (m)",
+                               &ui.planeOffsetM);
+            LabeledInputDouble("Angle from face/edge (deg)",
+                               &ui.planeAngleDeg);
+            if(ImGui::SmallButton("Plane offset from face 1"))
+                ui.selectedPlane=state.AddMirrorPlane(
+                    p1+n1*ui.planeOffsetM,n1);
+            ImGui::SameLine();
+            if(ImGui::SmallButton("Plane at angle from face 1")){
+                // Rotate normal around the face's horizontal
+                // edge axis (perpendicular to normal and up;
+                // falls back to X for horizontal faces).
+                glm::dvec3 axis=glm::cross(n1,glm::dvec3{0,0,1});
+                if(glm::length(axis)<1e-6) axis={1,0,0};
+                axis=glm::normalize(axis);
+                double a=ui.planeAngleDeg*3.141592653589793/180.0;
+                glm::dvec3 n2=n1*cos(a)+
+                    glm::cross(axis,n1)*sin(a)+
+                    axis*glm::dot(axis,n1)*(1-cos(a));
+                ui.selectedPlane=state.AddMirrorPlane(p1,n2);
+            }
+            if(ui.measureSecond.Valid()){
+                glm::dvec3 p2,n2; faceNwu(ui.measureSecond,p2,n2);
+                if(ImGui::SmallButton("Plane between faces 1-2")){
+                    glm::dvec3 n=n1+n2;
+                    if(glm::length(n)<1e-6) n=n1;
+                    ui.selectedPlane=state.AddMirrorPlane(
+                        (p1+p2)*0.5,n);
+                }
+                ImGui::SameLine();
+                if(ImGui::SmallButton(
+                        "Plane offset from face 2"))
+                    ui.selectedPlane=state.AddMirrorPlane(
+                        p2+n2*ui.planeOffsetM,n2);
+            }
+            if(!m.mirrorPlanes.empty()&&
+               ui.selectedPlane>=0&&
+               ui.selectedPlane<(int)m.mirrorPlanes.size()){
+                if(ImGui::SmallButton(
+                        "Plane offset from selected plane")){
+                    auto&sp=m.mirrorPlanes[ui.selectedPlane];
+                    ui.selectedPlane=state.AddMirrorPlane(
+                        sp.pointM+sp.normal*ui.planeOffsetM,
+                        sp.normal);
+                }
+            }
+        }
         if(ImGui::SmallButton("Clear measure")) ui.ClearMeasure();
     }
     if(m.fieldLengthM<=0||m.fieldWidthM<=0){
@@ -1212,6 +1276,33 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             {1.0f,0.2f,1.0f,0.85f});
     addSlot(ui.measureSecond,ui.groupSecond,ui.groupSecondTris,
             {0.2f,1.0f,0.4f,0.85f});
+    // Selected mirror plane: translucent quad (NWU -> engine:
+    // x=width, y=up, z=length, centered).
+    if(ui.selectedPlane>=0&&
+       ui.selectedPlane<(int)m.mirrorPlanes.size()){
+        auto&plane=m.mirrorPlanes[ui.selectedPlane];
+        glm::dvec3 n=plane.normal;
+        double nl=glm::length(n);
+        if(nl>1e-9){
+            n/=nl;
+            glm::dvec3 u=glm::cross(n,glm::dvec3{0,0,1});
+            if(glm::length(u)<1e-6) u={1,0,0};
+            u=glm::normalize(u);
+            glm::dvec3 v=glm::cross(n,u);
+            auto toEngine=[&](glm::dvec3 p){
+                return glm::vec3(
+                    p.y-m.fieldWidthM/2,p.z,
+                    p.x-m.fieldLengthM/2); };
+            double r=3.0;
+            glm::dvec3 c=plane.pointM;
+            glm::vec3 a=toEngine(c-u*r-v*r),b=toEngine(c+u*r-v*r),
+                      d=toEngine(c+u*r+v*r),e=toEngine(c-u*r+v*r);
+            pv.highlightTris.insert(pv.highlightTris.end(),
+                {a,b,d,a,d,e});
+            pv.highlightColors.push_back({0.3f,0.8f,1.0f,0.35f});
+            pv.highlightColors.push_back({0.3f,0.8f,1.0f,0.35f});
+        }
+    }
     if(ui.genMode&&ui.genDirty&&pv.glbModelValid){
         std::vector<FitTriangle> fitTris,seedTris;
         ui.genFitTris=pv.CollectGenTriangles(ui.genSelection,
@@ -1565,40 +1656,62 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // (across the width centerline). Selected mirrors the
         // selected collider plus its whole group; All mirrors
         // every collider on one side to the other.
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Mirror Colliders");
+        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Mirror Planes");
         static bool mirrorReplace=true;
         static bool mirrorIncludeRest=false;
         ImGui::Checkbox("Replace existing counterpart",&mirrorReplace);
-        ImGui::Checkbox("Mirror All also zones/spawns/grids",
+        ImGui::Checkbox("Mirror All also zones/spawns/grids/spawners",
                         &mirrorIncludeRest);
-        using MM=FieldBuilderState::MirrorMode;
-        ImGui::BeginDisabled(!hasSel);
-        if(ImGui::Button("Mirror Selected Red<->Blue"))
-            state.MirrorCollider((size_t)ui.selection.index,
-                                 MM::RedBlue,mirrorReplace);
+        if(m.mirrorPlanes.empty())
+            ImGui::TextWrapped("No mirror planes yet. Add one here, "
+                "or create one from measured faces (Measure Faces: "
+                "offset from a face, between two faces, at an angle "
+                "from a face/edge, offset from another plane).");
+        for(size_t pi=0;pi<m.mirrorPlanes.size();++pi){
+            auto&plane=m.mirrorPlanes[pi];
+            ImGui::PushID(7000+(int)pi);
+            if(ImGui::RadioButton(plane.name.c_str(),
+                                  ui.selectedPlane==(int)pi))
+                ui.selectedPlane=(int)pi;
+            if(ui.selectedPlane==(int)pi){
+                InputDouble3("Plane point (m)",&plane.pointM.x);
+                InputDouble3("Plane normal (NWU)",&plane.normal.x);
+                double nl=glm::length(plane.normal);
+                if(nl>1e-9) plane.normal/=nl;
+                if(ImGui::SmallButton("Delete plane")){
+                    DiscreteEdit(state,[&]{
+                        m.mirrorPlanes.erase(
+                            m.mirrorPlanes.begin()+pi); });
+                    ui.selectedPlane=0; ImGui::PopID(); break;
+                }
+            }
+            ImGui::PopID();
+        }
+        if(ImGui::Button("Add plane (field center, normal +X)"))
+            ui.selectedPlane=state.AddMirrorPlane(
+                {m.fieldLengthM/2,m.fieldWidthM/2,0},{1,0,0});
         ImGui::SameLine();
-        if(ImGui::Button("Mirror Selected Left<->Right"))
-            state.MirrorCollider((size_t)ui.selection.index,
-                                 MM::LeftRight,mirrorReplace);
+        if(ImGui::Button("Add plane (normal +Y)"))
+            ui.selectedPlane=state.AddMirrorPlane(
+                {m.fieldLengthM/2,m.fieldWidthM/2,0},{0,1,0});
+        bool hasPlane=ui.selectedPlane>=0&&
+            ui.selectedPlane<(int)m.mirrorPlanes.size();
+        ImGui::BeginDisabled(!hasSel||!hasPlane);
+        if(ImGui::Button("Mirror Selected Collider Across Plane"))
+            state.MirrorItemAcrossPlane("collider",
+                (size_t)ui.selection.index,
+                (size_t)ui.selectedPlane,mirrorReplace);
         ImGui::EndDisabled();
-        if(ImGui::Button("Mirror All Red -> Blue"))
-            state.MirrorAllColliders(MM::RedBlue,true,
-                                     mirrorReplace,mirrorIncludeRest);
-        ImGui::SameLine();
-        if(ImGui::Button("Mirror All Blue -> Red"))
-            state.MirrorAllColliders(MM::RedBlue,false,
-                                     mirrorReplace,mirrorIncludeRest);
-        if(ImGui::Button("Mirror All Left -> Right"))
-            state.MirrorAllColliders(MM::LeftRight,true,
-                                     mirrorReplace,mirrorIncludeRest);
-        ImGui::SameLine();
-        if(ImGui::Button("Mirror All Right -> Left"))
-            state.MirrorAllColliders(MM::LeftRight,false,
-                                     mirrorReplace,mirrorIncludeRest);
-        ImGui::TextWrapped("Red<->Blue rotates 180 deg about field "
-            "center and swaps RED/BLUE in names. Left is the north "
-            "half (y > width/2); Left<->Right flips y and swaps "
-            "LEFT/RIGHT. Group pieces mirror together. One undo step.");
+        ImGui::BeginDisabled(!hasPlane);
+        if(ImGui::Button("Mirror All Across Plane"))
+            state.MirrorAllAcrossPlane((size_t)ui.selectedPlane,
+                                       mirrorIncludeRest,
+                                       mirrorReplace);
+        ImGui::EndDisabled();
+        ImGui::TextWrapped("Reflection across the selected plane. "
+            "Names/alliance/event tokens swap when the copy lands "
+            "on the other field half. Group pieces mirror "
+            "together. One undo step per item.");
         ImGui::Separator();
         // Boolean subtract: selected collider is the base,
         // pick a cutter (cylinder/box/sphere/...), Apply
@@ -2092,11 +2205,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             if(ImGui::Button("Add Piece")){ state.AddColliderPiece(i);
                 ImGui::PopID(); break; }
             WrappedDisabled("Wedge slopes down toward yaw+180.");
-            if(ImGui::Button("Mirror Red<->Blue"))
-                state.MirrorCollider(i,MM::RedBlue,mirrorReplace);
-            SameLineIfFits("Mirror Left<->Right");
-            if(ImGui::Button("Mirror Left<->Right"))
-                state.MirrorCollider(i,MM::LeftRight,mirrorReplace);
+            if(ImGui::Button("Mirror across plane"))
+                state.MirrorItemAcrossPlane("collider",i,
+                    (size_t)std::max(0,ui.selectedPlane),true);
             SameLineIfFits("Delete"); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.colliders.erase(m.colliders.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
@@ -2163,13 +2274,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                                &z.minRobotZHeightM);
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",z.id.c_str());
               if(ImGui::InputText("Zone ID",nm,sizeof(nm))) z.id=nm; }
-            if(ImGui::Button("Mirror Red<->Blue"))
-                state.MirrorScoringZone(i,
-                    FieldBuilderState::MirrorMode::RedBlue,true);
-            SameLineIfFits("Mirror Left<->Right");
-            if(ImGui::Button("Mirror Left<->Right"))
-                state.MirrorScoringZone(i,
-                    FieldBuilderState::MirrorMode::LeftRight,true);
+            if(ImGui::Button("Mirror across plane"))
+                state.MirrorItemAcrossPlane("zone",i,
+                    (size_t)std::max(0,ui.selectedPlane),true);
             SameLineIfFits("Delete"); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.scoringZones.erase(m.scoringZones.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
@@ -2237,13 +2344,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             g.countX=std::max(1,g.countX); g.countY=std::max(1,g.countY);
             ImGui::TextDisabled("%d pieces when expanded; Z<=0 = resting height",
                                 g.countX*g.countY);
-            if(ImGui::Button("Mirror Red<->Blue"))
-                state.MirrorSpawnGrid(gi,
-                    FieldBuilderState::MirrorMode::RedBlue,true);
-            SameLineIfFits("Mirror Left<->Right");
-            if(ImGui::Button("Mirror Left<->Right"))
-                state.MirrorSpawnGrid(gi,
-                    FieldBuilderState::MirrorMode::LeftRight,true);
+            if(ImGui::Button("Mirror across plane"))
+                state.MirrorItemAcrossPlane("grid",gi,
+                    (size_t)std::max(0,ui.selectedPlane),true);
             SameLineIfFits("Delete grid");
             if(ImGui::Button("Delete grid")){
                 DiscreteEdit(state,[&]{ m.spawnGrids.erase(m.spawnGrids.begin()+gi); });
@@ -2313,15 +2416,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                             &h.capacity);
             LabeledInputInt("Starting stock",
                             &h.startingStock);
-            if(ImGui::Button("Mirror Red<->Blue")){
-                state.MirrorPieceSpawner(hi,
-                    FieldBuilderState::MirrorMode::RedBlue,true);
-            }
-            SameLineIfFits("Mirror Left<->Right");
-            if(ImGui::Button("Mirror Left<->Right")){
-                state.MirrorPieceSpawner(hi,
-                    FieldBuilderState::MirrorMode::LeftRight,true);
-            }
+            if(ImGui::Button("Mirror across plane"))
+                state.MirrorItemAcrossPlane("spawner",hi,
+                    (size_t)std::max(0,ui.selectedPlane),true);
             SameLineIfFits("Delete spawner");
             if(ImGui::Button("Delete spawner")){
                 DiscreteEdit(state,[&]{
@@ -2446,13 +2543,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 [&](const std::string& n){ state.RenameSpawn(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Spawn,(int)i};
             InputDouble3("Spawn position (m)",&m.pieceSpawns[i].positionM.x);
-            if(ImGui::Button("Mirror Red<->Blue"))
-                state.MirrorSpawn(i,
-                    FieldBuilderState::MirrorMode::RedBlue,true);
-            SameLineIfFits("Mirror Left<->Right");
-            if(ImGui::Button("Mirror Left<->Right"))
-                state.MirrorSpawn(i,
-                    FieldBuilderState::MirrorMode::LeftRight,true);
+            if(ImGui::Button("Mirror across plane"))
+                state.MirrorItemAcrossPlane("spawn",i,
+                    (size_t)std::max(0,ui.selectedPlane),true);
             SameLineIfFits("Delete spawn");
             if(ImGui::Button("Delete spawn")){
                 DiscreteEdit(state,[&]{ m.pieceSpawns.erase(m.pieceSpawns.begin()+i); });
@@ -2645,13 +2738,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             ImGui::Checkbox("No overlap with other robots",
                             &z.noOverlap);
             ImGui::Checkbox("Enabled",&z.enabled);
-            if(ImGui::Button("Mirror Red<->Blue"))
-                state.MirrorStartZone(zi,
-                    FieldBuilderState::MirrorMode::RedBlue,true);
-            ImGui::SameLine();
-            if(ImGui::Button("Mirror Left<->Right"))
-                state.MirrorStartZone(zi,
-                    FieldBuilderState::MirrorMode::LeftRight,true);
+            if(ImGui::Button("Mirror across plane"))
+                state.MirrorItemAcrossPlane("start zone",zi,
+                    (size_t)std::max(0,ui.selectedPlane),true);
             ImGui::SameLine();
             if(ImGui::Button("Delete")){
                 state.PushUndoSnapshot();

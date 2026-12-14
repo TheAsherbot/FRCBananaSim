@@ -333,6 +333,18 @@ struct FieldBuilderState {
     int AddPieceSpawner(const std::string& typeId);
     int MirrorPieceSpawner(size_t i,MirrorMode mode,
                                  bool replaceExisting=false);
+    // --- Mirror planes -------------------------------------
+    // Reflect an item across manifest.mirrorPlanes[plane].
+    // kind: collider/zone/spawn/grid/spawner/start zone.
+    // Collider mirrors its whole group. Alliance/name/event
+    // tokens swap when the copy lands on the other field
+    // half. One undo step. Returns copies made.
+    int MirrorItemAcrossPlane(const std::string& kind,size_t i,
+                              size_t plane,bool replaceExisting=true);
+    int MirrorAllAcrossPlane(size_t plane,bool includeRest,
+                             bool replaceExisting=true);
+    int AddMirrorPlane(glm::dvec3 point,glm::dvec3 normal,
+                       const std::string& name="");
     int MirrorScoringZone(size_t i,MirrorMode mode,
                           bool replaceExisting=false);
     int MirrorSpawn(size_t i,MirrorMode mode,

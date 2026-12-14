@@ -450,6 +450,13 @@ struct AllianceStationPose {
     // Driver-station camera for this station (preview / DS view).
     // Defaults to the station pose at eye height when absent in JSON.
     double camXM=0,camYM=0,camZM=1.6,camHeadingDeg=0,camPitchDeg=-8,camFovDeg=60; };
+// Editor mirror plane (NWU): point + unit normal. Saved
+// with the pack so mirror setups persist.
+struct MirrorPlane {
+    std::string name;
+    glm::dvec3 pointM{0,0,0};
+    glm::dvec3 normal{1,0,0};
+};
 struct FieldManifest {
     std::string schemaVersion="1.0.0", seasonName, gameRulesId;
     double fieldLengthM=16.54, fieldWidthM=8.21;
@@ -470,6 +477,7 @@ struct FieldManifest {
     std::vector<PieceSpawner> pieceSpawners;
     std::vector<StartZone> startZones;
     std::vector<ScoringZone> scoringZones;
+    std::vector<MirrorPlane> mirrorPlanes;
     std::map<std::string, AllianceStationPose> allianceStations;
 };
 // Fail-closed: returns false + error on any invalid field.

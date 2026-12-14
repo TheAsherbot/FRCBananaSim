@@ -1269,6 +1269,257 @@ int FieldBuilderState::AddPieceSpawner(
     SyncHistoryBaseline();
     return (int)manifest.pieceSpawners.size()-1;
 }
+
+// --- Mirror planes -------------------------------------------
+namespace {
+struct Reflector {
+    glm::dvec3 point, n; // unit normal
+    glm::dvec3 Point(glm::dvec3 p) const {
+        return p-2.0*glm::dot(p-point,n)*n; }
+    glm::dvec3 Vec(glm::dvec3 v) const {
+        return v-2.0*glm::dot(v,n)*n; }
+    // Reflection matrix M = I - 2 n n^T (columns).
+    glm::dmat3 Mat() const {
+        glm::dmat3 m(1.0);
+        for(int c=0;c<3;++c) for(int r=0;r<3;++r)
+            m[c][r]-=2.0*n[r]*n[c];
+        return m; }
+};
+glm::dmat3 YawPitchRollMat(double yawDeg,double pitchDeg,
+                           double rollDeg){
+    const double k=3.141592653589793/180.0;
+    double y=yawDeg*k,p=-pitchDeg*k,r=rollDeg*k;
+    glm::dmat3 Rz(cos(y),sin(y),0, -sin(y),cos(y),0, 0,0,1);
+    glm::dmat3 Ry(cos(p),0,-sin(p), 0,1,0, sin(p),0,cos(p));
+    glm::dmat3 Rx(1,0,0, 0,cos(r),sin(r), 0,-sin(r),cos(r));
+    return Rz*Ry*Rx;
+}
+void MatToYawPitchRoll(const glm::dmat3& m,double& yaw,
+                       double& pitch,double& roll){
+    const double k=180.0/3.141592653589793;
+    // R = Rz(yaw) Ry(-pitch) Rx(roll): R[0][2] = -sin(-pitch)
+    // ... derive: column2 = Rz*Ry(-p)*[0,0,1]
+    //   Ry(-p)*[0,0,1] = [sin(p),0,cos(p)]... sign checked
+    //   by roundtrip test.
+    double sp=std::clamp(m[0][2],-1.0,1.0);
+    pitch=std::asin(sp)*k;
+    if(std::abs(std::cos(pitch/k))>1e-6){
+        yaw=std::atan2(m[0][1],m[0][0])*k;
+        roll=std::atan2(m[1][2],m[2][2])*k;
+    }else{ yaw=std::atan2(-m[1][0],m[1][1])*k; roll=0; }
+}
+double ReflectYaw(const Reflector& rf,double yawDeg){
+    const double k=3.141592653589793/180.0;
+    glm::dvec3 d{cos(yawDeg*k),sin(yawDeg*k),0};
+    d=rf.Vec(d);
+    return std::atan2(d.y,d.x)/k;
+}
+} // namespace
+int FieldBuilderState::AddMirrorPlane(glm::dvec3 point,
+        glm::dvec3 normal,const std::string& name){
+    double len=glm::length(normal);
+    if(len<1e-9) return -1;
+    PushUndoSnapshot();
+    Field::MirrorPlane plane;
+    plane.pointM=point; plane.normal=normal/len;
+    plane.name=name.empty()?"Plane "+std::to_string(
+        manifest.mirrorPlanes.size()+1):name;
+    manifest.mirrorPlanes.push_back(plane);
+    SyncHistoryBaseline();
+    return (int)manifest.mirrorPlanes.size()-1;
+}
+int FieldBuilderState::MirrorItemAcrossPlane(
+        const std::string& kind,size_t i,size_t planeIdx,
+        bool replaceExisting){
+    if(planeIdx>=manifest.mirrorPlanes.size()) return 0;
+    auto& plane=manifest.mirrorPlanes[planeIdx];
+    double len=glm::length(plane.normal);
+    if(len<1e-9) return 0;
+    Reflector rf{plane.pointM,plane.normal/len};
+    auto& m=manifest;
+    auto crossesHalf=[&](glm::dvec3 from,glm::dvec3 to){
+        double c=m.fieldLengthM/2;
+        return (from.x<c)!=(to.x<c); };
+    auto swapName=[&](std::string name,bool cross){
+        if(cross){ SwapToken(name,"RED","BLUE"); }
+        SwapToken(name,"LEFT","RIGHT");
+        return name; };
+    PushUndoSnapshot();
+    int done=0;
+    if(kind=="collider"){
+        if(i>=m.colliders.size()){ Undo(); return 0; }
+        std::string group=m.colliders[i].group;
+        std::vector<Field::Collider> src;
+        for(auto&c:m.colliders)
+            if(&c==&m.colliders[i]||
+               (!group.empty()&&c.group==group))
+                src.push_back(c);
+        for(auto c:src){
+            glm::dvec3 from=c.centerM;
+            c.centerM=rf.Point(c.centerM);
+            glm::dmat3 R=YawPitchRollMat(c.yawDeg,c.pitchDeg,
+                                         c.rollDeg);
+            glm::dmat3 Rp=rf.Mat()*R*rf.Mat();
+            MatToYawPitchRoll(Rp,c.yawDeg,c.pitchDeg,c.rollDeg);
+            for(auto&v:c.hullVerticesM) v=rf.Vec(v);
+            for(auto&part:c.subHullsM)
+                for(auto&v:part) v=rf.Vec(v);
+            if(c.oneWay){
+                auto d=Field::OneWayDirectionNwu(c);
+                Field::SetOneWayDirectionNwu(c,rf.Vec(d));
+            }
+            bool cross=crossesHalf(from,c.centerM);
+            c.name=swapName(c.name,cross);
+            if(!c.group.empty())
+                c.group=swapName(c.group,cross);
+            bool placed=false;
+            if(replaceExisting)
+                for(auto&e:m.colliders)
+                    if(e.name==c.name&&
+                       &e!=&m.colliders[i]){ e=c; placed=true; break; }
+            if(!placed){
+                c.name=UniqueColliderName(m,c.name);
+                m.colliders.push_back(c);
+            }
+            ++done;
+        }
+    }else if(kind=="zone"&&i<m.scoringZones.size()){
+        auto z=m.scoringZones[i];
+        glm::dvec3 from=z.centerM;
+        z.centerM=rf.Point(z.centerM);
+        z.exitPositionM=rf.Point(z.exitPositionM);
+        z.exitVelocityMps=rf.Vec(z.exitVelocityMps);
+        z.entryPlaneNormal=rf.Vec(z.entryPlaneNormal);
+        z.yawDeg=ReflectYaw(rf,z.yawDeg);
+        bool cross=crossesHalf(from,z.centerM);
+        if(cross) z.alliance=FlipAlliance(z.alliance);
+        z.id=swapName(z.id,cross);
+        if(!z.name.empty()) z.name=swapName(z.name,cross);
+        bool placed=false;
+        if(replaceExisting)
+            for(size_t j=0;j<m.scoringZones.size();++j)
+                if(j!=i&&m.scoringZones[j].id==z.id){
+                    m.scoringZones[j]=z; placed=true; break; }
+        if(!placed){
+            std::string base=z.id; int k=2;
+            auto taken=[&](const std::string& n){
+                for(auto&e:m.scoringZones)
+                    if(e.id==n) return true; return false; };
+            while(taken(z.id))
+                z.id=base+" ("+std::to_string(k++)+")";
+            m.scoringZones.push_back(z);
+        }
+        done=1;
+    }else if(kind=="spawn"&&i<m.pieceSpawns.size()){
+        auto sp=m.pieceSpawns[i];
+        glm::dvec3 from=sp.positionM;
+        sp.positionM=rf.Point(sp.positionM);
+        if(!sp.name.empty())
+            sp.name=swapName(sp.name,
+                             crossesHalf(from,sp.positionM));
+        bool placed=false;
+        if(replaceExisting&&!sp.name.empty())
+            for(size_t j=0;j<m.pieceSpawns.size();++j)
+                if(j!=i&&m.pieceSpawns[j].name==sp.name){
+                    m.pieceSpawns[j]=sp; placed=true; break; }
+        if(!placed) m.pieceSpawns.push_back(sp);
+        done=1;
+    }else if(kind=="grid"&&i<m.spawnGrids.size()){
+        auto g=m.spawnGrids[i];
+        glm::dvec3 from=g.positionM;
+        g.positionM=rf.Point(g.positionM);
+        g.yawDeg=ReflectYaw(rf,g.yawDeg);
+        if(!g.name.empty())
+            g.name=swapName(g.name,
+                            crossesHalf(from,g.positionM));
+        bool placed=false;
+        if(replaceExisting&&!g.name.empty())
+            for(size_t j=0;j<m.spawnGrids.size();++j)
+                if(j!=i&&m.spawnGrids[j].name==g.name){
+                    m.spawnGrids[j]=g; placed=true; break; }
+        if(!placed) m.spawnGrids.push_back(g);
+        done=1;
+    }else if(kind=="spawner"&&i<m.pieceSpawners.size()){
+        auto h=m.pieceSpawners[i];
+        glm::dvec3 from=h.positionM;
+        h.positionM=rf.Point(h.positionM);
+        glm::dmat3 R=YawPitchRollMat(h.yawDeg,h.pitchDeg,
+                                     h.rollDeg);
+        MatToYawPitchRoll(rf.Mat()*R*rf.Mat(),
+                          h.yawDeg,h.pitchDeg,h.rollDeg);
+        bool cross=crossesHalf(from,h.positionM);
+        if(cross){
+            SwapToken(h.spawnEvent,"RED","BLUE");
+            SwapToken(h.addEvent,"RED","BLUE");
+        }
+        if(!h.name.empty()) h.name=swapName(h.name,cross);
+        bool placed=false;
+        if(replaceExisting)
+            for(size_t j=0;j<m.pieceSpawners.size();++j)
+                if(j!=i&&m.pieceSpawners[j].name==h.name){
+                    m.pieceSpawners[j]=h; placed=true; break; }
+        if(!placed) m.pieceSpawners.push_back(h);
+        done=1;
+    }else if(kind=="start zone"&&i<m.startZones.size()){
+        auto z=m.startZones[i];
+        glm::dvec3 from=z.centerM;
+        z.centerM=rf.Point(z.centerM);
+        z.yawDeg=ReflectYaw(rf,z.yawDeg);
+        bool cross=crossesHalf(from,z.centerM);
+        if(cross) z.alliance=FlipAlliance(z.alliance);
+        if(!z.name.empty()) z.name=swapName(z.name,cross);
+        bool placed=false;
+        if(replaceExisting)
+            for(size_t j=0;j<m.startZones.size();++j)
+                if(j!=i&&m.startZones[j].name==z.name){
+                    m.startZones[j]=z; placed=true; break; }
+        if(!placed) m.startZones.push_back(z);
+        done=1;
+    }
+    if(!done){ Undo(); return 0; }
+    SyncHistoryBaseline();
+    return done;
+}
+int FieldBuilderState::MirrorAllAcrossPlane(size_t planeIdx,
+        bool includeRest,bool replaceExisting){
+    if(planeIdx>=manifest.mirrorPlanes.size()) return 0;
+    // Snapshot counts: mirroring appends.
+    size_t nc=manifest.colliders.size();
+    int done=0;
+    std::vector<std::string> seenGroups;
+    for(size_t i=0;i<nc;++i){
+        std::string g=manifest.colliders[i].group;
+        if(!g.empty()&&std::find(seenGroups.begin(),
+                seenGroups.end(),g)!=seenGroups.end())
+            continue;
+        if(!g.empty()) seenGroups.push_back(g);
+        done+=MirrorItemAcrossPlane("collider",i,planeIdx,
+                                    replaceExisting);
+    }
+    if(includeRest){
+        size_t nz=manifest.scoringZones.size();
+        for(size_t i=0;i<nz;++i)
+            done+=MirrorItemAcrossPlane("zone",i,planeIdx,
+                                        replaceExisting);
+        size_t ns=manifest.pieceSpawns.size();
+        for(size_t i=0;i<ns;++i)
+            done+=MirrorItemAcrossPlane("spawn",i,planeIdx,
+                                        replaceExisting);
+        size_t ng=manifest.spawnGrids.size();
+        for(size_t i=0;i<ng;++i)
+            done+=MirrorItemAcrossPlane("grid",i,planeIdx,
+                                        replaceExisting);
+        size_t nh=manifest.pieceSpawners.size();
+        for(size_t i=0;i<nh;++i)
+            done+=MirrorItemAcrossPlane("spawner",i,planeIdx,
+                                        replaceExisting);
+        size_t nst=manifest.startZones.size();
+        for(size_t i=0;i<nst;++i)
+            done+=MirrorItemAcrossPlane("start zone",i,planeIdx,
+                                        replaceExisting);
+    }
+    return done;
+}
 int FieldBuilderState::MirrorScoringZone(
         size_t i,MirrorMode mode,bool replaceExisting){
     if(i>=manifest.scoringZones.size()) return 0;

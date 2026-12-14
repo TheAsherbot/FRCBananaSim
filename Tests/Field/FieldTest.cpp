@@ -2715,6 +2715,26 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_NEAR(ctx,rc.centerM.x,4.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rc.centerM.y,1.0,1e-9);
         TEST_EXPECT_NEAR(ctx,rc.yawDeg,-20.0,1e-9);
+        // Mirror plane: reflect across x=8 plane.
+        {
+            FieldBuilderState ps; ps.ResetHistory();
+            ps.manifest.fieldLengthM=16.0;
+            ps.manifest.fieldWidthM=8.0;
+            Field::Collider pc; pc.name="Blue Ramp";
+            pc.shape="Box"; pc.centerM={2,2,1};
+            pc.yawDeg=30; pc.pitchDeg=10; pc.rollDeg=5;
+            ps.manifest.colliders={pc};
+            int pl=ps.AddMirrorPlane({8,4,0},{1,0,0});
+            TEST_EXPECT_EQ(ctx,ps.MirrorItemAcrossPlane(
+                "collider",0,pl,true),1);
+            auto&mc=ps.manifest.colliders.back();
+            TEST_EXPECT_TRUE(ctx,mc.name=="Red Ramp");
+            TEST_EXPECT_NEAR(ctx,mc.centerM.x,14.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,mc.centerM.y,2.0,1e-9);
+            TEST_EXPECT_NEAR(ctx,mc.yawDeg,-30.0,1e-6);
+            TEST_EXPECT_NEAR(ctx,mc.pitchDeg,-10.0,1e-6);
+            TEST_EXPECT_NEAR(ctx,mc.rollDeg,5.0,1e-6);
+        }
         // Mirror all Red->Blue with zones/spawns, replace on.
         FieldBuilderState fa; fa.ResetHistory();
         fa.manifest.fieldLengthM=16.0; fa.manifest.fieldWidthM=8.0;
