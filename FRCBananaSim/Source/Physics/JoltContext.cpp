@@ -312,7 +312,14 @@ namespace FRCBananaSim::Physics
                 other->GetLinearVelocity().Dot(gate.allowedDir);
             const JPH::Vec3 rel =
                 JPH::Vec3(other->GetPosition()) - gate.center;
+            // Latched blocking pair stays solid: a ball that
+            // penetrated past the gate center plane before
+            // rebounding must not sensor through.
+            const uint64_t key = PairKey(
+                inBody1.GetID().GetIndexAndSequenceNumber(),
+                inBody2.GetID().GetIndexAndSequenceNumber());
             if (gate.open && along > 0.05f &&
+                !oneWayBlockedPairs.count(key) &&
                 rel.Dot(gate.allowedDir) < 0.0f)
                 ioSettings.mIsSensor = true;
         }

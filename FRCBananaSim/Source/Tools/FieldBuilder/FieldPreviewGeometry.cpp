@@ -1825,7 +1825,7 @@ std::vector<ColliderCandidate> FitColliderCandidates(
             // a big surrounding part (one bar facet): the
             // primitive inferred from surrounding wins; a
             // cover selection still beats the assembly box.
-            cand.score+=0.004;
+            cand.score+=0.008;
             if(!seedTris.empty()&&totalArea>0)
                 cand.score+=0.02*std::max(0.0,
                     1.0-seedArea/totalArea);

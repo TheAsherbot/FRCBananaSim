@@ -2412,6 +2412,59 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                                &m.matchTiming.postAutoGraceS);
             LabeledInputDouble("Teleop duration (s)",
                                &m.matchTiming.teleopDurationS);
+            ImGui::TextWrapped("Timeline segments (hub active "
+                "cycles): mark the hub zone 'Gated by match "
+                "timeline', then add segments - e.g. Shift 1 "
+                "rule AutoWinnerInactive makes the auto "
+                "winner's hub inactive first, Shift 2 "
+                "AutoWinnerActive, alternating. Times are "
+                "match seconds from auto start.");
+            if(ImGui::Button("Add Timeline Segment")){
+                state.PushUndoSnapshot();
+                auto&segs=m.matchTiming.segments;
+                double start=segs.empty()?0:segs.back().endS;
+                segs.push_back({"Shift "+
+                    std::to_string(segs.size()+1),
+                    "Teleop","AutoWinnerInactive",
+                    start,start+25});
+                state.SyncHistoryBaseline();
+            }
+            for(size_t si=0;si<m.matchTiming.segments.size();
+                ++si){
+                auto&seg=m.matchTiming.segments[si];
+                ImGui::PushID((int)si+7000);
+                if(EntryHeader(ui,PickKind::None,si,
+                               seg.name,0)){
+                RenameField("segment:"+std::to_string(si),
+                    seg.name,[&](const std::string& n){
+                        seg.name=n; });
+                { const char* phases[4]={"Auto","AutoGrace",
+                                         "Teleop","Endgame"};
+                  int pi=seg.phase=="Auto"?0
+                        :seg.phase=="AutoGrace"?1
+                        :seg.phase=="Endgame"?3:2;
+                  if(ImGui::Combo("Phase",&pi,phases,4))
+                      seg.phase=phases[pi]; }
+                { const char* rules[4]={"BothActive",
+                        "AutoWinnerInactive",
+                        "AutoWinnerActive","AutoGraceOnly"};
+                  int ri=seg.rule=="AutoWinnerInactive"?1
+                        :seg.rule=="AutoWinnerActive"?2
+                        :seg.rule=="AutoGraceOnly"?3:0;
+                  if(ImGui::Combo("Rule",&ri,rules,4))
+                      seg.rule=rules[ri]; }
+                LabeledInputDouble("Start (s)",&seg.startS);
+                LabeledInputDouble("End (s)",&seg.endS);
+                if(ImGui::Button("Delete segment")){
+                    state.PushUndoSnapshot();
+                    m.matchTiming.segments.erase(
+                        m.matchTiming.segments.begin()+si);
+                    state.SyncHistoryBaseline();
+                    ImGui::PopID(); break;
+                }
+                }
+                ImGui::PopID();
+            }
         }
         ImGui::Separator();
         ImGui::TextWrapped("Alliance stations: robot start pose + driver-station "
