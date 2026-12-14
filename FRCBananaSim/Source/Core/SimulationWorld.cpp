@@ -205,6 +205,12 @@ namespace FRCBananaSim::Core
 
         if (!cfg.hasExplicitStartPose && hasFieldManifest_)
         {
+            // Safe default: quarter-field, centered. (0,0) is a
+            // corner; pre-field engine origin is field center,
+            // inside hub colliders -- both explode on load.
+            xM = fieldManifest_.fieldLengthM * 0.25;
+            yM = fieldManifest_.fieldWidthM * 0.5;
+            headingDeg = 0.0;
             const std::string key = AllianceStationKey(cfg.allianceStation);
             if (!key.empty())
             {
@@ -262,6 +268,28 @@ namespace FRCBananaSim::Core
         };
 
         SpawnManagedPieceEntities();
+
+        // Robots configured before the field existed sit at the
+        // engine origin = field center, inside colliders.
+        // Re-resolve every active slot onto the field and seed
+        // the practice pose to match.
+        for (auto& slot : slots_)
+        {
+            if (!slot.active) continue;
+            glm::vec3 posE; glm::quat rotE;
+            glm::dvec3 posNwu; double headingRad = 0.0;
+            ResolveInitialPoseEngine(slot.config, posE, rotE,
+                                     posNwu, headingRad);
+            TeleportRobot(slot.slotIndex, posNwu, headingRad,
+                          slot.config.rezeroGyroOnTeleport);
+            if (slot.slotIndex == 0)
+            {
+                auto& pose = matchController_->PracticePose();
+                pose.xM = posNwu.x;
+                pose.yM = posNwu.y;
+                pose.headingDeg = glm::degrees(headingRad);
+            }
+        }
         return true;
     }
 

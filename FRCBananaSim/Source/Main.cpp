@@ -672,7 +672,7 @@ int main(int argc, char* argv[])
     slot0Config.startXM = 0.0;
     slot0Config.startYM = 0.0;
     slot0Config.startHeadingDeg = 0.0;
-    slot0Config.hasExplicitStartPose = true;
+    slot0Config.hasExplicitStartPose = false; // field/station pose, else quarter-field
     slot0Config.enableTransports = true;
 
     std::string slot0Error;
