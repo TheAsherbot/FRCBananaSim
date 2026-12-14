@@ -2163,7 +2163,13 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                                &z.minRobotZHeightM);
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",z.id.c_str());
               if(ImGui::InputText("Zone ID",nm,sizeof(nm))) z.id=nm; }
-            if(ImGui::Button("Mirror X")) state.MirrorZoneX(i);
+            if(ImGui::Button("Mirror Red<->Blue"))
+                state.MirrorScoringZone(i,
+                    FieldBuilderState::MirrorMode::RedBlue,true);
+            SameLineIfFits("Mirror Left<->Right");
+            if(ImGui::Button("Mirror Left<->Right"))
+                state.MirrorScoringZone(i,
+                    FieldBuilderState::MirrorMode::LeftRight,true);
             SameLineIfFits("Delete"); if(ImGui::Button("Delete")){
                 DiscreteEdit(state,[&]{ m.scoringZones.erase(m.scoringZones.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }
@@ -2231,6 +2237,14 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             g.countX=std::max(1,g.countX); g.countY=std::max(1,g.countY);
             ImGui::TextDisabled("%d pieces when expanded; Z<=0 = resting height",
                                 g.countX*g.countY);
+            if(ImGui::Button("Mirror Red<->Blue"))
+                state.MirrorSpawnGrid(gi,
+                    FieldBuilderState::MirrorMode::RedBlue,true);
+            SameLineIfFits("Mirror Left<->Right");
+            if(ImGui::Button("Mirror Left<->Right"))
+                state.MirrorSpawnGrid(gi,
+                    FieldBuilderState::MirrorMode::LeftRight,true);
+            SameLineIfFits("Delete grid");
             if(ImGui::Button("Delete grid")){
                 DiscreteEdit(state,[&]{ m.spawnGrids.erase(m.spawnGrids.begin()+gi); });
                 ImGui::PopID(); break; }
@@ -2432,6 +2446,14 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 [&](const std::string& n){ state.RenameSpawn(i,n); });
             if(ImGui::SmallButton("Select")) ui.selection={PickKind::Spawn,(int)i};
             InputDouble3("Spawn position (m)",&m.pieceSpawns[i].positionM.x);
+            if(ImGui::Button("Mirror Red<->Blue"))
+                state.MirrorSpawn(i,
+                    FieldBuilderState::MirrorMode::RedBlue,true);
+            SameLineIfFits("Mirror Left<->Right");
+            if(ImGui::Button("Mirror Left<->Right"))
+                state.MirrorSpawn(i,
+                    FieldBuilderState::MirrorMode::LeftRight,true);
+            SameLineIfFits("Delete spawn");
             if(ImGui::Button("Delete spawn")){
                 DiscreteEdit(state,[&]{ m.pieceSpawns.erase(m.pieceSpawns.begin()+i); });
                 ui.selection={}; ImGui::PopID(); break; }

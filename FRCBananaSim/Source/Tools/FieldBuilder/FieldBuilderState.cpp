@@ -1269,6 +1269,90 @@ int FieldBuilderState::AddPieceSpawner(
     SyncHistoryBaseline();
     return (int)manifest.pieceSpawners.size()-1;
 }
+int FieldBuilderState::MirrorScoringZone(
+        size_t i,MirrorMode mode,bool replaceExisting){
+    if(i>=manifest.scoringZones.size()) return 0;
+    PushUndoSnapshot();
+    auto z=manifest.scoringZones[i];
+    auto mirrorPoint=[&](glm::dvec3& p){
+        if(mode==MirrorMode::RedBlue){
+            p.x=manifest.fieldLengthM-p.x;
+            p.y=manifest.fieldWidthM-p.y;
+        } else p.y=manifest.fieldWidthM-p.y; };
+    auto mirrorVec=[&](glm::dvec3& v){
+        if(mode==MirrorMode::RedBlue){ v.x=-v.x; v.y=-v.y; }
+        else v.y=-v.y; };
+    mirrorPoint(z.centerM); mirrorPoint(z.exitPositionM);
+    mirrorVec(z.exitVelocityMps); mirrorVec(z.entryPlaneNormal);
+    z.yawDeg=(mode==MirrorMode::RedBlue)?z.yawDeg+180.0:-z.yawDeg;
+    while(z.yawDeg>180.0) z.yawDeg-=360.0;
+    while(z.yawDeg<=-180.0) z.yawDeg+=360.0;
+    if(mode==MirrorMode::RedBlue) z.alliance=FlipAlliance(z.alliance);
+    z.id=MirroredName(z.id,mode);
+    if(!z.name.empty()) z.name=MirroredName(z.name,mode);
+    bool placed=false;
+    if(replaceExisting)
+        for(size_t j=0;j<manifest.scoringZones.size();++j)
+            if(j!=i&&manifest.scoringZones[j].id==z.id){
+                manifest.scoringZones[j]=z;
+                placed=true; break; }
+    if(!placed){
+        std::string base=z.id; int k=2;
+        auto taken=[&](const std::string& n){
+            for(auto&e:manifest.scoringZones)
+                if(e.id==n) return true; return false; };
+        while(taken(z.id)) z.id=base+" ("+std::to_string(k++)+")";
+        manifest.scoringZones.push_back(z);
+    }
+    SyncHistoryBaseline();
+    return 1;
+}
+int FieldBuilderState::MirrorSpawn(
+        size_t i,MirrorMode mode,bool replaceExisting){
+    if(i>=manifest.pieceSpawns.size()) return 0;
+    PushUndoSnapshot();
+    auto sp=manifest.pieceSpawns[i];
+    if(mode==MirrorMode::RedBlue){
+        sp.positionM.x=manifest.fieldLengthM-sp.positionM.x;
+        sp.positionM.y=manifest.fieldWidthM-sp.positionM.y;
+    }else sp.positionM.y=manifest.fieldWidthM-sp.positionM.y;
+    if(!sp.name.empty()) sp.name=MirroredName(sp.name,mode);
+    bool placed=false;
+    if(replaceExisting&&!sp.name.empty())
+        for(size_t j=0;j<manifest.pieceSpawns.size();++j)
+            if(j!=i&&manifest.pieceSpawns[j].name==sp.name){
+                manifest.pieceSpawns[j]=sp;
+                placed=true; break; }
+    if(!placed) manifest.pieceSpawns.push_back(sp);
+    SyncHistoryBaseline();
+    return 1;
+}
+int FieldBuilderState::MirrorSpawnGrid(
+        size_t i,MirrorMode mode,bool replaceExisting){
+    if(i>=manifest.spawnGrids.size()) return 0;
+    PushUndoSnapshot();
+    auto g=manifest.spawnGrids[i];
+    if(mode==MirrorMode::RedBlue){
+        g.positionM.x=manifest.fieldLengthM-g.positionM.x;
+        g.positionM.y=manifest.fieldWidthM-g.positionM.y;
+        g.yawDeg+=180.0;
+    }else{
+        g.positionM.y=manifest.fieldWidthM-g.positionM.y;
+        g.yawDeg=-g.yawDeg;
+    }
+    while(g.yawDeg>180.0) g.yawDeg-=360.0;
+    while(g.yawDeg<=-180.0) g.yawDeg+=360.0;
+    if(!g.name.empty()) g.name=MirroredName(g.name,mode);
+    bool placed=false;
+    if(replaceExisting&&!g.name.empty())
+        for(size_t j=0;j<manifest.spawnGrids.size();++j)
+            if(j!=i&&manifest.spawnGrids[j].name==g.name){
+                manifest.spawnGrids[j]=g;
+                placed=true; break; }
+    if(!placed) manifest.spawnGrids.push_back(g);
+    SyncHistoryBaseline();
+    return 1;
+}
 int FieldBuilderState::MirrorPieceSpawner(
         size_t i,MirrorMode mode,bool replaceExisting){
     if(i>=manifest.pieceSpawners.size()) return 0;

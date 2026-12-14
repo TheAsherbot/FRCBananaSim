@@ -333,6 +333,12 @@ struct FieldBuilderState {
     int AddPieceSpawner(const std::string& typeId);
     int MirrorPieceSpawner(size_t i,MirrorMode mode,
                                  bool replaceExisting=false);
+    int MirrorScoringZone(size_t i,MirrorMode mode,
+                          bool replaceExisting=false);
+    int MirrorSpawn(size_t i,MirrorMode mode,
+                    bool replaceExisting=false);
+    int MirrorSpawnGrid(size_t i,MirrorMode mode,
+                        bool replaceExisting=false);
     std::string RenamePieceSpawner(
         size_t i,const std::string& newName);
     std::string PieceSpawnerLabel(size_t i) const;
