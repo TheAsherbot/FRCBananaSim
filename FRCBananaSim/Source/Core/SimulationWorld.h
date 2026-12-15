@@ -162,7 +162,8 @@ namespace FRCBananaSim::Core
         void Step(double outerDtS);
 
         /** Advances a single substep of duration subDtS (called internally by Step or directly in tests). */
-        void StepSubstep(double subDtS, bool pollTransports = true);
+        void StepSubstep(double subDtS, bool pollTransports = true,
+                         double physicsDtS = 0.0);
 
         // Accessors
         ECS::Core::Scene& GetScene() { return scene_; }
