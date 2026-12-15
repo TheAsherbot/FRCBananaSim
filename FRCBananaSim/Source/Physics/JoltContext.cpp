@@ -21,6 +21,7 @@
 
 #include <cstdarg>
 #include <mutex>
+#include <thread>
 
 namespace FRCBananaSim::Physics
 {
@@ -478,7 +479,13 @@ namespace FRCBananaSim::Physics
 
         // 3. Allocators and job system
         tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(PhysicsConfig::tempAllocatorBytes);
-        jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
+        // Thread pool: a full field (456 pieces) on one thread
+        // ate 70+ ms/frame.
+        jobSystem = std::make_unique<JPH::JobSystemThreadPool>(
+            JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
+            std::max(1u, std::thread::hardware_concurrency() > 1
+                             ? std::thread::hardware_concurrency() - 1
+                             : 1u));
 
         // 4. Broadphase & layer filter interfaces
         broadPhaseLayerInterface = std::make_unique<BPLayerInterfaceImpl>();

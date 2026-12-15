@@ -528,7 +528,16 @@ namespace FRCBananaSim::Physics::Systems
                 rigidBody->materialName = effMat;
                 joltContext.RegisterBodyMaterial(rigidBody->bodyID, effMat);
             }
-            bodyInterface.AddBody(rigidBody->bodyID, JPH::EActivation::Activate);
+            // Sleeping-allowed bodies with no initial velocity
+            // spawn asleep: a full field of 456 balls resting
+            // in grids must not jitter/explode on load, and
+            // dormant balls cost ~nothing. Contact wakes them.
+            bool spawnAsleep = rigidBody->allowSleeping &&
+                rigidBody->motionType == BodyMotionType::Dynamic &&
+                glm::length(rigidBody->linearVelocity) < 1e-6f;
+            bodyInterface.AddBody(rigidBody->bodyID,
+                spawnAsleep ? JPH::EActivation::DontActivate
+                            : JPH::EActivation::Activate);
             rigidBody->isCreated = true;
             createdBodies.push_back({entity, scene.GetEntityGeneration(entity), rigidBody->bodyID});
         }

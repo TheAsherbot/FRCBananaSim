@@ -144,7 +144,7 @@ namespace FRCBananaSim::Physics
     private:
         bool isInitialized;
         std::unique_ptr<JPH::TempAllocator> tempAllocator;
-        std::unique_ptr<JPH::JobSystemSingleThreaded> jobSystem;
+        std::unique_ptr<JPH::JobSystemThreadPool> jobSystem;
         std::unique_ptr<BPLayerInterfaceImpl> broadPhaseLayerInterface;
         std::unique_ptr<ObjectVsBroadPhaseLayerFilterImpl> objectVsBroadPhaseLayerFilter;
         std::unique_ptr<ObjectLayerPairFilterImpl> objectLayerPairFilter;
