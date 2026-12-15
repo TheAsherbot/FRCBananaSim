@@ -2165,7 +2165,7 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
         {"onScorePieceAction",z.onScorePieceAction},{"exitPositionM",VecJ(z.exitPositionM)},
         {"exitVelocityMps",VecJ(z.exitVelocityMps)}});
     j["allianceStations"]=json::object();
-    for(auto&[k,v]:m.allianceStations) j["allianceStations"][k]={{"xM",v.xM},{"yM",v.yM},{"headingDeg",v.headingDeg},
+    for(auto&[k,v]:m.allianceStations) j["allianceStations"][k]={{"hasStartPose",v.hasStartPose},{"xM",v.xM},{"yM",v.yM},{"headingDeg",v.headingDeg},
         {"camXM",v.camXM},{"camYM",v.camYM},{"camZM",v.camZM},
         {"camHeadingDeg",v.camHeadingDeg},{"camPitchDeg",v.camPitchDeg},{"camFovDeg",v.camFovDeg}};
     return j.dump(2);
