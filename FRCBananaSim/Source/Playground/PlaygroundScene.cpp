@@ -351,6 +351,7 @@ namespace FRCBananaSim::Playground
             forceHistory.fill(0.0f);
             historyIndex = 0;
             SpawnRobotRunthroughRig();
+            robotCameraFollowInitialized = false;
             cameraFocusRequested = true;
             cameraFocusTarget = glm::vec3(0.0f, 0.25f, 0.0f);
             cameraFocusDistance = 2.3f;
@@ -4192,7 +4193,72 @@ namespace FRCBananaSim::Playground
             cPos = ct->position;
             cRot = ct->rotation;
         }
-        const float spacingM = std::max(0.16f, robotBallDiameterIn * 0.0254f * 1.05f);
+        const float ballDiameterM = robotBallDiameterIn * 0.0254f;
+        const float spacingM = std::max(0.16f, ballDiameterM * 1.05f);
+
+        // Spawn just above the robot's actual top (link + net collider
+        // bounds) so balls settle gently instead of raining from 1.15 m.
+        float robotTopY = std::max(cPos.y, 0.0f) + 0.55f;
+        auto considerCollider = [&](const TransformComponent& t,
+                                    const glm::vec3& localOffset,
+                                    const glm::quat& localRotation,
+                                    const glm::vec3& halfExtents)
+        {
+            const glm::vec3 center = t.position + (t.rotation * localOffset);
+            const glm::quat rot = t.rotation * localRotation;
+            const float extentY =
+                std::abs((rot * glm::vec3(1.0f, 0.0f, 0.0f)).y) * halfExtents.x +
+                std::abs((rot * glm::vec3(0.0f, 1.0f, 0.0f)).y) * halfExtents.y +
+                std::abs((rot * glm::vec3(0.0f, 0.0f, 1.0f)).y) * halfExtents.z;
+            robotTopY = std::max(robotTopY, center.y + extentY);
+        };
+        auto halfExtentsOf = [](ColliderShape shape, const glm::vec3& boxHalf,
+                                float radius, float halfHeight,
+                                float arcRadius, float arcThickness)
+        {
+            switch (shape)
+            {
+            case ColliderShape::Sphere:
+                return glm::vec3(radius);
+            case ColliderShape::Cylinder:
+            case ColliderShape::Capsule:
+                return glm::vec3(radius, halfHeight + radius, radius);
+            case ColliderShape::ArcRamp:
+                return glm::vec3(arcRadius + arcThickness);
+            default:
+                return boxHalf;
+            }
+        };
+        for (const auto& [linkName, linkEntity] : assembledRobot.linkEntities)
+        {
+            const auto* t = scene.GetComponent<TransformComponent>(linkEntity);
+            const auto* col = scene.GetComponent<ColliderComponent>(linkEntity);
+            if (!t || !col) continue;
+            considerCollider(*t, col->localOffset, col->localRotation,
+                halfExtentsOf(col->shape, col->boxHalfExtents, col->radius,
+                    col->halfHeight, col->arcRadius, col->arcThickness));
+            for (const auto& sub : col->subColliders)
+            {
+                considerCollider(*t, sub.localOffset, sub.localRotation,
+                    halfExtentsOf(sub.shape, sub.boxHalfExtents, sub.radius,
+                        sub.halfHeight, sub.arcRadius, sub.arcThickness));
+            }
+        }
+        for (const auto& net : assembledRobot.nets)
+        {
+            for (const auto& segment : net.segments)
+            {
+                if (const auto* t = scene.GetComponent<TransformComponent>(segment.entity))
+                {
+                    considerCollider(*t, glm::vec3(0.0f),
+                        glm::quat(1.0f, 0.0f, 0.0f, 0.0f), segment.halfExtents);
+                }
+            }
+        }
+        // Layer 0 center: one ball radius + 2 cm above the robot top,
+        // clamped so a tall mechanism can't push the drop back up high.
+        const float baseY = std::clamp(robotTopY + ballDiameterM * 0.5f + 0.02f,
+            0.70f, 0.95f);
         for (int layer = 0; layer < 2; ++layer)
         {
             for (int ix = -1; ix <= 1; ++ix)
@@ -4202,8 +4268,8 @@ namespace FRCBananaSim::Playground
                     glm::vec3 pos = cPos + (cRot * glm::vec3(
                         static_cast<float>(ix) * spacingM, 0.0f,
                         static_cast<float>(iz) * spacingM));
-                    pos.y = std::max(cPos.y, 0.0f) + 1.15f +
-                        static_cast<float>(layer) * (spacingM + 0.02f);
+                    pos.y = baseY +
+                        static_cast<float>(layer) * (ballDiameterM + 0.01f);
                     SpawnRobotBall(pos, glm::vec3(0.0f));
                 }
             }
@@ -4527,14 +4593,33 @@ namespace FRCBananaSim::Playground
 
         SampleRobotDiagnostics(dt, effectiveInputs);
 
-        if (robotCameraFollowsRobot && assembledRobot.chassisEntity != invalidEntity)
+        // Camera follow: translate the orbit target by chassis movement
+        // only, preserving the user's orbit angle and zoom. Initial focus
+        // happens once when follow is (re)enabled or the scene loads;
+        // right-mouse orbit + scroll zoom stay under user control.
+        if (robotCameraFollowsRobot && activeCamera &&
+            assembledRobot.chassisEntity != invalidEntity)
         {
             if (auto* chassisTransform = scene.GetComponent<TransformComponent>(assembledRobot.chassisEntity))
             {
-                cameraFocusRequested = true;
-                cameraFocusTarget = chassisTransform->position + glm::vec3(0.0f, 0.25f, 0.0f);
-                cameraFocusDistance = 2.4f;
+                if (!robotCameraFollowInitialized)
+                {
+                    activeCamera->orbitTarget =
+                        chassisTransform->position + glm::vec3(0.0f, 0.25f, 0.0f);
+                    activeCamera->orbitDistance = 2.4f;
+                    robotCameraFollowInitialized = true;
+                }
+                else
+                {
+                    activeCamera->orbitTarget +=
+                        chassisTransform->position - robotCameraFollowPrevChassisPos;
+                }
+                robotCameraFollowPrevChassisPos = chassisTransform->position;
             }
+        }
+        else
+        {
+            robotCameraFollowInitialized = false;
         }
 
         // 5. Visual-only roller spin sync (driven from real FlywheelComponent::angularPositionRad)
@@ -4632,28 +4717,36 @@ namespace FRCBananaSim::Playground
         if (!activeScene) return;
         Scene& scene = *activeScene;
 
-        ImGui::SetNextWindowSize(ImVec2(590.0f, 900.0f), ImGuiCond_FirstUseEver);
+        // Narrow panel (~25% of a 1600px window), still resizable but
+        // capped so it can never cover half the screen again.
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 900.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(320.0f, 300.0f),
+            ImVec2(480.0f, 10000.0f));
         ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_FirstUseEver);
 
         ImGui::Begin((RobotDisplayName() + " — Whole-Robot Test Bench").c_str(), nullptr, ImGuiWindowFlags_None);
 
+        const float availW = ImGui::GetContentRegionAvail().x;
+        const float spacingX = ImGui::GetStyle().ItemSpacing.x;
+        const float btnW2 = (availW - spacingX) * 0.5f;
+        const float btnW3 = (availW - 2.0f * spacingX) / 3.0f;
+
         // Top Navigation
-        if (ImGui::Button("Switch Scene", ImVec2(110.0f, 26.0f)))
+        if (ImGui::Button("Switch Scene", ImVec2(btnW3, 26.0f)))
         {
             StopRobotDiagnosticRecording("scene switched");
             sceneStarted = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Block 6 Rig", ImVec2(110.0f, 26.0f)))
+        if (ImGui::Button("Block 6 Rig", ImVec2(btnW3, 26.0f)))
         {
             LoadScene(PlaygroundSceneType::Block6Showcase);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Reload Robot", ImVec2(110.0f, 26.0f)))
+        if (ImGui::Button("Reload Robot", ImVec2(btnW3, 26.0f)))
         {
             LoadScene(PlaygroundSceneType::RobotRunthrough);
         }
-        ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.95f, 1.0f), "%s", assembledRobot.robotName.c_str());
 
         ImGui::Separator();
@@ -4664,7 +4757,6 @@ namespace FRCBananaSim::Playground
             ImGui::Checkbox("Real Physics Colliders", &showPhysicsColliders);
             ImGui::SameLine();
             ImGui::Checkbox("Active Rollers", &showActiveRollers);
-            ImGui::SameLine();
             ImGui::Checkbox("Ball Trails", &showTrajectoryTrails);
 
             if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSyntheticVisuals))
@@ -4679,28 +4771,27 @@ namespace FRCBananaSim::Playground
                 }
             }
 
-            if (ImGui::Button("Front Intake (+Z)", ImVec2(128.0f, 24.0f)))
+            if (ImGui::Button("Front Intake (+Z)", ImVec2(btnW2, 24.0f)))
             {
                 cameraFocusRequested = true;
                 cameraFocusTarget = glm::vec3(0.0f, 0.22f, 0.45f);
                 cameraFocusDistance = 1.5f;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Hopper / Center", ImVec2(128.0f, 24.0f)))
+            if (ImGui::Button("Hopper / Center", ImVec2(btnW2, 24.0f)))
             {
                 cameraFocusRequested = true;
                 cameraFocusTarget = glm::vec3(0.0f, 0.22f, 0.0f);
                 cameraFocusDistance = 1.8f;
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Turret / Shooter (-Z)", ImVec2(142.0f, 24.0f)))
+            if (ImGui::Button("Turret / Shooter (-Z)", ImVec2(btnW2, 24.0f)))
             {
                 cameraFocusRequested = true;
                 cameraFocusTarget = glm::vec3(0.0f, 0.40f, -0.18f);
                 cameraFocusDistance = 1.4f;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Side Profile", ImVec2(105.0f, 24.0f)))
+            if (ImGui::Button("Side Profile", ImVec2(btnW2, 24.0f)))
             {
                 cameraFocusRequested = true;
                 cameraFocusTarget = glm::vec3(0.0f, 0.25f, 0.0f);
@@ -4728,8 +4819,9 @@ namespace FRCBananaSim::Playground
         if (ImGui::CollapsingHeader("Swerve Drive (Playground IK)", ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::Checkbox("Keyboard Drive Enabled", &robotSwerveDriveEnabled);
-            ImGui::SameLine();
             ImGui::Checkbox("Camera Follows Robot", &robotCameraFollowsRobot);
+            ImGui::TextWrapped("Camera: hold Right Mouse + drag to orbit, scroll to zoom. "
+                "Follow only moves the orbit target with the robot; uncheck it for a free camera.");
             ImGui::TextDisabled("WASD: translate (robot-centric)   K/L: rotate CCW/CW");
             ImGui::TextDisabled("Ctrl: 1 m/s   Plain: 3 m/s   Shift: 5 m/s");
             ImGui::Text("Commanded: vx %.2f m/s, vy %.2f m/s, omega %.2f rad/s (tier %.0f m/s)",
@@ -4827,10 +4919,11 @@ namespace FRCBananaSim::Playground
                 robotBallMassKg = 0.270f;
             }
 
+            ImGui::PushItemWidth(availW * 0.52f);
             ImGui::SliderFloat("Ball Squishiness K (N/m^1.5)", &robotBallComplianceK, 10000.0f, 150000.0f, "%.0f");
             const double force05InLbf = (static_cast<double>(robotBallComplianceK) * std::pow(0.0127, 1.5)) / 4.44822;
             const double force075InLbf = (static_cast<double>(robotBallComplianceK) * std::pow(0.01905, 1.5)) / 4.44822;
-            ImGui::TextDisabled("  Static Squeeze Force: %.1f lbf @ 0.50\" | %.1f lbf @ 0.75\"", force05InLbf, force075InLbf);
+            ImGui::TextWrapped("Static Squeeze Force: %.1f lbf @ 0.50\" | %.1f lbf @ 0.75\"", force05InLbf, force075InLbf);
 
             ImGui::SliderFloat("Mass (kg)", &robotBallMassKg, 0.15f, 0.40f, "%.3f kg");
             ImGui::SliderFloat("Restitution", &robotBallRestitution, 0.05f, 0.80f, "%.2f");
@@ -4839,45 +4932,44 @@ namespace FRCBananaSim::Playground
             ImGui::Separator();
             ImGui::SliderFloat("Approach Speed (m/s)", &robotBallSpawnSpeedMPerS, 0.5f, 4.5f, "%.2f m/s");
             ImGui::SliderFloat("Lateral Offset X (m)", &robotBallSpawnOffsetXM, -0.20f, 0.20f, "%.3f m");
+            ImGui::PopItemWidth();
 
-            if (ImGui::Button("Roll Ball into +Z Intake", ImVec2(190.0f, 30.0f)))
+            if (ImGui::Button("Roll Ball into +Z Intake", ImVec2(btnW2, 30.0f)))
             {
                 SpawnRobotBall(
                     glm::vec3(robotBallSpawnOffsetXM, 0.0762f + 0.002f, 1.05f),
                     glm::vec3(0.0f, 0.0f, -robotBallSpawnSpeedMPerS));
             }
             ImGui::SameLine();
-            if (ImGui::Button("Drop Stationary Ball", ImVec2(145.0f, 30.0f)))
+            if (ImGui::Button("Drop Stationary Ball", ImVec2(btnW2, 30.0f)))
             {
                 SpawnRobotBall(
                     glm::vec3(robotBallSpawnOffsetXM, 0.20f, 0.90f),
                     glm::vec3(0.0f, 0.0f, 0.0f));
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Stream 5 Balls", ImVec2(110.0f, 30.0f)))
+            if (ImGui::Button("Stream 5 Balls", ImVec2(btnW2, 30.0f)))
             {
                 robotBurstRemaining = 5;
                 robotBurstTimer = 0.45;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Clear Balls", ImVec2(95.0f, 30.0f)))
+            if (ImGui::Button("Clear Balls", ImVec2(btnW2, 30.0f)))
             {
                 ClearRobotBalls();
                 robotBurstRemaining = 0;
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Fill Basket (18 Balls)", ImVec2(170.0f, 30.0f)))
+            if (ImGui::Button("Fill Basket (18 Balls)", ImVec2(availW, 30.0f)))
             {
                 FillRobotBasket();
             }
-            ImGui::TextDisabled("Fill Basket drops 18 balls above the chassis center; let them settle into the basket/net.");
+            ImGui::TextWrapped("Fill Basket drops 18 balls just above the robot top; let them settle into the basket/net.");
         }
 
         // Contact-diagnostics recording (mirrors Main; no controller or
         // season code needed — drive with WASD/K/L).
         if (ImGui::CollapsingHeader("Contact Diagnostics Recording", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            if (ImGui::Button(robotDiagnosticLogger.IsRecording() ? "Stop Recording" : "Start Recording"))
+            if (ImGui::Button(robotDiagnosticLogger.IsRecording() ? "Stop Recording" : "Start Recording", ImVec2(btnW2, 0.0f)))
             {
                 if (robotDiagnosticLogger.IsRecording())
                 {
@@ -4893,7 +4985,7 @@ namespace FRCBananaSim::Playground
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button("Export Log CSV"))
+            if (ImGui::Button("Export Log CSV", ImVec2(btnW2, 0.0f)))
             {
                 constexpr const char* kDiagnosticLogPath = "banana_sim_log.csv";
                 if (robotDiagnosticLogger.GetSampleCount() == 0)
@@ -4919,7 +5011,7 @@ namespace FRCBananaSim::Playground
                 robotDiagnosticLogger.GetSampleCount(),
                 robotDiagnosticLogStatus.empty() ? "" : " | ",
                 robotDiagnosticLogStatus.c_str());
-            ImGui::TextDisabled("Test: Fill Basket, Start Recording, sit 5 s, WASD drive/hold 10 s, Stop, Export.");
+            ImGui::TextWrapped("Test: Fill Basket, Start Recording, sit 5 s, WASD drive/hold 10 s, Stop, Export.");
         }
 
         // Dynamic Sidecar-Driven Mechanisms Panel
@@ -4931,6 +5023,7 @@ namespace FRCBananaSim::Playground
             }
 
             ImGui::BeginDisabled(transportConnected);
+            ImGui::PushItemWidth(availW * 0.52f);
             for (size_t i = 0; i < robotMechControls.size(); ++i)
             {
                 auto& ctrl = robotMechControls[i];
@@ -4943,8 +5036,7 @@ namespace FRCBananaSim::Playground
                     double curI = arm ? arm->statorCurrentA : 0.0;
                     double railV = robotOutputs.regulatedRailVoltageV;
 
-                    ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
-                        "%s [%s | PWM %u]  Angle: %.1f deg | Rail: %.2f V | I: %.2f A",
+                    ImGui::TextWrapped("%s [%s | PWM %u]  Angle: %.1f deg | Rail: %.2f V | I: %.2f A",
                         ctrl.name.c_str(), ctrl.role.c_str(), ctrl.pwmChannel, curDeg, railV, curI);
 
                     if (transportConnected && ctrl.pwmChannel < Control::MAX_PWM_CHANNELS)
@@ -4974,8 +5066,7 @@ namespace FRCBananaSim::Playground
                     double curI = arm ? arm->statorCurrentA : 0.0;
                     double appV = arm ? arm->appliedVoltage : 0.0;
 
-                    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.25f, 1.0f),
-                        "%s [%s | Slot %u]  Angle: %.1f deg | Vel: %.1f deg/s | V: %.1f | I: %.1f A",
+                    ImGui::TextWrapped("%s [%s | Slot %u]  Angle: %.1f deg | Vel: %.1f deg/s | V: %.1f | I: %.1f A",
                         ctrl.name.c_str(), ctrl.role.c_str(), ctrl.motorSlot, curDeg, velDegS, appV, curI);
 
                     ImGui::Checkbox("Hold Target Angle (PID)", &ctrl.closedLoopEnabled);
@@ -5011,8 +5102,7 @@ namespace FRCBananaSim::Playground
                     double curI = fw ? fw->statorCurrentA : 0.0;
                     double loadNm = fw ? fw->lastExternalLoadTorqueNm : 0.0;
 
-                    ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f),
-                        "%s [%s | Slot %u]  RPM: %.0f | I: %.1f A | Load: %.2f N*m",
+                    ImGui::TextWrapped("%s [%s | Slot %u]  RPM: %.0f | I: %.1f A | Load: %.2f N*m",
                         ctrl.name.c_str(), ctrl.role.c_str(), ctrl.motorSlot, rpm, curI, loadNm);
 
                     ImGui::Checkbox("Closed-Loop RPM", &ctrl.closedLoopEnabled);
@@ -5048,6 +5138,7 @@ namespace FRCBananaSim::Playground
                 ImGui::Separator();
                 ImGui::PopID();
             }
+            ImGui::PopItemWidth();
             ImGui::EndDisabled();
         }
 

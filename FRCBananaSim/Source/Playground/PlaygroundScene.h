@@ -405,6 +405,8 @@ namespace FRCBananaSim::Playground
         // Playground-only keyboard swerve drive (robot-centric IK, see SwerveIk.h)
         bool robotSwerveDriveEnabled = true;
         bool robotCameraFollowsRobot = true;
+        bool robotCameraFollowInitialized = false;
+        glm::vec3 robotCameraFollowPrevChassisPos{ 0.0f };
         bool robotKeyForward = false;
         bool robotKeyBack = false;
         bool robotKeyLeft = false;
