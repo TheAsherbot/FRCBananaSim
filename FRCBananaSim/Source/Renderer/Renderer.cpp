@@ -951,6 +951,32 @@ void main()
         }
     }
 
+    void Renderer::DrawTriangles(const std::vector<glm::vec3>& positions,
+                                 const glm::vec3& color)
+    {
+        if (!impl->valid || positions.size()<3) return;
+        std::vector<DebugLineVertex> verts;
+        verts.reserve(positions.size());
+        for (auto& p: positions) verts.push_back({p,color});
+        glUseProgram(impl->debugLineProgram);
+        glUniformMatrix4fv(impl->lineLocView,1,GL_FALSE,glm::value_ptr(impl->cachedView));
+        glUniformMatrix4fv(impl->lineLocProjection,1,GL_FALSE,glm::value_ptr(impl->cachedProj));
+        glBindVertexArray(impl->debugLineVao);
+        glBindBuffer(GL_ARRAY_BUFFER,impl->debugLineVbo);
+        glBufferData(GL_ARRAY_BUFFER,
+            static_cast<GLsizeiptr>(verts.size()*sizeof(DebugLineVertex)),
+            verts.data(),GL_DYNAMIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(DebugLineVertex),
+            reinterpret_cast<void*>(offsetof(DebugLineVertex,position)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(DebugLineVertex),
+            reinterpret_cast<void*>(offsetof(DebugLineVertex,color)));
+        glDisable(GL_CULL_FACE);
+        glDrawArrays(GL_TRIANGLES,0,static_cast<GLsizei>(verts.size()));
+        glBindVertexArray(0);
+    }
+
     void Renderer::FlushDebugDraw()
     {
         if (!impl->valid)

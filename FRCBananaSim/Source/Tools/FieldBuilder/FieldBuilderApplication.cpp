@@ -193,6 +193,7 @@ struct EditorUiState {
     int pickTarget=0;
     bool edgeValid=false;
     glm::dvec3 edgePointNwu{0,0,0}, edgeAxisNwu{1,0,0};
+    int indicatorPick=-1; // indicator index awaiting face pick
     bool alignMode=false; // Align to Face button: same picking,
                           // align panel is the goal
     FaceHit measureFirst, measureSecond;
@@ -1387,6 +1388,22 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             pv.highlightColors.push_back({1.0f,0.9f,0.1f,0.95f});
         }else addHighlight(h,col);
     };
+    // Indicator picked faces glow in preview.
+    for(auto&o:m.indicatorLights){
+        if(!o.enabled||o.faceTrianglesM.empty()) continue;
+        glm::vec4 col=o.alliance=="Red"
+            ?glm::vec4{1.0f,0.15f,0.15f,0.95f}
+            :glm::vec4{0.15f,0.35f,1.0f,0.95f};
+        for(size_t k=0;k+2<o.faceTrianglesM.size();k+=3){
+            for(int j=0;j<3;++j){
+                auto e=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                    o.faceTrianglesM[k+j],m.fieldLengthM,m.fieldWidthM);
+                pv.highlightTris.push_back(
+                    {(float)e.x,(float)e.y+0.002f,(float)e.z});
+            }
+            pv.highlightColors.push_back(col);
+        }
+    }
     addSlot(ui.measureFirst,ui.groupFirst,ui.groupFirstTris,
             {1.0f,0.2f,1.0f,0.85f});
     addSlot(ui.measureSecond,ui.groupSecond,ui.groupSecondTris,
@@ -1548,7 +1565,39 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                         PickSceneFace(cs,origin,dir),
                         pv.layers.visuals
                             ?pv.PickVisual(origin,dir):FaceHit{});
-                    if(hit.Valid()&&ui.pickTarget==3){
+                    if(hit.Valid()&&ui.indicatorPick>=0&&
+                       ui.indicatorPick<(int)m.indicatorLights.size()){
+                        // Whole face, not one triangle: visual
+                        // clicks grow the connected coplanar
+                        // CAD face; collider clicks take the
+                        // full box-face quad.
+                        std::vector<glm::vec3> trisEngine;
+                        if(hit.kind==FaceKind::Visual){
+                            pv.GroupVisual(hit,trisEngine);
+                        }else if(hit.cornerCount>=3){
+                            trisEngine={hit.corners[0],hit.corners[1],
+                                        hit.corners[2]};
+                            if(hit.cornerCount==4){
+                                trisEngine.push_back(hit.corners[0]);
+                                trisEngine.push_back(hit.corners[2]);
+                                trisEngine.push_back(hit.corners[3]);
+                            }
+                        }
+                        if(trisEngine.size()>=3){
+                            int idx=ui.indicatorPick;
+                            DiscreteEdit(state,[&]{
+                                auto&o=m.indicatorLights[idx];
+                                o.faceTrianglesM.clear();
+                                for(auto&v:trisEngine)
+                                    o.faceTrianglesM.push_back(
+                                        FRCBananaSim::Field::FieldCoords::
+                                        EngineToWpiNwu(glm::dvec3(v),
+                                            m.fieldLengthM,
+                                            m.fieldWidthM));
+                            });
+                        }
+                        ui.indicatorPick=-1;
+                    }else if(hit.Valid()&&ui.pickTarget==3){
                         glm::dvec3 mid,axis;
                         if(pv.EdgeNear(hit,mid,axis)){
                             ui.edgePointNwu=
@@ -2466,28 +2515,25 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             if(o.segmentNames.empty())
                 ImGui::TextDisabled("(none picked = always on)");
-            ImGui::TextDisabled("Glue to collider body (optional):");
-            {
-                std::vector<std::string> cols={"(none - own box)"};
-                for(auto&c:m.colliders) cols.push_back(c.name);
-                int cur=0;
-                for(int k=1;k<(int)cols.size();++k)
-                    if(cols[k]==o.colliderName) cur=k;
-                ImGui::SetNextItemWidth(-1);
-                if(ImGui::BeginCombo("##gluecollider",cols[cur].c_str())){
-                    for(int k=0;k<(int)cols.size();++k){
-                        bool sel=(k==cur);
-                        if(ImGui::Selectable(cols[k].c_str(),sel))
-                            DiscreteEdit(state,[&]{
-                                o.colliderName=k==0?"":cols[k]; });
-                        if(sel) ImGui::SetItemDefaultFocus();
-                    }
-                    ImGui::EndCombo();
-                }
+            if(o.faceTrianglesM.empty()){
+                ImGui::TextDisabled("Face: none (own box below)");
+            }else{
+                ImGui::TextDisabled("Face: %zu triangles (whole picked face)",
+                    o.faceTrianglesM.size()/3);
             }
-            if(!o.colliderName.empty())
-                ImGui::TextDisabled("Position/size/rotation come from that collider.");
-            else {
+            if(ImGui::Button(ui.indicatorPick==(int)i
+                    ?"Click a visual/collider face in preview..."
+                    :"Pick face (visual or collider)")){
+                ui.indicatorPick=(int)i;
+                ui.measureMode=true; ui.alignMode=false;
+                ui.genMode=false; ui.pickTarget=0;
+            }
+            if(!o.faceTrianglesM.empty()){
+                SameLineIfFits("Clear face");
+                if(ImGui::Button("Clear face"))
+                    DiscreteEdit(state,[&]{ o.faceTrianglesM.clear(); });
+            }
+            if(o.faceTrianglesM.empty()) {
             InputDouble3("Center (m)",&o.centerM.x);
             InputDouble3("Half-size (m) - full size is 2x this",&o.halfExtentsM.x);
             LabeledInputDouble("Yaw (deg)",&o.yawDeg);

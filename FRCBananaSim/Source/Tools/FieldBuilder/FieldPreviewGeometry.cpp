@@ -244,10 +244,16 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
             :glm::vec4{0.15f,0.35f,1.0f,0.95f};
         glm::dvec3 ctr=o.centerM, half=o.halfExtentsM;
         double yaw=o.yawDeg,pitch=o.pitchDeg,roll=o.rollDeg;
-        if(!o.colliderName.empty())
-            for(auto&c:m.colliders) if(c.name==o.colliderName){
-                ctr=c.centerM; half=c.halfExtentsM;
-                yaw=c.yawDeg; pitch=c.pitchDeg; roll=c.rollDeg; }
+        if(!o.faceTrianglesM.empty()){
+            // Face itself drawn by the app highlight pass;
+            // only the label here.
+            glm::dvec3 fc{0,0,0};
+            for(auto&v:o.faceTrianglesM) fc+=v;
+            fc/=std::max<size_t>(1,o.faceTrianglesM.size());
+            s.labels.push_back({Eng(fc,L,W)+glm::vec3{0,0.25f,0},
+                o.name.empty()?"indicator":o.name,30});
+            continue;
+        }
         PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),
             EngHalf(half),(float)yaw,col,false,
             PickKind::None,-1};

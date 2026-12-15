@@ -1585,6 +1585,7 @@ int FieldBuilderState::MirrorItemAcrossPlane(
         done=1; }
     }else if(kind=="indicator"&&i<m.indicatorLights.size()){
         auto o=m.indicatorLights[i];
+        for(auto&v:o.faceTrianglesM) v=rf.Point(v);
         glm::dvec3 from=o.centerM;
         o.centerM=rf.Point(o.centerM);
         glm::dmat3 R=YawPitchRollMat(o.yawDeg,o.pitchDeg,o.rollDeg);
@@ -1594,7 +1595,6 @@ int FieldBuilderState::MirrorItemAcrossPlane(
         if(cross){
             o.alliance=FlipAlliance(o.alliance);
             o.zoneId=swapName(o.zoneId,true);
-            o.colliderName=swapName(o.colliderName,true);
         }
         if(!o.name.empty()) o.name=swapName(o.name,cross);
         if(inPlace){ m.indicatorLights[i]=o; done=1; }

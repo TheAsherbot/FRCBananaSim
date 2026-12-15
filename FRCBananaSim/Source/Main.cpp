@@ -511,14 +511,9 @@ namespace
         {
             const auto& o=manifest.indicatorLights[i];
             if (!o.enabled) continue;
-            // Optional glue: take transform from a collider.
+            if (!o.faceTrianglesM.empty()) continue; // face drawn per-frame
             glm::dvec3 ctr=o.centerM, half=o.halfExtentsM;
             double yaw=o.yawDeg,pitch=o.pitchDeg,roll=o.rollDeg;
-            if (!o.colliderName.empty())
-                for (auto& c: manifest.colliders)
-                    if (c.name==o.colliderName) {
-                        ctr=c.centerM; half=c.halfExtentsM;
-                        yaw=c.yawDeg; pitch=c.pitchDeg; roll=c.rollDeg; }
             const glm::dvec3 engD=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
                 ctr,manifest.fieldLengthM,manifest.fieldWidthM);
             glm::vec3 pos((float)engD.x,(float)engD.y,(float)engD.z);
@@ -1356,6 +1351,31 @@ int main(int argc, char* argv[])
 
         // D. Flush Line Buffer to GPU
         renderer.FlushDebugDraw();
+
+        // Indicator picked faces glow in place.
+        if (world.HasFieldManifest())
+        {
+            const auto& manifest=world.GetFieldManifest();
+            auto* matchCtl=world.GetMatchController();
+            double t=matchCtl?matchCtl->MatchElapsedS():0.0;
+            for (auto& o: manifest.indicatorLights)
+            {
+                if (!o.enabled||o.faceTrianglesM.empty()) continue;
+                bool lit=!matchCtl||matchCtl->Scoring().IndicatorLit(o,t);
+                glm::vec3 base=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
+                                                :glm::vec3(0.15f,0.35f,1.0f);
+                std::vector<glm::vec3> tris;
+                tris.reserve(o.faceTrianglesM.size());
+                for (auto& v: o.faceTrianglesM)
+                {
+                    auto e=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                        v,manifest.fieldLengthM,manifest.fieldWidthM);
+                    // Nudge along +up a hair to avoid z-fight.
+                    tris.push_back({(float)e.x,(float)e.y+0.002f,(float)e.z});
+                }
+                renderer.DrawTriangles(tris,lit?base:base*0.12f);
+            }
+        }
 
         // E. Telemetry Overlay
         telemetryOverlay.Render();

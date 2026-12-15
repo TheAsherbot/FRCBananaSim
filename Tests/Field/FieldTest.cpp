@@ -150,6 +150,15 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(tf,27.1));
         TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,27.4));
         TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,35));
+        // Picked-face triangles round-trip.
+        IndicatorLight fo=o;
+        fo.faceTrianglesM={{0,0,1},{1,0,1},{1,1,1}};
+        FieldManifest fm=m; fm.indicatorLights={fo};
+        FieldManifest fm2; std::string ferr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(fm),fm2,ferr));
+        TEST_EXPECT_EQ(ctx,
+            (int)fm2.indicatorLights[0].faceTrianglesM.size(),3);
     }
     // MatchController practice reset keeps score.
     MatchController mc(m); mc.SetMode(Mode::Practice);

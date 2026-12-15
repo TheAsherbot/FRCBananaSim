@@ -1614,13 +1614,9 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
             if (!segFound)
                 errs.push_back(who+" unknown timeframe "+sn);
         }
-        if (!o.colliderName.empty()) {
-            bool colFound=false;
-            for (auto& c: m.colliders)
-                if (c.name==o.colliderName) colFound=true;
-            if (!colFound)
-                errs.push_back(who+" glued to unknown collider "+o.colliderName);
-        }
+        if (!o.faceTrianglesM.empty()&&
+            o.faceTrianglesM.size()%3!=0)
+            errs.push_back(who+" face triangles not in triples");
     }
     for (auto& c: m.colliders) {
         if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar"&&c.shape!="Hull"&&c.shape!="Sphere"&&c.shape!="Compound")
@@ -1980,7 +1976,10 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
             o.segmentNames.push_back(sn.get<std::string>());
         if (o.segmentNames.empty()&&!il.value("segmentName","").empty())
             o.segmentNames.push_back(il.value("segmentName",""));
-        o.colliderName=il.value("colliderName","");
+        for (auto& v: il.value("faceTrianglesM",json::array()))
+            if (v.is_array()&&v.size()>=3)
+                o.faceTrianglesM.push_back({v[0].get<double>(),
+                    v[1].get<double>(),v[2].get<double>()});
         o.centerM=Vec(il,"centerM"); o.halfExtentsM=Vec(il,"halfExtentsM",{0.5,0.05,0.05});
         o.yawDeg=il.value("yawDeg",0.0); o.pitchDeg=il.value("pitchDeg",0.0);
         o.rollDeg=il.value("rollDeg",0.0);
@@ -2128,7 +2127,10 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     j["indicatorLights"]=json::array();
     for(auto&o:m.indicatorLights) j["indicatorLights"].push_back(
         {{"name",o.name},{"zoneId",o.zoneId},{"alliance",o.alliance},
-         {"segmentNames",o.segmentNames},{"colliderName",o.colliderName},
+         {"segmentNames",o.segmentNames},
+         {"faceTrianglesM",[&]{ json a=json::array();
+             for(auto&v:o.faceTrianglesM) a.push_back(VecJ(v));
+             return a; }()},
          {"centerM",VecJ(o.centerM)},{"halfExtentsM",VecJ(o.halfExtentsM)},
          {"yawDeg",o.yawDeg},{"pitchDeg",o.pitchDeg},{"rollDeg",o.rollDeg},
          {"flashLastS",o.flashLastS},{"flashHz",o.flashHz},

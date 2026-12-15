@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat3x3.hpp>
 #include <glm/mat4x4.hpp>
@@ -119,6 +120,11 @@ namespace FRCBananaSim::Renderer
          * @brief Drains the DebugDraw line queue and submits line segments to the GPU.
          */
         void FlushDebugDraw();
+
+        // Immediate-mode filled triangles (engine frame,
+        // flat color) - indicator-light picked faces.
+        void DrawTriangles(const std::vector<glm::vec3>& positions,
+                           const glm::vec3& color);
 
         /**
          * @brief Swaps the OpenGL front and back buffers to present the frame.
