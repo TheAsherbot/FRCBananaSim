@@ -1960,6 +1960,34 @@ int main(int argc, char* argv[])
                         ImGui::SameLine();
                         if (ImGui::RadioButton("Match", &modeIdx, 1))
                             matchCtl->SetMode(FRCBananaSim::Field::Mode::Match);
+                        if (modeIdx==1) {
+                            if (!matchCtl->MatchRunning()) {
+                                if (ImGui::Button("START MATCH",
+                                        ImVec2(-1,36)))
+                                    matchCtl->StartMatch();
+                                ImGui::TextColored(ImVec4(1,0.8f,0.2f,1),
+                                    "Match NOT started - clock, shifts "
+                                    "and hub lights wait for Start.");
+                            } else {
+                                if (ImGui::Button("Stop Match"))
+                                    matchCtl->StopMatch();
+                                ImGui::SameLine();
+                                if (ImGui::Button("Restart Match"))
+                                    matchCtl->StartMatch();
+                            }
+                            const auto* seg=matchCtl->Scoring()
+                                .SegmentAt(matchCtl->MatchElapsedS());
+                            ImGui::TextColored(
+                                matchCtl->MatchRunning()
+                                    ?ImVec4(0.3f,1,0.3f,1)
+                                    :ImVec4(1,0.8f,0.2f,1),
+                                "%s  t=%.1fs  Phase: %s  Timeframe: %s",
+                                matchCtl->MatchRunning()
+                                    ?"MATCH RUNNING":"Match stopped",
+                                matchCtl->MatchElapsedS(),
+                                matchCtl->Phase().c_str(),
+                                seg?seg->name.c_str():"(none)");
+                        }
                         auto& pose = matchCtl->PracticePose();
                         ImGui::TextWrapped("Robot start: pick it here "
                             "for match/practice (field pack only "
