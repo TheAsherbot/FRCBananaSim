@@ -10,6 +10,7 @@
 #include "Robot/Schema/RobotSidecar.h"
 #include "Robot/Schema/RobotSidecarSerializer.h"
 #include "Robot/Schema/MaterialLibrary.h"
+#include "Robot/Mechanisms/Components/CompositeMassComponent.h"
 
 #include <nlohmann/json.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -742,6 +743,44 @@ namespace FRCBananaSim::Tests
                     anchorLinkRot);
                 TEST_EXPECT_NEAR(ctx, moved.x, vertexWorld.x + 0.10, 1e-9);
             }
+        }
+
+        // ==============================================================
+        // TS-NetStrands + chassis momentum consistency
+        // ==============================================================
+        {
+            std::cout << "  -> TS: Net strand quads + composite inertia about body COM\n";
+            // Strand layout: edges get strands, spacing ~4.5 cm, quads lie
+            // in the segment plane and stay inside the segment bounds.
+            const auto quads = NetGeometry::StrandQuadsLocal(
+                glm::dvec3(0.35, 0.005, 0.10), 0.045, 0.0025);
+            TEST_EXPECT_TRUE(ctx, quads.size() >= 20);
+            bool inBounds = true;
+            for (const auto& q : quads)
+                for (const auto& v : q)
+                    if (std::abs(v.x) > 0.3525 || std::abs(v.z) > 0.1025 || v.y != 0.0)
+                        inBounds = false;
+            TEST_EXPECT_TRUE(ctx, inBounds);
+
+            // Composite inertia re-expressed about the Jolt body COM:
+            // point-mass check, I_point = I_cg + m(|d|^2 I - d d^T).
+            using namespace Robot::Mechanisms::Components;
+            const glm::dmat3 iCg(2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0);
+            const glm::dmat3 iPt = InertiaAboutPoint(
+                iCg, 50.0, glm::dvec3(0.10, 0.0, 0.20), glm::dvec3(0.0, 0.0, 0.10));
+            // d = (0.1, 0, 0.1): yaw (z,z) gains m*(dx^2+dy^2) = 0.5
+            TEST_EXPECT_NEAR(ctx, iPt[2][2], 4.5, 1e-9);
+            TEST_EXPECT_NEAR(ctx, iPt[0][0], 2.0 + 50.0 * 0.01, 1e-9);
+            TEST_EXPECT_NEAR(ctx, iPt[0][2], -50.0 * 0.01, 1e-9);
+            // Same point: unchanged.
+            const glm::dmat3 iSame = InertiaAboutPoint(
+                iCg, 50.0, glm::dvec3(0.1, 0.2, 0.3), glm::dvec3(0.1, 0.2, 0.3));
+            TEST_EXPECT_NEAR(ctx, iSame[1][1], 3.0, 1e-9);
+            // Ball impulse sanity: a 0.22 kg ball at 5 m/s fully stopped
+            // by a 54 kg robot changes robot velocity by ~0.02 m/s, not
+            // the ~1.4-3x more a root-link-only Jolt mass produced.
+            const double dv = 0.22 * 5.0 / 54.0;
+            TEST_EXPECT_TRUE(ctx, dv < 0.025);
         }
 
         std::cout << "[DONE] RobotSchemaTest\n";

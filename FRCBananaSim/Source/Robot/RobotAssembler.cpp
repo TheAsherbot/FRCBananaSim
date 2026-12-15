@@ -691,6 +691,7 @@ namespace FRCBananaSim::Robot
                     def.originM = Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(originRob);
                     def.dimensionsM = glm::abs(Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(dimsRob));
                     def.material = bMat;
+                    def.roles = { "bumper" };
                     effectiveColliders.push_back(def);
                 };
 

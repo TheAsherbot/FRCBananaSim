@@ -3898,15 +3898,32 @@ namespace FRCBananaSim::Playground
             }
         }
 
-        // Net/cover segments: thin cube per segment, parented to the
-        // segment entity so it follows the per-step net transform.
+        // Net/cover segments as black strands (longitudinal + cross thin
+        // cubes parented to the segment entity), not a solid slab. Main
+        // batches the same strand layout into one triangle draw.
         for (const auto& net : robot.nets)
         {
             for (const auto& segment : net.segments)
             {
-                attachChildVisual(segment.entity, Renderer::Components::PrimitiveShape::Cube,
-                    glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                    segment.halfExtents * 2.0f, glm::vec3(0.95f, 0.55f, 0.15f));
+                const glm::vec3 black(0.02f, 0.02f, 0.02f);
+                const float hx = segment.halfExtents.x;
+                const float hz = segment.halfExtents.z;
+                const int across = std::max(2, static_cast<int>(std::lround(2.0f * hx / 0.045f)) + 1);
+                for (int i = 0; i < across; ++i)
+                {
+                    const float x = -hx + 2.0f * hx * static_cast<float>(i) / static_cast<float>(across - 1);
+                    attachChildVisual(segment.entity, Renderer::Components::PrimitiveShape::Cube,
+                        glm::vec3(x, 0.0f, 0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                        glm::vec3(0.005f, 0.005f, 2.0f * hz), black);
+                }
+                const int along = std::max(2, static_cast<int>(std::lround(2.0f * hz / 0.045f)) + 1);
+                for (int i = 0; i < along; ++i)
+                {
+                    const float z = -hz + 2.0f * hz * static_cast<float>(i) / static_cast<float>(along - 1);
+                    attachChildVisual(segment.entity, Renderer::Components::PrimitiveShape::Cube,
+                        glm::vec3(0.0f, 0.0f, z), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                        glm::vec3(2.0f * hx, 0.005f, 0.005f), black);
+                }
             }
         }
     }

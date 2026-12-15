@@ -8,6 +8,7 @@
 #include "Robot/Schema/RobotManifest.h"
 #include "Control/SimControlBoundary.h"
 
+#include <array>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -600,6 +601,38 @@ namespace FRCBananaSim::Robot::Schema
             const StationEdge e0 = EdgeAt(a, b, static_cast<double>(index) / n, sagM, down);
             const StationEdge e1 = EdgeAt(a, b, static_cast<double>(index + 1) / n, sagM, down);
             return PoseBetweenEdges(e0, e1);
+        }
+
+        /** Strand quads for rendering a segment as netting instead of a
+         * solid slab: longitudinal strands along Z spaced across the width
+         * plus cross strands along X spaced along the span, each a flat
+         * quad in the segment local frame (X across, Y normal, Z along).
+         * Returns 4 corners per quad, wound consistently. Spacing and
+         * strand half-width are meters; edges always get a strand. */
+        inline std::vector<std::array<glm::dvec3, 4>> StrandQuadsLocal(
+            const glm::dvec3& halfExtents, double spacingM, double strandHalfWidthM)
+        {
+            std::vector<std::array<glm::dvec3, 4>> quads;
+            const double spacing = std::max(spacingM, 0.01);
+            const double hw = std::max(strandHalfWidthM, 0.0005);
+            const double hx = std::abs(halfExtents.x);
+            const double hz = std::abs(halfExtents.z);
+            auto strandPositions = [&](double half) {
+                std::vector<double> pos;
+                if (half <= hw) { pos.push_back(0.0); return pos; }
+                const int count = std::max(2, static_cast<int>(std::lround(2.0 * half / spacing)) + 1);
+                const double edge = half - hw; // edge strands stay inside the segment
+                for (int i = 0; i < count; ++i)
+                    pos.push_back(-edge + 2.0 * edge * static_cast<double>(i) / static_cast<double>(count - 1));
+                return pos;
+            };
+            for (double x : strandPositions(hx))
+                quads.push_back({ glm::dvec3(x - hw, 0.0, -hz), glm::dvec3(x + hw, 0.0, -hz),
+                                  glm::dvec3(x + hw, 0.0, hz), glm::dvec3(x - hw, 0.0, hz) });
+            for (double z : strandPositions(hz))
+                quads.push_back({ glm::dvec3(-hx, 0.0, z - hw), glm::dvec3(hx, 0.0, z - hw),
+                                  glm::dvec3(hx, 0.0, z + hw), glm::dvec3(-hx, 0.0, z + hw) });
+            return quads;
         }
 
         /** World position of an anchor point given its link's world pose.

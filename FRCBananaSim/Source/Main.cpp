@@ -413,18 +413,9 @@ namespace
             }
         }
 
-        // 3. Net/cover segments: one thin cube per segment, parented to the
-        // segment entity itself so it follows the per-step net transform.
-        // Distinct orange so the cover reads as fabric, not structure.
-        for (const auto& net : robot.nets)
-        {
-            for (const auto& segment : net.segments)
-            {
-                attachChildVisual(segment.entity, PrimitiveShape::Cube,
-                    glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                    segment.halfExtents * 2.0f, glm::vec3(0.95f, 0.55f, 0.15f));
-            }
-        }
+        // 3. Net/cover segments get no solid visual: the render callback
+        // draws them as black strands so the cover
+        // reads as netting, not a slab.
     }
 
     glm::quat FieldColliderEngineRotation(const FRCBananaSim::Field::Collider& c)
@@ -1388,6 +1379,35 @@ int main(int argc, char* argv[])
                 }
                 renderer.DrawTriangles(tris,lit?base:base*0.12f);
             }
+        }
+
+        // D2. Nets as black strands: one batched triangle draw for every
+        // segment's longitudinal + cross strands, posed by the segment
+        // entities' current transforms. No solid slab, no per-strand
+        // draw calls.
+        if (!robot.nets.empty())
+        {
+            std::vector<glm::vec3> strandTris;
+            for (const auto& net : robot.nets)
+            {
+                for (const auto& segment : net.segments)
+                {
+                    auto* tc = scene.GetComponent<TransformComponent>(segment.entity);
+                    if (!tc) continue;
+                    const auto quads = FRCBananaSim::Robot::Schema::NetGeometry::StrandQuadsLocal(
+                        glm::dvec3(segment.halfExtents), 0.045, 0.0025);
+                    for (const auto& quad : quads)
+                    {
+                        glm::vec3 w[4];
+                        for (int i = 0; i < 4; ++i)
+                            w[i] = tc->position + tc->rotation * glm::vec3(quad[static_cast<size_t>(i)]);
+                        strandTris.push_back(w[0]); strandTris.push_back(w[1]); strandTris.push_back(w[2]);
+                        strandTris.push_back(w[0]); strandTris.push_back(w[2]); strandTris.push_back(w[3]);
+                    }
+                }
+            }
+            if (!strandTris.empty())
+                renderer.DrawTriangles(strandTris, glm::vec3(0.02f, 0.02f, 0.02f));
         }
 
         // E. Telemetry Overlay
