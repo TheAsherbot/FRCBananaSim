@@ -4190,8 +4190,8 @@ namespace FRCBananaSim::Playground
         // is below the net surface height at that row (interpolated
         // between station heights, minus sag, thickness/2 and
         // clearance) and its bottom clears the floor. Layers are
-        // global heights stacked down from just under the highest
-        // station. Fill bottom layer first, largest-footprint
+        // global heights stacked down from just under the basket
+        // span top. Fill bottom layer first, largest-footprint
         // (basket) span first within a layer, dedupe candidates
         // closer than one spacing (adjacent spans overlap near their
         // shared station; a vertical span contributes no rows).
@@ -4240,21 +4240,6 @@ namespace FRCBananaSim::Playground
                 {
                     floorY = ct->position.y;
                 }
-                // Global layer center heights, bottom layer first.
-                double highestStationY = edges.front().center.y;
-                for (const auto& edge : edges)
-                    highestStationY =
-                        std::max(highestStationY, edge.center.y);
-                std::vector<double> layerYs;
-                for (double y = highestStationY -
-                                net.config.thicknessM * 0.5 -
-                                kClearanceM - radiusM;
-                     y - radiusM >= floorY - 1e-9; y -= spacingM)
-                {
-                    layerYs.push_back(y);
-                }
-                std::reverse(layerYs.begin(), layerYs.end());
-
                 struct SpanInfo { double length, width; };
                 std::vector<SpanInfo> spans;
                 int basketSpan = -1;
@@ -4274,6 +4259,29 @@ namespace FRCBananaSim::Playground
                         basketSpan = static_cast<int>(i);
                     }
                 }
+
+                // Global layer center heights, bottom layer first,
+                // anchored to the BASKET span top surface. Anchoring
+                // to the highest station overall broke live: the
+                // intake station (side_plates) sits higher than the
+                // basket top, shifting every layer up so the top
+                // basket layer poked through the net and capacity
+                // fell 26 -> 19 (Asher screenshot 2026-12-15).
+                // Slope candidates still must fit under their local
+                // net surface height below.
+                const double basketTopY = (basketSpan >= 0)
+                    ? std::max(edges[basketSpan].center.y,
+                               edges[basketSpan + 1].center.y)
+                    : edges.front().center.y;
+                std::vector<double> layerYs;
+                for (double y = basketTopY -
+                                net.config.thicknessM * 0.5 -
+                                kClearanceM - radiusM;
+                     y - radiusM >= floorY - 1e-9; y -= spacingM)
+                {
+                    layerYs.push_back(y);
+                }
+                std::reverse(layerYs.begin(), layerYs.end());
 
                 // Sphere-vs-link-collider test, used only for
                 // candidates outside the basket span: the slope /
@@ -4509,13 +4517,16 @@ namespace FRCBananaSim::Playground
                         SpawnRobotBall(
                             glm::vec3(accepted[n]), glm::vec3(0.0f));
                     }
+                    int activeBalls = 0;
+                    for (const auto& p : projectilePool)
+                        if (p.active) ++activeBalls;
                     robotFillBasketStatus =
                         "Placed " + std::to_string(ballCount) + " balls" +
                         (requestedBallCount > capacity
                              ? " (max " + std::to_string(capacity) +
                                    " fits under the net)"
                              : "") +
-                        ".";
+                        ", " + std::to_string(activeBalls) + " active.";
                     return;
                 }
             }

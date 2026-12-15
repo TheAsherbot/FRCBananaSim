@@ -209,6 +209,18 @@ namespace FRCBananaSim::Tests
                 BodyKind::GamePiece, BodyKind::GamePiece, 0.027, -0.1));
             TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
                 BodyKind::Chassis, BodyKind::Field, 0.040, -0.1));
+            // Supporting floor contact (piece-out normal mostly up)
+            // stays solid even when deep: it is the basket floor.
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis, 0.040, -0.1, 0.72));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::Chassis, BodyKind::GamePiece, 0.040, -0.1, 0.66));
+            // Wall/ceiling squeeze (normal.y <= 0.5) still rejected.
+            TEST_EXPECT_TRUE(ctx, ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis, 0.040, -0.1, -0.44));
+            TEST_EXPECT_TRUE(ctx, ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis, 0.040, -0.1,
+                kInteriorPieceChassisSupportNormalY));
 
             // Ball (0.22 kg) closing at 2 m/s on kinematic link:
             // approach = 0.22*2; penetration 5 mm over 5 ms step adds

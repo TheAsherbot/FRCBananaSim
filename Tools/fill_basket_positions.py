@@ -8,7 +8,7 @@ alternate rows offset half a spacing across). A candidate fits at a
 layer if its top is below the net surface height at that row position
 (interpolated between station heights, minus sag, thickness/2 and
 clearance) and its bottom is above the floor. Layers are global
-heights stacked down from just under the highest station; filling is
+heights stacked down from just under the basket span top; filling is
 bottom layer first, largest-footprint span first within a layer, and
 candidates closer than one spacing to an already-accepted ball are
 deduplicated (adjacent spans overlap near their shared station, and a
@@ -71,20 +71,6 @@ def main():
     centers = [tuple((a + b) / 2 for a, b in zip(l, r)) for l, r in edges]
     widths = [math.hypot(l[0] - r[0], l[2] - r[2]) for l, r in edges]
 
-    # Global layer center heights: top layer just under the highest
-    # station, stacking down while the ball bottom clears the floor.
-    top_center_y = (max(c[1] for c in centers) - thickness / 2.0
-                    - CLEARANCE - radius)
-    layer_ys = []
-    y = top_center_y
-    while y - radius >= -1e-9:
-        layer_ys.append(y)
-        y -= spacing
-    layer_ys.reverse()  # bottom layer first
-    print(f"ball d={DIAMETER:.4f} spacing={spacing:.4f} "
-          f"row_pitch={row_pitch:.4f} layers(bottom-first)="
-          f"{[round(v, 4) for v in layer_ys]}")
-
     # Candidate generation per span. Largest-footprint span is the
     # basket proper and gets priority within each layer.
     spans = []
@@ -97,6 +83,22 @@ def main():
               f"length={length:.4f} m width={width:.4f} m "
               f"heights {c0[1]:.4f}->{c1[1]:.4f} m")
     basket_span = max(spans, key=lambda s: s[1] * s[2])[0]
+
+    # Global layer center heights anchored to the BASKET span top
+    # (not the highest station: live, the intake station sits higher
+    # and anchoring there shifted layers up, capacity 26 -> 19).
+    basket_top_y = max(centers[basket_span][1],
+                       centers[basket_span + 1][1])
+    top_center_y = basket_top_y - thickness / 2.0 - CLEARANCE - radius
+    layer_ys = []
+    y = top_center_y
+    while y - radius >= -1e-9:
+        layer_ys.append(y)
+        y -= spacing
+    layer_ys.reverse()  # bottom layer first
+    print(f"ball d={DIAMETER:.4f} spacing={spacing:.4f} "
+          f"row_pitch={row_pitch:.4f} layers(bottom-first)="
+          f"{[round(v, 4) for v in layer_ys]}")
 
     candidates = []  # (layer_idx, span_priority, span, x, y, z, surf_y)
     for i, length, width in spans:

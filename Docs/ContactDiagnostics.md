@@ -91,7 +91,7 @@ while `piece_own_net` penetration maxed at 1.9 mm and
 `piece_own_link` was ~0. The chassis collider is convex hulls
 (`auto_hulls`), which fill the basket cavity solid — balls resting
 in the basket are deep inside the chassis hull even though the
-kinematic link/net/roller colliders contain them correctly. The
+kinematic link/net colliders contain them correctly. The
 solver ejected them every step and the reaction shoved the plant.
 
 Fix: a game-piece vs robot-chassis contact (either body order, any
@@ -108,6 +108,16 @@ pair), when both hold:
   50 mm/step) and must still collide rather than tunnel in.
   Interior/resting balls close slowly; separating contacts are
   always rejected when deep.
+- piece-out normal not mostly up (y <= 0.5) — a deep contact whose
+  normal points mostly up is the basket floor hull facet carrying
+  the ball. Sensoring those removed the only floor support
+  (declared rollers are analytic-only, and a ball can sit between
+  them): the next log showed creep fixed (chassis dv mean
+  0.0458 -> 0.00019 m/s/step) but ~10-11 of 19 balls resting on
+  the carpet inside the robot (`piece_ground` mean 10.29).
+  Supporting contacts stay solid and settle to equilibrium; the
+  wall/ceiling half of the squeeze (observed worst normal mean
+  y -0.44, vs floor facets +0.64..+0.72) is still rejected.
 
 Everything else is untouched: surface piece-vs-chassis contacts keep
 full two-way reaction, and piece-vs-link/net/field/ground/piece and

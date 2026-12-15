@@ -284,7 +284,7 @@ namespace FRCBananaSim::Playground
         Core::ECS::Core::Entity hoodRightCheekEntity;
 
         // Projectile Pool (Multiple dynamic bouncing balls / notes)
-        static constexpr size_t kMaxProjectiles = 24;
+        static constexpr size_t kMaxProjectiles = 64;
         std::array<ProjectileInstance, kMaxProjectiles> projectilePool{};
         size_t nextProjectileIdx = 0;
 
