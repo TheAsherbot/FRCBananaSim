@@ -177,4 +177,133 @@ bool LoadGlbModel(const std::filesystem::path& path, LoadedGlbModel& out) {
     }
     out.boundsMin=mn; out.boundsMax=mx; return true;
 }
+
+namespace {
+glm::mat4 GlbAxisRotation(glm::vec3 mn, glm::vec3 mx) {
+    glm::vec3 ext = mx - mn;
+    if (ext.z <= ext.x && ext.z <= ext.y) {
+        // Z-up source -> engine (-y, z, -x) proper rotation (det +1).
+        return glm::mat4(glm::vec4{0, 0, -1, 0}, glm::vec4{-1, 0, 0, 0},
+                         glm::vec4{0, 1, 0, 0}, glm::vec4{0, 0, 0, 1});
+    }
+    if (ext.y <= ext.x && ext.y <= ext.z) {
+        // Y-up source, x=length -> engine (z, y, -x) proper rotation (det +1).
+        return glm::mat4(glm::vec4{0, 0, -1, 0}, glm::vec4{0, 1, 0, 0},
+                         glm::vec4{1, 0, 0, 0}, glm::vec4{0, 0, 0, 1});
+    }
+    return glm::mat4(1.0f);
+}
+
+float TransformedMinY(const glm::mat4& rot, glm::vec3 mn, glm::vec3 mx) {
+    float baseY = 1e30f;
+    for (int i = 0; i < 8; ++i) {
+        glm::vec3 c{i & 1 ? mx.x : mn.x, i & 2 ? mx.y : mn.y, i & 4 ? mx.z : mn.z};
+        baseY = std::min(baseY, (rot * glm::vec4(c, 1.0f)).y);
+    }
+    return baseY;
+}
+} // namespace
+
+GlbRobustBounds ComputeRobustGlbBounds(const std::vector<GlbSamplePoint>& samples) {
+    GlbRobustBounds out;
+    if (samples.size() < 16) return out;
+    glm::vec3 mn = samples[0].pos, mx = samples[0].pos;
+    double totalWeight = 0;
+    for (const auto& sp : samples) {
+        mn = glm::min(mn, sp.pos);
+        mx = glm::max(mx, sp.pos);
+        totalWeight += sp.weight;
+    }
+    if (totalWeight <= 0) return out;
+    const double threshold = totalWeight * 0.00005;
+    const float binM = 0.10f;
+    for (int axis = 0; axis < 3; ++axis) {
+        float lo = mn[axis], hi = mx[axis];
+        if (hi - lo < binM) { out.mn[axis] = lo; out.mx[axis] = hi; continue; }
+        int nb = static_cast<int>((hi - lo) / binM) + 1;
+        std::vector<double> hist(nb, 0.0);
+        for (const auto& sp : samples) {
+            int b = std::clamp(static_cast<int>((sp.pos[axis] - lo) / binM), 0, nb - 1);
+            hist[b] += sp.weight;
+        }
+        int bestStart = 0, bestEnd = nb - 1;
+        double bestWeight = -1;
+        int runStart = -1, gap = 0;
+        double runWeight = 0;
+        auto closeRun = [&](int endExclusive) {
+            if (runStart >= 0 && runWeight > bestWeight) {
+                bestWeight = runWeight;
+                bestStart = runStart;
+                bestEnd = endExclusive - 1 - gap;
+            }
+            runStart = -1;
+            gap = 0;
+            runWeight = 0;
+        };
+        for (int b = 0; b < nb; ++b) {
+            if (hist[b] >= threshold) {
+                if (runStart < 0) runStart = b;
+                gap = 0;
+                runWeight += hist[b];
+            } else if (runStart >= 0) {
+                if (++gap > 2) closeRun(b);
+            }
+        }
+        closeRun(nb);
+        out.mn[axis] = lo + bestStart * binM;
+        out.mx[axis] = std::min(hi, lo + (bestEnd + 1) * binM);
+    }
+    out.valid = true;
+    return out;
+}
+
+GlbRobustBounds ComputeRobustGlbBounds(const LoadedGlbModel& model) {
+    size_t totalTris = 0;
+    for (const auto& sm : model.subMeshes) totalTris += sm.indices.size() / 3;
+    if (totalTris < 16) return {};
+    size_t stride = std::max<size_t>(1, totalTris / 300000);
+    std::vector<GlbSamplePoint> samples;
+    samples.reserve(totalTris / stride + 1);
+    size_t seen = 0;
+    for (const auto& sm : model.subMeshes) {
+        for (size_t i = 0; i + 2 < sm.indices.size(); i += 3) {
+            if (seen++ % stride != 0) continue;
+            const glm::vec3& a = sm.positions[sm.indices[i]];
+            const glm::vec3& b = sm.positions[sm.indices[i + 1]];
+            const glm::vec3& c = sm.positions[sm.indices[i + 2]];
+            float area = 0.5f * glm::length(glm::cross(b - a, c - a));
+            samples.push_back({(a + b + c) / 3.0f, area});
+        }
+    }
+    return ComputeRobustGlbBounds(samples);
+}
+
+glm::mat4 GlbFieldModelMatrix(glm::vec3 mn, glm::vec3 mx) {
+    glm::mat4 rot = GlbAxisRotation(mn, mx);
+    glm::vec3 ctr = (mn + mx) * 0.5f;
+    glm::vec3 c2 = glm::vec3(rot * glm::vec4(ctr, 1.0f));
+    return glm::translate(glm::mat4(1.0f),
+        glm::vec3{-c2.x, -TransformedMinY(rot, mn, mx), -c2.z}) * rot;
+}
+
+glm::mat4 GlbFieldModelMatrix(glm::vec3 mn, glm::vec3 mx,
+                              const GlbRobustBounds& robust,
+                              glm::dvec3 visualOffsetM, double visualYawDeg) {
+    glm::mat4 rot = GlbAxisRotation(mn, mx);
+    glm::vec3 ctr = robust.valid ? (robust.mn + robust.mx) * 0.5f : (mn + mx) * 0.5f;
+    glm::vec3 c2 = glm::vec3(rot * glm::vec4(ctr, 1.0f));
+    float baseY = robust.valid ? TransformedMinY(rot, robust.mn, robust.mx)
+                               : TransformedMinY(rot, mn, mx);
+    glm::mat4 model = glm::translate(glm::mat4(1.0f),
+        glm::vec3{-c2.x, -baseY, -c2.z}) * rot;
+    if (visualYawDeg != 0.0) {
+        model = glm::rotate(glm::mat4(1.0f),
+            glm::radians(static_cast<float>(visualYawDeg)), glm::vec3{0, 1, 0}) * model;
+    }
+    // NWU offset (x length, y width, z up) -> engine (y, z, x).
+    glm::vec3 engOff{static_cast<float>(visualOffsetM.y),
+                     static_cast<float>(visualOffsetM.z),
+                     static_cast<float>(visualOffsetM.x)};
+    return glm::translate(glm::mat4(1.0f), engOff) * model;
+}
 }

@@ -164,13 +164,22 @@ namespace FRCBananaSim::Interaction::Systems
 
             glm::vec3 F_aero = F_drag + F_magnus;
 
-            // 4. Apply Forces
+            // 4. Apply Forces (only to awake bodies so resting pieces stay asleep)
             if (hasJoltBody && bi)
             {
-                bi->AddForce(actualBodyID, JPH::Vec3(F_aero.x, F_aero.y, F_aero.z));
+                if (bi->IsActive(actualBodyID))
+                {
+                    if (glm::dot(F_aero, F_aero) > 1e-12f)
+                    {
+                        bi->AddForce(actualBodyID, JPH::Vec3(F_aero.x, F_aero.y, F_aero.z), JPH::EActivation::DontActivate);
+                    }
 
-                // Aerodynamic skin-friction spin decay (realistic spin damping in air)
-                bi->AddTorque(actualBodyID, JPH::Vec3(-0.005f * angVel.x, -0.005f * angVel.y, -0.005f * angVel.z));
+                    // Aerodynamic skin-friction spin decay (realistic spin damping in air)
+                    if (glm::dot(angVel, angVel) > 1e-12f)
+                    {
+                        bi->AddTorque(actualBodyID, JPH::Vec3(-0.005f * angVel.x, -0.005f * angVel.y, -0.005f * angVel.z), JPH::EActivation::DontActivate);
+                    }
+                }
             }
             else
             {

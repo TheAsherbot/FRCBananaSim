@@ -528,11 +528,11 @@ namespace FRCBananaSim::Physics::Systems
                 rigidBody->materialName = effMat;
                 joltContext.RegisterBodyMaterial(rigidBody->bodyID, effMat);
             }
-            // Sleeping-allowed bodies with no initial velocity
-            // spawn asleep: a full field of 456 balls resting
-            // in grids must not jitter/explode on load, and
-            // dormant balls cost ~nothing. Contact wakes them.
-            bool spawnAsleep = rigidBody->allowSleeping &&
+            // Explicitly marked resting field pieces spawn asleep so
+            // hundreds of grid-packed balls don't jitter on load;
+            // mid-air dynamic bodies still spawn awake to fall under gravity.
+            bool spawnAsleep = rigidBody->spawnAsleep &&
+                rigidBody->allowSleeping &&
                 rigidBody->motionType == BodyMotionType::Dynamic &&
                 glm::length(rigidBody->linearVelocity) < 1e-6f;
             bodyInterface.AddBody(rigidBody->bodyID,

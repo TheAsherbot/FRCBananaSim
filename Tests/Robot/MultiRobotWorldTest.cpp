@@ -316,6 +316,133 @@ namespace FRCBananaSim::Tests
         TEST_EXPECT_NEAR(ctx, world.GetSlot(0)->outputs.gyroYaw, std::numbers::pi * 0.5, 0.02);
 
         world.Shutdown();
+
+        // =============================================================
+        // MR5: LoadField TeleportRobot Syncs Kinematic Links & Resting Pieces Stay Asleep
+        // =============================================================
+        std::cout << "  -> MR5: LoadField after ConfigureRobotSlot syncs kinematic links and keeps center pieces undisturbed\n";
+        {
+            Core::SimulationWorld fieldWorld;
+            TEST_EXPECT_TRUE(ctx, fieldWorld.Initialize(true));
+
+            Core::RobotSlotConfig cfg;
+            cfg.enabled = true;
+            cfg.allianceStation = Control::AllianceStation::Blue2;
+            cfg.hasExplicitStartPose = false;
+            cfg.enableTransports = false;
+
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, fieldWorld.AssembleRobotSlotFromData(
+                0, loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), cfg, err));
+
+            Field::FieldManifest centerField = BuildSyntheticMultiRobotField();
+            centerField.pieceSpawns.clear();
+            Field::SpawnGrid centerGrid;
+            centerGrid.name = "CenterGrid";
+            centerGrid.typeId = "fuel";
+            centerGrid.positionM = { centerField.fieldLengthM * 0.5, centerField.fieldWidthM * 0.5, 0.0 };
+            centerGrid.anchor = "Center";
+            centerGrid.spacingXM = 0.155;
+            centerGrid.spacingYM = 0.155;
+            centerGrid.countX = 5;
+            centerGrid.countY = 5;
+            centerField.spawnGrids.push_back(centerGrid);
+
+            TEST_EXPECT_TRUE(ctx, fieldWorld.LoadField(centerField));
+
+            auto& bi = fieldWorld.GetJoltContext().GetBodyInterface();
+            auto& fScene = fieldWorld.GetScene();
+            const auto* slot0 = fieldWorld.GetSlot(0);
+            TEST_EXPECT_TRUE(ctx, slot0 != nullptr && slot0->active);
+            if (slot0)
+            {
+                const auto* chassisT = fScene.GetComponent<Core::ECS::Components::TransformComponent>(
+                    slot0->robot.chassisEntity);
+                TEST_EXPECT_TRUE(ctx, chassisT != nullptr);
+                for (const auto& [linkName, linkEnt] : slot0->robot.linkEntities)
+                {
+                    auto* rb = fScene.GetComponent<Physics::Components::RigidBodyComponent>(linkEnt);
+                    auto* tc = fScene.GetComponent<Core::ECS::Components::TransformComponent>(linkEnt);
+                    if (!rb || !tc || rb->bodyID.IsInvalid()) continue;
+                    const JPH::RVec3 jPos = bi.GetPosition(rb->bodyID);
+                    const double dx = static_cast<double>(jPos.GetX()) - tc->position.x;
+                    const double dy = static_cast<double>(jPos.GetY()) - tc->position.y;
+                    const double dz = static_cast<double>(jPos.GetZ()) - tc->position.z;
+                    TEST_EXPECT_NEAR(ctx, std::sqrt(dx * dx + dy * dy + dz * dz), 0.0, 1e-4);
+                }
+            }
+
+            for (int step = 0; step < 200; ++step)
+            {
+                fieldWorld.Step(0.005);
+            }
+
+            const auto& pieces = fieldWorld.GetManagedPieceEntities();
+            TEST_EXPECT_EQ(ctx, pieces.size(), static_cast<size_t>(25));
+            for (auto pEnt : pieces)
+            {
+                auto* rb = fScene.GetComponent<Physics::Components::RigidBodyComponent>(pEnt);
+                TEST_EXPECT_TRUE(ctx, rb != nullptr && !rb->bodyID.IsInvalid());
+                if (!rb || rb->bodyID.IsInvalid()) continue;
+                TEST_EXPECT_FALSE(ctx, bi.IsActive(rb->bodyID));
+                const JPH::Vec3 v = bi.GetLinearVelocity(rb->bodyID);
+                TEST_EXPECT_NEAR(ctx, v.Length(), 0.0f, 1e-4f);
+            }
+
+            // Wake one resting piece and verify aerodynamic pass does not keep it awake indefinitely
+            if (!pieces.empty())
+            {
+                auto* rb0 = fScene.GetComponent<Physics::Components::RigidBodyComponent>(pieces[0]);
+                bi.ActivateBody(rb0->bodyID);
+                for (int step = 0; step < 200; ++step)
+                {
+                    fieldWorld.Step(0.005);
+                }
+                TEST_EXPECT_FALSE(ctx, bi.IsActive(rb0->bodyID));
+                TEST_EXPECT_NEAR(ctx, bi.GetLinearVelocity(rb0->bodyID).Length(), 0.0f, 1e-4f);
+            }
+
+            fieldWorld.Shutdown();
+        }
+
+        // MR6: Default spawn avoids field obstacles (e.g. Block_Field Blue Hub near L/4)
+        {
+            std::cout << "  -> MR6: Default field spawn avoids overlapping field colliders\n";
+            const char* blockFieldPath = "FRCBananaSim/Resources/Fields/Block_Field/field.json";
+            if (std::filesystem::exists(blockFieldPath))
+            {
+                auto sel = Session::ResolveRobotSelection(0, nullptr);
+                if (sel.ok)
+                {
+                    Core::SimulationWorld blockWorld;
+                    TEST_EXPECT_TRUE(ctx, blockWorld.Initialize(true));
+                    Core::RobotSlotConfig cfg;
+                    cfg.enabled = true;
+                    cfg.paths = sel.paths;
+                    cfg.hasExplicitStartPose = false;
+                    cfg.enableTransports = false;
+                    std::string err;
+                    TEST_EXPECT_TRUE(ctx, blockWorld.ConfigureRobotSlot(0, cfg, err));
+                    TEST_EXPECT_TRUE(ctx, blockWorld.LoadFieldFromFile(blockFieldPath, err));
+
+                    for (int step = 0; step < 50; ++step)
+                    {
+                        blockWorld.Step(0.005);
+                    }
+
+                    auto* slot = blockWorld.GetSlot(0);
+                    auto* rb = blockWorld.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(slot->robot.chassisEntity);
+                    TEST_EXPECT_TRUE(ctx, rb != nullptr && !rb->bodyID.IsInvalid());
+                    if (rb && !rb->bodyID.IsInvalid())
+                    {
+                        const JPH::RVec3 jPos = blockWorld.GetJoltContext().GetBodyInterface().GetPosition(rb->bodyID);
+                        TEST_EXPECT_TRUE(ctx, jPos.GetY() >= -0.02);
+                    }
+                    blockWorld.Shutdown();
+                }
+            }
+        }
+
         std::cout << "[PASS] MultiRobotWorldTest\n";
     }
 }

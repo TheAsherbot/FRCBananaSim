@@ -414,6 +414,159 @@ namespace
         }
     }
 
+    glm::quat FieldColliderEngineRotation(const FRCBananaSim::Field::Collider& c)
+    {
+        const glm::quat qYaw = glm::angleAxis(glm::radians(static_cast<float>(c.yawDeg)), glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::quat qPitch = glm::angleAxis(glm::radians(static_cast<float>(-c.pitchDeg)), glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::quat qRoll = glm::angleAxis(glm::radians(static_cast<float>(c.rollDeg)), glm::vec3(0.0f, 0.0f, 1.0f));
+        glm::quat rot = qYaw * qPitch * qRoll;
+        if (c.shape == "Bar")
+        {
+            rot = rot * glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+        }
+        return rot;
+    }
+
+    void SetGroundVisualAlpha(Scene& scene, float alpha)
+    {
+        auto entities = scene.Query<ColliderComponent, MeshComponent>();
+        for (Entity e : entities)
+        {
+            auto* col = scene.GetComponent<ColliderComponent>(e);
+            auto* mesh = scene.GetComponent<MeshComponent>(e);
+            if (col && mesh && col->isGround)
+            {
+                mesh->alpha = alpha;
+            }
+        }
+    }
+
+    void BuildFieldVisuals(
+        Scene& scene,
+        FRCBananaSim::Renderer::Renderer& renderer,
+        const FRCBananaSim::Field::FieldManifest& manifest,
+        const std::filesystem::path& packDir,
+        bool hideSolidMeshes,
+        std::vector<Entity>& outVisualEntities,
+        bool& outHasGlb)
+    {
+        for (Entity vis : outVisualEntities)
+        {
+            if (vis != invalidEntity && scene.IsEntityValid(vis))
+            {
+                scene.DestroyEntity(vis);
+            }
+        }
+        outVisualEntities.clear();
+        outHasGlb = false;
+
+        auto addVisualEntity = [&](const glm::vec3& pos, const glm::quat& rot, const glm::vec3& scale,
+                                   PrimitiveShape shape, const glm::vec3& color, float alpha,
+                                   const std::string& glbPath = std::string())
+        {
+            Entity vis = scene.CreateEntity();
+            TransformComponent t;
+            t.position = pos;
+            t.rotation = rot;
+            t.scale = scale;
+            scene.AddComponent(vis, t);
+
+            WorldTransformComponent wt;
+            wt.worldPosition = pos;
+            wt.worldRotation = rot;
+            wt.worldScale = scale;
+            scene.AddComponent(vis, wt);
+
+            MeshComponent m;
+            m.shape = shape;
+            m.color = color;
+            m.alpha = alpha;
+            m.glbAssetPath = glbPath;
+            scene.AddComponent(vis, m);
+            outVisualEntities.push_back(vis);
+        };
+
+        if (!manifest.visualGlb.empty())
+        {
+            std::error_code ec;
+            const std::filesystem::path glbPath = packDir / manifest.visualGlb;
+            if (std::filesystem::exists(glbPath, ec))
+            {
+                glm::vec3 pos(0.0f);
+                glm::quat rot(1.0f, 0.0f, 0.0f, 0.0f);
+                if (renderer.GetGlbFieldTransform(
+                        glbPath.string(), manifest.visualOffsetM, manifest.visualYawDeg, pos, rot))
+                {
+                    addVisualEntity(pos, rot, glm::vec3(1.0f), PrimitiveShape::GlbMesh,
+                        glm::vec3(1.0f), hideSolidMeshes ? 0.0f : 1.0f, glbPath.string());
+                    outHasGlb = true;
+                }
+            }
+        }
+
+        if (outHasGlb)
+        {
+            // Hide the flat green ground mesh to prevent Z-fighting with the GLB carpet.
+            SetGroundVisualAlpha(scene, 0.0f);
+            return;
+        }
+
+        SetGroundVisualAlpha(scene, hideSolidMeshes ? 0.0f : 1.0f);
+
+        for (const auto& c : manifest.colliders)
+        {
+            if (c.hidden) continue;
+
+            const glm::dvec3 engD = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                c.centerM, manifest.fieldLengthM, manifest.fieldWidthM);
+            const glm::vec3 pos(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
+            const glm::quat rot = FieldColliderEngineRotation(c);
+
+            glm::dvec3 h = c.halfExtentsM;
+            h.x = std::max(0.005, h.x);
+            h.y = std::max(0.005, h.y);
+            h.z = std::max(0.005, h.z);
+
+            PrimitiveShape shape = PrimitiveShape::Cube;
+            glm::vec3 scale(
+                static_cast<float>(h.y * 2.0),
+                static_cast<float>(h.z * 2.0),
+                static_cast<float>(h.x * 2.0));
+
+            if (c.shape == "Sphere")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max({h.x, h.y, h.z}));
+                shape = PrimitiveShape::Sphere;
+                scale = glm::vec3(r * 2.0f);
+            }
+            else if (c.shape == "Bar")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : h.x);
+                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.y);
+                shape = PrimitiveShape::Cylinder;
+                scale = glm::vec3(r * 2.0f, hh * 2.0f, r * 2.0f);
+            }
+            else if (c.shape == "Cylinder")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.z);
+                shape = PrimitiveShape::Cylinder;
+                scale = glm::vec3(r * 2.0f, hh * 2.0f, r * 2.0f);
+            }
+            else if (c.shape == "Capsule")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : std::max(0.01, h.z - r));
+                shape = PrimitiveShape::Cylinder;
+                scale = glm::vec3(r * 2.0f, (hh + r) * 2.0f, r * 2.0f);
+            }
+
+            addVisualEntity(pos, rot, scale, shape,
+                c.oneWay ? glm::vec3(0.30f, 0.72f, 0.88f) : glm::vec3(0.55f, 0.60f, 0.68f),
+                hideSolidMeshes ? 0.0f : (c.oneWay ? 0.35f : 0.85f));
+        }
+    }
+
     void RenderSceneDebugDraw(
         Scene& scene,
         bool showColliders,
@@ -422,7 +575,8 @@ namespace
         bool showTrajectoryTrails,
         bool alwaysOnTop,
         const FRCBananaSim::Robot::AssembledRobot& robot,
-        const std::unordered_map<Entity, std::vector<glm::vec3>>& trajectoryHistory)
+        const std::unordered_map<Entity, std::vector<glm::vec3>>& trajectoryHistory,
+        const FRCBananaSim::Field::FieldManifest* fieldManifest = nullptr)
     {
         bool depthTest = !alwaysOnTop;
 
@@ -458,6 +612,55 @@ namespace
                     break;
                 default:
                     break;
+                }
+            }
+
+            if (fieldManifest)
+            {
+                for (const auto& c : fieldManifest->colliders)
+                {
+                    if (c.hidden) continue;
+                    const glm::dvec3 engD = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                        c.centerM, fieldManifest->fieldLengthM, fieldManifest->fieldWidthM);
+                    const glm::vec3 center(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
+                    const glm::quat rot = FieldColliderEngineRotation(c);
+                    const glm::vec3 color = c.oneWay
+                        ? glm::vec3(0.25f, 0.85f, 0.95f)
+                        : glm::vec3(0.90f, 0.65f, 0.25f);
+                    glm::dvec3 h = c.halfExtentsM;
+                    h.x = std::max(0.005, h.x);
+                    h.y = std::max(0.005, h.y);
+                    h.z = std::max(0.005, h.z);
+
+                    if (c.shape == "Sphere")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max({h.x, h.y, h.z}));
+                        FRCBananaSim::Utils::DebugDraw::Sphere(center, r, color, 12, depthTest);
+                    }
+                    else if (c.shape == "Bar")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : h.x);
+                        const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.y);
+                        FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh, color, 12, depthTest);
+                    }
+                    else if (c.shape == "Cylinder")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                        const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.z);
+                        FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh, color, 12, depthTest);
+                    }
+                    else if (c.shape == "Capsule")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                        const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : std::max(0.01, h.z - r));
+                        FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh + r, color, 12, depthTest);
+                    }
+                    else
+                    {
+                        DrawOrientedBox(center, rot,
+                            glm::vec3(static_cast<float>(h.y), static_cast<float>(h.z), static_cast<float>(h.x)),
+                            color, depthTest);
+                    }
                 }
             }
         }
@@ -742,6 +945,8 @@ int main(int argc, char* argv[])
 
     std::string fieldStatus = "no field pack loaded";
     std::string loadedFieldPack;
+    std::vector<Entity> fieldVisualEntities;
+    bool hasFieldVisualGlb = false;
     auto loadFieldPack = [&](const std::string& want) -> bool
     {
         for (auto root : {"FRCBananaSim/Resources", "Resources",
@@ -761,6 +966,8 @@ int main(int argc, char* argv[])
                     (pack.value() / "field.json").string(), err)) {
                 fieldStatus = world.GetFieldManifest().seasonName;
                 loadedFieldPack = pack.value().filename().string();
+                BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
+                    pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb);
                 trackManagedPieces();
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
@@ -1091,7 +1298,8 @@ int main(int argc, char* argv[])
         // link poses are this frame's, not last frame's).
         RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
             showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
-            projectileTrajectoryHistory);
+            projectileTrajectoryHistory,
+            world.HasFieldManifest() ? &world.GetFieldManifest() : nullptr);
 
         // D. Flush Line Buffer to GPU
         renderer.FlushDebugDraw();
@@ -1527,6 +1735,17 @@ int main(int argc, char* argv[])
                             {
                                 m->alpha = meshAlpha;
                             }
+                        }
+                        for (Entity vis : fieldVisualEntities)
+                        {
+                            if (auto* m = scene.GetComponent<MeshComponent>(vis))
+                            {
+                                m->alpha = meshAlpha;
+                            }
+                        }
+                        if (!hasFieldVisualGlb)
+                        {
+                            SetGroundVisualAlpha(scene, meshAlpha);
                         }
                     }
 

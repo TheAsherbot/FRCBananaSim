@@ -16,6 +16,11 @@
 
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLockInterface.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ObjectLayer.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 
 #include <algorithm>
 #include <cmath>
@@ -211,6 +216,7 @@ namespace FRCBananaSim::Core
             xM = fieldManifest_.fieldLengthM * 0.25;
             yM = fieldManifest_.fieldWidthM * 0.5;
             headingDeg = 0.0;
+            bool resolvedStation = false;
             const std::string key = AllianceStationKey(cfg.allianceStation);
             if (!key.empty())
             {
@@ -221,6 +227,91 @@ namespace FRCBananaSim::Core
                     xM = it->second.xM;
                     yM = it->second.yM;
                     headingDeg = it->second.headingDeg;
+                    resolvedStation = true;
+                }
+            }
+
+            // If no explicit station start pose was selected, verify the
+            // quarter-field fallback does not overlap a field obstacle
+            // (e.g. a mid-zone Hub sitting near x = L/4 in 2026 layouts).
+            if (!resolvedStation && joltContext_.IsInitialized() && !fieldColliderBodies_.Empty())
+            {
+                struct NonMovingBroadPhaseFilter final : public JPH::BroadPhaseLayerFilter
+                {
+                    bool ShouldCollide(JPH::BroadPhaseLayer inLayer) const override
+                    {
+                        return inLayer == Physics::BroadPhaseLayers::NonMoving;
+                    }
+                };
+                struct NonMovingObstacleFilter final : public JPH::ObjectLayerFilter
+                {
+                    bool ShouldCollide(JPH::ObjectLayer inLayer) const override
+                    {
+                        return inLayer == Physics::ObjectLayers::NonMoving;
+                    }
+                };
+
+                // Check a generous robot envelope above the carpet (z in [0.05, 1.05] m)
+                // so flat floor strips do not disqualify clear spawn spots.
+                JPH::BoxShapeSettings probeSettings(JPH::Vec3(0.52f, 0.50f, 0.52f));
+                auto probeResult = probeSettings.Create();
+                if (probeResult.IsValid())
+                {
+                    const auto& narrow = joltContext_.GetPhysicsSystem().GetNarrowPhaseQuery();
+                    NonMovingBroadPhaseFilter bpFilter;
+                    NonMovingObstacleFilter objFilter;
+                    JPH::CollideShapeSettings settings;
+
+                    auto isPoseClear = [&](double cx, double cy) -> bool
+                    {
+                        const glm::dvec3 pE = Field::FieldCoords::WpiNwuToEngine(
+                            glm::dvec3(cx, cy, 0.55),
+                            fieldManifest_.fieldLengthM,
+                            fieldManifest_.fieldWidthM);
+                        const JPH::RVec3 jPos(
+                            static_cast<float>(pE.x),
+                            static_cast<float>(pE.y),
+                            static_cast<float>(pE.z));
+                        const JPH::RMat44 xform = JPH::RMat44::sTranslation(jPos);
+                        JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> collector;
+                        narrow.CollideShape(probeResult.Get().GetPtr(),
+                            JPH::Vec3::sReplicate(1.0f), xform, settings, jPos,
+                            collector, bpFilter, objFilter);
+                        return !collector.HadHit();
+                    };
+
+                    if (!isPoseClear(xM, yM))
+                    {
+                        struct Candidate { double x; double y; double hdg; };
+                        std::vector<Candidate> candidates;
+                        if (!key.empty())
+                        {
+                            auto it = fieldManifest_.allianceStations.find(key);
+                            if (it != fieldManifest_.allianceStations.end())
+                                candidates.push_back({it->second.xM, it->second.yM, it->second.headingDeg});
+                        }
+                        const double L = fieldManifest_.fieldLengthM;
+                        const double W = fieldManifest_.fieldWidthM;
+                        for (double xf : {0.20, 0.15, 0.10, 0.30, 0.35})
+                            for (double yf : {0.50, 0.35, 0.65, 0.25, 0.75})
+                                candidates.push_back({L * xf, W * yf, 0.0});
+                        for (const char* stKey : {"Blue2", "Blue1", "Blue3", "Red2", "Red1", "Red3"})
+                        {
+                            auto it = fieldManifest_.allianceStations.find(stKey);
+                            if (it != fieldManifest_.allianceStations.end())
+                                candidates.push_back({it->second.xM, it->second.yM, it->second.headingDeg});
+                        }
+                        for (const auto& c : candidates)
+                        {
+                            if (std::isfinite(c.x) && std::isfinite(c.y) && isPoseClear(c.x, c.y))
+                            {
+                                xM = c.x;
+                                yM = c.y;
+                                headingDeg = c.hdg;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -366,6 +457,8 @@ namespace FRCBananaSim::Core
                 static_cast<float>(piece.config.colorRgb.z));
             params.name = piece.config.name;
             params.subShapes = piece.config.subShapes;
+            params.spawnAsleep = (glm::length(velNwu) < 1e-6 &&
+                                  piece.spawn.z <= piece.config.RestHeightM() + 0.01);
 
             const glm::vec3 posEngine = WorldNwuToEngine(piece.spawn);
             // NWU velocity -> engine (x=width, y=up, z=length).
@@ -954,10 +1047,34 @@ namespace FRCBananaSim::Core
             }
         }
 
-        // 5. Immediately propagate joint kinematics & link transforms
+        // 5. Immediately propagate joint kinematics, flywheel visuals, and Jolt kinematic bodies
         if (slot.robot.jointKinematicsSystem)
         {
             slot.robot.jointKinematicsSystem->FixedUpdate(0.0);
+        }
+        if (slot.robot.flywheelSystem)
+        {
+            slot.robot.flywheelSystem->RenderUpdate();
+        }
+        if (joltContext_.IsInitialized())
+        {
+            auto& bi = joltContext_.GetBodyInterface();
+            for (ECS::Core::Entity owned : slot.robot.ownedEntities)
+            {
+                if (owned == targetEntity) continue;
+                auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(owned);
+                auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(owned);
+                if (!rb || !t || !rb->isCreated || rb->bodyID.IsInvalid()) continue;
+                if (rb->motionType == Physics::Components::BodyMotionType::Kinematic && bi.IsAdded(rb->bodyID))
+                {
+                    bi.SetPositionAndRotation(
+                        rb->bodyID,
+                        JPH::RVec3(t->position.x, t->position.y, t->position.z),
+                        JPH::Quat(t->rotation.x, t->rotation.y, t->rotation.z, t->rotation.w),
+                        JPH::EActivation::DontActivate);
+                    bi.SetLinearAndAngularVelocity(rb->bodyID, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                }
+            }
         }
         scene_.UpdateSystems();
 

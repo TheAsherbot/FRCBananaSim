@@ -597,6 +597,7 @@ namespace FRCBananaSim::Session
         glm::vec3 sizeM{0.0f, 0.0f, 0.0f};
         glm::vec3 colorRgb{1.00f, 0.50f, 0.05f};
         std::string name = "Ball6Inch";
+        bool spawnAsleep = false;
         // Compound piece primitives (cone/indented prism); empty
         // = single primitive from shape/size above.
         std::vector<Field::PieceSubShape> subShapes;
@@ -645,6 +646,7 @@ namespace FRCBananaSim::Session
         // 456 permanently-awake bodies at 1 kHz both explode
         // from contact jitter and eat the whole frame.
         rb.allowSleeping = true;
+        rb.spawnAsleep = params.spawnAsleep;
         rb.linearVelocity = velocity;
         scene.AddComponent(ball, rb);
 

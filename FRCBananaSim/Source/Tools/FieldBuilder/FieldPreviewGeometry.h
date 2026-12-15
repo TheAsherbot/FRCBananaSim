@@ -7,6 +7,7 @@
 // Red, field center at origin) via Field::FieldCoords, matching Main.
 #include "Field/FieldSchema.h"
 #include "Field/FieldLoader.h"
+#include "Renderer/GlbMeshLoader.h"
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
@@ -309,32 +310,23 @@ PreviewMesh MakeCylinderMesh();
 // Copy with hidden layers removed (labels kept only if layers.labels).
 PreviewScene FilterPreviewScene(const PreviewScene& s,const PreviewLayers& layers);
 
-// Model matrix placing a field visual.glb flat on the carpet, centered.
-// Onshape GLB is Z-up (x=length,y=width,z=height); glTF-standard is
-// Y-up (x=length,y=height,z=width). Engine is x=width,y=up,z=length.
-// Detected from bounds extents (smallest extent = height axis).
-glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax);
-
-// Dense-cluster bounds of a GLB vertex sample: per axis, the largest
-// contiguous run of populated histogram bins. Outlier geometry that
-// is sparse and separated by empty space (the scoring table beside
-// the field, stray end tables) falls outside the run, so centering
-// on these bounds aligns the FIELD, not the whole export. Centering
-// on total bounds dragged Asher's field ~0.84 m sideways.
-struct GlbRobustBounds { glm::vec3 mn{0,0,0}, mx{0,0,0}; bool valid=false; };
-// Weighted sample point: triangle centroid + triangle area. Area
-// weighting is essential - vertex density is dominated by detailed
-// mechanisms (hubs), while the carpet/perimeter are few huge
-// triangles; area makes the field rectangle the dominant cluster.
-struct GlbSamplePoint { glm::vec3 pos{0,0,0}; float weight=1.0f; };
-GlbRobustBounds RobustGlbBounds(const std::vector<GlbSamplePoint>& samples);
+using GlbRobustBounds = Renderer::GlbRobustBounds;
+using GlbSamplePoint = Renderer::GlbSamplePoint;
+inline GlbRobustBounds RobustGlbBounds(const std::vector<GlbSamplePoint>& samples) {
+    return Renderer::ComputeRobustGlbBounds(samples);
+}
 
 // Alignment-aware matrix: rotation/base from total bounds, center
 // from robust bounds, plus the pack's manual nudge (NWU offset +
 // yaw, FieldManifest::visualOffsetM/visualYawDeg).
-glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax,
-                                const GlbRobustBounds& robust,
-                                glm::dvec3 visualOffsetM, double visualYawDeg);
+inline glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax) {
+    return Renderer::GlbFieldModelMatrix(boundsMin, boundsMax);
+}
+inline glm::mat4 GlbPreviewModelMatrix(glm::vec3 boundsMin, glm::vec3 boundsMax,
+                                       const GlbRobustBounds& robust,
+                                       glm::dvec3 visualOffsetM, double visualYawDeg) {
+    return Renderer::GlbFieldModelMatrix(boundsMin, boundsMax, robust, visualOffsetM, visualYawDeg);
+}
 
 // Free-fly camera: an eye position plus look yaw/pitch. There is
 // no orbit target - dragging turns the view from where the eye
