@@ -563,15 +563,13 @@ glm::mat4 GlbFieldModelMatrix(glm::vec3 mn, glm::vec3 mx,
                               const GlbRobustBounds& robust,
                               glm::dvec3 visualOffsetM, double visualYawDeg) {
     glm::mat4 rot = GlbAxisRotation(mn, mx);
-    // Center on FULL bounds: visualOffsetM in field.json was
-    // tuned against full-bounds centering in FieldBuilder.
-    // Robust bounds exclude outliers (scoring table, carpet
-    // apron), which shifts the visual meters away from the
-    // colliders/pieces. Robust bounds remain for culling.
-    (void)robust;
-    glm::vec3 ctr = (mn + mx) * 0.5f;
+    // Center on robust bounds (dense field cluster, ignoring
+    // scoring-table/carpet-apron outliers): visualOffsetM was
+    // tuned against this in FieldBuilder, and Main shares it.
+    glm::vec3 ctr = robust.valid ? (robust.mn + robust.mx) * 0.5f : (mn + mx) * 0.5f;
     glm::vec3 c2 = glm::vec3(rot * glm::vec4(ctr, 1.0f));
-    float baseY = TransformedMinY(rot, mn, mx);
+    float baseY = robust.valid ? TransformedMinY(rot, robust.mn, robust.mx)
+                               : TransformedMinY(rot, mn, mx);
     glm::mat4 model = glm::translate(glm::mat4(1.0f),
         glm::vec3{-c2.x, -baseY, -c2.z}) * rot;
     if (visualYawDeg != 0.0) {
