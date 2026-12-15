@@ -205,6 +205,7 @@ struct EditorUiState {
     std::vector<glm::vec3> groupFirstTris, groupSecondTris;
     bool alignAxis[3]={true,true,true};
     int selectedPlane=0;
+    bool showPlanes=true;
     double planeOffsetM=0.0, planeAngleDeg=45.0;
     void ClearMeasure(){ measureFirst={}; measureSecond={};
         groupFirst={}; groupSecond={};
@@ -872,6 +873,8 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     ImGui::Checkbox("Tags",&ly.aprilTags); ImGui::SameLine();
     ImGui::Checkbox("Stations",&ly.stations); ImGui::SameLine();
     ImGui::Checkbox("Labels",&ly.labels); ImGui::SameLine();
+    ImGui::Checkbox("Planes",&ui.showPlanes); ImGui::SameLine();
+    ImGui::Checkbox("Carpet",&ly.carpet); ImGui::SameLine();
     ImGui::SetNextItemWidth(110.0f);
     if(ImGui::SliderFloat("FOV",&pv.cam.fovDeg,20.0f,100.0f,"%.0f"))
         pv.cam.SetFov(pv.cam.fovDeg);
@@ -1390,7 +1393,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
             {0.2f,1.0f,0.4f,0.85f});
     // Selected mirror plane: translucent quad (NWU -> engine:
     // x=width, y=up, z=length, centered).
-    if(ui.selectedPlane>=0&&
+    if(ui.showPlanes&&ui.selectedPlane>=0&&
        ui.selectedPlane<(int)m.mirrorPlanes.size()){
         auto&plane=m.mirrorPlanes[ui.selectedPlane];
         glm::dvec3 n=plane.normal;
