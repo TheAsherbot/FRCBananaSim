@@ -1042,10 +1042,8 @@ int main(int argc, char* argv[])
     uint64_t totalSimSteps = 0;
     FRCBananaSim::Session::TransportState& lastTransportState = slot0->lastTransportState;
 
-    world.onSubstepComplete = [&](double dt)
+    auto updateBallAndRollerTracking = [&](double stepDt)
     {
-        SIM_PROFILE_SCOPE("SimulationSubstepHook");
-
         // Sync visual roller spins from FlywheelComponent::angularPositionRad
         for (const auto& rv : rollerVisuals)
         {
@@ -1058,58 +1056,57 @@ int main(int argc, char* argv[])
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
 
-        // Track ball flight & trajectory trails
+        // Track ball flight & trajectory trails using transforms/velocities
+        // already pulled from Jolt (avoids per-substep Jolt mutex locks across 400+ balls).
         for (auto& bt : ballTrackers)
         {
             if (bt.entity == invalidEntity || !scene.IsEntityValid(bt.entity)) continue;
-            bt.lifeTimeS += dt;
+            bt.lifeTimeS += stepDt;
 
+            auto* tc = scene.GetComponent<TransformComponent>(bt.entity);
             auto* rb = scene.GetComponent<RigidBodyComponent>(bt.entity);
-            if (rb && !rb->bodyID.IsInvalid() && joltContext.IsInitialized())
-            {
-                JPH::RVec3 jp = joltContext.GetBodyInterface().GetPosition(rb->bodyID);
-                JPH::Vec3 jv = joltContext.GetBodyInterface().GetLinearVelocity(rb->bodyID);
-                glm::vec3 pos(static_cast<float>(jp.GetX()), static_cast<float>(jp.GetY()), static_cast<float>(jp.GetZ()));
-                glm::vec3 vel(jv.GetX(), jv.GetY(), jv.GetZ());
+            if (!tc || !rb) continue;
 
-                if (!bt.launched && pos.y > 0.65f && glm::length(vel) > 3.0f)
+            const glm::vec3& pos = tc->position;
+            const glm::vec3& vel = rb->linearVelocity;
+            const float speedSq = glm::dot(vel, vel);
+
+            if (!bt.launched && pos.y > 0.65f && speedSq > 9.0f)
+            {
+                bt.launched = true;
+                bt.exitSpeedMPerS = std::sqrt(speedSq);
+                bt.launchVel = vel;
+            }
+            else if (bt.launched && !bt.landed && pos.y <= 0.14f && bt.lifeTimeS > 0.35)
+            {
+                bt.landed = true;
+                ShotRecord rec;
+                rec.exitSpeedMPerS = bt.exitSpeedMPerS;
+                rec.exitElevDeg = glm::degrees(std::atan2(bt.launchVel.y, std::hypot(bt.launchVel.x, bt.launchVel.z)));
+                rec.exitAzimDeg = glm::degrees(std::atan2(bt.launchVel.x, bt.launchVel.z));
+                rec.landPos = pos;
+                shotRecords.push_back(rec);
+                if (shotRecords.size() > 12)
                 {
-                    bt.launched = true;
-                    bt.exitSpeedMPerS = glm::length(vel);
-                    bt.launchVel = vel;
-                }
-                else if (bt.launched && !bt.landed && pos.y <= 0.14f && bt.lifeTimeS > 0.35)
-                {
-                    bt.landed = true;
-                    ShotRecord rec;
-                    rec.exitSpeedMPerS = bt.exitSpeedMPerS;
-                    rec.exitElevDeg = glm::degrees(std::atan2(bt.launchVel.y, std::hypot(bt.launchVel.x, bt.launchVel.z)));
-                    rec.exitAzimDeg = glm::degrees(std::atan2(bt.launchVel.x, bt.launchVel.z));
-                    rec.landPos = pos;
-                    shotRecords.push_back(rec);
-                    if (shotRecords.size() > 12)
-                    {
-                        shotRecords.erase(shotRecords.begin());
-                    }
+                    shotRecords.erase(shotRecords.begin());
                 }
             }
 
-            if (totalSimSteps % 2 == 0)
+            if (bt.launched || speedSq > 0.0625f)
             {
-                if (auto* tc = scene.GetComponent<TransformComponent>(bt.entity))
+                auto& trail = projectileTrajectoryHistory[bt.entity];
+                if (trail.empty() || glm::distance(trail.back(), pos) > 0.02f)
                 {
-                    if (bt.launched || glm::length(rb ? rb->linearVelocity : glm::vec3(0.0f)) > 0.25f)
-                    {
-                        auto& trail = projectileTrajectoryHistory[bt.entity];
-                        if (trail.empty() || glm::distance(trail.back(), tc->position) > 0.02f)
-                        {
-                            trail.push_back(tc->position);
-                            if (trail.size() > 250) trail.erase(trail.begin());
-                        }
-                    }
+                    trail.push_back(pos);
+                    if (trail.size() > 250) trail.erase(trail.begin());
                 }
             }
         }
+    };
+
+    world.onSubstepComplete = [&](double dt)
+    {
+        SIM_PROFILE_SCOPE("SimulationSubstepHook");
 
         // Opt-in diagnostic log, decimated to at most 200 Hz during the
         // constant 1 kHz plant substeps (logger enforces the same interval).
@@ -1201,6 +1198,7 @@ int main(int argc, char* argv[])
             {
                 doSingleStep = false;
                 world.Step(dt);
+                updateBallAndRollerTracking(dt);
             }
         }
         else
@@ -1211,6 +1209,7 @@ int main(int argc, char* argv[])
             {
                 simAccumulator -= dt;
                 world.Step(dt);
+                updateBallAndRollerTracking(dt);
                 ++steps;
             }
         }

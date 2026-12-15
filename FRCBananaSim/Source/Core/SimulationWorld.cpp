@@ -506,6 +506,7 @@ namespace FRCBananaSim::Core
             rb->linearVelocity = glm::vec3(0.0f);
             rb->angularVelocity = glm::vec3(0.0f);
             rb->useCCD = false;
+            rb->syncedSleepingPose = false;
             if (!rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
             {
                 auto& bi = joltContext_.GetBodyInterface();
@@ -1171,6 +1172,12 @@ namespace FRCBananaSim::Core
                 }
                 if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
                 {
+                    if (!b->IsActive())
+                    {
+                        mp.speedMps = 0.0;
+                        rb->useCCD = false;
+                        continue;
+                    }
                     const JPH::Vec3 v = b->GetLinearVelocity();
                     mp.speedMps = std::sqrt(v.GetX() * v.GetX() + v.GetY() * v.GetY() + v.GetZ() * v.GetZ());
                 }
@@ -1211,8 +1218,10 @@ namespace FRCBananaSim::Core
             return;
         }
 
+        // ScoringEngine::PieceEntersZone only triggers when p.active && p.pos != p.prevPos;
+        // skipping stationary sleeping pieces avoids copying/scanning 400+ Field::PieceStates per tick.
         std::vector<Field::PieceState> evalPieces;
-        evalPieces.reserve(pieceManager_->Pieces().size());
+        std::vector<size_t> evalIndices;
 
         for (size_t idx = 0; idx < pieceManager_->Pieces().size(); ++idx)
         {
@@ -1223,7 +1232,11 @@ namespace FRCBananaSim::Core
                 ECS::Core::Entity e = managedPieceEntities_[idx];
                 if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
                 {
-                    mp.state.pos = EngineToWorldNwu(t->position);
+                    const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                    if (!rb || !rb->syncedSleepingPose)
+                    {
+                        mp.state.pos = EngineToWorldNwu(t->position);
+                    }
                 }
                 if (auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
                 {
@@ -1232,7 +1245,11 @@ namespace FRCBananaSim::Core
                     mp.stored = (gp->state == Interaction::Components::GamePieceState::Stored);
                 }
             }
-            evalPieces.push_back(mp.state);
+            if (mp.state.active && mp.state.pos != mp.state.prevPos)
+            {
+                evalPieces.push_back(mp.state);
+                evalIndices.push_back(idx);
+            }
         }
 
         std::vector<Field::RobotState> robotStates;
@@ -1286,11 +1303,12 @@ namespace FRCBananaSim::Core
         matchController_->Scoring().Update(
             simTimeS_, matchTimeS, dsState.autonomous, evalPieces, robotStates);
 
-        for (size_t idx = 0; idx < evalPieces.size() && idx < pieceManager_->Pieces().size(); ++idx)
+        for (size_t eIdx = 0; eIdx < evalIndices.size(); ++eIdx)
         {
+            const size_t idx = evalIndices[eIdx];
             auto& mp = pieceManager_->Pieces()[idx];
-            const bool posTeleported = glm::distance(evalPieces[idx].pos, mp.state.pos) > 1e-4;
-            mp.state = evalPieces[idx];
+            const bool posTeleported = glm::distance(evalPieces[eIdx].pos, mp.state.pos) > 1e-4;
+            mp.state = evalPieces[eIdx];
             if (posTeleported && idx < managedPieceEntities_.size())
             {
                 const glm::vec3 newPosEngine = WorldNwuToEngine(mp.state.pos);
@@ -1307,6 +1325,7 @@ namespace FRCBananaSim::Core
                             rb->bodyID,
                             JPH::RVec3(newPosEngine.x, newPosEngine.y, newPosEngine.z),
                             JPH::EActivation::Activate);
+                        rb->syncedSleepingPose = false;
                     }
                 }
             }
