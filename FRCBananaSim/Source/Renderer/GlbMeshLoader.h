@@ -21,6 +21,9 @@ struct LoadedGlbModel {
     bool Empty() const { return subMeshes.empty(); }
 };
 bool LoadGlbModel(const std::filesystem::path& path, LoadedGlbModel& out);
+// Fast render-only loader: simplifies dense CAD assemblies (>= 25k tris) via
+// per-mesh normal-preserving vertex clustering while leaving small GLBs lossless.
+bool LoadGlbForRender(const std::filesystem::path& path, LoadedGlbModel& out);
 
 // Dense-cluster bounds of a GLB triangle sample: excludes detached outlier
 // tables/geometry so centering aligns on the main field rectangle.

@@ -23,8 +23,7 @@ namespace FRCBananaSim::Core::ECS::Systems
     void TransformPropagationSystem::Update()
     {
         SIM_PROFILE_SCOPE("TransformPropagationSystem::Update");
-        auto entitiesWithTransform = scene.Query<TransformComponent>();
-        for (Entity e : entitiesWithTransform)
+        scene.Each<TransformComponent>([&](Entity e, TransformComponent&)
         {
             auto* hierarchy = scene.GetComponent<HierarchyComponent>(e);
             if (!hierarchy || hierarchy->parent == invalidEntity)
@@ -34,14 +33,13 @@ namespace FRCBananaSim::Core::ECS::Systems
                     glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
                     glm::vec3(1.0f));
             }
-        }
+        });
     }
 
     void TransformPropagationSystem::RenderUpdate()
     {
         SIM_PROFILE_SCOPE("TransformPropagationSystem::RenderUpdate");
-        auto entitiesWithTransform = scene.Query<TransformComponent>();
-        for (Entity e : entitiesWithTransform)
+        scene.Each<TransformComponent>([&](Entity e, TransformComponent&)
         {
             auto* hierarchy = scene.GetComponent<HierarchyComponent>(e);
             if (!hierarchy || hierarchy->parent == invalidEntity)
@@ -51,7 +49,7 @@ namespace FRCBananaSim::Core::ECS::Systems
                     glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
                     glm::vec3(1.0f));
             }
-        }
+        });
     }
 
     void TransformPropagationSystem::Propagate(Entity entity,

@@ -1,6 +1,8 @@
 .vs/
 out/
 build/
+build_rel/
+build_test/
 Builds/
 telemetry_logs/
 build-linux/

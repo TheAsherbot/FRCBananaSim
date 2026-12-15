@@ -1844,6 +1844,7 @@ int main(int argc, char* argv[])
                             ImGui::TextUnformatted(m.rawKeysSummary.c_str());
                         }
                         ImGui::EndTable();
+
                     }
 
                     ImGui::EndTabItem();
@@ -1876,6 +1877,7 @@ int main(int argc, char* argv[])
                                 loadFieldPack(packs[packIdx]);
                         }
                     }
+
                     if (auto* matchCtl = world.GetMatchController()) {
                         const auto& fieldManifest = world.GetFieldManifest();
                         static int modeIdx = 0;

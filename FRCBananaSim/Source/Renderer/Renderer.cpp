@@ -48,24 +48,22 @@ layout (location = 0) in vec3 aPos;
 layout (location = 1) in vec3 aNormal;
 
 uniform mat4 uModel;
-uniform mat4 uView;
-uniform mat4 uProjection;
+uniform mat3 uNormalMat;
+uniform mat4 uViewProj;
 
 out vec3 vNormal;
-out vec3 vFragPos;
 
 void main()
 {
-    vFragPos = vec3(uModel * vec4(aPos, 1.0));
-    vNormal = mat3(transpose(inverse(uModel))) * aNormal;
-    gl_Position = uProjection * uView * vec4(vFragPos, 1.0);
+    vec4 worldPos = uModel * vec4(aPos, 1.0);
+    vNormal = uNormalMat * aNormal;
+    gl_Position = uViewProj * worldPos;
 }
 )";
 
         const char* kMeshFragmentSrc = R"(
 #version 330 core
 in vec3 vNormal;
-in vec3 vFragPos;
 
 uniform vec4 uColor;
 uniform vec3 uLightDir;
@@ -79,6 +77,47 @@ void main()
     vec3 ambient = 0.3 * uColor.rgb;
     vec3 diffuse = 0.7 * diff * uColor.rgb;
     FragColor = vec4(ambient + diffuse, uColor.a);
+}
+)";
+
+        const char* kInstancedVertexSrc = R"(
+#version 330 core
+layout (location = 0) in vec3 aPos;
+layout (location = 1) in vec3 aNormal;
+layout (location = 2) in mat4 iModel;
+layout (location = 6) in mat3 iNormalMat;
+layout (location = 9) in vec4 iColor;
+
+uniform mat4 uViewProj;
+
+out vec3 vNormal;
+out vec4 vColor;
+
+void main()
+{
+    vec4 worldPos = iModel * vec4(aPos, 1.0);
+    vNormal = iNormalMat * aNormal;
+    vColor = iColor;
+    gl_Position = uViewProj * worldPos;
+}
+)";
+
+        const char* kInstancedFragmentSrc = R"(
+#version 330 core
+in vec3 vNormal;
+in vec4 vColor;
+
+uniform vec3 uLightDir;
+
+out vec4 FragColor;
+
+void main()
+{
+    vec3 normal = normalize(vNormal);
+    float diff = max(dot(normal, -uLightDir), 0.0);
+    vec3 ambient = 0.3 * vColor.rgb;
+    vec3 diffuse = 0.7 * diff * vColor.rgb;
+    FragColor = vec4(ambient + diffuse, vColor.a);
 }
 )";
 
@@ -116,6 +155,35 @@ void main()
             glm::vec3 normal;
         };
 
+        struct ColoredMeshVertex
+        {
+            glm::vec3 position;
+            glm::vec3 normal;
+            glm::vec4 color;
+        };
+
+        const char* kGlbBatchVertexSrc = R"(
+#version 330 core
+layout (location = 0) in vec3 aPos;
+layout (location = 1) in vec3 aNormal;
+layout (location = 2) in vec4 aColor;
+
+uniform mat4 uModel;
+uniform mat3 uNormalMat;
+uniform mat4 uViewProj;
+
+out vec3 vNormal;
+out vec4 vColor;
+
+void main()
+{
+    vec4 worldPos = uModel * vec4(aPos, 1.0);
+    vNormal = uNormalMat * aNormal;
+    vColor = aColor;
+    gl_Position = uViewProj * worldPos;
+}
+)";
+
         std::vector<MeshVertex> GenerateCube()
         {
             std::vector<MeshVertex> v;
@@ -146,7 +214,7 @@ void main()
             return v;
         }
 
-        std::vector<MeshVertex> GenerateSphere(int rings = 16, int segments = 24)
+        std::vector<MeshVertex> GenerateSphere(int rings = 10, int segments = 16)
         {
             std::vector<MeshVertex> v;
             const float radius = 0.5f;
@@ -180,7 +248,7 @@ void main()
             return v;
         }
 
-        std::vector<MeshVertex> GenerateCylinderY(int segments = 24)
+        std::vector<MeshVertex> GenerateCylinderY(int segments = 16)
         {
             std::vector<MeshVertex> v;
             const float radius = 0.5f;
@@ -224,7 +292,7 @@ void main()
             return v;
         }
 
-        std::vector<MeshVertex> GenerateCylinderX(int segments = 24)
+        std::vector<MeshVertex> GenerateCylinderX(int segments = 16)
         {
             std::vector<MeshVertex> v;
             const float radius = 0.5f;
@@ -308,7 +376,7 @@ void main()
             GLsizei vertexCount = 0;
         };
 
-        PrimitiveMesh UploadMesh(const std::vector<MeshVertex>& vertices)
+        PrimitiveMesh UploadMesh(const std::vector<MeshVertex>& vertices, GLuint instanceVbo)
         {
             PrimitiveMesh mesh;
             mesh.vertexCount = static_cast<GLsizei>(vertices.size());
@@ -325,6 +393,32 @@ void main()
             glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVertex),
                 reinterpret_cast<void*>(offsetof(MeshVertex, normal)));
             glEnableVertexAttribArray(1);
+
+            if (instanceVbo != 0)
+            {
+                glBindBuffer(GL_ARRAY_BUFFER, instanceVbo);
+                for (GLuint col = 0; col < 4; ++col)
+                {
+                    const GLuint loc = 2 + col;
+                    glEnableVertexAttribArray(loc);
+                    glVertexAttribPointer(loc, 4, GL_FLOAT, GL_FALSE, sizeof(PrimitiveInstance),
+                        reinterpret_cast<void*>(offsetof(PrimitiveInstance, model) + col * sizeof(glm::vec4)));
+                    glVertexAttribDivisor(loc, 1);
+                }
+                for (GLuint col = 0; col < 3; ++col)
+                {
+                    const GLuint loc = 6 + col;
+                    glEnableVertexAttribArray(loc);
+                    glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, sizeof(PrimitiveInstance),
+                        reinterpret_cast<void*>(offsetof(PrimitiveInstance, normalMatrix) + col * sizeof(glm::vec3)));
+                    glVertexAttribDivisor(loc, 1);
+                }
+                glEnableVertexAttribArray(9);
+                glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, sizeof(PrimitiveInstance),
+                    reinterpret_cast<void*>(offsetof(PrimitiveInstance, color)));
+                glVertexAttribDivisor(9, 1);
+            }
+
             glBindVertexArray(0);
             return mesh;
         }
@@ -341,22 +435,37 @@ void main()
         bool valid = false;
 
         GLuint meshProgram = 0;
+        GLuint instancedProgram = 0;
+        GLuint glbBatchProgram = 0;
         GLuint debugLineProgram = 0;
         GLint meshLocModel = -1;
-        GLint meshLocView = -1;
-        GLint meshLocProjection = -1;
+        GLint meshLocNormalMat = -1;
+        GLint meshLocViewProj = -1;
         GLint meshLocColor = -1;
         GLint meshLocLightDir = -1;
+        GLint instLocViewProj = -1;
+        GLint instLocLightDir = -1;
+        GLint glbLocModel = -1;
+        GLint glbLocNormalMat = -1;
+        GLint glbLocViewProj = -1;
+        GLint glbLocLightDir = -1;
         GLint lineLocView = -1;
         GLint lineLocProjection = -1;
 
         glm::mat4 cachedView{ 1.0f };
         glm::mat4 cachedProj{ 1.0f };
+        glm::mat4 cachedViewProj{ 1.0f };
         glm::vec3 cachedLightDir = glm::normalize(glm::vec3(-0.4f, -1.0f, -0.3f));
+        bool meshFrameUniformsSet = false;
+        bool instancedFrameUniformsSet = false;
+        bool glbBatchFrameUniformsSet = false;
 
+        GLuint instanceVbo = 0;
+        size_t instanceVboCapacityBytes = 0;
         std::unordered_map<PrimitiveShape, PrimitiveMesh> primitives;
         struct GlbGpu { GLuint vao=0,vbo=0,ebo=0; GLsizei indexCount=0; glm::vec4 color{1,1,1,1}; };
         struct GlbCachedEntry {
+            GlbGpu opaqueCombined;
             std::vector<GlbGpu> subs;
             glm::vec3 boundsMin{0.0f}, boundsMax{0.0f};
             GlbRobustBounds robustBounds;
@@ -364,11 +473,48 @@ void main()
         std::unordered_map<std::string, GlbCachedEntry> glbCache;
         const GlbCachedEntry* LoadOrGetGlbModel(const std::string& path) {
             auto it=glbCache.find(path); if(it!=glbCache.end()) return &it->second;
-            LoadedGlbModel model; if(!LoadGlbModel(path,model)) return nullptr;
+            LoadedGlbModel model; if(!LoadGlbForRender(path,model)) return nullptr;
             GlbCachedEntry entry;
             entry.boundsMin = model.boundsMin;
             entry.boundsMax = model.boundsMax;
             entry.robustBounds = ComputeRobustGlbBounds(model);
+
+            size_t opaqueVerts = 0, opaqueIndices = 0;
+            for (const auto& sub : model.subMeshes) {
+                if (sub.baseColor.a >= 0.999f) {
+                    opaqueVerts += sub.positions.size();
+                    opaqueIndices += sub.indices.size();
+                }
+            }
+            if (opaqueIndices > 0) {
+                std::vector<ColoredMeshVertex> vtx;
+                std::vector<uint32_t> idx;
+                vtx.reserve(opaqueVerts);
+                idx.reserve(opaqueIndices);
+                for (const auto& sub : model.subMeshes) {
+                    if (sub.baseColor.a < 0.999f) continue;
+                    const uint32_t base = static_cast<uint32_t>(vtx.size());
+                    for (size_t i = 0; i < sub.positions.size(); ++i)
+                        vtx.push_back({ sub.positions[i], sub.normals[i], sub.baseColor });
+                    for (uint32_t k : sub.indices)
+                        idx.push_back(base + k);
+                }
+                GlbGpu& g = entry.opaqueCombined;
+                g.indexCount = static_cast<GLsizei>(idx.size());
+                glGenVertexArrays(1, &g.vao); glBindVertexArray(g.vao);
+                glGenBuffers(1, &g.vbo); glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+                glBufferData(GL_ARRAY_BUFFER, vtx.size() * sizeof(ColoredMeshVertex), vtx.data(), GL_STATIC_DRAW);
+                glGenBuffers(1, &g.ebo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ebo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size() * sizeof(uint32_t), idx.data(), GL_STATIC_DRAW);
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ColoredMeshVertex), reinterpret_cast<void*>(offsetof(ColoredMeshVertex, position)));
+                glEnableVertexAttribArray(0);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(ColoredMeshVertex), reinterpret_cast<void*>(offsetof(ColoredMeshVertex, normal)));
+                glEnableVertexAttribArray(1);
+                glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(ColoredMeshVertex), reinterpret_cast<void*>(offsetof(ColoredMeshVertex, color)));
+                glEnableVertexAttribArray(2);
+                glBindVertexArray(0);
+            }
+
             for(auto& sub: model.subMeshes){
                 std::vector<MeshVertex> vtx(sub.positions.size());
                 for(size_t i=0;i<sub.positions.size();++i) vtx[i]={sub.positions[i],sub.normals[i]};
@@ -443,6 +589,16 @@ void main()
         glDeleteShader(meshVS);
         glDeleteShader(meshFS);
 
+        GLuint instVS = CompileShader(GL_VERTEX_SHADER, kInstancedVertexSrc, "instanced mesh vertex");
+        GLuint instFS = CompileShader(GL_FRAGMENT_SHADER, kInstancedFragmentSrc, "instanced mesh fragment");
+        impl->instancedProgram = LinkProgram(instVS, instFS, "instanced mesh");
+        glDeleteShader(instVS);
+
+        GLuint glbVS = CompileShader(GL_VERTEX_SHADER, kGlbBatchVertexSrc, "glb batch vertex");
+        impl->glbBatchProgram = LinkProgram(glbVS, instFS, "glb batch");
+        glDeleteShader(glbVS);
+        glDeleteShader(instFS);
+
         GLuint lineVS = CompileShader(GL_VERTEX_SHADER, kDebugLineVertexSrc, "debug line vertex");
         GLuint lineFS = CompileShader(GL_FRAGMENT_SHADER, kDebugLineFragmentSrc, "debug line fragment");
         impl->debugLineProgram = LinkProgram(lineVS, lineFS, "debug line");
@@ -450,19 +606,28 @@ void main()
         glDeleteShader(lineFS);
 
         impl->meshLocModel = glGetUniformLocation(impl->meshProgram, "uModel");
-        impl->meshLocView = glGetUniformLocation(impl->meshProgram, "uView");
-        impl->meshLocProjection = glGetUniformLocation(impl->meshProgram, "uProjection");
+        impl->meshLocNormalMat = glGetUniformLocation(impl->meshProgram, "uNormalMat");
+        impl->meshLocViewProj = glGetUniformLocation(impl->meshProgram, "uViewProj");
         impl->meshLocColor = glGetUniformLocation(impl->meshProgram, "uColor");
         impl->meshLocLightDir = glGetUniformLocation(impl->meshProgram, "uLightDir");
+
+        impl->instLocViewProj = glGetUniformLocation(impl->instancedProgram, "uViewProj");
+        impl->instLocLightDir = glGetUniformLocation(impl->instancedProgram, "uLightDir");
+
+        impl->glbLocModel = glGetUniformLocation(impl->glbBatchProgram, "uModel");
+        impl->glbLocNormalMat = glGetUniformLocation(impl->glbBatchProgram, "uNormalMat");
+        impl->glbLocViewProj = glGetUniformLocation(impl->glbBatchProgram, "uViewProj");
+        impl->glbLocLightDir = glGetUniformLocation(impl->glbBatchProgram, "uLightDir");
 
         impl->lineLocView = glGetUniformLocation(impl->debugLineProgram, "uView");
         impl->lineLocProjection = glGetUniformLocation(impl->debugLineProgram, "uProjection");
 
-        impl->primitives[PrimitiveShape::Cube] = UploadMesh(GenerateCube());
-        impl->primitives[PrimitiveShape::Sphere] = UploadMesh(GenerateSphere());
-        impl->primitives[PrimitiveShape::Plane] = UploadMesh(GeneratePlane());
-        impl->primitives[PrimitiveShape::Cylinder] = UploadMesh(GenerateCylinderY());
-        impl->primitives[PrimitiveShape::CylinderX] = UploadMesh(GenerateCylinderX());
+        glGenBuffers(1, &impl->instanceVbo);
+        impl->primitives[PrimitiveShape::Cube] = UploadMesh(GenerateCube(), impl->instanceVbo);
+        impl->primitives[PrimitiveShape::Sphere] = UploadMesh(GenerateSphere(), impl->instanceVbo);
+        impl->primitives[PrimitiveShape::Plane] = UploadMesh(GeneratePlane(), impl->instanceVbo);
+        impl->primitives[PrimitiveShape::Cylinder] = UploadMesh(GenerateCylinderY(), impl->instanceVbo);
+        impl->primitives[PrimitiveShape::CylinderX] = UploadMesh(GenerateCylinderX(), impl->instanceVbo);
 
         glGenVertexArrays(1, &impl->debugLineVao);
         glGenBuffers(1, &impl->debugLineVbo);
@@ -503,7 +668,15 @@ void main()
             }
 
             glDeleteProgram(impl->meshProgram);
+            glDeleteProgram(impl->instancedProgram);
+            glDeleteProgram(impl->glbBatchProgram);
             glDeleteProgram(impl->debugLineProgram);
+
+            if (impl->instanceVbo != 0)
+            {
+                glDeleteBuffers(1, &impl->instanceVbo);
+                impl->instanceVbo = 0;
+            }
 
             for (auto& [shape, mesh] : impl->primitives)
             {
@@ -513,6 +686,12 @@ void main()
 
             for (auto& [path, entry] : impl->glbCache)
             {
+                if (entry.opaqueCombined.vao != 0)
+                {
+                    glDeleteVertexArrays(1, &entry.opaqueCombined.vao);
+                    glDeleteBuffers(1, &entry.opaqueCombined.vbo);
+                    glDeleteBuffers(1, &entry.opaqueCombined.ebo);
+                }
                 for (const auto& g : entry.subs)
                 {
                     glDeleteVertexArrays(1, &g.vao);
@@ -604,6 +783,10 @@ void main()
         float aspect = fbHeight > 0 ? static_cast<float>(fbWidth) / static_cast<float>(fbHeight) : 1.0f;
         impl->cachedView = impl->camera.GetViewMatrix();
         impl->cachedProj = impl->camera.GetProjectionMatrix(aspect);
+        impl->cachedViewProj = impl->cachedProj * impl->cachedView;
+        impl->meshFrameUniformsSet = false;
+        impl->instancedFrameUniformsSet = false;
+        impl->glbBatchFrameUniformsSet = false;
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -645,13 +828,18 @@ void main()
             * glm::mat4_cast(worldTransform.worldRotation)
             * glm::scale(glm::mat4(1.0f), worldTransform.worldScale);
 
+        glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(model)));
         glUseProgram(impl->meshProgram);
+        if (!impl->meshFrameUniformsSet)
+        {
+            glUniformMatrix4fv(impl->meshLocViewProj, 1, GL_FALSE, glm::value_ptr(impl->cachedViewProj));
+            glUniform3fv(impl->meshLocLightDir, 1, glm::value_ptr(impl->cachedLightDir));
+            impl->meshFrameUniformsSet = true;
+        }
         glUniformMatrix4fv(impl->meshLocModel, 1, GL_FALSE, glm::value_ptr(model));
-        glUniformMatrix4fv(impl->meshLocView, 1, GL_FALSE, glm::value_ptr(impl->cachedView));
-        glUniformMatrix4fv(impl->meshLocProjection, 1, GL_FALSE, glm::value_ptr(impl->cachedProj));
+        glUniformMatrix3fv(impl->meshLocNormalMat, 1, GL_FALSE, glm::value_ptr(normalMat));
         glm::vec4 color4(mesh.color, mesh.alpha);
         glUniform4fv(impl->meshLocColor, 1, glm::value_ptr(color4));
-        glUniform3fv(impl->meshLocLightDir, 1, glm::value_ptr(impl->cachedLightDir));
 
         if (mesh.alpha < 0.999f)
         {
@@ -659,11 +847,32 @@ void main()
         }
 
         if (isGlb) {
-            for (const auto& sub : glbEntry->subs) {
-                glm::vec4 c = sub.color; c.a *= mesh.alpha;
-                glUniform4fv(impl->meshLocColor, 1, glm::value_ptr(c));
-                glBindVertexArray(sub.vao);
-                glDrawElements(GL_TRIANGLES, sub.indexCount, GL_UNSIGNED_INT, nullptr);
+            if (mesh.alpha >= 0.999f && glbEntry->opaqueCombined.indexCount > 0) {
+                glUseProgram(impl->glbBatchProgram);
+                if (!impl->glbBatchFrameUniformsSet) {
+                    glUniformMatrix4fv(impl->glbLocViewProj, 1, GL_FALSE, glm::value_ptr(impl->cachedViewProj));
+                    glUniform3fv(impl->glbLocLightDir, 1, glm::value_ptr(impl->cachedLightDir));
+                    impl->glbBatchFrameUniformsSet = true;
+                }
+                glUniformMatrix4fv(impl->glbLocModel, 1, GL_FALSE, glm::value_ptr(model));
+                glUniformMatrix3fv(impl->glbLocNormalMat, 1, GL_FALSE, glm::value_ptr(normalMat));
+                glBindVertexArray(glbEntry->opaqueCombined.vao);
+                glDrawElements(GL_TRIANGLES, glbEntry->opaqueCombined.indexCount, GL_UNSIGNED_INT, nullptr);
+
+                glUseProgram(impl->meshProgram);
+                for (const auto& sub : glbEntry->subs) {
+                    if (sub.color.a >= 0.999f) continue;
+                    glUniform4fv(impl->meshLocColor, 1, glm::value_ptr(sub.color));
+                    glBindVertexArray(sub.vao);
+                    glDrawElements(GL_TRIANGLES, sub.indexCount, GL_UNSIGNED_INT, nullptr);
+                }
+            } else {
+                for (const auto& sub : glbEntry->subs) {
+                    glm::vec4 c = sub.color; c.a *= mesh.alpha;
+                    glUniform4fv(impl->meshLocColor, 1, glm::value_ptr(c));
+                    glBindVertexArray(sub.vao);
+                    glDrawElements(GL_TRIANGLES, sub.indexCount, GL_UNSIGNED_INT, nullptr);
+                }
             }
         } else {
             glBindVertexArray(it->second.vao);
@@ -671,6 +880,57 @@ void main()
         }
 
         if (mesh.alpha < 0.999f)
+        {
+            glDepthMask(GL_TRUE);
+        }
+    }
+
+    void Renderer::DrawPrimitiveInstanced(
+        Components::PrimitiveShape shape,
+        const PrimitiveInstance* instances,
+        size_t count,
+        bool depthWrite)
+    {
+        if (!impl->valid || !instances || count == 0)
+        {
+            return;
+        }
+        auto it = impl->primitives.find(shape);
+        if (it == impl->primitives.end())
+        {
+            return;
+        }
+
+        glUseProgram(impl->instancedProgram);
+        if (!impl->instancedFrameUniformsSet)
+        {
+            glUniformMatrix4fv(impl->instLocViewProj, 1, GL_FALSE, glm::value_ptr(impl->cachedViewProj));
+            glUniform3fv(impl->instLocLightDir, 1, glm::value_ptr(impl->cachedLightDir));
+            impl->instancedFrameUniformsSet = true;
+        }
+
+        const size_t bytes = count * sizeof(PrimitiveInstance);
+        glBindBuffer(GL_ARRAY_BUFFER, impl->instanceVbo);
+        if (bytes > impl->instanceVboCapacityBytes)
+        {
+            impl->instanceVboCapacityBytes = std::max(bytes, impl->instanceVboCapacityBytes * 2);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(impl->instanceVboCapacityBytes), nullptr, GL_STREAM_DRAW);
+        }
+        else
+        {
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(impl->instanceVboCapacityBytes), nullptr, GL_STREAM_DRAW);
+        }
+        glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes), instances);
+
+        if (!depthWrite)
+        {
+            glDepthMask(GL_FALSE);
+        }
+
+        glBindVertexArray(it->second.vao);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, it->second.vertexCount, static_cast<GLsizei>(count));
+
+        if (!depthWrite)
         {
             glDepthMask(GL_TRUE);
         }

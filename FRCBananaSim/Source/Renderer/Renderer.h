@@ -5,11 +5,16 @@
 
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <glm/gtc/quaternion.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 #include "Renderer/Camera.h"
+#include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Input.h"
 
 struct GLFWwindow;
@@ -26,6 +31,13 @@ namespace FRCBananaSim::Renderer::Components
 
 namespace FRCBananaSim::Renderer
 {
+    struct PrimitiveInstance
+    {
+        glm::mat4 model{ 1.0f };
+        glm::mat3 normalMatrix{ 1.0f };
+        glm::vec4 color{ 1.0f };
+    };
+
     /**
      * @class Renderer
      * @brief Manages the GLFW window context, primitive meshes, shaders, and frame presentation.
@@ -83,6 +95,15 @@ namespace FRCBananaSim::Renderer
          * @param worldTransform Global world position, rotation, and scale.
          */
         void DrawMesh(const MeshComponent& mesh, const WorldTransformComponent& worldTransform);
+
+        /**
+         * @brief Renders a batch of identical primitive shapes in a single instanced draw call.
+         */
+        void DrawPrimitiveInstanced(
+            Components::PrimitiveShape shape,
+            const PrimitiveInstance* instances,
+            size_t count,
+            bool depthWrite = true);
 
         /**
          * @brief Loads/caches a field GLB and computes its aligned engine-space transform.
