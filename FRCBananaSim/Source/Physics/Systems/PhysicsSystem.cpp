@@ -220,6 +220,14 @@ namespace FRCBananaSim::Physics::Systems
         return groupFilterTable.GetPtr();
     }
 
+    void PhysicsSystem::CreateBodiesNow()
+    {
+        if (joltContext.IsInitialized())
+        {
+            CreatePendingBodies();
+        }
+    }
+
     void PhysicsSystem::FixedUpdate(double dt)
     {
         SIM_PROFILE_SCOPE("PhysicsSystem::FixedUpdate");
@@ -446,6 +454,7 @@ namespace FRCBananaSim::Physics::Systems
             bodySettings.mMaxAngularVelocity = rigidBody->maxAngularVelocity;
             bodySettings.mGravityFactor = rigidBody->gravityFactor;
             bodySettings.mAllowSleeping = rigidBody->allowSleeping;
+            bodySettings.mMotionQuality = rigidBody->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete;
             bodySettings.mAllowDynamicOrKinematic = true;
             bodySettings.mIsSensor = rigidBody->isSensor;
 
@@ -519,7 +528,16 @@ namespace FRCBananaSim::Physics::Systems
                 rigidBody->materialName = effMat;
                 joltContext.RegisterBodyMaterial(rigidBody->bodyID, effMat);
             }
-            bodyInterface.AddBody(rigidBody->bodyID, JPH::EActivation::Activate);
+            // Explicitly marked resting field pieces spawn asleep so
+            // hundreds of grid-packed balls don't jitter on load;
+            // mid-air dynamic bodies still spawn awake to fall under gravity.
+            bool spawnAsleep = rigidBody->spawnAsleep &&
+                rigidBody->allowSleeping &&
+                rigidBody->motionType == BodyMotionType::Dynamic &&
+                glm::length(rigidBody->linearVelocity) < 1e-6f;
+            bodyInterface.AddBody(rigidBody->bodyID,
+                spawnAsleep ? JPH::EActivation::DontActivate
+                            : JPH::EActivation::Activate);
             rigidBody->isCreated = true;
             createdBodies.push_back({entity, scene.GetEntityGeneration(entity), rigidBody->bodyID});
         }
@@ -532,8 +550,24 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
+            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
             auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
-            if (!rigidBody || !rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Kinematic)
+            if (!rigidBody || !rigidBody->isCreated)
+            {
+                continue;
+            }
+            if (rigidBody->motionType == BodyMotionType::Dynamic)
+            {
+                const JPH::EMotionQuality desiredQuality = rigidBody->useCCD
+                    ? JPH::EMotionQuality::LinearCast
+                    : JPH::EMotionQuality::Discrete;
+                if (bodyInterface.GetMotionQuality(rigidBody->bodyID) != desiredQuality)
+                {
+                    bodyInterface.SetMotionQuality(rigidBody->bodyID, desiredQuality);
+                }
+                continue;
+            }
+            if (rigidBody->motionType != BodyMotionType::Kinematic)
             {
                 continue;
             }
@@ -566,6 +600,7 @@ namespace FRCBananaSim::Physics::Systems
 
         for (auto entity : entities)
         {
+            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
             auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
             if (!rigidBody || !rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
             {

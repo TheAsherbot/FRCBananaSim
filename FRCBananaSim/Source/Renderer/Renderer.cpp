@@ -5,6 +5,7 @@
 
 #include "Renderer/Renderer.h"
 #include "Renderer/Components/MeshComponent.h"
+#include "Renderer/GlbMeshLoader.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Utils/DebugDraw.h"
@@ -354,6 +355,36 @@ void main()
         glm::vec3 cachedLightDir = glm::normalize(glm::vec3(-0.4f, -1.0f, -0.3f));
 
         std::unordered_map<PrimitiveShape, PrimitiveMesh> primitives;
+        struct GlbGpu { GLuint vao=0,vbo=0,ebo=0; GLsizei indexCount=0; glm::vec4 color{1,1,1,1}; };
+        struct GlbCachedEntry {
+            std::vector<GlbGpu> subs;
+            glm::vec3 boundsMin{0.0f}, boundsMax{0.0f};
+            GlbRobustBounds robustBounds;
+        };
+        std::unordered_map<std::string, GlbCachedEntry> glbCache;
+        const GlbCachedEntry* LoadOrGetGlbModel(const std::string& path) {
+            auto it=glbCache.find(path); if(it!=glbCache.end()) return &it->second;
+            LoadedGlbModel model; if(!LoadGlbModel(path,model)) return nullptr;
+            GlbCachedEntry entry;
+            entry.boundsMin = model.boundsMin;
+            entry.boundsMax = model.boundsMax;
+            entry.robustBounds = ComputeRobustGlbBounds(model);
+            for(auto& sub: model.subMeshes){
+                std::vector<MeshVertex> vtx(sub.positions.size());
+                for(size_t i=0;i<sub.positions.size();++i) vtx[i]={sub.positions[i],sub.normals[i]};
+                GlbGpu g; g.color=sub.baseColor; g.indexCount=(GLsizei)sub.indices.size();
+                glGenVertexArrays(1,&g.vao); glBindVertexArray(g.vao);
+                glGenBuffers(1,&g.vbo); glBindBuffer(GL_ARRAY_BUFFER,g.vbo);
+                glBufferData(GL_ARRAY_BUFFER,vtx.size()*sizeof(MeshVertex),vtx.data(),GL_STATIC_DRAW);
+                glGenBuffers(1,&g.ebo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,g.ebo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER,sub.indices.size()*sizeof(uint32_t),sub.indices.data(),GL_STATIC_DRAW);
+                glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(MeshVertex),(void*)offsetof(MeshVertex,position));
+                glEnableVertexAttribArray(0);
+                glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(MeshVertex),(void*)offsetof(MeshVertex,normal));
+                glEnableVertexAttribArray(1); glBindVertexArray(0); entry.subs.push_back(g);
+            }
+            return &glbCache.emplace(path,std::move(entry)).first->second;
+        }
 
         GLuint debugLineVao = 0;
         GLuint debugLineVbo = 0;
@@ -480,6 +511,17 @@ void main()
                 glDeleteBuffers(1, &mesh.vbo);
             }
 
+            for (auto& [path, entry] : impl->glbCache)
+            {
+                for (const auto& g : entry.subs)
+                {
+                    glDeleteVertexArrays(1, &g.vao);
+                    glDeleteBuffers(1, &g.vbo);
+                    glDeleteBuffers(1, &g.ebo);
+                }
+            }
+            impl->glbCache.clear();
+
             glDeleteVertexArrays(1, &impl->debugLineVao);
             glDeleteBuffers(1, &impl->debugLineVbo);
 
@@ -568,6 +610,24 @@ void main()
         ImGui::NewFrame();
     }
 
+    bool Renderer::GetGlbFieldTransform(
+        const std::string& path,
+        const glm::dvec3& visualOffsetM,
+        double visualYawDeg,
+        glm::vec3& outPos,
+        glm::quat& outRot)
+    {
+        if (!impl->valid) return false;
+        const auto* entry = impl->LoadOrGetGlbModel(path);
+        if (!entry || entry->subs.empty()) return false;
+        const glm::mat4 model = GlbFieldModelMatrix(
+            entry->boundsMin, entry->boundsMax, entry->robustBounds,
+            visualOffsetM, visualYawDeg);
+        outPos = glm::vec3(model[3]);
+        outRot = glm::normalize(glm::quat_cast(glm::mat3(model)));
+        return true;
+    }
+
     void Renderer::DrawMesh(const MeshComponent& mesh, const WorldTransformComponent& worldTransform)
     {
         if (!impl->valid)
@@ -575,11 +635,11 @@ void main()
             return;
         }
 
+        const bool isGlb = mesh.shape == PrimitiveShape::GlbMesh;
         auto it = impl->primitives.find(mesh.shape);
-        if (it == impl->primitives.end())
-        {
-            return;
-        }
+        if (!isGlb && it == impl->primitives.end()) return;
+        const auto* glbEntry = isGlb ? impl->LoadOrGetGlbModel(mesh.glbAssetPath) : nullptr;
+        if (isGlb && (!glbEntry || glbEntry->subs.empty())) return;
 
         glm::mat4 model = glm::translate(glm::mat4(1.0f), worldTransform.worldPosition)
             * glm::mat4_cast(worldTransform.worldRotation)
@@ -598,8 +658,17 @@ void main()
             glDepthMask(GL_FALSE);
         }
 
-        glBindVertexArray(it->second.vao);
-        glDrawArrays(GL_TRIANGLES, 0, it->second.vertexCount);
+        if (isGlb) {
+            for (const auto& sub : glbEntry->subs) {
+                glm::vec4 c = sub.color; c.a *= mesh.alpha;
+                glUniform4fv(impl->meshLocColor, 1, glm::value_ptr(c));
+                glBindVertexArray(sub.vao);
+                glDrawElements(GL_TRIANGLES, sub.indexCount, GL_UNSIGNED_INT, nullptr);
+            }
+        } else {
+            glBindVertexArray(it->second.vao);
+            glDrawArrays(GL_TRIANGLES, 0, it->second.vertexCount);
+        }
 
         if (mesh.alpha < 0.999f)
         {

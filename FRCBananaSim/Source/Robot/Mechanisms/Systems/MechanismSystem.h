@@ -6,9 +6,12 @@
 #pragma once
 
 #include "Core/ECS/Core/System.h"
+#include "Core/ECS/Core/Entity.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FourBarComponent.h"
 #include "Robot/Mechanisms/Components/CouplingComponent.h"
+#include <unordered_set>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -32,7 +35,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          */
         virtual void FixedUpdate(double dt) override;
 
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
+
     private:
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
         /**
          * @brief Evaluates semi-implicit motor torques, Coulomb stick, and limits for a single arm instance.
          * @param arm Mutable reference to ArmComponent.

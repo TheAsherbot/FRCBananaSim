@@ -21,6 +21,7 @@
 
 #include <cstdarg>
 #include <mutex>
+#include <thread>
 
 namespace FRCBananaSim::Physics
 {
@@ -194,6 +195,54 @@ namespace FRCBananaSim::Physics
         Robot::Schema::MaterialLibrary materialLibrary;
         std::unordered_map<uint32_t, std::string> bodyMaterials;
 
+        // One-way gates (field colliders): body id -> allowed
+        // travel direction + gate center (engine frame).
+        struct OneWayGate {
+            JPH::Vec3 allowedDir{0, -1, 0};
+            JPH::Vec3 center{0, 0, 0};
+            bool piecesOnly = true;
+            // Closed flap (human player): solid both ways.
+            // Open: one-way along allowedDir.
+            bool open = true;
+        };
+        std::unordered_map<uint32_t, OneWayGate> oneWayGates;
+        // Body pairs with an accepted (blocking) one-way
+        // contact, refcounted by sub-shape contact. Latched
+        // until separation so a ball bouncing off the blocked
+        // side (velocity now along the allowed direction)
+        // cannot slip through on the rebound.
+        std::unordered_map<uint64_t, int> oneWayBlockedPairs;
+
+        static uint64_t PairKey(uint32_t a, uint32_t b)
+        {
+            if (a > b) std::swap(a, b);
+            return (static_cast<uint64_t>(a) << 32) | b;
+        }
+        // If exactly one body is a one-way gate and the other
+        // body is in the gate's scope, fill gate/other and
+        // return true. Caller holds materialMutex.
+        bool FindOneWayGate(const JPH::Body& inBody1,
+                            const JPH::Body& inBody2,
+                            OneWayGate& gate,
+                            const JPH::Body*& other) const
+        {
+            auto it1 = oneWayGates.find(
+                inBody1.GetID().GetIndexAndSequenceNumber());
+            auto it2 = oneWayGates.find(
+                inBody2.GetID().GetIndexAndSequenceNumber());
+            if ((it1 == oneWayGates.end()) ==
+                (it2 == oneWayGates.end()))
+                return false; // neither, or both gates
+            gate = (it1 != oneWayGates.end()) ? it1->second
+                                              : it2->second;
+            other = (it1 != oneWayGates.end()) ? &inBody2
+                                               : &inBody1;
+            const JPH::ObjectLayer layer = other->GetObjectLayer();
+            if (layer == ObjectLayers::GamePiece) return true;
+            return !gate.piecesOnly &&
+                   layer == ObjectLayers::Moving;
+        }
+
         void ApplyMaterialPairSettings(
             const JPH::Body& inBody1,
             const JPH::Body& inBody2,
@@ -230,6 +279,15 @@ namespace FRCBananaSim::Physics
             JPH::ContactSettings& ioSettings) override
         {
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+            // An accepted one-way contact is a blocking one:
+            // latch the pair until separation (see
+            // oneWayBlockedPairs).
+            std::lock_guard<std::mutex> lock(materialMutex);
+            OneWayGate gate; const JPH::Body* other = nullptr;
+            if (FindOneWayGate(inBody1, inBody2, gate, other))
+                ++oneWayBlockedPairs[PairKey(
+                    inBody1.GetID().GetIndexAndSequenceNumber(),
+                    inBody2.GetID().GetIndexAndSequenceNumber())];
         }
 
         virtual void OnContactPersisted(
@@ -239,6 +297,45 @@ namespace FRCBananaSim::Physics
             JPH::ContactSettings& ioSettings) override
         {
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+            // Resting on the entry face, then pushed the
+            // allowed way: persisted contacts are not
+            // re-validated, so sensor this contact out or the
+            // gate would block the very direction it allows.
+            // Entry side only (center still on the -dir side
+            // of the gate center): a ball rebounding off the
+            // blocked side is on the exit side and stays
+            // solid until it separates.
+            std::lock_guard<std::mutex> lock(materialMutex);
+            OneWayGate gate; const JPH::Body* other = nullptr;
+            if (!FindOneWayGate(inBody1, inBody2, gate, other))
+                return;
+            const float along =
+                other->GetLinearVelocity().Dot(gate.allowedDir);
+            const JPH::Vec3 rel =
+                JPH::Vec3(other->GetPosition()) - gate.center;
+            // Latched blocking pair stays solid: a ball that
+            // penetrated past the gate center plane before
+            // rebounding must not sensor through.
+            const uint64_t key = PairKey(
+                inBody1.GetID().GetIndexAndSequenceNumber(),
+                inBody2.GetID().GetIndexAndSequenceNumber());
+            if (gate.open && along > 0.05f &&
+                !oneWayBlockedPairs.count(key) &&
+                rel.Dot(gate.allowedDir) < 0.0f)
+                ioSettings.mIsSensor = true;
+        }
+
+        virtual void OnContactRemoved(
+            const JPH::SubShapeIDPair& inSubShapePair) override
+        {
+            // Deliberately do NOT clear the one-way latch
+            // here: contact points churn (removed+re-added)
+            // while a ball is still penetrating/rebounding,
+            // and clearing then lets validate reject the
+            // re-added contact and the ball slips through.
+            // The latch clears in OnContactValidate once
+            // the ball is clearly separated from the gate.
+            (void)inSubShapePair;
         }
 
         virtual JPH::ValidateResult OnContactValidate(
@@ -251,6 +348,37 @@ namespace FRCBananaSim::Physics
             {
                 return body.GetShape()->GetSubShapeUserData(subShapeID);
             };
+
+            // One-way gate: pass when moving along the
+            // allowed direction, collide moving against it.
+            // A latched blocking pair stays solid until
+            // separation, whatever the rebound velocity.
+            {
+                std::lock_guard<std::mutex> lock(materialMutex);
+                OneWayGate gate; const JPH::Body* other = nullptr;
+                if (FindOneWayGate(inBody1, inBody2, gate, other))
+                {
+                    const uint64_t key = PairKey(
+                        inBody1.GetID()
+                            .GetIndexAndSequenceNumber(),
+                        inBody2.GetID()
+                            .GetIndexAndSequenceNumber());
+                    if (oneWayBlockedPairs.count(key)) {
+                        const JPH::Vec3 rel =
+                            JPH::Vec3(other->GetPosition()) -
+                            gate.center;
+                        if (std::abs(rel.Dot(gate.allowedDir)) >
+                                0.30f)
+                            oneWayBlockedPairs.erase(key);
+                    }
+                    if (gate.open &&
+                        !oneWayBlockedPairs.count(key) &&
+                        other->GetLinearVelocity()
+                                .Dot(gate.allowedDir) > 0.0f)
+                        return JPH::ValidateResult::
+                            RejectAllContactsForThisBodyPair;
+                }
+            }
 
             bool b1IsGamePiece = (inBody1.GetObjectLayer() == ObjectLayers::GamePiece);
             bool b2IsGamePiece = (inBody2.GetObjectLayer() == ObjectLayers::GamePiece);
@@ -351,7 +479,13 @@ namespace FRCBananaSim::Physics
 
         // 3. Allocators and job system
         tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(PhysicsConfig::tempAllocatorBytes);
-        jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
+        // Thread pool: a full field (456 pieces) on one thread
+        // ate 70+ ms/frame.
+        jobSystem = std::make_unique<JPH::JobSystemThreadPool>(
+            JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
+            std::max(1u, std::thread::hardware_concurrency() > 1
+                             ? std::thread::hardware_concurrency() - 1
+                             : 1u));
 
         // 4. Broadphase & layer filter interfaces
         broadPhaseLayerInterface = std::make_unique<BPLayerInterfaceImpl>();
@@ -505,5 +639,51 @@ namespace FRCBananaSim::Physics
         if (!contactListener || bodyId.IsInvalid()) return;
         std::lock_guard<std::mutex> lock(contactListener->materialMutex);
         contactListener->bodyMaterials.erase(bodyId.GetIndexAndSequenceNumber());
+    }
+
+    void JoltContext::RegisterOneWayBody(JPH::BodyID bodyId,
+                                         JPH::Vec3 allowedDirEngine,
+                                         JPH::Vec3 centerEngine,
+                                         bool piecesOnly,
+                                         bool startOpen)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        const float len = allowedDirEngine.Length();
+        if (len < 1e-6f) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        contactListener->oneWayGates[
+            bodyId.GetIndexAndSequenceNumber()] =
+            {allowedDirEngine / len, centerEngine, piecesOnly,
+             startOpen};
+    }
+
+    void JoltContext::SetOneWayBodyOpen(JPH::BodyID bodyId,
+                                        bool open)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(
+            contactListener->materialMutex);
+        auto it = contactListener->oneWayGates.find(
+            bodyId.GetIndexAndSequenceNumber());
+        if (it != contactListener->oneWayGates.end())
+            it->second.open = open;
+    }
+
+    void JoltContext::UnregisterOneWayBody(JPH::BodyID bodyId)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(contactListener->materialMutex);
+        const uint32_t id = bodyId.GetIndexAndSequenceNumber();
+        contactListener->oneWayGates.erase(id);
+        for (auto it = contactListener->oneWayBlockedPairs.begin();
+             it != contactListener->oneWayBlockedPairs.end();)
+        {
+            const uint32_t a = static_cast<uint32_t>(it->first >> 32);
+            const uint32_t b = static_cast<uint32_t>(it->first);
+            if (a == id || b == id)
+                it = contactListener->oneWayBlockedPairs.erase(it);
+            else
+                ++it;
+        }
     }
 }

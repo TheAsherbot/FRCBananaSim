@@ -1,7 +1,7 @@
 # Shared-memory transport
 
 BananaSim publishes a named shared-memory block
-(`Local\BananaSimSharedStateV2`, protocol version 2). The
+(`Local\BananaSimSharedStateV4`, protocol version 4). The
 `halsim_bananasim` HALSim extension DLL runs inside the robot-code
 process (Java or C++), copies Phoenix/REV motor commands, brake mode,
 PWM channel values, and DriverStation flags into that block, and
@@ -124,3 +124,24 @@ MotorType key exists.
 Protocol: `FRCBananaSim/Source/Bridge/SharedMemoryProtocol.h`
 (magic/version checked, sequence-locked command/feedback frames,
 client/server heartbeats, drop/ambiguity counters).
+
+## Protocol v4 (Block 8A)
+Mapping `Local\BananaSimSharedStateV4`; rebuild/recopy DLL via
+`build_dll.bat`. Adds DS match time, alliance station, FMS, match
+type, game-specific message, and lockstep fields
+(`BANANASIM_LOCKSTEP=1`, `BANANASIM_SHM_NAME`, `BANANASIM_STEP_UNIT=auto|us|ns`).
+2026 NI DS: `halsim_ds_socket` + `halsim_bananasim`. 2027 FIRST DS:
+legacy ds_socket is a no-op; DS state arrives via `/Dscomm/*` into HAL
+getters, which the extension reads unchanged. 2027 verification needs
+SystemCore toolchain installed.
+
+## Multi-robot slots (Block 8B)
+
+`FRCBananaSim::Core::SimulationWorld` supports up to 6 concurrent robot slots (`0..5`, `kMaxRobots = 6`), each with its own `SharedMemoryBridge` and `HALSimWebSocketServer`:
+
+| Slot | Default Shared-Memory Mapping | Default WebSocket Fallback |
+| :--- | :--- | :--- |
+| `0` | `Local\BananaSimSharedStateV4` | `:3300/wpilibws` |
+| `1`..`5` | `Local\BananaSimSharedStateV4_slot1` .. `Local\BananaSimSharedStateV4_slot5` | `:3301` .. `:3305` |
+
+On the robot-code side, set `BANANASIM_SHM_NAME` in a non-zero slot's process environment (for example `Local\BananaSimSharedStateV4_slot1`) so `halsim_bananasim.dll` connects to that slot's block instead of slot 0. Explicit overrides (`RobotSlotConfig::shmMappingName` and `RobotSlotConfig::wsPort`) are also supported via `SimulationWorld`.

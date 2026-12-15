@@ -6,6 +6,9 @@
 #pragma once
 
 #include <memory>
+#include <string>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/vec3.hpp>
 #include "Renderer/Camera.h"
 #include "Renderer/Input.h"
 
@@ -80,6 +83,16 @@ namespace FRCBananaSim::Renderer
          * @param worldTransform Global world position, rotation, and scale.
          */
         void DrawMesh(const MeshComponent& mesh, const WorldTransformComponent& worldTransform);
+
+        /**
+         * @brief Loads/caches a field GLB and computes its aligned engine-space transform.
+         */
+        bool GetGlbFieldTransform(
+            const std::string& path,
+            const glm::dvec3& visualOffsetM,
+            double visualYawDeg,
+            glm::vec3& outPos,
+            glm::quat& outRot);
 
         /**
          * @brief Drains the DebugDraw line queue and submits line segments to the GPU.

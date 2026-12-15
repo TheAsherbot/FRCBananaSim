@@ -68,6 +68,35 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         }
     }
 
+    void SwerveDriveSystem::SetChassisEntity(Entity entity)
+    {
+        boundChassisEntity = entity;
+    }
+
+    Entity SwerveDriveSystem::ResolveChassisEntity() const
+    {
+        if (boundChassisEntity != invalidEntity &&
+            scene.IsEntityValid(boundChassisEntity) &&
+            scene.GetComponent<SwerveChassisComponent>(boundChassisEntity) != nullptr)
+        {
+            return boundChassisEntity;
+        }
+
+        auto chasses = scene.Query<SwerveChassisComponent>();
+        if (!ownedEntities.empty())
+        {
+            for (Entity entity : chasses)
+            {
+                if (ownedEntities.contains(entity))
+                {
+                    return entity;
+                }
+            }
+            return invalidEntity;
+        }
+        return chasses.empty() ? invalidEntity : chasses[0];
+    }
+
     Model::SwerveDrivetrainModel* SwerveDriveSystem::GetModel()
     {
         if (!isInitialized)
@@ -75,30 +104,70 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             InitializeModel();
         }
 
-        auto chasses = scene.Query<SwerveChassisComponent>();
-        if (chasses.empty())
+        Entity chassisEntity = ResolveChassisEntity();
+        if (chassisEntity == invalidEntity)
         {
             return nullptr;
         }
 
-        auto* chassis = scene.GetComponent<SwerveChassisComponent>(chasses[0]);
+        auto* chassis = scene.GetComponent<SwerveChassisComponent>(chassisEntity);
         return chassis ? chassis->drivetrainModel.get() : nullptr;
     }
 
-    void SwerveDriveSystem::InitializeModel()
+    void SwerveDriveSystem::ResetPose(const glm::vec3& posNWU, double yawRad)
     {
-        auto chasses = scene.Query<SwerveChassisComponent, RigidBodyComponent, TransformComponent>();
-        if (chasses.empty())
+        velocityDeltaLin = glm::vec3(0.0f);
+        velocityDeltaAng = glm::vec3(0.0f);
+
+        Entity chassisEntity = ResolveChassisEntity();
+        if (chassisEntity == invalidEntity)
+        {
+            return;
+        }
+        auto* chassis = scene.GetComponent<SwerveChassisComponent>(chassisEntity);
+        if (!chassis)
         {
             return;
         }
 
-        Entity chassisEntity = chasses[0];
+        if (!chassis->drivetrainModel)
+        {
+            InitializeModel();
+        }
+        if (!chassis->drivetrainModel)
+        {
+            return;
+        }
+
+        const glm::quat rotNWU = glm::angleAxis(static_cast<float>(yawRad), glm::vec3(0.0f, 0.0f, 1.0f));
+        auto* compMass = scene.GetComponent<Mechanisms::Components::CompositeMassComponent>(chassisEntity);
+        const glm::vec3 compositeCgNWU = compMass ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
+        const glm::vec3 cgPosNWU = posNWU + (glm::mat3_cast(rotNWU) * compositeCgNWU);
+
+        chassis->drivetrainModel->ApplyExternalCorrections(
+            cgPosNWU, rotNWU, glm::vec3(0.0f), glm::vec3(0.0f));
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            auto& st = chassis->drivetrainModel->GetModule(i).GetState();
+            st.wheelVelocity = 0.0;
+            st.steerVelocity = 0.0;
+        }
+        chassis->drivetrainModel->PopulateOutputs(currentOutputs);
+    }
+
+    void SwerveDriveSystem::InitializeModel()
+    {
+        Entity chassisEntity = ResolveChassisEntity();
+        if (chassisEntity == invalidEntity)
+        {
+            return;
+        }
+
         auto* chassisComp = scene.GetComponent<SwerveChassisComponent>(chassisEntity);
         auto* chassisTransform = scene.GetComponent<TransformComponent>(chassisEntity);
         auto* chassisRb = scene.GetComponent<RigidBodyComponent>(chassisEntity);
 
-        if (!chassisComp || chassisComp->drivetrainModel)
+        if (!chassisComp || !chassisTransform || !chassisRb || chassisComp->drivetrainModel)
         {
             return;
         }
@@ -142,18 +211,16 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             InitializeModel();
         }
 
-        auto chasses = scene.Query<SwerveChassisComponent, TransformComponent, RigidBodyComponent>();
-        if (chasses.empty())
+        Entity chassisEntity = ResolveChassisEntity();
+        if (chassisEntity == invalidEntity)
         {
             return;
         }
-
-        Entity chassisEntity = chasses[0];
         auto* chassis = scene.GetComponent<SwerveChassisComponent>(chassisEntity);
         auto* chassisTransform = scene.GetComponent<TransformComponent>(chassisEntity);
         auto* chassisRb = scene.GetComponent<RigidBodyComponent>(chassisEntity);
 
-        if (!chassis || !chassis->drivetrainModel || !activeTerrainProvider)
+        if (!chassis || !chassisTransform || !chassisRb || !chassis->drivetrainModel || !activeTerrainProvider)
         {
             return;
         }
@@ -169,11 +236,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             if (defaultProbe)
             {
                 defaultProbe->SetIgnoredBody(chassisRb->bodyID);
-            }
-
-            if (compMass && bodyInterface.GetMotionType(chassisRb->bodyID) != JPH::EMotionType::Kinematic)
-            {
-                bodyInterface.SetMotionType(chassisRb->bodyID, JPH::EMotionType::Kinematic, JPH::EActivation::Activate);
             }
 
             LinkTransform linkPose = LinkFrame::GetWorld(scene, chassisEntity, joltContext);
@@ -284,13 +346,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
     {
         SIM_PROFILE_SCOPE("SwerveDriveSystem::RenderUpdate");
 
-        auto chasses = scene.Query<SwerveChassisComponent, TransformComponent>();
-        if (chasses.empty())
+        Entity chassisEntity = ResolveChassisEntity();
+        if (chassisEntity == invalidEntity)
         {
             return;
         }
-
-        Entity chassisEntity = chasses[0];
         auto* chassis = scene.GetComponent<SwerveChassisComponent>(chassisEntity);
         auto* chassisT = scene.GetComponent<TransformComponent>(chassisEntity);
         if (!chassis || !chassisT || !chassis->drivetrainModel)

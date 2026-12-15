@@ -80,6 +80,9 @@ namespace FRCBananaSim::Bridge
         bool dsTest = false;
         bool dsEstop = false;
         bool dsFmsAttached = false;
+        double matchTime = -1.0;
+        std::string allianceStation;
+        std::string gameSpecificMessage;
         bool joystickActive = false;
         bool motorActivityDetected = false;
         double secondsSinceLastPacket = -1.0;
@@ -225,6 +228,8 @@ namespace FRCBananaSim::Bridge
          * @brief Retrieves a complete, thread-safe snapshot of bridge state and discovered motors for HUD display.
          */
         BridgeDiagnosticsSnapshot GetDiagnosticsSnapshot() const;
+        // Queue a SimStep frame for the fallback client (lockstep parity).
+        void StepLockstepSync(uint64_t stepDurationNs) { pendingStepDeltaUs = stepDurationNs / 1000; }
 
         /**
          * @brief Sets custom SimDeviceDispatcher for vendor frame mapping.
@@ -279,6 +284,11 @@ namespace FRCBananaSim::Bridge
         std::atomic<bool> dsTest = false;
         std::atomic<bool> dsEstop = false;
         std::atomic<bool> dsFmsAttached = false;
+        std::atomic<double> dsMatchTime{-1.0};
+        mutable std::mutex dsMetaMutex;
+        std::string dsStation;
+        std::string dsGameData;
+        std::atomic<uint64_t> pendingStepDeltaUs{0};
         std::atomic<bool> dsUpdatePending = false;
         std::atomic<bool> joystickActive = false;
         std::atomic<bool> motorActivityDetected = false;

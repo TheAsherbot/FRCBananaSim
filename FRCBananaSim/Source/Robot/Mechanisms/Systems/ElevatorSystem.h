@@ -6,7 +6,10 @@
 #pragma once
 
 #include "Core/ECS/Core/System.h"
+#include "Core/ECS/Core/Entity.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
+#include <unordered_set>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -30,13 +33,15 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          */
         virtual void FixedUpdate(double dt) override;
 
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
+
     private:
-        /**
-         * @brief Solves actuation forces and updates multi-stage rigging for a single elevator instance.
-         * @param elevator Mutable reference to ElevatorComponent.
-         * @param dt Timestep duration in seconds.
-         */
         void UpdateElevator(Components::ElevatorComponent& elevator, double dt);
+
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
 
 
     };

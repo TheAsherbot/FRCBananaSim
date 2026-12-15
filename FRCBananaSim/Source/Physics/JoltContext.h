@@ -9,7 +9,7 @@
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/TempAllocator.h>
-#include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
 
@@ -117,10 +117,34 @@ namespace FRCBananaSim::Physics
          */
         void UnregisterBodyMaterial(JPH::BodyID bodyId);
 
+        /**
+         * @brief Registers a static body as a one-way gate:
+         *        bodies moving along allowedDirEngine pass
+         *        through it, bodies moving against it collide
+         *        (Jolt has no one-way shape; the contact
+         *        listener rejects allowed-direction contacts).
+         *        piecesOnly=true gates GamePiece bodies only,
+         *        the robot collides both ways; false also
+         *        gates Moving (robot) bodies. centerEngine is
+         *        the gate center, used to tell the entry side
+         *        from the exit side for resting contacts.
+         */
+        void RegisterOneWayBody(JPH::BodyID bodyId,
+                                JPH::Vec3 allowedDirEngine,
+                                JPH::Vec3 centerEngine,
+                                bool piecesOnly,
+                                bool startOpen=true);
+        void UnregisterOneWayBody(JPH::BodyID bodyId);
+        // Human-player flap: a CLOSED gate is solid both
+        // ways; opening it makes it one-way (pieces pass
+        // along the allowed direction only, never back).
+        // No-op for bodies that are not registered gates.
+        void SetOneWayBodyOpen(JPH::BodyID bodyId,bool open);
+
     private:
         bool isInitialized;
         std::unique_ptr<JPH::TempAllocator> tempAllocator;
-        std::unique_ptr<JPH::JobSystemSingleThreaded> jobSystem;
+        std::unique_ptr<JPH::JobSystemThreadPool> jobSystem;
         std::unique_ptr<BPLayerInterfaceImpl> broadPhaseLayerInterface;
         std::unique_ptr<ObjectVsBroadPhaseLayerFilterImpl> objectVsBroadPhaseLayerFilter;
         std::unique_ptr<ObjectLayerPairFilterImpl> objectLayerPairFilter;

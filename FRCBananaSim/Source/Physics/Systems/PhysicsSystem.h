@@ -51,12 +51,29 @@ namespace FRCBananaSim::Physics::Systems
         {
             ownedEntities.insert(entities.begin(), entities.end());
         }
+        /** Remove entities from the owned set (e.g. after tearing down one robot slot). */
+        void UnregisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            for (auto entity : entities)
+            {
+                ownedEntities.erase(entity);
+            }
+        }
         /** Pre-existing scene entities (e.g. ground) whose bodies this system
          * may create but must never destroy. */
         void RegisterExternalEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
             externalEntities.insert(entities.begin(), entities.end());
         }
+        void UnregisterExternalEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            for (auto entity : entities)
+            {
+                externalEntities.erase(entity);
+            }
+        }
+        /** Create Jolt bodies immediately for any newly registered pending entities without stepping Jolt. */
+        void CreateBodiesNow();
 
         /**
          * @brief Retrieves the shared collision group filter table.

@@ -52,6 +52,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         auto entities = scene.Query<CompositeMassComponent>();
         for (auto entity : entities)
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             auto* comp = scene.GetComponent<CompositeMassComponent>(entity);
             if (comp)
             {

@@ -75,6 +75,8 @@ For complete multi-mechanism robots, configuration data is partitioned into thre
   9. SensorSystem                  (Encoders, 6-axis IMU, DIOs)
 ```
 
+> **Multi-Robot World Execution (Block 8B):** When running inside `SimulationWorld` (`FRCBananaSim/Source/Core/SimulationWorld.h`), all `1..6` active robots share one ECS `Scene`, one `JoltContext`, one world-owned `PhysicsSystem`, and one `FlightAerodynamicsSystem`, enabling physical bumper-to-bumper collisions (`collisionGroupID = 1..6`). Every per-robot subsystem (`ElectricalSystem`, `ElevatorSystem`, `MechanismSystem`, `DifferentialMechanismSystem`, `FlywheelSystem`, `CompositeMassSystem`, `SwerveDriveSystem`, `SensorSystem`, and `RollerContactSystem`) filters to its owning robot's `ownedEntities` and `RobotOwnershipComponent` (`slotIndex`), and slot transports default to `Local\BananaSimSharedStateV4` (`_slot1`..`_slot5`) and WebSocket `:3300`..`:3305`. See [Docs/MultiRobotWorld.md](MultiRobotWorld.md).
+
 ---
 
 ## 2. CAD Authoring & Fusion 360 Standards (The CADder's Guide)

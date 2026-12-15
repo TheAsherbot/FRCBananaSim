@@ -16,12 +16,14 @@
  */
 
 #include "Core/Engine.h"
+#include "Core/SimulationWorld.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Core/ECS/Components/HierarchyComponent.h"
 #include "Core/ECS/Systems/TransformPropagationSystem.h"
 #include "Physics/PhysicsConfig.h"
 #include "Physics/JoltContext.h"
+#include "Physics/FieldColliderBodies.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
@@ -52,6 +54,9 @@
 #include "Playground/RobotSession.h"
 #include "Robot/DeviceSlotMap.h"
 #include "Control/SimControlBoundary.h"
+#include "Field/FieldLoader.h"
+#include "Field/MatchController.h"
+#include "Field/PieceManager.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
 
@@ -331,6 +336,7 @@ namespace
             }
         };
 
+
         // 1. Auto-generate solid primitive visuals from every link's real ColliderComponent
         for (const auto& [linkName, linkEntity] : robot.linkEntities)
         {
@@ -340,6 +346,7 @@ namespace
             emitColliderVisual(linkEntity, col->shape, col->boxHalfExtents, col->radius, col->halfHeight,
                 col->hullPoints, col->localOffset, col->localRotation, col->GetEffectiveRoleFlags(), col->materialName,
                 col->arcRadius, col->arcSweepAngleDeg, col->arcStartAngleDeg, col->arcWidth, col->arcThickness, col->arcAxis);
+
 
             for (const auto& sub : col->subColliders)
             {
@@ -380,6 +387,7 @@ namespace
                 }
             }
 
+
             float radius = static_cast<float>(roller->radiusM > 0.001 ? roller->radiusM : 0.0508);
             float length = static_cast<float>(roller->lengthM > 0.001 ? roller->lengthM : 0.300);
 
@@ -406,6 +414,159 @@ namespace
         }
     }
 
+    glm::quat FieldColliderEngineRotation(const FRCBananaSim::Field::Collider& c)
+    {
+        const glm::quat qYaw = glm::angleAxis(glm::radians(static_cast<float>(c.yawDeg)), glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::quat qPitch = glm::angleAxis(glm::radians(static_cast<float>(-c.pitchDeg)), glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::quat qRoll = glm::angleAxis(glm::radians(static_cast<float>(c.rollDeg)), glm::vec3(0.0f, 0.0f, 1.0f));
+        glm::quat rot = qYaw * qPitch * qRoll;
+        if (c.shape == "Bar")
+        {
+            rot = rot * glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+        }
+        return rot;
+    }
+
+    void SetGroundVisualAlpha(Scene& scene, float alpha)
+    {
+        auto entities = scene.Query<ColliderComponent, MeshComponent>();
+        for (Entity e : entities)
+        {
+            auto* col = scene.GetComponent<ColliderComponent>(e);
+            auto* mesh = scene.GetComponent<MeshComponent>(e);
+            if (col && mesh && col->isGround)
+            {
+                mesh->alpha = alpha;
+            }
+        }
+    }
+
+    void BuildFieldVisuals(
+        Scene& scene,
+        FRCBananaSim::Renderer::Renderer& renderer,
+        const FRCBananaSim::Field::FieldManifest& manifest,
+        const std::filesystem::path& packDir,
+        bool hideSolidMeshes,
+        std::vector<Entity>& outVisualEntities,
+        bool& outHasGlb)
+    {
+        for (Entity vis : outVisualEntities)
+        {
+            if (vis != invalidEntity && scene.IsEntityValid(vis))
+            {
+                scene.DestroyEntity(vis);
+            }
+        }
+        outVisualEntities.clear();
+        outHasGlb = false;
+
+        auto addVisualEntity = [&](const glm::vec3& pos, const glm::quat& rot, const glm::vec3& scale,
+                                   PrimitiveShape shape, const glm::vec3& color, float alpha,
+                                   const std::string& glbPath = std::string())
+        {
+            Entity vis = scene.CreateEntity();
+            TransformComponent t;
+            t.position = pos;
+            t.rotation = rot;
+            t.scale = scale;
+            scene.AddComponent(vis, t);
+
+            WorldTransformComponent wt;
+            wt.worldPosition = pos;
+            wt.worldRotation = rot;
+            wt.worldScale = scale;
+            scene.AddComponent(vis, wt);
+
+            MeshComponent m;
+            m.shape = shape;
+            m.color = color;
+            m.alpha = alpha;
+            m.glbAssetPath = glbPath;
+            scene.AddComponent(vis, m);
+            outVisualEntities.push_back(vis);
+        };
+
+        if (!manifest.visualGlb.empty())
+        {
+            std::error_code ec;
+            const std::filesystem::path glbPath = packDir / manifest.visualGlb;
+            if (std::filesystem::exists(glbPath, ec))
+            {
+                glm::vec3 pos(0.0f);
+                glm::quat rot(1.0f, 0.0f, 0.0f, 0.0f);
+                if (renderer.GetGlbFieldTransform(
+                        glbPath.string(), manifest.visualOffsetM, manifest.visualYawDeg, pos, rot))
+                {
+                    addVisualEntity(pos, rot, glm::vec3(1.0f), PrimitiveShape::GlbMesh,
+                        glm::vec3(1.0f), hideSolidMeshes ? 0.0f : 1.0f, glbPath.string());
+                    outHasGlb = true;
+                }
+            }
+        }
+
+        if (outHasGlb)
+        {
+            // Hide the flat green ground mesh to prevent Z-fighting with the GLB carpet.
+            SetGroundVisualAlpha(scene, 0.0f);
+            return;
+        }
+
+        SetGroundVisualAlpha(scene, hideSolidMeshes ? 0.0f : 1.0f);
+
+        for (const auto& c : manifest.colliders)
+        {
+            if (c.hidden) continue;
+
+            const glm::dvec3 engD = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                c.centerM, manifest.fieldLengthM, manifest.fieldWidthM);
+            const glm::vec3 pos(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
+            const glm::quat rot = FieldColliderEngineRotation(c);
+
+            glm::dvec3 h = c.halfExtentsM;
+            h.x = std::max(0.005, h.x);
+            h.y = std::max(0.005, h.y);
+            h.z = std::max(0.005, h.z);
+
+            PrimitiveShape shape = PrimitiveShape::Cube;
+            glm::vec3 scale(
+                static_cast<float>(h.y * 2.0),
+                static_cast<float>(h.z * 2.0),
+                static_cast<float>(h.x * 2.0));
+
+            if (c.shape == "Sphere")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max({h.x, h.y, h.z}));
+                shape = PrimitiveShape::Sphere;
+                scale = glm::vec3(r * 2.0f);
+            }
+            else if (c.shape == "Bar")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : h.x);
+                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.y);
+                shape = PrimitiveShape::Cylinder;
+                scale = glm::vec3(r * 2.0f, hh * 2.0f, r * 2.0f);
+            }
+            else if (c.shape == "Cylinder")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.z);
+                shape = PrimitiveShape::Cylinder;
+                scale = glm::vec3(r * 2.0f, hh * 2.0f, r * 2.0f);
+            }
+            else if (c.shape == "Capsule")
+            {
+                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : std::max(0.01, h.z - r));
+                shape = PrimitiveShape::Cylinder;
+                scale = glm::vec3(r * 2.0f, (hh + r) * 2.0f, r * 2.0f);
+            }
+
+            addVisualEntity(pos, rot, scale, shape,
+                c.oneWay ? glm::vec3(0.30f, 0.72f, 0.88f) : glm::vec3(0.55f, 0.60f, 0.68f),
+                hideSolidMeshes ? 0.0f : (c.oneWay ? 0.35f : 0.85f));
+        }
+    }
+
     void RenderSceneDebugDraw(
         Scene& scene,
         bool showColliders,
@@ -414,7 +575,8 @@ namespace
         bool showTrajectoryTrails,
         bool alwaysOnTop,
         const FRCBananaSim::Robot::AssembledRobot& robot,
-        const std::unordered_map<Entity, std::vector<glm::vec3>>& trajectoryHistory)
+        const std::unordered_map<Entity, std::vector<glm::vec3>>& trajectoryHistory,
+        const FRCBananaSim::Field::FieldManifest* fieldManifest = nullptr)
     {
         bool depthTest = !alwaysOnTop;
 
@@ -450,6 +612,55 @@ namespace
                     break;
                 default:
                     break;
+                }
+            }
+
+            if (fieldManifest)
+            {
+                for (const auto& c : fieldManifest->colliders)
+                {
+                    if (c.hidden) continue;
+                    const glm::dvec3 engD = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                        c.centerM, fieldManifest->fieldLengthM, fieldManifest->fieldWidthM);
+                    const glm::vec3 center(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
+                    const glm::quat rot = FieldColliderEngineRotation(c);
+                    const glm::vec3 color = c.oneWay
+                        ? glm::vec3(0.25f, 0.85f, 0.95f)
+                        : glm::vec3(0.90f, 0.65f, 0.25f);
+                    glm::dvec3 h = c.halfExtentsM;
+                    h.x = std::max(0.005, h.x);
+                    h.y = std::max(0.005, h.y);
+                    h.z = std::max(0.005, h.z);
+
+                    if (c.shape == "Sphere")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max({h.x, h.y, h.z}));
+                        FRCBananaSim::Utils::DebugDraw::Sphere(center, r, color, 12, depthTest);
+                    }
+                    else if (c.shape == "Bar")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : h.x);
+                        const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.y);
+                        FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh, color, 12, depthTest);
+                    }
+                    else if (c.shape == "Cylinder")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                        const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.z);
+                        FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh, color, 12, depthTest);
+                    }
+                    else if (c.shape == "Capsule")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                        const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : std::max(0.01, h.z - r));
+                        FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh + r, color, 12, depthTest);
+                    }
+                    else
+                    {
+                        DrawOrientedBox(center, rot,
+                            glm::vec3(static_cast<float>(h.y), static_cast<float>(h.z), static_cast<float>(h.x)),
+                            color, depthTest);
+                    }
                 }
             }
         }
@@ -594,6 +805,7 @@ int main(int argc, char* argv[])
     FRCBananaSim::Telemetry::TelemetryOverlay telemetryOverlay;
     FRCBananaSim::Telemetry::ProfilerWindow profilerWindow;
 
+
     // 2. Initialize Hardware Renderer (1600x900 OpenGL 3.3 Core)
     const std::string windowTitle =
         "FRC Banana Simulator — " + robotDisplayName + " HALSim Test Station";
@@ -604,56 +816,27 @@ int main(int argc, char* argv[])
         return -1;
     }
 
-    // 3. Initialize Jolt Physics Subsystem
-    FRCBananaSim::Physics::JoltContext joltContext;
-    if (!joltContext.Initialize())
+    // 3. Multi-Robot SimulationWorld (owns Scene, JoltContext, shared PhysicsSystem, Field, & Slots 0..5)
+    FRCBananaSim::Core::SimulationWorld world;
+    if (!world.Initialize(true))
     {
-        SIM_LOG_FATAL("Failed to initialize Jolt Physics Context");
+        SIM_LOG_FATAL("Failed to initialize SimulationWorld");
         return -1;
     }
 
-    // 4. ECS Scene & Core Presentation Systems
-    Scene scene;
-    scene.SetFixedDeltaTime(FRCBananaSim::Physics::PhysicsConfig::fixedDeltaTime);
-    scene.AddSystem(std::make_unique<FRCBananaSim::Core::ECS::Systems::TransformPropagationSystem>(scene));
+    Scene& scene = world.GetScene();
+    FRCBananaSim::Physics::JoltContext& joltContext = world.GetJoltContext();
     scene.AddSystem(std::make_unique<FRCBananaSim::Renderer::Systems::RenderSystem>(scene, renderer));
 
-    auto assignTransforms = [&](Entity entity, const glm::vec3& pos, const glm::vec3& scale,
-        const glm::quat& rot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f))
-    {
-        TransformComponent transform;
-        transform.position = pos;
-        transform.scale = scale;
-        transform.rotation = rot;
-        scene.AddComponent(entity, transform);
-
-        WorldTransformComponent worldTransform;
-        worldTransform.worldPosition = pos;
-        worldTransform.worldScale = scale;
-        worldTransform.worldRotation = rot;
-        scene.AddComponent(entity, worldTransform);
-    };
-
-    // 5. Flat FRC Field Carpet (28m x 18m, top surface at Y = 0.0m).
-    // Shared with the Playground robot scene (same carpet friction).
-    FRCBananaSim::Session::CreateFieldGround(scene,
-        glm::vec3(0.0f, 0.0f, 0.0f), glm::vec2(28.0f, 18.0f),
-        glm::vec3(0.18f, 0.45f, 0.22f)); // FRC Carpet Green
-
-    // 6. Robot paths from the selection resolved above.
-    const std::string manifestPath = robotSelection.paths.manifestPath;
-    const std::string sidecarPath = robotSelection.paths.sidecarPath;
-    const std::string materialsPath = robotSelection.paths.materialsPath;
-
-    // 7. Assemble the selected robot + sidecar metadata
+    // 4. Robot Slot 0 References & Visual Bindings
     const glm::vec3 robotSpawnPos(0.0f, 0.002f, 0.0f);
-    FRCBananaSim::Robot::Schema::RobotSidecar loadedSidecar;
-    FRCBananaSim::Robot::AssembledRobot robot;
+    FRCBananaSim::Core::RobotSlot* slot0 = world.GetSlot(0);
+    FRCBananaSim::Robot::AssembledRobot& robot = slot0->robot;
+    FRCBananaSim::Robot::Schema::RobotSidecar& loadedSidecar = slot0->loadedSidecar;
+    SimInputs& robotInputs = slot0->inputs;
+    SimOutputs& robotOutputs = slot0->outputs;
     std::vector<Entity> robotVisualEntities;
     std::vector<RollerVisualBinding> rollerVisuals;
-
-    SimInputs robotInputs{};
-    SimOutputs robotOutputs{};
 
     // Visual debug options
     bool showColliders = false;
@@ -663,72 +846,50 @@ int main(int argc, char* argv[])
     bool debugDrawAlwaysOnTop = false;
     bool hideSolidMeshes = false;
 
-    auto assembleRobot = [&]() -> bool
+    world.onRobotAssembled = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot& assembled)
     {
-        FRCBananaSim::Robot::Schema::RobotSchemaLoader loader;
-        if (!loader.LoadRobot(manifestPath, sidecarPath, materialsPath))
+        if (slotIdx == 0)
         {
-            SIM_LOG_FATAL("Failed to load " << robotDisplayName << " manifest/sidecar.");
-            for (const auto& err : loader.GetErrors())
+            BuildAutoVisualsForRobot(scene, assembled, hideSolidMeshes, robotVisualEntities, rollerVisuals);
+        }
+    };
+    world.onRobotTeardown = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot&)
+    {
+        if (slotIdx == 0)
+        {
+            for (Entity vis : robotVisualEntities)
             {
-                SIM_LOG_ERROR("  Schema error: " << err);
+                if (vis != invalidEntity && scene.IsEntityValid(vis))
+                {
+                    scene.DestroyEntity(vis);
+                }
             }
-            return false;
+            robotVisualEntities.clear();
+            rollerVisuals.clear();
         }
-
-        for (const auto& warn : loader.GetWarnings())
-        {
-            SIM_LOG_WARN("  Schema/Calibration warning: " << warn);
-        }
-
-        const auto* calPtr = loader.GetCalibrationOverlay().IsEmpty()
-            ? nullptr
-            : &loader.GetCalibrationOverlay();
-        loadedSidecar = loader.GetSidecar();
-        FRCBananaSim::Robot::RobotAssembler assembler(scene, &joltContext);
-        robot = assembler.Assemble(
-            loader.GetManifest(), loadedSidecar, loader.GetMaterials(),
-            robotSpawnPos, glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-            calPtr, &loader.GetBaseSourceHashes());
-        if (!robot.isSuccess)
-        {
-            SIM_LOG_FATAL("Failed to assemble " << robotDisplayName << ": " << robot.errorMessage);
-            return false;
-        }
-        if (calPtr)
-        {
-            std::cout << "[Simulator] Applied calibrated.json overlay ("
-                      << calPtr->subsystems.size() << " subsystem(s)).\n";
-        }
-
-        robotInputs = SimInputs{};
-        if (robot.dispatcher) robot.dispatcher->SeedInputLimits(robotInputs);
-        robotOutputs = SimOutputs{};
-        if (robot.electricalSystem) robot.electricalSystem->SetOutputs(&robotOutputs);
-        if (robot.sensorSystem) robot.sensorSystem->SetOutputs(&robotOutputs);
-
-        BuildAutoVisualsForRobot(scene, robot, hideSolidMeshes, robotVisualEntities, rollerVisuals);
-        return true;
     };
 
-    if (!assembleRobot())
+    FRCBananaSim::Core::RobotSlotConfig slot0Config;
+    slot0Config.enabled = true;
+    slot0Config.paths = robotSelection.paths;
+    slot0Config.startXM = 0.0;
+    slot0Config.startYM = 0.0;
+    slot0Config.startHeadingDeg = 0.0;
+    slot0Config.hasExplicitStartPose = false; // field/station pose, else quarter-field
+    slot0Config.enableTransports = true;
+
+    std::string slot0Error;
+    if (!world.ConfigureRobotSlot(0, slot0Config, slot0Error))
     {
+        SIM_LOG_FATAL("Failed to assemble " << robotDisplayName << ": " << slot0Error);
         return -1;
     }
 
     std::cout << "[Simulator] " << robotDisplayName
               << " assembled successfully.\n";
-
-    // 8. Start WPILib HALSim WebSocket Server (:3300/wpilibws) bound to sidecar dispatcher
-    FRCBananaSim::Bridge::HALSimWebSocketServer wsServer;
-    FRCBananaSim::Bridge::SharedMemoryBridge sharedBridge;
-    if (robot.dispatcher)
-    {
-        wsServer.SetDispatcher(robot.dispatcher);
-        sharedBridge.SetDispatcher(robot.dispatcher);
-    }
-    wsServer.Start();
-    if (sharedBridge.Start())
+    for (const auto& w : world.StartPositionWarnings())
+        std::cout << "[StartZone] WARNING: " << w << "\n";
+    if (slot0->sharedBridge && slot0->sharedBridge->IsRunning())
     {
         std::cout << "[Simulator] Shared-memory bridge ready (halsim_bananasim extension).\n";
     }
@@ -762,10 +923,7 @@ int main(int argc, char* argv[])
 
     auto spawnFloorBall = [&](const glm::vec3& pos) -> Entity
     {
-        // Shared ball creation + physics registration (Playground robot
-        // scene uses the same helper and defaults).
-        Entity ball = FRCBananaSim::Session::SpawnGamePieceBall(
-            scene, robot, pos, glm::vec3(0.0f));
+        Entity ball = world.SpawnFreeGamePiece(pos, glm::vec3(0.0f));
 
         BallTracker tracker;
         tracker.entity = ball;
@@ -774,22 +932,74 @@ int main(int argc, char* argv[])
         return ball;
     };
 
+    auto trackManagedPieces = [&]()
+    {
+        for (Entity e : world.GetManagedPieceEntities())
+        {
+            BallTracker tracker;
+            tracker.entity = e;
+            ballTrackers.push_back(tracker);
+            ++totalBallsSpawned;
+        }
+    };
+
+    std::string fieldStatus = "no field pack loaded";
+    std::string loadedFieldPack;
+    std::vector<Entity> fieldVisualEntities;
+    bool hasFieldVisualGlb = false;
+    auto loadFieldPack = [&](const std::string& want) -> bool
+    {
+        for (auto root : {"FRCBananaSim/Resources", "Resources",
+                          "../FRCBananaSim/Resources",
+                          "../../FRCBananaSim/Resources"}) {
+            auto pack = FRCBananaSim::Field::DiscoverFieldPack(want, root);
+            if (!pack && want.empty()) {
+                // Multiple packs and none configured: load the
+                // first instead of no game at all.
+                auto packs = FRCBananaSim::Field::ListFieldPacks(root);
+                if (!packs.empty())
+                    pack = std::filesystem::path(root) / "Fields" / packs[0];
+            }
+            if (!pack) continue;
+            std::string err;
+            if (world.LoadFieldFromFile(
+                    (pack.value() / "field.json").string(), err)) {
+                fieldStatus = world.GetFieldManifest().seasonName;
+                loadedFieldPack = pack.value().filename().string();
+                BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
+                    pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb);
+                trackManagedPieces();
+                // Field load teleports the robot to its start
+                // pose; re-anchor the orbit camera there or the
+                // chassis-delta tracker flings the target away.
+                if (auto* ct = scene.GetComponent<TransformComponent>(
+                        robot.chassisEntity)) {
+                    lastChassisPos = ct->position;
+                    if (camera.GetMode() ==
+                        FRCBananaSim::Renderer::Camera::Mode::Orbit)
+                        camera.orbitTarget =
+                            ct->position + glm::vec3(0.0f, 0.30f, 0.0f);
+                }
+                return true;
+            }
+            fieldStatus = err;
+            return false;
+        }
+        fieldStatus = "no field pack found";
+        return false;
+    };
+    loadFieldPack("");
+
     auto clearFloorBalls = [&]()
     {
-        for (const auto& bt : ballTrackers)
-        {
-            if (bt.entity != invalidEntity && scene.IsEntityValid(bt.entity))
-            {
-                if (robot.physicsSystem)
-                {
-                    robot.physicsSystem->DestroyBody(bt.entity);
-                }
-                scene.DestroyEntity(bt.entity);
-            }
-        }
+        world.ClearAllGamePieces();
         ballTrackers.clear();
         projectileTrajectoryHistory.clear();
         shotRecords.clear();
+        if (world.HasFieldManifest())
+        {
+            trackManagedPieces();
+        }
     };
 
     auto resetSimulation = [&]()
@@ -806,30 +1016,22 @@ int main(int argc, char* argv[])
         simTimeS = 0.0;
         diagnosticLogStatus.clear();
 
-        for (Entity vis : robotVisualEntities)
+        std::string err;
+        if (world.ConfigureRobotSlot(0, slot0Config, err))
         {
-            if (vis != invalidEntity && scene.IsEntityValid(vis))
-            {
-                scene.DestroyEntity(vis);
-            }
-        }
-        robotVisualEntities.clear();
-        rollerVisuals.clear();
-
-        FRCBananaSim::Robot::RobotAssembler::TeardownRobot(robot);
-
-        if (assembleRobot())
-        {
-            if (robot.dispatcher)
-            {
-                wsServer.SetDispatcher(robot.dispatcher);
-                sharedBridge.SetDispatcher(robot.dispatcher);
-            }
+            for (const auto& w :
+                 world.StartPositionWarnings())
+                std::cout << "[StartZone] WARNING: " << w
+                          << "\n";
             lastChassisPos = robotSpawnPos;
             if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
             {
                 camera.orbitTarget = robotSpawnPos + glm::vec3(0.0f, 0.30f, 0.0f);
             }
+        }
+        if (world.HasFieldManifest())
+        {
+            world.ResetFieldPieces();
         }
     };
 
@@ -838,31 +1040,13 @@ int main(int argc, char* argv[])
     double simAccumulator = 0.0;
     bool doSingleStep = false;
     uint64_t totalSimSteps = 0;
-    FRCBananaSim::Session::TransportState lastTransportState{};
-    FRCBananaSim::Session::TransportSession transportSession{};
+    FRCBananaSim::Session::TransportState& lastTransportState = slot0->lastTransportState;
 
-    auto executeSimulationStep = [&](double dt)
+    world.onSubstepComplete = [&](double dt)
     {
-        SIM_PROFILE_SCOPE("SimulationStep");
+        SIM_PROFILE_SCOPE("SimulationSubstepHook");
 
-        // 1. Poll the active transport (shared memory owns the session
-        // when connected; the WebSocket fallback is not polled then).
-        // No transport connected means disabled in Main.
-        const auto transport = FRCBananaSim::Session::PollTransports(
-            transportSession, sharedBridge, wsServer, robotInputs);
-        lastTransportState = transport;
-        // PollTransports already cleared demands when disconnected or
-        // stale; Main has no manual fallback, so nothing else to do.
-
-        // 2. DriverStation enable/e-stop gate on a working copy.
-        SimInputs effectiveInputs =
-            FRCBananaSim::Session::ApplyEnableGate(robotInputs);
-
-        // 3. Closed-loop controllers, pipeline, visual/ball hook, outputs.
-        FRCBananaSim::Session::StepRobotSession(robot, scene,
-            effectiveInputs, robotOutputs, dt, [&]()
-        {
-        // 4. Sync visual roller spins from FlywheelComponent::angularPositionRad
+        // Sync visual roller spins from FlywheelComponent::angularPositionRad
         for (const auto& rv : rollerVisuals)
         {
             if (rv.visualEntity == invalidEntity || rv.driverEntity == invalidEntity) continue;
@@ -874,7 +1058,7 @@ int main(int argc, char* argv[])
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
 
-        // 5. Track ball flight & trajectory trails
+        // Track ball flight & trajectory trails
         for (auto& bt : ballTrackers)
         {
             if (bt.entity == invalidEntity || !scene.IsEntityValid(bt.entity)) continue;
@@ -927,13 +1111,12 @@ int main(int argc, char* argv[])
             }
         }
 
-        });
-
         // Opt-in diagnostic log, decimated to at most 200 Hz during the
         // constant 1 kHz plant substeps (logger enforces the same interval).
         if (diagnosticLogger.IsRecording() &&
             diagnosticLogTimeS + 1e-9 >= nextDiagnosticSampleTimeS)
         {
+            const auto effectiveInputs = FRCBananaSim::Session::ApplyEnableGate(robotInputs);
             nextDiagnosticSampleTimeS = diagnosticLogTimeS +
                 FRCBananaSim::Telemetry::DrivetrainLogger::kMinSampleIntervalS;
             FRCBananaSim::Telemetry::DrivetrainLogSample sample;
@@ -941,8 +1124,8 @@ int main(int argc, char* argv[])
             sample.batteryVoltage = robotOutputs.batteryTerminalVoltage;
             sample.totalBusCurrent = robotOutputs.totalBusCurrent;
             sample.dsEnabled = effectiveInputs.robotEnabled;
-            sample.dsAutonomous = transport.autonomous;
-            sample.dsTest = transport.testMode;
+            sample.dsAutonomous = lastTransportState.autonomous;
+            sample.dsTest = lastTransportState.testMode;
             sample.ballCount = static_cast<int>(ballTrackers.size());
             sample.gyroYawDeg = glm::degrees(robotOutputs.gyroYaw);
             sample.gyroPitchDeg = glm::degrees(robotOutputs.gyroPitch);
@@ -1003,16 +1186,10 @@ int main(int argc, char* argv[])
         }
         diagnosticLogTimeS += dt;
         simTimeS += dt;
-
-        FRCBananaSim::Session::SendTransportOutputs(
-            transport, sharedBridge, wsServer, robotOutputs);
-
         ++totalSimSteps;
     };
 
-    // 12. Engine Loop Configuration (200 Hz outer loop; the plant always
-    // substeps at the constant 1 kHz rate in RobotSession.h, regardless of
-    // which transport -- if any -- is connected).
+    // 12. Engine Loop Configuration (200 Hz outer loop; SimulationWorld substeps at 1 kHz).
     FRCBananaSim::Core::Engine engine(
         FRCBananaSim::Session::kOuterStepHz, 0.0);
 
@@ -1023,12 +1200,7 @@ int main(int argc, char* argv[])
             if (doSingleStep)
             {
                 doSingleStep = false;
-                // Single-step advances one outer step at the same constant
-                // plant substep rate as normal running.
-                constexpr int substeps =
-                    FRCBananaSim::Session::kPlantSubstepsPerOuterStep;
-                for (int substep = 0; substep < substeps; ++substep)
-                    executeSimulationStep(dt / substeps);
+                world.Step(dt);
             }
         }
         else
@@ -1038,10 +1210,7 @@ int main(int argc, char* argv[])
             while (simAccumulator >= dt && steps < 4)
             {
                 simAccumulator -= dt;
-                constexpr int substeps =
-                    FRCBananaSim::Session::kPlantSubstepsPerOuterStep;
-                for (int substep = 0; substep < substeps; ++substep)
-                    executeSimulationStep(dt / substeps);
+                world.Step(dt);
                 ++steps;
             }
         }
@@ -1106,7 +1275,9 @@ int main(int argc, char* argv[])
 
     // Diagnostics snapshot is comparatively expensive to build; refresh the
     // cached copy at 4 Hz instead of every render frame.
-    auto cachedWsDiag = wsServer.GetDiagnosticsSnapshot();
+    auto cachedWsDiag = slot0->wsServer
+        ? slot0->wsServer->GetDiagnosticsSnapshot()
+        : FRCBananaSim::Bridge::BridgeDiagnosticsSnapshot{};
     auto nextWsDiagRefresh = std::chrono::steady_clock::now();
 
     engine.SetRenderCallback([&](double alpha)
@@ -1127,7 +1298,8 @@ int main(int argc, char* argv[])
         // link poses are this frame's, not last frame's).
         RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
             showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
-            projectileTrajectoryHistory);
+            projectileTrajectoryHistory,
+            world.HasFieldManifest() ? &world.GetFieldManifest() : nullptr);
 
         // D. Flush Line Buffer to GPU
         renderer.FlushDebugDraw();
@@ -1145,7 +1317,9 @@ int main(int argc, char* argv[])
             // HALSim Bridge & DriverStation Status (Read-Only)
             if (std::chrono::steady_clock::now() >= nextWsDiagRefresh)
             {
-                cachedWsDiag = wsServer.GetDiagnosticsSnapshot();
+                cachedWsDiag = slot0->wsServer
+                    ? slot0->wsServer->GetDiagnosticsSnapshot()
+                    : FRCBananaSim::Bridge::BridgeDiagnosticsSnapshot{};
                 nextWsDiagRefresh = std::chrono::steady_clock::now() +
                     std::chrono::milliseconds(250);
             }
@@ -1562,6 +1736,17 @@ int main(int argc, char* argv[])
                                 m->alpha = meshAlpha;
                             }
                         }
+                        for (Entity vis : fieldVisualEntities)
+                        {
+                            if (auto* m = scene.GetComponent<MeshComponent>(vis))
+                            {
+                                m->alpha = meshAlpha;
+                            }
+                        }
+                        if (!hasFieldVisualGlb)
+                        {
+                            SetGroundVisualAlpha(scene, meshAlpha);
+                        }
                     }
 
                     ImGui::Separator();
@@ -1665,6 +1850,121 @@ int main(int argc, char* argv[])
                     ImGui::EndTabItem();
                 }
 
+                if (ImGui::BeginTabItem("Practice / Match"))
+                {
+                    ImGui::Text("Field: %s (%s)", fieldStatus.c_str(),
+                                loadedFieldPack.c_str());
+                    {
+                        std::vector<std::string> packs;
+                        for (auto root : {"FRCBananaSim/Resources",
+                                          "Resources",
+                                          "../FRCBananaSim/Resources",
+                                          "../../FRCBananaSim/Resources"}) {
+                            packs = FRCBananaSim::Field::ListFieldPacks(root);
+                            if (!packs.empty()) break;
+                        }
+                        static int packIdx = 0;
+                        for (size_t pi = 0; pi < packs.size(); ++pi)
+                            if (packs[pi] == loadedFieldPack)
+                                packIdx = (int)pi;
+                        if (!packs.empty()) {
+                            std::vector<const char*> names;
+                            for (auto& n : packs) names.push_back(n.c_str());
+                            ImGui::SetNextItemWidth(-1);
+                            if (ImGui::Combo("##fieldpack", &packIdx,
+                                             names.data(),
+                                             (int)names.size()))
+                                loadFieldPack(packs[packIdx]);
+                        }
+                    }
+                    if (auto* matchCtl = world.GetMatchController()) {
+                        const auto& fieldManifest = world.GetFieldManifest();
+                        static int modeIdx = 0;
+                        if (ImGui::RadioButton("Practice", &modeIdx, 0))
+                            matchCtl->SetMode(FRCBananaSim::Field::Mode::Practice);
+                        ImGui::SameLine();
+                        if (ImGui::RadioButton("Match", &modeIdx, 1))
+                            matchCtl->SetMode(FRCBananaSim::Field::Mode::Match);
+                        auto& pose = matchCtl->PracticePose();
+                        ImGui::TextWrapped("Robot start: pick it here "
+                            "for match/practice (field pack only "
+                            "defines start zones/rules).");
+                        for (const auto& [key, st] :
+                             fieldManifest.allianceStations) {
+                            if (!st.hasStartPose) continue;
+                            std::string label = "Use " + key + " pose";
+                            if (ImGui::Button(label.c_str())) {
+                                pose.xM = st.xM; pose.yM = st.yM;
+                                pose.headingDeg = st.headingDeg;
+                            }
+                            ImGui::SameLine();
+                        }
+                        ImGui::NewLine();
+                        ImGui::InputDouble("X (m)", &pose.xM);
+                        ImGui::InputDouble("Y (m)", &pose.yM);
+                        ImGui::InputDouble("Heading (deg)", &pose.headingDeg);
+                        {
+                            FRCBananaSim::Field::RobotStartPose rp;
+                            rp.alliance = pose.xM <
+                                fieldManifest.fieldLengthM / 2
+                                ? "Blue" : "Red";
+                            rp.label = "Robot";
+                            rp.centerM = {pose.xM, pose.yM};
+                            rp.headingDeg = pose.headingDeg;
+                            auto startWarnings =
+                                FRCBananaSim::Field::CheckStartZones(
+                                    fieldManifest, {rp});
+                            bool enforce = modeIdx == 1;
+                            for (const auto& w : startWarnings)
+                                ImGui::TextColored(
+                                    enforce ? ImVec4(1, 0.3f, 0.3f, 1)
+                                            : ImVec4(1, 0.8f, 0.2f, 1),
+                                    enforce
+                                        ? "Start zone (enforced in "
+                                          "Match): %s"
+                                        : "Start warning: %s",
+                                    w.c_str());
+                            // Start zones are enforced in Match
+                            // mode only; Practice just warns.
+                            ImGui::BeginDisabled(
+                                enforce && !startWarnings.empty());
+                            if (ImGui::Button("Teleport"))
+                                matchCtl->TeleportRobot();
+                            ImGui::EndDisabled();
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("Reset Field")) {
+                            projectileTrajectoryHistory.clear();
+                            shotRecords.clear();
+                            matchCtl->ResetField();
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("Clear Score")) matchCtl->ClearScore();
+                        for (const auto& t : fieldManifest.pieceTypes) {
+                            auto cfg = FRCBananaSim::Field::ResolvePieceConfig(t);
+                            int placed = 0;
+                            for (const auto& sp : fieldManifest.pieceSpawns)
+                                if (sp.typeId == t.id) ++placed;
+                            ImGui::Text("Piece %s: %s %.3f x %.3f x %.3f m, %.3f kg, "
+                                        "friction %.2f, restitution %.2f, intended %d, placed %d",
+                                cfg.name.c_str(), cfg.shape.c_str(),
+                                cfg.sizeM.x, cfg.sizeM.y, cfg.sizeM.z, cfg.massKg,
+                                cfg.friction, cfg.restitution,
+                                cfg.intendedCount, placed);
+                        }
+                        for (const auto& w :
+                             FRCBananaSim::Field::PieceCountMismatchWarnings(fieldManifest))
+                            ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1),
+                                               "Count warning: %s", w.c_str());
+                        ImGui::Text("Phase: %s  Blue %d  Red %d", matchCtl->Phase().c_str(),
+                            matchCtl->Scoring().BlueScore(), matchCtl->Scoring().RedScore());
+                        if (!matchCtl->TimingWarning().empty())
+                            ImGui::TextColored(ImVec4(1,0.8f,0.2f,1), "%s",
+                                matchCtl->TimingWarning().c_str());
+                    }
+                    ImGui::EndTabItem();
+                }
+
                 ImGui::EndTabBar();
             }
         }
@@ -1685,23 +1985,17 @@ int main(int argc, char* argv[])
         }
     });
 
-
     // 13. Run Main Engine Loop
     engine.Run();
 
     // 14. Clean Teardown
-    sharedBridge.Stop();
-    wsServer.Stop();
     if (profilerWindow.IsOpen())
     {
         profilerWindow.Close(renderer.GetWindow());
     }
 
-    clearFloorBalls();
-    FRCBananaSim::Robot::RobotAssembler::TeardownRobot(robot);
-    scene.Clear();
-
-    joltContext.Shutdown();
+    ballTrackers.clear();
+    world.Shutdown();
     FRCBananaSim::Telemetry::TelemetryManager::Get().Shutdown();
 
     SIM_LOG_INFO("FRC Banana Simulator " << robotDisplayName << " Test Station shut down cleanly.");

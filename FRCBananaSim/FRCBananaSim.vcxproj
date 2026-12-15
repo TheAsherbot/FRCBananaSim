@@ -125,6 +125,8 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
+      <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -169,6 +171,8 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
+      <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -212,7 +216,17 @@
     <ClCompile Include="Source\Robot\Drivetrain\Model\TireContactModel.cpp" />
     <ClCompile Include="Source\Robot\Drivetrain\Systems\SwerveDriveSystem.cpp" />
     <ClCompile Include="Source\Main.cpp" />
+    <ClCompile Include="Source\Calibration\LogBundleImporter.cpp" />
+    <ClCompile Include="Source\Calibration\ReplayRunner.cpp" />
+    <ClCompile Include="Source\Calibration\StagedCalibrator.cpp" />
+    <ClCompile Include="Source\Calibration\CalibrationProtocol.cpp" />
+    <ClCompile Include="Source\Calibration\RobotCalibrationSupervisor.cpp" />
+    <ClCompile Include="Source\Calibration\CalibrationPoseReconstructor.cpp" />
+    <ClCompile Include="Source\Calibration\CalibrationMenuBuilder.cpp" />
+    <ClCompile Include="Source\Calibration\CalibrationRunArchive.cpp" />
+    <ClCompile Include="Source\Core\SimulationWorld.cpp" />
     <ClCompile Include="Source\Physics\JoltContext.cpp" />
+    <ClCompile Include="Source\Physics\FieldColliderBodies.cpp" />
     <ClCompile Include="Source\Physics\Systems\JointKinematicsSystem.cpp" />
     <ClCompile Include="Source\Physics\Systems\PhysicsDebugDrawSystem.cpp" />
     <ClCompile Include="Source\Physics\Systems\PhysicsSystem.cpp" />
@@ -253,6 +267,14 @@
     <ClCompile Include="Source\Utils\DebugDraw.cpp" />
     <ClCompile Include="Source\Utils\FixedTimestep.cpp" />
     <ClCompile Include="Source\Utils\Log.cpp" />
+    <ClCompile Include="Source\Field\FieldSchema.cpp" />
+    <ClCompile Include="Source\Field\FieldImport.cpp" />
+    <ClCompile Include="Source\Field\FieldLoader.cpp" />
+    <ClCompile Include="Source\Field\WpilibAprilTagImport.cpp" />
+    <ClCompile Include="Source\Field\ScoringEngine.cpp" />
+    <ClCompile Include="Source\Field\MatchController.cpp" />
+    <ClCompile Include="Source\Field\PieceManager.cpp" />
+    <ClCompile Include="Source\Renderer\GlbMeshLoader.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Source\Actuation\BatteryModel.h" />

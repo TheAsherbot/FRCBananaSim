@@ -47,6 +47,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         auto entities = scene.Query<FlywheelComponent>();
         for (auto entity : entities)
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             auto* flywheel = scene.GetComponent<FlywheelComponent>(entity);
             if (flywheel)
             {
@@ -62,6 +63,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         auto entities = scene.Query<FlywheelComponent>();
         for (auto entity : entities)
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             auto* flywheel = scene.GetComponent<FlywheelComponent>(entity);
             if (!flywheel || flywheel->visualEntity == invalidEntity)
             {

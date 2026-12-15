@@ -370,3 +370,8 @@ Fill these in `PopulateSample` / `populateSample` from your real sensors, in can
 | Other modes | `cmd.mode` can also be `TorqueCurrent`, `PositionVoltage`, `VelocityVoltage` with `cmd.demand` set manually. | `cmd.mode` can also be `MotorControlMode.TORQUE_CURRENT`, `POSITION_VOLTAGE`, `VELOCITY_VOLTAGE` with `cmd.demand` set manually. Array entries like `steerCmds[i]` can also be assigned from the `MotorCommand.voltage(v)` / `dutyCycle(d)` / `disabled()` factories; `mechCmd`/`mechCmdB` are `final`, so mutate them with the setters. |
 | Neutral mode | `cmd.neutralMode` = `NeutralMode::Brake` (default) or `NeutralMode::Coast`. | `cmd.neutralMode` = `NeutralMode.BRAKE` (default) or `NeutralMode.COAST`. |
 | Current limits | `cmd.statorCurrentLimit` (default `60.0` A), `cmd.supplyCurrentLimit` (default `40.0` A). | Same field names and defaults. |
+
+## Pose reset (Block 8A)
+Practice/Match teleport publishes `/BananaSim/PoseReset/{seq,x_m,y_m,heading_deg,timestamp_s}`
+over NT4 when the NT4 bridge is connected; robot code may subscribe
+to reset odometry. No helper file required.

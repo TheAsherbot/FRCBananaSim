@@ -144,7 +144,9 @@ namespace FRCBananaSim::Robot
 
         std::shared_ptr<Sensors::Systems::SensorSystem> sensorSystem;
 
-
+        uint32_t slotIndex = 0;
+        bool usesExternalPhysics = false;
+        bool usesExternalFlightAero = false;
 
         bool isSuccess = false;
 
@@ -222,7 +224,13 @@ namespace FRCBananaSim::Robot
 
             const Calibration::CalibrationOverlay* calibration = nullptr,
 
-            const Calibration::CalibrationSourceHashes* baseSourceHashes = nullptr);
+            const Calibration::CalibrationSourceHashes* baseSourceHashes = nullptr,
+
+            Physics::Systems::PhysicsSystem* externalPhysicsSystem = nullptr,
+
+            uint32_t robotSlotIndex = 0,
+
+            Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr);
 
 
 
@@ -254,7 +262,13 @@ namespace FRCBananaSim::Robot
 
             const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
 
-            const std::string& calibratedPath = "");
+            const std::string& calibratedPath = "",
+
+            Physics::Systems::PhysicsSystem* externalPhysicsSystem = nullptr,
+
+            uint32_t robotSlotIndex = 0,
+
+            Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr);
 
         /**
          * @brief Convenience overload assembling directly from raw JSON strings (for standalone execution).
@@ -269,7 +283,16 @@ namespace FRCBananaSim::Robot
             std::string_view sidecarStr = "",
             std::string_view materialsStr = "",
             const glm::vec3& worldSpawnPosition = glm::vec3(0.0f, 0.20f, 0.0f),
-            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+            Physics::Systems::PhysicsSystem* externalPhysicsSystem = nullptr,
+            uint32_t robotSlotIndex = 0,
+            Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr);
+
+        /** Advances stages 2..6a (mechanisms, rollers, flywheels, composite mass, swerve, electrical). */
+        static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt);
+
+        /** Advances stages 7b..8 (analytic roller finalization, post-Jolt joint FK, sensors). */
+        static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt);
 
 
 

@@ -27,6 +27,7 @@
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Physics/Components/ColliderComponent.h"
+#include "Field/FieldSchema.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Robot/RobotAssembler.h"
@@ -580,6 +581,11 @@ namespace FRCBananaSim::Session
         return ground;
     }
 
+    // Game-piece spawn parameters. Defaults are the legacy 6-inch
+    // ball; field-pack pieces fill every field from the pack's
+    // PieceType (shape/size XYZ/color included, not diameter only).
+    // sizeM is NWU full size (x=length, y=width, z=up); a zero
+    // component falls back to diameterM (old packs).
     struct BallParams
     {
         float diameterM = 6.0f * 0.0254f;
@@ -587,6 +593,14 @@ namespace FRCBananaSim::Session
         float friction = 0.85f;
         float restitution = 0.35f;
         double complianceK = 45000.0;
+        std::string shape = "Sphere"; // Sphere|Box|Cylinder|Capsule
+        glm::vec3 sizeM{0.0f, 0.0f, 0.0f};
+        glm::vec3 colorRgb{1.00f, 0.50f, 0.05f};
+        std::string name = "Ball6Inch";
+        bool spawnAsleep = false;
+        // Compound piece primitives (cone/indented prism); empty
+        // = single primitive from shape/size above.
+        std::vector<Field::PieceSubShape> subShapes;
     };
 
     /**
@@ -601,13 +615,23 @@ namespace FRCBananaSim::Session
         const BallParams& params = BallParams{})
     {
         using namespace Physics::Components;
-        const float radiusM = 0.5f * params.diameterM;
+        // Resolved NWU size; engine scale is (width, up, length).
+        glm::vec3 sizeNwu{
+            params.sizeM.x > 0 ? params.sizeM.x : params.diameterM,
+            params.sizeM.y > 0 ? params.sizeM.y : params.diameterM,
+            params.sizeM.z > 0 ? params.sizeM.z : params.diameterM};
+        const float radiusM = 0.5f * std::max(sizeNwu.x, sizeNwu.y);
         auto ball = scene.CreateEntity();
-        AttachTransforms(scene, ball, pos, glm::vec3(params.diameterM));
+        AttachTransforms(scene, ball, pos,
+                         glm::vec3(sizeNwu.y, sizeNwu.z, sizeNwu.x));
 
         Renderer::Components::MeshComponent mesh;
-        mesh.shape = Renderer::Components::PrimitiveShape::Sphere;
-        mesh.color = glm::vec3(1.00f, 0.50f, 0.05f);
+        mesh.shape = params.shape == "Box"
+            ? Renderer::Components::PrimitiveShape::Cube
+            : (params.shape == "Cylinder" || params.shape == "Capsule")
+            ? Renderer::Components::PrimitiveShape::Cylinder
+            : Renderer::Components::PrimitiveShape::Sphere;
+        mesh.color = params.colorRgb;
         scene.AddComponent(ball, mesh);
 
         RigidBodyComponent rb;
@@ -618,21 +642,95 @@ namespace FRCBananaSim::Session
         rb.angularDamping = 0.30f;
         rb.friction = std::min(params.friction, kFieldFriction);
         rb.restitution = params.restitution;
-        rb.allowSleeping = false;
+        // Pieces must sleep: a full field is 456 balls, and
+        // 456 permanently-awake bodies at 1 kHz both explode
+        // from contact jitter and eat the whole frame.
+        rb.allowSleeping = true;
+        rb.spawnAsleep = params.spawnAsleep;
         rb.linearVelocity = velocity;
         scene.AddComponent(ball, rb);
 
         ColliderComponent col;
-        col.shape = ColliderShape::Sphere;
-        col.radius = radiusM;
+        if (params.shape == "Box") {
+            col.shape = ColliderShape::Box;
+            col.boxHalfExtents = glm::vec3(sizeNwu.y, sizeNwu.z, sizeNwu.x) * 0.5f;
+        } else if (params.shape == "Cylinder" || params.shape == "Capsule") {
+            col.shape = params.shape == "Capsule" ? ColliderShape::Capsule
+                                                  : ColliderShape::Cylinder;
+            col.radius = radiusM;
+            col.halfHeight = std::max(0.001f, sizeNwu.z * 0.5f -
+                (params.shape == "Capsule" ? radiusM : 0.0f));
+        } else {
+            col.shape = ColliderShape::Sphere;
+            col.radius = 0.5f * sizeNwu.z;
+        }
+        if (!params.subShapes.empty()) {
+            // Compound body: first sub-shape is primary, rest are
+            // sub-colliders; gripper contact sees the real indents.
+            bool first = true;
+            for (const auto& sub : params.subShapes) {
+                ColliderPrimitive prim;
+                glm::vec3 off((float)sub.offsetM.y, (float)sub.offsetM.z,
+                              (float)sub.offsetM.x); // NWU -> engine
+                prim.localOffset = off;
+                prim.localRotation = glm::angleAxis(
+                    glm::radians((float)sub.yawDeg), glm::vec3(0,1,0));
+                glm::vec3 sz((float)sub.sizeM.y, (float)sub.sizeM.z,
+                             (float)sub.sizeM.x);
+                if (sub.shape == "Sphere") {
+                    prim.shape = ColliderShape::Sphere;
+                    prim.radius = (float)sub.radiusM;
+                } else if (sub.shape == "Cylinder") {
+                    prim.shape = ColliderShape::Cylinder;
+                    prim.radius = (float)sub.radiusM;
+                    prim.halfHeight = std::max(0.001f, sz.y * 0.5f);
+                } else if (sub.shape == "Cone" || sub.shape == "Frustum" ||
+                           sub.shape == "Wedge") {
+                    prim.shape = ColliderShape::ConvexHull;
+                    if (sub.shape == "Wedge") {
+                        float hx=sz.z/2, hy=sz.x/2, hz=sz.y/2;
+                        prim.hullPoints = {
+                            {-hy,-hz,-hx},{-hy,-hz,hx},{hy,-hz,hx},
+                            {hy,-hz,-hx},{-hy,hz,hx},{hy,hz,hx}};
+                    } else {
+                        float rB=(float)sub.radiusM;
+                        float rT=sub.shape=="Cone" ? 0.001f
+                                                   : (float)sub.topRadiusM;
+                        float hh=sz.y/2;
+                        for (int k=0;k<8;++k) {
+                            float a=k*0.785398f;
+                            prim.hullPoints.push_back(
+                                {rB*std::cos(a),-hh,rB*std::sin(a)});
+                            prim.hullPoints.push_back(
+                                {rT*std::cos(a),hh,rT*std::sin(a)});
+                        }
+                    }
+                } else {
+                    prim.shape = ColliderShape::Box;
+                    prim.boxHalfExtents = sz * 0.5f;
+                }
+                if (first) {
+                    col.shape = prim.shape;
+                    col.boxHalfExtents = prim.boxHalfExtents;
+                    col.radius = prim.radius;
+                    col.halfHeight = prim.halfHeight;
+                    col.hullPoints = prim.hullPoints;
+                    col.localOffset = prim.localOffset;
+                    col.localRotation = prim.localRotation;
+                    first = false;
+                } else {
+                    col.subColliders.push_back(prim);
+                }
+            }
+        }
         scene.AddComponent(ball, col);
 
         Interaction::Components::GamePieceComponent gp;
         gp.state = Interaction::Components::GamePieceState::Free;
-        gp.spec.name = "Ball6Inch";
+        gp.spec.name = params.name;
         gp.spec.outerRadiusM = static_cast<double>(radiusM);
         gp.spec.innerRadiusM = 0.0;
-        gp.spec.thicknessM = static_cast<double>(params.diameterM);
+        gp.spec.thicknessM = static_cast<double>(sizeNwu.z);
         gp.spec.massKg = static_cast<double>(params.massKg);
         gp.spec.crossSectionalAreaM2 = 3.141592653589793 *
             static_cast<double>(radiusM) * static_cast<double>(radiusM);

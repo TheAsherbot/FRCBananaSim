@@ -1,0 +1,199 @@
+{
+  "schemaVersion": "1.0.0",
+  "seasonName": "Synthetic Test",
+  "gameRulesId": "synthetic",
+  "fieldLengthM": 10,
+  "fieldWidthM": 6,
+  "coordinateFrame": "WPILibBlueOriginNWU",
+  "visualGlb": "",
+  "aprilTagLayout": "",
+  "fallbackStaticManifest": "",
+  "carpetMaterial": "bilinear_carpet",
+  "matchTiming": {
+    "autoDurationS": 20,
+    "postAutoGraceS": 0,
+    "teleopDurationS": 20,
+    "segments": [
+      {
+        "name": "Auto",
+        "phase": "Auto",
+        "startS": 0,
+        "endS": 20,
+        "rule": "BothActive"
+      },
+      {
+        "name": "Shift1",
+        "phase": "Teleop",
+        "startS": 20,
+        "endS": 30,
+        "rule": "AutoWinnerInactive"
+      },
+      {
+        "name": "Shift2",
+        "phase": "Teleop",
+        "startS": 30,
+        "endS": 40,
+        "rule": "AutoWinnerActive"
+      }
+    ]
+  },
+  "colliders": [
+    {
+      "name": "WallNorth",
+      "shape": "Box",
+      "centerM": [
+        5,
+        6.05,
+        0.25
+      ],
+      "halfExtentsM": [
+        5,
+        0.05,
+        0.25
+      ],
+      "yawDeg": 0,
+      "material": "polycarbonate"
+    },
+    {
+      "name": "WallSouth",
+      "shape": "Box",
+      "centerM": [
+        5,
+        -0.05,
+        0.25
+      ],
+      "halfExtentsM": [
+        5,
+        0.05,
+        0.25
+      ],
+      "yawDeg": 0,
+      "material": "polycarbonate"
+    }
+  ],
+  "gamePieceTypes": [
+    {
+      "id": "ball",
+      "shape": "Sphere",
+      "diameterM": 0.15,
+      "massKg": 0.22,
+      "friction": 0.65,
+      "restitution": 0.35,
+      "complianceK": 45000,
+      "material": "game_piece_foam",
+      "colorRgb": [
+        1,
+        0.78,
+        0.1
+      ]
+    }
+  ],
+  "pieceSpawns": [
+    {
+      "typeId": "ball",
+      "positionM": [
+        5,
+        3,
+        0.08
+      ]
+    },
+    {
+      "typeId": "ball",
+      "positionM": [
+        5,
+        3,
+        0.08
+      ]
+    },
+    {
+      "typeId": "ball",
+      "positionM": [
+        5,
+        3,
+        0.08
+      ]
+    },
+    {
+      "typeId": "ball",
+      "positionM": [
+        5,
+        3,
+        0.08
+      ]
+    }
+  ],
+  "scoringZones": [
+    {
+      "id": "blue_goal",
+      "alliance": "Blue",
+      "type": "PieceEntersZone",
+      "shape": "Cylinder",
+      "centerM": [
+        1,
+        3,
+        1.5
+      ],
+      "radiusM": 0.5,
+      "halfHeightM": 0.3,
+      "entryPlaneNormal": [
+        0,
+        0,
+        -1
+      ],
+      "requireEntryDirection": true,
+      "gatedByTimeline": true,
+      "points": {
+        "auto": 2,
+        "teleop": 1,
+        "endgame": 1
+      },
+      "onScorePieceAction": "TeleportToExit",
+      "exitPositionM": [
+        2,
+        3,
+        0.4
+      ],
+      "exitVelocityMps": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "blue_climb",
+      "alliance": "Blue",
+      "type": "RobotInZone",
+      "shape": "Box",
+      "centerM": [
+        1,
+        3,
+        1
+      ],
+      "halfExtentsM": [
+        0.75,
+        0.9,
+        1
+      ],
+      "minRobotZHeightM": 0.5,
+      "evalAtEndOfPhase": true,
+      "gatedByTimeline": false,
+      "points": {
+        "auto": 0,
+        "teleop": 0,
+        "endgame": 10
+      }
+    }
+  ],
+  "allianceStations": {
+    "Blue1": {
+      "xM": 2,
+      "yM": 3,
+      "headingDeg": 0
+    },
+    "Red1": {
+      "xM": 8,
+      "yM": 3,
+      "headingDeg": 180
+    }
+  }
+}

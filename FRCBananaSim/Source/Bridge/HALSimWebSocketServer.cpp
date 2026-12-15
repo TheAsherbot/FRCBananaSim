@@ -513,6 +513,8 @@ namespace FRCBananaSim::Bridge
         snap.dsTest = dsTest.load();
         snap.dsEstop = dsEstop.load();
         snap.dsFmsAttached = dsFmsAttached.load();
+        snap.matchTime = dsMatchTime.load();
+        { std::lock_guard<std::mutex> m(dsMetaMutex); snap.allianceStation = dsStation; snap.gameSpecificMessage = dsGameData; }
         snap.joystickActive = joystickActive.load();
         snap.motorActivityDetected = motorActivityDetected.load();
 
@@ -891,6 +893,10 @@ namespace FRCBananaSim::Bridge
                     {
                         if (TryJsonValueAsBool(v, bVal) && bVal) { dsAttached = true; }
                     }
+                    else if (key == ">station" && v.is_string())
+                    { std::lock_guard<std::mutex> m(dsMetaMutex); dsStation = v.get<std::string>(); }
+                    else if (key == ">game_data" && v.is_string())
+                    { std::lock_guard<std::mutex> m(dsMetaMutex); dsGameData = v.get<std::string>(); }
                     else if (key == ">match_time" && v.is_number())
                     {
                         matchTimeVal = v.get<double>();
@@ -940,9 +946,23 @@ namespace FRCBananaSim::Bridge
                     std::lock_guard<std::mutex> lock(inputsMutex);
                     currentInputs.robotEnabled = dsEnabled.load() && !dsEstop.load();
                     currentInputs.isAutonomous = dsAutonomous.load();
+                    currentInputs.testMode = dsTest.load();
+                    currentInputs.eStopped = dsEstop.load();
+                    currentInputs.dsAttached = dsAttached.load();
+                    currentInputs.fmsAttached = dsFmsAttached.load();
                     if (hasMatchTime)
                     {
                         currentInputs.matchTime = matchTimeVal;
+                        currentInputs.matchTimeValid = true;
+                        dsMatchTime = matchTimeVal;
+                    }
+                    {
+                        std::lock_guard<std::mutex> m(dsMetaMutex);
+                        currentInputs.gameSpecificMessage = dsGameData;
+                        static const char* names[6] = {"Red1","Red2","Red3","Blue1","Blue2","Blue3"};
+                        currentInputs.allianceStation = Control::AllianceStation::Unknown;
+                        for (int i = 0; i < 6; ++i)
+                            if (dsStation == names[i]) currentInputs.allianceStation = static_cast<Control::AllianceStation>(i);
                     }
                     hasNewInputs = true;
                 }
@@ -1459,6 +1479,12 @@ namespace FRCBananaSim::Bridge
                         }
                     }
 
+                    if (wsOwnsTransport && pendingStepDeltaUs.load() != 0)
+                    {
+                        uint64_t deltaUs = pendingStepDeltaUs.exchange(0);
+                        nlohmann::json stepMsg = {{"type","SimStep"},{"device",""},{"data",{{"deltaUs",deltaUs}}}};
+                        if (!sendFrameChecked(EncodeTextFrame(stepMsg.dump()), true)) break;
+                    }
                     // 4. Send Sensory Outputs every publish tick
                     const double pubInterval = (config.publishRateHz > 0.0) ? (1.0 / config.publishRateHz) : 0.02;
                     if (wsOwnsTransport && now >= nextPublish)

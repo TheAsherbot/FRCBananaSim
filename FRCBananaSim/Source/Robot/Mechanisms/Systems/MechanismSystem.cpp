@@ -42,6 +42,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 1. Articulated arms (ODE plant step per arm)
         for (auto entity : scene.Query<ArmComponent>())
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             if (auto* arm = scene.GetComponent<ArmComponent>(entity))
             {
                 UpdateArm(*arm, dt);
@@ -51,6 +52,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 2. Four-bar follower tracks the crank joint state
         for (auto entity : scene.Query<FourBarComponent>())
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             if (auto* fourBar = scene.GetComponent<FourBarComponent>(entity))
             {
                 UpdateFourBar(*fourBar);
@@ -61,6 +63,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // coaxial drag torque for independently actuated slaves.
         for (auto entity : scene.Query<CouplingComponent>())
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             if (auto* coupling = scene.GetComponent<CouplingComponent>(entity))
             {
                 UpdateCoupling(*coupling, dt);
@@ -259,6 +262,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         ArmComponent* masterArm = nullptr;
         for (auto armEntity : scene.Query<ArmComponent>())
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(armEntity)) continue;
             auto* armComp = scene.GetComponent<ArmComponent>(armEntity);
             if (!armComp)
             {

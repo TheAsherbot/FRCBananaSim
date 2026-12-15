@@ -215,6 +215,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : elevatorEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* elevator = scene.GetComponent<Robot::Mechanisms::Components::ElevatorComponent>(entity);
 
@@ -253,6 +254,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : armEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(entity);
 
@@ -289,6 +291,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : flywheelEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* flywheel = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(entity);
 
@@ -325,6 +328,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : diffEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
 
@@ -393,6 +397,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : servoEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity);
 
@@ -413,6 +418,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : elevatorEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* elev = scene.GetComponent<Robot::Mechanisms::Components::ElevatorComponent>(entity);
 
@@ -429,6 +435,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : armEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(entity);
 
@@ -445,6 +452,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : diffEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
 
@@ -533,6 +541,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : servoEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity);
 
@@ -549,6 +558,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : elevatorEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* elev = scene.GetComponent<Robot::Mechanisms::Components::ElevatorComponent>(entity);
 
@@ -565,6 +575,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : armEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(entity);
 
@@ -581,6 +592,7 @@ namespace FRCBananaSim::Actuation::Systems
         for (auto entity : diffEntities)
 
         {
+            if (!IsEntityOwned(entity)) continue;
 
             auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
 
@@ -653,13 +665,15 @@ namespace FRCBananaSim::Actuation::Systems
         // step, so load changes couple with one step (1 ms) of latency in
         // both directions rather than each subsystem sagging separately.
         auto batteryEntities = scene.Query<Components::BatteryComponent>();
-        if (!batteryEntities.empty())
+        for (auto entity : batteryEntities)
         {
-            if (auto* battery = scene.GetComponent<Components::BatteryComponent>(batteryEntities[0]))
+            if (!IsEntityOwned(entity)) continue;
+            if (auto* battery = scene.GetComponent<Components::BatteryComponent>(entity))
             {
                 if (battery->bus && battery->bus != batteryBus)
                     batteryBus = battery->bus;
             }
+            break;
         }
         batteryBus->Update(dt, totalAmps);
 

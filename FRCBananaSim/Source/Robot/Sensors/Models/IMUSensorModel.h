@@ -54,8 +54,9 @@ namespace FRCBananaSim::Robot::Sensors::Models
         /**
          * @brief Resets integrated yaw, pitch, roll, orientation, and bias states.
          * @param initialOrientation Optional starting orientation quaternion.
+         * @param rezeroYaw When true, resets continuous yaw readout to 0.0 at initialOrientation.
          */
-        void Reset(const glm::dquat& initialOrientation = glm::dquat(1.0, 0.0, 0.0, 0.0));
+        void Reset(const glm::dquat& initialOrientation = glm::dquat(1.0, 0.0, 0.0, 0.0), bool rezeroYaw = false);
 
         // Gyroscope Accessors (WPILib NWU Standard)
         double GetYawRad() const;

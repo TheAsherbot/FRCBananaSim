@@ -6,9 +6,12 @@
 #pragma once
 
 #include "Core/ECS/Core/System.h"
+#include "Core/ECS/Core/Entity.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Physics/JoltContext.h"
 #include "Robot/Mechanisms/Components/CompositeMassComponent.h"
+#include <unordered_set>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -46,7 +49,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          */
         void SetSwerveModel(Robot::Drivetrain::Model::SwerveDrivetrainModel* model);
 
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
+
     private:
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
         /**
          * @brief Calculates composite mass, CG, and Parallel Axis inertia for a single composite mass assembly.
          * @param comp Mutable reference to CompositeMassComponent.

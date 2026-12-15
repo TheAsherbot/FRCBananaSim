@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <glm/vec3.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -98,6 +99,8 @@ namespace FRCBananaSim::Control
      * Injected by either HALSim WebSocket Server (live robot code)
      * or Headless Test Harness / Parameter Calibrator (direct sweep).
      */
+    enum class AllianceStation : uint8_t { Red1=0, Red2=1, Red3=2, Blue1=3, Blue2=4, Blue3=5, Unknown=255 };
+    enum class MatchType : uint8_t { None=0, Practice=1, Qualification=2, Elimination=3 };
     struct SimInputs
     {
         // 24 motors: [0..3] = Steer (FL, FR, BL, BR), [4..7] = Drive (FL, FR, BL, BR), [8..23] = Mechanisms
@@ -106,7 +109,15 @@ namespace FRCBananaSim::Control
         uint32_t digitalOutputs = 0;                          ///< Solenoids / pneumatic bitfield.
         bool robotEnabled = false;                            ///< DriverStation enable state.
         bool isAutonomous = false;                           ///< Autonomous vs Teleop mode.
-        double matchTime = 0.0;                               ///< Elapsed match time (s).
+        double matchTime = 0.0;                               ///< DS match time (s); valid only if matchTimeValid.
+        bool testMode = false;
+        bool eStopped = false;
+        bool dsAttached = false;
+        bool fmsAttached = false;
+        bool matchTimeValid = false;
+        AllianceStation allianceStation = AllianceStation::Unknown;
+        MatchType matchType = MatchType::None;
+        std::string gameSpecificMessage;
     };
 
     /**

@@ -6,11 +6,14 @@
 #pragma once
 
 #include "Core/ECS/Core/System.h"
+#include "Core/ECS/Core/Entity.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Robot/Drivetrain/Systems/SwerveTerrainProbe.h"
 #include "Control/SimControlBoundary.h"
 #include "Physics/JoltContext.h"
 #include <memory>
+#include <unordered_set>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Drivetrain::Systems
 {
@@ -70,10 +73,32 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
          */
         Model::SwerveDrivetrainModel* GetModel();
 
+        /**
+         * @brief Binds this system to a specific robot's chassis entity for multi-robot isolation.
+         */
+        void SetChassisEntity(Core::ECS::Core::Entity entity);
+
+        /**
+         * @brief Restricts fallback chassis discovery to entities owned by this robot.
+         */
+        void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
+        {
+            ownedEntities.insert(entities.begin(), entities.end());
+        }
+
+        /**
+         * @brief Resets plant pose/velocities and midpoint velocity handoff deltas.
+         */
+        void ResetPose(const glm::vec3& posNWU, double yawRad);
+
     private:
+        Core::ECS::Core::Entity ResolveChassisEntity() const;
+
         Physics::JoltContext* joltContext = nullptr;
         std::unique_ptr<SwerveTerrainProbe> defaultProbe;
         std::shared_ptr<Model::ITerrainProvider> activeTerrainProvider;
+        Core::ECS::Core::Entity boundChassisEntity = Core::ECS::Core::invalidEntity;
+        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
 
         Control::SimInputs currentInputs;
         Control::SimOutputs currentOutputs;

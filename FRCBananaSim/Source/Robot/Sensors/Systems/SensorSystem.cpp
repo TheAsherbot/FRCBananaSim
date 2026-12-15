@@ -53,6 +53,31 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         return (externalOutputs != nullptr) ? *externalOutputs : currentOutputs;
     }
 
+    void SensorSystem::ResetPose(const glm::dquat& chassisOrientationNWU, bool rezeroGyro)
+    {
+        hasPreviousChassisVelocity = false;
+        previousChassisVelocity = glm::vec3(0.0f);
+        hasPreviousPlantLinearVelocity = false;
+        previousPlantLinearVelocityNWU = glm::dvec3(0.0);
+
+        Control::SimOutputs& out = (externalOutputs != nullptr) ? *externalOutputs : currentOutputs;
+        for (auto entity : scene.Query<Components::IMUComponent>())
+        {
+            if (!IsEntityOwned(entity)) continue;
+            auto* imu = scene.GetComponent<Components::IMUComponent>(entity);
+            if (!imu) continue;
+            imu->model.Reset(chassisOrientationNWU, rezeroGyro);
+            if (imu->isPrimary)
+            {
+                out.gyroYaw = imu->model.GetYawRad();
+                out.gyroPitch = imu->model.GetPitchRad();
+                out.gyroRoll = imu->model.GetRollRad();
+                out.gyroYawRate = imu->model.GetYawRateRadPerSec();
+                out.accelSpecificForceMetersPerSec2 = imu->model.GetSpecificForceMetersPerSec2();
+            }
+        }
+    }
+
     void SensorSystem::FixedUpdate(double dt)
     {
         SIM_PROFILE_SCOPE("SensorSystem::FixedUpdate");
@@ -80,6 +105,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto elevatorEntities = scene.Query<Mechanisms::Components::ElevatorComponent>();
         for (auto entity : elevatorEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* elevator = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity);
             if (!elevator)
             {
@@ -108,6 +134,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto armEntities = scene.Query<Mechanisms::Components::ArmComponent>();
         for (auto entity : armEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* arm = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity);
             if (!arm)
             {
@@ -136,6 +163,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto flywheelEntities = scene.Query<Mechanisms::Components::FlywheelComponent>();
         for (auto entity : flywheelEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* flywheel = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity);
             if (!flywheel)
             {
@@ -164,6 +192,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto diffEntities = scene.Query<Robot::Mechanisms::Components::DifferentialComponent>();
         for (auto entity : diffEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
             if (!diff) { continue; }
 
@@ -194,6 +223,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto encoderEntities = scene.Query<Components::EncoderComponent>();
         for (auto entity : encoderEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* enc = scene.GetComponent<Components::EncoderComponent>(entity);
             if (!enc)
             {
@@ -253,6 +283,8 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         glm::dquat plantOrientationNWU(1.0, 0.0, 0.0, 0.0);
         for (auto chassisEntity : scene.Query<Drivetrain::Components::SwerveChassisComponent>())
         {
+            if (boundChassisEntity != Core::ECS::Core::invalidEntity && chassisEntity != boundChassisEntity) continue;
+            if (!IsEntityOwned(chassisEntity)) continue;
             auto* chassis = scene.GetComponent<Drivetrain::Components::SwerveChassisComponent>(chassisEntity);
             if (!chassis || !chassis->drivetrainModel) continue;
             const auto& motion = chassis->drivetrainModel->GetChassisState();
@@ -280,6 +312,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto imuEntities = scene.Query<Components::IMUComponent>();
         for (auto entity : imuEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* imu = scene.GetComponent<Components::IMUComponent>(entity);
             if (!imu)
             {
@@ -353,6 +386,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto limitEntities = scene.Query<Components::LimitSwitchComponent>();
         for (auto entity : limitEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* limit = scene.GetComponent<Components::LimitSwitchComponent>(entity);
             if (!limit)
             {
@@ -416,6 +450,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto beamEntities = scene.Query<Components::BeamBreakComponent>();
         for (auto entity : beamEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* beam = scene.GetComponent<Components::BeamBreakComponent>(entity);
             if (!beam)
             {
@@ -502,6 +537,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto analogEntities = scene.Query<Components::AnalogInputComponent>();
         for (auto entity : analogEntities)
         {
+            if (!IsEntityOwned(entity)) continue;
             auto* analog = scene.GetComponent<Components::AnalogInputComponent>(entity);
             if (!analog)
             {

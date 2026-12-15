@@ -8,6 +8,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Link against static CRT (/MT in Release, /MTd in Debug) to match Jolt.lib
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib
+# (folds _mm_set_ps(-0.0f,0,0,0) in Quat::operator* into Vec4::SinCos's all-lanes -0.0f mask).
+if (MSVC)
+    add_link_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<NOT:$<CONFIG:Debug>>>:/d2:-ssa-patterns-vect->)
+endif()
+
 # Jolt Physics ABI configuration flags
 add_compile_definitions(
     JPH_PROFILE_ENABLED
@@ -17,7 +23,7 @@ add_compile_definitions(
 )
 
 if (MSVC)
-    add_compile_options(/W3 /permissive- /utf-8 "$<$<CONFIG:Release>:/Zi>")
+    add_compile_options(/MP /W3 /permissive- /utf-8 "$<$<CONFIG:Release>:/Zi>")
     add_link_options("$<$<CONFIG:Release>:/DEBUG>" "$<$<CONFIG:Release>:/OPT:REF>" "$<$<CONFIG:Release>:/OPT:ICF>")
 endif()
 
@@ -101,6 +107,14 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/CalibrationPoseReconstructor.cpp
     FRCBananaSim/Source/Calibration/CalibrationMenuBuilder.cpp
     FRCBananaSim/Source/Calibration/CalibrationRunArchive.cpp
+    FRCBananaSim/Source/Field/FieldSchema.cpp
+    FRCBananaSim/Source/Field/FieldImport.cpp
+    FRCBananaSim/Source/Field/FieldLoader.cpp
+    FRCBananaSim/Source/Field/WpilibAprilTagImport.cpp
+    FRCBananaSim/Source/Field/ScoringEngine.cpp
+    FRCBananaSim/Source/Field/MatchController.cpp
+    FRCBananaSim/Source/Field/PieceManager.cpp
+    FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
 )
 
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
@@ -140,17 +154,20 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
     FRCBananaSim/Source/Core/Engine.cpp
+    FRCBananaSim/Source/Core/SimulationWorld.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
     FRCBananaSim/Source/Core/ECS/Core/System.cpp
     FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
     FRCBananaSim/Source/Physics/JoltContext.cpp
+    FRCBananaSim/Source/Physics/FieldColliderBodies.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsDebugDrawSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Renderer/Camera.cpp
     FRCBananaSim/Source/Renderer/Input.cpp
     FRCBananaSim/Source/Renderer/Renderer.cpp
+    FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
@@ -290,6 +307,24 @@ target_link_libraries(SidecarConfigurator PRIVATE
     ole32
 )
 
+# Target: FieldBuilder GUI
+add_executable(FieldBuilder
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderApplication.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldPreviewGeometry.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/ExpressionEval.cpp
+    External/glad/src/glad.c
+    External/imgui/include/imgui/imgui.cpp
+    External/imgui/include/imgui/imgui_draw.cpp
+    External/imgui/include/imgui/imgui_tables.cpp
+    External/imgui/include/imgui/imgui_widgets.cpp
+    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
+    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+)
+target_include_directories(FieldBuilder PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+target_link_directories(FieldBuilder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
+target_link_libraries(FieldBuilder PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
+
 set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
@@ -312,11 +347,13 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
+    FRCBananaSim/Source/Core/SimulationWorld.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
     FRCBananaSim/Source/Core/ECS/Core/System.cpp
     FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
     FRCBananaSim/Source/Physics/JoltContext.cpp
+    FRCBananaSim/Source/Physics/FieldColliderBodies.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp
@@ -392,6 +429,10 @@ set(TEST_SOURCES
     Tests/Robot/DeviceSlotMapTest.cpp
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Bridge/SharedMemoryBridgeTest.cpp
+    Tests/Field/FieldTest.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/FieldPreviewGeometry.cpp
+    FRCBananaSim/Source/Tools/FieldBuilder/ExpressionEval.cpp
     Tests/Robot/RobotAssemblerTest.cpp
     Tests/Integration/FullRobotEnduranceTest.cpp
     Tests/Robot/ServoMechanismTest.cpp
@@ -422,6 +463,7 @@ set(TEST_SOURCES
     Tests/Robot/CalibrationMechanismTest.cpp
     Tests/Robot/CalibrationSupervisorTest.cpp
     Tests/Robot/CalibrationSplitViewTest.cpp
+    Tests/Robot/MultiRobotWorldTest.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -459,6 +501,7 @@ add_test(NAME SensorSuiteTest COMMAND FRCBananaSim_Tests --sensors)
 add_test(NAME SimDeviceLockstepTest COMMAND FRCBananaSim_Tests --simdevice-lockstep)
 add_test(NAME SharedMemoryBridgeTest COMMAND FRCBananaSim_Tests --shared-memory)
 add_test(NAME RobotAssemblerTest COMMAND FRCBananaSim_Tests --robot-assembler)
+add_test(NAME MultiRobotWorldTest COMMAND FRCBananaSim_Tests --multi-robot)
 add_test(NAME FullRobotEnduranceTest COMMAND FRCBananaSim_Tests --full-robot-endurance)
 add_test(NAME ServoMechanismTest COMMAND FRCBananaSim_Tests --servo-mechanism)
 add_test(NAME SchemaSerializationTest COMMAND FRCBananaSim_Tests --schema-serialization)
@@ -484,6 +527,7 @@ add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)
 add_test(NAME IntakeCaptureTest COMMAND FRCBananaSim_Tests --intake-capture)
 add_test(NAME PipelineIntegrationTest COMMAND FRCBananaSim_Tests --pipeline-integration)
 add_test(NAME GamePiecesTest COMMAND FRCBananaSim_Tests --game-pieces)
+add_test(NAME FieldTest COMMAND FRCBananaSim_Tests --field-loader)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.

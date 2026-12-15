@@ -35,6 +35,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         for (auto entity : scene.Query<ElevatorComponent>())
         {
+            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
             if (auto* elevator = scene.GetComponent<ElevatorComponent>(entity))
             {
                 UpdateElevator(*elevator, dt);

@@ -21,6 +21,11 @@ namespace FRCBananaSim::Interaction::Systems
     {
     public:
         /**
+         * @brief Resets per-tick game-piece contact telemetry once per world substep before evaluating robots.
+         */
+        static void BeginTick(Core::ECS::Core::Scene& scene);
+
+        /**
          * @brief Evaluates all active roller contacts and applies physical forces/torques in Jolt.
          * @param scene ECS scene containing robot mechanisms and game pieces.
          * @param robot Assembled robot data.
