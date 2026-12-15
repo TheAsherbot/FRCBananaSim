@@ -8,6 +8,23 @@ sim was launched from; the status line shows the absolute path) gains
 contact columns alongside the existing drivetrain columns. Nothing is
 recorded, and contact callbacks early-out, when not recording.
 
+## Playground procedure (no controller / season code needed)
+
+In the Playground robot runthrough scene (Whole-Robot Test Bench):
+
+1. **Solid-Foam Ball Properties & Carpet Spawner → Fill Basket
+   (18 Balls)** — drops 18 balls in a loose grid above the chassis
+   center; let them settle into the basket under the net.
+2. **Contact Diagnostics Recording → Start Recording**.
+3. Sit still ~5 s (Robot Enabled, no WASD input) — this isolates
+   trapped-ball force.
+4. Drive / try to hold position ~10 s with WASD + K/L.
+5. **Stop Recording → Export Log CSV**. Same `banana_sim_log.csv`
+   format and columns as Main (DriverStation test column is always
+   false in Playground; everything else is filled from the playground
+   robot state). Switching scenes or reloading the robot stops the
+   recording automatically; captured samples are kept for export.
+
 Physics behavior is unchanged by this instrumentation.
 
 ## Frames and estimates

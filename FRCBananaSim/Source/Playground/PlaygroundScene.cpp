@@ -411,6 +411,9 @@ namespace FRCBananaSim::Playground
     {
         if (!activeScene) return;
 
+        // Never leak contact diagnostics into another scene/reload.
+        StopRobotDiagnosticRecording("scene switched");
+
         // 0a. Unload Projectile Pool first so physics bodies are cleanly detached before robot teardown
         for (auto& p : projectilePool)
         {
@@ -4170,6 +4173,157 @@ namespace FRCBananaSim::Playground
         robotShotRecords.clear();
     }
 
+    void PlaygroundScene::FillRobotBasket()
+    {
+        if (!activeScene || !assembledRobot.isSuccess) return;
+        Scene& scene = *activeScene;
+
+        ClearRobotBalls();
+        robotBurstRemaining = 0;
+
+        // Hopper center is not generically known from the sidecar, so
+        // drop a loose 3x3x2 grid above the chassis center and let the
+        // balls settle into the basket/net under gravity. Spawned above
+        // the robot (never inside colliders) at zero velocity.
+        glm::vec3 cPos(0.0f);
+        glm::quat cRot(1.0f, 0.0f, 0.0f, 0.0f);
+        if (auto* ct = scene.GetComponent<TransformComponent>(assembledRobot.chassisEntity))
+        {
+            cPos = ct->position;
+            cRot = ct->rotation;
+        }
+        const float spacingM = std::max(0.16f, robotBallDiameterIn * 0.0254f * 1.05f);
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            for (int ix = -1; ix <= 1; ++ix)
+            {
+                for (int iz = -1; iz <= 1; ++iz)
+                {
+                    glm::vec3 pos = cPos + (cRot * glm::vec3(
+                        static_cast<float>(ix) * spacingM, 0.0f,
+                        static_cast<float>(iz) * spacingM));
+                    pos.y = std::max(cPos.y, 0.0f) + 1.15f +
+                        static_cast<float>(layer) * (spacingM + 0.02f);
+                    SpawnRobotBall(pos, glm::vec3(0.0f));
+                }
+            }
+        }
+    }
+
+    void PlaygroundScene::StopRobotDiagnosticRecording(const char* reason)
+    {
+        if (activeJolt)
+            activeJolt->SetContactDiagnosticsEnabled(false);
+        if (!robotDiagnosticLogger.IsRecording())
+            return;
+        robotDiagnosticLogger.StopRecording();
+        robotDiagnosticLogStatus = "Stopped (" + std::string(reason) + ") with " +
+            std::to_string(robotDiagnosticLogger.GetSampleCount()) +
+            " samples; Export Log CSV writes them";
+    }
+
+    void PlaygroundScene::SampleRobotDiagnostics(double dt,
+        const Control::SimInputs& effectiveInputs)
+    {
+        // Same decimation as Main: at most 200 Hz during 1 kHz substeps.
+        if (robotDiagnosticLogger.IsRecording() &&
+            robotDiagnosticLogTimeS + 1e-9 >= robotNextDiagnosticSampleTimeS)
+        {
+            robotNextDiagnosticSampleTimeS = robotDiagnosticLogTimeS +
+                Telemetry::DrivetrainLogger::kMinSampleIntervalS;
+            Telemetry::DrivetrainLogSample sample;
+            sample.timestamp = robotDiagnosticLogTimeS;
+            sample.batteryVoltage = robotOutputs.batteryTerminalVoltage;
+            sample.totalBusCurrent = robotOutputs.totalBusCurrent;
+            sample.dsEnabled = effectiveInputs.robotEnabled;
+            sample.dsAutonomous = effectiveInputs.isAutonomous;
+            sample.dsTest = false; // No DriverStation test mode in Playground.
+            int activeBalls = 0;
+            for (const auto& p : projectilePool)
+                if (p.active) ++activeBalls;
+            sample.ballCount = activeBalls;
+            sample.gyroYawDeg = glm::degrees(robotOutputs.gyroYaw);
+            sample.gyroPitchDeg = glm::degrees(robotOutputs.gyroPitch);
+            sample.gyroRollDeg = glm::degrees(robotOutputs.gyroRoll);
+            sample.gyroYawRateDegS = glm::degrees(robotOutputs.gyroYawRate);
+
+            if (activeScene)
+            {
+                if (auto* chassisTransform = activeScene->GetComponent<TransformComponent>(
+                        assembledRobot.chassisEntity))
+                {
+                    sample.chassisEngineXM = chassisTransform->position.x;
+                    sample.chassisEngineYM = chassisTransform->position.y;
+                    sample.chassisEngineZM = chassisTransform->position.z;
+                    sample.chassisElevation = chassisTransform->position.y;
+                }
+            }
+
+            auto* model = assembledRobot.swerveSystem
+                ? assembledRobot.swerveSystem->GetModel() : nullptr;
+            if (model)
+            {
+                const auto& motion = model->GetChassisState();
+                sample.chassisSpeed = std::hypot(motion.linearVelocity.x, motion.linearVelocity.y);
+                sample.chassisVelocityNwuXMps = motion.linearVelocity.x;
+                sample.chassisVelocityNwuYMps = motion.linearVelocity.y;
+                sample.chassisVelocityNwuZMps = motion.linearVelocity.z;
+            }
+
+            double driveDemandSum = 0.0;
+            for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
+            {
+                const auto& steerCommand = effectiveInputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)];
+                const auto& driveCommand = effectiveInputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)];
+                driveDemandSum += driveCommand.demand;
+
+                sample.steerAnglesDeg[i] = glm::degrees(robotOutputs.encoderPositions[Robot::DeviceSlotMap::SteerSlot(i)]);
+                sample.steerVelocitiesDegS[i] = glm::degrees(robotOutputs.encoderVelocities[Robot::DeviceSlotMap::SteerSlot(i)]);
+                sample.steerCommandDemands[i] = steerCommand.demand;
+                sample.steerCommandModes[i] = static_cast<int>(steerCommand.mode);
+                sample.driveCommandDemands[i] = driveCommand.demand;
+                sample.driveCommandModes[i] = static_cast<int>(driveCommand.mode);
+                sample.steerRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[Robot::DeviceSlotMap::SteerSlot(i)];
+                sample.steerRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[Robot::DeviceSlotMap::SteerSlot(i)];
+                sample.cancoderPositionsRot[i] = robotOutputs.cancoderPositionsRot[Robot::DeviceSlotMap::CancoderSlot(i)];
+                sample.cancoderVelocitiesRps[i] = robotOutputs.cancoderVelocitiesRps[Robot::DeviceSlotMap::CancoderSlot(i)];
+                sample.driveRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[Robot::DeviceSlotMap::DriveSlot(i)];
+                sample.driveRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[Robot::DeviceSlotMap::DriveSlot(i)];
+                sample.steerCurrentsA[i] = robotOutputs.motorCurrents[Robot::DeviceSlotMap::SteerSlot(i)];
+                sample.wheelVelocitiesRadS[i] = robotOutputs.encoderVelocities[Robot::DeviceSlotMap::DriveSlot(i)];
+                sample.driveCurrentsA[i] = robotOutputs.motorCurrents[Robot::DeviceSlotMap::DriveSlot(i)];
+
+                if (model)
+                {
+                    const auto& moduleState = model->GetModule(static_cast<uint32_t>(i)).GetState();
+                    sample.normalForcesN[i] = moduleState.contactState.normalForce;
+                    sample.slipRatios[i] = moduleState.contactState.saturationRatio;
+                }
+            }
+            sample.commandedVoltage = driveDemandSum /
+                static_cast<double>(Control::SWERVE_MODULE_COUNT);
+
+            if (activeJolt)
+                sample.contact = activeJolt->GetLatestContactDiagnostics();
+            if (assembledRobot.swerveSystem)
+            {
+                const glm::vec3 plantDeltaLin =
+                    assembledRobot.swerveSystem->GetVelocityDeltaLinNWU();
+                const glm::vec3 plantDeltaAng =
+                    assembledRobot.swerveSystem->GetVelocityDeltaAngNWU();
+                sample.plantDeltaLinNwuXMps = plantDeltaLin.x;
+                sample.plantDeltaLinNwuYMps = plantDeltaLin.y;
+                sample.plantDeltaLinNwuZMps = plantDeltaLin.z;
+                sample.plantDeltaAngNwuXRadS = plantDeltaAng.x;
+                sample.plantDeltaAngNwuYRadS = plantDeltaAng.y;
+                sample.plantDeltaAngNwuZRadS = plantDeltaAng.z;
+            }
+
+            robotDiagnosticLogger.RecordSample(sample);
+        }
+        robotDiagnosticLogTimeS += dt;
+    }
+
     void PlaygroundScene::UpdateRobotPhysics(double dt)
     {
         if (!activeScene || !activeJolt || !assembledRobot.isSuccess) return;
@@ -4371,6 +4525,8 @@ namespace FRCBananaSim::Playground
         Session::StepRobotSession(assembledRobot, scene,
             effectiveInputs, robotOutputs, dt);
 
+        SampleRobotDiagnostics(dt, effectiveInputs);
+
         if (robotCameraFollowsRobot && assembledRobot.chassisEntity != invalidEntity)
         {
             if (auto* chassisTransform = scene.GetComponent<TransformComponent>(assembledRobot.chassisEntity))
@@ -4484,6 +4640,7 @@ namespace FRCBananaSim::Playground
         // Top Navigation
         if (ImGui::Button("Switch Scene", ImVec2(110.0f, 26.0f)))
         {
+            StopRobotDiagnosticRecording("scene switched");
             sceneStarted = false;
         }
         ImGui::SameLine();
@@ -4708,6 +4865,61 @@ namespace FRCBananaSim::Playground
                 ClearRobotBalls();
                 robotBurstRemaining = 0;
             }
+            ImGui::SameLine();
+            if (ImGui::Button("Fill Basket (18 Balls)", ImVec2(170.0f, 30.0f)))
+            {
+                FillRobotBasket();
+            }
+            ImGui::TextDisabled("Fill Basket drops 18 balls above the chassis center; let them settle into the basket/net.");
+        }
+
+        // Contact-diagnostics recording (mirrors Main; no controller or
+        // season code needed — drive with WASD/K/L).
+        if (ImGui::CollapsingHeader("Contact Diagnostics Recording", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (ImGui::Button(robotDiagnosticLogger.IsRecording() ? "Stop Recording" : "Start Recording"))
+            {
+                if (robotDiagnosticLogger.IsRecording())
+                {
+                    StopRobotDiagnosticRecording("stopped");
+                }
+                else
+                {
+                    robotNextDiagnosticSampleTimeS = robotDiagnosticLogTimeS;
+                    robotDiagnosticLogger.StartRecording();
+                    if (activeJolt)
+                        activeJolt->SetContactDiagnosticsEnabled(true, 0);
+                    robotDiagnosticLogStatus = "Recording fresh capture (incl. contact diagnostics)";
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Export Log CSV"))
+            {
+                constexpr const char* kDiagnosticLogPath = "banana_sim_log.csv";
+                if (robotDiagnosticLogger.GetSampleCount() == 0)
+                {
+                    robotDiagnosticLogStatus = robotDiagnosticLogger.IsRecording()
+                        ? "No samples yet; let the sim run, then export"
+                        : "No samples; press Start Recording, run the sim, then export";
+                }
+                else if (robotDiagnosticLogger.ExportToCsv(kDiagnosticLogPath))
+                {
+                    robotDiagnosticLogStatus = "Wrote " +
+                        std::to_string(robotDiagnosticLogger.GetSampleCount()) +
+                        " samples to " +
+                        std::filesystem::absolute(kDiagnosticLogPath).string();
+                }
+                else
+                {
+                    robotDiagnosticLogStatus = "Failed to write banana_sim_log.csv";
+                }
+            }
+            ImGui::TextWrapped("Diagnostic recording: %s, %zu samples%s%s",
+                robotDiagnosticLogger.IsRecording() ? "recording" : "stopped",
+                robotDiagnosticLogger.GetSampleCount(),
+                robotDiagnosticLogStatus.empty() ? "" : " | ",
+                robotDiagnosticLogStatus.c_str());
+            ImGui::TextDisabled("Test: Fill Basket, Start Recording, sit 5 s, WASD drive/hold 10 s, Stop, Export.");
         }
 
         // Dynamic Sidecar-Driven Mechanisms Panel

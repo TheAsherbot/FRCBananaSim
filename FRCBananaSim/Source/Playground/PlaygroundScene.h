@@ -24,6 +24,7 @@
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
 #include "Renderer/Camera.h"
+#include "Telemetry/DrivetrainLogger.h"
 
 #include <memory>
 #include <vector>
@@ -221,6 +222,9 @@ namespace FRCBananaSim::Playground
         void BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot);
         void SpawnRobotBall(const glm::vec3& pos, const glm::vec3& vel);
         void ClearRobotBalls();
+        void FillRobotBasket();
+        void StopRobotDiagnosticRecording(const char* reason);
+        void SampleRobotDiagnostics(double dt, const Control::SimInputs& effectiveInputs);
         void UpdateRobotPhysics(double dt);
         void RenderRobotRunthroughUI();
         void SpawnBallShooterHoodRig();
@@ -426,6 +430,15 @@ namespace FRCBananaSim::Playground
         size_t robotTelemetryFlywheelIdx = 0;
         double robotLastNormalForceN = 0.0;
         std::vector<RobotShotRecord> robotShotRecords;
+
+        // Contact-diagnostics recording (mirrors Main; opt-in, same
+        // banana_sim_log.csv format). Samples are kept across scene
+        // switches so Export still works, but recording itself is
+        // stopped and Jolt contact diagnostics disabled on unload.
+        Telemetry::DrivetrainLogger robotDiagnosticLogger;
+        double robotDiagnosticLogTimeS = 0.0;
+        double robotNextDiagnosticSampleTimeS = 0.0;
+        std::string robotDiagnosticLogStatus;
 
         // Ballistic Shot Oracle & Theoretical Energy Metrics
         double lastTheoreticalExitSpeedMPerS = 0.0;
