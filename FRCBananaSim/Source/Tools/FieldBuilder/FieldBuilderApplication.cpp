@@ -2438,7 +2438,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             auto&o=m.indicatorLights[i]; ImGui::PushID((int)(10000+i));
             std::string hdr=(o.name.empty()?"indicator":o.name)
                 +"  ("+o.alliance+" hub, "
-                +(o.segmentName.empty()?"always on":o.segmentName)+")";
+                +(o.segmentNames.empty()?"always on"
+                    :std::to_string(o.segmentNames.size())+" timeframe(s)")+")";
             if(ImGui::CollapsingHeader(hdr.c_str())){
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",o.name.c_str());
               if(ImGui::InputText("Name",nm,sizeof(nm))) o.name=nm; }
@@ -2449,34 +2450,50 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                     ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
                 if(ImGui::SmallButton(al)) DiscreteEdit(state,[&]{ o.alliance=al; });
                 if(sel) ImGui::PopStyleColor(); }
-            ImGui::TextDisabled("On during timeframe:");
+            ImGui::TextDisabled("On during timeframes (pick any):");
+            if(m.matchTiming.segments.empty())
+                ImGui::TextDisabled("No timeframes yet - add segments in Timing & Stations.");
+            for(auto&seg:m.matchTiming.segments){
+                bool on=std::find(o.segmentNames.begin(),
+                    o.segmentNames.end(),seg.name)!=o.segmentNames.end();
+                if(ImGui::Checkbox(seg.name.c_str(),&on))
+                    DiscreteEdit(state,[&]{
+                        if(on) o.segmentNames.push_back(seg.name);
+                        else o.segmentNames.erase(std::remove(
+                            o.segmentNames.begin(),o.segmentNames.end(),
+                            seg.name),o.segmentNames.end());
+                        o.zoneId=""; });
+            }
+            if(o.segmentNames.empty())
+                ImGui::TextDisabled("(none picked = always on)");
+            ImGui::TextDisabled("Glue to collider body (optional):");
             {
-                std::vector<std::string> frames={"(always on)"};
-                for(auto&seg:m.matchTiming.segments)
-                    frames.push_back(seg.name);
+                std::vector<std::string> cols={"(none - own box)"};
+                for(auto&c:m.colliders) cols.push_back(c.name);
                 int cur=0;
-                for(int k=1;k<(int)frames.size();++k)
-                    if(frames[k]==o.segmentName) cur=k;
+                for(int k=1;k<(int)cols.size();++k)
+                    if(cols[k]==o.colliderName) cur=k;
                 ImGui::SetNextItemWidth(-1);
-                if(ImGui::BeginCombo("##timeframe",frames[cur].c_str())){
-                    for(int k=0;k<(int)frames.size();++k){
+                if(ImGui::BeginCombo("##gluecollider",cols[cur].c_str())){
+                    for(int k=0;k<(int)cols.size();++k){
                         bool sel=(k==cur);
-                        if(ImGui::Selectable(frames[k].c_str(),sel))
+                        if(ImGui::Selectable(cols[k].c_str(),sel))
                             DiscreteEdit(state,[&]{
-                                o.segmentName=k==0?"":frames[k];
-                                o.zoneId=""; });
+                                o.colliderName=k==0?"":cols[k]; });
                         if(sel) ImGui::SetItemDefaultFocus();
                     }
                     ImGui::EndCombo();
                 }
-                if(m.matchTiming.segments.empty())
-                    ImGui::TextDisabled("No timeframes yet - add segments in Timing & Stations.");
             }
+            if(!o.colliderName.empty())
+                ImGui::TextDisabled("Position/size/rotation come from that collider.");
+            else {
             InputDouble3("Center (m)",&o.centerM.x);
             InputDouble3("Half-size (m) - full size is 2x this",&o.halfExtentsM.x);
             LabeledInputDouble("Yaw (deg)",&o.yawDeg);
             LabeledInputDouble("Pitch (deg)",&o.pitchDeg);
             LabeledInputDouble("Roll (deg)",&o.rollDeg);
+            }
             LabeledInputDouble("Flash last (s, 0 = steady)",&o.flashLastS);
             LabeledInputDouble("Flash speed (Hz)",&o.flashHz);
             ImGui::Checkbox("Enabled",&o.enabled);
@@ -2492,8 +2509,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         if(ImGui::Button("Add Indicator Light")) DiscreteEdit(state,[&]{
             FRCBananaSim::Field::IndicatorLight o;
             o.name="Blue Hub Light";
-            o.segmentName=m.matchTiming.segments.empty()?""
-                :m.matchTiming.segments[0].name;
+            if(!m.matchTiming.segments.empty())
+                o.segmentNames={m.matchTiming.segments[0].name};
             o.alliance="Blue";
             o.centerM={m.fieldLengthM/4,m.fieldWidthM/2,1.8};
             o.flashLastS=3.0; o.flashHz=2.0;

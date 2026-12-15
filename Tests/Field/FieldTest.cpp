@@ -143,7 +143,8 @@ void RunFieldTest(TestContext& ctx){
         // Timeframe mode: lit only during named segment,
         // flashing in its last seconds.
         IndicatorLight tf=o; tf.zoneId="";
-        tf.segmentName="Shift1"; // 20..30 in fixture
+        tf.segmentNames={"Shift1","Shift2"}; // 20..40
+        TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(tf,35));
         TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,10));
         TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(tf,25));
         TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(tf,27.1));

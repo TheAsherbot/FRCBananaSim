@@ -79,21 +79,26 @@ double ScoringEngine::SecondsUntilZoneInactive(
 bool ScoringEngine::IndicatorLit(const IndicatorLight& o,
                                  double t) const {
     if (!o.enabled) return false;
-    if (!o.segmentName.empty()) {
-        // Timeframe mode: lit during the named segment
-        // (Practice = lit), flashing in its last seconds.
+    if (!o.segmentNames.empty()) {
+        // Timeframe mode: lit during any selected segment
+        // (Practice = lit), flashing in the last seconds
+        // of whichever selected segment is ending.
         if (mode_==Mode::Practice) return true;
+        bool inAny=false;
         for (auto& seg: manifest_.matchTiming.segments) {
-            if (seg.name!=o.segmentName) continue;
-            if (t<seg.startS||t>=seg.endS) return false;
+            bool selected=false;
+            for (auto& sn: o.segmentNames)
+                if (sn==seg.name) selected=true;
+            if (!selected) continue;
+            if (t<seg.startS||t>=seg.endS) continue;
+            inAny=true;
             if (o.flashLastS>0 && o.flashHz>0 &&
                 seg.endS-t<=o.flashLastS) {
                 double phase=t*o.flashHz;
                 return (phase-std::floor(phase))<0.5;
             }
-            return true;
         }
-        return false; // unknown timeframe
+        return inAny;
     }
     if (o.zoneId.empty()) return true;
     const ScoringZone* zone=nullptr;

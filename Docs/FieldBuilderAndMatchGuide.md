@@ -581,8 +581,11 @@ Any collider
 
 Scoring Zones tab, "Indicator lights" section: place a glowing
 strip/box on a field element (e.g. the hub), pick **which
-hub** (Blue/Red) and **on during timeframe** (a match-timing
-segment like Transition Shift / Shift 1, or always on), and
+hub** (Blue/Red) and **on during timeframes** (checkboxes
+for any match-timing segments like Transition Shift / Shift
+1; none picked = always on), optionally **glue to a collider
+body** so the light takes that collider's position/size/
+rotation instead of having its own box, and
 set **Flash last (s)** + **Flash speed (Hz)**. In Main it
 glows bright during that timeframe, flashes at the set speed
 during its last X seconds, and goes dim outside it.

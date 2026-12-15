@@ -511,15 +511,23 @@ namespace
         {
             const auto& o=manifest.indicatorLights[i];
             if (!o.enabled) continue;
+            // Optional glue: take transform from a collider.
+            glm::dvec3 ctr=o.centerM, half=o.halfExtentsM;
+            double yaw=o.yawDeg,pitch=o.pitchDeg,roll=o.rollDeg;
+            if (!o.colliderName.empty())
+                for (auto& c: manifest.colliders)
+                    if (c.name==o.colliderName) {
+                        ctr=c.centerM; half=c.halfExtentsM;
+                        yaw=c.yawDeg; pitch=c.pitchDeg; roll=c.rollDeg; }
             const glm::dvec3 engD=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                o.centerM,manifest.fieldLengthM,manifest.fieldWidthM);
+                ctr,manifest.fieldLengthM,manifest.fieldWidthM);
             glm::vec3 pos((float)engD.x,(float)engD.y,(float)engD.z);
             FRCBananaSim::Field::Collider fake;
-            fake.yawDeg=o.yawDeg; fake.pitchDeg=o.pitchDeg; fake.rollDeg=o.rollDeg;
+            fake.yawDeg=yaw; fake.pitchDeg=pitch; fake.rollDeg=roll;
             glm::quat rot=FieldColliderEngineRotation(fake);
-            glm::vec3 scale((float)(std::max(0.005,o.halfExtentsM.y)*2.0),
-                            (float)(std::max(0.005,o.halfExtentsM.z)*2.0),
-                            (float)(std::max(0.005,o.halfExtentsM.x)*2.0));
+            glm::vec3 scale((float)(std::max(0.005,half.y)*2.0),
+                            (float)(std::max(0.005,half.z)*2.0),
+                            (float)(std::max(0.005,half.x)*2.0));
             glm::vec3 col=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
                                            :glm::vec3(0.15f,0.35f,1.0f);
             size_t before=outVisualEntities.size();

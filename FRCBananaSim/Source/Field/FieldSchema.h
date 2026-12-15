@@ -460,10 +460,14 @@ struct AllianceStationPose {
 // flashes at flashHz (0 flashLastS or flashHz = steady).
 struct IndicatorLight {
     std::string name, zoneId, alliance="Blue";
-    // Timeframe: name of a match-timing segment (e.g.
-    // "Shift 1"). Lit during that segment; empty = always.
+    // Timeframes: match-timing segment names (e.g.
+    // "Shift 1"). Lit during any of them; empty = always.
     // Takes precedence over zoneId binding.
-    std::string segmentName;
+    std::vector<std::string> segmentNames;
+    // Optional: glue to an existing collider body (by
+    // name) instead of having its own box - position,
+    // size and rotation come from that collider.
+    std::string colliderName;
     glm::dvec3 centerM{0,0,1}, halfExtentsM{0.5,0.05,0.05};
     double yawDeg=0, pitchDeg=0, rollDeg=0;
     double flashLastS=0, flashHz=2.0;

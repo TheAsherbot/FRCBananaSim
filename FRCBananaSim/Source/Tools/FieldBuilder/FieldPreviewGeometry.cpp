@@ -242,12 +242,18 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         glm::vec4 col=o.alliance=="Red"
             ?glm::vec4{1.0f,0.15f,0.15f,0.95f}
             :glm::vec4{0.15f,0.35f,1.0f,0.95f};
-        PreviewBox b{PreviewLayer::Zones,Eng(o.centerM,L,W),
-            EngHalf(o.halfExtentsM),(float)o.yawDeg,col,false,
+        glm::dvec3 ctr=o.centerM, half=o.halfExtentsM;
+        double yaw=o.yawDeg,pitch=o.pitchDeg,roll=o.rollDeg;
+        if(!o.colliderName.empty())
+            for(auto&c:m.colliders) if(c.name==o.colliderName){
+                ctr=c.centerM; half=c.halfExtentsM;
+                yaw=c.yawDeg; pitch=c.pitchDeg; roll=c.rollDeg; }
+        PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),
+            EngHalf(half),(float)yaw,col,false,
             PickKind::None,-1};
-        b.pitchDeg=(float)o.pitchDeg; b.rollDeg=(float)o.rollDeg;
+        b.pitchDeg=(float)pitch; b.rollDeg=(float)roll;
         s.boxes.push_back(b);
-        s.labels.push_back({Eng(o.centerM,L,W)+glm::vec3{0,0.25f,0},
+        s.labels.push_back({Eng(ctr,L,W)+glm::vec3{0,0.25f,0},
             o.name.empty()?"indicator":o.name,30});
     }
     // Piece spawns: sized/colored from their piece type config.
