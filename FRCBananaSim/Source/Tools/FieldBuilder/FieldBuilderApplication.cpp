@@ -1240,6 +1240,26 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                     state.MoveAllAprilTags(d.x,d.y,d.z,0.0);
                     ui.ClearMeasure();
                 }
+                ImGui::SameLine();
+                if(ImGui::SmallButton(
+                       "Align ALL AprilTags to clicked point")){
+                    // Face center of a big CAD face is not
+                    // where the tag sits; the exact click
+                    // point on the visual is.
+                    const FaceHit& vh=
+                        ui.measureFirst.kind==FaceKind::AprilTag
+                            ?ui.measureSecond:ui.measureFirst;
+                    glm::dvec3 pt=
+                        FRCBananaSim::Field::FieldCoords::
+                            EngineToWpiNwu(
+                                glm::dvec3(vh.point),
+                                m.fieldLengthM,m.fieldWidthM);
+                    glm::dvec3 pd=pt-tag.pos;
+                    for(int i=0;i<3;++i)
+                        if(!ui.alignAxis[i]) pd[i]=0;
+                    state.MoveAllAprilTags(pd.x,pd.y,pd.z,0.0);
+                    ui.ClearMeasure();
+                }
             }
         }
         // Create mirror planes from measured faces.
@@ -1331,6 +1351,19 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
     // in their slot color with a yellow center marker.
     auto addSlot=[&](const FaceHit& h,const FaceGroup& g,
                      const std::vector<glm::vec3>& tris,glm::vec4 col){
+        // Layer toggles hide measured highlights too.
+        bool layerOn=true;
+        switch(h.kind){
+            case FaceKind::Visual: layerOn=ly.visuals; break;
+            case FaceKind::AprilTag: layerOn=ly.aprilTags; break;
+            case FaceKind::Collider: layerOn=ly.colliders; break;
+            case FaceKind::Zone: layerOn=ly.zones; break;
+            case FaceKind::Spawn: case FaceKind::Spawner:
+                layerOn=ly.spawns; break;
+            case FaceKind::Station: layerOn=ly.stations; break;
+            default: break;
+        }
+        if(!layerOn) return;
         if(g.valid&&tris.size()>=3){
             glm::vec4 fill=col; fill.a=0.55f;
             for(size_t t=0;t+2<tris.size();t+=3){
