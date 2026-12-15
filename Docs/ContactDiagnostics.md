@@ -108,16 +108,17 @@ pair), when both hold:
   50 mm/step) and must still collide rather than tunnel in.
   Interior/resting balls close slowly; separating contacts are
   always rejected when deep.
-- piece-out normal not mostly up (y <= 0.5) — a deep contact whose
-  normal points mostly up is the basket floor hull facet carrying
-  the ball. Sensoring those removed the only floor support
-  (declared rollers are analytic-only, and a ball can sit between
-  them): the next log showed creep fixed (chassis dv mean
-  0.0458 -> 0.00019 m/s/step) but ~10-11 of 19 balls resting on
-  the carpet inside the robot (`piece_ground` mean 10.29).
-  Supporting contacts stay solid and settle to equilibrium; the
-  wall/ceiling half of the squeeze (observed worst normal mean
-  y -0.44, vs floor facets +0.64..+0.72) is still rejected.
+- regardless of normal direction. A supporting-contact exemption
+  (keep deep mostly-up-normal contacts solid as basket floor
+  support) was tried in `af9906e` because rejecting everything let
+  ~10-11 of 19 balls fall through the hull floor to the carpet
+  (`piece_ground` mean 10.29, creep fixed: chassis dv mean
+  0.0458 -> 0.00019 m/s/step, speed max 0.0044 m/s). It caused
+  catastrophic ejection in Asher's next two logs — chassis speed
+  14.8 and 17.0 m/s, yaw 2246 deg and 10298 deg, ball speeds
+  62-74 m/s, robot meters from origin — and was reverted. The
+  remaining problem (basket floor support without ejection) is
+  briefed in `Docs/BallChassisContactHandoff.md`.
 
 Everything else is untouched: surface piece-vs-chassis contacts keep
 full two-way reaction, and piece-vs-link/net/field/ground/piece and

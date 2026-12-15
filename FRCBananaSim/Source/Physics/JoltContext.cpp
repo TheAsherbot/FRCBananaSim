@@ -300,13 +300,8 @@ namespace FRCBananaSim::Physics
             std::lock_guard<std::mutex> lock(diagMutex);
             const auto info1 = DebugInfoFor(inBody1);
             const auto info2 = DebugInfoFor(inBody2);
-            // Direction that moves the piece out of the chassis
-            // shape: +normal if piece is body2, -normal if body1.
-            const double pieceOutNormalY =
-                (piece1 ? -normal.GetY() : normal.GetY());
             if (!ContactDiag::ShouldRejectInteriorPieceChassisContact(
-                    info1.kind, info2.kind, penetrationM, relNormalVel,
-                    pieceOutNormalY))
+                    info1.kind, info2.kind, penetrationM, relNormalVel))
                 return false;
             if (diagEnabled.load(std::memory_order_relaxed))
                 ++diagCurrent.pieceChassisRejectedInteriorCount;

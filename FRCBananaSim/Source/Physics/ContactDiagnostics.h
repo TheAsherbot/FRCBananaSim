@@ -143,34 +143,25 @@ namespace FRCBananaSim::Physics::ContactDiag
     inline constexpr double kInteriorPieceChassisMaxClosingSpeedMps = 1.5;
 
     /**
-     * Supporting-contact exemption: a deep contact whose piece-out
-     * normal points mostly up (y component above this) is the basket
-     * floor hull facet carrying the ball, not a wall/ceiling squeeze.
-     * Sensoring those removed the only floor support (declared
-     * rollers are analytic-only and the ball can sit between them),
-     * and bottom-layer balls fell through the hull to the carpet
-     * (log 2026-12-15: piece_ground mean 10.29 of 19 balls, creep
-     * fixed but basket empty). Floor contacts stay solid and settle
-     * to static equilibrium; the continuous ejection came from the
-     * stack being squeezed between floor, walls and net, and the
-     * wall/ceiling half (normal.y <= 0.5, e.g. worst-contact mean
-     * -0.44) is still rejected. Observed floor-facet normals:
-     * mean y +0.66/+0.72/+0.64.
+     * NOTE: a supporting-contact exemption (keep deep contacts whose
+     * piece-out normal points mostly up solid, as basket floor
+     * support) was tried in af9906e and REVERTED: Asher's logs showed
+     * catastrophic ejection (chassis speed 14.8 and 17.0 m/s, yaw
+     * 2246 deg and 10298 deg, ball speeds 62-74 m/s). Deep interior
+     * contacts are rejected regardless of normal direction. The
+     * known cost is bottom-layer balls falling through the hull
+     * floor to the carpet; see Docs/BallChassisContactHandoff.md.
      */
-    inline constexpr double kInteriorPieceChassisSupportNormalY = 0.5;
 
     /**
      * True when a contact is a game piece deep inside a robot chassis
      * hull and should be rejected/sensored instead of solved.
      * relativeNormalVelocityMps follows the manifold convention:
      * (v2 - v1) . normal, closing is negative.
-     * pieceOutNormalY is the y component of the direction that moves
-     * the game piece out of the chassis shape (+normal if the piece
-     * is body2, -normal if body1); mostly-up means floor support.
      */
     inline bool ShouldRejectInteriorPieceChassisContact(
         BodyKind kind1, BodyKind kind2, double penetrationM,
-        double relativeNormalVelocityMps, double pieceOutNormalY = 0.0)
+        double relativeNormalVelocityMps)
     {
         const bool pieceChassisPair =
             (kind1 == BodyKind::GamePiece && kind2 == BodyKind::Chassis) ||
@@ -178,8 +169,6 @@ namespace FRCBananaSim::Physics::ContactDiag
         if (!pieceChassisPair) return false;
         if (!(penetrationM > kInteriorPieceChassisPenetrationM))
             return false;
-        if (pieceOutNormalY > kInteriorPieceChassisSupportNormalY)
-            return false; // basket floor support: keep solid
         return relativeNormalVelocityMps >
                -kInteriorPieceChassisMaxClosingSpeedMps;
     }
