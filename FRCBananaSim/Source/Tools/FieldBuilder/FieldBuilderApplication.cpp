@@ -1587,7 +1587,7 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                             int idx=ui.indicatorPick;
                             DiscreteEdit(state,[&]{
                                 auto&o=m.indicatorLights[idx];
-                                o.faceTrianglesM.clear();
+                                // Append: multiple faces per light.
                                 for(auto&v:trisEngine)
                                     o.faceTrianglesM.push_back(
                                         FRCBananaSim::Field::FieldCoords::
@@ -2547,14 +2547,14 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             if(ImGui::Button(ui.indicatorPick==(int)i
                     ?"Click a visual/collider face in preview..."
-                    :"Pick face (visual or collider)")){
+                    :"Add face (visual or collider)")){
                 ui.indicatorPick=(int)i;
                 ui.measureMode=true; ui.alignMode=false;
                 ui.genMode=false; ui.pickTarget=0;
             }
             if(!o.faceTrianglesM.empty()){
                 SameLineIfFits("Clear face");
-                if(ImGui::Button("Clear face"))
+                if(ImGui::Button("Clear faces"))
                     DiscreteEdit(state,[&]{ o.faceTrianglesM.clear(); });
             }
             if(o.faceTrianglesM.empty()) {
