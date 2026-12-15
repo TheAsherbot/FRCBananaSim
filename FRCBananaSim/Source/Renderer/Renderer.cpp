@@ -477,7 +477,22 @@ void main()
             GlbCachedEntry entry;
             entry.boundsMin = model.boundsMin;
             entry.boundsMax = model.boundsMax;
-            entry.robustBounds = ComputeRobustGlbBounds(model);
+            // Robust bounds MUST come from the full (non-decimated)
+            // load: FieldBuilder tunes visualOffsetM against robust
+            // bounds sampled from LoadGlbModel, and decimation
+            // changes triangle areas enough that the dense-cluster
+            // bounds land meters away, shifting the visual off the
+            // colliders/pieces in Main.
+            {
+                LoadedGlbModel full;
+                if (LoadGlbModel(path, full) && !full.Empty()) {
+                    entry.boundsMin = full.boundsMin;
+                    entry.boundsMax = full.boundsMax;
+                    entry.robustBounds = ComputeRobustGlbBounds(full);
+                } else {
+                    entry.robustBounds = ComputeRobustGlbBounds(model);
+                }
+            }
 
             size_t opaqueVerts = 0, opaqueIndices = 0;
             for (const auto& sub : model.subMeshes) {
