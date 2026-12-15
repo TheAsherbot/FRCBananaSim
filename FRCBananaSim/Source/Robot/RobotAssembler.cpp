@@ -2027,10 +2027,12 @@ namespace FRCBananaSim::Robot
                 {
                     roller.frictionMu = contactProps.dynamicFriction;
                     roller.restitutionE = contactProps.restitution;
+                    roller.isPairResolvedFriction = true;
                 }
                 else
                 {
                     roller.frictionMu = (roller.surfaceMaterial == "silicone_green") ? 0.85 : 0.80;
+                    roller.isPairResolvedFriction = false;
                 }
             }
             roller.speedRatio = rConfig.speedRatio;
@@ -2201,7 +2203,7 @@ namespace FRCBananaSim::Robot
             externalPhysicsSystem, robotSlotIndex, externalFlightAeroSystem);
     }
 
-    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt)
+    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
 
@@ -2230,10 +2232,13 @@ namespace FRCBananaSim::Robot
             robot.jointKinematicsSystem->FixedUpdate(dt);
         }
 
-        // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque)
-        if (robot.scene)
+        // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque).
+        // Only runs when Jolt will step this substep (effectiveRollerDt > 0), preventing
+        // multiple Jolt AddForce accumulations across 1 kHz plant substeps.
+        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
+        if (robot.scene && effectiveRollerDt > 0.0)
         {
-            Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, dt);
+            Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
         }
 
         // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and body reaction recoil)
@@ -2263,12 +2268,12 @@ namespace FRCBananaSim::Robot
         }
     }
 
-    void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt)
+    void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
 
         // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
-        if (robot.scene)
+        if (robot.scene && finalizeRollers)
         {
             Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
         }

@@ -412,6 +412,7 @@ namespace FRCBananaSim::Interaction::Systems
             ar.spec.restitutionE = roller->restitutionE;
             ar.spec.frictionMu = roller->frictionMu;
             ar.spec.isRigidWheel = roller->rigid;
+            ar.spec.isPairResolvedFriction = roller->isPairResolvedFriction;
 
             ar.kin.center = rollerPose.position;
             if (glm::length(roller->axisLocal) < 1e-4f || roller->radiusM <= 0.0 || roller->lengthM <= 0.0)
@@ -712,8 +713,9 @@ namespace FRCBananaSim::Interaction::Systems
                     glm::dvec3 vSlipTan = vSlip - nW * glm::dot(vSlip, nW);
                     double slipSpeed = glm::length(vSlipTan);
 
-                    double muEff = std::min(r.spec.frictionMu > 0.01 ? r.spec.frictionMu : 0.70,
-                                            ballSpec.surfaceFriction > 0.01 ? ballSpec.surfaceFriction : 0.65);
+                    double rMu = r.spec.frictionMu > 0.01 ? r.spec.frictionMu : 0.70;
+                    double bMu = ballSpec.surfaceFriction > 0.01 ? ballSpec.surfaceFriction : 0.65;
+                    double muEff = (r.spec.isPairResolvedFriction && bMu >= 0.50) ? rMu : std::min(rMu, bMu);
                     glm::dvec3 ft(0.0);
                     double ftMag = 0.0;
                     if (slipSpeed > 1e-5 && fn > 1e-6)
@@ -967,88 +969,200 @@ namespace FRCBananaSim::Interaction::Systems
             piece->cumulativeWorkJ += workJ;
         }
 
-        // 4. Evaluate remaining un-paired roller contacts with standard RollerBallContactModel
-        for (size_t rIdx = 0; rIdx < activeRollers.size(); ++rIdx)
+        // 4. Evaluate remaining un-paired roller contacts with sub-stepped compliant integration
+        // Sub-stepping (kSubSteps = 24) prevents explicit-Euler Hunt-Crossley energy blowup
+        // when fast-moving robot chassis/rollers impact lightweight (~0.22 kg) game pieces at 200 Hz.
+        for (size_t pIdx = 0; pIdx < nearbyPieces.size(); ++pIdx)
         {
-            const auto& ar = activeRollers[rIdx];
-            for (size_t pIdx = 0; pIdx < nearbyPieces.size(); ++pIdx)
+            const auto& np = nearbyPieces[pIdx];
+            auto* piece = np.piece;
+            JPH::BodyID ballBodyID = np.bodyID;
+
+            const double rBall = std::max(0.01, piece->spec.outerRadiusM);
+            const double mBall = std::max(0.01, piece->spec.massKg);
+            const double IBall = std::max(1e-6, (np.isDisk ? 0.5 : 0.4) * mBall * rBall * rBall);
+
+            const glm::dvec3 p0(static_cast<double>(np.pos.GetX()), static_cast<double>(np.pos.GetY()), static_cast<double>(np.pos.GetZ()));
+            const glm::dvec3 v0(static_cast<double>(np.vel.GetX()), static_cast<double>(np.vel.GetY()), static_cast<double>(np.vel.GetZ()));
+            const glm::dvec3 w0(static_cast<double>(np.angVel.GetX()), static_cast<double>(np.angVel.GetY()), static_cast<double>(np.angVel.GetZ()));
+            const glm::quat qDisk(np.rot.GetW(), np.rot.GetX(), np.rot.GetY(), np.rot.GetZ());
+            const glm::vec3 diskNormal = qDisk * glm::vec3(0.0f, 1.0f, 0.0f);
+            const double reachMargin = glm::length(v0) * dt + 0.05;
+
+            struct SubRollerState
+            {
+                size_t rollerIdx = 0;
+                double omegaW = 0.0;
+                double invInertia = 0.0;
+                double motorTorqueApprox = 0.0;
+                double loadTorqueSum = 0.0;
+                glm::dvec3 reactionForceSum{ 0.0 };
+                bool hadContact = false;
+            };
+            std::vector<SubRollerState> candRollers;
+            for (size_t rIdx = 0; rIdx < activeRollers.size(); ++rIdx)
             {
                 if (rollerHandled[pIdx * numRollers + rIdx]) continue;
+                const auto& ar = activeRollers[rIdx];
+                const double rReach = ar.spec.radiusM + rBall + reachMargin + glm::length(ar.kin.linearVelocity) * dt;
+                const glm::dvec3 rc(ar.kin.center);
+                const glm::dvec3 ra = glm::normalize(glm::dvec3(ar.kin.axis));
+                const glm::dvec3 rel = p0 - rc;
+                const double halfL = 0.5 * std::max(0.01, ar.spec.lengthM);
+                const double sClamped = std::clamp(glm::dot(rel, ra), -halfL, halfL);
+                const double distR = glm::length(p0 - (rc + ra * sClamped));
+                if (distR > rReach + 0.02) continue;
 
-                const auto& np = nearbyPieces[pIdx];
-                auto* piece = np.piece;
-                auto* pieceRb = np.rb;
-                JPH::BodyID ballBodyID = np.bodyID;
-
-                const JPH::RVec3 jp = np.pos;
-                const JPH::Vec3 jv = np.vel;
-                const JPH::Vec3 ja = np.angVel;
-                const JPH::Quat jq = np.rot;
-
-                Model::ContactResponse resp;
-                if (np.isDisk)
+                SubRollerState sr;
+                sr.rollerIdx = rIdx;
+                sr.omegaW = ar.kin.angularVelocityRadS;
+                if (ar.fw)
                 {
-                    Model::DiskSpec diskSpec;
-                    diskSpec.outerRadiusM = piece->spec.outerRadiusM;
-                    diskSpec.innerRadiusM = piece->spec.innerRadiusM;
-                    diskSpec.thicknessM = piece->spec.thicknessM;
-                    diskSpec.massKg = piece->spec.massKg;
-                    diskSpec.complianceK = piece->spec.complianceK;
-                    diskSpec.restitutionE = piece->spec.restitutionE;
-                    diskSpec.surfaceFriction = piece->spec.surfaceFriction;
-
-                    Model::DiskKinematics diskKin;
-                    diskKin.position = glm::vec3(static_cast<float>(jp.GetX()), static_cast<float>(jp.GetY()), static_cast<float>(jp.GetZ()));
-                    glm::quat qDisk(jq.GetW(), jq.GetX(), jq.GetY(), jq.GetZ());
-                    diskKin.planeNormal = qDisk * glm::vec3(0.0f, 1.0f, 0.0f);
-                    diskKin.linearVelocity = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
-                    diskKin.angularVelocity = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
-
-                    resp = RollerBallContactModel::EvaluateDiskContact(ar.spec, diskSpec, ar.kin, diskKin);
+                    const double effI = ar.fw->totalRotationalInertiaKgm2 > 1e-6
+                        ? ar.fw->totalRotationalInertiaKgm2
+                        : std::max(1e-4, ar.fw->flywheelInertiaKgm2);
+                    sr.invInertia = 1.0 / effI;
+                    sr.motorTorqueApprox = ar.fw->motorTorqueNm;
                 }
-                else
+                candRollers.push_back(sr);
+            }
+            if (candRollers.empty()) continue;
+
+            BallSpec ballSpec;
+            ballSpec.radiusM = piece->spec.outerRadiusM;
+            ballSpec.massKg = piece->spec.massKg;
+            ballSpec.momentOfInertiaKgm2 = IBall;
+            ballSpec.complianceK = piece->spec.complianceK;
+            ballSpec.restitutionE = piece->spec.restitutionE;
+            ballSpec.surfaceFriction = piece->spec.surfaceFriction;
+
+            Model::DiskSpec diskSpec;
+            if (np.isDisk)
+            {
+                diskSpec.outerRadiusM = piece->spec.outerRadiusM;
+                diskSpec.innerRadiusM = piece->spec.innerRadiusM;
+                diskSpec.thicknessM = piece->spec.thicknessM;
+                diskSpec.massKg = piece->spec.massKg;
+                diskSpec.complianceK = piece->spec.complianceK;
+                diskSpec.restitutionE = piece->spec.restitutionE;
+                diskSpec.surfaceFriction = piece->spec.surfaceFriction;
+            }
+
+            constexpr int kSubSteps = 24;
+            const double h = dt / static_cast<double>(kSubSteps);
+            glm::dvec3 p3d = p0;
+            glm::dvec3 v3d = v0;
+            glm::dvec3 w3d = w0;
+            glm::dvec3 forceSumTotal{ 0.0 };
+            glm::dvec3 torqueSumTotal{ 0.0 };
+            double maxPenetrationM = 0.0;
+            double avgNormalForceN = 0.0;
+            double avgTractionForceN = 0.0;
+            double workJ = 0.0;
+            bool anyContact = false;
+
+            for (int k = 0; k < kSubSteps; ++k)
+            {
+                const float tStep = static_cast<float>(k * h);
+                glm::dvec3 stepForce(0.0);
+                glm::dvec3 stepTorque(0.0);
+
+                for (auto& sr : candRollers)
                 {
-                    BallSpec ballSpec;
-                    ballSpec.radiusM = piece->spec.outerRadiusM;
-                    ballSpec.massKg = piece->spec.massKg;
-                    ballSpec.complianceK = piece->spec.complianceK;
-                    ballSpec.restitutionE = piece->spec.restitutionE;
-                    ballSpec.surfaceFriction = piece->spec.surfaceFriction;
+                    const auto& ar = activeRollers[sr.rollerIdx];
+                    Model::RollerKinematics rKin = ar.kin;
+                    rKin.center = ar.kin.center + ar.kin.linearVelocity * tStep;
+                    rKin.angularVelocityRadS = sr.omegaW;
 
-                    BallKinematics ballKin;
-                    ballKin.position = glm::vec3(static_cast<float>(jp.GetX()), static_cast<float>(jp.GetY()), static_cast<float>(jp.GetZ()));
-                    ballKin.linearVelocity = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
-                    ballKin.angularVelocity = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
+                    Model::ContactResponse resp;
+                    if (np.isDisk)
+                    {
+                        Model::DiskKinematics diskKin;
+                        diskKin.position = glm::vec3(static_cast<float>(p3d.x), static_cast<float>(p3d.y), static_cast<float>(p3d.z));
+                        diskKin.planeNormal = diskNormal;
+                        diskKin.linearVelocity = glm::vec3(static_cast<float>(v3d.x), static_cast<float>(v3d.y), static_cast<float>(v3d.z));
+                        diskKin.angularVelocity = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
+                        resp = RollerBallContactModel::EvaluateDiskContact(ar.spec, diskSpec, rKin, diskKin);
+                    }
+                    else
+                    {
+                        BallKinematics ballKin;
+                        ballKin.position = glm::vec3(static_cast<float>(p3d.x), static_cast<float>(p3d.y), static_cast<float>(p3d.z));
+                        ballKin.linearVelocity = glm::vec3(static_cast<float>(v3d.x), static_cast<float>(v3d.y), static_cast<float>(v3d.z));
+                        ballKin.angularVelocity = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
+                        resp = RollerBallContactModel::EvaluateContact(ar.spec, ballSpec, rKin, ballKin);
+                    }
 
-                    resp = RollerBallContactModel::EvaluateContact(ar.spec, ballSpec, ar.kin, ballKin);
+                    if (!resp.hasContact)
+                    {
+                        sr.omegaW += sr.motorTorqueApprox * sr.invInertia * h;
+                        continue;
+                    }
+
+                    anyContact = true;
+                    sr.hadContact = true;
+                    const glm::dvec3 fBall(resp.forceOnBallN);
+                    const glm::dvec3 tBall(resp.torqueOnBallNm);
+                    stepForce += fBall;
+                    stepTorque += tBall;
+                    sr.reactionForceSum += glm::dvec3(resp.forceOnRollerAxleN);
+                    sr.loadTorqueSum += resp.loadTorqueOnMotorNm;
+                    sr.omegaW += (sr.motorTorqueApprox - resp.loadTorqueOnMotorNm) * sr.invInertia * h;
+
+                    maxPenetrationM = std::max(maxPenetrationM, resp.penetrationM);
+                    avgNormalForceN += resp.normalForceN / static_cast<double>(kSubSteps);
+                    avgTractionForceN += resp.tractionForceN / static_cast<double>(kSubSteps);
+                    workJ += resp.slipPowerW * h;
                 }
 
-                if (resp.hasContact)
+                v3d += (stepForce / mBall) * h;
+                p3d += v3d * h;
+                w3d += (stepTorque / IBall) * h;
+                forceSumTotal += stepForce;
+                torqueSumTotal += stepTorque;
+            }
+
+            if (anyContact)
+            {
+                const glm::dvec3 avgForce = forceSumTotal / static_cast<double>(kSubSteps);
+                const glm::dvec3 avgTorque = torqueSumTotal / static_cast<double>(kSubSteps);
+                if (std::isfinite(avgForce.x) && std::isfinite(avgForce.y) && std::isfinite(avgForce.z) &&
+                    std::isfinite(avgTorque.x) && std::isfinite(avgTorque.y) && std::isfinite(avgTorque.z))
                 {
-                    bi->AddForce(ballBodyID,
-                        JPH::Vec3(resp.forceOnBallN.x, resp.forceOnBallN.y, resp.forceOnBallN.z),
-                        JPH::RVec3(resp.contactPointWorld.x, resp.contactPointWorld.y, resp.contactPointWorld.z));
-                    bi->AddTorque(ballBodyID,
-                        JPH::Vec3(resp.torqueOnBallNm.x, resp.torqueOnBallNm.y, resp.torqueOnBallNm.z));
+                    // Apply integrated average force at ball COM and tangential torque separately
+                    // so spin torque (r x F_t) is applied once without double-counting.
+                    bi->AddForce(ballBodyID, JPH::Vec3(
+                        static_cast<float>(avgForce.x),
+                        static_cast<float>(avgForce.y),
+                        static_cast<float>(avgForce.z)));
+                    bi->AddTorque(ballBodyID, JPH::Vec3(
+                        static_cast<float>(avgTorque.x),
+                        static_cast<float>(avgTorque.y),
+                        static_cast<float>(avgTorque.z)));
                     bi->ActivateBody(ballBodyID);
+                }
 
+                for (const auto& sr : candRollers)
+                {
+                    if (!sr.hadContact) continue;
+                    const auto& ar = activeRollers[sr.rollerIdx];
                     if (!ar.parentBodyID.IsInvalid() && bi->GetMotionType(ar.parentBodyID) == JPH::EMotionType::Dynamic)
                     {
+                        const glm::dvec3 avgReact = sr.reactionForceSum / static_cast<double>(kSubSteps);
                         bi->AddForce(ar.parentBodyID,
-                            JPH::Vec3(resp.forceOnRollerAxleN.x, resp.forceOnRollerAxleN.y, resp.forceOnRollerAxleN.z),
-                            JPH::RVec3(resp.axleBearingPointWorld.x, resp.axleBearingPointWorld.y, resp.axleBearingPointWorld.z));
+                            JPH::Vec3(static_cast<float>(avgReact.x), static_cast<float>(avgReact.y), static_cast<float>(avgReact.z)),
+                            JPH::RVec3(ar.kin.center.x, ar.kin.center.y, ar.kin.center.z));
                     }
-
                     if (ar.fw)
                     {
-                        ar.fw->externalLoadTorqueNm += resp.loadTorqueOnMotorNm;
+                        ar.fw->externalLoadTorqueNm += sr.loadTorqueSum / static_cast<double>(kSubSteps);
                     }
-
-                    piece->currentCompressionM = std::max(piece->currentCompressionM, resp.penetrationM);
-                    piece->currentNormalForceN += resp.normalForceN;
-                    piece->currentTractionForceN += resp.tractionForceN;
-                    piece->cumulativeWorkJ += resp.slipPowerW * dt;
                 }
+
+                piece->currentCompressionM = std::max(piece->currentCompressionM, maxPenetrationM);
+                piece->currentNormalForceN += avgNormalForceN;
+                piece->currentTractionForceN += avgTractionForceN;
+                piece->cumulativeWorkJ += workJ;
             }
         }
     }

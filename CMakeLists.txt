@@ -359,6 +359,26 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Utils/DebugDraw.cpp
 )
 
+# Target: Standalone Headless Simulation CLI Runner (No OpenGL/GLFW dependency)
+add_executable(FRCBananaSimHeadless
+    ${SIM_RUNTIME_SOURCES}
+    FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp
+)
+
+target_include_directories(FRCBananaSimHeadless PRIVATE
+    ${ENGINE_EXTERNAL_INCLUDES}
+)
+
+target_link_directories(FRCBananaSimHeadless PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
+)
+
+target_link_libraries(FRCBananaSimHeadless PRIVATE
+    FRCBananaNT4
+    FRCBananaPlant
+    Jolt
+)
+
 # Target 2B: Calibration Configurator (Standalone ImGui + ImPlot + Dual 3D + Embedded Sim Engine + NT4 Client)
 set(CALIBRATION_CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorMain.cpp

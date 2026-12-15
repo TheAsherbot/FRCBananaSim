@@ -41,6 +41,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double complianceK = 25000.0;                            ///< Surface stiffness (N/m^1.5).
         double restitutionE = 0.20;                              ///< Material coefficient of restitution (0.0 to 1.0).
         double frictionMu = 0.85;                                ///< Coulomb surface friction coefficient.
+        bool isPairResolvedFriction = false;                     ///< True when frictionMu already reflects MaterialLibrary pair lookup against game_piece_foam.
 
         // Jolt Collider Reference (Design B CCD support)
         JPH::BodyID bodyID;                                      ///< Jolt body ID if this roller has an independent rigid body or subshape.

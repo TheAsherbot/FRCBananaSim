@@ -249,9 +249,9 @@
             "material": "steel_4140",
             "name": "arc_Funnel_Ramp1__ball_guide",
             "origin_m": [
-              -0.12800000607967377,
+              -0.13699999451637268,
               -0.0,
-              0.28299999237060547
+              0.3009999990463257
             ],
             "radius_m": 0.16905,
             "roles": [
@@ -284,9 +284,9 @@
             "material": "steel_4140",
             "name": "arc_Funnel_Ramp2__ball_guide",
             "origin_m": [
-              -0.10499999672174454,
+              -0.11400000005960464,
               -0.0,
-              0.09600000083446503
+              0.11400000005960464
             ],
             "radius_m": 0.00635,
             "roles": [
@@ -605,7 +605,7 @@
         {
           "canBus": "canivore",
           "canId": 11,
-          "inverted": true,
+          "inverted": false,
           "role": "follower",
           "vendor": "CTRE_TalonFX"
         }

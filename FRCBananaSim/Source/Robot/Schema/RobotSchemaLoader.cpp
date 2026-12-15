@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <cmath>
+#include <cctype>
 
 namespace FRCBananaSim::Robot::Schema
 {
@@ -85,6 +86,31 @@ namespace FRCBananaSim::Robot::Schema
                 if (rNode.is_string())
                 {
                     col.roles.push_back(rNode.get<std::string>());
+                }
+            }
+        }
+        if (col.roles.empty() && !col.name.empty())
+        {
+            // Support CAD export naming suffixes (e.g. "Turret_Plate__ignore_ball")
+            // when explicit "roles" array is omitted or empty in manifest/override JSON.
+            static constexpr const char* kRoleSuffixTokens[] = {
+                "ball_guide", "roller_housing", "ignore_ball", "ignore_ground", "ignore_field", "bumper"
+            };
+            for (const char* roleToken : kRoleSuffixTokens)
+            {
+                const std::string tag = std::string("__") + roleToken;
+                size_t pos = 0;
+                while ((pos = col.name.find(tag, pos)) != std::string::npos)
+                {
+                    const size_t end = pos + tag.size();
+                    const bool boundaryOk = (end == col.name.size())
+                        || !std::isalnum(static_cast<unsigned char>(col.name[end]));
+                    if (boundaryOk)
+                    {
+                        col.roles.push_back(roleToken);
+                        break;
+                    }
+                    pos = end;
                 }
             }
         }

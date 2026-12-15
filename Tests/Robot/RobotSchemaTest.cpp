@@ -173,6 +173,10 @@ namespace FRCBananaSim::Tests
             double expectedE = std::sqrt(0.05 * 0.10);
             TEST_EXPECT_NEAR(ctx, fallbackContact.staticFriction, expectedMu, tolerance);
             TEST_EXPECT_NEAR(ctx, fallbackContact.restitution, expectedE, tolerance);
+
+            // Calibrated black neoprene flywheel tread against game_piece_foam
+            MaterialPairProperties neopreneFoam = matLib.ResolveContactProperties("neoprene_black", "game_piece_foam");
+            TEST_EXPECT_TRUE(ctx, neopreneFoam.dynamicFriction >= 1.0);
         }
 
         // =============================================================
@@ -515,6 +519,47 @@ namespace FRCBananaSim::Tests
             DeclaredRollerResolution again = ResolveDeclaredRollers(sidecar);
             TEST_EXPECT_EQ(ctx, again.rollers.size(), sidecar.rollers.size());
             TEST_EXPECT_TRUE(ctx, again.generatedNames.empty());
+        }
+
+        // =============================================================
+        // TS: CAD collider name suffixes infer roles when "roles" omitted
+        // =============================================================
+        {
+            std::cout << "  -> CAD collider suffix role inference\n";
+            nlohmann::json suffixJson = {
+                {"schemaVersion", "1.0.0"},
+                {"robotName", "SuffixRoleTest"},
+                {"coordinateSystem", "NWU"},
+                {"units", "SI"},
+                {"links", {
+                    {
+                        {"name", "base_link"},
+                        {"isRoot", true},
+                        {"mass_kg", 10.0},
+                        {"inertia", {{"ixx", 1.0}, {"iyy", 1.0}, {"izz", 1.0}}},
+                        {"colliders", {
+                            {{"name", "Turret_Plate__ignore_ball"}, {"type", "box"}, {"dimensions_m", {0.2, 0.2, 0.05}}},
+                            {{"name", "Funnel_Side__ball_guide"}, {"type", "box"}, {"dimensions_m", {0.2, 0.02, 0.2}}},
+                            {{"name", "ExplicitOverride__ignore_ball"}, {"type", "box"}, {"dimensions_m", {0.1, 0.1, 0.1}}, {"roles", {"structure"}}}
+                        }}
+                    }
+                }},
+                {"joints", nlohmann::json::array()}
+            };
+
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadManifestFromJson(suffixJson));
+            const auto* link = loader.GetManifest().FindLink("base_link");
+            TEST_EXPECT_TRUE(ctx, link != nullptr);
+            if (link && link->colliders.size() == 3)
+            {
+                TEST_EXPECT_TRUE(ctx, link->colliders[0].HasRoleFlag("ignore_ball"));
+                TEST_EXPECT_FALSE(ctx, link->colliders[0].HasRoleFlag("structure"));
+                TEST_EXPECT_TRUE(ctx, link->colliders[1].HasRoleFlag("ball_guide"));
+                TEST_EXPECT_FALSE(ctx, link->colliders[1].HasRoleFlag("structure"));
+                TEST_EXPECT_TRUE(ctx, link->colliders[2].HasRoleFlag("structure"));
+                TEST_EXPECT_FALSE(ctx, link->colliders[2].HasRoleFlag("ignore_ball"));
+            }
         }
 
         std::cout << "[DONE] RobotSchemaTest\n";

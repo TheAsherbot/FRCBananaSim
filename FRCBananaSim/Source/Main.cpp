@@ -842,7 +842,7 @@ int main(int argc, char* argv[])
     bool showColliders = false;
     bool showWheelContacts = true;
     bool showBeamBreakLasers = true;
-    bool showTrajectoryTrails = true;
+    bool showTrajectoryTrails = false;
     bool debugDrawAlwaysOnTop = false;
     bool hideSolidMeshes = false;
 
@@ -1092,7 +1092,7 @@ int main(int argc, char* argv[])
                 }
             }
 
-            if (bt.launched || speedSq > 0.0625f)
+            if (showTrajectoryTrails && (bt.launched || speedSq > 0.0625f))
             {
                 auto& trail = projectileTrajectoryHistory[bt.entity];
                 if (trail.empty() || glm::distance(trail.back(), pos) > 0.02f)
@@ -1722,7 +1722,10 @@ int main(int argc, char* argv[])
                     ImGui::Checkbox("Draw Colliders (Wireframe)", &showColliders);
                     ImGui::Checkbox("Draw Swerve Wheels & Contact Spikes", &showWheelContacts);
                     ImGui::Checkbox("Draw Beam-Break Lasers", &showBeamBreakLasers);
-                    ImGui::Checkbox("Draw Ball Trajectory Trails", &showTrajectoryTrails);
+                    if (ImGui::Checkbox("Draw Ball Trajectory Trails", &showTrajectoryTrails) && !showTrajectoryTrails)
+                    {
+                        projectileTrajectoryHistory.clear();
+                    }
                     ImGui::Checkbox("Always On Top (No Depth Occlusion)", &debugDrawAlwaysOnTop);
 
                     if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSolidMeshes))
@@ -1787,6 +1790,7 @@ int main(int argc, char* argv[])
                         static_cast<unsigned long long>(wsStats.pwmPackets),
                         static_cast<unsigned long long>(wsStats.joystickPackets));
                     ImGui::Text("Ages: LastPkt=%.2fs | LastDS=%.2fs | LastMotor=%.2fs",
+
                         wsDiag.secondsSinceLastPacket,
                         wsDiag.secondsSinceLastDsPacket,
                         wsDiag.secondsSinceLastMotorPacket);
@@ -1808,7 +1812,6 @@ int main(int argc, char* argv[])
                     {
                         ImGui::TextDisabled("No DriverStation JSON payload received yet.");
                     }
-
                     ImGui::Separator();
                     ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f),
                         "Discovered Motor Controllers (%zu)", wsDiag.motorDevices.size());

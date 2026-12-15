@@ -288,11 +288,13 @@ namespace FRCBananaSim::Robot
             uint32_t robotSlotIndex = 0,
             Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr);
 
-        /** Advances stages 2..6a (mechanisms, rollers, flywheels, composite mass, swerve, electrical). */
-        static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt);
+        /** Advances stages 2..6a (mechanisms, rollers, flywheels, composite mass, swerve, electrical).
+         *  rollerDt > 0 steps RollerContactSystem with rollerDt; rollerDt == 0 skips it (between Jolt steps);
+         *  rollerDt < 0 defaults to dt. */
+        static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt = -1.0);
 
         /** Advances stages 7b..8 (analytic roller finalization, post-Jolt joint FK, sensors). */
-        static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt);
+        static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers = true);
 
 
 

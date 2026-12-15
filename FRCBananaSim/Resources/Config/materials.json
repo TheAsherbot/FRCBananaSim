@@ -146,6 +146,12 @@
       "restitution": 0.05
     },
     {
+      "name": "neoprene_black",
+      "density_kg_m3": 1230.0,
+      "friction": 1.10,
+      "restitution": 0.22
+    },
+    {
       "name": "nylon_66",
       "density_kg_m3": 1140.0,
       "friction": 0.28,
@@ -375,6 +381,14 @@
       "staticFriction": 0.95,
       "dynamicFriction": 0.85,
       "restitution": 0.18,
+      "rollingResistance": 0.0
+    },
+    {
+      "materialA": "neoprene_black",
+      "materialB": "game_piece_foam",
+      "staticFriction": 1.20,
+      "dynamicFriction": 1.05,
+      "restitution": 0.22,
       "rollingResistance": 0.0
     },
     {

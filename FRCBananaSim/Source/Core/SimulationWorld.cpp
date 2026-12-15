@@ -1128,10 +1128,13 @@ namespace FRCBananaSim::Core
             effectiveInputs[i] = Session::ApplyEnableGate(slot.inputs);
         }
 
-        // 1. Reset shared game-piece roller contact telemetry once per substep
-        Interaction::Systems::RollerContactSystem::BeginTick(scene_);
+        // 1. Reset shared game-piece roller contact telemetry once per Jolt physics step
+        if (physicsDtS > 0.0)
+        {
+            Interaction::Systems::RollerContactSystem::BeginTick(scene_);
+        }
 
-        // 2. Per-robot pre-physics stages (2..6a)
+        // 2. Per-robot pre-physics stages (2..6a); rollers run only at the 200 Hz Jolt rate (physicsDtS)
         for (uint32_t i = 0; i < kMaxRobots; ++i)
         {
             RobotSlot& slot = slots_[i];
@@ -1144,7 +1147,7 @@ namespace FRCBananaSim::Core
                 slot.robot.dispatcher->StepClosedLoopControllers(effectiveInputs[i], slot.outputs, subDtS);
             }
             Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputs[i], scene_);
-            Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS);
+            Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS, physicsDtS);
         }
 
         // 3. Shared aerodynamic pass for airborne game pieces.
@@ -1199,7 +1202,7 @@ namespace FRCBananaSim::Core
             {
                 continue;
             }
-            Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDtS);
+            Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDtS, physicsDtS > 0.0);
             Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
         }
 

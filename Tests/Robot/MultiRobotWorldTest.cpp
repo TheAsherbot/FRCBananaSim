@@ -7,6 +7,7 @@
 #include "Core/SimulationWorld.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
+#include "Physics/Components/ColliderComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Robot/RobotOwnershipComponent.h"
 #include "Robot/DeviceSlotMap.h"
@@ -440,6 +441,245 @@ namespace FRCBananaSim::Tests
                     }
                     blockWorld.Shutdown();
                 }
+            }
+        }
+
+        // MR7: Driving Robot Comp 2 at speed into dense Block_Field balls does not launch balls violently
+        {
+            std::cout << "  -> MR7: Driving Robot Comp 2 into Block_Field ball grid stays bounded\n";
+            const std::filesystem::path comp2Dir = "FRCBananaSim/Resources/Robots/Robot Comp 2";
+            const std::filesystem::path matPath = "FRCBananaSim/Resources/Config/materials.json";
+            const char* blockFieldPath = "FRCBananaSim/Resources/Fields/Block_Field/field.json";
+            if (std::filesystem::exists(comp2Dir / "manifest.json") &&
+                std::filesystem::exists(comp2Dir / "sidecar.json") &&
+                std::filesystem::exists(blockFieldPath))
+            {
+                Core::SimulationWorld impactWorld;
+                TEST_EXPECT_TRUE(ctx, impactWorld.Initialize(true));
+                std::string err;
+                TEST_EXPECT_TRUE(ctx, impactWorld.LoadFieldFromFile(blockFieldPath, err));
+
+                Core::RobotSlotConfig cfg;
+                cfg.enabled = true;
+                cfg.paths.manifestPath = (comp2Dir / "manifest.json").string();
+                cfg.paths.sidecarPath = (comp2Dir / "sidecar.json").string();
+                cfg.paths.materialsPath = std::filesystem::exists(matPath) ? matPath.string() : "";
+                cfg.paths.displayName = "Robot Comp 2";
+                cfg.hasExplicitStartPose = false;
+                cfg.enableTransports = false;
+                TEST_EXPECT_TRUE(ctx, impactWorld.ConfigureRobotSlot(0, cfg, err));
+
+                impactWorld.TeleportRobot(0, glm::dvec3(6.30, 2.75, 0.002), 0.0, true);
+                Control::SimInputs drive;
+                drive.robotEnabled = true;
+                for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+                {
+                    drive.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].mode = Control::MotorControlMode::Voltage;
+                    drive.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].demand = 0.0;
+                    drive.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].mode = Control::MotorControlMode::Voltage;
+                    drive.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].demand = 8.0;
+                }
+                impactWorld.SetSlotDirectInputs(0, drive);
+
+                double maxBallSpeedMps = 0.0;
+                double maxBallHeightM = 0.0;
+                const auto& lockIf = impactWorld.GetJoltContext().GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                for (int step = 0; step < 500; ++step) // 2.5 s through dense grid
+                {
+                    impactWorld.Step(0.005);
+                    for (auto pe : impactWorld.GetScene().Query<Interaction::Components::GamePieceComponent>())
+                    {
+                        auto* rb = impactWorld.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(pe);
+                        if (!rb || rb->bodyID.IsInvalid()) continue;
+                        if (const JPH::Body* jb = lockIf.TryGetBody(rb->bodyID))
+                        {
+                            if (!jb->IsActive()) continue;
+                            const JPH::Vec3 v = jb->GetLinearVelocity();
+                            const double spd = std::sqrt(double(v.GetX()) * v.GetX() + double(v.GetY()) * v.GetY() + double(v.GetZ()) * v.GetZ());
+                            maxBallSpeedMps = std::max(maxBallSpeedMps, spd);
+                            maxBallHeightM = std::max(maxBallHeightM, static_cast<double>(jb->GetPosition().GetY()));
+                        }
+                    }
+                }
+                TEST_EXPECT_TRUE(ctx, maxBallSpeedMps < 8.0);
+                TEST_EXPECT_TRUE(ctx, maxBallHeightM < 1.5);
+                impactWorld.Shutdown();
+            }
+        }
+
+        // MR8: Field-centric drive facing 180 deg translates +X world (not -X robot-centric)
+        {
+            std::cout << "  -> MR8: Field-centric swerve command at 180 deg heading\n";
+            Core::SimulationWorld fcWorld;
+            TEST_EXPECT_TRUE(ctx, fcWorld.Initialize(true));
+            Core::RobotSlotConfig cfg;
+            cfg.enabled = true;
+            cfg.paths = paths;
+            cfg.hasExplicitStartPose = false;
+            cfg.enableTransports = false;
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, fcWorld.ConfigureRobotSlot(0, cfg, err));
+
+            constexpr double kPi = std::numbers::pi;
+            fcWorld.TeleportRobot(0, glm::dvec3(0.0, 0.0, 0.002), kPi, false);
+            const auto* slot = fcWorld.GetSlot(0);
+            TEST_EXPECT_NEAR(ctx, slot->outputs.gyroYaw, kPi, 0.02);
+
+            Control::SimInputs inputs;
+            inputs.robotEnabled = true;
+            for (int step = 0; step < 250; ++step)
+            {
+                const double yaw = slot->outputs.gyroYaw;
+                const double c = std::cos(yaw);
+                const double s = std::sin(yaw);
+                const double rvx = 3.0 * c + 0.0 * s;
+                const double rvy = -3.0 * s + 0.0 * c;
+                const double targetAng = std::atan2(rvy, rvx);
+                const double speed = std::hypot(rvx, rvy);
+                for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+                {
+                    const double cur = slot->outputs.cancoderPositionsRot[Robot::DeviceSlotMap::CancoderSlot(m)] * 2.0 * kPi;
+                    double errAng = targetAng - cur;
+                    while (errAng > kPi) errAng -= 2.0 * kPi;
+                    while (errAng < -kPi) errAng += 2.0 * kPi;
+                    double driveSign = 1.0;
+                    if (std::abs(errAng) > kPi * 0.5)
+                    {
+                        errAng += (errAng > 0.0) ? -kPi : kPi;
+                        driveSign = -1.0;
+                    }
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].mode = Control::MotorControlMode::Voltage;
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].demand = std::clamp(errAng * 10.0, -12.0, 12.0);
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].mode = Control::MotorControlMode::Voltage;
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].demand = std::clamp(driveSign * speed * (12.0 / 5.5) * std::max(0.0, std::cos(errAng)), -12.0, 12.0);
+                }
+                fcWorld.SetSlotDirectInputs(0, inputs);
+                fcWorld.Step(0.005);
+            }
+
+            const auto* tc = fcWorld.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(slot->robot.chassisEntity);
+            TEST_EXPECT_TRUE(ctx, tc != nullptr);
+            if (tc)
+            {
+                const glm::dvec3 nwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(tc->position));
+                TEST_EXPECT_TRUE(ctx, nwu.x > 1.5);
+                TEST_EXPECT_TRUE(ctx, std::abs(nwu.y) < 0.5);
+            }
+            fcWorld.Shutdown();
+        }
+
+        // MR9: Robot Comp 2 multi-ball intake -> basket -> funnel -> shooter transit without jamming on Turret_Plate__ignore_ball
+        {
+            std::cout << "  -> MR9: Robot Comp 2 multi-ball intake -> funnel -> shooter transit\n";
+            const std::filesystem::path comp2Dir = "FRCBananaSim/Resources/Robots/Robot Comp 2";
+            const std::filesystem::path matPath = "FRCBananaSim/Resources/Config/materials.json";
+            if (std::filesystem::exists(comp2Dir / "manifest.json") &&
+                std::filesystem::exists(comp2Dir / "sidecar.json") &&
+                std::filesystem::exists(matPath))
+            {
+                Session::RobotPaths c2Paths;
+                c2Paths.manifestPath = (comp2Dir / "manifest.json").string();
+                c2Paths.sidecarPath = (comp2Dir / "sidecar.json").string();
+                c2Paths.materialsPath = matPath.string();
+                c2Paths.displayName = "Robot Comp 2";
+
+                Core::SimulationWorld shootWorld;
+                TEST_EXPECT_TRUE(ctx, shootWorld.Initialize(true));
+                Core::RobotSlotConfig cfg;
+                cfg.enabled = true;
+                cfg.paths = c2Paths;
+                cfg.hasExplicitStartPose = false;
+                cfg.enableTransports = false;
+                std::string err;
+                TEST_EXPECT_TRUE(ctx, shootWorld.ConfigureRobotSlot(0, cfg, err));
+                shootWorld.TeleportRobot(0, glm::dvec3(0.0, 0.0, 0.002), 0.0, true);
+
+                auto* slot = shootWorld.GetSlot(0);
+                auto& scene = shootWorld.GetScene();
+                auto* baseCol = slot ? scene.GetComponent<Physics::Components::ColliderComponent>(slot->robot.chassisEntity) : nullptr;
+                TEST_EXPECT_TRUE(ctx, baseCol != nullptr);
+                bool hasIgnoreBallRole = false;
+                if (baseCol)
+                {
+                    for (const auto& sc : baseCol->subColliders)
+                    {
+                        if ((sc.GetEffectiveRoleFlags() & static_cast<uint32_t>(Physics::Components::ColliderRoleFlags::IgnoreBall)) != 0)
+                        {
+                            hasIgnoreBallRole = true;
+                            break;
+                        }
+                    }
+                }
+                TEST_EXPECT_TRUE(ctx, hasIgnoreBallRole);
+
+                Control::SimInputs inputs;
+                inputs.robotEnabled = true;
+                // Robot Comp 2 slots: Flywheel(11)=+12, Funnel(12)=+9, BottomBasket(13)=-9.6, FrontIntake(14)=+6, BackIntake(15)=-12
+                inputs.motorCommands[8].mode = Control::MotorControlMode::Voltage;  inputs.motorCommands[8].demand = 0.0;
+                inputs.motorCommands[10].mode = Control::MotorControlMode::Voltage; inputs.motorCommands[10].demand = 0.0;
+                inputs.motorCommands[11].mode = Control::MotorControlMode::Voltage; inputs.motorCommands[11].demand = 12.0;
+                inputs.motorCommands[12].mode = Control::MotorControlMode::Voltage; inputs.motorCommands[12].demand = 9.0;
+                inputs.motorCommands[13].mode = Control::MotorControlMode::Voltage; inputs.motorCommands[13].demand = -9.6;
+                inputs.motorCommands[14].mode = Control::MotorControlMode::Voltage; inputs.motorCommands[14].demand = 6.0;
+                inputs.motorCommands[15].mode = Control::MotorControlMode::Voltage; inputs.motorCommands[15].demand = -12.0;
+                for (uint32_t sw = 0; sw < Control::SWERVE_MODULE_COUNT; ++sw)
+                {
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(sw)].mode = Control::MotorControlMode::Voltage;
+                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(sw)].demand = 0.0;
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(sw)].mode = Control::MotorControlMode::Voltage;
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(sw)].demand = 0.0;
+                }
+
+                for (int w = 0; w < 100; ++w)
+                {
+                    shootWorld.SetSlotDirectInputs(0, inputs);
+                    shootWorld.Step(0.005);
+                }
+
+                for (uint32_t sw = 0; sw < Control::SWERVE_MODULE_COUNT; ++sw)
+                {
+                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(sw)].demand = 4.0;
+                }
+
+                const glm::dvec3 floorBallsNwu[] = {
+                    { 1.00,  0.00, 0.076 },
+                    { 1.30, -0.12, 0.076 },
+                    { 1.30,  0.12, 0.076 },
+                    { 1.65, -0.04, 0.076 },
+                };
+                std::vector<Core::ECS::Core::Entity> balls;
+                for (const auto& p : floorBallsNwu)
+                {
+                    const glm::vec3 eng = glm::vec3(Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(p));
+                    balls.push_back(shootWorld.SpawnFreeGamePiece(eng, glm::vec3(0.0f)));
+                }
+
+                std::vector<double> maxZ(balls.size(), 0.0);
+                for (int s = 0; s < 800; ++s)
+                {
+                    if (s == 360)
+                    {
+                        for (uint32_t sw = 0; sw < Control::SWERVE_MODULE_COUNT; ++sw)
+                            inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(sw)].demand = 0.0;
+                    }
+                    shootWorld.SetSlotDirectInputs(0, inputs);
+                    shootWorld.Step(0.005);
+                    for (size_t bi = 0; bi < balls.size(); ++bi)
+                    {
+                        auto* bRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(balls[bi]);
+                        if (!bRb || bRb->bodyID.IsInvalid()) continue;
+                        const JPH::RVec3 jp = shootWorld.GetJoltContext().GetBodyInterface().GetPosition(bRb->bodyID);
+                        const glm::dvec3 nwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                            glm::dvec3(jp.GetX(), jp.GetY(), jp.GetZ()));
+                        maxZ[bi] = std::max(maxZ[bi], nwu.z);
+                    }
+                }
+
+                for (size_t bi = 0; bi < maxZ.size(); ++bi)
+                {
+                    TEST_EXPECT_TRUE(ctx, maxZ[bi] >= 1.0);
+                }
+                shootWorld.Shutdown();
             }
         }
 
