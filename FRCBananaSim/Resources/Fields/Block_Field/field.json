@@ -1054,8 +1054,8 @@
     },
     {
       "centerM": [
-        11.820259931610106,
-        4.435534593555455,
+        4.530458334014892,
+        3.247734782192235,
         0.6430221684277058
       ],
       "group": "",
@@ -3073,7 +3073,7 @@
       "radiusM": 0.0,
       "rollDeg": 0.0,
       "shape": "Wedge",
-      "yawDeg": 180.0
+      "yawDeg": 0.0
     },
     {
       "centerM": [
@@ -5080,6 +5080,48 @@
       "rollDeg": 0.0,
       "shape": "Hull",
       "yawDeg": 0.0
+    },
+    {
+      "centerM": [
+        11.820259931610106,
+        4.435534593555455,
+        0.6430221684277058
+      ],
+      "group": "",
+      "halfExtentsM": [
+        0.005,
+        0.5908999443054201,
+        0.6350000016391277
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Hub Right Wall 2",
+      "pitchDeg": 0.0,
+      "radiusM": 0.0,
+      "rollDeg": 0.0,
+      "shape": "Box",
+      "yawDeg": -90.0
+    },
+    {
+      "centerM": [
+        11.820259931610106,
+        3.247734782192235,
+        0.6430221684277058
+      ],
+      "group": "",
+      "halfExtentsM": [
+        0.005,
+        0.5908999443054201,
+        0.6350000016391277
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Hub Left Wall 2",
+      "pitchDeg": 0.0,
+      "radiusM": 0.0,
+      "rollDeg": 0.0,
+      "shape": "Box",
+      "yawDeg": 90.0
     }
   ],
   "coordinateFrame": "WPILibBlueOriginNWU",
@@ -5295,14 +5337,14 @@
         0.0,
         0.0
       ],
-      "gatedByTimeline": false,
+      "gatedByTimeline": true,
       "halfExtentsM": [
         0.05,
         0.55,
         0.25
       ],
       "halfHeightM": 0.3,
-      "id": "blue_score_EDIT_ME",
+      "id": "blue_score",
       "minRobotZHeightM": 0.0,
       "name": "blue_score",
       "onScorePieceAction": "Keep",
@@ -5341,14 +5383,14 @@
         0.0,
         0.0
       ],
-      "gatedByTimeline": false,
+      "gatedByTimeline": true,
       "halfExtentsM": [
         0.05,
         0.55,
         0.25
       ],
       "halfHeightM": 0.3,
-      "id": "red_score_EDIT_ME",
+      "id": "red_score",
       "minRobotZHeightM": 0.0,
       "name": "red_score",
       "onScorePieceAction": "Keep",
