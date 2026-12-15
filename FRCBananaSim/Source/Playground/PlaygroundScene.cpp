@@ -4183,19 +4183,20 @@ namespace FRCBananaSim::Playground
         robotBurstRemaining = 0;
 
         // Computed placement (mirrors Tools/fill_basket_positions.py):
-        // the fill volume is UNDER THE WHOLE NET PROFILE. Every
-        // station-to-station span contributes hex-packed candidate
-        // rows (pitch spacing*sqrt(3)/2, alternate rows one ball
-        // fewer and centered); a candidate fits at a layer if its top
-        // is below the net surface height at that row (interpolated
-        // between station heights, minus sag, thickness/2 and
-        // clearance) and its bottom clears the floor. Layers are
-        // global heights stacked down from just under the basket
-        // span top. Fill bottom layer first, largest-footprint
-        // (basket) span first within a layer, dedupe candidates
-        // closer than one spacing (adjacent spans overlap near their
-        // shared station; a vertical span contributes no rows).
-        // Dropping from above the robot just lands balls on the net.
+        // the fill volume is under the BASKET span only -- the
+        // station-to-station span with the largest horizontal
+        // footprint. Other spans (slope down to the intake) are
+        // throat, not storage: live, slope candidates landed
+        // beyond/outside the intake with no support (Asher
+        // screenshot 2026-12-15). The basket span contributes
+        // hex-packed candidate rows (pitch spacing*sqrt(3)/2,
+        // alternate rows one ball fewer and centered); a candidate
+        // fits at a layer if its top is below the net surface height
+        // at that row (interpolated between station heights, minus
+        // sag, thickness/2 and clearance) and its bottom clears the
+        // floor. Layers stack down from just under the basket span
+        // top; fill bottom layer first. Dropping from above the
+        // robot just lands balls on the net.
         const int requestedBallCount = std::clamp(robotFillBallCount, 1, 48);
         const double ballDiameterM = robotBallDiameterIn * 0.0254;
         if (!assembledRobot.nets.empty() &&
@@ -4267,8 +4268,6 @@ namespace FRCBananaSim::Playground
                 // basket top, shifting every layer up so the top
                 // basket layer poked through the net and capacity
                 // fell 26 -> 19 (Asher screenshot 2026-12-15).
-                // Slope candidates still must fit under their local
-                // net surface height below.
                 const double basketTopY = (basketSpan >= 0)
                     ? std::max(edges[basketSpan].center.y,
                                edges[basketSpan + 1].center.y)
@@ -4283,142 +4282,16 @@ namespace FRCBananaSim::Playground
                 }
                 std::reverse(layerYs.begin(), layerYs.end());
 
-                // Sphere-vs-link-collider test, used only for
-                // candidates outside the basket span: the slope /
-                // intake-throat volume contains rollers, and a ball
-                // spawned intersecting one gets ejected. Basket-span
-                // positions are the proven grid and are not filtered.
-                // Convex hulls use their AABB (conservative); arc
-                // ramps are skipped (analytic funnel surface, not in
-                // the throat). Penetration must exceed 5 mm to reject,
-                // so merely touching a collider is allowed.
-                auto primitiveDistance = [](
-                    const glm::dvec3& p, ColliderShape shape,
-                    const glm::dvec3& boxHalf, double primRadius,
-                    double halfHeight,
-                    const std::vector<glm::vec3>& hullPoints)
-                {
-                    switch (shape)
-                    {
-                    case ColliderShape::Box:
-                    {
-                        const glm::dvec3 clamped = glm::clamp(
-                            p, -boxHalf, boxHalf);
-                        return glm::length(p - clamped);
-                    }
-                    case ColliderShape::Sphere:
-                        return std::max(0.0, glm::length(p) - primRadius);
-                    case ColliderShape::Cylinder:
-                    {
-                        const double radial = std::hypot(p.x, p.z);
-                        const double dr =
-                            std::max(radial - primRadius, 0.0);
-                        const double dy =
-                            std::max(std::abs(p.y) - halfHeight, 0.0);
-                        return std::hypot(dr, dy);
-                    }
-                    case ColliderShape::Capsule:
-                    {
-                        const glm::dvec3 closest(
-                            0.0, std::clamp(p.y, -halfHeight, halfHeight),
-                            0.0);
-                        return std::max(
-                            0.0, glm::length(p - closest) - primRadius);
-                    }
-                    case ColliderShape::ConvexHull:
-                    {
-                        if (hullPoints.empty()) return 1e9;
-                        glm::dvec3 lo(hullPoints.front());
-                        glm::dvec3 hi(hullPoints.front());
-                        for (const auto& hp : hullPoints)
-                        {
-                            lo = glm::min(lo, glm::dvec3(hp));
-                            hi = glm::max(hi, glm::dvec3(hp));
-                        }
-                        const glm::dvec3 clamped = glm::clamp(p, lo, hi);
-                        return glm::length(p - clamped);
-                    }
-                    default:
-                        return 1e9; // ArcRamp: skipped, see above
-                    }
-                };
-                auto sphereHitsRobotCollider = [&](const glm::dvec3& center)
-                {
-                    auto checkEntity = [&](Entity entity)
-                    {
-                        const auto* t =
-                            scene.GetComponent<TransformComponent>(entity);
-                        const auto* col =
-                            scene.GetComponent<ColliderComponent>(entity);
-                        if (!t || !col) return false;
-                        const glm::dvec3 pEntity =
-                            glm::conjugate(glm::dquat(t->rotation)) *
-                            (center - glm::dvec3(t->position));
-                        auto checkPrimitive = [&](
-                            ColliderShape shape, const glm::vec3& boxHalf,
-                            float primRadius, float halfHeight,
-                            const std::vector<glm::vec3>& hullPoints,
-                            const glm::vec3& localOffset,
-                            const glm::quat& localRotation,
-                            uint32_t roleFlags)
-                        {
-                            if ((roleFlags &
-                                 ColliderRoleFlags::IgnoreBall) != 0u)
-                            {
-                                return false;
-                            }
-                            const glm::dvec3 pLocal =
-                                glm::conjugate(glm::dquat(localRotation)) *
-                                (pEntity - glm::dvec3(localOffset));
-                            return primitiveDistance(
-                                       pLocal, shape, glm::dvec3(boxHalf),
-                                       primRadius, halfHeight, hullPoints) <
-                                   radiusM - 0.005;
-                        };
-                        if (checkPrimitive(
-                                col->shape, col->boxHalfExtents, col->radius,
-                                col->halfHeight, col->hullPoints,
-                                col->localOffset, col->localRotation,
-                                col->roleFlags))
-                        {
-                            return true;
-                        }
-                        for (const auto& sub : col->subColliders)
-                        {
-                            if (checkPrimitive(
-                                    sub.shape, sub.boxHalfExtents,
-                                    sub.radius, sub.halfHeight,
-                                    sub.hullPoints, sub.localOffset,
-                                    sub.localRotation, sub.roleFlags))
-                            {
-                                return true;
-                            }
-                        }
-                        return false;
-                    };
-                    for (const auto& [name, entity] :
-                         assembledRobot.linkEntities)
-                    {
-                        if (checkEntity(entity)) return true;
-                    }
-                    for (const auto& [name, entity] :
-                         assembledRobot.rollerEntities)
-                    {
-                        if (checkEntity(entity)) return true;
-                    }
-                    return false;
-                };
-
                 struct Candidate
                 {
                     int layerIdx;
-                    int priority; // 0 = basket span, 1 = other spans
-                    int spanIdx;
                     glm::dvec3 pos;
                 };
                 std::vector<Candidate> candidates;
                 for (size_t i = 0; i < spans.size(); ++i)
                 {
+                    if (static_cast<int>(i) != basketSpan)
+                        continue; // slope/throat spans are not storage
                     const SpanInfo& span = spans[i];
                     if (span.length < ballDiameterM + 2.0 * kClearanceM ||
                         span.width < ballDiameterM + 2.0 * kClearanceM)
@@ -4441,8 +4314,6 @@ namespace FRCBananaSim::Playground
                     {
                         rowOffsets.push_back(along);
                     }
-                    const int priority =
-                        (static_cast<int>(i) == basketSpan) ? 0 : 1;
                     for (size_t layerIdx = 0; layerIdx < layerYs.size();
                          ++layerIdx)
                     {
@@ -4469,8 +4340,7 @@ namespace FRCBananaSim::Playground
                                 const glm::dvec2 xz = centerXZ +
                                     u * along + v * across;
                                 candidates.push_back(Candidate{
-                                    static_cast<int>(layerIdx), priority,
-                                    static_cast<int>(i),
+                                    static_cast<int>(layerIdx),
                                     glm::dvec3(xz.x, y, xz.y)});
                             }
                         }
@@ -4479,11 +4349,7 @@ namespace FRCBananaSim::Playground
                 std::stable_sort(candidates.begin(), candidates.end(),
                     [](const Candidate& a, const Candidate& b)
                     {
-                        if (a.layerIdx != b.layerIdx)
-                            return a.layerIdx < b.layerIdx;
-                        if (a.priority != b.priority)
-                            return a.priority < b.priority;
-                        return a.spanIdx < b.spanIdx;
+                        return a.layerIdx < b.layerIdx;
                     });
                 std::vector<glm::dvec3> accepted;
                 for (const auto& cand : candidates)
@@ -4499,11 +4365,6 @@ namespace FRCBananaSim::Playground
                         }
                     }
                     if (tooClose) continue;
-                    if (cand.priority != 0 &&
-                        sphereHitsRobotCollider(cand.pos))
-                    {
-                        continue; // inside a roller / link collider
-                    }
                     accepted.push_back(cand.pos);
                 }
                 if (!accepted.empty())
@@ -4520,13 +4381,15 @@ namespace FRCBananaSim::Playground
                     int activeBalls = 0;
                     for (const auto& p : projectilePool)
                         if (p.active) ++activeBalls;
+                    char dims[64];
+                    std::snprintf(dims, sizeof(dims), "%.2fx%.2fm",
+                        spans[basketSpan].length, spans[basketSpan].width);
                     robotFillBasketStatus =
-                        "Placed " + std::to_string(ballCount) + " balls" +
-                        (requestedBallCount > capacity
-                             ? " (max " + std::to_string(capacity) +
-                                   " fits under the net)"
-                             : "") +
-                        ", " + std::to_string(activeBalls) + " active.";
+                        "Placed " + std::to_string(ballCount) +
+                        " balls (max " + std::to_string(capacity) +
+                        " fits in basket " + dims + ", " +
+                        std::to_string(layerYs.size()) + " layers), " +
+                        std::to_string(activeBalls) + " active.";
                     return;
                 }
             }
@@ -5318,7 +5181,7 @@ namespace FRCBananaSim::Playground
             {
                 FillRobotBasket();
             }
-            ImGui::TextWrapped("Fill Basket hex-packs balls under the whole net profile (basket + intake slope), bottom layer first, computed from the net station geometry.");
+            ImGui::TextWrapped("Fill Basket hex-packs balls inside the basket under the net, bottom layer first, computed from the net basket-span geometry.");
             if (!robotFillBasketStatus.empty())
                 ImGui::TextWrapped("%s", robotFillBasketStatus.c_str());
         }
