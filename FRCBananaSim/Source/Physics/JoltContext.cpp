@@ -19,6 +19,7 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <mutex>
 #include <thread>
@@ -213,6 +214,190 @@ namespace FRCBananaSim::Physics
         // cannot slip through on the rebound.
         std::unordered_map<uint64_t, int> oneWayBlockedPairs;
 
+        // ---- Contact diagnostics (opt-in recording only) ----
+        std::atomic<bool> diagEnabled{false};
+        int diagFocusSlot = 0;
+        mutable std::mutex diagMutex;
+        std::unordered_map<uint32_t, ContactDiag::BodyDebugInfo> bodyDebug;
+        ContactDiag::ContactStepSample diagCurrent;
+        ContactDiag::ContactStepSample diagLatest;
+        uint64_t diagStepIndex = 0;
+        double diagDtS = 0.005;
+        bool diagHasRobotBounds = false;
+        JPH::Vec3 diagBoundsMin{0, 0, 0};
+        JPH::Vec3 diagBoundsMax{0, 0, 0};
+        bool diagHasChassisPose = false;
+        JPH::Vec3 diagChassisPos{0, 0, 0};
+        JPH::Quat diagChassisRot = JPH::Quat::sIdentity();
+
+        static ContactDiag::Vec3d ToVec3d(JPH::Vec3 v)
+        {
+            return {v.GetX(), v.GetY(), v.GetZ()};
+        }
+        static double InvMassOf(const JPH::Body& body)
+        {
+            if (body.GetMotionType() != JPH::EMotionType::Dynamic)
+                return 0.0;
+            return body.GetMotionProperties()->GetInverseMassUnchecked();
+        }
+        // Caller holds diagMutex.
+        ContactDiag::BodyDebugInfo DebugInfoFor(const JPH::Body& body) const
+        {
+            auto it = bodyDebug.find(body.GetID().GetIndexAndSequenceNumber());
+            if (it != bodyDebug.end()) return it->second;
+            ContactDiag::BodyDebugInfo info;
+            const JPH::ObjectLayer layer = body.GetObjectLayer();
+            if (layer == ObjectLayers::GamePiece)
+                info.kind = ContactDiag::BodyKind::GamePiece;
+            else if (layer == ObjectLayers::Ground)
+                info.kind = ContactDiag::BodyKind::Ground;
+            else if (layer == ObjectLayers::NonMoving)
+                info.kind = ContactDiag::BodyKind::Field;
+            info.name = "body_" +
+                std::to_string(body.GetID().GetIndexAndSequenceNumber());
+            return info;
+        }
+        static std::string RoleFlagNames(uint32_t flags)
+        {
+            std::string out;
+            auto add = [&](uint32_t bit, const char* name) {
+                if (flags & bit) { if (!out.empty()) out += "|"; out += name; }
+            };
+            add(Components::ColliderRoleFlags::Structure, "structure");
+            add(Components::ColliderRoleFlags::BallGuide, "ball_guide");
+            add(Components::ColliderRoleFlags::RollerHousing, "roller_housing");
+            add(Components::ColliderRoleFlags::IgnoreBall, "ignore_ball");
+            add(Components::ColliderRoleFlags::Bumper, "bumper");
+            add(Components::ColliderRoleFlags::IgnoreGround, "ignore_ground");
+            add(Components::ColliderRoleFlags::IgnoreField, "ignore_field");
+            add(Components::ColliderRoleFlags::AnalyticArcRamp, "analytic_arc");
+            return out.empty() ? "none" : out;
+        }
+
+        void RecordContact(const JPH::Body& inBody1,
+                           const JPH::Body& inBody2,
+                           const JPH::ContactManifold& inManifold,
+                           const JPH::ContactSettings& inSettings)
+        {
+            if (!diagEnabled.load(std::memory_order_relaxed)) return;
+            if (inSettings.mIsSensor) return;
+            std::lock_guard<std::mutex> lock(diagMutex);
+            const auto info1 = DebugInfoFor(inBody1);
+            const auto info2 = DebugInfoFor(inBody2);
+            const auto category =
+                ContactDiag::Classify(info1, info2, diagFocusSlot);
+            const JPH::Vec3 normal = inManifold.mWorldSpaceNormal;
+            const double penetration = inManifold.mPenetrationDepth;
+            const uint32_t pointCount = static_cast<uint32_t>(
+                inManifold.mRelativeContactPointsOn1.size());
+
+            // Relative velocity at the first contact point, incl. spin.
+            double relNormalVel = 0.0;
+            JPH::Vec3 contactPoint = JPH::Vec3::sZero();
+            if (pointCount > 0)
+            {
+                contactPoint = JPH::Vec3(
+                    inManifold.GetWorldSpaceContactPointOn1(0));
+                auto pointVel = [](const JPH::Body& body, JPH::Vec3 point) {
+                    const JPH::Vec3 r =
+                        point - JPH::Vec3(body.GetCenterOfMassPosition());
+                    return body.GetLinearVelocity() +
+                           body.GetAngularVelocity().Cross(r);
+                };
+                const JPH::Vec3 relVel =
+                    pointVel(inBody2, contactPoint) -
+                    pointVel(inBody1, contactPoint);
+                relNormalVel = relVel.Dot(normal);
+            }
+
+            const auto est = ContactDiag::EstimateImpulse(
+                penetration, relNormalVel,
+                InvMassOf(inBody1), InvMassOf(inBody2),
+                inSettings.mCombinedFriction, diagDtS);
+            const double totalNormal = est.TotalNormalNs();
+
+            // Impulse on body2 is along +normal, on body1 along -normal.
+            // Vector-sum on the focus chassis (chassis categories) or on
+            // the game piece (piece categories).
+            ContactDiag::Vec3d impulseOnFocus{};
+            const bool body1Focus =
+                (info1.kind == ContactDiag::BodyKind::Chassis &&
+                 info1.robotSlot == diagFocusSlot) ||
+                info1.kind == ContactDiag::BodyKind::GamePiece;
+            const bool body2Focus =
+                (info2.kind == ContactDiag::BodyKind::Chassis &&
+                 info2.robotSlot == diagFocusSlot) ||
+                info2.kind == ContactDiag::BodyKind::GamePiece;
+            if (body1Focus && !body2Focus)
+                impulseOnFocus = ToVec3d(normal) * (-totalNormal);
+            else if (body2Focus && !body1Focus)
+                impulseOnFocus = ToVec3d(normal) * totalNormal;
+
+            diagCurrent.categories[static_cast<size_t>(category)].Add(
+                penetration, pointCount, est, impulseOnFocus);
+
+            const bool piece1 =
+                info1.kind == ContactDiag::BodyKind::GamePiece;
+            const bool piece2 =
+                info2.kind == ContactDiag::BodyKind::GamePiece;
+            const JPH::Body* pieceBody =
+                piece1 ? &inBody1 : (piece2 ? &inBody2 : nullptr);
+            const bool ownRobotContact =
+                category == ContactDiag::Category::PieceChassis ||
+                category == ContactDiag::Category::PieceOwnLink ||
+                category == ContactDiag::Category::PieceOwnNet;
+            if (pieceBody && ownRobotContact && diagHasRobotBounds)
+            {
+                const JPH::Vec3 pp = JPH::Vec3(pieceBody->GetPosition());
+                const float margin = 0.10f;
+                if (pp.GetX() >= diagBoundsMin.GetX() - margin &&
+                    pp.GetX() <= diagBoundsMax.GetX() + margin &&
+                    pp.GetY() >= diagBoundsMin.GetY() - margin &&
+                    pp.GetY() <= diagBoundsMax.GetY() + margin &&
+                    pp.GetZ() >= diagBoundsMin.GetZ() - margin &&
+                    pp.GetZ() <= diagBoundsMax.GetZ() + margin)
+                {
+                    diagCurrent.ballsInsideMaxPenetrationM = std::max(
+                        diagCurrent.ballsInsideMaxPenetrationM, penetration);
+                }
+            }
+
+            const bool worstCandidate =
+                penetration > 0.0 &&
+                (ownRobotContact ||
+                 category == ContactDiag::Category::ChassisField ||
+                 category == ContactDiag::Category::ChassisGround ||
+                 category == ContactDiag::Category::ChassisOtherRobot);
+            if (worstCandidate)
+            {
+                ContactDiag::WorstContact worst;
+                worst.valid = true;
+                worst.category = category;
+                worst.penetrationM = penetration;
+                worst.normalEngine = ToVec3d(normal);
+                worst.pointEngine = ToVec3d(contactPoint);
+                worst.body1Name = std::string(
+                    ContactDiag::BodyKindName(info1.kind)) + ":" + info1.name;
+                worst.body2Name = std::string(
+                    ContactDiag::BodyKindName(info2.kind)) + ":" + info2.name;
+                const JPH::Body& roleBody = piece1 ? inBody2 : inBody1;
+                const JPH::SubShapeID& roleSub =
+                    piece1 ? inManifold.mSubShapeID2 : inManifold.mSubShapeID1;
+                worst.subShapeRole = RoleFlagNames(
+                    Components::UnpackSubShapeRoleFlags(
+                        roleBody.GetShape()->GetSubShapeUserData(roleSub)));
+                if (pieceBody)
+                {
+                    worst.ballVelocityEngine =
+                        ToVec3d(pieceBody->GetLinearVelocity());
+                    worst.ballSpeedMps = worst.ballVelocityEngine.Length();
+                }
+                worst.relativeNormalVelocityMps = relNormalVel;
+                worst.normalImpulseEstNs = totalNormal;
+                ContactDiag::ConsiderWorst(diagCurrent.worst, worst);
+            }
+        }
+
         static uint64_t PairKey(uint32_t a, uint32_t b)
         {
             if (a > b) std::swap(a, b);
@@ -279,6 +464,7 @@ namespace FRCBananaSim::Physics
             JPH::ContactSettings& ioSettings) override
         {
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+            RecordContact(inBody1, inBody2, inManifold, ioSettings);
             // An accepted one-way contact is a blocking one:
             // latch the pair until separation (see
             // oneWayBlockedPairs).
@@ -308,7 +494,10 @@ namespace FRCBananaSim::Physics
             std::lock_guard<std::mutex> lock(materialMutex);
             OneWayGate gate; const JPH::Body* other = nullptr;
             if (!FindOneWayGate(inBody1, inBody2, gate, other))
+            {
+                RecordContact(inBody1, inBody2, inManifold, ioSettings);
                 return;
+            }
             const float along =
                 other->GetLinearVelocity().Dot(gate.allowedDir);
             const JPH::Vec3 rel =
@@ -323,6 +512,7 @@ namespace FRCBananaSim::Physics
                 !oneWayBlockedPairs.count(key) &&
                 rel.Dot(gate.allowedDir) < 0.0f)
                 ioSettings.mIsSensor = true;
+            RecordContact(inBody1, inBody2, inManifold, ioSettings);
         }
 
         virtual void OnContactRemoved(
@@ -570,7 +760,125 @@ namespace FRCBananaSim::Physics
 
         SIM_PROFILE_SCOPE("JoltContext::Step");
         constexpr int collisionSteps = 1;
+
+        // Contact diagnostics: capture focus chassis velocity/pose and
+        // own-robot bounds before the step, aggregates during it (in
+        // the contact listener), velocity + inside-ball stats after.
+        const bool diag = contactListener &&
+            contactListener->diagEnabled.load(std::memory_order_relaxed);
+        JPH::BodyID diagChassisId;
+        if (diag)
+        {
+            auto& listener = *contactListener;
+            std::lock_guard<std::mutex> lock(listener.diagMutex);
+            listener.diagCurrent = ContactDiag::ContactStepSample{};
+            listener.diagCurrent.valid = true;
+            listener.diagCurrent.stepIndex = listener.diagStepIndex;
+            listener.diagCurrent.dtS = deltaTime;
+            listener.diagDtS = deltaTime;
+            listener.diagHasRobotBounds = false;
+            listener.diagHasChassisPose = false;
+            const auto& lockInterface =
+                physicsSystem->GetBodyLockInterfaceNoLock();
+            for (const auto& [id, info] : listener.bodyDebug)
+            {
+                if (info.robotSlot != listener.diagFocusSlot ||
+                    !ContactDiag::IsRobotKind(info.kind))
+                    continue;
+                const JPH::Body* body =
+                    lockInterface.TryGetBody(JPH::BodyID(id));
+                if (!body) continue;
+                const JPH::AABox bounds = body->GetWorldSpaceBounds();
+                if (!listener.diagHasRobotBounds)
+                {
+                    listener.diagBoundsMin = bounds.mMin;
+                    listener.diagBoundsMax = bounds.mMax;
+                    listener.diagHasRobotBounds = true;
+                }
+                else
+                {
+                    listener.diagBoundsMin = JPH::Vec3::sMin(
+                        listener.diagBoundsMin, bounds.mMin);
+                    listener.diagBoundsMax = JPH::Vec3::sMax(
+                        listener.diagBoundsMax, bounds.mMax);
+                }
+                if (info.kind == ContactDiag::BodyKind::Chassis)
+                {
+                    diagChassisId = JPH::BodyID(id);
+                    listener.diagChassisPos = JPH::Vec3(body->GetPosition());
+                    listener.diagChassisRot = body->GetRotation();
+                    listener.diagHasChassisPose = true;
+                    listener.diagCurrent.chassisVelBeforeEngineMps =
+                        ContactListenerImpl::ToVec3d(body->GetLinearVelocity());
+                    listener.diagCurrent.chassisAngVelBeforeEngineRadS =
+                        ContactListenerImpl::ToVec3d(body->GetAngularVelocity());
+                }
+            }
+        }
+
         physicsSystem->Update(deltaTime, collisionSteps, tempAllocator.get(), jobSystem.get());
+
+        if (diag)
+        {
+            auto& listener = *contactListener;
+            std::lock_guard<std::mutex> lock(listener.diagMutex);
+            const auto& lockInterface =
+                physicsSystem->GetBodyLockInterfaceNoLock();
+            if (!diagChassisId.IsInvalid())
+            {
+                if (const JPH::Body* body =
+                        lockInterface.TryGetBody(diagChassisId))
+                {
+                    listener.diagCurrent.chassisVelAfterEngineMps =
+                        ContactListenerImpl::ToVec3d(body->GetLinearVelocity());
+                    listener.diagCurrent.chassisAngVelAfterEngineRadS =
+                        ContactListenerImpl::ToVec3d(body->GetAngularVelocity());
+                }
+            }
+            // Balls inside own-robot bounds: count + fastest.
+            if (listener.diagHasRobotBounds)
+            {
+                const float margin = 0.10f;
+                for (const auto& [id, info] : listener.bodyDebug)
+                {
+                    if (info.kind != ContactDiag::BodyKind::GamePiece)
+                        continue;
+                    const JPH::Body* body =
+                        lockInterface.TryGetBody(JPH::BodyID(id));
+                    if (!body) continue;
+                    const JPH::Vec3 pp = JPH::Vec3(body->GetPosition());
+                    if (pp.GetX() < listener.diagBoundsMin.GetX() - margin ||
+                        pp.GetX() > listener.diagBoundsMax.GetX() + margin ||
+                        pp.GetY() < listener.diagBoundsMin.GetY() - margin ||
+                        pp.GetY() > listener.diagBoundsMax.GetY() + margin ||
+                        pp.GetZ() < listener.diagBoundsMin.GetZ() - margin ||
+                        pp.GetZ() > listener.diagBoundsMax.GetZ() + margin)
+                        continue;
+                    ++listener.diagCurrent.ballsInsideRobot;
+                    listener.diagCurrent.ballsInsideMaxSpeedMps = std::max(
+                        listener.diagCurrent.ballsInsideMaxSpeedMps,
+                        static_cast<double>(body->GetLinearVelocity().Length()));
+                }
+            }
+            // Worst contact points in focus chassis frame.
+            if (listener.diagHasChassisPose)
+            {
+                const JPH::Quat invRot =
+                    listener.diagChassisRot.Conjugated();
+                for (auto& worst : listener.diagCurrent.worst)
+                {
+                    if (!worst.valid) continue;
+                    const JPH::Vec3 point(
+                        static_cast<float>(worst.pointEngine.x),
+                        static_cast<float>(worst.pointEngine.y),
+                        static_cast<float>(worst.pointEngine.z));
+                    worst.pointRobotFrame = ContactListenerImpl::ToVec3d(
+                        invRot * (point - listener.diagChassisPos));
+                }
+            }
+            listener.diagLatest = listener.diagCurrent;
+            ++listener.diagStepIndex;
+        }
     }
 
     void JoltContext::OptimizeBroadPhase()
@@ -685,5 +993,50 @@ namespace FRCBananaSim::Physics
             else
                 ++it;
         }
+    }
+
+    void JoltContext::SetContactDiagnosticsEnabled(bool enabled, int focusSlot)
+    {
+        if (!contactListener) return;
+        std::lock_guard<std::mutex> lock(contactListener->diagMutex);
+        contactListener->diagFocusSlot = focusSlot;
+        contactListener->diagEnabled.store(enabled,
+                                           std::memory_order_relaxed);
+        if (enabled)
+        {
+            contactListener->diagLatest = ContactDiag::ContactStepSample{};
+            contactListener->diagStepIndex = 0;
+        }
+    }
+
+    bool JoltContext::IsContactDiagnosticsEnabled() const
+    {
+        return contactListener &&
+            contactListener->diagEnabled.load(std::memory_order_relaxed);
+    }
+
+    void JoltContext::RegisterBodyDebugInfo(
+        JPH::BodyID bodyId, const ContactDiag::BodyDebugInfo& info)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(contactListener->diagMutex);
+        contactListener->bodyDebug[
+            bodyId.GetIndexAndSequenceNumber()] = info;
+    }
+
+    void JoltContext::UnregisterBodyDebugInfo(JPH::BodyID bodyId)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(contactListener->diagMutex);
+        contactListener->bodyDebug.erase(
+            bodyId.GetIndexAndSequenceNumber());
+    }
+
+    ContactDiag::ContactStepSample
+    JoltContext::GetLatestContactDiagnostics() const
+    {
+        if (!contactListener) return {};
+        std::lock_guard<std::mutex> lock(contactListener->diagMutex);
+        return contactListener->diagLatest;
     }
 }

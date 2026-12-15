@@ -9,6 +9,7 @@
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
+#include "Robot/RobotOwnershipComponent.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
@@ -200,6 +201,7 @@ namespace FRCBananaSim::Physics::Systems
                 if (!bodyID.IsInvalid())
                 {
                     joltContext.UnregisterBodyMaterial(bodyID);
+                    joltContext.UnregisterBodyDebugInfo(bodyID);
                     if (lockInterface.TryGetBody(bodyID) != nullptr)
                     {
                         if (bodyInterface.IsAdded(bodyID))
@@ -262,6 +264,7 @@ namespace FRCBananaSim::Physics::Systems
         if (joltContext.IsInitialized())
         {
             joltContext.UnregisterBodyMaterial(id);
+            joltContext.UnregisterBodyDebugInfo(id);
             if (joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(id) != nullptr)
             {
                 JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
@@ -527,6 +530,38 @@ namespace FRCBananaSim::Physics::Systems
             {
                 rigidBody->materialName = effMat;
                 joltContext.RegisterBodyMaterial(rigidBody->bodyID, effMat);
+            }
+            {
+                // Contact diagnostics identity (kind/slot/name).
+                ContactDiag::BodyDebugInfo debugInfo;
+                debugInfo.kind = rigidBody->debugKind;
+                debugInfo.name = rigidBody->debugName;
+                if (const auto* ownership =
+                        scene.GetComponent<Robot::RobotOwnershipComponent>(entity))
+                    debugInfo.robotSlot =
+                        static_cast<int>(ownership->slotIndex);
+                else if (rigidBody->collisionGroupID >= 1)
+                    debugInfo.robotSlot =
+                        static_cast<int>(rigidBody->collisionGroupID) - 1;
+                if (piece != nullptr)
+                {
+                    debugInfo.kind = ContactDiag::BodyKind::GamePiece;
+                    if (debugInfo.name.empty())
+                        debugInfo.name = "piece_" + std::to_string(entity);
+                }
+                else if (collider && collider->isGround)
+                {
+                    debugInfo.kind = ContactDiag::BodyKind::Ground;
+                    if (debugInfo.name.empty()) debugInfo.name = "ground";
+                }
+                else if (debugInfo.kind == ContactDiag::BodyKind::Unknown &&
+                         rigidBody->motionType == BodyMotionType::Static)
+                {
+                    debugInfo.kind = ContactDiag::BodyKind::Field;
+                    if (debugInfo.name.empty())
+                        debugInfo.name = "static_" + std::to_string(entity);
+                }
+                joltContext.RegisterBodyDebugInfo(rigidBody->bodyID, debugInfo);
             }
             // Explicitly marked resting field pieces spawn asleep so
             // hundreds of grid-packed balls don't jitter on load;

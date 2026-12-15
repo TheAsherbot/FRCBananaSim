@@ -1212,6 +1212,24 @@ int main(int argc, char* argv[])
             }
             sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
 
+            // Contact-force diagnostics for the latest Jolt step
+            // (step index repeats if this sample fell between physics
+            // steps; see Docs/ContactDiagnostics.md).
+            sample.contact = joltContext.GetLatestContactDiagnostics();
+            if (robot.swerveSystem)
+            {
+                const glm::vec3 plantDeltaLin =
+                    robot.swerveSystem->GetVelocityDeltaLinNWU();
+                const glm::vec3 plantDeltaAng =
+                    robot.swerveSystem->GetVelocityDeltaAngNWU();
+                sample.plantDeltaLinNwuXMps = plantDeltaLin.x;
+                sample.plantDeltaLinNwuYMps = plantDeltaLin.y;
+                sample.plantDeltaLinNwuZMps = plantDeltaLin.z;
+                sample.plantDeltaAngNwuXRadS = plantDeltaAng.x;
+                sample.plantDeltaAngNwuYRadS = plantDeltaAng.y;
+                sample.plantDeltaAngNwuZRadS = plantDeltaAng.z;
+            }
+
             diagnosticLogger.RecordSample(sample);
         }
         diagnosticLogTimeS += dt;
@@ -1570,6 +1588,7 @@ int main(int argc, char* argv[])
                 if (diagnosticLogger.IsRecording())
                 {
                     diagnosticLogger.StopRecording();
+                    joltContext.SetContactDiagnosticsEnabled(false);
                     diagnosticLogStatus = "Stopped with " +
                         std::to_string(diagnosticLogger.GetSampleCount()) +
                         " samples; Export Log CSV writes them";
@@ -1578,7 +1597,8 @@ int main(int argc, char* argv[])
                 {
                     nextDiagnosticSampleTimeS = diagnosticLogTimeS;
                     diagnosticLogger.StartRecording();
-                    diagnosticLogStatus = "Recording fresh capture";
+                    joltContext.SetContactDiagnosticsEnabled(true, 0);
+                    diagnosticLogStatus = "Recording fresh capture (incl. contact diagnostics)";
                 }
             }
             ImGui::SameLine();

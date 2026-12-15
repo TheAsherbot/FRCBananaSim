@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Physics/PhysicsConfig.h"
+#include "Physics/ContactDiagnostics.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyID.h>
@@ -70,6 +71,8 @@ namespace FRCBananaSim::Physics::Components
         uint32_t collisionGroupID{ 0 };                                           ///< Collision group ID (0 = default/invalid group, >=1 = robot group).
         uint32_t collisionSubGroupID{ 0 };                                        ///< Sub-group ID within collision group.
         bool isSensor{ false };                                                   ///< If true, triggers contact events without impulse.
+        ContactDiag::BodyKind debugKind{ ContactDiag::BodyKind::Unknown }; ///< Diagnostics identity (contact logging).
+        std::string debugName;                                              ///< Diagnostics name (link/net/collider).
         bool isCreated{ false };                                                  ///< Tracks whether the Jolt body has been allocated.
     };
 }

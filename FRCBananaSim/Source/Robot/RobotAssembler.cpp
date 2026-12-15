@@ -460,6 +460,10 @@ namespace FRCBananaSim::Robot
                 }
             }
 
+            rb.debugKind = link.isRoot
+                ? Physics::ContactDiag::BodyKind::Chassis
+                : Physics::ContactDiag::BodyKind::RobotLink;
+            rb.debugName = link.name;
             rb.mass = static_cast<float>(effectiveMass);
             rb.collisionGroupID = 1 + robotSlotIndex; // Per-robot group: self-collisions disabled, robot-to-robot collisions active
             rb.collisionSubGroupID = linkSubGroupIndex++;
@@ -2170,6 +2174,9 @@ namespace FRCBananaSim::Robot
                         rb.friction = static_cast<float>(mat->friction);
                         rb.restitution = static_cast<float>(mat->restitution);
                     }
+                    rb.debugKind = Physics::ContactDiag::BodyKind::NetSegment;
+                    rb.debugName = netConfig.name + "_span" +
+                        std::to_string(span) + "_seg" + std::to_string(seg);
                     rb.collisionGroupID = 1 + robotSlotIndex;
                     rb.collisionSubGroupID = linkSubGroupIndex++;
                     rb.allowSleeping = false;

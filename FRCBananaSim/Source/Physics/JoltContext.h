@@ -6,6 +6,7 @@
 #pragma once
 
 #include "PhysicsConfig.h"
+#include "Physics/ContactDiagnostics.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -140,6 +141,22 @@ namespace FRCBananaSim::Physics
         // along the allowed direction only, never back).
         // No-op for bodies that are not registered gates.
         void SetOneWayBodyOpen(JPH::BodyID bodyId,bool open);
+
+        /**
+         * @brief Opt-in contact-force diagnostics (recording only).
+         * When enabled, the contact listener aggregates every manifold
+         * of each physics step by category relative to focusSlot and
+         * JoltContext::Step captures chassis velocity before/after.
+         * Zero cost when disabled (atomic early-out in callbacks).
+         */
+        void SetContactDiagnosticsEnabled(bool enabled, int focusSlot = 0);
+        bool IsContactDiagnosticsEnabled() const;
+        /** Register debug identity (kind/slot/name) for diagnostics. */
+        void RegisterBodyDebugInfo(JPH::BodyID bodyId,
+                                   const ContactDiag::BodyDebugInfo& info);
+        void UnregisterBodyDebugInfo(JPH::BodyID bodyId);
+        /** Most recent completed physics step's contact sample. */
+        ContactDiag::ContactStepSample GetLatestContactDiagnostics() const;
 
     private:
         bool isInitialized;

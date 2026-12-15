@@ -91,6 +91,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
          */
         void ResetPose(const glm::vec3& posNWU, double yawRad);
 
+        /** Midpoint-handoff velocity delta (plant final - midpoint, NWU).
+         * Diagnostics: separates plant-commanded motion from contact dv. */
+        glm::vec3 GetVelocityDeltaLinNWU() const { return velocityDeltaLin; }
+        glm::vec3 GetVelocityDeltaAngNWU() const { return velocityDeltaAng; }
+
     private:
         Core::ECS::Core::Entity ResolveChassisEntity() const;
 
