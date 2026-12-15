@@ -397,6 +397,11 @@ public:
     std::vector<std::string> CountMismatchWarnings() const;
 private:
     std::deque<Field::FieldManifest> undoStack_, redoStack_;
+    // AprilTags ride along with manifest snapshots so Ctrl+Z
+    // undoes tag moves too.
+    std::deque<std::vector<Field::AprilTag>> tagUndoStack_,
+        tagRedoStack_;
+    std::vector<Field::AprilTag> historyBaselineTags_;
     Field::FieldManifest historyBaseline_; // manifest at last checkpoint
     std::string historyBaselineJson_, historyObservedJson_;
     bool historyDirty_=false; double historyDirtySinceS_=0;

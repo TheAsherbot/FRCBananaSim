@@ -77,6 +77,7 @@ void FieldBuilderState::ReloadAprilTags(){
 void FieldBuilderState::MoveAllAprilTags(double dx,double dy,
         double dz,double yawDeltaDeg){
     if(aprilTags.empty()) return;
+    PushUndoSnapshot();
     aprilTagUndo_=aprilTags;
     const double k=3.141592653589793/180.0;
     double c=cos(yawDeltaDeg*k),sn=sin(yawDeltaDeg*k);
@@ -91,6 +92,7 @@ void FieldBuilderState::MoveAllAprilTags(double dx,double dy,
         while(t.yawDeg<=-180.0) t.yawDeg+=360.0;
     }
     aprilTagsDirty=true;
+    SyncHistoryBaseline();
 }
 void FieldBuilderState::UndoAprilTagMove(){
     if(aprilTagUndo_.empty()) return;
@@ -170,6 +172,8 @@ void FieldBuilderState::PushBounded(std::deque<Field::FieldManifest>& stack,
 }
 void FieldBuilderState::ResetHistory(){
     undoStack_.clear(); redoStack_.clear(); historyDirty_=false;
+    tagUndoStack_.clear(); tagRedoStack_.clear();
+    historyBaselineTags_=aprilTags;
     historyBaseline_=manifest;
     historyBaselineJson_=Field::SerializeFieldManifest(manifest);
     historyObservedJson_=historyBaselineJson_;
@@ -177,10 +181,14 @@ void FieldBuilderState::ResetHistory(){
 void FieldBuilderState::PushUndoSnapshot(){
     FlushPendingEdit();
     PushBounded(undoStack_,manifest);
-    redoStack_.clear();
+    tagUndoStack_.push_back(aprilTags);
+    while(tagUndoStack_.size()>kMaxUndoSteps)
+        tagUndoStack_.pop_front();
+    redoStack_.clear(); tagRedoStack_.clear();
 }
 void FieldBuilderState::SyncHistoryBaseline(){
     historyBaseline_=manifest;
+    historyBaselineTags_=aprilTags;
     historyBaselineJson_=Field::SerializeFieldManifest(manifest);
     historyObservedJson_=historyBaselineJson_;
     historyDirty_=false;
@@ -200,14 +208,22 @@ void FieldBuilderState::FlushPendingEdit(){
     historyDirty_=false;
     if(historyObservedJson_==historyBaselineJson_) return;
     PushBounded(undoStack_,historyBaseline_);
-    redoStack_.clear();
+    tagUndoStack_.push_back(historyBaselineTags_);
+    while(tagUndoStack_.size()>kMaxUndoSteps)
+        tagUndoStack_.pop_front();
+    redoStack_.clear(); tagRedoStack_.clear();
     SyncHistoryBaseline();
 }
 bool FieldBuilderState::Undo(){
     FlushPendingEdit();
     if(undoStack_.empty()) return false;
     PushBounded(redoStack_,manifest);
+    tagRedoStack_.push_back(aprilTags);
     manifest=undoStack_.back(); undoStack_.pop_back();
+    if(!tagUndoStack_.empty()){
+        aprilTags=tagUndoStack_.back(); tagUndoStack_.pop_back();
+        aprilTagsDirty=true;
+    }
     SyncHistoryBaseline();
     return true;
 }
@@ -215,7 +231,12 @@ bool FieldBuilderState::Redo(){
     FlushPendingEdit();
     if(redoStack_.empty()) return false;
     PushBounded(undoStack_,manifest);
+    tagUndoStack_.push_back(aprilTags);
     manifest=redoStack_.back(); redoStack_.pop_back();
+    if(!tagRedoStack_.empty()){
+        aprilTags=tagRedoStack_.back(); tagRedoStack_.pop_back();
+        aprilTagsDirty=true;
+    }
     SyncHistoryBaseline();
     return true;
 }
