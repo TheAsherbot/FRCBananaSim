@@ -987,7 +987,8 @@ namespace FRCBananaSim::Core
         }
     }
 
-    void SimulationWorld::StepSubstep(double subDtS, bool pollTransports)
+    void SimulationWorld::StepSubstep(double subDtS, bool pollTransports,
+                                      double physicsDtS)
     {
         if (!initialized_ || subDtS <= 0.0)
         {
@@ -1028,14 +1029,18 @@ namespace FRCBananaSim::Core
             Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS);
         }
 
-        // 3. Shared aerodynamic pass for airborne game pieces
-        if (flightAeroSystem_)
+        // 3. Shared aerodynamic pass for airborne game pieces.
+        // Jolt, aero, and CCD sync run at the 200 Hz outer
+        // rate (physicsDtS > 0 on the last substep); the
+        // robot plant/controllers stay at 1 kHz. Balls do
+        // not need 1 kHz and 456 of them ate the frame.
+        if (flightAeroSystem_ && physicsDtS > 0.0)
         {
-            flightAeroSystem_->FixedUpdate(subDtS);
+            flightAeroSystem_->FixedUpdate(physicsDtS);
         }
 
         // 4. Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
-        if (pieceManager_ && joltContext_.IsInitialized())
+        if (physicsDtS > 0.0 && pieceManager_ && joltContext_.IsInitialized())
         {
             const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
             for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
@@ -1057,9 +1062,9 @@ namespace FRCBananaSim::Core
         }
 
         // 5. Single shared Jolt physics step across all robots, field colliders, and pieces
-        if (physicsSystem_)
+        if (physicsSystem_ && physicsDtS > 0.0)
         {
-            physicsSystem_->FixedUpdate(subDtS);
+            physicsSystem_->FixedUpdate(physicsDtS);
         }
 
         // 6. Per-robot post-physics stages (7b..8) & output assembly
@@ -1211,7 +1216,10 @@ namespace FRCBananaSim::Core
 
         for (int s = 0; s < substeps; ++s)
         {
-            StepSubstep(subDt, false);
+            // Physics (Jolt/balls) steps once per outer step
+            // at 200 Hz; plant substeps run at 1 kHz.
+            StepSubstep(subDt, false,
+                        s == substeps - 1 ? outerDtS : 0.0);
         }
 
         SyncManagedPieceStates(outerDtS);
