@@ -244,6 +244,41 @@ namespace FRCBananaSim::Tools::Configurator
         std::string selectedCollider;
         std::string selectedNet;
 
+        // Net anchor vertex picking: armed from the Nets tab, resolved by a
+        // click on a collider vertex in the CAD viewport. Indices are
+        // validated again at click time; -1 / active=false means disarmed.
+        struct NetVertexPick
+        {
+            bool active{ false };
+            int netIndex{ -1 };
+            int stationIndex{ -1 };
+            bool leftSide{ true };
+        };
+        NetVertexPick netVertexPick;
+
+        void ArmNetVertexPick(int netIndex, int stationIndex, bool leftSide)
+        {
+            netVertexPick.active = true;
+            netVertexPick.netIndex = netIndex;
+            netVertexPick.stationIndex = stationIndex;
+            netVertexPick.leftSide = leftSide;
+        }
+        void ClearNetVertexPick()
+        {
+            netVertexPick = NetVertexPick{};
+        }
+        /** True when the armed pick still points at a real anchor. */
+        bool IsNetVertexPickValid() const
+        {
+            if (!netVertexPick.active) return false;
+            if (netVertexPick.netIndex < 0 ||
+                netVertexPick.netIndex >= static_cast<int>(sidecar.nets.size()))
+                return false;
+            const auto& net = sidecar.nets[static_cast<size_t>(netVertexPick.netIndex)];
+            return netVertexPick.stationIndex >= 0 &&
+                   netVertexPick.stationIndex < static_cast<int>(net.stations.size());
+        }
+
         // Active hover state (visible to all rendering passes, headers, HUD, and 3D viewport)
         std::string hoveredLink;
         std::string hoveredJoint;

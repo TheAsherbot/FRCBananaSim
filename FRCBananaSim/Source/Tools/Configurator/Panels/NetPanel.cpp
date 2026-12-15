@@ -73,12 +73,54 @@ namespace FRCBananaSim::Tools::Configurator
             return false;
         }
 
-        // One anchor: link picker plus XYZ point in link-local robot frame.
+        // One anchor: link picker, XYZ point in link-local robot frame, and
+        // a Pick vertex button that arms viewport vertex picking for this
+        // exact anchor. Picking snapshots the clicked collider vertex into
+        // this anchor's existing link frame; the link does not change and
+        // the point is not attached to the collider afterwards.
         bool RenderAnchor(ConfiguratorState& state, const char* sideLabel,
-                          NetAnchorConfig& anchor)
+                          NetAnchorConfig& anchor,
+                          int netIndex, int stationIndex, bool leftSide)
         {
             bool changed = false;
             changed |= RenderLinkCombo(state, sideLabel, "##AnchorLink", anchor.link);
+
+            const bool pickArmedHere = state.netVertexPick.active &&
+                state.netVertexPick.netIndex == netIndex &&
+                state.netVertexPick.stationIndex == stationIndex &&
+                state.netVertexPick.leftSide == leftSide;
+            if (pickArmedHere)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.10f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.55f, 0.15f, 1.0f));
+                if (ImGui::Button("Picking... click a collider vertex in 3D view##PickVertex"))
+                    state.ClearNetVertexPick();
+                ImGui::PopStyleColor(2);
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel##CancelPickVertex"))
+                    state.ClearNetVertexPick();
+                ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.40f, 1.0f),
+                    "Click a highlighted collider vertex in the 3D view to move "
+                    "this point there. The anchor link stays '%s' and this is a "
+                    "one-time snapshot: if that collider later moves, this "
+                    "point does not follow it. Esc or right-click cancels.",
+                    anchor.link.c_str());
+            }
+            else
+            {
+                if (ImGui::Button("Pick vertex in 3D view##PickVertex"))
+                {
+                    state.ArmNetVertexPick(netIndex, stationIndex, leftSide);
+                    state.selectedNet =
+                        state.sidecar.nets[static_cast<size_t>(netIndex)].name;
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(
+                        "Then click a vertex of any collider in the 3D view. "
+                        "The point moves to that vertex; the anchor link does "
+                        "not change and the point is not attached to the "
+                        "collider afterwards.");
+            }
 
             glm::dvec3 robotPt = RobotSchemaLoader::ConvertNWUToRobotFrame(anchor.pointM);
             float x = static_cast<float>(robotPt.x);
@@ -284,11 +326,15 @@ namespace FRCBananaSim::Tools::Configurator
                         if (!canDelete) ImGui::EndDisabled();
 
                         ImGui::PushID("left");
-                        if (RenderAnchor(state, "Left anchor link", station.left))
+                        if (RenderAnchor(state, "Left anchor link", station.left,
+                                         static_cast<int>(netIdx),
+                                         static_cast<int>(stIdx), true))
                             MarkDirty(state);
                         ImGui::PopID();
                         ImGui::PushID("right");
-                        if (RenderAnchor(state, "Right anchor link", station.right))
+                        if (RenderAnchor(state, "Right anchor link", station.right,
+                                         static_cast<int>(netIdx),
+                                         static_cast<int>(stIdx), false))
                             MarkDirty(state);
                         ImGui::PopID();
                         ImGui::Unindent();
@@ -297,6 +343,7 @@ namespace FRCBananaSim::Tools::Configurator
                 }
                 if (stationToMove >= 0)
                 {
+                    state.ClearNetVertexPick(); // station indices change
                     const size_t from = static_cast<size_t>(stationToMove);
                     const size_t to = static_cast<size_t>(stationToMove + moveDir);
                     std::swap(net.stations[from], net.stations[to]);
@@ -304,6 +351,7 @@ namespace FRCBananaSim::Tools::Configurator
                 }
                 if (stationToDelete >= 0)
                 {
+                    state.ClearNetVertexPick();
                     net.stations.erase(net.stations.begin() + stationToDelete);
                     MarkDirty(state);
                 }
@@ -334,6 +382,7 @@ namespace FRCBananaSim::Tools::Configurator
         }
         if (netToDelete >= 0)
         {
+            state.ClearNetVertexPick();
             const std::string deletedName =
                 state.sidecar.nets[static_cast<size_t>(netToDelete)].name;
             state.sidecar.nets.erase(state.sidecar.nets.begin() + netToDelete);

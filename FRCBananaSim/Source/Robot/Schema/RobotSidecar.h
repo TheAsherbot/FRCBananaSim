@@ -601,6 +601,28 @@ namespace FRCBananaSim::Robot::Schema
             const StationEdge e1 = EdgeAt(a, b, static_cast<double>(index + 1) / n, sagM, down);
             return PoseBetweenEdges(e0, e1);
         }
+
+        /** World position of an anchor point given its link's world pose.
+         * Frame-agnostic: point, linkPos, and the result share one frame
+         * (NWU in the sidecar/configurator). */
+        inline glm::dvec3 AnchorWorldPoint(const glm::dvec3& pointLocal,
+                                           const glm::dvec3& linkPos,
+                                           const glm::dquat& linkRot)
+        {
+            return linkPos + (linkRot * pointLocal);
+        }
+
+        /** Inverse of AnchorWorldPoint: express a world point in a link's
+         * local frame. Used by configurator vertex picking to snapshot a
+         * collider vertex into an anchor's EXISTING link frame: the anchor
+         * keeps its link, only its point moves, and nothing stays attached
+         * to the picked collider afterwards. */
+        inline glm::dvec3 AnchorPointFromWorld(const glm::dvec3& worldPoint,
+                                               const glm::dvec3& linkPos,
+                                               const glm::dquat& linkRot)
+        {
+            return glm::inverse(glm::normalize(linkRot)) * (worldPoint - linkPos);
+        }
     }
 
     /**

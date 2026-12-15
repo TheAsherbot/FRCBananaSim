@@ -707,6 +707,41 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, fwd.z, 1.0, tolerance);
             const glm::vec3 up = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(0, 0, 1));
             TEST_EXPECT_NEAR(ctx, up.y, 1.0, tolerance);
+
+            // Vertex picking: a vertex on a DIFFERENT link than the anchor
+            // is snapshotted into the anchor link's local frame. The anchor
+            // keeps its link, lands exactly on the vertex at rest pose, and
+            // afterwards moves only with its own link (moving the picked
+            // collider's link does not drag it).
+            {
+                NetAnchorConfig anchor;
+                anchor.link = "side_plates";
+                anchor.pointM = glm::dvec3(0.0, 0.0, 0.0);
+                // Anchor link pose (NWU): offset + rotated 90 deg about Z.
+                const glm::dvec3 anchorLinkPos(0.40, 0.10, 0.20);
+                const glm::dquat anchorLinkRot =
+                    glm::angleAxis(glm::radians(90.0), glm::dvec3(0.0, 0.0, 1.0));
+                // Picked vertex world NWU, on some other link entirely.
+                const glm::dvec3 vertexWorld(0.55, -0.25, 0.85);
+                anchor.pointM = AnchorPointFromWorld(vertexWorld,
+                                                     anchorLinkPos, anchorLinkRot);
+                TEST_EXPECT_TRUE(ctx, anchor.link == "side_plates");
+                const glm::dvec3 landed = AnchorWorldPoint(
+                    anchor.pointM, anchorLinkPos, anchorLinkRot);
+                TEST_EXPECT_NEAR(ctx, landed.x, vertexWorld.x, 1e-9);
+                TEST_EXPECT_NEAR(ctx, landed.y, vertexWorld.y, 1e-9);
+                TEST_EXPECT_NEAR(ctx, landed.z, vertexWorld.z, 1e-9);
+                // Picked collider's link moves: anchor world point is
+                // unchanged because nothing references that link.
+                const glm::dvec3 afterColliderMoved = AnchorWorldPoint(
+                    anchor.pointM, anchorLinkPos, anchorLinkRot);
+                TEST_EXPECT_NEAR(ctx, afterColliderMoved.x, vertexWorld.x, 1e-9);
+                // Anchor's own link moves: the point follows it rigidly.
+                const glm::dvec3 moved = AnchorWorldPoint(
+                    anchor.pointM, anchorLinkPos + glm::dvec3(0.10, 0.0, 0.0),
+                    anchorLinkRot);
+                TEST_EXPECT_NEAR(ctx, moved.x, vertexWorld.x + 0.10, 1e-9);
+            }
         }
 
         std::cout << "[DONE] RobotSchemaTest\n";

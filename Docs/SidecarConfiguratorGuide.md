@@ -570,6 +570,16 @@ station in order:
   +Z=\text{Front}$, meters, units like `6in` accepted). The anchor follows
   that link wherever its joint moves it, so a station on the intake travels
   with the intake as it deploys and folds.
+- **Pick vertex in 3D view**: Each anchor has a **Pick vertex in 3D view**
+  button. Click it, then click a highlighted vertex of any collider in the
+  3D viewport (box corners, convex-hull points, cylinder/capsule rim and
+  end-center points, arc-ramp edge points, sphere extremes). The anchor
+  point moves to that vertex. The anchor's link does **not** change: the
+  vertex position is converted into the anchor's existing link frame, so
+  you can pick a corner on a different part than the link the anchor is
+  pinned to. It is a one-time snapshot, not an attachment: if the picked
+  collider later moves, the anchor point does not follow it (it still
+  follows its own link as usual). Esc or right-click cancels picking.
 - **Segments per span**: Collider boxes between consecutive stations
   (default 4). More segments follow sag and curves more closely; 3-5 per
   span is plenty for ball deflection.
