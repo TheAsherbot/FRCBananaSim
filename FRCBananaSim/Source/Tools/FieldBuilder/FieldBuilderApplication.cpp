@@ -1197,6 +1197,51 @@ static void RenderPreview(FieldBuilderState& state,const char* packPath,Preview3
                 alignBtn("visual object center",objNwu);
             ImGui::NewLine();
         }
+        // Align ALL AprilTags by center-to-center delta:
+        // click a tag, click the visual face it should sit
+        // on, align (axis-masked) moves every tag together.
+        {
+            const FaceHit* tagHit=nullptr;
+            const FaceGroup* vg=nullptr;
+            if(ui.measureFirst.kind==FaceKind::AprilTag&&
+               ui.groupSecond.valid){
+                tagHit=&ui.measureFirst; vg=&ui.groupSecond;
+            }else if(ui.measureSecond.kind==FaceKind::AprilTag&&
+                     ui.groupFirst.valid){
+                tagHit=&ui.measureSecond; vg=&ui.groupFirst;
+            }
+            if(tagHit&&vg&&tagHit->index>=0&&
+               (size_t)tagHit->index<state.aprilTags.size()){
+                auto&tag=state.aprilTags[tagHit->index];
+                glm::dvec3 faceNwu=
+                    FRCBananaSim::Field::FieldCoords::
+                        EngineToWpiNwu(vg->centroid,
+                                       m.fieldLengthM,
+                                       m.fieldWidthM);
+                glm::dvec3 d=faceNwu-tag.pos;
+                ImGui::Text("AprilTag %d center x %.4f y %.4f "
+                            "z %.4f",tag.id,tag.pos.x,tag.pos.y,
+                            tag.pos.z);
+                ImGui::Text("Visual face center x %.4f y %.4f "
+                            "z %.4f",faceNwu.x,faceNwu.y,
+                            faceNwu.z);
+                ImGui::Text("Center-to-center delta x %+.4f "
+                            "y %+.4f z %+.4f m",d.x,d.y,d.z);
+                ImGui::Checkbox("X##tagalign",&ui.alignAxis[0]);
+                ImGui::SameLine();
+                ImGui::Checkbox("Y##tagalign",&ui.alignAxis[1]);
+                ImGui::SameLine();
+                ImGui::Checkbox("Z##tagalign",&ui.alignAxis[2]);
+                ImGui::SameLine();
+                if(ImGui::SmallButton(
+                       "Align ALL AprilTags to face center")){
+                    for(int i=0;i<3;++i)
+                        if(!ui.alignAxis[i]) d[i]=0;
+                    state.MoveAllAprilTags(d.x,d.y,d.z,0.0);
+                    ui.ClearMeasure();
+                }
+            }
+        }
         // Create mirror planes from measured faces.
         if(ui.measureFirst.Valid()){
             auto faceNwu=[&](const FaceHit& h,glm::dvec3& pt,
