@@ -1692,14 +1692,27 @@ int main(int argc, char* argv[])
                             rp.label = "Robot";
                             rp.centerM = {pose.xM, pose.yM};
                             rp.headingDeg = pose.headingDeg;
-                            for (const auto& w :
-                                 FRCBananaSim::Field::CheckStartZones(
-                                     fieldManifest, {rp}))
+                            auto startWarnings =
+                                FRCBananaSim::Field::CheckStartZones(
+                                    fieldManifest, {rp});
+                            bool enforce = modeIdx == 1;
+                            for (const auto& w : startWarnings)
                                 ImGui::TextColored(
-                                    ImVec4(1, 0.8f, 0.2f, 1),
-                                    "Start warning: %s", w.c_str());
+                                    enforce ? ImVec4(1, 0.3f, 0.3f, 1)
+                                            : ImVec4(1, 0.8f, 0.2f, 1),
+                                    enforce
+                                        ? "Start zone (enforced in "
+                                          "Match): %s"
+                                        : "Start warning: %s",
+                                    w.c_str());
+                            // Start zones are enforced in Match
+                            // mode only; Practice just warns.
+                            ImGui::BeginDisabled(
+                                enforce && !startWarnings.empty());
+                            if (ImGui::Button("Teleport"))
+                                matchCtl->TeleportRobot();
+                            ImGui::EndDisabled();
                         }
-                        if (ImGui::Button("Teleport")) matchCtl->TeleportRobot();
                         ImGui::SameLine();
                         if (ImGui::Button("Reset Field")) {
                             projectileTrajectoryHistory.clear();
