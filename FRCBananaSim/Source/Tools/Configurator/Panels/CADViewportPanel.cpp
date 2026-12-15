@@ -1188,9 +1188,21 @@ namespace FRCBananaSim::Tools::Configurator
                             return true;
                         };
 
-                        // 1. Test CAD colliders
+                        // 1. Test CAD colliders (skipped for links whose
+                        // collision mode drops manifest colliders)
                         for (const auto& l : state.manifest.links)
                         {
+                            bool skipCadColliders = false;
+                            for (const auto& co : state.sidecar.collisionOverrides)
+                            {
+                                if (co.link == l.name &&
+                                    !Robot::Schema::CollisionModeUsesManifestColliders(co.mode))
+                                {
+                                    skipCadColliders = true;
+                                    break;
+                                }
+                            }
+                            if (skipCadColliders) continue;
                             auto pIt = linkPosesNWU.find(l.name);
                             if (pIt == linkPosesNWU.end()) continue;
                             const auto& lp = pIt->second;
@@ -1321,11 +1333,13 @@ namespace FRCBananaSim::Tools::Configurator
             // Render CAD Link Colliders (+X=Right, +Y=Up, +Z=Front)
             for (const auto& link : state.manifest.links)
             {
-                // Check if this link has collisionOverrides mode == "none" or "manual"
+                // custom_proxy/manual/none links show only their extra
+                // colliders, matching runtime effective-collider selection.
                 bool skipCadColliders = false;
                 for (const auto& co : state.sidecar.collisionOverrides)
                 {
-                    if (co.link == link.name && (co.mode == "none" || co.mode == "manual"))
+                    if (co.link == link.name &&
+                        !Robot::Schema::CollisionModeUsesManifestColliders(co.mode))
                     {
                         skipCadColliders = true;
                         break;
@@ -1841,7 +1855,7 @@ namespace FRCBananaSim::Tools::Configurator
                 };
 
                 // Same visibility rules as the collider drawing: CAD
-                // colliders hidden by mode none/manual or removed in
+                // colliders hidden by mode custom_proxy/manual/none or removed in
                 // manifestOverrides are not pickable; modified colliders
                 // pick at their modified geometry; extra colliders included
                 // unless their override mode is none.
@@ -1851,7 +1865,7 @@ namespace FRCBananaSim::Tools::Configurator
                     for (const auto& co : state.sidecar.collisionOverrides)
                     {
                         if (co.link == link.name &&
-                            (co.mode == "none" || co.mode == "manual"))
+                            !Robot::Schema::CollisionModeUsesManifestColliders(co.mode))
                         {
                             skipCadColliders = true;
                             break;

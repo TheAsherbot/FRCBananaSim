@@ -1627,6 +1627,21 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
+        // 9b. Collision mode override sanity: custom_proxy/manual drops
+        // every manifest collider, so with no extra colliders the link
+        // has no collision at all (virtual bumpers aside).
+        for (const auto& co : sidecar.collisionOverrides)
+        {
+            if (!Robot::Schema::CollisionModeUsesManifestColliders(co.mode) &&
+                Robot::Schema::CollisionModeUsesExtraColliders(co.mode) &&
+                co.extra.empty())
+            {
+                linterWarnings.push_back("Collision Mode Warning: link '" + co.link +
+                    "' is '" + co.mode + "' with no custom extra colliders, so it has no collision. "
+                    "Add extra colliders or switch back to auto_hulls.");
+            }
+        }
+
         // 10. Net / flexible cover validation (same rules as loader/assembler)
         for (size_t i = 0; i < sidecar.nets.size(); ++i)
         {

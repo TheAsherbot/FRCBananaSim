@@ -437,10 +437,28 @@ namespace FRCBananaSim::Robot::Schema
     struct CollisionOverrideConfig
     {
         std::string link;
-        std::string mode = "auto_hulls"; ///< "auto_hulls", "manual", "box"
+        /// "auto_hulls" (manifest CAD colliders + extra), "custom_proxy"
+        /// (extra only, manifest ignored; legacy alias "manual"), "none"
+        /// (no collision), "box"/unknown (treated as auto_hulls).
+        std::string mode = "auto_hulls";
         std::vector<std::string> excludeBodies;
         std::vector<ColliderDefinition> extra;
     };
+
+    /// True when the mode keeps the manifest (CAD) colliders for the link.
+    /// custom_proxy/manual and none drop them; every other mode (including
+    /// unknown/absent) keeps them. Single source of truth for assembler,
+    /// calibration reconstruction, and configurator preview/picking.
+    inline bool CollisionModeUsesManifestColliders(const std::string& mode)
+    {
+        return mode != "custom_proxy" && mode != "manual" && mode != "none";
+    }
+
+    /// True when the mode keeps the sidecar extra colliders for the link.
+    inline bool CollisionModeUsesExtraColliders(const std::string& mode)
+    {
+        return mode != "none";
+    }
 
     /**
      * @struct BallPathConfig

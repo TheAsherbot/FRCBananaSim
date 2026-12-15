@@ -257,6 +257,57 @@ namespace FRCBananaSim::Physics
                 std::to_string(body.GetID().GetIndexAndSequenceNumber());
             return info;
         }
+        /**
+         * Interior piece-vs-chassis hull contact check (see
+         * ContactDiag::ShouldRejectInteriorPieceChassisContact for the
+         * rationale and thresholds). Cheap layer/penetration pre-checks
+         * first so ordinary contacts never take diagMutex; the debug
+         * registry (populated for every body at creation, recording or
+         * not) supplies the authoritative kinds. Counts rejections into
+         * the current diagnostic sample when recording.
+         * normal: direction to move body2 out of collision.
+         */
+        bool IsInteriorPieceChassisContact(const JPH::Body& inBody1,
+                                           const JPH::Body& inBody2,
+                                           double penetrationM,
+                                           JPH::Vec3 normal,
+                                           JPH::Vec3 contactPoint)
+        {
+            if (!(penetrationM >
+                  ContactDiag::kInteriorPieceChassisPenetrationM))
+                return false;
+            const bool piece1 =
+                inBody1.GetObjectLayer() == ObjectLayers::GamePiece;
+            const bool piece2 =
+                inBody2.GetObjectLayer() == ObjectLayers::GamePiece;
+            if (piece1 == piece2) return false;
+            const JPH::Body& other = piece1 ? inBody2 : inBody1;
+            if (other.GetObjectLayer() != ObjectLayers::Moving)
+                return false;
+
+            // Relative velocity at the contact point, incl. spin;
+            // closing along the normal is negative.
+            auto pointVel = [](const JPH::Body& body, JPH::Vec3 point) {
+                const JPH::Vec3 r =
+                    point - JPH::Vec3(body.GetCenterOfMassPosition());
+                return body.GetLinearVelocity() +
+                       body.GetAngularVelocity().Cross(r);
+            };
+            const double relNormalVel =
+                (pointVel(inBody2, contactPoint) -
+                 pointVel(inBody1, contactPoint)).Dot(normal);
+
+            std::lock_guard<std::mutex> lock(diagMutex);
+            const auto info1 = DebugInfoFor(inBody1);
+            const auto info2 = DebugInfoFor(inBody2);
+            if (!ContactDiag::ShouldRejectInteriorPieceChassisContact(
+                    info1.kind, info2.kind, penetrationM, relNormalVel))
+                return false;
+            if (diagEnabled.load(std::memory_order_relaxed))
+                ++diagCurrent.pieceChassisRejectedInteriorCount;
+            return true;
+        }
+
         static std::string RoleFlagNames(uint32_t flags)
         {
             std::string out;
@@ -482,6 +533,22 @@ namespace FRCBananaSim::Physics
             const JPH::ContactManifold& inManifold,
             JPH::ContactSettings& ioSettings) override
         {
+            // Interior piece-vs-chassis hull contact: validate is not
+            // re-called for a persisting pair, so a ball that entered
+            // shallow (accepted) and then sank deep into the hull would
+            // keep ejecting. Sensor it out while deep + slow; the
+            // contact re-solidifies on its own once penetration is back
+            // at surface depth. Sensored contacts are excluded from
+            // diagnostic aggregates by RecordContact.
+            if (inManifold.mRelativeContactPointsOn1.size() > 0 &&
+                IsInteriorPieceChassisContact(
+                    inBody1, inBody2, inManifold.mPenetrationDepth,
+                    inManifold.mWorldSpaceNormal,
+                    JPH::Vec3(inManifold.GetWorldSpaceContactPointOn1(0))))
+            {
+                ioSettings.mIsSensor = true;
+                return;
+            }
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
             // Resting on the entry face, then pushed the
             // allowed way: persisted contacts are not
@@ -568,6 +635,23 @@ namespace FRCBananaSim::Physics
                         return JPH::ValidateResult::
                             RejectAllContactsForThisBodyPair;
                 }
+            }
+
+            // Interior piece-vs-chassis hull contact (ball resting in
+            // the basket cavity inside the auto_hulls chassis shape):
+            // reject so the solver never ejects it into the plant.
+            // mPenetrationAxis points the way to move body2 out, same
+            // convention as the manifold normal; contact points are
+            // relative to inBaseOffset.
+            if (inCollisionResult.mPenetrationAxis.LengthSq() > 0.0f &&
+                IsInteriorPieceChassisContact(
+                    inBody1, inBody2,
+                    inCollisionResult.mPenetrationDepth,
+                    inCollisionResult.mPenetrationAxis.Normalized(),
+                    JPH::Vec3(inBaseOffset) +
+                        inCollisionResult.mContactPointOn1))
+            {
+                return JPH::ValidateResult::RejectContact;
             }
 
             bool b1IsGamePiece = (inBody1.GetObjectLayer() == ObjectLayers::GamePiece);

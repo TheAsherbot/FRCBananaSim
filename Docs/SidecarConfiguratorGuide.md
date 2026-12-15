@@ -304,7 +304,7 @@ When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selecti
   - **`[+ Add Box Collider]` Button**: Adds a custom rectangular collider box to the link.
   - **Collision Mode Dropdown**: Toggle collision behavior for the selected link:
     - `auto_hulls`: Uses exported CAD colliders + any custom extra colliders.
-    - `custom_proxy`: Ignores CAD colliders and uses custom extra colliders only.
+    - `custom_proxy`: Ignores CAD colliders and uses custom extra colliders only (legacy alias `manual`). With no extra colliders the link has no collision; the linter warns. Virtual bumpers still apply if this link is the bumper target.
     - `none`: Completely disables all physics collision on this link (useful for internal mounting plates, electronic decks, or pass-through covers that nothing touches).
   - **Live 3D Viewport Preview**: Any added arc ramp or box immediately renders in the 3D CAD viewport as an interactive wireframe (highlighted in gold when selected). As you drag sliders or enter values, the wireframe updates in real time!
   - **Parametric Controls & Semantic Roles**:

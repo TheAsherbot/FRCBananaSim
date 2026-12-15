@@ -25,7 +25,9 @@ In the Playground robot runthrough scene (Whole-Robot Test Bench):
    robot state). Switching scenes or reloading the robot stops the
    recording automatically; captured samples are kept for export.
 
-Physics behavior is unchanged by this instrumentation.
+The instrumentation itself does not change physics. One physics rule
+came out of the first log; see "Interior hull contact rejection"
+below.
 
 ## Frames and estimates
 
@@ -67,6 +69,10 @@ Physics behavior is unchanged by this instrumentation.
 - `balls_inside_robot_count`, `balls_inside_max_speed_mps`,
   `balls_inside_max_penetration_m` — pieces whose centers are inside
   the union bounds of the robot's own bodies.
+- `contact_piece_chassis_rejected_interior_count` — piece-vs-chassis
+  contacts rejected/sensored that step as interior-hull contacts
+  (below). Rejected contacts do not appear in the category
+  aggregates.
 - `worst1..4_*` — deepest contacts involving the chassis or balls
   against the own robot: category, penetration, both body identities
   (`kind:name`, e.g. `robot_link:sidepannel`, `net_segment:...`,
@@ -74,6 +80,42 @@ Physics behavior is unchanged by this instrumentation.
   ball velocity, relative normal velocity, impulse estimate.
 - `contact_step_index` repeats when a log sample fell between physics
   steps; deduplicate on it for per-step analysis.
+
+## Interior hull contact rejection
+
+The first Playground log (24 balls in the basket, no drive input,
+robot crept 73 mm with a 0.26 m/s spike) named the source:
+`piece_chassis` averaged 29 manifolds/step with worst penetration
+mean 36.6 mm / max 72.1 mm against `chassis:base_link` subshapes,
+while `piece_own_net` penetration maxed at 1.9 mm and
+`piece_own_link` was ~0. The chassis collider is convex hulls
+(`auto_hulls`), which fill the basket cavity solid — balls resting
+in the basket are deep inside the chassis hull even though the
+kinematic link/net/roller colliders contain them correctly. The
+solver ejected them every step and the reaction shoved the plant.
+
+Fix: a game-piece vs robot-chassis contact (either body order, any
+robot slot) is rejected in `OnContactValidate`, and sensored out in
+`OnContactPersisted` (validate is not re-called for a persisting
+pair), when both hold:
+
+- penetration > 12 mm — genuine surface contacts penetrate a few mm
+  (observed max 1.9 mm); interior hull contacts penetrate tens of
+  mm (observed mean worst 36.6 mm). 12 mm separates the populations
+  with margin on both sides.
+- closing speed along the normal < 1.5 m/s — a fast ball shot at
+  the robot can penetrate past 12 mm in one 5 ms step (10 m/s =
+  50 mm/step) and must still collide rather than tunnel in.
+  Interior/resting balls close slowly; separating contacts are
+  always rejected when deep.
+
+Everything else is untouched: surface piece-vs-chassis contacts keep
+full two-way reaction, and piece-vs-link/net/field/ground/piece and
+chassis-vs-field/ground/other-robot contacts are never rejected by
+this rule. The decision is the pure function
+`ShouldRejectInteriorPieceChassisContact` in
+`Physics/ContactDiagnostics.h`, unit-tested in
+`DrivetrainLoggerTest`.
 
 ## What each suspect looks like
 

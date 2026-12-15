@@ -167,7 +167,8 @@ namespace FRCBananaSim::Telemetry
             << ",chassis_dangvel_engine_x_rads,chassis_dangvel_engine_y_rads,chassis_dangvel_engine_z_rads"
             << ",plant_delta_lin_nwu_x_mps,plant_delta_lin_nwu_y_mps,plant_delta_lin_nwu_z_mps"
             << ",plant_delta_ang_nwu_x_rads,plant_delta_ang_nwu_y_rads,plant_delta_ang_nwu_z_rads"
-            << ",balls_inside_robot_count,balls_inside_max_speed_mps,balls_inside_max_penetration_m";
+            << ",balls_inside_robot_count,balls_inside_max_speed_mps,balls_inside_max_penetration_m"
+            << ",contact_piece_chassis_rejected_interior_count";
         for (size_t c = 0; c < Physics::ContactDiag::kCategoryCount; ++c)
         {
             const std::string prefix = std::string(",contact_") +
@@ -281,7 +282,8 @@ namespace FRCBananaSim::Telemetry
                 << "," << s.plantDeltaAngNwuZRadS
                 << "," << ct.ballsInsideRobot
                 << "," << ct.ballsInsideMaxSpeedMps
-                << "," << ct.ballsInsideMaxPenetrationM;
+                << "," << ct.ballsInsideMaxPenetrationM
+                << "," << ct.pieceChassisRejectedInteriorCount;
             for (const auto& agg : ct.categories)
             {
                 file << "," << agg.contactCount

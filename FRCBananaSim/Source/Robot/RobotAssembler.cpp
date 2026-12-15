@@ -645,7 +645,10 @@ namespace FRCBananaSim::Robot
 
                 if (colOverride)
                 {
-                    if (colOverride->mode == "none")
+                    // custom_proxy/manual: sidecar extra colliders replace
+                    // the manifest CAD colliders entirely; none: no
+                    // collision at all. Both skip every manifest collider.
+                    if (!Schema::CollisionModeUsesManifestColliders(colOverride->mode))
                     {
                         continue;
                     }
@@ -674,7 +677,7 @@ namespace FRCBananaSim::Robot
                 }
             }
 
-            if (colOverride && colOverride->mode != "none")
+            if (colOverride && Schema::CollisionModeUsesExtraColliders(colOverride->mode))
             {
                 for (const auto& extraCol : colOverride->extra)
                 {

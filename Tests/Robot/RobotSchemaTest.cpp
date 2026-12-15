@@ -783,6 +783,28 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, dv < 0.025);
         }
 
+        // =============================================================
+        // Collision mode override selection (sidecar vs manifest)
+        // =============================================================
+        {
+            std::cout << "  -> Collision mode override selection\n";
+            // auto_hulls/box/unknown/absent: manifest + extra.
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders("auto_hulls"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesExtraColliders("auto_hulls"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders("box"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders(""));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders("bogus"));
+            // custom_proxy and legacy manual: extra only, manifest ignored.
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesManifestColliders("custom_proxy"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesExtraColliders("custom_proxy"));
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesManifestColliders("manual"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesExtraColliders("manual"));
+            // none: neither.
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesManifestColliders("none"));
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesExtraColliders("none"));
+        }
+
         std::cout << "[DONE] RobotSchemaTest\n";
+
     }
 }

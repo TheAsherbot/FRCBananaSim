@@ -109,6 +109,59 @@ namespace FRCBananaSim::Physics::ContactDiag
                kind == BodyKind::NetSegment;
     }
 
+    /**
+     * Interior piece-vs-chassis contact rejection.
+     *
+     * The chassis (root link) collider is built from convex hulls
+     * (auto_hulls), so it fills the basket cavity solid: a ball resting
+     * in the basket is deep inside the chassis hull even though the
+     * kinematic link/net/roller colliders contain it correctly. The
+     * solver then ejects the ball every step and the reaction shoves
+     * the chassis/plant (Playground log 2026-12-15: 24 balls, no drive
+     * input, robot crept 73 mm; piece_chassis worst penetration mean
+     * 36.6 mm, max 72.1 mm, while piece_own_net penetration max was
+     * 1.9 mm and piece_own_link ~0).
+     *
+     * A genuine surface contact (ball on bumper/structure) penetrates
+     * only a few mm; an interior hull contact penetrates tens of mm.
+     * 12 mm sits >6x above the observed surface maximum and ~1/3 of
+     * the observed interior mean, so it separates the two populations
+     * with margin on both sides. Surface contacts at or below the
+     * threshold keep full two-way reaction.
+     */
+    inline constexpr double kInteriorPieceChassisPenetrationM = 0.012;
+
+    /**
+     * Closing-speed gate for the rejection above. A fast ball shot at
+     * the robot can penetrate past the threshold in one 5 ms step
+     * (10 m/s = 50 mm/step) and must still collide, or it would tunnel
+     * into the robot. Interior/resting balls close slowly, so only
+     * reject when the closing speed along the normal is below this.
+     * Separating contacts (positive relative normal velocity) are
+     * always rejected when deep: the ball is already leaving.
+     */
+    inline constexpr double kInteriorPieceChassisMaxClosingSpeedMps = 1.5;
+
+    /**
+     * True when a contact is a game piece deep inside a robot chassis
+     * hull and should be rejected/sensored instead of solved.
+     * relativeNormalVelocityMps follows the manifold convention:
+     * (v2 - v1) . normal, closing is negative.
+     */
+    inline bool ShouldRejectInteriorPieceChassisContact(
+        BodyKind kind1, BodyKind kind2, double penetrationM,
+        double relativeNormalVelocityMps)
+    {
+        const bool pieceChassisPair =
+            (kind1 == BodyKind::GamePiece && kind2 == BodyKind::Chassis) ||
+            (kind1 == BodyKind::Chassis && kind2 == BodyKind::GamePiece);
+        if (!pieceChassisPair) return false;
+        if (!(penetrationM > kInteriorPieceChassisPenetrationM))
+            return false;
+        return relativeNormalVelocityMps >
+               -kInteriorPieceChassisMaxClosingSpeedMps;
+    }
+
     /** Classify a contact pair relative to the focus robot slot. */
     inline Category Classify(const BodyDebugInfo& a, const BodyDebugInfo& b,
                              int focusSlot)
@@ -295,5 +348,8 @@ namespace FRCBananaSim::Physics::ContactDiag
         uint32_t ballsInsideRobot = 0;       ///< Piece centers inside own-robot bounds.
         double ballsInsideMaxSpeedMps = 0.0; ///< Fastest inside piece.
         double ballsInsideMaxPenetrationM = 0.0; ///< Deepest inside-piece vs own robot.
+        /// Piece-vs-chassis contacts rejected/sensored this step as
+        /// interior-hull contacts (see ShouldRejectInterior...).
+        uint32_t pieceChassisRejectedInteriorCount = 0;
     };
 }

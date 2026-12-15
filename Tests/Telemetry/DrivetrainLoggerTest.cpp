@@ -181,6 +181,35 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, Classify(chassis, otherChassis, 0) == Category::ChassisOtherRobot);
             TEST_EXPECT_TRUE(ctx, Classify(link, field, 0) == Category::Other);
 
+            // Interior piece-vs-chassis rejection: deep + slow is
+            // rejected (either body order, any robot's chassis);
+            // surface-depth, fast-closing, and non-chassis pairs are
+            // always solved (two-way surface reaction preserved).
+            TEST_EXPECT_TRUE(ctx, ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis, 0.040, -0.1));
+            TEST_EXPECT_TRUE(ctx, ShouldRejectInteriorPieceChassisContact(
+                BodyKind::Chassis, BodyKind::GamePiece, 0.072, 0.3));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis, 0.002, -0.1));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis,
+                kInteriorPieceChassisPenetrationM, -0.1));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis, 0.050, -8.0));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Chassis, 0.050,
+                -kInteriorPieceChassisMaxClosingSpeedMps));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::RobotLink, 0.040, -0.1));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::NetSegment, 0.040, -0.1));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::Field, 0.040, -0.1));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::GamePiece, BodyKind::GamePiece, 0.027, -0.1));
+            TEST_EXPECT_TRUE(ctx, !ShouldRejectInteriorPieceChassisContact(
+                BodyKind::Chassis, BodyKind::Field, 0.040, -0.1));
+
             // Ball (0.22 kg) closing at 2 m/s on kinematic link:
             // approach = 0.22*2; penetration 5 mm over 5 ms step adds
             // 0.22*0.005/0.005 = 0.22 N*s; friction = mu * total.
