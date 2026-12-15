@@ -140,6 +140,15 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_EQ(ctx,(int)im2.indicatorLights.size(),1);
         TEST_EXPECT_TRUE(ctx,
             im2.indicatorLights[0].flashLastS==3.0);
+        // Timeframe mode: lit only during named segment,
+        // flashing in its last seconds.
+        IndicatorLight tf=o; tf.zoneId="";
+        tf.segmentName="Shift1"; // 20..30 in fixture
+        TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,10));
+        TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(tf,25));
+        TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(tf,27.1));
+        TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,27.4));
+        TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,35));
     }
     // MatchController practice reset keeps score.
     MatchController mc(m); mc.SetMode(Mode::Practice);

@@ -2433,23 +2433,45 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             z.alliance="Blue"; z.type="PieceEntersZone"; z.shape="Box";
             z.centerM={m.fieldLengthM/2,m.fieldWidthM/2,1}; m.scoringZones.push_back(z); });
         ImGui::Separator();
-        ImGui::TextDisabled("Indicator lights (glow while bound zone is active)");
+        ImGui::TextDisabled("Indicator lights (pick timeframe + hub)");
         for(size_t i=0;i<m.indicatorLights.size();++i){
             auto&o=m.indicatorLights[i]; ImGui::PushID((int)(10000+i));
             std::string hdr=(o.name.empty()?"indicator":o.name)
-                +"  ("+o.alliance+" -> "+(o.zoneId.empty()?"unbound":o.zoneId)+")";
+                +"  ("+o.alliance+" hub, "
+                +(o.segmentName.empty()?"always on":o.segmentName)+")";
             if(ImGui::CollapsingHeader(hdr.c_str())){
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",o.name.c_str());
               if(ImGui::InputText("Name",nm,sizeof(nm))) o.name=nm; }
-            ImGui::TextDisabled("Alliance (color):");
+            ImGui::TextDisabled("Which hub:");
             for(auto*al:{"Blue","Red"}){ ImGui::SameLine();
-                if(ImGui::SmallButton(al)) DiscreteEdit(state,[&]{ o.alliance=al; }); }
-            ImGui::TextDisabled("Bound zone:");
-            if(ImGui::SmallButton("(unbound - always lit)"))
-                DiscreteEdit(state,[&]{ o.zoneId=""; });
-            for(auto&z:m.scoringZones){ ImGui::SameLine();
-                if(ImGui::SmallButton(z.id.c_str()))
-                    DiscreteEdit(state,[&]{ o.zoneId=z.id; }); }
+                bool sel=o.alliance==al;
+                if(sel) ImGui::PushStyleColor(ImGuiCol_Button,
+                    ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                if(ImGui::SmallButton(al)) DiscreteEdit(state,[&]{ o.alliance=al; });
+                if(sel) ImGui::PopStyleColor(); }
+            ImGui::TextDisabled("On during timeframe:");
+            {
+                std::vector<std::string> frames={"(always on)"};
+                for(auto&seg:m.matchTiming.segments)
+                    frames.push_back(seg.name);
+                int cur=0;
+                for(int k=1;k<(int)frames.size();++k)
+                    if(frames[k]==o.segmentName) cur=k;
+                ImGui::SetNextItemWidth(-1);
+                if(ImGui::BeginCombo("##timeframe",frames[cur].c_str())){
+                    for(int k=0;k<(int)frames.size();++k){
+                        bool sel=(k==cur);
+                        if(ImGui::Selectable(frames[k].c_str(),sel))
+                            DiscreteEdit(state,[&]{
+                                o.segmentName=k==0?"":frames[k];
+                                o.zoneId=""; });
+                        if(sel) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+                if(m.matchTiming.segments.empty())
+                    ImGui::TextDisabled("No timeframes yet - add segments in Timing & Stations.");
+            }
             InputDouble3("Center (m)",&o.centerM.x);
             InputDouble3("Half-size (m) - full size is 2x this",&o.halfExtentsM.x);
             LabeledInputDouble("Yaw (deg)",&o.yawDeg);
@@ -2470,7 +2492,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         if(ImGui::Button("Add Indicator Light")) DiscreteEdit(state,[&]{
             FRCBananaSim::Field::IndicatorLight o;
             o.name="Blue Hub Light";
-            o.zoneId=m.scoringZones.empty()?"":m.scoringZones[0].id;
+            o.segmentName=m.matchTiming.segments.empty()?""
+                :m.matchTiming.segments[0].name;
             o.alliance="Blue";
             o.centerM={m.fieldLengthM/4,m.fieldWidthM/2,1.8};
             o.flashLastS=3.0; o.flashHz=2.0;
