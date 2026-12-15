@@ -740,6 +740,38 @@ int main(int argc, char* argv[])
         }
     };
 
+    std::string fieldStatus = "no field pack loaded";
+    std::string loadedFieldPack;
+    auto loadFieldPack = [&](const std::string& want) -> bool
+    {
+        for (auto root : {"FRCBananaSim/Resources", "Resources",
+                          "../FRCBananaSim/Resources",
+                          "../../FRCBananaSim/Resources"}) {
+            auto pack = FRCBananaSim::Field::DiscoverFieldPack(want, root);
+            if (!pack && want.empty()) {
+                // Multiple packs and none configured: load the
+                // first instead of no game at all.
+                auto packs = FRCBananaSim::Field::ListFieldPacks(root);
+                if (!packs.empty())
+                    pack = std::filesystem::path(root) / "Fields" / packs[0];
+            }
+            if (!pack) continue;
+            std::string err;
+            if (world.LoadFieldFromFile(
+                    (pack.value() / "field.json").string(), err)) {
+                fieldStatus = world.GetFieldManifest().seasonName;
+                loadedFieldPack = pack.value().filename().string();
+                trackManagedPieces();
+                return true;
+            }
+            fieldStatus = err;
+            return false;
+        }
+        fieldStatus = "no field pack found";
+        return false;
+    };
+    loadFieldPack("");
+
     auto clearFloorBalls = [&]()
     {
         world.ClearAllGamePieces();
@@ -1590,25 +1622,31 @@ int main(int argc, char* argv[])
 
                 if (ImGui::BeginTabItem("Practice / Match"))
                 {
-                    static bool fieldLoadAttempted = false;
-                    static std::string fieldStatus = "no field pack loaded";
-                    if (!fieldLoadAttempted) {
-                        fieldLoadAttempted = true;
-                        std::optional<std::filesystem::path> pack;
-                        for (auto root : {"FRCBananaSim/Resources", "Resources",
-                                          "../FRCBananaSim/Resources", "../../FRCBananaSim/Resources"}) {
-                            pack = FRCBananaSim::Field::DiscoverFieldPack("", root);
-                            if (pack) break;
+                    ImGui::Text("Field: %s (%s)", fieldStatus.c_str(),
+                                loadedFieldPack.c_str());
+                    {
+                        std::vector<std::string> packs;
+                        for (auto root : {"FRCBananaSim/Resources",
+                                          "Resources",
+                                          "../FRCBananaSim/Resources",
+                                          "../../FRCBananaSim/Resources"}) {
+                            packs = FRCBananaSim::Field::ListFieldPacks(root);
+                            if (!packs.empty()) break;
                         }
-                        std::string err;
-                        if (pack && world.LoadFieldFromFile((pack.value()/"field.json").string(), err)) {
-                            fieldStatus = world.GetFieldManifest().seasonName;
-                            trackManagedPieces();
-                        } else {
-                            fieldStatus = err.empty() ? "no field pack found" : err;
+                        static int packIdx = 0;
+                        for (size_t pi = 0; pi < packs.size(); ++pi)
+                            if (packs[pi] == loadedFieldPack)
+                                packIdx = (int)pi;
+                        if (!packs.empty()) {
+                            std::vector<const char*> names;
+                            for (auto& n : packs) names.push_back(n.c_str());
+                            ImGui::SetNextItemWidth(-1);
+                            if (ImGui::Combo("##fieldpack", &packIdx,
+                                             names.data(),
+                                             (int)names.size()))
+                                loadFieldPack(packs[packIdx]);
                         }
                     }
-                    ImGui::Text("Field: %s", fieldStatus.c_str());
                     if (auto* matchCtl = world.GetMatchController()) {
                         const auto& fieldManifest = world.GetFieldManifest();
                         static int modeIdx = 0;
