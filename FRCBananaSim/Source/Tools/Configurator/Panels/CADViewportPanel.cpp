@@ -1593,6 +1593,83 @@ namespace FRCBananaSim::Tools::Configurator
                     isRev,
                     viewProj, viewOrigin, viewSize, isJointSelected, isHovered);
             }
+
+            // 7a. Render Nets / flexible covers at CAD rest pose: station
+            // cross-edges plus the sagging strip edges between them, using
+            // the same NetGeometry math as the runtime colliders.
+            {
+                const bool netsTabActive =
+                    state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Nets;
+                const glm::dvec3 downRobot(0.0, -1.0, 0.0); // robot frame +Y up
+                for (const auto& net : state.sidecar.nets)
+                {
+                    if (!net.enabled || net.stations.size() < 2) continue;
+                    const bool highlighted = netsTabActive &&
+                        (state.selectedNet == net.name || state.hoveredNet == net.name);
+                    const ImU32 stripColor = highlighted
+                        ? IM_COL32(255, 170, 60, 255)
+                        : IM_COL32(240, 140, 40, 200);
+                    const ImU32 stationColor = highlighted
+                        ? IM_COL32(255, 235, 40, 255)
+                        : IM_COL32(255, 190, 90, 220);
+                    const float stripThick = highlighted ? 2.6f : 1.8f;
+
+                    auto anchorRobot = [&](const Robot::Schema::NetAnchorConfig& anchor) {
+                        auto pIt = linkPosesNWU.find(anchor.link);
+                        glm::dvec3 worldNWU = (pIt != linkPosesNWU.end())
+                            ? pIt->second.pos + (pIt->second.rot * anchor.pointM)
+                            : anchor.pointM;
+                        return RobotSchemaLoader::ConvertNWUToRobotFrame(worldNWU);
+                    };
+                    auto drawSeg = [&](const glm::dvec3& a, const glm::dvec3& b,
+                                       ImU32 color, float thick) {
+                        ImVec2 pa = ProjectToScreen(glm::vec3(a), viewProj, viewOrigin, viewSize);
+                        ImVec2 pb = ProjectToScreen(glm::vec3(b), viewProj, viewOrigin, viewSize);
+                        if (pa.x > -5000.0f && pb.x > -5000.0f)
+                            drawList->AddLine(pa, pb, color, thick);
+                    };
+
+                    std::vector<Robot::Schema::NetGeometry::StationEdge> edges;
+                    for (const auto& station : net.stations)
+                        edges.push_back({ anchorRobot(station.left),
+                                          anchorRobot(station.right) });
+
+                    for (size_t s = 0; s < edges.size(); ++s)
+                    {
+                        drawSeg(edges[s].left, edges[s].right, stationColor, stripThick);
+                        for (const glm::dvec3& pt : { edges[s].left, edges[s].right })
+                        {
+                            ImVec2 scr = ProjectToScreen(glm::vec3(pt), viewProj, viewOrigin, viewSize);
+                            if (scr.x > -5000.0f)
+                                drawList->AddCircleFilled(scr, highlighted ? 4.5f : 3.5f, stationColor);
+                        }
+                        if (netsTabActive && !net.stations[s].name.empty())
+                        {
+                            glm::dvec3 mid = (edges[s].left + edges[s].right) * 0.5;
+                            ImVec2 scr = ProjectToScreen(glm::vec3(mid), viewProj, viewOrigin, viewSize);
+                            if (scr.x > -5000.0f)
+                                drawList->AddText(ImVec2(scr.x + 6.0f, scr.y - 6.0f),
+                                                  stationColor, net.stations[s].name.c_str());
+                        }
+                    }
+                    const int samples = std::max(1, net.segmentsPerSpan);
+                    for (size_t span = 0; span + 1 < edges.size(); ++span)
+                    {
+                        for (int i = 0; i < samples; ++i)
+                        {
+                            const double t0 = static_cast<double>(i) / samples;
+                            const double t1 = static_cast<double>(i + 1) / samples;
+                            const auto e0 = Robot::Schema::NetGeometry::EdgeAt(
+                                edges[span], edges[span + 1], t0, net.sagM, downRobot);
+                            const auto e1 = Robot::Schema::NetGeometry::EdgeAt(
+                                edges[span], edges[span + 1], t1, net.sagM, downRobot);
+                            drawSeg(e0.left, e1.left, stripColor, stripThick);
+                            drawSeg(e0.right, e1.right, stripColor, stripThick);
+                            drawSeg(e0.left, e0.right, stripColor, 1.0f);
+                        }
+                    }
+                }
+            }
         }
 
         // 7b. Render Virtual Bumpers in Viewport (+X=Right, +Y=Up, +Z=Front)
@@ -2041,6 +2118,13 @@ namespace FRCBananaSim::Tools::Configurator
                 IM_COL32(255, 235, 40, 255), hovText.c_str());
             textOffsetY += 16.0f;
         }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Nets && !state.hoveredNet.empty())
+        {
+            std::string hovText = "Hovered Net: " + state.hoveredNet;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
         else if (!state.hoveredJoint.empty())
         {
             std::string hovText = "Hovered Joint: " + state.hoveredJoint;
@@ -2108,6 +2192,12 @@ namespace FRCBananaSim::Tools::Configurator
         {
             drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
                 IM_COL32(0, 190, 255, 255), "Bumpers: Enabled");
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Nets && !state.selectedNet.empty())
+        {
+            std::string selText = "Net: " + state.selectedNet;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(0, 190, 255, 255), selText.c_str());
         }
     }
 }

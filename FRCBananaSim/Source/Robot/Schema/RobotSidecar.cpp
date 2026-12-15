@@ -83,6 +83,84 @@ namespace FRCBananaSim::Robot::Schema
         return nullptr;
     }
 
+    const NetConfig* RobotSidecar::FindNet(const std::string& netName) const
+    {
+        for (const auto& net : nets)
+        {
+            if (net.name == netName)
+            {
+                return &net;
+            }
+        }
+        return nullptr;
+    }
+
+    NetConfig* RobotSidecar::FindNet(const std::string& netName)
+    {
+        for (auto& net : nets)
+        {
+            if (net.name == netName)
+            {
+                return &net;
+            }
+        }
+        return nullptr;
+    }
+
+    bool ValidateNetConfig(const NetConfig& net, const RobotManifest& manifest,
+                           std::vector<std::string>& errors)
+    {
+        bool ok = true;
+        const std::string label = net.name.empty() ? std::string("<unnamed>") : net.name;
+        auto fail = [&](const std::string& message) {
+            errors.push_back("Net '" + label + "': " + message);
+            ok = false;
+        };
+
+        if (net.name.empty())
+            fail("name must not be empty.");
+        if (net.stations.size() < 2)
+            fail("needs at least 2 stations (has " +
+                 std::to_string(net.stations.size()) + "); a net is a strip "
+                 "between ordered anchor cross-edges.");
+        if (net.segmentsPerSpan < 1 || net.segmentsPerSpan > 32)
+            fail("segmentsPerSpan must be between 1 and 32 (is " +
+                 std::to_string(net.segmentsPerSpan) + ").");
+        if (!(net.thicknessM > 0.0))
+            fail("thickness_m must be positive.");
+        if (net.sagM < 0.0)
+            fail("sag_m must not be negative.");
+        if (net.material.empty())
+            fail("material must not be empty.");
+
+        for (size_t i = 0; i < net.stations.size(); ++i)
+        {
+            const auto& station = net.stations[i];
+            const std::string stationLabel = station.name.empty()
+                ? ("station " + std::to_string(i))
+                : ("station '" + station.name + "'");
+            const NetAnchorConfig* anchors[2] = { &station.left, &station.right };
+            const char* sides[2] = { "left", "right" };
+            for (int side = 0; side < 2; ++side)
+            {
+                if (anchors[side]->link.empty())
+                    fail(stationLabel + " " + sides[side] + " anchor has no link.");
+                else if (!manifest.FindLink(anchors[side]->link))
+                    fail(stationLabel + " " + sides[side] +
+                         " anchor references missing link: '" + anchors[side]->link + "'.");
+            }
+            // Same link on both ends: the cross-edge width is known here, so
+            // a zero-width station is a setup mistake, not a runtime state.
+            if (!station.left.link.empty() && station.left.link == station.right.link &&
+                glm::length(station.right.pointM - station.left.pointM) < 1e-4)
+            {
+                fail(stationLabel + " left and right anchors coincide; "
+                     "the cross-edge needs width.");
+            }
+        }
+        return ok;
+    }
+
     const JointLimitOverride* RobotSidecar::FindJointOverride(const std::string& jointName) const
     {
         auto it = jointOverrides.find(jointName);

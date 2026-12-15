@@ -230,7 +230,8 @@ namespace FRCBananaSim::Tools::Configurator
             Couplings,
             Sensors,
             MassReconciliation,
-            Bumpers
+            Bumpers,
+            Nets
         };
         ActiveInspectorTab activeInspectorTab{ ActiveInspectorTab::CADSelection };
 
@@ -241,6 +242,7 @@ namespace FRCBananaSim::Tools::Configurator
         std::string selectedCoupling;
         std::string selectedSensor;
         std::string selectedCollider;
+        std::string selectedNet;
 
         // Active hover state (visible to all rendering passes, headers, HUD, and 3D viewport)
         std::string hoveredLink;
@@ -252,6 +254,7 @@ namespace FRCBananaSim::Tools::Configurator
         std::string hoveredCollider;
         int hoveredSwerveModule{ -1 };
         bool hoveredBumper{ false };
+        std::string hoveredNet;
 
         // Next-frame accumulated hover state (double-buffered)
         std::string nextHoveredLink;
@@ -263,6 +266,7 @@ namespace FRCBananaSim::Tools::Configurator
         std::string nextHoveredCollider;
         int nextHoveredSwerveModule{ -1 };
         bool nextHoveredBumper{ false };
+        std::string nextHoveredNet;
 
         void SetHoveredLink(const std::string& name)
         {
@@ -309,6 +313,11 @@ namespace FRCBananaSim::Tools::Configurator
             hoveredBumper = hov;
             nextHoveredBumper = hov;
         }
+        void SetHoveredNet(const std::string& name)
+        {
+            hoveredNet = name;
+            nextHoveredNet = name;
+        }
 
         /**
          * @brief Updates double-buffered hover state at the start of each frame before UI panels render.
@@ -324,6 +333,7 @@ namespace FRCBananaSim::Tools::Configurator
             hoveredCollider = nextHoveredCollider;
             hoveredSwerveModule = nextHoveredSwerveModule;
             hoveredBumper = nextHoveredBumper;
+            hoveredNet = nextHoveredNet;
 
             nextHoveredLink.clear();
             nextHoveredJoint.clear();
@@ -334,6 +344,7 @@ namespace FRCBananaSim::Tools::Configurator
             nextHoveredCollider.clear();
             nextHoveredSwerveModule = -1;
             nextHoveredBumper = false;
+            nextHoveredNet.clear();
         }
 
     private:

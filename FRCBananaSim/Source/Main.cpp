@@ -412,6 +412,19 @@ namespace
                 outRollerVisuals.push_back(rv);
             }
         }
+
+        // 3. Net/cover segments: one thin cube per segment, parented to the
+        // segment entity itself so it follows the per-step net transform.
+        // Distinct orange so the cover reads as fabric, not structure.
+        for (const auto& net : robot.nets)
+        {
+            for (const auto& segment : net.segments)
+            {
+                attachChildVisual(segment.entity, PrimitiveShape::Cube,
+                    glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                    segment.halfExtents * 2.0f, glm::vec3(0.95f, 0.55f, 0.15f));
+            }
+        }
     }
 
     glm::quat FieldColliderEngineRotation(const FRCBananaSim::Field::Collider& c)

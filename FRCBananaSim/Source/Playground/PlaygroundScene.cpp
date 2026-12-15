@@ -3897,6 +3897,18 @@ namespace FRCBananaSim::Playground
                 robotRollerVisuals.push_back(rv);
             }
         }
+
+        // Net/cover segments: thin cube per segment, parented to the
+        // segment entity so it follows the per-step net transform.
+        for (const auto& net : robot.nets)
+        {
+            for (const auto& segment : net.segments)
+            {
+                attachChildVisual(segment.entity, Renderer::Components::PrimitiveShape::Cube,
+                    glm::vec3(0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                    segment.halfExtents * 2.0f, glm::vec3(0.95f, 0.55f, 0.15f));
+            }
+        }
     }
 
     void PlaygroundScene::SpawnRobotRunthroughRig()

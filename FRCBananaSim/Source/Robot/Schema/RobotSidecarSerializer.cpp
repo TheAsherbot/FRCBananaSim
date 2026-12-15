@@ -797,6 +797,40 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
+        // 13. Nets / flexible covers (ordered anchor stations)
+        if (!sidecar.nets.empty())
+        {
+            auto serializeAnchor = [](const NetAnchorConfig& anchor) {
+                nlohmann::json aj;
+                aj["link"] = anchor.link;
+                aj["point_m"] = { anchor.pointM.x, anchor.pointM.y, anchor.pointM.z };
+                return aj;
+            };
+            nlohmann::json netsArray = nlohmann::json::array();
+            for (const auto& net : sidecar.nets)
+            {
+                nlohmann::json nj;
+                nj["name"] = net.name;
+                nj["enabled"] = net.enabled;
+                nj["segmentsPerSpan"] = net.segmentsPerSpan;
+                nj["thickness_m"] = net.thicknessM;
+                nj["sag_m"] = net.sagM;
+                nj["material"] = net.material;
+                nlohmann::json stationsArray = nlohmann::json::array();
+                for (const auto& station : net.stations)
+                {
+                    nlohmann::json sj;
+                    sj["name"] = station.name;
+                    sj["left"] = serializeAnchor(station.left);
+                    sj["right"] = serializeAnchor(station.right);
+                    stationsArray.push_back(sj);
+                }
+                nj["stations"] = stationsArray;
+                netsArray.push_back(nj);
+            }
+            root["nets"] = netsArray;
+        }
+
         return root;
     }
 

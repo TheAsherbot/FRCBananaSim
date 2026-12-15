@@ -82,6 +82,41 @@ namespace FRCBananaSim::Robot
 
      */
 
+    /** Runtime anchor: a link entity plus the anchor point in that link's
+     * local ENGINE frame (converted from sidecar NWU at assembly, same
+     * convention as roller centerLocalM). */
+    struct NetAnchorRuntime
+    {
+        Core::ECS::Core::Entity linkEntity = Core::ECS::Core::invalidEntity;
+        glm::vec3 localOffsetEngine{ 0.0f };
+    };
+
+    struct NetStationRuntime
+    {
+        NetAnchorRuntime left;
+        NetAnchorRuntime right;
+    };
+
+    /** One pre-created kinematic segment box. Half-extents are fixed at
+     * assembly (with overlap) so stretching never rebuilds shapes. */
+    struct NetSegmentRuntime
+    {
+        Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+        int spanIndex = 0;     ///< Station span: stations[span] -> stations[span+1]
+        int segmentIndex = 0;  ///< Index within the span
+        glm::vec3 halfExtents{ 0.0f };
+    };
+
+    /** A spawned net: config copy plus resolved anchors and segment entities.
+     * Segment transforms are recomputed from live anchor positions after
+     * joint FK each step; nothing allocates per frame. */
+    struct NetRuntime
+    {
+        Schema::NetConfig config;
+        std::vector<NetStationRuntime> stations;
+        std::vector<NetSegmentRuntime> segments;
+    };
+
     struct AssembledRobot
 
     {
@@ -108,6 +143,8 @@ namespace FRCBananaSim::Robot
         std::unordered_map<std::string, Core::ECS::Core::Entity> sensorEntities;
 
         std::unordered_map<std::string, Core::ECS::Core::Entity> rollerEntities;
+
+        std::vector<NetRuntime> nets; ///< Spawned nets/covers (enabled only)
 
         // Swerve Drivetrain Subsystem
 
@@ -309,6 +346,11 @@ namespace FRCBananaSim::Robot
          */
 
         static void StepPipeline(AssembledRobot& robot, double dt);
+
+        /** Recomputes every net segment transform from the current anchor
+         * link poses. Called by the pipelines after joint FK; also safe to
+         * call directly after moving links by hand. No allocations. */
+        static void UpdateNetTransforms(AssembledRobot& robot);
         /** Shared Main/Playground output assembly. The SensorSystem
          * primary IMU is the single gyro producer; swerve plant gyro
          * fields are never copied over it. */

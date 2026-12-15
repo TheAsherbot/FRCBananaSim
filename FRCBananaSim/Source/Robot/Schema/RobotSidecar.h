@@ -14,6 +14,7 @@
 #include <cmath>
 #include <optional>
 #include <glm/vec3.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 namespace FRCBananaSim::Robot::Schema
@@ -453,6 +454,165 @@ namespace FRCBananaSim::Robot::Schema
     };
 
     /**
+     * @struct NetAnchorConfig
+     * @brief One end of a net station cross-edge: a point rigidly attached to a link.
+     *
+     * pointM is in the named link's local NWU frame (same convention as roller
+     * mount offsets), so the anchor follows that link wherever its joint takes
+     * it. The two anchors of a station may sit on different links.
+     */
+    struct NetAnchorConfig
+    {
+        std::string link;
+        glm::dvec3 pointM = { 0.0, 0.0, 0.0 }; ///< Link-local NWU (m)
+    };
+
+    /**
+     * @struct NetStationConfig
+     * @brief One ordered cross-edge of a net: the left-to-right line the fabric
+     * is pinned along at this point of its run.
+     *
+     * A net is a strip through its stations in order: station 0 to station 1
+     * is the first span, station 1 to station 2 the second, and so on. Any
+     * number of stations >= 2 works, so a cover can start on one mechanism,
+     * dip past another, and end on a third (e.g. basket side panels -> low
+     * point before the shooter -> top of the intake).
+     */
+    struct NetStationConfig
+    {
+        std::string name;
+        NetAnchorConfig left;
+        NetAnchorConfig right;
+    };
+
+    /**
+     * @struct NetConfig
+     * @brief A flexible cover/net stretched between ordered anchor stations.
+     *
+     * Runtime model: each span between consecutive stations is subdivided
+     * into segmentsPerSpan thin kinematic box colliders whose transforms are
+     * recomputed from the live anchor world positions every physics step
+     * (with a parabolic sag between stations). No cloth solver: the net is
+     * a kinematic surface balls collide with, cheap enough for many robots.
+     */
+    struct NetConfig
+    {
+        std::string name;
+        bool enabled = true;
+        int segmentsPerSpan = 4;              ///< Box segments per span (1..32)
+        double thicknessM = 0.01;             ///< Collider thickness (m)
+        double sagM = 0.0;                    ///< Max mid-span droop below the station-to-station line (m)
+        std::string material = "bumper_fabric";
+        std::vector<NetStationConfig> stations;
+    };
+
+    /**
+     * @brief Pure net strip geometry shared by the assembler, the
+     * configurator preview, and tests.
+     *
+     * All inputs/outputs are in one caller-chosen frame (engine frame at
+     * runtime, robot frame in the configurator) as long as `down` matches
+     * that frame's gravity direction. Segment local axes: X = across the
+     * strip (left -> right), Y = surface normal (thickness), Z = along the
+     * strip (station i -> station i+1).
+     */
+    namespace NetGeometry
+    {
+        /** One station cross-edge in world space. */
+        struct StationEdge
+        {
+            glm::dvec3 left{ 0.0 };
+            glm::dvec3 right{ 0.0 };
+        };
+
+        /** Interpolated cross-edge at t in [0,1] across a span, drooped by
+         * the parabolic sag profile sagM * 4t(1-t) along `down`. Sag is zero
+         * at both stations and maximal at mid-span. */
+        inline StationEdge EdgeAt(const StationEdge& a, const StationEdge& b,
+                                  double t, double sagM, const glm::dvec3& down)
+        {
+            const double droop = sagM * 4.0 * t * (1.0 - t);
+            StationEdge e;
+            e.left = a.left + (b.left - a.left) * t + down * droop;
+            e.right = a.right + (b.right - a.right) * t + down * droop;
+            return e;
+        }
+
+        /** Pose of one segment box: center plus the orthonormal basis above.
+         * Degenerate edges (zero width / zero span) fall back to axis-aligned
+         * directions instead of producing NaNs. */
+        struct SegmentPose
+        {
+            glm::dvec3 center{ 0.0 };
+            glm::dquat rotation{ 1.0, 0.0, 0.0, 0.0 };
+            double widthM = 0.0; ///< Live left-right distance at the segment center
+        };
+
+        inline SegmentPose PoseBetweenEdges(const StationEdge& e0, const StationEdge& e1)
+        {
+            const glm::dvec3 c0 = (e0.left + e0.right) * 0.5;
+            const glm::dvec3 c1 = (e1.left + e1.right) * 0.5;
+            const glm::dvec3 midLeft = (e0.left + e1.left) * 0.5;
+            const glm::dvec3 midRight = (e0.right + e1.right) * 0.5;
+
+            SegmentPose pose;
+            pose.center = (c0 + c1) * 0.5;
+            pose.widthM = glm::length(midRight - midLeft);
+
+            glm::dvec3 xAxis = midRight - midLeft;
+            glm::dvec3 zAxis = c1 - c0;
+            const double xLen = glm::length(xAxis);
+            const double zLen = glm::length(zAxis);
+            xAxis = (xLen > 1e-9) ? xAxis / xLen : glm::dvec3(1.0, 0.0, 0.0);
+            zAxis = (zLen > 1e-9) ? zAxis / zLen : glm::dvec3(0.0, 0.0, 1.0);
+
+            // Orthonormalize: normal from width x span, then re-derive span
+            // so the basis is exact even when the strip twists.
+            glm::dvec3 yAxis = glm::cross(zAxis, xAxis);
+            const double yLen = glm::length(yAxis);
+            if (yLen > 1e-9)
+            {
+                yAxis /= yLen;
+                zAxis = glm::cross(xAxis, yAxis);
+            }
+            else
+            {
+                // Width parallel to span (fully twisted strip): keep width,
+                // pick any perpendicular normal.
+                const glm::dvec3 ref = (std::abs(xAxis.y) < 0.9)
+                    ? glm::dvec3(0.0, 1.0, 0.0) : glm::dvec3(0.0, 0.0, 1.0);
+                yAxis = glm::normalize(glm::cross(ref, xAxis));
+                zAxis = glm::cross(xAxis, yAxis);
+            }
+
+            const glm::dmat3 basis(xAxis, yAxis, zAxis); // columns
+            pose.rotation = glm::normalize(glm::quat_cast(basis));
+            return pose;
+        }
+
+        /** Pose of segment `index` (0-based) of `segmentsPerSpan` in the span
+         * from station edge a to station edge b. */
+        inline SegmentPose SegmentPoseAt(const StationEdge& a, const StationEdge& b,
+                                         int index, int segmentsPerSpan,
+                                         double sagM, const glm::dvec3& down)
+        {
+            const double n = static_cast<double>(segmentsPerSpan > 0 ? segmentsPerSpan : 1);
+            const StationEdge e0 = EdgeAt(a, b, static_cast<double>(index) / n, sagM, down);
+            const StationEdge e1 = EdgeAt(a, b, static_cast<double>(index + 1) / n, sagM, down);
+            return PoseBetweenEdges(e0, e1);
+        }
+    }
+
+    /**
+     * @brief Validates one net against the manifest, appending a clear error
+     * per problem. Shared by the loader and the assembler so a sidecar built
+     * in memory (configurator) fails the same way as one loaded from disk.
+     * @return True when the net is spawnable.
+     */
+    bool ValidateNetConfig(const NetConfig& net, const RobotManifest& manifest,
+                           std::vector<std::string>& errors);
+
+    /**
      * @struct LinkManifestOverride
      * @brief CAD collider modifications and exclusions for a link (Schema v1.1).
      */
@@ -506,6 +666,7 @@ namespace FRCBananaSim::Robot::Schema
         std::vector<CollisionOverrideConfig> collisionOverrides;
         BallPathConfig ballPath;
         ManifestOverrides manifestOverrides;
+        std::vector<NetConfig> nets;
 
         /**
          * @brief Looks up a mechanism configuration by name.
@@ -538,6 +699,14 @@ namespace FRCBananaSim::Robot::Schema
          */
         const JointLimitOverride* FindJointOverride(const std::string& jointName) const;
         JointLimitOverride* FindJointOverride(const std::string& jointName);
+
+        /**
+         * @brief Looks up a net/cover configuration by name.
+         * @param netName Unique net identifier.
+         * @return Pointer to net config, or nullptr if not found.
+         */
+        const NetConfig* FindNet(const std::string& netName) const;
+        NetConfig* FindNet(const std::string& netName);
 
         /**
          * @brief Computes effective limits for a joint, factoring in sidecar overrides over CAD defaults.

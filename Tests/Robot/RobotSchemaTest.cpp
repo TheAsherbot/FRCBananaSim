@@ -8,6 +8,7 @@
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Robot/Schema/RobotManifest.h"
 #include "Robot/Schema/RobotSidecar.h"
+#include "Robot/Schema/RobotSidecarSerializer.h"
 #include "Robot/Schema/MaterialLibrary.h"
 
 #include <nlohmann/json.hpp>
@@ -560,6 +561,152 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, link->colliders[2].HasRoleFlag("structure"));
                 TEST_EXPECT_FALSE(ctx, link->colliders[2].HasRoleFlag("ignore_ball"));
             }
+        }
+
+        // =============================================================
+        // TS: Nets / flexible covers (parse, round-trip, validation, geometry)
+        // =============================================================
+        {
+            std::cout << "  -> Nets: parse, JSON round-trip, validation, strip geometry\n";
+            nlohmann::json sidecarJson = nlohmann::json::parse(R"({
+                "schemaVersion": "1.1.0",
+                "nets": [
+                    { "name": "TopNet", "enabled": true, "segmentsPerSpan": 4,
+                      "thickness_m": 0.008, "sag_m": 0.03, "material": "bumper_fabric",
+                      "stations": [
+                        { "name": "Basket",
+                          "left":  { "link": "basket", "point_m": [0.10, 0.30, 0.55] },
+                          "right": { "link": "basket", "point_m": [0.10, -0.30, 0.55] } },
+                        { "name": "ShooterDip",
+                          "left":  { "link": "base_link", "point_m": [0.25, 0.28, 0.30] },
+                          "right": { "link": "base_link", "point_m": [0.25, -0.28, 0.30] } },
+                        { "name": "IntakeTop",
+                          "left":  { "link": "side_plates", "point_m": [0.05, 0.26, 0.12] },
+                          "right": { "link": "side_plates", "point_m": [0.05, -0.26, 0.12] } }
+                      ] }
+                ]
+            })");
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromJson(sidecarJson));
+            const auto& sidecar = loader.GetSidecar();
+            TEST_EXPECT_EQ(ctx, sidecar.nets.size(), static_cast<size_t>(1));
+            const NetConfig* net = sidecar.FindNet("TopNet");
+            TEST_EXPECT_TRUE(ctx, net != nullptr);
+            if (net)
+            {
+                TEST_EXPECT_TRUE(ctx, net->enabled);
+                TEST_EXPECT_EQ(ctx, net->segmentsPerSpan, 4);
+                TEST_EXPECT_NEAR(ctx, net->thicknessM, 0.008, tolerance);
+                TEST_EXPECT_NEAR(ctx, net->sagM, 0.03, tolerance);
+                TEST_EXPECT_EQ(ctx, net->stations.size(), static_cast<size_t>(3));
+                TEST_EXPECT_EQ(ctx, net->stations[0].left.link, std::string("basket"));
+                TEST_EXPECT_EQ(ctx, net->stations[2].right.link, std::string("side_plates"));
+                TEST_EXPECT_NEAR(ctx, net->stations[0].left.pointM.y, 0.30, tolerance);
+                TEST_EXPECT_NEAR(ctx, net->stations[1].right.pointM.z, 0.30, tolerance);
+            }
+
+            // Round-trip through the serializer.
+            nlohmann::json serialized = RobotSidecarSerializer::SerializeToJson(sidecar);
+            TEST_EXPECT_TRUE(ctx, serialized.contains("nets"));
+            RobotSchemaLoader loader2;
+            TEST_EXPECT_TRUE(ctx, loader2.LoadSidecarFromJson(serialized));
+            const NetConfig* net2 = loader2.GetSidecar().FindNet("TopNet");
+            TEST_EXPECT_TRUE(ctx, net2 != nullptr);
+            if (net2)
+            {
+                TEST_EXPECT_EQ(ctx, net2->stations.size(), static_cast<size_t>(3));
+                TEST_EXPECT_EQ(ctx, net2->stations[1].name, std::string("ShooterDip"));
+                TEST_EXPECT_NEAR(ctx, net2->stations[2].left.pointM.x, 0.05, tolerance);
+                TEST_EXPECT_NEAR(ctx, net2->sagM, 0.03, tolerance);
+            }
+
+            // Validation against a manifest: good net passes, broken nets fail
+            // with errors naming the net.
+            nlohmann::json manifestJson = nlohmann::json::parse(R"({
+                "schemaVersion": "1.0.0", "robotName": "NetTestBot",
+                "coordinateSystem": "NWU", "units": "SI",
+                "links": [
+                    { "name": "base_link", "isRoot": true, "mass_kg": 30.0,
+                      "inertiaTensor_kgm2": { "ixx": 1.0, "iyy": 1.0, "izz": 1.0 } },
+                    { "name": "basket", "mass_kg": 5.0,
+                      "inertiaTensor_kgm2": { "ixx": 0.5, "iyy": 0.5, "izz": 0.5 } },
+                    { "name": "side_plates", "mass_kg": 4.0,
+                      "inertiaTensor_kgm2": { "ixx": 0.4, "iyy": 0.4, "izz": 0.4 } }
+                ],
+                "joints": []
+            })");
+            RobotSchemaLoader goodLoader;
+            TEST_EXPECT_TRUE(ctx, goodLoader.LoadManifestFromJson(manifestJson));
+            TEST_EXPECT_TRUE(ctx, goodLoader.LoadSidecarFromJson(sidecarJson));
+            TEST_EXPECT_TRUE(ctx, goodLoader.Validate());
+
+            nlohmann::json badSidecarJson = nlohmann::json::parse(R"({
+                "schemaVersion": "1.1.0",
+                "nets": [
+                    { "name": "BrokenNet", "segmentsPerSpan": 99, "thickness_m": -1.0,
+                      "stations": [
+                        { "name": "Only",
+                          "left":  { "link": "no_such_link", "point_m": [0, 0.2, 0] },
+                          "right": { "link": "basket", "point_m": [0, -0.2, 0] } }
+                      ] }
+                ]
+            })");
+            RobotSchemaLoader badLoader;
+            TEST_EXPECT_TRUE(ctx, badLoader.LoadManifestFromJson(manifestJson));
+            TEST_EXPECT_TRUE(ctx, badLoader.LoadSidecarFromJson(badSidecarJson));
+            TEST_EXPECT_FALSE(ctx, badLoader.Validate());
+            bool mentionsNet = false;
+            for (const auto& err : badLoader.GetErrors())
+                if (err.find("BrokenNet") != std::string::npos) mentionsNet = true;
+            TEST_EXPECT_TRUE(ctx, mentionsNet);
+
+            // Strip geometry in engine frame (+Y up): sag is zero at the
+            // stations and maximal mid-span, downward.
+            using namespace NetGeometry;
+            const StationEdge edgeA{ glm::dvec3(-0.3, 1.0, 0.0), glm::dvec3(0.3, 1.0, 0.0) };
+            const StationEdge edgeB{ glm::dvec3(-0.3, 0.6, 0.8), glm::dvec3(0.3, 0.6, 0.8) };
+            const glm::dvec3 down(0.0, -1.0, 0.0);
+            const StationEdge atStart = EdgeAt(edgeA, edgeB, 0.0, 0.05, down);
+            const StationEdge atMid = EdgeAt(edgeA, edgeB, 0.5, 0.05, down);
+            const StationEdge atEnd = EdgeAt(edgeA, edgeB, 1.0, 0.05, down);
+            TEST_EXPECT_NEAR(ctx, atStart.left.y, 1.0, tolerance);
+            TEST_EXPECT_NEAR(ctx, atEnd.left.y, 0.6, tolerance);
+            TEST_EXPECT_NEAR(ctx, atMid.left.y, 0.8 - 0.05, tolerance);
+            TEST_EXPECT_NEAR(ctx, atMid.left.z, 0.4, tolerance);
+
+            // Segment pose: width across, center on the strip, local X
+            // along the width, local Y the surface normal.
+            const SegmentPose pose = SegmentPoseAt(edgeA, edgeB, 1, 4, 0.05, down);
+            TEST_EXPECT_NEAR(ctx, pose.widthM, 0.6, tolerance);
+            TEST_EXPECT_NEAR(ctx, pose.center.x, 0.0, tolerance);
+            const glm::dvec3 localX = pose.rotation * glm::dvec3(1.0, 0.0, 0.0);
+            TEST_EXPECT_NEAR(ctx, localX.x, 1.0, 1e-4);
+            const glm::dvec3 localY = pose.rotation * glm::dvec3(0.0, 1.0, 0.0);
+            const glm::dvec3 localZ = pose.rotation * glm::dvec3(0.0, 0.0, 1.0);
+            TEST_EXPECT_NEAR(ctx, glm::dot(localX, localY), 0.0, 1e-4);
+            TEST_EXPECT_NEAR(ctx, glm::dot(localY, localZ), 0.0, 1e-4);
+            TEST_EXPECT_TRUE(ctx, localZ.z > 0.0); // runs A -> B
+
+            // Anchor following: moving station B (intake deploying) moves
+            // the last segment most and the first segment least.
+            StationEdge edgeB2 = edgeB;
+            edgeB2.left.y += 0.4;
+            edgeB2.right.y += 0.4;
+            const SegmentPose firstBefore = SegmentPoseAt(edgeA, edgeB, 0, 4, 0.0, down);
+            const SegmentPose firstAfter = SegmentPoseAt(edgeA, edgeB2, 0, 4, 0.0, down);
+            const SegmentPose lastBefore = SegmentPoseAt(edgeA, edgeB, 3, 4, 0.0, down);
+            const SegmentPose lastAfter = SegmentPoseAt(edgeA, edgeB2, 3, 4, 0.0, down);
+            TEST_EXPECT_TRUE(ctx, firstAfter.center.y > firstBefore.center.y);
+            TEST_EXPECT_TRUE(ctx, (lastAfter.center.y - lastBefore.center.y) >
+                                  (firstAfter.center.y - firstBefore.center.y));
+
+            // Anchor frame convention: NWU forward (+X) is engine front
+            // (+Z) and NWU up (+Z) is engine up (+Y). This is the
+            // conversion the assembler applies to anchor points.
+            const glm::vec3 fwd = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(1, 0, 0));
+            TEST_EXPECT_NEAR(ctx, fwd.z, 1.0, tolerance);
+            const glm::vec3 up = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(0, 0, 1));
+            TEST_EXPECT_NEAR(ctx, up.y, 1.0, tolerance);
         }
 
         std::cout << "[DONE] RobotSchemaTest\n";

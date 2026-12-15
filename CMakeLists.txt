@@ -279,6 +279,7 @@ set(CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Tools/Configurator/Panels/SensorPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/MassReconciliationPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/BumperPanel.cpp
+    FRCBananaSim/Source/Tools/Configurator/Panels/NetPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/LinterPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/SidecarConfiguratorApplication.cpp
     External/glad/src/glad.c

@@ -44,18 +44,31 @@ namespace FRCBananaSim::Tools::Configurator
         // Copy keys present in the original file but absent from the
         // serialized model (unknown/future fields) back into the output.
         // Objects recurse; arrays/scalars from the model always win.
-        void MergeUnknownFields(nlohmann::json& out, const nlohmann::json& original)
+        // Known top-level schema sections are never resurrected: the
+        // serializer omits empty collections, so a section missing from
+        // the output was emptied/deleted in the configurator (e.g. the
+        // last net or roller removed) and must stay deleted on save.
+        void MergeUnknownFields(nlohmann::json& out, const nlohmann::json& original,
+                                bool topLevel = true)
         {
+            static const std::set<std::string> kKnownTopLevelKeys = {
+                "schemaVersion", "targetManifest", "electrical", "swerve",
+                "mechanisms", "couplings", "sensors", "massReconciliation",
+                "jointOverrides", "bumpers", "rollers", "collisionOverrides",
+                "ballPath", "manifestOverrides", "nets"
+            };
             if (!out.is_object() || !original.is_object()) return;
             for (auto it = original.begin(); it != original.end(); ++it)
             {
                 if (!out.contains(it.key()))
                 {
+                    if (topLevel && kKnownTopLevelKeys.count(it.key()))
+                        continue;
                     out[it.key()] = it.value();
                 }
                 else
                 {
-                    MergeUnknownFields(out[it.key()], it.value());
+                    MergeUnknownFields(out[it.key()], it.value(), false);
                 }
             }
         }
@@ -1611,6 +1624,20 @@ namespace FRCBananaSim::Tools::Configurator
             {
                 linterWarnings.push_back("Bumper Rule Warning: Bumper height (" +
                     std::to_string(static_cast<int>(sidecar.bumpers.heightM * 39.3701)) + " in) is less than standard FRC 5-inch requirement.");
+            }
+        }
+
+        // 10. Net / flexible cover validation (same rules as loader/assembler)
+        for (size_t i = 0; i < sidecar.nets.size(); ++i)
+        {
+            Robot::Schema::ValidateNetConfig(sidecar.nets[i], manifest, linterErrors);
+            for (size_t j = i + 1; j < sidecar.nets.size(); ++j)
+            {
+                if (!sidecar.nets[i].name.empty() &&
+                    sidecar.nets[i].name == sidecar.nets[j].name)
+                {
+                    linterErrors.push_back("Duplicate net name: '" + sidecar.nets[i].name + "'");
+                }
             }
         }
     }
