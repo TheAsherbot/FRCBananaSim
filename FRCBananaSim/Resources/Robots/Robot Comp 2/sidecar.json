@@ -157,6 +157,10 @@
       "mode": "auto_hulls"
     },
     {
+      "link": "sidepannel",
+      "mode": "auto_hulls"
+    },
+    {
       "extra": [
         {
           "axis": [
@@ -172,9 +176,9 @@
           "material": "delrin",
           "name": "2_hex_wheel_1",
           "origin_m": [
-            0.5479,
-            0.2555870017404556,
-            -0.091021
+            0.15420000000000006,
+            0.26035000174045564,
+            -0.208947
           ],
           "roles": [
             "ball_guide"
@@ -189,7 +193,7 @@
           "type": "cylinder"
         }
       ],
-      "link": "sidepannel",
+      "link": "side_plates",
       "mode": "auto_hulls"
     }
   ],
@@ -793,6 +797,94 @@
       "viscousDamping": 0.0
     }
   ],
+  "nets": [
+    {
+      "enabled": true,
+      "material": "bumper_fabric",
+      "name": "Net",
+      "sag_m": 0.0,
+      "segmentsPerSpan": 4,
+      "stations": [
+        {
+          "left": {
+            "link": "base_link",
+            "point_m": [
+              -0.08889999985694885,
+              0.2905440032482147,
+              0.3499999940395355
+            ]
+          },
+          "name": "Start",
+          "right": {
+            "link": "base_link",
+            "point_m": [
+              -0.08889999985694885,
+              -0.2905440032482147,
+              0.3499999940395355
+            ]
+          }
+        },
+        {
+          "left": {
+            "link": "base_link",
+            "point_m": [
+              -0.08889999985694885,
+              0.2905440032482147,
+              0.5206999778747559
+            ]
+          },
+          "name": "Middle",
+          "right": {
+            "link": "base_link",
+            "point_m": [
+              -0.08889999985694885,
+              -0.2905440032482147,
+              0.5206999778747559
+            ]
+          }
+        },
+        {
+          "left": {
+            "link": "base_link",
+            "point_m": [
+              0.3555999994277954,
+              0.2905440032482147,
+              0.5206999778747559
+            ]
+          },
+          "name": "End",
+          "right": {
+            "link": "base_link",
+            "point_m": [
+              0.3555999994277954,
+              -0.2905440032482147,
+              0.5206999778747559
+            ]
+          }
+        },
+        {
+          "left": {
+            "link": "side_plates",
+            "point_m": [
+              0.2433917091369629,
+              0.5103809978847504,
+              0.15175251836776735
+            ]
+          },
+          "name": "Station 4",
+          "right": {
+            "link": "side_plates",
+            "point_m": [
+              0.2433917091369629,
+              0.007144018638610861,
+              0.15175251836776735
+            ]
+          }
+        }
+      ],
+      "thickness_m": 0.01
+    }
+  ],
   "rollers": [
     {
       "axisLocal": [
@@ -1101,7 +1193,7 @@
       "dioChannel": 0,
       "limitDirection": "forward",
       "name": "PivotEncoder",
-      "offset_rad": 0.0,
+      "offset_rad": 1.2569999694824219,
       "sensorToMechanismRatio": 1.0,
       "targetJoint": "intake_Revolute 21",
       "type": "rev_through_bore"

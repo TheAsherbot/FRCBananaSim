@@ -5,29 +5,29 @@
     "",
     ""
   ],
-  "cameraDistance": 2.200000047683716,
-  "cameraPitch": -14.800002098083496,
+  "cameraDistance": 1.1999998092651367,
+  "cameraPitch": 27.19007682800293,
   "cameraTarget": [
-    0.44466450810432434,
-    0.3978843092918396,
-    -0.15075185894966125
+    -0.19426098465919495,
+    0.32545754313468933,
+    0.5094026923179626
   ],
-  "cameraYaw": 219.59996032714844,
+  "cameraYaw": 293.19866943359375,
   "fovDegrees": 45.0,
   "hierarchyWidth": 180.0,
   "inspectorWidth": 558.0,
-  "invertOrbitX": false,
-  "invertOrbitY": true,
+  "invertOrbitX": true,
+  "invertOrbitY": false,
   "invertScrollZoom": true,
   "isOrthographic": true,
-  "lastRobotPath": "FRCBananaSim/Resources/Robots\\Robot Comp 2",
+  "lastRobotPath": "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\FRCBananaSim\\Resources\\Robots\\Robot Comp 2",
   "orbitSensitivity": 0.4000000059604645,
   "panSensitivity": 0.0024999999441206455,
   "preset": 1,
   "recentRobots": [
-    "FRCBananaSim/Resources/Robots/Robot Comp 2",
+    "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\FRCBananaSim\\Resources\\Robots\\Robot Comp 2",
     "FRCBananaSim/Resources/Robots/Comp 2 Robot EDITED",
-    "FRCBananaSim/Resources/Robots/Reference2026"
+    "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\FRCBananaSim\\Resources\\Robots\\Reference2026"
   ],
   "zoomSensitivity": 0.20000000298023224
 }
