@@ -576,3 +576,15 @@ Any collider
   human-player logic.
 - Pieces spawn asleep and Jolt runs multithreaded, so a full
   field of pieces settles instead of exploding.
+
+## Indicator lights
+
+Scoring Zones tab, "Indicator lights" section: place a glowing
+strip/box on a field element (e.g. the hub), pick alliance
+color, bind it to a scoring zone, and set **Flash last (s)**
++ **Flash speed (Hz)**. In Main it glows bright while the
+bound zone is active per the match timeline, flashes at the
+set speed during the last X seconds before the zone
+deactivates (shift ending), and goes dim while inactive.
+Practice = lit. Unbound = always lit. Mirror across plane
+flips alliance and zone binding (blue_score -> red_score).

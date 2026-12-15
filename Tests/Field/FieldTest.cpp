@@ -112,6 +112,35 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,
             ov.PointsMultiplierAt(om.scoringZones[0],45)==1.0);
     }
+    // Indicator light: lit while zone active, flashes in
+    // last flashLastS before deactivation, off when inactive.
+    {
+        FieldManifest im=m;
+        IndicatorLight o; o.name="Blue Hub Light";
+        o.zoneId=m.scoringZones[0].id; o.alliance="Blue";
+        o.flashLastS=3.0; o.flashHz=2.0;
+        im.indicatorLights={o};
+        std::string ierr;
+        TEST_EXPECT_TRUE(ctx,ValidateFieldManifest(im,ierr));
+        ScoringEngine ie(im); ie.SetMode(Mode::Match);
+        // Auto (both active) ends at 20 in this manifest;
+        // t=10 steady lit, t=25 inactive (Shift1), flash
+        // window 17..20 at 2 Hz: 17.1 on, 17.4 off.
+        TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(o,10));
+        TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(o,25));
+        TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(o,17.1));
+        TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(o,17.4));
+        TEST_EXPECT_NEAR(ctx,
+            ie.SecondsUntilZoneInactive(im.scoringZones[0],10),
+            10.0,1e-9);
+        // Round-trip through JSON.
+        FieldManifest im2; std::string perr;
+        TEST_EXPECT_TRUE(ctx,ParseFieldManifest(
+            SerializeFieldManifest(im),im2,perr));
+        TEST_EXPECT_EQ(ctx,(int)im2.indicatorLights.size(),1);
+        TEST_EXPECT_TRUE(ctx,
+            im2.indicatorLights[0].flashLastS==3.0);
+    }
     // MatchController practice reset keeps score.
     MatchController mc(m); mc.SetMode(Mode::Practice);
     bool teleported=false, reset=false;

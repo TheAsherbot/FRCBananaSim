@@ -448,8 +448,10 @@ namespace
         const std::filesystem::path& packDir,
         bool hideSolidMeshes,
         std::vector<Entity>& outVisualEntities,
-        bool& outHasGlb)
+        bool& outHasGlb,
+        std::vector<std::pair<Entity,int>>& outIndicators)
     {
+        outIndicators.clear();
         for (Entity vis : outVisualEntities)
         {
             if (vis != invalidEntity && scene.IsEntityValid(vis))
@@ -502,6 +504,28 @@ namespace
                     outHasGlb = true;
                 }
             }
+        }
+
+        // Indicator lights render on top of GLB or colliders.
+        for (int i=0;i<(int)manifest.indicatorLights.size();++i)
+        {
+            const auto& o=manifest.indicatorLights[i];
+            if (!o.enabled) continue;
+            const glm::dvec3 engD=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                o.centerM,manifest.fieldLengthM,manifest.fieldWidthM);
+            glm::vec3 pos((float)engD.x,(float)engD.y,(float)engD.z);
+            FRCBananaSim::Field::Collider fake;
+            fake.yawDeg=o.yawDeg; fake.pitchDeg=o.pitchDeg; fake.rollDeg=o.rollDeg;
+            glm::quat rot=FieldColliderEngineRotation(fake);
+            glm::vec3 scale((float)(std::max(0.005,o.halfExtentsM.y)*2.0),
+                            (float)(std::max(0.005,o.halfExtentsM.z)*2.0),
+                            (float)(std::max(0.005,o.halfExtentsM.x)*2.0));
+            glm::vec3 col=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
+                                           :glm::vec3(0.15f,0.35f,1.0f);
+            size_t before=outVisualEntities.size();
+            addVisualEntity(pos,rot,scale,PrimitiveShape::Cube,col,1.0f);
+            if (outVisualEntities.size()>before)
+                outIndicators.push_back({outVisualEntities.back(),i});
         }
 
         if (outHasGlb)
@@ -842,7 +866,7 @@ int main(int argc, char* argv[])
     bool showColliders = false;
     bool showWheelContacts = true;
     bool showBeamBreakLasers = true;
-    bool showTrajectoryTrails = false;
+    bool showTrajectoryTrails = true;
     bool debugDrawAlwaysOnTop = false;
     bool hideSolidMeshes = false;
 
@@ -946,6 +970,7 @@ int main(int argc, char* argv[])
     std::string fieldStatus = "no field pack loaded";
     std::string loadedFieldPack;
     std::vector<Entity> fieldVisualEntities;
+    std::vector<std::pair<Entity,int>> fieldIndicatorEntities;
     bool hasFieldVisualGlb = false;
     auto loadFieldPack = [&](const std::string& want) -> bool
     {
@@ -967,7 +992,8 @@ int main(int argc, char* argv[])
                 fieldStatus = world.GetFieldManifest().seasonName;
                 loadedFieldPack = pack.value().filename().string();
                 BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
-                    pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb);
+                    pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb,
+                    fieldIndicatorEntities);
                 trackManagedPieces();
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
@@ -1092,7 +1118,7 @@ int main(int argc, char* argv[])
                 }
             }
 
-            if (showTrajectoryTrails && (bt.launched || speedSq > 0.0625f))
+            if (bt.launched || speedSq > 0.0625f)
             {
                 auto& trail = projectileTrajectoryHistory[bt.entity];
                 if (trail.empty() || glm::distance(trail.back(), pos) > 0.02f)
@@ -1224,6 +1250,26 @@ int main(int argc, char* argv[])
         }
 
         renderer.BeginFrame();
+        // Indicator lights: bright while bound zone active,
+        // flashing in last seconds, dim otherwise.
+        if (!fieldIndicatorEntities.empty())
+        {
+            const auto& manifest=world.GetFieldManifest();
+            auto* matchCtl=world.GetMatchController();
+            double t=matchCtl?matchCtl->MatchElapsedS():0.0;
+            for (auto& [ent,idx]: fieldIndicatorEntities)
+            {
+                if (idx<0||idx>=(int)manifest.indicatorLights.size()) continue;
+                auto* mesh=scene.GetComponent<MeshComponent>(ent);
+                if (!mesh) continue;
+                const auto& o=manifest.indicatorLights[idx];
+                bool lit=!matchCtl||matchCtl->Scoring().IndicatorLit(o,t);
+                glm::vec3 base=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
+                                                :glm::vec3(0.15f,0.35f,1.0f);
+                mesh->color=lit?base:base*0.12f;
+                mesh->alpha=lit?1.0f:0.55f;
+            }
+        }
         cameraModeIndex = (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::FreeFly) ? 0 : 1;
 
         auto& input = renderer.GetInput();
@@ -1722,10 +1768,7 @@ int main(int argc, char* argv[])
                     ImGui::Checkbox("Draw Colliders (Wireframe)", &showColliders);
                     ImGui::Checkbox("Draw Swerve Wheels & Contact Spikes", &showWheelContacts);
                     ImGui::Checkbox("Draw Beam-Break Lasers", &showBeamBreakLasers);
-                    if (ImGui::Checkbox("Draw Ball Trajectory Trails", &showTrajectoryTrails) && !showTrajectoryTrails)
-                    {
-                        projectileTrajectoryHistory.clear();
-                    }
+                    ImGui::Checkbox("Draw Ball Trajectory Trails", &showTrajectoryTrails);
                     ImGui::Checkbox("Always On Top (No Depth Occlusion)", &debugDrawAlwaysOnTop);
 
                     if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSolidMeshes))
@@ -1790,7 +1833,6 @@ int main(int argc, char* argv[])
                         static_cast<unsigned long long>(wsStats.pwmPackets),
                         static_cast<unsigned long long>(wsStats.joystickPackets));
                     ImGui::Text("Ages: LastPkt=%.2fs | LastDS=%.2fs | LastMotor=%.2fs",
-
                         wsDiag.secondsSinceLastPacket,
                         wsDiag.secondsSinceLastDsPacket,
                         wsDiag.secondsSinceLastMotorPacket);
@@ -1812,6 +1854,7 @@ int main(int argc, char* argv[])
                     {
                         ImGui::TextDisabled("No DriverStation JSON payload received yet.");
                     }
+
                     ImGui::Separator();
                     ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f),
                         "Discovered Motor Controllers (%zu)", wsDiag.motorDevices.size());
