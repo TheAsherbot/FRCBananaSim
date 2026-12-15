@@ -46,6 +46,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         Model::WheelContactProbe QueryWheelContact(const glm::vec3& hubPosition,
             double wheelRadius, double wheelWidth) const override;
 
+        Model::WheelContactProbe QueryWheelContactOriented(const glm::vec3& hubPosition,
+            double wheelRadius, double wheelWidth, const glm::quat& wheelOrientation) const override;
+
         /**
          * @brief Sets the chassis body handle to ignore during collision queries.
          * @param bodyID Jolt body handle of the chassis.

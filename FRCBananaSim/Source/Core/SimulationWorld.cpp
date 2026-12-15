@@ -772,7 +772,9 @@ namespace FRCBananaSim::Core
         const Robot::Schema::RobotSidecar& sidecar,
         const Robot::Schema::MaterialLibrary& materials,
         const RobotSlotConfig& cfg,
-        std::string& outError)
+        std::string& outError,
+        const Calibration::CalibrationOverlay* calibration,
+        const Calibration::CalibrationSourceHashes* sourceHashes)
     {
         if (!initialized_)
         {
@@ -806,8 +808,8 @@ namespace FRCBananaSim::Core
             materials,
             spawnPosEngine,
             spawnRotEngine,
-            nullptr,
-            nullptr,
+            calibration,
+            sourceHashes,
             physicsSystem_.get(),
             slotIndex,
             flightAeroSystem_.get());

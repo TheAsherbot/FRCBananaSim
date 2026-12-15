@@ -73,6 +73,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
     Model::WheelContactProbe SwerveTerrainProbe::QueryWheelContact(const glm::vec3& hubPosition,
         double wheelRadius, double wheelWidth) const
     {
+        return QueryWheelContactOriented(hubPosition, wheelRadius, wheelWidth, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+    }
+
+    Model::WheelContactProbe SwerveTerrainProbe::QueryWheelContactOriented(const glm::vec3& hubPosition,
+        double wheelRadius, double wheelWidth, const glm::quat& wheelOrientation) const
+    {
         SIM_PROFILE_SCOPE("SwerveTerrainProbe::QueryWheelContact");
 
         Model::WheelContactProbe probe;
@@ -95,10 +101,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         );
 
         // In Jolt, CylinderShape axis is along Y (+Y Up).
-        // A rolling wheel axle lies horizontally along engine X (+X Right).
-        // Rotate 90 degrees around Z to orient cylinder axis along +X Right:
+        // When wheelOrientation is NWU identity (+X Forward, +Y Left, +Z Up),
+        // rotate -90 deg around Engine Z so cylinder axis lies along +X Right (wheel axle).
         constexpr float halfSqrt2 = 0.70710678f;
-        JPH::Quat joltWheelRot(0.0f, 0.0f, -halfSqrt2, halfSqrt2);
+        const JPH::Quat localAxleRot(0.0f, 0.0f, -halfSqrt2, halfSqrt2);
+        const glm::dquat engWheelQ = Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(
+            glm::dquat(wheelOrientation.w, wheelOrientation.x, wheelOrientation.y, wheelOrientation.z));
+        const JPH::Quat worldWheelQ(
+            static_cast<float>(engWheelQ.x),
+            static_cast<float>(engWheelQ.y),
+            static_cast<float>(engWheelQ.z),
+            static_cast<float>(engWheelQ.w));
+        JPH::Quat joltWheelRot = (worldWheelQ * localAxleRot).Normalized();
 
         JPH::RMat44 queryTransform = JPH::RMat44::sRotationTranslation(joltWheelRot, joltHubPos);
 
@@ -110,7 +124,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         StaticObjectLayerFilter objectFilter;
         JPH::IgnoreSingleBodyFilter bodyFilter(ignoredBodyID);
 
-        JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> collector;
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
 
         context.GetPhysicsSystem().GetNarrowPhaseQuery().CollideShape(
             wheelShape.GetPtr(),
@@ -124,46 +138,67 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             bodyFilter
         );
 
-        if (collector.HadHit())
+        if (!collector.mHits.empty())
         {
-            const JPH::CollideShapeResult& hit = collector.mHit;
-
-            // Penetration depth: > 0 means overlapping, <= 0 means within separation distance
-            double depth = static_cast<double>(hit.mPenetrationDepth);
-
-            // Direction ground pushes wheel upwards out of collision: -mPenetrationAxis
-            JPH::Vec3 groundNormalEng = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3(0.0f, 1.0f, 0.0f));
-
-            // Ensure normal points upwards towards the wheel hub
-            if (groundNormalEng.GetY() < 0.0f)
+            auto extractNormalNWU = [](const JPH::CollideShapeResult& hit) -> glm::vec3
             {
-                groundNormalEng = -groundNormalEng;
+                JPH::Vec3 groundNormalEng = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3(0.0f, 1.0f, 0.0f));
+                if (groundNormalEng.GetY() < 0.0f)
+                {
+                    groundNormalEng = -groundNormalEng;
+                }
+                glm::vec3 engNormal(groundNormalEng.GetX(), groundNormalEng.GetY(), groundNormalEng.GetZ());
+                glm::vec3 normalNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engNormal);
+                float len = glm::length(normalNWU);
+                return (len > 1e-5f) ? (normalNWU / len) : glm::vec3(0.0f, 0.0f, 1.0f);
+            };
+
+            struct ContactHit { glm::vec3 normal; double depth; };
+            std::vector<ContactHit> positiveHits;
+            positiveHits.reserve(collector.mHits.size());
+            glm::vec3 weightedNormal(0.0f);
+            double bestSepDepth = -1e9;
+            glm::vec3 bestSepNormal(0.0f, 0.0f, 1.0f);
+
+            for (const auto& hit : collector.mHits)
+            {
+                const double depth = static_cast<double>(hit.mPenetrationDepth);
+                const glm::vec3 normalNWU = extractNormalNWU(hit);
+                if (depth > 1e-6)
+                {
+                    positiveHits.push_back({normalNWU, depth});
+                    weightedNormal += static_cast<float>(depth) * normalNWU;
+                }
+                if (depth > bestSepDepth)
+                {
+                    bestSepDepth = depth;
+                    bestSepNormal = normalNWU;
+                }
             }
 
-            // Canonical conversion from Jolt Engine back to NWU:
-            glm::vec3 engNormal(
-                groundNormalEng.GetX(),
-                groundNormalEng.GetY(),
-                groundNormalEng.GetZ()
-            );
-            glm::vec3 normalNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engNormal);
-
-            float len = glm::length(normalNWU);
-            if (len > 1e-5f)
+            if (!positiveHits.empty())
             {
-                normalNWU /= len;
+                float wLen = glm::length(weightedNormal);
+                glm::vec3 blendedNormal = (wLen > 1e-5f) ? (weightedNormal / wLen) : positiveHits.front().normal;
+                double effectiveDepth = 0.0;
+                for (const auto& ch : positiveHits)
+                {
+                    double proj = ch.depth * std::max(0.0, static_cast<double>(glm::dot(ch.normal, blendedNormal)));
+                    effectiveDepth = std::max(effectiveDepth, proj);
+                }
+
+                probe.surfaceNormal = blendedNormal;
+                probe.penetrationDepth = effectiveDepth;
+                probe.hasContact = (effectiveDepth > 0.0);
+                probe.contactPoint = hubPosition - blendedNormal * static_cast<float>(wheelRadius - effectiveDepth);
             }
-            else
+            else if (bestSepDepth > -1e8)
             {
-                normalNWU = glm::vec3(0.0f, 0.0f, 1.0f);
+                probe.surfaceNormal = bestSepNormal;
+                probe.penetrationDepth = bestSepDepth;
+                probe.hasContact = false;
+                probe.contactPoint = hubPosition - bestSepNormal * static_cast<float>(wheelRadius - bestSepDepth);
             }
-
-            probe.surfaceNormal = normalNWU;
-            probe.penetrationDepth = depth;
-            probe.hasContact = (depth > 0.0);
-
-            // Contact point on wheel mid-plane: c = h - n * (R - d)
-            probe.contactPoint = hubPosition - normalNWU * static_cast<float>(wheelRadius - depth);
         }
 
         return probe;

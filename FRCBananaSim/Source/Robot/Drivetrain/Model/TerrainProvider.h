@@ -6,6 +6,7 @@
 #pragma once
 
 #include <glm/vec3.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 namespace FRCBananaSim::Robot::Drivetrain::Model
 {
@@ -43,5 +44,20 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          */
         virtual WheelContactProbe QueryWheelContact(const glm::vec3& hubPosition,
             double wheelRadius, double wheelWidth) const = 0;
+
+        /**
+         * @brief Queries terrain contact with an explicitly oriented wheel axle in world NWU frame.
+         * @param hubPosition Center of wheel hub in world coordinates (+X Forward, +Y Left, +Z Up).
+         * @param wheelRadius Nominal undeformed outer wheel radius (m).
+         * @param wheelWidth Wheel tread width (m).
+         * @param wheelOrientation World NWU orientation of the steered wheel frame (+X heading, +Y axle, +Z up).
+         * @return WheelContactProbe struct containing surface normal and compression depth.
+         */
+        virtual WheelContactProbe QueryWheelContactOriented(const glm::vec3& hubPosition,
+            double wheelRadius, double wheelWidth, const glm::quat& wheelOrientation) const
+        {
+            (void)wheelOrientation;
+            return QueryWheelContact(hubPosition, wheelRadius, wheelWidth);
+        }
     };
 }
