@@ -2489,6 +2489,11 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 +"  ("+o.alliance+" hub, "
                 +(o.segmentNames.empty()?"always on"
                     :std::to_string(o.segmentNames.size())+" timeframe(s)")+")";
+            // Stable ###id: header text changes when
+            // timeframes/hub are picked, and ImGui keys
+            // open state by ID - without this, every
+            // checkbox click collapsed the entry.
+            hdr+="###indicator"+std::to_string(i);
             if(ImGui::CollapsingHeader(hdr.c_str())){
             { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",o.name.c_str());
               if(ImGui::InputText("Name",nm,sizeof(nm))) o.name=nm; }
