@@ -5122,6 +5122,27 @@
       "rollDeg": 0.0,
       "shape": "Box",
       "yawDeg": 90.0
+    },
+    {
+      "centerM": [
+        11.820249596069335,
+        6.445145059082041,
+        0.3794225000000009
+      ],
+      "group": "",
+      "halfExtentsM": [
+        0.5969099999999994,
+        0.15240999999999993,
+        0.3762475
+      ],
+      "halfHeightM": 0.0,
+      "material": "polycarbonate",
+      "name": "Red Audiance Trench Wall",
+      "pitchDeg": 0.0,
+      "radiusM": 0.0,
+      "rollDeg": 0.0,
+      "shape": "Box",
+      "yawDeg": 0.0
     }
   ],
   "coordinateFrame": "WPILibBlueOriginNWU",
@@ -5283,7 +5304,7 @@
         0.17779999999999999
       ],
       "spawnEvent": "blue_spawn",
-      "startingStock": 12,
+      "startingStock": 24,
       "typeId": "fuel",
       "yawDeg": 0.0
     },
@@ -5305,7 +5326,7 @@
         0.17779999999999999
       ],
       "spawnEvent": "red_spawn",
-      "startingStock": 12,
+      "startingStock": 24,
       "typeId": "fuel",
       "yawDeg": 0.0
     }
