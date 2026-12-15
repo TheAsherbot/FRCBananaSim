@@ -4184,12 +4184,14 @@ namespace FRCBananaSim::Playground
 
         // Computed placement (mirrors Tools/fill_basket_positions.py):
         // the basket volume is UNDER the net span with the largest
-        // horizontal footprint. Fit a ball grid to that span (columns
-        // across its width, rows along its length), stack layers
-        // downward from just under the net surface, and spawn the balls
-        // inside the basket at zero velocity. Dropping from above the
-        // robot just lands them on top of the net.
-        constexpr int kFillBallCount = 18;
+        // horizontal footprint. Hex-pack balls into that span (rows
+        // along its length at pitch spacing*sqrt(3)/2, alternate rows
+        // one ball fewer and centered, offsetting them half a spacing
+        // across), stack layers downward from just under the net
+        // surface, fill bottom layer first, and spawn inside the
+        // basket at zero velocity. Dropping from above the robot just
+        // lands them on top of the net.
+        const int requestedBallCount = std::clamp(robotFillBallCount, 1, 48);
         const double ballDiameterM = robotBallDiameterIn * 0.0254;
         if (!assembledRobot.nets.empty() &&
             assembledRobot.nets[0].stations.size() >= 2)
@@ -4248,35 +4250,83 @@ namespace FRCBananaSim::Playground
                 {
                     const glm::dvec3 c0 = edges[bestSpan].center;
                     const glm::dvec3 c1 = edges[bestSpan + 1].center;
-                    const int cols = std::max(1, static_cast<int>(
-                        (bestWidth - 2.0 * kClearanceM) / spacingM));
-                    const int rows = std::max(1, static_cast<int>(
-                        (bestLength - 2.0 * kClearanceM) / spacingM));
-                    const int layers = (kFillBallCount + cols * rows - 1) /
-                                       (cols * rows);
+                    // Hex packing: centers stay radius+clearance from
+                    // every span edge. Rows start one inset from the
+                    // start edge and step rowPitch along the span.
+                    const double insetM = ballDiameterM * 0.5 + kClearanceM;
+                    const double rowPitchM =
+                        spacingM * std::sqrt(3.0) * 0.5;
+                    const int maxCols = std::max(1, static_cast<int>(
+                        (bestWidth - 2.0 * insetM) / spacingM) + 1);
+                    std::vector<double> rowOffsets;
+                    for (double along = -bestLength * 0.5 + insetM;
+                         along <= bestLength * 0.5 - insetM + 1e-9;
+                         along += rowPitchM)
+                    {
+                        rowOffsets.push_back(along);
+                    }
+                    if (rowOffsets.empty()) rowOffsets.push_back(0.0);
+                    std::vector<int> rowCols;
+                    int perLayer = 0;
+                    for (size_t row = 0; row < rowOffsets.size(); ++row)
+                    {
+                        const int cols = (row % 2 == 0)
+                            ? maxCols : std::max(1, maxCols - 1);
+                        rowCols.push_back(cols);
+                        perLayer += cols;
+                    }
                     // Span axes in XZ: u along the span, v across it.
                     const glm::dvec2 u = glm::normalize(glm::dvec2(
                         c1.x - c0.x, c1.z - c0.z));
                     const glm::dvec2 v(-u.y, u.x);
                     const glm::dvec2 centerXZ(
                         (c0.x + c1.x) * 0.5, (c0.z + c1.z) * 0.5);
-                    int spawned = 0;
-                    for (int layer = 0; layer < layers && spawned < kFillBallCount; ++layer)
+                    // Net surface height above a row: linear between
+                    // station heights, minus parabolic sag.
+                    auto topCenterY = [&](double along)
                     {
-                        for (int row = 0; row < rows && spawned < kFillBallCount; ++row)
+                        const double t = 0.5 + along / bestLength;
+                        const double surfaceY =
+                            c0.y + (c1.y - c0.y) * t -
+                            net.config.sagM * 4.0 * t * (1.0 - t);
+                        return surfaceY - net.config.thicknessM * 0.5 -
+                               kClearanceM - ballDiameterM * 0.5;
+                    };
+                    // Lowest layer still clears the floor (chassis
+                    // origin height); that bounds grid capacity.
+                    double floorY = 0.0;
+                    if (const auto* ct = scene.GetComponent<TransformComponent>(
+                            assembledRobot.chassisEntity))
+                    {
+                        floorY = ct->position.y;
+                    }
+                    double lowestTopCenterY = topCenterY(rowOffsets.front());
+                    for (double along : rowOffsets)
+                        lowestTopCenterY =
+                            std::min(lowestTopCenterY, topCenterY(along));
+                    const int maxLayers = std::max(1, static_cast<int>(
+                        (lowestTopCenterY - floorY -
+                         ballDiameterM * 0.5) / spacingM) + 1);
+                    const int capacity = perLayer * maxLayers;
+                    const int ballCount =
+                        std::min(requestedBallCount, capacity);
+                    int spawned = 0;
+                    // Fill bottom layer first.
+                    for (int layerFromBottom = 0;
+                         layerFromBottom < maxLayers && spawned < ballCount;
+                         ++layerFromBottom)
+                    {
+                        const int layer = maxLayers - 1 - layerFromBottom;
+                        for (size_t row = 0;
+                             row < rowOffsets.size() && spawned < ballCount;
+                             ++row)
                         {
-                            const double along =
-                                (row - (rows - 1) * 0.5) * spacingM;
-                            // Net surface height above this row: linear
-                            // between station heights, minus parabolic sag.
-                            const double t = 0.5 + along / bestLength;
-                            const double surfaceY =
-                                c0.y + (c1.y - c0.y) * t -
-                                net.config.sagM * 4.0 * t * (1.0 - t);
-                            const double y = surfaceY -
-                                net.config.thicknessM * 0.5 - kClearanceM -
-                                ballDiameterM * 0.5 - layer * spacingM;
-                            for (int col = 0; col < cols && spawned < kFillBallCount; ++col)
+                            const double along = rowOffsets[row];
+                            const double y =
+                                topCenterY(along) - layer * spacingM;
+                            const int cols = rowCols[row];
+                            for (int col = 0;
+                                 col < cols && spawned < ballCount; ++col)
                             {
                                 const double across =
                                     (col - (cols - 1) * 0.5) * spacingM;
@@ -4291,6 +4341,13 @@ namespace FRCBananaSim::Playground
                             }
                         }
                     }
+                    robotFillBasketStatus =
+                        "Placed " + std::to_string(spawned) + " balls" +
+                        (requestedBallCount > capacity
+                             ? " (max " + std::to_string(capacity) +
+                                   " fits under the net)"
+                             : "") +
+                        ".";
                     return;
                 }
             }
@@ -5072,11 +5129,19 @@ namespace FRCBananaSim::Playground
                 ClearRobotBalls();
                 robotBurstRemaining = 0;
             }
-            if (ImGui::Button("Fill Basket (18 Balls)", ImVec2(availW, 30.0f)))
+            ImGui::PushItemWidth(availW * 0.52f);
+            ImGui::SliderInt("Fill Basket Balls", &robotFillBallCount, 1, 48);
+            ImGui::PopItemWidth();
+            char fillLabel[64];
+            std::snprintf(fillLabel, sizeof(fillLabel),
+                          "Fill Basket (%d Balls)", robotFillBallCount);
+            if (ImGui::Button(fillLabel, ImVec2(availW, 30.0f)))
             {
                 FillRobotBasket();
             }
-            ImGui::TextWrapped("Fill Basket places 18 balls inside the basket under the net, in a grid computed from the net span geometry.");
+            ImGui::TextWrapped("Fill Basket hex-packs balls inside the basket under the net, bottom layer first, computed from the net span geometry.");
+            if (!robotFillBasketStatus.empty())
+                ImGui::TextWrapped("%s", robotFillBasketStatus.c_str());
         }
 
         // Contact-diagnostics recording (mirrors Main; no controller or

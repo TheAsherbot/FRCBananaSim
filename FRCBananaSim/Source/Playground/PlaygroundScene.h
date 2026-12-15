@@ -428,6 +428,8 @@ namespace FRCBananaSim::Playground
         float robotBallDiameterIn = 6.0f;
         int robotBallSquishPreset = 1; // 0=Soft, 1=Medium, 2=Firm
         int robotBurstRemaining = 0;
+        int robotFillBallCount = 24;
+        std::string robotFillBasketStatus;
         double robotBurstTimer = 0.0;
         size_t robotTelemetryFlywheelIdx = 0;
         double robotLastNormalForceN = 0.0;
