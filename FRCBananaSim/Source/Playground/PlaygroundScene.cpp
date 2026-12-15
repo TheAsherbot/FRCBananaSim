@@ -4182,10 +4182,124 @@ namespace FRCBananaSim::Playground
         ClearRobotBalls();
         robotBurstRemaining = 0;
 
-        // Hopper center is not generically known from the sidecar, so
-        // drop a loose 3x3x2 grid above the chassis center and let the
-        // balls settle into the basket/net under gravity. Spawned above
-        // the robot (never inside colliders) at zero velocity.
+        // Computed placement (mirrors Tools/fill_basket_positions.py):
+        // the basket volume is UNDER the net span with the largest
+        // horizontal footprint. Fit a ball grid to that span (columns
+        // across its width, rows along its length), stack layers
+        // downward from just under the net surface, and spawn the balls
+        // inside the basket at zero velocity. Dropping from above the
+        // robot just lands them on top of the net.
+        constexpr int kFillBallCount = 18;
+        const double ballDiameterM = robotBallDiameterIn * 0.0254;
+        if (!assembledRobot.nets.empty() &&
+            assembledRobot.nets[0].stations.size() >= 2)
+        {
+            const auto& net = assembledRobot.nets[0];
+            auto anchorWorld = [&](const Robot::NetAnchorRuntime& anchor)
+            {
+                return glm::dvec3(Robot::LinkFrame::GetWorld(
+                    scene, anchor.linkEntity, anchor.localOffsetEngine,
+                    glm::quat(1.0f, 0.0f, 0.0f, 0.0f), nullptr).position);
+            };
+            struct StationEdge { glm::dvec3 left, right, center; double width; };
+            std::vector<StationEdge> edges;
+            bool anchorsValid = true;
+            for (const auto& station : net.stations)
+            {
+                if (!scene.IsEntityValid(station.left.linkEntity) ||
+                    !scene.IsEntityValid(station.right.linkEntity))
+                {
+                    anchorsValid = false;
+                    break;
+                }
+                StationEdge edge;
+                edge.left = anchorWorld(station.left);
+                edge.right = anchorWorld(station.right);
+                edge.center = (edge.left + edge.right) * 0.5;
+                edge.width = std::hypot(edge.left.x - edge.right.x,
+                                        edge.left.z - edge.right.z);
+                edges.push_back(edge);
+            }
+            if (anchorsValid)
+            {
+                // Basket span = largest horizontal footprint (length x width).
+                int bestSpan = -1;
+                double bestArea = 0.0, bestLength = 0.0, bestWidth = 0.0;
+                for (size_t i = 0; i + 1 < edges.size(); ++i)
+                {
+                    const double length = std::hypot(
+                        edges[i + 1].center.x - edges[i].center.x,
+                        edges[i + 1].center.z - edges[i].center.z);
+                    const double width =
+                        std::min(edges[i].width, edges[i + 1].width);
+                    if (length * width > bestArea)
+                    {
+                        bestArea = length * width;
+                        bestSpan = static_cast<int>(i);
+                        bestLength = length;
+                        bestWidth = width;
+                    }
+                }
+                constexpr double kClearanceM = 0.003;
+                const double spacingM = ballDiameterM + 0.002;
+                if (bestSpan >= 0 &&
+                    bestLength >= ballDiameterM + 2.0 * kClearanceM &&
+                    bestWidth >= ballDiameterM + 2.0 * kClearanceM)
+                {
+                    const glm::dvec3 c0 = edges[bestSpan].center;
+                    const glm::dvec3 c1 = edges[bestSpan + 1].center;
+                    const int cols = std::max(1, static_cast<int>(
+                        (bestWidth - 2.0 * kClearanceM) / spacingM));
+                    const int rows = std::max(1, static_cast<int>(
+                        (bestLength - 2.0 * kClearanceM) / spacingM));
+                    const int layers = (kFillBallCount + cols * rows - 1) /
+                                       (cols * rows);
+                    // Span axes in XZ: u along the span, v across it.
+                    const glm::dvec2 u = glm::normalize(glm::dvec2(
+                        c1.x - c0.x, c1.z - c0.z));
+                    const glm::dvec2 v(-u.y, u.x);
+                    const glm::dvec2 centerXZ(
+                        (c0.x + c1.x) * 0.5, (c0.z + c1.z) * 0.5);
+                    int spawned = 0;
+                    for (int layer = 0; layer < layers && spawned < kFillBallCount; ++layer)
+                    {
+                        for (int row = 0; row < rows && spawned < kFillBallCount; ++row)
+                        {
+                            const double along =
+                                (row - (rows - 1) * 0.5) * spacingM;
+                            // Net surface height above this row: linear
+                            // between station heights, minus parabolic sag.
+                            const double t = 0.5 + along / bestLength;
+                            const double surfaceY =
+                                c0.y + (c1.y - c0.y) * t -
+                                net.config.sagM * 4.0 * t * (1.0 - t);
+                            const double y = surfaceY -
+                                net.config.thicknessM * 0.5 - kClearanceM -
+                                ballDiameterM * 0.5 - layer * spacingM;
+                            for (int col = 0; col < cols && spawned < kFillBallCount; ++col)
+                            {
+                                const double across =
+                                    (col - (cols - 1) * 0.5) * spacingM;
+                                const glm::dvec2 xz = centerXZ +
+                                    u * along + v * across;
+                                SpawnRobotBall(
+                                    glm::vec3(static_cast<float>(xz.x),
+                                              static_cast<float>(y),
+                                              static_cast<float>(xz.y)),
+                                    glm::vec3(0.0f));
+                                ++spawned;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Fallback (no net, or no span big enough for one ball): drop a
+        // loose 3x3x2 grid above the chassis center and let the balls
+        // settle under gravity. Spawned above the robot (never inside
+        // colliders) at zero velocity.
         glm::vec3 cPos(0.0f);
         glm::quat cRot(1.0f, 0.0f, 0.0f, 0.0f);
         if (auto* ct = scene.GetComponent<TransformComponent>(assembledRobot.chassisEntity))
@@ -4193,8 +4307,8 @@ namespace FRCBananaSim::Playground
             cPos = ct->position;
             cRot = ct->rotation;
         }
-        const float ballDiameterM = robotBallDiameterIn * 0.0254f;
-        const float spacingM = std::max(0.16f, ballDiameterM * 1.05f);
+        const float dropDiameterM = robotBallDiameterIn * 0.0254f;
+        const float dropSpacingM = std::max(0.16f, dropDiameterM * 1.05f);
 
         // Spawn just above the robot's actual top (link + net collider
         // bounds) so balls settle gently instead of raining from 1.15 m.
@@ -4257,7 +4371,7 @@ namespace FRCBananaSim::Playground
         }
         // Layer 0 center: one ball radius + 2 cm above the robot top,
         // clamped so a tall mechanism can't push the drop back up high.
-        const float baseY = std::clamp(robotTopY + ballDiameterM * 0.5f + 0.02f,
+        const float baseY = std::clamp(robotTopY + dropDiameterM * 0.5f + 0.02f,
             0.70f, 0.95f);
         for (int layer = 0; layer < 2; ++layer)
         {
@@ -4266,10 +4380,10 @@ namespace FRCBananaSim::Playground
                 for (int iz = -1; iz <= 1; ++iz)
                 {
                     glm::vec3 pos = cPos + (cRot * glm::vec3(
-                        static_cast<float>(ix) * spacingM, 0.0f,
-                        static_cast<float>(iz) * spacingM));
+                        static_cast<float>(ix) * dropSpacingM, 0.0f,
+                        static_cast<float>(iz) * dropSpacingM));
                     pos.y = baseY +
-                        static_cast<float>(layer) * (ballDiameterM + 0.01f);
+                        static_cast<float>(layer) * (dropDiameterM + 0.01f);
                     SpawnRobotBall(pos, glm::vec3(0.0f));
                 }
             }
@@ -4962,7 +5076,7 @@ namespace FRCBananaSim::Playground
             {
                 FillRobotBasket();
             }
-            ImGui::TextWrapped("Fill Basket drops 18 balls just above the robot top; let them settle into the basket/net.");
+            ImGui::TextWrapped("Fill Basket places 18 balls inside the basket under the net, in a grid computed from the net span geometry.");
         }
 
         // Contact-diagnostics recording (mirrors Main; no controller or
