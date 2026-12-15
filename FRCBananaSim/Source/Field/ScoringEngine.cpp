@@ -62,6 +62,36 @@ bool ScoringEngine::ZoneActive(const ScoringZone& z, double t) const {
     (void)anyApplicable; // covered only by other-type
     return true;         // segments: not governed, active
 }
+double ScoringEngine::SecondsUntilZoneInactive(
+        const ScoringZone& z, double t) const {
+    if (mode_==Mode::Practice || !z.gatedByTimeline)
+        return 1e30;
+    if (!ZoneActive(z,t)) return 0.0;
+    double best=1e30;
+    for (auto& seg: manifest_.matchTiming.segments) {
+        for (double edge: {seg.startS, seg.endS}) {
+            if (edge>t && edge-t<best && !ZoneActive(z,edge))
+                best=edge-t;
+        }
+    }
+    return best;
+}
+bool ScoringEngine::IndicatorLit(const IndicatorLight& o,
+                                 double t) const {
+    if (!o.enabled) return false;
+    if (o.zoneId.empty()) return true;
+    const ScoringZone* zone=nullptr;
+    for (auto& z: manifest_.scoringZones)
+        if (z.id==o.zoneId) zone=&z;
+    if (!zone) return false;
+    if (!ZoneActive(*zone,t)) return false;
+    if (o.flashLastS>0 && o.flashHz>0 &&
+        SecondsUntilZoneInactive(*zone,t)<=o.flashLastS) {
+        double phase=t*o.flashHz;
+        return (phase-std::floor(phase))<0.5;
+    }
+    return true;
+}
 double ScoringEngine::PointsMultiplierAt(
         const ScoringZone& z, double t) const {
     double mult=1.0;
