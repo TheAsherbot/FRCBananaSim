@@ -1442,9 +1442,17 @@ int FieldBuilderState::MirrorItemAcrossPlane(
             }else{
                 bool placed=false;
                 if(replaceExisting)
-                    for(auto&e:m.colliders)
-                        if(e.name==c.name&&
-                           &e!=&m.colliders[i]){ e=c; placed=true; break; }
+                    for(size_t ei=0;ei<m.colliders.size();++ei){
+                        // Never replace a source piece: names
+                        // without RED/BLUE tokens stay the same,
+                        // so the "counterpart" search matched
+                        // the originals and mirroring just moved
+                        // them instead of duplicating.
+                        if(std::find(srcIdx.begin(),srcIdx.end(),ei)!=
+                           srcIdx.end()) continue;
+                        if(m.colliders[ei].name==c.name){
+                            m.colliders[ei]=c; placed=true; break; }
+                    }
                 if(!placed){
                     c.name=UniqueColliderName(m,c.name);
                     m.colliders.push_back(c);
