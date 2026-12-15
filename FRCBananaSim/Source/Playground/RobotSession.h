@@ -641,7 +641,10 @@ namespace FRCBananaSim::Session
         rb.angularDamping = 0.30f;
         rb.friction = std::min(params.friction, kFieldFriction);
         rb.restitution = params.restitution;
-        rb.allowSleeping = false;
+        // Pieces must sleep: a full field is 456 balls, and
+        // 456 permanently-awake bodies at 1 kHz both explode
+        // from contact jitter and eat the whole frame.
+        rb.allowSleeping = true;
         rb.linearVelocity = velocity;
         scene.AddComponent(ball, rb);
 
