@@ -762,6 +762,17 @@ int main(int argc, char* argv[])
                 fieldStatus = world.GetFieldManifest().seasonName;
                 loadedFieldPack = pack.value().filename().string();
                 trackManagedPieces();
+                // Field load teleports the robot to its start
+                // pose; re-anchor the orbit camera there or the
+                // chassis-delta tracker flings the target away.
+                if (auto* ct = scene.GetComponent<TransformComponent>(
+                        robot.chassisEntity)) {
+                    lastChassisPos = ct->position;
+                    if (camera.GetMode() ==
+                        FRCBananaSim::Renderer::Camera::Mode::Orbit)
+                        camera.orbitTarget =
+                            ct->position + glm::vec3(0.0f, 0.30f, 0.0f);
+                }
                 return true;
             }
             fieldStatus = err;
