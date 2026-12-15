@@ -2432,49 +2432,6 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             z.name=z.id;
             z.alliance="Blue"; z.type="PieceEntersZone"; z.shape="Box";
             z.centerM={m.fieldLengthM/2,m.fieldWidthM/2,1}; m.scoringZones.push_back(z); });
-        ImGui::Separator();
-        ImGui::TextDisabled("Indicator lights (glow while bound zone is active)");
-        for(size_t i=0;i<m.indicatorLights.size();++i){
-            auto&o=m.indicatorLights[i]; ImGui::PushID((int)(10000+i));
-            std::string hdr=(o.name.empty()?"indicator":o.name)
-                +"  ("+o.alliance+" -> "+(o.zoneId.empty()?"unbound":o.zoneId)+")";
-            if(ImGui::CollapsingHeader(hdr.c_str())){
-            { char nm[128]; std::snprintf(nm,sizeof(nm),"%s",o.name.c_str());
-              if(ImGui::InputText("Name",nm,sizeof(nm))) o.name=nm; }
-            ImGui::TextDisabled("Alliance (color):");
-            for(auto*al:{"Blue","Red"}){ ImGui::SameLine();
-                if(ImGui::SmallButton(al)) DiscreteEdit(state,[&]{ o.alliance=al; }); }
-            ImGui::TextDisabled("Bound zone:");
-            if(ImGui::SmallButton("(unbound - always lit)"))
-                DiscreteEdit(state,[&]{ o.zoneId=""; });
-            for(auto&z:m.scoringZones){ ImGui::SameLine();
-                if(ImGui::SmallButton(z.id.c_str()))
-                    DiscreteEdit(state,[&]{ o.zoneId=z.id; }); }
-            InputDouble3("Center (m)",&o.centerM.x);
-            InputDouble3("Half-size (m) - full size is 2x this",&o.halfExtentsM.x);
-            LabeledInputDouble("Yaw (deg)",&o.yawDeg);
-            LabeledInputDouble("Pitch (deg)",&o.pitchDeg);
-            LabeledInputDouble("Roll (deg)",&o.rollDeg);
-            LabeledInputDouble("Flash last (s, 0 = steady)",&o.flashLastS);
-            LabeledInputDouble("Flash speed (Hz)",&o.flashHz);
-            ImGui::Checkbox("Enabled",&o.enabled);
-            if(ImGui::Button("Mirror across plane"))
-                state.MirrorItemAcrossPlane("indicator",i,
-                    (size_t)std::max(0,ui.selectedPlane),
-                    true,false);
-            SameLineIfFits("Delete"); if(ImGui::Button("Delete")){
-                DiscreteEdit(state,[&]{ m.indicatorLights.erase(m.indicatorLights.begin()+i); });
-                ImGui::PopID(); break; }
-            }
-            ImGui::PopID(); }
-        if(ImGui::Button("Add Indicator Light")) DiscreteEdit(state,[&]{
-            FRCBananaSim::Field::IndicatorLight o;
-            o.name="Blue Hub Light";
-            o.zoneId=m.scoringZones.empty()?"":m.scoringZones[0].id;
-            o.alliance="Blue";
-            o.centerM={m.fieldLengthM/4,m.fieldWidthM/2,1.8};
-            o.flashLastS=3.0; o.flashHz=2.0;
-            m.indicatorLights.push_back(o); });
         ImGui::EndTabItem();
     }
     if(ImGui::BeginTabItem("Game Pieces",nullptr,

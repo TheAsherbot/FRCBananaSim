@@ -1583,28 +1583,6 @@ int FieldBuilderState::MirrorItemAcrossPlane(
                     m.startZones[j]=z; placed=true; break; }
         if(!placed) m.startZones.push_back(z);
         done=1; }
-    }else if(kind=="indicator"&&i<m.indicatorLights.size()){
-        auto o=m.indicatorLights[i];
-        glm::dvec3 from=o.centerM;
-        o.centerM=rf.Point(o.centerM);
-        glm::dmat3 R=YawPitchRollMat(o.yawDeg,o.pitchDeg,o.rollDeg);
-        MatToYawPitchRoll(rf.Mat()*R*rf.Mat(),
-                          o.yawDeg,o.pitchDeg,o.rollDeg);
-        bool cross=crossesHalf(from,o.centerM);
-        if(cross){
-            o.alliance=FlipAlliance(o.alliance);
-            o.zoneId=swapName(o.zoneId,true);
-        }
-        if(!o.name.empty()) o.name=swapName(o.name,cross);
-        if(inPlace){ m.indicatorLights[i]=o; done=1; }
-        else{
-        bool placed=false;
-        if(replaceExisting&&!o.name.empty())
-            for(size_t j=0;j<m.indicatorLights.size();++j)
-                if(j!=i&&m.indicatorLights[j].name==o.name){
-                    m.indicatorLights[j]=o; placed=true; break; }
-        if(!placed) m.indicatorLights.push_back(o);
-        done=1; }
     }
     if(!done){ Undo(); return 0; }
     SyncHistoryBaseline();
@@ -1646,10 +1624,6 @@ int FieldBuilderState::MirrorAllAcrossPlane(size_t planeIdx,
         size_t nst=manifest.startZones.size();
         for(size_t i=0;i<nst;++i)
             done+=MirrorItemAcrossPlane("start zone",i,planeIdx,
-                                        replaceExisting);
-        size_t ni=manifest.indicatorLights.size();
-        for(size_t i=0;i<ni;++i)
-            done+=MirrorItemAcrossPlane("indicator",i,planeIdx,
                                         replaceExisting);
     }
     return done;

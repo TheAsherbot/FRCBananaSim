@@ -23,17 +23,6 @@ public:
     const std::map<std::string,int>& ZonePoints() const { return zonePoints_; }
     std::string AutoWinner() const;
     bool ZoneActive(const ScoringZone& z, double matchTimeS) const;
-    // Seconds until this zone next deactivates (inf if it
-    // never does / Practice / ungated). Drives indicator
-    // flash-before-shift-end.
-    double SecondsUntilZoneInactive(const ScoringZone& z,
-                                    double matchTimeS) const;
-    // Indicator light state at match time: lit while its
-    // bound zone is active; flashing (square wave at
-    // flashHz) during the last flashLastS seconds before
-    // deactivation. Unbound (empty zoneId) = always lit.
-    bool IndicatorLit(const IndicatorLight& o,
-                      double matchTimeS) const;
     // Product of pointsMultiplier over all overlapping
     // segments covering t that apply to this zone.
     double PointsMultiplierAt(const ScoringZone& z,
