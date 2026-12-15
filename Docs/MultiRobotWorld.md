@@ -7,7 +7,7 @@
 Instead of letting each robot allocate and step its own `PhysicsSystem`, `SimulationWorld` owns:
 
 - **One ECS `Scene`** and **one `JoltContext`**.
-- **One world-owned `PhysicsSystem`** (stepped once per substep, managing field colliders, managed/free game pieces, and all active robot bodies).
+- **One world-owned `PhysicsSystem`** (stepped once per 200 Hz outer step, managing field colliders, managed/free game pieces, and all active robot bodies).
 - **One `Interaction::Systems::FlightAerodynamicsSystem`**.
 - **Field & Match state** (`Field::FieldManifest`, static field colliders, `Field::PieceManager`, `Field::MatchController`, and `Field::ScoringEngine`).
 - **6 `RobotSlot` entries (`0..5`)**, each holding an optional `Robot::AssembledRobot`, `Control::SimInputs` / `Control::SimOutputs`, `Session::TransportSession`, `Bridge::SharedMemoryBridge`, and `Bridge::HALSimWebSocketServer`.
@@ -44,3 +44,14 @@ All per-robot systems scope their ECS queries to their owning robot rather than 
 
 - Verified by `MultiRobotWorldTest` (`FRCBananaSim_Tests.exe --multi-robot`), covering 6 concurrent full `AssembledRobot` instances in one world, bumper-to-bumper collision impulse, isolated electrical/input/sensor state, and `TeleportRobot`.
 - Multi-slot UI controls (6-slot Match roster GUI) and headless/fleet CLI runners are planned for Block 8C.
+
+## Step rates
+
+- **1 kHz plant substep:** Phoenix closed-loop controllers,
+  motor plants, swerve chassis solver, mechanism systems,
+  roller contact, flywheel, composite mass.
+- **200 Hz outer step:** Jolt physics (chassis, field
+  colliders, all game pieces), flight aero, CCD sync,
+  transport poll/output, piece-state sync, match/scoring
+  update, diagnostic logging.
+- **50 Hz:** HALSim WebSocket publish to robot code.

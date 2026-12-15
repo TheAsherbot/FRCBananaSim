@@ -228,3 +228,5 @@ Distributed under the MIT License. See `LICENSE` for more information.
 - **GUI**: [Dear ImGui](https://github.com/ocornut/imgui) by Omar Cornut
 - **JSON**: [nlohmann/json](https://github.com/nlohmann/json) by Niels Lohmann
 - **Math**: [GLM (OpenGL Mathematics)](https://github.com/g-truc/glm)
+
+Block 8A (field, FieldBuilder, scoring, match/practice) and 8B (multi-robot world) are complete on Dev and merged to main 2026-12-14. See `Docs/FieldBuilderAndMatchGuide.md` and `Docs/MultiRobotWorld.md`.

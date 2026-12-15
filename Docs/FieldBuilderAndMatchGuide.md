@@ -452,8 +452,12 @@ Any collider
   **Snap visuals** moves the GLB face onto the other face.
   **Move <item> onto other face** moves just that collider,
   zone, spawn, spawn grid, or station onto the other face
-  (normal component only). Two visual faces and AprilTags
-  (official layout) are measure-only. One undo step per move.
+  (normal component only). Two visual faces are measure-only. AprilTag + visual face
+  shows tag center, face center, and center-to-center delta,
+  with **Align ALL AprilTags to face center** and **Align ALL
+  AprilTags to clicked point** (use clicked point when the
+  CAD face is large — its center is not where the tag sits);
+  X/Y/Z checkboxes mask axes. Tag moves are in Ctrl+Z undo. One undo step per move.
   Clicking a visual face also groups the whole CAD face (all
   connected coplanar triangles highlight green, yellow marker =
   face center) and shows its triangle count, area, face center
@@ -521,3 +525,54 @@ Any collider
   layout. A piece type with an intended count but no placed spawns
   gets that many pieces in a centered grid; a count/spawn mismatch
   is warned about, never silently topped up.
+
+## Mirror planes, multi-select, and preview layers
+
+- **Mirror Planes tab** (right side): create planes by offset
+  from a face, between two faces, at an angle from a face or
+  edge, offset from another plane, custom point+normal, or
+  field center. The Create Plane GUI only shows the inputs the
+  selected mode needs (Select Face 1 / Face 2 / Edge buttons arm
+  the next preview click). Mirroring replaces the old
+  Mirror Red<->Blue / Left<->Right buttons: select items
+  (shift-click range, ctrl-click toggle, in the list or the 3D
+  preview; plain click single-selects), then **Mirror Selected
+  Across Plane**. Options: replace existing counterpart
+  (never overwrites a source piece), mirror in place (no
+  copy), and Mirror All (optionally including
+  zones/spawns/grids/spawners). Name/alliance/event tokens
+  swap when the copy lands on the other field half.
+- **AprilTags** section in the same tab: move all tags by
+  X/Y/Z offset and yaw about field center; saved to
+  `apriltags.json` on pack Save with a timestamped backup.
+- Preview layer toggles include **Planes** and **Carpet**;
+  measured-face highlights respect their layer toggle.
+- Entry headers collapse only via the arrow; clicking the
+  header body selects.
+- Numeric fields accept units and expressions (`7"`,
+  `5mm + 7"`, `1/4rad + 72deg`).
+- Import folders never appear in the pack dropdown, and
+  importing over an existing pack backs up `field.json` to a
+  timestamped `.bak` first.
+
+## Match/practice runtime
+
+- The field pack auto-loads at Main startup (configured pack
+  from `banana_sim.cfg` `field=`, else first pack); switch
+  packs with the dropdown in Practice / Match.
+- Station cameras are always defined; robot start poses are
+  optional per station (`hasStartPose`, saved in field.json)
+  and the runtime start pose is picked in Practice / Match.
+- **Start zones** are enforced in Match mode (violations block
+  Teleport, shown red) and warn-only in Practice (yellow).
+- **Timeline segments** are generic and may overlap/stack
+  (e.g. a points-multiplier overlay on top of a hub shift);
+  overlaps and gaps are yellow warnings, saving is allowed.
+  A scoring zone with "Gated by match timeline" checked only
+  scores when an applicable segment allows its alliance;
+  points multiplier is the product over covering segments.
+- **Piece spawners** are generic (stock, capacity, spawn/add
+  events, spawn area with yaw/pitch/roll); no game-specific
+  human-player logic.
+- Pieces spawn asleep and Jolt runs multithreaded, so a full
+  field of pieces settles instead of exploding.
