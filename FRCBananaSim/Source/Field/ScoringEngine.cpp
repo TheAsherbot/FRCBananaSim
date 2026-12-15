@@ -79,11 +79,13 @@ double ScoringEngine::SecondsUntilZoneInactive(
 bool ScoringEngine::IndicatorLit(const IndicatorLight& o,
                                  double t) const {
     if (!o.enabled) return false;
+    if (mode_==Mode::Practice) return true;
+    // Lit only while BOTH conditions hold (each optional):
+    // during any picked timeframe, AND while the bound
+    // gated zone is active. Flashes in the last seconds
+    // before either condition ends.
+    double secondsLeft=1e30;
     if (!o.segmentNames.empty()) {
-        // Timeframe mode: lit during any selected segment
-        // (Practice = lit), flashing in the last seconds
-        // of whichever selected segment is ending.
-        if (mode_==Mode::Practice) return true;
         bool inAny=false;
         for (auto& seg: manifest_.matchTiming.segments) {
             bool selected=false;
@@ -92,22 +94,20 @@ bool ScoringEngine::IndicatorLit(const IndicatorLight& o,
             if (!selected) continue;
             if (t<seg.startS||t>=seg.endS) continue;
             inAny=true;
-            if (o.flashLastS>0 && o.flashHz>0 &&
-                seg.endS-t<=o.flashLastS) {
-                double phase=t*o.flashHz;
-                return (phase-std::floor(phase))<0.5;
-            }
+            secondsLeft=std::min(secondsLeft,seg.endS-t);
         }
-        return inAny;
+        if (!inAny) return false;
     }
-    if (o.zoneId.empty()) return true;
-    const ScoringZone* zone=nullptr;
-    for (auto& z: manifest_.scoringZones)
-        if (z.id==o.zoneId) zone=&z;
-    if (!zone) return false;
-    if (!ZoneActive(*zone,t)) return false;
+    if (!o.zoneId.empty()) {
+        const ScoringZone* zone=nullptr;
+        for (auto& z: manifest_.scoringZones)
+            if (z.id==o.zoneId) zone=&z;
+        if (!zone||!ZoneActive(*zone,t)) return false;
+        secondsLeft=std::min(secondsLeft,
+            SecondsUntilZoneInactive(*zone,t));
+    }
     if (o.flashLastS>0 && o.flashHz>0 &&
-        SecondsUntilZoneInactive(*zone,t)<=o.flashLastS) {
+        secondsLeft<=o.flashLastS) {
         double phase=t*o.flashHz;
         return (phase-std::floor(phase))<0.5;
     }

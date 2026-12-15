@@ -2516,10 +2516,29 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                         else o.segmentNames.erase(std::remove(
                             o.segmentNames.begin(),o.segmentNames.end(),
                             seg.name),o.segmentNames.end());
-                        o.zoneId=""; });
+                    });
             }
             if(o.segmentNames.empty())
                 ImGui::TextDisabled("(none picked = always on)");
+            ImGui::TextDisabled("And while gated zone is active:");
+            {
+                std::vector<std::string> zones={"(any - no zone condition)"};
+                for(auto&z:m.scoringZones) zones.push_back(z.id);
+                int cur=0;
+                for(int k=1;k<(int)zones.size();++k)
+                    if(zones[k]==o.zoneId) cur=k;
+                ImGui::SetNextItemWidth(-1);
+                if(ImGui::BeginCombo("##gatedzone",zones[cur].c_str())){
+                    for(int k=0;k<(int)zones.size();++k){
+                        bool sel=(k==cur);
+                        if(ImGui::Selectable(zones[k].c_str(),sel))
+                            DiscreteEdit(state,[&]{
+                                o.zoneId=k==0?"":zones[k]; });
+                        if(sel) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+            }
             if(o.faceTrianglesM.empty()){
                 ImGui::TextDisabled("Face: none (own box below)");
             }else{

@@ -150,6 +150,13 @@ void RunFieldTest(TestContext& ctx){
         TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(tf,27.1));
         TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,27.4));
         TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(tf,35));
+        // AND: timeframe + gated zone both required.
+        // blue_goal gated off in Shift1 (20..30), on in
+        // Shift2 (30..40); tf picks both shifts.
+        IndicatorLight both=tf; both.zoneId="blue_goal";
+        TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(both,25));
+        TEST_EXPECT_TRUE(ctx,ie.IndicatorLit(both,35));
+        TEST_EXPECT_FALSE(ctx,ie.IndicatorLit(both,10));
         // Picked-face triangles round-trip.
         IndicatorLight fo=o;
         fo.faceTrianglesM={{0,0,1},{1,0,1},{1,1,1}};
