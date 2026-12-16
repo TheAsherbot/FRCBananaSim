@@ -15,6 +15,12 @@
  * The test station starts and resets with no floor balls; spawn them explicitly.
  */
 
+/*
+* 
+* 
+* 
+*/
+
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
 #include "Core/ECS/Core/Scene.h"
@@ -1074,6 +1080,7 @@ int main(int argc, char* argv[])
         }
     };
 
+
     auto resetSimulation = [&]()
     {
         clearFloorBalls();
@@ -1107,6 +1114,7 @@ int main(int argc, char* argv[])
         }
     };
 
+
     // 11. Simulation Timing & HALSim Connection State
     double simSpeed = 1.0;
     double simAccumulator = 0.0;
@@ -1128,12 +1136,14 @@ int main(int argc, char* argv[])
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
 
+
         // Track ball flight & trajectory trails using transforms/velocities
         // already pulled from Jolt (avoids per-substep Jolt mutex locks across 400+ balls).
         for (auto& bt : ballTrackers)
         {
             if (bt.entity == invalidEntity || !scene.IsEntityValid(bt.entity)) continue;
             bt.lifeTimeS += stepDt;
+
 
             auto* tc = scene.GetComponent<TransformComponent>(bt.entity);
             auto* rb = scene.GetComponent<RigidBodyComponent>(bt.entity);
@@ -1175,6 +1185,7 @@ int main(int argc, char* argv[])
             }
         }
     };
+
 
     world.onSubstepComplete = [&](double dt)
     {
@@ -1250,6 +1261,7 @@ int main(int argc, char* argv[])
                 }
             }
             sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
+
 
             // Contact-force diagnostics for the latest Jolt step
             // (step index repeats if this sample fell between physics
