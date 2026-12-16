@@ -174,16 +174,21 @@ namespace FRCBananaSim::Tests
                 for (int step = 0; step < 600; ++step)
                 {
                     world.Step(0.005);
-                    if (step >= 100)
+                    // Track Y from step 0: the 310621c launch happened
+                    // in the first 0.35 s (Y to 1.52 m), inside the
+                    // old step>=100 blind window.
                     {
                         auto* ct = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
                             slot->robot.chassisEntity);
                         minY = std::min(minY, static_cast<double>(ct->position.y));
                         maxY = std::max(maxY, static_cast<double>(ct->position.y));
-                        const auto diag = world.GetJoltContext().GetLatestContactDiagnostics();
-                        maxGroundPen = std::max(maxGroundPen,
-                            diag.categories[static_cast<size_t>(
-                                Physics::ContactDiag::Category::ChassisGround)].penetrationMaxM);
+                        if (step >= 100)
+                        {
+                            const auto diag = world.GetJoltContext().GetLatestContactDiagnostics();
+                            maxGroundPen = std::max(maxGroundPen,
+                                diag.categories[static_cast<size_t>(
+                                    Physics::ContactDiag::Category::ChassisGround)].penetrationMaxM);
+                        }
                     }
                 }
                 const double yawDeg = std::abs(glm::degrees(slot->outputs.gyroYaw));

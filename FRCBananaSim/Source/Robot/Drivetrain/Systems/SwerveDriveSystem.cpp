@@ -118,6 +118,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
     {
         velocityDeltaLin = glm::vec3(0.0f);
         velocityDeltaAng = glm::vec3(0.0f);
+        // Next ingestion snaps to the (teleported) Jolt pose; the
+        // rate clamp below is for continuous contact correction,
+        // not for reference/teleport discontinuities. Also covers
+        // spawn, where composite CG is not yet computed here.
+        poseIngestionPrimed = false;
 
         Entity chassisEntity = ResolveChassisEntity();
         if (chassisEntity == invalidEntity)
@@ -297,6 +302,22 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             // (wall/bumper positional response must stay crisp), and
             // the Jolt body itself is never teleported -- plant pose
             // simply converges to it at the clamped rate.
+            if (!poseIngestionPrimed)
+            {
+                // First ingestion after Initialize/ResetPose: snap.
+                // Plant pose was seeded with composite CG still zero
+                // (CompositeMassSystem runs later in the pipeline),
+                // so plant height is chassis-origin height while
+                // posNWU is CG height. Rate-clamping that gap holds
+                // the plant one CG height low; the tire model then
+                // sees hub penetration equal to the CG height
+                // (~0.2 m at 120 kN/m per wheel) and launches the
+                // robot (log: vz 6 m/s, Y to 2.0 m, zero balls).
+                // CompositeMassSystem (stage 5) runs before this
+                // (stage 6), so CG is valid by now.
+                poseIngestionPrimed = true;
+            }
+            else
             {
                 const auto& plantState = chassis->drivetrainModel->GetChassisState();
                 const double maxDz = 0.05 * dt;

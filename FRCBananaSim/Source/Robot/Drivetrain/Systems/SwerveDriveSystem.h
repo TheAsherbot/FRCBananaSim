@@ -112,6 +112,16 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         glm::vec3 velocityDeltaLin{ 0.0f };
         glm::vec3 velocityDeltaAng{ 0.0f };
         bool isInitialized = false;
+        // False until the first Jolt pose ingestion after Initialize/
+        // ResetPose. That first ingestion must snap, not rate-clamp:
+        // plant pose is seeded before CompositeMassSystem has run, so
+        // the composite CG is still zero and plant height is the
+        // chassis origin, one CG height below the ingested CG pose.
+        // Clamping that reference correction holds the plant at
+        // origin height while the tire springs (which expect CG
+        // height) see a full CG-height penetration and launch the
+        // robot. See FixedUpdate ingestion.
+        bool poseIngestionPrimed = false;
 
         void InitializeModel();
     };
