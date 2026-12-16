@@ -1,6 +1,6 @@
 /**
  * @file RenderSystem.h
- * @brief ECS system dispatching draw calls for entities with mesh and transform components.
+ * @brief ECS system dispatching batched primitive and GLB draw calls through the Block 9 HDR/shadow/PBR pipeline.
  */
 
 #pragma once
@@ -8,43 +8,42 @@
 #include "Core/ECS/Core/System.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Renderer/Renderer.h"
+
 #include <array>
 #include <vector>
-
-namespace FRCBananaSim::Renderer
-{
-    class Renderer;
-}
 
 namespace FRCBananaSim::Renderer::Systems
 {
     /**
      * @class RenderSystem
-     * @brief Traverses visible entities and coordinates frame drawing with the Renderer.
+     * @brief Traverses visible entities and coordinates shadow, HDR PBR, and translucent passes with the Renderer.
      */
     class RenderSystem : public Core::ECS::ISystem
     {
     public:
-        /**
-         * @brief Constructs the RenderSystem bound to an active Scene and Renderer.
-         * @param scene Reference to the parent ECS Scene.
-         * @param renderer Reference to the hardware Renderer.
-         */
         RenderSystem(Core::ECS::Core::Scene& scene, Renderer& renderer);
 
-        /**
-         * @brief Queries renderable entities, submits meshes, and flushes debug line draws.
-         */
         void RenderUpdate() override;
+
+        /** Builds the current frame's RenderFrameSubmission (including entity velocities and extra triangles). */
+        void BuildSubmission(RenderFrameSubmission& outSubmission);
+
+        /** Optional pointer to caller-managed extra triangles (AprilTags, indicator lights, nets) rendered inside the HDR/camera passes. */
+        void SetExtraTriangles(const std::vector<SceneTriangleBatch>* tris) { extraTriangles_ = tris; }
 
     private:
         Renderer& renderer;
-        struct DrawEntry {
+        struct DrawEntry
+        {
             Components::MeshComponent mesh;
             Core::ECS::Components::WorldTransformComponent transform;
+            glm::vec3 linearVelocity{ 0.0f };
+            glm::vec3 angularVelocity{ 0.0f };
         };
         std::array<std::vector<PrimitiveInstance>, 5> opaqueBuckets_;
+        std::array<std::vector<PrimitiveInstance>, 5> translucentBuckets_;
         std::vector<DrawEntry> opaqueGlbs_;
-        std::vector<DrawEntry> translucentMeshes_;
+        std::vector<DrawEntry> translucentGlbs_;
+        const std::vector<SceneTriangleBatch>* extraTriangles_ = nullptr;
     };
 }

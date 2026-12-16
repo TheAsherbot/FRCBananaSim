@@ -55,7 +55,7 @@ namespace FRCBananaSim::Tools::Configurator
                 "schemaVersion", "targetManifest", "electrical", "swerve",
                 "mechanisms", "couplings", "sensors", "massReconciliation",
                 "jointOverrides", "bumpers", "rollers", "collisionOverrides",
-                "ballPath", "manifestOverrides", "nets"
+                "ballPath", "manifestOverrides", "nets", "cameras"
             };
             if (!out.is_object() || !original.is_object()) return;
             for (auto it = original.begin(); it != original.end(); ++it)
@@ -144,6 +144,8 @@ namespace FRCBananaSim::Tools::Configurator
         selectedCoupling.clear();
         selectedSensor.clear();
         selectedCollider.clear();
+        selectedNet.clear();
+        selectedCamera.clear();
         ClearHoverState();
 
         statusMessage = "Ready. Open a CAD folder or load Reference2026 to begin.";
@@ -876,6 +878,39 @@ namespace FRCBananaSim::Tools::Configurator
         }
 
         sensor.parentLink = newParentLink;
+        sidecarVersion++;
+        return true;
+    }
+
+    bool ConfiguratorState::SetCameraParentLinkPreserveWorld(Robot::Schema::RobotCameraConfig& cam, const std::string& newParentLink)
+    {
+        if (newParentLink.empty()) return false;
+
+        const std::string defaultRoot = !manifest.links.empty() ? manifest.links[0].name : std::string();
+        const std::string oldParent = cam.parentLink.empty() ? defaultRoot : cam.parentLink;
+        if (oldParent == newParentLink)
+        {
+            if (cam.parentLink != newParentLink)
+            {
+                cam.parentLink = newParentLink;
+                sidecarVersion++;
+                return true;
+            }
+            return false;
+        }
+
+        const auto poses = ComputeLinkPosesNWU();
+        const LinkPoseNWU fromPose = LookupLinkPoseNWU(poses, oldParent);
+        const LinkPoseNWU toPose = LookupLinkPoseNWU(poses, newParentLink);
+        const glm::dquat qToInv = glm::conjugate(toPose.rot);
+
+        const glm::dvec3 worldMountPos = fromPose.pos + (fromPose.rot * cam.mountOffsetM);
+        cam.mountOffsetM = qToInv * (worldMountPos - toPose.pos);
+
+        const glm::dquat worldMountRot = fromPose.rot * cam.mountRotationQuat;
+        cam.mountRotationQuat = glm::normalize(qToInv * worldMountRot);
+
+        cam.parentLink = newParentLink;
         sidecarVersion++;
         return true;
     }
@@ -1654,6 +1689,46 @@ namespace FRCBananaSim::Tools::Configurator
                     linterErrors.push_back("Duplicate net name: '" + sidecar.nets[i].name + "'");
                 }
             }
+        }
+
+        // 11. Cameras & Vision validation + SystemCore CM5 & Rolling-Shutter warnings
+        Robot::Schema::ValidateCameraConfigs(sidecar.cameras, manifest, linterErrors);
+
+        int activeSystemCoreCount = 0;
+        for (const auto& cam : sidecar.cameras)
+        {
+            if (cam.cameraKind == "systemcore_usb")
+            {
+                linterWarnings.push_back(
+                    "Camera '" + cam.name + "': SystemCore USB-as-Limelight runs vision pipelines on the SystemCore CM5 CPU; "
+                    "not recommended for heavy workloads—consider dedicated Limelight hardware.");
+                if (cam.enabled)
+                {
+                    ++activeSystemCoreCount;
+                }
+            }
+
+            if (cam.optics.shutterMode == "rolling" && cam.enabled)
+            {
+                bool hasAprilTag = false;
+                for (const auto& pipe : cam.pipelines)
+                {
+                    if (pipe.type == "apriltag") { hasAprilTag = true; break; }
+                }
+                const bool zeroCalib = (cam.intrinsics.fx <= 0.0)
+                    || (std::abs(cam.intrinsics.k1) < 1e-9 && std::abs(cam.intrinsics.k2) < 1e-9 && std::abs(cam.intrinsics.k3) < 1e-9);
+                if (hasAprilTag && zeroCalib)
+                {
+                    linterWarnings.push_back(
+                        "Camera '" + cam.name + "': Rolling-shutter camera running an 'apriltag' pipeline without calibration intrinsics/distortion.");
+                }
+            }
+        }
+        if (activeSystemCoreCount >= 2)
+        {
+            linterWarnings.push_back(
+                "SystemCore CM5 CPU Budget Warning: " + std::to_string(activeSystemCoreCount)
+                + " simultaneous systemcore_usb vision pipelines are enabled; simulated CPU latency (tl) inflation and FPS throttling will occur.");
         }
     }
 

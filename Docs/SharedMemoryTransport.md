@@ -24,7 +24,7 @@ goes stale (250 ms) or the bridge stops, after which the WebSocket
 fallback may claim it. Every ownership change clears retained
 per-device commands so nothing stale leaks into the plant.
 
-## Protocol v3 notes
+## Protocol notes (v3 additions, still current in v4)
 
 - SparkFlex is a distinct device kind from SparkMax end to end
   (sidecar vendor `REV_SparkFlex`, `SPARK Flex [<id>]` SimDevice,
@@ -54,7 +54,7 @@ per-device commands so nothing stale leaks into the plant.
   and recopy the extension DLL together (`build_dll.bat`). A stale
   DLL fails visibly by heartbeat absence (different mapping name)
   instead of misrouting.
-- V3 adds a demand-valid flag: a device discovered through brake
+- A demand-valid flag (added in v3): a device discovered through brake
   mode alone carries no voltage demand and cannot force 0 V over a
   live command. Command frames are full snapshots, so a device or
   PWM channel absent from a frame is retired and its slot demand
@@ -118,8 +118,8 @@ MotorType key exists.
 - **No Sim GUI / no Driver Station**: `HALSIM_EXTENSIONS` listed only the
   BananaSim DLL; add the Sim GUI and DriverStation socket DLLs back.
 - **No shared-memory heartbeat after updating BananaSim**: the copied
-  extension DLL is still protocol v1; rebuild and recopy it (see
-  Protocol v3 notes).
+  extension DLL is from an older protocol version (different mapping
+  name); rebuild and recopy it with `build_dll.bat` (current: v4).
 
 Protocol: `FRCBananaSim/Source/Bridge/SharedMemoryProtocol.h`
 (magic/version checked, sequence-locked command/feedback frames,
@@ -145,3 +145,15 @@ SystemCore toolchain installed.
 | `1`..`5` | `Local\BananaSimSharedStateV4_slot1` .. `Local\BananaSimSharedStateV4_slot5` | `:3301` .. `:3305` |
 
 On the robot-code side, set `BANANASIM_SHM_NAME` in a non-zero slot's process environment (for example `Local\BananaSimSharedStateV4_slot1`) so `halsim_bananasim.dll` connects to that slot's block instead of slot 0. Explicit overrides (`RobotSlotConfig::shmMappingName` and `RobotSlotConfig::wsPort`) are also supported via `SimulationWorld`.
+
+## Not carried over shared memory
+
+Block 10 Limelight vision does not use this transport: sidecar
+`cameras[]` results publish over NT4 (`/<ntTableName>/*`, BananaSim as
+NT4 client to robot code by default) with embedded MJPEG/web/REST
+servers, independent of which slot/transport owns motor commands.
+`botpose*` there is analytical ground truth plus modeled noise and
+`tl`/`cl` latency is claimed, not an actual delivery delay — see
+[LimelightGuide.md](LimelightGuide.md). Block 9 rendering settings
+(fidelity tiers, venue presets, per-preset `render_profiles.json`)
+are local Main-app state and likewise never travel over shared memory.

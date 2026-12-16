@@ -370,3 +370,15 @@ Fill these in `PopulateSample` / `populateSample` from your real sensors, in can
 | Other modes | `cmd.mode` can also be `TorqueCurrent`, `PositionVoltage`, `VelocityVoltage` with `cmd.demand` set manually. | `cmd.mode` can also be `MotorControlMode.TORQUE_CURRENT`, `POSITION_VOLTAGE`, `VELOCITY_VOLTAGE` with `cmd.demand` set manually. Array entries like `steerCmds[i]` can also be assigned from the `MotorCommand.voltage(v)` / `dutyCycle(d)` / `disabled()` factories; `mechCmd`/`mechCmdB` are `final`, so mutate them with the setters. |
 | Neutral mode | `cmd.neutralMode` = `NeutralMode::Brake` (default) or `NeutralMode::Coast`. | `cmd.neutralMode` = `NeutralMode.BRAKE` (default) or `NeutralMode.COAST`. |
 | Current limits | `cmd.statorCurrentLimit` (default `60.0` A), `cmd.supplyCurrentLimit` (default `40.0` A). | Same field names and defaults. |
+
+## Pose reset (Block 8A)
+Practice/Match teleport publishes `/BananaSim/PoseReset/{seq,x_m,y_m,heading_deg,timestamp_s}`
+over NT4 when the NT4 bridge is connected; robot code may subscribe
+to reset odometry. No helper file required.
+
+## Limelight Vision NT4 & Web UI (Block 10)
+`FRCBananaSim` connects as an **NT4 Client by default** (`127.0.0.1:5810` to WPILib robot code's NT4 server, overrideable via `--nt4-host`, `--nt4-port`, or `--nt4-server`) and exposes every configured non-driver camera in `sidecar.cameras[]` under `/<ntTableName>/*` (such as `/limelight/*` and SystemCore USB streams `/limelightsc0/*`..`/limelightsc3/*`):
+
+- **Published topics:** `tv`, `tx`, `ty`, `txnc`, `tync`, `ta`, `tid`, `t2d`, `tcornxy`, `rawfiducials`, `rawdetections`, `stddevs`, `botpose`, `botpose_wpiblue`, `botpose_wpired`, `botpose_orb`, `botpose_orb_wpiblue`, `botpose_orb_wpired`, `camerapose_robotspace`, `camerapose_targetspace`, `targetpose_cameraspace`, `targetpose_robotspace`, `botpose_targetspace`, `getpipe`, `getpipetype`, `hb`, `cl`, `tl`, `json`.
+- **Subscribed robot controls:** `pipeline`, `ledMode`, `camMode`, `stream`, `snapshot`, `crop`, `camerapose_robotspace_set`, `robot_orientation_set`, `fiducial_id_filters_set`, `fiducial_downscale_set`, `imu_mode_set`.
+- **Embedded Web UI, MJPEG & REST (`+10*i` per camera):** Camera `i` serves the Limelight Web Dashboard at `http://127.0.0.1:<5801+10*i>`, MJPEG stream at `http://127.0.0.1:<5800+10*i>/stream.mjpg`, and REST JSON (`/results`, `/status`, `/config`, `/reset`) at `http://127.0.0.1:<5807+10*i>` (disable with `--no-vision-web`). Live Web UI or simulator tuning saves to `FRCBananaSim/Resources/Config/limelight_profiles.json` without ever modifying `sidecar.json`, `manifest.json`, or `calibrated.json`.

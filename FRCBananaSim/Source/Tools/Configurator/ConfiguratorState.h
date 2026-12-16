@@ -145,6 +145,11 @@ namespace FRCBananaSim::Tools::Configurator
         bool SetSensorParentLinkPreserveWorld(Robot::Schema::SensorConfig& sensor, const std::string& newParentLink);
 
         /**
+         * @brief Changes a camera's parent link while adjusting mountOffsetM and mountRotationQuat to preserve its NWU world pose.
+         */
+        bool SetCameraParentLinkPreserveWorld(Robot::Schema::RobotCameraConfig& cam, const std::string& newParentLink);
+
+        /**
          * @brief One-click bootstrap feature: inspects manifest.json to auto-seed a complete starter sidecar.
          *
          * Generates:
@@ -231,7 +236,8 @@ namespace FRCBananaSim::Tools::Configurator
             Sensors,
             MassReconciliation,
             Bumpers,
-            Nets
+            Nets,
+            Cameras
         };
         ActiveInspectorTab activeInspectorTab{ ActiveInspectorTab::CADSelection };
 
@@ -243,6 +249,7 @@ namespace FRCBananaSim::Tools::Configurator
         std::string selectedSensor;
         std::string selectedCollider;
         std::string selectedNet;
+        std::string selectedCamera;
 
         // Net anchor vertex picking: armed from the Nets tab, resolved by a
         // click on a collider vertex in the CAD viewport. Indices are
@@ -290,6 +297,7 @@ namespace FRCBananaSim::Tools::Configurator
         int hoveredSwerveModule{ -1 };
         bool hoveredBumper{ false };
         std::string hoveredNet;
+        std::string hoveredCamera;
 
         // Next-frame accumulated hover state (double-buffered)
         std::string nextHoveredLink;
@@ -302,6 +310,7 @@ namespace FRCBananaSim::Tools::Configurator
         int nextHoveredSwerveModule{ -1 };
         bool nextHoveredBumper{ false };
         std::string nextHoveredNet;
+        std::string nextHoveredCamera;
 
         void SetHoveredLink(const std::string& name)
         {
@@ -353,6 +362,11 @@ namespace FRCBananaSim::Tools::Configurator
             hoveredNet = name;
             nextHoveredNet = name;
         }
+        void SetHoveredCamera(const std::string& name)
+        {
+            hoveredCamera = name;
+            nextHoveredCamera = name;
+        }
 
         /**
          * @brief Updates double-buffered hover state at the start of each frame before UI panels render.
@@ -369,6 +383,7 @@ namespace FRCBananaSim::Tools::Configurator
             hoveredSwerveModule = nextHoveredSwerveModule;
             hoveredBumper = nextHoveredBumper;
             hoveredNet = nextHoveredNet;
+            hoveredCamera = nextHoveredCamera;
 
             nextHoveredLink.clear();
             nextHoveredJoint.clear();
@@ -380,6 +395,7 @@ namespace FRCBananaSim::Tools::Configurator
             nextHoveredSwerveModule = -1;
             nextHoveredBumper = false;
             nextHoveredNet.clear();
+            nextHoveredCamera.clear();
         }
 
     private:

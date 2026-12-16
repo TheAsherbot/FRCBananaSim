@@ -1,5 +1,25 @@
 # Ball-vs-Chassis Contact Handoff
 
+> **RESOLVED / SUPERSEDED (2026-12-16).** Do not act on the
+> "Current state" or "Candidate directions" sections below —
+> they describe the pre-fix state. The problem was fixed
+> architecturally (commit `5004985`, confirmed working by
+> Asher): non-root link/net shapes are MutableCompoundShape
+> subshapes of the one dynamic chassis body (originals on a
+> non-colliding tracker layer), interior piece-chassis contact
+> rejection was removed entirely, and ground/field-backed
+> pieces against the robot use implicit Hunt-Crossley
+> compliant contact with equal-and-opposite impulses (nets
+> stay rigid). Internal ball forces now cancel on one body;
+> two-way reaction is preserved. Fill Basket now hex-packs
+> under the whole net profile (basket span first), default
+> 24, pool 64. See Docs/ContactDiagnostics.md for current
+> behavior and Tests/Interaction/BallChassisContactTest.cpp
+> for regression coverage. The rest of this file is kept as
+> history: log evidence, and the approaches that must not be
+> re-tried (supporting-contact exemption, one-way contacts,
+> pose teleporting, sync-velocity ingestion).
+
 Brief for whoever picks up the ball-push / basket-support problem next.
 Written 2026-12-15 after three instrumented Playground logs from Asher
 (Robot Comp 2). Current Dev head when written: `6b4bb31`, plus the

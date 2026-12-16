@@ -17,6 +17,7 @@ namespace FRCBananaSim::Tools::Configurator
     class MassReconciliationPanel;
     class BumperPanel;
     class NetPanel;
+    class CameraPanel;
 
     class InspectorPanel
     {
@@ -41,5 +42,6 @@ namespace FRCBananaSim::Tools::Configurator
         std::unique_ptr<MassReconciliationPanel> massReconciliationPanel;
         std::unique_ptr<BumperPanel> bumperPanel;
         std::unique_ptr<NetPanel> netPanel;
+        std::unique_ptr<CameraPanel> cameraPanel;
     };
 }

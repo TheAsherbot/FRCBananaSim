@@ -2,6 +2,12 @@
 
 > **Tool README:** [FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md](../FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md) (quick overview); see also [Docs/RobotIntegration.md](RobotIntegration.md).
 
+> **Not camera calibration:** this app calibrates robot
+> mechanism/drivetrain parameters (`calibrated.json`). Camera
+> lens intrinsics calibration (Limelight/PhotonVision import)
+> lives in the Sidecar Configurator CameraPanel — see
+> [Docs/LimelightGuide.md](LimelightGuide.md).
+
 `CalibrationConfigurator` is a standalone desktop application (OpenGL 3.3 Core + ImGui + ImPlot + WPILib NT4, with zero Jolt dependency) for acquiring real-robot calibration logs, comparing real vs. 1 kHz simulated physics side-by-side in full 3D and synchronized plots, running automated system identification, and interactively tuning `calibrated.json` overlays.
 
 ---

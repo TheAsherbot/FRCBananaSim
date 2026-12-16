@@ -686,6 +686,115 @@ namespace FRCBananaSim::Robot::Schema
                            std::vector<std::string>& errors);
 
     /**
+     * @struct CameraIntrinsicsConfig
+     * @brief Optical calibration & distortion model (Brown-Conrady) for a simulated camera.
+     */
+    struct CameraIntrinsicsConfig
+    {
+        uint32_t widthPx = 1280;
+        uint32_t heightPx = 800;
+        double fx = 0.0; ///< Focal length X (px); derived from horizontalFovDeg when <= 0
+        double fy = 0.0; ///< Focal length Y (px); derived from verticalFovDeg when <= 0
+        double cx = 0.0; ///< Principal point X (px); defaults to widthPx * 0.5 when <= 0
+        double cy = 0.0; ///< Principal point Y (px); defaults to heightPx * 0.5 when <= 0
+        double horizontalFovDeg = 82.0;
+        double verticalFovDeg = 56.2;
+        double k1 = -0.11;
+        double k2 = 0.03;
+        double k3 = 0.0;
+        double p1 = 0.0;
+        double p2 = 0.0;
+    };
+
+    /**
+     * @struct CameraOpticsConfig
+     * @brief Shutter, exposure, sensor noise, black level, and bloom parameters.
+     */
+    struct CameraOpticsConfig
+    {
+        std::string shutterMode = "global"; ///< "global" or "rolling"
+        double rollingShutterReadoutS = 0.0; ///< Total sensor readout duration for rolling shutter (s)
+        double exposureTimeMs = 4.0;
+        double gain = 1.0;
+        double blackLevel = 0.0;
+        double sensorNoiseStdDev = 0.015;
+        double bloomIntensity = 0.15;
+    };
+
+    /// AprilTag families offered by Limelight/PhotonVision pipelines (FRC uses tag36h11).
+    inline constexpr const char* kAprilTagFamilies[] = {
+        "tag36h11", "tag16h5", "tag25h9",
+        "tagCircle21h7", "tagCircle49h12", "tagCustom48h12",
+        "tagStandard41h12", "tagStandard52h13"
+    };
+    inline bool IsKnownAprilTagFamily(const std::string& family)
+    {
+        for (const char* f : kAprilTagFamilies)
+        {
+            if (family == f) return true;
+        }
+        return false;
+    }
+
+    /**
+     * @struct VisionPipelineConfig
+     * @brief Configuration for one Limelight-compatible vision pipeline slot (0..9).
+     */
+    struct VisionPipelineConfig
+    {
+        int index = 0;
+        std::string name = "AprilTag";
+        std::string type = "apriltag"; ///< "apriltag", "detector", "color", "classifier", "python_snapscript"
+        bool jsonDumpEnabled = false;
+        std::string tagFamily = "tag36h11";
+        double decimate = 1.0;
+        bool enableMegaTag2 = true;
+        int imuMode = 0;
+        std::vector<std::string> targetClasses;
+        double minAreaPct = 0.02;
+        double maxAreaPct = 100.0;
+        std::array<double, 3> hsvMin{ 20.0, 100.0, 100.0 };
+        std::array<double, 3> hsvMax{ 38.0, 255.0, 255.0 };
+        std::array<double, 4> cropRect{ -1.0, 1.0, -1.0, 1.0 };
+    };
+
+    /**
+     * @struct RobotCameraConfig
+     * @brief Sidecar specification for an onboard dedicated Limelight, SystemCore USB, or driver camera.
+     */
+    struct RobotCameraConfig
+    {
+        std::string name = "limelight";
+        bool enabled = true;
+        std::string cameraKind = "limelight_hw"; ///< "limelight_hw", "systemcore_usb", "driver_usb"
+        std::string hardwarePreset = "limelight_3g"; ///< "limelight_2_plus", "limelight_3", "limelight_3a", "limelight_3g", "limelight_4", "arducam_ov9281", "arducam_ov9782", "arducam_ov2311", "innomaker_ov9281", "generic_usb_webcam", "custom"
+        int systemcoreUsbPort = -1; ///< [0..3] when cameraKind == "systemcore_usb" (maps to limelightsc0..3)
+        std::string ntTableName = "limelight";
+        std::string parentLink; ///< NWU link frame (empty defaults to chassis/root link)
+        glm::dvec3 mountOffsetM{ 0.0, 0.0, 0.0 }; ///< NWU meters in parentLink frame
+        glm::dquat mountRotationQuat{ 1.0, 0.0, 0.0, 0.0 }; ///< NWU orientation
+        double targetFps = 90.0;
+        int activePipeline = 0;
+        CameraIntrinsicsConfig intrinsics;
+        CameraOpticsConfig optics;
+        std::vector<VisionPipelineConfig> pipelines;
+    };
+
+    /**
+     * @brief Populates sensor resolution, FOVs, shutter mode, and default FPS for a hardware preset.
+     */
+    void ApplyCameraHardwarePreset(RobotCameraConfig& cam, const std::string& preset);
+
+    /**
+     * @brief Validates camera configurations against the manifest and uniqueness constraints.
+     * @return True if zero errors were encountered.
+     */
+    bool ValidateCameraConfigs(
+        const std::vector<RobotCameraConfig>& cameras,
+        const RobotManifest& manifest,
+        std::vector<std::string>& errors);
+
+    /**
      * @struct LinkManifestOverride
      * @brief CAD collider modifications and exclusions for a link (Schema v1.1).
      */
@@ -740,6 +849,7 @@ namespace FRCBananaSim::Robot::Schema
         BallPathConfig ballPath;
         ManifestOverrides manifestOverrides;
         std::vector<NetConfig> nets;
+        std::vector<RobotCameraConfig> cameras;
 
         /**
          * @brief Looks up a mechanism configuration by name.
@@ -780,6 +890,9 @@ namespace FRCBananaSim::Robot::Schema
          */
         const NetConfig* FindNet(const std::string& netName) const;
         NetConfig* FindNet(const std::string& netName);
+
+        const RobotCameraConfig* FindCamera(const std::string& cameraName) const;
+        RobotCameraConfig* FindCamera(const std::string& cameraName);
 
         /**
          * @brief Computes effective limits for a joint, factoring in sidecar overrides over CAD defaults.
