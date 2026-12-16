@@ -138,7 +138,7 @@ namespace FRCBananaSim::Renderer
         const RenderProfile& GetRenderSettings() const;
 
         void ApplyRenderSettings(const RenderProfile& profile);
-        void ApplyVenuePreset(VenuePresetId presetId);
+        void ApplyVenuePreset(VenuePresetId presetId, bool resetToFactory = false);
         void SetActiveAssetKeys(const std::string& fieldKey, const std::string& robotKey);
         void RebuildSceneMaterials();
         bool SaveProfileStore(std::string* outError = nullptr);

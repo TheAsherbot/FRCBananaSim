@@ -354,6 +354,38 @@ namespace FRCBananaSim::Renderer
         ApplySurfaceWearPreset(preset, globalProfile.wear);
     }
 
+    void RenderProfileStore::StashActiveProfile()
+    {
+        if (activePresetName.empty()) return;
+        globalProfile.profileName = activePresetName;
+        savedProfiles[activePresetName] = globalProfile;
+    }
+
+    void RenderProfileStore::SwitchToPreset(VenuePresetId presetId, bool resetToFactory)
+    {
+        RenderProfile factory = CreateVenuePreset(presetId);
+        if (resetToFactory)
+        {
+            savedProfiles.erase(factory.profileName);
+            factory.materialOverrides = globalProfile.materialOverrides;
+            activePresetName = factory.profileName;
+            globalProfile = factory;
+            return;
+        }
+        StashActiveProfile();
+        auto it = savedProfiles.find(factory.profileName);
+        if (it != savedProfiles.end())
+        {
+            globalProfile = it->second;
+        }
+        else
+        {
+            factory.materialOverrides = globalProfile.materialOverrides;
+            globalProfile = factory;
+        }
+        activePresetName = globalProfile.profileName = factory.profileName;
+    }
+
     const MaterialOverrideEntry* RenderProfileStore::FindEffectiveMaterialOverride(
         const std::string& materialKey,
         const std::string& fieldKey,
@@ -549,9 +581,31 @@ namespace FRCBananaSim::Renderer
             json root;
             ifs >> root;
             outStore.activePresetName = root.value("activePresetName", outStore.activePresetName);
+            if (root.contains("savedProfiles") && root["savedProfiles"].is_object())
+            {
+                for (auto it = root["savedProfiles"].begin(); it != root["savedProfiles"].end(); ++it)
+                {
+                    if (it.value().is_object())
+                    {
+                        RenderProfile fallback;
+                        fallback.profileName = it.key();
+                        outStore.savedProfiles[it.key()] = JsonToRenderProfile(it.value(), fallback);
+                        outStore.savedProfiles[it.key()].profileName = it.key();
+                    }
+                }
+            }
             if (root.contains("globalProfile") && root["globalProfile"].is_object())
             {
                 outStore.globalProfile = JsonToRenderProfile(root["globalProfile"], outStore.globalProfile);
+                // globalProfile is the live copy of the active preset;
+                // seed/refresh its saved slot (also migrates old files
+                // that have no savedProfiles map).
+                outStore.StashActiveProfile();
+            }
+            else
+            {
+                auto it = outStore.savedProfiles.find(outStore.activePresetName);
+                if (it != outStore.savedProfiles.end()) outStore.globalProfile = it->second;
             }
 
             auto parseOverrideGroups = [](const json& obj, std::map<std::string, std::map<std::string, MaterialOverrideEntry>>& dst)
@@ -612,10 +666,24 @@ namespace FRCBananaSim::Renderer
             robotJson[robotKey] = std::move(mObj);
         }
 
+        std::map<std::string, RenderProfile> effectiveSaved = store.savedProfiles;
+        if (!store.activePresetName.empty())
+        {
+            RenderProfile active = store.globalProfile;
+            active.profileName = store.activePresetName;
+            effectiveSaved[store.activePresetName] = active;
+        }
+        json savedJson = json::object();
+        for (const auto& [presetName, profile] : effectiveSaved)
+        {
+            savedJson[presetName] = RenderProfileToJson(profile);
+        }
+
         json root{
             { "schemaVersion", "1.0.0" },
             { "activePresetName", store.activePresetName },
             { "globalProfile", RenderProfileToJson(store.globalProfile) },
+            { "savedProfiles", savedJson },
             { "fieldOverrides", fieldJson },
             { "robotOverrides", robotJson }
         };

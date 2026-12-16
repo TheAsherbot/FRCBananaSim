@@ -1123,12 +1123,10 @@ namespace FRCBananaSim::Renderer
         RebuildSceneMaterials();
     }
 
-    void Renderer::ApplyVenuePreset(VenuePresetId presetId)
+    void Renderer::ApplyVenuePreset(VenuePresetId presetId, bool resetToFactory)
     {
-        RenderProfile preset = CreateVenuePreset(presetId);
-        preset.materialOverrides = impl->profileStore.globalProfile.materialOverrides;
-        impl->profileStore.activePresetName = preset.profileName;
-        ApplyRenderSettings(preset);
+        impl->profileStore.SwitchToPreset(presetId, resetToFactory);
+        ApplyRenderSettings(impl->profileStore.globalProfile);
     }
 
     void Renderer::SetActiveAssetKeys(const std::string& fieldKey, const std::string& robotKey)
@@ -1156,6 +1154,7 @@ namespace FRCBananaSim::Renderer
         {
             impl->profileStorePath = ResolveDefaultRenderProfilesPath();
         }
+        impl->profileStore.StashActiveProfile();
         return SaveRenderProfileStore(impl->profileStorePath, impl->profileStore, outError);
     }
 

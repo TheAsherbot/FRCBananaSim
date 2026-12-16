@@ -244,7 +244,7 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
     ImGui::SameLine();
     if (ImGui::Button("Reset"))
     {
-        renderer.ApplyVenuePreset(static_cast<VenuePresetId>(currentPreset));
+        renderer.ApplyVenuePreset(static_cast<VenuePresetId>(currentPreset), true);
         statusBanner_ = "Reset to preset defaults";
         statusBannerTimer_ = 3.0;
     }

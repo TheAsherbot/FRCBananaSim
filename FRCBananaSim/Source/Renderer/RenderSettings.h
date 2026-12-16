@@ -259,10 +259,23 @@ namespace FRCBananaSim::Renderer
     {
         std::string activePresetName = "Performance / Legacy Fast";
         RenderProfile globalProfile;
+        // Saved customizations per venue preset, keyed by preset name.
+        // globalProfile is the live/active profile; switching presets
+        // stashes it here so switching back restores it instead of
+        // factory defaults.
+        std::map<std::string, RenderProfile> savedProfiles;
         std::map<std::string, std::map<std::string, MaterialOverrideEntry>> fieldOverrides;
         std::map<std::string, std::map<std::string, MaterialOverrideEntry>> robotOverrides;
 
         void ApplyWearPreset(SurfaceWearPreset preset);
+        // Records the live profile under the active preset name.
+        void StashActiveProfile();
+        // Stashes the live profile, then makes the target preset live:
+        // its saved profile if one exists, otherwise factory defaults
+        // (inheriting current material overrides). With
+        // resetToFactory, discards the target's saved profile and
+        // applies factory defaults.
+        void SwitchToPreset(VenuePresetId presetId, bool resetToFactory = false);
         const MaterialOverrideEntry* FindEffectiveMaterialOverride(
             const std::string& materialKey,
             const std::string& fieldKey,
