@@ -343,6 +343,29 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                         static_cast<float>(maxTilt / tiltAngle)));
                 }
                 rotNWU = glm::normalize(tiltDelta * yawDelta * plantState.orientation);
+
+                // Cap ingested vertical / tilt VELOCITY delta too.
+                // The Jolt chassis has no wheels (support is the
+                // plant's terrain probes), so its resting equilibrium
+                // on a ball pile is meaningless: wedge contacts under
+                // the frame delivered dv_y ~ +0.04 m/s every 5 ms
+                // step in Asher's log, cancelling gravity, holding
+                // the plant at zero tire penetration and unloading
+                // the wheels (normal sum 580 -> 60 N, beached at
+                // pitch -15 deg despite 4 V command). A ball-mass
+                // impulse on a ~66 kg robot is ~0.007 m/s per ball
+                // at 2 m/s closing; 0.01 m/s/step still lets piles
+                // slow/hop the robot, gravity/tire springs own the
+                // rest. Tilt dang cap likewise (log mean -0.015,
+                // spikes -0.29 rad/s/step). Horizontal/yaw full.
+                const float maxDvz = 0.01f;
+                linVelNWU.z = plantState.linearVelocity.z + std::clamp(
+                    linVelNWU.z - plantState.linearVelocity.z, -maxDvz, maxDvz);
+                const float maxDangTilt = 0.02f;
+                angVelNWU.x = plantState.angularVelocity.x + std::clamp(
+                    angVelNWU.x - plantState.angularVelocity.x, -maxDangTilt, maxDangTilt);
+                angVelNWU.y = plantState.angularVelocity.y + std::clamp(
+                    angVelNWU.y - plantState.angularVelocity.y, -maxDangTilt, maxDangTilt);
             }
 
             chassis->drivetrainModel->ApplyExternalCorrections(posNWU, rotNWU, linVelNWU, angVelNWU);
@@ -384,6 +407,35 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             if (std::isfinite(midLinVelEng.x) && std::isfinite(midLinVelEng.y) && std::isfinite(midLinVelEng.z) &&
                 std::isfinite(midAngVelEng.x) && std::isfinite(midAngVelEng.y) && std::isfinite(midAngVelEng.z))
             {
+                // Sync Jolt body pose to plant pose before the Jolt
+                // step: plant owns height/tilt (wheel terrain probes
+                // are the only support; the Jolt body has no wheels),
+                // contacts own impulses. Without this the body rests
+                // pitched/raised on a ball pile and plant pose
+                // converges to it at the clamp rate until wheels
+                // unload. Correction per step is ~mm (plant already
+                // ingested clamped correction), CG reference is the
+                // primed composite CG, origin = CG - R*cg.
+                if (poseIngestionPrimed)
+                {
+                    const glm::vec3 originNWU = finalState.position -
+                        rotMatNWU * compositeCgNWU;
+                    const glm::vec3 originEng =
+                        Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(originNWU);
+                    const glm::dquat rotEng = Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(
+                        glm::dquat(finalState.orientation.w, finalState.orientation.x,
+                                   finalState.orientation.y, finalState.orientation.z));
+                    if (std::isfinite(originEng.x) && std::isfinite(originEng.y) &&
+                        std::isfinite(originEng.z))
+                    {
+                        bodyInterface.SetPositionAndRotation(
+                            chassisRb->bodyID,
+                            JPH::RVec3(originEng.x, originEng.y, originEng.z),
+                            JPH::Quat(static_cast<float>(rotEng.x), static_cast<float>(rotEng.y),
+                                      static_cast<float>(rotEng.z), static_cast<float>(rotEng.w)),
+                            JPH::EActivation::Activate);
+                    }
+                }
                 JPH::Vec3 joltLin(midLinVelEng.x, midLinVelEng.y, midLinVelEng.z);
                 JPH::Vec3 joltAng(midAngVelEng.x, midAngVelEng.y, midAngVelEng.z);
                 bodyInterface.SetLinearAndAngularVelocity(chassisRb->bodyID, joltLin, joltAng);
