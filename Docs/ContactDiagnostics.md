@@ -12,9 +12,10 @@ recorded, and contact callbacks early-out, when not recording.
 
 In the Playground robot runthrough scene (Whole-Robot Test Bench):
 
-1. **Solid-Foam Ball Properties & Carpet Spawner → Fill Basket
-   (18 Balls)** — drops 18 balls in a loose grid above the chassis
-   center; let them settle into the basket under the net.
+1. **Fill Basket** (count slider, default 24) — places balls
+   inside the basket under the net using computed hex packing
+   from the live net span (basket span only, zero-velocity
+   spawn). The status line reports how many fit.
 2. **Contact Diagnostics Recording → Start Recording**.
 3. Sit still ~5 s (Robot Enabled, no WASD input) — this isolates
    trapped-ball force.
@@ -25,9 +26,12 @@ In the Playground robot runthrough scene (Whole-Robot Test Bench):
    robot state). Switching scenes or reloading the robot stops the
    recording automatically; captured samples are kept for export.
 
-The instrumentation itself does not change physics. One physics rule
-came out of the first log; see "Interior hull contact rejection"
-below.
+The instrumentation itself does not change physics. Ball contact
+is fully two-way: mechanism links and net segments are subshapes
+of the one dynamic chassis body, and ground/field-backed pieces
+against the robot use implicit Hunt-Crossley compliant contact
+with equal-and-opposite impulses, so internal ball forces cancel
+on the robot.
 
 ## Frames and estimates
 
@@ -61,9 +65,10 @@ below.
   plus the impulse estimates, per category:
   - `piece_chassis` — balls vs chassis. The only ball category whose
     reaction reaches the plant directly.
-  - `piece_own_link`, `piece_own_net` — balls vs kinematic links/net.
-    Reaction is absorbed by infinite-mass bodies and never reaches
-    the plant.
+  - `piece_own_link`, `piece_own_net` — balls vs own mechanism
+    links/net segments (subshapes of the chassis body, so their
+    reaction reaches the plant and cancels against the other
+    internal surfaces).
   - `piece_other_robot`, `piece_field`, `piece_ground`, `piece_piece`.
   - `chassis_field`, `chassis_ground`, `chassis_other_robot`.
 - `balls_inside_robot_count`, `balls_inside_max_speed_mps`,
@@ -81,7 +86,7 @@ below.
 
 ## What each suspect looks like
 
-- **Balls squeezed between kinematic surfaces (net/basket/rollers),
+- **Balls squeezed between robot surfaces (net/basket/rollers),
   ejected into the chassis:** sustained high
   `piece_own_link`/`piece_own_net` penetration sum and
   penetration-impulse estimate while sitting still, matched by

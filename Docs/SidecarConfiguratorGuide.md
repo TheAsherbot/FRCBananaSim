@@ -587,10 +587,12 @@ station in order:
   droops below the station-to-station line at mid-span, and the contact
   material (`bumper_fabric` by default).
 
-In simulation the net is a row of thin kinematic colliders re-posed from the
-live anchor positions every physics step. Balls collide with it and roll or
-deflect off it; the robot's own links never collide with it, so anchors can
-sit inside panels without fighting them. In Main the net renders as black
+In simulation the net segments are subshapes of the one dynamic chassis
+body (mutable compound), re-posed from the live anchor positions every
+physics step, so ball forces on the net react two-way on the robot and
+cancel against the basket/intake surfaces. Balls collide with it and roll
+or deflect off it; the robot's own links never collide with it, so anchors
+can sit inside panels without fighting them. In Main the net renders as black
 strands (longitudinal + cross cords), not a solid sheet. The viewport preview draws the
 station cross-edges and strip outline at CAD rest pose (orange), with
 station names while the Nets tab is active.
