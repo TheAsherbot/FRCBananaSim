@@ -686,6 +686,45 @@ namespace
                         const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : std::max(0.01, h.z - r));
                         FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh + r, color, 12, depthTest);
                     }
+                    else if ((c.shape == "Compound" && !c.subHullsM.empty()) ||
+                             (c.shape == "Hull" && c.hullVerticesM.size() >= 4) ||
+                             c.shape == "Wedge" || c.shape == "Ramp")
+                    {
+                        // Draw the actual hull geometry, not the bounding
+                        // box: a TwoWayRamp bump is two triangular-prism
+                        // sub-hulls, and its AABB reads as a ginormous box.
+                        std::vector<std::vector<glm::dvec3>> hulls;
+                        if (c.shape == "Compound") hulls = c.subHullsM;
+                        else if (c.shape == "Hull") hulls = {c.hullVerticesM};
+                        else hulls = {{{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},
+                                       {h.x,h.y,-h.z},{-h.x,h.y,-h.z},
+                                       {h.x,-h.y,h.z},{h.x,h.y,h.z}}};
+                        for (const auto& hull : hulls)
+                        {
+                            std::vector<glm::vec3> pts;
+                            for (const auto& p : hull)
+                                pts.push_back(center + rot * glm::vec3(
+                                    static_cast<float>(p.y),
+                                    static_cast<float>(p.z),
+                                    static_cast<float>(p.x)));
+                            if (pts.size() <= 24)
+                            {
+                                for (size_t a = 0; a < pts.size(); ++a)
+                                    for (size_t b = a + 1; b < pts.size(); ++b)
+                                        FRCBananaSim::Utils::DebugDraw::Line(
+                                            pts[a], pts[b], color, depthTest);
+                            }
+                            else
+                            {
+                                glm::vec3 centroid(0.0f);
+                                for (const auto& p : pts) centroid += p;
+                                centroid /= static_cast<float>(pts.size());
+                                for (const auto& p : pts)
+                                    FRCBananaSim::Utils::DebugDraw::Line(
+                                        centroid, p, color, depthTest);
+                            }
+                        }
+                    }
                     else
                     {
                         DrawOrientedBox(center, rot,
