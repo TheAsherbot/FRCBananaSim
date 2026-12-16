@@ -407,24 +407,61 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             if (std::isfinite(midLinVelEng.x) && std::isfinite(midLinVelEng.y) && std::isfinite(midLinVelEng.z) &&
                 std::isfinite(midAngVelEng.x) && std::isfinite(midAngVelEng.y) && std::isfinite(midAngVelEng.z))
             {
-                // Sync Jolt body pose to plant pose before the Jolt
-                // step: plant owns height/tilt (wheel terrain probes
-                // are the only support; the Jolt body has no wheels),
-                // contacts own impulses. Without this the body rests
-                // pitched/raised on a ball pile and plant pose
-                // converges to it at the clamp rate until wheels
-                // unload. Correction per step is ~mm (plant already
-                // ingested clamped correction), CG reference is the
-                // primed composite CG, origin = CG - R*cg.
+                // Sync ONLY height/tilt of the Jolt body to the plant
+                // before the Jolt step: plant owns height/tilt (wheel
+                // terrain probes are the only support; the Jolt body
+                // has no wheels), contacts own impulses. Without this
+                // the body rests pitched/raised on a ball pile and
+                // plant pose converges to it at the clamp rate until
+                // wheels unload. Horizontal position and yaw stay
+                // Jolt-authoritative: syncing them too (60473ad)
+                // double-integrated translation -- plant Step advances
+                // pose by v*dt, sync teleported the body there, Jolt
+                // integrated v*dt again, ingestion read the extra
+                // displacement back as plant pose -- so the robot ran
+                // up to ~2x commanded speed, and the teleport dragged
+                // the compound through balls with no swept contact
+                // (log: balls_inside 73, chassis dv spikes 2.8 m/s,
+                // 3.0 m/s at ~0 V after pile ejection). Height/tilt
+                // correction per step is ~mm (plant already ingested
+                // clamped correction); CG reference is the primed
+                // composite CG, origin = CG - R*cg.
                 if (poseIngestionPrimed)
                 {
-                    const glm::vec3 originNWU = finalState.position -
+                    const glm::vec3 plantOriginNWU = finalState.position -
                         rotMatNWU * compositeCgNWU;
+                    const JPH::RVec3 joltOriginEng =
+                        bodyInterface.GetPosition(chassisRb->bodyID);
+                    const JPH::Quat joltRotEng =
+                        bodyInterface.GetRotation(chassisRb->bodyID);
+                    const glm::vec3 joltOriginNWU =
+                        Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                            glm::vec3(static_cast<float>(joltOriginEng.GetX()),
+                                      static_cast<float>(joltOriginEng.GetY()),
+                                      static_cast<float>(joltOriginEng.GetZ())));
+                    const glm::quat joltRotNWU = glm::quat(
+                        Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(
+                            glm::dquat(joltRotEng.GetW(), joltRotEng.GetX(),
+                                       joltRotEng.GetY(), joltRotEng.GetZ())));
+                    auto yawOf = [](const glm::quat& q)
+                    {
+                        const glm::vec3 fwd = q * glm::vec3(1.0f, 0.0f, 0.0f);
+                        return glm::angleAxis(std::atan2(fwd.y, fwd.x),
+                                              glm::vec3(0.0f, 0.0f, 1.0f));
+                    };
+                    const glm::quat plantTilt = glm::normalize(
+                        finalState.orientation *
+                        glm::inverse(yawOf(finalState.orientation)));
+                    const glm::quat syncedRotNWU = glm::normalize(
+                        plantTilt * yawOf(joltRotNWU));
+                    const glm::vec3 syncedOriginNWU(joltOriginNWU.x,
+                                                    joltOriginNWU.y,
+                                                    plantOriginNWU.z);
                     const glm::vec3 originEng =
-                        Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(originNWU);
+                        Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(syncedOriginNWU);
                     const glm::dquat rotEng = Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(
-                        glm::dquat(finalState.orientation.w, finalState.orientation.x,
-                                   finalState.orientation.y, finalState.orientation.z));
+                        glm::dquat(syncedRotNWU.w, syncedRotNWU.x,
+                                   syncedRotNWU.y, syncedRotNWU.z));
                     if (std::isfinite(originEng.x) && std::isfinite(originEng.y) &&
                         std::isfinite(originEng.z))
                     {
