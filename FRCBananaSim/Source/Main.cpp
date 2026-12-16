@@ -1622,7 +1622,7 @@ int main(int argc, char* argv[])
         }
 
         // E. Telemetry Overlay & Block 9 Visual & Lighting Studio
-        telemetryOverlay.Render();
+        telemetryOverlay.Render(renderer.GetGpuFrameStats().trianglesSubmitted, renderer.GetGpuFrameStats().drawCalls);
         visualStudioPanel.DrawMainMenuBar(renderer);
         bool robotGlbToggleChanged = false;
         visualStudioPanel.Draw(renderer, loadedFieldPack, robotDisplayName, &robotGlbToggleChanged);

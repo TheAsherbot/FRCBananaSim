@@ -43,6 +43,87 @@ namespace
         }
     }
 
+    // Tier gating: controls that have no effect at the current fidelity
+    // tier are grayed out (BeginDisabled) and explain themselves on hover.
+    // Mapping audited against ShaderLibrary tier ifdefs + Renderer paths:
+    //   Ultra only      : wear/scratches, clearcoat (TIER_ULTRA)
+    //   High+           : IBL ambient/maps, env rebuild (TIER_ULTRA/HIGH)
+    //   Medium+         : PBR light loop, HDR post (tonemap/bloom), spot/
+    //                     point shadow sampling, fixture cone/beam (Low and
+    //                     Diagnostic only use the derived key light + CSM)
+    //   Not Diagnostic  : alliance/emissive/light color (clay ignores them;
+    //                     Low basic-lit still applies them)
+    //   Not Low         : metallic/roughness (legacyFast never uploads them;
+    //                     Diagnostic roughness/metallic channels still show)
+    // Everything else (base color, alpha, double-sided, CSM shadows,
+    // smart inference, robot GLB, rig layout/key direction, diagnostic
+    // channel) has an effect at every tier and stays enabled.
+    enum class TierGate { UltraOnly, HighPlus, MediumPlus, NotDiagnostic, NotLow };
+
+    bool GateDisabled(TierGate gate, RenderFidelityTier tier)
+    {
+        switch (gate)
+        {
+        case TierGate::UltraOnly: return tier != RenderFidelityTier::Ultra;
+        case TierGate::HighPlus:
+            return tier != RenderFidelityTier::Ultra && tier != RenderFidelityTier::High;
+        case TierGate::MediumPlus:
+            return tier == RenderFidelityTier::LowLegacy || tier == RenderFidelityTier::DiagnosticClay;
+        case TierGate::NotDiagnostic: return tier == RenderFidelityTier::DiagnosticClay;
+        case TierGate::NotLow: return tier == RenderFidelityTier::LowLegacy;
+        }
+        return false;
+    }
+
+    const char* GateReason(TierGate gate)
+    {
+        switch (gate)
+        {
+        case TierGate::UltraOnly:
+            return "Requires Ultra tier \u2014 raise Fidelity Tier to edit.";
+        case TierGate::HighPlus:
+            return "Requires High tier or higher \u2014 raise Fidelity Tier to edit.";
+        case TierGate::MediumPlus:
+            return "Requires Medium tier or higher \u2014 raise Fidelity Tier to edit.";
+        case TierGate::NotDiagnostic:
+            return "No effect on Diagnostic Clay tier \u2014 change Fidelity Tier to edit.";
+        case TierGate::NotLow:
+            return "No effect on Low / Legacy tier \u2014 raise Fidelity Tier to Medium or higher to edit.";
+        }
+        return "";
+    }
+
+    // RAII section gate. Disabled items don't report hover by default, so
+    // the controls are wrapped in a group and the group's rect is tested
+    // with AllowWhenDisabled after EndGroup.
+    struct TierGateScope
+    {
+        bool disabled;
+        const char* reason;
+        TierGateScope(TierGate gate, RenderFidelityTier tier)
+            : disabled(GateDisabled(gate, tier)), reason(GateReason(gate))
+        {
+            if (disabled) ImGui::BeginDisabled();
+            ImGui::BeginGroup();
+        }
+        ~TierGateScope()
+        {
+            ImGui::EndGroup();
+            if (disabled)
+            {
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                {
+                    ImGui::BeginTooltip();
+                    ImGui::TextUnformatted(reason);
+                    ImGui::EndTooltip();
+                }
+                ImGui::EndDisabled();
+            }
+        }
+        TierGateScope(const TierGateScope&) = delete;
+        TierGateScope& operator=(const TierGateScope&) = delete;
+    };
+
     ImVec4 LinearToImVec4(const glm::vec3& lin, float a = 1.0f)
     {
         return ImVec4(
@@ -305,12 +386,15 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
         "Perimeter Truss (75 deg)",
         "Skylight Panel (150 deg)"
     };
-    int fixIdx = static_cast<int>(profile.rig.fixtureType);
-    if (ImGui::Combo("Fixture Type", &fixIdx, fixtureNames, IM_ARRAYSIZE(fixtureNames)))
     {
-        profile.rig.fixtureType = static_cast<FixtureType>(fixIdx);
+        TierGateScope gate(TierGate::MediumPlus, profile.fidelityTier);
+        int fixIdx = static_cast<int>(profile.rig.fixtureType);
+        if (ImGui::Combo("Fixture Type", &fixIdx, fixtureNames, IM_ARRAYSIZE(fixtureNames)))
+        {
+            profile.rig.fixtureType = static_cast<FixtureType>(fixIdx);
+        }
+        HelpTooltip("Selects realistic FRC venue fixture beam angle, emitter size (for PCSS softness), and light falloff.");
     }
-    HelpTooltip("Selects realistic FRC venue fixture beam angle, emitter size (for PCSS softness), and light falloff.");
 
     const char* arrNames[] = {
         "Uniform Grid",
@@ -332,9 +416,14 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
     ImGui::SliderFloat("Ceiling Height (m)", &profile.rig.ceilingHeightM, 4.0f, 18.0f, "%.1f m");
     HelpTooltip("Height of the lighting truss above the carpet. Lower trusses give sharper pools of light; higher trusses give even venue illumination.");
 
-    ImGui::SliderFloat("Beam Spread Scale", &profile.rig.beamSpreadScale, 0.4f, 1.8f, "%.2fx");
-    HelpTooltip("Narrows (<1.0) or widens (>1.0) the fixture spotlight cone angle.");
+    {
+        TierGateScope gate(TierGate::MediumPlus, profile.fidelityTier);
+        ImGui::SliderFloat("Beam Spread Scale", &profile.rig.beamSpreadScale, 0.4f, 1.8f, "%.2fx");
+        HelpTooltip("Narrows (<1.0) or widens (>1.0) the fixture spotlight cone angle.");
+    }
 
+    {
+    TierGateScope gate(TierGate::NotDiagnostic, profile.fidelityTier);
     ImGui::Checkbox("Custom RGB Light Color", &profile.rig.useCustomRgb);
     HelpTooltip("Override physical Kelvin temperature with an arbitrary RGB light tint.");
     if (!profile.rig.useCustomRgb)
@@ -349,9 +438,14 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
     {
         ImGui::ColorEdit3("Light RGB", &profile.rig.customRgb.x);
     }
+    }
 
-    ImGui::SliderFloat("Brightness / Dimmer", &profile.rig.masterIntensity, 0.1f, 3.0f, "%.2fx");
-    HelpTooltip("Global dimmer scaling all synthesized overhead fixtures together.");
+    {
+        // Uniform dimmer cancels out of the Low/Diagnostic key-light average.
+        TierGateScope gate(TierGate::MediumPlus, profile.fidelityTier);
+        ImGui::SliderFloat("Brightness / Dimmer", &profile.rig.masterIntensity, 0.1f, 3.0f, "%.2fx");
+        HelpTooltip("Global dimmer scaling all synthesized overhead fixtures together.");
+    }
 
     ImGui::Separator();
 
@@ -398,6 +492,8 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
 
     // 5. Match Wear & Scratches
     ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "MATCH WEAR & SCRATCHES (ULTRA TIER)");
+    {
+    TierGateScope gate(TierGate::UltraOnly, profile.fidelityTier);
     const char* wearNames[] = {
         "Brand New",
         "Light Practice",
@@ -421,11 +517,14 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
     ImGui::Checkbox("Metals", &profile.wear.applyToMetals);
     ImGui::SameLine();
     ImGui::Checkbox("Field", &profile.wear.applyToField);
+    }
 
     ImGui::Separator();
 
     // 6. Alliance Emissive Panels
     ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "ALLIANCE EMISSIVE PANELS");
+    {
+    TierGateScope gate(TierGate::NotDiagnostic, profile.fidelityTier);
     const char* allianceModes[] = {
         "Sync to Match",
         "Force Red",
@@ -446,6 +545,7 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
         ImGui::ColorEdit3("Custom Emissive RGB", &profile.allianceEmissive.customRgb.x);
     }
     ImGui::SliderFloat("Emissive Brightness", &profile.allianceEmissive.emissiveStrength, 0.0f, 8.0f, "%.2f");
+    }
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -540,24 +640,40 @@ void VisualStudioPanel::DrawMaterialsTab(
         working.allianceLink = selectedMat->allianceLink;
     }
 
+    const RenderFidelityTier tier = store.globalProfile.fidelityTier;
     bool changed = false;
     changed |= ImGui::ColorEdit4("Base Color", &working.baseColorFactor.x);
-    changed |= ImGui::SliderFloat("Metallic", &working.metallicFactor, 0.0f, 1.0f);
-    changed |= ImGui::SliderFloat("Roughness", &working.roughnessFactor, 0.04f, 1.0f);
-    changed |= ImGui::SliderFloat("Clearcoat", &working.clearcoatFactor, 0.0f, 1.0f);
-    changed |= ImGui::SliderFloat("Clearcoat Roughness", &working.clearcoatRoughnessFactor, 0.04f, 1.0f);
-    changed |= ImGui::ColorEdit3("Emissive Color", &working.emissiveFactor.x);
-    changed |= ImGui::SliderFloat("Emissive Strength", &working.emissiveStrength, 0.0f, 10.0f);
+    {
+        TierGateScope gate(TierGate::NotLow, tier);
+        changed |= ImGui::SliderFloat("Metallic", &working.metallicFactor, 0.0f, 1.0f);
+        changed |= ImGui::SliderFloat("Roughness", &working.roughnessFactor, 0.04f, 1.0f);
+    }
+    {
+        TierGateScope gate(TierGate::UltraOnly, tier);
+        changed |= ImGui::SliderFloat("Clearcoat", &working.clearcoatFactor, 0.0f, 1.0f);
+        changed |= ImGui::SliderFloat("Clearcoat Roughness", &working.clearcoatRoughnessFactor, 0.04f, 1.0f);
+    }
+    {
+        TierGateScope gate(TierGate::NotDiagnostic, tier);
+        changed |= ImGui::ColorEdit3("Emissive Color", &working.emissiveFactor.x);
+        changed |= ImGui::SliderFloat("Emissive Strength", &working.emissiveStrength, 0.0f, 10.0f);
+    }
     changed |= ImGui::SliderFloat("Alpha Multiplier", &working.alphaFactor, 0.0f, 1.0f);
-    changed |= ImGui::SliderFloat("Scratch Multiplier", &working.scratchMultiplier, 0.0f, 3.0f);
+    {
+        TierGateScope gate(TierGate::UltraOnly, tier);
+        changed |= ImGui::SliderFloat("Scratch Multiplier", &working.scratchMultiplier, 0.0f, 3.0f);
+    }
     changed |= ImGui::Checkbox("Double-Sided", &working.doubleSided);
 
-    const char* linkNames[] = { "None", "Match Sync", "Force Red", "Force Blue" };
-    int linkIdx = static_cast<int>(working.allianceLink);
-    if (ImGui::Combo("Alliance Link", &linkIdx, linkNames, IM_ARRAYSIZE(linkNames)))
     {
-        working.allianceLink = static_cast<AllianceLinkType>(linkIdx);
-        changed = true;
+        TierGateScope gate(TierGate::NotDiagnostic, tier);
+        const char* linkNames[] = { "None", "Match Sync", "Force Red", "Force Blue" };
+        int linkIdx = static_cast<int>(working.allianceLink);
+        if (ImGui::Combo("Alliance Link", &linkIdx, linkNames, IM_ARRAYSIZE(linkNames)))
+        {
+            working.allianceLink = static_cast<AllianceLinkType>(linkIdx);
+            changed = true;
+        }
     }
 
     if (changed)
@@ -618,28 +734,40 @@ void VisualStudioPanel::DrawExpertDiagnosticsTab(Renderer& renderer)
 
     if (ImGui::CollapsingHeader("IBL Environment & Skybox", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        ImGui::Checkbox("Enable IBL Reflections", &profile.ibl.enabled);
-        ImGui::SliderFloat("IBL Intensity", &profile.ibl.intensity, 0.0f, 3.0f);
-        const char* styles[] = { "Procedural Arena", "Dark Studio", "Solid Slate", "Custom .hdr" };
-        int styleIdx = static_cast<int>(profile.ibl.backdropStyle);
-        if (ImGui::Combo("Backdrop Style", &styleIdx, styles, IM_ARRAYSIZE(styles)))
         {
-            profile.ibl.backdropStyle = static_cast<SkyboxBackdropStyle>(styleIdx);
-            profile.ibl.useCustomHdr = (profile.ibl.backdropStyle == SkyboxBackdropStyle::CustomHdr);
+            TierGateScope gate(TierGate::HighPlus, profile.fidelityTier);
+            ImGui::Checkbox("Enable IBL Reflections", &profile.ibl.enabled);
+            ImGui::SliderFloat("IBL Intensity", &profile.ibl.intensity, 0.0f, 3.0f);
+            const char* styles[] = { "Procedural Arena", "Dark Studio", "Solid Slate", "Custom .hdr" };
+            int styleIdx = static_cast<int>(profile.ibl.backdropStyle);
+            if (ImGui::Combo("Backdrop Style", &styleIdx, styles, IM_ARRAYSIZE(styles)))
+            {
+                profile.ibl.backdropStyle = static_cast<SkyboxBackdropStyle>(styleIdx);
+                profile.ibl.useCustomHdr = (profile.ibl.backdropStyle == SkyboxBackdropStyle::CustomHdr);
+            }
         }
-        ImGui::SliderFloat("Backdrop Exposure", &profile.ibl.backdropExposure, 0.1f, 3.0f);
-        ImGui::ColorEdit3("Floor Bounce Tint", &profile.ibl.floorBounceTint.x);
-        ImGui::InputText("Custom .hdr Path", hdrPathBuf_, sizeof(hdrPathBuf_));
-        if (ImGui::Button("Apply .hdr Path"))
         {
-            profile.ibl.customHdrPath = hdrPathBuf_;
-            profile.ibl.useCustomHdr = !profile.ibl.customHdrPath.empty();
-            if (profile.ibl.useCustomHdr) profile.ibl.backdropStyle = SkyboxBackdropStyle::CustomHdr;
+            // Skybox is drawn through the HDR pipeline (Medium+), even
+            // though the environment itself only rebuilds at High+.
+            TierGateScope gate(TierGate::MediumPlus, profile.fidelityTier);
+            ImGui::SliderFloat("Backdrop Exposure", &profile.ibl.backdropExposure, 0.1f, 3.0f);
+        }
+        {
+            TierGateScope gate(TierGate::HighPlus, profile.fidelityTier);
+            ImGui::ColorEdit3("Floor Bounce Tint", &profile.ibl.floorBounceTint.x);
+            ImGui::InputText("Custom .hdr Path", hdrPathBuf_, sizeof(hdrPathBuf_));
+            if (ImGui::Button("Apply .hdr Path"))
+            {
+                profile.ibl.customHdrPath = hdrPathBuf_;
+                profile.ibl.useCustomHdr = !profile.ibl.customHdrPath.empty();
+                if (profile.ibl.useCustomHdr) profile.ibl.backdropStyle = SkyboxBackdropStyle::CustomHdr;
+            }
         }
     }
 
     if (ImGui::CollapsingHeader("HDR Tone Mapping & Bloom", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        TierGateScope gate(TierGate::MediumPlus, profile.fidelityTier);
         const char* toneNames[] = { "ACES Filmic", "AgX", "Reinhard", "Neutral / Uncharted 2", "Linear (Off)" };
         int tmIdx = static_cast<int>(profile.postProcess.toneMapMode);
         if (ImGui::Combo("Tone Map Operator", &tmIdx, toneNames, IM_ARRAYSIZE(toneNames)))
@@ -658,7 +786,10 @@ void VisualStudioPanel::DrawExpertDiagnosticsTab(Renderer& renderer)
         ImGui::SliderInt("CSM Cascades", &profile.shadows.csmCascadeCount, 2, 4);
         ImGui::SliderFloat("CSM Max Distance (m)", &profile.shadows.csmMaxDistanceM, 12.0f, 60.0f);
         ImGui::SliderFloat("CSM Split Lambda", &profile.shadows.csmSplitLambda, 0.0f, 1.0f);
-        ImGui::SliderInt("Max Spot Shadow Lights", &profile.shadows.spotMaxShadowLights, 1, 16);
+        {
+            TierGateScope gate(TierGate::MediumPlus, profile.fidelityTier);
+            ImGui::SliderInt("Max Spot Shadow Lights", &profile.shadows.spotMaxShadowLights, 1, 16);
+        }
         ImGui::SliderFloat("Depth Bias", &profile.shadows.bias, 0.00005f, 0.008f, "%.5f");
         ImGui::SliderFloat("Normal Offset Bias", &profile.shadows.normalBias, 0.0f, 0.06f, "%.4f");
         ImGui::SliderFloat("PCSS Emitter Scale", &profile.shadows.pcssLightSizeScale, 0.2f, 3.0f);
@@ -739,14 +870,20 @@ void VisualStudioPanel::DrawIndividualLightsWindow(Renderer& renderer)
             LightIndividualOverride& ov = findOrCreateOverride(l.index);
             ImGui::Checkbox("Enabled", &ov.enabled);
             ImGui::SameLine();
-            ImGui::Checkbox("Cast Shadow", &ov.castsShadow);
+            {
+                TierGateScope gate(TierGate::MediumPlus, profile.fidelityTier);
+                ImGui::Checkbox("Cast Shadow", &ov.castsShadow);
+            }
             ImGui::SliderFloat("Intensity Scale", &ov.intensityScale, 0.0f, 3.0f);
             ImGui::DragFloat3("Position Nudge (m)", &ov.posOffset.x, 0.05f, -6.0f, 6.0f);
             ImGui::DragFloat3("Aim Nudge (m)", &ov.aimOffset.x, 0.05f, -8.0f, 8.0f);
-            ImGui::Checkbox("Override Color", &ov.hasColorOverride);
-            if (ov.hasColorOverride)
             {
-                ImGui::ColorEdit3("Fixture Color", &ov.colorOverride.x);
+                TierGateScope gate(TierGate::NotDiagnostic, profile.fidelityTier);
+                ImGui::Checkbox("Override Color", &ov.hasColorOverride);
+                if (ov.hasColorOverride)
+                {
+                    ImGui::ColorEdit3("Fixture Color", &ov.colorOverride.x);
+                }
             }
             ImGui::TreePop();
         }

@@ -18,7 +18,7 @@ namespace FRCBananaSim::Telemetry
     TelemetryOverlay::~TelemetryOverlay()
     {}
 
-    void TelemetryOverlay::Render()
+    void TelemetryOverlay::Render(uint64_t trianglesSubmitted, uint32_t drawCalls)
     {
         TelemetryManager& manager = TelemetryManager::Get();
         if (manager.GetMode() != TelemetryMode::Minimal)
@@ -90,6 +90,8 @@ namespace FRCBananaSim::Telemetry
             ImGui::Text("Present:      %.2f ms", avgPresentMs);
             ImGui::Text("Wait:         %.2f ms", avgWaitMs);
             ImGui::Text("Other:        %.2f ms", avgOtherMs);
+            ImGui::Text("Triangles:    %llu", static_cast<unsigned long long>(trianglesSubmitted));
+            ImGui::Text("Draw Calls:   %u", drawCalls);
             ImGui::Separator();
             ImGui::Text("Heap Memory:  %.2f MB (Peak: %.2f MB)", currentMb, peakMb);
         }

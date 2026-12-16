@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace FRCBananaSim::Telemetry
 {
     /**
@@ -30,6 +32,6 @@ namespace FRCBananaSim::Telemetry
         /**
          * @brief Renders the overlay window in the viewport when Mode 2 is active.
          */
-        void Render();
+        void Render(uint64_t trianglesSubmitted = 0, uint32_t drawCalls = 0);
     };
 }
