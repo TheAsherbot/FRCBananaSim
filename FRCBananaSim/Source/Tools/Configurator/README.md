@@ -23,7 +23,7 @@ The **Sidecar Configurator** is a dedicated graphical application designed for F
    - [Gold Selection Highlighting & HUD Overlay](#gold-selection-highlighting--hud-overlay)
 6. [CAD Hierarchy Panel](#6-cad-hierarchy-panel)
 7. [Subsystem Inspector Panels](#7-subsystem-inspector-panels)
-   - [Two-Line Segmented Navigation Bar](#two-line-segmented-navigation-bar)
+   - [Three-Line Segmented Navigation Bar](#three-line-segmented-navigation-bar)
    - [CAD Selection & Collider Inspector (Boxes, Cylinders, Convex Hulls & Arced Ramps)](#cad-selection--collider-inspector-boxes-cylinders-convex-hulls--arced-ramps)
    - [Swerve Drivetrain Panel](#swerve-drivetrain-panel)
    - [Mechanisms Panel (1-DOF Mechanisms & 2-DOF Differentials)](#mechanisms-panel-1-dof-mechanisms--2-dof-differential-wrists)
@@ -32,6 +32,7 @@ The **Sidecar Configurator** is a dedicated graphical application designed for F
    - [Sensor Suite Panel (IMUs, CANcoders, Beam Breaks, Limit Switches, Analog)](#sensor-suite-panel-imus-cancoders-beam-breaks-limit-switches-analog)
    - [Mass Reconciliation & Ballast Calibration](#mass-reconciliation--ballast-calibration)
    - [Nets & Flexible Covers Panel](#nets--flexible-covers-panel)
+   - [Cameras & Vision Panel](#10-cameras--vision-panel-sidecarcameras)
 8. [Real-Time Diagnostic Schema Linter](#8-real-time-diagnostic-schema-linter)
 9. [Engineering Reference & FAQs](#9-engineering-reference--faqs)
 
@@ -102,7 +103,7 @@ Getting your robot configured and ready for simulation takes just a few steps:
 3. **Generate Starter Sidecar**:
    - Click **Auto-Generate Starter** on the top toolbar. This automatically provisions a 4-module swerve drive, all 1-DOF mechanisms (elevators/arms), and an IMU.
 4. **Tune Subsystems**:
-   - Use the 2-row navigation bar on the right (`Swerve Drive`, `Mechanisms`, `Couplings`, `Sensors`, `Mass & Scale`) to set motor types, gear ratios, CAN IDs, and sensors.
+   - Use the 3-row navigation bar on the right (`Swerve Drive`, `Mechanisms`, `Couplings`, `Sensors`, `Cameras & Vision`, `Bumpers`, `Nets`, `Mass & Scale`) to set motor types, gear ratios, CAN IDs, and sensors.
 5. **Check Linter & Save**:
    - Ensure the bottom **Diagnostic Schema Linter** dock shows **0 Errors**.
    - Click **Save sidecar.json** on the top toolbar.
@@ -162,7 +163,7 @@ Navigate the 3D scene using mouse controls:
 | :--- | :--- | :--- | :--- |
 | **Fusion 360 (Default)** | <kbd>Shift</kbd> + Middle Mouse Button | Middle Mouse Button Drag | Mouse Scroll Wheel |
 | **Blender** | Middle Mouse Button Drag | <kbd>Shift</kbd> + Middle Mouse Button | Mouse Scroll Wheel |
-| **CAD Standard** | Right Mouse Button Drag | Middle Mouse Button Drag | Mouse Scroll Wheel |
+| **CAD Standard** | Left Mouse Button Drag | Right Mouse Button Drag | Mouse Scroll Wheel |
 
 ### Coordinate Frame & 3D Axes Convention
 
@@ -258,9 +259,10 @@ The left panel displays the structural tree ingested from `manifest.json`:
 
 ## 7. Subsystem Inspector Panels
 
-The right panel features a clean **two-line segmented navigation bar** giving rapid access to all robot subsystems without text truncation or cramped single-line clipping:
-- **Line 1 (Kinematics & Actuation)**: `[ CAD Selection ]` `[ Swerve Drive ]` `[ Mechanisms ]` `[ Bumpers ]`
-- **Line 2 (Linkages, Sensors & Calibrations)**: `[ Couplings ]` `[ Sensors ]` `[ Mass & Scale ]`
+The right panel features a clean **three-line segmented navigation bar** giving rapid access to all robot subsystems without text truncation or cramped single-line clipping:
+- **Line 1 (Kinematics & Actuation)**: `[ CAD Selection ]` `[ Swerve Drive ]` `[ Mechanisms ]`
+- **Line 2 (Linkages, Sensors & Vision)**: `[ Couplings ]` `[ Sensors ]` `[ Cameras & Vision ]`
+- **Line 3 (Covers & Calibrations)**: `[ Bumpers ]` `[ Nets ]` `[ Mass & Scale ]`
 
 ### Unified Single-Control Numeric Sliders & Automatic Unit Conversion
 Every numeric parameter across all inspector panels uses a **single unified control widget** (no redundant side-by-side duplicate boxes):
@@ -291,9 +293,13 @@ Every numeric parameter across all inspector panels uses a **single unified cont
   - In `(s/60 deg)`: type `100 rpm` $\implies$ converts to `0.100 s/60`.
   - In `(RPM)`: type `0.100 s/60` $\implies$ converts to `100 RPM`.
 - **Mathematical Fractions & Gear Reductions**:
-  - Type `1/9` into velocity ratio $\implies$ calculates `0.111111` (9:1 reduction).
-  - Type `12 / 60` into gear reductions $\implies$ calculates `0.200`.
+  - Type `1/9` into a coupling **velocity ratio** $\implies$ calculates `0.111111`. (Gear *reduction* fields are different: a 9:1 gearbox is entered as `9`, not `1/9` — see the FAQ.)
   - Type `24/2"` into wheelbase/trackwidth $\implies$ evaluates `12"` and converts to `0.3048 m`.
+- **Mixed-Unit Arithmetic**: Terms can be combined with `+ - * /`, parentheses, fractions, and `pi`, each term carrying its own unit:
+  - `1ft+2in`, `0.195m + 2"`, `(12in + 4cm)/2`, `(0.2m+5mm)` in a `(m)` field.
+  - `1/4rad + 72deg` or `pi/2 rad` in a `(deg)` field; `90deg`, `90°`, or `0.5rad` likewise convert into whichever angle unit the field uses.
+  - A bare number with no unit is taken in the field's own unit (e.g. `0.35` in a `(m)` field is 0.35 m; `30` in a `(deg)` field is 30°).
+  - Dimensions must match the field: typing a length into an angle field (or an unknown unit) is rejected, the old value is kept, and an error tooltip explains why. Accepted values are clamped to the slider's range.
 
 ### CAD Selection & Collider Inspector (Boxes, Cylinders, Convex Hulls & Arced Ramps)
 When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selection ]`** on the top navigation bar, the Inspector presents full physical and collision properties for that link:
@@ -301,11 +307,12 @@ When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selecti
 - **Collision Shapes**: Displays every attached collision shape (`box`, `cylinder`, `sphere`, `convex_hull`, or `arc_ramp`) exported from CAD.
 - **Interactive Collision Overrides & Custom Colliders (Sidecar)**:
   - **`[+ Add Arc Ramp Collider]` Button**: Adds a brand-new parametric curved ramp collider directly to the selected link without needing to re-export CAD!
+  - **`[+ Add Cylinder Collider]` Button**: Adds a custom cylinder collider (e.g. a roller/wheel proxy) to the link.
   - **`[+ Add Box Collider]` Button**: Adds a custom rectangular collider box to the link.
   - **Collision Mode Dropdown**: Toggle collision behavior for the selected link:
     - `auto_hulls`: Uses exported CAD colliders + any custom extra colliders.
-    - `custom_proxy`: Ignores CAD colliders and uses custom extra colliders only (legacy alias `manual`). With no extra colliders the link has no collision; the linter warns. Virtual bumpers still apply if this link is the bumper target.
-    - `none`: Completely disables all physics collision on this link (useful for internal mounting plates, electronic decks, or pass-through covers that nothing touches).
+    - `custom_proxy`: **Truly overrides the manifest** — every CAD collider on the link is dropped and only the custom extra colliders collide (legacy alias `manual`). There is no fallback to CAD geometry. With **zero extra colliders the link has no colliders at all** (its body becomes a non-colliding sensor), and the linter warns: *"'custom_proxy' with no custom extra colliders, so it has no collision. Add extra colliders or switch back to auto_hulls."* The one exception is virtual bumpers: if this link is the bumper target and bumpers are enabled, the bumper boxes are still added — so a `custom_proxy` chassis with no extras collides **only** through its bumpers. Add at least one extra collider (or switch back to `auto_hulls`) unless that is really what you want.
+    - `none`: Drops the CAD colliders **and** the custom extra colliders. Virtual bumpers still apply if this link is the bumper target and bumpers are enabled (useful for internal mounting plates, electronic decks, or pass-through covers that nothing touches).
   - **Live 3D Viewport Preview**: Any added arc ramp or box immediately renders in the 3D CAD viewport as an interactive wireframe (highlighted in gold when selected). As you drag sliders or enter values, the wireframe updates in real time!
   - **Parametric Controls & Semantic Roles**:
     - **`Semantic Role`**: Dropdown specifying the collision behavior of the shape against game elements:
@@ -555,50 +562,93 @@ Reconcile the difference between your theoretical CAD model weight and the real-
 Model a fabric net or cover stretched over the robot (for example over the
 basket, dipping down before the shooter, and out to the top of the intake)
 without CAD geometry. Open the **Nets** tab and click **Add Net**; a starter
-net with three stations appears in the viewport.
+net with three stations (Start / Middle / End, seeded on the selected or
+first link) appears in the viewport. Each net has a name, an **Enabled**
+toggle, and a **Delete Net** button; net names must be unique.
 
 A net is a strip through **ordered anchor stations**. Each station is a
 left/right pair of points pinned to links, and the fabric runs station to
 station in order:
 
-- **Stations**: Add, delete, and reorder stations. Two stations make a
+- **Stations**: **Add Station** (copies the last station — re-pin it),
+  **Delete Station** (disabled below two stations; a net needs at least
+  two), and **Move Up / Move Down** to reorder. Two stations make a
   straight cover; three or more let the fabric change height or direction
   along its run (basket top -> low dip -> intake top). The two ends of one
   station may pin to different links.
 - **Anchor link + point**: Pick the link each end is pinned to and set its
-  point in link-local coordinates ($+X=\text{Right}, +Y=\text{Up},
-  +Z=\text{Front}$, meters, units like `6in` accepted). The anchor follows
-  that link wherever its joint moves it, so a station on the intake travels
-  with the intake as it deploys and folds.
+  point in link-local robot coordinates ($+X=\text{Right}, +Y=\text{Up},
+  +Z=\text{Front}$, meters; unit expressions like `6in`, `1ft+2in`, or
+  `30cm` are accepted). The anchor follows that link wherever its joint
+  moves it, so a station on the intake travels with the intake as it
+  deploys and folds. (In `sidecar.json` the point is stored as `point_m`
+  in the link's NWU frame; the panel converts for display.)
 - **Pick vertex in 3D view**: Each anchor has a **Pick vertex in 3D view**
   button. Click it, then click a highlighted vertex of any collider in the
-  3D viewport (box corners, convex-hull points, cylinder/capsule rim and
-  end-center points, arc-ramp edge points, sphere extremes). The anchor
+  3D viewport (box corners, convex-hull/mesh points, cylinder/capsule rim
+  and end-center points, arc-ramp edge points, sphere extremes). The anchor
   point moves to that vertex. The anchor's link does **not** change: the
   vertex position is converted into the anchor's existing link frame, so
   you can pick a corner on a different part than the link the anchor is
   pinned to. It is a one-time snapshot, not an attachment: if the picked
   collider later moves, the anchor point does not follow it (it still
-  follows its own link as usual). Esc or right-click cancels picking.
+  follows its own link as usual). Esc, right-click, the **Cancel** button,
+  or leaving the Nets tab cancels picking.
 - **Segments per span**: Collider boxes between consecutive stations
-  (default 4). More segments follow sag and curves more closely; 3-5 per
-  span is plenty for ball deflection.
-- **Thickness / Sag / Material**: Collider thickness, how far each span
-  droops below the station-to-station line at mid-span, and the contact
-  material (`bumper_fabric` by default).
+  (1–32, default 4). More segments follow sag and curves more closely; 3-5
+  per span is plenty for ball deflection.
+- **Thickness (m) / Sag (m) / Material**: Collider thickness, how far each
+  span droops below the station-to-station line at mid-span (parabolic,
+  zero at the stations), and the contact material — one of
+  `bumper_fabric` (default), `polycarbonate`, `hdpe`, `neoprene_black`,
+  `aluminum_6061`.
 
-In simulation the net is a row of thin kinematic colliders re-posed from the
-live anchor positions every physics step. Balls collide with it and roll or
-deflect off it; the robot's own links never collide with it, so anchors can
-sit inside panels without fighting them. In Main the net renders as black
-strands (longitudinal + cross cords), not a solid sheet. The viewport preview draws the
-station cross-edges and strip outline at CAD rest pose (orange), with
-station names while the Nets tab is active.
+In simulation there is no cloth solver and the net is **not** a row of
+kinematic bodies: each segment is a subshape of the one dynamic chassis
+body's **mutable compound shape** (the same mechanism as non-root link
+colliders; their original tracker bodies do not collide), re-posed from the
+live anchor positions every physics step. Ball forces on the net therefore
+react two-way on the robot and cancel against the basket/intake surfaces
+instead of pushing balls one-way. Net subshapes ignore the ground, the
+field, and other robots, and the robot's own links never collide with the
+net (same body), so anchors can sit inside panels without fighting them —
+in practice only game pieces collide with it. In Main the net renders as
+black strands (longitudinal + cross cords), not a solid sheet. The
+configurator viewport preview draws the station cross-edges and strip
+outline at CAD rest pose (orange), with station names while the Nets tab
+is active.
 
 Example setup for a basket-to-intake net: station 1 pinned to the two basket
 side panels at their top edge, station 2 pinned low on the frame right
 before the shooter, station 3 pinned to the top of the intake link. When the
 intake folds, the last span stretches and follows it automatically.
+
+**JSON Schema in `sidecar.json`** (`nets[]`; written only when at least one
+net exists):
+
+```json
+"nets": [
+  {
+    "name": "basket_net",
+    "enabled": true,
+    "segmentsPerSpan": 4,
+    "thickness_m": 0.01,
+    "sag_m": 0.0,
+    "material": "bumper_fabric",
+    "stations": [
+      { "name": "Start",
+        "left":  { "link": "basket_left",  "point_m": [0.0, 0.3, 0.8] },
+        "right": { "link": "basket_right", "point_m": [0.0, -0.3, 0.8] } },
+      { "name": "End",
+        "left":  { "link": "intake", "point_m": [0.4, 0.3, 0.5] },
+        "right": { "link": "intake", "point_m": [0.4, -0.3, 0.5] } }
+    ]
+  }
+]
+```
+
+(`point_m` above is link-local NWU — X forward, Y left, Z up — not the
+robot-frame values shown in the panel.)
 
 ---
 
@@ -616,6 +666,10 @@ The bottom dock hosts the continuous schema linter. As you edit parameters, the 
 | 🛑 **Error** | **Beam Break Missing Parent Link** | Beam break sensor references a parent link not found in `manifest.json`. |
 | 🛑 **Error** | **Beam Break Zero Length Ray** | Beam break emitter and receiver coordinates are identical ($\|\mathbf{p}_{\text{emitter}} - \mathbf{p}_{\text{receiver}}\| < 1\text{ mm}$). |
 | ⚠️ **Warning** | **High Stator Current** | Aggregate stator limits exceed 400A (potential brownout risk). |
+| 🛑 **Error** | **Unknown AprilTag Family** | An `apriltag` pipeline's `tagFamily` is not one of the 8 preset families (see Cameras & Vision). |
+| ⚠️ **Warning** | **Custom Proxy With No Colliders** | A link is `custom_proxy`/`manual` with zero extra colliders, so it has no collision (virtual bumpers aside). |
+| ⚠️ **Warning** | **SystemCore CM5 CPU Load** | A `systemcore_usb` camera runs vision on the SystemCore CM5 CPU; elevated when ≥2 are enabled. |
+| ⚠️ **Warning** | **Rolling Shutter AprilTag** | Enabled rolling-shutter camera running `apriltag` without calibration intrinsics/distortion. |
 | ⚠️ **Warning** | **Missing Joint Limits** | Joint targeted by a mechanism has no physical stop limits defined in CAD. |
 
 The status bar and tab badge display error counts. If errors exist, the linter details the exact subsystem, controller, and conflicting ID with actionable instructions.
@@ -776,13 +830,178 @@ $$G = \frac{\omega_{\text{motor}}}{\omega_{\text{joint}}} = \frac{\tau_{\text{jo
 
 ## 10. Cameras & Vision Panel (`sidecar.cameras[]`)
 
-The **Cameras & Vision** inspector tab configures onboard vision coprocessors and cameras without modifying `manifest.json`:
+The **Cameras & Vision** inspector tab configures onboard vision
+coprocessors and cameras in `sidecar.json` without modifying
+`manifest.json`. Quick-add buttons create a camera with a default AprilTag
+pipeline (slot 0, MegaTag2 on): **+ Dedicated Limelight (LL3G/LL4)**
+(`limelight_3g` preset), **+ SystemCore USB (limelightsc0..3)** (next free
+port, `arducam_ov9281` preset), or **+ Driver USB Camera**
+(`generic_usb_webcam` preset, no pipeline). Select a camera in the list to
+edit it; **Remove Selected Camera** deletes it.
 
-- **Supported Camera Kinds:**
-  - `limelight_hw`: Dedicated Limelight coprocessor (`limelight_2_plus`, `limelight_3`, `limelight_3a`, `limelight_3g`, `limelight_4`) publishing on `/limelight*`.
-  - `systemcore_usb`: SystemCore USB-as-Limelight (`limelightsc0`–`limelightsc3`, ports `0..3`) with sensor presets (`arducam_ov9281`, `arducam_ov9782`, `arducam_ov2311`, `innomaker_ov9281`, `generic_usb_webcam`).
-  - `driver_usb`: Passive driver webcam stream (no NT4 vision pipeline publishing).
-- **3D Viewport Frustum Gizmo:** When the **Cameras & Vision** tab is active (or a camera is hovered/selected), the 3D CAD viewport renders the NWU mount triad (`+X` Forward, `+Y` Left, `+Z` Up) and FOV frustum pyramid (`horizontalFovDeg × verticalFovDeg`, ~1.2 m reach) on the attached `parentLink`.
-- **Optics & Calibration:** Configure resolution, FOV, `(fx, fy, cx, cy)`, Brown-Conrady distortion (`k1, k2, k3, p1, p2`), import Limelight/OpenCV/WPILib calibration JSON, choose `global` vs `rolling` shutter (`rollingShutterReadoutS`), `exposureTimeMs`, `gain`, `blackLevel`, `sensorNoiseStdDev`, and `bloomIntensity`.
-- **Pipelines (`0..9`):** Configure slots (`apriltag` MegaTag1/MegaTag2, `detector`, `color`, `classifier`, `python_snapscript`), crop rect, and JSON dump toggle.
-- **Linter Warnings:** `systemcore_usb` cameras emit an explicit CM5 CPU usage warning (with an elevated warning when `>= 2` USB pipelines are active simultaneously), and uncalibrated rolling-shutter cameras running `apriltag` emit a rolling-shutter warning.
+### Camera Kinds & Hardware Presets
+
+- **Camera Kind** (`cameraKind`):
+  - `limelight_hw`: Dedicated Limelight coprocessor publishing on its NT4
+    table (`ntTableName`, defaulting to the camera name, e.g. `/limelight`).
+  - `systemcore_usb`: SystemCore USB-as-Limelight; **SystemCore USB Port
+    (0..3)** maps to NT4 tables `limelightsc0`–`limelightsc3`.
+  - `driver_usb`: Passive driver webcam stream — no NT4 table field and no
+    pipelines editor.
+- **Hardware Preset** (`hardwarePreset`) — all 11 entries in the dropdown:
+  `limelight_2_plus`, `limelight_3`, `limelight_3a`, `limelight_3g`,
+  `limelight_4`, `arducam_ov9281`, `arducam_ov9782`, `arducam_ov2311`,
+  `innomaker_ov9281`, `generic_usb_webcam`, `custom`.
+  Picking a preset in the dropdown only changes the stored preset name;
+  click **Apply Preset Specs** to actually overwrite resolution, FOV,
+  focal lengths, distortion (reset to zero), shutter mode/readout, and
+  target FPS with that preset's values (`custom` applies nothing, keeping
+  your hand-edited values). Preset intrinsics are **approximate**: `fx`/`fy`
+  are derived from the nominal FOV, `cx`/`cy` are the image center, and
+  distortion is zero — good enough to simulate, not a calibration of your
+  real lens (see Calibration Import below). On load, the preset is applied
+  first and any explicit `intrinsics`/`optics`/`targetFps` in the sidecar
+  then override it, so saved explicit values always win.
+- Also editable here: **Camera Name** (must be unique), **Enabled**,
+  **NT4 Table Name** (vision kinds; must be unique), **Target FPS**, and
+  **Active Pipeline** (0–9).
+
+### Mounting Pose (NWU)
+
+Unlike most panels (robot frame: +X Right, +Y Up, +Z Front), camera pose is
+in the **NWU frame of the parent link**: **X Forward**, **Y Left**,
+**Z Up**, stored as `mountOffset_m` [x, y, z] plus `mountRotationQuat`
+[w, x, y, z]. **Parent Link** picks the CAD link the camera rides on
+(empty in JSON defaults to the chassis/root link);
+**Keep World Pose on Parent Change** recomputes the offset/rotation so the
+camera stays put in the robot when you re-parent it, instead of keeping the
+same numbers relative to the new link.
+
+The pose fields are unit-expression sliders like the rest of the
+configurator (double-click / Ctrl+click / right-click to type):
+- Offsets **X Forward (m) / Y Left (m) / Z Up (m)** accept e.g. `12"`,
+  `6in`, `1ft+2in`, `2.5'`, `30cm`, `150mm`, `(0.2m+5mm)`, or a bare number
+  in meters.
+- **Roll / Pitch / Yaw (deg)** accept e.g. `30`, `30deg`, `30°`, `0.5rad`,
+  `pi/6 rad`, or `1/4rad + 72deg`; the result is stored as the quaternion.
+
+When the **Cameras & Vision** tab is active, the 3D viewport draws every
+camera's NWU mount triad (+X Forward, +Y Left, +Z Up) and FOV frustum
+pyramid (`horizontalFovDeg` × `verticalFovDeg`, 1.2 m reach) on its parent
+link, with the selected/hovered camera highlighted.
+
+### Calibration & Optics
+
+- **Resolution (W x H)**, **Horizontal/Vertical FOV (deg)** (unit
+  expressions accepted, e.g. `0.5rad`), focal lengths `fx, fy` and
+  principal point `cx, cy` (px), and Brown-Conrady distortion
+  `k1, k2, k3, p1, p2`.
+- **Camera Intrinsics Calibration import (optional)**: hardware presets
+  already include approximate intrinsics, so only import if you calibrated
+  your real camera. Type the path into **Intrinsics Calibration JSON Path**
+  and click **Import Camera Intrinsics Calibration JSON**. Accepted
+  sources: the **Limelight web UI** calibration page download, a
+  **PhotonVision** calibration export (including its `calibrations[]`
+  wrapper), or an **OpenCV** `camera_matrix` / `distortion_coefficients`
+  JSON (flat `fx/fy/cx/cy` + `k1..p2` also works). A successful import
+  replaces resolution, `fx/fy/cx/cy`, FOV (derived from focal lengths), and
+  distortion, and reports the loaded resolution; a failure shows the reason
+  and leaves the camera unchanged. This is lens calibration — it is **not**
+  the robot mechanism `calibrated.json` overlay, and importing does not
+  write any file until you save the sidecar.
+- **Optics**: **Shutter Mode** `global` vs `rolling` (with **Rolling
+  Readout (ms)** when rolling), **Exposure (ms)**, **Gain**,
+  **Black Level**, **Sensor Noise StdDev**, **Bloom Intensity**.
+
+### Pipelines (0..9)
+
+Vision cameras (`limelight_hw` / `systemcore_usb`) get pipeline slots:
+enter a slot number and **+ Add Pipeline Slot** (existing slots are not
+duplicated), edit each slot, or **Delete Slot**. Per slot: **Name**,
+**Type**, **JSON Dump Enabled**, **Min/Max Area (%)**, and
+**Crop [xMin,xMax,yMin,yMax]**. Types: `apriltag`, `detector`, `color`,
+`classifier`, `python_snapscript`.
+
+- `apriltag`: **Tag Family** is a preset dropdown (no free text) with
+  exactly these 8 families: `tag36h11` (labeled "(FRC)" — the FRC family),
+  `tag16h5`, `tag25h9`, `tagCircle21h7`, `tagCircle49h12`,
+  `tagCustom48h12`, `tagStandard41h12`, `tagStandard52h13`. An unknown
+  family already in the sidecar stays visible as
+  "`<value>` (unknown - pick a preset)" and the linter errors until you pick
+  a preset. Also **Decimate** (1–8), **Enable MegaTag2**, **IMU Mode**.
+- `detector` / `classifier`: **Target Classes (csv)**.
+- `color`: HSV min/max thresholds.
+
+### Linter Checks & Warnings
+
+Errors: duplicate camera name or NT4 table, empty NT4 table on a vision
+camera, duplicate/out-of-range SystemCore USB port, missing parent link,
+non-positive resolution/FPS/exposure, FOV outside (5°, 175°), invalid
+shutter mode, non-finite mount pose, active/pipeline index outside 0–9,
+duplicate pipeline index, unknown `tagFamily`. Warnings: every
+`systemcore_usb` camera warns that vision runs on the SystemCore CM5 CPU
+(with an elevated warning when ≥2 are enabled at once), and an enabled
+rolling-shutter camera running an `apriltag` pipeline without calibration
+intrinsics/distortion warns about rolling-shutter pose error.
+
+### `cameras[]` JSON Schema
+
+Written only when at least one camera exists (`parentLink` omitted when
+empty; `pipelines` omitted when empty; `targetClasses` omitted when empty):
+
+```json
+"cameras": [
+  {
+    "name": "limelight",
+    "enabled": true,
+    "cameraKind": "limelight_hw",
+    "hardwarePreset": "limelight_3g",
+    "systemcoreUsbPort": -1,
+    "ntTableName": "limelight",
+    "parentLink": "base_link",
+    "mountOffset_m": [0.25, 0.0, 0.35],
+    "mountRotationQuat": [1.0, 0.0, 0.0, 0.0],
+    "targetFps": 90.0,
+    "activePipeline": 0,
+    "intrinsics": {
+      "widthPx": 1280, "heightPx": 800,
+      "fx": 736.2, "fy": 749.1, "cx": 640.0, "cy": 400.0,
+      "horizontalFovDeg": 82.0, "verticalFovDeg": 56.2,
+      "k1": 0.0, "k2": 0.0, "k3": 0.0, "p1": 0.0, "p2": 0.0
+    },
+    "optics": {
+      "shutterMode": "global", "rollingShutterReadoutS": 0.0,
+      "exposureTimeMs": 4.0, "gain": 1.0, "blackLevel": 0.0,
+      "sensorNoiseStdDev": 0.015, "bloomIntensity": 0.15
+    },
+    "pipelines": [
+      {
+        "index": 0, "name": "AprilTag", "type": "apriltag",
+        "jsonDumpEnabled": false, "tagFamily": "tag36h11",
+        "decimate": 1.0, "enableMegaTag2": true, "imuMode": 0,
+        "minAreaPct": 0.02, "maxAreaPct": 100.0,
+        "hsvMin": [20.0, 100.0, 100.0], "hsvMax": [38.0, 255.0, 255.0],
+        "cropRect": [-1.0, 1.0, -1.0, 1.0]
+      }
+    ]
+  }
+]
+```
+
+(The loader also accepts the legacy aliases `mountOffsetM` and
+`mountRotation_quat`.)
+
+### Runtime Overrides: `limelight_profiles.json` (Non-Destructive)
+
+The sidecar holds the camera **defaults**; live tuning done later in the
+simulator (Limelight Studio panel) or the Limelight web UI is saved
+separately to `FRCBananaSim/Resources/Config/limelight_profiles.json`,
+keyed by robot + camera name. Overrides can cover active pipeline,
+exposure, gain, black level, sensor noise, bloom, shutter mode/readout,
+mount pose, and per-pipeline settings. They are merged over the sidecar
+values at runtime and **never modify `sidecar.json`, `manifest.json`, or
+`calibrated.json`**; **Reset to Sidecar Defaults** (in the simulator/web
+UI) clears a camera's override. So if a camera's pose or exposure in the
+simulator does not match what you set here, check for a stale profile
+override before re-editing the sidecar. Only the Sidecar Configurator
+writes `sidecar.json`, and only when you explicitly save.

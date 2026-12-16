@@ -5,7 +5,7 @@
 [![Graphics](https://img.shields.io/badge/Graphics-OpenGL%203.3%20Core-blue?logo=opengl)](https://www.opengl.org/)
 [![UI](https://img.shields.io/badge/GUI-Dear%20ImGui-7B68EE)](https://github.com/ocornut/imgui)
 [![WPILib](https://img.shields.io/badge/Bridge-Shared--Memory%20HALSim%20Extension-red)](https://github.com/wpilibsuite/allwpilib)
-[![Tests](https://img.shields.io/badge/Tests-45%20CTest%20Targets-blue)](Tests/)
+[![Tests](https://img.shields.io/badge/Tests-50%20CTest%20Targets-blue)](Tests/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-brightgreen?logo=windows)](https://github.com/)
 
 A high-fidelity, high-performance 3D robotics simulation platform for **FIRST Robotics Competition (FRC)** robots. Built from scratch in modern C++20 on top of **Jolt Physics**, custom Entity-Component-System (ECS) architecture, and a **shared-memory HALSim extension** for precision robot-code simulation (WPILib HALSim WebSocket remains as a fallback).
@@ -26,8 +26,10 @@ Test and tune autonomous and teleop robot code interactively in the 3D simulatio
 - **🧰 Sidecar Configurator**: GUI editor for mechanisms, sensors, nets/covers, materials, and wiring with save validation, atomic saves with backups, and unsaved-changes prompts. Collision modes are honored exactly: `custom_proxy` uses only your custom extra colliders and ignores the CAD/manifest colliders, `auto_hulls` layers extras on top of CAD, `none` disables the link.
 - **🕸️ Multi-Anchor Nets**: Fabric nets/covers through ordered left/right anchor stations pinned to links (e.g. basket top → dip before the shooter → intake top), with per-anchor **Pick vertex in 3D view**, sag/thickness/material controls, and black-strand rendering in Main.
 - **💡 Indicator Lights & Manual Match Start**: Generic field indicator lights lit during any picked timeline timeframe(s) (none = always on), optionally only while a chosen gated scoring zone is active, flashing for the last X seconds at Y Hz, using picked whole faces; mirroring flips hub color and reflects faces. Match mode has a manual **START MATCH** button (plus Stop/Restart and live status) so clock, shifts, scoring gates, and hub lights run without Driver Station auto enable.
-- **🧺 Playground Fill Basket**: Places balls inside the basket under the net using computed hex packing from the live net span (basket span only), with a count slider — no dropping balls on top of the net.
-- **📈 Diagnostics**: Opt-in diagnostic recording (Start Recording) with CSV export in both Main and Playground, including per-category contact diagnostics (impulse/penetration by ball-vs-chassis/link/net/field/ground, worst contacts named by collider); frame overlay breaks down Physics / Update / Render / Present / Wait. See [Docs/ContactDiagnostics.md](Docs/ContactDiagnostics.md).
+- **🧺 Playground Fill Basket**: Hex-packs balls under the whole net profile (basket + intake slope), bottom layer first, computed from the net station geometry, with a count slider — no dropping balls on top of the net.
+- **📈 Diagnostics**: Opt-in diagnostic recording (Start Recording) with CSV export in both Main and Playground, including per-category contact diagnostics (impulse/penetration by ball-vs-chassis/link/net/field/ground, worst contacts named by collider); frame/Performance HUD breaks down Physics / Update / Render / Present / Wait and shows Triangles + Draw Calls. See [Docs/ContactDiagnostics.md](Docs/ContactDiagnostics.md).
+- **🎨 Block 9 Visual & Lighting Studio**: Five fidelity tiers (Ultra, High, Medium, Low / Legacy, Diagnostic Clay) and exactly five venue presets (Championship Arena, High School Gymnasium, Team Machine Shop, Broadcast Studio, Performance / Legacy Fast). Controls with no effect at the current tier are grayed out with a hover tooltip naming the required tier (e.g. “Requires Ultra tier”); scratch/wear intensity is Ultra-only. Each preset's customizations are saved per-preset in `render_profiles.json` — switching presets stashes/restores that preset's saved profile instead of resetting to factory defaults, and Reset clears only that preset's saved slot. Opaque materials render single-sided with back-face culling even when the GLB export marks everything `doubleSided`; transparent (BLEND / alpha < 1) sheets stay double-sided, and a per-material studio override can force double-sided back on. AprilTags render in Main as real tag36h11 quads at the loaded `apriltags.json` poses, behind the default-on **Draw AprilTags** toggle.
+- **📷 Block 10 Limelight Cameras**: Cameras declared in the sidecar `cameras[]` array (non-driver kinds) publish Limelight-style NT4 topics under `/<ntTableName>/*`, with an embedded web dashboard, MJPEG stream, and REST JSON per camera. Caveat: `botpose*` is analytical ground truth (true simulated pose) plus modeled Gaussian noise — not a real AprilTag detector/solvePnP on rendered pixels (that is Block 11) — and `tl`/`cl` latency is claimed in the published values, not an actual delivery delay. See [Docs/LimelightGuide.md](Docs/LimelightGuide.md).
 
 ---
 
@@ -149,7 +151,8 @@ FRCBananaSim/
 │   ├── Field/              # FieldSchema, FieldLoader, PieceManager, ScoringEngine, MatchController
 │   ├── Interaction/        # Cargo ball physics, aerodynamics (Magnus lift), compression
 │   ├── Physics/            # Jolt Physics context, rigid bodies, colliders, joints
-│   ├── Renderer/           # OpenGL 3.3 Core shaders, camera, procedural primitive & .glb meshes
+│   ├── Renderer/           # Block 9 Visual & Lighting Studio, PBR/IBL/shadows, camera optics, .glb meshes
+│   ├── Vision/             # Block 10 Limelight NT4 bridge, MJPEG/web/REST servers, analytical vision
 │   ├── Robot/              # Schema v1 loader, robot assembler, swerve drive, mechanisms
 │   ├── Telemetry/          # 200 Hz telemetry recorder, profiler window, CSV/FTC export
 │   └── Utils/              # DebugDraw immediate mode renderer, logger, math helpers
@@ -158,7 +161,7 @@ FRCBananaSim/
 │   ├── Fields/             # Season packs (field.json, visual.glb, apriltags.json)
 │   └── Robots/             # CAD Schema v1 files (manifest.json, sidecar.json)
 ├── FusionAddin/            # Autodesk Fusion 360 automated robot & field exporter script
-└── Tests/                  # 45 CTest targets: unit, endurance, calibration, multi-robot, field, configurator
+└── Tests/                  # 50 CTest targets: unit, endurance, calibration, multi-robot, field, configurator
 ```
 
 ---
@@ -184,7 +187,7 @@ cmake -B build -S .
 # 3. Build Release configuration
 cmake --build build --config Release --target FRCBananaSim
 
-# 4. Run automated test suite (45 CTest targets)
+# 4. Run automated test suite (50 CTest targets)
 ctest --test-dir build -C Release --output-on-failure
 ```
 
@@ -217,6 +220,7 @@ Across all 3D viewports, CAD exports, and simulation dynamics:
 - [Shared-Memory Transport](Docs/SharedMemoryTransport.md) — Precision robot-code setup via the `halsim_bananasim` HALSim extension (protocol v4 + multi-robot slots); WebSocket is the fallback.
 - [Multi-Robot `SimulationWorld`](Docs/MultiRobotWorld.md) — Architecture of the 6-slot shared physics world, per-robot entity ownership, IPC channels, and `TeleportRobot`.
 - [FieldBuilder & Match Guide](Docs/FieldBuilderAndMatchGuide.md) — Authoring Season Field Packs (`field.json`, `visual.glb`, WPILib `apriltags.json`), indicator lights, and Practice/Match field rules.
+- [Limelight Guide](Docs/LimelightGuide.md) — Block 10 sidecar `cameras[]`, NT4/MJPEG/web/REST surfaces, and the ground-truth-plus-noise `botpose` / claimed-latency caveats.
 - [Contact Diagnostics Log](Docs/ContactDiagnostics.md) — Recording and reading the contact-force CSV in Main and Playground when something is pushing the robot.
 - [Sidecar Configurator & CAD Ingestion Guide](Docs/SidecarConfiguratorGuide.md) — Manual for defining mechanisms, collision hulls, joint limits, and sensor wiring (copy of [Configurator/README.md](FRCBananaSim/Source/Tools/Configurator/README.md)).
 - [Fusion 360 Add-in Guide](Docs/FusionAddinGuide.md) — Script for exporting CAD assemblies into Schema v1 `manifest.json` (copy of [FusionAddin/README.md](FusionAddin/README.md)).
@@ -233,4 +237,4 @@ Distributed under the MIT License. See `LICENSE` for more information.
 - **JSON**: [nlohmann/json](https://github.com/nlohmann/json) by Niels Lohmann
 - **Math**: [GLM (OpenGL Mathematics)](https://github.com/g-truc/glm)
 
-Block 8A (field, FieldBuilder, scoring, match/practice) and 8B (multi-robot world) are complete and merged to main 2026-12-14. Since then Dev added multi-anchor nets, indicator lights + manual START MATCH, contact diagnostics, Playground Fill Basket, the two-way ball-contact architecture (mutable-compound chassis + compliant ground-backed contact), and a GLB decimation fix so thin field geometry (e.g. trench arms) no longer collapses into sheets in Main — all confirmed working 2026-12-16. Block 8C (headless/fleet) is deferred; the next planned work is Block 9 (rendering/PBR), see `PLANNING/Blocks/Block 9 Plan v1.md`. See `Docs/FieldBuilderAndMatchGuide.md` and `Docs/MultiRobotWorld.md`.
+Block 8A (field, FieldBuilder, scoring, match/practice) and 8B (multi-robot world) are complete and merged to main 2026-12-14; multi-anchor nets, indicator lights + manual START MATCH, contact diagnostics, Playground Fill Basket, the two-way ball-contact architecture (mutable-compound chassis + compliant ground-backed contact), and the GLB decimation fix followed on Dev. Block 9 (Visual & Lighting Studio) and Block 10 (Limelight cameras) are now on Dev as described above; Block 8C (headless/fleet roster) remains deferred, and Block 11 (real AprilTag detection on rendered frames) is still future work — until then Limelight pose output is analytical ground truth plus noise. See `Docs/LimelightGuide.md`, `Docs/FieldBuilderAndMatchGuide.md`, and `Docs/MultiRobotWorld.md`.

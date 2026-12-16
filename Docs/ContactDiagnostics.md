@@ -12,10 +12,13 @@ recorded, and contact callbacks early-out, when not recording.
 
 In the Playground robot runthrough scene (Whole-Robot Test Bench):
 
-1. **Fill Basket** (count slider, default 24) — places balls
-   inside the basket under the net using computed hex packing
-   from the live net span (basket span only, zero-velocity
-   spawn). The status line reports how many fit.
+1. **Fill Basket** (count slider 1–48, default 24) — places
+   balls under the whole net profile (basket span first, then
+   the intake slope spans) using computed hex packing from the
+   live net station geometry, bottom layer first, zero-velocity
+   spawn; candidates intersecting robot link/roller colliders
+   are rejected. The status line reports how many fit. The
+   Playground ball pool is 64 (`kMaxProjectiles`).
 2. **Contact Diagnostics Recording → Start Recording**.
 3. Sit still ~5 s (Robot Enabled, no WASD input) — this isolates
    trapped-ball force.
@@ -71,11 +74,16 @@ on the robot.
     internal surfaces).
   - `piece_other_robot`, `piece_field`, `piece_ground`, `piece_piece`.
   - `chassis_field`, `chassis_ground`, `chassis_other_robot`.
+  - `other` — everything that fits no category above.
 - `balls_inside_robot_count`, `balls_inside_max_speed_mps`,
   `balls_inside_max_penetration_m` — pieces whose centers are inside
   the union bounds of the robot's own bodies.
 - `contact_piece_chassis_rejected_interior_count` — reserved telemetry
-  column (0; all piece-vs-chassis contacts use full two-way reaction).
+  column, always 0: interior piece-vs-chassis contact rejection
+  was removed entirely; all piece-vs-chassis contacts use full
+  two-way reaction (mutable-compound subshapes + compliant
+  Hunt-Crossley contact for ground/field-backed pieces, nets
+  stay rigid). Kept in the CSV so old log parsers keep working.
 - `worst1..4_*` — deepest contacts involving the chassis or balls
   against the own robot: category, penetration, both body identities
   (`kind:name`, e.g. `robot_link:sidepannel`, `net_segment:...`,

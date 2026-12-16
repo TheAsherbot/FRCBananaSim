@@ -1251,6 +1251,7 @@ This table lists every single property read by `RobotSpawner` and `SwerveDrivetr
 | **`bumpers.mass_kg`** | `BumperSidecarConfig::mass_kg` | $\text{kg}$ | Total bumper assembly mass (FRC max limit: $15.0\text{ lbs} \approx 6.804\text{ kg}$). |
 | **`bumpers.material`** | `BumperSidecarConfig::material` | string | Surface contact material key in `materials.json` (e.g. `"bumper_fabric"`). |
 | **`bumpers.color`** | `BumperSidecarConfig::color` | string | Viewport visualization wireframe color (`"blue"`, `"red"`, `"black"`). |
+| **`cameras[i]`** | `RobotCameraConfig` | object | Limelight/SystemCore/driver cameras: `name`, `enabled`, `cameraKind` (`limelight_hw`/`systemcore_usb`/`driver_usb`), `hardwarePreset`, `systemcoreUsbPort`, `ntTableName`, `parentLink`, `mountOffset_m` (NWU), `mountRotationQuat` (`[w,x,y,z]`), `targetFps`, `activePipeline`, `intrinsics`, `optics`, `pipelines[]`. Configure in the Sidecar Configurator CameraPanel — full guide: [Docs/LimelightGuide.md](LimelightGuide.md). |
 
 ---
 

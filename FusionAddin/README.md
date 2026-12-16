@@ -82,7 +82,7 @@ BananaSim calculates weight, CoM ($X, Y, Z$), and tip resistance directly from C
     * Lateral throat width (`widthM`)
     * Angular span (`startAngleDeg` and `sweepAngleDeg`)
   * Emits `"type": "arc_ramp"` and `"role": "ball_guide"` into `manifest.json`.
-  * The physics engine discretizes this into 16 tangential compound convex boxes with $<0.16\text{ mm}$ chord sagitta error for seamless ball transit.
+  * The physics engine discretizes this into 16 tangential compound convex boxes for robot contact, while game pieces use an exact analytic curved-surface arc-ramp solver (the boxes are bypassed for pieces) for seamless ball transit.
 * **`ZONE_<role>_<name>`:** Non-colliding trigger volumes (beam breaks, intakes, shooters).
 * **Visibility Rule for Proxies:**
   * If visible (eye **ON**): Exported immediately without question.
@@ -95,13 +95,27 @@ BananaSim calculates weight, CoM ($X, Y, Z$), and tip resistance directly from C
 
 ---
 
+## 3.5 Field Mode (exporting a field, not a robot)
+
+If the document name contains "field" (or the config sets
+`"exportMode": "field"`), the exporter offers **Field mode**:
+it writes `field_import.json` (every visible occurrence's
+bounding box plus detected AprilTags named
+`AprilTag_<id>`/`Tag_<id>`) into `Resources/Fields/<FieldName>/`
+— no joints, mass, or sidecar checks. FieldBuilder imports
+that file into a field pack. See
+[Docs/FieldBuilderAndMatchGuide.md](FieldBuilderAndMatchGuide.md)
+for the full field workflow. If the dialog says "Export robot"
+for a field document, the name lacks "field" or the installed
+add-in is old.
+
 ## 4. Configuration (`config/exporter_config.example.json`)
 
 To customize settings for your robot, create `config/exporter_config.json`:
 ```json
 {
   "configVersion": "1.0.0",
-  "robotName": "TestAssembly2026",
+  "robotName": "auto",
   "outputDir": "C:/Game Dev/C++/Projects/FRCBananaSim/FRCBananaSim/Resources/Robots",
   "sidecarPath": "./sidecar.json",
   "materialMapPath": "./material_map.json",
@@ -112,6 +126,11 @@ To customize settings for your robot, create `config/exporter_config.json`:
   "includeHidden": false,
   "hiddenProxyAction": "prompt",
   "foldJoints": ["fl_*", "fr_*", "bl_*", "br_*"],
+  "keepSeparate": [],
+  "linkNames": { "Wrist Assembly:1": "arm_wrist_link" },
+  "jointOverrides": {
+    "arm_shoulder_hinge": { "springFrequency_Hz": 40.0, "springDampingRatio": 1.0 }
+  },
   "detachedVisualJoints": ["shooter_flywheel_axle"],
   "noCollider": ["shooter_flywheel_visual"],
   "meshQuality": "normal",

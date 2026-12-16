@@ -192,9 +192,9 @@ empty names are rejected. Zone/piece ids stay stable underneath
   automatic convex decomposition is not supported - build the
   piece from primitives.
   **Piece Spawners**: in the Game Pieces tab, pick a piece
-  type and click **Add Piece Spawner**, place it, then
-  **Mirror Red<->Blue** for the other alliance (blue/red in
-  the event names swaps automatically). A spawner is a
+  type and click **Add Piece Spawner**, place it, then mirror
+  it across a mirror plane for the other alliance (blue/red in
+  the event names swaps automatically; see Mirror planes below). A spawner is a
   stocked section: firing its **Add event** puts one piece
   into stock up to **Capacity** (0 = unlimited; **Starting
   stock** is what it begins with), and firing its **Spawn
@@ -236,18 +236,14 @@ empty names are rejected. Zone/piece ids stay stable underneath
   toward yaw), roll positive raises the +Y side; both are saved
   in the pack (`pitchDeg`/`rollDeg`, absent = 0 in old packs) and
   used by preview, picking, and physics.
-  **Mirror Colliders** (top of the Colliders tab): **Mirror Selected
-  Red<->Blue** copies the selected collider (plus its whole group -
-  split composite pieces travel together) to the other alliance
-  by rotating 180 degrees about field center, which is the symmetry
-  real fields have, and swaps RED/BLUE in the name. **Mirror
-  Selected Left<->Right** flips it across the width centerline
-  (Left = north half) and swaps LEFT/RIGHT. **Mirror All Red ->
-  Blue** (and Blue -> Red, Left -> Right, Right -> Left) rebuilds
-  one whole side from the other; tick **Replace existing
-  counterpart** to overwrite the old copies instead of duplicating,
-  and **Mirror All also zones/spawns/grids** to carry those along.
-  Every mirror is one undo step.
+  **Mirroring** uses mirror planes (see "Mirror planes" below):
+  select colliders (shift/ctrl multi-select, in the list or the
+  preview), then **Mirror Selected Across Plane** or **Mirror
+  All Across Plane** in the Mirror Planes tab. The old
+  Mirror Red<->Blue / Left<->Right buttons are gone — define
+  the plane you want (e.g. field-center plane for the other
+  alliance side); name/alliance tokens swap when the copy
+  lands on the other half. Every mirror is one undo step.
   **Rotate All Colliders** (top of the Colliders tab) turns the whole
   collider set 90 degrees around **any** axis, one undoable step.
   Field axes are NWU (X = length Blue->Red, Y = width
@@ -280,7 +276,17 @@ BananaSim selects the pack via `--field <name|path>`,
 `BANANASIM_FIELD`, `field=` in `banana_sim.cfg`, or the single pack
 under `Resources/Fields/`. Practice / Match tab shows the season name
 when loaded. Practice: unlimited time, exact pose teleport, Reset
-Field keeps score. Match: pack timing following the DS clock.
+Field keeps score. Match: pack timing runs from the manual
+**START MATCH** button (see Match/practice runtime below) —
+Driver Station auto enable is not required to start the clock.
+
+**AprilTags in Main:** the pack's `apriltags.json` tags are
+rendered in the main sim view as tag36h11 quads (6.5 in black
+square plus white margin, real bit patterns for IDs 0–32) at
+their loaded poses, so you can visually check tag placement
+against the field model. Toggle with **Draw AprilTags** in the
+Visuals & Camera tab (on by default). This is the same tag set
+the Limelight simulation detects (see Docs/LimelightGuide.md).
 
 ## Troubleshooting
 
@@ -355,7 +361,7 @@ Any collider
   yaw+180. **Hull** is a convex hull of stored vertices for
   weird-shaped pieces no primitive fits - like the hub's
   wire-shaped back covers: generate one per cover from its
-  faces (below), then mirror Red<->Blue / Left<->Right for
+  faces (below), then mirror it across a mirror plane for
   the others; the mirror reflects the outline, so a left
   cover becomes a true right cover. Hulls render solid with
   wireframe edges, collide in Practice/Match as a real Jolt
