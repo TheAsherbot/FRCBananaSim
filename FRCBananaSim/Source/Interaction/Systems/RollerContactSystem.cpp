@@ -636,6 +636,8 @@ namespace FRCBananaSim::Interaction::Systems
                 double motorTorqueApprox = 0.0;
                 double loadTorqueAccum = 0.0;
                 glm::dvec3 reactionImpulseAccum{ 0.0 };
+                glm::dvec3 reactionContactSum{ 0.0 };
+                double reactionContactWeight = 0.0;
             };
             std::vector<PairedRollerState> paired;
             for (size_t rIdx = 0; rIdx < activeRollers.size(); ++rIdx)
@@ -757,6 +759,17 @@ namespace FRCBananaSim::Interaction::Systems
                     double loadTorque = glm::dot(glm::cross(nW * r.spec.radiusM, ft), ra);
                     pr.loadTorqueAccum += loadTorque / static_cast<double>(kSubSteps);
                     pr.reactionImpulseAccum -= fRoller * h;
+                    {
+                        // Reaction acts at the contact point on the
+                        // roller surface, not the axle center: applying
+                        // it at the center invents a pitch/roll torque
+                        // (contact offset x friction force) that shoves
+                        // the nose down into a ball pile.
+                        const double wgt = glm::length(fRoller) * h;
+                        pr.reactionContactSum +=
+                            (closestAxisPt + nW * r.spec.radiusM) * wgt;
+                        pr.reactionContactWeight += wgt;
+                    }
                     pr.omegaW += (pr.motorTorqueApprox - loadTorque) * pr.invInertia * h;
 
                     maxDeltaM = std::max(maxDeltaM, deltaW);
@@ -973,9 +986,12 @@ namespace FRCBananaSim::Interaction::Systems
                 if (!targetBodyID.IsInvalid())
                 {
                     glm::vec3 avgForce = glm::vec3(pr.reactionImpulseAccum / dt);
+                    const glm::dvec3 cp = pr.reactionContactWeight > 1e-9
+                        ? (pr.reactionContactSum / pr.reactionContactWeight)
+                        : glm::dvec3(r.kin.center);
                     bi->AddForce(targetBodyID,
                         JPH::Vec3(avgForce.x, avgForce.y, avgForce.z),
-                        JPH::RVec3(r.kin.center.x, r.kin.center.y, r.kin.center.z));
+                        JPH::RVec3(static_cast<float>(cp.x), static_cast<float>(cp.y), static_cast<float>(cp.z)));
                 }
             }
             for (const auto& rec : arcReactions)
@@ -1025,6 +1041,8 @@ namespace FRCBananaSim::Interaction::Systems
                 double motorTorqueApprox = 0.0;
                 double loadTorqueSum = 0.0;
                 glm::dvec3 reactionForceSum{ 0.0 };
+                glm::dvec3 reactionContactSum{ 0.0 };
+                double reactionContactWeight = 0.0;
                 bool hadContact = false;
             };
             std::vector<SubRollerState> candRollers;
@@ -1134,6 +1152,11 @@ namespace FRCBananaSim::Interaction::Systems
                     stepForce += fBall;
                     stepTorque += tBall;
                     sr.reactionForceSum += glm::dvec3(resp.forceOnRollerAxleN);
+                    {
+                        const double wgt = glm::length(glm::dvec3(resp.forceOnRollerAxleN));
+                        sr.reactionContactSum += glm::dvec3(resp.contactPointWorld) * wgt;
+                        sr.reactionContactWeight += wgt;
+                    }
                     sr.loadTorqueSum += resp.loadTorqueOnMotorNm;
                     sr.omegaW += (sr.motorTorqueApprox - resp.loadTorqueOnMotorNm) * sr.invInertia * h;
 
@@ -1178,9 +1201,12 @@ namespace FRCBananaSim::Interaction::Systems
                     if (!targetBodyID.IsInvalid())
                     {
                         const glm::dvec3 avgReact = sr.reactionForceSum / static_cast<double>(kSubSteps);
+                        const glm::dvec3 cp = sr.reactionContactWeight > 1e-9
+                            ? (sr.reactionContactSum / sr.reactionContactWeight)
+                            : glm::dvec3(ar.kin.center);
                         bi->AddForce(targetBodyID,
                             JPH::Vec3(static_cast<float>(avgReact.x), static_cast<float>(avgReact.y), static_cast<float>(avgReact.z)),
-                            JPH::RVec3(ar.kin.center.x, ar.kin.center.y, ar.kin.center.z));
+                            JPH::RVec3(static_cast<float>(cp.x), static_cast<float>(cp.y), static_cast<float>(cp.z)));
                     }
                     if (ar.fw)
                     {

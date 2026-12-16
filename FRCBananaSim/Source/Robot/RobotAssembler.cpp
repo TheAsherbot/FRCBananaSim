@@ -2336,10 +2336,49 @@ namespace FRCBananaSim::Robot
                     if (it != result.linkEntities.end())
                     {
                         uint32_t linkFlags = Physics::Components::ColliderRoleFlags::IgnoreGround;
-                        if (const auto* lc = scene.GetComponent<Physics::Components::ColliderComponent>(it->second);
-                            !lc || (lc->roleFlags & Physics::Components::ColliderRoleFlags::Bumper) == 0u)
+                        const auto* lc = scene.GetComponent<Physics::Components::ColliderComponent>(it->second);
+                        if (!lc || (lc->roleFlags & Physics::Components::ColliderRoleFlags::Bumper) == 0u)
                         {
                             linkFlags |= Physics::Components::ColliderRoleFlags::IgnoreOtherRobot;
+                        }
+                        // Internal links (shafts, sprockets, hex stock)
+                        // are not ball-facing surfaces. Attaching their
+                        // solid auto-hulls to the dynamic chassis gave
+                        // balls low internal levers to wedge under and
+                        // lift/pitch the robot -- geometry a real ball
+                        // can never reach past the frame/intake/basket.
+                        // A link is ball-facing only if a mechanism or
+                        // declared roller lives on it or it carries a
+                        // ball_guide/bumper collider; those keep full
+                        // two-way ball contact. Others still collide
+                        // with field/other robots as before.
+                        bool ballFacing = false;
+                        for (const auto& mech : sidecar.mechanisms)
+                        {
+                            if (mech.parentLink == link.name || mech.visualLink == link.name)
+                                ballFacing = true;
+                        }
+                        for (const auto& roller : declaredRollers.rollers)
+                        {
+                            if (roller.link == link.name)
+                                ballFacing = true;
+                        }
+                        if (lc)
+                        {
+                            const uint32_t guideFlags =
+                                Physics::Components::ColliderRoleFlags::BallGuide |
+                                Physics::Components::ColliderRoleFlags::Bumper;
+                            if ((lc->roleFlags & guideFlags) != 0u)
+                                ballFacing = true;
+                            for (const auto& sub : lc->subColliders)
+                            {
+                                if ((sub.roleFlags & guideFlags) != 0u)
+                                    ballFacing = true;
+                            }
+                        }
+                        if (!ballFacing)
+                        {
+                            linkFlags |= Physics::Components::ColliderRoleFlags::IgnoreBall;
                         }
                         attachPart(it->second, Physics::ContactDiag::BodyKind::RobotLink,
                                    link.name, linkFlags);

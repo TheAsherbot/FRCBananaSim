@@ -298,18 +298,34 @@ namespace FRCBananaSim::Tests
                 slot->robot.chassisEntity)->position;
 
             const Session::BallParams bp = MakeDefaultBallParams();
-            for (int row = 0; row < 5; ++row)
+            for (int row = 0; row < 8; ++row)
             {
                 for (int col = 0; col < 2; ++col)
                 {
                     const float xOff = (col == 0 ? -0.10f : +0.10f);
-                    const float zOff = 0.85f + row * 0.40f;
+                    const float zOff = 0.85f + row * 0.20f;
                     world.SpawnFreeGamePiece(glm::vec3(p0.x + xOff, 0.0762f + 0.001f, p0.z + zOff), glm::vec3(0.0f), bp);
                 }
             }
 
-            // Drive forward for 1.8s intaking balls
-            for (int step = 0; step < 360; ++step) world.Step(0.005);
+            // Drive forward for 1.8s intaking balls. Track pitch and
+            // ride height: driving into a pile must not beach the
+            // robot (ball-wedge position correction pitching/lifting
+            // the chassis until wheels unload) or sink it below plant
+            // ride height.
+            double maxPitchDeg = 0.0;
+            double minChassisY = 1e9, maxChassisY = -1e9;
+            auto trackPose = [&]() {
+                auto* ct = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                    slot->robot.chassisEntity);
+                if (!ct) return;
+                const glm::vec3 fwd = ct->rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+                maxPitchDeg = std::max(maxPitchDeg,
+                    static_cast<double>(std::abs(glm::degrees(std::asin(std::clamp(fwd.y, -1.0f, 1.0f))))));
+                minChassisY = std::min(minChassisY, static_cast<double>(ct->position.y));
+                maxChassisY = std::max(maxChassisY, static_cast<double>(ct->position.y));
+            };
+            for (int step = 0; step < 360; ++step) { world.Step(0.005); trackPose(); }
 
             // Release drive (Coast or Brake) while keeping intake running for 2.5s
             SetSwerveNeutral(inputs, 0.0, coastRelease);
@@ -324,6 +340,7 @@ namespace FRCBananaSim::Tests
             for (int step = 0; step < 500; ++step)
             {
                 world.Step(0.005);
+                trackPose();
                 if (step == 200)
                 {
                     auto* ct = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
@@ -350,6 +367,12 @@ namespace FRCBananaSim::Tests
                       << " yawDeg=" << yawDeg << " insideBalls=" << insideBalls << "/" << totalBalls << "\n";
 
             TEST_EXPECT_TRUE(ctx, releaseSpeed > 1.0);
+            // No beaching: pitch stays small and ride height stays at
+            // plant height (origin ~ground level, sag ~1-2 mm) instead
+            // of climbing/sinking on the pile.
+            TEST_EXPECT_TRUE(ctx, maxPitchDeg < 8.0);
+            TEST_EXPECT_TRUE(ctx, minChassisY > -0.03);
+            TEST_EXPECT_TRUE(ctx, maxChassisY < 0.06);
             TEST_EXPECT_TRUE(ctx, insideBalls >= 6); // intakes captured balls while driving
             TEST_EXPECT_TRUE(ctx, yawDeg < 1.5);
             if (coastRelease)

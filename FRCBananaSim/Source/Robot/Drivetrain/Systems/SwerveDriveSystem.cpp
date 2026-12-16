@@ -268,6 +268,34 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             linVelNWU += velocityDeltaLin;
             angVelNWU += velocityDeltaAng;
 
+            // Pose authority split: the plant owns ride height and
+            // pitch/roll (wheel terrain probes + gravity + tire normal
+            // springs integrate them), Jolt owns horizontal/yaw position
+            // correction and all contact velocity impulses. Ingesting
+            // Jolt's vertical/pitch position correction let light game
+            // pieces wedge under the intake/frame and ratchet the
+            // chassis up/pitched a penetration-depth at a time: the
+            // velocity-prescribed chassis generates penetration driving
+            // into a ball pile, Jolt's position solver (not a force
+            // limit) lifts/pitches the 66 kg chassis out of it, the
+            // plant ingests that pose, wheels unload, drive dies --
+            // beached on balls at 30-40 degrees. Height/tilt now only
+            // change through plant integration of ingested velocity
+            // impulses against gravity and wheel normals, so a ball
+            // pile can slow/stop/hop the robot but cannot teleport it
+            // up the wedge. Terrain height/pitch still arrive through
+            // the per-wheel terrain probes in the plant step.
+            const auto& plantState = chassis->drivetrainModel->GetChassisState();
+            posNWU.z = plantState.position.z;
+            auto yawOf = [](const glm::quat& q) {
+                const glm::vec3 fwd = q * glm::vec3(1.0f, 0.0f, 0.0f);
+                return std::atan2(fwd.y, fwd.x);
+            };
+            const glm::quat yawJolt = glm::angleAxis(yawOf(rotNWU), glm::vec3(0.0f, 0.0f, 1.0f));
+            const glm::quat yawPlant = glm::angleAxis(yawOf(plantState.orientation), glm::vec3(0.0f, 0.0f, 1.0f));
+            const glm::quat tiltPlant = glm::inverse(yawPlant) * plantState.orientation;
+            rotNWU = glm::normalize(yawJolt * tiltPlant);
+
             chassis->drivetrainModel->ApplyExternalCorrections(posNWU, rotNWU, linVelNWU, angVelNWU);
         }
 
@@ -310,6 +338,27 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 JPH::Vec3 joltLin(midLinVelEng.x, midLinVelEng.y, midLinVelEng.z);
                 JPH::Vec3 joltAng(midAngVelEng.x, midAngVelEng.y, midAngVelEng.z);
                 bodyInterface.SetLinearAndAngularVelocity(chassisRb->bodyID, joltLin, joltAng);
+
+                // Keep the Jolt body at the plant pose (see pose
+                // authority split at ingestion): contact geometry must
+                // sit at plant ride height/tilt, not at wherever the
+                // last Jolt position correction left it, or balls keep
+                // contacting a sunken/pitched ghost of the robot and
+                // the rendered chassis sits lower than the plant.
+                // Plant position is the composite CG; body origin is
+                // CG - R * compositeCg.
+                const glm::vec3 originNWU = finalState.position -
+                    (rotMatNWU * compositeCgNWU);
+                const glm::vec3 originEng =
+                    Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(originNWU);
+                const glm::dquat rotEngD = Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(
+                    glm::dquat(finalState.orientation.w, finalState.orientation.x,
+                               finalState.orientation.y, finalState.orientation.z));
+                const glm::quat rotEng = glm::normalize(glm::quat(rotEngD));
+                bodyInterface.SetPositionAndRotation(chassisRb->bodyID,
+                    JPH::RVec3(originEng.x, originEng.y, originEng.z),
+                    JPH::Quat(rotEng.x, rotEng.y, rotEng.z, rotEng.w),
+                    JPH::EActivation::Activate);
             }
             else
             {
