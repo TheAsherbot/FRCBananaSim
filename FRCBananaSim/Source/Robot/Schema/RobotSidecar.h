@@ -721,6 +721,21 @@ namespace FRCBananaSim::Robot::Schema
         double bloomIntensity = 0.15;
     };
 
+    /// AprilTag families offered by Limelight/PhotonVision pipelines (FRC uses tag36h11).
+    inline constexpr const char* kAprilTagFamilies[] = {
+        "tag36h11", "tag16h5", "tag25h9",
+        "tagCircle21h7", "tagCircle49h12", "tagCustom48h12",
+        "tagStandard41h12", "tagStandard52h13"
+    };
+    inline bool IsKnownAprilTagFamily(const std::string& family)
+    {
+        for (const char* f : kAprilTagFamilies)
+        {
+            if (family == f) return true;
+        }
+        return false;
+    }
+
     /**
      * @struct VisionPipelineConfig
      * @brief Configuration for one Limelight-compatible vision pipeline slot (0..9).

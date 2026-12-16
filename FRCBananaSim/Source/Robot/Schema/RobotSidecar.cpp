@@ -782,6 +782,12 @@ namespace FRCBananaSim::Robot::Schema
                 {
                     fail("duplicate pipeline index " + std::to_string(p.index) + ".");
                 }
+                if (p.type == "apriltag" && !IsKnownAprilTagFamily(p.tagFamily))
+                {
+                    fail("pipeline " + std::to_string(p.index) + " has unknown tagFamily '" + p.tagFamily
+                        + "' (expected one of tag36h11, tag16h5, tag25h9, tagCircle21h7, tagCircle49h12, "
+                          "tagCustom48h12, tagStandard41h12, tagStandard52h13).");
+                }
             }
         }
         return ok;

@@ -5,6 +5,7 @@
 
 #include "Tools/Configurator/Panels/CameraPanel.h"
 #include "Tools/Configurator/ConfiguratorState.h"
+#include "Tools/Configurator/Panels/ConfiguratorWidgets.h"
 #include "Renderer/CameraOptics.h"
 #include "Robot/Schema/RobotSidecar.h"
 
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -380,24 +382,30 @@ namespace FRCBananaSim::Tools::Configurator
                 }
             }
 
-            double off[3] = { sel->mountOffsetM.x, sel->mountOffsetM.y, sel->mountOffsetM.z };
-            if (ImGui::InputDouble("X Forward (m)", &off[0], 0.01, 0.05, "%.4f")
-                || ImGui::InputDouble("Y Left (m)", &off[1], 0.01, 0.05, "%.4f")
-                || ImGui::InputDouble("Z Up (m)", &off[2], 0.01, 0.05, "%.4f"))
+            // Unit-expression fields like the rest of the sidecar: double-click /
+            // Ctrl+click / right-click and type e.g. 12", 1ft+2in, 30cm, (0.2m+5mm).
+            float off[3] = {
+                static_cast<float>(sel->mountOffsetM.x),
+                static_cast<float>(sel->mountOffsetM.y),
+                static_cast<float>(sel->mountOffsetM.z)
+            };
+            if (SliderWithDirectInput("X Forward (m)##CamOffX", &off[0], -1.5f, 1.5f, "%.4f m", 110.0f)
+                || SliderWithDirectInput("Y Left (m)##CamOffY", &off[1], -1.5f, 1.5f, "%.4f m", 110.0f)
+                || SliderWithDirectInput("Z Up (m)##CamOffZ", &off[2], -1.5f, 1.5f, "%.4f m", 110.0f))
             {
                 sel->mountOffsetM = { off[0], off[1], off[2] };
                 state.RunLinter();
             }
 
             const glm::dvec3 eulerRad = glm::eulerAngles(glm::normalize(sel->mountRotationQuat));
-            double rpyDeg[3] = {
-                glm::degrees(eulerRad.x),
-                glm::degrees(eulerRad.y),
-                glm::degrees(eulerRad.z)
+            float rpyDeg[3] = {
+                static_cast<float>(glm::degrees(eulerRad.x)),
+                static_cast<float>(glm::degrees(eulerRad.y)),
+                static_cast<float>(glm::degrees(eulerRad.z))
             };
-            if (ImGui::InputDouble("Roll (deg)", &rpyDeg[0], 1.0, 5.0, "%.2f")
-                || ImGui::InputDouble("Pitch (deg)", &rpyDeg[1], 1.0, 5.0, "%.2f")
-                || ImGui::InputDouble("Yaw (deg)", &rpyDeg[2], 1.0, 5.0, "%.2f"))
+            if (SliderWithDirectInput("Roll (deg)##CamRoll", &rpyDeg[0], -180.0f, 180.0f, "%.2f deg", 110.0f)
+                || SliderWithDirectInput("Pitch (deg)##CamPitch", &rpyDeg[1], -180.0f, 180.0f, "%.2f deg", 110.0f)
+                || SliderWithDirectInput("Yaw (deg)##CamYaw", &rpyDeg[2], -180.0f, 180.0f, "%.2f deg", 110.0f))
             {
                 sel->mountRotationQuat = glm::normalize(glm::dquat(glm::dvec3(
                     glm::radians(rpyDeg[0]),
@@ -417,11 +425,15 @@ namespace FRCBananaSim::Tools::Configurator
                 sel->intrinsics.heightPx = static_cast<uint32_t>(std::max(16, res[1]));
                 state.RunLinter();
             }
-            if (ImGui::InputDouble("Horizontal FOV (deg)", &sel->intrinsics.horizontalFovDeg, 1.0, 5.0, "%.2f")
-                || ImGui::InputDouble("Vertical FOV (deg)", &sel->intrinsics.verticalFovDeg, 1.0, 5.0, "%.2f"))
+            float fovDeg[2] = {
+                static_cast<float>(sel->intrinsics.horizontalFovDeg),
+                static_cast<float>(sel->intrinsics.verticalFovDeg)
+            };
+            if (SliderWithDirectInput("Horizontal FOV (deg)##CamHFov", &fovDeg[0], 10.0f, 170.0f, "%.2f deg", 110.0f)
+                || SliderWithDirectInput("Vertical FOV (deg)##CamVFov", &fovDeg[1], 10.0f, 170.0f, "%.2f deg", 110.0f))
             {
-                sel->intrinsics.horizontalFovDeg = std::clamp(sel->intrinsics.horizontalFovDeg, 10.0, 170.0);
-                sel->intrinsics.verticalFovDeg = std::clamp(sel->intrinsics.verticalFovDeg, 10.0, 170.0);
+                sel->intrinsics.horizontalFovDeg = fovDeg[0];
+                sel->intrinsics.verticalFovDeg = fovDeg[1];
                 state.RunLinter();
             }
             ImGui::InputDouble("fx (px)", &sel->intrinsics.fx, 5.0, 25.0, "%.2f");
@@ -436,8 +448,20 @@ namespace FRCBananaSim::Tools::Configurator
             ImGui::InputDouble("p1", &sel->intrinsics.p1, 0.001, 0.01, "%.5f");
             ImGui::InputDouble("p2", &sel->intrinsics.p2, 0.001, 0.01, "%.5f");
 
-            ImGui::InputText("Calib JSON Path", calibPathBuf_, sizeof(calibPathBuf_));
-            if (ImGui::Button("Import Limelight Calibration JSON"))
+            ImGui::Separator();
+            ImGui::TextDisabled("Camera Intrinsics Calibration (optional):");
+            ImGui::TextWrapped("Hardware presets already include approximate intrinsics/distortion. "
+                "Only import if you calibrated your real camera: Limelight web UI calibration page "
+                "(download calibration result), PhotonVision calibration export, or an OpenCV "
+                "camera_matrix/distortion_coefficients JSON. This is lens calibration, not robot "
+                "mechanism calibration.");
+            ImGui::InputText("Intrinsics Calibration JSON Path", calibPathBuf_, sizeof(calibPathBuf_));
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Path to a Limelight / PhotonVision / OpenCV intrinsics calibration JSON "
+                    "(fx, fy, cx, cy + distortion). Not the robot calibrated.json overlay.");
+            }
+            if (ImGui::Button("Import Camera Intrinsics Calibration JSON"))
             {
                 Renderer::CameraIntrinsics parsed;
                 std::string err;
@@ -456,7 +480,7 @@ namespace FRCBananaSim::Tools::Configurator
                     sel->intrinsics.k3 = parsed.k3;
                     sel->intrinsics.p1 = parsed.p1;
                     sel->intrinsics.p2 = parsed.p2;
-                    calibStatus_ = "Loaded calibration (" + std::to_string(parsed.width) + "x" + std::to_string(parsed.height) + ")";
+                    calibStatus_ = "Loaded intrinsics calibration (" + std::to_string(parsed.width) + "x" + std::to_string(parsed.height) + ")";
                     state.RunLinter();
                 }
                 else
@@ -548,9 +572,34 @@ namespace FRCBananaSim::Tools::Configurator
                     ImGui::Checkbox("JSON Dump Enabled", &p.jsonDumpEnabled);
                     if (p.type == "apriltag")
                     {
-                        char fam[64];
-                        std::snprintf(fam, sizeof(fam), "%s", p.tagFamily.c_str());
-                        if (ImGui::InputText("Tag Family", fam, sizeof(fam))) p.tagFamily = fam;
+                        // Preset dropdown (no free text). An unknown value already in
+                        // the sidecar stays selectable so it is visible, not silently
+                        // rewritten; the linter flags it until a preset is picked.
+                        std::vector<std::string> famLabels;
+                        for (const char* f : kAprilTagFamilies)
+                        {
+                            famLabels.emplace_back(std::string(f) + (std::string(f) == "tag36h11" ? " (FRC)" : ""));
+                        }
+                        int famIdx = -1;
+                        for (int f = 0; f < static_cast<int>(std::size(kAprilTagFamilies)); ++f)
+                        {
+                            if (p.tagFamily == kAprilTagFamilies[f]) { famIdx = f; break; }
+                        }
+                        if (famIdx < 0)
+                        {
+                            famLabels.push_back(p.tagFamily + " (unknown - pick a preset)");
+                            famIdx = static_cast<int>(famLabels.size()) - 1;
+                        }
+                        std::vector<const char*> famPtrs;
+                        for (const auto& l : famLabels) famPtrs.push_back(l.c_str());
+                        if (ImGui::Combo("Tag Family", &famIdx, famPtrs.data(), static_cast<int>(famPtrs.size())))
+                        {
+                            if (famIdx >= 0 && famIdx < static_cast<int>(std::size(kAprilTagFamilies)))
+                            {
+                                p.tagFamily = kAprilTagFamilies[famIdx];
+                                state.RunLinter();
+                            }
+                        }
                         ImGui::InputDouble("Decimate", &p.decimate, 0.5, 1.0, "%.1f");
                         p.decimate = std::clamp(p.decimate, 1.0, 8.0);
                         ImGui::Checkbox("Enable MegaTag2", &p.enableMegaTag2);

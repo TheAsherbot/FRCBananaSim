@@ -362,6 +362,24 @@ namespace FRCBananaSim::Renderer
             return false;
         }
 
+        // PhotonVision config.json wraps entries in "calibrations": pick the entry
+        // matching the current resolution when possible, else the first.
+        if (root.contains("calibrations") && root["calibrations"].is_array() && !root["calibrations"].empty())
+        {
+            nlohmann::json chosen = root["calibrations"][0];
+            for (const auto& entry : root["calibrations"])
+            {
+                if (entry.contains("resolution") && entry["resolution"].is_object()
+                    && entry["resolution"].value("width", 0) == outIntrinsics.width
+                    && entry["resolution"].value("height", 0) == outIntrinsics.height)
+                {
+                    chosen = entry;
+                    break;
+                }
+            }
+            root = chosen;
+        }
+
         CameraIntrinsics parsed = outIntrinsics;
         if (root.contains("image_width") && root["image_width"].is_number()) parsed.width = root["image_width"].get<int>();
         if (root.contains("image_height") && root["image_height"].is_number()) parsed.height = root["image_height"].get<int>();
@@ -372,6 +390,12 @@ namespace FRCBananaSim::Renderer
             parsed.width = root["resolution"][0].get<int>();
             parsed.height = root["resolution"][1].get<int>();
         }
+        else if (root.contains("resolution") && root["resolution"].is_object())
+        {
+            // PhotonVision export: "resolution": {"width": W, "height": H}
+            parsed.width = root["resolution"].value("width", parsed.width);
+            parsed.height = root["resolution"].value("height", parsed.height);
+        }
         else if (root.contains("Resolution") && root["Resolution"].is_array() && root["Resolution"].size() >= 2)
         {
             parsed.width = root["Resolution"][0].get<int>();
@@ -380,7 +404,7 @@ namespace FRCBananaSim::Renderer
 
         std::vector<double> matVals;
         bool hasK = false;
-        for (const char* key : { "camera_matrix", "cameraIntrinsics", "K", "intrinsics" })
+        for (const char* key : { "camera_matrix", "cameraMatrix", "cameraIntrinsics", "K", "intrinsics" })
         {
             if (root.contains(key) && ExtractFlatNumberArray(root[key], matVals) && matVals.size() >= 9)
             {
@@ -408,7 +432,7 @@ namespace FRCBananaSim::Renderer
         }
 
         std::vector<double> distVals;
-        for (const char* key : { "distortion_coefficients", "distCoeffs", "distortion", "D" })
+        for (const char* key : { "distortion_coefficients", "distortionCoefficients", "distCoeffs", "distortion", "D" })
         {
             if (root.contains(key) && ExtractFlatNumberArray(root[key], distVals))
             {
