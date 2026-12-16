@@ -576,6 +576,12 @@ Any collider
   human-player logic.
 - Pieces spawn asleep and Jolt runs multithreaded, so a full
   field of pieces settles instead of exploding.
+- **START MATCH**: Match mode has a manual **START MATCH**
+  button (plus Stop/Restart and a live status line showing
+  running/stopped, elapsed time, phase, and current
+  timeframe). The match clock, shifts, scoring gates, and
+  indicator lights run from Start — Driver Station auto
+  enable is not required.
 
 ## Indicator lights
 
@@ -583,12 +589,17 @@ Scoring Zones tab, "Indicator lights" section: place a glowing
 strip/box on a field element (e.g. the hub), pick **which
 hub** (Blue/Red) and **on during timeframes** (checkboxes
 for any match-timing segments like Transition Shift / Shift
-1; none picked = always on), optionally **Pick face** and
-click a visual-mesh or collider face in the preview - the
-whole connected coplanar face (not one triangle) becomes
-the light, no duplicate box - and
-set **Flash last (s)** + **Flash speed (Hz)**. In Main it
-glows bright during that timeframe, flashes at the set speed
-during its last X seconds, and goes dim outside it.
+1; none picked = always on). Optionally also require a
+chosen gated scoring zone to be active — the light is on
+only when a picked timeframe **and** that zone are both
+active. Geometry is its own box, or **Pick face** and click
+visual-mesh or collider faces in the preview: each whole
+connected coplanar face (not one triangle) becomes part of
+the light, picking is additive across multiple faces, and
+no duplicate box is drawn. Set **Flash last (s)** +
+**Flash speed (Hz)**. In Main it glows bright while on,
+flashes at the set speed during the last X seconds before
+the timeframe/zone ends, and goes dim (12%) outside it.
 Practice = lit. Mirror across plane flips the hub color,
-keeping the timeframe.
+reflects the picked faces/box, swaps the gated-zone token,
+and keeps the timeframes.
