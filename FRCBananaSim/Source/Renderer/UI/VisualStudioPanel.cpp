@@ -279,6 +279,15 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
     }
     HelpTooltip("Renders each robot link's exported CAD .glb mesh instead of simple physics collider boxes.");
 
+    if (profile.smartPbr.renderRobotGlbMeshes)
+    {
+        if (ImGui::Checkbox("Render Bumpers on Robot GLB", &profile.smartPbr.renderBumpersOnGlb))
+        {
+            if (outRobotGlbToggleChanged) *outRobotGlbToggleChanged = true;
+        }
+        HelpTooltip("Overlays the simulated bumper colliders on top of the robot's CAD .glb meshes for robots without CADed bumpers.");
+    }
+
     if (ImGui::Checkbox("Cull Invisible CAD Helpers (Alpha=0)", &profile.smartPbr.cullInvisibleHelpers))
     {
         renderer.RebuildSceneMaterials();

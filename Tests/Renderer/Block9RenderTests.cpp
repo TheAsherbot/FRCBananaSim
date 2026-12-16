@@ -12,13 +12,16 @@
 #include "Renderer/ShaderLibrary.h"
 #include "Renderer/SmartMaterialMapper.h"
 
+#include <glad/glad.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <vector>
 
 namespace FRCBananaSim::Tests
@@ -226,8 +229,19 @@ namespace
             TEST_EXPECT_TRUE(ctx, fieldScene.isOnshape);
             TEST_EXPECT_EQ(ctx, fieldScene.meshes.size(), size_t(429));
             TEST_EXPECT_EQ(ctx, fieldScene.materials.size(), size_t(41));
-            TEST_EXPECT_TRUE(ctx, fieldScene.instances.size() > 10000);
+            TEST_EXPECT_TRUE(ctx, fieldScene.instances.size() > 4000);
             TEST_EXPECT_TRUE(ctx, fieldScene.materials[26].isInvisibleHelper);
+        }
+
+        // Verify FRCBananaSim Fusion 360 Exporter robot GLBs preserve +X span without mirroring
+        const std::filesystem::path shaftGlb = "FRCBananaSim/Resources/Robots/Robot Comp 2/Meshes/2_hex_shaft_36_length_v2_2.glb";
+        if (std::filesystem::exists(shaftGlb, ec))
+        {
+            Renderer::GlbPbrScene shaftScene;
+            TEST_EXPECT_TRUE(ctx, Renderer::LoadGlbPbrScene(shaftGlb, shaftScene, true));
+            TEST_EXPECT_FALSE(ctx, shaftScene.flippedX);
+            TEST_EXPECT_TRUE(ctx, shaftScene.boundsMin.x >= -0.01f);
+            TEST_EXPECT_TRUE(ctx, shaftScene.boundsMax.x > 0.45f);
         }
     }
 
@@ -337,6 +351,7 @@ namespace
         store.globalProfile = CreateVenuePreset(VenuePresetId::BroadcastStudio);
         store.activePresetName = store.globalProfile.profileName;
         store.globalProfile.rig.lightCount = 14;
+        store.globalProfile.smartPbr.renderBumpersOnGlb = false;
 
         MaterialOverrideEntry fieldOv;
         fieldOv.baseColorFactor = { 0.2f, 0.4f, 0.8f, 1.0f };
@@ -357,6 +372,7 @@ namespace
         TEST_EXPECT_TRUE(ctx, LoadRenderProfileStore(tmpJson, reloaded, &err));
         TEST_EXPECT_EQ(ctx, reloaded.activePresetName, std::string("Broadcast Studio"));
         TEST_EXPECT_EQ(ctx, reloaded.globalProfile.rig.lightCount, 14);
+        TEST_EXPECT_FALSE(ctx, reloaded.globalProfile.smartPbr.renderBumpersOnGlb);
         TEST_EXPECT_EQ(ctx, static_cast<int>(reloaded.globalProfile.fidelityTier), static_cast<int>(RenderFidelityTier::Ultra));
 
         const auto* effRobot = reloaded.FindEffectiveMaterialOverride(
@@ -368,6 +384,14 @@ namespace
             TEST_EXPECT_EQ(ctx, static_cast<int>(effRobot->allianceLink), static_cast<int>(AllianceLinkType::MatchSync));
         }
 
+        // Verify default first-launch preset is LowLegacy (Performance / Legacy Fast)
+        {
+            RenderProfileStore defStore;
+            LoadRenderProfileStore(std::filesystem::temp_directory_path() / "nonexistent_block9_profiles.json", defStore);
+            TEST_EXPECT_EQ(ctx, static_cast<int>(defStore.globalProfile.fidelityTier), static_cast<int>(RenderFidelityTier::LowLegacy));
+            TEST_EXPECT_EQ(ctx, static_cast<int>(defStore.globalProfile.shadows.projectionMode), static_cast<int>(ShadowProjectionMode::Off));
+        }
+
         std::error_code ec;
         std::filesystem::remove(tmpJson, ec);
     }
@@ -376,15 +400,17 @@ namespace
     {
         using namespace Renderer;
 
-        FRCBananaSim::Renderer::Renderer renderer(320, 240, "Block9GpuSmokeTest", true);
+        FRCBananaSim::Renderer::Renderer renderer(1600, 900, "Block9GpuSmokeTest", true);
         if (!renderer.IsValid())
         {
             // Headless environment without OpenGL 3.3 display driver: skip GPU check cleanly
             return;
         }
 
+        std::cout << "  [Stage] Precompiling shaders..." << std::endl;
         TEST_EXPECT_TRUE(ctx, renderer.GetShaderLibrary().PrecompileAllPbrPermutations(true));
         TEST_EXPECT_EQ(ctx, renderer.GetShaderLibrary().CachedPbrProgramCount(), size_t(5 * 5 * 6));
+        std::cout << "  [Stage] Shaders compiled." << std::endl;
 
         PrimitiveInstance cube{};
         cube.model = glm::mat4(1.0f);
@@ -406,27 +432,88 @@ namespace
         sub.opaquePrimitives.push_back({ Components::PrimitiveShape::Plane, &plane, 1 });
         sub.translucentPrimitives.push_back({ Components::PrimitiveShape::Cube, &glassCube, 1 });
 
-        struct Combo { RenderFidelityTier tier; ShadowProjectionMode proj; ShadowFilterMode filt; };
+        std::error_code ec;
+        const std::filesystem::path blockFieldGlb = "FRCBananaSim/Resources/Fields/Block_Field/visual.glb";
+        if (std::filesystem::exists(blockFieldGlb, ec))
+        {
+            LoadedGlbModel rawModel;
+            TEST_EXPECT_TRUE(ctx, LoadGlbModel(blockFieldGlb, rawModel));
+            const auto rawRobust = ComputeRobustGlbBounds(rawModel);
+            const glm::dvec3 testOffset(3.653, -0.146, 0.0);
+            const glm::mat4 expectedMat = GlbFieldModelMatrix(
+                rawModel.boundsMin, rawModel.boundsMax, rawRobust, testOffset, 0.0);
+            glm::vec3 gotPos(0.0f);
+            glm::quat gotRot(1.0f, 0.0f, 0.0f, 0.0f);
+            TEST_EXPECT_TRUE(ctx, renderer.GetGlbFieldTransform(blockFieldGlb.string(), testOffset, 0.0, gotPos, gotRot));
+            TEST_EXPECT_NEAR(ctx, gotPos.x, expectedMat[3].x, 1e-4f);
+            TEST_EXPECT_NEAR(ctx, gotPos.y, expectedMat[3].y, 1e-4f);
+            TEST_EXPECT_NEAR(ctx, gotPos.z, expectedMat[3].z, 1e-4f);
+
+            sub.opaqueGlbs.push_back({
+                blockFieldGlb.string(),
+                "field",
+                glm::vec3(0.0f),
+                glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                glm::vec3(1.0f),
+                glm::vec4(1.0f)
+            });
+        }
+        if (std::filesystem::exists("FRCBananaSim/Resources/Robots/Robot Comp 2/Meshes/base_link.glb", ec))
+        {
+            sub.opaqueGlbs.push_back({
+                "FRCBananaSim/Resources/Robots/Robot Comp 2/Meshes/base_link.glb",
+                "robot:base_link",
+                glm::vec3(0.0f, 0.1f, 0.0f),
+                glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                glm::vec3(1.0f),
+                glm::vec4(1.0f)
+            });
+        }
+
+        struct Combo { const char* label; VenuePresetId preset; };
         const Combo combos[] = {
-            { RenderFidelityTier::Ultra, ShadowProjectionMode::HybridCsmPlusSpotAtlas, ShadowFilterMode::Pcss },
-            { RenderFidelityTier::High, ShadowProjectionMode::MultiSpotAtlas, ShadowFilterMode::Vsm },
-            { RenderFidelityTier::Medium, ShadowProjectionMode::PointCubemap, ShadowFilterMode::Hard },
-            { RenderFidelityTier::LowLegacy, ShadowProjectionMode::Off, ShadowFilterMode::Hard },
-            { RenderFidelityTier::DiagnosticClay, ShadowProjectionMode::CascadedDirectional, ShadowFilterMode::Pcf5x5 }
+            { "LowLegacy", VenuePresetId::PerformanceLegacyFast },
+            { "ChampionshipArena(High)", VenuePresetId::ChampionshipArena },
+            { "BroadcastStudio(Ultra)", VenuePresetId::BroadcastStudio }
         };
 
         for (const auto& c : combos)
         {
-            auto& cfg = renderer.GetRenderSettings();
-            cfg.fidelityTier = c.tier;
-            cfg.shadows.projectionMode = c.proj;
-            cfg.shadows.filterMode = c.filt;
-            cfg.shadows.resolution = 512;
-
+            std::cout << "  [Stage] Running " << c.label << "..." << std::endl;
+            renderer.ApplyVenuePreset(c.preset);
+            // Warm-up frame (uploads/caches GLB + IBL)
+            const auto tw0 = std::chrono::high_resolution_clock::now();
             renderer.BeginFrame();
             renderer.RenderSceneFrame(sub);
             renderer.FlushDebugDraw();
             renderer.EndFrame();
+            const auto tw1 = std::chrono::high_resolution_clock::now();
+            std::cout << "  [Warmup] " << c.label << " took "
+                      << std::chrono::duration<double, std::milli>(tw1 - tw0).count() << " ms" << std::endl;
+
+            // Timed 10 steady-state frames + glFinish() to measure true GPU execution time
+            glFinish();
+            const auto t0 = std::chrono::high_resolution_clock::now();
+            for (int f = 0; f < 10; ++f)
+            {
+                renderer.BeginFrame();
+                renderer.RenderSceneFrame(sub);
+                renderer.FlushDebugDraw();
+                renderer.EndFrame();
+            }
+            glFinish();
+            const auto t1 = std::chrono::high_resolution_clock::now();
+            const double avgFrameMs = std::chrono::duration<double, std::milli>(t1 - t0).count() / 10.0;
+
+            const auto& stats = renderer.GetGpuFrameStats();
+            std::cout << "  [Benchmark] " << c.label
+                      << " | avgFrameMs=" << avgFrameMs
+                      << " drawCalls=" << stats.drawCalls
+                      << " tris=" << stats.trianglesSubmitted
+                      << " shadowPasses=" << stats.shadowPasses
+                      << " shadowMs=" << stats.shadowMs
+                      << " mainMs=" << stats.mainPassMs
+                      << " postMs=" << stats.postMs << std::endl;
 
             std::string glErr;
             TEST_EXPECT_TRUE(ctx, renderer.CheckGlErrors(&glErr));

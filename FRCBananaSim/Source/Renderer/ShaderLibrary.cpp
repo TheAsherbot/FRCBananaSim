@@ -777,9 +777,9 @@ float SampleCsmShadow(vec3 worldPos, vec3 geomNormal, vec3 lightDir)
     mat2 rot = mat2(c, -s, s, c);
     float sum = 0.0;
     float radius = 2.2 * uCsmTexelSize;
-    for (int i = 0; i < 16; ++i)
-        sum += (cmp <= texture(uCsmShadowMap, vec3(proj.xy + (rot * kPoisson16[i]) * radius, float(layer))).r) ? 1.0 : 0.0;
-    return sum / 16.0;
+    for (int i = 0; i < 8; ++i)
+        sum += (cmp <= texture(uCsmShadowMap, vec3(proj.xy + (rot * kPoisson16[i * 2]) * radius, float(layer))).r) ? 1.0 : 0.0;
+    return sum / 8.0;
 #else // PCSS
     float ang = InterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
     float s = sin(ang), c = cos(ang);
@@ -787,7 +787,7 @@ float SampleCsmShadow(vec3 worldPos, vec3 geomNormal, vec3 lightDir)
     float blockerSum = 0.0;
     int blockers = 0;
     float searchRadius = 8.0 * uPcssLightSizeScale * uCsmTexelSize;
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         float d = texture(uCsmShadowMap, vec3(proj.xy + (rot * kPoisson16[i * 2]) * searchRadius, float(layer))).r;
         if (d < cmp) { blockerSum += d; ++blockers; }
@@ -797,9 +797,9 @@ float SampleCsmShadow(vec3 worldPos, vec3 geomNormal, vec3 lightDir)
     float penumbra = clamp((cmp - avgBlocker) / max(avgBlocker, 0.05), 0.0005, 0.06);
     float filterR = clamp(penumbra * 45.0 * uPcssLightSizeScale, 1.2, 12.0) * uCsmTexelSize;
     float sum = 0.0;
-    for (int i = 0; i < 16; ++i)
-        sum += (cmp <= texture(uCsmShadowMap, vec3(proj.xy + (rot * kPoisson16[i]) * filterR, float(layer))).r) ? 1.0 : 0.0;
-    return sum / 16.0;
+    for (int i = 0; i < 8; ++i)
+        sum += (cmp <= texture(uCsmShadowMap, vec3(proj.xy + (rot * kPoisson16[i * 2 + 1]) * filterR, float(layer))).r) ? 1.0 : 0.0;
+    return sum / 8.0;
 #endif
 #else
     return 1.0;
@@ -847,9 +847,9 @@ float SampleSpotShadow(int slot, vec3 worldPos, vec3 geomNormal, vec3 lightDir, 
     mat2 rot = mat2(c, -s, s, c);
     float sum = 0.0;
     float r = 2.0 * uSpotAtlasTexelSize;
-    for (int i = 0; i < 16; ++i)
-        sum += (cmp <= texture(uSpotShadowAtlas, clamp(atlasUv + (rot * kPoisson16[i]) * r, lo, hi)).r) ? 1.0 : 0.0;
-    return sum / 16.0;
+    for (int i = 0; i < 8; ++i)
+        sum += (cmp <= texture(uSpotShadowAtlas, clamp(atlasUv + (rot * kPoisson16[i * 2]) * r, lo, hi)).r) ? 1.0 : 0.0;
+    return sum / 8.0;
 #else // PCSS
     float ang = InterleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
     float s = sin(ang), c = cos(ang);
@@ -857,7 +857,7 @@ float SampleSpotShadow(int slot, vec3 worldPos, vec3 geomNormal, vec3 lightDir, 
     float blockerSum = 0.0;
     int blockers = 0;
     float lightUvRadius = clamp(emitterRadius * 0.035 * uPcssLightSizeScale, 0.002, 0.025) * rect.z;
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         float d = texture(uSpotShadowAtlas, clamp(atlasUv + (rot * kPoisson16[i * 2]) * lightUvRadius, lo, hi)).r;
         if (d < cmp) { blockerSum += d; ++blockers; }
@@ -867,9 +867,9 @@ float SampleSpotShadow(int slot, vec3 worldPos, vec3 geomNormal, vec3 lightDir, 
     float penumbra = (cmp - avgBlocker) / max(avgBlocker, 0.05);
     float filterR = clamp(penumbra * lightUvRadius * 4.5, 1.5 * uSpotAtlasTexelSize, lightUvRadius * 1.8);
     float sum = 0.0;
-    for (int i = 0; i < 16; ++i)
-        sum += (cmp <= texture(uSpotShadowAtlas, clamp(atlasUv + (rot * kPoisson16[i]) * filterR, lo, hi)).r) ? 1.0 : 0.0;
-    return sum / 16.0;
+    for (int i = 0; i < 8; ++i)
+        sum += (cmp <= texture(uSpotShadowAtlas, clamp(atlasUv + (rot * kPoisson16[i * 2 + 1]) * filterR, lo, hi)).r) ? 1.0 : 0.0;
+    return sum / 8.0;
 #endif
 #else
     return 1.0;
@@ -1132,6 +1132,9 @@ void main()
         float spotAtten = clamp((cosTheta - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
         if (spotAtten <= 0.001) continue;
 
+        float NdotL = max(dot(N, L), 0.0);
+        if (NdotL <= 0.0) continue;
+
         float distRatio = dist / max(lRange, 1.0);
         float window = clamp(1.0 - distRatio * distRatio * distRatio * distRatio, 0.0, 1.0);
         float attenuation = (window * window) / (dist * dist + 1.0);
@@ -1148,8 +1151,6 @@ void main()
 #endif
 
         vec3 H = normalize(V + L);
-        float NdotL = max(dot(N, L), 0.0);
-        if (NdotL <= 0.0) continue;
 
         float NDF = DistributionGGX(N, H, roughness);
         float G = GeometrySmith(N, V, L, roughness);
@@ -1328,6 +1329,7 @@ bool ShaderLibrary::InitializeCoreShaders()
                 const std::string fs = BuildShadowFrag(vsm != 0, lin != 0);
                 shadowPrograms_[inst][vsm][lin] = CompileProgram(vs, fs, "shadow_depth");
                 if (!shadowPrograms_[inst][vsm][lin]) return false;
+                CacheShadowUniforms(shadowPrograms_[inst][vsm][lin]);
             }
         }
     }
@@ -1345,6 +1347,8 @@ void ShaderLibrary::Shutdown()
         if (prog) glDeleteProgram(prog);
     }
     pbrCache_.clear();
+    pbrUniformCache_.clear();
+    shadowUniformCache_.clear();
 
     for (int inst = 0; inst < 2; ++inst)
         for (int vsm = 0; vsm < 2; ++vsm)
@@ -1420,9 +1424,119 @@ GLuint ShaderLibrary::GetPbrProgram(const PbrShaderKey& key)
     if (prog)
     {
         BindStandardPbrSamplers(prog);
+        CachePbrUniforms(prog);
         pbrCache_[key] = prog;
     }
     return prog;
+}
+
+void ShaderLibrary::CachePbrUniforms(GLuint prog)
+{
+    PbrUniformLocs loc{};
+    loc.uModel = glGetUniformLocation(prog, "uModel");
+    loc.uNormalMat = glGetUniformLocation(prog, "uNormalMat");
+    loc.uColorTint = glGetUniformLocation(prog, "uColorTint");
+    loc.uViewProj = glGetUniformLocation(prog, "uViewProj");
+    loc.uView = glGetUniformLocation(prog, "uView");
+    loc.uCamPos = glGetUniformLocation(prog, "uCamPos");
+    loc.uTimeS = glGetUniformLocation(prog, "uTimeS");
+
+    loc.uBaseColorFactor = glGetUniformLocation(prog, "uBaseColorFactor");
+    loc.uMetallicFactor = glGetUniformLocation(prog, "uMetallicFactor");
+    loc.uRoughnessFactor = glGetUniformLocation(prog, "uRoughnessFactor");
+    loc.uEmissiveFactor = glGetUniformLocation(prog, "uEmissiveFactor");
+    loc.uEmissiveStrength = glGetUniformLocation(prog, "uEmissiveStrength");
+    loc.uClearcoatFactor = glGetUniformLocation(prog, "uClearcoatFactor");
+    loc.uClearcoatRoughnessFactor = glGetUniformLocation(prog, "uClearcoatRoughnessFactor");
+    loc.uIor = glGetUniformLocation(prog, "uIor");
+    loc.uSpecularFactor = glGetUniformLocation(prog, "uSpecularFactor");
+    loc.uSpecularColorFactor = glGetUniformLocation(prog, "uSpecularColorFactor");
+    loc.uNormalScale = glGetUniformLocation(prog, "uNormalScale");
+    loc.uOcclusionStrength = glGetUniformLocation(prog, "uOcclusionStrength");
+    loc.uAlphaCutoff = glGetUniformLocation(prog, "uAlphaCutoff");
+    loc.uAlphaMode = glGetUniformLocation(prog, "uAlphaMode");
+    loc.uUnlit = glGetUniformLocation(prog, "uUnlit");
+    loc.uDoubleSided = glGetUniformLocation(prog, "uDoubleSided");
+    loc.uWearCategory = glGetUniformLocation(prog, "uWearCategory");
+    loc.uScratchMultiplier = glGetUniformLocation(prog, "uScratchMultiplier");
+    loc.uCarpetWeaveStrength = glGetUniformLocation(prog, "uCarpetWeaveStrength");
+    loc.uAllianceLink = glGetUniformLocation(prog, "uAllianceLink");
+
+    loc.uHasBaseColorMap = glGetUniformLocation(prog, "uHasBaseColorMap");
+    loc.uHasMetRoughMap = glGetUniformLocation(prog, "uHasMetRoughMap");
+    loc.uHasNormalMap = glGetUniformLocation(prog, "uHasNormalMap");
+    loc.uHasOcclusionMap = glGetUniformLocation(prog, "uHasOcclusionMap");
+    loc.uHasEmissiveMap = glGetUniformLocation(prog, "uHasEmissiveMap");
+    loc.uHasClearcoatMap = glGetUniformLocation(prog, "uHasClearcoatMap");
+    loc.uHasClearcoatNormalMap = glGetUniformLocation(prog, "uHasClearcoatNormalMap");
+    loc.uBaseColorTransform = glGetUniformLocation(prog, "uBaseColorTransform");
+
+    loc.uLightCount = glGetUniformLocation(prog, "uLightCount");
+    loc.uLightPosRange = glGetUniformLocation(prog, "uLightPosRange");
+    loc.uLightDirCosOut = glGetUniformLocation(prog, "uLightDirCosOut");
+    loc.uLightColorInt = glGetUniformLocation(prog, "uLightColorInt");
+    loc.uLightCosInRadSlot = glGetUniformLocation(prog, "uLightCosInRadSlot");
+    loc.uKeyDir = glGetUniformLocation(prog, "uKeyDir");
+    loc.uKeyColor = glGetUniformLocation(prog, "uKeyColor");
+
+    loc.uAllianceEmissiveMode = glGetUniformLocation(prog, "uAllianceEmissiveMode");
+    loc.uMatchActiveColor = glGetUniformLocation(prog, "uMatchActiveColor");
+    loc.uAllianceCustomColor = glGetUniformLocation(prog, "uAllianceCustomColor");
+    loc.uAllianceEmissiveStrength = glGetUniformLocation(prog, "uAllianceEmissiveStrength");
+    loc.uAlliancePulse = glGetUniformLocation(prog, "uAlliancePulse");
+
+    loc.uWearIntensity = glGetUniformLocation(prog, "uWearIntensity");
+    loc.uScratchScale = glGetUniformLocation(prog, "uScratchScale");
+    loc.uScuffScale = glGetUniformLocation(prog, "uScuffScale");
+    loc.uWearMask = glGetUniformLocation(prog, "uWearMask");
+    loc.uDiagnosticMode = glGetUniformLocation(prog, "uDiagnosticMode");
+    loc.uIblEnabled = glGetUniformLocation(prog, "uIblEnabled");
+    loc.uIblIntensity = glGetUniformLocation(prog, "uIblIntensity");
+
+    loc.uCsmCount = glGetUniformLocation(prog, "uCsmCount");
+    loc.uCsmMatrices = glGetUniformLocation(prog, "uCsmMatrices");
+    loc.uCsmSplits = glGetUniformLocation(prog, "uCsmSplits");
+    loc.uCsmTexelSize = glGetUniformLocation(prog, "uCsmTexelSize");
+    loc.uSpotCount = glGetUniformLocation(prog, "uSpotCount");
+    loc.uSpotMatrices = glGetUniformLocation(prog, "uSpotMatrices");
+    loc.uSpotAtlasRects = glGetUniformLocation(prog, "uSpotAtlasRects");
+    loc.uSpotAtlasTexelSize = glGetUniformLocation(prog, "uSpotAtlasTexelSize");
+    loc.uPointCount = glGetUniformLocation(prog, "uPointCount");
+    loc.uPointPosRange = glGetUniformLocation(prog, "uPointPosRange");
+    loc.uShadowBias = glGetUniformLocation(prog, "uShadowBias");
+    loc.uShadowNormalBias = glGetUniformLocation(prog, "uShadowNormalBias");
+    loc.uPcssLightSizeScale = glGetUniformLocation(prog, "uPcssLightSizeScale");
+    loc.uVsmBleedReduction = glGetUniformLocation(prog, "uVsmBleedReduction");
+    pbrUniformCache_[prog] = loc;
+}
+
+void ShaderLibrary::CacheShadowUniforms(GLuint prog)
+{
+    ShadowUniformLocs loc{};
+    loc.uModel = glGetUniformLocation(prog, "uModel");
+    loc.uLightViewProj = glGetUniformLocation(prog, "uLightViewProj");
+    loc.uLightPos = glGetUniformLocation(prog, "uLightPos");
+    loc.uLightFar = glGetUniformLocation(prog, "uLightFar");
+    loc.uAlphaMode = glGetUniformLocation(prog, "uAlphaMode");
+    loc.uAlphaCutoff = glGetUniformLocation(prog, "uAlphaCutoff");
+    loc.uBaseAlpha = glGetUniformLocation(prog, "uBaseAlpha");
+    loc.uBaseColorMap = glGetUniformLocation(prog, "uBaseColorMap");
+    loc.uHasBaseColorMap = glGetUniformLocation(prog, "uHasBaseColorMap");
+    shadowUniformCache_[prog] = loc;
+}
+
+const PbrUniformLocs& ShaderLibrary::GetPbrUniformLocs(GLuint prog) const
+{
+    static const PbrUniformLocs kEmpty{};
+    auto it = pbrUniformCache_.find(prog);
+    return (it != pbrUniformCache_.end()) ? it->second : kEmpty;
+}
+
+const ShadowUniformLocs& ShaderLibrary::GetShadowUniformLocs(GLuint prog) const
+{
+    static const ShadowUniformLocs kEmpty{};
+    auto it = shadowUniformCache_.find(prog);
+    return (it != shadowUniformCache_.end()) ? it->second : kEmpty;
 }
 
 bool ShaderLibrary::PrecompileAllPbrPermutations(bool instancedOnly)

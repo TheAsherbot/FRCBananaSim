@@ -160,8 +160,9 @@ namespace
         {
             out.generator = out.gltf["asset"].value("generator", "");
         }
-        out.flipX = out.generator.find("FRCBananaSim") != std::string::npos
-            || out.generator.find("Fusion") != std::string::npos;
+        // FRCBananaSim Fusion 360 Exporter writes vertices directly in Engine (Y_nwu, Z_nwu, X_nwu) coordinates.
+        const bool isBananaSimExporter = out.generator.find("FRCBananaSim") != std::string::npos;
+        out.flipX = !isBananaSimExporter && (out.generator.find("Fusion") != std::string::npos);
         out.isOnshape = out.generator.find("ONSHAPE") != std::string::npos
             || out.generator.find("Onshape") != std::string::npos;
         return out.gltf.contains("meshes") && out.gltf.contains("accessors") && out.gltf.contains("bufferViews");
@@ -547,12 +548,13 @@ namespace
         return out;
     }
 
-    GlbMeshPrimitive SimplifyPrimitiveForRender(const GlbMeshPrimitive& src, float cellSize)
+    GlbMeshPrimitive SimplifyPrimitiveForRender(const GlbMeshPrimitive& src, float cellSize, float normalQuantScale = 1.5f, bool allowSubcellRetry = true)
     {
         if (src.vertices.empty() || src.indices.size() < 3) return src;
         const float invC = 1.0f / std::max(cellSize, 1e-5f);
 
         std::unordered_map<ClusterKey, uint32_t, ClusterHash> vmap;
+        vmap.reserve(std::min<size_t>(src.vertices.size(), 262144));
         std::vector<glm::vec3> sumPos;
         std::vector<glm::vec3> sumNrm;
         std::vector<glm::vec2> sumUv0;
@@ -560,6 +562,7 @@ namespace
         std::vector<glm::vec4> sumCol;
         std::vector<uint32_t> counts;
         std::unordered_set<TriKey, TriHash> kept;
+        kept.reserve(std::min<size_t>(src.indices.size() / 3, 262144));
         std::vector<uint32_t> remap(src.vertices.size());
 
         for (size_t i = 0; i < src.vertices.size(); ++i)
@@ -569,9 +572,9 @@ namespace
                 static_cast<int32_t>(std::lround(v.position.x * invC)),
                 static_cast<int32_t>(std::lround(v.position.y * invC)),
                 static_cast<int32_t>(std::lround(v.position.z * invC)),
-                static_cast<int8_t>(std::clamp<int>(static_cast<int>(std::lround(v.normal.x * 1.5f)), -2, 2)),
-                static_cast<int8_t>(std::clamp<int>(static_cast<int>(std::lround(v.normal.y * 1.5f)), -2, 2)),
-                static_cast<int8_t>(std::clamp<int>(static_cast<int>(std::lround(v.normal.z * 1.5f)), -2, 2))
+                static_cast<int8_t>(std::clamp<int>(static_cast<int>(std::lround(v.normal.x * normalQuantScale)), -2, 2)),
+                static_cast<int8_t>(std::clamp<int>(static_cast<int>(std::lround(v.normal.y * normalQuantScale)), -2, 2)),
+                static_cast<int8_t>(std::clamp<int>(static_cast<int>(std::lround(v.normal.z * normalQuantScale)), -2, 2))
             };
             auto it = vmap.find(key);
             if (it == vmap.end())
@@ -626,6 +629,15 @@ namespace
 
         if (dst.indices.empty())
         {
+            if (allowSubcellRetry && src.indices.size() > 24)
+            {
+                const float primDiag = glm::length(src.boundsMax - src.boundsMin);
+                const float subCell = std::clamp(primDiag * 0.22f, 1e-4f, cellSize * 0.4f);
+                if (primDiag > 1e-4f && subCell < cellSize * 0.9f)
+                {
+                    return SimplifyPrimitiveForRender(src, subCell, normalQuantScale, false);
+                }
+            }
             return src;
         }
 
@@ -1314,9 +1326,11 @@ bool LoadGlbPbrScene(const std::filesystem::path& path, GlbPbrScene& outScene, b
     std::vector<glm::vec3> fullMeshMin(meshCount, glm::vec3(std::numeric_limits<float>::max()));
     std::vector<glm::vec3> fullMeshMax(meshCount, glm::vec3(-std::numeric_limits<float>::max()));
 
-    // Keep lightweight full-detail triangle samples for ComputeRobustGlbBounds
+    // Keep lightweight pre-LOD full-detail triangle samples for ComputeRobustGlbBounds
+    struct RawTriSample { glm::vec3 a, b, c; };
+    std::vector<std::vector<RawTriSample>> rawSamplesPerMesh(meshCount);
     std::vector<GlbSamplePoint> boundSamples;
-    const size_t sampleStride = std::max<size_t>(1, estInstancedTris / 200000);
+    const size_t sampleStride = std::max<size_t>(1, estInstancedTris / 300000);
     size_t seenTris = 0;
 
     for (size_t mi = 0; mi < meshCount; ++mi)
@@ -1417,6 +1431,19 @@ bool LoadGlbPbrScene(const std::filesystem::path& path, GlbPbrScene& outScene, b
             fullMeshMin[mi] = glm::min(fullMeshMin[mi], pMin);
             fullMeshMax[mi] = glm::max(fullMeshMax[mi], pMax);
             totalMeshTris += p.sourceTriangleCount;
+            if (meshUseCount[mi] > 0)
+            {
+                auto& meshSamples = rawSamplesPerMesh[mi];
+                for (size_t ti = 0; ti + 2 < p.indices.size(); ti += 3)
+                {
+                    if (seenTris++ % sampleStride != 0) continue;
+                    meshSamples.push_back({
+                        p.vertices[p.indices[ti]].position,
+                        p.vertices[p.indices[ti + 1]].position,
+                        p.vertices[p.indices[ti + 2]].position
+                    });
+                }
+            }
             rawPrims.push_back(std::move(p));
         }
 
@@ -1426,29 +1453,81 @@ bool LoadGlbPbrScene(const std::filesystem::path& path, GlbPbrScene& outScene, b
         const float localDiag = glm::length(fullMeshMax[mi] - fullMeshMin[mi]);
         const float worldDiag = localDiag * scale;
 
-        // Drop microscopic fasteners (< 4 cm) only on giant multi-part assemblies
-        if (enableRenderLod && estInstancedTris >= 25000 && meshCount > 8 && worldDiag < 0.04f)
+        // Drop microscopic fasteners (< 6 cm) on giant multi-part assemblies
+        if (enableRenderLod && estInstancedTris >= 25000 && meshCount > 8 && worldDiag < 0.06f)
         {
             continue;
         }
 
         meshVisible[mi] = true;
         const bool isLargeAssembly = (meshCount > 8 && estInstancedTris >= 25000);
-        const bool shouldSimplifySingleMassive = (enableRenderLod && totalMeshTris > 35000 && !isLargeAssembly);
-        const bool shouldSimplifyAssembly = (enableRenderLod && isLargeAssembly && totalMeshTris > 350);
+        const bool shouldSimplifySingleMassive = (enableRenderLod && totalMeshTris > 60000 && !isLargeAssembly);
+        const bool shouldSimplifyAssembly = (enableRenderLod && isLargeAssembly && totalMeshTris > 80);
 
-        for (auto& prim : rawPrims)
+        // CAD exports frequently split one body/color into hundreds of tiny face primitives sharing 1 material.
+        // Weld same-material primitives before simplifying so adjacent faces merge cleanly without sub-cell fallbacks.
+        if (shouldSimplifyAssembly && rawPrims.size() > 20)
         {
+            std::unordered_map<int, size_t> matToGroup;
+            struct GroupSize { size_t verts = 0; size_t indices = 0; };
+            std::vector<GroupSize> groupSizes;
+            std::vector<GlbMeshPrimitive> mergedPrims;
+            for (const auto& p : rawPrims)
+            {
+                auto [it, inserted] = matToGroup.emplace(p.materialIndex, groupSizes.size());
+                if (inserted) groupSizes.push_back({});
+                groupSizes[it->second].verts += p.vertices.size();
+                groupSizes[it->second].indices += p.indices.size();
+            }
+            mergedPrims.resize(groupSizes.size());
+            for (size_t gi = 0; gi < groupSizes.size(); ++gi)
+            {
+                mergedPrims[gi].vertices.reserve(groupSizes[gi].verts);
+                mergedPrims[gi].indices.reserve(groupSizes[gi].indices);
+                mergedPrims[gi].boundsMin = glm::vec3(std::numeric_limits<float>::max());
+                mergedPrims[gi].boundsMax = glm::vec3(-std::numeric_limits<float>::max());
+            }
+            for (const auto& p : rawPrims)
+            {
+                auto& dst = mergedPrims[matToGroup[p.materialIndex]];
+                dst.materialIndex = p.materialIndex;
+                dst.boundsMin = glm::min(dst.boundsMin, p.boundsMin);
+                dst.boundsMax = glm::max(dst.boundsMax, p.boundsMax);
+                dst.sourceTriangleCount += p.sourceTriangleCount;
+                dst.hasTexCoord0 = dst.hasTexCoord0 || p.hasTexCoord0;
+                dst.hasVertexColors = dst.hasVertexColors || p.hasVertexColors;
+                const uint32_t base = static_cast<uint32_t>(dst.vertices.size());
+                dst.vertices.insert(dst.vertices.end(), p.vertices.begin(), p.vertices.end());
+                for (uint32_t idx : p.indices) dst.indices.push_back(base + idx);
+            }
+            rawPrims = std::move(mergedPrims);
+        }
+
+        for (size_t pi = 0; pi < rawPrims.size(); ++pi)
+        {
+            auto& prim = rawPrims[pi];
             if (shouldSimplifyAssembly)
             {
-                const float divs = (meshUseCount[mi] >= 8 || totalMeshTris > 6000) ? 14.0f : 22.0f;
-                const float cell = std::clamp(localDiag / divs, 0.012f / scale, 0.025f / scale);
-                prim = SimplifyPrimitiveForRender(prim, cell);
+                const float primWorldDiag = glm::length(prim.boundsMax - prim.boundsMin) * scale;
+                if (rawPrims.size() > 4 && estInstancedTris >= 100000 && primWorldDiag < 0.025f
+                    && !(meshOut.primitives.empty() && pi + 1 == rawPrims.size()))
+                {
+                    continue;
+                }
+                const float divs = (meshUseCount[mi] >= 8 || totalMeshTris > 6000) ? 12.0f : 20.0f;
+                const float cell = std::clamp(localDiag / divs, 0.018f / scale, 0.030f / scale);
+                const float nq = (meshUseCount[mi] >= 4 || totalMeshTris > 1500) ? 0.78f : 1.05f;
+                prim = SimplifyPrimitiveForRender(prim, cell, nq);
             }
             else if (shouldSimplifySingleMassive)
             {
-                const float cell = std::clamp(localDiag / 140.0f, 0.004f / scale, 0.012f / scale);
-                prim = SimplifyPrimitiveForRender(prim, cell);
+                // Preserve crisp robot mechanisms, wheels, and gears while keeping massive CAD exports fast
+                const float divs = (totalMeshTris > 500000) ? 105.0f : 180.0f;
+                const float minCell = (totalMeshTris > 500000) ? 0.008f : 0.005f;
+                const float maxCell = (totalMeshTris > 500000) ? 0.011f : 0.008f;
+                const float nq = 1.05f;
+                const float cell = std::clamp(localDiag / divs, minCell / scale, maxCell / scale);
+                prim = SimplifyPrimitiveForRender(prim, cell, nq);
             }
 
             outScene.totalUniqueTriangles += prim.indices.size() / 3;
@@ -1463,7 +1542,6 @@ bool LoadGlbPbrScene(const std::filesystem::path& path, GlbPbrScene& outScene, b
     for (const auto& pl : placements)
     {
         if (pl.meshIdx < 0 || static_cast<size_t>(pl.meshIdx) >= meshCount) continue;
-        if (!meshVisible[pl.meshIdx]) continue;
         const glm::mat3 m3(pl.world);
         if (std::abs(glm::determinant(m3)) < 1e-12f) continue;
 
@@ -1472,6 +1550,33 @@ bool LoadGlbPbrScene(const std::filesystem::path& path, GlbPbrScene& outScene, b
         {
             instTransform = flipMat * pl.world * flipMat;
         }
+
+        // Transform pre-LOD full AABB corners and samples so GlbFieldModelMatrix matches LoadGlbModel exactly
+        const glm::vec3& fMin = fullMeshMin[pl.meshIdx];
+        const glm::vec3& fMax = fullMeshMax[pl.meshIdx];
+        if (fMin.x <= fMax.x)
+        {
+            for (int c = 0; c < 8; ++c)
+            {
+                const glm::vec3 corner(
+                    (c & 1) ? fMax.x : fMin.x,
+                    (c & 2) ? fMax.y : fMin.y,
+                    (c & 4) ? fMax.z : fMin.z);
+                const glm::vec3 wp = glm::vec3(instTransform * glm::vec4(corner, 1.0f));
+                sceneMin = glm::min(sceneMin, wp);
+                sceneMax = glm::max(sceneMax, wp);
+            }
+        }
+        for (const auto& tri : rawSamplesPerMesh[pl.meshIdx])
+        {
+            const glm::vec3 a = glm::vec3(instTransform * glm::vec4(tri.a, 1.0f));
+            const glm::vec3 b = glm::vec3(instTransform * glm::vec4(tri.b, 1.0f));
+            const glm::vec3 c = glm::vec3(instTransform * glm::vec4(tri.c, 1.0f));
+            const float area = 0.5f * glm::length(glm::cross(b - a, c - a));
+            boundSamples.push_back({ (a + b + c) / 3.0f, area });
+        }
+
+        if (!meshVisible[pl.meshIdx]) continue;
 
         const auto& mesh = outScene.meshes[pl.meshIdx];
         for (size_t pi = 0; pi < mesh.primitives.size(); ++pi)
@@ -1490,29 +1595,6 @@ bool LoadGlbPbrScene(const std::filesystem::path& path, GlbPbrScene& outScene, b
 
             outScene.totalInstancedTriangles += prim.indices.size() / 3;
             outScene.instances.push_back(std::move(inst));
-
-            // Transform primitive AABB corners for tight overall bounds
-            for (int c = 0; c < 8; ++c)
-            {
-                const glm::vec3 corner(
-                    (c & 1) ? prim.boundsMax.x : prim.boundsMin.x,
-                    (c & 2) ? prim.boundsMax.y : prim.boundsMin.y,
-                    (c & 4) ? prim.boundsMax.z : prim.boundsMin.z);
-                const glm::vec3 wp = glm::vec3(instTransform * glm::vec4(corner, 1.0f));
-                sceneMin = glm::min(sceneMin, wp);
-                sceneMax = glm::max(sceneMax, wp);
-            }
-
-            // Sample triangles for ComputeRobustGlbBounds
-            for (size_t ti = 0; ti + 2 < prim.indices.size(); ti += 3)
-            {
-                if (seenTris++ % sampleStride != 0) continue;
-                const glm::vec3 a = glm::vec3(instTransform * glm::vec4(prim.vertices[prim.indices[ti]].position, 1.0f));
-                const glm::vec3 b = glm::vec3(instTransform * glm::vec4(prim.vertices[prim.indices[ti + 1]].position, 1.0f));
-                const glm::vec3 c = glm::vec3(instTransform * glm::vec4(prim.vertices[prim.indices[ti + 2]].position, 1.0f));
-                const float area = 0.5f * glm::length(glm::cross(b - a, c - a));
-                boundSamples.push_back({ (a + b + c) / 3.0f, area });
-            }
         }
     }
 

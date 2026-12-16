@@ -57,12 +57,12 @@ namespace FRCBananaSim::Renderer
             const glm::vec3& keyLightDir,
             const std::vector<ArenaLight>& lights,
             ShaderLibrary& shaders,
-            const std::function<void(const ShadowRenderPassInfo&, GLuint shadowProgInstanced)>& drawSceneFn);
+            const std::function<void(const ShadowRenderPassInfo&, GLuint shadowProgInstanced, GLuint shadowProgStatic)>& drawSceneFn);
 
         /**
-         * @brief Binds shadow textures (units 10..15) and uploads shadow matrices/params to the active PBR shader program.
+         * @brief Binds shadow textures (units 10..15) and uploads shadow matrices/params using cached uniform locations.
          */
-        void BindForPbrPass(GLuint pbrProgram, const ShadowSettings& settings) const;
+        void BindForPbrPass(const PbrUniformLocs& loc, const ShadowSettings& settings) const;
 
         int GetLightShadowSlot(int lightIndex) const;
         int GetLastPassCount() const { return lastPassCount_; }

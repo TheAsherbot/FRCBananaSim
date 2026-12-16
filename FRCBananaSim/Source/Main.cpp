@@ -190,6 +190,7 @@ namespace
     {
         std::vector<Entity> allEntities;
         std::vector<Entity> glbEntities;
+        std::vector<Entity> bumperPrimitiveEntities;
         std::vector<Entity> coveredPrimitiveEntities;
         std::vector<Entity> uncoveredPrimitiveEntities;
     };
@@ -198,7 +199,8 @@ namespace
         Scene& scene,
         const RobotVisualSets& sets,
         bool hideSolidMeshes,
-        bool renderRobotGlbMeshes)
+        bool renderRobotGlbMeshes,
+        bool renderBumpersOnGlb)
     {
         auto setAlpha = [&](const std::vector<Entity>& list, float alpha)
         {
@@ -217,6 +219,7 @@ namespace
             return;
         }
         setAlpha(sets.glbEntities, renderRobotGlbMeshes ? 1.0f : 0.0f);
+        setAlpha(sets.bumperPrimitiveEntities, (!renderRobotGlbMeshes || renderBumpersOnGlb) ? 1.0f : 0.0f);
         setAlpha(sets.coveredPrimitiveEntities, renderRobotGlbMeshes ? 0.0f : 1.0f);
         setAlpha(sets.uncoveredPrimitiveEntities, 1.0f);
     }
@@ -227,6 +230,7 @@ namespace
         const std::filesystem::path& robotDir,
         bool hideSolidMeshes,
         bool renderRobotGlbMeshes,
+        bool renderBumpersOnGlb,
         RobotVisualSets& outVisuals,
         std::vector<RollerVisualBinding>& outRollerVisuals)
     {
@@ -358,10 +362,12 @@ namespace
             const glm::vec3& arcInAxis)
         {
             glm::vec3 color = colorForCollider(roleFlags, mat, shape);
+            const bool isBumper = (roleFlags & ColliderRoleFlags::Bumper) != 0u || mat.find("bumper") != std::string::npos;
             auto recordPrim = [&](Entity vis)
             {
                 if (vis == invalidEntity) return;
-                if (linkHasGlb[linkEntity]) outVisuals.coveredPrimitiveEntities.push_back(vis);
+                if (isBumper) outVisuals.bumperPrimitiveEntities.push_back(vis);
+                else if (linkHasGlb[linkEntity]) outVisuals.coveredPrimitiveEntities.push_back(vis);
                 else outVisuals.uncoveredPrimitiveEntities.push_back(vis);
             };
 
@@ -525,7 +531,8 @@ namespace
             }
         }
 
-        ApplyRobotVisualVisibility(scene, outVisuals, hideSolidMeshes, renderRobotGlbMeshes);
+
+        ApplyRobotVisualVisibility(scene, outVisuals, hideSolidMeshes, renderRobotGlbMeshes, renderBumpersOnGlb);
 
         // 3. Net/cover segments get no solid visual: the render callback
         // draws them as black strands so the cover
@@ -1042,6 +1049,7 @@ int main(int argc, char* argv[])
                 robotDir,
                 hideSolidMeshes,
                 renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
+                renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb,
                 robotVisualSets,
                 rollerVisuals);
         }
@@ -1071,12 +1079,15 @@ int main(int argc, char* argv[])
     slot0Config.hasExplicitStartPose = false; // field/station pose, else quarter-field
     slot0Config.enableTransports = true;
 
+
+
     std::string slot0Error;
     if (!world.ConfigureRobotSlot(0, slot0Config, slot0Error))
     {
         SIM_LOG_FATAL("Failed to assemble " << robotDisplayName << ": " << slot0Error);
         return -1;
     }
+
 
     std::cout << "[Simulator] " << robotDisplayName
               << " assembled successfully.\n";
@@ -1621,7 +1632,8 @@ int main(int argc, char* argv[])
                 scene,
                 robotVisualSets,
                 hideSolidMeshes,
-                renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes);
+                renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
+                renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb);
         }
 
         // F. Read-Only Telemetry & Sim Tools HUD
@@ -2051,7 +2063,8 @@ int main(int argc, char* argv[])
                             scene,
                             robotVisualSets,
                             hideSolidMeshes,
-                            renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes);
+                            renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
+                            renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb);
                         float meshAlpha = hideSolidMeshes ? 0.0f : 1.0f;
                         for (Entity vis : fieldVisualEntities)
                         {
@@ -2063,6 +2076,25 @@ int main(int argc, char* argv[])
                         if (!hasFieldVisualGlb)
                         {
                             SetGroundVisualAlpha(scene, meshAlpha);
+                        }
+                    }
+
+                    {
+                        auto& smartPbr = renderer.GetRenderSettings().smartPbr;
+                        bool visChanged = false;
+                        visChanged |= ImGui::Checkbox("Render Robot CAD GLBs", &smartPbr.renderRobotGlbMeshes);
+                        if (smartPbr.renderRobotGlbMeshes)
+                        {
+                            visChanged |= ImGui::Checkbox("Render Bumpers on Robot GLB", &smartPbr.renderBumpersOnGlb);
+                        }
+                        if (visChanged)
+                        {
+                            ApplyRobotVisualVisibility(
+                                scene,
+                                robotVisualSets,
+                                hideSolidMeshes,
+                                smartPbr.renderRobotGlbMeshes,
+                                smartPbr.renderBumpersOnGlb);
                         }
                     }
 

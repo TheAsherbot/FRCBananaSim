@@ -159,13 +159,13 @@ namespace FRCBananaSim::Renderer
 
     struct ShadowSettings
     {
-        ShadowProjectionMode projectionMode = ShadowProjectionMode::HybridCsmPlusSpotAtlas;
-        ShadowFilterMode filterMode = ShadowFilterMode::RotatedPoisson;
-        int resolution = 2048;
-        int csmCascadeCount = 3;
+        ShadowProjectionMode projectionMode = ShadowProjectionMode::Off;
+        ShadowFilterMode filterMode = ShadowFilterMode::Hard;
+        int resolution = 1024;
+        int csmCascadeCount = 2;
         float csmMaxDistanceM = 36.0f;
         float csmSplitLambda = 0.65f;
-        int spotMaxShadowLights = 8;
+        int spotMaxShadowLights = 4;
         float bias = 0.0006f;
         float normalBias = 0.015f;
         float pcssLightSizeScale = 1.0f;
@@ -175,10 +175,10 @@ namespace FRCBananaSim::Renderer
 
     struct IblSettings
     {
-        bool enabled = true;
+        bool enabled = false;
         bool useCustomHdr = false;
         std::string customHdrPath;
-        SkyboxBackdropStyle backdropStyle = SkyboxBackdropStyle::ProceduralArena;
+        SkyboxBackdropStyle backdropStyle = SkyboxBackdropStyle::SolidSlate;
         float intensity = 0.95f;
         glm::vec3 floorBounceTint{ 0.16f, 0.19f, 0.22f };
         float backdropExposure = 0.85f;
@@ -186,8 +186,8 @@ namespace FRCBananaSim::Renderer
 
     struct SurfaceWearSettings
     {
-        SurfaceWearPreset preset = SurfaceWearPreset::LightPractice;
-        float wearIntensity = 0.22f;
+        SurfaceWearPreset preset = SurfaceWearPreset::FactoryNew;
+        float wearIntensity = 0.0f;
         float scratchScale = 14.0f;
         float scuffScale = 3.5f;
         bool applyToPolycarbonate = true;
@@ -197,9 +197,9 @@ namespace FRCBananaSim::Renderer
 
     struct PostProcessSettings
     {
-        ToneMapMode toneMapMode = ToneMapMode::AcesFilmic;
+        ToneMapMode toneMapMode = ToneMapMode::Reinhard;
         float exposureEv = 0.0f;
-        bool bloomEnabled = true;
+        bool bloomEnabled = false;
         float bloomThreshold = 1.15f;
         float bloomIntensity = 0.22f;
         float gamma = 2.2f;
@@ -218,6 +218,7 @@ namespace FRCBananaSim::Renderer
     {
         bool enabled = true;
         bool renderRobotGlbMeshes = true;
+        bool renderBumpersOnGlb = true;
         bool cullInvisibleHelpers = true;
         bool doubleSidedFallback = false;
         bool forceSmoothNormals = false;
@@ -241,8 +242,8 @@ namespace FRCBananaSim::Renderer
 
     struct RenderProfile
     {
-        std::string profileName = "Championship Arena";
-        RenderFidelityTier fidelityTier = RenderFidelityTier::High;
+        std::string profileName = "Performance / Legacy Fast";
+        RenderFidelityTier fidelityTier = RenderFidelityTier::LowLegacy;
         DiagnosticChannelMode diagnosticMode = DiagnosticChannelMode::None;
         ArenaRigParams rig;
         ShadowSettings shadows;
@@ -256,7 +257,7 @@ namespace FRCBananaSim::Renderer
 
     struct RenderProfileStore
     {
-        std::string activePresetName = "Championship Arena";
+        std::string activePresetName = "Performance / Legacy Fast";
         RenderProfile globalProfile;
         std::map<std::string, std::map<std::string, MaterialOverrideEntry>> fieldOverrides;
         std::map<std::string, std::map<std::string, MaterialOverrideEntry>> robotOverrides;

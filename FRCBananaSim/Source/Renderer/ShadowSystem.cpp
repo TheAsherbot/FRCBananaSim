@@ -326,7 +326,7 @@ void ShadowSystem::RenderShadows(
     const glm::vec3& keyLightDir,
     const std::vector<ArenaLight>& lights,
     ShaderLibrary& shaders,
-    const std::function<void(const ShadowRenderPassInfo&, GLuint shadowProgInstanced)>& drawSceneFn)
+    const std::function<void(const ShadowRenderPassInfo&, GLuint shadowProgInstanced, GLuint shadowProgStatic)>& drawSceneFn)
 {
     activeCsmCount_ = 0;
     activeSpotCount_ = 0;
@@ -359,7 +359,8 @@ void ShadowSystem::RenderShadows(
         || settings.projectionMode == ShadowProjectionMode::HybridCsmPlusSpotAtlas)
     {
         ComputeCsmMatrices(settings, cameraView, cameraFovDeg, cameraAspect, cameraNear, keyLightDir);
-        const GLuint prog = shaders.GetShadowDepthProgram(true, useVsm, false);
+        const GLuint progInst = shaders.GetShadowDepthProgram(true, useVsm, false);
+        const GLuint progStatic = shaders.GetShadowDepthProgram(false, useVsm, false);
 
         for (int c = 0; c < activeCsmCount_; ++c)
         {
@@ -384,7 +385,7 @@ void ShadowSystem::RenderShadows(
             info.lightViewProj = csmMatrices_[c];
             info.vsmMoments = useVsm;
             info.linearDistance = false;
-            drawSceneFn(info, prog);
+            drawSceneFn(info, progInst, progStatic);
             ++lastPassCount_;
         }
 
@@ -451,7 +452,8 @@ void ShadowSystem::RenderShadows(
             glViewport(0, 0, spotRes_, spotRes_);
             glClear(useVsm ? (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT) : GL_DEPTH_BUFFER_BIT);
 
-            const GLuint prog = shaders.GetShadowDepthProgram(true, useVsm, false);
+            const GLuint progInst = shaders.GetShadowDepthProgram(true, useVsm, false);
+            const GLuint progStatic = shaders.GetShadowDepthProgram(false, useVsm, false);
             glEnable(GL_SCISSOR_TEST);
 
             for (int s = 0; s < activeSpotCount_; ++s)
@@ -481,7 +483,7 @@ void ShadowSystem::RenderShadows(
                 info.lightViewProj = spotMatrices_[s];
                 info.vsmMoments = useVsm;
                 info.linearDistance = false;
-                drawSceneFn(info, prog);
+                drawSceneFn(info, progInst, progStatic);
                 ++lastPassCount_;
             }
             glDisable(GL_SCISSOR_TEST);
@@ -513,7 +515,8 @@ void ShadowSystem::RenderShadows(
 
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
         glDrawBuffer(GL_NONE);
-        const GLuint prog = shaders.GetShadowDepthProgram(true, false, true);
+        const GLuint progInst = shaders.GetShadowDepthProgram(true, false, true);
+        const GLuint progStatic = shaders.GetShadowDepthProgram(false, false, true);
         const glm::mat4 faceProj = glm::perspective(glm::radians(90.0f), 1.0f, 0.25f, 36.0f);
 
         for (size_t i = 0; i < lights.size() && activePointCount_ < kMaxPointShadows; ++i)
@@ -538,7 +541,7 @@ void ShadowSystem::RenderShadows(
                 info.vsmMoments = false;
                 info.lightViewProj = glm::perspective(glm::radians(90.0f), 1.0f, 0.25f, farR)
                     * glm::lookAt(lights[i].position, lights[i].position + faceDirs[f], faceUps[f]);
-                drawSceneFn(info, prog);
+                drawSceneFn(info, progInst, progStatic);
                 ++lastPassCount_;
             }
             (void)faceProj;
@@ -551,9 +554,8 @@ void ShadowSystem::RenderShadows(
     glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 }
 
-void ShadowSystem::BindForPbrPass(GLuint pbrProgram, const ShadowSettings& settings) const
+void ShadowSystem::BindForPbrPass(const PbrUniformLocs& loc, const ShadowSettings& settings) const
 {
-    if (!pbrProgram) return;
     const bool useVsm = (settings.filterMode == ShadowFilterMode::Vsm);
 
     glActiveTexture(GL_TEXTURE10);
@@ -568,32 +570,32 @@ void ShadowSystem::BindForPbrPass(GLuint pbrProgram, const ShadowSettings& setti
         glBindTexture(GL_TEXTURE_CUBE_MAP, pointCubemaps_[i]);
     }
 
-    glUniform1i(glGetUniformLocation(pbrProgram, "uCsmCount"), activeCsmCount_);
+    if (loc.uCsmCount >= 0) glUniform1i(loc.uCsmCount, activeCsmCount_);
     if (activeCsmCount_ > 0)
     {
-        glUniformMatrix4fv(glGetUniformLocation(pbrProgram, "uCsmMatrices"), activeCsmCount_, GL_FALSE, glm::value_ptr(csmMatrices_[0]));
-        glUniform4fv(glGetUniformLocation(pbrProgram, "uCsmSplits"), 1, glm::value_ptr(csmSplits_));
-        glUniform1f(glGetUniformLocation(pbrProgram, "uCsmTexelSize"), csmTexelSize_);
+        if (loc.uCsmMatrices >= 0) glUniformMatrix4fv(loc.uCsmMatrices, activeCsmCount_, GL_FALSE, glm::value_ptr(csmMatrices_[0]));
+        if (loc.uCsmSplits >= 0) glUniform4fv(loc.uCsmSplits, 1, glm::value_ptr(csmSplits_));
+        if (loc.uCsmTexelSize >= 0) glUniform1f(loc.uCsmTexelSize, csmTexelSize_);
     }
 
-    glUniform1i(glGetUniformLocation(pbrProgram, "uSpotCount"), activeSpotCount_);
+    if (loc.uSpotCount >= 0) glUniform1i(loc.uSpotCount, activeSpotCount_);
     if (activeSpotCount_ > 0)
     {
-        glUniformMatrix4fv(glGetUniformLocation(pbrProgram, "uSpotMatrices"), activeSpotCount_, GL_FALSE, glm::value_ptr(spotMatrices_[0]));
-        glUniform4fv(glGetUniformLocation(pbrProgram, "uSpotAtlasRects"), activeSpotCount_, glm::value_ptr(spotAtlasRects_[0]));
-        glUniform1f(glGetUniformLocation(pbrProgram, "uSpotAtlasTexelSize"), spotAtlasTexelSize_);
+        if (loc.uSpotMatrices >= 0) glUniformMatrix4fv(loc.uSpotMatrices, activeSpotCount_, GL_FALSE, glm::value_ptr(spotMatrices_[0]));
+        if (loc.uSpotAtlasRects >= 0) glUniform4fv(loc.uSpotAtlasRects, activeSpotCount_, glm::value_ptr(spotAtlasRects_[0]));
+        if (loc.uSpotAtlasTexelSize >= 0) glUniform1f(loc.uSpotAtlasTexelSize, spotAtlasTexelSize_);
     }
 
-    glUniform1i(glGetUniformLocation(pbrProgram, "uPointCount"), activePointCount_);
-    if (activePointCount_ > 0)
+    if (loc.uPointCount >= 0) glUniform1i(loc.uPointCount, activePointCount_);
+    if (activePointCount_ > 0 && loc.uPointPosRange >= 0)
     {
-        glUniform4fv(glGetUniformLocation(pbrProgram, "uPointPosRange"), activePointCount_, glm::value_ptr(pointPosRange_[0]));
+        glUniform4fv(loc.uPointPosRange, activePointCount_, glm::value_ptr(pointPosRange_[0]));
     }
 
-    glUniform1f(glGetUniformLocation(pbrProgram, "uShadowBias"), settings.bias);
-    glUniform1f(glGetUniformLocation(pbrProgram, "uShadowNormalBias"), settings.normalBias);
-    glUniform1f(glGetUniformLocation(pbrProgram, "uPcssLightSizeScale"), settings.pcssLightSizeScale);
-    glUniform1f(glGetUniformLocation(pbrProgram, "uVsmBleedReduction"), settings.vsmBleedReduction);
+    if (loc.uShadowBias >= 0) glUniform1f(loc.uShadowBias, settings.bias);
+    if (loc.uShadowNormalBias >= 0) glUniform1f(loc.uShadowNormalBias, settings.normalBias);
+    if (loc.uPcssLightSizeScale >= 0) glUniform1f(loc.uPcssLightSizeScale, settings.pcssLightSizeScale);
+    if (loc.uVsmBleedReduction >= 0) glUniform1f(loc.uVsmBleedReduction, settings.vsmBleedReduction);
 }
 
 int ShadowSystem::GetLightShadowSlot(int lightIndex) const

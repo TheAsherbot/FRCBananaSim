@@ -181,6 +181,7 @@ namespace FRCBananaSim::Renderer
                 { "smartPbr", {
                     { "enabled", p.smartPbr.enabled },
                     { "renderRobotGlbMeshes", p.smartPbr.renderRobotGlbMeshes },
+                    { "renderBumpersOnGlb", p.smartPbr.renderBumpersOnGlb },
                     { "cullInvisibleHelpers", p.smartPbr.cullInvisibleHelpers },
                     { "doubleSidedFallback", p.smartPbr.doubleSidedFallback },
                     { "forceSmoothNormals", p.smartPbr.forceSmoothNormals }
@@ -297,6 +298,7 @@ namespace FRCBananaSim::Renderer
                 const auto& sp = j["smartPbr"];
                 p.smartPbr.enabled = sp.value("enabled", p.smartPbr.enabled);
                 p.smartPbr.renderRobotGlbMeshes = sp.value("renderRobotGlbMeshes", p.smartPbr.renderRobotGlbMeshes);
+                p.smartPbr.renderBumpersOnGlb = sp.value("renderBumpersOnGlb", p.smartPbr.renderBumpersOnGlb);
                 p.smartPbr.cullInvisibleHelpers = sp.value("cullInvisibleHelpers", p.smartPbr.cullInvisibleHelpers);
                 p.smartPbr.doubleSidedFallback = sp.value("doubleSidedFallback", p.smartPbr.doubleSidedFallback);
                 p.smartPbr.forceSmoothNormals = sp.value("forceSmoothNormals", p.smartPbr.forceSmoothNormals);
@@ -399,14 +401,15 @@ namespace FRCBananaSim::Renderer
             p.fidelityTier = RenderFidelityTier::High;
             p.rig.fixtureType = FixtureType::UfoHighBay;
             p.rig.arrangement = RigArrangement::UniformGrid;
-            p.rig.lightCount = 12;
+            p.rig.lightCount = 6;
             p.rig.ceilingHeightM = 11.0f;
             p.rig.kelvin = 5000.0f;
             p.rig.masterIntensity = 1.05f;
-            p.shadows.projectionMode = ShadowProjectionMode::HybridCsmPlusSpotAtlas;
+            p.shadows.projectionMode = ShadowProjectionMode::CascadedDirectional;
             p.shadows.filterMode = ShadowFilterMode::RotatedPoisson;
-            p.shadows.resolution = 2048;
-            p.shadows.spotMaxShadowLights = 8;
+            p.shadows.resolution = 1024;
+            p.shadows.csmCascadeCount = 2;
+            p.shadows.spotMaxShadowLights = 4;
             p.ibl.enabled = true;
             p.ibl.intensity = 0.95f;
             p.ibl.backdropStyle = SkyboxBackdropStyle::ProceduralArena;
@@ -426,8 +429,8 @@ namespace FRCBananaSim::Renderer
             p.rig.masterIntensity = 0.95f;
             p.shadows.projectionMode = ShadowProjectionMode::MultiSpotAtlas;
             p.shadows.filterMode = ShadowFilterMode::Vsm;
-            p.shadows.resolution = 2048;
-            p.shadows.spotMaxShadowLights = 8;
+            p.shadows.resolution = 1024;
+            p.shadows.spotMaxShadowLights = 4;
             p.ibl.enabled = true;
             p.ibl.intensity = 0.85f;
             p.ibl.floorBounceTint = glm::vec3(0.22f, 0.20f, 0.17f);
@@ -447,8 +450,8 @@ namespace FRCBananaSim::Renderer
             p.rig.kelvin = 3800.0f;
             p.rig.masterIntensity = 0.90f;
             p.shadows.projectionMode = ShadowProjectionMode::MultiSpotAtlas;
-            p.shadows.filterMode = ShadowFilterMode::Pcf5x5;
-            p.shadows.resolution = 2048;
+            p.shadows.filterMode = ShadowFilterMode::Pcf3x3;
+            p.shadows.resolution = 1024;
             p.shadows.spotMaxShadowLights = 4;
             p.ibl.enabled = true;
             p.ibl.intensity = 0.78f;
@@ -464,14 +467,15 @@ namespace FRCBananaSim::Renderer
             p.fidelityTier = RenderFidelityTier::Ultra;
             p.rig.fixtureType = FixtureType::PerimeterTruss;
             p.rig.arrangement = RigArrangement::PerimeterRing;
-            p.rig.lightCount = 10;
+            p.rig.lightCount = 8;
             p.rig.ceilingHeightM = 10.0f;
             p.rig.kelvin = 5500.0f;
             p.rig.masterIntensity = 1.15f;
             p.shadows.projectionMode = ShadowProjectionMode::HybridCsmPlusSpotAtlas;
             p.shadows.filterMode = ShadowFilterMode::Pcss;
-            p.shadows.resolution = 4096;
-            p.shadows.spotMaxShadowLights = 8;
+            p.shadows.resolution = 2048;
+            p.shadows.csmCascadeCount = 2;
+            p.shadows.spotMaxShadowLights = 2;
             p.ibl.enabled = true;
             p.ibl.intensity = 1.15f;
             p.ibl.backdropStyle = SkyboxBackdropStyle::ProceduralArena;
@@ -524,7 +528,7 @@ namespace FRCBananaSim::Renderer
     bool LoadRenderProfileStore(const std::filesystem::path& path, RenderProfileStore& outStore, std::string* outError)
     {
         outStore = RenderProfileStore{};
-        outStore.globalProfile = CreateVenuePreset(VenuePresetId::ChampionshipArena);
+        outStore.globalProfile = CreateVenuePreset(VenuePresetId::PerformanceLegacyFast);
         outStore.activePresetName = outStore.globalProfile.profileName;
 
         std::error_code ec;
