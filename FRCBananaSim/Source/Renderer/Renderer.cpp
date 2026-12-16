@@ -2239,6 +2239,7 @@ namespace FRCBananaSim::Renderer
             glUniform1f(glGetUniformLocation(opticsProg, "uReferenceExposureMs"), cam.optics.referenceExposureMs);
             glUniform1f(glGetUniformLocation(opticsProg, "uExposureCompEv"), cam.optics.exposureCompensationEv);
             glUniform1f(glGetUniformLocation(opticsProg, "uGainDb"), cam.optics.gainDb);
+            glUniform1f(glGetUniformLocation(opticsProg, "uBlackLevel"), cam.optics.blackLevel);
             glUniform1f(glGetUniformLocation(opticsProg, "uShotNoiseStrength"), cam.optics.shotNoiseStrength);
             glUniform1f(glGetUniformLocation(opticsProg, "uSensorNoiseStdDev"), cam.optics.sensorNoiseStdDev);
             glUniform1i(glGetUniformLocation(opticsProg, "uMonochromeNoise"), cam.optics.monochromeNoise ? 1 : 0);
@@ -2294,6 +2295,7 @@ namespace FRCBananaSim::Renderer
         std::vector<uint8_t> bottomToTop(static_cast<size_t>(outWidth) * static_cast<size_t>(outHeight) * 4u);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, t.outFbo);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        // TODO(Block 11): Upgrade synchronous glReadPixels to double-buffered async GL_PIXEL_PACK_BUFFER readback feeding the latency ring buffer and AprilTag detector.
         glReadPixels(0, 0, outWidth, outHeight, GL_RGBA, GL_UNSIGNED_BYTE, bottomToTop.data());
         glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 

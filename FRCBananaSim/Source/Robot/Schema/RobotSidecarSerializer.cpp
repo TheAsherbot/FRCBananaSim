@@ -831,6 +831,80 @@ namespace FRCBananaSim::Robot::Schema
             root["nets"] = netsArray;
         }
 
+        // 14. Cameras & Vision
+        if (!sidecar.cameras.empty())
+        {
+            nlohmann::json camsArray = nlohmann::json::array();
+            for (const auto& cam : sidecar.cameras)
+            {
+                nlohmann::json cj;
+                cj["name"] = cam.name;
+                cj["enabled"] = cam.enabled;
+                cj["cameraKind"] = cam.cameraKind;
+                cj["hardwarePreset"] = cam.hardwarePreset;
+                cj["systemcoreUsbPort"] = cam.systemcoreUsbPort;
+                cj["ntTableName"] = cam.ntTableName;
+                if (!cam.parentLink.empty()) cj["parentLink"] = cam.parentLink;
+                cj["mountOffset_m"] = { cam.mountOffsetM.x, cam.mountOffsetM.y, cam.mountOffsetM.z };
+                cj["mountRotationQuat"] = { cam.mountRotationQuat.w, cam.mountRotationQuat.x, cam.mountRotationQuat.y, cam.mountRotationQuat.z };
+                cj["targetFps"] = cam.targetFps;
+                cj["activePipeline"] = cam.activePipeline;
+
+                nlohmann::json ij;
+                ij["widthPx"] = cam.intrinsics.widthPx;
+                ij["heightPx"] = cam.intrinsics.heightPx;
+                ij["fx"] = cam.intrinsics.fx;
+                ij["fy"] = cam.intrinsics.fy;
+                ij["cx"] = cam.intrinsics.cx;
+                ij["cy"] = cam.intrinsics.cy;
+                ij["horizontalFovDeg"] = cam.intrinsics.horizontalFovDeg;
+                ij["verticalFovDeg"] = cam.intrinsics.verticalFovDeg;
+                ij["k1"] = cam.intrinsics.k1;
+                ij["k2"] = cam.intrinsics.k2;
+                ij["k3"] = cam.intrinsics.k3;
+                ij["p1"] = cam.intrinsics.p1;
+                ij["p2"] = cam.intrinsics.p2;
+                cj["intrinsics"] = ij;
+
+                nlohmann::json oj;
+                oj["shutterMode"] = cam.optics.shutterMode;
+                oj["rollingShutterReadoutS"] = cam.optics.rollingShutterReadoutS;
+                oj["exposureTimeMs"] = cam.optics.exposureTimeMs;
+                oj["gain"] = cam.optics.gain;
+                oj["blackLevel"] = cam.optics.blackLevel;
+                oj["sensorNoiseStdDev"] = cam.optics.sensorNoiseStdDev;
+                oj["bloomIntensity"] = cam.optics.bloomIntensity;
+                cj["optics"] = oj;
+
+                if (!cam.pipelines.empty())
+                {
+                    nlohmann::json pArray = nlohmann::json::array();
+                    for (const auto& pipe : cam.pipelines)
+                    {
+                        nlohmann::json pj;
+                        pj["index"] = pipe.index;
+                        pj["name"] = pipe.name;
+                        pj["type"] = pipe.type;
+                        pj["jsonDumpEnabled"] = pipe.jsonDumpEnabled;
+                        pj["tagFamily"] = pipe.tagFamily;
+                        pj["decimate"] = pipe.decimate;
+                        pj["enableMegaTag2"] = pipe.enableMegaTag2;
+                        pj["imuMode"] = pipe.imuMode;
+                        if (!pipe.targetClasses.empty()) pj["targetClasses"] = pipe.targetClasses;
+                        pj["minAreaPct"] = pipe.minAreaPct;
+                        pj["maxAreaPct"] = pipe.maxAreaPct;
+                        pj["hsvMin"] = { pipe.hsvMin[0], pipe.hsvMin[1], pipe.hsvMin[2] };
+                        pj["hsvMax"] = { pipe.hsvMax[0], pipe.hsvMax[1], pipe.hsvMax[2] };
+                        pj["cropRect"] = { pipe.cropRect[0], pipe.cropRect[1], pipe.cropRect[2], pipe.cropRect[3] };
+                        pArray.push_back(pj);
+                    }
+                    cj["pipelines"] = pArray;
+                }
+                camsArray.push_back(cj);
+            }
+            root["cameras"] = camsArray;
+        }
+
         return root;
     }
 

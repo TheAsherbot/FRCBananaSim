@@ -771,3 +771,18 @@ $$G = \frac{\omega_{\text{motor}}}{\omega_{\text{joint}}} = \frac{\tau_{\text{jo
    - Select any link from the dropdown, input its measured weight in kilograms or pounds (e.g. `4.2kg` or `9.25lbs`), and click **`Set Override`**.
    - That link's mass is locked to your override, and its rotational inertia tensor scales proportionally ($I_{\text{new}} = I_{\text{cad}} \times (m_{\text{new}} / m_{\text{cad}})$).
    - Any links without an individual override continue to follow Mode A or raw CAD mass. When inspecting links in the CAD Selection tab, overridden components clearly display their active override mass.
+
+---
+
+## 10. Cameras & Vision Panel (`sidecar.cameras[]`)
+
+The **Cameras & Vision** inspector tab configures onboard vision coprocessors and cameras without modifying `manifest.json`:
+
+- **Supported Camera Kinds:**
+  - `limelight_hw`: Dedicated Limelight coprocessor (`limelight_2_plus`, `limelight_3`, `limelight_3a`, `limelight_3g`, `limelight_4`) publishing on `/limelight*`.
+  - `systemcore_usb`: SystemCore USB-as-Limelight (`limelightsc0`–`limelightsc3`, ports `0..3`) with sensor presets (`arducam_ov9281`, `arducam_ov9782`, `arducam_ov2311`, `innomaker_ov9281`, `generic_usb_webcam`).
+  - `driver_usb`: Passive driver webcam stream (no NT4 vision pipeline publishing).
+- **3D Viewport Frustum Gizmo:** When the **Cameras & Vision** tab is active (or a camera is hovered/selected), the 3D CAD viewport renders the NWU mount triad (`+X` Forward, `+Y` Left, `+Z` Up) and FOV frustum pyramid (`horizontalFovDeg × verticalFovDeg`, ~1.2 m reach) on the attached `parentLink`.
+- **Optics & Calibration:** Configure resolution, FOV, `(fx, fy, cx, cy)`, Brown-Conrady distortion (`k1, k2, k3, p1, p2`), import Limelight/OpenCV/WPILib calibration JSON, choose `global` vs `rolling` shutter (`rollingShutterReadoutS`), `exposureTimeMs`, `gain`, `blackLevel`, `sensorNoiseStdDev`, and `bloomIntensity`.
+- **Pipelines (`0..9`):** Configure slots (`apriltag` MegaTag1/MegaTag2, `detector`, `color`, `classifier`, `python_snapscript`), crop rect, and JSON dump toggle.
+- **Linter Warnings:** `systemcore_usb` cameras emit an explicit CM5 CPU usage warning (with an elevated warning when `>= 2` USB pipelines are active simultaneously), and uncalibrated rolling-shutter cameras running `apriltag` emit a rolling-shutter warning.

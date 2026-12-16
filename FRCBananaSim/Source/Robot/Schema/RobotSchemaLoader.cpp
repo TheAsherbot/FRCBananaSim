@@ -1092,6 +1092,120 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
+        // Cameras & Vision (Block 10)
+        if (json.contains("cameras") && json["cameras"].is_array())
+        {
+            for (const auto& cj : json["cameras"])
+            {
+                if (!cj.is_object()) continue;
+                RobotCameraConfig cam;
+                cam.name = cj.value("name", "limelight");
+                cam.enabled = cj.value("enabled", true);
+                cam.cameraKind = cj.value("cameraKind", "limelight_hw");
+                cam.hardwarePreset = cj.value("hardwarePreset", "limelight_3g");
+                ApplyCameraHardwarePreset(cam, cam.hardwarePreset);
+
+                cam.systemcoreUsbPort = cj.value("systemcoreUsbPort", -1);
+                if (cj.contains("ntTableName") && cj["ntTableName"].is_string())
+                {
+                    cam.ntTableName = cj["ntTableName"].get<std::string>();
+                }
+                else if (cam.cameraKind == "systemcore_usb")
+                {
+                    const int clampedPort = std::clamp(cam.systemcoreUsbPort, 0, 3);
+                    cam.ntTableName = "limelightsc" + std::to_string(clampedPort);
+                }
+                else
+                {
+                    cam.ntTableName = cam.name.empty() ? "limelight" : cam.name;
+                }
+
+                cam.parentLink = cj.value("parentLink", "");
+                if (cj.contains("mountOffset_m"))
+                    cam.mountOffsetM = ParseOptionalVec3(cj, "mountOffset_m", cam.mountOffsetM);
+                else if (cj.contains("mountOffsetM"))
+                    cam.mountOffsetM = ParseOptionalVec3(cj, "mountOffsetM", cam.mountOffsetM);
+
+                if (cj.contains("mountRotationQuat"))
+                    cam.mountRotationQuat = ParseOptionalQuat(cj, "mountRotationQuat", cam.mountRotationQuat);
+                else if (cj.contains("mountRotation_quat"))
+                    cam.mountRotationQuat = ParseOptionalQuat(cj, "mountRotation_quat", cam.mountRotationQuat);
+
+                cam.targetFps = cj.value("targetFps", cam.targetFps);
+                cam.activePipeline = cj.value("activePipeline", 0);
+
+                if (cj.contains("intrinsics") && cj["intrinsics"].is_object())
+                {
+                    const auto& ij = cj["intrinsics"];
+                    cam.intrinsics.widthPx = ij.value("widthPx", cam.intrinsics.widthPx);
+                    cam.intrinsics.heightPx = ij.value("heightPx", cam.intrinsics.heightPx);
+                    cam.intrinsics.horizontalFovDeg = ij.value("horizontalFovDeg", cam.intrinsics.horizontalFovDeg);
+                    cam.intrinsics.verticalFovDeg = ij.value("verticalFovDeg", cam.intrinsics.verticalFovDeg);
+                    cam.intrinsics.fx = ij.value("fx", cam.intrinsics.fx);
+                    cam.intrinsics.fy = ij.value("fy", cam.intrinsics.fy);
+                    cam.intrinsics.cx = ij.value("cx", cam.intrinsics.cx);
+                    cam.intrinsics.cy = ij.value("cy", cam.intrinsics.cy);
+                    cam.intrinsics.k1 = ij.value("k1", cam.intrinsics.k1);
+                    cam.intrinsics.k2 = ij.value("k2", cam.intrinsics.k2);
+                    cam.intrinsics.k3 = ij.value("k3", cam.intrinsics.k3);
+                    cam.intrinsics.p1 = ij.value("p1", cam.intrinsics.p1);
+                    cam.intrinsics.p2 = ij.value("p2", cam.intrinsics.p2);
+                }
+
+                if (cj.contains("optics") && cj["optics"].is_object())
+                {
+                    const auto& oj = cj["optics"];
+                    cam.optics.shutterMode = oj.value("shutterMode", cam.optics.shutterMode);
+                    cam.optics.rollingShutterReadoutS = oj.value("rollingShutterReadoutS", cam.optics.rollingShutterReadoutS);
+                    cam.optics.exposureTimeMs = oj.value("exposureTimeMs", cam.optics.exposureTimeMs);
+                    cam.optics.gain = oj.value("gain", cam.optics.gain);
+                    cam.optics.blackLevel = oj.value("blackLevel", cam.optics.blackLevel);
+                    cam.optics.sensorNoiseStdDev = oj.value("sensorNoiseStdDev", cam.optics.sensorNoiseStdDev);
+                    cam.optics.bloomIntensity = oj.value("bloomIntensity", cam.optics.bloomIntensity);
+                }
+
+                if (cj.contains("pipelines") && cj["pipelines"].is_array())
+                {
+                    for (const auto& pj : cj["pipelines"])
+                    {
+                        if (!pj.is_object()) continue;
+                        VisionPipelineConfig pipe;
+                        pipe.index = pj.value("index", 0);
+                        pipe.name = pj.value("name", pipe.name);
+                        pipe.type = pj.value("type", pipe.type);
+                        pipe.jsonDumpEnabled = pj.value("jsonDumpEnabled", false);
+                        pipe.tagFamily = pj.value("tagFamily", pipe.tagFamily);
+                        pipe.decimate = pj.value("decimate", 1.0);
+                        pipe.enableMegaTag2 = pj.value("enableMegaTag2", true);
+                        pipe.imuMode = pj.value("imuMode", 0);
+                        if (pj.contains("targetClasses") && pj["targetClasses"].is_array())
+                        {
+                            for (const auto& tc : pj["targetClasses"])
+                            {
+                                if (tc.is_string()) pipe.targetClasses.push_back(tc.get<std::string>());
+                            }
+                        }
+                        pipe.minAreaPct = pj.value("minAreaPct", pipe.minAreaPct);
+                        pipe.maxAreaPct = pj.value("maxAreaPct", pipe.maxAreaPct);
+                        if (pj.contains("hsvMin") && pj["hsvMin"].is_array() && pj["hsvMin"].size() >= 3)
+                        {
+                            for (int k = 0; k < 3; ++k) pipe.hsvMin[k] = pj["hsvMin"][k].get<double>();
+                        }
+                        if (pj.contains("hsvMax") && pj["hsvMax"].is_array() && pj["hsvMax"].size() >= 3)
+                        {
+                            for (int k = 0; k < 3; ++k) pipe.hsvMax[k] = pj["hsvMax"][k].get<double>();
+                        }
+                        if (pj.contains("cropRect") && pj["cropRect"].is_array() && pj["cropRect"].size() >= 4)
+                        {
+                            for (int k = 0; k < 4; ++k) pipe.cropRect[k] = pj["cropRect"][k].get<double>();
+                        }
+                        cam.pipelines.push_back(pipe);
+                    }
+                }
+                sidecar.cameras.push_back(cam);
+            }
+        }
+
         // Declared-roller migration: materialize flywheel/intake mechanism
         // roller geometry (rollerRadius_m/rollerLength_m/spinAxis/
         // mountOffset_m) as explicit sidecar.rollers entries, deduplicated
@@ -1351,6 +1465,10 @@ namespace FRCBananaSim::Robot::Schema
                 }
             }
         }
+
+        // 12. Cameras & Vision (Block 10)
+        if (!ValidateCameraConfigs(sidecar.cameras, manifest, errors))
+            isValid = false;
 
         return isValid;
     }

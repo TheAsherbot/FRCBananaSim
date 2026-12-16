@@ -513,4 +513,277 @@ namespace FRCBananaSim::Robot::Schema
         }
         return result;
     }
+
+    const RobotCameraConfig* RobotSidecar::FindCamera(const std::string& cameraName) const
+    {
+        for (const auto& cam : cameras)
+        {
+            if (cam.name == cameraName) return &cam;
+        }
+        return nullptr;
+    }
+
+    RobotCameraConfig* RobotSidecar::FindCamera(const std::string& cameraName)
+    {
+        for (auto& cam : cameras)
+        {
+            if (cam.name == cameraName) return &cam;
+        }
+        return nullptr;
+    }
+
+    void ApplyCameraHardwarePreset(RobotCameraConfig& cam, const std::string& preset)
+    {
+        cam.hardwarePreset = preset;
+        if (preset == "custom") return;
+
+        auto fillFocalFromFov = [](CameraIntrinsicsConfig& ci)
+        {
+            constexpr double kPi = 3.14159265358979323846;
+            const double hfovRad = ci.horizontalFovDeg * (kPi / 180.0);
+            const double vfovRad = ci.verticalFovDeg * (kPi / 180.0);
+            ci.fx = (ci.widthPx * 0.5) / std::tan(std::max(0.05, hfovRad) * 0.5);
+            ci.fy = (ci.heightPx * 0.5) / std::tan(std::max(0.05, vfovRad) * 0.5);
+            ci.cx = ci.widthPx * 0.5;
+            ci.cy = ci.heightPx * 0.5;
+        };
+
+        if (preset == "limelight_2_plus")
+        {
+            cam.intrinsics.widthPx = 640;
+            cam.intrinsics.heightPx = 480;
+            cam.intrinsics.horizontalFovDeg = 59.6;
+            cam.intrinsics.verticalFovDeg = 45.7;
+            cam.intrinsics.k1 = -0.08; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "rolling";
+            cam.optics.rollingShutterReadoutS = 0.012;
+            cam.targetFps = 90.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "limelight_3")
+        {
+            cam.intrinsics.widthPx = 1280;
+            cam.intrinsics.heightPx = 960;
+            cam.intrinsics.horizontalFovDeg = 62.5;
+            cam.intrinsics.verticalFovDeg = 48.9;
+            cam.intrinsics.k1 = -0.05; cam.intrinsics.k2 = 0.015; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "rolling";
+            cam.optics.rollingShutterReadoutS = 0.012;
+            cam.targetFps = 90.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "limelight_3a")
+        {
+            cam.intrinsics.widthPx = 1280;
+            cam.intrinsics.heightPx = 800;
+            cam.intrinsics.horizontalFovDeg = 54.5;
+            cam.intrinsics.verticalFovDeg = 42.0;
+            cam.intrinsics.k1 = -0.06; cam.intrinsics.k2 = 0.018; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "global";
+            cam.optics.rollingShutterReadoutS = 0.0;
+            cam.targetFps = 90.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "limelight_3g")
+        {
+            cam.intrinsics.widthPx = 1280;
+            cam.intrinsics.heightPx = 800;
+            cam.intrinsics.horizontalFovDeg = 82.0;
+            cam.intrinsics.verticalFovDeg = 56.2;
+            cam.intrinsics.k1 = -0.11; cam.intrinsics.k2 = 0.03; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "global";
+            cam.optics.rollingShutterReadoutS = 0.0;
+            cam.targetFps = 90.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "limelight_4")
+        {
+            cam.intrinsics.widthPx = 1280;
+            cam.intrinsics.heightPx = 800;
+            cam.intrinsics.horizontalFovDeg = 82.0;
+            cam.intrinsics.verticalFovDeg = 56.2;
+            cam.intrinsics.k1 = -0.09; cam.intrinsics.k2 = 0.025; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "global";
+            cam.optics.rollingShutterReadoutS = 0.0;
+            cam.targetFps = 120.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "arducam_ov9281" || preset == "innomaker_ov9281")
+        {
+            cam.intrinsics.widthPx = 1280;
+            cam.intrinsics.heightPx = 800;
+            cam.intrinsics.horizontalFovDeg = 70.0;
+            cam.intrinsics.verticalFovDeg = 46.0;
+            cam.intrinsics.k1 = -0.09; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "global";
+            cam.optics.rollingShutterReadoutS = 0.0;
+            cam.targetFps = 120.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "arducam_ov9782")
+        {
+            cam.intrinsics.widthPx = 1280;
+            cam.intrinsics.heightPx = 800;
+            cam.intrinsics.horizontalFovDeg = 75.0;
+            cam.intrinsics.verticalFovDeg = 50.0;
+            cam.intrinsics.k1 = -0.08; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "global";
+            cam.optics.rollingShutterReadoutS = 0.0;
+            cam.targetFps = 100.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "arducam_ov2311")
+        {
+            cam.intrinsics.widthPx = 1600;
+            cam.intrinsics.heightPx = 1300;
+            cam.intrinsics.horizontalFovDeg = 75.0;
+            cam.intrinsics.verticalFovDeg = 62.0;
+            cam.intrinsics.k1 = -0.08; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "global";
+            cam.optics.rollingShutterReadoutS = 0.0;
+            cam.targetFps = 60.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+        else if (preset == "generic_usb_webcam")
+        {
+            cam.intrinsics.widthPx = 640;
+            cam.intrinsics.heightPx = 480;
+            cam.intrinsics.horizontalFovDeg = 60.0;
+            cam.intrinsics.verticalFovDeg = 46.0;
+            cam.intrinsics.k1 = -0.04; cam.intrinsics.k2 = 0.01; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
+            cam.optics.shutterMode = "rolling";
+            cam.optics.rollingShutterReadoutS = 0.016;
+            cam.targetFps = 30.0;
+            fillFocalFromFov(cam.intrinsics);
+        }
+    }
+
+    bool ValidateCameraConfigs(
+        const std::vector<RobotCameraConfig>& cameras,
+        const RobotManifest& manifest,
+        std::vector<std::string>& errors)
+    {
+        bool ok = true;
+        std::unordered_set<std::string> seenNames;
+        std::unordered_set<std::string> seenNtTables;
+        std::unordered_set<int> seenUsbPorts;
+
+        auto finiteD = [](double v) { return std::isfinite(v); };
+
+        for (size_t i = 0; i < cameras.size(); ++i)
+        {
+            const auto& cam = cameras[i];
+            const std::string label = cam.name.empty() ? ("cameras[" + std::to_string(i) + "]") : ("Camera '" + cam.name + "'");
+            auto fail = [&](const std::string& msg)
+            {
+                errors.push_back(label + ": " + msg);
+                ok = false;
+            };
+
+            if (cam.name.empty())
+            {
+                fail("name must not be empty.");
+            }
+            else if (!seenNames.insert(cam.name).second)
+            {
+                fail("duplicate camera name '" + cam.name + "'.");
+            }
+
+            const bool validKind = (cam.cameraKind == "limelight_hw"
+                || cam.cameraKind == "systemcore_usb"
+                || cam.cameraKind == "driver_usb");
+            if (!validKind)
+            {
+                fail("invalid cameraKind '" + cam.cameraKind + "' (expected limelight_hw, systemcore_usb, or driver_usb).");
+            }
+
+            const bool visionEnabled = cam.enabled && cam.cameraKind != "driver_usb";
+            if (visionEnabled)
+            {
+                if (cam.ntTableName.empty())
+                {
+                    fail("ntTableName must not be empty for vision-enabled cameras.");
+                }
+                else if (!seenNtTables.insert(cam.ntTableName).second)
+                {
+                    fail("duplicate ntTableName '" + cam.ntTableName + "' across vision-enabled cameras.");
+                }
+            }
+
+            if (cam.cameraKind == "systemcore_usb")
+            {
+                if (cam.systemcoreUsbPort < 0 || cam.systemcoreUsbPort > 3)
+                {
+                    fail("systemcoreUsbPort must be in [0, 3] for systemcore_usb cameras.");
+                }
+                else if (!seenUsbPorts.insert(cam.systemcoreUsbPort).second)
+                {
+                    fail("duplicate systemcoreUsbPort " + std::to_string(cam.systemcoreUsbPort) + ".");
+                }
+            }
+
+            if (!cam.parentLink.empty() && !manifest.links.empty() && !manifest.FindLink(cam.parentLink))
+            {
+                fail("parentLink references missing manifest link '" + cam.parentLink + "'.");
+            }
+
+            if (cam.intrinsics.widthPx == 0 || cam.intrinsics.heightPx == 0)
+            {
+                fail("resolution widthPx and heightPx must be positive.");
+            }
+            if (!finiteD(cam.intrinsics.horizontalFovDeg) || cam.intrinsics.horizontalFovDeg <= 5.0 || cam.intrinsics.horizontalFovDeg >= 175.0)
+            {
+                fail("horizontalFovDeg must be finite and within (5, 175).");
+            }
+            if (!finiteD(cam.intrinsics.verticalFovDeg) || cam.intrinsics.verticalFovDeg <= 5.0 || cam.intrinsics.verticalFovDeg >= 175.0)
+            {
+                fail("verticalFovDeg must be finite and within (5, 175).");
+            }
+            if (!finiteD(cam.optics.exposureTimeMs) || cam.optics.exposureTimeMs <= 0.0)
+            {
+                fail("optics.exposureTimeMs must be positive and finite.");
+            }
+            if (!finiteD(cam.targetFps) || cam.targetFps <= 0.0)
+            {
+                fail("targetFps must be positive and finite.");
+            }
+            if (cam.optics.shutterMode != "global" && cam.optics.shutterMode != "rolling")
+            {
+                fail("optics.shutterMode must be 'global' or 'rolling'.");
+            }
+            if (!finiteD(cam.mountOffsetM.x) || !finiteD(cam.mountOffsetM.y) || !finiteD(cam.mountOffsetM.z)
+                || !finiteD(cam.mountRotationQuat.w) || !finiteD(cam.mountRotationQuat.x)
+                || !finiteD(cam.mountRotationQuat.y) || !finiteD(cam.mountRotationQuat.z))
+            {
+                fail("mount pose contains non-finite values.");
+            }
+
+            if (cam.activePipeline < 0 || cam.activePipeline > 9)
+            {
+                fail("activePipeline must be in [0, 9].");
+            }
+            std::unordered_set<int> seenPipes;
+            for (const auto& p : cam.pipelines)
+            {
+                if (p.index < 0 || p.index > 9)
+                {
+                    fail("pipeline index " + std::to_string(p.index) + " must be in [0, 9].");
+                }
+                else if (!seenPipes.insert(p.index).second)
+                {
+                    fail("duplicate pipeline index " + std::to_string(p.index) + ".");
+                }
+            }
+        }
+        return ok;
+    }
 }

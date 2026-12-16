@@ -2237,6 +2237,80 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
+        // 7d2. Render Cameras & FOV Frustum Gizmos (NWU triad + frustum pyramid out to ~1.2m)
+        const bool isCamTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Cameras);
+        for (const auto& cam : state.sidecar.cameras)
+        {
+            const bool isCamSelected = isCamTabActive && (!state.selectedCamera.empty() && state.selectedCamera == cam.name);
+            const bool isCamHovered = isCamTabActive && (!state.hoveredCamera.empty() && state.hoveredCamera == cam.name);
+            if (!isCamTabActive && !isCamSelected && !isCamHovered) continue;
+
+            std::string pLink = cam.parentLink.empty() ?
+                (!state.manifest.links.empty() ? state.manifest.links[0].name : "") : cam.parentLink;
+            auto lIt = linkPosesNWU.find(pLink);
+            const glm::dvec3 linkPosNWU = (lIt != linkPosesNWU.end()) ? lIt->second.pos : glm::dvec3(0.0);
+            const glm::dquat linkRotNWU = (lIt != linkPosesNWU.end()) ? lIt->second.rot : glm::dquat(1.0, 0.0, 0.0, 0.0);
+
+            const glm::dvec3 camPosNWU = linkPosNWU + (linkRotNWU * cam.mountOffsetM);
+            const glm::dquat camRotNWU = glm::normalize(linkRotNWU * cam.mountRotationQuat);
+
+            const glm::vec3 camPosRob = RobotSchemaLoader::ConvertNWUToRobotFrame(camPosNWU);
+            const glm::vec3 fwdRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(camRotNWU * glm::dvec3(1.0, 0.0, 0.0)));
+            const glm::vec3 leftRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(camRotNWU * glm::dvec3(0.0, 1.0, 0.0)));
+            const glm::vec3 upRob = glm::normalize(RobotSchemaLoader::ConvertNWUToRobotFrame(camRotNWU * glm::dvec3(0.0, 0.0, 1.0)));
+
+            constexpr float kFrustumLenM = 1.20f;
+            const float halfH = kFrustumLenM * static_cast<float>(std::tan(glm::radians(std::clamp(cam.intrinsics.horizontalFovDeg, 10.0, 170.0) * 0.5)));
+            const float halfV = kFrustumLenM * static_cast<float>(std::tan(glm::radians(std::clamp(cam.intrinsics.verticalFovDeg, 10.0, 170.0) * 0.5)));
+
+            const glm::vec3 fc[4] = {
+                camPosRob + fwdRob * kFrustumLenM + leftRob * halfH + upRob * halfV,
+                camPosRob + fwdRob * kFrustumLenM - leftRob * halfH + upRob * halfV,
+                camPosRob + fwdRob * kFrustumLenM - leftRob * halfH - upRob * halfV,
+                camPosRob + fwdRob * kFrustumLenM + leftRob * halfH - upRob * halfV
+            };
+
+            const ImVec2 pOri = ProjectToScreen(camPosRob, viewProj, viewOrigin, viewSize);
+            ImVec2 pFar[4];
+            bool allValid = (pOri.x > -5000.0f);
+            for (int k = 0; k < 4; ++k)
+            {
+                pFar[k] = ProjectToScreen(fc[k], viewProj, viewOrigin, viewSize);
+                if (pFar[k].x <= -5000.0f) allValid = false;
+            }
+
+            if (allValid)
+            {
+                const ImU32 lineCol = isCamSelected
+                    ? IM_COL32(0, 210, 255, 240)
+                    : (isCamHovered ? IM_COL32(255, 235, 40, 240)
+                        : (cam.enabled ? IM_COL32(90, 230, 130, 185) : IM_COL32(130, 130, 140, 130)));
+                const ImU32 fillCol = isCamSelected
+                    ? IM_COL32(0, 190, 255, 28)
+                    : (isCamHovered ? IM_COL32(255, 235, 40, 24) : IM_COL32(80, 220, 120, 16));
+                const float thick = (isCamSelected || isCamHovered) ? 2.4f : 1.4f;
+
+                for (int k = 0; k < 4; ++k)
+                {
+                    const int next = (k + 1) % 4;
+                    drawList->AddTriangleFilled(pOri, pFar[k], pFar[next], fillCol);
+                    drawList->AddLine(pOri, pFar[k], lineCol, thick);
+                    drawList->AddLine(pFar[k], pFar[next], lineCol, thick);
+                }
+
+                // Mount frame triad (+X Fwd Red, +Y Left Green, +Z Up Blue)
+                constexpr float kTriadLenM = 0.14f;
+                const ImVec2 pX = ProjectToScreen(camPosRob + fwdRob * kTriadLenM, viewProj, viewOrigin, viewSize);
+                const ImVec2 pY = ProjectToScreen(camPosRob + leftRob * kTriadLenM, viewProj, viewOrigin, viewSize);
+                const ImVec2 pZ = ProjectToScreen(camPosRob + upRob * kTriadLenM, viewProj, viewOrigin, viewSize);
+                if (pX.x > -5000.0f) drawList->AddLine(pOri, pX, IM_COL32(255, 80, 80, 240), 2.5f);
+                if (pY.x > -5000.0f) drawList->AddLine(pOri, pY, IM_COL32(80, 255, 110, 240), 2.5f);
+                if (pZ.x > -5000.0f) drawList->AddLine(pOri, pZ, IM_COL32(80, 170, 255, 240), 2.5f);
+                drawList->AddCircleFilled(pOri, 4.5f, lineCol);
+                drawList->AddText(ImVec2(pOri.x + 7.0f, pOri.y - 8.0f), lineCol, cam.name.c_str());
+            }
+        }
+
         // 7e. Render Couplings in Viewport (When Couplings tab is active or a coupling is hovered/selected)
         bool isCoupTabActive = (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Couplings);
         for (const auto& coup : state.sidecar.couplings)
@@ -2454,6 +2528,13 @@ namespace FRCBananaSim::Tools::Configurator
                 IM_COL32(255, 235, 40, 255), hovText.c_str());
             textOffsetY += 16.0f;
         }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Cameras && !state.hoveredCamera.empty())
+        {
+            std::string hovText = "Hovered Camera: " + state.hoveredCamera;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
         else if (!state.hoveredJoint.empty())
         {
             std::string hovText = "Hovered Joint: " + state.hoveredJoint;
@@ -2525,6 +2606,12 @@ namespace FRCBananaSim::Tools::Configurator
         else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Nets && !state.selectedNet.empty())
         {
             std::string selText = "Net: " + state.selectedNet;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(0, 190, 255, 255), selText.c_str());
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Cameras && !state.selectedCamera.empty())
+        {
+            std::string selText = "Camera: " + state.selectedCamera;
             drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
                 IM_COL32(0, 190, 255, 255), selText.c_str());
         }

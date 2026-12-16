@@ -50,6 +50,8 @@
 #include "Robot/MultiRobotWorldTest.h"
 #include "Renderer/Block9RenderTests.h"
 #include "Renderer/Block10CameraTests.h"
+#include "Robot/CameraSchemaAndLinterTests.h"
+#include "Vision/LimelightBackendAndNT4Tests.h"
 
 #include <iostream>
 #include <string>
@@ -99,6 +101,8 @@ using FRCBananaSim::Tests::RunCalibrationSplitViewTest;
 using FRCBananaSim::Tests::RunMultiRobotWorldTest;
 using FRCBananaSim::Tests::RunBlock9RenderTests;
 using FRCBananaSim::Tests::RunBlock10CameraTests;
+using FRCBananaSim::Tests::RunCameraSchemaAndLinterTests;
+using FRCBananaSim::Tests::RunLimelightBackendAndNT4Tests;
 
 int main(int argc, char* argv[])
 {
@@ -345,6 +349,16 @@ int main(int argc, char* argv[])
             runAll = false;
             RunBlock10CameraTests(ctx);
         }
+        else if (arg == "--camera-schema-linter")
+        {
+            runAll = false;
+            RunCameraSchemaAndLinterTests(ctx);
+        }
+        else if (arg == "--limelight-backend-nt4")
+        {
+            runAll = false;
+            RunLimelightBackendAndNT4Tests(ctx);
+        }
         else
         {
             std::cerr << "Unknown test flag: " << arg << "\n";
@@ -397,6 +411,8 @@ int main(int argc, char* argv[])
         RunCalibrationSplitViewTest(ctx);
         RunBlock9RenderTests(ctx);
         RunBlock10CameraTests(ctx);
+        RunCameraSchemaAndLinterTests(ctx);
+        RunLimelightBackendAndNT4Tests(ctx);
     }
 
     std::cout << "======================================\n";

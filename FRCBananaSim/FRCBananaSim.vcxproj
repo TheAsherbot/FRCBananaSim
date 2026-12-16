@@ -94,7 +94,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -117,7 +117,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -140,7 +140,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -163,7 +163,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
-      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
@@ -284,7 +284,10 @@
     <ClCompile Include="Source\Renderer\CameraOptics.cpp" />
     <ClCompile Include="Source\Renderer\UI\VisualStudioPanel.cpp" />
     <ClCompile Include="Source\Renderer\UI\LimelightStudioPanel.cpp" />
-    <ClCompile Include="Source\Bridge\LimelightNT4Server.cpp" />
+    <ClCompile Include="Source\Vision\LimelightProfileStore.cpp" />
+    <ClCompile Include="Source\Vision\VisionSystem.cpp" />
+    <ClCompile Include="Source\Vision\LimelightNT4Bridge.cpp" />
+    <ClCompile Include="Source\Vision\LimelightHttpServer.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Source\Actuation\BatteryModel.h" />
@@ -352,7 +355,10 @@
     <ClInclude Include="Source\Renderer\Renderer.h" />
     <ClInclude Include="Source\Renderer\CameraOptics.h" />
     <ClInclude Include="Source\Renderer\UI\LimelightStudioPanel.h" />
-    <ClInclude Include="Source\Bridge\LimelightNT4Server.h" />
+    <ClInclude Include="Source\Vision\LimelightProfileStore.h" />
+    <ClInclude Include="Source\Vision\VisionSystem.h" />
+    <ClInclude Include="Source\Vision\LimelightNT4Bridge.h" />
+    <ClInclude Include="Source\Vision\LimelightHttpServer.h" />
     <ClInclude Include="Source\Renderer\Systems\RenderSystem.h" />
     <ClInclude Include="Source\Robot\Drivetrain\Systems\SwerveTerrainProbe.h" />
     <ClInclude Include="Source\Calibration\CalibrationOverlay.h" />

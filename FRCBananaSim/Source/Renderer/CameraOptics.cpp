@@ -4,6 +4,7 @@
  */
 
 #include "Renderer/CameraOptics.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <nlohmann/json.hpp>
@@ -269,7 +270,9 @@ namespace FRCBananaSim::Renderer
         const glm::quat qYaw = glm::angleAxis(yawRad, glm::vec3(0.0f, 1.0f, 0.0f));
         const glm::quat qPitch = glm::angleAxis(-pitchRad, glm::vec3(1.0f, 0.0f, 0.0f));
         const glm::quat qRoll = glm::angleAxis(rollRad, glm::vec3(0.0f, 0.0f, 1.0f));
-        const glm::quat localRotEng = glm::normalize(qYaw * qPitch * qRoll);
+        const glm::quat localRotEng = cam.useMountRotationQuat
+            ? glm::quat(Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(glm::normalize(cam.mountRotationNwuQuat)))
+            : glm::normalize(qYaw * qPitch * qRoll);
 
         out.worldPosEngine = parentPosEngine + (parentRotEngine * localOffsetEng);
         out.worldRotEngine = glm::normalize(parentRotEngine * localRotEng);
@@ -671,6 +674,62 @@ namespace FRCBananaSim::Renderer
             if (outError) *outError = std::string("Failed saving camera store: ") + e.what();
             return false;
         }
+    }
+
+    SimCameraConfig SimCameraConfigFromSidecar(const Robot::Schema::RobotCameraConfig& sc)
+    {
+        SimCameraConfig out;
+        out.name = sc.ntTableName.empty() ? sc.name : sc.ntTableName;
+        out.enabled = sc.enabled;
+        out.parentLink = sc.parentLink;
+        out.mountOffsetNwuM = sc.mountOffsetM;
+        out.useMountRotationQuat = true;
+        out.mountRotationNwuQuat = glm::normalize(sc.mountRotationQuat);
+
+        const glm::dvec3 euler = glm::eulerAngles(out.mountRotationNwuQuat);
+        out.rollDeg = RadToDeg(euler.x);
+        out.pitchDeg = -RadToDeg(euler.y);
+        out.yawDeg = RadToDeg(euler.z);
+
+        if (sc.hardwarePreset == "limelight_2_plus") out.preset = LimelightModelPreset::Limelight2Plus;
+        else if (sc.hardwarePreset == "limelight_3") out.preset = LimelightModelPreset::Limelight3;
+        else if (sc.hardwarePreset == "limelight_3g") out.preset = LimelightModelPreset::Limelight3G;
+        else if (sc.hardwarePreset == "limelight_4") out.preset = LimelightModelPreset::Limelight4;
+        else out.preset = LimelightModelPreset::Custom;
+
+        out.intrinsics.width = static_cast<int>(std::max<uint32_t>(16u, sc.intrinsics.widthPx));
+        out.intrinsics.height = static_cast<int>(std::max<uint32_t>(16u, sc.intrinsics.heightPx));
+        if (sc.intrinsics.fx > 0.0 && sc.intrinsics.fy > 0.0)
+        {
+            out.intrinsics.fx = sc.intrinsics.fx;
+            out.intrinsics.fy = sc.intrinsics.fy;
+        }
+        else
+        {
+            const double hfov = DegToRad(std::clamp(sc.intrinsics.horizontalFovDeg, 5.0, 175.0));
+            const double vfov = DegToRad(std::clamp(sc.intrinsics.verticalFovDeg, 5.0, 175.0));
+            out.intrinsics.fx = (out.intrinsics.width * 0.5) / std::tan(hfov * 0.5);
+            out.intrinsics.fy = (out.intrinsics.height * 0.5) / std::tan(vfov * 0.5);
+        }
+        out.intrinsics.cx = (sc.intrinsics.cx > 0.0) ? sc.intrinsics.cx : (out.intrinsics.width * 0.5);
+        out.intrinsics.cy = (sc.intrinsics.cy > 0.0) ? sc.intrinsics.cy : (out.intrinsics.height * 0.5);
+        out.intrinsics.k1 = sc.intrinsics.k1;
+        out.intrinsics.k2 = sc.intrinsics.k2;
+        out.intrinsics.k3 = sc.intrinsics.k3;
+        out.intrinsics.p1 = sc.intrinsics.p1;
+        out.intrinsics.p2 = sc.intrinsics.p2;
+
+        out.optics.exposureTimeMs = static_cast<float>(std::max(0.05, sc.optics.exposureTimeMs));
+        const double g = std::max(0.01, sc.optics.gain);
+        out.optics.gainDb = static_cast<float>(20.0 * std::log10(g));
+        out.optics.blackLevel = static_cast<float>(std::clamp(sc.optics.blackLevel, 0.0, 0.5));
+        out.optics.sensorNoiseStdDev = static_cast<float>(std::max(0.0, sc.optics.sensorNoiseStdDev));
+        out.optics.bloomIntensity = static_cast<float>(std::max(0.0, sc.optics.bloomIntensity));
+        out.optics.bloomEnabled = out.optics.bloomIntensity > 0.001f;
+        out.optics.rollingShutterEnabled = (sc.optics.shutterMode == "rolling");
+        out.optics.rollingShutterReadoutMs = static_cast<float>(std::max(0.0, sc.optics.rollingShutterReadoutS * 1000.0));
+        out.publishNt4 = (sc.cameraKind != "driver_usb");
+        return out;
     }
 
     const char* ToString(LimelightModelPreset preset)

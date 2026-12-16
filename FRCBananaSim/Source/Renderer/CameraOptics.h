@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Renderer/RenderSettings.h"
+#include "Robot/Schema/RobotSidecar.h"
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat3x3.hpp>
@@ -91,6 +92,7 @@ namespace FRCBananaSim::Renderer
     {
         float exposureTimeMs = 4.0f;
         float gainDb = 0.0f;
+        float blackLevel = 0.0f;
         bool autoNormalizeExposure = true;
         float referenceExposureMs = 4.0f;
         float exposureCompensationEv = 0.0f;
@@ -121,6 +123,8 @@ namespace FRCBananaSim::Renderer
         double yawDeg = 0.0;
         double pitchDeg = 15.0;
         double rollDeg = 0.0;
+        bool useMountRotationQuat = false;
+        glm::dquat mountRotationNwuQuat{ 1.0, 0.0, 0.0, 0.0 };
         LimelightModelPreset preset = LimelightModelPreset::Limelight3G;
         CameraIntrinsics intrinsics;
         CameraOpticsSettings optics;
@@ -140,7 +144,7 @@ namespace FRCBananaSim::Renderer
 
     struct CameraSystemStore
     {
-        LimelightNT4Mode nt4Mode = LimelightNT4Mode::Server;
+        LimelightNT4Mode nt4Mode = LimelightNT4Mode::Client;
         std::string nt4ServerHost = "127.0.0.1";
         uint16_t nt4Port = 5810;
         bool occlusionRaycastEnabled = true;
@@ -196,6 +200,9 @@ namespace FRCBananaSim::Renderer
     CameraSystemStore CreateDefaultCameraSystemStore();
     bool LoadCameraSystemStore(const std::filesystem::path& path, CameraSystemStore& outStore, std::string* outError = nullptr);
     bool SaveCameraSystemStore(const std::filesystem::path& path, const CameraSystemStore& store, std::string* outError = nullptr);
+
+    /** Converts a RobotSidecar camera definition into a Renderer SimCameraConfig. */
+    SimCameraConfig SimCameraConfigFromSidecar(const Robot::Schema::RobotCameraConfig& sidecarCam);
 
     const char* ToString(LimelightModelPreset preset);
     const char* ToString(LimelightNT4Mode mode);

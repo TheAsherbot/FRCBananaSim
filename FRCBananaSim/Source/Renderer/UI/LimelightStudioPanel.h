@@ -1,17 +1,19 @@
 /**
  * @file LimelightStudioPanel.h
- * @brief ImGui UI panel for Block 10 simulated Limelight cameras, optics/distortion/blur controls, live camera feed, and NT4 status.
+ * @brief Dockable Camera & Vision Preview ImGui window (live GPU feed, overlays, SystemCore CPU load, NT4 & Web UI controls).
  */
 
 #pragma once
 
-#include "Bridge/LimelightNT4Server.h"
 #include "Renderer/CameraOptics.h"
 #include "Renderer/Renderer.h"
+#include "Vision/LimelightHttpServer.h"
+#include "Vision/LimelightNT4Bridge.h"
+#include "Vision/LimelightProfileStore.h"
+#include "Vision/VisionSystem.h"
 
+#include <filesystem>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
 namespace FRCBananaSim::Renderer::UI
 {
@@ -26,19 +28,25 @@ namespace FRCBananaSim::Renderer::UI
 
         void Draw(
             Renderer& renderer,
-            CameraSystemStore& store,
-            Bridge::LimelightNT4Publisher& nt4Publisher,
-            const std::unordered_map<std::string, Bridge::LimelightMeasurement>& latestMeasurements,
-            const std::vector<std::string>& availableRobotLinks,
+            Vision::VisionSystem& visionSystem,
+            Vision::LimelightProfileStore& profileStore,
+            const std::filesystem::path& profileStorePath,
+            const std::string& robotKey,
+            Vision::LimelightNT4Bridge& nt4Bridge,
+            const Vision::LimelightHttpServer& httpServer,
+            bool& ioNt4ServerMode,
+            std::string& ioNt4Host,
+            uint16_t& ioNt4Port,
+            bool& ioOcclusionRaycast,
             bool* outNt4ConfigChanged = nullptr);
 
     private:
         bool open_ = false;
         int selectedCamIdx_ = 0;
         bool showOverlay_ = true;
-        char calibPathBuf_[512]{};
-        char newCamNameBuf_[64] = "limelight-2";
+        bool showRawDistorted_ = true;
+        char nt4HostBuf_[128]{ "127.0.0.1" };
+        bool nt4BufSynced_ = false;
         std::string statusBanner_;
-        double statusTimer_ = 0.0;
     };
 }

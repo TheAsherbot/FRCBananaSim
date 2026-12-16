@@ -5,10 +5,12 @@
 
 #include "Renderer/Block10CameraTests.h"
 
-#include "Bridge/LimelightNT4Server.h"
 #include "Field/FieldSchema.h"
 #include "Renderer/CameraOptics.h"
 #include "Renderer/Renderer.h"
+#include "Vision/LimelightNT4Bridge.h"
+#include "Vision/LimelightProfileStore.h"
+#include "Vision/VisionSystem.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <networktables/DoubleArrayTopic.h>
@@ -404,6 +406,15 @@ namespace
             TEST_EXPECT_TRUE(ctx, renderer.ReadCameraImageRgba8(cam.name, rw, rh, imgNoisy));
             const auto stNoisy = AnalyzeBrightPixels(imgNoisy, rw, rh, 1);
             TEST_EXPECT_TRUE(ctx, stNoisy.stdDevLuma > stHigh.stdDevLuma + 5.0);
+
+            cam.optics.sensorNoiseStdDev = 0.0f;
+            cam.optics.shotNoiseStrength = 0.0f;
+            cam.optics.blackLevel = 0.15f;
+            std::vector<uint8_t> imgBlackLift;
+            TEST_EXPECT_TRUE(ctx, renderer.RenderSimCamera(cam, pose, sub));
+            TEST_EXPECT_TRUE(ctx, renderer.ReadCameraImageRgba8(cam.name, rw, rh, imgBlackLift));
+            const auto stBlack = AnalyzeBrightPixels(imgBlackLift, rw, rh, 1);
+            TEST_EXPECT_TRUE(ctx, stBlack.meanLuma > stLow.meanLuma + 25.0);
         }
 
         std::string glErr;
@@ -413,19 +424,22 @@ namespace
     void TestLimelightNT4ServerAndVisibility(TestContext& ctx)
     {
         using namespace Renderer;
-        using namespace Bridge;
 
-        SimCameraConfig cam;
-        cam.name = "limelight";
-        ApplyLimelightPreset(LimelightModelPreset::Limelight3G, cam);
-        cam.mountOffsetNwuM = { 0.0, 0.0, 0.35 };
-        cam.yawDeg = 0.0;
-        cam.pitchDeg = 0.0;
-        cam.rollDeg = 0.0;
-        cam.optics.enableDistortion = false;
+        Vision::LimelightProfileStore emptyProfileStore;
+        Vision::VisionSystem vs;
+        Robot::Schema::RobotCameraConfig scCam;
+        scCam.name = "limelight";
+        scCam.cameraKind = "limelight_hw";
+        scCam.ntTableName = "limelight";
+        scCam.mountOffsetM = { 0.0, 0.0, 0.35 };
+        scCam.optics.sensorNoiseStdDev = 0.0;
+        Robot::Schema::ApplyCameraHardwarePreset(scCam, "limelight_3g");
+        scCam.intrinsics.k1 = scCam.intrinsics.k2 = scCam.intrinsics.k3 = 0.0;
+        Robot::Schema::VisionPipelineConfig p0;
+        p0.index = 0; p0.type = "apriltag";
+        scCam.pipelines = { p0 };
+        vs.ConfigureFromSidecar({ scCam }, emptyProfileStore, "b10camtest");
 
-        // Place robot at NWU (5.0, 4.0, 0.0) facing +X (yaw = 0)
-        // Tag 7 at NWU (8.0, 4.3, 0.35) facing -X (yaw = 180 deg, directly facing robot)
         const double fieldL = 16.54, fieldW = 8.21;
         const glm::dvec3 robotNwu(5.0, 4.0, 0.0);
         const glm::dvec3 robotEngD = Field::FieldCoords::WpiNwuToEngine(robotNwu, fieldL, fieldW);
@@ -434,39 +448,41 @@ namespace
 
         std::vector<Field::AprilTag> tags;
         tags.push_back({ 7, { 8.0, 4.3, 0.35 }, 180.0 });
-        tags.push_back({ 12, { 2.0, 4.0, 0.35 }, 0.0 }); // behind robot
+        tags.push_back({ 12, { 2.0, 4.0, 0.35 }, 0.0 });
 
-        const auto camPose = ComputeCameraWorldPoseAndMotion(cam, robotEng, robotRotEng, glm::vec3(0.0f), glm::vec3(0.0f));
-        const auto mVisible = EvaluateLimelightAprilTagVisibility(
-            cam, camPose, robotNwu, { 0.0, 0.0, 0.0 }, tags, fieldL, fieldW);
+        vs.UpdateCpuBudget(0.02);
+        vs.UpdateCameraPoseAndMotion(0, robotEng, robotRotEng, glm::vec3(0.0f), glm::vec3(0.0f), robotNwu, 0.0, 0.0, 0.0, fieldL, fieldW);
+        vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);
+        const auto mVisible = vs.GetCameras()[0].result;
 
-        TEST_EXPECT_TRUE(ctx, mVisible.tv);
-        TEST_EXPECT_EQ(ctx, mVisible.tid, int64_t(7));
-        TEST_EXPECT_EQ(ctx, mVisible.tagCount, 1);
-        // Tag is at NWU y=4.3 (0.3m to robot's left), so in camera frame it's to the LEFT -> tx < 0
+        TEST_EXPECT_TRUE(ctx, mVisible.valid);
+        TEST_EXPECT_EQ(ctx, static_cast<int64_t>(std::lround(mVisible.tid)), int64_t(7));
+        TEST_EXPECT_EQ(ctx, mVisible.rawfiducials.size(), size_t(7));
         TEST_EXPECT_TRUE(ctx, mVisible.tx < -4.0 && mVisible.tx > -8.0);
         TEST_EXPECT_NEAR(ctx, mVisible.ty, 0.0, 0.5);
         TEST_EXPECT_TRUE(ctx, mVisible.ta > 0.01);
-        TEST_EXPECT_NEAR(ctx, mVisible.botposeWpiBlue[0], 5.0, 1e-4);
-        TEST_EXPECT_NEAR(ctx, mVisible.botposeWpiBlue[1], 4.0, 1e-4);
+        TEST_EXPECT_NEAR(ctx, mVisible.botpose_wpiblue[0], 5.0, 1e-4);
+        TEST_EXPECT_NEAR(ctx, mVisible.botpose_wpiblue[1], 4.0, 1e-4);
 
-        // Occluded tag -> tv = false
-        const auto mOccluded = EvaluateLimelightAprilTagVisibility(
-            cam, camPose, robotNwu, { 0.0, 0.0, 0.0 }, tags, fieldL, fieldW,
+        // Occluded tag -> valid = false
+        vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr,
             [](const glm::vec3&, const glm::vec3&) { return true; });
-        TEST_EXPECT_FALSE(ctx, mOccluded.tv);
-        TEST_EXPECT_EQ(ctx, mOccluded.tid, int64_t(-1));
+        TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].result.valid);
+        TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.tid, -1.0, 1e-6);
+
+        // Restore unoccluded result for NT4 publish loop
+        vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);
 
         // Real NT4 Server -> Independent NT4 Client read verification
         const unsigned int testPort = 15810;
-        LimelightNT4Publisher server;
-        TEST_EXPECT_TRUE(ctx, server.StartServer("", testPort));
+        Vision::LimelightNT4Bridge server;
+        TEST_EXPECT_TRUE(ctx, server.StartServer("", static_cast<uint16_t>(testPort)));
 
         nt::NetworkTableInstance client = nt::NetworkTableInstance::Create();
         client.StartClient4("Block10TestRobotClient");
         client.SetServer("127.0.0.1", testPort);
-
-        auto tvSub = client.GetDoubleTopic("/limelight/tv").Subscribe(0.0);
+        {
+            auto tvSub = client.GetDoubleTopic("/limelight/tv").Subscribe(0.0);
         auto txSub = client.GetDoubleTopic("/limelight/tx").Subscribe(0.0);
         auto tySub = client.GetDoubleTopic("/limelight/ty").Subscribe(0.0);
         auto taSub = client.GetDoubleTopic("/limelight/ta").Subscribe(0.0);
@@ -479,7 +495,7 @@ namespace
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
         while (std::chrono::steady_clock::now() < deadline)
         {
-            server.PublishCameraMeasurement("limelight", mVisible);
+            server.Publish(vs);
             server.Flush();
             client.Flush();
             if (client.IsConnected() && tvSub.Get(0.0) > 0.5 && static_cast<int64_t>(tidSub.Get(-1.0)) == 7)
@@ -510,6 +526,7 @@ namespace
             }
         }
 
+        }
         client.StopClient();
         nt::NetworkTableInstance::Destroy(client);
         server.Stop();

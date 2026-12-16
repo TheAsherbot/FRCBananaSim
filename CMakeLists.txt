@@ -120,6 +120,8 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Renderer/SmartMaterialMapper.cpp
     FRCBananaSim/Source/Renderer/ArenaLightingRig.cpp
     FRCBananaSim/Source/Renderer/CameraOptics.cpp
+    FRCBananaSim/Source/Vision/LimelightProfileStore.cpp
+    FRCBananaSim/Source/Vision/VisionSystem.cpp
 )
 
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
@@ -127,7 +129,8 @@ add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
 # Headless WPILib NT4 calibration & Limelight transport library (robot host + desktop client)
 add_library(FRCBananaNT4 STATIC
     FRCBananaSim/Source/Calibration/NT4CalibrationBridge.cpp
-    FRCBananaSim/Source/Bridge/LimelightNT4Server.cpp
+    FRCBananaSim/Source/Vision/LimelightNT4Bridge.cpp
+    FRCBananaSim/Source/Vision/LimelightHttpServer.cpp
 )
 target_compile_definitions(FRCBananaNT4 PUBLIC NO_PROTOBUF)
 target_include_directories(FRCBananaNT4 PUBLIC ${NTCORE_INCLUDES})
@@ -292,6 +295,7 @@ set(CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Tools/Configurator/Panels/MassReconciliationPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/BumperPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/NetPanel.cpp
+    FRCBananaSim/Source/Tools/Configurator/Panels/CameraPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/LinterPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/SidecarConfiguratorApplication.cpp
     External/glad/src/glad.c
@@ -510,6 +514,8 @@ set(TEST_SOURCES
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
     Tests/Renderer/Block9RenderTests.cpp
     Tests/Renderer/Block10CameraTests.cpp
+    Tests/Robot/CameraSchemaAndLinterTests.cpp
+    Tests/Vision/LimelightBackendAndNT4Tests.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -581,6 +587,8 @@ add_test(NAME GamePiecesTest COMMAND FRCBananaSim_Tests --game-pieces)
 add_test(NAME FieldTest COMMAND FRCBananaSim_Tests --field-loader)
 add_test(NAME Block9RenderTest COMMAND FRCBananaSim_Tests --block9-render)
 add_test(NAME Block10CameraTest COMMAND FRCBananaSim_Tests --block10-camera)
+add_test(NAME CameraSchemaAndLinterTest COMMAND FRCBananaSim_Tests --camera-schema-linter)
+add_test(NAME LimelightBackendAndNT4Test COMMAND FRCBananaSim_Tests --limelight-backend-nt4)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.

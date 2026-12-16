@@ -72,7 +72,16 @@
     <ClCompile Include="Source\Renderer\CameraOptics.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Source\Bridge\LimelightNT4Server.cpp">
+    <ClCompile Include="Source\Vision\LimelightProfileStore.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Vision\VisionSystem.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Vision\LimelightNT4Bridge.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Vision\LimelightHttpServer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Source\Renderer\Systems\RenderSystem.cpp">
@@ -307,7 +316,16 @@
     <ClInclude Include="Source\Renderer\UI\LimelightStudioPanel.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Source\Bridge\LimelightNT4Server.h">
+    <ClInclude Include="Source\Vision\LimelightProfileStore.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Vision\VisionSystem.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Vision\LimelightNT4Bridge.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Vision\LimelightHttpServer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Core\ECS\Components\HierarchyComponent.h">

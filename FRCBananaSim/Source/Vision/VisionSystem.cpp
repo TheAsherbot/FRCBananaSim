@@ -1,0 +1,1077 @@
+/**
+ * @file VisionSystem.cpp
+ * @brief Block 10 VisionSystem: SystemCore CM5 CPU throttling, analytical AprilTag/Detector/Color pipelines, and Web JSON state.
+ */
+
+#include "Vision/VisionSystem.h"
+#include "Field/FieldSchema.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
+
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <random>
+
+namespace FRCBananaSim::Vision
+{
+    namespace
+    {
+        constexpr double kPi = 3.14159265358979323846;
+
+        double DegToRad(double deg) { return deg * (kPi / 180.0); }
+        double RadToDeg(double rad) { return rad * (180.0 / kPi); }
+
+        double WrapDeg180(double deg)
+        {
+            while (deg > 180.0) deg -= 360.0;
+            while (deg < -180.0) deg += 360.0;
+            return deg;
+        }
+
+        void SyncRenderConfig(CameraRuntimeState& st)
+        {
+            st.renderConfig = Renderer::SimCameraConfigFromSidecar(st.config);
+            if (st.hasCameraPoseOverride)
+            {
+                // Limelight camerapose_robotspace_set: [forward_m, right_m, up_m, roll_deg, pitch_deg, yaw_deg]
+                st.renderConfig.mountOffsetNwuM = {
+                    st.cameraPoseRobotSpaceOverride[0],
+                    -st.cameraPoseRobotSpaceOverride[1],
+                    st.cameraPoseRobotSpaceOverride[2]
+                };
+                st.renderConfig.useMountRotationQuat = true;
+                st.renderConfig.mountRotationNwuQuat = glm::normalize(glm::dquat(glm::dvec3(
+                    DegToRad(st.cameraPoseRobotSpaceOverride[3]),
+                    DegToRad(st.cameraPoseRobotSpaceOverride[4]),
+                    DegToRad(st.cameraPoseRobotSpaceOverride[5]))));
+            }
+        }
+
+        std::string BuildResultsJsonInternal(const CameraRuntimeState& st)
+        {
+            const auto& r = st.result;
+            nlohmann::json root;
+            nlohmann::json res;
+            res["pID"] = r.activePipeline;
+            res["pTYPE"] = r.activePipelineType;
+            res["tl"] = r.tl;
+            res["cl"] = r.cl;
+            res["v"] = r.valid ? 1 : 0;
+            res["tx"] = r.tx;
+            res["ty"] = r.ty;
+            res["txnc"] = r.txnc;
+            res["tync"] = r.tync;
+            res["ta"] = r.ta;
+            res["tid"] = static_cast<int>(std::lround(r.tid));
+            res["botpose"] = r.botpose;
+            res["botpose_wpiblue"] = r.botpose_wpiblue;
+            res["botpose_wpired"] = r.botpose_wpired;
+            res["botpose_orb"] = r.botpose_orb;
+            res["botpose_orb_wpiblue"] = r.botpose_orb_wpiblue;
+            res["botpose_orb_wpired"] = r.botpose_orb_wpired;
+            res["t2d"] = r.t2d;
+            res["stddevs"] = r.stddevs;
+
+            nlohmann::json fids = nlohmann::json::array();
+            for (size_t i = 0; i + 6 < r.rawfiducials.size(); i += 7)
+            {
+                nlohmann::json f;
+                f["fID"] = static_cast<int>(std::lround(r.rawfiducials[i]));
+                f["txnc"] = r.rawfiducials[i + 1];
+                f["tync"] = r.rawfiducials[i + 2];
+                f["ta"] = r.rawfiducials[i + 3];
+                f["distToCam"] = r.rawfiducials[i + 4];
+                f["distToRobot"] = r.rawfiducials[i + 5];
+                f["ambiguity"] = r.rawfiducials[i + 6];
+                fids.push_back(f);
+            }
+            res["Fiducial"] = fids;
+
+            nlohmann::json dets = nlohmann::json::array();
+            nlohmann::json retro = nlohmann::json::array();
+            for (const auto& ov : r.overlays)
+            {
+                if (ov.kind == "detector")
+                {
+                    nlohmann::json d;
+                    d["class"] = ov.label;
+                    d["classID"] = ov.id;
+                    d["tx"] = ov.tx;
+                    d["ty"] = ov.ty;
+                    d["ta"] = ov.ta;
+                    dets.push_back(d);
+                }
+                else if (ov.kind == "color")
+                {
+                    nlohmann::json c;
+                    c["tx"] = ov.tx;
+                    c["ty"] = ov.ty;
+                    c["ta"] = ov.ta;
+                    retro.push_back(c);
+                }
+            }
+            res["Detector"] = dets;
+            res["Retro"] = retro;
+            root["Results"] = res;
+            return root.dump();
+        }
+    } // namespace
+
+    void VisionSystem::ConfigureFromSidecar(
+        const std::vector<Robot::Schema::RobotCameraConfig>& sidecarCameras,
+        const LimelightProfileStore& profileStore,
+        const std::string& robotKey)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        robotKey_ = robotKey.empty() ? "default" : robotKey;
+        cameras_.clear();
+        jpegBuffers_.clear();
+        mjpegSubscriberCounts_.clear();
+        virtualFallbackActive_ = false;
+
+        for (const auto& sc : sidecarCameras)
+        {
+            CameraRuntimeState st;
+            st.sidecarDefault = sc;
+            st.config = sc;
+            if (st.config.pipelines.empty() && st.config.cameraKind != "driver_usb")
+            {
+                Robot::Schema::VisionPipelineConfig p0;
+                p0.index = 0;
+                p0.name = "AprilTag";
+                p0.type = "apriltag";
+                st.config.pipelines.push_back(p0);
+            }
+            profileStore.ApplyToCamera(robotKey_, st.config);
+            SyncRenderConfig(st);
+            st.effectiveFps = std::max(1.0, st.config.targetFps);
+            cameras_.push_back(std::move(st));
+            jpegBuffers_.emplace_back();
+            mjpegSubscriberCounts_.push_back(0);
+        }
+    }
+
+    void VisionSystem::EnableVirtualFallbackCamera(bool enable)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (enable && cameras_.empty())
+        {
+            Robot::Schema::RobotCameraConfig cam;
+            cam.name = "limelight";
+            cam.cameraKind = "limelight_hw";
+            cam.ntTableName = "limelight";
+            cam.mountOffsetM = { 0.25, 0.0, 0.35 };
+            cam.mountRotationQuat = glm::normalize(glm::dquat(glm::dvec3(0.0, DegToRad(-15.0), 0.0)));
+            Robot::Schema::ApplyCameraHardwarePreset(cam, "limelight_3g");
+            Robot::Schema::VisionPipelineConfig p0;
+            p0.index = 0;
+            p0.name = "AprilTag";
+            p0.type = "apriltag";
+            cam.pipelines.push_back(p0);
+
+            CameraRuntimeState st;
+            st.sidecarDefault = cam;
+            st.config = cam;
+            SyncRenderConfig(st);
+            st.effectiveFps = cam.targetFps;
+            cameras_.push_back(std::move(st));
+            jpegBuffers_.emplace_back();
+            mjpegSubscriberCounts_.push_back(0);
+            virtualFallbackActive_ = true;
+        }
+        else if (!enable && virtualFallbackActive_)
+        {
+            cameras_.clear();
+            jpegBuffers_.clear();
+            mjpegSubscriberCounts_.clear();
+            virtualFallbackActive_ = false;
+        }
+    }
+
+    const Robot::Schema::VisionPipelineConfig* VisionSystem::ResolveActivePipeline(const CameraRuntimeState& cam) const
+    {
+        for (const auto& p : cam.config.pipelines)
+        {
+            if (p.index == cam.config.activePipeline) return &p;
+        }
+        return cam.config.pipelines.empty() ? nullptr : &cam.config.pipelines[0];
+    }
+
+    void VisionSystem::UpdateCpuBudget(double simDtS)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        int sysCount = 0;
+        double loadPct = 0.0;
+
+        for (const auto& cam : cameras_)
+        {
+            if (!cam.config.enabled || cam.config.cameraKind != "systemcore_usb") continue;
+            ++sysCount;
+
+            const auto* pipe = ResolveActivePipeline(cam);
+            const std::string pType = pipe ? pipe->type : "apriltag";
+            double baseCost = 28.0;
+            if (pType == "detector") baseCost = 34.0;
+            else if (pType == "classifier") baseCost = 26.0;
+            else if (pType == "color") baseCost = 14.0;
+
+            const double pxRatio = static_cast<double>(cam.config.intrinsics.widthPx * cam.config.intrinsics.heightPx) / (1280.0 * 800.0);
+            const double dec = (pipe && pipe->decimate > 1.0) ? pipe->decimate : 1.0;
+            const double downscaleFactor = 1.0 / (dec * dec);
+            const double fpsRatio = std::clamp(cam.config.targetFps / 90.0, 0.25, 1.5);
+            loadPct += baseCost * std::clamp(pxRatio * downscaleFactor, 0.35, 2.0) * fpsRatio;
+        }
+
+        cpuStats_.activeSystemCoreCameras = sysCount;
+        cpuStats_.totalCpuLoadPct = std::clamp(loadPct, 0.0, 100.0);
+        if (loadPct > 45.0)
+        {
+            const double overload = loadPct - 45.0;
+            cpuStats_.latencyPenaltyMs = 0.45 * overload + 0.012 * overload * overload;
+            cpuStats_.fpsScale = std::clamp(100.0 / (loadPct + 35.0), 0.18, 1.0);
+        }
+        else
+        {
+            cpuStats_.latencyPenaltyMs = (sysCount > 0) ? 2.5 * sysCount : 0.0;
+            cpuStats_.fpsScale = 1.0;
+        }
+
+        for (auto& cam : cameras_)
+        {
+            if (!cam.config.enabled)
+            {
+                cam.dueThisStep = false;
+                continue;
+            }
+            const double baseFps = std::max(1.0, cam.config.targetFps);
+            cam.effectiveFps = (cam.config.cameraKind == "systemcore_usb")
+                ? std::max(4.0, baseFps * cpuStats_.fpsScale)
+                : baseFps;
+            const double periodS = 1.0 / cam.effectiveFps;
+            cam.accumulatorS += std::max(0.0, simDtS);
+            if (cam.accumulatorS >= periodS || cam.frameCounter == 0)
+            {
+                cam.accumulatorS = std::fmod(cam.accumulatorS, periodS);
+                cam.dueThisStep = true;
+            }
+            else
+            {
+                cam.dueThisStep = false;
+            }
+        }
+    }
+
+    CameraRuntimeState* VisionSystem::FindCameraByName(const std::string& name)
+    {
+        for (auto& cam : cameras_)
+        {
+            if (cam.config.name == name) return &cam;
+        }
+        return nullptr;
+    }
+
+    CameraRuntimeState* VisionSystem::FindCameraByTable(const std::string& ntTable)
+    {
+        for (auto& cam : cameras_)
+        {
+            if (cam.config.ntTableName == ntTable) return &cam;
+        }
+        return nullptr;
+    }
+
+    void VisionSystem::UpdateCameraPoseAndMotion(
+        size_t camIndex,
+        const glm::vec3& parentPosEngine,
+        const glm::quat& parentRotEngine,
+        const glm::vec3& parentLinVelEngine,
+        const glm::vec3& parentAngVelEngine,
+        const glm::dvec3& chassisPosWpiNwu,
+        double chassisRollDeg,
+        double chassisPitchDeg,
+        double chassisYawDeg,
+        double fieldLengthM,
+        double fieldWidthM)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size()) return;
+        auto& st = cameras_[camIndex];
+        SyncRenderConfig(st);
+
+        st.worldPose = Renderer::ComputeCameraWorldPoseAndMotion(
+            st.renderConfig,
+            parentPosEngine,
+            parentRotEngine,
+            parentLinVelEngine,
+            parentAngVelEngine);
+
+        // Compute WPILib field-space camera pose from worldPosEngine & worldRotEngine
+        const glm::dvec3 pEng = st.worldPose.worldPosEngine;
+        const glm::dvec3 camWpi = Field::FieldCoords::EngineToWpiNwu(pEng, fieldLengthM, fieldWidthM);
+
+        // Result buffers stay in WPILib coordinates
+        st.result.cl = (st.config.cameraKind == "systemcore_usb") ? 9.0 : 6.0;
+        const auto* pipe = ResolveActivePipeline(st);
+        const double pipeCostMs = (pipe && pipe->type == "detector") ? 9.5 : 4.5;
+        st.result.tl = (st.config.cameraKind == "systemcore_usb")
+            ? (pipeCostMs + cpuStats_.latencyPenaltyMs)
+            : pipeCostMs;
+
+        // Store latest chassis & camera poses into runtime metadata arrays
+        st.result.camerapose_robotspace = {
+            st.renderConfig.mountOffsetNwuM.x,
+            -st.renderConfig.mountOffsetNwuM.y, // Limelight convention: +Y right = -NWU Y left
+            st.renderConfig.mountOffsetNwuM.z,
+            st.renderConfig.rollDeg,
+            st.renderConfig.pitchDeg,
+            st.renderConfig.yawDeg
+        };
+        (void)camWpi;
+        (void)chassisPosWpiNwu;
+        (void)chassisRollDeg;
+        (void)chassisPitchDeg;
+        (void)chassisYawDeg;
+    }
+
+    void VisionSystem::EvaluateCamera(
+        size_t camIndex,
+        const std::vector<Field::AprilTag>& aprilTags,
+        double fieldLengthM,
+        double fieldWidthM,
+        const Field::PieceManager* pieces,
+        const OcclusionRayFn& occlusionRay,
+        const std::vector<LiveGamePiece>* livePieces)
+    {
+        // TODO(Block 11): Replace entire analytical projection/occlusion/noise solver with real AprilTag solvePnP on async PBO readback frames.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size()) return;
+        auto& st = cameras_[camIndex];
+
+        if (!st.config.enabled || st.config.cameraKind == "driver_usb")
+        {
+            st.result.valid = false;
+            st.result.tv = 0.0;
+            return;
+        }
+
+        const auto* pipe = ResolveActivePipeline(st);
+        const std::string pipeType = pipe ? pipe->type : "apriltag";
+        const int activePipeIdx = pipe ? pipe->index : st.config.activePipeline;
+
+        auto& out = st.result;
+        out.valid = false;
+        out.tv = 0.0;
+        out.tx = 0.0;
+        out.ty = 0.0;
+        out.txnc = 0.0;
+        out.tync = 0.0;
+        out.ta = 0.0;
+        out.tid = -1.0;
+        out.tclass.clear();
+        out.activePipeline = activePipeIdx;
+        out.activePipelineType = pipeType;
+        out.t2d.assign(17, 0.0);
+        out.tcornxy.clear();
+        out.rawfiducials.clear();
+        out.rawdetections.clear();
+        out.botpose.assign(11, 0.0);
+        out.botpose_wpiblue.assign(11, 0.0);
+        out.botpose_wpired.assign(11, 0.0);
+        out.botpose_orb.assign(11, 0.0);
+        out.botpose_orb_wpiblue.assign(11, 0.0);
+        out.botpose_orb_wpired.assign(11, 0.0);
+        out.stddevs.assign(12, 999.0);
+        out.camerapose_targetspace.assign(6, 0.0);
+        out.targetpose_cameraspace.assign(6, 0.0);
+        out.targetpose_robotspace.assign(6, 0.0);
+        out.botpose_targetspace.assign(6, 0.0);
+        out.overlays.clear();
+
+        ++st.frameCounter;
+        out.hb = st.frameCounter;
+
+        const Renderer::CameraIntrinsics& intr = st.renderConfig.intrinsics;
+        const Renderer::CameraWorldPoseAndMotion& pose = st.worldPose;
+        const double imgW = std::max(1.0, static_cast<double>(intr.width));
+        const double imgH = std::max(1.0, static_cast<double>(intr.height));
+        const double totalArea = imgW * imgH;
+
+        const std::array<double, 4> crop = st.hasNtCrop
+            ? st.ntCrop
+            : (pipe ? pipe->cropRect : std::array<double, 4>{ -1.0, 1.0, -1.0, 1.0 });
+
+        auto inCrop = [&](double uPx, double vPx) -> bool
+        {
+            const double nx = (uPx - imgW * 0.5) / (imgW * 0.5);
+            const double ny = (imgH * 0.5 - vPx) / (imgH * 0.5);
+            return nx >= crop[0] && nx <= crop[1] && ny >= crop[2] && ny <= crop[3];
+        };
+
+        const double totalLatMs = out.tl + out.cl;
+        const double angVelRadS = glm::length(pose.angularVelEngine);
+        const double blurPx = angVelRadS * (st.config.optics.exposureTimeMs * 0.001) * intr.fx;
+        const double blurFactor = 1.0 + (blurPx / 6.0);
+
+        const glm::dvec3 camWpiNwu = Field::FieldCoords::EngineToWpiNwu(pose.worldPosEngine, fieldLengthM, fieldWidthM);
+        const glm::dvec3 fwdWpi = glm::normalize(glm::dvec3(
+            pose.forwardEngine.z, pose.forwardEngine.x, pose.forwardEngine.y));
+        const double camYawDeg = RadToDeg(std::atan2(fwdWpi.y, fwdWpi.x));
+        const double camPitchDeg = RadToDeg(std::asin(std::clamp(fwdWpi.z, -1.0, 1.0)));
+
+        // Deterministic Gaussian noise generator scaled by distance, sensor noise, and blur
+        std::mt19937 rng(0xB10C10u + static_cast<uint32_t>(camIndex * 1009u + st.frameCounter));
+        std::normal_distribution<double> gauss(0.0, 1.0);
+        const double noiseAmp = st.config.optics.sensorNoiseStdDev;
+
+        // 1. APRILTAG PIPELINE
+        if (pipeType == "apriltag")
+        {
+            constexpr double kHalfTagM = 0.1651 * 0.5; // 6.5" tag36h11
+            const double dec = (pipe && pipe->decimate >= 1.0) ? pipe->decimate : 1.0;
+            const double maxBlurDropoutPx = 28.0 / std::sqrt(dec);
+            if (blurPx > maxBlurDropoutPx)
+            {
+                if (!pipe || pipe->jsonDumpEnabled) out.jsonDump = BuildResultsJsonInternal(st);
+                return;
+            }
+
+            struct TagObs
+            {
+                int id = 0;
+                double tx = 0.0, ty = 0.0, txnc = 0.0, tync = 0.0, ta = 0.0, distCam = 0.0;
+                std::array<glm::dvec2, 4> corners{};
+                glm::dvec3 tagPosWpi{ 0.0 };
+            };
+            std::vector<TagObs> visible;
+
+            for (const auto& tag : aprilTags)
+            {
+                if (!st.fiducialIdFilters.empty())
+                {
+                    if (std::find(st.fiducialIdFilters.begin(), st.fiducialIdFilters.end(), tag.id) == st.fiducialIdFilters.end())
+                    {
+                        continue;
+                    }
+                }
+
+                const glm::vec3 centerEng = Field::FieldCoords::WpiNwuToEngine(tag.pos, fieldLengthM, fieldWidthM);
+                const float yawRad = static_cast<float>(DegToRad(tag.yawDeg));
+                const glm::vec3 tagNormalEng(std::sin(yawRad), 0.0f, std::cos(yawRad));
+                const glm::vec3 toCamEng = pose.worldPosEngine - centerEng;
+                const double distCam = static_cast<double>(glm::length(toCamEng));
+                if (distCam < 0.08 || distCam > 14.0) continue;
+                if (glm::dot(tagNormalEng, toCamEng / static_cast<float>(distCam)) <= 0.08f) continue;
+
+                const glm::vec3 tagRightEng(std::cos(yawRad), 0.0f, -std::sin(yawRad));
+                const glm::vec3 tagUpEng(0.0f, 1.0f, 0.0f);
+                const glm::vec3 cornerWorld[4] = {
+                    centerEng + (-tagRightEng + tagUpEng) * static_cast<float>(kHalfTagM),
+                    centerEng + ( tagRightEng + tagUpEng) * static_cast<float>(kHalfTagM),
+                    centerEng + ( tagRightEng - tagUpEng) * static_cast<float>(kHalfTagM),
+                    centerEng + (-tagRightEng - tagUpEng) * static_cast<float>(kHalfTagM)
+                };
+
+                glm::dvec2 centerPx(0.0);
+                double centerDepth = 0.0;
+                if (!intr.ProjectWorldPoint(pose.viewMatrix, centerEng, centerPx, centerDepth, false)) continue;
+                if (!inCrop(centerPx.x, centerPx.y)) continue;
+
+                if (occlusionRay && occlusionRay(pose.worldPosEngine, centerEng)) continue;
+
+                std::array<glm::dvec2, 4> cornersPx{};
+                bool allOk = true;
+                for (int c = 0; c < 4; ++c)
+                {
+                    double d = 0.0;
+                    if (!intr.ProjectWorldPoint(pose.viewMatrix, cornerWorld[c], cornersPx[c], d, true))
+                    {
+                        allOk = false;
+                        break;
+                    }
+                    // Add optical pixel jitter proportional to noiseStdDev * dist * blur
+                    const double pxNoise = noiseAmp * (6.0 + distCam * 2.5) * blurFactor;
+                    if (pxNoise > 0.0)
+                    {
+                        cornersPx[c].x += gauss(rng) * pxNoise;
+                        cornersPx[c].y += gauss(rng) * pxNoise;
+                    }
+                    if (cornersPx[c].x < -64.0 || cornersPx[c].x > imgW + 64.0
+                        || cornersPx[c].y < -64.0 || cornersPx[c].y > imgH + 64.0)
+                    {
+                        allOk = false;
+                        break;
+                    }
+                }
+                if (!allOk) continue;
+
+                double area2 = 0.0;
+                for (int c = 0; c < 4; ++c)
+                {
+                    const int n = (c + 1) % 4;
+                    area2 += (cornersPx[c].x * cornersPx[n].y) - (cornersPx[n].x * cornersPx[c].y);
+                }
+                const double taPct = (0.5 * std::abs(area2) / totalArea) * 100.0;
+                if (pipe && (taPct < pipe->minAreaPct || taPct > pipe->maxAreaPct)) continue;
+
+                glm::dvec2 centerDistPx(0.0);
+                double cd = 0.0;
+                intr.ProjectWorldPoint(pose.viewMatrix, centerEng, centerDistPx, cd, true);
+
+                const double txncDeg = RadToDeg(std::atan2(centerPx.x - intr.cx, intr.fx));
+                const double tyncDeg = RadToDeg(std::atan2(intr.cy - centerPx.y, intr.fy));
+                const double txDeg = RadToDeg(std::atan2(centerDistPx.x - intr.cx, intr.fx));
+                const double tyDeg = RadToDeg(std::atan2(intr.cy - centerDistPx.y, intr.fy));
+
+                TagObs obs;
+                obs.id = tag.id;
+                obs.tx = txDeg;
+                obs.ty = tyDeg;
+                obs.txnc = txncDeg;
+                obs.tync = tyncDeg;
+                obs.ta = taPct;
+                obs.distCam = distCam;
+                obs.corners = cornersPx;
+                obs.tagPosWpi = tag.pos;
+                visible.push_back(obs);
+            }
+
+            if (!visible.empty())
+            {
+                std::sort(visible.begin(), visible.end(), [](const TagObs& a, const TagObs& b)
+                {
+                    return a.ta > b.ta;
+                });
+
+                const auto& best = visible[0];
+                out.valid = true;
+                out.tv = 1.0;
+                out.tx = best.tx;
+                out.ty = best.ty;
+                out.txnc = best.txnc;
+                out.tync = best.tync;
+                out.ta = best.ta;
+                out.tid = static_cast<double>(best.id);
+
+                double avgDist = 0.0, avgArea = 0.0;
+                double minDist = std::numeric_limits<double>::max(), maxDist = 0.0;
+                for (const auto& t : visible)
+                {
+                    avgDist += t.distCam;
+                    avgArea += t.ta;
+                    minDist = std::min(minDist, t.distCam);
+                    maxDist = std::max(maxDist, t.distCam);
+
+                    out.rawfiducials.push_back(static_cast<double>(t.id));
+                    out.rawfiducials.push_back(t.txnc);
+                    out.rawfiducials.push_back(t.tync);
+                    out.rawfiducials.push_back(t.ta);
+                    out.rawfiducials.push_back(t.distCam);
+                    out.rawfiducials.push_back(t.distCam); // approx distToRobot
+                    out.rawfiducials.push_back(visible.size() >= 2 ? 0.02 : 0.12);
+
+                    for (const auto& c : t.corners)
+                    {
+                        out.tcornxy.push_back(c.x);
+                        out.tcornxy.push_back(c.y);
+                    }
+
+                    VisionOverlayBox box;
+                    box.label = "ID " + std::to_string(t.id);
+                    box.kind = "apriltag";
+                    box.id = t.id;
+                    box.cornersPx = t.corners;
+                    box.tx = t.tx;
+                    box.ty = t.ty;
+                    box.ta = t.ta;
+                    box.distM = t.distCam;
+                    out.overlays.push_back(std::move(box));
+                }
+                const double tagCount = static_cast<double>(visible.size());
+                avgDist /= tagCount;
+                avgArea /= tagCount;
+                const double tagSpan = (visible.size() >= 2) ? (maxDist - minDist) : 0.0;
+
+                // Estimate robot center pose in field WPILib Blue NWU by subtracting camera mount offset rotated by camera heading
+                const double mountOff = std::hypot(st.renderConfig.mountOffsetNwuM.x, st.renderConfig.mountOffsetNwuM.y);
+                const glm::dvec3 estRobotBlue(
+                    camWpiNwu.x - st.renderConfig.mountOffsetNwuM.x * std::cos(DegToRad(camYawDeg))
+                        + st.renderConfig.mountOffsetNwuM.y * std::sin(DegToRad(camYawDeg)),
+                    camWpiNwu.y - st.renderConfig.mountOffsetNwuM.x * std::sin(DegToRad(camYawDeg))
+                        - st.renderConfig.mountOffsetNwuM.y * std::cos(DegToRad(camYawDeg)),
+                    std::max(0.0, camWpiNwu.z - st.renderConfig.mountOffsetNwuM.z));
+
+                // Optical pose noise model (MegaTag1 vs MegaTag2 with robot_orientation_set)
+                const double basePosSigmaMT1 = (noiseAmp > 0.0)
+                    ? ((0.004 + noiseAmp * 0.45) * (avgDist / std::sqrt(tagCount)) * blurFactor)
+                    : 0.0;
+                const double baseYawSigmaMT1 = (noiseAmp > 0.0)
+                    ? ((0.15 + noiseAmp * 18.0) * (avgDist / std::sqrt(tagCount)) * blurFactor)
+                    : 0.0;
+                const double basePosSigmaMT2 = basePosSigmaMT1 * 0.55;
+
+                const double mt1X = estRobotBlue.x + gauss(rng) * basePosSigmaMT1;
+                const double mt1Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT1;
+                const double mt1Z = estRobotBlue.z;
+                const double mt1Yaw = WrapDeg180(camYawDeg - st.renderConfig.yawDeg + gauss(rng) * baseYawSigmaMT1);
+
+                const double mt2Yaw = st.hasRobotOrientation
+                    ? WrapDeg180(st.robotOrientationSet[0])
+                    : mt1Yaw;
+                const double mt2X = estRobotBlue.x + gauss(rng) * basePosSigmaMT2;
+                const double mt2Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT2;
+
+                auto fillPose11 = [&](std::vector<double>& vec, double x, double y, double z, double r, double p, double yaw)
+                {
+                    vec = { x, y, z, r, p, yaw, totalLatMs, tagCount, tagSpan, avgDist, avgArea };
+                };
+
+                fillPose11(out.botpose_wpiblue, mt1X, mt1Y, mt1Z, 0.0, 0.0, mt1Yaw);
+                fillPose11(out.botpose_wpired, fieldLengthM - mt1X, fieldWidthM - mt1Y, mt1Z, 0.0, 0.0, WrapDeg180(mt1Yaw + 180.0));
+                fillPose11(out.botpose, mt1X - fieldLengthM * 0.5, mt1Y - fieldWidthM * 0.5, mt1Z, 0.0, 0.0, mt1Yaw);
+
+                fillPose11(out.botpose_orb_wpiblue, mt2X, mt2Y, mt1Z, 0.0, 0.0, mt2Yaw);
+                fillPose11(out.botpose_orb_wpired, fieldLengthM - mt2X, fieldWidthM - mt2Y, mt1Z, 0.0, 0.0, WrapDeg180(mt2Yaw + 180.0));
+                fillPose11(out.botpose_orb, mt2X - fieldLengthM * 0.5, mt2Y - fieldWidthM * 0.5, mt1Z, 0.0, 0.0, mt2Yaw);
+
+                out.stddevs = {
+                    basePosSigmaMT1, basePosSigmaMT1, basePosSigmaMT1 * 1.5, 5.0, 5.0, baseYawSigmaMT1,
+                    basePosSigmaMT2, basePosSigmaMT2, basePosSigmaMT2 * 1.5, 9999.0, 9999.0, st.hasRobotOrientation ? 0.5 : baseYawSigmaMT1
+                };
+
+                // targetpose_cameraspace & camerapose_targetspace for best tag
+                const glm::vec3 bestTagEng = Field::FieldCoords::WpiNwuToEngine(best.tagPosWpi, fieldLengthM, fieldWidthM);
+                const glm::vec3 relCam = glm::vec3(pose.viewMatrix * glm::vec4(bestTagEng, 1.0f));
+                out.targetpose_cameraspace = { relCam.x, -relCam.y, -relCam.z, 0.0, -camPitchDeg, WrapDeg180(best.tx) };
+                out.camerapose_targetspace = { -relCam.x, relCam.y, -best.distCam, 0.0, camPitchDeg, WrapDeg180(-best.tx) };
+                out.targetpose_robotspace = {
+                    best.tagPosWpi.x - estRobotBlue.x,
+                    estRobotBlue.y - best.tagPosWpi.y,
+                    best.tagPosWpi.z - estRobotBlue.z,
+                    0.0, 0.0, 0.0
+                };
+                out.botpose_targetspace = {
+                    estRobotBlue.x - best.tagPosWpi.x,
+                    estRobotBlue.y - best.tagPosWpi.y,
+                    estRobotBlue.z - best.tagPosWpi.z,
+                    0.0, 0.0, WrapDeg180(mt1Yaw)
+                };
+
+                out.t2d = {
+                    1.0, tagCount, totalLatMs,
+                    out.tx, out.ty, out.txnc, out.tync, out.ta,
+                    out.tid, static_cast<double>(best.id), 0.1651, 0.1651,
+                    best.corners[0].x, best.corners[0].y, best.corners[2].x, best.corners[2].y,
+                    best.distCam
+                };
+                (void)mountOff;
+            }
+        }
+        // 2. DETECTOR / COLOR PIPELINE (game pieces)
+        else if ((pipeType == "detector" || pipeType == "color") && (pieces != nullptr || livePieces != nullptr))
+        {
+            struct PieceInput
+            {
+                std::string typeId;
+                glm::vec3 centerEng{ 0.0f };
+                double radiusM = 0.075;
+            };
+            std::vector<PieceInput> pieceInputs;
+            if (livePieces != nullptr && !livePieces->empty())
+            {
+                pieceInputs.reserve(livePieces->size());
+                for (const auto& lp : *livePieces)
+                {
+                    pieceInputs.push_back({ lp.typeId, lp.worldPosEngine, std::max(0.04, lp.diameterM * 0.5) });
+                }
+            }
+            else if (pieces != nullptr)
+            {
+                for (const auto& mp : pieces->Pieces())
+                {
+                    if (!mp.state.active || mp.intaking || mp.stored) continue;
+                    pieceInputs.push_back({
+                        mp.typeId,
+                        Field::FieldCoords::WpiNwuToEngine(mp.state.pos, fieldLengthM, fieldWidthM),
+                        std::max(0.04, mp.config.diameterM * 0.5) });
+                }
+            }
+
+            struct PieceObs
+            {
+                int id = 0;
+                std::string label;
+                double tx = 0.0, ty = 0.0, txnc = 0.0, tync = 0.0, ta = 0.0, dist = 0.0;
+                std::array<glm::dvec2, 4> corners{};
+            };
+            std::vector<PieceObs> dets;
+
+            for (size_t pi = 0; pi < pieceInputs.size(); ++pi)
+            {
+                const auto& mp = pieceInputs[pi];
+
+                if (pipeType == "detector" && pipe && !pipe->targetClasses.empty())
+                {
+                    if (std::find(pipe->targetClasses.begin(), pipe->targetClasses.end(), mp.typeId) == pipe->targetClasses.end())
+                    {
+                        continue;
+                    }
+                }
+
+                const double radiusM = mp.radiusM;
+                const glm::vec3& centerEng = mp.centerEng;
+                const glm::vec3 toPiece = centerEng - pose.worldPosEngine;
+                const double dist = static_cast<double>(glm::length(toPiece));
+                if (dist < 0.1 || dist > 10.0) continue;
+
+                glm::dvec2 centerPx(0.0);
+                double cd = 0.0;
+                if (!intr.ProjectWorldPoint(pose.viewMatrix, centerEng, centerPx, cd, false)) continue;
+                if (!inCrop(centerPx.x, centerPx.y)) continue;
+                if (occlusionRay && occlusionRay(pose.worldPosEngine, centerEng)) continue;
+
+                const double halfPxW = (radiusM / std::max(0.1, cd)) * intr.fx;
+                const double halfPxH = (radiusM / std::max(0.1, cd)) * intr.fy;
+                const double taPct = ((4.0 * halfPxW * halfPxH) / totalArea) * 100.0;
+                if (pipe && (taPct < pipe->minAreaPct || taPct > pipe->maxAreaPct)) continue;
+
+                glm::dvec2 distPx(0.0);
+                intr.ProjectWorldPoint(pose.viewMatrix, centerEng, distPx, cd, true);
+
+                PieceObs obs;
+                obs.id = static_cast<int>(pi);
+                obs.label = mp.typeId;
+                obs.txnc = RadToDeg(std::atan2(centerPx.x - intr.cx, intr.fx));
+                obs.tync = RadToDeg(std::atan2(intr.cy - centerPx.y, intr.fy));
+                obs.tx = RadToDeg(std::atan2(distPx.x - intr.cx, intr.fx));
+                obs.ty = RadToDeg(std::atan2(intr.cy - distPx.y, intr.fy));
+                obs.ta = taPct;
+                obs.dist = dist;
+                obs.corners = {
+                    glm::dvec2(distPx.x - halfPxW, distPx.y - halfPxH),
+                    glm::dvec2(distPx.x + halfPxW, distPx.y - halfPxH),
+                    glm::dvec2(distPx.x + halfPxW, distPx.y + halfPxH),
+                    glm::dvec2(distPx.x - halfPxW, distPx.y + halfPxH)
+                };
+                dets.push_back(obs);
+            }
+
+            if (!dets.empty())
+            {
+                std::sort(dets.begin(), dets.end(), [](const PieceObs& a, const PieceObs& b)
+                {
+                    return a.ta > b.ta;
+                });
+                const auto& best = dets[0];
+                out.valid = true;
+                out.tv = 1.0;
+                out.tx = best.tx;
+                out.ty = best.ty;
+                out.txnc = best.txnc;
+                out.tync = best.tync;
+                out.ta = best.ta;
+                out.tclass = best.label;
+
+                for (const auto& d : dets)
+                {
+                    out.rawdetections.push_back(0.0);
+                    out.rawdetections.push_back(d.txnc);
+                    out.rawdetections.push_back(d.tync);
+                    out.rawdetections.push_back(d.ta);
+                    for (const auto& c : d.corners)
+                    {
+                        out.rawdetections.push_back(c.x);
+                        out.rawdetections.push_back(c.y);
+                        out.tcornxy.push_back(c.x);
+                        out.tcornxy.push_back(c.y);
+                    }
+                    VisionOverlayBox box;
+                    box.label = d.label;
+                    box.kind = pipeType;
+                    box.id = d.id;
+                    box.cornersPx = d.corners;
+                    box.tx = d.tx;
+                    box.ty = d.ty;
+                    box.ta = d.ta;
+                    box.distM = d.dist;
+                    out.overlays.push_back(std::move(box));
+                }
+
+                out.t2d = {
+                    1.0, static_cast<double>(dets.size()), totalLatMs,
+                    out.tx, out.ty, out.txnc, out.tync, out.ta,
+                    0.0, 0.0, 0.15, 0.15,
+                    best.corners[0].x, best.corners[0].y, best.corners[2].x, best.corners[2].y,
+                    best.dist
+                };
+            }
+        }
+
+        if (!pipe || pipe->jsonDumpEnabled)
+        {
+            out.jsonDump = BuildResultsJsonInternal(st);
+        }
+    }
+
+    void VisionSystem::SetJpegFrame(size_t camIndex, std::vector<uint8_t> jpegBytes)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex < jpegBuffers_.size())
+        {
+            jpegBuffers_[camIndex] = std::move(jpegBytes);
+        }
+    }
+
+    bool VisionSystem::CopyJpegFrame(size_t camIndex, std::vector<uint8_t>& outBytes) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= jpegBuffers_.size() || jpegBuffers_[camIndex].empty()) return false;
+        outBytes = jpegBuffers_[camIndex];
+        return true;
+    }
+
+    void VisionSystem::AddMjpegSubscriber(size_t camIndex, int delta)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex < mjpegSubscriberCounts_.size())
+        {
+            mjpegSubscriberCounts_[camIndex] = std::max(0, mjpegSubscriberCounts_[camIndex] + delta);
+        }
+    }
+
+    bool VisionSystem::HasMjpegSubscribers(size_t camIndex) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return (camIndex < mjpegSubscriberCounts_.size()) && (mjpegSubscriberCounts_[camIndex] > 0);
+    }
+
+    std::string VisionSystem::BuildStatusJson(size_t camIndex) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size()) return "{}";
+        const auto& st = cameras_[camIndex];
+        nlohmann::json j;
+        j["name"] = st.config.name;
+        j["ntTableName"] = st.config.ntTableName;
+        j["cameraKind"] = st.config.cameraKind;
+        j["hardwarePreset"] = st.config.hardwarePreset;
+        j["enabled"] = st.config.enabled;
+        j["effectiveFps"] = st.effectiveFps;
+        j["targetFps"] = st.config.targetFps;
+        j["activePipeline"] = st.config.activePipeline;
+        j["cl"] = st.result.cl;
+        j["tl"] = st.result.tl;
+        j["hb"] = st.result.hb;
+        j["systemcoreCpuLoadPct"] = cpuStats_.totalCpuLoadPct;
+        j["systemcoreActiveStreams"] = cpuStats_.activeSystemCoreCameras;
+
+        nlohmann::json camList = nlohmann::json::array();
+        for (size_t i = 0; i < cameras_.size(); ++i)
+        {
+            nlohmann::json cj;
+            cj["index"] = static_cast<int>(i);
+            cj["name"] = cameras_[i].config.name;
+            cj["ntTableName"] = cameras_[i].config.ntTableName;
+            cj["cameraKind"] = cameras_[i].config.cameraKind;
+            cj["webPort"] = 5801 + 10 * static_cast<int>(i);
+            cj["mjpegPort"] = 5800 + 10 * static_cast<int>(i);
+            cj["restPort"] = 5807 + 10 * static_cast<int>(i);
+            camList.push_back(cj);
+        }
+        j["cameras"] = camList;
+        return j.dump();
+    }
+
+    std::string VisionSystem::BuildResultsJson(size_t camIndex) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size()) return "{}";
+        return BuildResultsJsonInternal(cameras_[camIndex]);
+    }
+
+    std::string VisionSystem::BuildConfigJson(size_t camIndex) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size()) return "{}";
+        const auto& c = cameras_[camIndex].config;
+        nlohmann::json j;
+        j["name"] = c.name;
+        j["cameraKind"] = c.cameraKind;
+        j["hardwarePreset"] = c.hardwarePreset;
+        j["ntTableName"] = c.ntTableName;
+        j["activePipeline"] = c.activePipeline;
+        j["exposureTimeMs"] = c.optics.exposureTimeMs;
+        j["gain"] = c.optics.gain;
+        j["blackLevel"] = c.optics.blackLevel;
+        j["sensorNoiseStdDev"] = c.optics.sensorNoiseStdDev;
+        j["bloomIntensity"] = c.optics.bloomIntensity;
+        j["shutterMode"] = c.optics.shutterMode;
+        j["rollingShutterReadoutS"] = c.optics.rollingShutterReadoutS;
+        j["mountOffset_m"] = { c.mountOffsetM.x, c.mountOffsetM.y, c.mountOffsetM.z };
+        const glm::dvec3 eul = glm::eulerAngles(glm::normalize(c.mountRotationQuat));
+        j["mountRpyDeg"] = { RadToDeg(eul.x), RadToDeg(eul.y), RadToDeg(eul.z) };
+        nlohmann::json pipes = nlohmann::json::array();
+        for (const auto& p : c.pipelines)
+        {
+            nlohmann::json pj;
+            pj["index"] = p.index;
+            pj["name"] = p.name;
+            pj["type"] = p.type;
+            pj["tagFamily"] = p.tagFamily;
+            pj["decimate"] = p.decimate;
+            pj["enableMegaTag2"] = p.enableMegaTag2;
+            pj["jsonDumpEnabled"] = p.jsonDumpEnabled;
+            pipes.push_back(pj);
+        }
+        j["pipelines"] = pipes;
+        return j.dump();
+    }
+
+    bool VisionSystem::ApplyConfigJsonPatch(
+        size_t camIndex,
+        const std::string& jsonText,
+        LimelightProfileStore& profileStore,
+        const std::filesystem::path& storePath,
+        const std::string& robotKey,
+        std::string* outError)
+    {
+        try
+        {
+            nlohmann::json j = nlohmann::json::parse(jsonText);
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (camIndex >= cameras_.size())
+            {
+                if (outError) *outError = "Camera index out of range";
+                return false;
+            }
+            auto& st = cameras_[camIndex];
+            LimelightCameraOverride ov;
+            if (const auto* existing = profileStore.FindOverride(robotKey, st.config.name))
+            {
+                ov = *existing;
+            }
+
+            if (j.contains("activePipeline"))
+            {
+                st.config.activePipeline = std::clamp(j.value("activePipeline", st.config.activePipeline), 0, 9);
+                ov.hasActivePipeline = true;
+                ov.activePipeline = st.config.activePipeline;
+            }
+            if (j.contains("exposureTimeMs"))
+            {
+                st.config.optics.exposureTimeMs = std::clamp(j.value("exposureTimeMs", st.config.optics.exposureTimeMs), 0.05, 100.0);
+                ov.hasExposureMs = true;
+                ov.exposureTimeMs = st.config.optics.exposureTimeMs;
+            }
+            if (j.contains("gain"))
+            {
+                st.config.optics.gain = std::clamp(j.value("gain", st.config.optics.gain), 0.05, 32.0);
+                ov.hasGain = true;
+                ov.gain = st.config.optics.gain;
+            }
+            if (j.contains("blackLevel"))
+            {
+                st.config.optics.blackLevel = std::clamp(j.value("blackLevel", st.config.optics.blackLevel), 0.0, 0.5);
+                ov.hasBlackLevel = true;
+                ov.blackLevel = st.config.optics.blackLevel;
+            }
+            if (j.contains("sensorNoiseStdDev"))
+            {
+                st.config.optics.sensorNoiseStdDev = std::clamp(j.value("sensorNoiseStdDev", st.config.optics.sensorNoiseStdDev), 0.0, 0.25);
+                ov.hasSensorNoise = true;
+                ov.sensorNoiseStdDev = st.config.optics.sensorNoiseStdDev;
+            }
+            if (j.contains("bloomIntensity"))
+            {
+                st.config.optics.bloomIntensity = std::clamp(j.value("bloomIntensity", st.config.optics.bloomIntensity), 0.0, 2.0);
+                ov.hasBloom = true;
+                ov.bloomIntensity = st.config.optics.bloomIntensity;
+            }
+            if (j.contains("shutterMode"))
+            {
+                st.config.optics.shutterMode = (j.value("shutterMode", std::string("global")) == "rolling") ? "rolling" : "global";
+                ov.hasShutter = true;
+                ov.shutterMode = st.config.optics.shutterMode;
+                ov.rollingShutterReadoutS = st.config.optics.rollingShutterReadoutS;
+            }
+            if (j.contains("mountOffset_m") && j["mountOffset_m"].is_array() && j["mountOffset_m"].size() >= 3)
+            {
+                st.config.mountOffsetM = {
+                    j["mountOffset_m"][0].get<double>(),
+                    j["mountOffset_m"][1].get<double>(),
+                    j["mountOffset_m"][2].get<double>()
+                };
+                ov.hasRobotSpacePoseOverride = true;
+                ov.mountOffsetM = st.config.mountOffsetM;
+                ov.mountRotationQuat = st.config.mountRotationQuat;
+            }
+            if (j.contains("mountRpyDeg") && j["mountRpyDeg"].is_array() && j["mountRpyDeg"].size() >= 3)
+            {
+                st.config.mountRotationQuat = glm::normalize(glm::dquat(glm::dvec3(
+                    DegToRad(j["mountRpyDeg"][0].get<double>()),
+                    DegToRad(j["mountRpyDeg"][1].get<double>()),
+                    DegToRad(j["mountRpyDeg"][2].get<double>()))));
+                ov.hasRobotSpacePoseOverride = true;
+                ov.mountOffsetM = st.config.mountOffsetM;
+                ov.mountRotationQuat = st.config.mountRotationQuat;
+            }
+            if (j.contains("pipelinePatch") && j["pipelinePatch"].is_object())
+            {
+                const auto& pj = j["pipelinePatch"];
+                const int slot = std::clamp(pj.value("index", st.config.activePipeline), 0, 9);
+                Robot::Schema::VisionPipelineConfig* targetPipe = nullptr;
+                for (auto& existing : st.config.pipelines)
+                {
+                    if (existing.index == slot) { targetPipe = &existing; break; }
+                }
+                if (!targetPipe)
+                {
+                    Robot::Schema::VisionPipelineConfig np;
+                    np.index = slot;
+                    st.config.pipelines.push_back(np);
+                    targetPipe = &st.config.pipelines.back();
+                }
+                if (pj.contains("type")) targetPipe->type = pj.value("type", targetPipe->type);
+                if (pj.contains("tagFamily")) targetPipe->tagFamily = pj.value("tagFamily", targetPipe->tagFamily);
+                if (pj.contains("decimate")) targetPipe->decimate = std::clamp(pj.value("decimate", targetPipe->decimate), 1.0, 8.0);
+                if (pj.contains("enableMegaTag2")) targetPipe->enableMegaTag2 = pj.value("enableMegaTag2", targetPipe->enableMegaTag2);
+                if (pj.contains("jsonDumpEnabled")) targetPipe->jsonDumpEnabled = pj.value("jsonDumpEnabled", targetPipe->jsonDumpEnabled);
+                ov.pipelineOverrides[slot] = *targetPipe;
+            }
+
+            SyncRenderConfig(st);
+            profileStore.SetOverride(robotKey, st.config.name, ov);
+            if (!storePath.empty())
+            {
+                profileStore.SaveToFile(storePath);
+            }
+            return true;
+        }
+        catch (const std::exception& e)
+        {
+            if (outError) *outError = e.what();
+            return false;
+        }
+    }
+
+    bool VisionSystem::ResetCameraToSidecarDefaults(
+        size_t camIndex,
+        LimelightProfileStore& profileStore,
+        const std::filesystem::path& storePath,
+        const std::string& robotKey)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size()) return false;
+        auto& st = cameras_[camIndex];
+        st.config = st.sidecarDefault;
+        SyncRenderConfig(st);
+        profileStore.ClearOverride(robotKey, st.config.name);
+        if (!storePath.empty())
+        {
+            profileStore.SaveToFile(storePath);
+        }
+        return true;
+    }
+}

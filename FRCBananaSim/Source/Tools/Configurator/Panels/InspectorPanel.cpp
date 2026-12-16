@@ -11,6 +11,7 @@
 #include "Tools/Configurator/Panels/MassReconciliationPanel.h"
 #include "Tools/Configurator/Panels/BumperPanel.h"
 #include "Tools/Configurator/Panels/NetPanel.h"
+#include "Tools/Configurator/Panels/CameraPanel.h"
 #include "Tools/Configurator/ConfiguratorState.h"
 #include "Tools/Configurator/Panels/ConfiguratorWidgets.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
@@ -85,7 +86,8 @@ namespace FRCBananaSim::Tools::Configurator
           sensorPanel(std::make_unique<SensorPanel>()),
           massReconciliationPanel(std::make_unique<MassReconciliationPanel>()),
           bumperPanel(std::make_unique<BumperPanel>()),
-          netPanel(std::make_unique<NetPanel>())
+          netPanel(std::make_unique<NetPanel>()),
+          cameraPanel(std::make_unique<CameraPanel>())
     {
     }
 
@@ -98,10 +100,10 @@ namespace FRCBananaSim::Tools::Configurator
         ImGui::TextDisabled("SUBSYSTEM & PROPERTY INSPECTOR");
         ImGui::Separator();
 
-        // 2-Line Subsystem Navigation Bar
+        // 3-Line 3x3 Subsystem Navigation Grid
         float availW = ImGui::GetContentRegionAvail().x;
         float spacing = ImGui::GetStyle().ItemSpacing.x;
-        float btnW4 = std::max(60.0f, (availW - 3.0f * spacing) / 4.0f);
+        float btnW3 = std::max(60.0f, (availW - 2.0f * spacing) / 3.0f);
         float btnH = 26.0f;
 
         auto renderNavButton = [&](const char* label, ConfiguratorState::ActiveInspectorTab tab, float width)
@@ -130,23 +132,26 @@ namespace FRCBananaSim::Tools::Configurator
             ImGui::PopStyleColor(4);
         };
 
-        // Line 1: CAD Selection | Swerve Drive | Mechanisms | Bumpers
-        renderNavButton("CAD Selection", ConfiguratorState::ActiveInspectorTab::CADSelection, btnW4);
+        // Row 1: CAD Selection | Swerve Drive | Mechanisms
+        renderNavButton("CAD Selection", ConfiguratorState::ActiveInspectorTab::CADSelection, btnW3);
         ImGui::SameLine();
-        renderNavButton("Swerve Drive", ConfiguratorState::ActiveInspectorTab::SwerveDrivetrain, btnW4);
+        renderNavButton("Swerve Drive", ConfiguratorState::ActiveInspectorTab::SwerveDrivetrain, btnW3);
         ImGui::SameLine();
-        renderNavButton("Mechanisms", ConfiguratorState::ActiveInspectorTab::Mechanisms, btnW4);
-        ImGui::SameLine();
-        renderNavButton("Bumpers", ConfiguratorState::ActiveInspectorTab::Bumpers, btnW4);
+        renderNavButton("Mechanisms", ConfiguratorState::ActiveInspectorTab::Mechanisms, btnW3);
 
-        // Line 2: Couplings | Sensors | Mass & Scale | Nets
-        renderNavButton("Couplings", ConfiguratorState::ActiveInspectorTab::Couplings, btnW4);
+        // Row 2: Couplings | Sensors | Cameras & Vision
+        renderNavButton("Couplings", ConfiguratorState::ActiveInspectorTab::Couplings, btnW3);
         ImGui::SameLine();
-        renderNavButton("Sensors", ConfiguratorState::ActiveInspectorTab::Sensors, btnW4);
+        renderNavButton("Sensors", ConfiguratorState::ActiveInspectorTab::Sensors, btnW3);
         ImGui::SameLine();
-        renderNavButton("Mass & Scale", ConfiguratorState::ActiveInspectorTab::MassReconciliation, btnW4);
+        renderNavButton("Cameras & Vision", ConfiguratorState::ActiveInspectorTab::Cameras, btnW3);
+
+        // Row 3: Bumpers | Nets | Mass & Scale
+        renderNavButton("Bumpers", ConfiguratorState::ActiveInspectorTab::Bumpers, btnW3);
         ImGui::SameLine();
-        renderNavButton("Nets", ConfiguratorState::ActiveInspectorTab::Nets, btnW4);
+        renderNavButton("Nets", ConfiguratorState::ActiveInspectorTab::Nets, btnW3);
+        ImGui::SameLine();
+        renderNavButton("Mass & Scale", ConfiguratorState::ActiveInspectorTab::MassReconciliation, btnW3);
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -178,6 +183,9 @@ namespace FRCBananaSim::Tools::Configurator
             break;
         case ConfiguratorState::ActiveInspectorTab::Nets:
             netPanel->Render(state);
+            break;
+        case ConfiguratorState::ActiveInspectorTab::Cameras:
+            cameraPanel->Render(state);
             break;
         }
 

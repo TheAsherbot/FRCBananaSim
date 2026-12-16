@@ -20,6 +20,22 @@ VALID_SERVO_PRESETS = {
 
 VALID_ACTUATOR_TYPES = {"dc_motor", "servo"}
 
+VALID_CAMERA_KINDS = {"limelight_hw", "systemcore_usb", "driver_usb"}
+
+VALID_CAMERA_PRESETS = {
+    "limelight_2_plus",
+    "limelight_3",
+    "limelight_3a",
+    "limelight_3g",
+    "limelight_4",
+    "arducam_ov9281",
+    "arducam_ov9782",
+    "arducam_ov2311",
+    "innomaker_ov9281",
+    "generic_usb_webcam",
+    "custom",
+}
+
 
 def find_close_match(name: str, candidates: Set[str]) -> Optional[str]:
     matches = difflib.get_close_matches(name, list(candidates), n=1, cutoff=0.6)
@@ -208,6 +224,25 @@ def cross_check_sidecar(
         shape = bmp.get("shape")
         if shape and shape not in {"box", "perimeter", "u_shape"}:
             collector.warn("W501", f"Invalid bumper shape '{shape}'. Must be one of 'box', 'perimeter', or 'u_shape'.")
+
+    # 7. Cameras & Vision (Block 10)
+    for i, cam in enumerate(sidecar.get("cameras", [])):
+        if not isinstance(cam, dict):
+            continue
+        path = f"cameras[{i}] ('{cam.get('name', 'unnamed')}')"
+        plink = cam.get("parentLink")
+        if plink:
+            check_link(plink, f"{path}.parentLink")
+        ckind = cam.get("cameraKind", "limelight_hw")
+        if ckind not in VALID_CAMERA_KINDS:
+            collector.warn("W501", f"Invalid cameraKind '{ckind}' in {path}. Valid: {sorted(VALID_CAMERA_KINDS)}")
+        cpreset = cam.get("hardwarePreset")
+        if cpreset and cpreset not in VALID_CAMERA_PRESETS:
+            collector.warn("W501", f"Unknown camera hardwarePreset '{cpreset}' in {path}.")
+        if ckind == "systemcore_usb":
+            port = cam.get("systemcoreUsbPort", -1)
+            if not isinstance(port, int) or port < 0 or port > 3:
+                collector.warn("W501", f"Invalid systemcoreUsbPort {port} in {path}. Expected integer in [0, 3].")
 
     # Check for passive joints
     for tj in exported_tree_joint_names:

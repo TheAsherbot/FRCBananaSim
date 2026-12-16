@@ -504,6 +504,7 @@ uniform int uAutoNormalizeExposure;
 uniform float uReferenceExposureMs;
 uniform float uExposureCompEv;
 uniform float uGainDb;
+uniform float uBlackLevel;
 uniform float uShotNoiseStrength;
 uniform float uSensorNoiseStdDev;
 uniform int uMonochromeNoise;
@@ -672,6 +673,7 @@ void main()
     }
 
     vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / max(uGamma, 1.0)));
+    srgb = clamp(srgb + vec3(uBlackLevel), 0.0, 1.0);
     FragColor = vec4(srgb, 1.0);
 }
 )";
