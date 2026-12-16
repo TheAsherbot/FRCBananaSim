@@ -322,7 +322,11 @@ void SmartMaterialMapper::ResolveSceneMaterials(
             rm.emissiveStrength = srcMat.emissiveStrength;
             rm.alphaMode = srcMat.alphaMode;
             rm.alphaCutoff = srcMat.alphaCutoff;
-            rm.doubleSided = srcMat.doubleSided || smartSettings.doubleSidedFallback;
+            // CAD exports mark everything double-sided; only transparent
+            // (BLEND / alpha<1) sheets need back faces. Opaque solids cull.
+            // Per-material studio overrides below can still force it back on.
+            rm.doubleSided = (srcMat.alphaMode == GlbAlphaMode::Blend || srcMat.baseColorFactor.a < 0.999f)
+                && (srcMat.doubleSided || smartSettings.doubleSidedFallback);
             rm.unlit = srcMat.unlit;
             rm.isInvisibleHelper = srcMat.isInvisibleHelper;
 
