@@ -13,7 +13,7 @@
 #include <ws2tcpip.h>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb_image_write.h>
+#include "stb/stb_image_write.h"
 
 #include "Vision/LimelightHttpServer.h"
 
@@ -59,6 +59,8 @@ namespace FRCBananaSim::Vision
                 ::closesocket(s);
                 return INVALID_SOCKET;
             }
+            u_long nonBlock = 1;
+            ::ioctlsocket(s, FIONBIO, &nonBlock);
             return s;
         }
 
@@ -85,7 +87,7 @@ namespace FRCBananaSim::Vision
             oss << "HTTP/1.1 " << statusCode << " " << statusText << "\r\n"
                 << "Content-Type: " << contentType << "\r\n"
                 << "Content-Length: " << body.size() << "\r\n"
-                << "Access-Control-Allow-Origin: *\r\n"
+                << "Access-Control-Allow-Origin: http://127.0.0.1\r\n"
                 << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
                 << "Access-Control-Allow-Headers: Content-Type\r\n"
                 << "Cache-Control: no-store\r\n"
@@ -306,6 +308,12 @@ setInterval(pollTelemetry, 200);
     void LimelightHttpServer::Stop()
     {
         running_.store(false);
+        if (workerThread_.joinable()) workerThread_.join();
+        for (auto& t : clientThreads_)
+        {
+            if (t.joinable()) t.join();
+        }
+        clientThreads_.clear();
         for (auto& ctx : camContexts_)
         {
             auto closeSock = [](SOCKET& s) { if (s != INVALID_SOCKET) { ::closesocket(s); s = INVALID_SOCKET; } };
@@ -313,12 +321,6 @@ setInterval(pollTelemetry, 200);
             closeSock(ctx->webSock);
             closeSock(ctx->restSock);
         }
-        if (workerThread_.joinable()) workerThread_.join();
-        for (auto& t : clientThreads_)
-        {
-            if (t.joinable()) t.join();
-        }
-        clientThreads_.clear();
         camContexts_.clear();
         if (wsaStarted_)
         {
@@ -342,13 +344,14 @@ setInterval(pollTelemetry, 200);
             }
             if (fdCount == 0)
             {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 continue;
             }
 
             timeval tv{};
-            tv.tv_usec = 50000;
+            tv.tv_usec = 20000;
             const int ready = ::select(0, &readSet, nullptr, nullptr, &tv);
+            if (!running_.load()) break;
             if (ready <= 0) continue;
 
             for (const auto& ctx : camContexts_)
@@ -359,6 +362,13 @@ setInterval(pollTelemetry, 200);
                     if (listenSock == INVALID_SOCKET || !FD_ISSET(listenSock, &readSet)) return;
                     SOCKET client = ::accept(listenSock, nullptr, nullptr);
                     if (client == INVALID_SOCKET) return;
+
+                    // Put accepted client back into blocking mode with short rcv/snd timeouts
+                    u_long blk = 0;
+                    ::ioctlsocket(client, FIONBIO, &blk);
+                    DWORD timeoutMs = 200;
+                    ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+                    ::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
 
                     if (kind == 0)
                     {

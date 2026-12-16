@@ -246,9 +246,12 @@ namespace FRCBananaSim::Vision
             h.botpose.Set(r.botpose);
             h.botposeWpiBlue.Set(r.botpose_wpiblue);
             h.botposeWpiRed.Set(r.botpose_wpired);
-            h.botposeOrb.Set(r.botpose_orb);
-            h.botposeOrbWpiBlue.Set(r.botpose_orb_wpiblue);
-            h.botposeOrbWpiRed.Set(r.botpose_orb_wpired);
+            if (!r.botpose_orb_wpiblue.empty())
+            {
+                h.botposeOrb.Set(r.botpose_orb);
+                h.botposeOrbWpiBlue.Set(r.botpose_orb_wpiblue);
+                h.botposeOrbWpiRed.Set(r.botpose_orb_wpired);
+            }
             h.stddevs.Set(r.stddevs);
 
             h.cameraposeRobotspace.Set(r.camerapose_robotspace);

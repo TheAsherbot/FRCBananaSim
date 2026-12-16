@@ -2321,6 +2321,22 @@ namespace FRCBananaSim::Renderer
         impl->camTargets.clear();
     }
 
+    void Renderer::PruneSimCameras(const std::vector<std::string>& activeCameraNames)
+    {
+        for (auto it = impl->camTargets.begin(); it != impl->camTargets.end(); )
+        {
+            if (std::find(activeCameraNames.begin(), activeCameraNames.end(), it->first) == activeCameraNames.end())
+            {
+                Impl::DestroyCameraTarget(it->second);
+                it = impl->camTargets.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+
     void Renderer::DrawMesh(const MeshComponent& mesh, const WorldTransformComponent& worldTransform)
     {
         if (!impl->valid || mesh.alpha <= 0.001f) return;

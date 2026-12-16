@@ -16,6 +16,84 @@
     "thickness_m": 0.06984999775886536,
     "width_m": 0.7746999859809875
   },
+  "cameras": [
+    {
+      "activePipeline": 0,
+      "cameraKind": "limelight_hw",
+      "enabled": true,
+      "hardwarePreset": "limelight_4",
+      "intrinsics": {
+        "cx": 640.0,
+        "cy": 400.0,
+        "fx": 736.2357806214462,
+        "fy": 749.1334305486441,
+        "heightPx": 800,
+        "horizontalFovDeg": 82.0,
+        "k1": -0.11,
+        "k2": 0.03,
+        "k3": 0.0,
+        "p1": 0.0,
+        "p2": 0.0,
+        "verticalFovDeg": 56.2,
+        "widthPx": 1280
+      },
+      "mountOffset_m": [
+        -0.361,
+        0.0,
+        0.297
+      ],
+      "mountRotationQuat": [
+        6.030208312509489e-17,
+        0.17364817766693036,
+        -1.063288424787886e-17,
+        0.9848077530122082
+      ],
+      "name": "limelight",
+      "ntTableName": "limelight",
+      "optics": {
+        "blackLevel": 0.0,
+        "bloomIntensity": 0.15,
+        "exposureTimeMs": 4.0,
+        "gain": 1.0,
+        "rollingShutterReadoutS": 0.0,
+        "sensorNoiseStdDev": 0.015,
+        "shutterMode": "global"
+      },
+      "parentLink": "base_link",
+      "pipelines": [
+        {
+          "cropRect": [
+            -1.0,
+            1.0,
+            -1.0,
+            1.0
+          ],
+          "decimate": 1.0,
+          "enableMegaTag2": true,
+          "hsvMax": [
+            38.0,
+            255.0,
+            255.0
+          ],
+          "hsvMin": [
+            20.0,
+            100.0,
+            100.0
+          ],
+          "imuMode": 0,
+          "index": 0,
+          "jsonDumpEnabled": false,
+          "maxAreaPct": 100.0,
+          "minAreaPct": 0.02,
+          "name": "AprilTag",
+          "tagFamily": "tag36h11",
+          "type": "apriltag"
+        }
+      ],
+      "systemcoreUsbPort": -1,
+      "targetFps": 90.0
+    }
+  ],
   "collisionOverrides": [
     {
       "link": "wheels",

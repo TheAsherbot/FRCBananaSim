@@ -93,7 +93,7 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
@@ -116,7 +116,7 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
@@ -139,7 +139,7 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
@@ -162,7 +162,7 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>

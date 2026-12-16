@@ -594,13 +594,14 @@ namespace FRCBananaSim::Vision
                 avgArea /= tagCount;
                 const double tagSpan = (visible.size() >= 2) ? (maxDist - minDist) : 0.0;
 
-                // Estimate robot center pose in field WPILib Blue NWU by subtracting camera mount offset rotated by camera heading
-                const double mountOff = std::hypot(st.renderConfig.mountOffsetNwuM.x, st.renderConfig.mountOffsetNwuM.y);
+                // Estimate robot center pose in field WPILib Blue NWU by subtracting camera mount offset rotated by robot heading
+                const double robotYawDeg = WrapDeg180(camYawDeg - st.renderConfig.yawDeg);
+                const double rYawRad = DegToRad(robotYawDeg);
                 const glm::dvec3 estRobotBlue(
-                    camWpiNwu.x - st.renderConfig.mountOffsetNwuM.x * std::cos(DegToRad(camYawDeg))
-                        + st.renderConfig.mountOffsetNwuM.y * std::sin(DegToRad(camYawDeg)),
-                    camWpiNwu.y - st.renderConfig.mountOffsetNwuM.x * std::sin(DegToRad(camYawDeg))
-                        - st.renderConfig.mountOffsetNwuM.y * std::cos(DegToRad(camYawDeg)),
+                    camWpiNwu.x - st.renderConfig.mountOffsetNwuM.x * std::cos(rYawRad)
+                        + st.renderConfig.mountOffsetNwuM.y * std::sin(rYawRad),
+                    camWpiNwu.y - st.renderConfig.mountOffsetNwuM.x * std::sin(rYawRad)
+                        - st.renderConfig.mountOffsetNwuM.y * std::cos(rYawRad),
                     std::max(0.0, camWpiNwu.z - st.renderConfig.mountOffsetNwuM.z));
 
                 // Optical pose noise model (MegaTag1 vs MegaTag2 with robot_orientation_set)
@@ -615,13 +616,7 @@ namespace FRCBananaSim::Vision
                 const double mt1X = estRobotBlue.x + gauss(rng) * basePosSigmaMT1;
                 const double mt1Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT1;
                 const double mt1Z = estRobotBlue.z;
-                const double mt1Yaw = WrapDeg180(camYawDeg - st.renderConfig.yawDeg + gauss(rng) * baseYawSigmaMT1);
-
-                const double mt2Yaw = st.hasRobotOrientation
-                    ? WrapDeg180(st.robotOrientationSet[0])
-                    : mt1Yaw;
-                const double mt2X = estRobotBlue.x + gauss(rng) * basePosSigmaMT2;
-                const double mt2Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT2;
+                const double mt1Yaw = WrapDeg180(robotYawDeg + gauss(rng) * baseYawSigmaMT1);
 
                 auto fillPose11 = [&](std::vector<double>& vec, double x, double y, double z, double r, double p, double yaw)
                 {
@@ -632,9 +627,18 @@ namespace FRCBananaSim::Vision
                 fillPose11(out.botpose_wpired, fieldLengthM - mt1X, fieldWidthM - mt1Y, mt1Z, 0.0, 0.0, WrapDeg180(mt1Yaw + 180.0));
                 fillPose11(out.botpose, mt1X - fieldLengthM * 0.5, mt1Y - fieldWidthM * 0.5, mt1Z, 0.0, 0.0, mt1Yaw);
 
-                fillPose11(out.botpose_orb_wpiblue, mt2X, mt2Y, mt1Z, 0.0, 0.0, mt2Yaw);
-                fillPose11(out.botpose_orb_wpired, fieldLengthM - mt2X, fieldWidthM - mt2Y, mt1Z, 0.0, 0.0, WrapDeg180(mt2Yaw + 180.0));
-                fillPose11(out.botpose_orb, mt2X - fieldLengthM * 0.5, mt2Y - fieldWidthM * 0.5, mt1Z, 0.0, 0.0, mt2Yaw);
+                const bool mt2Enabled = (!pipe || pipe->enableMegaTag2);
+                if (mt2Enabled)
+                {
+                    const double mt2Yaw = st.hasRobotOrientation
+                        ? WrapDeg180(st.robotOrientationSet[0])
+                        : mt1Yaw;
+                    const double mt2X = estRobotBlue.x + gauss(rng) * basePosSigmaMT2;
+                    const double mt2Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT2;
+                    fillPose11(out.botpose_orb_wpiblue, mt2X, mt2Y, mt1Z, 0.0, 0.0, mt2Yaw);
+                    fillPose11(out.botpose_orb_wpired, fieldLengthM - mt2X, fieldWidthM - mt2Y, mt1Z, 0.0, 0.0, WrapDeg180(mt2Yaw + 180.0));
+                    fillPose11(out.botpose_orb, mt2X - fieldLengthM * 0.5, mt2Y - fieldWidthM * 0.5, mt1Z, 0.0, 0.0, mt2Yaw);
+                }
 
                 out.stddevs = {
                     basePosSigmaMT1, basePosSigmaMT1, basePosSigmaMT1 * 1.5, 5.0, 5.0, baseYawSigmaMT1,
@@ -666,7 +670,6 @@ namespace FRCBananaSim::Vision
                     best.corners[0].x, best.corners[0].y, best.corners[2].x, best.corners[2].y,
                     best.distCam
                 };
-                (void)mountOff;
             }
         }
         // 2. DETECTOR / COLOR PIPELINE (game pieces)

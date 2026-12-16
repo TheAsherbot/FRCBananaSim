@@ -259,7 +259,7 @@ add_executable(Playground
     FRCBananaSim/Source/Playground/PlaygroundMain.cpp
 )
 
-target_include_directories(Playground PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+target_include_directories(Playground PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${NTCORE_INCLUDES})
 
 target_link_directories(Playground PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
@@ -267,6 +267,7 @@ target_link_directories(Playground PRIVATE
 )
 
 target_link_libraries(Playground PRIVATE
+    FRCBananaNT4
     FRCBananaPlant
     glfw3
     Jolt

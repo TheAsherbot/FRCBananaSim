@@ -133,6 +133,7 @@ namespace FRCBananaSim::Renderer
             int& outHeight,
             std::vector<uint8_t>& outRgba8TopToBottom) const;
         void ClearSimCameras();
+        void PruneSimCameras(const std::vector<std::string>& activeCameraNames);
 
         void DrawMesh(const MeshComponent& mesh, const WorldTransformComponent& worldTransform);
 

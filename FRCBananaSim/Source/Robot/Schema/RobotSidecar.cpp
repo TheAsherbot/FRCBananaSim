@@ -554,7 +554,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 480;
             cam.intrinsics.horizontalFovDeg = 59.6;
             cam.intrinsics.verticalFovDeg = 45.7;
-            cam.intrinsics.k1 = -0.08; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "rolling";
             cam.optics.rollingShutterReadoutS = 0.012;
@@ -567,7 +567,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 960;
             cam.intrinsics.horizontalFovDeg = 62.5;
             cam.intrinsics.verticalFovDeg = 48.9;
-            cam.intrinsics.k1 = -0.05; cam.intrinsics.k2 = 0.015; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "rolling";
             cam.optics.rollingShutterReadoutS = 0.012;
@@ -580,7 +580,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 800;
             cam.intrinsics.horizontalFovDeg = 54.5;
             cam.intrinsics.verticalFovDeg = 42.0;
-            cam.intrinsics.k1 = -0.06; cam.intrinsics.k2 = 0.018; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "global";
             cam.optics.rollingShutterReadoutS = 0.0;
@@ -593,7 +593,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 800;
             cam.intrinsics.horizontalFovDeg = 82.0;
             cam.intrinsics.verticalFovDeg = 56.2;
-            cam.intrinsics.k1 = -0.11; cam.intrinsics.k2 = 0.03; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "global";
             cam.optics.rollingShutterReadoutS = 0.0;
@@ -606,7 +606,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 800;
             cam.intrinsics.horizontalFovDeg = 82.0;
             cam.intrinsics.verticalFovDeg = 56.2;
-            cam.intrinsics.k1 = -0.09; cam.intrinsics.k2 = 0.025; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "global";
             cam.optics.rollingShutterReadoutS = 0.0;
@@ -619,7 +619,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 800;
             cam.intrinsics.horizontalFovDeg = 70.0;
             cam.intrinsics.verticalFovDeg = 46.0;
-            cam.intrinsics.k1 = -0.09; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "global";
             cam.optics.rollingShutterReadoutS = 0.0;
@@ -632,7 +632,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 800;
             cam.intrinsics.horizontalFovDeg = 75.0;
             cam.intrinsics.verticalFovDeg = 50.0;
-            cam.intrinsics.k1 = -0.08; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "global";
             cam.optics.rollingShutterReadoutS = 0.0;
@@ -645,7 +645,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 1300;
             cam.intrinsics.horizontalFovDeg = 75.0;
             cam.intrinsics.verticalFovDeg = 62.0;
-            cam.intrinsics.k1 = -0.08; cam.intrinsics.k2 = 0.02; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "global";
             cam.optics.rollingShutterReadoutS = 0.0;
@@ -658,7 +658,7 @@ namespace FRCBananaSim::Robot::Schema
             cam.intrinsics.heightPx = 480;
             cam.intrinsics.horizontalFovDeg = 60.0;
             cam.intrinsics.verticalFovDeg = 46.0;
-            cam.intrinsics.k1 = -0.04; cam.intrinsics.k2 = 0.01; cam.intrinsics.k3 = 0.0;
+            cam.intrinsics.k1 = 0.0; cam.intrinsics.k2 = 0.0; cam.intrinsics.k3 = 0.0;
             cam.intrinsics.p1 = 0.0; cam.intrinsics.p2 = 0.0;
             cam.optics.shutterMode = "rolling";
             cam.optics.rollingShutterReadoutS = 0.016;
