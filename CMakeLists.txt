@@ -478,6 +478,7 @@ set(TEST_SOURCES
     Tests/Robot/LinkFrameParityTest.cpp
     Tests/Robot/EngineCollisionTest.cpp
     Tests/Interaction/RollerContactSpikeTest.cpp
+    Tests/Interaction/BallChassisContactTest.cpp
     Tests/Robot/ArcRampTest.cpp
     Tests/Robot/CalibrationOverlayTest.cpp
     Tests/Robot/CalibrationSwerveTest.cpp
@@ -530,6 +531,7 @@ add_test(NAME ConfiguratorTest COMMAND FRCBananaSim_Tests --configurator)
 add_test(NAME RoundTripPipelineTest COMMAND FRCBananaSim_Tests --round-trip)
 add_test(NAME EngineCollisionTest COMMAND FRCBananaSim_Tests --engine-collision)
 add_test(NAME RollerContactSpikeTest COMMAND FRCBananaSim_Tests --roller-spike)
+add_test(NAME BallChassisContactTest COMMAND FRCBananaSim_Tests --ball-chassis)
 add_test(NAME NipSandboxTest COMMAND FRCBananaSim_Tests --nip-sandbox)
 add_test(NAME RollerContactModelTest COMMAND FRCBananaSim_Tests --roller-contact)
 add_test(NAME PassageClearanceTest COMMAND FRCBananaSim_Tests --passage-clearance)

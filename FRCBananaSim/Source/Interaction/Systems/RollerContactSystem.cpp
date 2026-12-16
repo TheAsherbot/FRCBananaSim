@@ -362,6 +362,32 @@ namespace FRCBananaSim::Interaction::Systems
             robot.ownedEntities.begin(), robot.ownedEntities.end());
         const int32_t robotSlot = static_cast<int32_t>(robot.slotIndex);
 
+        JPH::BodyID chassisBodyID;
+        if (robot.chassisEntity != Core::ECS::Core::invalidEntity)
+        {
+            if (auto* chassisRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+            {
+                chassisBodyID = chassisRb->bodyID;
+            }
+        }
+        // Kinematic mechanism links (e.g. intake arms, indexers) are bolted onto the dynamic chassis
+        // assembly; route their Newton-Third-Law contact reaction to the dynamic chassis body so
+        // internal forces close cleanly instead of vanishing into infinite kinematic mass.
+        auto resolveDynamicReactionBody = [&](const JPH::BodyID& preferredBodyID) -> JPH::BodyID
+        {
+            if (!preferredBodyID.IsInvalid() && bi->IsAdded(preferredBodyID) &&
+                bi->GetMotionType(preferredBodyID) == JPH::EMotionType::Dynamic)
+            {
+                return preferredBodyID;
+            }
+            if (!chassisBodyID.IsInvalid() && bi->IsAdded(chassisBodyID) &&
+                bi->GetMotionType(chassisBodyID) == JPH::EMotionType::Dynamic)
+            {
+                return chassisBodyID;
+            }
+            return JPH::BodyID();
+        };
+
         // 1. Collect explicit RollerComponents owned by this robot. A flywheel/intake
         // mechanism without an explicit roller has no roller contact;
         // there is no standalone-flywheel second path.
@@ -943,21 +969,23 @@ namespace FRCBananaSim::Interaction::Systems
                 {
                     r.fw->externalLoadTorqueNm += pr.loadTorqueAccum;
                 }
-                if (!r.parentBodyID.IsInvalid() && bi->GetMotionType(r.parentBodyID) == JPH::EMotionType::Dynamic)
+                const JPH::BodyID targetBodyID = resolveDynamicReactionBody(r.parentBodyID);
+                if (!targetBodyID.IsInvalid())
                 {
                     glm::vec3 avgForce = glm::vec3(pr.reactionImpulseAccum / dt);
-                    bi->AddForce(r.parentBodyID,
+                    bi->AddForce(targetBodyID,
                         JPH::Vec3(avgForce.x, avgForce.y, avgForce.z),
                         JPH::RVec3(r.kin.center.x, r.kin.center.y, r.kin.center.z));
                 }
             }
             for (const auto& rec : arcReactions)
             {
-                if (bi->GetMotionType(rec.bodyID) == JPH::EMotionType::Dynamic && glm::length(rec.impulse) > 1e-7)
+                const JPH::BodyID targetBodyID = resolveDynamicReactionBody(rec.bodyID);
+                if (!targetBodyID.IsInvalid() && glm::length(rec.impulse) > 1e-7)
                 {
                     glm::vec3 avgArcForce = glm::vec3(rec.impulse / dt);
                     glm::dvec3 cp = rec.weight > 1e-9 ? (rec.contactSum / rec.weight) : ballPos0;
-                    bi->AddForce(rec.bodyID,
+                    bi->AddForce(targetBodyID,
                         JPH::Vec3(avgArcForce.x, avgArcForce.y, avgArcForce.z),
                         JPH::RVec3(static_cast<float>(cp.x), static_cast<float>(cp.y), static_cast<float>(cp.z)));
                 }
@@ -1146,10 +1174,11 @@ namespace FRCBananaSim::Interaction::Systems
                 {
                     if (!sr.hadContact) continue;
                     const auto& ar = activeRollers[sr.rollerIdx];
-                    if (!ar.parentBodyID.IsInvalid() && bi->GetMotionType(ar.parentBodyID) == JPH::EMotionType::Dynamic)
+                    const JPH::BodyID targetBodyID = resolveDynamicReactionBody(ar.parentBodyID);
+                    if (!targetBodyID.IsInvalid())
                     {
                         const glm::dvec3 avgReact = sr.reactionForceSum / static_cast<double>(kSubSteps);
-                        bi->AddForce(ar.parentBodyID,
+                        bi->AddForce(targetBodyID,
                             JPH::Vec3(static_cast<float>(avgReact.x), static_cast<float>(avgReact.y), static_cast<float>(avgReact.z)),
                             JPH::RVec3(ar.kin.center.x, ar.kin.center.y, ar.kin.center.z));
                     }
@@ -1192,10 +1221,14 @@ namespace FRCBananaSim::Interaction::Systems
             glm::vec3 postPos(static_cast<float>(jpPost.GetX()), static_cast<float>(jpPost.GetY()), static_cast<float>(jpPost.GetZ()));
             glm::vec3 dPos = postPos - piece->analyticExpectedPos;
 
+            // Only restore analytic tangent speed if Jolt did not materially deflect the ball
+            // against another body (e.g. chassis wall, net, or stacked balls). Overwriting Jolt
+            // collision rebounds back into analyticEndVel replays the wall impact every step.
+            constexpr float kMaxUndeflectedPosDriftM = 0.0005f;
             if (piece->hasSinglePlaneAxis)
             {
                 glm::vec3 dPosPlane = dPos - piece->analyticPlaneAxis * glm::dot(dPos, piece->analyticPlaneAxis);
-                if (glm::length(dPosPlane) < 0.008f)
+                if (glm::length(dPosPlane) < kMaxUndeflectedPosDriftM)
                 {
                     JPH::Vec3 jvPost = bi.GetLinearVelocity(ballBodyID);
                     JPH::Vec3 jaPost = bi.GetAngularVelocity(ballBodyID);
@@ -1223,7 +1256,7 @@ namespace FRCBananaSim::Interaction::Systems
                     }
                 }
             }
-            else if (glm::length(dPos) < 0.008f)
+            else if (glm::length(dPos) < kMaxUndeflectedPosDriftM)
             {
                 bi.SetLinearVelocity(ballBodyID, JPH::Vec3(piece->analyticEndVel.x, piece->analyticEndVel.y, piece->analyticEndVel.z));
                 bi.SetAngularVelocity(ballBodyID, JPH::Vec3(piece->analyticEndAngularVel.x, piece->analyticEndAngularVel.y, piece->analyticEndAngularVel.z));

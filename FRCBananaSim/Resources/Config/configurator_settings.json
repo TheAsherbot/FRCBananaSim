@@ -5,14 +5,14 @@
     "",
     ""
   ],
-  "cameraDistance": 1.1999998092651367,
-  "cameraPitch": 27.19007682800293,
+  "cameraDistance": 2.200000047683716,
+  "cameraPitch": 0.0,
   "cameraTarget": [
-    -0.19426098465919495,
-    0.32545754313468933,
-    0.5094026923179626
+    0.0,
+    0.25,
+    0.0
   ],
-  "cameraYaw": 293.19866943359375,
+  "cameraYaw": 180.0,
   "fovDegrees": 45.0,
   "hierarchyWidth": 180.0,
   "inspectorWidth": 558.0,

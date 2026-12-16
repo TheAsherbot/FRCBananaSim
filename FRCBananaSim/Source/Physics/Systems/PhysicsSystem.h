@@ -10,6 +10,10 @@
 #include "Physics/JoltContext.h"
 
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
+#include <glm/vec3.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <cstdint>
 #include <utility>
 #include <unordered_set>
 #include <vector>
@@ -87,6 +91,31 @@ namespace FRCBananaSim::Physics::Systems
          */
         JoltContext& GetJoltContext() { return joltContext; }
         const JoltContext& GetJoltContext() const { return joltContext; }
+
+        struct MutableSubShapePoseUpdate
+        {
+            uint32_t subShapeIndex = 0;
+            glm::vec3 localPos{ 0.0f };
+            glm::quat localRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        };
+
+        /** Build a compound Jolt shape from an entity's ColliderComponent without creating a Body. */
+        JPH::RefConst<JPH::Shape> BuildEntityColliderShape(
+            Core::ECS::Core::Entity entity,
+            uint32_t extraRoleFlags = 0,
+            uint16_t subShapeTag = 0) const;
+
+        /** Appends a child sub-shape to a MutableCompoundShape-backed body and notifies broadphase. */
+        uint32_t AddMutableCompoundSubShape(
+            JPH::BodyID bodyID,
+            const glm::vec3& localPos,
+            const glm::quat& localRot,
+            const JPH::Shape* subShape);
+
+        /** Updates local poses of attached sub-shapes in a MutableCompoundShape without changing mass properties. */
+        void UpdateMutableCompoundSubShapes(
+            JPH::BodyID bodyID,
+            const std::vector<MutableSubShapePoseUpdate>& updates);
 
     private:
         /**

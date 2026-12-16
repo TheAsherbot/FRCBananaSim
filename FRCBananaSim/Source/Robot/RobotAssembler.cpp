@@ -443,6 +443,8 @@ namespace FRCBananaSim::Robot
             rb.motionType = link.isRoot
                 ? Physics::Components::BodyMotionType::Dynamic
                 : Physics::Components::BodyMotionType::Kinematic;
+            rb.useMutableCompound = link.isRoot;
+            rb.isKinematicTracker = !link.isRoot;
 
             double effectiveMass = link.massKg;
             bool hasCustomOverride = false;
@@ -2184,6 +2186,7 @@ namespace FRCBananaSim::Robot
                     rb.collisionSubGroupID = linkSubGroupIndex++;
                     rb.allowSleeping = false;
                     rb.gravityFactor = 0.0f;
+                    rb.isKinematicTracker = true;
                     scene.AddComponent(segment.entity, rb);
 
                     Physics::Components::ColliderComponent collider;
@@ -2278,6 +2281,83 @@ namespace FRCBananaSim::Robot
                 result.physicsSystem->RegisterOwnedEntities(result.ownedEntities);
                 result.physicsSystem->RegisterExternalEntities(preExistingEntities);
                 result.physicsSystem->FixedUpdate(0.0);
+            }
+
+            // Mount child link colliders and net segments onto the chassis MutableCompoundShape
+            // so internal ball-link-net-roller-chassis forces solve with exact two-way Newton's Third Law.
+            auto* chassisRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(result.chassisEntity);
+            auto* chassisTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(result.chassisEntity);
+            if (chassisRb && chassisTc && !chassisRb->bodyID.IsInvalid())
+            {
+                const glm::vec3 basePos = chassisTc->position;
+                const glm::quat baseRot = chassisTc->rotation;
+                const glm::quat invBaseRot = glm::inverse(baseRot);
+                uint16_t nextTag = 1;
+
+                auto attachPart = [&](Core::ECS::Core::Entity ent, Physics::ContactDiag::BodyKind kind,
+                                      const std::string& name, uint32_t extraRoleFlags)
+                {
+                    auto* partCol = scene.GetComponent<Physics::Components::ColliderComponent>(ent);
+                    auto* partTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(ent);
+                    auto* partRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(ent);
+                    if (!partCol || !partTc || (partRb && partRb->isSensor)) return;
+
+                    const uint16_t tag = nextTag++;
+                    auto subShape = result.physicsSystem->BuildEntityColliderShape(ent, extraRoleFlags, tag);
+                    if (!subShape) return;
+
+                    const glm::vec3 localPos = invBaseRot * (partTc->position - basePos);
+                    const glm::quat localRot = glm::normalize(invBaseRot * partTc->rotation);
+                    const uint32_t subIdx = result.physicsSystem->AddMutableCompoundSubShape(
+                        chassisRb->bodyID, localPos, localRot, subShape.GetPtr());
+                    if (subIdx == UINT32_MAX) return;
+
+                    Physics::SubShapeOverride ov;
+                    ov.kind = kind;
+                    ov.robotSlot = static_cast<int>(robotSlotIndex);
+                    ov.name = name;
+                    ov.materialName = partCol->materialName;
+                    ov.localOrigin = JPH::Vec3(localPos.x, localPos.y, localPos.z);
+                    joltContext->RegisterSubShapeOverride(chassisRb->bodyID, tag, ov);
+
+                    AttachedChassisSubShape entry;
+                    entry.entity = ent;
+                    entry.subShapeIndex = subIdx;
+                    entry.subShapeTag = tag;
+                    entry.lastLocalPos = localPos;
+                    entry.lastLocalRot = localRot;
+                    result.attachedChassisSubShapes.push_back(entry);
+                };
+
+                for (const auto& link : manifest.links)
+                {
+                    if (link.isRoot) continue;
+                    auto it = result.linkEntities.find(link.name);
+                    if (it != result.linkEntities.end())
+                    {
+                        uint32_t linkFlags = Physics::Components::ColliderRoleFlags::IgnoreGround;
+                        if (const auto* lc = scene.GetComponent<Physics::Components::ColliderComponent>(it->second);
+                            !lc || (lc->roleFlags & Physics::Components::ColliderRoleFlags::Bumper) == 0u)
+                        {
+                            linkFlags |= Physics::Components::ColliderRoleFlags::IgnoreOtherRobot;
+                        }
+                        attachPart(it->second, Physics::ContactDiag::BodyKind::RobotLink,
+                                   link.name, linkFlags);
+                    }
+                }
+                for (const auto& net : result.nets)
+                {
+                    for (const auto& seg : net.segments)
+                    {
+                        const std::string segName = net.config.name + "_span" + std::to_string(seg.spanIndex)
+                            + "_seg" + std::to_string(seg.segmentIndex);
+                        attachPart(seg.entity, Physics::ContactDiag::BodyKind::NetSegment,
+                                   segName,
+                                   Physics::Components::ColliderRoleFlags::IgnoreGround |
+                                   Physics::Components::ColliderRoleFlags::IgnoreField |
+                                   Physics::Components::ColliderRoleFlags::IgnoreOtherRobot);
+                    }
+                }
             }
         }
 
@@ -2428,6 +2508,78 @@ namespace FRCBananaSim::Robot
         // Nets follow their anchor links immediately after FK so the
         // kinematic segment bodies Jolt pushes this step are current.
         UpdateNetTransforms(robot);
+
+        // Keep child-link and net subshapes inside the chassis MutableCompoundShape synchronized
+        // with their forward-kinematic transforms in base_link local coordinates.
+        if (robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
+        {
+            auto* chassisRb = robot.scene->GetComponent<Physics::Components::RigidBodyComponent>(robot.chassisEntity);
+            auto* chassisTc = robot.scene->GetComponent<Core::ECS::Components::TransformComponent>(robot.chassisEntity);
+            if (chassisRb && chassisTc && !chassisRb->bodyID.IsInvalid())
+            {
+                const glm::vec3 basePos = chassisTc->position;
+                const glm::quat baseRot = chassisTc->rotation;
+                const glm::quat invBaseRot = glm::inverse(baseRot);
+                std::vector<Physics::Systems::PhysicsSystem::MutableSubShapePoseUpdate> updates;
+                Physics::JoltContext& joltCtx = robot.physicsSystem->GetJoltContext();
+
+                for (auto& entry : robot.attachedChassisSubShapes)
+                {
+                    auto* partTc = robot.scene->GetComponent<Core::ECS::Components::TransformComponent>(entry.entity);
+                    if (!partTc) continue;
+
+                    const glm::vec3 localPos = invBaseRot * (partTc->position - basePos);
+                    glm::quat localRot = glm::normalize(invBaseRot * partTc->rotation);
+                    if (glm::dot(localRot, entry.lastLocalRot) < 0.0f)
+                    {
+                        localRot = -localRot;
+                    }
+
+                    const glm::vec3 dPos = localPos - entry.lastLocalPos;
+                    const glm::quat dq = localRot * glm::inverse(entry.lastLocalRot);
+                    const float cosHalf = std::clamp(std::abs(dq.w), 0.0f, 1.0f);
+                    const float angleRad = 2.0f * std::acos(cosHalf);
+                    const bool moved = (glm::dot(dPos, dPos) > 1e-12f) || (angleRad > 1e-6f);
+
+                    if (moved)
+                    {
+                        updates.push_back({ entry.subShapeIndex, localPos, localRot });
+                        if (dt > 1e-7)
+                        {
+                            const glm::vec3 vRel = dPos / static_cast<float>(dt);
+                            glm::vec3 wRel(0.0f);
+                            const glm::vec3 dqVec(dq.x, dq.y, dq.z);
+                            const float vecLen = glm::length(dqVec);
+                            if (vecLen > 1e-6f && angleRad > 1e-6f)
+                            {
+                                wRel = (dqVec / vecLen) * (angleRad / static_cast<float>(dt));
+                            }
+                            joltCtx.UpdateSubShapeMotion(
+                                chassisRb->bodyID, entry.subShapeTag,
+                                JPH::Vec3(localPos.x, localPos.y, localPos.z),
+                                JPH::Vec3(vRel.x, vRel.y, vRel.z),
+                                JPH::Vec3(wRel.x, wRel.y, wRel.z));
+                        }
+                        entry.lastLocalPos = localPos;
+                        entry.lastLocalRot = localRot;
+                        entry.hadMotionLastStep = true;
+                    }
+                    else if (entry.hadMotionLastStep)
+                    {
+                        joltCtx.UpdateSubShapeMotion(
+                            chassisRb->bodyID, entry.subShapeTag,
+                            JPH::Vec3(localPos.x, localPos.y, localPos.z),
+                            JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                        entry.hadMotionLastStep = false;
+                    }
+                }
+
+                if (!updates.empty())
+                {
+                    robot.physicsSystem->UpdateMutableCompoundSubShapes(chassisRb->bodyID, updates);
+                }
+            }
+        }
 
         // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque).
         // Only runs when Jolt will step this substep (effectiveRollerDt > 0), preventing

@@ -24,6 +24,17 @@ namespace FRCBananaSim::Robot::Schema
 
 namespace FRCBananaSim::Physics
 {
+    struct SubShapeOverride
+    {
+        ContactDiag::BodyKind kind = ContactDiag::BodyKind::Chassis;
+        int robotSlot = 0;
+        std::string name;
+        std::string materialName;
+        JPH::Vec3 localOrigin{ 0.0f, 0.0f, 0.0f };
+        JPH::Vec3 relLinearVelLocal{ 0.0f, 0.0f, 0.0f };
+        JPH::Vec3 relAngularVelLocal{ 0.0f, 0.0f, 0.0f };
+    };
+
     class BPLayerInterfaceImpl;
     class ObjectVsBroadPhaseLayerFilterImpl;
     class ObjectLayerPairFilterImpl;
@@ -155,6 +166,13 @@ namespace FRCBananaSim::Physics
         void RegisterBodyDebugInfo(JPH::BodyID bodyId,
                                    const ContactDiag::BodyDebugInfo& info);
         void UnregisterBodyDebugInfo(JPH::BodyID bodyId);
+        /** Register per-subshape metadata/velocity override (attached links & nets on chassis MutableCompoundShape). */
+        void RegisterSubShapeOverride(JPH::BodyID bodyId, uint16_t tag, const SubShapeOverride& info);
+        void UpdateSubShapeMotion(JPH::BodyID bodyId, uint16_t tag,
+                                  JPH::Vec3 localOrigin,
+                                  JPH::Vec3 relLinearVelLocal,
+                                  JPH::Vec3 relAngularVelLocal);
+        void UnregisterBodySubShapeOverrides(JPH::BodyID bodyId);
         /** Most recent completed physics step's contact sample. */
         ContactDiag::ContactStepSample GetLatestContactDiagnostics() const;
 

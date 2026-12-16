@@ -71,6 +71,8 @@ namespace FRCBananaSim::Physics::Components
         uint32_t collisionGroupID{ 0 };                                           ///< Collision group ID (0 = default/invalid group, >=1 = robot group).
         uint32_t collisionSubGroupID{ 0 };                                        ///< Sub-group ID within collision group.
         bool isSensor{ false };                                                   ///< If true, triggers contact events without impulse.
+        bool isKinematicTracker{ false };                                         ///< Non-colliding kinematic FK tracker (collision shape attached to chassis).
+        bool useMutableCompound{ false };                                         ///< True to wrap entity colliders in MutableCompoundShape (chassis + attached links/nets).
         ContactDiag::BodyKind debugKind{ ContactDiag::BodyKind::Unknown }; ///< Diagnostics identity (contact logging).
         std::string debugName;                                              ///< Diagnostics name (link/net/collider).
         bool isCreated{ false };                                                  ///< Tracks whether the Jolt body has been allocated.

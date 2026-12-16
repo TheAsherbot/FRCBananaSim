@@ -832,14 +832,17 @@ namespace FRCBananaSim::Tests
                     if (shape)
                     {
                         const JPH::CompoundShape* compShape = nullptr;
-                        if (shape->GetSubType() == JPH::EShapeSubType::StaticCompound)
+                        if (shape->GetSubType() == JPH::EShapeSubType::StaticCompound ||
+                            shape->GetSubType() == JPH::EShapeSubType::MutableCompound)
                         {
                             compShape = static_cast<const JPH::CompoundShape*>(shape);
                         }
                         else if (shape->GetSubType() == JPH::EShapeSubType::OffsetCenterOfMass)
                         {
                             const auto* offsetShape = static_cast<const JPH::OffsetCenterOfMassShape*>(shape);
-                            if (offsetShape->GetInnerShape()->GetSubType() == JPH::EShapeSubType::StaticCompound)
+                            const auto innerSubType = offsetShape->GetInnerShape()->GetSubType();
+                            if (innerSubType == JPH::EShapeSubType::StaticCompound ||
+                                innerSubType == JPH::EShapeSubType::MutableCompound)
                             {
                                 compShape = static_cast<const JPH::CompoundShape*>(offsetShape->GetInnerShape());
                             }

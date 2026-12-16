@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 """Compute Fill Basket ball positions from a robot sidecar's net geometry.
 
-The fill volume is the space under the BASKET span only: the
-station-to-station span with the largest horizontal footprint.
-Other spans (e.g. the slope down to the intake) are throat, not
-storage, and contribute no candidates -- live, slope candidates
-landed beyond/outside the intake with no support (Asher screenshot
-2026-12-15). The basket span contributes hex-packed candidate rows
-(rows along the span at pitch spacing*sqrt(3)/2 with alternate rows
-offset half a spacing across). A candidate fits at a layer if its
-top is below the net surface height at that row position
+The fill volume is the space UNDER THE WHOLE NET PROFILE, not just the
+largest span: every station-to-station span contributes hex-packed
+candidate rows (rows along the span at pitch spacing*sqrt(3)/2 with
+alternate rows offset half a spacing across). A candidate fits at a
+layer if its top is below the net surface height at that row position
 (interpolated between station heights, minus sag, thickness/2 and
-clearance) and its bottom is above the floor. Layers are heights
-stacked down from just under the basket span top; filling is bottom
-layer first.
+clearance) and its bottom is above the floor. Layers are global
+heights stacked down from just under the basket span top; filling is
+bottom layer first, largest-footprint span first within a layer, and
+candidates closer than one spacing to an already-accepted ball are
+deduplicated (adjacent spans overlap near their shared station, and a
+vertical span with ~zero horizontal length contributes no rows).
 
 Frames: sidecar anchor points are link-local NWU (x front, y left,
 z up). Engine frame is (x = NWU y, y = NWU z, z = NWU x). Anchors on
 base_link are exact at rest pose. Anchors on other links (e.g. the
 intake station on side_plates) are used AS-IS here because the link
 rest pose lives in the robot manifest, which this script does not
-read; they only affect which span is largest, since candidates come
-from the basket span alone. The runtime Fill Basket uses true world
-anchor positions, so live capacity can differ if live basket-span
-geometry differs.
+read; the runtime Fill Basket probes basket-floor clearance above chassis/roller
+colliders and rejects candidates across every span that intersect link or roller
+colliders, so the live capacity can differ from the upper bound printed here.
 
 Usage: fill_basket_positions.py [sidecar.json] [ball_diameter_m] [count]
 """
@@ -72,8 +70,8 @@ def main():
     centers = [tuple((a + b) / 2 for a, b in zip(l, r)) for l, r in edges]
     widths = [math.hypot(l[0] - r[0], l[2] - r[2]) for l, r in edges]
 
-    # Largest-footprint span is the basket proper; it is the ONLY
-    # span that contributes candidates.
+    # Candidate generation per span. Largest-footprint span is the
+    # basket proper and gets priority within each layer.
     spans = []
     for i in range(len(edges) - 1):
         c0, c1 = centers[i], centers[i + 1]
@@ -101,10 +99,8 @@ def main():
           f"row_pitch={row_pitch:.4f} layers(bottom-first)="
           f"{[round(v, 4) for v in layer_ys]}")
 
-    candidates = []  # (layer_idx, span, x, y, z, surf_y)
+    candidates = []  # (layer_idx, span_priority, span, x, y, z, surf_y)
     for i, length, width in spans:
-        if i != basket_span:
-            continue  # slope/throat spans are not storage
         if length < DIAMETER + 2 * CLEARANCE or \
                 width < DIAMETER + 2 * CLEARANCE:
             print(f"  span {stations[i]['name']}->{stations[i+1]['name']} "
@@ -120,6 +116,7 @@ def main():
         while along <= length / 2.0 - inset + 1e-9:
             row_offsets.append(along)
             along += row_pitch
+        priority = 0 if i == basket_span else 1
         for layer_idx, y in enumerate(layer_ys):
             for row, along in enumerate(row_offsets):
                 t = 0.5 + along / length
@@ -132,25 +129,21 @@ def main():
                     across = (col - (cols - 1) / 2) * spacing
                     x = center_x + ux * along + vx * across
                     z = center_z + uz * along + vz * across
-                    candidates.append((layer_idx, i, x, y, z,
+                    candidates.append((layer_idx, priority, i, x, y, z,
                                        surface_y))
 
-    # Accept bottom layer first; dedupe candidates closer than one
-    # spacing to an accepted ball.
-    candidates.sort(key=lambda c: (c[0], c[1]))
+    # Accept bottom layer first, basket span first within a layer;
+    # dedupe candidates closer than one spacing to an accepted ball.
+    candidates.sort(key=lambda c: (c[0], c[1], c[2]))
     accepted = []
     for cand in candidates:
-        if all(math.dist(cand[2:5], a[2:5]) >= spacing - 1e-9
+        if all(math.dist(cand[3:6], a[3:6]) >= spacing - 1e-9
                for a in accepted):
             accepted.append(cand)
     capacity = len(accepted)
     count = min(COUNT, capacity)
-    by_span = Counter(a[1] for a in accepted)
+    by_span = Counter(a[2] for a in accepted)
     by_layer = Counter(a[0] for a in accepted)
-    bl, bw = spans[basket_span][1], spans[basket_span][2]
-    print(f"basket span {stations[basket_span]['name']}->"
-          f"{stations[basket_span+1]['name']} {bl:.4f}x{bw:.4f} m, "
-          f"{len(layer_ys)} layers")
     print(f"capacity={capacity} placing={count}"
           + (f" (requested {COUNT} exceeds capacity)"
              if COUNT > capacity else ""))
@@ -160,12 +153,12 @@ def main():
     print(f"  by layer (bottom-first): "
           f"{[by_layer.get(i, 0) for i in range(len(layer_ys))]}")
 
-    positions = [a[2:5] for a in accepted[:count]]
+    positions = [a[3:6] for a in accepted[:count]]
     # Verify: below net surface, above floor, no pairwise overlap.
     for a in accepted[:count]:
-        assert a[3] + radius <= a[5] - thickness / 2.0 - CLEARANCE + 1e-9, \
+        assert a[4] + radius <= a[6] - thickness / 2.0 - CLEARANCE + 1e-9, \
             "ball pokes through net"
-        assert a[3] - radius >= -1e-9, "ball below floor"
+        assert a[4] - radius >= -1e-9, "ball below floor"
     if len(positions) > 1:
         min_dist = min(math.dist(positions[a], positions[b])
                        for a in range(len(positions))

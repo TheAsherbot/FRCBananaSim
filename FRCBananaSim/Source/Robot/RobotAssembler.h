@@ -82,6 +82,16 @@ namespace FRCBananaSim::Robot
 
      */
 
+    struct AttachedChassisSubShape
+    {
+        Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+        uint32_t subShapeIndex = 0;
+        uint16_t subShapeTag = 0;
+        glm::vec3 lastLocalPos{ 0.0f };
+        glm::quat lastLocalRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        bool hadMotionLastStep = false;
+    };
+
     /** Runtime anchor: a link entity plus the anchor point in that link's
      * local ENGINE frame (converted from sidecar NWU at assembly, same
      * convention as roller centerLocalM). */
@@ -145,6 +155,7 @@ namespace FRCBananaSim::Robot
         std::unordered_map<std::string, Core::ECS::Core::Entity> rollerEntities;
 
         std::vector<NetRuntime> nets; ///< Spawned nets/covers (enabled only)
+        std::vector<AttachedChassisSubShape> attachedChassisSubShapes; ///< Child link & net shapes mounted on chassis MutableCompoundShape.
 
         // Swerve Drivetrain Subsystem
 

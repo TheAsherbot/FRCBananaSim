@@ -76,6 +76,7 @@ namespace FRCBananaSim::Physics
             objectToBroadPhase[ObjectLayers::Sensor] = BroadPhaseLayers::Sensor;
             objectToBroadPhase[ObjectLayers::GamePiece] = BroadPhaseLayers::Moving;
             objectToBroadPhase[ObjectLayers::Ground] = BroadPhaseLayers::NonMoving;
+            objectToBroadPhase[ObjectLayers::KinematicTracker] = BroadPhaseLayers::Sensor;
         }
 
         virtual JPH::uint GetNumBroadPhaseLayers() const override
@@ -214,6 +215,29 @@ namespace FRCBananaSim::Physics
         // cannot slip through on the rebound.
         std::unordered_map<uint64_t, int> oneWayBlockedPairs;
 
+        // ---- Attached subshape overrides (tag 1..N packed in LeafShape::mUserData bits 32..47) ----
+        mutable std::mutex subShapeMutex;
+        std::unordered_map<uint64_t, SubShapeOverride> subShapeOverrides;
+
+        static uint64_t SubShapeKey(uint32_t bodyIdVal, uint16_t tag)
+        {
+            return (static_cast<uint64_t>(bodyIdVal) << 16) | static_cast<uint64_t>(tag);
+        }
+
+        bool LookupSubShapeOverride(const JPH::Body& body,
+                                    const JPH::SubShapeID& subId,
+                                    SubShapeOverride& out) const
+        {
+            const uint64_t ud = body.GetShape()->GetSubShapeUserData(subId);
+            const uint16_t tag = Components::UnpackSubShapeTag(ud);
+            if (tag == 0) return false;
+            std::lock_guard<std::mutex> lock(subShapeMutex);
+            auto it = subShapeOverrides.find(SubShapeKey(body.GetID().GetIndexAndSequenceNumber(), tag));
+            if (it == subShapeOverrides.end()) return false;
+            out = it->second;
+            return true;
+        }
+
         // ---- Contact diagnostics (opt-in recording only) ----
         std::atomic<bool> diagEnabled{false};
         int diagFocusSlot = 0;
@@ -257,56 +281,6 @@ namespace FRCBananaSim::Physics
                 std::to_string(body.GetID().GetIndexAndSequenceNumber());
             return info;
         }
-        /**
-         * Interior piece-vs-chassis hull contact check (see
-         * ContactDiag::ShouldRejectInteriorPieceChassisContact for the
-         * rationale and thresholds). Cheap layer/penetration pre-checks
-         * first so ordinary contacts never take diagMutex; the debug
-         * registry (populated for every body at creation, recording or
-         * not) supplies the authoritative kinds. Counts rejections into
-         * the current diagnostic sample when recording.
-         * normal: direction to move body2 out of collision.
-         */
-        bool IsInteriorPieceChassisContact(const JPH::Body& inBody1,
-                                           const JPH::Body& inBody2,
-                                           double penetrationM,
-                                           JPH::Vec3 normal,
-                                           JPH::Vec3 contactPoint)
-        {
-            if (!(penetrationM >
-                  ContactDiag::kInteriorPieceChassisPenetrationM))
-                return false;
-            const bool piece1 =
-                inBody1.GetObjectLayer() == ObjectLayers::GamePiece;
-            const bool piece2 =
-                inBody2.GetObjectLayer() == ObjectLayers::GamePiece;
-            if (piece1 == piece2) return false;
-            const JPH::Body& other = piece1 ? inBody2 : inBody1;
-            if (other.GetObjectLayer() != ObjectLayers::Moving)
-                return false;
-
-            // Relative velocity at the contact point, incl. spin;
-            // closing along the normal is negative.
-            auto pointVel = [](const JPH::Body& body, JPH::Vec3 point) {
-                const JPH::Vec3 r =
-                    point - JPH::Vec3(body.GetCenterOfMassPosition());
-                return body.GetLinearVelocity() +
-                       body.GetAngularVelocity().Cross(r);
-            };
-            const double relNormalVel =
-                (pointVel(inBody2, contactPoint) -
-                 pointVel(inBody1, contactPoint)).Dot(normal);
-
-            std::lock_guard<std::mutex> lock(diagMutex);
-            const auto info1 = DebugInfoFor(inBody1);
-            const auto info2 = DebugInfoFor(inBody2);
-            if (!ContactDiag::ShouldRejectInteriorPieceChassisContact(
-                    info1.kind, info2.kind, penetrationM, relNormalVel))
-                return false;
-            if (diagEnabled.load(std::memory_order_relaxed))
-                ++diagCurrent.pieceChassisRejectedInteriorCount;
-            return true;
-        }
 
         static std::string RoleFlagNames(uint32_t flags)
         {
@@ -332,9 +306,22 @@ namespace FRCBananaSim::Physics
         {
             if (!diagEnabled.load(std::memory_order_relaxed)) return;
             if (inSettings.mIsSensor) return;
+            SubShapeOverride ov1, ov2;
+            const bool hasOv1 = LookupSubShapeOverride(inBody1, inManifold.mSubShapeID1, ov1);
+            const bool hasOv2 = LookupSubShapeOverride(inBody2, inManifold.mSubShapeID2, ov2);
             std::lock_guard<std::mutex> lock(diagMutex);
-            const auto info1 = DebugInfoFor(inBody1);
-            const auto info2 = DebugInfoFor(inBody2);
+            auto info1 = DebugInfoFor(inBody1);
+            auto info2 = DebugInfoFor(inBody2);
+            if (hasOv1)
+            {
+                info1.kind = ov1.kind;
+                if (!ov1.name.empty()) info1.name = ov1.name;
+            }
+            if (hasOv2)
+            {
+                info2.kind = ov2.kind;
+                if (!ov2.name.empty()) info2.name = ov2.name;
+            }
             const auto category =
                 ContactDiag::Classify(info1, info2, diagFocusSlot);
             const JPH::Vec3 normal = inManifold.mWorldSpaceNormal;
@@ -479,24 +466,76 @@ namespace FRCBananaSim::Physics
                    layer == ObjectLayers::Moving;
         }
 
+        void ApplyMovingSubShapeSurfaceVelocity(
+            const JPH::Body& inBody1,
+            const JPH::Body& inBody2,
+            const JPH::ContactManifold& inManifold,
+            JPH::ContactSettings& ioSettings) const
+        {
+            if (inManifold.mRelativeContactPointsOn1.empty()) return;
+            SubShapeOverride ov1, ov2;
+            const bool hasOv1 = LookupSubShapeOverride(inBody1, inManifold.mSubShapeID1, ov1);
+            const bool hasOv2 = LookupSubShapeOverride(inBody2, inManifold.mSubShapeID2, ov2);
+            auto evalSurfaceVelWorld = [](const JPH::Body& body, const JPH::RVec3& contactWorld, const SubShapeOverride& ov) -> JPH::Vec3
+            {
+                if (ov.relLinearVelLocal.LengthSq() <= 1e-8f && ov.relAngularVelLocal.LengthSq() <= 1e-8f)
+                {
+                    return JPH::Vec3::sZero();
+                }
+                const JPH::Quat rot = body.GetRotation();
+                const JPH::Vec3 ptLocal = rot.Conjugated() * JPH::Vec3(contactWorld - body.GetPosition());
+                const JPH::Vec3 vLocal = ov.relLinearVelLocal + ov.relAngularVelLocal.Cross(ptLocal - ov.localOrigin);
+                return rot * vLocal;
+            };
+            if (hasOv1)
+            {
+                const JPH::RVec3 cp1 = inManifold.GetWorldSpaceContactPointOn1(0);
+                ioSettings.mRelativeLinearSurfaceVelocity -= evalSurfaceVelWorld(inBody1, cp1, ov1);
+            }
+            if (hasOv2 && !inManifold.mRelativeContactPointsOn2.empty())
+            {
+                const JPH::RVec3 cp2 = inManifold.GetWorldSpaceContactPointOn2(0);
+                ioSettings.mRelativeLinearSurfaceVelocity += evalSurfaceVelWorld(inBody2, cp2, ov2);
+            }
+        }
+
         void ApplyMaterialPairSettings(
             const JPH::Body& inBody1,
             const JPH::Body& inBody2,
             const JPH::ContactManifold& inManifold,
             JPH::ContactSettings& ioSettings) const
         {
+            SubShapeOverride ov1, ov2;
+            const bool hasOv1 = LookupSubShapeOverride(inBody1, inManifold.mSubShapeID1, ov1);
+            const bool hasOv2 = LookupSubShapeOverride(inBody2, inManifold.mSubShapeID2, ov2);
+
             std::lock_guard<std::mutex> lock(materialMutex);
             if (!hasMaterialLibrary)
             {
                 return;
             }
-            auto it1 = bodyMaterials.find(inBody1.GetID().GetIndexAndSequenceNumber());
-            auto it2 = bodyMaterials.find(inBody2.GetID().GetIndexAndSequenceNumber());
-            if (it1 == bodyMaterials.end() || it2 == bodyMaterials.end())
+            std::string mat1, mat2;
+            if (hasOv1 && !ov1.materialName.empty())
             {
-                return;
+                mat1 = ov1.materialName;
             }
-            const auto props = materialLibrary.ResolveContactProperties(it1->second, it2->second);
+            else
+            {
+                auto it1 = bodyMaterials.find(inBody1.GetID().GetIndexAndSequenceNumber());
+                if (it1 == bodyMaterials.end()) return;
+                mat1 = it1->second;
+            }
+            if (hasOv2 && !ov2.materialName.empty())
+            {
+                mat2 = ov2.materialName;
+            }
+            else
+            {
+                auto it2 = bodyMaterials.find(inBody2.GetID().GetIndexAndSequenceNumber());
+                if (it2 == bodyMaterials.end()) return;
+                mat2 = it2->second;
+            }
+            const auto props = materialLibrary.ResolveContactProperties(mat1, mat2);
 
             // Use static friction near zero tangential slip and dynamic friction once sliding
             const JPH::Vec3 relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
@@ -515,6 +554,7 @@ namespace FRCBananaSim::Physics
             JPH::ContactSettings& ioSettings) override
         {
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+            ApplyMovingSubShapeSurfaceVelocity(inBody1, inBody2, inManifold, ioSettings);
             RecordContact(inBody1, inBody2, inManifold, ioSettings);
             // An accepted one-way contact is a blocking one:
             // latch the pair until separation (see
@@ -533,23 +573,8 @@ namespace FRCBananaSim::Physics
             const JPH::ContactManifold& inManifold,
             JPH::ContactSettings& ioSettings) override
         {
-            // Interior piece-vs-chassis hull contact: validate is not
-            // re-called for a persisting pair, so a ball that entered
-            // shallow (accepted) and then sank deep into the hull would
-            // keep ejecting. Sensor it out while deep + slow; the
-            // contact re-solidifies on its own once penetration is back
-            // at surface depth. Sensored contacts are excluded from
-            // diagnostic aggregates by RecordContact.
-            if (inManifold.mRelativeContactPointsOn1.size() > 0 &&
-                IsInteriorPieceChassisContact(
-                    inBody1, inBody2, inManifold.mPenetrationDepth,
-                    inManifold.mWorldSpaceNormal,
-                    JPH::Vec3(inManifold.GetWorldSpaceContactPointOn1(0))))
-            {
-                ioSettings.mIsSensor = true;
-                return;
-            }
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
+            ApplyMovingSubShapeSurfaceVelocity(inBody1, inBody2, inManifold, ioSettings);
             // Resting on the entry face, then pushed the
             // allowed way: persisted contacts are not
             // re-validated, so sensor this contact out or the
@@ -637,23 +662,6 @@ namespace FRCBananaSim::Physics
                 }
             }
 
-            // Interior piece-vs-chassis hull contact (ball resting in
-            // the basket cavity inside the auto_hulls chassis shape):
-            // reject so the solver never ejects it into the plant.
-            // mPenetrationAxis points the way to move body2 out, same
-            // convention as the manifold normal; contact points are
-            // relative to inBaseOffset.
-            if (inCollisionResult.mPenetrationAxis.LengthSq() > 0.0f &&
-                IsInteriorPieceChassisContact(
-                    inBody1, inBody2,
-                    inCollisionResult.mPenetrationDepth,
-                    inCollisionResult.mPenetrationAxis.Normalized(),
-                    JPH::Vec3(inBaseOffset) +
-                        inCollisionResult.mContactPointOn1))
-            {
-                return JPH::ValidateResult::RejectContact;
-            }
-
             bool b1IsGamePiece = (inBody1.GetObjectLayer() == ObjectLayers::GamePiece);
             bool b2IsGamePiece = (inBody2.GetObjectLayer() == ObjectLayers::GamePiece);
 
@@ -695,6 +703,18 @@ namespace FRCBananaSim::Physics
                 !validateMovingVsStatic(inBody2, inBody1, inCollisionResult.mSubShapeID1))
             {
                 return JPH::ValidateResult::RejectContact;
+            }
+
+            if (inBody1.GetObjectLayer() == ObjectLayers::Moving &&
+                inBody2.GetObjectLayer() == ObjectLayers::Moving)
+            {
+                const uint64_t ud1 = getSubShapeUserData(inBody1, inCollisionResult.mSubShapeID1);
+                const uint64_t ud2 = getSubShapeUserData(inBody2, inCollisionResult.mSubShapeID2);
+                if (Components::UnpackSubShapeIgnoreOtherRobot(ud1) ||
+                    Components::UnpackSubShapeIgnoreOtherRobot(ud2))
+                {
+                    return JPH::ValidateResult::RejectContact;
+                }
             }
 
             return JPH::ValidateResult::AcceptContact;
@@ -1114,6 +1134,48 @@ namespace FRCBananaSim::Physics
         std::lock_guard<std::mutex> lock(contactListener->diagMutex);
         contactListener->bodyDebug.erase(
             bodyId.GetIndexAndSequenceNumber());
+    }
+
+    void JoltContext::RegisterSubShapeOverride(
+        JPH::BodyID bodyId, uint16_t tag, const SubShapeOverride& info)
+    {
+        if (!contactListener || bodyId.IsInvalid() || tag == 0) return;
+        std::lock_guard<std::mutex> lock(contactListener->subShapeMutex);
+        contactListener->subShapeOverrides[
+            ContactListenerImpl::SubShapeKey(bodyId.GetIndexAndSequenceNumber(), tag)] = info;
+    }
+
+    void JoltContext::UpdateSubShapeMotion(
+        JPH::BodyID bodyId, uint16_t tag,
+        JPH::Vec3 localOrigin,
+        JPH::Vec3 relLinearVelLocal,
+        JPH::Vec3 relAngularVelLocal)
+    {
+        if (!contactListener || bodyId.IsInvalid() || tag == 0) return;
+        std::lock_guard<std::mutex> lock(contactListener->subShapeMutex);
+        auto it = contactListener->subShapeOverrides.find(
+            ContactListenerImpl::SubShapeKey(bodyId.GetIndexAndSequenceNumber(), tag));
+        if (it != contactListener->subShapeOverrides.end())
+        {
+            it->second.localOrigin = localOrigin;
+            it->second.relLinearVelLocal = relLinearVelLocal;
+            it->second.relAngularVelLocal = relAngularVelLocal;
+        }
+    }
+
+    void JoltContext::UnregisterBodySubShapeOverrides(JPH::BodyID bodyId)
+    {
+        if (!contactListener || bodyId.IsInvalid()) return;
+        std::lock_guard<std::mutex> lock(contactListener->subShapeMutex);
+        const uint32_t targetId = bodyId.GetIndexAndSequenceNumber();
+        for (auto it = contactListener->subShapeOverrides.begin();
+             it != contactListener->subShapeOverrides.end();)
+        {
+            if (static_cast<uint32_t>(it->first >> 16) == targetId)
+                it = contactListener->subShapeOverrides.erase(it);
+            else
+                ++it;
+        }
     }
 
     ContactDiag::ContactStepSample
