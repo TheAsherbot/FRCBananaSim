@@ -25,16 +25,25 @@ namespace FRCBananaSim::Renderer::Systems
 
         void RenderUpdate() override;
 
+        /** Builds the current frame's RenderFrameSubmission (including entity velocities and extra triangles). */
+        void BuildSubmission(RenderFrameSubmission& outSubmission);
+
+        /** Optional pointer to caller-managed extra triangles (AprilTags, indicator lights, nets) rendered inside the HDR/camera passes. */
+        void SetExtraTriangles(const std::vector<SceneTriangleBatch>* tris) { extraTriangles_ = tris; }
+
     private:
         Renderer& renderer;
         struct DrawEntry
         {
             Components::MeshComponent mesh;
             Core::ECS::Components::WorldTransformComponent transform;
+            glm::vec3 linearVelocity{ 0.0f };
+            glm::vec3 angularVelocity{ 0.0f };
         };
         std::array<std::vector<PrimitiveInstance>, 5> opaqueBuckets_;
         std::array<std::vector<PrimitiveInstance>, 5> translucentBuckets_;
         std::vector<DrawEntry> opaqueGlbs_;
         std::vector<DrawEntry> translucentGlbs_;
+        const std::vector<SceneTriangleBatch>* extraTriangles_ = nullptr;
     };
 }

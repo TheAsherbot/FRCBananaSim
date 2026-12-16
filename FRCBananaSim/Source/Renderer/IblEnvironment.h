@@ -50,6 +50,16 @@ namespace FRCBananaSim::Renderer
          */
         void RenderSkybox(const glm::mat4& view, const glm::mat4& proj, const IblSettings& ibl, ShaderLibrary& shaders) const;
 
+        /**
+         * @brief Renders the HDR skybox backdrop and screen-space motion vectors (MRT attachment 1).
+         */
+        void RenderSkyboxWithVelocity(
+            const glm::mat4& view,
+            const glm::mat4& prevView,
+            const glm::mat4& proj,
+            const IblSettings& ibl,
+            ShaderLibrary& shaders) const;
+
         GLuint GetEnvCubemap() const { return envCubemap_; }
         GLuint GetIrradianceCubemap() const { return irradianceCubemap_; }
         GLuint GetPrefilterCubemap() const { return prefilterCubemap_; }

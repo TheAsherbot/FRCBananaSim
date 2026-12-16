@@ -153,7 +153,7 @@ namespace
     }
 } // namespace
 
-void VisualStudioPanel::DrawMainMenuBar(Renderer& renderer)
+void VisualStudioPanel::DrawMainMenuBar(Renderer& renderer, bool* limelightStudioOpen)
 {
     if (!ImGui::BeginMainMenuBar()) return;
 
@@ -164,6 +164,10 @@ void VisualStudioPanel::DrawMainMenuBar(Renderer& renderer)
     {
         ImGui::MenuItem("Visual & Lighting Studio", nullptr, &studioOpen_);
         ImGui::MenuItem("Fine-Tune Individual Lights", nullptr, &individualLightsOpen_);
+        if (limelightStudioOpen)
+        {
+            ImGui::MenuItem("Limelight & Camera Optics", nullptr, limelightStudioOpen);
+        }
         ImGui::Separator();
         if (ImGui::BeginMenu("Graphics Tier"))
         {
@@ -209,15 +213,25 @@ void VisualStudioPanel::DrawMainMenuBar(Renderer& renderer)
         ImGui::EndMenu();
     }
 
-    // Compact right-hand HUD pill
+    // Compact right-hand HUD pills
     const float fps = ImGui::GetIO().Framerate;
     char pillLabel[160];
     std::snprintf(pillLabel, sizeof(pillLabel), "Studio [%s | %.0f FPS]", store.activePresetName.c_str(), fps);
-    const float pillWidth = ImGui::CalcTextSize(pillLabel).x + 24.0f;
+    const float llWidth = limelightStudioOpen ? (ImGui::CalcTextSize("Limelight").x + 18.0f) : 0.0f;
+    const float pillWidth = ImGui::CalcTextSize(pillLabel).x + 24.0f + llWidth;
     const float avail = ImGui::GetContentRegionAvail().x;
     if (avail > pillWidth)
     {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - pillWidth);
+    }
+    if (limelightStudioOpen)
+    {
+        if (ImGui::SmallButton("Limelight"))
+        {
+            *limelightStudioOpen = !*limelightStudioOpen;
+        }
+        HoverTooltip("Open or close the Limelight & Camera Optics Studio (Distortion, Motion Blur, NT4 Server).");
+        ImGui::SameLine();
     }
     if (ImGui::SmallButton(pillLabel))
     {

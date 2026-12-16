@@ -19,6 +19,7 @@
 
 #include "Renderer/ArenaLightingRig.h"
 #include "Renderer/Camera.h"
+#include "Renderer/CameraOptics.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Input.h"
 #include "Renderer/RenderSettings.h"
@@ -40,6 +41,8 @@ namespace FRCBananaSim::Renderer
         glm::mat4 model{ 1.0f };
         glm::mat3 normalMatrix{ 1.0f };
         glm::vec4 color{ 1.0f };
+        glm::vec3 linearVelocity{ 0.0f };
+        glm::vec3 angularVelocity{ 0.0f };
     };
 
     struct PrimitiveBatchView
@@ -57,6 +60,14 @@ namespace FRCBananaSim::Renderer
         glm::quat rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
         glm::vec3 scale{ 1.0f };
         glm::vec4 tint{ 1.0f };
+        glm::vec3 linearVelocity{ 0.0f };
+        glm::vec3 angularVelocity{ 0.0f };
+    };
+
+    struct SceneTriangleBatch
+    {
+        std::vector<glm::vec3> positions;
+        glm::vec3 color{ 1.0f };
     };
 
     struct RenderFrameSubmission
@@ -65,6 +76,7 @@ namespace FRCBananaSim::Renderer
         std::vector<PrimitiveBatchView> translucentPrimitives;
         std::vector<GlbSubmission> opaqueGlbs;
         std::vector<GlbSubmission> translucentGlbs;
+        const std::vector<SceneTriangleBatch>* extraTriangles = nullptr;
     };
 
     struct GpuFrameStats
@@ -108,6 +120,19 @@ namespace FRCBananaSim::Renderer
 
         void BeginFrame();
         void RenderSceneFrame(const RenderFrameSubmission& submission);
+
+        // Block 10 Offscreen Camera Optics Pipeline
+        bool RenderSimCamera(
+            const SimCameraConfig& cam,
+            const CameraWorldPoseAndMotion& camPose,
+            const RenderFrameSubmission& submission);
+        uint32_t GetCameraOutputTexture(const std::string& cameraName) const;
+        bool ReadCameraImageRgba8(
+            const std::string& cameraName,
+            int& outWidth,
+            int& outHeight,
+            std::vector<uint8_t>& outRgba8TopToBottom) const;
+        void ClearSimCameras();
 
         void DrawMesh(const MeshComponent& mesh, const WorldTransformComponent& worldTransform);
 

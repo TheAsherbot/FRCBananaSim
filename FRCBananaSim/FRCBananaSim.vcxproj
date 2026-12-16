@@ -90,18 +90,18 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcored.lib;wpinetd.lib;wpiutild.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -113,18 +113,18 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
       <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
       <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
     </Link>
@@ -136,18 +136,18 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcored.lib;wpinetd.lib;wpiutild.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -159,18 +159,18 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
       <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
       <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
     </Link>
@@ -281,7 +281,10 @@
     <ClCompile Include="Source\Renderer\ShaderLibrary.cpp" />
     <ClCompile Include="Source\Renderer\ShadowSystem.cpp" />
     <ClCompile Include="Source\Renderer\SmartMaterialMapper.cpp" />
+    <ClCompile Include="Source\Renderer\CameraOptics.cpp" />
     <ClCompile Include="Source\Renderer\UI\VisualStudioPanel.cpp" />
+    <ClCompile Include="Source\Renderer\UI\LimelightStudioPanel.cpp" />
+    <ClCompile Include="Source\Bridge\LimelightNT4Server.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Source\Actuation\BatteryModel.h" />
@@ -347,6 +350,9 @@
     <ClInclude Include="Source\Renderer\Components\MeshComponent.h" />
     <ClInclude Include="Source\Renderer\Input.h" />
     <ClInclude Include="Source\Renderer\Renderer.h" />
+    <ClInclude Include="Source\Renderer\CameraOptics.h" />
+    <ClInclude Include="Source\Renderer\UI\LimelightStudioPanel.h" />
+    <ClInclude Include="Source\Bridge\LimelightNT4Server.h" />
     <ClInclude Include="Source\Renderer\Systems\RenderSystem.h" />
     <ClInclude Include="Source\Robot\Drivetrain\Systems\SwerveTerrainProbe.h" />
     <ClInclude Include="Source\Calibration\CalibrationOverlay.h" />

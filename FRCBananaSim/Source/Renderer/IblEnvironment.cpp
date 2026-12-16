@@ -413,7 +413,7 @@ void IblEnvironment::BindForPbrPass() const
 
 void IblEnvironment::RenderSkybox(const glm::mat4& view, const glm::mat4& proj, const IblSettings& ibl, ShaderLibrary& shaders) const
 {
-    const GLuint prog = shaders.GetSkyboxProgram();
+    const GLuint prog = shaders.GetSkyboxProgram(false);
     if (!prog || !envCubemap_) return;
 
     const glm::mat4 rotView = glm::mat4(glm::mat3(view));
@@ -425,6 +425,41 @@ void IblEnvironment::RenderSkybox(const glm::mat4& view, const glm::mat4& proj, 
 
     glUseProgram(prog);
     glUniformMatrix4fv(glGetUniformLocation(prog, "uRotViewProj"), 1, GL_FALSE, glm::value_ptr(rotViewProj));
+    glUniform1f(glGetUniformLocation(prog, "uExposure"), std::max(ibl.backdropExposure, 0.05f));
+    glUniform1i(glGetUniformLocation(prog, "uEnvMap"), 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, envCubemap_);
+
+    glBindVertexArray(cubeVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glBindVertexArray(0);
+
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+}
+
+void IblEnvironment::RenderSkyboxWithVelocity(
+    const glm::mat4& view,
+    const glm::mat4& prevView,
+    const glm::mat4& proj,
+    const IblSettings& ibl,
+    ShaderLibrary& shaders) const
+{
+    const GLuint prog = shaders.GetSkyboxProgram(true);
+    if (!prog || !envCubemap_) return;
+
+    const glm::mat4 rotView = glm::mat4(glm::mat3(view));
+    const glm::mat4 prevRotView = glm::mat4(glm::mat3(prevView));
+    const glm::mat4 rotViewProj = proj * rotView;
+    const glm::mat4 prevRotViewProj = proj * prevRotView;
+
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+
+    glUseProgram(prog);
+    glUniformMatrix4fv(glGetUniformLocation(prog, "uRotViewProj"), 1, GL_FALSE, glm::value_ptr(rotViewProj));
+    glUniformMatrix4fv(glGetUniformLocation(prog, "uPrevRotViewProj"), 1, GL_FALSE, glm::value_ptr(prevRotViewProj));
     glUniform1f(glGetUniformLocation(prog, "uExposure"), std::max(ibl.backdropExposure, 0.05f));
     glUniform1i(glGetUniformLocation(prog, "uEnvMap"), 0);
     glActiveTexture(GL_TEXTURE0);

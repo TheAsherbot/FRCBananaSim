@@ -24,7 +24,7 @@ namespace FRCBananaSim::Renderer::UI
         /**
          * @brief Renders the compact top ImGui Main Menu Bar (View -> Visual & Lighting Studio, Presets, Quality Pill).
          */
-        void DrawMainMenuBar(Renderer& renderer);
+        void DrawMainMenuBar(Renderer& renderer, bool* limelightStudioOpen = nullptr);
 
         /**
          * @brief Renders the main Visual & Lighting Studio window and optional Individual Light Editor pop-out.

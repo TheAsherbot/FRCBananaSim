@@ -119,13 +119,15 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Renderer/RenderSettings.cpp
     FRCBananaSim/Source/Renderer/SmartMaterialMapper.cpp
     FRCBananaSim/Source/Renderer/ArenaLightingRig.cpp
+    FRCBananaSim/Source/Renderer/CameraOptics.cpp
 )
 
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
 
-# Headless WPILib NT4 calibration transport library (robot host + desktop client)
+# Headless WPILib NT4 calibration & Limelight transport library (robot host + desktop client)
 add_library(FRCBananaNT4 STATIC
     FRCBananaSim/Source/Calibration/NT4CalibrationBridge.cpp
+    FRCBananaSim/Source/Bridge/LimelightNT4Server.cpp
 )
 target_compile_definitions(FRCBananaNT4 PUBLIC NO_PROTOBUF)
 target_include_directories(FRCBananaNT4 PUBLIC ${NTCORE_INCLUDES})
@@ -177,6 +179,7 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
     FRCBananaSim/Source/Renderer/UI/VisualStudioPanel.cpp
+    FRCBananaSim/Source/Renderer/UI/LimelightStudioPanel.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionLoader.cpp
@@ -214,7 +217,7 @@ target_link_directories(FRCBananaEngine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
 )
 
-target_link_libraries(FRCBananaEngine PUBLIC FRCBananaPlant)
+target_link_libraries(FRCBananaEngine PUBLIC FRCBananaPlant FRCBananaNT4)
 target_link_libraries(FRCBananaEngine PRIVATE
     glfw3
     Jolt
@@ -237,6 +240,7 @@ target_link_directories(FRCBananaSim PRIVATE
 )
 
 target_link_libraries(FRCBananaSim PRIVATE
+    FRCBananaNT4
     FRCBananaPlant
     glfw3
     Jolt
@@ -505,6 +509,7 @@ set(TEST_SOURCES
     External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
     Tests/Renderer/Block9RenderTests.cpp
+    Tests/Renderer/Block10CameraTests.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -575,6 +580,7 @@ add_test(NAME PipelineIntegrationTest COMMAND FRCBananaSim_Tests --pipeline-inte
 add_test(NAME GamePiecesTest COMMAND FRCBananaSim_Tests --game-pieces)
 add_test(NAME FieldTest COMMAND FRCBananaSim_Tests --field-loader)
 add_test(NAME Block9RenderTest COMMAND FRCBananaSim_Tests --block9-render)
+add_test(NAME Block10CameraTest COMMAND FRCBananaSim_Tests --block10-camera)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.

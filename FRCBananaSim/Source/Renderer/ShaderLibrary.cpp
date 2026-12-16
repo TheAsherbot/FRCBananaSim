@@ -316,6 +316,366 @@ void main()
 }
 )";
 
+    const char* kSkyboxVelVert = R"(
+#version 330 core
+layout (location = 0) in vec3 aPos;
+out vec3 vDir;
+out vec4 vClipCurr;
+out vec4 vClipPrev;
+uniform mat4 uRotViewProj;
+uniform mat4 uPrevRotViewProj;
+void main()
+{
+    vDir = aPos;
+    vec4 pos = uRotViewProj * vec4(aPos, 1.0);
+    vClipCurr = pos.xyww;
+    vec4 pPrev = uPrevRotViewProj * vec4(aPos, 1.0);
+    vClipPrev = pPrev.xyww;
+    gl_Position = pos.xyww;
+}
+)";
+
+    const char* kSkyboxVelFrag = R"(
+#version 330 core
+in vec3 vDir;
+in vec4 vClipCurr;
+in vec4 vClipPrev;
+layout (location = 0) out vec4 FragColor;
+layout (location = 1) out vec2 OutVelocity;
+uniform samplerCube uEnvMap;
+uniform float uExposure;
+void main()
+{
+    vec3 env = textureLod(uEnvMap, normalize(vDir), 0.0).rgb * uExposure;
+    FragColor = vec4(env, 1.0);
+    if (vClipCurr.w > 1e-4 && vClipPrev.w > 1e-4)
+    {
+        vec2 ndcC = vClipCurr.xy / vClipCurr.w;
+        vec2 ndcP = vClipPrev.xy / vClipPrev.w;
+        OutVelocity = clamp((ndcC - ndcP) * 0.5, vec2(-0.5), vec2(0.5));
+    }
+    else
+    {
+        OutVelocity = vec2(0.0);
+    }
+}
+)";
+
+    const char* kSceneTriVert = R"(
+#version 330 core
+layout (location = 0) in vec3 aPos;
+layout (location = 1) in vec3 aColor;
+uniform mat4 uViewProj;
+out vec3 vColor;
+void main()
+{
+    vColor = aColor;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+)";
+
+    const char* kSceneTriFrag = R"(
+#version 330 core
+in vec3 vColor;
+out vec4 FragColor;
+void main()
+{
+    FragColor = vec4(vColor, 1.0);
+}
+)";
+
+    const char* kSceneTriVelVert = R"(
+#version 330 core
+layout (location = 0) in vec3 aPos;
+layout (location = 1) in vec3 aColor;
+uniform mat4 uViewProj;
+uniform mat4 uPrevViewProj;
+out vec3 vColor;
+out vec4 vClipCurr;
+out vec4 vClipPrev;
+void main()
+{
+    vColor = aColor;
+    vec4 wp = vec4(aPos, 1.0);
+    vClipCurr = uViewProj * wp;
+    vClipPrev = uPrevViewProj * wp;
+    gl_Position = vClipCurr;
+}
+)";
+
+    const char* kSceneTriVelFrag = R"(
+#version 330 core
+in vec3 vColor;
+in vec4 vClipCurr;
+in vec4 vClipPrev;
+layout (location = 0) out vec4 FragColor;
+layout (location = 1) out vec2 OutVelocity;
+void main()
+{
+    FragColor = vec4(vColor, 1.0);
+    if (vClipCurr.w > 1e-4 && vClipPrev.w > 1e-4)
+    {
+        vec2 ndcC = vClipCurr.xy / vClipCurr.w;
+        vec2 ndcP = vClipPrev.xy / vClipPrev.w;
+        OutVelocity = clamp((ndcC - ndcP) * 0.5, vec2(-0.5), vec2(0.5));
+    }
+    else
+    {
+        OutVelocity = vec2(0.0);
+    }
+}
+)";
+
+    const char* kVelTileFrag = R"(
+#version 330 core
+out vec2 OutVel;
+uniform sampler2D uVelocityTex;
+uniform ivec2 uInputSize;
+void main()
+{
+    ivec2 tile = ivec2(gl_FragCoord.xy);
+    ivec2 base = tile * 16;
+    vec2 best = vec2(0.0);
+    float bestLen2 = 0.0;
+    for (int dy = 0; dy < 16; ++dy)
+    {
+        int py = min(base.y + dy, uInputSize.y - 1);
+        for (int dx = 0; dx < 16; ++dx)
+        {
+            int px = min(base.x + dx, uInputSize.x - 1);
+            vec2 v = texelFetch(uVelocityTex, ivec2(px, py), 0).rg;
+            float l2 = dot(v, v);
+            if (l2 > bestLen2) { bestLen2 = l2; best = v; }
+        }
+    }
+    OutVel = best;
+}
+)";
+
+    const char* kVelNeighborMaxFrag = R"(
+#version 330 core
+out vec2 OutVel;
+uniform sampler2D uVelTileTex;
+uniform ivec2 uTileSize;
+void main()
+{
+    ivec2 tile = ivec2(gl_FragCoord.xy);
+    vec2 best = vec2(0.0);
+    float bestLen2 = 0.0;
+    for (int dy = -4; dy <= 4; ++dy)
+    {
+        for (int dx = -4; dx <= 4; ++dx)
+        {
+            ivec2 tc = clamp(tile + ivec2(dx, dy), ivec2(0), uTileSize - ivec2(1));
+            vec2 v = texelFetch(uVelTileTex, tc, 0).rg;
+            float l2 = dot(v, v);
+            if (l2 > bestLen2) { bestLen2 = l2; best = v; }
+        }
+    }
+    OutVel = best;
+}
+)";
+
+    const char* kCameraOpticsFrag = R"(
+#version 330 core
+in vec2 vUv;
+out vec4 FragColor;
+
+uniform sampler2D uHdrColor;
+uniform sampler2D uVelocityTex;
+uniform sampler2D uBloomColor;
+uniform sampler2D uVelMaxTex;
+
+uniform vec2 uResolution;
+uniform vec2 uOverscanSize;
+uniform vec2 uFocal;
+uniform vec2 uPrincipal;
+uniform vec2 uOverscanPrincipal;
+uniform vec3 uDistK123;
+uniform vec2 uDistP12;
+
+uniform int uEnableDistortion;
+uniform int uEnableMotionBlur;
+uniform int uMotionBlurSamples;
+uniform int uRollingShutterEnabled;
+uniform float uRollingShutterReadoutMs;
+uniform float uExposureMs;
+uniform int uAutoNormalizeExposure;
+uniform float uReferenceExposureMs;
+uniform float uExposureCompEv;
+uniform float uGainDb;
+uniform float uShotNoiseStrength;
+uniform float uSensorNoiseStdDev;
+uniform int uMonochromeNoise;
+uniform float uNoiseSeed;
+uniform int uToneMapMode;
+uniform float uBloomIntensity;
+uniform float uGamma;
+
+float CamHash12(vec2 p)
+{
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float CamGauss(vec2 px, float seed)
+{
+    float u1 = CamHash12(px + vec2(seed * 17.3, seed * 31.7));
+    float u2 = CamHash12(px * 1.37 + vec2(seed * 53.1, seed * 11.9));
+    return (u1 + u2 - 1.0) * 1.41421356;
+}
+
+vec3 CamToneAces(vec3 x)
+{
+    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 CamToneAgX(vec3 col)
+{
+    const mat3 agxMat = mat3(
+        0.84247906, 0.04232824, 0.04237565,
+        0.07843360, 0.87846864, 0.07843360,
+        0.07922375, 0.07916613, 0.87914297);
+    const mat3 invAgxMat = mat3(
+         1.19687900, -0.05289685, -0.05297163,
+        -0.09802088,  1.15190313, -0.09804345,
+        -0.09902974, -0.09896118,  1.15107367);
+    vec3 val = max(agxMat * col, vec3(1e-6));
+    val = clamp((log2(val) - (-12.47393)) / (4.026069 - (-12.47393)), 0.0, 1.0);
+    vec3 x2 = val * val;
+    vec3 x4 = x2 * x2;
+    val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
+    val = invAgxMat * val;
+    return clamp(pow(max(val, vec3(0.0)), vec3(2.2)), 0.0, 1.0);
+}
+
+vec3 CamToneNeutral(vec3 x)
+{
+    const float A = 0.15, B = 0.50, C = 0.10, D = 0.20, E = 0.02, F = 0.30;
+    vec3 num = ((x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F)) - E / F;
+    float w = 11.2;
+    float denom = ((w * (A * w + C * B) + D * E) / (w * (A * w + B) + D * F)) - E / F;
+    return clamp(num / denom, 0.0, 1.0);
+}
+
+void main()
+{
+    vec2 uvSrc = vUv;
+    float uPx = vUv.x * uResolution.x;
+    float vPx = (1.0 - vUv.y) * uResolution.y;
+
+    if (uEnableDistortion != 0)
+    {
+        vec2 xd = (vec2(uPx, vPx) - uPrincipal) / max(uFocal, vec2(1.0));
+        vec2 x = xd;
+        for (int i = 0; i < 8; ++i)
+        {
+            float r2 = dot(x, x);
+            float r4 = r2 * r2;
+            float r6 = r4 * r2;
+            float radial = 1.0 + uDistK123.x * r2 + uDistK123.y * r4 + uDistK123.z * r6;
+            vec2 tang = vec2(
+                2.0 * uDistP12.x * x.x * x.y + uDistP12.y * (r2 + 2.0 * x.x * x.x),
+                uDistP12.x * (r2 + 2.0 * x.y * x.y) + 2.0 * uDistP12.y * x.x * x.y);
+            x = (xd - tang) / max(radial, 0.1);
+        }
+        float uOs = uFocal.x * x.x + uOverscanPrincipal.x;
+        float vOs = uFocal.y * x.y + uOverscanPrincipal.y;
+        uvSrc = vec2(uOs / max(uOverscanSize.x, 1.0), 1.0 - vOs / max(uOverscanSize.y, 1.0));
+    }
+    else if (any(notEqual(uOverscanSize, uResolution)))
+    {
+        float uOs = uPx + (uOverscanPrincipal.x - uPrincipal.x);
+        float vOs = vPx + (uOverscanPrincipal.y - uPrincipal.y);
+        uvSrc = vec2(uOs / max(uOverscanSize.x, 1.0), 1.0 - vOs / max(uOverscanSize.y, 1.0));
+    }
+
+    vec2 uvClamped = clamp(uvSrc, vec2(0.0), vec2(1.0));
+    vec2 velCenter = texture(uVelocityTex, uvClamped).rg;
+    vec2 velMax = texture(uVelMaxTex, uvClamped).rg;
+
+    vec2 sampleCenter = uvClamped;
+    if (uRollingShutterEnabled != 0 && uExposureMs > 0.01 && dot(velMax, velMax) > 1e-8)
+    {
+        float rowNorm = (1.0 - vUv.y) - 0.5;
+        vec2 shiftedUv = clamp(sampleCenter + velMax * (rowNorm * (uRollingShutterReadoutMs / uExposureMs)), vec2(0.0), vec2(1.0));
+        vec2 velShifted = texture(uVelocityTex, shiftedUv).rg;
+        if (dot(velCenter, velCenter) > 1e-8 || dot(velShifted, velShifted) > 1e-8)
+        {
+            sampleCenter = shiftedUv;
+        }
+    }
+
+    vec3 centerHdr = texture(uHdrColor, sampleCenter).rgb;
+    vec2 velSample = texture(uVelocityTex, sampleCenter).rg;
+    vec2 velBlurMax = texture(uVelMaxTex, sampleCenter).rg;
+    vec2 blurVec = (dot(velBlurMax, velBlurMax) > dot(velSample, velSample)) ? velBlurMax : velSample;
+
+    vec3 hdr = vec3(0.0);
+    if (uEnableMotionBlur != 0 && uMotionBlurSamples > 1 && dot(blurVec, blurVec) > 1e-8)
+    {
+        int n = clamp(uMotionBlurSamples, 2, 32);
+        float blurPxLen = length(blurVec * uOverscanSize);
+        float centerVelPx = length(velSample * uOverscanSize);
+        for (int i = 0; i < 32; ++i)
+        {
+            if (i >= n) break;
+            float t = (float(i) + 0.5) / float(n) - 0.5;
+            vec2 tapUv = clamp(sampleCenter + blurVec * t, vec2(0.0), vec2(1.0));
+            float distPx = abs(t) * blurPxLen;
+            float tapVelPx = length(texture(uVelocityTex, tapUv).rg * uOverscanSize);
+            bool contrib = (distPx <= 0.5 * centerVelPx + 0.75) || (distPx <= 0.5 * tapVelPx + 0.75);
+            hdr += contrib ? texture(uHdrColor, tapUv).rgb : centerHdr;
+        }
+        hdr /= float(n);
+    }
+    else
+    {
+        hdr = centerHdr;
+    }
+
+    hdr += texture(uBloomColor, sampleCenter).rgb * uBloomIntensity;
+
+    float gainLin = pow(10.0, uGainDb / 20.0);
+    float expScale = (uAutoNormalizeExposure != 0)
+        ? 1.0
+        : (max(uExposureMs, 0.01) / max(uReferenceExposureMs, 0.01));
+    hdr *= expScale * exp2(uExposureCompEv) * gainLin;
+
+    vec3 mapped = hdr;
+    if (uToneMapMode == 0) mapped = CamToneAces(hdr);
+    else if (uToneMapMode == 1) mapped = CamToneAgX(hdr);
+    else if (uToneMapMode == 2) mapped = hdr / (hdr + vec3(1.0));
+    else if (uToneMapMode == 3) mapped = CamToneNeutral(hdr);
+    else mapped = clamp(hdr, 0.0, 1.0);
+
+    if (uSensorNoiseStdDev > 0.0 || uShotNoiseStrength > 0.0)
+    {
+        vec3 nVec;
+        if (uMonochromeNoise != 0)
+        {
+            float g = CamGauss(gl_FragCoord.xy, uNoiseSeed);
+            nVec = vec3(g);
+        }
+        else
+        {
+            nVec = vec3(
+                CamGauss(gl_FragCoord.xy, uNoiseSeed + 1.13),
+                CamGauss(gl_FragCoord.xy, uNoiseSeed + 7.41),
+                CamGauss(gl_FragCoord.xy, uNoiseSeed + 13.79));
+        }
+        vec3 shotSigma = sqrt(max(mapped, vec3(0.0))) * uShotNoiseStrength * sqrt(gainLin);
+        float readSigma = uSensorNoiseStdDev * gainLin;
+        mapped = clamp(mapped + nVec * (shotSigma + vec3(readSigma)), 0.0, 1.0);
+    }
+
+    vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / max(uGamma, 1.0)));
+    FragColor = vec4(srgb, 1.0);
+}
+)";
+
     const char* kBloomExtractFrag = R"(
 #version 330 core
 in vec2 vUv;
@@ -512,8 +872,12 @@ void main()
     std::string BuildPbrVert(const PbrShaderKey& key)
     {
         std::ostringstream ss;
-        ss << "#version 330 core\n"
-           << "layout (location = 0) in vec3 aPos;\n"
+        ss << "#version 330 core\n";
+        if (key.writeVelocity)
+        {
+            ss << "#define WRITE_VELOCITY 1\n";
+        }
+        ss << "layout (location = 0) in vec3 aPos;\n"
            << "layout (location = 1) in vec3 aNormal;\n"
            << "layout (location = 2) in vec2 aUv0;\n"
            << "layout (location = 3) in vec2 aUv1;\n"
@@ -524,15 +888,30 @@ void main()
             ss << "layout (location = 6) in mat4 iModel;\n"
                << "layout (location = 10) in mat3 iNormalMat;\n"
                << "layout (location = 13) in vec4 iColorTint;\n";
+            if (key.writeVelocity)
+            {
+                ss << "layout (std140) uniform PrevModelBlock { mat4 uPrevModels[256]; };\n"
+                   << "uniform int uHasPrevModels;\n";
+            }
         }
         else
         {
             ss << "uniform mat4 uModel;\n"
                << "uniform mat3 uNormalMat;\n"
                << "uniform vec4 uColorTint;\n";
+            if (key.writeVelocity)
+            {
+                ss << "uniform mat4 uPrevModel;\n";
+            }
         }
-        ss << "uniform mat4 uViewProj;\n"
-           << "out vec3 vWorldPos;\n"
+        ss << "uniform mat4 uViewProj;\n";
+        if (key.writeVelocity)
+        {
+            ss << "uniform mat4 uPrevViewProj;\n"
+               << "out vec4 vClipCurr;\n"
+               << "out vec4 vClipPrev;\n";
+        }
+        ss << "out vec3 vWorldPos;\n"
            << "out vec3 vLocalPos;\n"
            << "out vec3 vNormal;\n"
            << "out vec3 vTangent;\n"
@@ -554,8 +933,21 @@ void main()
            << "    vUv0 = aUv0;\n"
            << "    vUv1 = aUv1;\n"
            << "    vColor0 = aColor0;\n"
-           << "    gl_Position = uViewProj * wp;\n"
-           << "}\n";
+           << "    gl_Position = uViewProj * wp;\n";
+        if (key.writeVelocity)
+        {
+            if (key.instanced)
+            {
+                ss << "    mat4 prevM = (uHasPrevModels != 0 && gl_InstanceID < 256) ? uPrevModels[gl_InstanceID] : M;\n";
+            }
+            else
+            {
+                ss << "    mat4 prevM = uPrevModel;\n";
+            }
+            ss << "    vClipCurr = gl_Position;\n"
+               << "    vClipPrev = uPrevViewProj * (prevM * vec4(aPos, 1.0));\n";
+        }
+        ss << "}\n";
         return ss.str();
     }
 
@@ -570,7 +962,23 @@ in vec2 vUv1;
 in vec4 vColor0;
 in vec4 vInstanceTint;
 
+#if defined(WRITE_VELOCITY)
+in vec4 vClipCurr;
+in vec4 vClipPrev;
+layout (location = 0) out vec4 FragColor;
+layout (location = 1) out vec2 OutVelocity;
+vec2 ComputeScreenVelocity()
+{
+    if (vClipCurr.w <= 1e-4 || vClipPrev.w <= 1e-4) return vec2(0.0);
+    vec2 ndcC = vClipCurr.xy / vClipCurr.w;
+    vec2 ndcP = vClipPrev.xy / vClipPrev.w;
+    return clamp((ndcC - ndcP) * 0.5, vec2(-0.5), vec2(0.5));
+}
+#define EMIT_OUTPUT(col) do { FragColor = (col); OutVelocity = ComputeScreenVelocity(); } while(false)
+#else
 out vec4 FragColor;
+#define EMIT_OUTPUT(col) do { FragColor = (col); } while(false)
+#endif
 
 const float PI = 3.14159265359;
 
@@ -1057,11 +1465,11 @@ void main()
 
     // Diagnostic mode views
 #if defined(TIER_DIAGNOSTIC)
-    if (uDiagnosticMode == 2) { FragColor = vec4(pow(baseColor.rgb, vec3(1.0)), baseColor.a); return; }
-    if (uDiagnosticMode == 3) { FragColor = vec4(N * 0.5 + 0.5, 1.0); return; }
-    if (uDiagnosticMode == 4) { FragColor = vec4(vec3(roughness), 1.0); return; }
-    if (uDiagnosticMode == 5) { FragColor = vec4(vec3(metallic), 1.0); return; }
-    if (uDiagnosticMode == 6) { FragColor = vec4(vec3(ao), 1.0); return; }
+    if (uDiagnosticMode == 2) { EMIT_OUTPUT(vec4(pow(baseColor.rgb, vec3(1.0)), baseColor.a)); return; }
+    if (uDiagnosticMode == 3) { EMIT_OUTPUT(vec4(N * 0.5 + 0.5, 1.0)); return; }
+    if (uDiagnosticMode == 4) { EMIT_OUTPUT(vec4(vec3(roughness), 1.0)); return; }
+    if (uDiagnosticMode == 5) { EMIT_OUTPUT(vec4(vec3(metallic), 1.0)); return; }
+    if (uDiagnosticMode == 6) { EMIT_OUTPUT(vec4(vec3(ao), 1.0)); return; }
     if (uDiagnosticMode == 7)
     {
         float vd = -(uView * vec4(vWorldPos, 1.0)).z;
@@ -1070,20 +1478,20 @@ void main()
         if (vd > uCsmSplits.y) cascCol = vec3(0.95, 0.25, 0.2);
         if (vd > uCsmSplits.z) cascCol = vec3(0.55, 0.25, 0.95);
         float sh = SampleCsmShadow(vWorldPos, geomN, uKeyDir);
-        FragColor = vec4(cascCol * (0.35 + 0.65 * sh), 1.0);
+        EMIT_OUTPUT(vec4(cascCol * (0.35 + 0.65 * sh), 1.0));
         return;
     }
     // White clay diagnostic Lambert + key shadow
     float clayDiff = max(dot(N, -uKeyDir), 0.0);
     float claySh = SampleCsmShadow(vWorldPos, geomN, uKeyDir);
     vec3 clay = vec3(0.76) * (0.25 + 0.75 * clayDiff * claySh);
-    FragColor = vec4(clay, baseColor.a);
+    EMIT_OUTPUT(vec4(clay, baseColor.a));
     return;
 #endif
 
     if (uUnlit != 0)
     {
-        FragColor = vec4(baseColor.rgb + emissive, baseColor.a);
+        EMIT_OUTPUT(vec4(baseColor.rgb + emissive, baseColor.a));
         return;
     }
 
@@ -1091,7 +1499,7 @@ void main()
     float diffLow = max(dot(N, -uKeyDir), 0.0);
     float shLow = SampleCsmShadow(vWorldPos, geomN, uKeyDir);
     vec3 litLow = baseColor.rgb * (0.32 + 0.68 * diffLow * shLow * uKeyColor) + emissive;
-    FragColor = vec4(litLow, baseColor.a);
+    EMIT_OUTPUT(vec4(litLow, baseColor.a));
     return;
 #endif
 
@@ -1214,7 +1622,7 @@ void main()
 #endif
 
     vec3 color = ambient + Lo + emissive;
-    FragColor = vec4(color, baseColor.a);
+    EMIT_OUTPUT(vec4(color, baseColor.a));
 }
 )";
 } // namespace
@@ -1301,6 +1709,11 @@ void ShaderLibrary::BindStandardPbrSamplers(GLuint prog)
     setUnit("uPointShadowMap1", 13);
     setUnit("uPointShadowMap2", 14);
     setUnit("uPointShadowMap3", 15);
+    const GLuint prevBlk = glGetUniformBlockIndex(prog, "PrevModelBlock");
+    if (prevBlk != GL_INVALID_INDEX)
+    {
+        glUniformBlockBinding(prog, prevBlk, 0);
+    }
 }
 
 bool ShaderLibrary::InitializeCoreShaders()
@@ -1314,6 +1727,12 @@ bool ShaderLibrary::InitializeCoreShaders()
     prefilterEnvProgram_ = CompileProgram(kCubemapPassVert, kPrefilterEnvFrag, "prefilter_env");
     brdfLutProgram_ = CompileProgram(kFullscreenQuadVert, kBrdfLutFrag, "brdf_lut");
     skyboxProgram_ = CompileProgram(kSkyboxVert, kSkyboxFrag, "skybox");
+    skyboxVelProgram_ = CompileProgram(kSkyboxVelVert, kSkyboxVelFrag, "skybox_vel");
+    sceneTriProgram_ = CompileProgram(kSceneTriVert, kSceneTriFrag, "scene_tri");
+    sceneTriVelProgram_ = CompileProgram(kSceneTriVelVert, kSceneTriVelFrag, "scene_tri_vel");
+    cameraOpticsProgram_ = CompileProgram(kFullscreenQuadVert, kCameraOpticsFrag, "camera_optics");
+    velTileProgram_ = CompileProgram(kFullscreenQuadVert, kVelTileFrag, "vel_tile");
+    velNeighborMaxProgram_ = CompileProgram(kFullscreenQuadVert, kVelNeighborMaxFrag, "vel_neighbor_max");
     bloomExtractProgram_ = CompileProgram(kFullscreenQuadVert, kBloomExtractFrag, "bloom_extract");
     bloomBlurProgram_ = CompileProgram(kFullscreenQuadVert, kBloomBlurFrag, "bloom_blur");
     postCompositeProgram_ = CompileProgram(kFullscreenQuadVert, kPostCompositeFrag, "post_composite");
@@ -1336,7 +1755,8 @@ bool ShaderLibrary::InitializeCoreShaders()
 
     return vsmBlurProgram_ && arenaEnvProgram_ && equirectToCubeProgram_
         && irradianceConvProgram_ && prefilterEnvProgram_ && brdfLutProgram_
-        && skyboxProgram_ && bloomExtractProgram_ && bloomBlurProgram_
+        && skyboxProgram_ && skyboxVelProgram_ && sceneTriProgram_ && sceneTriVelProgram_
+        && cameraOpticsProgram_ && velTileProgram_ && velNeighborMaxProgram_ && bloomExtractProgram_ && bloomBlurProgram_
         && postCompositeProgram_ && debugLineProgram_;
 }
 
@@ -1367,6 +1787,12 @@ void ShaderLibrary::Shutdown()
     del(prefilterEnvProgram_);
     del(brdfLutProgram_);
     del(skyboxProgram_);
+    del(skyboxVelProgram_);
+    del(sceneTriProgram_);
+    del(sceneTriVelProgram_);
+    del(cameraOpticsProgram_);
+    del(velTileProgram_);
+    del(velNeighborMaxProgram_);
     del(bloomExtractProgram_);
     del(bloomBlurProgram_);
     del(postCompositeProgram_);
@@ -1385,6 +1811,10 @@ GLuint ShaderLibrary::GetPbrProgram(const PbrShaderKey& key)
 
     std::ostringstream defs;
     defs << "#version 330 core\n";
+    if (key.writeVelocity)
+    {
+        defs << "#define WRITE_VELOCITY 1\n";
+    }
     switch (key.tier)
     {
     case RenderFidelityTier::Ultra: defs << "#define TIER_ULTRA 1\n"; break;
@@ -1434,9 +1864,12 @@ void ShaderLibrary::CachePbrUniforms(GLuint prog)
 {
     PbrUniformLocs loc{};
     loc.uModel = glGetUniformLocation(prog, "uModel");
+    loc.uPrevModel = glGetUniformLocation(prog, "uPrevModel");
     loc.uNormalMat = glGetUniformLocation(prog, "uNormalMat");
     loc.uColorTint = glGetUniformLocation(prog, "uColorTint");
     loc.uViewProj = glGetUniformLocation(prog, "uViewProj");
+    loc.uPrevViewProj = glGetUniformLocation(prog, "uPrevViewProj");
+    loc.uHasPrevModels = glGetUniformLocation(prog, "uHasPrevModels");
     loc.uView = glGetUniformLocation(prog, "uView");
     loc.uCamPos = glGetUniformLocation(prog, "uCamPos");
     loc.uTimeS = glGetUniformLocation(prog, "uTimeS");

@@ -41,19 +41,19 @@
     "rig": {
       "arenaLengthM": 16.540000915527344,
       "arenaWidthM": 8.210000038146973,
-      "arrangement": 2,
+      "arrangement": 3,
       "beamSpreadScale": 1.0,
-      "ceilingHeightM": 4.0,
+      "ceilingHeightM": 18.0,
       "criTint": 0.0,
       "customRgb": [
         1.0,
         0.9800000190734863,
         0.949999988079071
       ],
-      "fixtureType": 3,
+      "fixtureType": 1,
       "individualOverrides": [],
       "kelvin": 6500.0,
-      "lightCount": 2,
+      "lightCount": 4,
       "masterIntensity": 1.0,
       "useCustomRgb": false
     },
@@ -77,7 +77,7 @@
       "enabled": true,
       "forceSmoothNormals": false,
       "renderBumpersOnGlb": true,
-      "renderRobotGlbMeshes": true
+      "renderRobotGlbMeshes": false
     },
     "wear": {
       "applyToField": true,
@@ -90,5 +90,447 @@
     }
   },
   "robotOverrides": {},
+  "savedProfiles": {
+    "Broadcast Studio": {
+      "allianceEmissive": {
+        "customRgb": [
+          0.15000000596046448,
+          0.75,
+          1.0
+        ],
+        "emissiveStrength": 2.4000000953674316,
+        "mode": 0,
+        "pulseDepth": 0.11999999731779099,
+        "pulseSpeedHz": 0.6499999761581421
+      },
+      "diagnosticMode": 0,
+      "fidelityTier": 0,
+      "ibl": {
+        "backdropExposure": 0.8500000238418579,
+        "backdropStyle": 0,
+        "customHdrPath": "",
+        "enabled": true,
+        "floorBounceTint": [
+          0.1599999964237213,
+          0.1899999976158142,
+          0.2199999988079071
+        ],
+        "intensity": 1.149999976158142,
+        "useCustomHdr": false
+      },
+      "materialOverrides": {},
+      "postProcess": {
+        "bloomEnabled": true,
+        "bloomIntensity": 0.2800000011920929,
+        "bloomThreshold": 1.149999976158142,
+        "exposureEv": 0.0,
+        "gamma": 2.200000047683716,
+        "toneMapMode": 1
+      },
+      "profileName": "Broadcast Studio",
+      "rig": {
+        "arenaLengthM": 16.540000915527344,
+        "arenaWidthM": 8.210000038146973,
+        "arrangement": 2,
+        "beamSpreadScale": 1.0,
+        "ceilingHeightM": 10.0,
+        "criTint": 0.0,
+        "customRgb": [
+          1.0,
+          0.9800000190734863,
+          0.949999988079071
+        ],
+        "fixtureType": 3,
+        "individualOverrides": [],
+        "kelvin": 5500.0,
+        "lightCount": 8,
+        "masterIntensity": 1.149999976158142,
+        "useCustomRgb": false
+      },
+      "shadows": {
+        "bias": 0.0006000000284984708,
+        "csmCascadeCount": 2,
+        "csmMaxDistanceM": 36.0,
+        "csmSplitLambda": 0.6499999761581421,
+        "filterMode": 4,
+        "normalBias": 0.014999999664723873,
+        "pcssLightSizeScale": 1.0,
+        "projectionMode": 4,
+        "resolution": 2048,
+        "spotMaxShadowLights": 2,
+        "vsmBleedReduction": 0.25,
+        "vsmBlurPasses": 2
+      },
+      "smartPbr": {
+        "cullInvisibleHelpers": true,
+        "doubleSidedFallback": false,
+        "enabled": true,
+        "forceSmoothNormals": false,
+        "renderBumpersOnGlb": true,
+        "renderRobotGlbMeshes": true
+      },
+      "wear": {
+        "applyToField": true,
+        "applyToMetals": true,
+        "applyToPolycarbonate": true,
+        "preset": 1,
+        "scratchScale": 14.0,
+        "scuffScale": 3.5,
+        "wearIntensity": 0.2199999988079071
+      }
+    },
+    "Championship Arena": {
+      "allianceEmissive": {
+        "customRgb": [
+          0.15000000596046448,
+          0.75,
+          1.0
+        ],
+        "emissiveStrength": 2.4000000953674316,
+        "mode": 0,
+        "pulseDepth": 0.11999999731779099,
+        "pulseSpeedHz": 0.6499999761581421
+      },
+      "diagnosticMode": 0,
+      "fidelityTier": 1,
+      "ibl": {
+        "backdropExposure": 0.8500000238418579,
+        "backdropStyle": 0,
+        "customHdrPath": "",
+        "enabled": true,
+        "floorBounceTint": [
+          0.1599999964237213,
+          0.1899999976158142,
+          0.2199999988079071
+        ],
+        "intensity": 0.949999988079071,
+        "useCustomHdr": false
+      },
+      "materialOverrides": {},
+      "postProcess": {
+        "bloomEnabled": true,
+        "bloomIntensity": 0.2199999988079071,
+        "bloomThreshold": 1.149999976158142,
+        "exposureEv": 0.0,
+        "gamma": 2.200000047683716,
+        "toneMapMode": 0
+      },
+      "profileName": "Championship Arena",
+      "rig": {
+        "arenaLengthM": 16.540000915527344,
+        "arenaWidthM": 8.210000038146973,
+        "arrangement": 0,
+        "beamSpreadScale": 1.0,
+        "ceilingHeightM": 11.0,
+        "criTint": 0.0,
+        "customRgb": [
+          1.0,
+          0.9800000190734863,
+          0.949999988079071
+        ],
+        "fixtureType": 0,
+        "individualOverrides": [],
+        "kelvin": 5000.0,
+        "lightCount": 6,
+        "masterIntensity": 1.0499999523162842,
+        "useCustomRgb": false
+      },
+      "shadows": {
+        "bias": 0.0006000000284984708,
+        "csmCascadeCount": 2,
+        "csmMaxDistanceM": 36.0,
+        "csmSplitLambda": 0.6499999761581421,
+        "filterMode": 3,
+        "normalBias": 0.014999999664723873,
+        "pcssLightSizeScale": 1.0,
+        "projectionMode": 1,
+        "resolution": 1024,
+        "spotMaxShadowLights": 4,
+        "vsmBleedReduction": 0.25,
+        "vsmBlurPasses": 2
+      },
+      "smartPbr": {
+        "cullInvisibleHelpers": true,
+        "doubleSidedFallback": false,
+        "enabled": true,
+        "forceSmoothNormals": false,
+        "renderBumpersOnGlb": true,
+        "renderRobotGlbMeshes": true
+      },
+      "wear": {
+        "applyToField": true,
+        "applyToMetals": true,
+        "applyToPolycarbonate": true,
+        "preset": 1,
+        "scratchScale": 14.0,
+        "scuffScale": 3.5,
+        "wearIntensity": 0.2199999988079071
+      }
+    },
+    "High School Gymnasium": {
+      "allianceEmissive": {
+        "customRgb": [
+          0.15000000596046448,
+          0.75,
+          1.0
+        ],
+        "emissiveStrength": 2.4000000953674316,
+        "mode": 0,
+        "pulseDepth": 0.11999999731779099,
+        "pulseSpeedHz": 0.6499999761581421
+      },
+      "diagnosticMode": 0,
+      "fidelityTier": 1,
+      "ibl": {
+        "backdropExposure": 0.8500000238418579,
+        "backdropStyle": 0,
+        "customHdrPath": "",
+        "enabled": true,
+        "floorBounceTint": [
+          0.2199999988079071,
+          0.20000000298023224,
+          0.17000000178813934
+        ],
+        "intensity": 0.8500000238418579,
+        "useCustomHdr": false
+      },
+      "materialOverrides": {},
+      "postProcess": {
+        "bloomEnabled": true,
+        "bloomIntensity": 0.2199999988079071,
+        "bloomThreshold": 1.149999976158142,
+        "exposureEv": 0.0,
+        "gamma": 2.200000047683716,
+        "toneMapMode": 0
+      },
+      "profileName": "High School Gymnasium",
+      "rig": {
+        "arenaLengthM": 16.540000915527344,
+        "arenaWidthM": 8.210000038146973,
+        "arrangement": 1,
+        "beamSpreadScale": 1.0,
+        "ceilingHeightM": 8.5,
+        "criTint": 0.0,
+        "customRgb": [
+          1.0,
+          0.9800000190734863,
+          0.949999988079071
+        ],
+        "fixtureType": 1,
+        "individualOverrides": [],
+        "kelvin": 4000.0,
+        "lightCount": 8,
+        "masterIntensity": 0.949999988079071,
+        "useCustomRgb": false
+      },
+      "shadows": {
+        "bias": 0.0006000000284984708,
+        "csmCascadeCount": 2,
+        "csmMaxDistanceM": 36.0,
+        "csmSplitLambda": 0.6499999761581421,
+        "filterMode": 5,
+        "normalBias": 0.014999999664723873,
+        "pcssLightSizeScale": 1.0,
+        "projectionMode": 2,
+        "resolution": 1024,
+        "spotMaxShadowLights": 4,
+        "vsmBleedReduction": 0.25,
+        "vsmBlurPasses": 2
+      },
+      "smartPbr": {
+        "cullInvisibleHelpers": true,
+        "doubleSidedFallback": false,
+        "enabled": true,
+        "forceSmoothNormals": false,
+        "renderBumpersOnGlb": true,
+        "renderRobotGlbMeshes": true
+      },
+      "wear": {
+        "applyToField": true,
+        "applyToMetals": true,
+        "applyToPolycarbonate": true,
+        "preset": 1,
+        "scratchScale": 14.0,
+        "scuffScale": 3.5,
+        "wearIntensity": 0.2199999988079071
+      }
+    },
+    "Performance / Legacy Fast": {
+      "allianceEmissive": {
+        "customRgb": [
+          0.15000000596046448,
+          0.75,
+          1.0
+        ],
+        "emissiveStrength": 2.4000000953674316,
+        "mode": 0,
+        "pulseDepth": 0.11999999731779099,
+        "pulseSpeedHz": 0.6499999761581421
+      },
+      "diagnosticMode": 0,
+      "fidelityTier": 3,
+      "ibl": {
+        "backdropExposure": 0.8500000238418579,
+        "backdropStyle": 2,
+        "customHdrPath": "",
+        "enabled": false,
+        "floorBounceTint": [
+          0.1599999964237213,
+          0.1899999976158142,
+          0.2199999988079071
+        ],
+        "intensity": 0.3499999940395355,
+        "useCustomHdr": false
+      },
+      "materialOverrides": {},
+      "postProcess": {
+        "bloomEnabled": false,
+        "bloomIntensity": 0.2199999988079071,
+        "bloomThreshold": 1.149999976158142,
+        "exposureEv": 0.0,
+        "gamma": 2.200000047683716,
+        "toneMapMode": 2
+      },
+      "profileName": "Performance / Legacy Fast",
+      "rig": {
+        "arenaLengthM": 16.540000915527344,
+        "arenaWidthM": 8.210000038146973,
+        "arrangement": 3,
+        "beamSpreadScale": 1.0,
+        "ceilingHeightM": 18.0,
+        "criTint": 0.0,
+        "customRgb": [
+          1.0,
+          0.9800000190734863,
+          0.949999988079071
+        ],
+        "fixtureType": 1,
+        "individualOverrides": [],
+        "kelvin": 6500.0,
+        "lightCount": 4,
+        "masterIntensity": 1.0,
+        "useCustomRgb": false
+      },
+      "shadows": {
+        "bias": 0.0006000000284984708,
+        "csmCascadeCount": 2,
+        "csmMaxDistanceM": 36.0,
+        "csmSplitLambda": 0.6499999761581421,
+        "filterMode": 0,
+        "normalBias": 0.014999999664723873,
+        "pcssLightSizeScale": 1.0,
+        "projectionMode": 0,
+        "resolution": 1024,
+        "spotMaxShadowLights": 4,
+        "vsmBleedReduction": 0.25,
+        "vsmBlurPasses": 2
+      },
+      "smartPbr": {
+        "cullInvisibleHelpers": true,
+        "doubleSidedFallback": false,
+        "enabled": true,
+        "forceSmoothNormals": false,
+        "renderBumpersOnGlb": true,
+        "renderRobotGlbMeshes": false
+      },
+      "wear": {
+        "applyToField": true,
+        "applyToMetals": true,
+        "applyToPolycarbonate": true,
+        "preset": 0,
+        "scratchScale": 14.0,
+        "scuffScale": 3.5,
+        "wearIntensity": 0.0
+      }
+    },
+    "Realistic Performance": {
+      "allianceEmissive": {
+        "customRgb": [
+          0.15000000596046448,
+          0.75,
+          1.0
+        ],
+        "emissiveStrength": 2.0,
+        "mode": 0,
+        "pulseDepth": 0.07999999821186066,
+        "pulseSpeedHz": 0.6499999761581421
+      },
+      "diagnosticMode": 0,
+      "fidelityTier": 3,
+      "ibl": {
+        "backdropExposure": 0.800000011920929,
+        "backdropStyle": 0,
+        "customHdrPath": "",
+        "enabled": true,
+        "floorBounceTint": [
+          0.18000000715255737,
+          0.1899999976158142,
+          0.20000000298023224
+        ],
+        "intensity": 0.8999999761581421,
+        "useCustomHdr": false
+      },
+      "materialOverrides": {},
+      "postProcess": {
+        "bloomEnabled": false,
+        "bloomIntensity": 0.2199999988079071,
+        "bloomThreshold": 1.149999976158142,
+        "exposureEv": 0.10000000149011612,
+        "gamma": 2.200000047683716,
+        "toneMapMode": 0
+      },
+      "profileName": "Realistic Performance",
+      "rig": {
+        "arenaLengthM": 16.540000915527344,
+        "arenaWidthM": 8.210000038146973,
+        "arrangement": 0,
+        "beamSpreadScale": 0.8999999761581421,
+        "ceilingHeightM": 10.5,
+        "criTint": 0.0,
+        "customRgb": [
+          1.0,
+          0.9800000190734863,
+          0.949999988079071
+        ],
+        "fixtureType": 0,
+        "individualOverrides": [],
+        "kelvin": 5000.0,
+        "lightCount": 3,
+        "masterIntensity": 1.100000023841858,
+        "useCustomRgb": false
+      },
+      "shadows": {
+        "bias": 0.0006000000284984708,
+        "csmCascadeCount": 2,
+        "csmMaxDistanceM": 32.0,
+        "csmSplitLambda": 0.699999988079071,
+        "filterMode": 3,
+        "normalBias": 0.014999999664723873,
+        "pcssLightSizeScale": 1.0,
+        "projectionMode": 0,
+        "resolution": 1024,
+        "spotMaxShadowLights": 2,
+        "vsmBleedReduction": 0.25,
+        "vsmBlurPasses": 2
+      },
+      "smartPbr": {
+        "cullInvisibleHelpers": true,
+        "doubleSidedFallback": false,
+        "enabled": true,
+        "forceSmoothNormals": false,
+        "renderBumpersOnGlb": true,
+        "renderRobotGlbMeshes": true
+      },
+      "wear": {
+        "applyToField": true,
+        "applyToMetals": true,
+        "applyToPolycarbonate": true,
+        "preset": 1,
+        "scratchScale": 14.0,
+        "scuffScale": 3.5,
+        "wearIntensity": 0.2199999988079071
+      }
+    }
+  },
   "schemaVersion": "1.0.0"
 }

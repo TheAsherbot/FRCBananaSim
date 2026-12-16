@@ -21,13 +21,15 @@ namespace FRCBananaSim::Renderer
         ShadowProjectionMode shadowProj = ShadowProjectionMode::Off;
         ShadowFilterMode shadowFilter = ShadowFilterMode::Hard;
         bool instanced = true;
+        bool writeVelocity = false;
 
         bool operator==(const PbrShaderKey& o) const
         {
             return tier == o.tier
                 && shadowProj == o.shadowProj
                 && shadowFilter == o.shadowFilter
-                && instanced == o.instanced;
+                && instanced == o.instanced
+                && writeVelocity == o.writeVelocity;
         }
     };
 
@@ -39,6 +41,7 @@ namespace FRCBananaSim::Renderer
             h = (h * 31u) + static_cast<size_t>(k.shadowProj);
             h = (h * 31u) + static_cast<size_t>(k.shadowFilter);
             h = (h * 31u) + (k.instanced ? 1u : 0u);
+            h = (h * 31u) + (k.writeVelocity ? 2u : 0u);
             return h;
         }
     };
@@ -46,9 +49,12 @@ namespace FRCBananaSim::Renderer
     struct PbrUniformLocs
     {
         GLint uModel = -1;
+        GLint uPrevModel = -1;
         GLint uNormalMat = -1;
         GLint uColorTint = -1;
         GLint uViewProj = -1;
+        GLint uPrevViewProj = -1;
+        GLint uHasPrevModels = -1;
         GLint uView = -1;
         GLint uCamPos = -1;
         GLint uTimeS = -1;
@@ -158,7 +164,11 @@ namespace FRCBananaSim::Renderer
         GLuint GetIrradianceConvProgram() const { return irradianceConvProgram_; }
         GLuint GetPrefilterEnvProgram() const { return prefilterEnvProgram_; }
         GLuint GetBrdfLutProgram() const { return brdfLutProgram_; }
-        GLuint GetSkyboxProgram() const { return skyboxProgram_; }
+        GLuint GetSkyboxProgram(bool writeVelocity = false) const { return writeVelocity ? skyboxVelProgram_ : skyboxProgram_; }
+        GLuint GetSceneTriProgram(bool writeVelocity = false) const { return writeVelocity ? sceneTriVelProgram_ : sceneTriProgram_; }
+        GLuint GetCameraOpticsProgram() const { return cameraOpticsProgram_; }
+        GLuint GetVelTileProgram() const { return velTileProgram_; }
+        GLuint GetVelNeighborMaxProgram() const { return velNeighborMaxProgram_; }
         GLuint GetBloomExtractProgram() const { return bloomExtractProgram_; }
         GLuint GetBloomBlurProgram() const { return bloomBlurProgram_; }
         GLuint GetPostCompositeProgram() const { return postCompositeProgram_; }
@@ -186,6 +196,12 @@ namespace FRCBananaSim::Renderer
         GLuint prefilterEnvProgram_ = 0;
         GLuint brdfLutProgram_ = 0;
         GLuint skyboxProgram_ = 0;
+        GLuint skyboxVelProgram_ = 0;
+        GLuint sceneTriProgram_ = 0;
+        GLuint sceneTriVelProgram_ = 0;
+        GLuint cameraOpticsProgram_ = 0;
+        GLuint velTileProgram_ = 0;
+        GLuint velNeighborMaxProgram_ = 0;
         GLuint bloomExtractProgram_ = 0;
         GLuint bloomBlurProgram_ = 0;
         GLuint postCompositeProgram_ = 0;

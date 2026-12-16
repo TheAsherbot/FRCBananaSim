@@ -49,6 +49,7 @@
 #include "Robot/CalibrationSplitViewTest.h"
 #include "Robot/MultiRobotWorldTest.h"
 #include "Renderer/Block9RenderTests.h"
+#include "Renderer/Block10CameraTests.h"
 
 #include <iostream>
 #include <string>
@@ -97,6 +98,7 @@ using FRCBananaSim::Tests::RunCalibrationSupervisorTest;
 using FRCBananaSim::Tests::RunCalibrationSplitViewTest;
 using FRCBananaSim::Tests::RunMultiRobotWorldTest;
 using FRCBananaSim::Tests::RunBlock9RenderTests;
+using FRCBananaSim::Tests::RunBlock10CameraTests;
 
 int main(int argc, char* argv[])
 {
@@ -338,6 +340,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunBlock9RenderTests(ctx);
         }
+        else if (arg == "--block10-camera")
+        {
+            runAll = false;
+            RunBlock10CameraTests(ctx);
+        }
         else
         {
             std::cerr << "Unknown test flag: " << arg << "\n";
@@ -389,6 +396,7 @@ int main(int argc, char* argv[])
         RunCalibrationSupervisorTest(ctx);
         RunCalibrationSplitViewTest(ctx);
         RunBlock9RenderTests(ctx);
+        RunBlock10CameraTests(ctx);
     }
 
     std::cout << "======================================\n";
