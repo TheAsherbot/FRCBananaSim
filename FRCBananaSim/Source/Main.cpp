@@ -1038,6 +1038,7 @@ int main(int argc, char* argv[])
     bool showTrajectoryTrails = true;
     bool debugDrawAlwaysOnTop = false;
     bool hideSolidMeshes = false;
+    bool showAprilTags = true;
 
     world.onRobotAssembled = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot& assembled)
     {
@@ -1151,6 +1152,7 @@ int main(int argc, char* argv[])
     std::string loadedFieldPack;
     std::vector<Entity> fieldVisualEntities;
     std::vector<std::pair<Entity,int>> fieldIndicatorEntities;
+    std::vector<FRCBananaSim::Field::AprilTag> fieldAprilTags;
     bool hasFieldVisualGlb = false;
     auto loadFieldPack = [&](const std::string& want) -> bool
     {
@@ -1175,6 +1177,10 @@ int main(int argc, char* argv[])
                     pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb,
                     fieldIndicatorEntities);
                 trackManagedPieces();
+                fieldAprilTags.clear();
+                { std::string tagErr;
+                  FRCBananaSim::Field::LoadAprilTags(
+                      pack.value() / "apriltags.json", fieldAprilTags, tagErr); }
                 renderer.SetActiveAssetKeys(loadedFieldPack, robotDisplayName);
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
@@ -1621,6 +1627,68 @@ int main(int argc, char* argv[])
                 renderer.DrawTriangles(strandTris, glm::vec3(0.02f, 0.02f, 0.02f));
         }
 
+        // D3. AprilTags: real tag36h11 patterns (codes/bit layout from the
+        // AprilTag family definition; IDs 0-32 embedded) as batched quads
+        // at the loaded NWU poses. Tag local +X is the facing normal,
+        // +Y viewer-right, +Z up; 6.5in black square = 8 cells, plus the
+        // 1-cell white margin (10 cells total). Layered white margin /
+        // black square / white cells with small normal offsets vs z-fight.
+        if (showAprilTags && world.HasFieldManifest() && !fieldAprilTags.empty())
+        {
+            static const uint64_t kTag36h11Codes[33] = {
+                0xd7e00984bULL,0xdda664ca7ULL,0xdc4a1c821ULL,0xe17b470e9ULL,
+                0xef91d01b1ULL,0xf429cdd73ULL,0x05da29225ULL,0x1106cba43ULL,
+                0x223bed79dULL,0x21f51213cULL,0x33eb19ca6ULL,0x3f76eb0f8ULL,
+                0x469a97414ULL,0x45dcfe0b0ULL,0x4a6465f72ULL,0x51801db96ULL,
+                0x5eb946b4eULL,0x68a7cc2ecULL,0x6f0ba2652ULL,0x78765559dULL,
+                0x87b83d129ULL,0x86cc4a5c5ULL,0x8b64df90fULL,0x9c577b611ULL,
+                0xa3810f2f5ULL,0xaf4d75b83ULL,0xb59a03fefULL,0xbb1096f85ULL,
+                0xd1b92fc76ULL,0xd0dd509d2ULL,0xe2cfda160ULL,0x2ff497c63ULL,
+                0x47240671bULL};
+            static const int kBitX[36] = {1,2,3,4,5,2,3,4,3,6,6,6,6,6,5,5,5,4,
+                                          6,5,4,3,2,5,4,3,4,1,1,1,1,1,2,2,2,3};
+            static const int kBitY[36] = {1,1,1,1,1,2,2,2,3,1,2,3,4,5,2,3,4,3,
+                                          6,6,6,6,6,5,5,5,4,6,5,4,3,2,5,4,3,4};
+            const auto& manifest = world.GetFieldManifest();
+            const double cellM = 0.1651 / 8.0; // 6.5in black square, 8 cells
+            std::vector<glm::vec3> whiteTris, blackTris, cellTris;
+            auto addQuad = [&](const FRCBananaSim::Field::AprilTag& tag,
+                               double centerRightCells, double centerUpCells,
+                               double halfCells, double normalOffsetM,
+                               std::vector<glm::vec3>& out) {
+                const double yaw = tag.yawDeg * 3.141592653589793 / 180.0;
+                const glm::dvec3 n{std::cos(yaw), std::sin(yaw), 0.0};
+                const glm::dvec3 r{-std::sin(yaw), std::cos(yaw), 0.0};
+                glm::vec3 corner[4];
+                const double sr[4] = {-1, 1, 1, -1};
+                const double su[4] = {-1, -1, 1, 1};
+                for (int i = 0; i < 4; ++i) {
+                    glm::dvec3 q = tag.pos + n * normalOffsetM
+                        + r * ((centerRightCells + sr[i] * halfCells) * cellM)
+                        + glm::dvec3{0, 0, (centerUpCells + su[i] * halfCells) * cellM};
+                    auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                        q, manifest.fieldLengthM, manifest.fieldWidthM);
+                    corner[i] = {(float)e.x, (float)e.y, (float)e.z};
+                }
+                out.push_back(corner[0]); out.push_back(corner[1]); out.push_back(corner[2]);
+                out.push_back(corner[0]); out.push_back(corner[2]); out.push_back(corner[3]);
+            };
+            for (const auto& tag : fieldAprilTags) {
+                addQuad(tag, 0, 0, 5.0, 0.002, whiteTris);  // white margin
+                addQuad(tag, 0, 0, 4.0, 0.0035, blackTris); // black square
+                if (tag.id < 0 || tag.id > 32) continue;
+                const uint64_t code = kTag36h11Codes[tag.id];
+                for (int i = 0; i < 36; ++i) {
+                    if (!(code & (1ULL << (35 - i)))) continue;
+                    // bit cell (x right, y down from top) -> center offsets
+                    addQuad(tag, kBitX[i] - 3.5, 3.5 - kBitY[i], 0.5, 0.005, cellTris);
+                }
+            }
+            if (!whiteTris.empty()) renderer.DrawTriangles(whiteTris, glm::vec3(1.0f));
+            if (!blackTris.empty()) renderer.DrawTriangles(blackTris, glm::vec3(0.0f));
+            if (!cellTris.empty()) renderer.DrawTriangles(cellTris, glm::vec3(1.0f));
+        }
+
         // E. Telemetry Overlay & Block 9 Visual & Lighting Studio
         telemetryOverlay.Render(renderer.GetGpuFrameStats().trianglesSubmitted, renderer.GetGpuFrameStats().drawCalls);
         visualStudioPanel.DrawMainMenuBar(renderer);
@@ -2055,6 +2123,7 @@ int main(int argc, char* argv[])
                     ImGui::Checkbox("Draw Swerve Wheels & Contact Spikes", &showWheelContacts);
                     ImGui::Checkbox("Draw Beam-Break Lasers", &showBeamBreakLasers);
                     ImGui::Checkbox("Draw Ball Trajectory Trails", &showTrajectoryTrails);
+                    ImGui::Checkbox("Draw AprilTags", &showAprilTags);
                     ImGui::Checkbox("Always On Top (No Depth Occlusion)", &debugDrawAlwaysOnTop);
 
                     if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSolidMeshes))
