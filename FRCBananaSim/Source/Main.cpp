@@ -15,11 +15,36 @@
  * The test station starts and resets with no floor balls; spawn them explicitly.
  */
 
-/*
-* 
-* 
-* 
-*/
+/**
+ * DEVLOG WIRTTEN BY ASHER.
+ * 
+ *  12/15/26
+ *      Got a fully working Block 8B with being able to play a match with raven in the simulation. Only score 40 points, which shows how hard raven dirve.
+ * 
+ *  12/16/26
+ *      Started working on block 9.
+ */
+
+
+/**
+ * Stuff to do:
+ *  - Better Renderer
+ *  - Add limelight
+ *  - Make a FRCMatch.exe that just runs raven in a full match without any season code for a demo.
+ *  - Redo the CalibrationConfigurer so you just drive the robot arround, and it will record each mechanism individually so you do not have to do 1 mechanism at a time.
+ *  - Add the fleet.
+ *  - Optimize like crazy. rn it is really slow so fleet will not work very good.
+ *  - Add mechanism tests so I can easily test each part of the robot in the sim.
+ *  - Make reven work amazingly
+ *  
+ *  
+ *  
+ *  
+ *  
+ *  - Add Multi robot control so that we can actually edo a 6 robot match.
+ * 
+ */
+
 
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
