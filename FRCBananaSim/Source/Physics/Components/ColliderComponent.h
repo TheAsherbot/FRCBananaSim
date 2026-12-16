@@ -40,6 +40,7 @@ namespace FRCBananaSim::Physics::Components
         inline constexpr uint32_t IgnoreGround    = 1u << 5;
         inline constexpr uint32_t IgnoreField     = 1u << 6;
         inline constexpr uint32_t AnalyticArcRamp = 1u << 7; ///< Internal engine bitflag: Jolt boxes bypassed for GamePieces in favor of exact curved ArcRamp solver.
+        inline constexpr uint32_t IgnoreOtherRobot = 1u << 8; ///< Subshape ignores dynamic bodies on ObjectLayers::Moving (bumper-to-bumper robot collisions remain on chassis/bumper links).
     }
 
     inline uint32_t StringToColliderRoleFlag(std::string_view str)
@@ -54,14 +55,19 @@ namespace FRCBananaSim::Physics::Components
         return ColliderRoleFlags::None;
     }
 
-    inline uint64_t PackSubShapeUserData(uint32_t roleFlags)
+    inline uint64_t PackSubShapeUserData(uint32_t roleFlags, uint16_t subShapeTag = 0)
     {
-        return static_cast<uint64_t>(roleFlags);
+        return static_cast<uint64_t>(roleFlags) | (static_cast<uint64_t>(subShapeTag) << 32);
     }
 
     inline uint32_t UnpackSubShapeRoleFlags(uint64_t userData)
     {
         return static_cast<uint32_t>(userData & 0xFFFFFFFFULL);
+    }
+
+    inline uint16_t UnpackSubShapeTag(uint64_t userData)
+    {
+        return static_cast<uint16_t>((userData >> 32) & 0xFFFFULL);
     }
 
     inline bool UnpackSubShapeIgnoreGround(uint64_t userData)
@@ -72,6 +78,11 @@ namespace FRCBananaSim::Physics::Components
     inline bool UnpackSubShapeIgnoreField(uint64_t userData)
     {
         return (UnpackSubShapeRoleFlags(userData) & ColliderRoleFlags::IgnoreField) != 0u;
+    }
+
+    inline bool UnpackSubShapeIgnoreOtherRobot(uint64_t userData)
+    {
+        return (UnpackSubShapeRoleFlags(userData) & ColliderRoleFlags::IgnoreOtherRobot) != 0u;
     }
 
     /**

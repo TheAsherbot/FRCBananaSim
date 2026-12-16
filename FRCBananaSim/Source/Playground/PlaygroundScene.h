@@ -24,6 +24,7 @@
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
 #include "Renderer/Camera.h"
+#include "Telemetry/DrivetrainLogger.h"
 
 #include <memory>
 #include <vector>
@@ -221,6 +222,9 @@ namespace FRCBananaSim::Playground
         void BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot);
         void SpawnRobotBall(const glm::vec3& pos, const glm::vec3& vel);
         void ClearRobotBalls();
+        void FillRobotBasket();
+        void StopRobotDiagnosticRecording(const char* reason);
+        void SampleRobotDiagnostics(double dt, const Control::SimInputs& effectiveInputs);
         void UpdateRobotPhysics(double dt);
         void RenderRobotRunthroughUI();
         void SpawnBallShooterHoodRig();
@@ -280,7 +284,7 @@ namespace FRCBananaSim::Playground
         Core::ECS::Core::Entity hoodRightCheekEntity;
 
         // Projectile Pool (Multiple dynamic bouncing balls / notes)
-        static constexpr size_t kMaxProjectiles = 24;
+        static constexpr size_t kMaxProjectiles = 64;
         std::array<ProjectileInstance, kMaxProjectiles> projectilePool{};
         size_t nextProjectileIdx = 0;
 
@@ -401,6 +405,8 @@ namespace FRCBananaSim::Playground
         // Playground-only keyboard swerve drive (robot-centric IK, see SwerveIk.h)
         bool robotSwerveDriveEnabled = true;
         bool robotCameraFollowsRobot = true;
+        bool robotCameraFollowInitialized = false;
+        glm::vec3 robotCameraFollowPrevChassisPos{ 0.0f };
         bool robotKeyForward = false;
         bool robotKeyBack = false;
         bool robotKeyLeft = false;
@@ -422,10 +428,21 @@ namespace FRCBananaSim::Playground
         float robotBallDiameterIn = 6.0f;
         int robotBallSquishPreset = 1; // 0=Soft, 1=Medium, 2=Firm
         int robotBurstRemaining = 0;
+        int robotFillBallCount = 24;
+        std::string robotFillBasketStatus;
         double robotBurstTimer = 0.0;
         size_t robotTelemetryFlywheelIdx = 0;
         double robotLastNormalForceN = 0.0;
         std::vector<RobotShotRecord> robotShotRecords;
+
+        // Contact-diagnostics recording (mirrors Main; opt-in, same
+        // banana_sim_log.csv format). Samples are kept across scene
+        // switches so Export still works, but recording itself is
+        // stopped and Jolt contact diagnostics disabled on unload.
+        Telemetry::DrivetrainLogger robotDiagnosticLogger;
+        double robotDiagnosticLogTimeS = 0.0;
+        double robotNextDiagnosticSampleTimeS = 0.0;
+        std::string robotDiagnosticLogStatus;
 
         // Ballistic Shot Oracle & Theoretical Energy Metrics
         double lastTheoreticalExitSpeedMPerS = 0.0;

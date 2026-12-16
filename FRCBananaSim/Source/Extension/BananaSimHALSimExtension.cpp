@@ -98,9 +98,11 @@ std::atomic<bool> g_running{false};
 std::thread g_thread;
 std::mutex g_mutex;
 CommandFrame g_commands{};
-std::unordered_map<std::string, SimValueHandle> g_values; // kind:id:subdevice|value -> handle
-std::unordered_map<std::string, SimDeviceHandle> g_devices; // kind:id:subdevice -> handle
-std::unordered_set<std::string> g_ambiguous; // kind:id:subdevice claimed by two devices
+struct BoundValue { SimDeviceHandle device; SimValueHandle value; };
+struct ValueDeviceCtx { std::string device; SimDeviceHandle handle = 0; };
+std::unordered_map<std::string, std::vector<BoundValue>> g_values; // kind:id:subdevice|value -> handles
+std::unordered_map<std::string, std::vector<SimDeviceHandle>> g_devices; // kind:id:subdevice -> handles
+std::unordered_set<std::string> g_ambiguous; // kind:id:subdevice ambiguous across simulator buses
 uint64_t g_droppedCommands = 0;
 uint64_t g_seenFeedback = 0;
 
@@ -281,15 +283,18 @@ void OnValueChanged(const char* name, void* param, SimValueHandle, int32_t, cons
 }
 void OnValueCreated(const char* name, void* param, SimValueHandle handle, int32_t, const HalValue*) {
     if (!name || !param) return;
-    auto* device = static_cast<std::string*>(param);
+    auto* dev = static_cast<ValueDeviceCtx*>(param);
     DeviceKind kind; uint32_t id;
-    if (ParseDevice(*device, kind, id)) {
-        bool rotor = device->ends_with("/Rotor Sensor");
+    if (ParseDevice(dev->device, kind, id)) {
+        bool rotor = dev->device.ends_with("/Rotor Sensor");
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (!IsAmbiguousLocked(kind, id, rotor))
-            g_values[ValueKey(kind, id, rotor, name)] = handle;
+        auto& vec = g_values[ValueKey(kind, id, rotor, name)];
+        const bool exists = std::any_of(vec.begin(), vec.end(),
+            [handle](const BoundValue& bv) { return bv.value == handle; });
+        if (!exists)
+            vec.push_back(BoundValue{dev->handle, handle});
     }
-    auto* ctx = new ValueContext{*device, name};
+    auto* ctx = new ValueContext{dev->device, name};
     if (g_hal.registerValueChanged) g_hal.registerValueChanged(handle, ctx, OnValueChanged, 1);
 }
 void OnDeviceCreated(const char* name, void*, SimDeviceHandle handle) {
@@ -300,32 +305,45 @@ void OnDeviceCreated(const char* name, void*, SimDeviceHandle handle) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         const std::string key = DeviceKey(kind, id, rotor);
-        auto it = g_devices.find(key);
-        if (it != g_devices.end()) {
-            if (it->second == handle) return; // enumerate + created callback for one device
-            if (g_ambiguous.insert(key).second && g_state)
-                g_state->clientAmbiguousDevices.fetch_add(1, std::memory_order_acq_rel);
-            return; // second device with same kind+id: ambiguous, fail closed
-        }
-        g_devices[key] = handle;
+        auto& handles = g_devices[key];
+        if (std::find(handles.begin(), handles.end(), handle) != handles.end())
+            return; // enumerate + created callback for the same handle
+        // Note: Robot code may legitimately construct multiple handles for one physical
+        // device (e.g. TunerSwerveDrivetrain's internal Pigeon2 plus an external Pigeon2
+        // handle on the same ID). Keep all non-identical handles so feedback broadcasts
+        // to every handle rather than silently killing the device.
+        handles.push_back(handle);
     }
-    auto* device = new std::string(name);
-    if (g_hal.registerValueCreated) g_hal.registerValueCreated(handle, device, OnValueCreated, 1);
-    if (g_hal.enumerateValues) g_hal.enumerateValues(handle, device, OnValueCreated);
+    auto* devCtx = new ValueDeviceCtx{name, handle};
+    if (g_hal.registerValueCreated) g_hal.registerValueCreated(handle, devCtx, OnValueCreated, 1);
+    if (g_hal.enumerateValues) g_hal.enumerateValues(handle, devCtx, OnValueCreated);
 }
-void OnDeviceDestroyed(const char* name, void*, SimDeviceHandle) {
+void OnDeviceDestroyed(const char* name, void*, SimDeviceHandle handle) {
     if (!name) return;
     DeviceKind kind; uint32_t id;
     if (!ParseDevice(name, kind, id)) return;
     const bool rotor = std::string_view(name).ends_with("/Rotor Sensor");
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_devices.erase(DeviceKey(kind, id, rotor));
-    const std::string valuePrefix = DeviceKey(kind, id, rotor) + "|";
-    for (auto it = g_values.begin(); it != g_values.end();) {
-        if (it->first.starts_with(valuePrefix)) it = g_values.erase(it);
-        else ++it;
+    const std::string key = DeviceKey(kind, id, rotor);
+    auto dIt = g_devices.find(key);
+    bool stillHasHandles = false;
+    if (dIt != g_devices.end()) {
+        auto& handles = dIt->second;
+        handles.erase(std::remove(handles.begin(), handles.end(), handle), handles.end());
+        stillHasHandles = !handles.empty();
+        if (!stillHasHandles) g_devices.erase(dIt);
     }
-    if (rotor) return; // command entry belongs to the main device
+    const std::string valuePrefix = key + "|";
+    for (auto it = g_values.begin(); it != g_values.end();) {
+        if (it->first.starts_with(valuePrefix)) {
+            auto& bvs = it->second;
+            bvs.erase(std::remove_if(bvs.begin(), bvs.end(),
+                [handle](const BoundValue& bv) { return bv.device == handle; }), bvs.end());
+            if (bvs.empty()) { it = g_values.erase(it); continue; }
+        }
+        ++it;
+    }
+    if (rotor || stillHasHandles) return; // other handles still active, or subdevice
     for (uint32_t i = 0; i < g_commands.count; ++i) {
         if (g_commands.entries[i].kind == kind && g_commands.entries[i].id == id) {
             g_commands.entries[i] = g_commands.entries[--g_commands.count];
@@ -335,22 +353,29 @@ void OnDeviceDestroyed(const char* name, void*, SimDeviceHandle) {
     }
     PublishCommandsLocked(); // snapshot without the retired device
 }
-SimValueHandle FindValue(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value) {
+std::vector<SimValueHandle> FindValues(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<SimValueHandle> out;
     auto it = g_values.find(ValueKey(kind, id, rotorSensor, value));
-    return it != g_values.end() ? it->second : 0;
+    if (it != g_values.end()) {
+        out.reserve(it->second.size());
+        for (const auto& bv : it->second) out.push_back(bv.value);
+    }
+    return out;
 }
 void SetDouble(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value, double v) {
-    SimValueHandle handle = FindValue(kind, id, rotorSensor, value);
-    if (!handle || !g_hal.setValue) return;
+    if (!g_hal.setValue) return;
+    const auto handles = FindValues(kind, id, rotorSensor, value);
+    if (handles.empty()) return;
     HalValue out{}; out.type = kHalDouble; out.data.v_double = v;
-    g_hal.setValue(handle, &out);
+    for (SimValueHandle handle : handles) g_hal.setValue(handle, &out);
 }
 void SetBool(DeviceKind kind, uint32_t id, bool rotorSensor, const char* value, bool v) {
-    SimValueHandle handle = FindValue(kind, id, rotorSensor, value);
-    if (!handle || !g_hal.setValue) return;
+    if (!g_hal.setValue) return;
+    const auto handles = FindValues(kind, id, rotorSensor, value);
+    if (handles.empty()) return;
     HalValue out{}; out.type = kHalBoolean; out.data.v_boolean = v ? 1 : 0;
-    g_hal.setValue(handle, &out);
+    for (SimValueHandle handle : handles) g_hal.setValue(handle, &out);
 }
 void ApplyFeedback(const FeedbackFrame& frame) {
     if (frame.count > kMaxDevices) {
@@ -371,7 +396,12 @@ void ApplyFeedback(const FeedbackFrame& frame) {
         if (!(e.flags & kFeedbackPresent)) continue;
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            if (seen[DeviceKey(e.kind, e.id, false)] > 1 ||
+            const std::string mainKey = DeviceKey(e.kind, e.id, false);
+            if (seen[mainKey] > 1) {
+                if (g_ambiguous.insert(mainKey).second && g_state)
+                    g_state->clientAmbiguousDevices.fetch_add(1, std::memory_order_acq_rel);
+            }
+            if (seen[mainKey] > 1 ||
                 IsAmbiguousLocked(e.kind, e.id, false) ||
                 IsAmbiguousLocked(e.kind, e.id, true)) {
                 NoteDroppedLocked();

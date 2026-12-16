@@ -152,7 +152,62 @@ namespace FRCBananaSim::Telemetry
             << "wheel_vel_fl_rads,wheel_vel_fr_rads,wheel_vel_bl_rads,wheel_vel_br_rads,"
             << "drive_current_fl_a,drive_current_fr_a,drive_current_bl_a,drive_current_br_a,"
             << "normal_force_fl_n,normal_force_fr_n,normal_force_bl_n,normal_force_br_n,"
-            << "slip_ratio_fl,slip_ratio_fr,slip_ratio_bl,slip_ratio_br\n";
+            << "slip_ratio_fl,slip_ratio_fr,slip_ratio_bl,slip_ratio_br";
+
+        // Contact diagnostics columns (see Docs/ContactDiagnostics.md).
+        // Impulse columns are ESTIMATES from manifold penetration,
+        // relative velocity, and effective mass; Jolt does not expose
+        // solver impulses. Engine frame: x=width, y=up, z=length.
+        file << ",contact_valid,contact_step_index,contact_dt_s"
+            << ",chassis_vel_before_engine_x_mps,chassis_vel_before_engine_y_mps,chassis_vel_before_engine_z_mps"
+            << ",chassis_vel_after_engine_x_mps,chassis_vel_after_engine_y_mps,chassis_vel_after_engine_z_mps"
+            << ",chassis_dv_engine_x_mps,chassis_dv_engine_y_mps,chassis_dv_engine_z_mps"
+            << ",chassis_angvel_before_engine_x_rads,chassis_angvel_before_engine_y_rads,chassis_angvel_before_engine_z_rads"
+            << ",chassis_angvel_after_engine_x_rads,chassis_angvel_after_engine_y_rads,chassis_angvel_after_engine_z_rads"
+            << ",chassis_dangvel_engine_x_rads,chassis_dangvel_engine_y_rads,chassis_dangvel_engine_z_rads"
+            << ",plant_delta_lin_nwu_x_mps,plant_delta_lin_nwu_y_mps,plant_delta_lin_nwu_z_mps"
+            << ",plant_delta_ang_nwu_x_rads,plant_delta_ang_nwu_y_rads,plant_delta_ang_nwu_z_rads"
+            << ",balls_inside_robot_count,balls_inside_max_speed_mps,balls_inside_max_penetration_m"
+            << ",contact_piece_chassis_rejected_interior_count";
+        for (size_t c = 0; c < Physics::ContactDiag::kCategoryCount; ++c)
+        {
+            const std::string prefix = std::string(",contact_") +
+                Physics::ContactDiag::CategoryName(
+                    static_cast<Physics::ContactDiag::Category>(c)) + "_";
+            file << prefix << "count"
+                << prefix << "points"
+                << prefix << "penetration_sum_m"
+                << prefix << "penetration_max_m"
+                << prefix << "approach_impulse_est_ns"
+                << prefix << "penetration_impulse_est_ns"
+                << prefix << "friction_impulse_est_ns"
+                << prefix << "net_impulse_est_engine_x_ns"
+                << prefix << "net_impulse_est_engine_y_ns"
+                << prefix << "net_impulse_est_engine_z_ns";
+        }
+        for (size_t w = 0; w < Physics::ContactDiag::kWorstContactCount; ++w)
+        {
+            const std::string prefix =
+                ",worst" + std::to_string(w + 1) + "_";
+            file << prefix << "category"
+                << prefix << "penetration_m"
+                << prefix << "body1"
+                << prefix << "body2"
+                << prefix << "subshape_role"
+                << prefix << "normal_engine_x"
+                << prefix << "normal_engine_y"
+                << prefix << "normal_engine_z"
+                << prefix << "point_robot_x_m"
+                << prefix << "point_robot_y_m"
+                << prefix << "point_robot_z_m"
+                << prefix << "ball_speed_mps"
+                << prefix << "ball_vel_engine_x_mps"
+                << prefix << "ball_vel_engine_y_mps"
+                << prefix << "ball_vel_engine_z_mps"
+                << prefix << "rel_normal_vel_mps"
+                << prefix << "normal_impulse_est_ns";
+        }
+        file << "\n";
 
         file << std::fixed << std::setprecision(5);
 
@@ -195,7 +250,81 @@ namespace FRCBananaSim::Telemetry
                 << s.wheelVelocitiesRadS[0] << "," << s.wheelVelocitiesRadS[1] << "," << s.wheelVelocitiesRadS[2] << "," << s.wheelVelocitiesRadS[3] << ","
                 << s.driveCurrentsA[0] << "," << s.driveCurrentsA[1] << "," << s.driveCurrentsA[2] << "," << s.driveCurrentsA[3] << ","
                 << s.normalForcesN[0] << "," << s.normalForcesN[1] << "," << s.normalForcesN[2] << "," << s.normalForcesN[3] << ","
-                << s.slipRatios[0] << "," << s.slipRatios[1] << "," << s.slipRatios[2] << "," << s.slipRatios[3] << "\n";
+                << s.slipRatios[0] << "," << s.slipRatios[1] << "," << s.slipRatios[2] << "," << s.slipRatios[3];
+
+            const auto& ct = s.contact;
+            file << "," << (ct.valid ? 1 : 0)
+                << "," << ct.stepIndex
+                << "," << ct.dtS
+                << "," << ct.chassisVelBeforeEngineMps.x
+                << "," << ct.chassisVelBeforeEngineMps.y
+                << "," << ct.chassisVelBeforeEngineMps.z
+                << "," << ct.chassisVelAfterEngineMps.x
+                << "," << ct.chassisVelAfterEngineMps.y
+                << "," << ct.chassisVelAfterEngineMps.z
+                << "," << (ct.chassisVelAfterEngineMps.x - ct.chassisVelBeforeEngineMps.x)
+                << "," << (ct.chassisVelAfterEngineMps.y - ct.chassisVelBeforeEngineMps.y)
+                << "," << (ct.chassisVelAfterEngineMps.z - ct.chassisVelBeforeEngineMps.z)
+                << "," << ct.chassisAngVelBeforeEngineRadS.x
+                << "," << ct.chassisAngVelBeforeEngineRadS.y
+                << "," << ct.chassisAngVelBeforeEngineRadS.z
+                << "," << ct.chassisAngVelAfterEngineRadS.x
+                << "," << ct.chassisAngVelAfterEngineRadS.y
+                << "," << ct.chassisAngVelAfterEngineRadS.z
+                << "," << (ct.chassisAngVelAfterEngineRadS.x - ct.chassisAngVelBeforeEngineRadS.x)
+                << "," << (ct.chassisAngVelAfterEngineRadS.y - ct.chassisAngVelBeforeEngineRadS.y)
+                << "," << (ct.chassisAngVelAfterEngineRadS.z - ct.chassisAngVelBeforeEngineRadS.z)
+                << "," << s.plantDeltaLinNwuXMps
+                << "," << s.plantDeltaLinNwuYMps
+                << "," << s.plantDeltaLinNwuZMps
+                << "," << s.plantDeltaAngNwuXRadS
+                << "," << s.plantDeltaAngNwuYRadS
+                << "," << s.plantDeltaAngNwuZRadS
+                << "," << ct.ballsInsideRobot
+                << "," << ct.ballsInsideMaxSpeedMps
+                << "," << ct.ballsInsideMaxPenetrationM
+                << "," << ct.pieceChassisRejectedInteriorCount;
+            for (const auto& agg : ct.categories)
+            {
+                file << "," << agg.contactCount
+                    << "," << agg.contactPointCount
+                    << "," << agg.penetrationSumM
+                    << "," << agg.penetrationMaxM
+                    << "," << agg.approachImpulseEstNs
+                    << "," << agg.penetrationImpulseEstNs
+                    << "," << agg.frictionImpulseEstNs
+                    << "," << agg.netImpulseEstNs.x
+                    << "," << agg.netImpulseEstNs.y
+                    << "," << agg.netImpulseEstNs.z;
+            }
+            auto csvSafe = [](std::string v) {
+                for (char& ch : v)
+                    if (ch == ',' || ch == '\n' || ch == '\r') ch = '_';
+                return v;
+            };
+            for (const auto& worst : ct.worst)
+            {
+                file << "," << (worst.valid
+                        ? Physics::ContactDiag::CategoryName(worst.category)
+                        : "none")
+                    << "," << worst.penetrationM
+                    << "," << csvSafe(worst.body1Name)
+                    << "," << csvSafe(worst.body2Name)
+                    << "," << csvSafe(worst.subShapeRole)
+                    << "," << worst.normalEngine.x
+                    << "," << worst.normalEngine.y
+                    << "," << worst.normalEngine.z
+                    << "," << worst.pointRobotFrame.x
+                    << "," << worst.pointRobotFrame.y
+                    << "," << worst.pointRobotFrame.z
+                    << "," << worst.ballSpeedMps
+                    << "," << worst.ballVelocityEngine.x
+                    << "," << worst.ballVelocityEngine.y
+                    << "," << worst.ballVelocityEngine.z
+                    << "," << worst.relativeNormalVelocityMps
+                    << "," << worst.normalImpulseEstNs;
+            }
+            file << "\n";
         }
 
         SIM_LOG_INFO("Exported " << sampleCount << " telemetry samples to CSV: " << filepath);

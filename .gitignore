@@ -1,6 +1,8 @@
 .vs/
 out/
 build/
+build_rel/
+build_test/
 Builds/
 telemetry_logs/
 build-linux/
@@ -23,3 +25,4 @@ banana_sim_log.csv
 External/ntcore/bin/Debug/
 **/sidecar.json.bak*
 **/sidecar.json.tmp
+**/FE-2026- REBUILT Playing Field MAX QUALITY.glb

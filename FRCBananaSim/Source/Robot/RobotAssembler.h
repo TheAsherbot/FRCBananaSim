@@ -82,6 +82,51 @@ namespace FRCBananaSim::Robot
 
      */
 
+    struct AttachedChassisSubShape
+    {
+        Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+        uint32_t subShapeIndex = 0;
+        uint16_t subShapeTag = 0;
+        glm::vec3 lastLocalPos{ 0.0f };
+        glm::quat lastLocalRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        bool hadMotionLastStep = false;
+    };
+
+    /** Runtime anchor: a link entity plus the anchor point in that link's
+     * local ENGINE frame (converted from sidecar NWU at assembly, same
+     * convention as roller centerLocalM). */
+    struct NetAnchorRuntime
+    {
+        Core::ECS::Core::Entity linkEntity = Core::ECS::Core::invalidEntity;
+        glm::vec3 localOffsetEngine{ 0.0f };
+    };
+
+    struct NetStationRuntime
+    {
+        NetAnchorRuntime left;
+        NetAnchorRuntime right;
+    };
+
+    /** One pre-created kinematic segment box. Half-extents are fixed at
+     * assembly (with overlap) so stretching never rebuilds shapes. */
+    struct NetSegmentRuntime
+    {
+        Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+        int spanIndex = 0;     ///< Station span: stations[span] -> stations[span+1]
+        int segmentIndex = 0;  ///< Index within the span
+        glm::vec3 halfExtents{ 0.0f };
+    };
+
+    /** A spawned net: config copy plus resolved anchors and segment entities.
+     * Segment transforms are recomputed from live anchor positions after
+     * joint FK each step; nothing allocates per frame. */
+    struct NetRuntime
+    {
+        Schema::NetConfig config;
+        std::vector<NetStationRuntime> stations;
+        std::vector<NetSegmentRuntime> segments;
+    };
+
     struct AssembledRobot
 
     {
@@ -108,6 +153,9 @@ namespace FRCBananaSim::Robot
         std::unordered_map<std::string, Core::ECS::Core::Entity> sensorEntities;
 
         std::unordered_map<std::string, Core::ECS::Core::Entity> rollerEntities;
+
+        std::vector<NetRuntime> nets; ///< Spawned nets/covers (enabled only)
+        std::vector<AttachedChassisSubShape> attachedChassisSubShapes; ///< Child link & net shapes mounted on chassis MutableCompoundShape.
 
         // Swerve Drivetrain Subsystem
 
@@ -288,11 +336,13 @@ namespace FRCBananaSim::Robot
             uint32_t robotSlotIndex = 0,
             Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr);
 
-        /** Advances stages 2..6a (mechanisms, rollers, flywheels, composite mass, swerve, electrical). */
-        static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt);
+        /** Advances stages 2..6a (mechanisms, rollers, flywheels, composite mass, swerve, electrical).
+         *  rollerDt > 0 steps RollerContactSystem with rollerDt; rollerDt == 0 skips it (between Jolt steps);
+         *  rollerDt < 0 defaults to dt. */
+        static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt = -1.0);
 
         /** Advances stages 7b..8 (analytic roller finalization, post-Jolt joint FK, sensors). */
-        static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt);
+        static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers = true);
 
 
 
@@ -307,6 +357,11 @@ namespace FRCBananaSim::Robot
          */
 
         static void StepPipeline(AssembledRobot& robot, double dt);
+
+        /** Recomputes every net segment transform from the current anchor
+         * link poses. Called by the pipelines after joint FK; also safe to
+         * call directly after moving links by hand. No allocations. */
+        static void UpdateNetTransforms(AssembledRobot& robot);
         /** Shared Main/Playground output assembly. The SensorSystem
          * primary IMU is the single gyro producer; swerve plant gyro
          * fields are never copied over it. */

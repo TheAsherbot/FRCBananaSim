@@ -6,6 +6,7 @@
 #pragma once
 
 #include "PhysicsConfig.h"
+#include "Physics/ContactDiagnostics.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -23,6 +24,17 @@ namespace FRCBananaSim::Robot::Schema
 
 namespace FRCBananaSim::Physics
 {
+    struct SubShapeOverride
+    {
+        ContactDiag::BodyKind kind = ContactDiag::BodyKind::Chassis;
+        int robotSlot = 0;
+        std::string name;
+        std::string materialName;
+        JPH::Vec3 localOrigin{ 0.0f, 0.0f, 0.0f };
+        JPH::Vec3 relLinearVelLocal{ 0.0f, 0.0f, 0.0f };
+        JPH::Vec3 relAngularVelLocal{ 0.0f, 0.0f, 0.0f };
+    };
+
     class BPLayerInterfaceImpl;
     class ObjectVsBroadPhaseLayerFilterImpl;
     class ObjectLayerPairFilterImpl;
@@ -140,6 +152,32 @@ namespace FRCBananaSim::Physics
         // along the allowed direction only, never back).
         // No-op for bodies that are not registered gates.
         void SetOneWayBodyOpen(JPH::BodyID bodyId,bool open);
+
+        /**
+         * @brief Opt-in contact-force diagnostics (recording only).
+         * When enabled, the contact listener aggregates every manifold
+         * of each physics step by category relative to focusSlot and
+         * JoltContext::Step captures chassis velocity before/after.
+         * Zero cost when disabled (atomic early-out in callbacks).
+         */
+        void SetContactDiagnosticsEnabled(bool enabled, int focusSlot = 0);
+        bool IsContactDiagnosticsEnabled() const;
+        /** Register debug identity (kind/slot/name) for diagnostics. */
+        void RegisterBodyDebugInfo(JPH::BodyID bodyId,
+                                   const ContactDiag::BodyDebugInfo& info);
+        void UnregisterBodyDebugInfo(JPH::BodyID bodyId);
+        /** Register per-subshape metadata/velocity override (attached links & nets on chassis MutableCompoundShape). */
+        void RegisterSubShapeOverride(JPH::BodyID bodyId, uint16_t tag, const SubShapeOverride& info);
+        void UpdateSubShapeMotion(JPH::BodyID bodyId, uint16_t tag,
+                                  JPH::Vec3 localOrigin,
+                                  JPH::Vec3 relLinearVelLocal,
+                                  JPH::Vec3 relAngularVelLocal);
+        void UnregisterBodySubShapeOverrides(JPH::BodyID bodyId);
+        /** Register Hunt-Crossley compliance parameters for a GamePiece body (complianceK > 0 enables compliant GamePiece-vs-Robot contacts). */
+        void RegisterGamePieceProps(JPH::BodyID bodyId, float complianceK, float restitutionE);
+        void UnregisterGamePieceProps(JPH::BodyID bodyId);
+        /** Most recent completed physics step's contact sample. */
+        ContactDiag::ContactStepSample GetLatestContactDiagnostics() const;
 
     private:
         bool isInitialized;

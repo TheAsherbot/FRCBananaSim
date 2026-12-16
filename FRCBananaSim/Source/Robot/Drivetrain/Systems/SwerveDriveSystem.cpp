@@ -118,6 +118,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
     {
         velocityDeltaLin = glm::vec3(0.0f);
         velocityDeltaAng = glm::vec3(0.0f);
+        outerStartLinVelNWU = glm::vec3(0.0f);
+        outerStartAngVelNWU = glm::vec3(0.0f);
+        awaitingJoltStep = false;
 
         Entity chassisEntity = ResolveChassisEntity();
         if (chassisEntity == invalidEntity)
@@ -190,6 +193,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             }
         }
 
+        // Plant position is the composite CG (as ResetPose and the
+        // per-step Jolt ingestion both assume), not the chassis
+        // origin. Seeding it with the origin left plant height one
+        // CG-offset (~0.16 m) below the ingested CG height.
+        if (auto* compMass = scene.GetComponent<Mechanisms::Components::CompositeMassComponent>(chassisEntity))
+        {
+            posNWU += glm::mat3_cast(rotNWU) * compMass->compositeCenterOfMassNWU;
+        }
+
         chassisComp->drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, bus);
         chassisComp->drivetrainModel->GetChassisState().position = posNWU;
         chassisComp->drivetrainModel->GetChassisState().orientation = rotNWU;
@@ -203,6 +215,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
     }
 
     void SwerveDriveSystem::FixedUpdate(double dt)
+    {
+        FixedUpdate(dt, -1.0);
+    }
+
+    void SwerveDriveSystem::FixedUpdate(double dt, double physicsDt)
     {
         SIM_PROFILE_SCOPE("SwerveDriveSystem::FixedUpdate");
 
@@ -226,95 +243,106 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         }
 
         auto* compMass = scene.GetComponent<Mechanisms::Components::CompositeMassComponent>(chassisEntity);
-        auto* collider = scene.GetComponent<ColliderComponent>(chassisEntity);
+        const bool willStepJolt = (physicsDt < 0.0) || (physicsDt > 0.0);
 
-        // 1. Ingest post-Jolt state and restore velocity offset: V = v_Jolt + Delta
-        if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
+        // 1. Ingest post-Jolt state ONCE per Jolt step and restore velocity offset: V = v_Jolt + Delta.
+        // Across 1 kHz substeps while Jolt has not stepped yet (awaitingJoltStep == true),
+        // let the analytic plant integrate continuously without resetting to Jolt's stale pose.
+        if (!awaitingJoltStep)
         {
-            JPH::BodyInterface& bodyInterface = joltContext->GetBodyInterface();
-
-            if (defaultProbe)
+            if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
             {
-                defaultProbe->SetIgnoredBody(chassisRb->bodyID);
+                if (defaultProbe)
+                {
+                    defaultProbe->SetIgnoredBody(chassisRb->bodyID);
+                }
+
+                LinkTransform linkPose = LinkFrame::GetWorld(scene, chassisEntity, joltContext);
+                glm::vec3 posEngine = linkPose.position;
+                glm::dquat rotEngine(linkPose.rotation.w, linkPose.rotation.x, linkPose.rotation.y, linkPose.rotation.z);
+                glm::vec3 linVelEngine = linkPose.linearVelocity;
+                glm::vec3 angVelEngine = linkPose.angularVelocity;
+
+                glm::vec3 posNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(posEngine);
+                glm::quat rotNWU = glm::quat(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(rotEngine));
+                glm::vec3 linVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(linVelEngine);
+                glm::vec3 angVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(angVelEngine);
+
+                // Reference-point consistency: Jolt GetPosition is the body
+                // origin, GetLinearVelocity is the velocity of the Jolt body's
+                // own COM, and the plant state is the composite CG. Convert
+                // all three to the composite CG before handing to the plant;
+                // treating them as one point makes pure rotation integrate
+                // about the wrong center and drift in translation.
+                const glm::vec3 compositeCgNWU = compMass
+                    ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
+                const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                    chassisRb->centerOfMassOffset);
+                const glm::mat3 rotMatNWU = glm::mat3_cast(rotNWU);
+                posNWU += rotMatNWU * compositeCgNWU;
+                linVelNWU += glm::cross(angVelNWU,
+                    rotMatNWU * (compositeCgNWU - bodyComNWU));
+
+                // Fold in stored delta to maintain continuous momentum across external collisions
+                linVelNWU += velocityDeltaLin;
+                angVelNWU += velocityDeltaAng;
+
+                chassis->drivetrainModel->ApplyExternalCorrections(posNWU, rotNWU, linVelNWU, angVelNWU);
             }
 
-            LinkTransform linkPose = LinkFrame::GetWorld(scene, chassisEntity, joltContext);
-            glm::vec3 posEngine = linkPose.position;
-            glm::dquat rotEngine(linkPose.rotation.w, linkPose.rotation.x, linkPose.rotation.y, linkPose.rotation.z);
-            glm::vec3 linVelEngine = linkPose.linearVelocity;
-            glm::vec3 angVelEngine = linkPose.angularVelocity;
-
-            glm::vec3 posNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(posEngine);
-            glm::quat rotNWU = glm::quat(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(rotEngine));
-            glm::vec3 linVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(linVelEngine);
-            glm::vec3 angVelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(angVelEngine);
-
-            // Reference-point consistency: Jolt GetPosition is the body
-            // origin, GetLinearVelocity is the velocity of the Jolt body's
-            // own COM, and the plant state is the composite CG. Convert
-            // all three to the composite CG before handing to the plant;
-            // treating them as one point makes pure rotation integrate
-            // about the wrong center and drift in translation.
-            const glm::vec3 compositeCgNWU = compMass
-                ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
-            const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
-                chassisRb->centerOfMassOffset);
-            const glm::mat3 rotMatNWU = glm::mat3_cast(rotNWU);
-            posNWU += rotMatNWU * compositeCgNWU;
-            linVelNWU += glm::cross(angVelNWU,
-                rotMatNWU * (compositeCgNWU - bodyComNWU));
-
-            // Fold in stored delta to maintain continuous momentum across external collisions
-            linVelNWU += velocityDeltaLin;
-            angVelNWU += velocityDeltaAng;
-
-            chassis->drivetrainModel->ApplyExternalCorrections(posNWU, rotNWU, linVelNWU, angVelNWU);
+            const auto& startState = chassis->drivetrainModel->GetChassisState();
+            outerStartLinVelNWU = startState.linearVelocity;
+            outerStartAngVelNWU = startState.angularVelocity;
+            awaitingJoltStep = true;
         }
 
         // 2. Advance 6-DOF swerve plant at unified 1 kHz rate
         const uint32_t subSteps = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(dt * 1000.0)));
         chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, subSteps);
 
-        // 3. Compute midpoint velocity handoff for symplectic integration in Jolt: V_bar = (V + V') / 2
-        glm::vec3 midLinVelNWU{ 0.0f };
-        glm::vec3 midAngVelNWU{ 0.0f };
-        chassis->drivetrainModel->GetMidpointVelocities(midLinVelNWU, midAngVelNWU);
-
-        const auto& finalState = chassis->drivetrainModel->GetChassisState();
-        velocityDeltaLin = finalState.linearVelocity - midLinVelNWU;
-        velocityDeltaAng = finalState.angularVelocity - midAngVelNWU;
-
-        // 4. Write midpoint velocities to Jolt rigid body with strict finiteness validation
-        if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
+        // 3 & 4. Compute outer-step midpoint velocity handoff and write to Jolt right before Jolt steps
+        if (willStepJolt)
         {
-            JPH::BodyInterface& bodyInterface = joltContext->GetBodyInterface();
+            const auto& finalState = chassis->drivetrainModel->GetChassisState();
+            const glm::vec3 midLinVelNWU = 0.5f * (outerStartLinVelNWU + finalState.linearVelocity);
+            const glm::vec3 midAngVelNWU = 0.5f * (outerStartAngVelNWU + finalState.angularVelocity);
 
-            // Plant midpoint velocity is at the composite CG; Jolt
-            // SetLinearAndAngularVelocity expects the Jolt body COM
-            // velocity. Convert between the two reference points.
-            const glm::vec3 compositeCgNWU = compMass
-                ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
-            const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
-                chassisRb->centerOfMassOffset);
-            const glm::mat3 rotMatNWU = glm::mat3_cast(finalState.orientation);
-            const glm::vec3 bodyComVelNWU = midLinVelNWU - glm::cross(midAngVelNWU,
-                rotMatNWU * (compositeCgNWU - bodyComNWU));
+            velocityDeltaLin = finalState.linearVelocity - midLinVelNWU;
+            velocityDeltaAng = finalState.angularVelocity - midAngVelNWU;
 
-            // Convert NWU -> Jolt Engine
-            glm::vec3 midLinVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(bodyComVelNWU);
-            glm::vec3 midAngVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midAngVelNWU);
-
-            if (std::isfinite(midLinVelEng.x) && std::isfinite(midLinVelEng.y) && std::isfinite(midLinVelEng.z) &&
-                std::isfinite(midAngVelEng.x) && std::isfinite(midAngVelEng.y) && std::isfinite(midAngVelEng.z))
+            if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
             {
-                JPH::Vec3 joltLin(midLinVelEng.x, midLinVelEng.y, midLinVelEng.z);
-                JPH::Vec3 joltAng(midAngVelEng.x, midAngVelEng.y, midAngVelEng.z);
-                bodyInterface.SetLinearAndAngularVelocity(chassisRb->bodyID, joltLin, joltAng);
+                JPH::BodyInterface& bodyInterface = joltContext->GetBodyInterface();
+
+                // Plant midpoint velocity is at the composite CG; Jolt
+                // SetLinearAndAngularVelocity expects the Jolt body COM
+                // velocity. Convert between the two reference points.
+                const glm::vec3 compositeCgNWU = compMass
+                    ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
+                const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
+                    chassisRb->centerOfMassOffset);
+                const glm::mat3 rotMatNWU = glm::mat3_cast(finalState.orientation);
+                const glm::vec3 bodyComVelNWU = midLinVelNWU - glm::cross(midAngVelNWU,
+                    rotMatNWU * (compositeCgNWU - bodyComNWU));
+
+                // Convert NWU -> Jolt Engine
+                glm::vec3 midLinVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(bodyComVelNWU);
+                glm::vec3 midAngVelEng = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(midAngVelNWU);
+
+                if (std::isfinite(midLinVelEng.x) && std::isfinite(midLinVelEng.y) && std::isfinite(midLinVelEng.z) &&
+                    std::isfinite(midAngVelEng.x) && std::isfinite(midAngVelEng.y) && std::isfinite(midAngVelEng.z))
+                {
+                    JPH::Vec3 joltLin(midLinVelEng.x, midLinVelEng.y, midLinVelEng.z);
+                    JPH::Vec3 joltAng(midAngVelEng.x, midAngVelEng.y, midAngVelEng.z);
+                    bodyInterface.SetLinearAndAngularVelocity(chassisRb->bodyID, joltLin, joltAng);
+                }
+                else
+                {
+                    SIM_LOG_ERROR("SwerveDriveSystem: Non-finite velocity encountered in midpoint integration!");
+                }
             }
-            else
-            {
-                SIM_LOG_ERROR("SwerveDriveSystem: Non-finite velocity encountered in midpoint integration!");
-            }
+
+            awaitingJoltStep = false;
         }
 
         // 5. Populate feedback telemetry

@@ -136,8 +136,9 @@ namespace FRCBananaSim::Interaction::Model
         glm::vec3 vSlipTan = vSlip - normal * glm::dot(vSlip, normal);
         float slipSpeed = glm::length(vSlipTan);
 
-        double muEff = std::min(roller.frictionMu > 0.01 ? roller.frictionMu : 0.70,
-                                ball.surfaceFriction > 0.01 ? ball.surfaceFriction : 0.65);
+        double rMu = roller.frictionMu > 0.01 ? roller.frictionMu : 0.70;
+        double bMu = ball.surfaceFriction > 0.01 ? ball.surfaceFriction : 0.65;
+        double muEff = (roller.isPairResolvedFriction && bMu >= 0.50) ? rMu : std::min(rMu, bMu);
 
         glm::vec3 ft(0.0f);
         if (slipSpeed > 1e-5f && fn > 1e-6)
@@ -303,8 +304,9 @@ namespace FRCBananaSim::Interaction::Model
         glm::vec3 vSlipTan = vSlip - normal * glm::dot(vSlip, normal);
         float slipSpeed = glm::length(vSlipTan);
 
-        double muEff = std::min(roller.frictionMu > 0.01 ? roller.frictionMu : 0.70,
-                                disk.surfaceFriction > 0.01 ? disk.surfaceFriction : 0.65);
+        double rMu = roller.frictionMu > 0.01 ? roller.frictionMu : 0.70;
+        double dMu = disk.surfaceFriction > 0.01 ? disk.surfaceFriction : 0.65;
+        double muEff = (roller.isPairResolvedFriction && dMu >= 0.50) ? rMu : std::min(rMu, dMu);
 
         glm::vec3 ft(0.0f);
         if (slipSpeed > 1e-5f && fn > 1e-6)

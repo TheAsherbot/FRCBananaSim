@@ -264,6 +264,25 @@ namespace FRCBananaSim::Robot
                 }
             }
         }
+        // Nets validate up front like rollers, so an in-memory sidecar
+        // (configurator) fails before anything spawns, same as a bad file.
+        {
+            std::vector<std::string> netErrors;
+            std::unordered_set<std::string> netNames;
+            for (const auto& net : sidecar.nets)
+            {
+                Schema::ValidateNetConfig(net, manifest, netErrors);
+                if (!net.name.empty() && !netNames.insert(net.name).second)
+                    netErrors.push_back("Duplicate net name: '" + net.name + "'");
+            }
+            if (!netErrors.empty())
+            {
+                result.isSuccess = false;
+                result.errorMessage = "Net validation failed:";
+                for (const auto& e : netErrors) result.errorMessage += "\n - " + e;
+                return result;
+            }
+        }
         result.deviceSlotMap = *builtMap.map;
         const std::vector<Core::ECS::Core::Entity> preExistingEntities = scene.GetEntities();
 
@@ -424,6 +443,8 @@ namespace FRCBananaSim::Robot
             rb.motionType = link.isRoot
                 ? Physics::Components::BodyMotionType::Dynamic
                 : Physics::Components::BodyMotionType::Kinematic;
+            rb.useMutableCompound = link.isRoot;
+            rb.isKinematicTracker = !link.isRoot;
 
             double effectiveMass = link.massKg;
             bool hasCustomOverride = false;
@@ -441,6 +462,10 @@ namespace FRCBananaSim::Robot
                 }
             }
 
+            rb.debugKind = link.isRoot
+                ? Physics::ContactDiag::BodyKind::Chassis
+                : Physics::ContactDiag::BodyKind::RobotLink;
+            rb.debugName = link.name;
             rb.mass = static_cast<float>(effectiveMass);
             rb.collisionGroupID = 1 + robotSlotIndex; // Per-robot group: self-collisions disabled, robot-to-robot collisions active
             rb.collisionSubGroupID = linkSubGroupIndex++;
@@ -622,7 +647,10 @@ namespace FRCBananaSim::Robot
 
                 if (colOverride)
                 {
-                    if (colOverride->mode == "none")
+                    // custom_proxy/manual: sidecar extra colliders replace
+                    // the manifest CAD colliders entirely; none: no
+                    // collision at all. Both skip every manifest collider.
+                    if (!Schema::CollisionModeUsesManifestColliders(colOverride->mode))
                     {
                         continue;
                     }
@@ -651,7 +679,7 @@ namespace FRCBananaSim::Robot
                 }
             }
 
-            if (colOverride && colOverride->mode != "none")
+            if (colOverride && Schema::CollisionModeUsesExtraColliders(colOverride->mode))
             {
                 for (const auto& extraCol : colOverride->extra)
                 {
@@ -672,6 +700,7 @@ namespace FRCBananaSim::Robot
                     def.originM = Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(originRob);
                     def.dimensionsM = glm::abs(Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(dimsRob));
                     def.material = bMat;
+                    def.roles = { "bumper" };
                     effectiveColliders.push_back(def);
                 };
 
@@ -2027,10 +2056,12 @@ namespace FRCBananaSim::Robot
                 {
                     roller.frictionMu = contactProps.dynamicFriction;
                     roller.restitutionE = contactProps.restitution;
+                    roller.isPairResolvedFriction = true;
                 }
                 else
                 {
                     roller.frictionMu = (roller.surfaceMaterial == "silicone_green") ? 0.85 : 0.80;
+                    roller.isPairResolvedFriction = false;
                 }
             }
             roller.speedRatio = rConfig.speedRatio;
@@ -2052,6 +2083,123 @@ namespace FRCBananaSim::Robot
 
             scene.AddComponent(rollerEntity, roller);
             result.rollerEntities[rConfig.name] = rollerEntity;
+        }
+
+        // 11b. Nets / flexible covers. Each span between consecutive anchor
+        // stations becomes segmentsPerSpan pre-created kinematic box
+        // colliders; UpdateNetTransforms re-poses them from the live anchor
+        // positions after joint FK every step. Segments share the robot's
+        // collision group with fresh unique subgroups: the group filter
+        // disables every subgroup pair inside a group, so the net never
+        // fights the robot's own links (or itself) while balls (group 0)
+        // and other robots still collide with it.
+        for (const auto& netConfig : sidecar.nets)
+        {
+            if (!netConfig.enabled) continue;
+
+            NetRuntime net;
+            net.config = netConfig;
+
+            auto resolveAnchor = [&](const Schema::NetAnchorConfig& anchor) {
+                NetAnchorRuntime runtime;
+                auto lIt = result.linkEntities.find(anchor.link);
+                runtime.linkEntity = (lIt != result.linkEntities.end())
+                    ? lIt->second : result.rootLinkEntity;
+                // Sidecar points are link-local NWU; runtime offsets are
+                // link-local engine frame, same as roller centerLocalM.
+                runtime.localOffsetEngine = Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(
+                    glm::vec3(anchor.pointM));
+                return runtime;
+            };
+            for (const auto& station : netConfig.stations)
+                net.stations.push_back({ resolveAnchor(station.left), resolveAnchor(station.right) });
+
+            // Rest-pose station edges (engine frame) size the segment boxes
+            // once; overlap factors keep coverage when the strip stretches.
+            std::vector<Schema::NetGeometry::StationEdge> restEdges;
+            for (size_t s = 0; s < netConfig.stations.size(); ++s)
+            {
+                auto anchorWorld = [&](const Schema::NetAnchorConfig& anchor,
+                                       const NetAnchorRuntime& runtime) {
+                    auto pIt = linkPoses.find(anchor.link);
+                    if (pIt == linkPoses.end())
+                        return glm::dvec3(worldSpawnPosition);
+                    return glm::dvec3(pIt->second.worldPos +
+                                      pIt->second.worldRot * runtime.localOffsetEngine);
+                };
+                restEdges.push_back({
+                    anchorWorld(netConfig.stations[s].left, net.stations[s].left),
+                    anchorWorld(netConfig.stations[s].right, net.stations[s].right) });
+            }
+
+            const glm::dvec3 downEngine(0.0, -1.0, 0.0);
+            const int segmentsPerSpan = netConfig.segmentsPerSpan;
+            for (size_t span = 0; span + 1 < restEdges.size(); ++span)
+            {
+                for (int seg = 0; seg < segmentsPerSpan; ++seg)
+                {
+                    const auto pose = Schema::NetGeometry::SegmentPoseAt(
+                        restEdges[span], restEdges[span + 1], seg, segmentsPerSpan,
+                        netConfig.sagM, downEngine);
+                    const double n = static_cast<double>(segmentsPerSpan);
+                    const auto e0 = Schema::NetGeometry::EdgeAt(
+                        restEdges[span], restEdges[span + 1], seg / n, netConfig.sagM, downEngine);
+                    const auto e1 = Schema::NetGeometry::EdgeAt(
+                        restEdges[span], restEdges[span + 1], (seg + 1) / n, netConfig.sagM, downEngine);
+                    const double segLength = glm::length(
+                        (e1.left + e1.right) * 0.5 - (e0.left + e0.right) * 0.5);
+
+                    NetSegmentRuntime segment;
+                    segment.spanIndex = static_cast<int>(span);
+                    segment.segmentIndex = seg;
+                    segment.halfExtents = glm::vec3(
+                        std::max(0.0025, pose.widthM * 0.5 * 1.05 + 0.005),
+                        std::max(0.0025, netConfig.thicknessM * 0.5),
+                        std::max(0.0025, segLength * 0.5 * 1.30 + 0.005));
+                    segment.entity = scene.CreateEntity();
+
+                    Core::ECS::Components::TransformComponent tc;
+                    tc.position = glm::vec3(pose.center);
+                    tc.rotation = glm::quat(pose.rotation);
+                    tc.scale = glm::vec3(1.0f);
+                    scene.AddComponent(segment.entity, tc);
+
+                    Core::ECS::Components::WorldTransformComponent wt;
+                    wt.worldPosition = tc.position;
+                    wt.worldRotation = tc.rotation;
+                    wt.worldScale = glm::vec3(1.0f);
+                    scene.AddComponent(segment.entity, wt);
+
+                    Physics::Components::RigidBodyComponent rb;
+                    rb.motionType = Physics::Components::BodyMotionType::Kinematic;
+                    rb.mass = 1.0f;
+                    rb.materialName = netConfig.material;
+                    if (const auto* mat = effMaterials.GetMaterial(netConfig.material))
+                    {
+                        rb.friction = static_cast<float>(mat->friction);
+                        rb.restitution = static_cast<float>(mat->restitution);
+                    }
+                    rb.debugKind = Physics::ContactDiag::BodyKind::NetSegment;
+                    rb.debugName = netConfig.name + "_span" +
+                        std::to_string(span) + "_seg" + std::to_string(seg);
+                    rb.collisionGroupID = 1 + robotSlotIndex;
+                    rb.collisionSubGroupID = linkSubGroupIndex++;
+                    rb.allowSleeping = false;
+                    rb.gravityFactor = 0.0f;
+                    rb.isKinematicTracker = true;
+                    scene.AddComponent(segment.entity, rb);
+
+                    Physics::Components::ColliderComponent collider;
+                    collider.shape = Physics::Components::ColliderShape::Box;
+                    collider.boxHalfExtents = segment.halfExtents;
+                    collider.roleFlags = Physics::Components::ColliderRoleFlags::BallGuide;
+                    collider.materialName = netConfig.material;
+                    scene.AddComponent(segment.entity, collider);
+
+                    net.segments.push_back(segment);
+                }
+            }
+            result.nets.push_back(std::move(net));
         }
 
         for (auto entity : scene.GetEntities())
@@ -2134,6 +2282,122 @@ namespace FRCBananaSim::Robot
                 result.physicsSystem->RegisterExternalEntities(preExistingEntities);
                 result.physicsSystem->FixedUpdate(0.0);
             }
+
+            // Mount child link colliders and net segments onto the chassis MutableCompoundShape
+            // so internal ball-link-net-roller-chassis forces solve with exact two-way Newton's Third Law.
+            auto* chassisRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(result.chassisEntity);
+            auto* chassisTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(result.chassisEntity);
+            if (chassisRb && chassisTc && !chassisRb->bodyID.IsInvalid())
+            {
+                const glm::vec3 basePos = chassisTc->position;
+                const glm::quat baseRot = chassisTc->rotation;
+                const glm::quat invBaseRot = glm::inverse(baseRot);
+                uint16_t nextTag = 1;
+
+                auto attachPart = [&](Core::ECS::Core::Entity ent, Physics::ContactDiag::BodyKind kind,
+                                      const std::string& name, uint32_t extraRoleFlags)
+                {
+                    auto* partCol = scene.GetComponent<Physics::Components::ColliderComponent>(ent);
+                    auto* partTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(ent);
+                    auto* partRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(ent);
+                    if (!partCol || !partTc || (partRb && partRb->isSensor)) return;
+
+                    const uint16_t tag = nextTag++;
+                    auto subShape = result.physicsSystem->BuildEntityColliderShape(ent, extraRoleFlags, tag);
+                    if (!subShape) return;
+
+                    const glm::vec3 localPos = invBaseRot * (partTc->position - basePos);
+                    const glm::quat localRot = glm::normalize(invBaseRot * partTc->rotation);
+                    const uint32_t subIdx = result.physicsSystem->AddMutableCompoundSubShape(
+                        chassisRb->bodyID, localPos, localRot, subShape.GetPtr());
+                    if (subIdx == UINT32_MAX) return;
+
+                    Physics::SubShapeOverride ov;
+                    ov.kind = kind;
+                    ov.robotSlot = static_cast<int>(robotSlotIndex);
+                    ov.name = name;
+                    ov.materialName = partCol->materialName;
+                    ov.localOrigin = JPH::Vec3(localPos.x, localPos.y, localPos.z);
+                    joltContext->RegisterSubShapeOverride(chassisRb->bodyID, tag, ov);
+
+                    AttachedChassisSubShape entry;
+                    entry.entity = ent;
+                    entry.subShapeIndex = subIdx;
+                    entry.subShapeTag = tag;
+                    entry.lastLocalPos = localPos;
+                    entry.lastLocalRot = localRot;
+                    result.attachedChassisSubShapes.push_back(entry);
+                };
+
+                for (const auto& link : manifest.links)
+                {
+                    if (link.isRoot) continue;
+                    auto it = result.linkEntities.find(link.name);
+                    if (it != result.linkEntities.end())
+                    {
+                        uint32_t linkFlags = Physics::Components::ColliderRoleFlags::IgnoreGround;
+                        const auto* lc = scene.GetComponent<Physics::Components::ColliderComponent>(it->second);
+                        if (!lc || (lc->roleFlags & Physics::Components::ColliderRoleFlags::Bumper) == 0u)
+                        {
+                            linkFlags |= Physics::Components::ColliderRoleFlags::IgnoreOtherRobot;
+                        }
+                        // Internal links (shafts, sprockets, hex stock)
+                        // are not ball-facing surfaces. Attaching their
+                        // solid auto-hulls to the dynamic chassis gave
+                        // balls low internal levers to wedge under and
+                        // lift/pitch the robot -- geometry a real ball
+                        // can never reach past the frame/intake/basket.
+                        // A link is ball-facing only if a mechanism or
+                        // declared roller lives on it or it carries a
+                        // ball_guide/bumper collider; those keep full
+                        // two-way ball contact. Others still collide
+                        // with field/other robots as before.
+                        bool ballFacing = false;
+                        for (const auto& mech : sidecar.mechanisms)
+                        {
+                            if (mech.parentLink == link.name || mech.visualLink == link.name)
+                                ballFacing = true;
+                        }
+                        for (const auto& roller : declaredRollers.rollers)
+                        {
+                            if (roller.link == link.name)
+                                ballFacing = true;
+                        }
+                        if (lc)
+                        {
+                            const uint32_t guideFlags =
+                                Physics::Components::ColliderRoleFlags::BallGuide |
+                                Physics::Components::ColliderRoleFlags::Bumper;
+                            if ((lc->roleFlags & guideFlags) != 0u)
+                                ballFacing = true;
+                            for (const auto& sub : lc->subColliders)
+                            {
+                                if ((sub.roleFlags & guideFlags) != 0u)
+                                    ballFacing = true;
+                            }
+                        }
+                        if (!ballFacing)
+                        {
+                            linkFlags |= Physics::Components::ColliderRoleFlags::IgnoreBall;
+                        }
+                        attachPart(it->second, Physics::ContactDiag::BodyKind::RobotLink,
+                                   link.name, linkFlags);
+                    }
+                }
+                for (const auto& net : result.nets)
+                {
+                    for (const auto& seg : net.segments)
+                    {
+                        const std::string segName = net.config.name + "_span" + std::to_string(seg.spanIndex)
+                            + "_seg" + std::to_string(seg.segmentIndex);
+                        attachPart(seg.entity, Physics::ContactDiag::BodyKind::NetSegment,
+                                   segName,
+                                   Physics::Components::ColliderRoleFlags::IgnoreGround |
+                                   Physics::Components::ColliderRoleFlags::IgnoreField |
+                                   Physics::Components::ColliderRoleFlags::IgnoreOtherRobot);
+                    }
+                }
+            }
         }
 
         result.sensorSystem = std::make_shared<Sensors::Systems::SensorSystem>(scene, joltContext);
@@ -2201,7 +2465,57 @@ namespace FRCBananaSim::Robot
             externalPhysicsSystem, robotSlotIndex, externalFlightAeroSystem);
     }
 
-    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt)
+    void RobotAssembler::UpdateNetTransforms(AssembledRobot& robot)
+    {
+        if (!robot.scene || robot.nets.empty()) return;
+        Core::ECS::Core::Scene& scene = *robot.scene;
+        const glm::dvec3 downEngine(0.0, -1.0, 0.0);
+
+        for (const auto& net : robot.nets)
+        {
+            if (net.stations.size() < 2) continue;
+            auto anchorWorld = [&](const NetAnchorRuntime& anchor) {
+                // ECS transforms after joint FK are the truth for kinematic
+                // links and for the chassis handoff, same source the link
+                // colliders are pushed from.
+                return glm::dvec3(LinkFrame::GetWorld(
+                    scene, anchor.linkEntity, anchor.localOffsetEngine,
+                    glm::quat(1.0f, 0.0f, 0.0f, 0.0f), nullptr).position);
+            };
+
+            // Segments are stored span-major, so cache the current span's
+            // station edges instead of allocating per call.
+            int cachedSpan = -1;
+            Schema::NetGeometry::StationEdge edgeA, edgeB;
+            for (const auto& segment : net.segments)
+            {
+                if (segment.spanIndex != cachedSpan)
+                {
+                    cachedSpan = segment.spanIndex;
+                    const auto& a = net.stations[static_cast<size_t>(cachedSpan)];
+                    const auto& b = net.stations[static_cast<size_t>(cachedSpan) + 1];
+                    edgeA = { anchorWorld(a.left), anchorWorld(a.right) };
+                    edgeB = { anchorWorld(b.left), anchorWorld(b.right) };
+                }
+                const auto pose = Schema::NetGeometry::SegmentPoseAt(
+                    edgeA, edgeB, segment.segmentIndex, net.config.segmentsPerSpan,
+                    net.config.sagM, downEngine);
+
+                if (auto* tc = scene.GetComponent<Core::ECS::Components::TransformComponent>(segment.entity))
+                {
+                    tc->position = glm::vec3(pose.center);
+                    tc->rotation = glm::quat(pose.rotation);
+                }
+                if (auto* wt = scene.GetComponent<Core::ECS::Components::WorldTransformComponent>(segment.entity))
+                {
+                    wt->worldPosition = glm::vec3(pose.center);
+                    wt->worldRotation = glm::quat(pose.rotation);
+                }
+            }
+        }
+    }
+
+    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
 
@@ -2230,10 +2544,89 @@ namespace FRCBananaSim::Robot
             robot.jointKinematicsSystem->FixedUpdate(dt);
         }
 
-        // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque)
-        if (robot.scene)
+        // Nets follow their anchor links immediately after FK so the
+        // kinematic segment bodies Jolt pushes this step are current.
+        UpdateNetTransforms(robot);
+
+        // Keep child-link and net subshapes inside the chassis MutableCompoundShape synchronized
+        // with their forward-kinematic transforms in base_link local coordinates.
+        if (robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
         {
-            Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, dt);
+            auto* chassisRb = robot.scene->GetComponent<Physics::Components::RigidBodyComponent>(robot.chassisEntity);
+            auto* chassisTc = robot.scene->GetComponent<Core::ECS::Components::TransformComponent>(robot.chassisEntity);
+            if (chassisRb && chassisTc && !chassisRb->bodyID.IsInvalid())
+            {
+                const glm::vec3 basePos = chassisTc->position;
+                const glm::quat baseRot = chassisTc->rotation;
+                const glm::quat invBaseRot = glm::inverse(baseRot);
+                std::vector<Physics::Systems::PhysicsSystem::MutableSubShapePoseUpdate> updates;
+                Physics::JoltContext& joltCtx = robot.physicsSystem->GetJoltContext();
+
+                for (auto& entry : robot.attachedChassisSubShapes)
+                {
+                    auto* partTc = robot.scene->GetComponent<Core::ECS::Components::TransformComponent>(entry.entity);
+                    if (!partTc) continue;
+
+                    const glm::vec3 localPos = invBaseRot * (partTc->position - basePos);
+                    glm::quat localRot = glm::normalize(invBaseRot * partTc->rotation);
+                    if (glm::dot(localRot, entry.lastLocalRot) < 0.0f)
+                    {
+                        localRot = -localRot;
+                    }
+
+                    const glm::vec3 dPos = localPos - entry.lastLocalPos;
+                    const glm::quat dq = localRot * glm::inverse(entry.lastLocalRot);
+                    const float cosHalf = std::clamp(std::abs(dq.w), 0.0f, 1.0f);
+                    const float angleRad = 2.0f * std::acos(cosHalf);
+                    const bool moved = (glm::dot(dPos, dPos) > 1e-12f) || (angleRad > 1e-6f);
+
+                    if (moved)
+                    {
+                        updates.push_back({ entry.subShapeIndex, localPos, localRot });
+                        if (dt > 1e-7)
+                        {
+                            const glm::vec3 vRel = dPos / static_cast<float>(dt);
+                            glm::vec3 wRel(0.0f);
+                            const glm::vec3 dqVec(dq.x, dq.y, dq.z);
+                            const float vecLen = glm::length(dqVec);
+                            if (vecLen > 1e-6f && angleRad > 1e-6f)
+                            {
+                                wRel = (dqVec / vecLen) * (angleRad / static_cast<float>(dt));
+                            }
+                            joltCtx.UpdateSubShapeMotion(
+                                chassisRb->bodyID, entry.subShapeTag,
+                                JPH::Vec3(localPos.x, localPos.y, localPos.z),
+                                JPH::Vec3(vRel.x, vRel.y, vRel.z),
+                                JPH::Vec3(wRel.x, wRel.y, wRel.z));
+                        }
+                        entry.lastLocalPos = localPos;
+                        entry.lastLocalRot = localRot;
+                        entry.hadMotionLastStep = true;
+                    }
+                    else if (entry.hadMotionLastStep)
+                    {
+                        joltCtx.UpdateSubShapeMotion(
+                            chassisRb->bodyID, entry.subShapeTag,
+                            JPH::Vec3(localPos.x, localPos.y, localPos.z),
+                            JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                        entry.hadMotionLastStep = false;
+                    }
+                }
+
+                if (!updates.empty())
+                {
+                    robot.physicsSystem->UpdateMutableCompoundSubShapes(chassisRb->bodyID, updates);
+                }
+            }
+        }
+
+        // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque).
+        // Only runs when Jolt will step this substep (effectiveRollerDt > 0), preventing
+        // multiple Jolt AddForce accumulations across 1 kHz plant substeps.
+        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
+        if (robot.scene && effectiveRollerDt > 0.0)
+        {
+            Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
         }
 
         // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and body reaction recoil)
@@ -2251,7 +2644,7 @@ namespace FRCBananaSim::Robot
         // Stage 6: SwerveDriveSystem (6-DOF analytic swerve solver and midpoint velocity handoff)
         if (robot.swerveSystem)
         {
-            robot.swerveSystem->FixedUpdate(dt);
+            robot.swerveSystem->FixedUpdate(dt, rollerDt);
         }
 
         // Stage 6a: ElectricalSystem aggregates this step's fresh swerve +
@@ -2263,12 +2656,12 @@ namespace FRCBananaSim::Robot
         }
     }
 
-    void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt)
+    void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
 
         // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
-        if (robot.scene)
+        if (robot.scene && finalizeRollers)
         {
             Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
         }
@@ -2279,6 +2672,9 @@ namespace FRCBananaSim::Robot
         {
             robot.jointKinematicsSystem->FixedUpdate(dt);
         }
+
+        // Keep net visuals glued to the rendered link poses.
+        UpdateNetTransforms(robot);
 
         // Stage 8: SensorSystem (Joint telemetry, noisy IMU, debounce beam breaks -> SimOutputs)
         if (robot.sensorSystem)
@@ -2579,6 +2975,7 @@ namespace FRCBananaSim::Robot
         robot.usesExternalPhysics = false;
         robot.usesExternalFlightAero = false;
         robot.ownedEntities.clear();
+        robot.nets.clear();
         robot.rollerEntities.clear();
         robot.sensorEntities.clear();
         robot.mechanismEntities.clear();

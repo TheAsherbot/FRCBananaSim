@@ -13,6 +13,9 @@
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 
 #include <glm/gtc/quaternion.hpp>
+#include <Jolt/Physics/Body/AllowedDOFs.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Body/MassProperties.h>
 #include <algorithm>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
@@ -204,6 +207,52 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         if (swerveModel)
         {
             swerveModel->SetMassProperties(comp.totalMassKg, comp.compositeInertiaTensorNWU, comp.compositeCenterOfMassNWU);
+        }
+
+        // 4. Keep the Jolt chassis body momentum-consistent with the
+        // plant. The body is created with only the root link's mass and
+        // inertia, but contact impulses on it (balls, field, other
+        // robots) are ingested into the plant as velocity changes of the
+        // whole robot. With root-link-only mass, every ball impulse was
+        // amplified by compositeMass/rootMass (and yaw inertia was
+        // understated by even more), so balls trapped inside the robot
+        // could spin it up far beyond what their momentum allows. Push
+        // the composite mass and the composite inertia re-expressed
+        // about the body's own shape COM (root link COM offset).
+        if (joltContext && joltContext->IsInitialized() &&
+            !chassisRb->bodyID.IsInvalid() && comp.totalMassKg > 0.0)
+        {
+            const glm::dmat3 inertiaAboutBodyCom = InertiaAboutPoint(
+                glm::dmat3(comp.compositeInertiaTensorEngine), comp.totalMassKg,
+                glm::dvec3(compositeCgEngine),
+                glm::dvec3(chassisRb->centerOfMassOffset));
+            const glm::mat3 inertiaF(inertiaAboutBodyCom);
+            bool changed = std::abs(comp.appliedJoltMassKg - comp.totalMassKg) > 1e-4;
+            for (int c = 0; c < 3 && !changed; ++c)
+                for (int r = 0; r < 3; ++r)
+                    if (std::abs(comp.appliedJoltInertiaEngine[c][r] - inertiaF[c][r]) > 1e-4)
+                        changed = true;
+            if (changed)
+            {
+                JPH::BodyLockWrite lock(
+                    joltContext->GetPhysicsSystem().GetBodyLockInterface(),
+                    chassisRb->bodyID);
+                if (lock.Succeeded() &&
+                    lock.GetBody().GetMotionType() == JPH::EMotionType::Dynamic)
+                {
+                    JPH::MassProperties props;
+                    props.mMass = static_cast<float>(comp.totalMassKg);
+                    JPH::Mat44 inertia = JPH::Mat44::sZero();
+                    for (int row = 0; row < 3; ++row)
+                        for (int col = 0; col < 3; ++col)
+                            inertia(row, col) = inertiaF[col][row];
+                    props.mInertia = inertia;
+                    lock.GetBody().GetMotionProperties()->SetMassProperties(
+                        JPH::EAllowedDOFs::All, props);
+                    comp.appliedJoltMassKg = comp.totalMassKg;
+                    comp.appliedJoltInertiaEngine = inertiaF;
+                }
+            }
         }
     }
 }

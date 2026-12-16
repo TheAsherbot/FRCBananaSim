@@ -73,20 +73,16 @@ namespace FRCBananaSim::Interaction::Systems
         constexpr double kStandardAirDensity = 1.225; // kg/m^3
 
         JPH::BodyInterface* bi = nullptr;
+        const JPH::BodyLockInterface* lockIface = nullptr;
         if (joltContext && joltContext->IsInitialized())
         {
             bi = &joltContext->GetBodyInterface();
+            lockIface = &joltContext->GetPhysicsSystem().GetBodyLockInterfaceNoLock();
         }
 
-        auto entities = scene.Query<GamePieceComponent>();
-        for (auto entity : entities)
+        scene.Each<GamePieceComponent>([&](Core::ECS::Core::Entity entity, GamePieceComponent& gpRef)
         {
-            auto* piece = scene.GetComponent<GamePieceComponent>(entity);
-            if (!piece)
-            {
-                continue;
-            }
-
+            auto* piece = &gpRef;
             auto* pieceRb = scene.GetComponent<RigidBodyComponent>(entity);
             JPH::BodyID actualBodyID = (!piece->bodyID.IsInvalid()) ? piece->bodyID : (pieceRb ? pieceRb->bodyID : JPH::BodyID());
             if (piece->bodyID.IsInvalid() && !actualBodyID.IsInvalid())
@@ -114,18 +110,32 @@ namespace FRCBananaSim::Interaction::Systems
                 }
             }
 
-            // 2. Synchronize kinematics from Jolt if body exists
+            // 2. Fast-path sleeping Jolt bodies: resting free pieces need no drag/Magnus locks
+            const JPH::Body* joltBody = (lockIface && !actualBodyID.IsInvalid())
+                ? lockIface->TryGetBody(actualBodyID)
+                : nullptr;
+            if (joltBody && joltBody->IsInBroadPhase())
+            {
+                if (!joltBody->IsActive() && piece->state == GamePieceState::Free)
+                {
+                    piece->linearVelocity = glm::vec3(0.0f);
+                    piece->angularVelocity = glm::vec3(0.0f);
+                    return;
+                }
+            }
+
+            // 3. Synchronize kinematics from Jolt if body exists
             glm::vec3 linVel = piece->linearVelocity;
             glm::vec3 angVel = piece->angularVelocity;
             glm::vec3 worldPos(0.0f);
             bool hasJoltBody = false;
 
-            if (bi && !actualBodyID.IsInvalid() && bi->IsAdded(actualBodyID))
+            if (joltBody && joltBody->IsInBroadPhase())
             {
                 hasJoltBody = true;
-                JPH::Vec3 jv = bi->GetLinearVelocity(actualBodyID);
-                JPH::Vec3 ja = bi->GetAngularVelocity(actualBodyID);
-                JPH::RVec3 jp = bi->GetPosition(actualBodyID);
+                JPH::Vec3 jv = joltBody->GetLinearVelocity();
+                JPH::Vec3 ja = joltBody->GetAngularVelocity();
+                JPH::RVec3 jp = joltBody->GetPosition();
 
                 linVel = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
                 angVel = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
@@ -234,6 +244,6 @@ namespace FRCBananaSim::Interaction::Systems
                     piece->stateTimer = 0.0;
                 }
             }
-        }
+        });
     }
 }

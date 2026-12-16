@@ -427,6 +427,73 @@ namespace FRCBananaSim::Tests
             }
         }
 
+        // =========================================================================
+        // T22: Oriented Multi-Hit Terrain Probe & 3.34 cm Curb Traversal (No Launch)
+        // =========================================================================
+        {
+            std::cout << "  -> T22: Oriented multi-hit terrain probe & 3.34 cm curb traversal\n";
+            JoltContext context;
+            TEST_EXPECT_TRUE(ctx, context.Initialize());
+
+            CreateStaticFloor(context, 10.0f, 10.0f, 0.0f);
+
+            // Place a 3.34 cm tall curb strip along +X NWU (simulating Depot Channel 3):
+            // Curb spans X = [0.962, 1.038] NWU, Y = [-0.5, 0.5] NWU, Z = [0.008, 0.0334] NWU.
+            // In Jolt Engine (+X Right, +Y Up, +Z Forward): Engine Z = NWU X.
+            CreateStaticWall(context, JPH::Vec3(0.0f, 0.0207f, 1.000f), JPH::Vec3(0.55f, 0.0127f, 0.0381f), 0.0f);
+
+            SwerveTerrainProbe probe(context, 0.0508, 0.0381);
+
+            // Multi-hit blend check: when tire sits slightly in floor (Z = 0.0498) AND touches curb edge (X = 0.945),
+            // both contacts are retained (blended normal remains upward with non-zero Z component).
+            glm::vec3 hubAtCurb(0.945f, 0.0f, 0.0498f);
+            auto orientedHit = probe.QueryWheelContactOriented(
+                hubAtCurb, 0.0508, 0.0381, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            TEST_EXPECT_TRUE(ctx, orientedHit.hasContact);
+            TEST_EXPECT_TRUE(ctx, orientedHit.surfaceNormal.z > 0.35f);
+
+            // Steered 90 deg yaw orientation should orient the cylinder axle cleanly along NWU X without crashing.
+            glm::quat yaw90 = glm::angleAxis(1.5707963f, glm::vec3(0.0f, 0.0f, 1.0f));
+            auto steeredHit = probe.QueryWheelContactOriented(
+                glm::vec3(0.0f, 0.0f, 0.0498f), 0.0508, 0.0381, yaw90);
+            TEST_EXPECT_TRUE(ctx, steeredHit.hasContact);
+            TEST_EXPECT_NEAR(ctx, steeredHit.surfaceNormal.z, 1.0f, 0.01f);
+
+            // Dynamic traversal across the 3.34 cm curb strip at 6V without getting blocked before X = 1.0 m.
+            Scene scene;
+            scene.SetFixedDeltaTime(PhysicsConfig::fixedDeltaTime);
+            PhysicsSystem physicsSystem(scene, context);
+            AdapterRobot robot = SpawnAdapterRobot(scene, glm::vec3(0.0f, 0.20f, 0.0f));
+            TEST_EXPECT_TRUE(ctx, robot.isSuccess);
+
+            SwerveDriveSystem swerveSystem(scene, &context);
+            Control::SimInputs inputs;
+            inputs.robotEnabled = true;
+            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
+            {
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::SteerSlot(i)].demand = 0.0;
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[DeviceSlotMap::DriveSlot(i)].demand = 6.0;
+            }
+            swerveSystem.SetInputs(inputs);
+
+            constexpr double dt = PhysicsConfig::fixedDeltaTime;
+            for (int tick = 0; tick < 250; ++tick)
+            {
+                swerveSystem.FixedUpdate(dt);
+                physicsSystem.RegisterOwnedEntities(scene.GetEntities());
+                physicsSystem.FixedUpdate(dt);
+            }
+
+            auto* chassisT = scene.GetComponent<TransformComponent>(robot.chassisEntity);
+            TEST_EXPECT_TRUE(ctx, chassisT != nullptr);
+            if (chassisT)
+            {
+                TEST_EXPECT_TRUE(ctx, chassisT->position.z > 1.2f);
+            }
+        }
+
         std::cout << "[DONE] SwerveAdapterTest (All L1 adapter tests green)\n";
     }
 }

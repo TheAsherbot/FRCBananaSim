@@ -16,18 +16,18 @@
   "fovDegrees": 45.0,
   "hierarchyWidth": 180.0,
   "inspectorWidth": 558.0,
-  "invertOrbitX": false,
-  "invertOrbitY": true,
+  "invertOrbitX": true,
+  "invertOrbitY": false,
   "invertScrollZoom": true,
   "isOrthographic": true,
-  "lastRobotPath": "FRCBananaSim/Resources/Robots\\Robot Comp 2",
+  "lastRobotPath": "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\FRCBananaSim\\Resources\\Robots\\Robot Comp 2",
   "orbitSensitivity": 0.4000000059604645,
   "panSensitivity": 0.0024999999441206455,
   "preset": 1,
   "recentRobots": [
-    "FRCBananaSim/Resources/Robots/Robot Comp 2",
+    "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\FRCBananaSim\\Resources\\Robots\\Robot Comp 2",
     "FRCBananaSim/Resources/Robots/Comp 2 Robot EDITED",
-    "FRCBananaSim/Resources/Robots/Reference2026"
+    "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\FRCBananaSim\\Resources\\Robots\\Reference2026"
   ],
   "zoomSensitivity": 0.20000000298023224
 }

@@ -230,7 +230,8 @@ namespace FRCBananaSim::Tools::Configurator
             Couplings,
             Sensors,
             MassReconciliation,
-            Bumpers
+            Bumpers,
+            Nets
         };
         ActiveInspectorTab activeInspectorTab{ ActiveInspectorTab::CADSelection };
 
@@ -241,6 +242,42 @@ namespace FRCBananaSim::Tools::Configurator
         std::string selectedCoupling;
         std::string selectedSensor;
         std::string selectedCollider;
+        std::string selectedNet;
+
+        // Net anchor vertex picking: armed from the Nets tab, resolved by a
+        // click on a collider vertex in the CAD viewport. Indices are
+        // validated again at click time; -1 / active=false means disarmed.
+        struct NetVertexPick
+        {
+            bool active{ false };
+            int netIndex{ -1 };
+            int stationIndex{ -1 };
+            bool leftSide{ true };
+        };
+        NetVertexPick netVertexPick;
+
+        void ArmNetVertexPick(int netIndex, int stationIndex, bool leftSide)
+        {
+            netVertexPick.active = true;
+            netVertexPick.netIndex = netIndex;
+            netVertexPick.stationIndex = stationIndex;
+            netVertexPick.leftSide = leftSide;
+        }
+        void ClearNetVertexPick()
+        {
+            netVertexPick = NetVertexPick{};
+        }
+        /** True when the armed pick still points at a real anchor. */
+        bool IsNetVertexPickValid() const
+        {
+            if (!netVertexPick.active) return false;
+            if (netVertexPick.netIndex < 0 ||
+                netVertexPick.netIndex >= static_cast<int>(sidecar.nets.size()))
+                return false;
+            const auto& net = sidecar.nets[static_cast<size_t>(netVertexPick.netIndex)];
+            return netVertexPick.stationIndex >= 0 &&
+                   netVertexPick.stationIndex < static_cast<int>(net.stations.size());
+        }
 
         // Active hover state (visible to all rendering passes, headers, HUD, and 3D viewport)
         std::string hoveredLink;
@@ -252,6 +289,7 @@ namespace FRCBananaSim::Tools::Configurator
         std::string hoveredCollider;
         int hoveredSwerveModule{ -1 };
         bool hoveredBumper{ false };
+        std::string hoveredNet;
 
         // Next-frame accumulated hover state (double-buffered)
         std::string nextHoveredLink;
@@ -263,6 +301,7 @@ namespace FRCBananaSim::Tools::Configurator
         std::string nextHoveredCollider;
         int nextHoveredSwerveModule{ -1 };
         bool nextHoveredBumper{ false };
+        std::string nextHoveredNet;
 
         void SetHoveredLink(const std::string& name)
         {
@@ -309,6 +348,11 @@ namespace FRCBananaSim::Tools::Configurator
             hoveredBumper = hov;
             nextHoveredBumper = hov;
         }
+        void SetHoveredNet(const std::string& name)
+        {
+            hoveredNet = name;
+            nextHoveredNet = name;
+        }
 
         /**
          * @brief Updates double-buffered hover state at the start of each frame before UI panels render.
@@ -324,6 +368,7 @@ namespace FRCBananaSim::Tools::Configurator
             hoveredCollider = nextHoveredCollider;
             hoveredSwerveModule = nextHoveredSwerveModule;
             hoveredBumper = nextHoveredBumper;
+            hoveredNet = nextHoveredNet;
 
             nextHoveredLink.clear();
             nextHoveredJoint.clear();
@@ -334,6 +379,7 @@ namespace FRCBananaSim::Tools::Configurator
             nextHoveredCollider.clear();
             nextHoveredSwerveModule = -1;
             nextHoveredBumper = false;
+            nextHoveredNet.clear();
         }
 
     private:

@@ -10,6 +10,7 @@
 #include "Tools/Configurator/Panels/SensorPanel.h"
 #include "Tools/Configurator/Panels/MassReconciliationPanel.h"
 #include "Tools/Configurator/Panels/BumperPanel.h"
+#include "Tools/Configurator/Panels/NetPanel.h"
 #include "Tools/Configurator/ConfiguratorState.h"
 #include "Tools/Configurator/Panels/ConfiguratorWidgets.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
@@ -83,7 +84,8 @@ namespace FRCBananaSim::Tools::Configurator
           couplingsPanel(std::make_unique<CouplingsPanel>()),
           sensorPanel(std::make_unique<SensorPanel>()),
           massReconciliationPanel(std::make_unique<MassReconciliationPanel>()),
-          bumperPanel(std::make_unique<BumperPanel>())
+          bumperPanel(std::make_unique<BumperPanel>()),
+          netPanel(std::make_unique<NetPanel>())
     {
     }
 
@@ -100,7 +102,6 @@ namespace FRCBananaSim::Tools::Configurator
         float availW = ImGui::GetContentRegionAvail().x;
         float spacing = ImGui::GetStyle().ItemSpacing.x;
         float btnW4 = std::max(60.0f, (availW - 3.0f * spacing) / 4.0f);
-        float btnW3 = std::max(70.0f, (availW - 2.0f * spacing) / 3.0f);
         float btnH = 26.0f;
 
         auto renderNavButton = [&](const char* label, ConfiguratorState::ActiveInspectorTab tab, float width)
@@ -138,12 +139,14 @@ namespace FRCBananaSim::Tools::Configurator
         ImGui::SameLine();
         renderNavButton("Bumpers", ConfiguratorState::ActiveInspectorTab::Bumpers, btnW4);
 
-        // Line 2: Couplings | Sensors | Mass & Scale
-        renderNavButton("Couplings", ConfiguratorState::ActiveInspectorTab::Couplings, btnW3);
+        // Line 2: Couplings | Sensors | Mass & Scale | Nets
+        renderNavButton("Couplings", ConfiguratorState::ActiveInspectorTab::Couplings, btnW4);
         ImGui::SameLine();
-        renderNavButton("Sensors", ConfiguratorState::ActiveInspectorTab::Sensors, btnW3);
+        renderNavButton("Sensors", ConfiguratorState::ActiveInspectorTab::Sensors, btnW4);
         ImGui::SameLine();
-        renderNavButton("Mass & Scale", ConfiguratorState::ActiveInspectorTab::MassReconciliation, btnW3);
+        renderNavButton("Mass & Scale", ConfiguratorState::ActiveInspectorTab::MassReconciliation, btnW4);
+        ImGui::SameLine();
+        renderNavButton("Nets", ConfiguratorState::ActiveInspectorTab::Nets, btnW4);
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -172,6 +175,9 @@ namespace FRCBananaSim::Tools::Configurator
             break;
         case ConfiguratorState::ActiveInspectorTab::MassReconciliation:
             massReconciliationPanel->Render(state);
+            break;
+        case ConfiguratorState::ActiveInspectorTab::Nets:
+            netPanel->Render(state);
             break;
         }
 

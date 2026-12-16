@@ -576,3 +576,19 @@ Any collider
   human-player logic.
 - Pieces spawn asleep and Jolt runs multithreaded, so a full
   field of pieces settles instead of exploding.
+
+## Indicator lights
+
+Scoring Zones tab, "Indicator lights" section: place a glowing
+strip/box on a field element (e.g. the hub), pick **which
+hub** (Blue/Red) and **on during timeframes** (checkboxes
+for any match-timing segments like Transition Shift / Shift
+1; none picked = always on), optionally **Pick face** and
+click a visual-mesh or collider face in the preview - the
+whole connected coplanar face (not one triangle) becomes
+the light, no duplicate box - and
+set **Flash last (s)** + **Flash speed (Hz)**. In Main it
+glows bright during that timeframe, flashes at the set speed
+during its last X seconds, and goes dim outside it.
+Practice = lit. Mirror across plane flips the hub color,
+keeping the timeframe.

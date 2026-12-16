@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Control/SimControlBoundary.h"
+#include "Physics/ContactDiagnostics.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -58,6 +59,17 @@ namespace FRCBananaSim::Telemetry
         std::array<double, 4> driveCurrentsA = { 0.0 };          ///< Drive stator currents for modules FL, FR, BL, BR (A).
         std::array<double, 4> normalForcesN = { 0.0 };           ///< Ground normal reaction loads for modules FL, FR, BL, BR (N).
         std::array<double, 4> slipRatios = { 0.0 };              ///< Tire elliptical slip saturation ratios for modules FL, FR, BL, BR.
+
+        // Contact-force diagnostics for the most recent Jolt step
+        // (valid only while recording; see Physics/ContactDiagnostics.h
+        // and Docs/ContactDiagnostics.md). Impulse values are estimates.
+        Physics::ContactDiag::ContactStepSample contact;
+        double plantDeltaLinNwuXMps = 0.0;  ///< Plant final-midpoint lin vel delta (m/s).
+        double plantDeltaLinNwuYMps = 0.0;
+        double plantDeltaLinNwuZMps = 0.0;
+        double plantDeltaAngNwuXRadS = 0.0; ///< Plant final-midpoint ang vel delta (rad/s).
+        double plantDeltaAngNwuYRadS = 0.0;
+        double plantDeltaAngNwuZRadS = 0.0;
     };
 
     /**

@@ -452,6 +452,28 @@ struct AllianceStationPose {
     double camXM=0,camYM=0,camZM=1.6,camHeadingDeg=0,camPitchDeg=-8,camFovDeg=60; };
 // Editor mirror plane (NWU): point + unit normal. Saved
 // with the pack so mirror setups persist.
+// Indicator light (generic, any season): a glowing box/strip
+// placed on a field element (e.g. hub shift light), bound to a
+// scoring zone. Lit bright in alliance color while that zone
+// is active per the match timeline; dim when inactive. During
+// the last flashLastS seconds before the zone deactivates it
+// flashes at flashHz (0 flashLastS or flashHz = steady).
+struct IndicatorLight {
+    std::string name, zoneId, alliance="Blue";
+    // Timeframes: match-timing segment names (e.g.
+    // "Shift 1"). Lit during any of them; empty = always.
+    // Takes precedence over zoneId binding.
+    std::vector<std::string> segmentNames;
+    // Optional picked face: whole-face triangles (NWU,
+    // flat triples) selected from the visual mesh or a
+    // collider in FieldBuilder. Non-empty = the face
+    // itself glows; empty = own box above.
+    std::vector<glm::dvec3> faceTrianglesM;
+    glm::dvec3 centerM{0,0,1}, halfExtentsM{0.5,0.05,0.05};
+    double yawDeg=0, pitchDeg=0, rollDeg=0;
+    double flashLastS=0, flashHz=2.0;
+    bool enabled=true;
+};
 struct MirrorPlane {
     std::string name;
     glm::dvec3 pointM{0,0,0};
@@ -478,6 +500,7 @@ struct FieldManifest {
     std::vector<StartZone> startZones;
     std::vector<ScoringZone> scoringZones;
     std::vector<MirrorPlane> mirrorPlanes;
+    std::vector<IndicatorLight> indicatorLights;
     std::map<std::string, AllianceStationPose> allianceStations;
 };
 // Fail-closed: returns false + error on any invalid field.

@@ -16,6 +16,13 @@ public:
     void SetMode(Mode m){ mode_=m; scoring_.SetMode(m); }
     double PracticeElapsedS() const { return practiceElapsed_; }
     double MatchElapsedS() const { return matchElapsed_; }
+    bool MatchRunning() const { return matchRunning_; }
+    // Manual start from Main's Start Match button: clock
+    // runs from 0 without waiting for DS auto enable.
+    void StartMatch(){ mode_=Mode::Match;
+        scoring_.SetMode(Mode::Match);
+        matchRunning_=true; sawAuto_=true; matchElapsed_=0; }
+    void StopMatch(){ matchRunning_=false; }
     std::string Phase() const;
     const std::string& TimingWarning() const { return warning_; }
     PoseConfig& PracticePose(){ return practicePose_; }

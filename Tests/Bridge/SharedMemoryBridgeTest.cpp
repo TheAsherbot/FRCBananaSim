@@ -233,5 +233,26 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
         TEST_EXPECT_TRUE(ctx, frame.droppedCount > 0);
         TEST_EXPECT_TRUE(ctx, overflow.GetDiagnostics().droppedFeedbackOverflow > 0);
     }
+
+    // Pigeon2 continuous yaw (e.g. 180 deg) propagates accurately into FeedbackFrame
+    {
+        Bridge::SimDeviceDispatcher imuDisp;
+        TEST_EXPECT_TRUE(ctx, imuDisp.RegisterIMU(24, "pigeon2", "canivore"));
+        Control::SimOutputs out{};
+        out.gyroYaw = 3.14159265358979323846; // 180 deg CCW+
+        out.gyroYawRate = 1.5707963267948966; // 90 deg/s
+        Bridge::Shared::FeedbackFrame frame{};
+        imuDisp.BuildSharedFeedback(out, frame);
+        bool foundPigeon24 = false;
+        for (uint32_t i = 0; i < frame.count; ++i) {
+            const auto& e = frame.entries[i];
+            if (e.kind == Bridge::Shared::DeviceKind::Pigeon2 && e.id == 24) {
+                foundPigeon24 = true;
+                TEST_EXPECT_NEAR(ctx, e.yawDeg, 180.0, 1e-6);
+                TEST_EXPECT_NEAR(ctx, e.yawRateDegS, 90.0, 1e-6);
+            }
+        }
+        TEST_EXPECT_TRUE(ctx, foundPigeon24);
+    }
 }
 }

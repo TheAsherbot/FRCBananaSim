@@ -279,6 +279,7 @@ set(CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Tools/Configurator/Panels/SensorPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/MassReconciliationPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/BumperPanel.cpp
+    FRCBananaSim/Source/Tools/Configurator/Panels/NetPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/LinterPanel.cpp
     FRCBananaSim/Source/Tools/Configurator/SidecarConfiguratorApplication.cpp
     External/glad/src/glad.c
@@ -357,6 +358,26 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp
+)
+
+# Target: Standalone Headless Simulation CLI Runner (No OpenGL/GLFW dependency)
+add_executable(FRCBananaSimHeadless
+    ${SIM_RUNTIME_SOURCES}
+    FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp
+)
+
+target_include_directories(FRCBananaSimHeadless PRIVATE
+    ${ENGINE_EXTERNAL_INCLUDES}
+)
+
+target_link_directories(FRCBananaSimHeadless PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
+)
+
+target_link_libraries(FRCBananaSimHeadless PRIVATE
+    FRCBananaNT4
+    FRCBananaPlant
+    Jolt
 )
 
 # Target 2B: Calibration Configurator (Standalone ImGui + ImPlot + Dual 3D + Embedded Sim Engine + NT4 Client)
@@ -457,6 +478,7 @@ set(TEST_SOURCES
     Tests/Robot/LinkFrameParityTest.cpp
     Tests/Robot/EngineCollisionTest.cpp
     Tests/Interaction/RollerContactSpikeTest.cpp
+    Tests/Interaction/BallChassisContactTest.cpp
     Tests/Robot/ArcRampTest.cpp
     Tests/Robot/CalibrationOverlayTest.cpp
     Tests/Robot/CalibrationSwerveTest.cpp
@@ -509,6 +531,7 @@ add_test(NAME ConfiguratorTest COMMAND FRCBananaSim_Tests --configurator)
 add_test(NAME RoundTripPipelineTest COMMAND FRCBananaSim_Tests --round-trip)
 add_test(NAME EngineCollisionTest COMMAND FRCBananaSim_Tests --engine-collision)
 add_test(NAME RollerContactSpikeTest COMMAND FRCBananaSim_Tests --roller-spike)
+add_test(NAME BallChassisContactTest COMMAND FRCBananaSim_Tests --ball-chassis)
 add_test(NAME NipSandboxTest COMMAND FRCBananaSim_Tests --nip-sandbox)
 add_test(NAME RollerContactModelTest COMMAND FRCBananaSim_Tests --roller-contact)
 add_test(NAME PassageClearanceTest COMMAND FRCBananaSim_Tests --passage-clearance)

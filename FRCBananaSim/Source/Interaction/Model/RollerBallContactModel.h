@@ -26,6 +26,7 @@ namespace FRCBananaSim::Interaction::Model
         double restitutionE = 0.30;           ///< Roller material restitution coefficient (0.0 to 1.0).
         double frictionMu = 0.70;             ///< Roller surface friction coefficient.
         bool isRigidWheel = true;             ///< If true, wheel does not compress (e.g. solid aluminum/polycarbonate flywheel).
+        bool isPairResolvedFriction = false;  ///< If true, frictionMu is already pairwise-calibrated against game_piece_foam.
     };
 
     /**

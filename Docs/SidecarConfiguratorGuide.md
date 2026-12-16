@@ -31,6 +31,7 @@ The **Sidecar Configurator** is a dedicated graphical application designed for F
    - [Mechanical Couplings & Linkages Panel](#mechanical-couplings--linkages-panel)
    - [Sensor Suite Panel (IMUs, CANcoders, Beam Breaks, Limit Switches, Analog)](#sensor-suite-panel-imus-cancoders-beam-breaks-limit-switches-analog)
    - [Mass Reconciliation & Ballast Calibration](#mass-reconciliation--ballast-calibration)
+   - [Nets & Flexible Covers Panel](#nets--flexible-covers-panel)
 8. [Real-Time Diagnostic Schema Linter](#8-real-time-diagnostic-schema-linter)
 9. [Engineering Reference & FAQs](#9-engineering-reference--faqs)
 
@@ -303,7 +304,7 @@ When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selecti
   - **`[+ Add Box Collider]` Button**: Adds a custom rectangular collider box to the link.
   - **Collision Mode Dropdown**: Toggle collision behavior for the selected link:
     - `auto_hulls`: Uses exported CAD colliders + any custom extra colliders.
-    - `custom_proxy`: Ignores CAD colliders and uses custom extra colliders only.
+    - `custom_proxy`: Ignores CAD colliders and uses custom extra colliders only (legacy alias `manual`). With no extra colliders the link has no collision; the linter warns. Virtual bumpers still apply if this link is the bumper target.
     - `none`: Completely disables all physics collision on this link (useful for internal mounting plates, electronic decks, or pass-through covers that nothing touches).
   - **Live 3D Viewport Preview**: Any added arc ramp or box immediately renders in the 3D CAD viewport as an interactive wireframe (highlighted in gold when selected). As you drag sliders or enter values, the wireframe updates in real time!
   - **Parametric Controls & Semantic Roles**:
@@ -549,6 +550,55 @@ Reconcile the difference between your theoretical CAD model weight and the real-
   - `Offset Z (Back [-] / Front [+]) (m)`
   - Updates center of mass and parallel-axis inertia without phantom collider shapes.
 - **Mode C (Individual Component Mass Overrides)**: Directly override the mass of specific individual links (e.g. fabricated parts differing from CAD). Individual overrides scale that link's rotational inertia proportionally ($I_{\text{new}} = I_{\text{cad}} \times (m_{\text{new}} / m_{\text{cad}})$) while leaving all other links governed by Mode A or raw CAD.
+
+### Nets & Flexible Covers Panel
+Model a fabric net or cover stretched over the robot (for example over the
+basket, dipping down before the shooter, and out to the top of the intake)
+without CAD geometry. Open the **Nets** tab and click **Add Net**; a starter
+net with three stations appears in the viewport.
+
+A net is a strip through **ordered anchor stations**. Each station is a
+left/right pair of points pinned to links, and the fabric runs station to
+station in order:
+
+- **Stations**: Add, delete, and reorder stations. Two stations make a
+  straight cover; three or more let the fabric change height or direction
+  along its run (basket top -> low dip -> intake top). The two ends of one
+  station may pin to different links.
+- **Anchor link + point**: Pick the link each end is pinned to and set its
+  point in link-local coordinates ($+X=\text{Right}, +Y=\text{Up},
+  +Z=\text{Front}$, meters, units like `6in` accepted). The anchor follows
+  that link wherever its joint moves it, so a station on the intake travels
+  with the intake as it deploys and folds.
+- **Pick vertex in 3D view**: Each anchor has a **Pick vertex in 3D view**
+  button. Click it, then click a highlighted vertex of any collider in the
+  3D viewport (box corners, convex-hull points, cylinder/capsule rim and
+  end-center points, arc-ramp edge points, sphere extremes). The anchor
+  point moves to that vertex. The anchor's link does **not** change: the
+  vertex position is converted into the anchor's existing link frame, so
+  you can pick a corner on a different part than the link the anchor is
+  pinned to. It is a one-time snapshot, not an attachment: if the picked
+  collider later moves, the anchor point does not follow it (it still
+  follows its own link as usual). Esc or right-click cancels picking.
+- **Segments per span**: Collider boxes between consecutive stations
+  (default 4). More segments follow sag and curves more closely; 3-5 per
+  span is plenty for ball deflection.
+- **Thickness / Sag / Material**: Collider thickness, how far each span
+  droops below the station-to-station line at mid-span, and the contact
+  material (`bumper_fabric` by default).
+
+In simulation the net is a row of thin kinematic colliders re-posed from the
+live anchor positions every physics step. Balls collide with it and roll or
+deflect off it; the robot's own links never collide with it, so anchors can
+sit inside panels without fighting them. In Main the net renders as black
+strands (longitudinal + cross cords), not a solid sheet. The viewport preview draws the
+station cross-edges and strip outline at CAD rest pose (orange), with
+station names while the Nets tab is active.
+
+Example setup for a basket-to-intake net: station 1 pinned to the two basket
+side panels at their top edge, station 2 pinned low on the frame right
+before the shooter, station 3 pinned to the top of the intake link. When the
+intake folds, the last span stretches and follows it automatically.
 
 ---
 

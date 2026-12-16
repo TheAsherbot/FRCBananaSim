@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <cmath>
+#include <cctype>
 
 namespace FRCBananaSim::Robot::Schema
 {
@@ -85,6 +86,31 @@ namespace FRCBananaSim::Robot::Schema
                 if (rNode.is_string())
                 {
                     col.roles.push_back(rNode.get<std::string>());
+                }
+            }
+        }
+        if (col.roles.empty() && !col.name.empty())
+        {
+            // Support CAD export naming suffixes (e.g. "Turret_Plate__ignore_ball")
+            // when explicit "roles" array is omitted or empty in manifest/override JSON.
+            static constexpr const char* kRoleSuffixTokens[] = {
+                "ball_guide", "roller_housing", "ignore_ball", "ignore_ground", "ignore_field", "bumper"
+            };
+            for (const char* roleToken : kRoleSuffixTokens)
+            {
+                const std::string tag = std::string("__") + roleToken;
+                size_t pos = 0;
+                while ((pos = col.name.find(tag, pos)) != std::string::npos)
+                {
+                    const size_t end = pos + tag.size();
+                    const bool boundaryOk = (end == col.name.size())
+                        || !std::isalnum(static_cast<unsigned char>(col.name[end]));
+                    if (boundaryOk)
+                    {
+                        col.roles.push_back(roleToken);
+                        break;
+                    }
+                    pos = end;
                 }
             }
         }
@@ -1026,6 +1052,46 @@ namespace FRCBananaSim::Robot::Schema
             }
         }
 
+        // Nets / flexible covers: ordered anchor stations, each a left/right
+        // pair of link-local NWU points. See NetConfig.
+        if (json.contains("nets") && json["nets"].is_array())
+        {
+            auto parseAnchor = [](const nlohmann::json& parent, const char* key) {
+                NetAnchorConfig anchor;
+                if (parent.is_object() && parent.contains(key) && parent[key].is_object())
+                {
+                    const auto& aj = parent[key];
+                    anchor.link = aj.value("link", "");
+                    anchor.pointM = ParseOptionalVec3(aj, "point_m", glm::dvec3(0.0, 0.0, 0.0));
+                }
+                return anchor;
+            };
+            for (const auto& nj : json["nets"])
+            {
+                if (!nj.is_object()) continue;
+                NetConfig net;
+                net.name = nj.value("name", "");
+                net.enabled = nj.value("enabled", true);
+                net.segmentsPerSpan = nj.value("segmentsPerSpan", 4);
+                net.thicknessM = nj.value("thickness_m", 0.01);
+                net.sagM = nj.value("sag_m", 0.0);
+                net.material = nj.value("material", "bumper_fabric");
+                if (nj.contains("stations") && nj["stations"].is_array())
+                {
+                    for (const auto& sj : nj["stations"])
+                    {
+                        if (!sj.is_object()) continue;
+                        NetStationConfig station;
+                        station.name = sj.value("name", "");
+                        station.left = parseAnchor(sj, "left");
+                        station.right = parseAnchor(sj, "right");
+                        net.stations.push_back(station);
+                    }
+                }
+                sidecar.nets.push_back(net);
+            }
+        }
+
         // Declared-roller migration: materialize flywheel/intake mechanism
         // roller geometry (rollerRadius_m/rollerLength_m/spinAxis/
         // mountOffset_m) as explicit sidecar.rollers entries, deduplicated
@@ -1267,6 +1333,22 @@ namespace FRCBananaSim::Robot::Schema
             {
                 errors.push_back("Bumpers targetLink references missing link: '" + sidecar.bumpers.targetLink + "'");
                 isValid = false;
+            }
+        }
+
+        // 11. Nets / flexible covers
+        for (size_t i = 0; i < sidecar.nets.size(); ++i)
+        {
+            if (!ValidateNetConfig(sidecar.nets[i], manifest, errors))
+                isValid = false;
+            for (size_t j = i + 1; j < sidecar.nets.size(); ++j)
+            {
+                if (!sidecar.nets[i].name.empty() &&
+                    sidecar.nets[i].name == sidecar.nets[j].name)
+                {
+                    errors.push_back("Duplicate net name: '" + sidecar.nets[i].name + "'");
+                    isValid = false;
+                }
             }
         }
 

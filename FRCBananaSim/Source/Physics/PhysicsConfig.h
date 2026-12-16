@@ -24,7 +24,8 @@ namespace FRCBananaSim::Physics
         inline constexpr JPH::ObjectLayer Sensor = 2;    ///< Trigger zones, beam breaks, intake capture volumes.
         inline constexpr JPH::ObjectLayer GamePiece = 3; ///< Dynamic balls/game pieces.
         inline constexpr JPH::ObjectLayer Ground = 4;    ///< Static ground/carpet floor plane.
-        inline constexpr JPH::ObjectLayer NumLayers = 5; ///< Total number of object layers.
+        inline constexpr JPH::ObjectLayer KinematicTracker = 5; ///< Non-colliding FK tracker bodies whose shapes live on chassis MutableCompoundShape.
+        inline constexpr JPH::ObjectLayer NumLayers = 6; ///< Total number of object layers.
     }
 
     /**

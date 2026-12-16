@@ -118,7 +118,9 @@ namespace FRCBananaSim::Core
             const Robot::Schema::RobotSidecar& sidecar,
             const Robot::Schema::MaterialLibrary& materials,
             const RobotSlotConfig& cfg,
-            std::string& outError);
+            std::string& outError,
+            const Calibration::CalibrationOverlay* calibration = nullptr,
+            const Calibration::CalibrationSourceHashes* sourceHashes = nullptr);
 
         /** Tears down the robot and stops IPC transports in slotIndex [0..5]. */
         void RemoveRobotSlot(uint32_t slotIndex);

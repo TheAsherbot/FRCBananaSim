@@ -34,6 +34,7 @@ namespace FRCBananaSim::Robot::Schema
         RegisterMaterial({ "colson_performa", 1100.0, 1.10, 0.05 });
         RegisterMaterial({ "bilinear_carpet", 400.0, 0.95, 0.01 });
         RegisterMaterial({ "game_piece_foam", 80.0, 0.65, 0.20 });
+        RegisterMaterial({ "neoprene_black", 1230.0, 1.10, 0.22 });
 
         // 2. Register Calibrated FRC Contact Pair Interfacial Matrix
         // Colson Performa Rubber on FRC Bilinear Carpet (High Traction)
@@ -47,6 +48,9 @@ namespace FRCBananaSim::Robot::Schema
 
         // Game Piece Foam on Colson Rubber (Active Intake Roller Capture)
         RegisterMaterialPair({ "colson_performa", "game_piece_foam", 0.95, 0.85, 0.18, 0.0 });
+
+        // Game Piece Foam on Black Neoprene (Shooter Flywheel Traction)
+        RegisterMaterialPair({ "neoprene_black", "game_piece_foam", 1.20, 1.05, 0.22, 0.0 });
 
         // Bumper Fabric on Polycarbonate / Aluminum (Robot Collisions)
         RegisterMaterialPair({ "bumper_fabric", "polycarbonate", 0.55, 0.45, 0.10, 0.0 });

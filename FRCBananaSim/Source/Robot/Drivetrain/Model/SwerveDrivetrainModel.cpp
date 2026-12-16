@@ -318,10 +318,14 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                 glm::vec3 worldHubPos = chassisMotion.position + (rotMatrix * localHubPos);
 
+                const glm::quat wheelOrientation = chassisMotion.orientation *
+                    glm::angleAxis(static_cast<float>(modules[i].GetState().steerAngle), glm::vec3(0.0f, 0.0f, 1.0f));
+
                 WheelContactProbe probe;
                 if (step == 0 || !cachedProbes[i].hasContact)
                 {
-                    probe = terrain.QueryWheelContact(worldHubPos, config.tire.wheelRadius, config.tire.wheelWidth);
+                    probe = terrain.QueryWheelContactOriented(
+                        worldHubPos, config.tire.wheelRadius, config.tire.wheelWidth, wheelOrientation);
                     cachedProbes[i] = probe;
                     cachedHubPositions[i] = worldHubPos;
                 }
@@ -342,13 +346,20 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 wheelContacts[i].hasContact = probe.hasContact;
                 wheelContacts[i].springStiffnessKt = config.tire.radialStiffness;
 
+                // Attenuate radial viscous dashpot on steep non-drivable curb edges (nZ < 0.85)
+                // so horizontal curb impacts do not spike 3,000+ N launch impulses while
+                // preserving full vertical suspension damping on flat ground and <= 30 deg ramps.
+                const double curbDampScale = std::clamp(
+                    (static_cast<double>(probe.surfaceNormal.z) - 0.35) / 0.50, 0.15, 1.0);
+                const double effectiveRadialDamping = config.tire.radialDamping * curbDampScale;
+
                 if (probe.hasContact)
                 {
                     const glm::vec3 r = probe.contactPoint - chassisMotion.position;
                     const glm::vec3 patchVelPrev = chassisMotion.linearVelocity + glm::cross(chassisMotion.angularVelocity, r);
                     preSolveNormalForces[i] = std::max(0.0,
                         (config.tire.radialStiffness * probe.penetrationDepth) -
-                        (config.tire.radialDamping * static_cast<double>(glm::dot(patchVelPrev, probe.surfaceNormal))));
+                        (effectiveRadialDamping * static_cast<double>(glm::dot(patchVelPrev, probe.surfaceNormal))));
                 }
             }
 
@@ -382,7 +393,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                 if (wheelContacts[i].hasContact)
                 {
-                    wheelContacts[i].normalStiffnessKn = (config.tire.radialStiffness * subDt) + config.tire.radialDamping;
+                    const double curbDampScale = std::clamp(
+                        (static_cast<double>(wheelContacts[i].surfaceNormal.z) - 0.35) / 0.50, 0.15, 1.0);
+                    wheelContacts[i].normalStiffnessKn = (config.tire.radialStiffness * subDt) +
+                        (config.tire.radialDamping * curbDampScale);
                     wheelContacts[i].tangentialStiffness = modules[i].ComputeTangentialStiffness(
                         driveCmds[i], terminalVoltage,
                         preSolveNormalForces[i], subDt);

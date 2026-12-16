@@ -819,6 +819,21 @@ namespace FRCBananaSim::Tools::Configurator
         ImVec2 gizmoCenter(viewOrigin.x + 55.0f, viewOrigin.y + viewSize.y - 55.0f);
         bool isOverGizmo = (std::hypot(io.MousePos.x - gizmoCenter.x, io.MousePos.y - gizmoCenter.y) <= 44.0f);
 
+        // Net anchor vertex picking: disarm if the target went away or the
+        // user left the Nets tab; Esc / right-click in the viewport cancels.
+        if (state.netVertexPick.active &&
+            (state.activeInspectorTab != ConfiguratorState::ActiveInspectorTab::Nets ||
+             !state.IsNetVertexPickValid()))
+        {
+            state.ClearNetVertexPick();
+        }
+        const bool netPickArmed = state.netVertexPick.active;
+        if (netPickArmed && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            state.ClearNetVertexPick();
+        if (netPickArmed && isHovered && !isOverGizmo &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            state.ClearNetVertexPick();
+
         // 1. Camera Orbit / Pan / Zoom Interaction
         if ((isHovered && !isOverGizmo) || ImGui::IsItemActive())
         {
@@ -906,6 +921,16 @@ namespace FRCBananaSim::Tools::Configurator
                 {
                     doPan = true;
                 }
+            }
+
+            // While picking a net vertex, left/right drags must not orbit or
+            // pan: the left click belongs to the pick. Middle-button
+            // navigation (Fusion/Blender presets) and scroll zoom still work.
+            if (state.netVertexPick.active &&
+                cameraConfig.preset == CameraPreset::StandardCAD)
+            {
+                doOrbit = false;
+                doPan = false;
             }
 
             if (doOrbit)
@@ -1113,7 +1138,10 @@ namespace FRCBananaSim::Tools::Configurator
             }
 
             // Check for viewport mouse click picking on colliders
-            if (isHovered && !isOverGizmo && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+            // (suppressed while net vertex picking is armed: that click
+            // places the anchor instead of selecting a collider)
+            if (!state.netVertexPick.active && isHovered && !isOverGizmo &&
+                ImGui::IsMouseReleased(ImGuiMouseButton_Left))
             {
                 ImVec2 dragDelta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
                 if (std::hypot(dragDelta.x, dragDelta.y) < 4.0f)
@@ -1160,9 +1188,21 @@ namespace FRCBananaSim::Tools::Configurator
                             return true;
                         };
 
-                        // 1. Test CAD colliders
+                        // 1. Test CAD colliders (skipped for links whose
+                        // collision mode drops manifest colliders)
                         for (const auto& l : state.manifest.links)
                         {
+                            bool skipCadColliders = false;
+                            for (const auto& co : state.sidecar.collisionOverrides)
+                            {
+                                if (co.link == l.name &&
+                                    !Robot::Schema::CollisionModeUsesManifestColliders(co.mode))
+                                {
+                                    skipCadColliders = true;
+                                    break;
+                                }
+                            }
+                            if (skipCadColliders) continue;
                             auto pIt = linkPosesNWU.find(l.name);
                             if (pIt == linkPosesNWU.end()) continue;
                             const auto& lp = pIt->second;
@@ -1293,11 +1333,13 @@ namespace FRCBananaSim::Tools::Configurator
             // Render CAD Link Colliders (+X=Right, +Y=Up, +Z=Front)
             for (const auto& link : state.manifest.links)
             {
-                // Check if this link has collisionOverrides mode == "none" or "manual"
+                // custom_proxy/manual/none links show only their extra
+                // colliders, matching runtime effective-collider selection.
                 bool skipCadColliders = false;
                 for (const auto& co : state.sidecar.collisionOverrides)
                 {
-                    if (co.link == link.name && (co.mode == "none" || co.mode == "manual"))
+                    if (co.link == link.name &&
+                        !Robot::Schema::CollisionModeUsesManifestColliders(co.mode))
                     {
                         skipCadColliders = true;
                         break;
@@ -1592,6 +1634,351 @@ namespace FRCBananaSim::Tools::Configurator
                     joint.limits.hasLimits,
                     isRev,
                     viewProj, viewOrigin, viewSize, isJointSelected, isHovered);
+            }
+
+            // 7a. Render Nets / flexible covers at CAD rest pose: station
+            // cross-edges plus the sagging strip edges between them, using
+            // the same NetGeometry math as the runtime colliders.
+            {
+                const bool netsTabActive =
+                    state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Nets;
+                const glm::dvec3 downRobot(0.0, -1.0, 0.0); // robot frame +Y up
+                for (const auto& net : state.sidecar.nets)
+                {
+                    if (!net.enabled || net.stations.size() < 2) continue;
+                    const bool highlighted = netsTabActive &&
+                        (state.selectedNet == net.name || state.hoveredNet == net.name);
+                    const ImU32 stripColor = highlighted
+                        ? IM_COL32(255, 170, 60, 255)
+                        : IM_COL32(240, 140, 40, 200);
+                    const ImU32 stationColor = highlighted
+                        ? IM_COL32(255, 235, 40, 255)
+                        : IM_COL32(255, 190, 90, 220);
+                    const float stripThick = highlighted ? 2.6f : 1.8f;
+
+                    auto anchorRobot = [&](const Robot::Schema::NetAnchorConfig& anchor) {
+                        auto pIt = linkPosesNWU.find(anchor.link);
+                        glm::dvec3 worldNWU = (pIt != linkPosesNWU.end())
+                            ? pIt->second.pos + (pIt->second.rot * anchor.pointM)
+                            : anchor.pointM;
+                        return RobotSchemaLoader::ConvertNWUToRobotFrame(worldNWU);
+                    };
+                    auto drawSeg = [&](const glm::dvec3& a, const glm::dvec3& b,
+                                       ImU32 color, float thick) {
+                        ImVec2 pa = ProjectToScreen(glm::vec3(a), viewProj, viewOrigin, viewSize);
+                        ImVec2 pb = ProjectToScreen(glm::vec3(b), viewProj, viewOrigin, viewSize);
+                        if (pa.x > -5000.0f && pb.x > -5000.0f)
+                            drawList->AddLine(pa, pb, color, thick);
+                    };
+
+                    std::vector<Robot::Schema::NetGeometry::StationEdge> edges;
+                    for (const auto& station : net.stations)
+                        edges.push_back({ anchorRobot(station.left),
+                                          anchorRobot(station.right) });
+
+                    for (size_t s = 0; s < edges.size(); ++s)
+                    {
+                        drawSeg(edges[s].left, edges[s].right, stationColor, stripThick);
+                        for (const glm::dvec3& pt : { edges[s].left, edges[s].right })
+                        {
+                            ImVec2 scr = ProjectToScreen(glm::vec3(pt), viewProj, viewOrigin, viewSize);
+                            if (scr.x > -5000.0f)
+                                drawList->AddCircleFilled(scr, highlighted ? 4.5f : 3.5f, stationColor);
+                        }
+                        if (netsTabActive && !net.stations[s].name.empty())
+                        {
+                            glm::dvec3 mid = (edges[s].left + edges[s].right) * 0.5;
+                            ImVec2 scr = ProjectToScreen(glm::vec3(mid), viewProj, viewOrigin, viewSize);
+                            if (scr.x > -5000.0f)
+                                drawList->AddText(ImVec2(scr.x + 6.0f, scr.y - 6.0f),
+                                                  stationColor, net.stations[s].name.c_str());
+                        }
+                    }
+                    const int samples = std::max(1, net.segmentsPerSpan);
+                    for (size_t span = 0; span + 1 < edges.size(); ++span)
+                    {
+                        for (int i = 0; i < samples; ++i)
+                        {
+                            const double t0 = static_cast<double>(i) / samples;
+                            const double t1 = static_cast<double>(i + 1) / samples;
+                            const auto e0 = Robot::Schema::NetGeometry::EdgeAt(
+                                edges[span], edges[span + 1], t0, net.sagM, downRobot);
+                            const auto e1 = Robot::Schema::NetGeometry::EdgeAt(
+                                edges[span], edges[span + 1], t1, net.sagM, downRobot);
+                            drawSeg(e0.left, e1.left, stripColor, stripThick);
+                            drawSeg(e0.right, e1.right, stripColor, stripThick);
+                            drawSeg(e0.left, e0.right, stripColor, 1.0f);
+                        }
+                    }
+                }
+            }
+            // 7a2. Net anchor vertex picking: while armed from the Nets tab,
+            // highlight every vertex of every drawn collider and let a click
+            // snapshot one into the armed anchor's existing link frame.
+            if (state.netVertexPick.active && state.IsNetVertexPickValid())
+            {
+                struct PickVertex
+                {
+                    glm::vec3 robot;   // viewport frame, for projection
+                    glm::dvec3 nwu;    // world NWU, for placement
+                    std::string collider;
+                    std::string link;
+                };
+                std::vector<PickVertex> pickVertices;
+
+                auto addVertexRobot = [&](const glm::vec3& robotPt,
+                                          const std::string& colliderName,
+                                          const std::string& linkName) {
+                    pickVertices.push_back({
+                        robotPt,
+                        RobotSchemaLoader::ConvertRobotFrameToNWU(glm::dvec3(robotPt)),
+                        colliderName, linkName });
+                };
+
+                // Vertices of one collider, generated with the same center /
+                // orientation / axis math as the wireframe drawing above so
+                // the dots sit exactly on the drawn geometry.
+                auto enumerateCollider = [&](const Robot::Schema::ColliderDefinition& col,
+                                             const std::string& linkName,
+                                             const LinkPoseNWU& lPose) {
+                    const glm::dvec3 colCenterNWU = lPose.pos + (lPose.rot * col.originM);
+                    const glm::dquat colRotNWU = lPose.rot * col.rotationQuat;
+                    const glm::vec3 centerRob =
+                        RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(colCenterNWU));
+                    const glm::quat rotRob =
+                        RobotSchemaLoader::ConvertNWUQuatToRobotFrame(glm::quat(colRotNWU));
+                    const bool isQuatIdentity = (std::abs(col.rotationQuat.w - 1.0) < 1e-4 &&
+                                                 std::abs(col.rotationQuat.x) < 1e-4 &&
+                                                 std::abs(col.rotationQuat.y) < 1e-4 &&
+                                                 std::abs(col.rotationQuat.z) < 1e-4);
+                    const glm::vec3 axisRob = (isQuatIdentity && glm::length(col.axis) > 1e-5) ?
+                        RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.axis)) :
+                        glm::vec3(1.0f, 0.0f, 0.0f);
+
+                    if ((col.type == "convex_hull" || col.type == "mesh") &&
+                        !col.pointsM.empty())
+                    {
+                        for (const auto& p : col.pointsM)
+                        {
+                            const glm::dvec3 worldNWU = colCenterNWU + (colRotNWU * p);
+                            pickVertices.push_back({
+                                RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(worldNWU)),
+                                worldNWU, col.name, linkName });
+                        }
+                    }
+                    else if (col.type == "arc_ramp" &&
+                             (col.radiusM > 0.0 || col.dimensionsM.x > 0.0))
+                    {
+                        // Same construction as DrawWireframeArcRamp.
+                        const float rInner = static_cast<float>(
+                            col.radiusM > 0.0 ? col.radiusM : col.dimensionsM.x);
+                        const float thickness = static_cast<float>(
+                            col.thicknessM > 0.0 ? col.thicknessM : 0.00635);
+                        const float rOuter = rInner + thickness;
+                        const float halfW = static_cast<float>(
+                            (col.widthM > 0.0 ? col.widthM : col.dimensionsM.y) * 0.5);
+                        const glm::vec3 axis = glm::length(axisRob) > 1e-5f ?
+                            glm::normalize(axisRob) : glm::vec3(1.0f, 0.0f, 0.0f);
+                        const glm::vec3 ref = (std::abs(axis.x) < 0.9f) ?
+                            glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+                        const glm::vec3 u = glm::normalize(ref - glm::dot(ref, axis) * axis);
+                        const glm::vec3 v = glm::cross(axis, u);
+                        constexpr int kSteps = 12;
+                        for (int i = 0; i <= kSteps; ++i)
+                        {
+                            const float theta = glm::radians(
+                                static_cast<float>(col.startAngleDeg) +
+                                static_cast<float>(col.sweepAngleDeg) *
+                                    static_cast<float>(i) / kSteps);
+                            const glm::vec3 rDir = std::cos(theta) * u + std::sin(theta) * v;
+                            for (float r : { rInner, rOuter })
+                                for (float wSign : { -1.0f, 1.0f })
+                                    addVertexRobot(
+                                        centerRob + rotRob * (r * rDir + (wSign * halfW) * axis),
+                                        col.name, linkName);
+                        }
+                    }
+                    else if (col.type == "cylinder" || col.type == "capsule")
+                    {
+                        // Same construction as DrawWireframeCylinder: rim
+                        // points on both end rings plus the end centers.
+                        const float radius = static_cast<float>(col.dimensionsM.x);
+                        const float halfHeight = static_cast<float>(col.dimensionsM.y * 0.5);
+                        const glm::vec3 axis = glm::length(axisRob) > 1e-5f ?
+                            glm::normalize(axisRob) : glm::vec3(1.0f, 0.0f, 0.0f);
+                        const glm::vec3 ref = (std::abs(axis.y) < 0.9f) ?
+                            glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
+                        const glm::vec3 u = glm::normalize(glm::cross(axis, ref));
+                        const glm::vec3 v = glm::cross(axis, u);
+                        constexpr int kRing = 12;
+                        for (float endSign : { -1.0f, 1.0f })
+                        {
+                            addVertexRobot(centerRob + rotRob * (axis * (endSign * halfHeight)),
+                                           col.name, linkName);
+                            for (int i = 0; i < kRing; ++i)
+                            {
+                                const float theta = 2.0f * 3.14159265358979323846f *
+                                    static_cast<float>(i) / kRing;
+                                const glm::vec3 radial =
+                                    radius * (std::cos(theta) * u + std::sin(theta) * v);
+                                addVertexRobot(
+                                    centerRob + rotRob * (axis * (endSign * halfHeight) + radial),
+                                    col.name, linkName);
+                            }
+                        }
+                    }
+                    else if (col.type == "sphere")
+                    {
+                        const float r = static_cast<float>(col.dimensionsM.x);
+                        addVertexRobot(centerRob, col.name, linkName);
+                        for (const glm::vec3& dir : { glm::vec3(1, 0, 0), glm::vec3(-1, 0, 0),
+                                                      glm::vec3(0, 1, 0), glm::vec3(0, -1, 0),
+                                                      glm::vec3(0, 0, 1), glm::vec3(0, 0, -1) })
+                            addVertexRobot(centerRob + rotRob * (dir * r),
+                                           col.name, linkName);
+                    }
+                    else
+                    {
+                        // Box (and any other type drawn as a box): 8 corners.
+                        const glm::vec3 dims = glm::abs(
+                            RobotSchemaLoader::ConvertNWUToRobotFrame(glm::vec3(col.dimensionsM)));
+                        const glm::vec3 half = glm::max(dims * 0.5f, glm::vec3(0.005f));
+                        for (float sx : { -1.0f, 1.0f })
+                            for (float sy : { -1.0f, 1.0f })
+                                for (float sz : { -1.0f, 1.0f })
+                                    addVertexRobot(
+                                        centerRob + rotRob * glm::vec3(sx * half.x,
+                                                                       sy * half.y,
+                                                                       sz * half.z),
+                                        col.name, linkName);
+                    }
+                };
+
+                // Same visibility rules as the collider drawing: CAD
+                // colliders hidden by mode custom_proxy/manual/none or removed in
+                // manifestOverrides are not pickable; modified colliders
+                // pick at their modified geometry; extra colliders included
+                // unless their override mode is none.
+                for (const auto& link : state.manifest.links)
+                {
+                    bool skipCadColliders = false;
+                    for (const auto& co : state.sidecar.collisionOverrides)
+                    {
+                        if (co.link == link.name &&
+                            !Robot::Schema::CollisionModeUsesManifestColliders(co.mode))
+                        {
+                            skipCadColliders = true;
+                            break;
+                        }
+                    }
+                    if (skipCadColliders) continue;
+                    const auto& lPose = linkPosesNWU[link.name];
+                    for (const auto& rawCol : link.colliders)
+                    {
+                        if (state.sidecar.manifestOverrides.IsColliderRemoved(
+                                link.name, rawCol.name))
+                            continue;
+                        const auto* modCol =
+                            state.sidecar.manifestOverrides.FindModifiedCollider(
+                                link.name, rawCol.name);
+                        enumerateCollider(modCol ? *modCol : rawCol, link.name, lPose);
+                    }
+                }
+                for (const auto& co : state.sidecar.collisionOverrides)
+                {
+                    if (co.mode == "none") continue;
+                    auto poseIt = linkPosesNWU.find(co.link);
+                    if (poseIt == linkPosesNWU.end()) continue;
+                    for (const auto& col : co.extra)
+                        enumerateCollider(col, co.link, poseIt->second);
+                }
+
+                // Nearest vertex to the mouse in screen space; near-ties go
+                // to the frontmost (smallest view-space depth).
+                constexpr float kPickThresholdPx = 16.0f;
+                int nearestIdx = -1;
+                float nearestDist = kPickThresholdPx;
+                float nearestDepth = 1e30f;
+                ImVec2 nearestScr(0.0f, 0.0f);
+                for (size_t i = 0; i < pickVertices.size(); ++i)
+                {
+                    const ImVec2 scr = ProjectToScreen(pickVertices[i].robot,
+                                                       viewProj, viewOrigin, viewSize);
+                    if (scr.x <= -5000.0f) continue;
+                    if (scr.x >= viewOrigin.x && scr.x <= viewOrigin.x + viewSize.x &&
+                        scr.y >= viewOrigin.y && scr.y <= viewOrigin.y + viewSize.y)
+                        drawList->AddCircleFilled(scr, 3.0f, IM_COL32(80, 220, 255, 200));
+                    const float dist = std::hypot(io.MousePos.x - scr.x,
+                                                  io.MousePos.y - scr.y);
+                    if (dist > kPickThresholdPx) continue;
+                    const float depth =
+                        (view * glm::vec4(pickVertices[i].robot, 1.0f)).z;
+                    if (dist < nearestDist - 2.0f ||
+                        (dist <= nearestDist + 2.0f && depth < nearestDepth))
+                    {
+                        nearestIdx = static_cast<int>(i);
+                        nearestDist = std::min(nearestDist, dist);
+                        nearestDepth = depth;
+                        nearestScr = scr;
+                    }
+                }
+
+                if (isHovered && !isOverGizmo)
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                if (nearestIdx >= 0)
+                {
+                    const auto& pv = pickVertices[static_cast<size_t>(nearestIdx)];
+                    drawList->AddCircleFilled(nearestScr, 5.5f,
+                                              IM_COL32(255, 235, 40, 255));
+                    drawList->AddCircle(nearestScr, 9.0f,
+                                        IM_COL32(255, 255, 255, 255), 20, 2.0f);
+                    if (isHovered && !isOverGizmo)
+                        ImGui::SetTooltip(
+                            "%s [Link: %s]\nClick to place the net anchor here. "
+                            "The anchor link does not change; this is a one-time "
+                            "snapshot, not an attachment to this collider.\n"
+                            "Esc or right-click cancels.",
+                            pv.collider.c_str(), pv.link.c_str());
+                }
+
+                // Click places the anchor. Drags (>4 px) do not place, so an
+                // orbit attempt never drops the point by accident.
+                if (nearestIdx >= 0 && isHovered && !isOverGizmo &&
+                    ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                {
+                    const ImVec2 dragDelta =
+                        ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+                    if (std::hypot(dragDelta.x, dragDelta.y) < 4.0f &&
+                        state.IsNetVertexPickValid())
+                    {
+                        auto& net = state.sidecar.nets[
+                            static_cast<size_t>(state.netVertexPick.netIndex)];
+                        auto& station = net.stations[
+                            static_cast<size_t>(state.netVertexPick.stationIndex)];
+                        auto& anchor = state.netVertexPick.leftSide
+                            ? station.left : station.right;
+                        auto poseIt = linkPosesNWU.find(anchor.link);
+                        if (poseIt != linkPosesNWU.end())
+                        {
+                            const auto& pv =
+                                pickVertices[static_cast<size_t>(nearestIdx)];
+                            // Snapshot into the anchor's EXISTING link frame.
+                            // anchor.link is untouched and no reference to
+                            // the picked collider is kept.
+                            anchor.pointM =
+                                Robot::Schema::NetGeometry::AnchorPointFromWorld(
+                                    pv.nwu, poseIt->second.pos, poseIt->second.rot);
+                            state.statusMessage =
+                                "Net '" + net.name + "' station '" + station.name +
+                                "' " + (state.netVertexPick.leftSide ? "left" : "right") +
+                                " anchor placed at vertex of '" + pv.collider +
+                                "' (link stays '" + anchor.link + "').";
+                            state.sidecarVersion++;
+                            state.RunLinter();
+                            state.ClearNetVertexPick();
+                        }
+                    }
+                }
             }
         }
 
@@ -1994,6 +2381,25 @@ namespace FRCBananaSim::Tools::Configurator
             IM_COL32(185, 190, 200, 220), navHelp);
 
         float textOffsetY = 44.0f;
+        if (state.netVertexPick.active && state.IsNetVertexPickValid())
+        {
+            const auto& pickNet = state.sidecar.nets[
+                static_cast<size_t>(state.netVertexPick.netIndex)];
+            const auto& pickStation = pickNet.stations[
+                static_cast<size_t>(state.netVertexPick.stationIndex)];
+            const auto& pickAnchor = state.netVertexPick.leftSide
+                ? pickStation.left : pickStation.right;
+            const std::string pickText =
+                "Picking vertex for net '" + pickNet.name + "' station '" +
+                pickStation.name + "' " +
+                (state.netVertexPick.leftSide ? "left" : "right") +
+                " anchor: click a highlighted collider vertex "
+                "(link stays '" + pickAnchor.link +
+                "', snapshot only; Esc/right-click cancels)";
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 170, 60, 255), pickText.c_str());
+            textOffsetY += 16.0f;
+        }
         if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::CADSelection && !state.hoveredCollider.empty())
         {
             std::string hovText = "Hovered Collider: " + state.hoveredCollider;
@@ -2037,6 +2443,13 @@ namespace FRCBananaSim::Tools::Configurator
         else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Bumpers && state.hoveredBumper)
         {
             std::string hovText = "Hovered Bumpers";
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(255, 235, 40, 255), hovText.c_str());
+            textOffsetY += 16.0f;
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Nets && !state.hoveredNet.empty())
+        {
+            std::string hovText = "Hovered Net: " + state.hoveredNet;
             drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
                 IM_COL32(255, 235, 40, 255), hovText.c_str());
             textOffsetY += 16.0f;
@@ -2108,6 +2521,12 @@ namespace FRCBananaSim::Tools::Configurator
         {
             drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
                 IM_COL32(0, 190, 255, 255), "Bumpers: Enabled");
+        }
+        else if (state.activeInspectorTab == ConfiguratorState::ActiveInspectorTab::Nets && !state.selectedNet.empty())
+        {
+            std::string selText = "Net: " + state.selectedNet;
+            drawList->AddText(ImVec2(viewOrigin.x + 10.0f, viewOrigin.y + textOffsetY),
+                IM_COL32(0, 190, 255, 255), selText.c_str());
         }
     }
 }

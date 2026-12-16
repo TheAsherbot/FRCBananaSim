@@ -51,10 +51,16 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         Control::SimOutputs& GetOutputs();
 
         /**
-         * @brief Executes 200 Hz fixed timestep drivetrain integration and Jolt midpoint velocity handoff.
-         * @param dt Timestep duration in seconds (0.005 s for 200 Hz).
+         * @brief Executes drivetrain integration at dt, ingesting from Jolt once per Jolt step
+         *        and writing the outer-step midpoint velocity when Jolt is about to step.
+         * @param dt Plant timestep duration in seconds (e.g. 0.001 s at 1 kHz, or 0.005 s at 200 Hz).
          */
         void FixedUpdate(double dt) override;
+
+        /**
+         * @brief Coupled substep variant where Jolt steps only when physicsDt > 0 (or < 0 for every call).
+         */
+        void FixedUpdate(double dt, double physicsDt);
 
         /**
          * @brief Updates visual transforms of steer housings and wheels for rendering.
@@ -91,6 +97,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
          */
         void ResetPose(const glm::vec3& posNWU, double yawRad);
 
+        /** Midpoint-handoff velocity delta (plant final - midpoint, NWU).
+         * Diagnostics: separates plant-commanded motion from contact dv. */
+        glm::vec3 GetVelocityDeltaLinNWU() const { return velocityDeltaLin; }
+        glm::vec3 GetVelocityDeltaAngNWU() const { return velocityDeltaAng; }
+
     private:
         Core::ECS::Core::Entity ResolveChassisEntity() const;
 
@@ -106,6 +117,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         // Midpoint velocity error correction vector between Jolt and model (NWU)
         glm::vec3 velocityDeltaLin{ 0.0f };
         glm::vec3 velocityDeltaAng{ 0.0f };
+        glm::vec3 outerStartLinVelNWU{ 0.0f };
+        glm::vec3 outerStartAngVelNWU{ 0.0f };
+        bool awaitingJoltStep = false;
         bool isInitialized = false;
 
         void InitializeModel();

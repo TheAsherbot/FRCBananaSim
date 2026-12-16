@@ -15,6 +15,12 @@
  * The test station starts and resets with no floor balls; spawn them explicitly.
  */
 
+/*
+* 
+* 
+* 
+*/
+
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
 #include "Core/ECS/Core/Scene.h"
@@ -412,6 +418,10 @@ namespace
                 outRollerVisuals.push_back(rv);
             }
         }
+
+        // 3. Net/cover segments get no solid visual: the render callback
+        // draws them as black strands so the cover
+        // reads as netting, not a slab.
     }
 
     glm::quat FieldColliderEngineRotation(const FRCBananaSim::Field::Collider& c)
@@ -448,8 +458,10 @@ namespace
         const std::filesystem::path& packDir,
         bool hideSolidMeshes,
         std::vector<Entity>& outVisualEntities,
-        bool& outHasGlb)
+        bool& outHasGlb,
+        std::vector<std::pair<Entity,int>>& outIndicators)
     {
+        outIndicators.clear();
         for (Entity vis : outVisualEntities)
         {
             if (vis != invalidEntity && scene.IsEntityValid(vis))
@@ -502,6 +514,31 @@ namespace
                     outHasGlb = true;
                 }
             }
+        }
+
+        // Indicator lights render on top of GLB or colliders.
+        for (int i=0;i<(int)manifest.indicatorLights.size();++i)
+        {
+            const auto& o=manifest.indicatorLights[i];
+            if (!o.enabled) continue;
+            if (!o.faceTrianglesM.empty()) continue; // face drawn per-frame
+            glm::dvec3 ctr=o.centerM, half=o.halfExtentsM;
+            double yaw=o.yawDeg,pitch=o.pitchDeg,roll=o.rollDeg;
+            const glm::dvec3 engD=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                ctr,manifest.fieldLengthM,manifest.fieldWidthM);
+            glm::vec3 pos((float)engD.x,(float)engD.y,(float)engD.z);
+            FRCBananaSim::Field::Collider fake;
+            fake.yawDeg=yaw; fake.pitchDeg=pitch; fake.rollDeg=roll;
+            glm::quat rot=FieldColliderEngineRotation(fake);
+            glm::vec3 scale((float)(std::max(0.005,half.y)*2.0),
+                            (float)(std::max(0.005,half.z)*2.0),
+                            (float)(std::max(0.005,half.x)*2.0));
+            glm::vec3 col=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
+                                           :glm::vec3(0.15f,0.35f,1.0f);
+            size_t before=outVisualEntities.size();
+            addVisualEntity(pos,rot,scale,PrimitiveShape::Cube,col,1.0f);
+            if (outVisualEntities.size()>before)
+                outIndicators.push_back({outVisualEntities.back(),i});
         }
 
         if (outHasGlb)
@@ -654,6 +691,45 @@ namespace
                         const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
                         const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : std::max(0.01, h.z - r));
                         FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh + r, color, 12, depthTest);
+                    }
+                    else if ((c.shape == "Compound" && !c.subHullsM.empty()) ||
+                             (c.shape == "Hull" && c.hullVerticesM.size() >= 4) ||
+                             c.shape == "Wedge" || c.shape == "Ramp")
+                    {
+                        // Draw the actual hull geometry, not the bounding
+                        // box: a TwoWayRamp bump is two triangular-prism
+                        // sub-hulls, and its AABB reads as a ginormous box.
+                        std::vector<std::vector<glm::dvec3>> hulls;
+                        if (c.shape == "Compound") hulls = c.subHullsM;
+                        else if (c.shape == "Hull") hulls = {c.hullVerticesM};
+                        else hulls = {{{-h.x,-h.y,-h.z},{h.x,-h.y,-h.z},
+                                       {h.x,h.y,-h.z},{-h.x,h.y,-h.z},
+                                       {h.x,-h.y,h.z},{h.x,h.y,h.z}}};
+                        for (const auto& hull : hulls)
+                        {
+                            std::vector<glm::vec3> pts;
+                            for (const auto& p : hull)
+                                pts.push_back(center + rot * glm::vec3(
+                                    static_cast<float>(p.y),
+                                    static_cast<float>(p.z),
+                                    static_cast<float>(p.x)));
+                            if (pts.size() <= 24)
+                            {
+                                for (size_t a = 0; a < pts.size(); ++a)
+                                    for (size_t b = a + 1; b < pts.size(); ++b)
+                                        FRCBananaSim::Utils::DebugDraw::Line(
+                                            pts[a], pts[b], color, depthTest);
+                            }
+                            else
+                            {
+                                glm::vec3 centroid(0.0f);
+                                for (const auto& p : pts) centroid += p;
+                                centroid /= static_cast<float>(pts.size());
+                                for (const auto& p : pts)
+                                    FRCBananaSim::Utils::DebugDraw::Line(
+                                        centroid, p, color, depthTest);
+                            }
+                        }
                     }
                     else
                     {
@@ -946,6 +1022,7 @@ int main(int argc, char* argv[])
     std::string fieldStatus = "no field pack loaded";
     std::string loadedFieldPack;
     std::vector<Entity> fieldVisualEntities;
+    std::vector<std::pair<Entity,int>> fieldIndicatorEntities;
     bool hasFieldVisualGlb = false;
     auto loadFieldPack = [&](const std::string& want) -> bool
     {
@@ -967,7 +1044,8 @@ int main(int argc, char* argv[])
                 fieldStatus = world.GetFieldManifest().seasonName;
                 loadedFieldPack = pack.value().filename().string();
                 BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
-                    pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb);
+                    pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb,
+                    fieldIndicatorEntities);
                 trackManagedPieces();
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
@@ -1002,6 +1080,7 @@ int main(int argc, char* argv[])
         }
     };
 
+
     auto resetSimulation = [&]()
     {
         clearFloorBalls();
@@ -1035,6 +1114,7 @@ int main(int argc, char* argv[])
         }
     };
 
+
     // 11. Simulation Timing & HALSim Connection State
     double simSpeed = 1.0;
     double simAccumulator = 0.0;
@@ -1042,10 +1122,8 @@ int main(int argc, char* argv[])
     uint64_t totalSimSteps = 0;
     FRCBananaSim::Session::TransportState& lastTransportState = slot0->lastTransportState;
 
-    world.onSubstepComplete = [&](double dt)
+    auto updateBallAndRollerTracking = [&](double stepDt)
     {
-        SIM_PROFILE_SCOPE("SimulationSubstepHook");
-
         // Sync visual roller spins from FlywheelComponent::angularPositionRad
         for (const auto& rv : rollerVisuals)
         {
@@ -1058,58 +1136,60 @@ int main(int argc, char* argv[])
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
 
-        // Track ball flight & trajectory trails
+
+        // Track ball flight & trajectory trails using transforms/velocities
+        // already pulled from Jolt (avoids per-substep Jolt mutex locks across 400+ balls).
         for (auto& bt : ballTrackers)
         {
             if (bt.entity == invalidEntity || !scene.IsEntityValid(bt.entity)) continue;
-            bt.lifeTimeS += dt;
+            bt.lifeTimeS += stepDt;
 
+
+            auto* tc = scene.GetComponent<TransformComponent>(bt.entity);
             auto* rb = scene.GetComponent<RigidBodyComponent>(bt.entity);
-            if (rb && !rb->bodyID.IsInvalid() && joltContext.IsInitialized())
-            {
-                JPH::RVec3 jp = joltContext.GetBodyInterface().GetPosition(rb->bodyID);
-                JPH::Vec3 jv = joltContext.GetBodyInterface().GetLinearVelocity(rb->bodyID);
-                glm::vec3 pos(static_cast<float>(jp.GetX()), static_cast<float>(jp.GetY()), static_cast<float>(jp.GetZ()));
-                glm::vec3 vel(jv.GetX(), jv.GetY(), jv.GetZ());
+            if (!tc || !rb) continue;
 
-                if (!bt.launched && pos.y > 0.65f && glm::length(vel) > 3.0f)
+            const glm::vec3& pos = tc->position;
+            const glm::vec3& vel = rb->linearVelocity;
+            const float speedSq = glm::dot(vel, vel);
+
+            if (!bt.launched && pos.y > 0.65f && speedSq > 9.0f)
+            {
+                bt.launched = true;
+                bt.exitSpeedMPerS = std::sqrt(speedSq);
+                bt.launchVel = vel;
+            }
+            else if (bt.launched && !bt.landed && pos.y <= 0.14f && bt.lifeTimeS > 0.35)
+            {
+                bt.landed = true;
+                ShotRecord rec;
+                rec.exitSpeedMPerS = bt.exitSpeedMPerS;
+                rec.exitElevDeg = glm::degrees(std::atan2(bt.launchVel.y, std::hypot(bt.launchVel.x, bt.launchVel.z)));
+                rec.exitAzimDeg = glm::degrees(std::atan2(bt.launchVel.x, bt.launchVel.z));
+                rec.landPos = pos;
+                shotRecords.push_back(rec);
+                if (shotRecords.size() > 12)
                 {
-                    bt.launched = true;
-                    bt.exitSpeedMPerS = glm::length(vel);
-                    bt.launchVel = vel;
-                }
-                else if (bt.launched && !bt.landed && pos.y <= 0.14f && bt.lifeTimeS > 0.35)
-                {
-                    bt.landed = true;
-                    ShotRecord rec;
-                    rec.exitSpeedMPerS = bt.exitSpeedMPerS;
-                    rec.exitElevDeg = glm::degrees(std::atan2(bt.launchVel.y, std::hypot(bt.launchVel.x, bt.launchVel.z)));
-                    rec.exitAzimDeg = glm::degrees(std::atan2(bt.launchVel.x, bt.launchVel.z));
-                    rec.landPos = pos;
-                    shotRecords.push_back(rec);
-                    if (shotRecords.size() > 12)
-                    {
-                        shotRecords.erase(shotRecords.begin());
-                    }
+                    shotRecords.erase(shotRecords.begin());
                 }
             }
 
-            if (totalSimSteps % 2 == 0)
+            if (bt.launched || speedSq > 0.0625f)
             {
-                if (auto* tc = scene.GetComponent<TransformComponent>(bt.entity))
+                auto& trail = projectileTrajectoryHistory[bt.entity];
+                if (trail.empty() || glm::distance(trail.back(), pos) > 0.02f)
                 {
-                    if (bt.launched || glm::length(rb ? rb->linearVelocity : glm::vec3(0.0f)) > 0.25f)
-                    {
-                        auto& trail = projectileTrajectoryHistory[bt.entity];
-                        if (trail.empty() || glm::distance(trail.back(), tc->position) > 0.02f)
-                        {
-                            trail.push_back(tc->position);
-                            if (trail.size() > 250) trail.erase(trail.begin());
-                        }
-                    }
+                    trail.push_back(pos);
+                    if (trail.size() > 250) trail.erase(trail.begin());
                 }
             }
         }
+    };
+
+
+    world.onSubstepComplete = [&](double dt)
+    {
+        SIM_PROFILE_SCOPE("SimulationSubstepHook");
 
         // Opt-in diagnostic log, decimated to at most 200 Hz during the
         // constant 1 kHz plant substeps (logger enforces the same interval).
@@ -1182,6 +1262,25 @@ int main(int argc, char* argv[])
             }
             sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
 
+
+            // Contact-force diagnostics for the latest Jolt step
+            // (step index repeats if this sample fell between physics
+            // steps; see Docs/ContactDiagnostics.md).
+            sample.contact = joltContext.GetLatestContactDiagnostics();
+            if (robot.swerveSystem)
+            {
+                const glm::vec3 plantDeltaLin =
+                    robot.swerveSystem->GetVelocityDeltaLinNWU();
+                const glm::vec3 plantDeltaAng =
+                    robot.swerveSystem->GetVelocityDeltaAngNWU();
+                sample.plantDeltaLinNwuXMps = plantDeltaLin.x;
+                sample.plantDeltaLinNwuYMps = plantDeltaLin.y;
+                sample.plantDeltaLinNwuZMps = plantDeltaLin.z;
+                sample.plantDeltaAngNwuXRadS = plantDeltaAng.x;
+                sample.plantDeltaAngNwuYRadS = plantDeltaAng.y;
+                sample.plantDeltaAngNwuZRadS = plantDeltaAng.z;
+            }
+
             diagnosticLogger.RecordSample(sample);
         }
         diagnosticLogTimeS += dt;
@@ -1201,6 +1300,7 @@ int main(int argc, char* argv[])
             {
                 doSingleStep = false;
                 world.Step(dt);
+                updateBallAndRollerTracking(dt);
             }
         }
         else
@@ -1211,6 +1311,7 @@ int main(int argc, char* argv[])
             {
                 simAccumulator -= dt;
                 world.Step(dt);
+                updateBallAndRollerTracking(dt);
                 ++steps;
             }
         }
@@ -1225,6 +1326,26 @@ int main(int argc, char* argv[])
         }
 
         renderer.BeginFrame();
+        // Indicator lights: bright while bound zone active,
+        // flashing in last seconds, dim otherwise.
+        if (!fieldIndicatorEntities.empty())
+        {
+            const auto& manifest=world.GetFieldManifest();
+            auto* matchCtl=world.GetMatchController();
+            double t=matchCtl?matchCtl->MatchElapsedS():0.0;
+            for (auto& [ent,idx]: fieldIndicatorEntities)
+            {
+                if (idx<0||idx>=(int)manifest.indicatorLights.size()) continue;
+                auto* mesh=scene.GetComponent<MeshComponent>(ent);
+                if (!mesh) continue;
+                const auto& o=manifest.indicatorLights[idx];
+                bool lit=!matchCtl||matchCtl->Scoring().IndicatorLit(o,t);
+                glm::vec3 base=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
+                                                :glm::vec3(0.15f,0.35f,1.0f);
+                mesh->color=lit?base:base*0.12f;
+                mesh->alpha=lit?1.0f:0.55f;
+            }
+        }
         cameraModeIndex = (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::FreeFly) ? 0 : 1;
 
         auto& input = renderer.GetInput();
@@ -1303,6 +1424,60 @@ int main(int argc, char* argv[])
 
         // D. Flush Line Buffer to GPU
         renderer.FlushDebugDraw();
+
+        // Indicator picked faces glow in place.
+        if (world.HasFieldManifest())
+        {
+            const auto& manifest=world.GetFieldManifest();
+            auto* matchCtl=world.GetMatchController();
+            double t=matchCtl?matchCtl->MatchElapsedS():0.0;
+            for (auto& o: manifest.indicatorLights)
+            {
+                if (!o.enabled||o.faceTrianglesM.empty()) continue;
+                bool lit=!matchCtl||matchCtl->Scoring().IndicatorLit(o,t);
+                glm::vec3 base=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
+                                                :glm::vec3(0.15f,0.35f,1.0f);
+                std::vector<glm::vec3> tris;
+                tris.reserve(o.faceTrianglesM.size());
+                for (auto& v: o.faceTrianglesM)
+                {
+                    auto e=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                        v,manifest.fieldLengthM,manifest.fieldWidthM);
+                    // Nudge along +up a hair to avoid z-fight.
+                    tris.push_back({(float)e.x,(float)e.y+0.002f,(float)e.z});
+                }
+                renderer.DrawTriangles(tris,lit?base:base*0.12f);
+            }
+        }
+
+        // D2. Nets as black strands: one batched triangle draw for every
+        // segment's longitudinal + cross strands, posed by the segment
+        // entities' current transforms. No solid slab, no per-strand
+        // draw calls.
+        if (!robot.nets.empty())
+        {
+            std::vector<glm::vec3> strandTris;
+            for (const auto& net : robot.nets)
+            {
+                for (const auto& segment : net.segments)
+                {
+                    auto* tc = scene.GetComponent<TransformComponent>(segment.entity);
+                    if (!tc) continue;
+                    const auto quads = FRCBananaSim::Robot::Schema::NetGeometry::StrandQuadsLocal(
+                        glm::dvec3(segment.halfExtents), 0.045, 0.0025);
+                    for (const auto& quad : quads)
+                    {
+                        glm::vec3 w[4];
+                        for (int i = 0; i < 4; ++i)
+                            w[i] = tc->position + tc->rotation * glm::vec3(quad[static_cast<size_t>(i)]);
+                        strandTris.push_back(w[0]); strandTris.push_back(w[1]); strandTris.push_back(w[2]);
+                        strandTris.push_back(w[0]); strandTris.push_back(w[2]); strandTris.push_back(w[3]);
+                    }
+                }
+            }
+            if (!strandTris.empty())
+                renderer.DrawTriangles(strandTris, glm::vec3(0.02f, 0.02f, 0.02f));
+        }
 
         // E. Telemetry Overlay
         telemetryOverlay.Render();
@@ -1464,6 +1639,7 @@ int main(int argc, char* argv[])
                 if (diagnosticLogger.IsRecording())
                 {
                     diagnosticLogger.StopRecording();
+                    joltContext.SetContactDiagnosticsEnabled(false);
                     diagnosticLogStatus = "Stopped with " +
                         std::to_string(diagnosticLogger.GetSampleCount()) +
                         " samples; Export Log CSV writes them";
@@ -1472,7 +1648,8 @@ int main(int argc, char* argv[])
                 {
                     nextDiagnosticSampleTimeS = diagnosticLogTimeS;
                     diagnosticLogger.StartRecording();
-                    diagnosticLogStatus = "Recording fresh capture";
+                    joltContext.SetContactDiagnosticsEnabled(true, 0);
+                    diagnosticLogStatus = "Recording fresh capture (incl. contact diagnostics)";
                 }
             }
             ImGui::SameLine();
@@ -1845,6 +2022,7 @@ int main(int argc, char* argv[])
                             ImGui::TextUnformatted(m.rawKeysSummary.c_str());
                         }
                         ImGui::EndTable();
+
                     }
 
                     ImGui::EndTabItem();
@@ -1877,6 +2055,7 @@ int main(int argc, char* argv[])
                                 loadFieldPack(packs[packIdx]);
                         }
                     }
+
                     if (auto* matchCtl = world.GetMatchController()) {
                         const auto& fieldManifest = world.GetFieldManifest();
                         static int modeIdx = 0;
@@ -1885,6 +2064,34 @@ int main(int argc, char* argv[])
                         ImGui::SameLine();
                         if (ImGui::RadioButton("Match", &modeIdx, 1))
                             matchCtl->SetMode(FRCBananaSim::Field::Mode::Match);
+                        if (modeIdx==1) {
+                            if (!matchCtl->MatchRunning()) {
+                                if (ImGui::Button("START MATCH",
+                                        ImVec2(-1,36)))
+                                    matchCtl->StartMatch();
+                                ImGui::TextColored(ImVec4(1,0.8f,0.2f,1),
+                                    "Match NOT started - clock, shifts "
+                                    "and hub lights wait for Start.");
+                            } else {
+                                if (ImGui::Button("Stop Match"))
+                                    matchCtl->StopMatch();
+                                ImGui::SameLine();
+                                if (ImGui::Button("Restart Match"))
+                                    matchCtl->StartMatch();
+                            }
+                            const auto* seg=matchCtl->Scoring()
+                                .SegmentAt(matchCtl->MatchElapsedS());
+                            ImGui::TextColored(
+                                matchCtl->MatchRunning()
+                                    ?ImVec4(0.3f,1,0.3f,1)
+                                    :ImVec4(1,0.8f,0.2f,1),
+                                "%s  t=%.1fs  Phase: %s  Timeframe: %s",
+                                matchCtl->MatchRunning()
+                                    ?"MATCH RUNNING":"Match stopped",
+                                matchCtl->MatchElapsedS(),
+                                matchCtl->Phase().c_str(),
+                                seg?seg->name.c_str():"(none)");
+                        }
                         auto& pose = matchCtl->PracticePose();
                         ImGui::TextWrapped("Robot start: pick it here "
                             "for match/practice (field pack only "

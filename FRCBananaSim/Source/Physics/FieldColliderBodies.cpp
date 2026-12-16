@@ -141,6 +141,9 @@ FieldBodies CreateFieldColliderBodies(
         JPH::BodyID id = bi.CreateAndAddBody(
             settings, JPH::EActivation::DontActivate);
         if (!id.IsInvalid()) {
+            jolt.RegisterBodyDebugInfo(id,
+                {ContactDiag::BodyKind::Field, -1,
+                 c.name.empty() ? std::string("field") : c.name});
             if (c.oneWay) {
                 // NWU direction -> engine (x=width,y=up,
                 // z=length), same swap as EngLocal.
@@ -173,6 +176,7 @@ void RemoveFieldColliderBodies(JoltContext& jolt,
         for (auto id : list) {
             if (id.IsInvalid()) continue;
             jolt.UnregisterOneWayBody(id);
+            jolt.UnregisterBodyDebugInfo(id);
             bi.RemoveBody(id);
             bi.DestroyBody(id);
         }

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Physics/PhysicsConfig.h"
+#include "Physics/ContactDiagnostics.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyID.h>
@@ -59,6 +60,8 @@ namespace FRCBananaSim::Physics::Components
         bool allowSleeping{ true };
         bool spawnAsleep{ false };                                                ///< Spawn inactive in Jolt when initially at rest on the field.
         bool useCCD{ false }; ///< Speed-gated LinearCast CCD (game pieces).                                               ///< Whether Jolt can put the body to sleep when stationary (false for chassis).
+        bool appliedUseCCD{ false }; ///< Cached last motion-quality state pushed to Jolt.
+        bool syncedSleepingPose{ false }; ///< True once a sleeping body's pose/vel has been pulled to ECS.
         bool hasCustomInertia{ false };                                           ///< Whether custom rotational inertia tensor override is provided.
         glm::mat3 inertiaTensor{ 1.0f };                                          ///< Custom 3x3 rotational inertia tensor in local body frame (kg*m^2).
         bool hasCustomCenterOfMass{ false };                                      ///< Whether custom center-of-mass offset override is provided.
@@ -68,6 +71,10 @@ namespace FRCBananaSim::Physics::Components
         uint32_t collisionGroupID{ 0 };                                           ///< Collision group ID (0 = default/invalid group, >=1 = robot group).
         uint32_t collisionSubGroupID{ 0 };                                        ///< Sub-group ID within collision group.
         bool isSensor{ false };                                                   ///< If true, triggers contact events without impulse.
+        bool isKinematicTracker{ false };                                         ///< Non-colliding kinematic FK tracker (collision shape attached to chassis).
+        bool useMutableCompound{ false };                                         ///< True to wrap entity colliders in MutableCompoundShape (chassis + attached links/nets).
+        ContactDiag::BodyKind debugKind{ ContactDiag::BodyKind::Unknown }; ///< Diagnostics identity (contact logging).
+        std::string debugName;                                              ///< Diagnostics name (link/net/collider).
         bool isCreated{ false };                                                  ///< Tracks whether the Jolt body has been allocated.
     };
 }

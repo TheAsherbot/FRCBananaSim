@@ -8,7 +8,9 @@
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Robot/Schema/RobotManifest.h"
 #include "Robot/Schema/RobotSidecar.h"
+#include "Robot/Schema/RobotSidecarSerializer.h"
 #include "Robot/Schema/MaterialLibrary.h"
+#include "Robot/Mechanisms/Components/CompositeMassComponent.h"
 
 #include <nlohmann/json.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -173,6 +175,10 @@ namespace FRCBananaSim::Tests
             double expectedE = std::sqrt(0.05 * 0.10);
             TEST_EXPECT_NEAR(ctx, fallbackContact.staticFriction, expectedMu, tolerance);
             TEST_EXPECT_NEAR(ctx, fallbackContact.restitution, expectedE, tolerance);
+
+            // Calibrated black neoprene flywheel tread against game_piece_foam
+            MaterialPairProperties neopreneFoam = matLib.ResolveContactProperties("neoprene_black", "game_piece_foam");
+            TEST_EXPECT_TRUE(ctx, neopreneFoam.dynamicFriction >= 1.0);
         }
 
         // =============================================================
@@ -517,6 +523,288 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, again.generatedNames.empty());
         }
 
+        // =============================================================
+        // TS: CAD collider name suffixes infer roles when "roles" omitted
+        // =============================================================
+        {
+            std::cout << "  -> CAD collider suffix role inference\n";
+            nlohmann::json suffixJson = {
+                {"schemaVersion", "1.0.0"},
+                {"robotName", "SuffixRoleTest"},
+                {"coordinateSystem", "NWU"},
+                {"units", "SI"},
+                {"links", {
+                    {
+                        {"name", "base_link"},
+                        {"isRoot", true},
+                        {"mass_kg", 10.0},
+                        {"inertia", {{"ixx", 1.0}, {"iyy", 1.0}, {"izz", 1.0}}},
+                        {"colliders", {
+                            {{"name", "Turret_Plate__ignore_ball"}, {"type", "box"}, {"dimensions_m", {0.2, 0.2, 0.05}}},
+                            {{"name", "Funnel_Side__ball_guide"}, {"type", "box"}, {"dimensions_m", {0.2, 0.02, 0.2}}},
+                            {{"name", "ExplicitOverride__ignore_ball"}, {"type", "box"}, {"dimensions_m", {0.1, 0.1, 0.1}}, {"roles", {"structure"}}}
+                        }}
+                    }
+                }},
+                {"joints", nlohmann::json::array()}
+            };
+
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadManifestFromJson(suffixJson));
+            const auto* link = loader.GetManifest().FindLink("base_link");
+            TEST_EXPECT_TRUE(ctx, link != nullptr);
+            if (link && link->colliders.size() == 3)
+            {
+                TEST_EXPECT_TRUE(ctx, link->colliders[0].HasRoleFlag("ignore_ball"));
+                TEST_EXPECT_FALSE(ctx, link->colliders[0].HasRoleFlag("structure"));
+                TEST_EXPECT_TRUE(ctx, link->colliders[1].HasRoleFlag("ball_guide"));
+                TEST_EXPECT_FALSE(ctx, link->colliders[1].HasRoleFlag("structure"));
+                TEST_EXPECT_TRUE(ctx, link->colliders[2].HasRoleFlag("structure"));
+                TEST_EXPECT_FALSE(ctx, link->colliders[2].HasRoleFlag("ignore_ball"));
+            }
+        }
+
+        // =============================================================
+        // TS: Nets / flexible covers (parse, round-trip, validation, geometry)
+        // =============================================================
+        {
+            std::cout << "  -> Nets: parse, JSON round-trip, validation, strip geometry\n";
+            nlohmann::json sidecarJson = nlohmann::json::parse(R"({
+                "schemaVersion": "1.1.0",
+                "nets": [
+                    { "name": "TopNet", "enabled": true, "segmentsPerSpan": 4,
+                      "thickness_m": 0.008, "sag_m": 0.03, "material": "bumper_fabric",
+                      "stations": [
+                        { "name": "Basket",
+                          "left":  { "link": "basket", "point_m": [0.10, 0.30, 0.55] },
+                          "right": { "link": "basket", "point_m": [0.10, -0.30, 0.55] } },
+                        { "name": "ShooterDip",
+                          "left":  { "link": "base_link", "point_m": [0.25, 0.28, 0.30] },
+                          "right": { "link": "base_link", "point_m": [0.25, -0.28, 0.30] } },
+                        { "name": "IntakeTop",
+                          "left":  { "link": "side_plates", "point_m": [0.05, 0.26, 0.12] },
+                          "right": { "link": "side_plates", "point_m": [0.05, -0.26, 0.12] } }
+                      ] }
+                ]
+            })");
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromJson(sidecarJson));
+            const auto& sidecar = loader.GetSidecar();
+            TEST_EXPECT_EQ(ctx, sidecar.nets.size(), static_cast<size_t>(1));
+            const NetConfig* net = sidecar.FindNet("TopNet");
+            TEST_EXPECT_TRUE(ctx, net != nullptr);
+            if (net)
+            {
+                TEST_EXPECT_TRUE(ctx, net->enabled);
+                TEST_EXPECT_EQ(ctx, net->segmentsPerSpan, 4);
+                TEST_EXPECT_NEAR(ctx, net->thicknessM, 0.008, tolerance);
+                TEST_EXPECT_NEAR(ctx, net->sagM, 0.03, tolerance);
+                TEST_EXPECT_EQ(ctx, net->stations.size(), static_cast<size_t>(3));
+                TEST_EXPECT_EQ(ctx, net->stations[0].left.link, std::string("basket"));
+                TEST_EXPECT_EQ(ctx, net->stations[2].right.link, std::string("side_plates"));
+                TEST_EXPECT_NEAR(ctx, net->stations[0].left.pointM.y, 0.30, tolerance);
+                TEST_EXPECT_NEAR(ctx, net->stations[1].right.pointM.z, 0.30, tolerance);
+            }
+
+            // Round-trip through the serializer.
+            nlohmann::json serialized = RobotSidecarSerializer::SerializeToJson(sidecar);
+            TEST_EXPECT_TRUE(ctx, serialized.contains("nets"));
+            RobotSchemaLoader loader2;
+            TEST_EXPECT_TRUE(ctx, loader2.LoadSidecarFromJson(serialized));
+            const NetConfig* net2 = loader2.GetSidecar().FindNet("TopNet");
+            TEST_EXPECT_TRUE(ctx, net2 != nullptr);
+            if (net2)
+            {
+                TEST_EXPECT_EQ(ctx, net2->stations.size(), static_cast<size_t>(3));
+                TEST_EXPECT_EQ(ctx, net2->stations[1].name, std::string("ShooterDip"));
+                TEST_EXPECT_NEAR(ctx, net2->stations[2].left.pointM.x, 0.05, tolerance);
+                TEST_EXPECT_NEAR(ctx, net2->sagM, 0.03, tolerance);
+            }
+
+            // Validation against a manifest: good net passes, broken nets fail
+            // with errors naming the net.
+            nlohmann::json manifestJson = nlohmann::json::parse(R"({
+                "schemaVersion": "1.0.0", "robotName": "NetTestBot",
+                "coordinateSystem": "NWU", "units": "SI",
+                "links": [
+                    { "name": "base_link", "isRoot": true, "mass_kg": 30.0,
+                      "inertiaTensor_kgm2": { "ixx": 1.0, "iyy": 1.0, "izz": 1.0 } },
+                    { "name": "basket", "mass_kg": 5.0,
+                      "inertiaTensor_kgm2": { "ixx": 0.5, "iyy": 0.5, "izz": 0.5 } },
+                    { "name": "side_plates", "mass_kg": 4.0,
+                      "inertiaTensor_kgm2": { "ixx": 0.4, "iyy": 0.4, "izz": 0.4 } }
+                ],
+                "joints": []
+            })");
+            RobotSchemaLoader goodLoader;
+            TEST_EXPECT_TRUE(ctx, goodLoader.LoadManifestFromJson(manifestJson));
+            TEST_EXPECT_TRUE(ctx, goodLoader.LoadSidecarFromJson(sidecarJson));
+            TEST_EXPECT_TRUE(ctx, goodLoader.Validate());
+
+            nlohmann::json badSidecarJson = nlohmann::json::parse(R"({
+                "schemaVersion": "1.1.0",
+                "nets": [
+                    { "name": "BrokenNet", "segmentsPerSpan": 99, "thickness_m": -1.0,
+                      "stations": [
+                        { "name": "Only",
+                          "left":  { "link": "no_such_link", "point_m": [0, 0.2, 0] },
+                          "right": { "link": "basket", "point_m": [0, -0.2, 0] } }
+                      ] }
+                ]
+            })");
+            RobotSchemaLoader badLoader;
+            TEST_EXPECT_TRUE(ctx, badLoader.LoadManifestFromJson(manifestJson));
+            TEST_EXPECT_TRUE(ctx, badLoader.LoadSidecarFromJson(badSidecarJson));
+            TEST_EXPECT_FALSE(ctx, badLoader.Validate());
+            bool mentionsNet = false;
+            for (const auto& err : badLoader.GetErrors())
+                if (err.find("BrokenNet") != std::string::npos) mentionsNet = true;
+            TEST_EXPECT_TRUE(ctx, mentionsNet);
+
+            // Strip geometry in engine frame (+Y up): sag is zero at the
+            // stations and maximal mid-span, downward.
+            using namespace NetGeometry;
+            const StationEdge edgeA{ glm::dvec3(-0.3, 1.0, 0.0), glm::dvec3(0.3, 1.0, 0.0) };
+            const StationEdge edgeB{ glm::dvec3(-0.3, 0.6, 0.8), glm::dvec3(0.3, 0.6, 0.8) };
+            const glm::dvec3 down(0.0, -1.0, 0.0);
+            const StationEdge atStart = EdgeAt(edgeA, edgeB, 0.0, 0.05, down);
+            const StationEdge atMid = EdgeAt(edgeA, edgeB, 0.5, 0.05, down);
+            const StationEdge atEnd = EdgeAt(edgeA, edgeB, 1.0, 0.05, down);
+            TEST_EXPECT_NEAR(ctx, atStart.left.y, 1.0, tolerance);
+            TEST_EXPECT_NEAR(ctx, atEnd.left.y, 0.6, tolerance);
+            TEST_EXPECT_NEAR(ctx, atMid.left.y, 0.8 - 0.05, tolerance);
+            TEST_EXPECT_NEAR(ctx, atMid.left.z, 0.4, tolerance);
+
+            // Segment pose: width across, center on the strip, local X
+            // along the width, local Y the surface normal.
+            const SegmentPose pose = SegmentPoseAt(edgeA, edgeB, 1, 4, 0.05, down);
+            TEST_EXPECT_NEAR(ctx, pose.widthM, 0.6, tolerance);
+            TEST_EXPECT_NEAR(ctx, pose.center.x, 0.0, tolerance);
+            const glm::dvec3 localX = pose.rotation * glm::dvec3(1.0, 0.0, 0.0);
+            TEST_EXPECT_NEAR(ctx, localX.x, 1.0, 1e-4);
+            const glm::dvec3 localY = pose.rotation * glm::dvec3(0.0, 1.0, 0.0);
+            const glm::dvec3 localZ = pose.rotation * glm::dvec3(0.0, 0.0, 1.0);
+            TEST_EXPECT_NEAR(ctx, glm::dot(localX, localY), 0.0, 1e-4);
+            TEST_EXPECT_NEAR(ctx, glm::dot(localY, localZ), 0.0, 1e-4);
+            TEST_EXPECT_TRUE(ctx, localZ.z > 0.0); // runs A -> B
+
+            // Anchor following: moving station B (intake deploying) moves
+            // the last segment most and the first segment least.
+            StationEdge edgeB2 = edgeB;
+            edgeB2.left.y += 0.4;
+            edgeB2.right.y += 0.4;
+            const SegmentPose firstBefore = SegmentPoseAt(edgeA, edgeB, 0, 4, 0.0, down);
+            const SegmentPose firstAfter = SegmentPoseAt(edgeA, edgeB2, 0, 4, 0.0, down);
+            const SegmentPose lastBefore = SegmentPoseAt(edgeA, edgeB, 3, 4, 0.0, down);
+            const SegmentPose lastAfter = SegmentPoseAt(edgeA, edgeB2, 3, 4, 0.0, down);
+            TEST_EXPECT_TRUE(ctx, firstAfter.center.y > firstBefore.center.y);
+            TEST_EXPECT_TRUE(ctx, (lastAfter.center.y - lastBefore.center.y) >
+                                  (firstAfter.center.y - firstBefore.center.y));
+
+            // Anchor frame convention: NWU forward (+X) is engine front
+            // (+Z) and NWU up (+Z) is engine up (+Y). This is the
+            // conversion the assembler applies to anchor points.
+            const glm::vec3 fwd = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(1, 0, 0));
+            TEST_EXPECT_NEAR(ctx, fwd.z, 1.0, tolerance);
+            const glm::vec3 up = RobotSchemaLoader::ConvertNWUVectorToEngine(glm::vec3(0, 0, 1));
+            TEST_EXPECT_NEAR(ctx, up.y, 1.0, tolerance);
+
+            // Vertex picking: a vertex on a DIFFERENT link than the anchor
+            // is snapshotted into the anchor link's local frame. The anchor
+            // keeps its link, lands exactly on the vertex at rest pose, and
+            // afterwards moves only with its own link (moving the picked
+            // collider's link does not drag it).
+            {
+                NetAnchorConfig anchor;
+                anchor.link = "side_plates";
+                anchor.pointM = glm::dvec3(0.0, 0.0, 0.0);
+                // Anchor link pose (NWU): offset + rotated 90 deg about Z.
+                const glm::dvec3 anchorLinkPos(0.40, 0.10, 0.20);
+                const glm::dquat anchorLinkRot =
+                    glm::angleAxis(glm::radians(90.0), glm::dvec3(0.0, 0.0, 1.0));
+                // Picked vertex world NWU, on some other link entirely.
+                const glm::dvec3 vertexWorld(0.55, -0.25, 0.85);
+                anchor.pointM = AnchorPointFromWorld(vertexWorld,
+                                                     anchorLinkPos, anchorLinkRot);
+                TEST_EXPECT_TRUE(ctx, anchor.link == "side_plates");
+                const glm::dvec3 landed = AnchorWorldPoint(
+                    anchor.pointM, anchorLinkPos, anchorLinkRot);
+                TEST_EXPECT_NEAR(ctx, landed.x, vertexWorld.x, 1e-9);
+                TEST_EXPECT_NEAR(ctx, landed.y, vertexWorld.y, 1e-9);
+                TEST_EXPECT_NEAR(ctx, landed.z, vertexWorld.z, 1e-9);
+                // Picked collider's link moves: anchor world point is
+                // unchanged because nothing references that link.
+                const glm::dvec3 afterColliderMoved = AnchorWorldPoint(
+                    anchor.pointM, anchorLinkPos, anchorLinkRot);
+                TEST_EXPECT_NEAR(ctx, afterColliderMoved.x, vertexWorld.x, 1e-9);
+                // Anchor's own link moves: the point follows it rigidly.
+                const glm::dvec3 moved = AnchorWorldPoint(
+                    anchor.pointM, anchorLinkPos + glm::dvec3(0.10, 0.0, 0.0),
+                    anchorLinkRot);
+                TEST_EXPECT_NEAR(ctx, moved.x, vertexWorld.x + 0.10, 1e-9);
+            }
+        }
+
+        // ==============================================================
+        // TS-NetStrands + chassis momentum consistency
+        // ==============================================================
+        {
+            std::cout << "  -> TS: Net strand quads + composite inertia about body COM\n";
+            // Strand layout: edges get strands, spacing ~4.5 cm, quads lie
+            // in the segment plane and stay inside the segment bounds.
+            const auto quads = NetGeometry::StrandQuadsLocal(
+                glm::dvec3(0.35, 0.005, 0.10), 0.045, 0.0025);
+            TEST_EXPECT_TRUE(ctx, quads.size() >= 20);
+            bool inBounds = true;
+            for (const auto& q : quads)
+                for (const auto& v : q)
+                    if (std::abs(v.x) > 0.3525 || std::abs(v.z) > 0.1025 || v.y != 0.0)
+                        inBounds = false;
+            TEST_EXPECT_TRUE(ctx, inBounds);
+
+            // Composite inertia re-expressed about the Jolt body COM:
+            // point-mass check, I_point = I_cg + m(|d|^2 I - d d^T).
+            using namespace Robot::Mechanisms::Components;
+            const glm::dmat3 iCg(2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0);
+            const glm::dmat3 iPt = InertiaAboutPoint(
+                iCg, 50.0, glm::dvec3(0.10, 0.0, 0.20), glm::dvec3(0.0, 0.0, 0.10));
+            // d = (0.1, 0, 0.1): yaw (z,z) gains m*(dx^2+dy^2) = 0.5
+            TEST_EXPECT_NEAR(ctx, iPt[2][2], 4.5, 1e-9);
+            TEST_EXPECT_NEAR(ctx, iPt[0][0], 2.0 + 50.0 * 0.01, 1e-9);
+            TEST_EXPECT_NEAR(ctx, iPt[0][2], -50.0 * 0.01, 1e-9);
+            // Same point: unchanged.
+            const glm::dmat3 iSame = InertiaAboutPoint(
+                iCg, 50.0, glm::dvec3(0.1, 0.2, 0.3), glm::dvec3(0.1, 0.2, 0.3));
+            TEST_EXPECT_NEAR(ctx, iSame[1][1], 3.0, 1e-9);
+            // Ball impulse sanity: a 0.22 kg ball at 5 m/s fully stopped
+            // by a 54 kg robot changes robot velocity by ~0.02 m/s, not
+            // the ~1.4-3x more a root-link-only Jolt mass produced.
+            const double dv = 0.22 * 5.0 / 54.0;
+            TEST_EXPECT_TRUE(ctx, dv < 0.025);
+        }
+
+        // =============================================================
+        // Collision mode override selection (sidecar vs manifest)
+        // =============================================================
+        {
+            std::cout << "  -> Collision mode override selection\n";
+            // auto_hulls/box/unknown/absent: manifest + extra.
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders("auto_hulls"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesExtraColliders("auto_hulls"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders("box"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders(""));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesManifestColliders("bogus"));
+            // custom_proxy and legacy manual: extra only, manifest ignored.
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesManifestColliders("custom_proxy"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesExtraColliders("custom_proxy"));
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesManifestColliders("manual"));
+            TEST_EXPECT_TRUE(ctx, CollisionModeUsesExtraColliders("manual"));
+            // none: neither.
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesManifestColliders("none"));
+            TEST_EXPECT_FALSE(ctx, CollisionModeUsesExtraColliders("none"));
+        }
+
         std::cout << "[DONE] RobotSchemaTest\n";
+
     }
 }

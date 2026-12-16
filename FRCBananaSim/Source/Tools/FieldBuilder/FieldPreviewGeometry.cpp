@@ -236,6 +236,32 @@ PreviewScene BuildPreviewScene(const Field::FieldManifest& m,
         }
         s.labels.push_back({Eng(ctr,L,W)+glm::vec3{0,0.4f,0},z.id,30});
     }
+    // Indicator lights: bright alliance strips.
+    for(size_t i=0;i<m.indicatorLights.size();++i){
+        auto&o=m.indicatorLights[i]; if(!o.enabled) continue;
+        glm::vec4 col=o.alliance=="Red"
+            ?glm::vec4{1.0f,0.15f,0.15f,0.95f}
+            :glm::vec4{0.15f,0.35f,1.0f,0.95f};
+        glm::dvec3 ctr=o.centerM, half=o.halfExtentsM;
+        double yaw=o.yawDeg,pitch=o.pitchDeg,roll=o.rollDeg;
+        if(!o.faceTrianglesM.empty()){
+            // Face itself drawn by the app highlight pass;
+            // only the label here.
+            glm::dvec3 fc{0,0,0};
+            for(auto&v:o.faceTrianglesM) fc+=v;
+            fc/=std::max<size_t>(1,o.faceTrianglesM.size());
+            s.labels.push_back({Eng(fc,L,W)+glm::vec3{0,0.25f,0},
+                o.name.empty()?"indicator":o.name,30});
+            continue;
+        }
+        PreviewBox b{PreviewLayer::Zones,Eng(ctr,L,W),
+            EngHalf(half),(float)yaw,col,false,
+            PickKind::None,-1};
+        b.pitchDeg=(float)pitch; b.rollDeg=(float)roll;
+        s.boxes.push_back(b);
+        s.labels.push_back({Eng(ctr,L,W)+glm::vec3{0,0.25f,0},
+            o.name.empty()?"indicator":o.name,30});
+    }
     // Piece spawns: sized/colored from their piece type config.
     for(size_t i=0;i<m.pieceSpawns.size();++i){ auto&sp=m.pieceSpawns[i];
         glm::dvec3 p=sp.positionM;

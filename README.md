@@ -23,7 +23,7 @@ Test and tune autonomous and teleop robot code interactively in the 3D simulatio
 - **🔌 WPILib Driver Station & HALSim Bridge**: Shared-memory HALSim extension (`halsim_bananasim.dll`, protocol v4, 1 kHz feedback) is the precision path for real robot code; the built-in WebSocket server (`:3300/wpilibws`, or `:3300+N` per slot) is the fallback.
 - **🛠️ Schema v1 CAD Ingestion**: Full pipeline from Autodesk Fusion 360 CAD exports into `manifest.json`, `sidecar.json`, and `materials.json`.
 - **🎯 Block 7 Calibration**: Robot code registers module-level tests (C++ and Java agents); the CalibrationConfigurator runs them on the real robot, in sim, or against past bundles, replays real vs sim in 3D, auto-fits plant parameters, and exports real-vs-sim CSVs. Calibration writes a separate `calibrated.json` overlay — it never edits your sidecar.
-- **🧰 Sidecar Configurator**: GUI editor for mechanisms, sensors, materials, and wiring with save validation, atomic saves with backups, and unsaved-changes prompts.
+- **🧰 Sidecar Configurator**: GUI editor for mechanisms, sensors, nets/covers, materials, and wiring with save validation, atomic saves with backups, and unsaved-changes prompts.
 - **📈 Diagnostics**: Opt-in diagnostic recording (Start Recording) with CSV export; frame overlay breaks down Physics / Update / Render / Present / Wait.
 
 ---

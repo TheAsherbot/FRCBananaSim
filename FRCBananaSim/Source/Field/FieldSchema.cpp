@@ -1597,6 +1597,27 @@ std::vector<std::string> ValidateFieldManifestAll(const FieldManifest& m) {
         if (z.onScorePieceAction!="Keep"&&z.onScorePieceAction!="Despawn"&&z.onScorePieceAction!="TeleportToExit")
             errs.push_back(who+" bad onScorePieceAction");
     }
+    for (auto& o: m.indicatorLights) {
+        std::string who="indicator light "+(o.name.empty()?std::string("(unnamed)"):o.name);
+        if (o.alliance!="Blue"&&o.alliance!="Red") errs.push_back(who+" bad alliance");
+        if (o.halfExtentsM.x<0||o.halfExtentsM.y<0||o.halfExtentsM.z<0)
+            errs.push_back(who+" negative half extents");
+        if (o.flashLastS<0||o.flashHz<0) errs.push_back(who+" negative flash setting");
+        bool zoneFound=false;
+        for (auto& z: m.scoringZones) if (z.id==o.zoneId) zoneFound=true;
+        if (!o.zoneId.empty()&&!zoneFound)
+            errs.push_back(who+" bound to unknown zone "+o.zoneId);
+        for (auto& sn: o.segmentNames) {
+            bool segFound=false;
+            for (auto& s: m.matchTiming.segments)
+                if (s.name==sn) segFound=true;
+            if (!segFound)
+                errs.push_back(who+" unknown timeframe "+sn);
+        }
+        if (!o.faceTrianglesM.empty()&&
+            o.faceTrianglesM.size()%3!=0)
+            errs.push_back(who+" face triangles not in triples");
+    }
     for (auto& c: m.colliders) {
         if (c.shape!="Box"&&c.shape!="Cylinder"&&c.shape!="Capsule"&&c.shape!="Ramp"&&c.shape!="Wedge"&&c.shape!="Bar"&&c.shape!="Hull"&&c.shape!="Sphere"&&c.shape!="Compound")
             errs.push_back("collider "+c.name+" bad shape");
@@ -1948,6 +1969,24 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
         if(len>1e-9) plane.normal/=len;
         m.mirrorPlanes.push_back(plane);
     }
+    for (auto& il: j.value("indicatorLights",json::array())) {
+        IndicatorLight o; o.name=il.value("name","");
+        o.zoneId=il.value("zoneId",""); o.alliance=il.value("alliance","Blue");
+        for (auto& sn: il.value("segmentNames",json::array()))
+            o.segmentNames.push_back(sn.get<std::string>());
+        if (o.segmentNames.empty()&&!il.value("segmentName","").empty())
+            o.segmentNames.push_back(il.value("segmentName",""));
+        for (auto& v: il.value("faceTrianglesM",json::array()))
+            if (v.is_array()&&v.size()>=3)
+                o.faceTrianglesM.push_back({v[0].get<double>(),
+                    v[1].get<double>(),v[2].get<double>()});
+        o.centerM=Vec(il,"centerM"); o.halfExtentsM=Vec(il,"halfExtentsM",{0.5,0.05,0.05});
+        o.yawDeg=il.value("yawDeg",0.0); o.pitchDeg=il.value("pitchDeg",0.0);
+        o.rollDeg=il.value("rollDeg",0.0);
+        o.flashLastS=il.value("flashLastS",0.0); o.flashHz=il.value("flashHz",2.0);
+        o.enabled=il.value("enabled",true);
+        m.indicatorLights.push_back(o);
+    }
     for (auto& c: j.value("colliders",json::array())) { Collider o;
         o.name=c.value("name",""); o.shape=c.value("shape","Box"); o.material=c.value("material","");
         o.centerM=Vec(c,"centerM"); o.halfExtentsM=Vec(c,"halfExtentsM",{0.5,0.5,0.5});
@@ -2085,6 +2124,17 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     for(auto&mp:m.mirrorPlanes) j["mirrorPlanes"].push_back(
         {{"name",mp.name},{"pointM",VecJ(mp.pointM)},
          {"normal",VecJ(mp.normal)}});
+    j["indicatorLights"]=json::array();
+    for(auto&o:m.indicatorLights) j["indicatorLights"].push_back(
+        {{"name",o.name},{"zoneId",o.zoneId},{"alliance",o.alliance},
+         {"segmentNames",o.segmentNames},
+         {"faceTrianglesM",[&]{ json a=json::array();
+             for(auto&v:o.faceTrianglesM) a.push_back(VecJ(v));
+             return a; }()},
+         {"centerM",VecJ(o.centerM)},{"halfExtentsM",VecJ(o.halfExtentsM)},
+         {"yawDeg",o.yawDeg},{"pitchDeg",o.pitchDeg},{"rollDeg",o.rollDeg},
+         {"flashLastS",o.flashLastS},{"flashHz",o.flashHz},
+         {"enabled",o.enabled}});
     j["colliders"]=json::array();
     for(auto&c:m.colliders){ json cj={{"name",c.name},{"shape",c.shape},{"material",c.material},
         {"centerM",VecJ(c.centerM)},{"halfExtentsM",VecJ(c.halfExtentsM)},{"yawDeg",c.yawDeg},

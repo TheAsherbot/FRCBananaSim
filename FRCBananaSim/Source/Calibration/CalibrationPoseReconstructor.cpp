@@ -482,7 +482,7 @@ namespace FRCBananaSim::Calibration
                     if (isBumperTarget && (rawCol.HasRoleFlag("bumper") || rawCol.material == "bumper_fabric")) continue;
                     if (colOverride)
                     {
-                        if (colOverride->mode == "none") continue;
+                        if (!Robot::Schema::CollisionModeUsesManifestColliders(colOverride->mode)) continue;
                         bool excluded = false;
                         for (const auto& eb : colOverride->excludeBodies)
                         {
@@ -493,7 +493,7 @@ namespace FRCBananaSim::Calibration
                     const auto* modCol = sidecar ? sidecar->manifestOverrides.FindModifiedCollider(link.name, rawCol.name) : nullptr;
                     effColliders.push_back(modCol ? *modCol : rawCol);
                 }
-                if (colOverride && colOverride->mode != "none")
+                if (colOverride && Robot::Schema::CollisionModeUsesExtraColliders(colOverride->mode))
                 {
                     for (const auto& extraCol : colOverride->extra) effColliders.push_back(extraCol);
                 }

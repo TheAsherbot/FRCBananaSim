@@ -9,6 +9,7 @@
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
+#include "Robot/RobotOwnershipComponent.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
@@ -24,6 +25,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 
 namespace FRCBananaSim::Physics::Systems
@@ -43,7 +45,8 @@ namespace FRCBananaSim::Physics::Systems
             float radius,
             float halfHeight,
             const std::vector<glm::vec3>& hullPoints,
-            uint32_t roleFlags)
+            uint32_t roleFlags,
+            uint16_t subShapeTag = 0)
         {
             JPH::Ref<JPH::ShapeSettings> settings;
             switch (shape)
@@ -85,7 +88,7 @@ namespace FRCBananaSim::Physics::Systems
 
             if (settings)
             {
-                settings->mUserData = PackSubShapeUserData(roleFlags);
+                settings->mUserData = PackSubShapeUserData(roleFlags, subShapeTag);
             }
             return settings;
         }
@@ -94,7 +97,7 @@ namespace FRCBananaSim::Physics::Systems
          * @brief Adds an analytic arced ramp discretized into N smooth tangential boxes to a Jolt compound shape.
          */
         void AddArcRampToCompound(
-            JPH::Ref<JPH::StaticCompoundShapeSettings>& compoundSettings,
+            JPH::CompoundShapeSettings* compoundSettings,
             float radius,
             float sweepAngleDeg,
             float startAngleDeg,
@@ -104,6 +107,7 @@ namespace FRCBananaSim::Physics::Systems
             const glm::vec3& localOffset,
             const glm::quat& localRotation,
             uint32_t roleFlags,
+            uint16_t subShapeTag = 0,
             int numSegments = 16)
         {
             if (radius <= 1e-4f || sweepAngleDeg <= 1e-4f || width <= 1e-4f)
@@ -143,7 +147,7 @@ namespace FRCBananaSim::Physics::Systems
                 glm::vec3 finalPos = localOffset + (localRotation * p_local);
                 glm::quat finalRot = localRotation * q_seg;
 
-                const uint64_t packedUserData = PackSubShapeUserData(roleFlags | ColliderRoleFlags::AnalyticArcRamp);
+                const uint64_t packedUserData = PackSubShapeUserData(roleFlags | ColliderRoleFlags::AnalyticArcRamp, subShapeTag);
                 auto segSettings = new JPH::BoxShapeSettings(JPH::Vec3(chordHalf, halfWidth, halfThick));
                 segSettings->mUserData = packedUserData;
 
@@ -153,6 +157,70 @@ namespace FRCBananaSim::Physics::Systems
                     segSettings,
                     static_cast<uint32_t>(packedUserData));
             }
+        }
+
+        void PopulateCompoundShapeSettings(
+            JPH::CompoundShapeSettings* compoundSettings,
+            const ColliderComponent& collider,
+            uint32_t extraRoleFlags,
+            uint16_t subShapeTag)
+        {
+            const uint32_t primaryFlags = collider.GetEffectiveRoleFlags() | extraRoleFlags;
+            if (collider.shape == ColliderShape::ArcRamp)
+            {
+                AddArcRampToCompound(compoundSettings,
+                    collider.arcRadius, collider.arcSweepAngleDeg, collider.arcStartAngleDeg,
+                    collider.arcWidth, collider.arcThickness, collider.arcAxis,
+                    collider.localOffset, collider.localRotation, primaryFlags, subShapeTag);
+            }
+            else
+            {
+                auto primarySettings = CreatePrimitiveShapeSettings(
+                    collider.shape, collider.boxHalfExtents, collider.radius, collider.halfHeight,
+                    collider.hullPoints, primaryFlags, subShapeTag);
+                compoundSettings->AddShape(
+                    JPH::Vec3(collider.localOffset.x, collider.localOffset.y, collider.localOffset.z),
+                    JPH::Quat(collider.localRotation.x, collider.localRotation.y, collider.localRotation.z, collider.localRotation.w),
+                    primarySettings,
+                    static_cast<uint32_t>(PackSubShapeUserData(primaryFlags, subShapeTag)));
+            }
+
+            for (const auto& sub : collider.subColliders)
+            {
+                const uint32_t subFlags = sub.GetEffectiveRoleFlags() | extraRoleFlags;
+                if (sub.shape == ColliderShape::ArcRamp)
+                {
+                    AddArcRampToCompound(compoundSettings,
+                        sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg,
+                        sub.arcWidth, sub.arcThickness, sub.arcAxis,
+                        sub.localOffset, sub.localRotation, subFlags, subShapeTag);
+                }
+                else
+                {
+                    auto subSettings = CreatePrimitiveShapeSettings(
+                        sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight,
+                        sub.hullPoints, subFlags, subShapeTag);
+                    compoundSettings->AddShape(
+                        JPH::Vec3(sub.localOffset.x, sub.localOffset.y, sub.localOffset.z),
+                        JPH::Quat(sub.localRotation.x, sub.localRotation.y, sub.localRotation.z, sub.localRotation.w),
+                        subSettings,
+                        static_cast<uint32_t>(PackSubShapeUserData(subFlags, subShapeTag)));
+                }
+            }
+        }
+
+        JPH::MutableCompoundShape* UnwrapMutableCompoundShape(const JPH::Shape* rootShape)
+        {
+            const JPH::Shape* inner = rootShape;
+            if (inner && inner->GetSubType() == JPH::EShapeSubType::OffsetCenterOfMass)
+            {
+                inner = static_cast<const JPH::OffsetCenterOfMassShape*>(inner)->GetInnerShape();
+            }
+            if (inner && inner->GetSubType() == JPH::EShapeSubType::MutableCompound)
+            {
+                return const_cast<JPH::MutableCompoundShape*>(static_cast<const JPH::MutableCompoundShape*>(inner));
+            }
+            return nullptr;
         }
     }
 
@@ -200,6 +268,9 @@ namespace FRCBananaSim::Physics::Systems
                 if (!bodyID.IsInvalid())
                 {
                     joltContext.UnregisterBodyMaterial(bodyID);
+                    joltContext.UnregisterBodyDebugInfo(bodyID);
+                    joltContext.UnregisterBodySubShapeOverrides(bodyID);
+                    joltContext.UnregisterGamePieceProps(bodyID);
                     if (lockInterface.TryGetBody(bodyID) != nullptr)
                     {
                         if (bodyInterface.IsAdded(bodyID))
@@ -250,6 +321,86 @@ namespace FRCBananaSim::Physics::Systems
         PullSimulatedTransforms();
     }
 
+    JPH::RefConst<JPH::Shape> PhysicsSystem::BuildEntityColliderShape(
+        Core::ECS::Core::Entity entity,
+        uint32_t extraRoleFlags,
+        uint16_t subShapeTag) const
+    {
+        const auto* collider = scene.GetComponent<ColliderComponent>(entity);
+        if (!collider)
+        {
+            return nullptr;
+        }
+        JPH::Ref<JPH::StaticCompoundShapeSettings> compoundSettings = new JPH::StaticCompoundShapeSettings();
+        PopulateCompoundShapeSettings(compoundSettings.GetPtr(), *collider, extraRoleFlags, subShapeTag);
+        auto result = compoundSettings->Create();
+        return result.IsValid() ? result.Get() : nullptr;
+    }
+
+    uint32_t PhysicsSystem::AddMutableCompoundSubShape(
+        JPH::BodyID bodyID,
+        const glm::vec3& localPos,
+        const glm::quat& localRot,
+        const JPH::Shape* subShape)
+    {
+        if (!joltContext.IsInitialized() || bodyID.IsInvalid() || subShape == nullptr)
+        {
+            return UINT32_MAX;
+        }
+        JPH::Vec3 prevCOM = JPH::Vec3::sZero();
+        uint32_t newIdx = UINT32_MAX;
+        {
+            JPH::BodyLockWrite lock(joltContext.GetPhysicsSystem().GetBodyLockInterface(), bodyID);
+            if (!lock.Succeeded()) return UINT32_MAX;
+            JPH::Body& body = lock.GetBody();
+            prevCOM = body.GetShape()->GetCenterOfMass();
+            JPH::MutableCompoundShape* mc = UnwrapMutableCompoundShape(body.GetShape());
+            if (!mc) return UINT32_MAX;
+            newIdx = mc->AddShape(
+                JPH::Vec3(localPos.x, localPos.y, localPos.z),
+                JPH::Quat(localRot.x, localRot.y, localRot.z, localRot.w),
+                subShape);
+        }
+        joltContext.GetBodyInterface().NotifyShapeChanged(bodyID, prevCOM, false, JPH::EActivation::DontActivate);
+        return newIdx;
+    }
+
+    void PhysicsSystem::UpdateMutableCompoundSubShapes(
+        JPH::BodyID bodyID,
+        const std::vector<MutableSubShapePoseUpdate>& updates)
+    {
+        if (!joltContext.IsInitialized() || bodyID.IsInvalid() || updates.empty())
+        {
+            return;
+        }
+        JPH::Vec3 prevCOM = JPH::Vec3::sZero();
+        bool changedAny = false;
+        {
+            JPH::BodyLockWrite lock(joltContext.GetPhysicsSystem().GetBodyLockInterface(), bodyID);
+            if (!lock.Succeeded()) return;
+            JPH::Body& body = lock.GetBody();
+            prevCOM = body.GetShape()->GetCenterOfMass();
+            JPH::MutableCompoundShape* mc = UnwrapMutableCompoundShape(body.GetShape());
+            if (!mc) return;
+            const uint32_t count = mc->GetNumSubShapes();
+            for (const auto& u : updates)
+            {
+                if (u.subShapeIndex < count)
+                {
+                    mc->ModifyShape(
+                        u.subShapeIndex,
+                        JPH::Vec3(u.localPos.x, u.localPos.y, u.localPos.z),
+                        JPH::Quat(u.localRot.x, u.localRot.y, u.localRot.z, u.localRot.w));
+                    changedAny = true;
+                }
+            }
+        }
+        if (changedAny)
+        {
+            joltContext.GetBodyInterface().NotifyShapeChanged(bodyID, prevCOM, false, JPH::EActivation::DontActivate);
+        }
+    }
+
     void PhysicsSystem::DestroyBody(Core::ECS::Core::Entity entity)
     {
         auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
@@ -262,6 +413,9 @@ namespace FRCBananaSim::Physics::Systems
         if (joltContext.IsInitialized())
         {
             joltContext.UnregisterBodyMaterial(id);
+            joltContext.UnregisterBodyDebugInfo(id);
+            joltContext.UnregisterBodySubShapeOverrides(id);
+            joltContext.UnregisterGamePieceProps(id);
             if (joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(id) != nullptr)
             {
                 JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
@@ -306,55 +460,21 @@ namespace FRCBananaSim::Physics::Systems
 
             if (collider)
             {
+                JPH::Ref<JPH::CompoundShapeSettings> compoundSettings;
+                if (rigidBody->useMutableCompound)
                 {
-                    JPH::Ref<JPH::StaticCompoundShapeSettings> compoundSettings = new JPH::StaticCompoundShapeSettings();
+                    compoundSettings = new JPH::MutableCompoundShapeSettings();
+                }
+                else
+                {
+                    compoundSettings = new JPH::StaticCompoundShapeSettings();
+                }
+                PopulateCompoundShapeSettings(compoundSettings.GetPtr(), *collider, 0u, 0u);
 
-                    const uint32_t primaryFlags = collider->GetEffectiveRoleFlags();
-                    if (collider->shape == ColliderShape::ArcRamp)
-                    {
-                        AddArcRampToCompound(compoundSettings,
-                            collider->arcRadius, collider->arcSweepAngleDeg, collider->arcStartAngleDeg,
-                            collider->arcWidth, collider->arcThickness, collider->arcAxis,
-                            collider->localOffset, collider->localRotation, primaryFlags);
-                    }
-                    else
-                    {
-                        auto primarySettings = CreatePrimitiveShapeSettings(
-                            collider->shape, collider->boxHalfExtents, collider->radius, collider->halfHeight, collider->hullPoints, primaryFlags);
-                        compoundSettings->AddShape(
-                            JPH::Vec3(collider->localOffset.x, collider->localOffset.y, collider->localOffset.z),
-                            JPH::Quat(collider->localRotation.x, collider->localRotation.y, collider->localRotation.z, collider->localRotation.w),
-                            primarySettings,
-                            static_cast<uint32_t>(PackSubShapeUserData(primaryFlags)));
-                    }
-
-                    for (const auto& sub : collider->subColliders)
-                    {
-                        const uint32_t subFlags = sub.GetEffectiveRoleFlags();
-                        if (sub.shape == ColliderShape::ArcRamp)
-                        {
-                            AddArcRampToCompound(compoundSettings,
-                                sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg,
-                                sub.arcWidth, sub.arcThickness, sub.arcAxis,
-                                sub.localOffset, sub.localRotation, subFlags);
-                        }
-                        else
-                        {
-                            auto subSettings = CreatePrimitiveShapeSettings(
-                                sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight, sub.hullPoints, subFlags);
-                            compoundSettings->AddShape(
-                                JPH::Vec3(sub.localOffset.x, sub.localOffset.y, sub.localOffset.z),
-                                JPH::Quat(sub.localRotation.x, sub.localRotation.y, sub.localRotation.z, sub.localRotation.w),
-                                subSettings,
-                                static_cast<uint32_t>(PackSubShapeUserData(subFlags)));
-                        }
-                    }
-
-                    auto result = compoundSettings->Create();
-                    if (result.IsValid())
-                    {
-                        shape = result.Get();
-                    }
+                auto result = compoundSettings->Create();
+                if (result.IsValid())
+                {
+                    shape = result.Get();
                 }
             }
             else
@@ -425,7 +545,11 @@ namespace FRCBananaSim::Physics::Systems
 
             // Assign collision layer
             JPH::ObjectLayer layer = ObjectLayers::Moving;
-            if (rigidBody->isSensor)
+            if (rigidBody->isKinematicTracker)
+            {
+                layer = ObjectLayers::KinematicTracker;
+            }
+            else if (rigidBody->isSensor)
             {
                 layer = ObjectLayers::Sensor;
             }
@@ -513,6 +637,13 @@ namespace FRCBananaSim::Physics::Systems
             if (piece)
             {
                 piece->bodyID = rigidBody->bodyID;
+                if (piece->spec.complianceK > 0.0)
+                {
+                    joltContext.RegisterGamePieceProps(
+                        rigidBody->bodyID,
+                        static_cast<float>(piece->spec.complianceK),
+                        static_cast<float>(std::clamp(piece->spec.restitutionE, 0.0, 1.0)));
+                }
             }
             std::string effMat = rigidBody->materialName;
             if (effMat.empty() && collider && collider->isGround)
@@ -528,6 +659,38 @@ namespace FRCBananaSim::Physics::Systems
                 rigidBody->materialName = effMat;
                 joltContext.RegisterBodyMaterial(rigidBody->bodyID, effMat);
             }
+            {
+                // Contact diagnostics identity (kind/slot/name).
+                ContactDiag::BodyDebugInfo debugInfo;
+                debugInfo.kind = rigidBody->debugKind;
+                debugInfo.name = rigidBody->debugName;
+                if (const auto* ownership =
+                        scene.GetComponent<Robot::RobotOwnershipComponent>(entity))
+                    debugInfo.robotSlot =
+                        static_cast<int>(ownership->slotIndex);
+                else if (rigidBody->collisionGroupID >= 1)
+                    debugInfo.robotSlot =
+                        static_cast<int>(rigidBody->collisionGroupID) - 1;
+                if (piece != nullptr)
+                {
+                    debugInfo.kind = ContactDiag::BodyKind::GamePiece;
+                    if (debugInfo.name.empty())
+                        debugInfo.name = "piece_" + std::to_string(entity);
+                }
+                else if (collider && collider->isGround)
+                {
+                    debugInfo.kind = ContactDiag::BodyKind::Ground;
+                    if (debugInfo.name.empty()) debugInfo.name = "ground";
+                }
+                else if (debugInfo.kind == ContactDiag::BodyKind::Unknown &&
+                         rigidBody->motionType == BodyMotionType::Static)
+                {
+                    debugInfo.kind = ContactDiag::BodyKind::Field;
+                    if (debugInfo.name.empty())
+                        debugInfo.name = "static_" + std::to_string(entity);
+                }
+                joltContext.RegisterBodyDebugInfo(rigidBody->bodyID, debugInfo);
+            }
             // Explicitly marked resting field pieces spawn asleep so
             // hundreds of grid-packed balls don't jitter on load;
             // mid-air dynamic bodies still spawn awake to fall under gravity.
@@ -538,6 +701,8 @@ namespace FRCBananaSim::Physics::Systems
             bodyInterface.AddBody(rigidBody->bodyID,
                 spawnAsleep ? JPH::EActivation::DontActivate
                             : JPH::EActivation::Activate);
+            rigidBody->appliedUseCCD = rigidBody->useCCD;
+            rigidBody->syncedSleepingPose = spawnAsleep;
             rigidBody->isCreated = true;
             createdBodies.push_back({entity, scene.GetEntityGeneration(entity), rigidBody->bodyID});
         }
@@ -546,36 +711,35 @@ namespace FRCBananaSim::Physics::Systems
     void PhysicsSystem::PushKinematicTransforms(double dt)
     {
         JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
-        auto entities = scene.Query<RigidBodyComponent, TransformComponent>();
 
-        for (auto entity : entities)
+        scene.Each<RigidBodyComponent, TransformComponent>(
+            [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& transformRef)
         {
-            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
-            auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
-            if (!rigidBody || !rigidBody->isCreated)
+            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) return;
+            auto* rigidBody = &rbRef;
+            if (!rigidBody->isCreated)
             {
-                continue;
+                return;
             }
             if (rigidBody->motionType == BodyMotionType::Dynamic)
             {
-                const JPH::EMotionQuality desiredQuality = rigidBody->useCCD
-                    ? JPH::EMotionQuality::LinearCast
-                    : JPH::EMotionQuality::Discrete;
-                if (bodyInterface.GetMotionQuality(rigidBody->bodyID) != desiredQuality)
+                if (rigidBody->appliedUseCCD != rigidBody->useCCD)
                 {
+                    const JPH::EMotionQuality desiredQuality = rigidBody->useCCD
+                        ? JPH::EMotionQuality::LinearCast
+                        : JPH::EMotionQuality::Discrete;
                     bodyInterface.SetMotionQuality(rigidBody->bodyID, desiredQuality);
+                    rigidBody->appliedUseCCD = rigidBody->useCCD;
                 }
-                continue;
+                return;
             }
             if (rigidBody->motionType != BodyMotionType::Kinematic)
             {
-                continue;
+                return;
             }
 
-            auto* transform = scene.GetComponent<TransformComponent>(entity);
-
-            glm::vec3 pos = transform->position;
-            glm::quat rot = transform->rotation;
+            const glm::vec3 pos = transformRef.position;
+            const glm::quat rot = transformRef.rotation;
 
             JPH::RVec3 joltPos(pos.x, pos.y, pos.z);
             JPH::Quat joltRot(rot.x, rot.y, rot.z, rot.w);
@@ -590,30 +754,40 @@ namespace FRCBananaSim::Physics::Systems
             {
                 bodyInterface.SetPositionAndRotation(rigidBody->bodyID, joltPos, joltRot, JPH::EActivation::Activate);
             }
-        }
+        });
     }
 
     void PhysicsSystem::PullSimulatedTransforms()
     {
         const JPH::BodyLockInterface& lockInterface = joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
-        auto entities = scene.Query<RigidBodyComponent, TransformComponent>();
 
-        for (auto entity : entities)
+        scene.Each<RigidBodyComponent, TransformComponent>(
+            [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& transformRef)
         {
-            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
-            auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
-            if (!rigidBody || !rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
+            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) return;
+            auto* rigidBody = &rbRef;
+            if (!rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
             {
-                continue;
+                return;
             }
 
             const JPH::Body* body = lockInterface.TryGetBody(rigidBody->bodyID);
             if (!body)
             {
-                continue;
+                return;
             }
-
-            auto* transform = scene.GetComponent<TransformComponent>(entity);
+            if (!body->IsActive())
+            {
+                if (rigidBody->syncedSleepingPose)
+                {
+                    return;
+                }
+                rigidBody->syncedSleepingPose = true;
+            }
+            else
+            {
+                rigidBody->syncedSleepingPose = false;
+            }
 
             JPH::RVec3 joltPos = body->GetPosition();
             JPH::Quat joltRot = body->GetRotation();
@@ -630,8 +804,8 @@ namespace FRCBananaSim::Physics::Systems
                 joltRot.GetZ()
             );
 
-            transform->position = worldPos;
-            transform->rotation = worldRot;
+            transformRef.position = worldPos;
+            transformRef.rotation = worldRot;
 
             auto* wt = scene.GetComponent<WorldTransformComponent>(entity);
             if (wt)
@@ -645,6 +819,6 @@ namespace FRCBananaSim::Physics::Systems
 
             rigidBody->linearVelocity = glm::vec3(linearVel.GetX(), linearVel.GetY(), linearVel.GetZ());
             rigidBody->angularVelocity = glm::vec3(angularVel.GetX(), angularVel.GetY(), angularVel.GetZ());
-        }
+        });
     }
 }
