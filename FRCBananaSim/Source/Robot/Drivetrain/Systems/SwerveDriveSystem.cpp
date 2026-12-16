@@ -422,11 +422,28 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 // up to ~2x commanded speed, and the teleport dragged
                 // the compound through balls with no swept contact
                 // (log: balls_inside 73, chassis dv spikes 2.8 m/s,
-                // 3.0 m/s at ~0 V after pile ejection). Height/tilt
-                // correction per step is ~mm (plant already ingested
-                // clamped correction); CG reference is the primed
-                // composite CG, origin = CG - R*cg.
-                if (poseIngestionPrimed)
+                // 3.0 m/s at ~0 V after pile ejection). CG reference
+                // is the primed composite CG, origin = CG - R*cg.
+                //
+                // Velocity-consistent, capped -- NOT a teleport.
+                // Teleporting height/tilt (f13e396) recreated the
+                // wedge penetration the Jolt solver had just resolved
+                // by lifting/pitching the body out of the pile
+                // (5-10 mm per 5 ms step at pile speeds); the solver
+                // then ejected the light trapped balls at pen/dt =
+                // 1.4-2.8 m/s ("balls go flying outside the robot",
+                // harness-reproduced). Instead add a capped sync
+                // velocity to the prescribed midpoint velocity
+                // (MoveKinematic equivalent for height/tilt): the
+                // body converges to plant height/tilt through the
+                // solver, balls see an honest surface velocity of at
+                // most 0.30 m/s vertical / 0.60 rad/s tilt (~0.27 m/s
+                // at the frame edge), and ejection is bounded by
+                // (1+restitution) x that. Ingestion caps above keep
+                // the sync velocity out of the plant state.
+                glm::vec3 syncVelNWU(0.0f);
+                glm::vec3 syncAngVelNWU(0.0f);
+                if (poseIngestionPrimed && dt > 1e-9)
                 {
                     const glm::vec3 plantOriginNWU = finalState.position -
                         rotMatNWU * compositeCgNWU;
@@ -452,27 +469,31 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                     const glm::quat plantTilt = glm::normalize(
                         finalState.orientation *
                         glm::inverse(yawOf(finalState.orientation)));
-                    const glm::quat syncedRotNWU = glm::normalize(
-                        plantTilt * yawOf(joltRotNWU));
-                    const glm::vec3 syncedOriginNWU(joltOriginNWU.x,
-                                                    joltOriginNWU.y,
-                                                    plantOriginNWU.z);
-                    const glm::vec3 originEng =
-                        Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(syncedOriginNWU);
-                    const glm::dquat rotEng = Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(
-                        glm::dquat(syncedRotNWU.w, syncedRotNWU.x,
-                                   syncedRotNWU.y, syncedRotNWU.z));
-                    if (std::isfinite(originEng.x) && std::isfinite(originEng.y) &&
-                        std::isfinite(originEng.z))
+                    const glm::quat joltTilt = glm::normalize(
+                        joltRotNWU * glm::inverse(yawOf(joltRotNWU)));
+                    const double heightErr = static_cast<double>(
+                        plantOriginNWU.z - joltOriginNWU.z);
+                    syncVelNWU.z = static_cast<float>(std::clamp(
+                        heightErr / dt, -0.30, 0.30));
+                    glm::quat tiltErr = glm::normalize(
+                        plantTilt * glm::inverse(joltTilt));
+                    if (tiltErr.w < 0.0f) tiltErr = -tiltErr;
+                    const double tiltAngle = 2.0 * std::acos(std::clamp(
+                        static_cast<double>(tiltErr.w), -1.0, 1.0));
+                    const double sinHalf = std::sin(tiltAngle * 0.5);
+                    if (tiltAngle > 1e-9 && sinHalf > 1e-9)
                     {
-                        bodyInterface.SetPositionAndRotation(
-                            chassisRb->bodyID,
-                            JPH::RVec3(originEng.x, originEng.y, originEng.z),
-                            JPH::Quat(static_cast<float>(rotEng.x), static_cast<float>(rotEng.y),
-                                      static_cast<float>(rotEng.z), static_cast<float>(rotEng.w)),
-                            JPH::EActivation::Activate);
+                        const glm::vec3 axis = glm::vec3(
+                            tiltErr.x, tiltErr.y, tiltErr.z) /
+                            static_cast<float>(sinHalf);
+                        syncAngVelNWU = axis * static_cast<float>(
+                            std::min(tiltAngle / dt, 0.60));
                     }
                 }
+                midLinVelEng += Schema::RobotSchemaLoader::
+                    ConvertNWUVectorToEngine(syncVelNWU);
+                midAngVelEng += Schema::RobotSchemaLoader::
+                    ConvertNWUVectorToEngine(syncAngVelNWU);
                 JPH::Vec3 joltLin(midLinVelEng.x, midLinVelEng.y, midLinVelEng.z);
                 JPH::Vec3 joltAng(midAngVelEng.x, midAngVelEng.y, midAngVelEng.z);
                 bodyInterface.SetLinearAndAngularVelocity(chassisRb->bodyID, joltLin, joltAng);
