@@ -190,6 +190,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             }
         }
 
+        // Plant position is the composite CG (as ResetPose and the
+        // per-step Jolt ingestion both assume), not the chassis
+        // origin. Seeding it with the origin left plant height one
+        // CG-offset (~0.16 m) below the ingested CG height.
+        if (auto* compMass = scene.GetComponent<Mechanisms::Components::CompositeMassComponent>(chassisEntity))
+        {
+            posNWU += glm::mat3_cast(rotNWU) * compMass->compositeCenterOfMassNWU;
+        }
+
         chassisComp->drivetrainModel = std::make_shared<SwerveDrivetrainModel>(config, bus);
         chassisComp->drivetrainModel->GetChassisState().position = posNWU;
         chassisComp->drivetrainModel->GetChassisState().orientation = rotNWU;
@@ -268,33 +277,52 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             linVelNWU += velocityDeltaLin;
             angVelNWU += velocityDeltaAng;
 
-            // Pose authority split: the plant owns ride height and
-            // pitch/roll (wheel terrain probes + gravity + tire normal
-            // springs integrate them), Jolt owns horizontal/yaw position
-            // correction and all contact velocity impulses. Ingesting
-            // Jolt's vertical/pitch position correction let light game
-            // pieces wedge under the intake/frame and ratchet the
-            // chassis up/pitched a penetration-depth at a time: the
-            // velocity-prescribed chassis generates penetration driving
-            // into a ball pile, Jolt's position solver (not a force
-            // limit) lifts/pitches the 66 kg chassis out of it, the
-            // plant ingests that pose, wheels unload, drive dies --
-            // beached on balls at 30-40 degrees. Height/tilt now only
-            // change through plant integration of ingested velocity
-            // impulses against gravity and wheel normals, so a ball
-            // pile can slow/stop/hop the robot but cannot teleport it
-            // up the wedge. Terrain height/pitch still arrive through
-            // the per-wheel terrain probes in the plant step.
-            const auto& plantState = chassis->drivetrainModel->GetChassisState();
-            posNWU.z = plantState.position.z;
-            auto yawOf = [](const glm::quat& q) {
-                const glm::vec3 fwd = q * glm::vec3(1.0f, 0.0f, 0.0f);
-                return std::atan2(fwd.y, fwd.x);
-            };
-            const glm::quat yawJolt = glm::angleAxis(yawOf(rotNWU), glm::vec3(0.0f, 0.0f, 1.0f));
-            const glm::quat yawPlant = glm::angleAxis(yawOf(plantState.orientation), glm::vec3(0.0f, 0.0f, 1.0f));
-            const glm::quat tiltPlant = glm::inverse(yawPlant) * plantState.orientation;
-            rotNWU = glm::normalize(yawJolt * tiltPlant);
+            // Rate-limit ingested vertical / pitch-roll POSITION
+            // correction (velocity ingestion above stays full).
+            // Driving into a ball pile generates ~10 mm penetration
+            // per 5 ms Jolt step; Jolt's position solver resolves it
+            // by lifting/pitching the chassis out of the wedge --
+            // position correction is not force-limited, so ingesting
+            // it wholesale ratchets the robot up the pile until the
+            // wheels unload (beached at 30-40 deg). Real height/tilt
+            // change arrives through ingested velocity impulses
+            // integrated against gravity/wheel normals; position
+            // correction beyond a slow convergence rate is solver
+            // teleport, not physics. Clamp rates: vertical 0.05 m/s
+            // (gravity alone moves the chassis 0.5*g*dt^2 = 0.12 mm
+            // per Jolt step; 0.25 mm/step convergence still settles
+            // spawn/bump offsets in well under a second), tilt
+            // 0.10 rad/s (~0.03 deg/step, vs ~2 deg/step wedge
+            // ratchet). Yaw and horizontal correction are unclamped
+            // (wall/bumper positional response must stay crisp), and
+            // the Jolt body itself is never teleported -- plant pose
+            // simply converges to it at the clamped rate.
+            {
+                const auto& plantState = chassis->drivetrainModel->GetChassisState();
+                const double maxDz = 0.05 * dt;
+                posNWU.z = plantState.position.z + static_cast<float>(
+                    std::clamp(static_cast<double>(posNWU.z - plantState.position.z),
+                               -maxDz, maxDz));
+                // World-frame orientation delta, split yaw vs tilt.
+                glm::quat qDelta = glm::normalize(
+                    rotNWU * glm::inverse(plantState.orientation));
+                if (qDelta.w < 0.0f) qDelta = -qDelta;
+                const glm::vec3 fwd = qDelta * glm::vec3(1.0f, 0.0f, 0.0f);
+                const glm::quat yawDelta = glm::angleAxis(
+                    std::atan2(fwd.y, fwd.x), glm::vec3(0.0f, 0.0f, 1.0f));
+                glm::quat tiltDelta = glm::normalize(qDelta * glm::inverse(yawDelta));
+                if (tiltDelta.w < 0.0f) tiltDelta = -tiltDelta;
+                const double tiltAngle = 2.0 * std::acos(
+                    std::clamp(static_cast<double>(tiltDelta.w), -1.0, 1.0));
+                const double maxTilt = 0.10 * dt;
+                if (tiltAngle > maxTilt && tiltAngle > 1e-9)
+                {
+                    tiltDelta = glm::normalize(glm::slerp(
+                        glm::quat(1.0f, 0.0f, 0.0f, 0.0f), tiltDelta,
+                        static_cast<float>(maxTilt / tiltAngle)));
+                }
+                rotNWU = glm::normalize(tiltDelta * yawDelta * plantState.orientation);
+            }
 
             chassis->drivetrainModel->ApplyExternalCorrections(posNWU, rotNWU, linVelNWU, angVelNWU);
         }
@@ -339,26 +367,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 JPH::Vec3 joltAng(midAngVelEng.x, midAngVelEng.y, midAngVelEng.z);
                 bodyInterface.SetLinearAndAngularVelocity(chassisRb->bodyID, joltLin, joltAng);
 
-                // Keep the Jolt body at the plant pose (see pose
-                // authority split at ingestion): contact geometry must
-                // sit at plant ride height/tilt, not at wherever the
-                // last Jolt position correction left it, or balls keep
-                // contacting a sunken/pitched ghost of the robot and
-                // the rendered chassis sits lower than the plant.
-                // Plant position is the composite CG; body origin is
-                // CG - R * compositeCg.
-                const glm::vec3 originNWU = finalState.position -
-                    (rotMatNWU * compositeCgNWU);
-                const glm::vec3 originEng =
-                    Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(originNWU);
-                const glm::dquat rotEngD = Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(
-                    glm::dquat(finalState.orientation.w, finalState.orientation.x,
-                               finalState.orientation.y, finalState.orientation.z));
-                const glm::quat rotEng = glm::normalize(glm::quat(rotEngD));
-                bodyInterface.SetPositionAndRotation(chassisRb->bodyID,
-                    JPH::RVec3(originEng.x, originEng.y, originEng.z),
-                    JPH::Quat(rotEng.x, rotEng.y, rotEng.z, rotEng.w),
-                    JPH::EActivation::Activate);
             }
             else
             {

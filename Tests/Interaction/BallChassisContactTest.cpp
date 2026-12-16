@@ -143,6 +143,61 @@ namespace FRCBananaSim::Tests
         if (loader.HasErrors()) return;
 
         // -----------------------------------------------------------------
+        // 0. No-ball sit: chassis pose must be rock stable at rest.
+        // Regression for the pose-sync break (5e7a560): body teleported
+        // one CG offset (~0.16 m) into the ground, ground penetration
+        // 0.32 m, yaw spinning thousands of degrees with zero balls.
+        // -----------------------------------------------------------------
+        {
+            std::cout << "  -> NoBallSit\n";
+            Core::SimulationWorld world;
+            TEST_EXPECT_TRUE(ctx, world.Initialize(true));
+            Core::RobotSlotConfig cfg;
+            cfg.enabled = true;
+            cfg.hasExplicitStartPose = true;
+            cfg.startXM = 0.0;
+            cfg.startYM = -4.0;
+            cfg.startHeadingDeg = 0.0;
+            cfg.enableTransports = false;
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, world.AssembleRobotSlotFromData(
+                0, loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), cfg, err));
+            auto* slot = world.GetSlot(0);
+            if (slot)
+            {
+                world.GetJoltContext().SetContactDiagnosticsEnabled(true, 0);
+                Control::SimInputs inputs;
+                inputs.robotEnabled = true;
+                SetSwerveNeutral(inputs, 0.0, false);
+                world.SetSlotDirectInputs(0, inputs);
+                double minY = 1e9, maxY = -1e9, maxGroundPen = 0.0;
+                for (int step = 0; step < 600; ++step)
+                {
+                    world.Step(0.005);
+                    if (step >= 100)
+                    {
+                        auto* ct = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                            slot->robot.chassisEntity);
+                        minY = std::min(minY, static_cast<double>(ct->position.y));
+                        maxY = std::max(maxY, static_cast<double>(ct->position.y));
+                        const auto diag = world.GetJoltContext().GetLatestContactDiagnostics();
+                        maxGroundPen = std::max(maxGroundPen,
+                            diag.categories[static_cast<size_t>(
+                                Physics::ContactDiag::Category::ChassisGround)].penetrationMaxM);
+                    }
+                }
+                const double yawDeg = std::abs(glm::degrees(slot->outputs.gyroYaw));
+                std::cout << "     [NoBallSit] yRange=[" << minY << "," << maxY
+                          << "] yawDeg=" << yawDeg << " groundPenMax=" << maxGroundPen << "\n";
+                TEST_EXPECT_TRUE(ctx, minY > -0.03);
+                TEST_EXPECT_TRUE(ctx, maxY < 0.06);
+                TEST_EXPECT_TRUE(ctx, maxY - minY < 0.01);
+                TEST_EXPECT_TRUE(ctx, yawDeg < 0.5);
+                TEST_EXPECT_TRUE(ctx, maxGroundPen < 0.02);
+            }
+        }
+
+        // -----------------------------------------------------------------
         // 1. Resting balls in basket (Coast & Brake, all rollers/nets/links ON)
         // -----------------------------------------------------------------
         auto runRestingBasket = [&](bool coast, bool fullBasket)
