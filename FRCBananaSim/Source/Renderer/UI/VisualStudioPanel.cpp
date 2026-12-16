@@ -183,7 +183,7 @@ void VisualStudioPanel::DrawMainMenuBar(Renderer& renderer)
 
     if (ImGui::BeginMenu("Venue Presets"))
     {
-        for (int p = 0; p <= 4; ++p)
+        for (int p = 0; p <= 5; ++p)
         {
             const auto pid = static_cast<VenuePresetId>(p);
             const bool selected = (store.activePresetName == ToString(pid));
@@ -292,10 +292,11 @@ void VisualStudioPanel::DrawQuickSetupTab(Renderer& renderer, bool* outRobotGlbT
         "High School Gymnasium",
         "Team Machine Shop",
         "Broadcast Studio",
-        "Performance / Legacy Fast"
+        "Performance / Legacy Fast",
+        "Realistic Performance"
     };
     int currentPreset = 0;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < IM_ARRAYSIZE(presetNames); ++i)
     {
         if (store.activePresetName == presetNames[i]) { currentPreset = i; break; }
     }

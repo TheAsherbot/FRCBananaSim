@@ -517,6 +517,45 @@ namespace FRCBananaSim::Renderer
             ApplySurfaceWearPreset(SurfaceWearPreset::LightPractice, p.wear);
             break;
 
+        case VenuePresetId::RealisticPerformance:
+            // Most realistic look within ~1.25x frame time of
+            // Performance / Legacy Fast (cost-model estimate, see
+            // Tools/render_cost_model.py): High tier PBR + IBL and one
+            // CSM shadow (sampled once per fragment, unlike per-light
+            // spot shadows) are the realism-per-ms winners; Ultra
+            // clearcoat/wear, bloom, and >3 lights push past budget.
+            // Tonemap/exposure/Kelvin/intensities are free uniforms.
+            p.profileName = "Realistic Performance";
+            p.fidelityTier = RenderFidelityTier::High;
+            p.rig.fixtureType = FixtureType::UfoHighBay;
+            p.rig.arrangement = RigArrangement::UniformGrid;
+            p.rig.lightCount = 3;
+            p.rig.ceilingHeightM = 10.5f;
+            p.rig.beamSpreadScale = 0.9f;
+            p.rig.kelvin = 5000.0f;
+            p.rig.masterIntensity = 1.10f;
+            p.shadows.projectionMode = ShadowProjectionMode::CascadedDirectional;
+            p.shadows.filterMode = ShadowFilterMode::RotatedPoisson;
+            p.shadows.resolution = 1024;
+            p.shadows.csmCascadeCount = 2;
+            p.shadows.csmMaxDistanceM = 32.0f;
+            p.shadows.csmSplitLambda = 0.70f;
+            p.shadows.spotMaxShadowLights = 2;
+            p.ibl.enabled = true;
+            p.ibl.intensity = 0.90f;
+            p.ibl.floorBounceTint = glm::vec3(0.18f, 0.19f, 0.20f);
+            p.ibl.backdropStyle = SkyboxBackdropStyle::ProceduralArena;
+            p.ibl.backdropExposure = 0.80f;
+            p.postProcess.toneMapMode = ToneMapMode::AcesFilmic;
+            p.postProcess.exposureEv = 0.10f;
+            p.postProcess.bloomEnabled = false;
+            p.postProcess.gamma = 2.2f;
+            p.allianceEmissive.emissiveStrength = 2.0f;
+            p.allianceEmissive.pulseDepth = 0.08f;
+            // Inactive below Ultra; set so bumping tier keeps the look.
+            ApplySurfaceWearPreset(SurfaceWearPreset::LightPractice, p.wear);
+            break;
+
         case VenuePresetId::PerformanceLegacyFast:
             p.profileName = "Performance / Legacy Fast";
             p.fidelityTier = RenderFidelityTier::LowLegacy;
@@ -842,6 +881,7 @@ namespace FRCBananaSim::Renderer
         case VenuePresetId::TeamMachineShop: return "Team Machine Shop";
         case VenuePresetId::BroadcastStudio: return "Broadcast Studio";
         case VenuePresetId::PerformanceLegacyFast: return "Performance / Legacy Fast";
+        case VenuePresetId::RealisticPerformance: return "Realistic Performance";
         }
         return "Championship Arena";
     }

@@ -117,7 +117,8 @@ namespace FRCBananaSim::Renderer
         HighSchoolGymnasium = 1,
         TeamMachineShop = 2,
         BroadcastStudio = 3,
-        PerformanceLegacyFast = 4
+        PerformanceLegacyFast = 4,
+        RealisticPerformance = 5
     };
 
     enum class AllianceLinkType : int
