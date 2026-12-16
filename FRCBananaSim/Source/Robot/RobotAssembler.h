@@ -146,6 +146,8 @@ namespace FRCBananaSim::Robot
 
         std::unordered_map<std::string, Core::ECS::Core::Entity> linkEntities;
 
+        std::unordered_map<std::string, std::string> linkVisualMeshes;
+
         std::unordered_map<std::string, Core::ECS::Core::Entity> jointEntities;
 
         std::unordered_map<std::string, Core::ECS::Core::Entity> mechanismEntities;

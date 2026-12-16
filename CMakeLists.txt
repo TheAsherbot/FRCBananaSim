@@ -31,6 +31,7 @@ endif()
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/External
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/stb
     ${CMAKE_CURRENT_SOURCE_DIR}/External/nlohmann
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glm
 )
@@ -115,6 +116,9 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Field/MatchController.cpp
     FRCBananaSim/Source/Field/PieceManager.cpp
     FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
+    FRCBananaSim/Source/Renderer/RenderSettings.cpp
+    FRCBananaSim/Source/Renderer/SmartMaterialMapper.cpp
+    FRCBananaSim/Source/Renderer/ArenaLightingRig.cpp
 )
 
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
@@ -167,8 +171,12 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Renderer/Camera.cpp
     FRCBananaSim/Source/Renderer/Input.cpp
     FRCBananaSim/Source/Renderer/Renderer.cpp
+    FRCBananaSim/Source/Renderer/ShaderLibrary.cpp
+    FRCBananaSim/Source/Renderer/ShadowSystem.cpp
+    FRCBananaSim/Source/Renderer/IblEnvironment.cpp
     FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
+    FRCBananaSim/Source/Renderer/UI/VisualStudioPanel.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionLoader.cpp
@@ -486,6 +494,17 @@ set(TEST_SOURCES
     Tests/Robot/CalibrationSupervisorTest.cpp
     Tests/Robot/CalibrationSplitViewTest.cpp
     Tests/Robot/MultiRobotWorldTest.cpp
+    FRCBananaSim/Source/Renderer/Camera.cpp
+    FRCBananaSim/Source/Renderer/Input.cpp
+    FRCBananaSim/Source/Renderer/Renderer.cpp
+    FRCBananaSim/Source/Renderer/ShaderLibrary.cpp
+    FRCBananaSim/Source/Renderer/ShadowSystem.cpp
+    FRCBananaSim/Source/Renderer/IblEnvironment.cpp
+    FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
+    External/glad/src/glad.c
+    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
+    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+    Tests/Renderer/Block9RenderTests.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -497,6 +516,7 @@ target_include_directories(FRCBananaSim_Tests PRIVATE
 )
 
 target_link_directories(FRCBananaSim_Tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
     ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
 )
 
@@ -504,6 +524,9 @@ target_link_libraries(FRCBananaSim_Tests PRIVATE
     FRCBananaNT4
     FRCBananaPlant
     Jolt
+    glfw3
+    opengl32
+    gdi32
 )
 
 add_test(NAME UnitsTest COMMAND FRCBananaSim_Tests --units)
@@ -551,6 +574,7 @@ add_test(NAME IntakeCaptureTest COMMAND FRCBananaSim_Tests --intake-capture)
 add_test(NAME PipelineIntegrationTest COMMAND FRCBananaSim_Tests --pipeline-integration)
 add_test(NAME GamePiecesTest COMMAND FRCBananaSim_Tests --game-pieces)
 add_test(NAME FieldTest COMMAND FRCBananaSim_Tests --field-loader)
+add_test(NAME Block9RenderTest COMMAND FRCBananaSim_Tests --block9-render)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.

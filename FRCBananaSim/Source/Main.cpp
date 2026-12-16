@@ -30,12 +30,13 @@
  * Stuff to do:
  *  - Better Renderer
  *  - Add limelight
- *  - Make a FRCMatch.exe that just runs raven in a full match without any season code for a demo.
+ *  - Make a FRCMatch.exe that just runs raven in a full match without any season code, or any ecternal file dependancies for a demo. Just the .exe
  *  - Redo the CalibrationConfigurer so you just drive the robot arround, and it will record each mechanism individually so you do not have to do 1 mechanism at a time.
  *  - Add the fleet.
  *  - Optimize like crazy. rn it is really slow so fleet will not work very good.
  *  - Add mechanism tests so I can easily test each part of the robot in the sim.
  *  - Make reven work amazingly
+ * 
  *  
  *  
  *  
@@ -44,7 +45,6 @@
  *  - Add Multi robot control so that we can actually edo a 6 robot match.
  * 
  */
-
 
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
@@ -75,6 +75,7 @@
 #include "Renderer/Renderer.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Systems/RenderSystem.h"
+#include "Renderer/UI/VisualStudioPanel.h"
 #include "Telemetry/DrivetrainLogger.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
@@ -108,6 +109,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -153,6 +155,7 @@ namespace
         double lifeTimeS{ 0.0 };
     };
 
+
     void DrawOrientedBox(const glm::vec3& center, const glm::quat& orientation,
         const glm::vec3& halfExtents, const glm::vec3& color, bool depthTest)
     {
@@ -183,17 +186,52 @@ namespace
         FRCBananaSim::Utils::DebugDraw::Line(c[3], c[7], color, depthTest);
     }
 
+    struct RobotVisualSets
+    {
+        std::vector<Entity> allEntities;
+        std::vector<Entity> glbEntities;
+        std::vector<Entity> coveredPrimitiveEntities;
+        std::vector<Entity> uncoveredPrimitiveEntities;
+    };
+
+    void ApplyRobotVisualVisibility(
+        Scene& scene,
+        const RobotVisualSets& sets,
+        bool hideSolidMeshes,
+        bool renderRobotGlbMeshes)
+    {
+        auto setAlpha = [&](const std::vector<Entity>& list, float alpha)
+        {
+            for (Entity vis : list)
+            {
+                if (auto* m = scene.GetComponent<MeshComponent>(vis))
+                {
+                    m->alpha = alpha;
+                }
+            }
+        };
+
+        if (hideSolidMeshes)
+        {
+            setAlpha(sets.allEntities, 0.0f);
+            return;
+        }
+        setAlpha(sets.glbEntities, renderRobotGlbMeshes ? 1.0f : 0.0f);
+        setAlpha(sets.coveredPrimitiveEntities, renderRobotGlbMeshes ? 0.0f : 1.0f);
+        setAlpha(sets.uncoveredPrimitiveEntities, 1.0f);
+    }
+
     void BuildAutoVisualsForRobot(
         Scene& scene,
         const FRCBananaSim::Robot::AssembledRobot& robot,
+        const std::filesystem::path& robotDir,
         bool hideSolidMeshes,
-        std::vector<Entity>& outVisualEntities,
+        bool renderRobotGlbMeshes,
+        RobotVisualSets& outVisuals,
         std::vector<RollerVisualBinding>& outRollerVisuals)
     {
-        outVisualEntities.clear();
+        outVisuals = RobotVisualSets{};
         outRollerVisuals.clear();
-
-        const float visAlpha = hideSolidMeshes ? 0.0f : 1.0f;
 
         auto ensureParentHierarchy = [&](Entity parent)
         {
@@ -208,7 +246,9 @@ namespace
             const glm::vec3& localPos,
             const glm::quat& localRot,
             const glm::vec3& scale,
-            const glm::vec3& color) -> Entity
+            const glm::vec3& color,
+            const std::string& glbPath = std::string(),
+            const std::string& scopeKey = std::string()) -> Entity
         {
             if (parentLink == invalidEntity) return invalidEntity;
             ensureParentHierarchy(parentLink);
@@ -247,17 +287,46 @@ namespace
             MeshComponent mesh;
             mesh.shape = shape;
             mesh.color = color;
-            mesh.alpha = visAlpha;
+            mesh.alpha = 1.0f;
+            mesh.glbAssetPath = glbPath;
+            mesh.assetScopeKey = scopeKey;
             scene.AddComponent(vis, mesh);
 
-            outVisualEntities.push_back(vis);
+            outVisuals.allEntities.push_back(vis);
             return vis;
         };
+        // 0. Attach CAD GLB link visual meshes when present
+        std::unordered_map<Entity, bool> linkHasGlb;
+        for (const auto& [linkName, linkEntity] : robot.linkEntities)
+        {
+            auto vit = robot.linkVisualMeshes.find(linkName);
+            if (vit == robot.linkVisualMeshes.end() || vit->second.empty()) continue;
+            std::error_code ec;
+            const std::filesystem::path meshPath = robotDir / std::filesystem::path(vit->second);
+            if (!std::filesystem::exists(meshPath, ec)) continue;
+
+            Entity vis = attachChildVisual(
+                linkEntity,
+                PrimitiveShape::GlbMesh,
+                glm::vec3(0.0f),
+                glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                glm::vec3(1.0f),
+                glm::vec3(1.0f),
+                meshPath.string(),
+                "robot:" + linkName);
+            if (vis != invalidEntity)
+            {
+                outVisuals.glbEntities.push_back(vis);
+                linkHasGlb[linkEntity] = true;
+            }
+        }
+
 
         auto colorForCollider = [](uint32_t roleFlags, const std::string& mat, ColliderShape shape) -> glm::vec3
         {
             if ((roleFlags & ColliderRoleFlags::Bumper) != 0u || mat.find("bumper") != std::string::npos)
                 return glm::vec3(0.84f, 0.14f, 0.16f);
+
             if ((roleFlags & ColliderRoleFlags::IgnoreBall) != 0u)
                 return glm::vec3(0.22f, 0.24f, 0.28f);
             if ((roleFlags & ColliderRoleFlags::BallGuide) != 0u || shape == ColliderShape::ArcRamp || mat.find("polycarbonate") != std::string::npos)
@@ -267,7 +336,9 @@ namespace
             if (mat.find("steel") != std::string::npos)
                 return glm::vec3(0.42f, 0.45f, 0.50f);
             return glm::vec3(0.58f, 0.62f, 0.68f);
+
         };
+
 
         auto emitColliderVisual = [&](Entity linkEntity,
             ColliderShape shape,
@@ -287,29 +358,35 @@ namespace
             const glm::vec3& arcInAxis)
         {
             glm::vec3 color = colorForCollider(roleFlags, mat, shape);
+            auto recordPrim = [&](Entity vis)
+            {
+                if (vis == invalidEntity) return;
+                if (linkHasGlb[linkEntity]) outVisuals.coveredPrimitiveEntities.push_back(vis);
+                else outVisuals.uncoveredPrimitiveEntities.push_back(vis);
+            };
 
             if (shape == ColliderShape::Box)
             {
                 if (glm::length(boxHalfExt) > 1e-4f)
                 {
-                    attachChildVisual(linkEntity, PrimitiveShape::Cube,
-                        offset, rot, boxHalfExt * 2.0f, color);
+                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cube,
+                        offset, rot, boxHalfExt * 2.0f, color));
                 }
             }
             else if (shape == ColliderShape::Sphere)
             {
                 if (radius > 1e-4f)
                 {
-                    attachChildVisual(linkEntity, PrimitiveShape::Sphere,
-                        offset, rot, glm::vec3(radius * 2.0f), color);
+                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Sphere,
+                        offset, rot, glm::vec3(radius * 2.0f), color));
                 }
             }
             else if (shape == ColliderShape::Cylinder || shape == ColliderShape::Capsule)
             {
                 if (radius > 1e-4f && halfHeight > 1e-4f)
                 {
-                    attachChildVisual(linkEntity, PrimitiveShape::Cylinder,
-                        offset, rot, glm::vec3(radius * 2.0f, halfHeight * 2.0f, radius * 2.0f), color);
+                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cylinder,
+                        offset, rot, glm::vec3(radius * 2.0f, halfHeight * 2.0f, radius * 2.0f), color));
                 }
             }
             else if (shape == ColliderShape::ConvexHull)
@@ -325,8 +402,8 @@ namespace
                     }
                     glm::vec3 centerLocal = 0.5f * (minP + maxP);
                     glm::vec3 sizeLocal = glm::max(maxP - minP, glm::vec3(0.01f));
-                    attachChildVisual(linkEntity, PrimitiveShape::Cube,
-                        offset + rot * centerLocal, rot, sizeLocal, color);
+                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cube,
+                        offset + rot * centerLocal, rot, sizeLocal, color));
                 }
             }
             else if (shape == ColliderShape::ArcRamp)
@@ -360,8 +437,8 @@ namespace
                         glm::quat finalRot = rot * qSeg;
 
 
-                        attachChildVisual(linkEntity, PrimitiveShape::Cube,
-                            finalPos, finalRot, glm::vec3(chordHalf * 2.0f, arcWidth, arcThickness), color);
+                        recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cube,
+                            finalPos, finalRot, glm::vec3(chordHalf * 2.0f, arcWidth, arcThickness), color));
                     }
                 }
             }
@@ -401,6 +478,7 @@ namespace
                 ? glm::normalize(roller->axisLocal)
                 : glm::vec3(1.0f, 0.0f, 0.0f);
 
+
             glm::vec3 uY(0.0f, 1.0f, 0.0f);
             float dot = glm::dot(uY, localAxis);
             glm::quat qAlign(1.0f, 0.0f, 0.0f, 0.0f);
@@ -418,7 +496,6 @@ namespace
                 }
             }
 
-
             float radius = static_cast<float>(roller->radiusM > 0.001 ? roller->radiusM : 0.0508);
             float length = static_cast<float>(roller->lengthM > 0.001 ? roller->lengthM : 0.300);
 
@@ -433,6 +510,9 @@ namespace
 
             if (vis != invalidEntity)
             {
+                if (linkHasGlb[parentLink]) outVisuals.coveredPrimitiveEntities.push_back(vis);
+                else outVisuals.uncoveredPrimitiveEntities.push_back(vis);
+
                 RollerVisualBinding rv;
                 rv.visualEntity = vis;
                 rv.driverEntity = roller->driverEntity;
@@ -441,8 +521,11 @@ namespace
                 rv.speedRatio = roller->speedRatio;
                 rv.inverted = roller->inverted;
                 outRollerVisuals.push_back(rv);
+
             }
         }
+
+        ApplyRobotVisualVisibility(scene, outVisuals, hideSolidMeshes, renderRobotGlbMeshes);
 
         // 3. Net/cover segments get no solid visual: the render callback
         // draws them as black strands so the cover
@@ -936,7 +1019,9 @@ int main(int argc, char* argv[])
     FRCBananaSim::Robot::Schema::RobotSidecar& loadedSidecar = slot0->loadedSidecar;
     SimInputs& robotInputs = slot0->inputs;
     SimOutputs& robotOutputs = slot0->outputs;
-    std::vector<Entity> robotVisualEntities;
+    FRCBananaSim::Renderer::UI::VisualStudioPanel visualStudioPanel;
+    const std::filesystem::path robotDir = std::filesystem::path(robotSelection.paths.manifestPath).parent_path();
+    RobotVisualSets robotVisualSets;
     std::vector<RollerVisualBinding> rollerVisuals;
 
     // Visual debug options
@@ -951,21 +1036,28 @@ int main(int argc, char* argv[])
     {
         if (slotIdx == 0)
         {
-            BuildAutoVisualsForRobot(scene, assembled, hideSolidMeshes, robotVisualEntities, rollerVisuals);
+            BuildAutoVisualsForRobot(
+                scene,
+                assembled,
+                robotDir,
+                hideSolidMeshes,
+                renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
+                robotVisualSets,
+                rollerVisuals);
         }
     };
     world.onRobotTeardown = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot&)
     {
         if (slotIdx == 0)
         {
-            for (Entity vis : robotVisualEntities)
+            for (Entity vis : robotVisualSets.allEntities)
             {
                 if (vis != invalidEntity && scene.IsEntityValid(vis))
                 {
                     scene.DestroyEntity(vis);
                 }
             }
-            robotVisualEntities.clear();
+            robotVisualSets = RobotVisualSets{};
             rollerVisuals.clear();
         }
     };
@@ -1072,6 +1164,7 @@ int main(int argc, char* argv[])
                     pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb,
                     fieldIndicatorEntities);
                 trackManagedPieces();
+                renderer.SetActiveAssetKeys(loadedFieldPack, robotDisplayName);
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
                 // chassis-delta tracker flings the target away.
@@ -1436,6 +1529,19 @@ int main(int argc, char* argv[])
         if (robot.flywheelSystem) robot.flywheelSystem->RenderUpdate();
         if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
 
+        // Sync active alliance & match clock into Block 9 Renderer (for emissive panels)
+        if (auto* matchCtl = world.GetMatchController())
+        {
+            const auto& pose = matchCtl->PracticePose();
+            const std::string activeAlliance =
+                (pose.xM < world.GetFieldManifest().fieldLengthM * 0.5) ? "Blue" : "Red";
+            renderer.SyncAllianceState(activeAlliance, matchCtl->MatchElapsedS());
+        }
+        else
+        {
+            renderer.SyncAllianceState("Blue", simTimeS);
+        }
+
         // B. Propagate world transforms and render solid 3D meshes.
         scene.RenderUpdateSystems();
 
@@ -1504,11 +1610,22 @@ int main(int argc, char* argv[])
                 renderer.DrawTriangles(strandTris, glm::vec3(0.02f, 0.02f, 0.02f));
         }
 
-        // E. Telemetry Overlay
+        // E. Telemetry Overlay & Block 9 Visual & Lighting Studio
         telemetryOverlay.Render();
+        visualStudioPanel.DrawMainMenuBar(renderer);
+        bool robotGlbToggleChanged = false;
+        visualStudioPanel.Draw(renderer, loadedFieldPack, robotDisplayName, &robotGlbToggleChanged);
+        if (robotGlbToggleChanged)
+        {
+            ApplyRobotVisualVisibility(
+                scene,
+                robotVisualSets,
+                hideSolidMeshes,
+                renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes);
+        }
 
         // F. Read-Only Telemetry & Sim Tools HUD
-        ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(12.0f, 32.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(560.0f, 800.0f), ImGuiCond_FirstUseEver);
 
         if (ImGui::Begin(("FRCBananaSim — " + robotDisplayName +
@@ -1930,14 +2047,12 @@ int main(int argc, char* argv[])
 
                     if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSolidMeshes))
                     {
+                        ApplyRobotVisualVisibility(
+                            scene,
+                            robotVisualSets,
+                            hideSolidMeshes,
+                            renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes);
                         float meshAlpha = hideSolidMeshes ? 0.0f : 1.0f;
-                        for (Entity vis : robotVisualEntities)
-                        {
-                            if (auto* m = scene.GetComponent<MeshComponent>(vis))
-                            {
-                                m->alpha = meshAlpha;
-                            }
-                        }
                         for (Entity vis : fieldVisualEntities)
                         {
                             if (auto* m = scene.GetComponent<MeshComponent>(vis))
@@ -1949,6 +2064,11 @@ int main(int argc, char* argv[])
                         {
                             SetGroundVisualAlpha(scene, meshAlpha);
                         }
+                    }
+
+                    if (ImGui::Button("Open Visual & Lighting Studio..."))
+                    {
+                        visualStudioPanel.SetStudioOpen(true);
                     }
 
                     ImGui::Separator();

@@ -412,6 +412,10 @@ namespace FRCBananaSim::Robot
         {
             Core::ECS::Core::Entity linkEntity = scene.CreateEntity();
             result.linkEntities[link.name] = linkEntity;
+            if (!link.visualMesh.empty())
+            {
+                result.linkVisualMeshes[link.name] = link.visualMesh;
+            }
 
             if (link.isRoot)
             {

@@ -26,7 +26,7 @@ namespace FRCBananaSim::Renderer::Components
         Plane,     ///< Unit quad on the XZ plane facing +Y.
         Cylinder,  ///< Unit cylinder along vertical Y-axis (steer housing).
         CylinderX, ///< Unit cylinder along horizontal X-axis (wheel).
-        GlbMesh    ///< Binary glTF model at glbAssetPath (basic lit).
+        GlbMesh    ///< Binary glTF model at glbAssetPath.
     };
 
     /**
@@ -41,5 +41,7 @@ namespace FRCBananaSim::Renderer::Components
         glm::vec3 color{ 1.0f, 1.0f, 1.0f };          ///< Diffuse surface color multiplier (RGB).
         float alpha{ 1.0f };                          ///< Opacity (1.0 = solid, < 1.0 = translucent).
         std::string glbAssetPath;                     ///< For PrimitiveShape::GlbMesh.
+        std::string assetScopeKey;                    ///< Optional scope key for material overrides (e.g. "field" / "robot:base_link").
+        std::string materialHint;                     ///< Optional material/role hint for smart PBR inference on primitives.
     };
 }

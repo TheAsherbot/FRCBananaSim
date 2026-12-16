@@ -1,6 +1,6 @@
 /**
  * @file RenderSystem.cpp
- * @brief Implementation of the ECS render system pass.
+ * @brief Implementation of the ECS render system pass feeding Block 9 Renderer frame passes.
  */
 
 #include "Renderer/Systems/RenderSystem.h"
@@ -12,6 +12,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <cmath>
+
 namespace FRCBananaSim::Renderer::Systems
 {
     using Core::ECS::Scene;
@@ -21,8 +23,8 @@ namespace FRCBananaSim::Renderer::Systems
     using Components::PrimitiveShape;
 
     RenderSystem::RenderSystem(Scene& scene, Renderer& renderer)
-        : ISystem(scene),
-        renderer(renderer)
+        : ISystem(scene)
+        , renderer(renderer)
     {}
 
     void RenderSystem::RenderUpdate()
@@ -30,33 +32,12 @@ namespace FRCBananaSim::Renderer::Systems
         SIM_PROFILE_SCOPE("RenderSystem::RenderUpdate");
 
         for (auto& bucket : opaqueBuckets_) bucket.clear();
+        for (auto& bucket : translucentBuckets_) bucket.clear();
         opaqueGlbs_.clear();
-        translucentMeshes_.clear();
+        translucentGlbs_.clear();
 
-        scene.Each<MeshComponent, WorldTransformComponent>(
-            [&](Entity, MeshComponent& mesh, WorldTransformComponent& wt)
+        auto buildInstance = [](const MeshComponent& mesh, const WorldTransformComponent& wt) -> PrimitiveInstance
         {
-            if (mesh.alpha <= 0.001f)
-            {
-                return;
-            }
-            if (mesh.alpha < 0.999f)
-            {
-                translucentMeshes_.push_back({ mesh, wt });
-                return;
-            }
-            if (mesh.shape == PrimitiveShape::GlbMesh)
-            {
-                opaqueGlbs_.push_back({ mesh, wt });
-                return;
-            }
-
-            const size_t shapeIdx = static_cast<size_t>(mesh.shape);
-            if (shapeIdx >= opaqueBuckets_.size())
-            {
-                return;
-            }
-
             const glm::mat3 rotMat = glm::mat3_cast(wt.worldRotation);
             const glm::vec3& s = wt.worldScale;
             PrimitiveInstance inst;
@@ -73,31 +54,89 @@ namespace FRCBananaSim::Renderer::Systems
             inst.normalMatrix[1] = rotMat[1] * invS.y;
             inst.normalMatrix[2] = rotMat[2] * invS.z;
             inst.color = glm::vec4(mesh.color, mesh.alpha);
-            opaqueBuckets_[shapeIdx].push_back(inst);
+            return inst;
+        };
+
+        scene.Each<MeshComponent, WorldTransformComponent>(
+            [&](Entity, MeshComponent& mesh, WorldTransformComponent& wt)
+        {
+            if (mesh.alpha <= 0.001f)
+            {
+                return;
+            }
+            if (mesh.shape == PrimitiveShape::GlbMesh)
+            {
+                if (mesh.alpha < 0.999f)
+                {
+                    translucentGlbs_.push_back({ mesh, wt });
+                }
+                else
+                {
+                    opaqueGlbs_.push_back({ mesh, wt });
+                }
+                return;
+            }
+
+            const size_t shapeIdx = static_cast<size_t>(mesh.shape);
+            if (shapeIdx >= opaqueBuckets_.size())
+            {
+                return;
+            }
+
+            PrimitiveInstance inst = buildInstance(mesh, wt);
+            if (mesh.alpha < 0.999f)
+            {
+                translucentBuckets_[shapeIdx].push_back(inst);
+            }
+            else
+            {
+                opaqueBuckets_[shapeIdx].push_back(inst);
+            }
         });
 
-        // Pass 1: Render all opaque primitives via GPU instancing (1 draw call per shape)
+        RenderFrameSubmission submission;
         for (size_t i = 0; i < opaqueBuckets_.size(); ++i)
         {
             if (!opaqueBuckets_[i].empty())
             {
-                renderer.DrawPrimitiveInstanced(
+                submission.opaquePrimitives.push_back({
                     static_cast<PrimitiveShape>(i),
                     opaqueBuckets_[i].data(),
-                    opaqueBuckets_[i].size(),
-                    true);
+                    opaqueBuckets_[i].size()
+                });
+            }
+            if (!translucentBuckets_[i].empty())
+            {
+                submission.translucentPrimitives.push_back({
+                    static_cast<PrimitiveShape>(i),
+                    translucentBuckets_[i].data(),
+                    translucentBuckets_[i].size()
+                });
             }
         }
-
         for (const auto& entry : opaqueGlbs_)
         {
-            renderer.DrawMesh(entry.mesh, entry.transform);
+            submission.opaqueGlbs.push_back({
+                entry.mesh.glbAssetPath,
+                entry.mesh.assetScopeKey,
+                entry.transform.worldPosition,
+                entry.transform.worldRotation,
+                entry.transform.worldScale,
+                glm::vec4(entry.mesh.color, entry.mesh.alpha)
+            });
+        }
+        for (const auto& entry : translucentGlbs_)
+        {
+            submission.translucentGlbs.push_back({
+                entry.mesh.glbAssetPath,
+                entry.mesh.assetScopeKey,
+                entry.transform.worldPosition,
+                entry.transform.worldRotation,
+                entry.transform.worldScale,
+                glm::vec4(entry.mesh.color, entry.mesh.alpha)
+            });
         }
 
-        // Pass 2: Render transparent / translucent meshes with depth writes disabled
-        for (const auto& entry : translucentMeshes_)
-        {
-            renderer.DrawMesh(entry.mesh, entry.transform);
-        }
+        renderer.RenderSceneFrame(submission);
     }
 }
