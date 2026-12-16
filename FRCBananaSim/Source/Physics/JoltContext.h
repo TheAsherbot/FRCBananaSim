@@ -173,6 +173,9 @@ namespace FRCBananaSim::Physics
                                   JPH::Vec3 relLinearVelLocal,
                                   JPH::Vec3 relAngularVelLocal);
         void UnregisterBodySubShapeOverrides(JPH::BodyID bodyId);
+        /** Register Hunt-Crossley compliance parameters for a GamePiece body (complianceK > 0 enables compliant GamePiece-vs-Robot contacts). */
+        void RegisterGamePieceProps(JPH::BodyID bodyId, float complianceK, float restitutionE);
+        void UnregisterGamePieceProps(JPH::BodyID bodyId);
         /** Most recent completed physics step's contact sample. */
         ContactDiag::ContactStepSample GetLatestContactDiagnostics() const;
 

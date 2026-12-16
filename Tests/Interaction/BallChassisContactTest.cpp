@@ -171,6 +171,11 @@ namespace FRCBananaSim::Tests
                 SetSwerveNeutral(inputs, 0.0, false);
                 world.SetSlotDirectInputs(0, inputs);
                 double minY = 1e9, maxY = -1e9, maxGroundPen = 0.0;
+                double minYAfterSettle = 1e9, maxYAfterSettle = -1e9;
+                double maxAbsJoltVy = 0.0, maxAbsJoltTiltRate = 0.0;
+                const auto& bi = world.GetJoltContext().GetBodyInterface();
+                auto* chassisRb = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(
+                    slot->robot.chassisEntity);
                 for (int step = 0; step < 600; ++step)
                 {
                     world.Step(0.005);
@@ -184,6 +189,16 @@ namespace FRCBananaSim::Tests
                         maxY = std::max(maxY, static_cast<double>(ct->position.y));
                         if (step >= 100)
                         {
+                            minYAfterSettle = std::min(minYAfterSettle, static_cast<double>(ct->position.y));
+                            maxYAfterSettle = std::max(maxYAfterSettle, static_cast<double>(ct->position.y));
+                            if (chassisRb && !chassisRb->bodyID.IsInvalid())
+                            {
+                                const JPH::Vec3 jv = bi.GetLinearVelocity(chassisRb->bodyID);
+                                const JPH::Vec3 ja = bi.GetAngularVelocity(chassisRb->bodyID);
+                                maxAbsJoltVy = std::max(maxAbsJoltVy, std::abs(static_cast<double>(jv.GetY())));
+                                maxAbsJoltTiltRate = std::max(maxAbsJoltTiltRate,
+                                    std::hypot(static_cast<double>(ja.GetX()), static_cast<double>(ja.GetZ())));
+                            }
                             const auto diag = world.GetJoltContext().GetLatestContactDiagnostics();
                             maxGroundPen = std::max(maxGroundPen,
                                 diag.categories[static_cast<size_t>(
@@ -193,10 +208,16 @@ namespace FRCBananaSim::Tests
                 }
                 const double yawDeg = std::abs(glm::degrees(slot->outputs.gyroYaw));
                 std::cout << "     [NoBallSit] yRange=[" << minY << "," << maxY
-                          << "] yawDeg=" << yawDeg << " groundPenMax=" << maxGroundPen << "\n";
+                          << "] settledYRange=" << (maxYAfterSettle - minYAfterSettle)
+                          << " maxJoltVy=" << maxAbsJoltVy
+                          << " maxJoltTiltRate=" << maxAbsJoltTiltRate
+                          << " yawDeg=" << yawDeg << " groundPenMax=" << maxGroundPen << "\n";
                 TEST_EXPECT_TRUE(ctx, minY > -0.03);
                 TEST_EXPECT_TRUE(ctx, maxY < 0.06);
                 TEST_EXPECT_TRUE(ctx, maxY - minY < 0.01);
+                TEST_EXPECT_TRUE(ctx, (maxYAfterSettle - minYAfterSettle) < 0.0005);
+                TEST_EXPECT_TRUE(ctx, maxAbsJoltVy < 0.01);
+                TEST_EXPECT_TRUE(ctx, maxAbsJoltTiltRate < 0.05);
                 TEST_EXPECT_TRUE(ctx, yawDeg < 0.5);
                 TEST_EXPECT_TRUE(ctx, maxGroundPen < 0.02);
             }
@@ -520,6 +541,132 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, peakRecoilSpeed > 0.012);
             TEST_EXPECT_TRUE(ctx, peakRecoilSpeed < 0.10);
         }
+
+        // -----------------------------------------------------------------
+        // 4. Drive into a dense ball pile (Intake ON & OFF) — check beaching, flying balls, jitter
+        // -----------------------------------------------------------------
+        auto runDriveIntoPile = [&](bool intakeOn, double outerDt)
+        {
+            std::cout << "  -> DriveIntoPile [" << (intakeOn ? "IntakeON" : "IntakeOFF")
+                      << ", dt=" << outerDt << "]\n";
+            Core::SimulationWorld world;
+            TEST_EXPECT_TRUE(ctx, world.Initialize(true));
+
+            Core::RobotSlotConfig cfg;
+            cfg.enabled = true;
+            cfg.hasExplicitStartPose = true;
+            cfg.startXM = -4.0;
+            cfg.startYM = 0.0;
+            cfg.startHeadingDeg = 0.0;
+            cfg.enableTransports = false;
+
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, world.AssembleRobotSlotFromData(
+                0, loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), cfg, err));
+            auto* slot = world.GetSlot(0);
+            if (!slot) return;
+
+            Control::SimInputs inputs;
+            inputs.robotEnabled = true;
+            SetSwerveNeutral(inputs, 6.0, false);
+            if (intakeOn)
+            {
+                SetMechVoltage(inputs, slot->robot, "FrontIntake", +12.0);
+                SetMechVoltage(inputs, slot->robot, "BackIntake", -12.0);
+                SetMechVoltage(inputs, slot->robot, "BottomBasket", +12.0);
+                SetMechVoltage(inputs, slot->robot, "IntakePivot", -2.0);
+            }
+            else
+            {
+                SetMechVoltage(inputs, slot->robot, "IntakePivot", -2.0);
+            }
+            world.SetSlotDirectInputs(0, inputs);
+            const int warmupSteps = static_cast<int>(std::lround(0.20 / outerDt));
+            for (int i = 0; i < warmupSteps; ++i) world.Step(outerDt);
+
+            const glm::vec3 p0 = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity)->position;
+            const Session::BallParams bp = MakeDefaultBallParams();
+            // Dense 4x6 grid of balls directly ahead, touching each other
+            for (int r = 0; r < 6; ++r)
+            {
+                for (int c = 0; c < 4; ++c)
+                {
+                    const float xOff = (c - 1.5f) * 0.16f;
+                    const float zOff = 0.85f + r * 0.16f;
+                    world.SpawnFreeGamePiece(glm::vec3(p0.x + xOff, 0.0762f + 0.001f, p0.z + zOff), glm::vec3(0.0f), bp);
+                }
+            }
+
+            double maxPitchDeg = 0.0, maxRollDeg = 0.0;
+            double minY = 1e9, maxY = -1e9;
+            double maxBallSpeed = 0.0, maxBallY = 0.0;
+            double maxJoltVy = 0.0;
+            const auto& bi = world.GetJoltContext().GetBodyInterface();
+            auto* chassisRb = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(
+                slot->robot.chassisEntity);
+
+            const int driveSteps = static_cast<int>(std::lround(2.50 / outerDt));
+            for (int step = 0; step < driveSteps; ++step)
+            {
+                world.Step(outerDt);
+                auto* ct = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                    slot->robot.chassisEntity);
+                const glm::vec3 fwd = ct->rotation * glm::vec3(0.0f, 0.0f, 1.0f);
+                const glm::vec3 right = ct->rotation * glm::vec3(1.0f, 0.0f, 0.0f);
+                const double pitchDeg = static_cast<double>(std::abs(glm::degrees(std::asin(std::clamp(fwd.y, -1.0f, 1.0f)))));
+                maxPitchDeg = std::max(maxPitchDeg, pitchDeg);
+                maxRollDeg = std::max(maxRollDeg,
+                    static_cast<double>(std::abs(glm::degrees(std::asin(std::clamp(right.y, -1.0f, 1.0f))))));
+                minY = std::min(minY, static_cast<double>(ct->position.y));
+                maxY = std::max(maxY, static_cast<double>(ct->position.y));
+                if (chassisRb && !chassisRb->bodyID.IsInvalid())
+                {
+                    maxJoltVy = std::max(maxJoltVy, std::abs(static_cast<double>(bi.GetLinearVelocity(chassisRb->bodyID).GetY())));
+                }
+                for (auto e : world.GetScene().GetEntities())
+                {
+                    if (!world.GetScene().HasComponent<Interaction::Components::GamePieceComponent>(e)) continue;
+                    auto* rbc = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(e);
+                    if (!rbc || rbc->bodyID.IsInvalid()) continue;
+                    const JPH::RVec3 bpPos = bi.GetPosition(rbc->bodyID);
+                    const JPH::Vec3 bv = bi.GetLinearVelocity(rbc->bodyID);
+                    maxBallY = std::max(maxBallY, static_cast<double>(bpPos.GetY()));
+                    maxBallSpeed = std::max(maxBallSpeed, static_cast<double>(bv.Length()));
+                }
+            }
+            auto* ctEnd = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity);
+            const double travelZ = ctEnd->position.z - p0.z;
+            const auto& mEnd = slot->robot.swerveSystem->GetModel()->GetChassisState();
+            const double endSpd = std::hypot(mEnd.linearVelocity.x, mEnd.linearVelocity.y);
+            int totalBalls = 0, insideBalls = 0;
+            double bMinY = 0.0, bMinZ = 0.0, bMaxVz = 0.0;
+            MeasureBalls(world, ctEnd->position, totalBalls, insideBalls, bMinY, bMinZ, bMaxVz);
+            std::cout << "     [DriveIntoPile] travelZ=" << travelZ << " endSpd=" << endSpd
+                      << " maxPitch=" << maxPitchDeg << " maxRoll=" << maxRollDeg
+                      << " yRange=[" << minY << "," << maxY << "] maxJoltVy=" << maxJoltVy
+                      << " maxBallSpd=" << maxBallSpeed << " maxBallY=" << maxBallY
+                      << " inside=" << insideBalls << "/" << totalBalls << "\n";
+
+            TEST_EXPECT_TRUE(ctx, travelZ > 5.0);
+            TEST_EXPECT_TRUE(ctx, endSpd > 2.0);
+            TEST_EXPECT_TRUE(ctx, maxPitchDeg < 3.0);
+            TEST_EXPECT_TRUE(ctx, maxRollDeg < 3.0);
+            TEST_EXPECT_TRUE(ctx, minY > -0.02);
+            TEST_EXPECT_TRUE(ctx, maxY < 0.04);
+            TEST_EXPECT_TRUE(ctx, maxJoltVy < 0.15);
+            TEST_EXPECT_TRUE(ctx, maxBallSpeed < 7.0);
+            if (intakeOn)
+            {
+                TEST_EXPECT_TRUE(ctx, insideBalls >= 8);
+            }
+        };
+
+        runDriveIntoPile(true, 0.005);
+        runDriveIntoPile(false, 0.005);
+        runDriveIntoPile(true, 0.001);
+        runDriveIntoPile(false, 0.001);
 
         std::cout << "[PASS] BallChassisContactTest\n";
     }

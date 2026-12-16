@@ -2644,7 +2644,7 @@ namespace FRCBananaSim::Robot
         // Stage 6: SwerveDriveSystem (6-DOF analytic swerve solver and midpoint velocity handoff)
         if (robot.swerveSystem)
         {
-            robot.swerveSystem->FixedUpdate(dt);
+            robot.swerveSystem->FixedUpdate(dt, rollerDt);
         }
 
         // Stage 6a: ElectricalSystem aggregates this step's fresh swerve +

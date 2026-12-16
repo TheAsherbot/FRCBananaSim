@@ -270,6 +270,7 @@ namespace FRCBananaSim::Physics::Systems
                     joltContext.UnregisterBodyMaterial(bodyID);
                     joltContext.UnregisterBodyDebugInfo(bodyID);
                     joltContext.UnregisterBodySubShapeOverrides(bodyID);
+                    joltContext.UnregisterGamePieceProps(bodyID);
                     if (lockInterface.TryGetBody(bodyID) != nullptr)
                     {
                         if (bodyInterface.IsAdded(bodyID))
@@ -414,6 +415,7 @@ namespace FRCBananaSim::Physics::Systems
             joltContext.UnregisterBodyMaterial(id);
             joltContext.UnregisterBodyDebugInfo(id);
             joltContext.UnregisterBodySubShapeOverrides(id);
+            joltContext.UnregisterGamePieceProps(id);
             if (joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(id) != nullptr)
             {
                 JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
@@ -635,6 +637,13 @@ namespace FRCBananaSim::Physics::Systems
             if (piece)
             {
                 piece->bodyID = rigidBody->bodyID;
+                if (piece->spec.complianceK > 0.0)
+                {
+                    joltContext.RegisterGamePieceProps(
+                        rigidBody->bodyID,
+                        static_cast<float>(piece->spec.complianceK),
+                        static_cast<float>(std::clamp(piece->spec.restitutionE, 0.0, 1.0)));
+                }
             }
             std::string effMat = rigidBody->materialName;
             if (effMat.empty() && collider && collider->isGround)
