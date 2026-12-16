@@ -254,7 +254,14 @@ namespace {
             const bool decimate = (totalMeshTris > 200);
             const float divs = (meshUseCount[mi] >= 8 || totalMeshTris > 6000) ? 12.0f : 20.0f;
             const float localDiag = glm::length(lmx - lmn);
-            const float cell = std::max(0.018f / std::max(meshMaxScale[mi], 1e-4f), localDiag / divs);
+            // Cap the cluster cell at 30 mm world-space: diag/divs alone
+            // gives long thin parts (e.g. a 1.8 m trench arm with a
+            // 0.15x0.10 m cross-section) a ~0.15 m cell, collapsing the
+            // whole cross-section into one cluster row and rendering the
+            // tube as a flat sheet. Clustering error must stay bounded
+            // in absolute terms, not scale with part length.
+            const float scale = std::max(meshMaxScale[mi], 1e-4f);
+            const float cell = std::clamp(localDiag / divs, 0.018f / scale, 0.030f / scale);
             const float invC = 1.0f / std::max(cell, 1e-5f);
 
             for (const ColorKey& ck : colorOrder) {
