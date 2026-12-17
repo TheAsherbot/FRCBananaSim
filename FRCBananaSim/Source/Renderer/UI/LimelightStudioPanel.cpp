@@ -867,7 +867,7 @@ namespace FRCBananaSim::Renderer::UI
                         detPct.push_back(s.detectionRatePct);
                     }
 
-                    if (!xs.empty() && ImPlot::BeginPlot(rep.title.c_str(), ImVec2(-1.0f, 240.0f)))
+                    if (!xs.empty() && ImPlot::BeginPlot((rep.title + "##validationPlot").c_str(), ImVec2(-1.0f, 240.0f)))
                     {
                         ImPlot::SetupAxes(rep.xAxisLabel.c_str(), "Pose Error (cm)");
                         ImPlot::SetupAxis(ImAxis_Y2, "Detection (%)", ImPlotAxisFlags_AuxDefault);
