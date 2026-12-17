@@ -1723,6 +1723,20 @@ namespace FRCBananaSim::Tools::Configurator
                         "Camera '" + cam.name + "': Rolling-shutter camera running an 'apriltag' pipeline without calibration intrinsics/distortion.");
                 }
             }
+
+            for (const auto& pipe : cam.pipelines)
+            {
+                if ((pipe.type == "detector" || pipe.type == "classifier") && !pipe.modelPath.empty())
+                {
+                    std::error_code ec;
+                    if (!std::filesystem::exists(pipe.modelPath, ec))
+                    {
+                        linterWarnings.push_back(
+                            "Camera '" + cam.name + "' pipeline " + std::to_string(pipe.index)
+                            + ": ONNX model file '" + pipe.modelPath + "' was not found on disk (runtime will fall back to HSV+circularity).");
+                    }
+                }
+            }
         }
         if (activeSystemCoreCount >= 2)
         {

@@ -1162,7 +1162,22 @@ namespace FRCBananaSim::Robot::Schema
                     cam.optics.blackLevel = oj.value("blackLevel", cam.optics.blackLevel);
                     cam.optics.sensorNoiseStdDev = oj.value("sensorNoiseStdDev", cam.optics.sensorNoiseStdDev);
                     cam.optics.bloomIntensity = oj.value("bloomIntensity", cam.optics.bloomIntensity);
+                    if (oj.contains("latencyPreset"))
+                    {
+                        ApplyCameraLatencyPreset(cam.optics, oj.value("latencyPreset", cam.optics.latencyPreset), cam.hardwarePreset);
+                    }
+                    cam.optics.extraPipelineDelayMs = oj.value("extraPipelineDelayMs", cam.optics.extraPipelineDelayMs);
+                    cam.optics.latencyJitterMs = oj.value("latencyJitterMs", cam.optics.latencyJitterMs);
+                    cam.optics.frameDropPct = oj.value("frameDropPct", cam.optics.frameDropPct);
                 }
+                // Also support top-level latency fields if present on camera object
+                if (cj.contains("latencyPreset"))
+                {
+                    ApplyCameraLatencyPreset(cam.optics, cj.value("latencyPreset", cam.optics.latencyPreset), cam.hardwarePreset);
+                }
+                cam.optics.extraPipelineDelayMs = cj.value("extraPipelineDelayMs", cam.optics.extraPipelineDelayMs);
+                cam.optics.latencyJitterMs = cj.value("latencyJitterMs", cam.optics.latencyJitterMs);
+                cam.optics.frameDropPct = cj.value("frameDropPct", cam.optics.frameDropPct);
 
                 if (cj.contains("pipelines") && cj["pipelines"].is_array())
                 {
@@ -1199,6 +1214,16 @@ namespace FRCBananaSim::Robot::Schema
                         {
                             for (int k = 0; k < 4; ++k) pipe.cropRect[k] = pj["cropRect"][k].get<double>();
                         }
+                        pipe.modelPath = pj.value("modelPath", pipe.modelPath);
+                        pipe.labelsPath = pj.value("labelsPath", pipe.labelsPath);
+                        pipe.confidenceThreshold = pj.value("confidenceThreshold", pipe.confidenceThreshold);
+                        pipe.nmsIouThreshold = pj.value("nmsIouThreshold", pipe.nmsIouThreshold);
+                        pipe.erosionSteps = pj.value("erosionSteps", pipe.erosionSteps);
+                        pipe.dilationSteps = pj.value("dilationSteps", pipe.dilationSteps);
+                        pipe.minAspectRatio = pj.value("minAspectRatio", pipe.minAspectRatio);
+                        pipe.maxAspectRatio = pj.value("maxAspectRatio", pipe.maxAspectRatio);
+                        pipe.minFullness = pj.value("minFullness", pipe.minFullness);
+                        pipe.sortMode = pj.value("sortMode", pipe.sortMode);
                         cam.pipelines.push_back(pipe);
                     }
                 }

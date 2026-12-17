@@ -13,6 +13,7 @@
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
 #include "Robot/RobotAssembler.h"
 #include "Robot/Schema/RobotSidecar.h"
+#include "Calibration/CalibrationOverlay.h"
 #include "Control/SimControlBoundary.h"
 #include "Bridge/SharedMemoryBridge.h"
 #include "Bridge/HALSimWebSocketServer.h"
@@ -68,6 +69,8 @@ namespace FRCBananaSim::Core
 
         Robot::AssembledRobot robot;
         Robot::Schema::RobotSidecar loadedSidecar;
+        Calibration::CalibrationOverlay loadedCalibrationOverlay;
+        Calibration::CalibrationSourceHashes loadedSourceHashes;
         Control::SimInputs inputs{};
         Control::SimOutputs outputs{};
         Session::TransportSession transportSession{};

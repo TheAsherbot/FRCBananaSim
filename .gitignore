@@ -26,3 +26,27 @@ External/ntcore/bin/Debug/
 **/sidecar.json.bak*
 **/sidecar.json.tmp
 **/FE-2026- REBUILT Playing Field MAX QUALITY.glb
+
+# Imported project .gitignore entries (apriltag, implot)
+*.a
+*.so
+*.o
+*.swp
+example/opencv_demo
+example/apriltag_demo
+imgui*.ini
+ipch
+*.opensdf
+*.pdb
+*.ilk
+*.user
+*.sdf
+*.suo
+*.VC.db
+*.VC.VC.opendb
+build*/
+.cache
+.idea
+cmake-build-*
+.vscode
+CLAUDE.md

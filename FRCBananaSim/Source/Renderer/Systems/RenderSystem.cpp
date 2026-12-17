@@ -177,6 +177,8 @@ namespace FRCBananaSim::Renderer::Systems
                 entry.angularVelocity
             });
         }
+        submission.extraTriangles = extraTriangles_;
+        submission.aprilTagQuads = aprilTagQuads_;
         for (const auto& entry : translucentGlbs_)
         {
             submission.translucentGlbs.push_back({

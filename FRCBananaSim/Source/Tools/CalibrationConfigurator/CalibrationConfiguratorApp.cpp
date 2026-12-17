@@ -1413,6 +1413,25 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     break;
                 }
             }
+            if (subsystem.rfind("cameras.", 0) == 0 && m_hasRobot)
+            {
+                const std::string camName = subsystem.substr(8);
+                for (const auto& cam : m_sidecar.cameras)
+                {
+                    if (cam.name != camName) continue;
+                    const Robot::Schema::VisionPipelineConfig* activePipe = nullptr;
+                    for (const auto& p : cam.pipelines)
+                    {
+                        if (p.index == cam.activePipeline) { activePipe = &p; break; }
+                    }
+                    if (!activePipe && !cam.pipelines.empty()) activePipe = &cam.pipelines[0];
+                    if (key.find(".pipelineFpsCap") != std::string::npos)
+                    {
+                        return Robot::Schema::EstimatePipelineFpsCap(cam, activePipe);
+                    }
+                    break;
+                }
+            }
             return spec->priorMean;
         }
         return 0.0;

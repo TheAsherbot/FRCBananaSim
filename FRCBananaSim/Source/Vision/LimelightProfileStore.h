@@ -40,6 +40,12 @@ namespace FRCBananaSim::Vision
         std::string shutterMode = "global";
         double rollingShutterReadoutS = 0.0;
 
+        bool hasLatency = false;
+        std::string latencyPreset = "hardware_typical";
+        double extraPipelineDelayMs = 14.0;
+        double latencyJitterMs = 2.5;
+        double frameDropPct = 0.0;
+
         bool hasRobotSpacePoseOverride = false;
         glm::dvec3 mountOffsetM{ 0.0, 0.0, 0.0 };
         glm::dquat mountRotationQuat{ 1.0, 0.0, 0.0, 0.0 };

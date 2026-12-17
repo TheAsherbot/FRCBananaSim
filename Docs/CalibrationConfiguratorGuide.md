@@ -2,11 +2,15 @@
 
 > **Tool README:** [FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md](../FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md) (quick overview); see also [Docs/RobotIntegration.md](RobotIntegration.md).
 
-> **Not camera calibration:** this app calibrates robot
-> mechanism/drivetrain parameters (`calibrated.json`). Camera
-> lens intrinsics calibration (Limelight/PhotonVision import)
-> lives in the Sidecar Configurator CameraPanel — see
-> [Docs/LimelightGuide.md](LimelightGuide.md).
+> **Camera calibration split:** lens intrinsics (`fx`/`fy`/`cx`/`cy`/`k1..p2`)
+> calibration (Limelight/PhotonVision/OpenCV import) belongs in the
+> Sidecar Configurator CameraPanel — see [Docs/LimelightGuide.md](LimelightGuide.md).
+> By contrast, per-camera **Measured Pipeline FPS Cap**
+> (`cameras.<name>.pipelineFpsCap` in Hz) **is** calibrated here in
+> `CalibrationConfigurator` and saved to `calibrated.json` (preset-seeded
+> from `EstimatePipelineFpsCap`, and automatically invalidated via the
+> subsystem SHA-256 signature if pipeline type, resolution, or decimate
+> changes).
 
 `CalibrationConfigurator` is a standalone desktop application (OpenGL 3.3 Core + ImGui + ImPlot + WPILib NT4, with zero Jolt dependency) for acquiring real-robot calibration logs, comparing real vs. 1 kHz simulated physics side-by-side in full 3D and synchronized plots, running automated system identification, and interactively tuning `calibrated.json` overlays.
 
@@ -82,7 +86,7 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
 
 ### C. Right Panel — Parameter Editor & Export
 
-- Parameters are grouped by subsystem (`electrical`, `swerve`, `mechanisms.shooter (flywheel)`, `mechanisms.arm`, `mechanisms.elevator`) from `CalibrationParameterRegistry`.
+- Parameters are grouped by subsystem (`electrical`, `swerve`, `mechanisms.shooter (flywheel)`, `mechanisms.arm`, `mechanisms.elevator`, and `cameras.<name>` for `pipelineFpsCap`) from `CalibrationParameterRegistry`. Each non-driver vision camera's `cameras.<name>.pipelineFpsCap` (Hz) is preset-seeded from `EstimatePipelineFpsCap`, lets you enter your real camera's measured pipeline throughput FPS, and is automatically invalidated if the camera's pipeline type, resolution, or decimate changes in `sidecar.json`.
 - **Live Reactive Replay**: Dragging any parameter slider immediately clamps to physical bounds, updates the draft overlay, re-runs `ReplayRunner` at 1 kHz, and updates the Right 3D viewport, `ImPlot` traces, and Holdout RMS on the same frame.
 - **Prior**: Resets an individual parameter back to its sidecar/registry prior.
 - **Revert Draft**: Discards all unsaved draft edits and reverts to the loaded disk overlay/baseline.

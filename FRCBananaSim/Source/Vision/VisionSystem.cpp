@@ -1,11 +1,16 @@
 /**
  * @file VisionSystem.cpp
- * @brief Block 10 VisionSystem: SystemCore CM5 CPU throttling, analytical AprilTag/Detector/Color pipelines, and Web JSON state.
+ * @brief Block 11 VisionSystem: 100% pixel-only vision pipelines, Pipeline FPS Cap + calibrated.json,
+ *        LatencyRingBuffer, SystemCore CM5 CPU throttling, and gated headless analytical fallback.
  */
 
 #include "Vision/VisionSystem.h"
 #include "Field/FieldSchema.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Vision/AprilTagPnPSolver.h"
+#include "Vision/ColorContourSolver.h"
+#include "Vision/LatencyRingBuffer.h"
+#include "Vision/OnnxObjectDetector.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -37,7 +42,6 @@ namespace FRCBananaSim::Vision
             st.renderConfig = Renderer::SimCameraConfigFromSidecar(st.config);
             if (st.hasCameraPoseOverride)
             {
-                // Limelight camerapose_robotspace_set: [forward_m, right_m, up_m, roll_deg, pitch_deg, yaw_deg]
                 st.renderConfig.mountOffsetNwuM = {
                     st.cameraPoseRobotSpaceOverride[0],
                     -st.cameraPoseRobotSpaceOverride[1],
@@ -49,6 +53,42 @@ namespace FRCBananaSim::Vision
                     DegToRad(st.cameraPoseRobotSpaceOverride[4]),
                     DegToRad(st.cameraPoseRobotSpaceOverride[5]))));
             }
+        }
+
+        void ClearResultFields(LimelightVisionResult& out, int activePipeIdx, const std::string& pipeType)
+        {
+            out.valid = false;
+            out.tv = 0.0;
+            out.tx = 0.0;
+            out.ty = 0.0;
+            out.txnc = 0.0;
+            out.tync = 0.0;
+            out.ta = 0.0;
+            out.tid = -1.0;
+            out.tclass.clear();
+            out.activePipeline = activePipeIdx;
+            out.activePipelineType = pipeType;
+            out.t2d.assign(17, 0.0);
+            out.tcornxy.clear();
+            out.rawfiducials.clear();
+            out.rawdetections.clear();
+            out.botpose.assign(11, 0.0);
+            out.botpose_wpiblue.assign(11, 0.0);
+            out.botpose_wpired.assign(11, 0.0);
+            out.botpose_orb.assign(11, 0.0);
+            out.botpose_orb_wpiblue.assign(11, 0.0);
+            out.botpose_orb_wpired.assign(11, 0.0);
+            out.stddevs.assign(12, 999.0);
+            out.camerapose_targetspace.assign(6, 0.0);
+            out.targetpose_cameraspace.assign(6, 0.0);
+            out.targetpose_robotspace.assign(6, 0.0);
+            out.botpose_targetspace.assign(6, 0.0);
+            out.overlays.clear();
+            out.hasGtError = false;
+            out.gtMt1ErrorPosM = 0.0;
+            out.gtMt1ErrorYawDeg = 0.0;
+            out.gtMt2ErrorPosM = 0.0;
+            out.gtMt2ErrorYawDeg = 0.0;
         }
 
         std::string BuildResultsJsonInternal(const CameraRuntimeState& st)
@@ -67,6 +107,7 @@ namespace FRCBananaSim::Vision
             res["tync"] = r.tync;
             res["ta"] = r.ta;
             res["tid"] = static_cast<int>(std::lround(r.tid));
+            res["tclass"] = r.tclass;
             res["botpose"] = r.botpose;
             res["botpose_wpiblue"] = r.botpose_wpiblue;
             res["botpose_wpired"] = r.botpose_wpired;
@@ -95,11 +136,12 @@ namespace FRCBananaSim::Vision
             nlohmann::json retro = nlohmann::json::array();
             for (const auto& ov : r.overlays)
             {
-                if (ov.kind == "detector")
+                if (ov.kind == "detector" || ov.kind == "classifier")
                 {
                     nlohmann::json d;
                     d["class"] = ov.label;
                     d["classID"] = ov.id;
+                    d["conf"] = ov.confidence;
                     d["tx"] = ov.tx;
                     d["ty"] = ov.ty;
                     d["ta"] = ov.ta;
@@ -121,20 +163,58 @@ namespace FRCBananaSim::Vision
         }
     } // namespace
 
+    VisionSystem::VisionSystem() = default;
+    VisionSystem::~VisionSystem() = default;
+
+    void VisionSystem::RefreshCameraFpsCap(CameraRuntimeState& st) const
+    {
+        st.sensorFps = std::max(1.0, st.config.targetFps);
+        const auto* pipe = ResolveActivePipeline(st);
+        const auto* sidecarPipe = [&]() -> const Robot::Schema::VisionPipelineConfig*
+        {
+            for (const auto& p : st.sidecarDefault.pipelines)
+            {
+                if (p.index == st.sidecarDefault.activePipeline) return &p;
+            }
+            return st.sidecarDefault.pipelines.empty() ? nullptr : &st.sidecarDefault.pipelines[0];
+        }();
+
+        const bool runtimeMatchesCalibratedBaseline = st.hasCalibratedFpsCap
+            && st.config.activePipeline == st.sidecarDefault.activePipeline
+            && st.config.intrinsics.widthPx == st.sidecarDefault.intrinsics.widthPx
+            && st.config.intrinsics.heightPx == st.sidecarDefault.intrinsics.heightPx
+            && ((pipe == nullptr && sidecarPipe == nullptr)
+                || (pipe && sidecarPipe && pipe->type == sidecarPipe->type
+                    && std::abs(pipe->decimate - sidecarPipe->decimate) < 1e-4));
+
+        if (runtimeMatchesCalibratedBaseline)
+        {
+            st.pipelineFpsCap = std::min(st.sensorFps, std::max(4.0, st.calibratedFpsCapHz));
+        }
+        else
+        {
+            st.pipelineFpsCap = Robot::Schema::EstimatePipelineFpsCap(st.config, pipe);
+        }
+    }
+
     void VisionSystem::ConfigureFromSidecar(
         const std::vector<Robot::Schema::RobotCameraConfig>& sidecarCameras,
         const LimelightProfileStore& profileStore,
-        const std::string& robotKey)
+        const std::string& robotKey,
+        const Calibration::CalibrationOverlay* calibrationOverlay,
+        const Calibration::CalibrationSourceHashes* sourceHashes)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         robotKey_ = robotKey.empty() ? "default" : robotKey;
         cameras_.clear();
+        solverContexts_.clear();
         jpegBuffers_.clear();
         mjpegSubscriberCounts_.clear();
         virtualFallbackActive_ = false;
 
-        for (const auto& sc : sidecarCameras)
+        for (size_t idx = 0; idx < sidecarCameras.size(); ++idx)
         {
+            const auto& sc = sidecarCameras[idx];
             CameraRuntimeState st;
             st.sidecarDefault = sc;
             st.config = sc;
@@ -148,10 +228,57 @@ namespace FRCBananaSim::Vision
             }
             profileStore.ApplyToCamera(robotKey_, st.config);
             SyncRenderConfig(st);
-            st.effectiveFps = std::max(1.0, st.config.targetFps);
+
+            if (calibrationOverlay && sourceHashes)
+            {
+                double calCap = 0.0;
+                const std::string sub = "cameras." + st.config.name;
+                const std::string key = sub + ".pipelineFpsCap";
+                if (calibrationOverlay->TryGetValidSI(sub, key, *sourceHashes, calCap, false))
+                {
+                    st.hasCalibratedFpsCap = true;
+                    st.calibratedFpsCapHz = calCap;
+                }
+            }
+
+            RefreshCameraFpsCap(st);
+            st.effectiveFps = st.pipelineFpsCap;
+
+            CameraSolverContext ctx;
+            ctx.aprilTagSolver = std::make_unique<AprilTagPnPSolver>();
+            ctx.onnxDetector = std::make_unique<OnnxObjectDetector>();
+            ctx.latencyRing = std::make_unique<LatencyRingBuffer>();
+            ctx.latencyRing->Reset(0xB11CA3u + static_cast<uint32_t>(idx * 97u));
+
             cameras_.push_back(std::move(st));
+            solverContexts_.push_back(std::move(ctx));
             jpegBuffers_.emplace_back();
             mjpegSubscriberCounts_.push_back(0);
+        }
+    }
+
+    void VisionSystem::ApplyCalibrationOverlay(
+        const Calibration::CalibrationOverlay& calibrationOverlay,
+        const Calibration::CalibrationSourceHashes& sourceHashes,
+        bool allowStale)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& st : cameras_)
+        {
+            double calCap = 0.0;
+            const std::string sub = "cameras." + st.config.name;
+            const std::string key = sub + ".pipelineFpsCap";
+            if (calibrationOverlay.TryGetValidSI(sub, key, sourceHashes, calCap, allowStale))
+            {
+                st.hasCalibratedFpsCap = true;
+                st.calibratedFpsCapHz = calCap;
+            }
+            else
+            {
+                st.hasCalibratedFpsCap = false;
+                st.calibratedFpsCapHz = 0.0;
+            }
+            RefreshCameraFpsCap(st);
         }
     }
 
@@ -177,8 +304,17 @@ namespace FRCBananaSim::Vision
             st.sidecarDefault = cam;
             st.config = cam;
             SyncRenderConfig(st);
-            st.effectiveFps = cam.targetFps;
+            RefreshCameraFpsCap(st);
+            st.effectiveFps = st.pipelineFpsCap;
+
+            CameraSolverContext ctx;
+            ctx.aprilTagSolver = std::make_unique<AprilTagPnPSolver>();
+            ctx.onnxDetector = std::make_unique<OnnxObjectDetector>();
+            ctx.latencyRing = std::make_unique<LatencyRingBuffer>();
+            ctx.latencyRing->Reset(0xB11CA3u);
+
             cameras_.push_back(std::move(st));
+            solverContexts_.push_back(std::move(ctx));
             jpegBuffers_.emplace_back();
             mjpegSubscriberCounts_.push_back(0);
             virtualFallbackActive_ = true;
@@ -186,6 +322,7 @@ namespace FRCBananaSim::Vision
         else if (!enable && virtualFallbackActive_)
         {
             cameras_.clear();
+            solverContexts_.clear();
             jpegBuffers_.clear();
             mjpegSubscriberCounts_.clear();
             virtualFallbackActive_ = false;
@@ -207,8 +344,9 @@ namespace FRCBananaSim::Vision
         int sysCount = 0;
         double loadPct = 0.0;
 
-        for (const auto& cam : cameras_)
+        for (auto& cam : cameras_)
         {
+            RefreshCameraFpsCap(cam);
             if (!cam.config.enabled || cam.config.cameraKind != "systemcore_usb") continue;
             ++sysCount;
 
@@ -222,7 +360,7 @@ namespace FRCBananaSim::Vision
             const double pxRatio = static_cast<double>(cam.config.intrinsics.widthPx * cam.config.intrinsics.heightPx) / (1280.0 * 800.0);
             const double dec = (pipe && pipe->decimate > 1.0) ? pipe->decimate : 1.0;
             const double downscaleFactor = 1.0 / (dec * dec);
-            const double fpsRatio = std::clamp(cam.config.targetFps / 90.0, 0.25, 1.5);
+            const double fpsRatio = std::clamp(cam.pipelineFpsCap / 36.0, 0.35, 2.0);
             loadPct += baseCost * std::clamp(pxRatio * downscaleFactor, 0.35, 2.0) * fpsRatio;
         }
 
@@ -247,10 +385,10 @@ namespace FRCBananaSim::Vision
                 cam.dueThisStep = false;
                 continue;
             }
-            const double baseFps = std::max(1.0, cam.config.targetFps);
+            const double cappedBase = std::min(std::max(1.0, cam.config.targetFps), std::max(1.0, cam.pipelineFpsCap));
             cam.effectiveFps = (cam.config.cameraKind == "systemcore_usb")
-                ? std::max(4.0, baseFps * cpuStats_.fpsScale)
-                : baseFps;
+                ? std::max(4.0, cappedBase * cpuStats_.fpsScale)
+                : cappedBase;
             const double periodS = 1.0 / cam.effectiveFps;
             cam.accumulatorS += std::max(0.0, simDtS);
             if (cam.accumulatorS >= periodS || cam.frameCounter == 0)
@@ -308,32 +446,352 @@ namespace FRCBananaSim::Vision
             parentLinVelEngine,
             parentAngVelEngine);
 
-        // Compute WPILib field-space camera pose from worldPosEngine & worldRotEngine
-        const glm::dvec3 pEng = st.worldPose.worldPosEngine;
-        const glm::dvec3 camWpi = Field::FieldCoords::EngineToWpiNwu(pEng, fieldLengthM, fieldWidthM);
+        st.hasLastGtPose = true;
+        st.lastGtRobotPosBlueM = chassisPosWpiNwu;
+        st.lastGtRobotYawDeg = WrapDeg180(chassisYawDeg);
 
-        // Result buffers stay in WPILib coordinates
-        st.result.cl = (st.config.cameraKind == "systemcore_usb") ? 9.0 : 6.0;
-        const auto* pipe = ResolveActivePipeline(st);
-        const double pipeCostMs = (pipe && pipe->type == "detector") ? 9.5 : 4.5;
-        st.result.tl = (st.config.cameraKind == "systemcore_usb")
-            ? (pipeCostMs + cpuStats_.latencyPenaltyMs)
-            : pipeCostMs;
-
-        // Store latest chassis & camera poses into runtime metadata arrays
         st.result.camerapose_robotspace = {
             st.renderConfig.mountOffsetNwuM.x,
-            -st.renderConfig.mountOffsetNwuM.y, // Limelight convention: +Y right = -NWU Y left
+            -st.renderConfig.mountOffsetNwuM.y,
             st.renderConfig.mountOffsetNwuM.z,
             st.renderConfig.rollDeg,
             st.renderConfig.pitchDeg,
             st.renderConfig.yawDeg
         };
-        (void)camWpi;
-        (void)chassisPosWpiNwu;
         (void)chassisRollDeg;
         (void)chassisPitchDeg;
-        (void)chassisYawDeg;
+        (void)fieldLengthM;
+        (void)fieldWidthM;
+    }
+
+    void VisionSystem::ProcessCameraPixels(
+        size_t camIndex,
+        const CapturedCameraFrame& frame,
+        const std::vector<Field::AprilTag>& aprilTags,
+        double fieldLengthM,
+        double fieldWidthM)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size() || camIndex >= solverContexts_.size()) return;
+        auto& st = cameras_[camIndex];
+        auto& ctx = solverContexts_[camIndex];
+
+        if (!st.config.enabled || st.config.cameraKind == "driver_usb")
+        {
+            st.result.valid = false;
+            st.result.tv = 0.0;
+            return;
+        }
+        if (frame.width <= 0 || frame.height <= 0 || (!frame.grayTopToBottom && !frame.rgbaTopToBottom))
+        {
+            return;
+        }
+
+        const auto* pipe = ResolveActivePipeline(st);
+        const Robot::Schema::VisionPipelineConfig defaultPipe;
+        const auto& activePipe = pipe ? *pipe : defaultPipe;
+        const std::string& pipeType = activePipe.type;
+
+        LimelightVisionResult out;
+        ClearResultFields(out, activePipe.index, pipeType);
+        out.camerapose_robotspace = st.result.camerapose_robotspace;
+        ++st.frameCounter;
+        out.hb = st.frameCounter;
+
+        const std::array<double, 4> crop = st.hasNtCrop ? st.ntCrop : activePipe.cropRect;
+        double pipeComputeMs = 0.0;
+
+        if (pipeType == "apriltag" && frame.grayTopToBottom)
+        {
+            const AprilTagSolveOutput solve = ctx.aprilTagSolver->DetectAndSolve(
+                frame.grayTopToBottom,
+                frame.width,
+                frame.height,
+                st.renderConfig,
+                activePipe,
+                crop,
+                st.fiducialIdFilters,
+                aprilTags,
+                fieldLengthM,
+                fieldWidthM,
+                st.hasRobotOrientation,
+                st.robotOrientationSet,
+                0.1651);
+            pipeComputeMs = solve.computeMs;
+
+            if (solve.valid && !solve.detections.empty())
+            {
+                const auto& best = solve.detections[0];
+                out.valid = true;
+                out.tv = 1.0;
+                out.tx = best.txDeg;
+                out.ty = best.tyDeg;
+                out.txnc = best.txncDeg;
+                out.tync = best.tyncDeg;
+                out.ta = best.taPct;
+                out.tid = static_cast<double>(best.id);
+
+                double avgDist = 0.0, avgArea = 0.0;
+                double minDist = std::numeric_limits<double>::max(), maxDist = 0.0;
+                for (const auto& d : solve.detections)
+                {
+                    avgDist += d.distToCamM;
+                    avgArea += d.taPct;
+                    minDist = std::min(minDist, d.distToCamM);
+                    maxDist = std::max(maxDist, d.distToCamM);
+
+                    out.rawfiducials.push_back(static_cast<double>(d.id));
+                    out.rawfiducials.push_back(d.txncDeg);
+                    out.rawfiducials.push_back(d.tyncDeg);
+                    out.rawfiducials.push_back(d.taPct);
+                    out.rawfiducials.push_back(d.distToCamM);
+                    out.rawfiducials.push_back(d.distToRobotM);
+                    out.rawfiducials.push_back(d.ambiguity);
+
+                    for (const auto& c : d.cornersDistortedPx)
+                    {
+                        out.tcornxy.push_back(c.x);
+                        out.tcornxy.push_back(c.y);
+                    }
+
+                    VisionOverlayBox box;
+                    box.label = "ID " + std::to_string(d.id);
+                    box.kind = "apriltag";
+                    box.id = d.id;
+                    box.cornersPx = d.cornersDistortedPx;
+                    box.tx = d.txDeg;
+                    box.ty = d.tyDeg;
+                    box.ta = d.taPct;
+                    box.distM = d.distToCamM;
+                    out.overlays.push_back(std::move(box));
+                }
+
+                const double tagCnt = static_cast<double>(solve.detections.size());
+                avgDist /= tagCnt;
+                avgArea /= tagCnt;
+                const double tagSpan = (solve.detections.size() >= 2) ? (maxDist - minDist) : 0.0;
+
+                auto fillPose11 = [&](std::vector<double>& vec, const glm::dvec3& posBlue, const glm::dvec3& rpyDeg)
+                {
+                    vec = { posBlue.x, posBlue.y, posBlue.z, rpyDeg.x, rpyDeg.y, rpyDeg.z, 0.0, tagCnt, tagSpan, avgDist, avgArea };
+                };
+
+                if (solve.hasMt1)
+                {
+                    fillPose11(out.botpose_wpiblue, solve.mt1RobotPosBlueM, solve.mt1RobotRpyDeg);
+                    const glm::dvec3 redPos(fieldLengthM - solve.mt1RobotPosBlueM.x, fieldWidthM - solve.mt1RobotPosBlueM.y, solve.mt1RobotPosBlueM.z);
+                    fillPose11(out.botpose_wpired, redPos, { solve.mt1RobotRpyDeg.x, solve.mt1RobotRpyDeg.y, WrapDeg180(solve.mt1RobotRpyDeg.z + 180.0) });
+                    const glm::dvec3 ctrPos(solve.mt1RobotPosBlueM.x - fieldLengthM * 0.5, solve.mt1RobotPosBlueM.y - fieldWidthM * 0.5, solve.mt1RobotPosBlueM.z);
+                    fillPose11(out.botpose, ctrPos, solve.mt1RobotRpyDeg);
+                }
+                if (solve.hasMt2)
+                {
+                    fillPose11(out.botpose_orb_wpiblue, solve.mt2RobotPosBlueM, solve.mt2RobotRpyDeg);
+                    const glm::dvec3 redPos(fieldLengthM - solve.mt2RobotPosBlueM.x, fieldWidthM - solve.mt2RobotPosBlueM.y, solve.mt2RobotPosBlueM.z);
+                    fillPose11(out.botpose_orb_wpired, redPos, { solve.mt2RobotRpyDeg.x, solve.mt2RobotRpyDeg.y, WrapDeg180(solve.mt2RobotRpyDeg.z + 180.0) });
+                    const glm::dvec3 ctrPos(solve.mt2RobotPosBlueM.x - fieldLengthM * 0.5, solve.mt2RobotPosBlueM.y - fieldWidthM * 0.5, solve.mt2RobotPosBlueM.z);
+                    fillPose11(out.botpose_orb, ctrPos, solve.mt2RobotRpyDeg);
+                }
+
+                for (size_t k = 0; k < 12; ++k) out.stddevs[k] = solve.stddevs[k];
+
+                out.t2d = {
+                    1.0, tagCnt, 0.0,
+                    out.tx, out.ty, out.txnc, out.tync, out.ta,
+                    out.tid, static_cast<double>(best.id), 0.1651, 0.1651,
+                    best.cornersDistortedPx[0].x, best.cornersDistortedPx[0].y,
+                    best.cornersDistortedPx[2].x, best.cornersDistortedPx[2].y,
+                    best.distToCamM
+                };
+
+                if (st.hasLastGtPose && (solve.hasMt1 || solve.hasMt2))
+                {
+                    out.hasGtError = true;
+                    if (solve.hasMt1)
+                    {
+                        out.gtMt1ErrorPosM = glm::length(glm::dvec2(
+                            solve.mt1RobotPosBlueM.x - st.lastGtRobotPosBlueM.x,
+                            solve.mt1RobotPosBlueM.y - st.lastGtRobotPosBlueM.y));
+                        out.gtMt1ErrorYawDeg = std::abs(WrapDeg180(solve.mt1RobotRpyDeg.z - st.lastGtRobotYawDeg));
+                    }
+                    if (solve.hasMt2)
+                    {
+                        out.gtMt2ErrorPosM = glm::length(glm::dvec2(
+                            solve.mt2RobotPosBlueM.x - st.lastGtRobotPosBlueM.x,
+                            solve.mt2RobotPosBlueM.y - st.lastGtRobotPosBlueM.y));
+                        out.gtMt2ErrorYawDeg = std::abs(WrapDeg180(solve.mt2RobotRpyDeg.z - st.lastGtRobotYawDeg));
+                    }
+                }
+            }
+        }
+        else if (pipeType == "color" && frame.rgbaTopToBottom)
+        {
+            const bool wantMask = ctx.generateDebugMask || frame.generateDebugMask;
+            const ColorContourOutput cco = ColorContourSolver::Solve(
+                frame.rgbaTopToBottom, frame.width, frame.height,
+                st.renderConfig.intrinsics, activePipe, crop, wantMask);
+            pipeComputeMs = cco.computeMs;
+            if (wantMask)
+            {
+                ctx.debugMaskRgba = cco.debugMaskRgba;
+                ctx.debugMaskWidth = cco.maskWidth;
+                ctx.debugMaskHeight = cco.maskHeight;
+            }
+            if (cco.valid && !cco.blobs.empty())
+            {
+                const auto& best = cco.blobs[0];
+                out.valid = true;
+                out.tv = 1.0;
+                out.tx = best.txDeg;
+                out.ty = best.tyDeg;
+                out.txnc = best.txncDeg;
+                out.tync = best.tyncDeg;
+                out.ta = best.taPct;
+                out.tclass = "color";
+                for (const auto& b : cco.blobs)
+                {
+                    for (const auto& c : b.cornersPx)
+                    {
+                        out.tcornxy.push_back(c.x);
+                        out.tcornxy.push_back(c.y);
+                    }
+                    VisionOverlayBox box;
+                    box.label = "Color";
+                    box.kind = "color";
+                    box.id = b.id;
+                    box.cornersPx = b.cornersPx;
+                    box.tx = b.txDeg;
+                    box.ty = b.tyDeg;
+                    box.ta = b.taPct;
+                    out.overlays.push_back(std::move(box));
+                }
+                out.t2d = {
+                    1.0, static_cast<double>(cco.blobs.size()), 0.0,
+                    out.tx, out.ty, out.txnc, out.tync, out.ta,
+                    0.0, 0.0, 0.0, 0.0,
+                    best.cornersPx[0].x, best.cornersPx[0].y, best.cornersPx[2].x, best.cornersPx[2].y, 0.0
+                };
+            }
+        }
+        else if ((pipeType == "detector" || pipeType == "classifier") && frame.rgbaTopToBottom)
+        {
+            const bool wantMask = ctx.generateDebugMask || frame.generateDebugMask;
+            const ObjectDetectOutput odo = ctx.onnxDetector->Detect(
+                frame.rgbaTopToBottom, frame.width, frame.height,
+                st.renderConfig.intrinsics, activePipe, crop, wantMask);
+            pipeComputeMs = odo.computeMs;
+            if (wantMask && !odo.debugMaskRgba.empty())
+            {
+                ctx.debugMaskRgba = odo.debugMaskRgba;
+                ctx.debugMaskWidth = odo.maskWidth;
+                ctx.debugMaskHeight = odo.maskHeight;
+            }
+            if (odo.valid && !odo.detections.empty())
+            {
+                const auto& best = odo.detections[0];
+                out.valid = true;
+                out.tv = 1.0;
+                out.tx = best.txDeg;
+                out.ty = best.tyDeg;
+                out.txnc = best.txncDeg;
+                out.tync = best.tyncDeg;
+                out.ta = best.taPct;
+                out.tclass = best.className;
+                for (const auto& d : odo.detections)
+                {
+                    out.rawdetections.push_back(static_cast<double>(d.classId));
+                    out.rawdetections.push_back(d.txncDeg);
+                    out.rawdetections.push_back(d.tyncDeg);
+                    out.rawdetections.push_back(d.taPct);
+                    for (const auto& c : d.cornersPx)
+                    {
+                        out.rawdetections.push_back(c.x);
+                        out.rawdetections.push_back(c.y);
+                        out.tcornxy.push_back(c.x);
+                        out.tcornxy.push_back(c.y);
+                    }
+                    VisionOverlayBox box;
+                    box.label = d.className;
+                    box.kind = pipeType;
+                    box.id = d.classId;
+                    box.cornersPx = d.cornersPx;
+                    box.tx = d.txDeg;
+                    box.ty = d.tyDeg;
+                    box.ta = d.taPct;
+                    box.confidence = d.confidence;
+                    out.overlays.push_back(std::move(box));
+                }
+                out.t2d = {
+                    1.0, static_cast<double>(odo.detections.size()), 0.0,
+                    out.tx, out.ty, out.txnc, out.tync, out.ta,
+                    0.0, 0.0, 0.15, 0.15,
+                    best.cornersPx[0].x, best.cornersPx[0].y, best.cornersPx[2].x, best.cornersPx[2].y, 0.0
+                };
+            }
+        }
+
+        LatencyModelConfig latCfg;
+        latCfg.effectiveFpsCap = st.effectiveFps;
+        latCfg.seedBase = 0xB11CA3u + static_cast<uint32_t>(camIndex * 1009u);
+        if (st.config.optics.latencyPreset == "ideal_zero")
+        {
+            latCfg.extraCaptureDelayMs = 0.0;
+            latCfg.extraPipelineDelayMs = 0.0;
+            latCfg.latencyJitterMs = 0.0;
+            latCfg.frameDropPct = 0.0;
+        }
+        else
+        {
+            latCfg.extraCaptureDelayMs = (st.config.cameraKind == "systemcore_usb") ? 5.0 : 2.5;
+            const double minBudgetMs = (st.pipelineFpsCap < 90.0) ? (0.55 * (1000.0 / std::max(4.0, st.effectiveFps))) : 0.0;
+            latCfg.extraPipelineDelayMs = std::max(st.config.optics.extraPipelineDelayMs, std::max(0.0, minBudgetMs - pipeComputeMs));
+            latCfg.latencyJitterMs = st.config.optics.latencyJitterMs;
+            latCfg.frameDropPct = st.config.optics.frameDropPct;
+        }
+
+        const double sysPenalty = (st.config.cameraKind == "systemcore_usb" && st.config.optics.latencyPreset != "ideal_zero")
+            ? cpuStats_.latencyPenaltyMs
+            : 0.0;
+
+        if (activePipe.jsonDumpEnabled)
+        {
+            CameraRuntimeState tmp = st;
+            tmp.result = out;
+            out.jsonDump = BuildResultsJsonInternal(tmp);
+        }
+
+        ctx.latencyRing->PushFrame(
+            std::move(out),
+            frame.captureSimTimeS,
+            frame.pboReadbackMs,
+            pipeComputeMs,
+            sysPenalty,
+            latCfg);
+    }
+
+    bool VisionSystem::FlushReadyResults(double currentSimTimeS)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        bool anyUpdated = false;
+        for (size_t i = 0; i < cameras_.size() && i < solverContexts_.size(); ++i)
+        {
+            auto& st = cameras_[i];
+            auto& ctx = solverContexts_[i];
+            LimelightVisionResult ready;
+            if (ctx.latencyRing->PopReadyResult(currentSimTimeS, st.effectiveFps, ready))
+            {
+                const auto* pipe = ResolveActivePipeline(st);
+                if (!pipe || pipe->jsonDumpEnabled)
+                {
+                    CameraRuntimeState tmp = st;
+                    tmp.result = ready;
+                    ready.jsonDump = BuildResultsJsonInternal(tmp);
+                }
+                st.result = std::move(ready);
+                anyUpdated = true;
+            }
+        }
+        return anyUpdated;
     }
 
     void VisionSystem::EvaluateCamera(
@@ -345,7 +803,29 @@ namespace FRCBananaSim::Vision
         const OcclusionRayFn& occlusionRay,
         const std::vector<LiveGamePiece>* livePieces)
     {
-        // TODO(Block 11): Replace entire analytical projection/occlusion/noise solver with real AprilTag solvePnP on async PBO readback frames.
+        if (!allowAnalyticalHeadless_)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (camIndex < cameras_.size())
+            {
+                auto& st = cameras_[camIndex];
+                const auto* pipe = ResolveActivePipeline(st);
+                ClearResultFields(st.result, pipe ? pipe->index : st.config.activePipeline, pipe ? pipe->type : "apriltag");
+            }
+            return;
+        }
+        EvaluateCameraAnalytical(camIndex, aprilTags, fieldLengthM, fieldWidthM, pieces, occlusionRay, livePieces);
+    }
+
+    void VisionSystem::EvaluateCameraAnalytical(
+        size_t camIndex,
+        const std::vector<Field::AprilTag>& aprilTags,
+        double fieldLengthM,
+        double fieldWidthM,
+        const Field::PieceManager* pieces,
+        const OcclusionRayFn& occlusionRay,
+        const std::vector<LiveGamePiece>* livePieces)
+    {
         std::lock_guard<std::mutex> lock(mutex_);
         if (camIndex >= cameras_.size()) return;
         auto& st = cameras_[camIndex];
@@ -362,33 +842,10 @@ namespace FRCBananaSim::Vision
         const int activePipeIdx = pipe ? pipe->index : st.config.activePipeline;
 
         auto& out = st.result;
-        out.valid = false;
-        out.tv = 0.0;
-        out.tx = 0.0;
-        out.ty = 0.0;
-        out.txnc = 0.0;
-        out.tync = 0.0;
-        out.ta = 0.0;
-        out.tid = -1.0;
-        out.tclass.clear();
-        out.activePipeline = activePipeIdx;
-        out.activePipelineType = pipeType;
-        out.t2d.assign(17, 0.0);
-        out.tcornxy.clear();
-        out.rawfiducials.clear();
-        out.rawdetections.clear();
-        out.botpose.assign(11, 0.0);
-        out.botpose_wpiblue.assign(11, 0.0);
-        out.botpose_wpired.assign(11, 0.0);
-        out.botpose_orb.assign(11, 0.0);
-        out.botpose_orb_wpiblue.assign(11, 0.0);
-        out.botpose_orb_wpired.assign(11, 0.0);
-        out.stddevs.assign(12, 999.0);
-        out.camerapose_targetspace.assign(6, 0.0);
-        out.targetpose_cameraspace.assign(6, 0.0);
-        out.targetpose_robotspace.assign(6, 0.0);
-        out.botpose_targetspace.assign(6, 0.0);
-        out.overlays.clear();
+        ClearResultFields(out, activePipeIdx, pipeType);
+        out.cl = (st.config.cameraKind == "systemcore_usb") ? 9.0 : 6.0;
+        const double pipeCostMs = (pipeType == "detector") ? 9.5 : 4.5;
+        out.tl = (st.config.cameraKind == "systemcore_usb") ? (pipeCostMs + cpuStats_.latencyPenaltyMs) : pipeCostMs;
 
         ++st.frameCounter;
         out.hb = st.frameCounter;
@@ -421,15 +878,13 @@ namespace FRCBananaSim::Vision
         const double camYawDeg = RadToDeg(std::atan2(fwdWpi.y, fwdWpi.x));
         const double camPitchDeg = RadToDeg(std::asin(std::clamp(fwdWpi.z, -1.0, 1.0)));
 
-        // Deterministic Gaussian noise generator scaled by distance, sensor noise, and blur
         std::mt19937 rng(0xB10C10u + static_cast<uint32_t>(camIndex * 1009u + st.frameCounter));
         std::normal_distribution<double> gauss(0.0, 1.0);
         const double noiseAmp = st.config.optics.sensorNoiseStdDev;
 
-        // 1. APRILTAG PIPELINE
         if (pipeType == "apriltag")
         {
-            constexpr double kHalfTagM = 0.1651 * 0.5; // 6.5" tag36h11
+            constexpr double kHalfTagM = 0.1651 * 0.5;
             const double dec = (pipe && pipe->decimate >= 1.0) ? pipe->decimate : 1.0;
             const double maxBlurDropoutPx = 28.0 / std::sqrt(dec);
             if (blurPx > maxBlurDropoutPx)
@@ -478,7 +933,6 @@ namespace FRCBananaSim::Vision
                 double centerDepth = 0.0;
                 if (!intr.ProjectWorldPoint(pose.viewMatrix, centerEng, centerPx, centerDepth, false)) continue;
                 if (!inCrop(centerPx.x, centerPx.y)) continue;
-
                 if (occlusionRay && occlusionRay(pose.worldPosEngine, centerEng)) continue;
 
                 std::array<glm::dvec2, 4> cornersPx{};
@@ -491,7 +945,6 @@ namespace FRCBananaSim::Vision
                         allOk = false;
                         break;
                     }
-                    // Add optical pixel jitter proportional to noiseStdDev * dist * blur
                     const double pxNoise = noiseAmp * (6.0 + distCam * 2.5) * blurFactor;
                     if (pxNoise > 0.0)
                     {
@@ -520,17 +973,12 @@ namespace FRCBananaSim::Vision
                 double cd = 0.0;
                 intr.ProjectWorldPoint(pose.viewMatrix, centerEng, centerDistPx, cd, true);
 
-                const double txncDeg = RadToDeg(std::atan2(centerPx.x - intr.cx, intr.fx));
-                const double tyncDeg = RadToDeg(std::atan2(intr.cy - centerPx.y, intr.fy));
-                const double txDeg = RadToDeg(std::atan2(centerDistPx.x - intr.cx, intr.fx));
-                const double tyDeg = RadToDeg(std::atan2(intr.cy - centerDistPx.y, intr.fy));
-
                 TagObs obs;
                 obs.id = tag.id;
-                obs.tx = txDeg;
-                obs.ty = tyDeg;
-                obs.txnc = txncDeg;
-                obs.tync = tyncDeg;
+                obs.txnc = RadToDeg(std::atan2(centerPx.x - intr.cx, intr.fx));
+                obs.tync = RadToDeg(std::atan2(intr.cy - centerPx.y, intr.fy));
+                obs.tx = RadToDeg(std::atan2(centerDistPx.x - intr.cx, intr.fx));
+                obs.ty = RadToDeg(std::atan2(intr.cy - centerDistPx.y, intr.fy));
                 obs.ta = taPct;
                 obs.distCam = distCam;
                 obs.corners = cornersPx;
@@ -569,7 +1017,7 @@ namespace FRCBananaSim::Vision
                     out.rawfiducials.push_back(t.tync);
                     out.rawfiducials.push_back(t.ta);
                     out.rawfiducials.push_back(t.distCam);
-                    out.rawfiducials.push_back(t.distCam); // approx distToRobot
+                    out.rawfiducials.push_back(t.distCam);
                     out.rawfiducials.push_back(visible.size() >= 2 ? 0.02 : 0.12);
 
                     for (const auto& c : t.corners)
@@ -594,7 +1042,6 @@ namespace FRCBananaSim::Vision
                 avgArea /= tagCount;
                 const double tagSpan = (visible.size() >= 2) ? (maxDist - minDist) : 0.0;
 
-                // Estimate robot center pose in field WPILib Blue NWU by subtracting camera mount offset rotated by robot heading
                 const double robotYawDeg = WrapDeg180(camYawDeg - st.renderConfig.yawDeg);
                 const double rYawRad = DegToRad(robotYawDeg);
                 const glm::dvec3 estRobotBlue(
@@ -604,7 +1051,6 @@ namespace FRCBananaSim::Vision
                         - st.renderConfig.mountOffsetNwuM.y * std::cos(rYawRad),
                     std::max(0.0, camWpiNwu.z - st.renderConfig.mountOffsetNwuM.z));
 
-                // Optical pose noise model (MegaTag1 vs MegaTag2 with robot_orientation_set)
                 const double basePosSigmaMT1 = (noiseAmp > 0.0)
                     ? ((0.004 + noiseAmp * 0.45) * (avgDist / std::sqrt(tagCount)) * blurFactor)
                     : 0.0;
@@ -645,7 +1091,6 @@ namespace FRCBananaSim::Vision
                     basePosSigmaMT2, basePosSigmaMT2, basePosSigmaMT2 * 1.5, 9999.0, 9999.0, st.hasRobotOrientation ? 0.5 : baseYawSigmaMT1
                 };
 
-                // targetpose_cameraspace & camerapose_targetspace for best tag
                 const glm::vec3 bestTagEng = Field::FieldCoords::WpiNwuToEngine(best.tagPosWpi, fieldLengthM, fieldWidthM);
                 const glm::vec3 relCam = glm::vec3(pose.viewMatrix * glm::vec4(bestTagEng, 1.0f));
                 out.targetpose_cameraspace = { relCam.x, -relCam.y, -relCam.z, 0.0, -camPitchDeg, WrapDeg180(best.tx) };
@@ -672,19 +1117,12 @@ namespace FRCBananaSim::Vision
                 };
             }
         }
-        // 2. DETECTOR / COLOR PIPELINE (game pieces)
         else if ((pipeType == "detector" || pipeType == "color") && (pieces != nullptr || livePieces != nullptr))
         {
-            struct PieceInput
-            {
-                std::string typeId;
-                glm::vec3 centerEng{ 0.0f };
-                double radiusM = 0.075;
-            };
+            struct PieceInput { std::string typeId; glm::vec3 centerEng{ 0.0f }; double radiusM = 0.075; };
             std::vector<PieceInput> pieceInputs;
             if (livePieces != nullptr && !livePieces->empty())
             {
-                pieceInputs.reserve(livePieces->size());
                 for (const auto& lp : *livePieces)
                 {
                     pieceInputs.push_back({ lp.typeId, lp.worldPosEngine, std::max(0.04, lp.diameterM * 0.5) });
@@ -704,8 +1142,7 @@ namespace FRCBananaSim::Vision
 
             struct PieceObs
             {
-                int id = 0;
-                std::string label;
+                int id = 0; std::string label;
                 double tx = 0.0, ty = 0.0, txnc = 0.0, tync = 0.0, ta = 0.0, dist = 0.0;
                 std::array<glm::dvec2, 4> corners{};
             };
@@ -714,7 +1151,6 @@ namespace FRCBananaSim::Vision
             for (size_t pi = 0; pi < pieceInputs.size(); ++pi)
             {
                 const auto& mp = pieceInputs[pi];
-
                 if (pipeType == "detector" && pipe && !pipe->targetClasses.empty())
                 {
                     if (std::find(pipe->targetClasses.begin(), pipe->targetClasses.end(), mp.typeId) == pipe->targetClasses.end())
@@ -722,26 +1158,21 @@ namespace FRCBananaSim::Vision
                         continue;
                     }
                 }
-
-                const double radiusM = mp.radiusM;
-                const glm::vec3& centerEng = mp.centerEng;
-                const glm::vec3 toPiece = centerEng - pose.worldPosEngine;
-                const double dist = static_cast<double>(glm::length(toPiece));
+                const double dist = static_cast<double>(glm::length(mp.centerEng - pose.worldPosEngine));
                 if (dist < 0.1 || dist > 10.0) continue;
-
                 glm::dvec2 centerPx(0.0);
                 double cd = 0.0;
-                if (!intr.ProjectWorldPoint(pose.viewMatrix, centerEng, centerPx, cd, false)) continue;
+                if (!intr.ProjectWorldPoint(pose.viewMatrix, mp.centerEng, centerPx, cd, false)) continue;
                 if (!inCrop(centerPx.x, centerPx.y)) continue;
-                if (occlusionRay && occlusionRay(pose.worldPosEngine, centerEng)) continue;
+                if (occlusionRay && occlusionRay(pose.worldPosEngine, mp.centerEng)) continue;
 
-                const double halfPxW = (radiusM / std::max(0.1, cd)) * intr.fx;
-                const double halfPxH = (radiusM / std::max(0.1, cd)) * intr.fy;
+                const double halfPxW = (mp.radiusM / std::max(0.1, cd)) * intr.fx;
+                const double halfPxH = (mp.radiusM / std::max(0.1, cd)) * intr.fy;
                 const double taPct = ((4.0 * halfPxW * halfPxH) / totalArea) * 100.0;
                 if (pipe && (taPct < pipe->minAreaPct || taPct > pipe->maxAreaPct)) continue;
 
                 glm::dvec2 distPx(0.0);
-                intr.ProjectWorldPoint(pose.viewMatrix, centerEng, distPx, cd, true);
+                intr.ProjectWorldPoint(pose.viewMatrix, mp.centerEng, distPx, cd, true);
 
                 PieceObs obs;
                 obs.id = static_cast<int>(pi);
@@ -763,19 +1194,12 @@ namespace FRCBananaSim::Vision
 
             if (!dets.empty())
             {
-                std::sort(dets.begin(), dets.end(), [](const PieceObs& a, const PieceObs& b)
-                {
-                    return a.ta > b.ta;
-                });
+                std::sort(dets.begin(), dets.end(), [](const PieceObs& a, const PieceObs& b) { return a.ta > b.ta; });
                 const auto& best = dets[0];
-                out.valid = true;
-                out.tv = 1.0;
-                out.tx = best.tx;
-                out.ty = best.ty;
-                out.txnc = best.txnc;
-                out.tync = best.tync;
-                out.ta = best.ta;
-                out.tclass = best.label;
+                out.valid = true; out.tv = 1.0;
+                out.tx = best.tx; out.ty = best.ty;
+                out.txnc = best.txnc; out.tync = best.tync;
+                out.ta = best.ta; out.tclass = best.label;
 
                 for (const auto& d : dets)
                 {
@@ -791,23 +1215,15 @@ namespace FRCBananaSim::Vision
                         out.tcornxy.push_back(c.y);
                     }
                     VisionOverlayBox box;
-                    box.label = d.label;
-                    box.kind = pipeType;
-                    box.id = d.id;
-                    box.cornersPx = d.corners;
-                    box.tx = d.tx;
-                    box.ty = d.ty;
-                    box.ta = d.ta;
-                    box.distM = d.dist;
+                    box.label = d.label; box.kind = pipeType; box.id = d.id;
+                    box.cornersPx = d.corners; box.tx = d.tx; box.ty = d.ty; box.ta = d.ta; box.distM = d.dist;
                     out.overlays.push_back(std::move(box));
                 }
-
                 out.t2d = {
                     1.0, static_cast<double>(dets.size()), totalLatMs,
                     out.tx, out.ty, out.txnc, out.tync, out.ta,
                     0.0, 0.0, 0.15, 0.15,
-                    best.corners[0].x, best.corners[0].y, best.corners[2].x, best.corners[2].y,
-                    best.dist
+                    best.corners[0].x, best.corners[0].y, best.corners[2].x, best.corners[2].y, best.dist
                 };
             }
         }
@@ -818,13 +1234,31 @@ namespace FRCBananaSim::Vision
         }
     }
 
+    void VisionSystem::SetGenerateDebugMask(size_t camIndex, bool enable)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex < solverContexts_.size())
+        {
+            solverContexts_[camIndex].generateDebugMask = enable;
+        }
+    }
+
+    bool VisionSystem::CopyDebugMaskRgba(size_t camIndex, int& outWidth, int& outHeight, std::vector<uint8_t>& outRgba) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= solverContexts_.size()) return false;
+        const auto& ctx = solverContexts_[camIndex];
+        if (ctx.debugMaskRgba.empty() || ctx.debugMaskWidth <= 0 || ctx.debugMaskHeight <= 0) return false;
+        outWidth = ctx.debugMaskWidth;
+        outHeight = ctx.debugMaskHeight;
+        outRgba = ctx.debugMaskRgba;
+        return true;
+    }
+
     void VisionSystem::SetJpegFrame(size_t camIndex, std::vector<uint8_t> jpegBytes)
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (camIndex < jpegBuffers_.size())
-        {
-            jpegBuffers_[camIndex] = std::move(jpegBytes);
-        }
+        if (camIndex < jpegBuffers_.size()) jpegBuffers_[camIndex] = std::move(jpegBytes);
     }
 
     bool VisionSystem::CopyJpegFrame(size_t camIndex, std::vector<uint8_t>& outBytes) const
@@ -861,12 +1295,20 @@ namespace FRCBananaSim::Vision
         j["cameraKind"] = st.config.cameraKind;
         j["hardwarePreset"] = st.config.hardwarePreset;
         j["enabled"] = st.config.enabled;
+        j["sensorFps"] = st.sensorFps;
+        j["pipelineFpsCap"] = st.pipelineFpsCap;
+        j["calibratedFpsCap"] = st.hasCalibratedFpsCap;
         j["effectiveFps"] = st.effectiveFps;
+        j["actualPublishFps"] = st.result.actualPublishFps;
+        j["droppedFrames"] = st.result.droppedFramesTotal;
         j["targetFps"] = st.config.targetFps;
         j["activePipeline"] = st.config.activePipeline;
         j["cl"] = st.result.cl;
         j["tl"] = st.result.tl;
         j["hb"] = st.result.hb;
+        j["gtMt1ErrorPosM"] = st.result.gtMt1ErrorPosM;
+        j["gtMt1ErrorYawDeg"] = st.result.gtMt1ErrorYawDeg;
+        j["gtMt2ErrorPosM"] = st.result.gtMt2ErrorPosM;
         j["systemcoreCpuLoadPct"] = cpuStats_.totalCpuLoadPct;
         j["systemcoreActiveStreams"] = cpuStats_.activeSystemCoreCameras;
 
@@ -912,9 +1354,14 @@ namespace FRCBananaSim::Vision
         j["bloomIntensity"] = c.optics.bloomIntensity;
         j["shutterMode"] = c.optics.shutterMode;
         j["rollingShutterReadoutS"] = c.optics.rollingShutterReadoutS;
+        j["latencyPreset"] = c.optics.latencyPreset;
+        j["extraPipelineDelayMs"] = c.optics.extraPipelineDelayMs;
+        j["latencyJitterMs"] = c.optics.latencyJitterMs;
+        j["frameDropPct"] = c.optics.frameDropPct;
         j["mountOffset_m"] = { c.mountOffsetM.x, c.mountOffsetM.y, c.mountOffsetM.z };
         const glm::dvec3 eul = glm::eulerAngles(glm::normalize(c.mountRotationQuat));
         j["mountRpyDeg"] = { RadToDeg(eul.x), RadToDeg(eul.y), RadToDeg(eul.z) };
+
         nlohmann::json pipes = nlohmann::json::array();
         for (const auto& p : c.pipelines)
         {
@@ -926,6 +1373,20 @@ namespace FRCBananaSim::Vision
             pj["decimate"] = p.decimate;
             pj["enableMegaTag2"] = p.enableMegaTag2;
             pj["jsonDumpEnabled"] = p.jsonDumpEnabled;
+            pj["hsvMin"] = { p.hsvMin[0], p.hsvMin[1], p.hsvMin[2] };
+            pj["hsvMax"] = { p.hsvMax[0], p.hsvMax[1], p.hsvMax[2] };
+            pj["erosionSteps"] = p.erosionSteps;
+            pj["dilationSteps"] = p.dilationSteps;
+            pj["minAreaPct"] = p.minAreaPct;
+            pj["maxAreaPct"] = p.maxAreaPct;
+            pj["minAspectRatio"] = p.minAspectRatio;
+            pj["maxAspectRatio"] = p.maxAspectRatio;
+            pj["minFullness"] = p.minFullness;
+            pj["sortMode"] = p.sortMode;
+            pj["modelPath"] = p.modelPath;
+            pj["labelsPath"] = p.labelsPath;
+            pj["confidenceThreshold"] = p.confidenceThreshold;
+            pj["nmsIouThreshold"] = p.nmsIouThreshold;
             pipes.push_back(pj);
         }
         j["pipelines"] = pipes;
@@ -999,6 +1460,34 @@ namespace FRCBananaSim::Vision
                 ov.shutterMode = st.config.optics.shutterMode;
                 ov.rollingShutterReadoutS = st.config.optics.rollingShutterReadoutS;
             }
+            if (j.contains("latencyPreset"))
+            {
+                const std::string lp = j.value("latencyPreset", st.config.optics.latencyPreset);
+                Robot::Schema::ApplyCameraLatencyPreset(st.config.optics, lp, st.config.hardwarePreset);
+                ov.hasLatency = true;
+            }
+            if (j.contains("extraPipelineDelayMs"))
+            {
+                st.config.optics.extraPipelineDelayMs = std::clamp(j.value("extraPipelineDelayMs", st.config.optics.extraPipelineDelayMs), 0.0, 200.0);
+                ov.hasLatency = true;
+            }
+            if (j.contains("latencyJitterMs"))
+            {
+                st.config.optics.latencyJitterMs = std::clamp(j.value("latencyJitterMs", st.config.optics.latencyJitterMs), 0.0, 50.0);
+                ov.hasLatency = true;
+            }
+            if (j.contains("frameDropPct"))
+            {
+                st.config.optics.frameDropPct = std::clamp(j.value("frameDropPct", st.config.optics.frameDropPct), 0.0, 95.0);
+                ov.hasLatency = true;
+            }
+            if (ov.hasLatency)
+            {
+                ov.latencyPreset = st.config.optics.latencyPreset;
+                ov.extraPipelineDelayMs = st.config.optics.extraPipelineDelayMs;
+                ov.latencyJitterMs = st.config.optics.latencyJitterMs;
+                ov.frameDropPct = st.config.optics.frameDropPct;
+            }
             if (j.contains("mountOffset_m") && j["mountOffset_m"].is_array() && j["mountOffset_m"].size() >= 3)
             {
                 st.config.mountOffsetM = {
@@ -1041,10 +1530,31 @@ namespace FRCBananaSim::Vision
                 if (pj.contains("decimate")) targetPipe->decimate = std::clamp(pj.value("decimate", targetPipe->decimate), 1.0, 8.0);
                 if (pj.contains("enableMegaTag2")) targetPipe->enableMegaTag2 = pj.value("enableMegaTag2", targetPipe->enableMegaTag2);
                 if (pj.contains("jsonDumpEnabled")) targetPipe->jsonDumpEnabled = pj.value("jsonDumpEnabled", targetPipe->jsonDumpEnabled);
+                if (pj.contains("hsvMin") && pj["hsvMin"].is_array() && pj["hsvMin"].size() >= 3)
+                {
+                    for (int k = 0; k < 3; ++k) targetPipe->hsvMin[k] = std::clamp(pj["hsvMin"][k].get<double>(), 0.0, 255.0);
+                }
+                if (pj.contains("hsvMax") && pj["hsvMax"].is_array() && pj["hsvMax"].size() >= 3)
+                {
+                    for (int k = 0; k < 3; ++k) targetPipe->hsvMax[k] = std::clamp(pj["hsvMax"][k].get<double>(), 0.0, 255.0);
+                }
+                if (pj.contains("erosionSteps")) targetPipe->erosionSteps = std::clamp(pj.value("erosionSteps", targetPipe->erosionSteps), 0, 8);
+                if (pj.contains("dilationSteps")) targetPipe->dilationSteps = std::clamp(pj.value("dilationSteps", targetPipe->dilationSteps), 0, 8);
+                if (pj.contains("minAreaPct")) targetPipe->minAreaPct = std::clamp(pj.value("minAreaPct", targetPipe->minAreaPct), 0.0, 100.0);
+                if (pj.contains("maxAreaPct")) targetPipe->maxAreaPct = std::clamp(pj.value("maxAreaPct", targetPipe->maxAreaPct), 0.0, 100.0);
+                if (pj.contains("minAspectRatio")) targetPipe->minAspectRatio = std::clamp(pj.value("minAspectRatio", targetPipe->minAspectRatio), 0.01, 50.0);
+                if (pj.contains("maxAspectRatio")) targetPipe->maxAspectRatio = std::clamp(pj.value("maxAspectRatio", targetPipe->maxAspectRatio), 0.01, 50.0);
+                if (pj.contains("minFullness")) targetPipe->minFullness = std::clamp(pj.value("minFullness", targetPipe->minFullness), 0.0, 1.0);
+                if (pj.contains("sortMode")) targetPipe->sortMode = pj.value("sortMode", targetPipe->sortMode);
+                if (pj.contains("modelPath")) targetPipe->modelPath = pj.value("modelPath", targetPipe->modelPath);
+                if (pj.contains("labelsPath")) targetPipe->labelsPath = pj.value("labelsPath", targetPipe->labelsPath);
+                if (pj.contains("confidenceThreshold")) targetPipe->confidenceThreshold = std::clamp(pj.value("confidenceThreshold", targetPipe->confidenceThreshold), 0.01, 0.99);
+                if (pj.contains("nmsIouThreshold")) targetPipe->nmsIouThreshold = std::clamp(pj.value("nmsIouThreshold", targetPipe->nmsIouThreshold), 0.05, 0.95);
                 ov.pipelineOverrides[slot] = *targetPipe;
             }
 
             SyncRenderConfig(st);
+            RefreshCameraFpsCap(st);
             profileStore.SetOverride(robotKey, st.config.name, ov);
             if (!storePath.empty())
             {
@@ -1070,6 +1580,7 @@ namespace FRCBananaSim::Vision
         auto& st = cameras_[camIndex];
         st.config = st.sidecarDefault;
         SyncRenderConfig(st);
+        RefreshCameraFpsCap(st);
         profileStore.ClearOverride(robotKey, st.config.name);
         if (!storePath.empty())
         {

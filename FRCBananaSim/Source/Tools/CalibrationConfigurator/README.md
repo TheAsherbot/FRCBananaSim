@@ -2,6 +2,8 @@
 
 > **Full guide in Docs:** [Docs/CalibrationConfiguratorGuide.md](../../../../Docs/CalibrationConfiguratorGuide.md)
 
+> **Camera calibration split:** lens intrinsics (`fx`/`fy`/`cx`/`cy`/`k1..p2`) belong in Sidecar Configurator ([Docs/LimelightGuide.md](../../../../Docs/LimelightGuide.md)), whereas per-camera **Measured Pipeline FPS Cap** (`cameras.<name>.pipelineFpsCap` in Hz) **is** calibrated here and saved to `calibrated.json` (preset-seeded from `EstimatePipelineFpsCap`, invalidated automatically if pipeline type, resolution, or decimate changes).
+
 `CalibrationConfigurator` is a standalone desktop tool (OpenGL 3.3 Core + ImGui + ImPlot + WPILib NT4, zero Jolt dependency) for acquiring real-robot calibration logs, visually comparing real vs. 1 kHz simulated physics side-by-side in full 3D and synchronized traces, running bounded MAP/LM system identification, and interactively tuning `calibrated.json` overlays.
 
 ## Key Features
@@ -19,7 +21,7 @@
    - Synchronized orbit/pan/zoom camera presets (`Iso`, `Top`, `Front`, `Side`), `Follow Chassis`, play/pause/step timeline scrubber, and synchronized `ImPlot` traces + residuals (`Sim - Real`) with holdout split markers.
 4. **Auto-Fit & Live Interactive Parameter Editor**:
    - **Run Auto-Fit** runs `StagedCalibrator` (`FitBattery`, `FitSwerveSteerAndScrub`, `FitSwerveDriveAndTire`, `FitFlywheel`, `FitArm`, `FitElevator`) with Huber IRLS + MAP priors + posterior uncertainty.
-   - Dragging any parameter slider or reverting to Prior immediately re-runs the 1 kHz replay on the Right 3D viewport and updates holdout RMS.
+   - Dragging any parameter slider (including per-camera `cameras.<name>.pipelineFpsCap` in Hz) or reverting to Prior immediately updates the draft overlay (re-running 1 kHz replay on physics parameters and updating holdout RMS).
 
 ## Headless Smoke Check & Example Bundles
 Ready-to-open example calibration bundles are in [Resources/CalibrationExamples](../../Resources/CalibrationExamples) (`example_swerve_steer_scrub.json`, `example_flywheel_step_coast.json`, `example_elevator_sweep.json`) alongside read-only `Reference2026`.

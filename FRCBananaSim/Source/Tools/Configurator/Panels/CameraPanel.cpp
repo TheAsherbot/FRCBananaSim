@@ -521,6 +521,42 @@ namespace FRCBananaSim::Tools::Configurator
             ImGui::InputDouble("Black Level", &sel->optics.blackLevel, 0.005, 0.02, "%.4f");
             ImGui::InputDouble("Sensor Noise StdDev", &sel->optics.sensorNoiseStdDev, 0.005, 0.01, "%.4f");
             ImGui::InputDouble("Bloom Intensity", &sel->optics.bloomIntensity, 0.05, 0.1, "%.2f");
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Latency, Jitter & Pipeline FPS Cap");
+            static const char* kLatencyPresets[] = { "ideal_zero", "hardware_typical", "systemcore_loaded", "custom" };
+            int lpIdx = 1;
+            for (int l = 0; l < IM_ARRAYSIZE(kLatencyPresets); ++l)
+            {
+                if (sel->optics.latencyPreset == kLatencyPresets[l]) { lpIdx = l; break; }
+            }
+            if (ImGui::Combo("Latency Preset", &lpIdx, kLatencyPresets, IM_ARRAYSIZE(kLatencyPresets)))
+            {
+                ApplyCameraLatencyPreset(sel->optics, kLatencyPresets[lpIdx], sel->hardwarePreset);
+            }
+            if (ImGui::InputDouble("Extra Pipeline Delay (ms)", &sel->optics.extraPipelineDelayMs, 1.0, 5.0, "%.1f"))
+            {
+                sel->optics.extraPipelineDelayMs = std::clamp(sel->optics.extraPipelineDelayMs, 0.0, 200.0);
+                sel->optics.latencyPreset = "custom";
+            }
+            if (ImGui::InputDouble("Latency Jitter (ms)", &sel->optics.latencyJitterMs, 0.5, 1.0, "%.1f"))
+            {
+                sel->optics.latencyJitterMs = std::clamp(sel->optics.latencyJitterMs, 0.0, 50.0);
+                sel->optics.latencyPreset = "custom";
+            }
+            if (ImGui::InputDouble("Frame Drop (%)", &sel->optics.frameDropPct, 0.5, 2.0, "%.1f"))
+            {
+                sel->optics.frameDropPct = std::clamp(sel->optics.frameDropPct, 0.0, 95.0);
+                sel->optics.latencyPreset = "custom";
+            }
+            const VisionPipelineConfig* activePipePtr = nullptr;
+            for (const auto& p : sel->pipelines)
+            {
+                if (p.index == sel->activePipeline) { activePipePtr = &p; break; }
+            }
+            if (!activePipePtr && !sel->pipelines.empty()) activePipePtr = &sel->pipelines[0];
+            ImGui::TextDisabled("Estimated Pipeline FPS Cap: %.1f Hz (tune measured value in CalibrationConfigurator)",
+                EstimatePipelineFpsCap(*sel, activePipePtr));
         }
 
         // 6. Pipelines 0..9 Editor
@@ -614,6 +650,27 @@ namespace FRCBananaSim::Tools::Configurator
                         {
                             p.targetClasses = SplitClasses(clsBuf);
                         }
+                        char modelBuf[384];
+                        std::snprintf(modelBuf, sizeof(modelBuf), "%s", p.modelPath.c_str());
+                        if (ImGui::InputText("ONNX Model (.onnx)", modelBuf, sizeof(modelBuf)))
+                        {
+                            p.modelPath = modelBuf;
+                            state.RunLinter();
+                        }
+                        char lblBuf[384];
+                        std::snprintf(lblBuf, sizeof(lblBuf), "%s", p.labelsPath.c_str());
+                        if (ImGui::InputText("Labels (.txt)", lblBuf, sizeof(lblBuf)))
+                        {
+                            p.labelsPath = lblBuf;
+                        }
+                        if (ImGui::InputDouble("Confidence Threshold", &p.confidenceThreshold, 0.05, 0.1, "%.2f"))
+                        {
+                            p.confidenceThreshold = std::clamp(p.confidenceThreshold, 0.01, 0.99);
+                        }
+                        if (ImGui::InputDouble("NMS IoU Threshold", &p.nmsIouThreshold, 0.05, 0.1, "%.2f"))
+                        {
+                            p.nmsIouThreshold = std::clamp(p.nmsIouThreshold, 0.05, 0.95);
+                        }
                     }
                     else if (p.type == "color")
                     {
@@ -623,6 +680,26 @@ namespace FRCBananaSim::Tools::Configurator
                             p.hsvMin = { hMin[0], hMin[1], hMin[2] };
                         if (ImGui::InputDouble("H Max", &hMax[0]) || ImGui::InputDouble("S Max", &hMax[1]) || ImGui::InputDouble("V Max", &hMax[2]))
                             p.hsvMax = { hMax[0], hMax[1], hMax[2] };
+                        if (ImGui::InputInt("Erosion Steps", &p.erosionSteps))
+                            p.erosionSteps = std::clamp(p.erosionSteps, 0, 8);
+                        if (ImGui::InputInt("Dilation Steps", &p.dilationSteps))
+                            p.dilationSteps = std::clamp(p.dilationSteps, 0, 8);
+                        if (ImGui::InputDouble("Min Aspect Ratio", &p.minAspectRatio, 0.05, 0.2, "%.2f"))
+                            p.minAspectRatio = std::clamp(p.minAspectRatio, 0.01, 50.0);
+                        if (ImGui::InputDouble("Max Aspect Ratio", &p.maxAspectRatio, 0.5, 1.0, "%.2f"))
+                            p.maxAspectRatio = std::clamp(p.maxAspectRatio, 0.01, 50.0);
+                        if (ImGui::InputDouble("Min Fullness", &p.minFullness, 0.05, 0.1, "%.2f"))
+                            p.minFullness = std::clamp(p.minFullness, 0.0, 1.0);
+                        static const char* kSortModes[] = { "largest", "smallest", "leftmost", "rightmost", "closest" };
+                        int smIdx = 0;
+                        for (int s = 0; s < IM_ARRAYSIZE(kSortModes); ++s)
+                        {
+                            if (p.sortMode == kSortModes[s]) { smIdx = s; break; }
+                        }
+                        if (ImGui::Combo("Sort Mode", &smIdx, kSortModes, IM_ARRAYSIZE(kSortModes)))
+                        {
+                            p.sortMode = kSortModes[smIdx];
+                        }
                     }
                     ImGui::InputDouble("Min Area (%)", &p.minAreaPct, 0.01, 0.1, "%.3f");
                     ImGui::InputDouble("Max Area (%)", &p.maxAreaPct, 1.0, 5.0, "%.1f");

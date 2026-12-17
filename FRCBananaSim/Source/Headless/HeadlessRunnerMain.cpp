@@ -64,6 +64,7 @@ namespace
         double durationS = 3.0;
         double driveVoltage = 8.0;
         double ballSpeedLimitMps = 8.0;
+        bool allowAnalyticalVisionHeadless = false;
         bool verbose = false;
         bool helpRequested = false;
         std::vector<char*> robotArgv;
@@ -80,6 +81,7 @@ namespace
             << "  --seconds <T>            Scenario/HALSim duration in seconds (default: 3.0)\n"
             << "  --drive-voltage <V>      Drive test voltage (default: 8.0)\n"
             << "  --ball-speed-limit <mps> Failure threshold for ball launch speed on bumper impact (default: 8.0)\n"
+            << "  --allow-analytical-vision-headless  Enable Block 10 analytical vision in non-GL headless mode (default: disabled/fail-closed)\n"
             << "  --verbose                Print per-50ms physics & ball telemetry\n"
             << "  --help, -h               Show this help\n";
     }
@@ -113,6 +115,7 @@ namespace
             else if (arg == "--seconds") { std::string v; if (!nextVal(v)) return false; opts.durationS = std::stod(v); }
             else if (arg == "--drive-voltage") { std::string v; if (!nextVal(v)) return false; opts.driveVoltage = std::stod(v); }
             else if (arg == "--ball-speed-limit") { std::string v; if (!nextVal(v)) return false; opts.ballSpeedLimitMps = std::stod(v); }
+            else if (arg == "--allow-analytical-vision-headless") opts.allowAnalyticalVisionHeadless = true;
             else if (arg == "--verbose") opts.verbose = true;
             else
             {

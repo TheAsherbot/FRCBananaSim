@@ -1084,9 +1084,11 @@ int main(int argc, char* argv[])
     Scene& scene = world.GetScene();
     FRCBananaSim::Physics::JoltContext& joltContext = world.GetJoltContext();
     std::vector<FRCBananaSim::Renderer::SceneTriangleBatch> sceneExtraTriangles;
+    std::vector<FRCBananaSim::Renderer::AprilTagQuadSubmission> sceneAprilTagQuads;
     auto renderSysPtrStorage = std::make_unique<FRCBananaSim::Renderer::Systems::RenderSystem>(scene, renderer);
     auto* renderSystemPtr = renderSysPtrStorage.get();
     renderSystemPtr->SetExtraTriangles(&sceneExtraTriangles);
+    renderSystemPtr->SetAprilTagQuads(&sceneAprilTagQuads);
     scene.AddSystem(std::move(renderSysPtrStorage));
 
     // Block 10 Vision System, Profile Store, Studio Preview, NT4 Bridge & Embedded Web/MJPEG Server
@@ -1186,8 +1188,13 @@ int main(int argc, char* argv[])
     std::cout << "[Simulator] " << robotDisplayName
               << " assembled successfully.\n";
 
-    // Initialize Block 10 VisionSystem & Embedded Limelight Web UI (:5801/5800/5807) from loaded sidecar.cameras[]
-    visionSystem.ConfigureFromSidecar(loadedSidecar.cameras, limelightProfileStore, robotDisplayName);
+    // Initialize Block 11 VisionSystem & Embedded Limelight Web UI (:5801/5800/5807) from loaded sidecar.cameras[] + calibrated.json overlay
+    visionSystem.ConfigureFromSidecar(
+        loadedSidecar.cameras,
+        limelightProfileStore,
+        robotDisplayName,
+        &slot0->loadedCalibrationOverlay,
+        &slot0->loadedSourceHashes);
     if (enableVisionWeb && visionSystem.GetCameraCount() > 0)
     {
         if (limelightHttp.Start(visionSystem, limelightProfileStore, limelightProfilePath, robotDisplayName, 5800))
@@ -1665,6 +1672,7 @@ int main(int argc, char* argv[])
         // Build extra scene triangles (indicator faces, nets, AprilTags) BEFORE scene.RenderUpdateSystems()
         // so both the main viewport and offscreen Limelight cameras see them inside the HDR/velocity pass.
         sceneExtraTriangles.clear();
+        sceneAprilTagQuads.clear();
         if (world.HasFieldManifest())
         {
             const auto& manifest = world.GetFieldManifest();
@@ -1719,66 +1727,30 @@ int main(int argc, char* argv[])
 
         if (showAprilTags && world.HasFieldManifest() && !fieldAprilTags.empty())
         {
-            static const uint64_t kTag36h11Codes[33] = {
-                0xd7e00984bULL,0xdda664ca7ULL,0xdc4a1c821ULL,0xe17b470e9ULL,
-                0xef91d01b1ULL,0xf429cdd73ULL,0x05da29225ULL,0x1106cba43ULL,
-                0x223bed79dULL,0x21f51213cULL,0x33eb19ca6ULL,0x3f76eb0f8ULL,
-                0x469a97414ULL,0x45dcfe0b0ULL,0x4a6465f72ULL,0x51801db96ULL,
-                0x5eb946b4eULL,0x68a7cc2ecULL,0x6f0ba2652ULL,0x78765559dULL,
-                0x87b83d129ULL,0x86cc4a5c5ULL,0x8b64df90fULL,0x9c577b611ULL,
-                0xa3810f2f5ULL,0xaf4d75b83ULL,0xb59a03fefULL,0xbb1096f85ULL,
-                0xd1b92fc76ULL,0xd0dd509d2ULL,0xe2cfda160ULL,0x2ff497c63ULL,
-                0x47240671bULL};
-            static const int kBitX[36] = {1,2,3,4,5,2,3,4,3,6,6,6,6,6,5,5,5,4,
-                                          6,5,4,3,2,5,4,3,4,1,1,1,1,1,2,2,2,3};
-            static const int kBitY[36] = {1,1,1,1,1,2,2,2,3,1,2,3,4,5,2,3,4,3,
-                                          6,6,6,6,6,5,5,5,4,6,5,4,3,2,5,4,3,4};
             const auto& manifest = world.GetFieldManifest();
-            const double cellM = 0.1651 / 8.0; // 6.5in black square, 8 cells
-            FRCBananaSim::Renderer::SceneTriangleBatch whiteBatch, blackBatch, cellBatch;
-            whiteBatch.color = glm::vec3(1.0f);
-            blackBatch.color = glm::vec3(0.0f);
-            cellBatch.color = glm::vec3(1.0f);
-            auto addQuad = [&](const FRCBananaSim::Field::AprilTag& tag,
-                               double centerRightCells, double centerUpCells,
-                               double halfCells, double normalOffsetM,
-                               std::vector<glm::vec3>& out) {
-                const double yaw = tag.yawDeg * 3.141592653589793 / 180.0;
-                const glm::dvec3 n{std::cos(yaw), std::sin(yaw), 0.0};
-                const glm::dvec3 r{-std::sin(yaw), std::cos(yaw), 0.0};
-                glm::vec3 corner[4];
-                const double sr[4] = {-1, 1, 1, -1};
-                const double su[4] = {-1, -1, 1, 1};
-                for (int i = 0; i < 4; ++i) {
-                    glm::dvec3 q = tag.pos + n * normalOffsetM
-                        + r * ((centerRightCells + sr[i] * halfCells) * cellM)
-                        + glm::dvec3{0, 0, (centerUpCells + su[i] * halfCells) * cellM};
-                    auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                        q, manifest.fieldLengthM, manifest.fieldWidthM);
-                    corner[i] = {(float)e.x, (float)e.y, (float)e.z};
-                }
-                out.push_back(corner[0]); out.push_back(corner[1]); out.push_back(corner[2]);
-                out.push_back(corner[0]); out.push_back(corner[2]); out.push_back(corner[3]);
-            };
-            for (const auto& tag : fieldAprilTags) {
-                addQuad(tag, 0, 0, 5.0, 0.002, whiteBatch.positions);
-                addQuad(tag, 0, 0, 4.0, 0.0035, blackBatch.positions);
-                if (tag.id < 0 || tag.id > 32) continue;
-                const uint64_t code = kTag36h11Codes[tag.id];
-                for (int i = 0; i < 36; ++i) {
-                    if (!(code & (1ULL << (35 - i)))) continue;
-                    addQuad(tag, kBitX[i] - 3.5, 3.5 - kBitY[i], 0.5, 0.005, cellBatch.positions);
-                }
+            for (const auto& tag : fieldAprilTags)
+            {
+                const double yaw = tag.yawDeg * 3.14159265358979323846 / 180.0;
+                const glm::dvec3 centerEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                    tag.pos, manifest.fieldLengthM, manifest.fieldWidthM);
+                FRCBananaSim::Renderer::AprilTagQuadSubmission quad;
+                quad.centerEngine = glm::vec3(centerEng);
+                quad.normalEngine = glm::vec3(static_cast<float>(std::sin(yaw)), 0.0f, static_cast<float>(std::cos(yaw)));
+                quad.rightEngine = glm::vec3(static_cast<float>(std::cos(yaw)), 0.0f, static_cast<float>(-std::sin(yaw)));
+                quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
+                quad.tagSizeM = 0.1651f;
+                quad.tagId = tag.id;
+                quad.family = "tag36h11";
+                quad.roughness = 0.42f;
+                quad.metallic = 0.0f;
+                sceneAprilTagQuads.push_back(std::move(quad));
             }
-            if (!whiteBatch.positions.empty()) sceneExtraTriangles.push_back(std::move(whiteBatch));
-            if (!blackBatch.positions.empty()) sceneExtraTriangles.push_back(std::move(blackBatch));
-            if (!cellBatch.positions.empty()) sceneExtraTriangles.push_back(std::move(cellBatch));
         }
 
-        // B. Propagate world transforms and render solid 3D meshes.
+        // B. Propagate world transforms and render solid 3D meshes (including PBR AprilTags).
         scene.RenderUpdateSystems();
 
-        // B2. Block 10 Dual-Path Vision: GPU Offscreen Optics + Analytical NT4 / Web Streaming
+        // B2. Block 11 Pixel-Only Vision: Async Double-Buffered PBO Readback -> Pixel Solvers -> LatencyRingBuffer -> NT4
         {
             static auto s_prevVisionTime = std::chrono::steady_clock::now();
             const auto nowTp = std::chrono::steady_clock::now();
@@ -1787,145 +1759,114 @@ int main(int argc, char* argv[])
             visionSystem.UpdateCpuBudget(visionDtS);
             limelightNt4.PollSubscribers(visionSystem);
 
+            const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
+            const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
+
+            // 1. Consume completed async PBO frames from previous renders (zero GPU stall)
+            FRCBananaSim::Renderer::CompletedCameraFrame completedFrame;
+            std::vector<uint8_t> jpegTmp;
+            for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+            {
+                const auto& camSt = visionSystem.GetCameras()[ci];
+                if (!camSt.config.enabled) continue;
+                if (renderer.ConsumeCompletedCameraReadback(camSt.renderConfig.name, completedFrame, false))
+                {
+                    if (camSt.config.cameraKind != "driver_usb")
+                    {
+                        FRCBananaSim::Vision::CapturedCameraFrame cap;
+                        cap.width = completedFrame.width;
+                        cap.height = completedFrame.height;
+                        cap.captureSimTimeS = completedFrame.captureSimTimeS;
+                        cap.pboReadbackMs = completedFrame.readbackMs;
+                        cap.rgbaTopToBottom = completedFrame.rgba8TopToBottom.data();
+                        cap.grayTopToBottom = completedFrame.gray8TopToBottom.data();
+                        cap.rgbaSizeBytes = completedFrame.rgba8TopToBottom.size();
+                        cap.graySizeBytes = completedFrame.gray8TopToBottom.size();
+                        visionSystem.ProcessCameraPixels(ci, cap, fieldAprilTags, fieldLenM, fieldWidM);
+                    }
+                    if (visionSystem.HasMjpegSubscribers(ci)
+                        && !completedFrame.rgba8TopToBottom.empty()
+                        && FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
+                            completedFrame.width, completedFrame.height,
+                            completedFrame.rgba8TopToBottom.data(), 80, jpegTmp))
+                    {
+                        visionSystem.SetJpegFrame(ci, std::move(jpegTmp));
+                    }
+                }
+            }
+
+            // 2. Flush ready LatencyRingBuffer packets up to current simTimeS -> NT4
+            visionSystem.FlushReadyResults(simTimeS);
+            if (limelightNt4.IsRunning())
+            {
+                limelightNt4.Publish(visionSystem);
+                limelightNt4.Flush();
+            }
+
+            // 3. Always-on offscreen camera render + async PBO DMA kick for due vision cameras
             bool anyGpuRenderNeeded = false;
             for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
             {
                 const auto& camSt = visionSystem.GetCameras()[ci];
                 if (!camSt.config.enabled || !camSt.dueThisStep) continue;
-                if (limelightStudioPanel.IsOpen() || visionSystem.HasMjpegSubscribers(ci))
+                if (camSt.config.cameraKind != "driver_usb"
+                    || limelightStudioPanel.IsOpen()
+                    || visionSystem.HasMjpegSubscribers(ci))
                 {
                     anyGpuRenderNeeded = true;
                     break;
                 }
             }
 
-            FRCBananaSim::Renderer::RenderFrameSubmission camSubmission;
             if (anyGpuRenderNeeded)
             {
+                FRCBananaSim::Renderer::RenderFrameSubmission camSubmission;
                 renderSystemPtr->BuildSubmission(camSubmission);
-            }
 
-            const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
-            const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
-            const auto chassisWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, robot.chassisEntity, &joltContext);
-            const glm::dvec3 robotPosNwu = FRCBananaSim::Field::FieldCoords::EngineToWpiNwu(
-                glm::dvec3(chassisWorld.position), fieldLenM, fieldWidM);
-            const glm::dquat robotQuatNwu = FRCBananaSim::Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisWorld.rotation);
-            const glm::dvec3 robotEulerNwu = glm::eulerAngles(robotQuatNwu);
-            const double robotRollDeg = glm::degrees(robotEulerNwu.x);
-            const double robotPitchDeg = glm::degrees(robotEulerNwu.y);
-            const double robotYawDeg = glm::degrees(robotEulerNwu.z);
+                const auto chassisWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, robot.chassisEntity, &joltContext);
+                const glm::dvec3 robotPosNwu = FRCBananaSim::Field::FieldCoords::EngineToWpiNwu(
+                    glm::dvec3(chassisWorld.position), fieldLenM, fieldWidM);
+                const glm::dquat robotQuatNwu = FRCBananaSim::Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisWorld.rotation);
+                const glm::dvec3 robotEulerNwu = glm::eulerAngles(robotQuatNwu);
+                const double robotRollDeg = glm::degrees(robotEulerNwu.x);
+                const double robotPitchDeg = glm::degrees(robotEulerNwu.y);
+                const double robotYawDeg = glm::degrees(robotEulerNwu.z);
 
-            FRCBananaSim::Vision::OcclusionRayFn occlusionFn;
-            if (visionOcclusionRaycast && joltContext.IsInitialized())
-            {
-                occlusionFn = [&](const glm::vec3& fromEng, const glm::vec3& toEng) -> bool
+                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
                 {
-                    const glm::vec3 dir = toEng - fromEng;
-                    if (glm::dot(dir, dir) < 1e-6f) return false;
-                    JPH::RRayCast ray(
-                        JPH::RVec3(fromEng.x, fromEng.y, fromEng.z),
-                        JPH::Vec3(dir.x, dir.y, dir.z));
-                    JPH::RayCastResult hit;
-                    JPH::IgnoreMultipleBodiesFilter filter;
-                    for (const auto& [_, linkEnt] : robot.linkEntities)
+                    const auto& camStCopy = visionSystem.GetCameras()[ci];
+                    if (!camStCopy.config.enabled || !camStCopy.dueThisStep) continue;
+                    const bool wantGpu = (camStCopy.config.cameraKind != "driver_usb")
+                        || limelightStudioPanel.IsOpen()
+                        || visionSystem.HasMjpegSubscribers(ci);
+                    if (!wantGpu) continue;
+
+                    Entity mountEntity = robot.chassisEntity;
+                    if (!camStCopy.config.parentLink.empty())
                     {
-                        if (auto* rb = scene.GetComponent<RigidBodyComponent>(linkEnt))
-                        {
-                            if (!rb->bodyID.IsInvalid()) filter.IgnoreBody(rb->bodyID);
-                        }
+                        auto lit = robot.linkEntities.find(camStCopy.config.parentLink);
+                        if (lit != robot.linkEntities.end()) mountEntity = lit->second;
                     }
-                    if (auto* crb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+                    const auto linkWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, mountEntity, &joltContext);
+                    visionSystem.UpdateCameraPoseAndMotion(
+                        ci,
+                        linkWorld.position,
+                        linkWorld.rotation,
+                        linkWorld.linearVelocity,
+                        linkWorld.angularVelocity,
+                        robotPosNwu,
+                        robotRollDeg,
+                        robotPitchDeg,
+                        robotYawDeg,
+                        fieldLenM,
+                        fieldWidM);
+
+                    const auto& updatedCam = visionSystem.GetCameras()[ci];
+                    if (renderer.RenderSimCamera(updatedCam.renderConfig, updatedCam.worldPose, camSubmission))
                     {
-                        if (!crb->bodyID.IsInvalid()) filter.IgnoreBody(crb->bodyID);
-                    }
-                    return joltContext.GetPhysicsSystem().GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter)
-                        && hit.mFraction < 0.99f;
-                };
-            }
-
-            std::vector<FRCBananaSim::Vision::LiveGamePiece> liveVisionPieces;
-            auto gatherPieceList = [&](const std::vector<Entity>& ents)
-            {
-                for (Entity pe : ents)
-                {
-                    auto* gp = scene.GetComponent<FRCBananaSim::Interaction::Components::GamePieceComponent>(pe);
-                    auto* pt = scene.GetComponent<TransformComponent>(pe);
-                    if (!gp || !pt) continue;
-                    if (gp->state != FRCBananaSim::Interaction::Components::GamePieceState::Free
-                        && gp->state != FRCBananaSim::Interaction::Components::GamePieceState::Launched)
-                    {
-                        continue;
-                    }
-                    FRCBananaSim::Vision::LiveGamePiece lp;
-                    lp.typeId = gp->spec.name.empty() ? "fuel" : gp->spec.name;
-                    lp.worldPosEngine = pt->position;
-                    lp.diameterM = gp->spec.outerRadiusM * 2.0;
-                    liveVisionPieces.push_back(std::move(lp));
-                }
-            };
-            gatherPieceList(world.GetManagedPieceEntities());
-            gatherPieceList(world.GetFreePieceEntities());
-
-            std::vector<uint8_t> rgbaTmp;
-            std::vector<uint8_t> jpegTmp;
-            for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
-            {
-                const auto& camStCopy = visionSystem.GetCameras()[ci];
-                if (!camStCopy.config.enabled || !camStCopy.dueThisStep) continue;
-
-                Entity mountEntity = robot.chassisEntity;
-                if (!camStCopy.config.parentLink.empty())
-                {
-                    auto lit = robot.linkEntities.find(camStCopy.config.parentLink);
-                    if (lit != robot.linkEntities.end()) mountEntity = lit->second;
-                }
-                const auto linkWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, mountEntity, &joltContext);
-                visionSystem.UpdateCameraPoseAndMotion(
-                    ci,
-                    linkWorld.position,
-                    linkWorld.rotation,
-                    linkWorld.linearVelocity,
-                    linkWorld.angularVelocity,
-                    robotPosNwu,
-                    robotRollDeg,
-                    robotPitchDeg,
-                    robotYawDeg,
-                    fieldLenM,
-                    fieldWidM);
-
-                const auto& updatedCam = visionSystem.GetCameras()[ci];
-                const bool wantMjpeg = visionSystem.HasMjpegSubscribers(ci);
-                if (limelightStudioPanel.IsOpen() || wantMjpeg)
-                {
-                    renderer.RenderSimCamera(updatedCam.renderConfig, updatedCam.worldPose, camSubmission);
-                    if (wantMjpeg)
-                    {
-                        // TODO(Block 11): Replace synchronous ReadCameraImageRgba8 + JPEG encode with async GL_PIXEL_PACK_BUFFER readback.
-                        int rw = 0, rh = 0;
-                        if (renderer.ReadCameraImageRgba8(updatedCam.renderConfig.name, rw, rh, rgbaTmp)
-                            && FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(rw, rh, rgbaTmp.data(), 80, jpegTmp))
-                        {
-                            visionSystem.SetJpegFrame(ci, std::move(jpegTmp));
-                        }
+                        renderer.BeginAsyncCameraReadback(updatedCam.renderConfig.name, simTimeS);
                     }
                 }
-
-                // TODO(Block 11): Replace analytical EvaluateCamera projection/occlusion/noise solver with real AprilTag solvePnP on PBO readback frames.
-                visionSystem.EvaluateCamera(
-                    ci,
-                    fieldAprilTags,
-                    fieldLenM,
-                    fieldWidM,
-                    world.GetPieceManager(),
-                    occlusionFn,
-                    liveVisionPieces.empty() ? nullptr : &liveVisionPieces);
-            }
-
-            if (limelightNt4.IsRunning())
-            {
-                limelightNt4.Publish(visionSystem);
-                limelightNt4.Flush();
             }
         }
 
@@ -1936,6 +1877,31 @@ int main(int argc, char* argv[])
             showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
             projectileTrajectoryHistory,
             world.HasFieldManifest() ? &world.GetFieldManifest() : nullptr);
+
+        // Block 11 3D Ghost Robot Pose overlay (MT1 cyan, MT2 bright green)
+        if (limelightStudioPanel.IsOpen() && limelightStudioPanel.ShowGhostRobotPose()
+            && visionSystem.GetCameraCount() > 0)
+        {
+            const size_t selIdx = static_cast<size_t>(std::clamp(
+                limelightStudioPanel.SelectedCameraIndex(), 0,
+                static_cast<int>(visionSystem.GetCameraCount()) - 1));
+            const auto& r = visionSystem.GetCameras()[selIdx].result;
+            const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
+            const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
+            auto drawGhost = [&](const std::vector<double>& bp, const glm::vec3& col, float yOff)
+            {
+                if (bp.size() < 6 || !r.valid) return;
+                const glm::dvec3 pEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                    glm::dvec3(bp[0], bp[1], bp[2]), fieldLenM, fieldWidM);
+                const glm::quat qEng = glm::angleAxis(glm::radians(static_cast<float>(bp[5])), glm::vec3(0.0f, 1.0f, 0.0f));
+                const glm::vec3 c = glm::vec3(pEng) + glm::vec3(0.0f, yOff, 0.0f);
+                FRCBananaSim::Utils::DebugDraw::OrientedBox(c, qEng, glm::vec3(0.36f, 0.22f, 0.36f), col, false);
+                const glm::vec3 fwd = qEng * glm::vec3(0.0f, 0.0f, 0.55f);
+                FRCBananaSim::Utils::DebugDraw::Line(c, c + fwd, col, false);
+            };
+            drawGhost(r.botpose_wpiblue, glm::vec3(0.15f, 0.85f, 1.0f), 0.24f);
+            drawGhost(r.botpose_orb_wpiblue, glm::vec3(0.25f, 1.0f, 0.45f), 0.26f);
+        }
 
         // D. Flush Line Buffer to GPU
         renderer.FlushDebugDraw();

@@ -52,6 +52,7 @@
 #include "Renderer/Block10CameraTests.h"
 #include "Robot/CameraSchemaAndLinterTests.h"
 #include "Vision/LimelightBackendAndNT4Tests.h"
+#include "Vision/Block11PixelVisionTests.h"
 
 #include <iostream>
 #include <string>
@@ -103,6 +104,7 @@ using FRCBananaSim::Tests::RunBlock9RenderTests;
 using FRCBananaSim::Tests::RunBlock10CameraTests;
 using FRCBananaSim::Tests::RunCameraSchemaAndLinterTests;
 using FRCBananaSim::Tests::RunLimelightBackendAndNT4Tests;
+using FRCBananaSim::Tests::RunBlock11PixelVisionTests;
 
 int main(int argc, char* argv[])
 {
@@ -359,6 +361,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunLimelightBackendAndNT4Tests(ctx);
         }
+        else if (arg == "--block11-pixel-vision")
+        {
+            runAll = false;
+            RunBlock11PixelVisionTests(ctx);
+        }
         else
         {
             std::cerr << "Unknown test flag: " << arg << "\n";
@@ -413,6 +420,7 @@ int main(int argc, char* argv[])
         RunBlock10CameraTests(ctx);
         RunCameraSchemaAndLinterTests(ctx);
         RunLimelightBackendAndNT4Tests(ctx);
+        RunBlock11PixelVisionTests(ctx);
     }
 
     std::cout << "======================================\n";

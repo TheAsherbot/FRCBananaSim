@@ -305,6 +305,25 @@ namespace FRCBananaSim::Calibration
             pages.push_back(std::move(mat));
         }
 
+        // 6. Vision Cameras (per non-driver camera)
+        for (const auto& cam : sidecar.cameras)
+        {
+            if (cam.name.empty() || cam.cameraKind == "driver_usb") continue;
+            CalibrationPageDescriptor p;
+            p.id = "camera." + cam.name;
+            p.title = "Vision: " + cam.name;
+            p.kind = CalibrationPageKind::CameraVision;
+            p.overlaySubsystem = "cameras." + cam.name;
+            p.targetId = p.overlaySubsystem;
+            p.mechanismName = cam.name;
+            p.mechanismRole = cam.hardwarePreset;
+            for (const auto& s : CalibrationParameterRegistry::GetSpecsForSubsystem(p.overlaySubsystem))
+            {
+                p.paramKeys.push_back(s.canonicalKey);
+            }
+            pages.push_back(std::move(p));
+        }
+
         return pages;
     }
 }

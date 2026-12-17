@@ -7,6 +7,8 @@
 #include "Robot/Schema/RobotManifest.h"
 
 #include <glm/geometric.hpp>
+#include <algorithm>
+#include <cmath>
 #include <unordered_set>
 
 namespace FRCBananaSim::Robot::Schema
@@ -665,6 +667,96 @@ namespace FRCBananaSim::Robot::Schema
             cam.targetFps = 30.0;
             fillFocalFromFov(cam.intrinsics);
         }
+
+        ApplyCameraLatencyPreset(cam.optics, "hardware_typical", preset);
+    }
+
+    void ApplyCameraLatencyPreset(CameraOpticsConfig& optics, const std::string& latencyPreset, const std::string& hardwarePreset)
+    {
+        optics.latencyPreset = latencyPreset;
+        if (latencyPreset == "custom") return;
+        if (latencyPreset == "ideal_zero")
+        {
+            optics.extraPipelineDelayMs = 0.0;
+            optics.latencyJitterMs = 0.0;
+            optics.frameDropPct = 0.0;
+            return;
+        }
+        if (latencyPreset == "systemcore_loaded")
+        {
+            optics.extraPipelineDelayMs = 26.0;
+            optics.latencyJitterMs = 5.0;
+            optics.frameDropPct = 1.5;
+            return;
+        }
+
+        // "hardware_typical" baseline per camera hardware preset
+        if (hardwarePreset == "limelight_4")
+        {
+            optics.extraPipelineDelayMs = 10.0;
+            optics.latencyJitterMs = 1.5;
+            optics.frameDropPct = 0.0;
+        }
+        else if (hardwarePreset == "limelight_3g" || hardwarePreset == "limelight_3a")
+        {
+            optics.extraPipelineDelayMs = 15.0;
+            optics.latencyJitterMs = 2.5;
+            optics.frameDropPct = 0.0;
+        }
+        else if (hardwarePreset == "limelight_3" || hardwarePreset == "limelight_2_plus")
+        {
+            optics.extraPipelineDelayMs = 18.0;
+            optics.latencyJitterMs = 3.0;
+            optics.frameDropPct = 0.0;
+        }
+        else
+        {
+            optics.extraPipelineDelayMs = 22.0;
+            optics.latencyJitterMs = 4.0;
+            optics.frameDropPct = 0.0;
+        }
+    }
+
+    double EstimatePipelineFpsCap(const RobotCameraConfig& cam, const VisionPipelineConfig* pipe)
+    {
+        const double sensorFps = std::max(1.0, cam.targetFps);
+        if (cam.cameraKind == "driver_usb") return sensorFps;
+
+        const std::string& hp = cam.hardwarePreset;
+        // Baseline AprilTag decimate=1 throughput at native preset resolution
+        double baseAtFps = 30.0;
+        double refPixels = 1280.0 * 800.0;
+        if (hp == "limelight_2_plus") { baseAtFps = 40.0; refPixels = 640.0 * 480.0; }
+        else if (hp == "limelight_3") { baseAtFps = 23.0; refPixels = 1280.0 * 960.0; }
+        else if (hp == "limelight_3a") { baseAtFps = 28.0; refPixels = 1280.0 * 800.0; }
+        else if (hp == "limelight_3g") { baseAtFps = 34.0; refPixels = 1280.0 * 800.0; }
+        else if (hp == "limelight_4") { baseAtFps = 45.0; refPixels = 1280.0 * 800.0; }
+        else if (hp == "arducam_ov9281" || hp == "innomaker_ov9281") { baseAtFps = 36.0; refPixels = 1280.0 * 800.0; }
+        else if (hp == "arducam_ov9782") { baseAtFps = 34.0; refPixels = 1280.0 * 800.0; }
+        else if (hp == "arducam_ov2311") { baseAtFps = 24.0; refPixels = 1600.0 * 1300.0; }
+        else if (hp == "generic_usb_webcam") { baseAtFps = 25.0; refPixels = 640.0 * 480.0; }
+
+        const double actualPixels = std::max(1.0, static_cast<double>(cam.intrinsics.widthPx) * static_cast<double>(cam.intrinsics.heightPx));
+        const double resScale = std::clamp(refPixels / actualPixels, 0.35, 3.0);
+
+        const std::string pType = pipe ? pipe->type : "apriltag";
+        double pipeScale = 1.0;
+        if (pType == "apriltag")
+        {
+            const double dec = (pipe && pipe->decimate >= 1.0) ? pipe->decimate : 1.0;
+            pipeScale = 1.0 + 0.9 * (std::clamp(dec, 1.0, 4.0) - 1.0);
+        }
+        else if (pType == "color")
+        {
+            pipeScale = 2.6;
+        }
+        else if (pType == "detector" || pType == "classifier")
+        {
+            pipeScale = 0.85;
+        }
+
+        const double pipelineFps = std::clamp(baseAtFps * resScale * pipeScale, 4.0, 240.0);
+        return std::min(sensorFps, pipelineFps);
     }
 
     bool ValidateCameraConfigs(

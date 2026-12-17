@@ -74,6 +74,13 @@ namespace FRCBananaSim::Vision
             cam.optics.shutterMode = (ov->shutterMode == "rolling") ? "rolling" : "global";
             cam.optics.rollingShutterReadoutS = std::clamp(ov->rollingShutterReadoutS, 0.0, 0.1);
         }
+        if (ov->hasLatency)
+        {
+            cam.optics.latencyPreset = ov->latencyPreset;
+            cam.optics.extraPipelineDelayMs = std::clamp(ov->extraPipelineDelayMs, 0.0, 200.0);
+            cam.optics.latencyJitterMs = std::clamp(ov->latencyJitterMs, 0.0, 50.0);
+            cam.optics.frameDropPct = std::clamp(ov->frameDropPct, 0.0, 95.0);
+        }
         if (ov->hasRobotSpacePoseOverride)
         {
             cam.mountOffsetM = ov->mountOffsetM;
@@ -163,6 +170,14 @@ namespace FRCBananaSim::Vision
                         ov.shutterMode = j.value("shutterMode", std::string("global"));
                         ov.rollingShutterReadoutS = j.value("rollingShutterReadoutS", 0.0);
                     }
+                    if (j.contains("latencyPreset") || j.contains("extraPipelineDelayMs") || j.contains("latencyJitterMs") || j.contains("frameDropPct"))
+                    {
+                        ov.hasLatency = true;
+                        ov.latencyPreset = j.value("latencyPreset", std::string("hardware_typical"));
+                        ov.extraPipelineDelayMs = j.value("extraPipelineDelayMs", 14.0);
+                        ov.latencyJitterMs = j.value("latencyJitterMs", 2.5);
+                        ov.frameDropPct = j.value("frameDropPct", 0.0);
+                    }
                     if (j.contains("mountOffset_m") && j["mountOffset_m"].is_array() && j["mountOffset_m"].size() >= 3)
                     {
                         ov.hasRobotSpacePoseOverride = true;
@@ -202,6 +217,31 @@ namespace FRCBananaSim::Vision
                             {
                                 for (int k = 0; k < 4; ++k) p.cropRect[k] = pj["cropRect"][k].get<double>();
                             }
+                            if (pj.contains("hsvMin") && pj["hsvMin"].is_array() && pj["hsvMin"].size() >= 3)
+                            {
+                                for (int k = 0; k < 3; ++k) p.hsvMin[k] = pj["hsvMin"][k].get<double>();
+                            }
+                            if (pj.contains("hsvMax") && pj["hsvMax"].is_array() && pj["hsvMax"].size() >= 3)
+                            {
+                                for (int k = 0; k < 3; ++k) p.hsvMax[k] = pj["hsvMax"][k].get<double>();
+                            }
+                            if (pj.contains("targetClasses") && pj["targetClasses"].is_array())
+                            {
+                                for (const auto& tc : pj["targetClasses"])
+                                {
+                                    if (tc.is_string()) p.targetClasses.push_back(tc.get<std::string>());
+                                }
+                            }
+                            p.modelPath = pj.value("modelPath", p.modelPath);
+                            p.labelsPath = pj.value("labelsPath", p.labelsPath);
+                            p.confidenceThreshold = pj.value("confidenceThreshold", p.confidenceThreshold);
+                            p.nmsIouThreshold = pj.value("nmsIouThreshold", p.nmsIouThreshold);
+                            p.erosionSteps = pj.value("erosionSteps", p.erosionSteps);
+                            p.dilationSteps = pj.value("dilationSteps", p.dilationSteps);
+                            p.minAspectRatio = pj.value("minAspectRatio", p.minAspectRatio);
+                            p.maxAspectRatio = pj.value("maxAspectRatio", p.maxAspectRatio);
+                            p.minFullness = pj.value("minFullness", p.minFullness);
+                            p.sortMode = pj.value("sortMode", p.sortMode);
                             ov.pipelineOverrides[p.index] = p;
                         }
                     }
@@ -243,6 +283,13 @@ namespace FRCBananaSim::Vision
                         cNode["shutterMode"] = ov.shutterMode;
                         cNode["rollingShutterReadoutS"] = ov.rollingShutterReadoutS;
                     }
+                    if (ov.hasLatency)
+                    {
+                        cNode["latencyPreset"] = ov.latencyPreset;
+                        cNode["extraPipelineDelayMs"] = ov.extraPipelineDelayMs;
+                        cNode["latencyJitterMs"] = ov.latencyJitterMs;
+                        cNode["frameDropPct"] = ov.frameDropPct;
+                    }
                     if (ov.hasRobotSpacePoseOverride)
                     {
                         cNode["mountOffset_m"] = { ov.mountOffsetM.x, ov.mountOffsetM.y, ov.mountOffsetM.z };
@@ -268,6 +315,19 @@ namespace FRCBananaSim::Vision
                             pj["minAreaPct"] = p.minAreaPct;
                             pj["maxAreaPct"] = p.maxAreaPct;
                             pj["cropRect"] = { p.cropRect[0], p.cropRect[1], p.cropRect[2], p.cropRect[3] };
+                            pj["hsvMin"] = { p.hsvMin[0], p.hsvMin[1], p.hsvMin[2] };
+                            pj["hsvMax"] = { p.hsvMax[0], p.hsvMax[1], p.hsvMax[2] };
+                            if (!p.targetClasses.empty()) pj["targetClasses"] = p.targetClasses;
+                            if (!p.modelPath.empty()) pj["modelPath"] = p.modelPath;
+                            if (!p.labelsPath.empty()) pj["labelsPath"] = p.labelsPath;
+                            pj["confidenceThreshold"] = p.confidenceThreshold;
+                            pj["nmsIouThreshold"] = p.nmsIouThreshold;
+                            pj["erosionSteps"] = p.erosionSteps;
+                            pj["dilationSteps"] = p.dilationSteps;
+                            pj["minAspectRatio"] = p.minAspectRatio;
+                            pj["maxAspectRatio"] = p.maxAspectRatio;
+                            pj["minFullness"] = p.minFullness;
+                            pj["sortMode"] = p.sortMode;
                             pipes[std::to_string(slot)] = pj;
                         }
                         cNode["pipelines"] = pipes;

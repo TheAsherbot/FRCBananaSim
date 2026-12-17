@@ -33,6 +33,7 @@ namespace FRCBananaSim::Calibration
             if (auto s = NormalizePrefixPattern(key, "couplings.", "couplings.<name>"); !s.empty()) return s;
             if (auto s = NormalizePrefixPattern(key, "rollers.", "rollers.<name>"); !s.empty()) return s;
             if (auto s = NormalizePrefixPattern(key, "materials.", "materials.<name>"); !s.empty()) return s;
+            if (auto s = NormalizePrefixPattern(key, "cameras.", "cameras.<name>"); !s.empty()) return s;
             return std::string(key);
         }
 
@@ -407,7 +408,15 @@ namespace FRCBananaSim::Calibration
                 { "materials.<name>.restitution", "Material Bounce Restitution", "materials", "dimensionless",
                   0.15, 0.15, 0.10, 0.0, 0.98, false,
                   "Elastic rebound coefficient (0 = dead stop, 1 = perfect bounce).",
-                  "Drop object from known height h0 and measure bounce h1: e = sqrt(h1 / h0)." }
+                  "Drop object from known height h0 and measure bounce h1: e = sqrt(h1 / h0)." },
+
+                // =============================================================
+                // --- Vision Cameras (cameras.<name>.<field>) ---
+                // =============================================================
+                { "cameras.<name>.pipelineFpsCap", "Measured Pipeline FPS Cap", "cameras", "Hz",
+                  30.0, 30.0, 15.0, 4.0, 240.0, false,
+                  "Measured hardware vision pipeline throughput cap (Hz). Preset-seeded unless calibrated from real Limelight FPS.",
+                  "Read average FPS from the Limelight Web UI or NT while running your target pipeline and enter it here." }
             };
             return kSpecs;
         }
@@ -495,6 +504,13 @@ namespace FRCBananaSim::Calibration
             placeholder = "materials.<name>";
             prefix = "materials.";
         }
+        else if (subsystem.rfind("cameras.", 0) == 0)
+        {
+            instanceName = std::string(subsystem.substr(8));
+            targetSub = "cameras";
+            placeholder = "cameras.<name>";
+            prefix = "cameras.";
+        }
 
         for (const auto& spec : BuildCatalog())
         {
@@ -534,6 +550,7 @@ namespace FRCBananaSim::Calibration
         if (auto s = extractNamed("mechanisms."); !s.empty()) return s;
         if (auto s = extractNamed("couplings."); !s.empty()) return s;
         if (auto s = extractNamed("rollers."); !s.empty()) return s;
+        if (auto s = extractNamed("cameras."); !s.empty()) return s;
         return "";
     }
 
@@ -550,7 +567,7 @@ namespace FRCBananaSim::Calibration
         }
 
         double si = rawValue;
-        if (!unit.empty() && unit != "dimensionless" && unit != "none")
+        if (!unit.empty() && unit != "dimensionless" && unit != "none" && unit != "Hz" && unit != "fps")
         {
             const std::string unitStr(unit);
             if (!Core::Units::Units::IsValidUnit(unitStr))

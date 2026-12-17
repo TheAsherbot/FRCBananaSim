@@ -120,6 +120,7 @@ namespace FRCBananaSim::Tests
         {
             LimelightProfileStore emptyStore;
             VisionSystem vs;
+            vs.SetAllowAnalyticalHeadless(true);
             RobotCameraConfig cam;
             cam.name = "limelight";
             cam.cameraKind = "limelight_hw";
@@ -133,6 +134,7 @@ namespace FRCBananaSim::Tests
             cam.pipelines = { p0 };
 
             vs.ConfigureFromSidecar({ cam }, emptyStore, "testbot");
+            vs.SetAllowAnalyticalHeadless(true);
             vs.UpdateCpuBudget(0.02);
             vs.UpdateCameraPoseAndMotion(0, robotEng, robotRotEng, glm::vec3(0.0f), glm::vec3(0.0f), robotNwu, 0.0, 0.0, 0.0, fieldL, fieldW);
             vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);
@@ -184,6 +186,7 @@ namespace FRCBananaSim::Tests
 
                 LimelightProfileStore emptyStore;
                 VisionSystem vs;
+                vs.SetAllowAnalyticalHeadless(true);
                 RobotCameraConfig cam;
                 cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
                 ApplyCameraHardwarePreset(cam, "limelight_3g");
@@ -193,6 +196,7 @@ namespace FRCBananaSim::Tests
                 VisionPipelineConfig p3{ 3, "Det3", "detector" };
                 cam.pipelines = { p0, p3 };
                 vs.ConfigureFromSidecar({ cam }, emptyStore, "nttest");
+                vs.SetAllowAnalyticalHeadless(true);
 
                 LimelightNT4Bridge bridge;
                 TEST_EXPECT_TRUE(ctx, bridge.StartClient("127.0.0.1", testNtPort));
@@ -236,10 +240,12 @@ namespace FRCBananaSim::Tests
 
             LimelightProfileStore profileStore;
             VisionSystem vs;
+            vs.SetAllowAnalyticalHeadless(true);
             RobotCameraConfig cam;
             cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
             ApplyCameraHardwarePreset(cam, "limelight_2_plus");
             vs.ConfigureFromSidecar({ cam }, profileStore, "httptest");
+            vs.SetAllowAnalyticalHeadless(true);
             vs.UpdateCpuBudget(0.02);
             vs.UpdateCameraPoseAndMotion(0, robotEng, robotRotEng, glm::vec3(0.0f), glm::vec3(0.0f), robotNwu, 0.0, 0.0, 0.0, fieldL, fieldW);
             vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);

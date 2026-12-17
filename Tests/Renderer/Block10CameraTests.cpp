@@ -439,6 +439,7 @@ namespace
         p0.index = 0; p0.type = "apriltag";
         scCam.pipelines = { p0 };
         vs.ConfigureFromSidecar({ scCam }, emptyProfileStore, "b10camtest");
+        vs.SetAllowAnalyticalHeadless(true);
 
         const double fieldL = 16.54, fieldW = 8.21;
         const glm::dvec3 robotNwu(5.0, 4.0, 0.0);

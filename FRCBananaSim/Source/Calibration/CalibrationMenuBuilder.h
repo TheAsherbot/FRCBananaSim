@@ -30,7 +30,8 @@ namespace FRCBananaSim::Calibration
         Differential,
         Coupling,
         RollersFallback,
-        Materials
+        Materials,
+        CameraVision
     };
 
     struct CalibrationPageDescriptor

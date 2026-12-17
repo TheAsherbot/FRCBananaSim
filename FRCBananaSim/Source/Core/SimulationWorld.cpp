@@ -701,6 +701,8 @@ namespace FRCBananaSim::Core
         slot.config = cfg;
         slot.config.enabled = true;
         slot.loadedSidecar = loader.GetSidecar();
+        slot.loadedCalibrationOverlay = loader.GetCalibrationOverlay();
+        slot.loadedSourceHashes = loader.GetBaseSourceHashes();
 
         glm::vec3 spawnPosEngine(0.0f, 0.002f, 0.0f);
         glm::quat spawnRotEngine(1.0f, 0.0f, 0.0f, 0.0f);
