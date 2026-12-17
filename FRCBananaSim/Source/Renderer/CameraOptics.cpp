@@ -393,16 +393,37 @@ namespace FRCBananaSim::Renderer
             if (outError) *outError = "Could not open calibration file: " + path.string();
             return false;
         }
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        return ParseCameraCalibrationJson(ss.str(), outIntrinsics, outError);
+    }
 
+    bool ParseCameraCalibrationJson(
+        const std::string& jsonText,
+        CameraIntrinsics& outIntrinsics,
+        std::string* outError)
+    {
         nlohmann::json root;
         try
         {
-            ifs >> root;
+            root = nlohmann::json::parse(jsonText);
         }
         catch (const std::exception& e)
         {
             if (outError) *outError = std::string("Invalid calibration JSON: ") + e.what();
             return false;
+        }
+
+        // Limelight REST cal endpoints may wrap the result or return a 1-entry array.
+        if (root.is_array() && !root.empty() && root[0].is_object()) root = root[0];
+        for (const char* wrap : { "calibration", "result", "data", "calibrationResult" })
+        {
+            if (root.is_object() && root.contains(wrap) && root[wrap].is_object()
+                && !root.contains("cameraMatrix") && !root.contains("camera_matrix") && !root.contains("fx"))
+            {
+                root = root[wrap];
+                break;
+            }
         }
 
         // PhotonVision config.json wraps entries in "calibrations": pick the entry
@@ -438,6 +459,11 @@ namespace FRCBananaSim::Renderer
             // PhotonVision export: "resolution": {"width": W, "height": H}
             parsed.width = root["resolution"].value("width", parsed.width);
             parsed.height = root["resolution"].value("height", parsed.height);
+        }
+        else if (root.contains("imageSize") && root["imageSize"].is_array() && root["imageSize"].size() >= 2)
+        {
+            parsed.width = root["imageSize"][0].get<int>();
+            parsed.height = root["imageSize"][1].get<int>();
         }
         else if (root.contains("Resolution") && root["Resolution"].is_array() && root["Resolution"].size() >= 2)
         {

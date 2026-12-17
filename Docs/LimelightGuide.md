@@ -371,6 +371,15 @@ sigma) — it does not go invalid.
   **CalibrationConfigurator** (`cameras.<name>.pipelineFpsCap` -> `calibrated.json`).
   Changing pipeline type, resolution, or decimate re-derives the preset estimate
   until re-calibrated.
+- **Fetch from Limelight (CalibrationConfigurator):** on a Vision camera page,
+  enter the real Limelight's host/IP (default `limelight.local`) and click
+  **Fetch from Limelight**. It reads lens calibration from `:5807/cal-file`
+  (fallback `/cal-eeprom`, then factory `/cal-default`, with the source shown),
+  samples `/results` + `/status` for ~10 s to average pipeline FPS and
+  `cl`/`tl` latency, and reads active-pipeline exposure/gain. Everything is
+  stored as `cameras.<name>.*` in `calibrated.json` (sidecar untouched) and
+  applied by Main over the sidecar preset: intrinsics/distortion, FPS cap,
+  latency-model seeding (measured `cl`/`tl`), and exposure/gain optics.
 - **Latency Ring Buffer:** Frames are stamped at physics shutter capture time
   and queued through `LatencyRingBuffer` (PBO readback + CPU compute +
   `extraPipelineDelayMs` + deterministic jitter + `frameDropPct`), publishing

@@ -43,6 +43,7 @@
 #include "Interaction/BallChassisContactTest.h"
 #include "Robot/ArcRampTest.h"
 #include "Robot/CalibrationOverlayTest.h"
+#include "Robot/LimelightFetchTest.h"
 #include "Robot/CalibrationSwerveTest.h"
 #include "Robot/CalibrationMechanismTest.h"
 #include "Robot/CalibrationSupervisorTest.h"
@@ -95,6 +96,7 @@ using FRCBananaSim::Tests::RunEngineCollisionTest;
 using FRCBananaSim::Tests::RunRollerContactSpikeTest;
 using FRCBananaSim::Tests::RunBallChassisContactTest;
 using FRCBananaSim::Tests::RunCalibrationOverlayTest;
+using FRCBananaSim::Tests::RunLimelightFetchTest;
 using FRCBananaSim::Tests::RunCalibrationSwerveTest;
 using FRCBananaSim::Tests::RunCalibrationMechanismTest;
 using FRCBananaSim::Tests::RunCalibrationSupervisorTest;
@@ -316,6 +318,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunCalibrationOverlayTest(ctx);
         }
+        else if (arg == "--limelight-fetch")
+        {
+            runAll = false;
+            RunLimelightFetchTest(ctx);
+        }
         else if (arg == "--calibration-swerve")
         {
             runAll = false;
@@ -412,6 +419,7 @@ int main(int argc, char* argv[])
         RunRobotAcceptanceTest(ctx);
         RunLinkFrameParityTest(ctx);
         RunCalibrationOverlayTest(ctx);
+        RunLimelightFetchTest(ctx);
         RunCalibrationSwerveTest(ctx);
         RunCalibrationMechanismTest(ctx);
         RunCalibrationSupervisorTest(ctx);

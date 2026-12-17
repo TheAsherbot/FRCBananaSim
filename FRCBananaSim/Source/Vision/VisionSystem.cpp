@@ -58,6 +58,21 @@ namespace FRCBananaSim::Vision
                 o.enableMotionBlur = v.enableMotionBlur;
                 o.motionBlurSamples = v.motionBlurSamples;
             }
+            if (st.hasCalibratedIntrinsics)
+            {
+                st.renderConfig.intrinsics = st.calibratedIntrinsics;
+            }
+            if (st.hasCalibratedExposure)
+            {
+                st.renderConfig.optics.exposureTimeMs =
+                    static_cast<float>(std::max(0.01, st.calibratedExposureTimeMs));
+                st.renderConfig.optics.referenceExposureMs = st.renderConfig.optics.exposureTimeMs;
+            }
+            if (st.hasCalibratedGain)
+            {
+                st.renderConfig.optics.gainDb =
+                    static_cast<float>(20.0 * std::log10(std::max(0.01, st.calibratedGain)));
+            }
             if (st.hasCameraPoseOverride)
             {
                 st.renderConfig.mountOffsetNwuM = {
@@ -199,8 +214,8 @@ namespace FRCBananaSim::Vision
 
         const bool runtimeMatchesCalibratedBaseline = st.hasCalibratedFpsCap
             && st.config.activePipeline == st.sidecarDefault.activePipeline
-            && st.config.intrinsics.widthPx == st.sidecarDefault.intrinsics.widthPx
-            && st.config.intrinsics.heightPx == st.sidecarDefault.intrinsics.heightPx
+            // (intrinsics dims excluded: calibrated lens overlay may legitimately
+            //  change them without invalidating the measured FPS cap)
             && ((pipe == nullptr && sidecarPipe == nullptr)
                 || (pipe && sidecarPipe && pipe->type == sidecarPipe->type
                     && std::abs(pipe->decimate - sidecarPipe->decimate) < 1e-4));
@@ -213,6 +228,73 @@ namespace FRCBananaSim::Vision
         {
             st.pipelineFpsCap = Robot::Schema::EstimatePipelineFpsCap(st.config, pipe);
         }
+    }
+
+
+    void VisionSystem::ApplyCameraCalibrationOverlay(
+        CameraRuntimeState& st,
+        const Calibration::CalibrationOverlay& overlay,
+        const Calibration::CalibrationSourceHashes& sourceHashes,
+        bool allowStale) const
+    {
+        const std::string sub = "cameras." + st.config.name;
+        auto get = [&](const char* field, double& out) {
+            return overlay.TryGetValidSI(sub, sub + field, sourceHashes, out, allowStale);
+        };
+        double v = 0.0;
+        st.hasCalibratedFpsCap = get(".pipelineFpsCap", v);
+        st.calibratedFpsCapHz = st.hasCalibratedFpsCap ? v : 0.0;
+
+        // Lens intrinsics: require fx/fy; the rest fall back to current render values.
+        double fx = 0.0, fy = 0.0;
+        if (get(".intrinsics.fx", fx) && get(".intrinsics.fy", fy) && fx > 0.0 && fy > 0.0)
+        {
+            Renderer::CameraIntrinsics intr = st.renderConfig.intrinsics;
+            intr.fx = fx;
+            intr.fy = fy;
+            if (get(".intrinsics.widthPx", v) && v >= 16.0) intr.width = static_cast<int>(std::llround(v));
+            if (get(".intrinsics.heightPx", v) && v >= 16.0) intr.height = static_cast<int>(std::llround(v));
+            if (get(".intrinsics.cx", v)) intr.cx = v;
+            if (get(".intrinsics.cy", v)) intr.cy = v;
+            if (get(".intrinsics.k1", v)) intr.k1 = v;
+            if (get(".intrinsics.k2", v)) intr.k2 = v;
+            if (get(".intrinsics.k3", v)) intr.k3 = v;
+            if (get(".intrinsics.p1", v)) intr.p1 = v;
+            if (get(".intrinsics.p2", v)) intr.p2 = v;
+            st.calibratedIntrinsics = intr;
+            st.hasCalibratedIntrinsics = true;
+            // Keep config intrinsics in sync for solver/FOV consumers; sidecar untouched.
+            st.config.intrinsics.widthPx = static_cast<uint32_t>(intr.width);
+            st.config.intrinsics.heightPx = static_cast<uint32_t>(intr.height);
+            st.config.intrinsics.fx = intr.fx;
+            st.config.intrinsics.fy = intr.fy;
+            st.config.intrinsics.cx = intr.cx;
+            st.config.intrinsics.cy = intr.cy;
+            st.config.intrinsics.horizontalFovDeg = intr.HorizontalFovDeg();
+            st.config.intrinsics.verticalFovDeg = intr.VerticalFovDeg();
+            st.config.intrinsics.k1 = intr.k1;
+            st.config.intrinsics.k2 = intr.k2;
+            st.config.intrinsics.k3 = intr.k3;
+            st.config.intrinsics.p1 = intr.p1;
+            st.config.intrinsics.p2 = intr.p2;
+        }
+        else
+        {
+            st.hasCalibratedIntrinsics = false;
+        }
+
+        st.hasCalibratedCaptureLatency = get(".captureLatencyMs", v);
+        st.calibratedCaptureLatencyMs = st.hasCalibratedCaptureLatency ? std::max(0.0, v * 1000.0) : 0.0; // overlay SI seconds -> ms
+        st.hasCalibratedPipelineLatency = get(".pipelineLatencyMs", v);
+        st.calibratedPipelineLatencyMs = st.hasCalibratedPipelineLatency ? std::max(0.0, v * 1000.0) : 0.0;
+        st.hasCalibratedExposure = get(".exposureTimeMs", v);
+        st.calibratedExposureTimeMs = st.hasCalibratedExposure ? std::max(0.01, v * 1000.0) : 0.0;
+        if (st.hasCalibratedExposure) st.config.optics.exposureTimeMs = st.calibratedExposureTimeMs;
+        st.hasCalibratedGain = get(".gain", v);
+        st.calibratedGain = st.hasCalibratedGain ? std::clamp(v, 0.05, 32.0) : 1.0;
+        if (st.hasCalibratedGain) st.config.optics.gain = st.calibratedGain;
+
+        SyncRenderConfig(st);
     }
 
     void VisionSystem::ConfigureFromSidecar(
@@ -253,14 +335,7 @@ namespace FRCBananaSim::Vision
 
             if (calibrationOverlay && sourceHashes)
             {
-                double calCap = 0.0;
-                const std::string sub = "cameras." + st.config.name;
-                const std::string key = sub + ".pipelineFpsCap";
-                if (calibrationOverlay->TryGetValidSI(sub, key, *sourceHashes, calCap, false))
-                {
-                    st.hasCalibratedFpsCap = true;
-                    st.calibratedFpsCapHz = calCap;
-                }
+                ApplyCameraCalibrationOverlay(st, *calibrationOverlay, *sourceHashes, false);
             }
 
             RefreshCameraFpsCap(st);
@@ -304,19 +379,7 @@ namespace FRCBananaSim::Vision
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto& st : cameras_)
         {
-            double calCap = 0.0;
-            const std::string sub = "cameras." + st.config.name;
-            const std::string key = sub + ".pipelineFpsCap";
-            if (calibrationOverlay.TryGetValidSI(sub, key, sourceHashes, calCap, allowStale))
-            {
-                st.hasCalibratedFpsCap = true;
-                st.calibratedFpsCapHz = calCap;
-            }
-            else
-            {
-                st.hasCalibratedFpsCap = false;
-                st.calibratedFpsCapHz = 0.0;
-            }
+            ApplyCameraCalibrationOverlay(st, calibrationOverlay, sourceHashes, allowStale);
             RefreshCameraFpsCap(st);
         }
     }
@@ -893,6 +956,17 @@ namespace FRCBananaSim::Vision
             latCfg.extraCaptureDelayMs = (st.config.cameraKind == "systemcore_usb") ? 5.0 : 2.5;
             const double minBudgetMs = (st.pipelineFpsCap < 90.0) ? (0.55 * (1000.0 / std::max(4.0, st.effectiveFps))) : 0.0;
             latCfg.extraPipelineDelayMs = std::max(st.config.optics.extraPipelineDelayMs, std::max(0.0, minBudgetMs - detPipeCostMs));
+            // Measured cl/tl from calibrated.json seed the model directly:
+            // cl = captureLatencyMs + extraCapture, tl = detPipeCost + extraPipeline (+jitter).
+            if (st.hasCalibratedCaptureLatency)
+            {
+                captureLatencyMs = st.calibratedCaptureLatencyMs;
+                latCfg.extraCaptureDelayMs = 0.0;
+            }
+            if (st.hasCalibratedPipelineLatency)
+            {
+                latCfg.extraPipelineDelayMs = std::max(0.0, st.calibratedPipelineLatencyMs - detPipeCostMs);
+            }
             latCfg.latencyJitterMs = st.config.optics.latencyJitterMs;
             latCfg.frameDropPct = st.config.optics.frameDropPct;
         }
@@ -1002,6 +1076,8 @@ namespace FRCBananaSim::Vision
         out.cl = (st.config.cameraKind == "systemcore_usb") ? 9.0 : 6.0;
         const double pipeCostMs = (pipeType == "detector") ? 9.5 : 4.5;
         out.tl = (st.config.cameraKind == "systemcore_usb") ? (pipeCostMs + cpuStats_.latencyPenaltyMs) : pipeCostMs;
+        if (st.hasCalibratedCaptureLatency) out.cl = st.calibratedCaptureLatencyMs;
+        if (st.hasCalibratedPipelineLatency) out.tl = st.calibratedPipelineLatencyMs;
 
         ++st.frameCounter;
         out.hb = st.frameCounter;

@@ -223,6 +223,13 @@ namespace FRCBananaSim::Renderer
         CameraIntrinsics& outIntrinsics,
         std::string* outError = nullptr);
 
+    /** Same parser as LoadCameraCalibrationJson, from an in-memory JSON document
+     *  (e.g. a real Limelight's GET :5807/cal-file response body). */
+    bool ParseCameraCalibrationJson(
+        const std::string& jsonText,
+        CameraIntrinsics& outIntrinsics,
+        std::string* outError = nullptr);
+
     std::filesystem::path ResolveDefaultCameraStorePath();
     CameraSystemStore CreateDefaultCameraSystemStore();
     bool LoadCameraSystemStore(const std::filesystem::path& path, CameraSystemStore& outStore, std::string* outError = nullptr);

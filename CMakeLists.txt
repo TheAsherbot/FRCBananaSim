@@ -100,6 +100,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/Sha256.cpp
     FRCBananaSim/Source/Calibration/CalibrationParameterRegistry.cpp
     FRCBananaSim/Source/Calibration/CalibrationOverlay.cpp
+    FRCBananaSim/Source/Calibration/LimelightFetch.cpp
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
     FRCBananaSim/Source/Calibration/StagedCalibrator.cpp
@@ -576,6 +577,7 @@ set(TEST_SOURCES
     Tests/Interaction/BallChassisContactTest.cpp
     Tests/Robot/ArcRampTest.cpp
     Tests/Robot/CalibrationOverlayTest.cpp
+    Tests/Robot/LimelightFetchTest.cpp
     Tests/Robot/CalibrationSwerveTest.cpp
     Tests/Robot/CalibrationMechanismTest.cpp
     Tests/Robot/CalibrationSupervisorTest.cpp
@@ -664,6 +666,7 @@ add_test(NAME LinkFrameParityTest COMMAND FRCBananaSim_Tests --link-frame)
 add_test(NAME RobotAcceptanceTest COMMAND FRCBananaSim_Tests --acceptance)
 add_test(NAME ArcRampTest COMMAND FRCBananaSim_Tests --arc-ramp)
 add_test(NAME CalibrationOverlayTest COMMAND FRCBananaSim_Tests --calibration-overlay)
+add_test(NAME LimelightFetchTest COMMAND FRCBananaSim_Tests --limelight-fetch)
 add_test(NAME CalibrationSwerveTest COMMAND FRCBananaSim_Tests --calibration-swerve)
 add_test(NAME CalibrationMechanismTest COMMAND FRCBananaSim_Tests --calibration-mechanism)
 add_test(NAME CalibrationSupervisorTest COMMAND FRCBananaSim_Tests --calibration-supervisor)

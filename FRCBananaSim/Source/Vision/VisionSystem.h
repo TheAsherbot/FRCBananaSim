@@ -64,6 +64,18 @@ namespace FRCBananaSim::Vision
         double pipelineFpsCap = 30.0;
         bool hasCalibratedFpsCap = false;
         double calibratedFpsCapHz = 0.0;
+        // calibrated.json overlay overrides fetched/entered in the Calibration
+        // Configurator (cameras.<name>.*); applied over sidecar/profile defaults.
+        bool hasCalibratedIntrinsics = false;
+        Renderer::CameraIntrinsics calibratedIntrinsics{};
+        bool hasCalibratedCaptureLatency = false;
+        double calibratedCaptureLatencyMs = 0.0;
+        bool hasCalibratedPipelineLatency = false;
+        double calibratedPipelineLatencyMs = 0.0;
+        bool hasCalibratedExposure = false;
+        double calibratedExposureTimeMs = 0.0;
+        bool hasCalibratedGain = false;
+        double calibratedGain = 1.0;
         double effectiveFps = 30.0;
         double currentSimTimeS = 0.0;
         double accumulatorS = 0.0;
@@ -215,6 +227,11 @@ namespace FRCBananaSim::Vision
         bool SetCameraActiveLocked(size_t camIndex, bool active);
         void ClearCameraResultLocked(size_t camIndex);
         void RefreshCameraFpsCap(CameraRuntimeState& st) const;
+        void ApplyCameraCalibrationOverlay(
+            CameraRuntimeState& st,
+            const Calibration::CalibrationOverlay& overlay,
+            const Calibration::CalibrationSourceHashes& sourceHashes,
+            bool allowStale) const;
         void EvaluateCameraAnalytical(
             size_t camIndex,
             const std::vector<Field::AprilTag>& aprilTags,

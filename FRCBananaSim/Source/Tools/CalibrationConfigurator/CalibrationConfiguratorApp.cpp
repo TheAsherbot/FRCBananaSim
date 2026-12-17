@@ -197,6 +197,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             m_fitThread.join();
         }
+        m_llFetchCancel.store(true);
+        if (m_llFetchThread.joinable())
+        {
+            m_llFetchThread.join();
+        }
         m_simSession.Stop();
         m_ntClient.Disconnect();
         m_viewport3D.Shutdown();
@@ -1429,6 +1434,25 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     {
                         return Robot::Schema::EstimatePipelineFpsCap(cam, activePipe);
                     }
+                    if (key.find(".intrinsics.widthPx") != std::string::npos) return cam.intrinsics.widthPx;
+                    if (key.find(".intrinsics.heightPx") != std::string::npos) return cam.intrinsics.heightPx;
+                    if (key.find(".intrinsics.fx") != std::string::npos)
+                        return cam.intrinsics.fx > 0.0 ? cam.intrinsics.fx
+                            : (cam.intrinsics.widthPx * 0.5) / std::tan(cam.intrinsics.horizontalFovDeg * 3.141592653589793 / 360.0);
+                    if (key.find(".intrinsics.fy") != std::string::npos)
+                        return cam.intrinsics.fy > 0.0 ? cam.intrinsics.fy
+                            : (cam.intrinsics.heightPx * 0.5) / std::tan(cam.intrinsics.verticalFovDeg * 3.141592653589793 / 360.0);
+                    if (key.find(".intrinsics.cx") != std::string::npos)
+                        return cam.intrinsics.cx > 0.0 ? cam.intrinsics.cx : cam.intrinsics.widthPx * 0.5;
+                    if (key.find(".intrinsics.cy") != std::string::npos)
+                        return cam.intrinsics.cy > 0.0 ? cam.intrinsics.cy : cam.intrinsics.heightPx * 0.5;
+                    if (key.find(".intrinsics.k1") != std::string::npos) return cam.intrinsics.k1;
+                    if (key.find(".intrinsics.k2") != std::string::npos) return cam.intrinsics.k2;
+                    if (key.find(".intrinsics.k3") != std::string::npos) return cam.intrinsics.k3;
+                    if (key.find(".intrinsics.p1") != std::string::npos) return cam.intrinsics.p1;
+                    if (key.find(".intrinsics.p2") != std::string::npos) return cam.intrinsics.p2;
+                    if (key.find(".exposureTimeMs") != std::string::npos) return cam.optics.exposureTimeMs;
+                    if (key.find(".gain") != std::string::npos) return cam.optics.gain;
                     break;
                 }
             }
@@ -1694,6 +1718,30 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     m_currentTimeS = tEnd;
                     m_playing = false;
                 }
+            }
+        }
+
+        if (m_llFetchDone.exchange(false))
+        {
+            if (m_llFetchThread.joinable()) m_llFetchThread.join();
+            bool ok = false;
+            std::string err, camName;
+            Calibration::LimelightFetchedCalibration fetched;
+            {
+                std::lock_guard<std::mutex> lock(m_llFetchMutex);
+                ok = m_llFetchOk;
+                err = m_llFetchError;
+                camName = m_llFetchCameraName;
+                fetched = m_llFetched;
+            }
+            if (ok)
+            {
+                ApplyFetchedLimelightCalibration(camName, fetched);
+            }
+            else
+            {
+                m_llFetchSummary = { "Fetch failed: " + err };
+                m_statusBanner = "Limelight fetch failed: " + err;
             }
         }
 
@@ -2413,6 +2461,201 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
     }
 
+
+    void CalibrationConfiguratorApp::StartLimelightFetch(const std::string& cameraName)
+    {
+        if (m_llFetchRunning.load() || cameraName.empty()) return;
+        if (m_llFetchThread.joinable()) m_llFetchThread.join();
+        const std::string host = m_limelightHostBuf;
+        {
+            std::lock_guard<std::mutex> lock(m_llFetchMutex);
+            m_llFetchStatus = "Connecting to " + host + ":5807...";
+            m_llFetchProgress = 0.0f;
+            m_llFetchOk = false;
+            m_llFetchError.clear();
+            m_llFetchCameraName = cameraName;
+            m_llFetched = Calibration::LimelightFetchedCalibration{};
+        }
+        m_llFetchSummary.clear();
+        m_llFetchCancel.store(false);
+        m_llFetchDone.store(false);
+        m_llFetchRunning.store(true);
+        m_llFetchThread = std::thread([this, host]() {
+            Calibration::LimelightFetchOptions opts;
+            opts.sampleSeconds = 10.0;
+            opts.cancel = &m_llFetchCancel;
+            opts.progress = [this](const std::string& msg, double frac) {
+                std::lock_guard<std::mutex> lock(m_llFetchMutex);
+                m_llFetchStatus = msg;
+                m_llFetchProgress = static_cast<float>(frac);
+            };
+            Calibration::LimelightFetchedCalibration fetched;
+            std::string err;
+            const bool ok = Calibration::FetchLimelightCalibration(host, opts, fetched, &err);
+            {
+                std::lock_guard<std::mutex> lock(m_llFetchMutex);
+                m_llFetchOk = ok;
+                m_llFetchError = err;
+                m_llFetched = fetched;
+                m_llFetchStatus = ok ? "Fetch complete." : ("Failed: " + err);
+                m_llFetchProgress = 1.0f;
+            }
+            m_llFetchRunning.store(false);
+            m_llFetchDone.store(true);
+        });
+    }
+
+    void CalibrationConfiguratorApp::ApplyFetchedLimelightCalibration(
+        const std::string& cameraName,
+        const Calibration::LimelightFetchedCalibration& fetched)
+    {
+        const std::string sub = "cameras." + cameraName;
+        Calibration::SubsystemCalibration subCal;
+        subCal.enabled = true;
+        subCal.fitMode = "limelight_fetch";
+        m_llFetchSummary.clear();
+        auto addParam = [&](const std::string& field, double value, const char* label, const char* fmt) {
+            const std::string key = sub + field;
+            const double clamped = Calibration::CalibrationParameterRegistry::ClampToBounds(key, value);
+            const double before = GetPriorSI(sub, key);
+            double draftBefore = before;
+            m_draftOverlay.TryGetValidSI(sub, key, m_sourceHashes, draftBefore, true);
+            Calibration::CalibratedParamEntry entry;
+            entry.siValue = clamped;
+            entry.value = clamped;
+            if (const auto* spec = Calibration::CalibrationParameterRegistry::FindSpec(key))
+            {
+                entry.unit = spec->unit;
+            }
+            subCal.parameters[key] = entry;
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "%s: ", label);
+            std::string line = buf;
+            char num[128];
+            std::snprintf(num, sizeof(num), fmt, draftBefore);
+            line += num;
+            line += " -> ";
+            std::snprintf(num, sizeof(num), fmt, clamped);
+            line += num;
+            m_llFetchSummary.push_back(line);
+        };
+
+        if (fetched.hasIntrinsics)
+        {
+            const auto& in = fetched.intrinsics;
+            m_llFetchSummary.push_back("Lens calibration source: " + fetched.calSource);
+            addParam(".intrinsics.widthPx", in.width, "Intrinsics width (px)", "%.0f");
+            addParam(".intrinsics.heightPx", in.height, "Intrinsics height (px)", "%.0f");
+            addParam(".intrinsics.fx", in.fx, "fx (px)", "%.2f");
+            addParam(".intrinsics.fy", in.fy, "fy (px)", "%.2f");
+            addParam(".intrinsics.cx", in.cx, "cx (px)", "%.2f");
+            addParam(".intrinsics.cy", in.cy, "cy (px)", "%.2f");
+            addParam(".intrinsics.k1", in.k1, "k1", "%.5f");
+            addParam(".intrinsics.k2", in.k2, "k2", "%.5f");
+            addParam(".intrinsics.k3", in.k3, "k3", "%.5f");
+            addParam(".intrinsics.p1", in.p1, "p1", "%.5f");
+            addParam(".intrinsics.p2", in.p2, "p2", "%.5f");
+        }
+        if (fetched.hasFps)
+        {
+            addParam(".pipelineFpsCap", fetched.fps, "Pipeline FPS cap (Hz)", "%.2f");
+        }
+        if (fetched.hasLatency)
+        {
+            if (fetched.captureLatencyMs > 0.0)
+                addParam(".captureLatencyMs", fetched.captureLatencyMs, "Capture latency cl (ms)", "%.2f");
+            if (fetched.pipelineLatencyMs > 0.0)
+                addParam(".pipelineLatencyMs", fetched.pipelineLatencyMs, "Pipeline latency tl (ms)", "%.2f");
+        }
+        if (fetched.hasExposure)
+        {
+            addParam(".exposureTimeMs", fetched.exposureTimeMs, "Exposure (ms)", "%.3f");
+        }
+        if (fetched.hasGain)
+        {
+            addParam(".gain", fetched.gain, "Gain (x)", "%.3f");
+        }
+        for (const auto& w : fetched.warnings)
+        {
+            m_llFetchSummary.push_back("! " + w);
+        }
+
+        if (!subCal.parameters.empty())
+        {
+            m_draftOverlay.MergeSubsystemCalibration(sub, subCal, m_sourceHashes);
+            m_replayDirty = true;
+            m_simNeedsRebuild = true;
+            m_statusBanner = "Fetched Limelight calibration for " + cameraName +
+                " into the draft overlay. Review below, then Accept & Save calibrated.json.";
+        }
+        else
+        {
+            m_statusBanner = "Limelight fetch returned no usable calibration values for " + cameraName + ".";
+        }
+    }
+
+    void CalibrationConfiguratorApp::RenderLimelightFetchSection(const std::string& pageCameraName)
+    {
+        ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f), "FETCH FROM REAL LIMELIGHT (:5807)");
+        ImGui::TextWrapped("Pulls lens calibration, sampled pipeline FPS + cl/tl latency (~10 s), and "
+                           "active-pipeline exposure/gain into the draft calibrated.json overlay. "
+                           "The sidecar is never written.");
+        std::vector<std::string> camNames;
+        for (const auto& cam : m_sidecar.cameras)
+        {
+            if (!cam.name.empty() && cam.cameraKind != "driver_usb") camNames.push_back(cam.name);
+        }
+        if (camNames.empty()) camNames.push_back(pageCameraName);
+        m_limelightCamIdx = std::clamp(m_limelightCamIdx, 0, static_cast<int>(camNames.size()) - 1);
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText("Limelight Host/IP", m_limelightHostBuf, sizeof(m_limelightHostBuf));
+        if (ImGui::BeginCombo("Camera", camNames[m_limelightCamIdx].c_str()))
+        {
+            for (size_t i = 0; i < camNames.size(); ++i)
+            {
+                if (ImGui::Selectable(camNames[i].c_str(), static_cast<int>(i) == m_limelightCamIdx))
+                {
+                    m_limelightCamIdx = static_cast<int>(i);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        const bool running = m_llFetchRunning.load();
+        if (running) ImGui::BeginDisabled();
+        if (ImGui::Button("Fetch from Limelight", ImVec2(-1.0f, 0.0f)))
+        {
+            StartLimelightFetch(camNames[m_limelightCamIdx]);
+        }
+        if (running) ImGui::EndDisabled();
+        if (running)
+        {
+            std::string status;
+            float frac = 0.0f;
+            {
+                std::lock_guard<std::mutex> lock(m_llFetchMutex);
+                status = m_llFetchStatus;
+                frac = m_llFetchProgress;
+            }
+            ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
+            ImGui::TextWrapped("%s", status.c_str());
+            if (ImGui::Button("Cancel Fetch"))
+            {
+                m_llFetchCancel.store(true);
+            }
+        }
+        for (const auto& line : m_llFetchSummary)
+        {
+            if (!line.empty() && line[0] == '!')
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "%s", line.c_str());
+            }
+            else
+            {
+                ImGui::TextWrapped("%s", line.c_str());
+            }
+        }
+    }
+
     void CalibrationConfiguratorApp::RenderRightParamPanel(float width)
     {
         ImGui::BeginChild("##RightParams", ImVec2(width, 0.0f), true);
@@ -2510,6 +2753,12 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             RenderMaterialsPage();
             ImGui::EndChild();
             return;
+        }
+
+        if (page.kind == Calibration::CalibrationPageKind::CameraVision)
+        {
+            RenderLimelightFetchSection(page.mechanismName);
+            ImGui::Separator();
         }
 
         // Persistent 3-Column Comparison Table (Prior | Auto-Fit | Draft Manual) + Per-Param Controls

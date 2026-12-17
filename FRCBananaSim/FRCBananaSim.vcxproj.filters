@@ -78,6 +78,9 @@
     <ClCompile Include="Source\Vision\VisionSystem.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Calibration\LimelightFetch.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\External\implot\implot.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -443,6 +446,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Vision\VisionSystem.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Calibration\LimelightFetch.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\External\implot\implot.h">
