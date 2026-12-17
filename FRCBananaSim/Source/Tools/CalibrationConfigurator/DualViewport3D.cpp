@@ -469,6 +469,7 @@ void main() {
         glm::mat4 model(1.0f);
         model = glm::translate(model, posWorld);
         model *= glm::mat4_cast(rotWorld);
+        model = glm::scale(model, glm::vec3(-1.0f, 1.0f, 1.0f)); // engine-frame GLB -> robot-frame scene
         const glm::mat4 mvp = viewProj * model;
         glUniformMatrix4fv(glGetUniformLocation(m_litProgram, "uMVP"), 1, GL_FALSE, glm::value_ptr(mvp));
         glUniformMatrix4fv(glGetUniformLocation(m_litProgram, "uModel"), 1, GL_FALSE, glm::value_ptr(model));
@@ -686,14 +687,6 @@ void main() {
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float paneW = std::max(120.0f, (avail.x - 10.0f) * 0.5f);
         const float paneH = std::max(180.0f, avail.y - 4.0f);
-        const int fboW = static_cast<int>(paneW);
-        const int fboH = static_cast<int>(paneH);
-
-        EnsureFramebuffer(m_leftFbo, fboW, fboH);
-        EnsureFramebuffer(m_rightFbo, fboW, fboH);
-
-        RenderSceneToFbo(m_leftFbo, realScene, nullptr, m_leftCam, glm::vec3(0.08f, 0.10f, 0.13f));
-        RenderSceneToFbo(m_rightFbo, simScene, showGhostOverlay ? &realScene : nullptr, m_rightCam, glm::vec3(0.09f, 0.11f, 0.15f));
 
         // Left Pane: Real Robot Log
         ImGui::BeginChild("##LeftRealViewport", ImVec2(paneW, paneH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -707,6 +700,8 @@ void main() {
                                glm::degrees(realSample.chassisYawRad));
             ImGui::PopStyleColor();
             const ImVec2 imgSize = ImGui::GetContentRegionAvail();
+            EnsureFramebuffer(m_leftFbo, static_cast<int>(imgSize.x), static_cast<int>(imgSize.y));
+            RenderSceneToFbo(m_leftFbo, realScene, nullptr, m_leftCam, glm::vec3(0.08f, 0.10f, 0.13f));
             const ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image((ImTextureID)(intptr_t)m_leftFbo.colorTex, imgSize, ImVec2(0, 1), ImVec2(1, 0));
             HandleViewportInput(m_leftCam, ImGui::IsItemHovered(), origin, imgSize);
@@ -728,6 +723,8 @@ void main() {
                                posErrMm, steer0ErrDeg, mechErr);
             ImGui::PopStyleColor();
             const ImVec2 imgSize = ImGui::GetContentRegionAvail();
+            EnsureFramebuffer(m_rightFbo, static_cast<int>(imgSize.x), static_cast<int>(imgSize.y));
+            RenderSceneToFbo(m_rightFbo, simScene, showGhostOverlay ? &realScene : nullptr, m_rightCam, glm::vec3(0.09f, 0.11f, 0.15f));
             const ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image((ImTextureID)(intptr_t)m_rightFbo.colorTex, imgSize, ImVec2(0, 1), ImVec2(1, 0));
             HandleViewportInput(m_rightCam, ImGui::IsItemHovered(), origin, imgSize);
@@ -767,16 +764,13 @@ void main() {
         }
 
         const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const int fboW = std::max(120, static_cast<int>(avail.x));
-        const int fboH = std::max(180, static_cast<int>(avail.y - 26.0f));
-        EnsureFramebuffer(m_leftFbo, fboW, fboH);
-        RenderSceneToFbo(m_leftFbo, scene, nullptr, m_leftCam, glm::vec3(0.08f, 0.10f, 0.14f));
-
         ImGui::BeginChild("##SingleLiveSimViewport", avail, true,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
             ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.65f, 1.0f), "%s", headerText ? headerText : "LIVE SIMULATED ROBOT");
             const ImVec2 imgSize = ImGui::GetContentRegionAvail();
+            EnsureFramebuffer(m_leftFbo, static_cast<int>(imgSize.x), static_cast<int>(imgSize.y));
+            RenderSceneToFbo(m_leftFbo, scene, nullptr, m_leftCam, glm::vec3(0.08f, 0.10f, 0.14f));
             const ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image((ImTextureID)(intptr_t)m_leftFbo.colorTex, imgSize, ImVec2(0, 1), ImVec2(1, 0));
             HandleViewportInput(m_leftCam, ImGui::IsItemHovered(), origin, imgSize);

@@ -301,7 +301,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             prevId = m_pages[m_selectedPageIdx].id;
         }
-        m_pages = Calibration::CalibrationMenuBuilder::BuildPages(m_manifest, m_sidecar, m_baseMaterials);
+        m_pages = Calibration::CalibrationMenuBuilder::BuildPages(
+            m_manifest, m_sidecar, m_baseMaterials, HasRegisteredLimelightCalibration());
         m_selectedPageIdx = 0;
         for (int i = 0; i < static_cast<int>(m_pages.size()); ++i)
         {
@@ -311,6 +312,21 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 break;
             }
         }
+    }
+
+    bool CalibrationConfiguratorApp::HasRegisteredLimelightCalibration() const
+    {
+        if (!m_actionsSynced) return false;
+        for (const auto& a : m_actions)
+        {
+            if (a.actionId == "limelight_report" ||
+                a.subsystem.rfind("cameras.", 0) == 0 ||
+                a.targetCategory == "vision" || a.targetCategory == "limelight")
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     void CalibrationConfiguratorApp::RefreshExampleBundles()
@@ -369,6 +385,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         m_actions = std::move(fetched);
         m_selectedActionIdx = 0;
         m_actionsSynced = true;
+        RefreshDynamicPages(); // Vision pages appear only if limelight_report registered
         m_actionSyncError.clear();
         m_hasPreflight = false;
         SyncActionArgDefaults();
@@ -1653,6 +1670,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             m_selectedActionIdx = 0;
             m_actionsSynced = false;
             m_actionSyncError.clear();
+            RefreshDynamicPages();
             m_lastActionSyncAttempt = {};
         }
         else if (!connected && m_wasConnected)
@@ -1661,6 +1679,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             m_selectedActionIdx = 0;
             m_actionsSynced = false;
             m_actionSyncError.clear();
+            RefreshDynamicPages();
         }
         m_wasConnected = connected;
         if (connected && !m_actionsSynced && m_ntClient.HasStatus())
@@ -1736,11 +1755,21 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
             if (ok)
             {
+                m_llFetchResultOk = true;
+                m_llFetchResult = "Fetched from " + m_llFetchHost + ":5807" +
+                    (fetched.calSource.empty() ? std::string()
+                                               : " (lens calibration: " + fetched.calSource + ")") +
+                    ". Values below are in the draft; Accept & Save writes them.";
                 ApplyFetchedLimelightCalibration(camName, fetched);
             }
             else
             {
-                m_llFetchSummary = { "Fetch failed: " + err };
+                m_llFetchResultOk = false;
+                m_llFetchResult = "Could not reach " + m_llFetchHost +
+                    ":5807 - no values changed. Draft values are only what you "
+                    "fetched or set manually; the Preset Prior column is an "
+                    "estimate, not a measurement. (" + err + ")";
+                m_llFetchSummary.clear();
                 m_statusBanner = "Limelight fetch failed: " + err;
             }
         }
@@ -1837,16 +1866,32 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 }
             }
             ImGui::EndChild();
+            bool hasVisionPage = false;
             for (int i = 0; i < static_cast<int>(m_pages.size()); ++i)
             {
                 if (m_pages[i].kind == Calibration::CalibrationPageKind::CameraVision)
                 {
+                    hasVisionPage = true;
                     if (ImGui::Button("Vision / Limelight Fetch...", ImVec2(-1.0f, 0.0f)))
                     {
                         m_selectedPageIdx = i;
                         RefreshArchiveList();
                     }
                     break;
+                }
+            }
+            if (!hasVisionPage)
+            {
+                bool sidecarHasCamera = false;
+                for (const auto& cam : m_sidecar.cameras)
+                    if (!cam.name.empty() && cam.cameraKind != "driver_usb") sidecarHasCamera = true;
+                if (sidecarHasCamera)
+                {
+                    ImGui::TextWrapped(
+                        "Vision / Limelight pages are hidden: no limelight calibration is "
+                        "registered in the season code. Add the limelight_report test "
+                        "(Resources/RobotIntegration template) to your season code "
+                        "calibration, then connect so registered tests sync.");
                 }
             }
         }
@@ -2489,6 +2534,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             m_llFetched = Calibration::LimelightFetchedCalibration{};
         }
         m_llFetchSummary.clear();
+        m_llFetchHost = host;
+        m_llFetchResult.clear();
+        m_llFetchResultOk = false;
         m_llFetchCancel.store(false);
         m_llFetchDone.store(false);
         m_llFetchRunning.store(true);
@@ -2531,7 +2579,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             const double clamped = Calibration::CalibrationParameterRegistry::ClampToBounds(key, value);
             const double before = GetPriorSI(sub, key);
             double draftBefore = before;
-            m_draftOverlay.TryGetValidSI(sub, key, m_sourceHashes, draftBefore, true);
+            const bool hadDraft = m_draftOverlay.TryGetValidSI(sub, key, m_sourceHashes, draftBefore, true);
             Calibration::CalibratedParamEntry entry;
             entry.siValue = clamped;
             entry.value = clamped;
@@ -2544,6 +2592,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             std::snprintf(buf, sizeof(buf), "%s: ", label);
             std::string line = buf;
             char num[128];
+            if (!hadDraft) line += "(preset estimate) ";
             std::snprintf(num, sizeof(num), fmt, draftBefore);
             line += num;
             line += " -> ";
@@ -2675,6 +2724,12 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 m_llFetchCancel.store(true);
             }
         }
+        if (!m_llFetchResult.empty())
+        {
+            ImGui::TextColored(m_llFetchResultOk ? ImVec4(0.45f, 0.95f, 0.55f, 1.0f)
+                                                 : ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
+                               "%s", m_llFetchResult.c_str());
+        }
         for (const auto& line : m_llFetchSummary)
         {
             if (!line.empty() && line[0] == '!')
@@ -2797,7 +2852,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         if (ImGui::BeginTable("##Param3ColTable", 4, tblFlags))
         {
             ImGui::TableSetupColumn("Parameter", ImGuiTableColumnFlags_WidthStretch, 1.5f);
-            ImGui::TableSetupColumn("Prior", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+            ImGui::TableSetupColumn("Preset Prior", ImGuiTableColumnFlags_WidthStretch, 0.7f);
             ImGui::TableSetupColumn("Auto-Fit", ImGuiTableColumnFlags_WidthStretch, 0.7f);
             ImGui::TableSetupColumn("Draft Manual", ImGuiTableColumnFlags_WidthStretch, 1.5f);
             ImGui::TableHeadersRow();
@@ -2853,14 +2908,31 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     ImGui::TextDisabled("--");
                 }
 
-                // Col 3: Interactive Draft Manual DragFloat + Keep/Reset
+                // Col 3: Draft value ONLY if actually fetched/fitted/set.
+                // Never seed this column with the preset prior: that made
+                // unfetched estimates look like measured draft values.
                 ImGui::TableSetColumnIndex(3);
-                float fVal = static_cast<float>(curSI);
-                const float speed = std::max(1e-5f, static_cast<float>(spec->maxBound - spec->minBound) * 0.002f);
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::DragFloat("##val", &fVal, speed, static_cast<float>(spec->minBound), static_cast<float>(spec->maxBound), "%.5g"))
+                if (!hasOverride)
                 {
-                    SetDraftParamSI(overlaySub, concreteKey, static_cast<double>(fVal));
+                    ImGui::TextDisabled("--");
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Set##manual"))
+                    {
+                        // Explicit manual entry, seeded from the preset prior.
+                        SetDraftParamSI(overlaySub, concreteKey, priorSI);
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("No draft value. Set starts a manual value from the preset prior.");
+                }
+                else
+                {
+                    float fVal = static_cast<float>(curSI);
+                    const float speed = std::max(1e-5f, static_cast<float>(spec->maxBound - spec->minBound) * 0.002f);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::DragFloat("##val", &fVal, speed, static_cast<float>(spec->minBound), static_cast<float>(spec->maxBound), "%.5g"))
+                    {
+                        SetDraftParamSI(overlaySub, concreteKey, static_cast<double>(fVal));
+                    }
                 }
 
                 ImGui::PopID();

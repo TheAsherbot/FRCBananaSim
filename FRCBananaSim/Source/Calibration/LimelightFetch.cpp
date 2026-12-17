@@ -524,6 +524,17 @@ namespace FRCBananaSim::Calibration
         {
             out.warnings.push_back("Lens calibration could not be read from /cal-file, /cal-eeprom, or /cal-default.");
         }
+        if (!anyContact && !cancelled())
+        {
+            // Nothing answered at all: fail immediately instead of sampling
+            // an unreachable host for the full window. No values are produced.
+            if (outError)
+            {
+                *outError = "Could not reach " + host + ":" + std::to_string(options.port) +
+                    (firstError.empty() ? std::string() : " (" + firstError + ")");
+            }
+            return false;
+        }
 
         // 2+3. Sample /results (cl/tl, heartbeat) and /status (fps) for sampleSeconds.
         const double sampleSeconds = std::clamp(options.sampleSeconds, 0.0, 120.0);

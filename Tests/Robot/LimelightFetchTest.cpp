@@ -13,6 +13,7 @@
 #include "Renderer/CameraOptics.h"
 #include "Vision/VisionSystem.h"
 
+#include <chrono>
 #include <cmath>
 #include <iostream>
 
@@ -117,6 +118,24 @@ namespace FRCBananaSim::Tests
 
             LimelightFetchedCalibration f3;
             TEST_EXPECT_FALSE(ctx, ParseLimelightPipelineJson(R"({"unrelated": true})", f3));
+        }
+
+        // --- Unreachable host: fails fast, produces NO values ---
+        {
+            LimelightFetchOptions opts;
+            opts.port = 1; // nothing listens here
+            opts.sampleSeconds = 10.0;
+            opts.requestTimeoutMs = 300;
+            LimelightFetchedCalibration f;
+            std::string err;
+            const auto t0 = std::chrono::steady_clock::now();
+            TEST_EXPECT_FALSE(ctx, FetchLimelightCalibration("127.0.0.1", opts, f, &err));
+            const double elapsed = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+            TEST_EXPECT_TRUE(ctx, elapsed < 5.0); // not the full 10 s sample window
+            TEST_EXPECT_TRUE(ctx, !f.hasIntrinsics && !f.hasFps && !f.hasLatency &&
+                                      !f.hasExposure && !f.hasGain);
+            TEST_EXPECT_TRUE(ctx, err.find("Could not reach") != std::string::npos);
         }
 
         // --- Registry specs exist for every fetched param ---

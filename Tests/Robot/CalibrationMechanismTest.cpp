@@ -571,7 +571,13 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromFile((dir / "sidecar.json").string()));
                 side = loader.GetSidecar();
                 Robot::Schema::MaterialLibrary mats;
-                const auto pages = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats);
+                // Default (no season-code limelight registration): NO Vision
+                // pages, even though the sidecar may list cameras.
+                const auto pagesNoReg = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats);
+                for (const auto& p : pagesNoReg)
+                    TEST_EXPECT_TRUE(ctx, p.kind != Calibration::CalibrationPageKind::CameraVision);
+                // Registered (limelight_report synced): Vision pages appear.
+                const auto pages = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats, true);
 
                 bool hasSteer = false, hasDrive = false, hasMaterials = false;
                 for (const auto& p : pages)
@@ -581,8 +587,8 @@ namespace FRCBananaSim::Tests
                     if (p.kind == Calibration::CalibrationPageKind::Materials) hasMaterials = true;
                 }
                 TEST_EXPECT_TRUE(ctx, hasMaterials);
-                // Vision pages must be near the top (right after Electrical) so the
-                // Limelight fetch UI is never buried below the page-list fold.
+                // Registered Vision pages must be near the top (right after
+                // Electrical) so the fetch UI is never buried below the fold.
                 {
                     int visionCount = 0;
                     for (size_t pi = 0; pi < pages.size(); ++pi)

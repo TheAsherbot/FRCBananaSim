@@ -371,7 +371,10 @@ sigma) — it does not go invalid.
   **CalibrationConfigurator** (`cameras.<name>.pipelineFpsCap` -> `calibrated.json`).
   Changing pipeline type, resolution, or decimate re-derives the preset estimate
   until re-calibrated.
-- **Fetch from Limelight (CalibrationConfigurator):** on a Vision camera page,
+- **Fetch from Limelight (CalibrationConfigurator):** Vision camera pages only
+  appear when the season code registers limelight calibration (the
+  `limelight_report` test from the RobotIntegration template, synced over NT);
+  cameras in the sidecar alone do not create pages. On a Vision camera page,
   enter the real Limelight's host/IP (default `limelight.local`) and click
   **Fetch from Limelight**. It reads lens calibration from `:5807/cal-file`
   (fallback `/cal-eeprom`, then factory `/cal-default`, with the source shown),

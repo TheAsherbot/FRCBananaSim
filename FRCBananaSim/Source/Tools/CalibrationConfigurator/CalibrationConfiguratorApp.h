@@ -104,6 +104,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void RefreshRobotPresets();
         void RefreshExampleBundles();
         void RefreshDynamicPages();
+        // True only when synced season-code registered tests include
+        // limelight calibration (limelight_report / cameras.* subsystem).
+        bool HasRegisteredLimelightCalibration() const;
         void RefreshArchiveList();
         void ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& targetId);
         void LoadSettingsMRU();
@@ -272,5 +275,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         std::string m_llFetchCameraName;
         Calibration::LimelightFetchedCalibration m_llFetched{};
         std::vector<std::string> m_llFetchSummary; // before -> after lines
+        std::string m_llFetchHost;    // host of the last fetch attempt
+        std::string m_llFetchResult;  // persistent success/failure line shown in the fetch section
+        bool m_llFetchResultOk = false;
     };
 }

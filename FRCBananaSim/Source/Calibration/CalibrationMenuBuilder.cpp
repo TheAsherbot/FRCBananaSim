@@ -81,7 +81,8 @@ namespace FRCBananaSim::Calibration
     std::vector<CalibrationPageDescriptor> CalibrationMenuBuilder::BuildPages(
         const Robot::Schema::RobotManifest& manifest,
         const Robot::Schema::RobotSidecar& sidecar,
-        const Robot::Schema::MaterialLibrary& materials)
+        const Robot::Schema::MaterialLibrary& materials,
+        bool includeVisionPages)
     {
         (void)manifest;
         (void)materials;
@@ -102,10 +103,12 @@ namespace FRCBananaSim::Calibration
             pages.push_back(std::move(p));
         }
 
-        // 2. Vision Cameras (near top: fetch UI lives on these pages, must not hide below fold) (per non-driver camera)
+        // 2. Vision Cameras (near top: fetch UI lives on these pages, must not hide below fold)
+        //    Gated on season-code registration (limelight_report synced), not
+        //    merely on cameras existing in the sidecar.
         for (const auto& cam : sidecar.cameras)
         {
-            if (cam.name.empty() || cam.cameraKind == "driver_usb") continue;
+            if (!includeVisionPages || cam.name.empty() || cam.cameraKind == "driver_usb") continue;
             CalibrationPageDescriptor p;
             p.id = "camera." + cam.name;
             p.title = "Vision: " + cam.name;
