@@ -15,35 +15,44 @@
  * The test station starts and resets with no floor balls; spawn them explicitly.
  */
 
-/**
- * DEVLOG WIRTTEN BY ASHER.
- * 
- *  12/15/26
- *      Got a fully working Block 8B with being able to play a match with raven in the simulation. Only score 40 points, which shows how hard raven dirve.
- * 
- *  12/16/26
- *      Added the better renderer, and added all the parts of limelight
- *      
- */
+ /**
+  * DEVLOG WIRTTEN BY ASHER.
+  *
+  *  12/15/26
+  *      Got a fully working Block 8B with being able to play a match with raven in the simulation. Only score 40 points, which shows how hard raven dirve.
+  *
+  *  12/16/26
+  *      Added the better renderer, and added all the parts of limelight
+  *
+  *  12/17/26
+  *      Trying to optimize how limelight works rn. It is running 600 fps before limelight, then with 2 limelights it is down to 15 fps... Need something better.
+  *
+  */
 
 
-/**
- * Stuff to do:
- *  - Make a FRCMatch.exe that just runs raven in a full match without any season code, or any ecternal file dependancies for a demo. Just the .exe
- *  - Redo the CalibrationConfigurer so you just drive the robot arround, and it will record each mechanism individually so you do not have to do 1 mechanism at a time.
- *  - Add the fleet.
- *  - Optimize like crazy. rn it is really slow so fleet will not work very good.
- *  - Add mechanism tests so I can easily test each part of the robot in the sim.
- *  - Make reven work amazingly
- * 
- *  
- *  
- *  
- *  
- *  
- *  - Add Multi robot control so that we can actually edo a 6 robot match.
- * 
- */
+
+  /**
+   * Stuff to do:
+   *  - Make a FRCMatch.exe that just runs raven in a full match without any season code, or any ecternal file dependancies for a demo. Just the .exe
+   *  - Redo the CalibrationConfigurer so you just drive the robot arround, and it will record each mechanism individually so you do not have to do 1 mechanism at a time.
+   *  - Add the fleet.
+   *  - Optimize like crazy. rn it is really slow so fleet will not work very good. Make sure to actually test each optimization individually. Not just guess on what is fast. Or multiple at a time. Controlled testing.
+   *      - Optimize the Physics Engine (Especially the balls. Need to figure out a better way to simulate 500 game elements.)
+   *      - Optimize the Renderer (Nothing to do with limelight)
+   *      - Optimize the limeligth algorithms. Make run async with rendering on Single thread.
+   *      - Add Multi threading for single instance.
+   *      - Test different ways to run Multi threading on the fleet.
+   *  - Add mechanism tests so I can easily test each part of the robot in the sim.
+   *  - Make reven work amazingly
+   *  - Test working on 2025 game, with the red starter bot.
+   *
+   *
+   *
+   *
+   *
+   *  - Add Multi robot control so that we can actually edo a 6 robot match.
+   *
+   */
 
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
