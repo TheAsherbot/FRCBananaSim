@@ -492,7 +492,7 @@ namespace FRCBananaSim::Tests
                     if (ring.PopReadyResult(t, 45.0, ready))
                     {
                         vs.GetCameras()[0].result = ready;
-                        bridge.Publish(vs);
+                        bridge.Publish(vs, t);
                         bridge.Flush();
                     }
 
@@ -558,6 +558,20 @@ namespace FRCBananaSim::Tests
             vs.SetAllowAnalyticalHeadless(true);
             vs.EvaluateCamera(0, tags, 16.54, 8.21, nullptr);
             TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].result.valid);
+            TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_orb_wpiblue[7], 0.0, 1e-6);
+
+            // Robot reload at arbitrary simTime (orientation stamped on camera clock) stays fresh within 1.0 s and expires after >1.0 s
+            vs.GetCameras()[0].hasRobotOrientation = true;
+            vs.GetCameras()[0].robotOrientationSetSimTimeS = vs.GetCameras()[0].currentSimTimeS;
+            vs.UpdateCpuBudget(0.2);
+            vs.EvaluateCamera(0, tags, 16.54, 8.21, nullptr);
+            TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].hasRobotOrientation);
+            TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_orb_wpiblue[7], 1.0, 1e-6);
+
+            vs.UpdateCpuBudget(1.1);
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].hasRobotOrientation);
+            vs.EvaluateCamera(0, tags, 16.54, 8.21, nullptr);
+            TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_orb_wpiblue[7], 0.0, 1e-6);
         }
     } // namespace
 

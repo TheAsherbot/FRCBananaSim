@@ -283,14 +283,21 @@ namespace FRCBananaSim::Vision
                         << '"' << rep.xAxisLabel << "\","
                         << s.paramValue << ','
                         << (s.detected ? 1 : 0) << ','
-                        << s.detectionRatePct << ','
-                        << s.mt1ErrorCm << ','
-                        << s.mt1YawErrorDeg << ','
-                        << s.mt2ErrorCm << ','
-                        << s.mt2YawErrorDeg << ','
-                        << s.ippeAmbiguity << ','
-                        << s.reprojRmsePx << ','
-                        << s.effectiveFpsCap << '\n';
+                        << s.detectionRatePct << ',';
+                    if (s.detected)
+                    {
+                        ofs << s.mt1ErrorCm << ','
+                            << s.mt1YawErrorDeg << ','
+                            << s.mt2ErrorCm << ','
+                            << s.mt2YawErrorDeg << ','
+                            << s.ippeAmbiguity << ','
+                            << s.reprojRmsePx << ',';
+                    }
+                    else
+                    {
+                        ofs << ",,,,,,";
+                    }
+                    ofs << s.effectiveFpsCap << '\n';
                 }
             }
             return true;
@@ -323,12 +330,12 @@ namespace FRCBananaSim::Vision
                         { "value", s.paramValue },
                         { "detected", s.detected },
                         { "detectionRatePct", s.detectionRatePct },
-                        { "mt1ErrorCm", s.mt1ErrorCm },
-                        { "mt1YawErrorDeg", s.mt1YawErrorDeg },
-                        { "mt2ErrorCm", s.mt2ErrorCm },
-                        { "mt2YawErrorDeg", s.mt2YawErrorDeg },
-                        { "ippeAmbiguity", s.ippeAmbiguity },
-                        { "reprojRmsePx", s.reprojRmsePx },
+                        { "mt1ErrorCm", s.detected ? nlohmann::json(s.mt1ErrorCm) : nlohmann::json(nullptr) },
+                        { "mt1YawErrorDeg", s.detected ? nlohmann::json(s.mt1YawErrorDeg) : nlohmann::json(nullptr) },
+                        { "mt2ErrorCm", s.detected ? nlohmann::json(s.mt2ErrorCm) : nlohmann::json(nullptr) },
+                        { "mt2YawErrorDeg", s.detected ? nlohmann::json(s.mt2YawErrorDeg) : nlohmann::json(nullptr) },
+                        { "ippeAmbiguity", s.detected ? nlohmann::json(s.ippeAmbiguity) : nlohmann::json(nullptr) },
+                        { "reprojRmsePx", s.detected ? nlohmann::json(s.reprojRmsePx) : nlohmann::json(nullptr) },
                         { "effectiveFpsCap", s.effectiveFpsCap }
                     });
                 }

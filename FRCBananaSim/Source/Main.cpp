@@ -22,14 +22,13 @@
  *      Got a fully working Block 8B with being able to play a match with raven in the simulation. Only score 40 points, which shows how hard raven dirve.
  * 
  *  12/16/26
- *      Started working on block 9.
+ *      Added the better renderer, and added all the parts of limelight
+ *      
  */
 
 
 /**
  * Stuff to do:
- *  - Better Renderer
- *  - Add limelight
  *  - Make a FRCMatch.exe that just runs raven in a full match without any season code, or any ecternal file dependancies for a demo. Just the .exe
  *  - Redo the CalibrationConfigurer so you just drive the robot arround, and it will record each mechanism individually so you do not have to do 1 mechanism at a time.
  *  - Add the fleet.
@@ -270,6 +269,7 @@ namespace
             ensureParentHierarchy(parentLink);
 
             Entity vis = scene.CreateEntity();
+
 
 
             TransformComponent tc;
@@ -1754,12 +1754,14 @@ int main(int argc, char* argv[])
         // B2. Block 11 Pixel-Only Vision: Async Double-Buffered PBO Readback -> Pixel Solvers -> LatencyRingBuffer -> NT4
         {
             static double s_prevVisionSimTimeS = 0.0;
+            static double s_monotonicVisionSimS = 0.0;
             if (simTimeS < s_prevVisionSimTimeS)
             {
                 s_prevVisionSimTimeS = simTimeS;
             }
             const double visionSimDtS = std::max(0.0, simTimeS - s_prevVisionSimTimeS);
             s_prevVisionSimTimeS = simTimeS;
+            s_monotonicVisionSimS += visionSimDtS;
             visionSystem.UpdateCpuBudget(visionSimDtS);
             limelightNt4.PollSubscribers(visionSystem);
 
@@ -1799,12 +1801,12 @@ int main(int argc, char* argv[])
                 }
             }
 
-            // 2. Flush ready LatencyRingBuffer packets up to current simTimeS -> NT4 (publish only when updated)
+            // 2. Flush ready LatencyRingBuffer packets up to current simTimeS -> NT4 (also handles reconnect/disable)
             const bool anyVisionPublished = visionSystem.FlushReadyResults(simTimeS);
-            if (anyVisionPublished && limelightNt4.IsRunning())
+            if (limelightNt4.IsRunning())
             {
-                limelightNt4.Publish(visionSystem);
-                limelightNt4.Flush();
+                limelightNt4.Publish(visionSystem, s_monotonicVisionSimS);
+                if (anyVisionPublished) limelightNt4.Flush();
             }
 
             // 3. Always-on offscreen camera render + async PBO DMA kick for due vision cameras

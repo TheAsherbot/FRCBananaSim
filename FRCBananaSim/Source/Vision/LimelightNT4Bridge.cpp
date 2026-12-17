@@ -37,6 +37,9 @@ namespace FRCBananaSim::Vision
 
         inst_.StartClient4("FRCBananaSim-Limelight");
         inst_.SetServer(host_.c_str(), static_cast<unsigned int>(port_));
+        sessionOriginUs_ = nt::Now();
+        lastPublishTimeUs_ = sessionOriginUs_;
+        wasConnected_ = false;
         return true;
     }
 
@@ -52,6 +55,9 @@ namespace FRCBananaSim::Vision
         publishedFrames_ = 0;
 
         inst_.StartServer("", listenAddress.empty() ? "" : listenAddress.c_str(), 0, static_cast<unsigned int>(port_));
+        sessionOriginUs_ = nt::Now();
+        lastPublishTimeUs_ = sessionOriginUs_;
+        wasConnected_ = false;
         return true;
     }
 
@@ -65,6 +71,9 @@ namespace FRCBananaSim::Vision
         isServer_ = isServerRole;
         port_ = port;
         publishedFrames_ = 0;
+        sessionOriginUs_ = nt::Now();
+        lastPublishTimeUs_ = sessionOriginUs_;
+        wasConnected_ = false;
         return true;
     }
 
@@ -215,60 +224,102 @@ namespace FRCBananaSim::Vision
         }
     }
 
-    void LimelightNT4Bridge::Publish(const VisionSystem& visionSystem)
+    void LimelightNT4Bridge::Publish(const VisionSystem& visionSystem, double monotonicSimTimeS)
     {
         if (!running_ || !inst_) return;
 
-        for (const auto& cam : visionSystem.GetCameras())
+        const bool nowConnected = !inst_.GetConnections().empty();
+        const bool justConnected = nowConnected && !wasConnected_;
+        wasConnected_ = nowConnected;
+        if (justConnected)
         {
+            // Force a clean snapshot republish on NT4 connect/reconnect even if sim is paused
+            for (auto& [_, th] : tables_)
+            {
+                th.hasPublishedSig = false;
+            }
+        }
+
+        int64_t pubTimeUs = 0;
+        if (monotonicSimTimeS >= 0.0)
+        {
+            const int64_t candUs = sessionOriginUs_ + static_cast<int64_t>(std::llround(monotonicSimTimeS * 1'000'000.0));
+            pubTimeUs = std::max(candUs, lastPublishTimeUs_ + 1);
+        }
+
+        bool anyWritten = false;
+        const auto& cams = visionSystem.GetCameras();
+        for (size_t camIdx = 0; camIdx < cams.size(); ++camIdx)
+        {
+            const auto& cam = cams[camIdx];
             if (!cam.config.enabled || cam.config.cameraKind == "driver_usb") continue;
             const auto& r = cam.result;
             TableHandles& h = EnsureTable(cam.config.ntTableName);
-            if (r.hb != 0 && h.lastPublishedHb == r.hb && h.lastPublishedPipe == r.activePipeline)
+
+            uint64_t sig = 14695981039346656037ULL;
+            auto mix = [&](uint64_t v) { sig ^= v; sig *= 1099511628211ULL; };
+            mix(camIdx + 1);
+            mix(r.hb);
+            mix(static_cast<uint64_t>(r.activePipeline));
+            mix(r.valid ? 1ULL : 0ULL);
+            mix(static_cast<uint64_t>(std::llround(r.tv)));
+            mix(static_cast<uint64_t>(std::llround(r.tid * 100.0)));
+            mix(static_cast<uint64_t>(std::llround(r.cl * 1000.0)));
+            mix(static_cast<uint64_t>(std::llround(r.tl * 1000.0)));
+            mix(r.botpose_orb_wpiblue.size() >= 8 ? static_cast<uint64_t>(std::llround(r.botpose_orb_wpiblue[7])) : 0ULL);
+            mix(std::hash<std::string>{}(r.activePipelineType));
+            mix(std::hash<std::string>{}(r.tclass));
+
+            if (h.hasPublishedSig && h.lastPublishSig == sig && r.hb != 0)
             {
                 continue;
             }
-            h.lastPublishedHb = r.hb;
-            h.lastPublishedPipe = r.activePipeline;
+            h.hasPublishedSig = true;
+            h.lastPublishSig = sig;
+            anyWritten = true;
 
-            h.tv.Set(r.tv);
-            h.tx.Set(r.tx);
-            h.ty.Set(r.ty);
-            h.txnc.Set(r.txnc);
-            h.tync.Set(r.tync);
-            h.ta.Set(r.ta);
-            h.tid.Set(r.tid);
-            h.getpipe.Set(static_cast<double>(r.activePipeline));
-            h.getpipetype.Set(r.activePipelineType);
-            h.tclass.Set(r.tclass);
-            h.cl.Set(r.cl);
-            h.tl.Set(r.tl);
-            h.hb.Set(static_cast<double>(r.hb));
+            h.tv.Set(r.tv, pubTimeUs);
+            h.tx.Set(r.tx, pubTimeUs);
+            h.ty.Set(r.ty, pubTimeUs);
+            h.txnc.Set(r.txnc, pubTimeUs);
+            h.tync.Set(r.tync, pubTimeUs);
+            h.ta.Set(r.ta, pubTimeUs);
+            h.tid.Set(r.tid, pubTimeUs);
+            h.getpipe.Set(static_cast<double>(r.activePipeline), pubTimeUs);
+            h.getpipetype.Set(r.activePipelineType, pubTimeUs);
+            h.tclass.Set(r.tclass, pubTimeUs);
+            h.cl.Set(r.cl, pubTimeUs);
+            h.tl.Set(r.tl, pubTimeUs);
+            h.hb.Set(static_cast<double>(r.hb), pubTimeUs);
 
-            h.t2d.Set(r.t2d);
-            h.tcornxy.Set(r.tcornxy);
-            h.rawfiducials.Set(r.rawfiducials);
-            h.rawdetections.Set(r.rawdetections);
+            h.t2d.Set(r.t2d, pubTimeUs);
+            h.tcornxy.Set(r.tcornxy, pubTimeUs);
+            h.rawfiducials.Set(r.rawfiducials, pubTimeUs);
+            h.rawdetections.Set(r.rawdetections, pubTimeUs);
 
-            h.botpose.Set(r.botpose);
-            h.botposeWpiBlue.Set(r.botpose_wpiblue);
-            h.botposeWpiRed.Set(r.botpose_wpired);
-            h.botposeOrb.Set(r.botpose_orb);
-            h.botposeOrbWpiBlue.Set(r.botpose_orb_wpiblue);
-            h.botposeOrbWpiRed.Set(r.botpose_orb_wpired);
-            h.stddevs.Set(r.stddevs);
+            h.botpose.Set(r.botpose, pubTimeUs);
+            h.botposeWpiBlue.Set(r.botpose_wpiblue, pubTimeUs);
+            h.botposeWpiRed.Set(r.botpose_wpired, pubTimeUs);
+            h.botposeOrb.Set(r.botpose_orb, pubTimeUs);
+            h.botposeOrbWpiBlue.Set(r.botpose_orb_wpiblue, pubTimeUs);
+            h.botposeOrbWpiRed.Set(r.botpose_orb_wpired, pubTimeUs);
+            h.stddevs.Set(r.stddevs, pubTimeUs);
 
-            h.cameraposeRobotspace.Set(r.camerapose_robotspace);
-            h.cameraposeTargetspace.Set(r.camerapose_targetspace);
-            h.targetposeCameraspace.Set(r.targetpose_cameraspace);
-            h.targetposeRobotspace.Set(r.targetpose_robotspace);
-            h.botposeTargetspace.Set(r.botpose_targetspace);
+            h.cameraposeRobotspace.Set(r.camerapose_robotspace, pubTimeUs);
+            h.cameraposeTargetspace.Set(r.camerapose_targetspace, pubTimeUs);
+            h.targetposeCameraspace.Set(r.targetpose_cameraspace, pubTimeUs);
+            h.targetposeRobotspace.Set(r.targetpose_robotspace, pubTimeUs);
+            h.botposeTargetspace.Set(r.botpose_targetspace, pubTimeUs);
 
             if (!r.jsonDump.empty())
             {
-                h.json.Set(r.jsonDump);
+                h.json.Set(r.jsonDump, pubTimeUs);
             }
             ++publishedFrames_;
+        }
+        if (anyWritten && pubTimeUs > 0)
+        {
+            lastPublishTimeUs_ = pubTimeUs;
         }
     }
 

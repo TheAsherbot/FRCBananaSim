@@ -2242,11 +2242,18 @@ namespace FRCBananaSim::Renderer
             impl->shaders);
 
         const float exposureS = std::max(0.0f, cam.optics.exposureTimeMs * 0.001f);
+        RenderProfile camProfile = profile;
+        if (camTier != RenderFidelityTier::Ultra)
+        {
+            // Non-Ultra cameras skip RenderShadowPassForView, so disable shadow map sampling
+            // instead of reading a stale shadow map from another view/pass.
+            camProfile.shadows.projectionMode = ShadowProjectionMode::Off;
+        }
         impl->RenderGeometryPass(
             submission,
             opaqueGlbEntries,
             transGlbEntries,
-            profile,
+            camProfile,
             camTier,
             camPose.viewMatrix,
             camPose.viewProjMatrix,

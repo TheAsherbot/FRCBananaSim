@@ -53,8 +53,11 @@ namespace FRCBananaSim::Vision
         /** Reads bidirectional NT4 subscribers and pushes updates into VisionSystem cameras. */
         void PollSubscribers(VisionSystem& visionSystem);
 
-        /** Publishes all vision results for non-driver_usb cameras in VisionSystem. */
-        void Publish(const VisionSystem& visionSystem);
+        /** Publishes all vision results for non-driver_usb cameras in VisionSystem.
+         *  If monotonicSimTimeS >= 0, stamps NT4 topics on a monotonic simulation clock
+         *  aligned with nt::Now() so ntTimestamp - (cl + tl) tracks sim time even under pause/speed changes.
+         */
+        void Publish(const VisionSystem& visionSystem, double monotonicSimTimeS = -1.0);
 
         void Flush();
 
@@ -84,8 +87,8 @@ namespace FRCBananaSim::Vision
             int64_t lastOriSetUs = 0;
             int64_t lastCropSetUs = 0;
             int64_t lastFilterSetUs = 0;
-            uint64_t lastPublishedHb = UINT64_MAX;
-            int lastPublishedPipe = -1;
+            uint64_t lastPublishSig = 0;
+            bool hasPublishedSig = false;
         };
 
         TableHandles& EnsureTable(const std::string& tableName);
@@ -97,6 +100,9 @@ namespace FRCBananaSim::Vision
         std::string host_ = "127.0.0.1";
         uint16_t port_ = 5810;
         uint64_t publishedFrames_ = 0;
+        int64_t sessionOriginUs_ = 0;
+        int64_t lastPublishTimeUs_ = 0;
+        bool wasConnected_ = false;
         std::unordered_map<std::string, TableHandles> tables_;
     };
 }

@@ -99,12 +99,24 @@ namespace FRCBananaSim::Vision
         std::string loadedLabelsPath;
         std::string failedModelPath;
         std::string failedModelError;
+        std::filesystem::file_time_type failedModelMtime{};
+        bool hasFailedMtime = false;
         std::vector<std::string> labels;
         int inputW = 320;
         int inputH = 320;
         bool nhwc = false;
         std::string inputName;
         std::vector<std::string> outputNames;
+
+        void LatchFailure(const std::string& modelPath, const std::string& err)
+        {
+            failedModelPath = modelPath;
+            failedModelError = err;
+            std::error_code ec;
+            auto mtime = std::filesystem::last_write_time(modelPath, ec);
+            hasFailedMtime = !ec;
+            if (!ec) failedModelMtime = mtime;
+        }
 
         bool EnsureLoaded(const std::string& modelPath, const std::string& labelsPath, std::string& outErr)
         {
@@ -114,16 +126,22 @@ namespace FRCBananaSim::Vision
                 outErr = "onnxruntime.dll not found (using HSV fallback)";
                 return false;
             }
+            std::error_code ec;
+            const bool exists = std::filesystem::exists(modelPath, ec);
             if (failedModelPath == modelPath)
             {
-                outErr = failedModelError;
-                return false;
+                auto curMtime = exists ? std::filesystem::last_write_time(modelPath, ec) : std::filesystem::file_time_type{};
+                const bool sameFileState = (!exists && !hasFailedMtime) || (exists && hasFailedMtime && curMtime == failedModelMtime && !ec);
+                if (sameFileState)
+                {
+                    outErr = failedModelError;
+                    return false;
+                }
+                failedModelPath.clear();
             }
-            std::error_code ec;
-            if (!std::filesystem::exists(modelPath, ec))
+            if (!exists)
             {
-                failedModelPath = modelPath;
-                failedModelError = "ONNX model not found: " + modelPath;
+                LatchFailure(modelPath, "ONNX model not found: " + modelPath);
                 outErr = failedModelError;
                 return false;
             }
@@ -201,8 +219,7 @@ namespace FRCBananaSim::Vision
             {
                 session.reset();
                 loadedModelPath.clear();
-                failedModelPath = modelPath;
-                failedModelError = std::string("ONNX load failed: ") + e.what();
+                LatchFailure(modelPath, std::string("ONNX load failed: ") + e.what());
                 outErr = failedModelError;
                 return false;
             }
@@ -371,29 +388,42 @@ namespace FRCBananaSim::Vision
                             && outputs[2].IsTensor() && outputs[3].IsTensor())
                         {
                             // Multi-output SSD layout: boxes [1,M,4], classes [1,M], scores [1,M], count [1]
-                            const auto bShape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-                            if (bShape.size() == 3 && bShape[2] == 4)
+                            const auto bInfo = outputs[0].GetTensorTypeAndShapeInfo();
+                            const auto cInfo = outputs[1].GetTensorTypeAndShapeInfo();
+                            const auto sInfo = outputs[2].GetTensorTypeAndShapeInfo();
+                            const auto nInfo = outputs[3].GetTensorTypeAndShapeInfo();
+                            const auto bShape = bInfo.GetShape();
+                            if (bShape.size() == 3 && bShape[2] == 4
+                                && cInfo.GetElementCount() > 0 && sInfo.GetElementCount() > 0 && nInfo.GetElementCount() > 0)
                             {
-                                recognizedOutput = true;
-                                const float* boxes = outputs[0].GetTensorData<float>();
-                                const float* classes = outputs[1].GetTensorData<float>();
-                                const float* scores = outputs[2].GetTensorData<float>();
-                                const float* cntPtr = outputs[3].GetTensorData<float>();
-                                const int maxDet = static_cast<int>(bShape[1]);
-                                const int nDet = std::clamp(static_cast<int>(std::lround(cntPtr ? cntPtr[0] : static_cast<float>(maxDet))), 0, maxDet);
-                                for (int i = 0; i < nDet; ++i)
+                                const size_t maxCap = std::min({
+                                    bInfo.GetElementCount() / 4u,
+                                    cInfo.GetElementCount(),
+                                    sInfo.GetElementCount()
+                                });
+                                if (maxCap > 0)
                                 {
-                                    const double score = scores[i];
-                                    const int clsId = static_cast<int>(std::lround(classes[i]));
-                                    double y0 = boxes[i * 4 + 0];
-                                    double x0 = boxes[i * 4 + 1];
-                                    double y1 = boxes[i * 4 + 2];
-                                    double x1 = boxes[i * 4 + 3];
-                                    if (x1 <= 1.5 && y1 <= 1.5)
+                                    recognizedOutput = true;
+                                    const float* boxes = outputs[0].GetTensorData<float>();
+                                    const float* classes = outputs[1].GetTensorData<float>();
+                                    const float* scores = outputs[2].GetTensorData<float>();
+                                    const float* cntPtr = outputs[3].GetTensorData<float>();
+                                    const int rawN = cntPtr ? static_cast<int>(std::lround(cntPtr[0])) : static_cast<int>(maxCap);
+                                    const int nDet = std::clamp(rawN, 0, static_cast<int>(maxCap));
+                                    for (int i = 0; i < nDet; ++i)
                                     {
-                                        x0 *= dstW; x1 *= dstW; y0 *= dstH; y1 *= dstH;
+                                        const double score = scores[i];
+                                        const int clsId = static_cast<int>(std::lround(classes[i]));
+                                        double y0 = boxes[i * 4 + 0];
+                                        double x0 = boxes[i * 4 + 1];
+                                        double y1 = boxes[i * 4 + 2];
+                                        double x1 = boxes[i * 4 + 3];
+                                        if (x1 <= 1.5 && y1 <= 1.5)
+                                        {
+                                            x0 *= dstW; x1 *= dstW; y0 *= dstH; y1 *= dstH;
+                                        }
+                                        pushBox(0.5 * (x0 + x1), 0.5 * (y0 + y1), x1 - x0, y1 - y0, clsId, score);
                                     }
-                                    pushBox(0.5 * (x0 + x1), 0.5 * (y0 + y1), x1 - x0, y1 - y0, clsId, score);
                                 }
                             }
                         }
@@ -453,10 +483,10 @@ namespace FRCBananaSim::Vision
                                 }
                             }
                         }
-                        else if (shape.size() == 3 && shape[2] == 6)
+                        else if (shape.size() == 3 && shape[2] == 6 && shape[1] <= 512)
                         {
                             recognizedOutput = true;
-                            // Post-NMS [1, N, 6]: x0, y0, x1, y1, score, classId
+                            // Post-NMS [1, N<=512, 6]: x0, y0, x1, y1, score, classId
                             const int numCand = static_cast<int>(shape[1]);
                             for (int i = 0; i < numCand; ++i)
                             {
@@ -473,7 +503,7 @@ namespace FRCBananaSim::Vision
                         else if (shape.size() == 3 && shape[2] == 5)
                         {
                             recognizedOutput = true;
-                            // Single-class YOLOv5 [1, N, 5]: cx, cy, bw, bh, conf
+                            // Single-class 5-column [1, N, 5]: cx, cy, bw, bh, conf
                             const int numCand = static_cast<int>(shape[1]);
                             for (int i = 0; i < numCand; ++i)
                             {
@@ -488,7 +518,7 @@ namespace FRCBananaSim::Vision
                         else if (shape.size() == 3 && shape[2] >= 6)
                         {
                             recognizedOutput = true;
-                            // YOLOv5/v7 [1, N, 5+C]
+                            // YOLOv5/v7 [1, N, 5+C] (includes 1-class YOLOv5 [1, N>512, 6])
                             const int numCand = static_cast<int>(shape[1]);
                             const int stride = static_cast<int>(shape[2]);
                             const int numClasses = stride - 5;
@@ -514,8 +544,7 @@ namespace FRCBananaSim::Vision
 
                         if (!recognizedOutput)
                         {
-                            impl_->failedModelPath = pipe.modelPath;
-                            impl_->failedModelError = "Unrecognized ONNX output tensor shape (using HSV fallback)";
+                            impl_->LatchFailure(pipe.modelPath, "Unrecognized ONNX output tensor shape (using HSV fallback)");
                             out.statusMessage = impl_->failedModelError;
                         }
                         else
@@ -550,8 +579,7 @@ namespace FRCBananaSim::Vision
                 }
                 catch (const std::exception& e)
                 {
-                    impl_->failedModelPath = pipe.modelPath;
-                    impl_->failedModelError = std::string("ONNX inference error (fallback): ") + e.what();
+                    impl_->LatchFailure(pipe.modelPath, std::string("ONNX inference error (fallback): ") + e.what());
                     out.statusMessage = impl_->failedModelError;
                 }
             }

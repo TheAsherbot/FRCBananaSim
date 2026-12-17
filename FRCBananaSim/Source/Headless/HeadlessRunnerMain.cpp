@@ -860,10 +860,23 @@ namespace
         std::vector<Field::AprilTag> fieldTags;
         if (world.HasFieldManifest() && opts.fieldArg != "none")
         {
+            std::filesystem::path tagJson;
             if (auto pack = Field::DiscoverFieldPack(opts.fieldArg, Session::Detail::FindResourcesDir()))
             {
+                tagJson = *pack / "apriltags.json";
+            }
+            else if (std::filesystem::is_regular_file(opts.fieldArg))
+            {
+                tagJson = std::filesystem::path(opts.fieldArg).parent_path() / "apriltags.json";
+            }
+            else if (std::filesystem::is_directory(opts.fieldArg))
+            {
+                tagJson = std::filesystem::path(opts.fieldArg) / "apriltags.json";
+            }
+            if (!tagJson.empty() && std::filesystem::is_regular_file(tagJson))
+            {
                 std::string tagErr;
-                Field::LoadAprilTags(*pack / "apriltags.json", fieldTags, tagErr);
+                Field::LoadAprilTags(tagJson, fieldTags, tagErr);
             }
         }
         const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;

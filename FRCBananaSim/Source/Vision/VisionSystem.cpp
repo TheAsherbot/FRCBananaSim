@@ -245,9 +245,10 @@ namespace FRCBananaSim::Vision
             st.effectiveFps = st.pipelineFpsCap;
             if (sidecarCameras.size() > 1)
             {
-                // Stagger camera due phases evenly across the pipeline period to avoid same-frame hitches
+                // Stagger initial camera accumulators so multi-camera starts don't hitch all on frame 0
                 const double periodS = 1.0 / std::max(1.0, st.effectiveFps);
-                st.accumulatorS = (static_cast<double>(idx) / static_cast<double>(sidecarCameras.size())) * periodS;
+                const size_t nCams = sidecarCameras.size();
+                st.accumulatorS = (static_cast<double>(nCams - idx) / static_cast<double>(nCams)) * periodS;
                 st.dueThisStep = false;
             }
 
@@ -412,9 +413,10 @@ namespace FRCBananaSim::Vision
 
             const double periodS = 1.0 / cam.effectiveFps;
             cam.accumulatorS += simDtS;
-            if (cam.accumulatorS >= periodS || cam.frameCounter == 0)
+            const bool forceFirstSingle = (cameras_.size() == 1 && cam.frameCounter == 0);
+            if (cam.accumulatorS >= periodS || forceFirstSingle)
             {
-                cam.accumulatorS = std::fmod(cam.accumulatorS, periodS);
+                cam.accumulatorS = (cam.accumulatorS >= periodS) ? std::fmod(cam.accumulatorS, periodS) : 0.0;
                 cam.dueThisStep = true;
             }
             else
@@ -539,7 +541,7 @@ namespace FRCBananaSim::Vision
 
         const bool freshOrientation = st.hasRobotOrientation
             && (st.robotOrientationSetSimTimeS < -1e8
-                || (frame.captureSimTimeS - st.robotOrientationSetSimTimeS) <= 1.0);
+                || (st.currentSimTimeS - st.robotOrientationSetSimTimeS) <= 1.0);
         if (st.hasRobotOrientation && !freshOrientation)
         {
             st.hasRobotOrientation = false;
