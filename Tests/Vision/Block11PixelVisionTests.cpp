@@ -160,7 +160,7 @@ namespace FRCBananaSim::Tests
         {
             const Renderer::SimCameraConfig sc = Renderer::SimCameraConfigFromSidecar(camCfg);
             AprilTagPnPSolver solver;
-            const std::vector<Field::AprilTag> tags = { { 7, { 8.0, 4.0, 0.55 }, 180.0 } };
+            const std::vector<Field::AprilTag> tags = { { 7, { 8.0, 4.0, sc.mountOffsetNwuM.z }, 180.0 } };
             const double fieldL = 16.54, fieldW = 8.21;
             const double angRad = DegToRad(30.0);
             Renderer::RenderFrameSubmission tagSub;
@@ -198,7 +198,14 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, evalAtDist(1.2, closeOut));
             if (closeOut.valid && !closeOut.detections.empty())
             {
-                std::cout << "[Block11] Close 1.2m@30deg IPPE ambiguity=" << closeOut.detections[0].ambiguity << "\n";
+                const auto& cPx = closeOut.detections[0].cornersUndistortedPx;
+                std::cout << "[Block11] Close 1.2m@30deg IPPE ambiguity=" << closeOut.detections[0].ambiguity
+                          << " mt1Rmse=" << closeOut.mt1ReprojRmsePx
+                          << " dist=" << closeOut.detections[0].distToCamM
+                          << " c0=(" << cPx[0].x << "," << cPx[0].y << ")"
+                          << " c1=(" << cPx[1].x << "," << cPx[1].y << ")"
+                          << " c2=(" << cPx[2].x << "," << cPx[2].y << ")"
+                          << " c3=(" << cPx[3].x << "," << cPx[3].y << ")\n";
                 TEST_EXPECT_TRUE(ctx, closeOut.detections[0].ambiguity < 0.65);
             }
 
