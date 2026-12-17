@@ -102,7 +102,27 @@ namespace FRCBananaSim::Calibration
             pages.push_back(std::move(p));
         }
 
-        // 2. Swerve Pages (only if swerve modules are configured)
+        // 2. Vision Cameras (near top: fetch UI lives on these pages, must not hide below fold) (per non-driver camera)
+        for (const auto& cam : sidecar.cameras)
+        {
+            if (cam.name.empty() || cam.cameraKind == "driver_usb") continue;
+            CalibrationPageDescriptor p;
+            p.id = "camera." + cam.name;
+            p.title = "Vision: " + cam.name;
+            p.kind = CalibrationPageKind::CameraVision;
+            p.overlaySubsystem = "cameras." + cam.name;
+            p.targetId = p.overlaySubsystem;
+            p.mechanismName = cam.name;
+            p.mechanismRole = cam.hardwarePreset;
+            for (const auto& s : CalibrationParameterRegistry::GetSpecsForSubsystem(p.overlaySubsystem))
+            {
+                p.paramKeys.push_back(s.canonicalKey);
+            }
+            pages.push_back(std::move(p));
+        }
+
+
+        // 3. Swerve Pages (only if swerve modules are configured)
         if (!sidecar.swerve.modules.empty())
         {
             CalibrationPageDescriptor steer;
@@ -179,7 +199,7 @@ namespace FRCBananaSim::Calibration
             }
         };
 
-        // 3. Dedicated Page per Sidecar Mechanism
+        // 4. Dedicated Page per Sidecar Mechanism
         for (const auto& m : sidecar.mechanisms)
         {
             const std::string roleLower = ToLower(m.role);
@@ -276,7 +296,7 @@ namespace FRCBananaSim::Calibration
             }
         }
 
-        // 4. Dedicated Page per Sidecar Coupling (Coaxial / Coupled / Cascade / Four-Bar / Power Coupling)
+        // 5. Dedicated Page per Sidecar Coupling (Coaxial / Coupled / Cascade / Four-Bar / Power Coupling)
         for (const auto& c : sidecar.couplings)
         {
             CalibrationPageDescriptor p;
@@ -294,7 +314,7 @@ namespace FRCBananaSim::Calibration
             pages.push_back(std::move(p));
         }
 
-        // 5. Materials & Surface Pairs (always present)
+        // 6. Materials & Surface Pairs (always present)
         {
             CalibrationPageDescriptor mat;
             mat.id = "materials";
@@ -303,25 +323,6 @@ namespace FRCBananaSim::Calibration
             mat.overlaySubsystem = "materials";
             mat.targetId = "materials";
             pages.push_back(std::move(mat));
-        }
-
-        // 6. Vision Cameras (per non-driver camera)
-        for (const auto& cam : sidecar.cameras)
-        {
-            if (cam.name.empty() || cam.cameraKind == "driver_usb") continue;
-            CalibrationPageDescriptor p;
-            p.id = "camera." + cam.name;
-            p.title = "Vision: " + cam.name;
-            p.kind = CalibrationPageKind::CameraVision;
-            p.overlaySubsystem = "cameras." + cam.name;
-            p.targetId = p.overlaySubsystem;
-            p.mechanismName = cam.name;
-            p.mechanismRole = cam.hardwarePreset;
-            for (const auto& s : CalibrationParameterRegistry::GetSpecsForSubsystem(p.overlaySubsystem))
-            {
-                p.paramKeys.push_back(s.canonicalKey);
-            }
-            pages.push_back(std::move(p));
         }
 
         return pages;

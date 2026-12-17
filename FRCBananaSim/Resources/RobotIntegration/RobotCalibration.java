@@ -1,6 +1,8 @@
 package frc.robot.calibration;
 
 import edu.wpi.first.networktables.NetworkTableInstance;
+import edu.wpi.first.networktables.StringPublisher;
+import edu.wpi.first.networktables.StringTopic;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj.RobotController;
@@ -97,6 +99,10 @@ public class RobotCalibration {
     private final BananaCalibrationAgent calAgent =
         new BananaCalibrationAgent("My2026Robot", RobotBase.isSimulation());
     private ActiveTarget activeTarget = ActiveTarget.NONE;
+    private NetworkTableInstance ntInst;
+    private StringPublisher limelightReportPub;
+    private double llSumCl, llSumTl, llLastTl = -1.0;
+    private int llSamples, llFrames;
 
     // Store references to your robot's real subsystems here:
     // private final IntakeSubsystem intake;
@@ -121,6 +127,10 @@ public class RobotCalibration {
 
     /** Starts the NT4 /BananaCal v2 server, binds SafeStop, and registers all team tests. */
     public void init(NetworkTableInstance ntInst) {
+        this.ntInst = ntInst;
+        StringTopic reportTopic = ntInst.getStringTopic("/BananaCal/LimelightReport");
+        limelightReportPub = reportTopic.publish();
+        reportTopic.setRetained(true);
         calAgent.startWithDefaultNT4Server(ntInst);
         calAgent.setSafeStopCallback(this::safeStopAll);
         registerTests();
@@ -370,9 +380,62 @@ public class RobotCalibration {
         return new double[] {0.0, 0.0};
     }
 
+    private void registerLimelightReportTest() {
+        // Default Limelight calibration report: no motion, no raw motors. Samples
+        // cl/tl from the camera NT table, estimates FPS from tl updates, publishes
+        // JSON to /BananaCal/LimelightReport. Lens cal is REST-fetched by calibrator.
+        BananaCalibrationAgent.TestDescriptor spec = new BananaCalibrationAgent.TestDescriptor();
+        spec.actionId = "limelight_report";
+        spec.displayName = "Limelight Calibration Report";
+        spec.subsystem = "cameras";
+        spec.targetCategory = "vision";
+        spec.targetMechanism = "Limelight";
+        spec.stageLabel = "Vision";
+        spec.description = "Samples Limelight cl/tl over NT, estimates pipeline FPS, publishes report for CalibrationConfigurator.";
+        spec.purpose = "Seed calibrated pipeline FPS cap + capture/pipeline latency from the real camera.";
+        spec.requiredSetup = "Limelight powered, on the robot network, running the target pipeline.";
+        spec.hazards = "None. Robot does not move.";
+        spec.expectedMotionSummary = "Stationary sampling for the chosen duration.";
+        Collections.addAll(spec.measuredData, "limelight_fps", "limelight_cl_ms", "limelight_tl_ms", "limelight_tv");
+        spec.minDurationS = 2.0;
+        spec.maxDurationS = 30.0;
+        spec.args.add(BananaCalibrationAgent.ArgSpec.stringArg("tableName", "limelight", "NT table of the camera"));
+        spec.args.add(BananaCalibrationAgent.ArgSpec.stringArg("host", "limelight.local", "Camera host/IP for REST cal fetch"));
+        spec.args.add(BananaCalibrationAgent.ArgSpec.doubleArg("durationS", 10.0, 2.0, 30.0, "s", "Sampling duration"));
+        spec.args.add(BananaCalibrationAgent.ArgSpec.doubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout"));
+        calAgent.registerTest(spec, new BananaCalibrationAgent.TestLifecycle() {
+            @Override public void onStart(Map<String, Object> args, BananaCalibrationAgent.CalibrationSample s) {
+                llSumCl = llSumTl = 0.0; llLastTl = -1.0; llSamples = llFrames = 0;
+            }
+            @Override public void onPeriodic(double elapsedS, Map<String, Object> args, BananaCalibrationAgent.CalibrationSample s) {
+                var table = ntInst.getTable(BananaCalibrationAgent.getString(args, "tableName", "limelight"));
+                double cl = table.getEntry("cl").getDouble(0.0);
+                double tl = table.getEntry("tl").getDouble(0.0);
+                if (cl > 0.0 || tl > 0.0) {
+                    llSumCl += cl; llSumTl += tl; llSamples++;
+                    if (tl != llLastTl) { llFrames++; llLastTl = tl; }
+                }
+            }
+            @Override public boolean isDone(double elapsedS, Map<String, Object> args, BananaCalibrationAgent.CalibrationSample s) {
+                double dur = BananaCalibrationAgent.getDouble(args, "durationS", 10.0);
+                if (elapsedS < dur) return false;
+                String table = BananaCalibrationAgent.getString(args, "tableName", "limelight");
+                String host = BananaCalibrationAgent.getString(args, "host", "limelight.local");
+                double n = Math.max(1, llSamples);
+                String json = String.format(java.util.Locale.US,
+                    "{\"table\":\"%s\",\"host\":\"%s\",\"fps\":%.3f,\"cl\":%.3f,\"tl\":%.3f,\"samples\":%d,\"calFetchUrl\":\"http://%s:5807/cal-file\"}",
+                    table, host, dur > 0 ? llFrames / dur : 0.0, llSumCl / n, llSumTl / n, llSamples, host);
+                if (limelightReportPub != null) limelightReportPub.set(json);
+                return true;
+            }
+            @Override public void onStop() { safeStopAll(); }
+        });
+    }
+
     private void registerTests() {
         registerSwerveTest();
         registerSteerStepTest();
+        registerLimelightReportTest();
         // Example 1: Front Intake Roller Step
         BananaCalibrationAgent.TestDescriptor intakeSpec = new BananaCalibrationAgent.TestDescriptor();
         intakeSpec.actionId = "intake_roller_step";

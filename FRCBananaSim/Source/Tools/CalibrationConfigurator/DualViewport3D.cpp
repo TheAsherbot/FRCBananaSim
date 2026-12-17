@@ -698,13 +698,14 @@ void main() {
         // Left Pane: Real Robot Log
         ImGui::BeginChild("##LeftRealViewport", ImVec2(paneW, paneH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
-            ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
-                               "REAL ROBOT (Log @ t = %.3f s)  |  Vbat %.2f V  |  Chassis (%.2f, %.2f) m  Yaw %.1f deg",
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.85f, 1.0f, 1.0f));
+            ImGui::TextWrapped("REAL ROBOT (t = %.3f s) | Vbat %.2f V | (%.2f, %.2f) m Yaw %.1f deg",
                                currentTimeS,
                                realSample.batteryVoltageV,
                                realSample.chassisX_m,
                                realSample.chassisY_m,
                                glm::degrees(realSample.chassisYawRad));
+            ImGui::PopStyleColor();
             const ImVec2 imgSize = ImGui::GetContentRegionAvail();
             const ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image((ImTextureID)(intptr_t)m_leftFbo.colorTex, imgSize, ImVec2(0, 1), ImVec2(1, 0));
@@ -722,9 +723,10 @@ void main() {
             const double steer0ErrDeg = glm::degrees(simSample.steerPosRad[0] - realSample.steerPosRad[0]);
             const double mechErr = simSample.mechPosSI - realSample.mechPosSI;
 
-            ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.35f, 1.0f),
-                               "SIM 1 kHz REPLAY  |  dPos %.1f mm  dSteer0 %.2f deg  dMech %.4f SI",
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.80f, 0.35f, 1.0f));
+            ImGui::TextWrapped("SIM 1 kHz REPLAY | dPos %.1f mm dSteer0 %.2f deg dMech %.4f SI",
                                posErrMm, steer0ErrDeg, mechErr);
+            ImGui::PopStyleColor();
             const ImVec2 imgSize = ImGui::GetContentRegionAvail();
             const ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image((ImTextureID)(intptr_t)m_rightFbo.colorTex, imgSize, ImVec2(0, 1), ImVec2(1, 0));

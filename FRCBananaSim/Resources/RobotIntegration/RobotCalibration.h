@@ -14,6 +14,7 @@
 #include "BananaCalibrationAgent.h"
 
 #include <networktables/NetworkTableInstance.h>
+#include <networktables/StringTopic.h>
 
 #include <array>
 #include <functional>
@@ -85,6 +86,7 @@ private:
     void RegisterTests();
     void RegisterSwerveTest();
     void RegisterSteerStepTest();
+    void RegisterLimelightReportTest();
     void SafeStopAll();
     void PopulateSample(FRCBananaSim::RobotIntegration::CalibrationLogSample& outSample);
 
@@ -92,5 +94,10 @@ private:
     ShooterSubsystem* m_shooter = nullptr;
     SwerveHooks m_swerveHooks;
     ActiveTarget m_activeTarget = ActiveTarget::None;
+    nt::NetworkTableInstance m_ntInst;
+    nt::StringPublisher m_limelightReportPub;
+    // Limelight report accumulators (reset per run)
+    double m_llSumCl = 0.0, m_llSumTl = 0.0, m_llLastTl = -1.0;
+    int m_llSamples = 0, m_llFrames = 0;
     FRCBananaSim::RobotIntegration::BananaCalibrationAgent m_calAgent;
 };

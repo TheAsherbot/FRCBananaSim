@@ -131,8 +131,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         bool m_simNeedsRebuild = false;
 
         // Resizable Splitters & Dynamic Navigation
-        float m_leftPanelWidth = 315.0f;
-        float m_rightPanelWidth = 420.0f;
+        float m_leftPanelWidth = 300.0f;
+        float m_rightPanelWidth = 390.0f;
         std::vector<std::string> m_recentRobots;
         std::vector<Calibration::CalibrationPageDescriptor> m_pages;
         int m_selectedPageIdx = 0;

@@ -1819,7 +1819,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.72f, 1.0f), "CALIBRATION PAGES (%zu)", m_pages.size());
-            const float listH = std::min(195.0f, 24.0f * static_cast<float>(m_pages.size()) + 8.0f);
+            const float listH = std::min(340.0f, 24.0f * static_cast<float>(m_pages.size()) + 8.0f);
             ImGui::BeginChild("##DynamicPageList", ImVec2(-1.0f, listH), true);
             for (int i = 0; i < static_cast<int>(m_pages.size()); ++i)
             {
@@ -1837,6 +1837,18 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 }
             }
             ImGui::EndChild();
+            for (int i = 0; i < static_cast<int>(m_pages.size()); ++i)
+            {
+                if (m_pages[i].kind == Calibration::CalibrationPageKind::CameraVision)
+                {
+                    if (ImGui::Button("Vision / Limelight Fetch...", ImVec2(-1.0f, 0.0f)))
+                    {
+                        m_selectedPageIdx = i;
+                        RefreshArchiveList();
+                    }
+                    break;
+                }
+            }
         }
 
         if (m_hasRobot)
@@ -2128,7 +2140,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             case Calibration::RunReliabilityTier::HighConfidence:   tierCol = ImVec4(0.35f, 0.95f, 0.45f, 1.0f); break;
             default: break;
             }
-            ImGui::TextColored(tierCol, "%s", m_archiveReliability.message.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, tierCol); ImGui::TextWrapped("%s", m_archiveReliability.message.c_str()); ImGui::PopStyleColor();
 
             if (!m_archivedRuns.empty())
             {
@@ -2607,6 +2619,26 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
         if (camNames.empty()) camNames.push_back(pageCameraName);
         m_limelightCamIdx = std::clamp(m_limelightCamIdx, 0, static_cast<int>(camNames.size()) - 1);
+        if (!m_ntClient.GetLimelightReportJson().empty())
+        {
+            ImGui::TextWrapped("Season-code Limelight report received over NT (/BananaCal/LimelightReport).");
+            if (ImGui::Button("Apply NT Report FPS/Latency to Draft", ImVec2(-1.0f, 0.0f)))
+            {
+                Calibration::LimelightFetchedCalibration rep;
+                std::string repHost;
+                if (Calibration::ParseLimelightNtReportJson(m_ntClient.GetLimelightReportJson(), rep, &repHost))
+                {
+                    if (!repHost.empty())
+                        std::snprintf(m_limelightHostBuf, sizeof(m_limelightHostBuf), "%s", repHost.c_str());
+                    ApplyFetchedLimelightCalibration(camNames[m_limelightCamIdx], rep);
+                }
+                else
+                {
+                    m_statusBanner = "NT Limelight report could not be parsed.";
+                }
+            }
+            ImGui::Separator();
+        }
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputText("Limelight Host/IP", m_limelightHostBuf, sizeof(m_limelightHostBuf));
         if (ImGui::BeginCombo("Camera", camNames[m_limelightCamIdx].c_str()))
@@ -2660,7 +2692,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     {
         ImGui::BeginChild("##RightParams", ImVec2(width, 0.0f), true);
 
-        ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f), "PARAMETER EDITOR & 1 kHz REPLAY");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.78f, 0.30f, 1.0f)); ImGui::TextWrapped("PARAMETER EDITOR & 1 kHz REPLAY"); ImGui::PopStyleColor();
         if (m_hasBundle)
         {
             ImGui::Text("Test: %s  (%s)",
@@ -2668,12 +2700,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                         GuessSubsystemForBundle(m_realBundle).c_str());
         }
 
-        if (ImGui::Button("Revert to Saved"))
+        if (ImGui::Button("Revert to Saved", ImVec2(-1.0f, 0.0f)))
         {
             RevertDraftToDisk();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Accept & Save calibrated.json"))
+        if (ImGui::Button("Accept & Save calibrated.json", ImVec2(-1.0f, 0.0f)))
         {
             SaveDraftCalibratedOverlay();
         }
@@ -3017,18 +3048,20 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         if (ImGui::Begin("##CalibrationConfiguratorRoot", nullptr, rootFlags))
         {
             ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "FRC BananaSim Calibration Configurator");
-            ImGui::SameLine();
-            ImGui::TextDisabled(" | %s", m_statusBanner.c_str());
+            ImGui::TextDisabled("%s", m_statusBanner.c_str());
             ImGui::Separator();
 
             const float availW = ImGui::GetContentRegionAvail().x;
             const float availH = ImGui::GetContentRegionAvail().y;
             constexpr float splitterW = 6.0f;
-            const float maxLeft = std::max(240.0f, availW - m_rightPanelWidth - 360.0f);
-            m_leftPanelWidth = std::clamp(m_leftPanelWidth, 240.0f, maxLeft);
-            const float maxRight = std::max(280.0f, availW - m_leftPanelWidth - 360.0f);
-            m_rightPanelWidth = std::clamp(m_rightPanelWidth, 280.0f, maxRight);
-            const float centerW = std::max(340.0f, availW - m_leftPanelWidth - m_rightPanelWidth - 2.0f * splitterW - 12.0f);
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float gapsW = 2.0f * splitterW + 4.0f * spacing;
+            const float minCenter = 320.0f;
+            m_leftPanelWidth = std::clamp(m_leftPanelWidth, 230.0f,
+                                          std::max(230.0f, availW - gapsW - minCenter - 270.0f));
+            m_rightPanelWidth = std::clamp(m_rightPanelWidth, 270.0f,
+                                           std::max(270.0f, availW - gapsW - minCenter - m_leftPanelWidth));
+            const float centerW = std::max(200.0f, availW - gapsW - m_leftPanelWidth - m_rightPanelWidth);
 
             RenderLeftWizardPanel(m_leftPanelWidth);
             ImGui::SameLine();

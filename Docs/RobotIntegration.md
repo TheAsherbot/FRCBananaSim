@@ -417,3 +417,13 @@ to reset odometry. No helper file required.
   *(For MegaTag1 `botpose_wpiblue`, use `stddevs[0]`, `stddevs[1]`, and `Units.degreesToRadians(stddevs[5])`.)*
 - **Embedded Web UI, MJPEG & REST (`+10*i` per camera):** Camera `i` serves the Limelight Web Dashboard at `http://127.0.0.1:<5801+10*i>`, MJPEG stream at `http://127.0.0.1:<5800+10*i>/stream.mjpg`, and REST JSON (`/results`, `/status`, `/config`, `/reset`) at `http://127.0.0.1:<5807+10*i>` (disable with `--no-vision-web`). Live Web UI or simulator tuning saves to `FRCBananaSim/Resources/Config/limelight_profiles.json` without ever modifying `sidecar.json`, `manifest.json`, or `calibrated.json`.
 - Full setup (sidecar `cameras[]` fields, pipelines, ports, tuning): [LimelightGuide.md](LimelightGuide.md).
+
+
+## Default Limelight calibration report
+
+The copied `RobotCalibration` (C++ and Java) registers a default `limelight_report`
+test: no motion, samples the camera NT table (`tableName` arg, default `limelight`)
+cl/tl for `durationS`, estimates pipeline FPS from tl updates, and publishes JSON to
+`/BananaCal/LimelightReport` (fps/cl/tl/host/table/calFetchUrl). CalibrationConfigurator
+shows it on the Vision page and can apply FPS/latency to the draft overlay; lens
+calibration is fetched by the calibrator from `http://<host>:5807/cal-file`.
