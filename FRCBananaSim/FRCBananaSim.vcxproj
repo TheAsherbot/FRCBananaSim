@@ -90,17 +90,17 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;_DEBUG;_CONSOLE;FRCBANANASIM_HAS_ONNX=1;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\imgui\include\imgui;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External;$(ProjectDir)..\External\implot;$(ProjectDir)..\External\apriltag;$(ProjectDir)..\External\onnxruntime\include</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcored.lib;wpinetd.lib;wpiutild.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcored.lib;wpinetd.lib;wpiutild.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib;$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
@@ -113,17 +113,17 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;WIN32;NDEBUG;_CONSOLE;FRCBANANASIM_HAS_ONNX=1;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\imgui\include\imgui;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External;$(ProjectDir)..\External\implot;$(ProjectDir)..\External\apriltag;$(ProjectDir)..\External\onnxruntime\include</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib;$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
       <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
       <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
@@ -136,17 +136,17 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;_DEBUG;_CONSOLE;FRCBANANASIM_HAS_ONNX=1;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\imgui\include\imgui;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External;$(ProjectDir)..\External\implot;$(ProjectDir)..\External\apriltag;$(ProjectDir)..\External\onnxruntime\include</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcored.lib;wpinetd.lib;wpiutild.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcored.lib;wpinetd.lib;wpiutild.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib;$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
@@ -159,17 +159,17 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;NDEBUG;_CONSOLE;FRCBANANASIM_HAS_ONNX=1;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\imgui\include\imgui;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External;$(ProjectDir)..\External\implot;$(ProjectDir)..\External\apriltag;$(ProjectDir)..\External\onnxruntime\include</AdditionalIncludeDirectories>
       <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib</AdditionalDependencies>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib;$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
       <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
       <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
@@ -286,6 +286,47 @@
     <ClCompile Include="Source\Renderer\UI\LimelightStudioPanel.cpp" />
     <ClCompile Include="Source\Vision\LimelightProfileStore.cpp" />
     <ClCompile Include="Source\Vision\VisionSystem.cpp" />
+    <ClCompile Include="..\External\implot\implot.cpp" />
+    <ClCompile Include="..\External\implot\implot_items.cpp" />
+    <ClCompile Include="Source\Renderer\AprilTagTextureAtlas.cpp" />
+    <ClCompile Include="Source\Vision\AprilTagPnPSolver.cpp" />
+    <ClCompile Include="Source\Vision\ColorContourSolver.cpp" />
+    <ClCompile Include="Source\Vision\LatencyRingBuffer.cpp" />
+    <ClCompile Include="Source\Vision\OnnxObjectDetector.cpp" />
+    <ClCompile Include="Source\Vision\VisionValidationRunner.cpp" />
+    <ClCompile Include="..\External\apriltag\common\g2d.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\getopt.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\homography.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\image_u8.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\image_u8_parallel.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\image_u8x3.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\image_u8x4.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\matd.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\pam.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\pjpeg-idct.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\pjpeg.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\pnm.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\pthreads_cross.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\string_util.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\svd22.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\time_util.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\unionfind.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\workerpool.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\zarray.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\zhash.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\common\zmaxheap.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\apriltag.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\apriltag_pose.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\apriltag_quad_thresh.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tag16h5.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tag25h9.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tag36h10.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tag36h11.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tagCircle21h7.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tagCircle49h12.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tagCustom48h12.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tagStandard41h12.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
+    <ClCompile Include="..\External\apriltag\tagStandard52h13.c"><WarningLevel>TurnOffAllWarnings</WarningLevel><SDLCheck>false</SDLCheck></ClCompile>
     <ClCompile Include="Source\Vision\LimelightNT4Bridge.cpp" />
     <ClCompile Include="Source\Vision\LimelightHttpServer.cpp" />
   </ItemGroup>
