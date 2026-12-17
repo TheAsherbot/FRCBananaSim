@@ -214,6 +214,20 @@ code's NT server (sim robot code on the same machine:
 run a standalone NT server instead (e.g. no robot code; point
 Shuffleboard/Glass at this machine).
 
+**Every Limelight starts inactive (OFF) when the sim starts.**
+An inactive Limelight does not render, detect, stream MJPEG, or
+publish detections — robot code sees one cleared state
+(`tv=0`, zeroed `botpose*`) so no stale pose lingers. Turn each
+Limelight on individually with its **Turn On** button at the top
+of the Camera & Vision Studio panel (or the Turn On button /
+`POST /config {"active":true}` in its web UI/REST); **Turn Off**
+clears it again the same way. Power state is runtime-only and
+never saved — the sidecar `enabled` field only defines that the
+camera exists, and every sim start begins with all Limelights
+off. (Headless exception: `--allow-analytical-vision-headless`
+is the explicit opt-in and turns cameras on, since there is no
+button to click.)
+
 In Main, open **Limelight & Camera Optics** (menu or the
 Limelight button) for the studio panel: NT4 host/port/reconnect,
 Jolt Occlusion toggle, per-camera web UI link, live preview

@@ -243,6 +243,15 @@ namespace FRCBananaSim::Vision
 
             RefreshCameraFpsCap(st);
             st.effectiveFps = st.pipelineFpsCap;
+            st.runtimeActive = false; // Limelights start inactive; turn on individually in Studio/web UI
+            st.dueThisStep = false;
+            {
+                const auto* pipe = ResolveActivePipeline(st);
+                ClearResultFields(st.result, pipe ? pipe->index : st.config.activePipeline, pipe ? pipe->type : "apriltag");
+                st.result.cl = 0.0;
+                st.result.tl = 0.0;
+                st.result.jsonDump = BuildResultsJsonInternal(st);
+            }
             if (sidecarCameras.size() > 1)
             {
                 // Stagger initial camera accumulators so multi-camera starts don't hitch all on frame 0
@@ -314,6 +323,12 @@ namespace FRCBananaSim::Vision
             SyncRenderConfig(st);
             RefreshCameraFpsCap(st);
             st.effectiveFps = st.pipelineFpsCap;
+            st.runtimeActive = false;
+            st.dueThisStep = false;
+            ClearResultFields(st.result, 0, "apriltag");
+            st.result.cl = 0.0;
+            st.result.tl = 0.0;
+            st.result.jsonDump = BuildResultsJsonInternal(st);
 
             CameraSolverContext ctx;
             ctx.aprilTagSolver = std::make_unique<AprilTagPnPSolver>();
@@ -337,6 +352,60 @@ namespace FRCBananaSim::Vision
         }
     }
 
+    void VisionSystem::ClearCameraResultLocked(size_t camIndex)
+    {
+        auto& st = cameras_[camIndex];
+        const auto* pipe = ResolveActivePipeline(st);
+        const uint64_t hb = st.result.hb;
+        ClearResultFields(st.result, pipe ? pipe->index : st.config.activePipeline, pipe ? pipe->type : "apriltag");
+        st.result.hb = hb;
+        st.result.cl = 0.0;
+        st.result.tl = 0.0;
+        st.result.actualPublishFps = 0.0;
+        st.result.jsonDump = BuildResultsJsonInternal(st);
+        if (camIndex < solverContexts_.size() && solverContexts_[camIndex].latencyRing)
+        {
+            solverContexts_[camIndex].latencyRing->Reset(0xB11CA3u + static_cast<uint32_t>(camIndex * 97u));
+            solverContexts_[camIndex].debugMaskRgba.clear();
+            solverContexts_[camIndex].debugMaskWidth = 0;
+            solverContexts_[camIndex].debugMaskHeight = 0;
+        }
+        if (camIndex < jpegBuffers_.size()) jpegBuffers_[camIndex].clear();
+    }
+
+    bool VisionSystem::SetCameraActiveLocked(size_t camIndex, bool active)
+    {
+        if (camIndex >= cameras_.size()) return false;
+        auto& st = cameras_[camIndex];
+        if (st.runtimeActive == active) return true;
+        st.runtimeActive = active;
+        st.dueThisStep = false;
+        // Both transitions start from a cleared result: turning off publishes one
+        // tv=0/zeroed-botpose state (no stale pose); turning on never resurrects
+        // pre-off detections still sitting in the latency ring / MJPEG buffer.
+        ClearCameraResultLocked(camIndex);
+        if (active)
+        {
+            // Due on the next UpdateCpuBudget so capture starts immediately,
+            // then the pipeline FPS cap paces it from there.
+            const double periodS = 1.0 / std::max(1.0, st.effectiveFps);
+            st.accumulatorS = periodS;
+        }
+        return true;
+    }
+
+    bool VisionSystem::SetCameraActive(size_t camIndex, bool active)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return SetCameraActiveLocked(camIndex, active);
+    }
+
+    bool VisionSystem::IsCameraActive(size_t camIndex) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return camIndex < cameras_.size() && cameras_[camIndex].runtimeActive;
+    }
+
     const Robot::Schema::VisionPipelineConfig* VisionSystem::ResolveActivePipeline(const CameraRuntimeState& cam) const
     {
         for (const auto& p : cam.config.pipelines)
@@ -355,7 +424,7 @@ namespace FRCBananaSim::Vision
         for (auto& cam : cameras_)
         {
             RefreshCameraFpsCap(cam);
-            if (!cam.config.enabled || cam.config.cameraKind != "systemcore_usb") continue;
+            if (!cam.config.enabled || !cam.runtimeActive || cam.config.cameraKind != "systemcore_usb") continue;
             ++sysCount;
 
             const auto* pipe = ResolveActivePipeline(cam);
@@ -388,9 +457,12 @@ namespace FRCBananaSim::Vision
 
         for (auto& cam : cameras_)
         {
-            if (!cam.config.enabled)
+            if (!cam.config.enabled || !cam.runtimeActive)
             {
                 cam.dueThisStep = false;
+                // Keep the camera clock advancing so orientation freshness stays
+                // on the same origin when the camera is turned back on.
+                cam.currentSimTimeS += std::max(0.0, simDtS);
                 continue;
             }
             const double cappedBase = std::min(std::max(1.0, cam.config.targetFps), std::max(1.0, cam.pipelineFpsCap));
@@ -514,11 +586,9 @@ namespace FRCBananaSim::Vision
         auto& st = cameras_[camIndex];
         auto& ctx = solverContexts_[camIndex];
 
-        if (!st.config.enabled || st.config.cameraKind == "driver_usb")
+        if (!st.config.enabled || !st.runtimeActive || st.config.cameraKind == "driver_usb")
         {
-            st.result.valid = false;
-            st.result.tv = 0.0;
-            return;
+            return; // inactive: no detection; result already cleared on turn-off/configure
         }
         if (frame.width <= 0 || frame.height <= 0 || (!frame.grayTopToBottom && !frame.rgbaTopToBottom))
         {
@@ -833,6 +903,7 @@ namespace FRCBananaSim::Vision
         {
             auto& st = cameras_[i];
             auto& ctx = solverContexts_[i];
+            if (!st.runtimeActive) continue;
             LimelightVisionResult ready;
             if (ctx.latencyRing->PopReadyResult(currentSimTimeS, st.effectiveFps, ready))
             {
@@ -859,6 +930,14 @@ namespace FRCBananaSim::Vision
         const OcclusionRayFn& occlusionRay,
         const std::vector<LiveGamePiece>* livePieces)
     {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (camIndex < cameras_.size() && !cameras_[camIndex].runtimeActive)
+            {
+                ClearCameraResultLocked(camIndex);
+                return;
+            }
+        }
         if (!allowAnalyticalHeadless_)
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -886,10 +965,9 @@ namespace FRCBananaSim::Vision
         if (camIndex >= cameras_.size()) return;
         auto& st = cameras_[camIndex];
 
-        if (!st.config.enabled || st.config.cameraKind == "driver_usb")
+        if (!st.config.enabled || !st.runtimeActive || st.config.cameraKind == "driver_usb")
         {
-            st.result.valid = false;
-            st.result.tv = 0.0;
+            ClearCameraResultLocked(camIndex);
             return;
         }
 
@@ -1318,6 +1396,7 @@ namespace FRCBananaSim::Vision
     void VisionSystem::SetJpegFrame(size_t camIndex, std::vector<uint8_t> jpegBytes)
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size() || !cameras_[camIndex].runtimeActive) return;
         if (camIndex < jpegBuffers_.size()) jpegBuffers_[camIndex] = std::move(jpegBytes);
     }
 
@@ -1355,6 +1434,8 @@ namespace FRCBananaSim::Vision
         j["cameraKind"] = st.config.cameraKind;
         j["hardwarePreset"] = st.config.hardwarePreset;
         j["enabled"] = st.config.enabled;
+        j["active"] = st.runtimeActive;
+        j["runtimeActive"] = st.runtimeActive;
         j["sensorFps"] = st.sensorFps;
         j["pipelineFpsCap"] = st.pipelineFpsCap;
         j["calibratedFpsCap"] = st.hasCalibratedFpsCap;
@@ -1380,6 +1461,7 @@ namespace FRCBananaSim::Vision
             cj["name"] = cameras_[i].config.name;
             cj["ntTableName"] = cameras_[i].config.ntTableName;
             cj["cameraKind"] = cameras_[i].config.cameraKind;
+            cj["active"] = cameras_[i].runtimeActive;
             cj["webPort"] = 5801 + 10 * static_cast<int>(i);
             cj["mjpegPort"] = 5800 + 10 * static_cast<int>(i);
             cj["restPort"] = 5807 + 10 * static_cast<int>(i);
@@ -1407,6 +1489,8 @@ namespace FRCBananaSim::Vision
         j["hardwarePreset"] = c.hardwarePreset;
         j["ntTableName"] = c.ntTableName;
         j["activePipeline"] = c.activePipeline;
+        j["active"] = cameras_[camIndex].runtimeActive;
+        j["runtimeActive"] = cameras_[camIndex].runtimeActive;
         j["exposureTimeMs"] = c.optics.exposureTimeMs;
         j["gain"] = c.optics.gain;
         j["blackLevel"] = c.optics.blackLevel;
@@ -1471,6 +1555,16 @@ namespace FRCBananaSim::Vision
                 return false;
             }
             auto& st = cameras_[camIndex];
+            // Runtime power toggle (web UI Turn On/Off): never persisted to the profile store.
+            const bool hasActiveToggle = j.contains("runtimeActive") || j.contains("active");
+            if (hasActiveToggle)
+            {
+                const bool wantActive = j.contains("runtimeActive")
+                    ? j.value("runtimeActive", st.runtimeActive)
+                    : j.value("active", st.runtimeActive);
+                SetCameraActiveLocked(camIndex, wantActive);
+            }
+            const bool onlyActiveToggle = hasActiveToggle && j.size() == 1;
             LimelightCameraOverride ov;
             if (const auto* existing = profileStore.FindOverride(robotKey, st.config.name))
             {
@@ -1615,10 +1709,13 @@ namespace FRCBananaSim::Vision
 
             SyncRenderConfig(st);
             RefreshCameraFpsCap(st);
-            profileStore.SetOverride(robotKey, st.config.name, ov);
-            if (!storePath.empty())
+            if (!onlyActiveToggle)
             {
-                profileStore.SaveToFile(storePath);
+                profileStore.SetOverride(robotKey, st.config.name, ov);
+                if (!storePath.empty())
+                {
+                    profileStore.SaveToFile(storePath);
+                }
             }
             return true;
         }

@@ -440,6 +440,7 @@ namespace
         scCam.pipelines = { p0 };
         vs.ConfigureFromSidecar({ scCam }, emptyProfileStore, "b10camtest");
         vs.SetAllowAnalyticalHeadless(true);
+        vs.SetCameraActive(0, true);
 
         const double fieldL = 16.54, fieldW = 8.21;
         const glm::dvec3 robotNwu(5.0, 4.0, 0.0);

@@ -1774,10 +1774,11 @@ int main(int argc, char* argv[])
             for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
             {
                 const auto& camSt = visionSystem.GetCameras()[ci];
-                if (!camSt.config.enabled) continue;
+                // Always consume so a frame rendered just before turn-off is drained
+                // and discarded instead of being detected after the next turn-on.
                 if (renderer.ConsumeCompletedCameraReadback(camSt.renderConfig.name, completedFrame, false))
                 {
-                    if (camSt.config.cameraKind != "driver_usb")
+                    if (camSt.config.enabled && camSt.runtimeActive && camSt.config.cameraKind != "driver_usb")
                     {
                         FRCBananaSim::Vision::CapturedCameraFrame cap;
                         cap.width = completedFrame.width;
@@ -1790,7 +1791,7 @@ int main(int argc, char* argv[])
                         cap.graySizeBytes = completedFrame.gray8TopToBottom.size();
                         visionSystem.ProcessCameraPixels(ci, cap, fieldAprilTags, fieldLenM, fieldWidM);
                     }
-                    if (visionSystem.HasMjpegSubscribers(ci)
+                    if (camSt.config.enabled && camSt.runtimeActive && visionSystem.HasMjpegSubscribers(ci)
                         && !completedFrame.rgba8TopToBottom.empty()
                         && FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
                             completedFrame.width, completedFrame.height,
@@ -1814,7 +1815,7 @@ int main(int argc, char* argv[])
             for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
             {
                 const auto& camSt = visionSystem.GetCameras()[ci];
-                if (!camSt.config.enabled || !camSt.dueThisStep) continue;
+                if (!camSt.config.enabled || !camSt.runtimeActive || !camSt.dueThisStep) continue;
                 if (camSt.config.cameraKind != "driver_usb"
                     || limelightStudioPanel.IsOpen()
                     || visionSystem.HasMjpegSubscribers(ci))
@@ -1841,7 +1842,7 @@ int main(int argc, char* argv[])
                 for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
                 {
                     const auto& camStCopy = visionSystem.GetCameras()[ci];
-                    if (!camStCopy.config.enabled || !camStCopy.dueThisStep) continue;
+                    if (!camStCopy.config.enabled || !camStCopy.runtimeActive || !camStCopy.dueThisStep) continue;
                     const bool wantGpu = (camStCopy.config.cameraKind != "driver_usb")
                         || limelightStudioPanel.IsOpen()
                         || visionSystem.HasMjpegSubscribers(ci);

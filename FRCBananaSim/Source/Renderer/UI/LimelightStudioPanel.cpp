@@ -178,6 +178,26 @@ namespace FRCBananaSim::Renderer::UI
             }
         }
 
+        // Limelight power: every camera starts inactive; turn each one on individually.
+        ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.25f, 1.0f), "Limelights (start inactive):");
+        for (size_t i = 0; i < cams.size(); ++i)
+        {
+            const auto& c = cams[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TextColored(
+                c.runtimeActive ? ImVec4(0.35f, 0.95f, 0.45f, 1.0f) : ImVec4(0.95f, 0.55f, 0.25f, 1.0f),
+                "%s: %s", c.config.name.c_str(), c.runtimeActive ? "ON" : "OFF");
+            ImGui::SameLine();
+            if (ImGui::Button(c.runtimeActive ? "Turn Off" : "Turn On"))
+            {
+                visionSystem.SetCameraActive(i, !c.runtimeActive);
+                selectedCamIdx_ = static_cast<int>(i);
+            }
+            if (i + 1 < cams.size() && (i % 3) != 2) ImGui::SameLine();
+            ImGui::PopID();
+        }
+        HelpTooltip("Inactive Limelights do not render, detect, or publish (one cleared tv=0 state is sent so robot code sees no stale pose). Power state is not saved; every sim start begins with all Limelights off.");
+
         const auto st = cams[static_cast<size_t>(selectedCamIdx_)];
         const auto& r = st.result;
 
@@ -286,7 +306,12 @@ namespace FRCBananaSim::Renderer::UI
                 ImGui::SameLine();
                 ImGui::Checkbox("Jolt Occlusion (Headless Only)", &ioOcclusionRaycast);
 
-                const uint32_t texId = renderer.GetCameraOutputTexture(st.renderConfig.name);
+                const uint32_t texId = st.runtimeActive ? renderer.GetCameraOutputTexture(st.renderConfig.name) : 0u;
+                if (!st.runtimeActive)
+                {
+                    ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.25f, 1.0f),
+                        "%s is OFF (inactive). Press Turn On above to start capture/detect/publish.", st.config.name.c_str());
+                }
                 const float availW = std::max(240.0f, ImGui::GetContentRegionAvail().x);
                 const float aspect = static_cast<float>(std::max(1, st.renderConfig.intrinsics.height))
                     / static_cast<float>(std::max(1, st.renderConfig.intrinsics.width));
@@ -378,7 +403,7 @@ namespace FRCBananaSim::Renderer::UI
                     ImGui::Checkbox("Live Binary HSV Mask Preview", &showBinaryMaskPreview_);
                     HelpTooltip("Shows the thresholded + eroded/dilated binary mask computed from rendered camera pixels (for color/fallback pipelines).");
 
-                    uint32_t dispTex = renderer.GetCameraOutputTexture(st.renderConfig.name);
+                    uint32_t dispTex = st.runtimeActive ? renderer.GetCameraOutputTexture(st.renderConfig.name) : 0u;
                     bool flipUv = true;
                     if (showBinaryMaskPreview_)
                     {

@@ -37,6 +37,11 @@ namespace FRCBananaSim::Vision
         Renderer::CameraWorldPoseAndMotion worldPose;
         LimelightVisionResult result;
 
+        // Runtime power state: every Limelight starts INACTIVE at sim start / configure,
+        // regardless of sidecar `enabled` (which only defines that the camera exists).
+        // Turned on/off individually from the Studio panel / web UI; never persisted.
+        bool runtimeActive = false;
+
         // Live NT4 subscriber controls
         std::array<double, 4> ntCrop{ -1.0, 1.0, -1.0, 1.0 };
         bool hasNtCrop = false;
@@ -60,7 +65,7 @@ namespace FRCBananaSim::Vision
         double effectiveFps = 30.0;
         double currentSimTimeS = 0.0;
         double accumulatorS = 0.0;
-        bool dueThisStep = true;
+        bool dueThisStep = false;
         uint32_t frameCounter = 0;
 
         // Post-solve Ground Truth diagnostics only (never read by pixel solvers)
@@ -91,6 +96,16 @@ namespace FRCBananaSim::Vision
             bool allowStale = false);
 
         void EnableVirtualFallbackCamera(bool enable);
+
+        /**
+         * @brief Turns one Limelight on/off at runtime. Cameras start inactive; turning on
+         *        starts capture/detect/publish at the capped FPS, turning off clears the
+         *        result (tv=0, zeroed botpose) so one cleared state is published to NT4
+         *        and no stale pose remains. Not persisted anywhere.
+         */
+        bool SetCameraActive(size_t camIndex, bool active);
+        bool IsCameraActive(size_t camIndex) const;
+
         bool IsVirtualFallbackActive() const { return virtualFallbackActive_; }
 
         /**
@@ -195,6 +210,8 @@ namespace FRCBananaSim::Vision
         };
 
         const Robot::Schema::VisionPipelineConfig* ResolveActivePipeline(const CameraRuntimeState& cam) const;
+        bool SetCameraActiveLocked(size_t camIndex, bool active);
+        void ClearCameraResultLocked(size_t camIndex);
         void RefreshCameraFpsCap(CameraRuntimeState& st) const;
         void EvaluateCameraAnalytical(
             size_t camIndex,

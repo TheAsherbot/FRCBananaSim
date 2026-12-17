@@ -893,6 +893,9 @@ namespace
             visionSystem.SetAllowAnalyticalHeadless(opts.allowAnalyticalVisionHeadless);
             if (opts.allowAnalyticalVisionHeadless)
             {
+                // No Studio button in headless: the explicit opt-in flag turns cameras on.
+                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+                    visionSystem.SetCameraActive(ci, true);
                 limelightNt4.StartClient("127.0.0.1", 5810);
                 std::cout << "  Headless analytical vision ENABLED (--allow-analytical-vision-headless) for "
                           << visionSystem.GetCameraCount() << " camera(s).\n";
@@ -920,7 +923,7 @@ namespace
                 for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
                 {
                     const auto& camSt = visionSystem.GetCameras()[ci];
-                    if (!camSt.config.enabled || !camSt.dueThisStep) continue;
+                    if (!camSt.config.enabled || !camSt.runtimeActive || !camSt.dueThisStep) continue;
                     Core::ECS::Core::Entity mountEnt = slot->robot.chassisEntity;
                     if (!camSt.config.parentLink.empty())
                     {

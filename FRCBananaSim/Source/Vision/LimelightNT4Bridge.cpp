@@ -259,6 +259,7 @@ namespace FRCBananaSim::Vision
             uint64_t sig = 14695981039346656037ULL;
             auto mix = [&](uint64_t v) { sig ^= v; sig *= 1099511628211ULL; };
             mix(camIdx + 1);
+            mix(cam.runtimeActive ? 1ULL : 0ULL);
             mix(r.hb);
             mix(static_cast<uint64_t>(r.activePipeline));
             mix(r.valid ? 1ULL : 0ULL);
@@ -270,7 +271,7 @@ namespace FRCBananaSim::Vision
             mix(std::hash<std::string>{}(r.activePipelineType));
             mix(std::hash<std::string>{}(r.tclass));
 
-            if (h.hasPublishedSig && h.lastPublishSig == sig && r.hb != 0)
+            if (h.hasPublishedSig && h.lastPublishSig == sig)
             {
                 continue;
             }

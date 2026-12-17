@@ -441,6 +441,7 @@ namespace FRCBananaSim::Tests
                 cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
                 ApplyCameraHardwarePreset(cam, "limelight_4");
                 vs.ConfigureFromSidecar({ cam }, store, "fusion_test");
+                vs.SetCameraActive(0, true);
 
                 LimelightNT4Bridge bridge;
                 TEST_EXPECT_TRUE(ctx, bridge.StartClient("127.0.0.1", port));
@@ -554,8 +555,14 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].result.valid);
             TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.tv, 0.0, 1e-6);
 
-            // Explicit opt-in enables Block 10 analytical solver
+            // Explicit opt-in alone does not power the camera: still inactive by default
             vs.SetAllowAnalyticalHeadless(true);
+            vs.EvaluateCamera(0, tags, 16.54, 8.21, nullptr);
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].result.valid);
+            TEST_EXPECT_FALSE(ctx, vs.IsCameraActive(0));
+
+            // Turning the Limelight on enables the analytical solver
+            vs.SetCameraActive(0, true);
             vs.EvaluateCamera(0, tags, 16.54, 8.21, nullptr);
             TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].result.valid);
             TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_orb_wpiblue[7], 0.0, 1e-6);

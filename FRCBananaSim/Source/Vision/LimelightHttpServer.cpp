@@ -130,6 +130,8 @@ namespace FRCBananaSim::Vision
     <select id="camSwitcher"></select>
     <span class="badge" id="cpuBadge">SysCore CPU: --%</span>
     <span class="badge" id="fpsBadge">FPS: --</span>
+    <span class="badge" id="powerBadge">OFF (inactive)</span>
+    <button id="powerBtn" onclick="togglePower()">Turn On</button>
   </div>
 </div>
 <div class="wrap">
@@ -212,6 +214,10 @@ async function loadInit() {
 async function pollTelemetry() {
   try {
     const st = await (await fetch(REST + "/status")).json();
+    const isActive = !!st.active;
+    document.getElementById("powerBadge").textContent = isActive ? "ON" : "OFF (inactive)";
+    document.getElementById("powerBtn").textContent = isActive ? "Turn Off" : "Turn On";
+    document.getElementById("mjpegFeed").style.opacity = isActive ? "1" : "0.25";
     document.getElementById("cpuBadge").textContent = "SysCore CPU: " + Number(st.systemcoreCpuLoadPct || 0).toFixed(1) + "%";
     document.getElementById("fpsBadge").textContent = "Cap: " + Number(st.effectiveFps || 0).toFixed(1) + " | Out: " + Number(st.actualPublishFps || 0).toFixed(1) + " FPS | tl " + Number(st.tl || 0).toFixed(1) + "ms";
     const r = await (await fetch(REST + "/results")).json();
@@ -262,6 +268,13 @@ async function applyConfig() {
     }
   };
   await fetch(REST + "/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+let powerState = false;
+async function togglePower() {
+  const st = await (await fetch(REST + "/status")).json();
+  powerState = !st.active;
+  await fetch(REST + "/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ active: powerState }) });
+  pollTelemetry();
 }
 async function resetConfig() {
   await fetch(REST + "/reset", { method: "POST" });
