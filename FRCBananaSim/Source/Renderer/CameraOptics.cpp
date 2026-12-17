@@ -31,6 +31,49 @@ namespace FRCBananaSim::Renderer
         }
     } // namespace
 
+    RenderFidelityTier ResolveCameraRenderTier(const CameraOpticsSettings& optics, RenderFidelityTier mainTier)
+    {
+        if (optics.tierOverride >= static_cast<int>(RenderFidelityTier::Ultra)
+            && optics.tierOverride <= static_cast<int>(RenderFidelityTier::DiagnosticClay))
+        {
+            return static_cast<RenderFidelityTier>(optics.tierOverride);
+        }
+        // Follow Main (default): historical mapping, DiagnosticClay main -> Medium camera.
+        return (mainTier == RenderFidelityTier::DiagnosticClay) ? RenderFidelityTier::Medium : mainTier;
+    }
+
+    CameraPassPlan ComputeCameraPassPlan(
+        const CameraOpticsSettings& optics,
+        RenderFidelityTier mainTier,
+        bool shadowProjectionEnabled)
+    {
+        CameraPassPlan plan;
+        plan.tier = ResolveCameraRenderTier(optics, mainTier);
+        // Only an explicit Legacy choice takes the direct-LDR path; Follow Main with a
+        // Legacy main viewport keeps the historical HDR + optics camera pipeline.
+        plan.legacyDirect = (optics.tierOverride == static_cast<int>(RenderFidelityTier::LowLegacy));
+        if (plan.legacyDirect)
+        {
+            plan.hdrTarget = false;
+            plan.bloom = false;
+            plan.velocityMrt = false;
+            plan.velMax = false;
+            plan.opticsPass = false;
+            plan.iblUpdate = false;
+            plan.shadowPass = false;
+            return plan;
+        }
+        plan.hdrTarget = true;
+        plan.bloom = optics.bloomEnabled && optics.bloomIntensity > 0.001f;
+        plan.velocityMrt = true;
+        plan.velMax = (optics.enableMotionBlur && optics.motionBlurSamples > 1)
+            || optics.rollingShutterEnabled;
+        plan.opticsPass = true;
+        plan.iblUpdate = (plan.tier == RenderFidelityTier::Ultra || plan.tier == RenderFidelityTier::High);
+        plan.shadowPass = (plan.tier == RenderFidelityTier::Ultra && shadowProjectionEnabled);
+        return plan;
+    }
+
     glm::mat3 CameraIntrinsics::CameraMatrixK() const
     {
         glm::mat3 K(1.0f);

@@ -40,6 +40,24 @@ namespace FRCBananaSim::Vision
         void SyncRenderConfig(CameraRuntimeState& st)
         {
             st.renderConfig = Renderer::SimCameraConfigFromSidecar(st.config);
+            if (st.visual.has)
+            {
+                auto& o = st.renderConfig.optics;
+                const auto& v = st.visual;
+                o.tierOverride = v.tierOverride;
+                o.autoNormalizeExposure = v.autoNormalizeExposure;
+                o.referenceExposureMs = static_cast<float>(v.referenceExposureMs);
+                o.exposureCompensationEv = static_cast<float>(v.exposureCompensationEv);
+                o.shotNoiseStrength = static_cast<float>(v.shotNoiseStrength);
+                o.monochromeNoise = v.monochromeNoise;
+                o.bloomEnabled = v.bloomEnabled;
+                o.bloomThreshold = static_cast<float>(v.bloomThreshold);
+                o.toneMapMode = static_cast<Renderer::ToneMapMode>(std::clamp(v.toneMapMode, 0, 4));
+                o.gamma = static_cast<float>(v.gamma);
+                o.enableDistortion = v.enableDistortion;
+                o.enableMotionBlur = v.enableMotionBlur;
+                o.motionBlurSamples = v.motionBlurSamples;
+            }
             if (st.hasCameraPoseOverride)
             {
                 st.renderConfig.mountOffsetNwuM = {
@@ -227,6 +245,10 @@ namespace FRCBananaSim::Vision
                 st.config.pipelines.push_back(p0);
             }
             profileStore.ApplyToCamera(robotKey_, st.config);
+            if (const auto* ov = profileStore.FindOverride(robotKey_, st.config.name))
+            {
+                st.visual = ov->visual;
+            }
             SyncRenderConfig(st);
 
             if (calibrationOverlay && sourceHashes)
@@ -1502,6 +1524,25 @@ namespace FRCBananaSim::Vision
         j["extraPipelineDelayMs"] = c.optics.extraPipelineDelayMs;
         j["latencyJitterMs"] = c.optics.latencyJitterMs;
         j["frameDropPct"] = c.optics.frameDropPct;
+        {
+            const auto& v = cameras_[camIndex].visual;
+            j["visual"] = {
+                { "has", v.has },
+                { "tierOverride", v.tierOverride },
+                { "autoNormalizeExposure", v.autoNormalizeExposure },
+                { "referenceExposureMs", v.referenceExposureMs },
+                { "exposureCompensationEv", v.exposureCompensationEv },
+                { "shotNoiseStrength", v.shotNoiseStrength },
+                { "monochromeNoise", v.monochromeNoise },
+                { "bloomEnabled", v.bloomEnabled },
+                { "bloomThreshold", v.bloomThreshold },
+                { "toneMapMode", v.toneMapMode },
+                { "gamma", v.gamma },
+                { "enableDistortion", v.enableDistortion },
+                { "enableMotionBlur", v.enableMotionBlur },
+                { "motionBlurSamples", v.motionBlurSamples }
+            };
+        }
         j["mountOffset_m"] = { c.mountOffsetM.x, c.mountOffsetM.y, c.mountOffsetM.z };
         const glm::dvec3 eul = glm::eulerAngles(glm::normalize(c.mountRotationQuat));
         j["mountRpyDeg"] = { RadToDeg(eul.x), RadToDeg(eul.y), RadToDeg(eul.z) };
@@ -1614,6 +1655,13 @@ namespace FRCBananaSim::Vision
                 ov.shutterMode = st.config.optics.shutterMode;
                 ov.rollingShutterReadoutS = st.config.optics.rollingShutterReadoutS;
             }
+            if (j.contains("rollingShutterReadoutS"))
+            {
+                st.config.optics.rollingShutterReadoutS = std::clamp(j.value("rollingShutterReadoutS", st.config.optics.rollingShutterReadoutS), 0.0, 0.1);
+                ov.hasShutter = true;
+                ov.shutterMode = st.config.optics.shutterMode;
+                ov.rollingShutterReadoutS = st.config.optics.rollingShutterReadoutS;
+            }
             if (j.contains("latencyPreset"))
             {
                 const std::string lp = j.value("latencyPreset", st.config.optics.latencyPreset);
@@ -1707,6 +1755,32 @@ namespace FRCBananaSim::Vision
                 ov.pipelineOverrides[slot] = *targetPipe;
             }
 
+            if (j.contains("visual") && j["visual"].is_object())
+            {
+                const auto& vj = j["visual"];
+                auto& v = st.visual;
+                v.has = true;
+                if (vj.contains("tierOverride")) v.tierOverride = std::clamp(vj.value("tierOverride", v.tierOverride), -1, 4);
+                if (vj.contains("autoNormalizeExposure")) v.autoNormalizeExposure = vj.value("autoNormalizeExposure", v.autoNormalizeExposure);
+                if (vj.contains("referenceExposureMs")) v.referenceExposureMs = std::clamp(vj.value("referenceExposureMs", v.referenceExposureMs), 0.05, 100.0);
+                if (vj.contains("exposureCompensationEv")) v.exposureCompensationEv = std::clamp(vj.value("exposureCompensationEv", v.exposureCompensationEv), -8.0, 8.0);
+                if (vj.contains("shotNoiseStrength")) v.shotNoiseStrength = std::clamp(vj.value("shotNoiseStrength", v.shotNoiseStrength), 0.0, 0.25);
+                if (vj.contains("monochromeNoise")) v.monochromeNoise = vj.value("monochromeNoise", v.monochromeNoise);
+                if (vj.contains("bloomEnabled")) v.bloomEnabled = vj.value("bloomEnabled", v.bloomEnabled);
+                if (vj.contains("bloomThreshold")) v.bloomThreshold = std::clamp(vj.value("bloomThreshold", v.bloomThreshold), 0.0, 8.0);
+                if (vj.contains("toneMapMode")) v.toneMapMode = std::clamp(vj.value("toneMapMode", v.toneMapMode), 0, 4);
+                if (vj.contains("gamma")) v.gamma = std::clamp(vj.value("gamma", v.gamma), 0.1, 4.0);
+                if (vj.contains("enableDistortion")) v.enableDistortion = vj.value("enableDistortion", v.enableDistortion);
+                if (vj.contains("enableMotionBlur")) v.enableMotionBlur = vj.value("enableMotionBlur", v.enableMotionBlur);
+                if (vj.contains("motionBlurSamples")) v.motionBlurSamples = std::clamp(vj.value("motionBlurSamples", v.motionBlurSamples), 1, 64);
+                ov.visual = v;
+            }
+            if (j.value("resetVisual", false))
+            {
+                st.visual = LimelightVisualOverride{};
+                ov.visual = st.visual;
+            }
+
             SyncRenderConfig(st);
             RefreshCameraFpsCap(st);
             if (!onlyActiveToggle)
@@ -1736,6 +1810,7 @@ namespace FRCBananaSim::Vision
         if (camIndex >= cameras_.size()) return false;
         auto& st = cameras_[camIndex];
         st.config = st.sidecarDefault;
+        st.visual = LimelightVisualOverride{};
         SyncRenderConfig(st);
         RefreshCameraFpsCap(st);
         profileStore.ClearOverride(robotKey, st.config.name);

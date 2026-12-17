@@ -337,18 +337,32 @@ sigma) — it does not go invalid.
 
 ## 10. Studio Tabs, Latency Ring Buffer, Pipeline FPS Cap & Caveats
 
-- **3-Tab Studio (`Camera & Vision Studio`):**
+- **Studio (`Camera & Vision Studio`):**
   1. **Live Preview & Telemetry:** Live GPU feed + 2D overlays, MegaTag2 IMU
      (`robot_orientation_set`) heartbeat badge, live MT1 & MT2 vs. ground-truth
      error (`cm` / `deg`), Latency Ring Buffer readout (`cl`, `tl`, jitter,
      dropped frames, sensor vs. capped vs. publish FPS), and 3D Ghost Robot Pose
      wireframe toggle in the arena.
-  2. **Pipeline & Latency Tuning:** Latency/jitter presets (`ideal_zero`,
+  2. **Camera Visuals:** Per-camera render tier + post/optics tuning, saved to
+     `limelight_profiles.json` (sidecar untouched). **Render Tier** defaults to
+     **Follow Main**: the camera renders at the main viewport tier through the full
+     HDR optics chain (bloom, motion blur, distortion, noise, ACES tonemap) — this
+     is exactly the historical default, and the preview shows the same output
+     texture the detector reads, not the main viewport's Legacy look. Pick
+     Ultra/High/Medium/Diagnostic Clay to pin a tier, or **Legacy** for a cheap
+     LDR render straight to the output (no HDR/bloom/velocity/optics passes;
+     post/optics controls gray out because they no longer apply). Everything the
+     camera pass does is tunable: exposure/gain/black level, auto-normalize +
+     reference exposure, exposure compensation, sensor/shot/monochrome noise,
+     bloom on/off + threshold + intensity, tone mapping, gamma, lens distortion,
+     motion blur on/off + samples, rolling shutter + readout. **Reset Visuals to
+     Default** restores Follow Main + factory optics.
+  3. **Pipeline & Latency Tuning:** Latency/jitter presets (`ideal_zero`,
      `hardware_typical`, `systemcore_loaded`, `custom`), HSV thresholding +
      erosion/dilation + **Live Binary HSV Mask Preview**, ONNX `.onnx`/`.txt`
      paths + confidence/NMS, and optics/decimate controls persisted to
      `limelight_profiles.json`.
-  3. **Validation & Stress Suite:** Automated Distance (`0.5–8.0 m`), Grazing
+  4. **Validation & Stress Suite:** Automated Distance (`0.5–8.0 m`), Grazing
      Angle (`0–75°`), Spin Motion Blur (`0–540 deg/s`), and Arena Glare sweeps
      with live `ImPlot` error/detection curves and CSV/JSON export.
 - **Pipeline FPS Cap (`calibrated.json`):** `effectiveFps = min(sensorFps, pipelineFps)`.

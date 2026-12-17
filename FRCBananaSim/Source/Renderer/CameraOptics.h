@@ -112,7 +112,34 @@ namespace FRCBananaSim::Renderer
         int motionBlurSamples = 12;
         bool rollingShutterEnabled = false;
         float rollingShutterReadoutMs = 12.0f;
+
+        // Per-camera render tier override: -1 = Follow Main (default, exactly the
+        // historical behavior), otherwise a RenderFidelityTier value. Explicit
+        // LowLegacy selects the cheap direct-LDR camera path (no HDR/bloom/optics).
+        int tierOverride = -1;
     };
+
+    /** Resolves the fidelity tier a camera renders at given the main viewport tier. */
+    RenderFidelityTier ResolveCameraRenderTier(const CameraOpticsSettings& optics, RenderFidelityTier mainTier);
+
+    /** Which passes one camera capture runs. Pure/testable; defaults reproduce the historical pass set. */
+    struct CameraPassPlan
+    {
+        RenderFidelityTier tier = RenderFidelityTier::LowLegacy;
+        bool legacyDirect = false; // explicit Legacy: geometry straight to RGBA8 output, nothing else
+        bool hdrTarget = true;
+        bool bloom = false;
+        bool velocityMrt = true;
+        bool velMax = false;
+        bool opticsPass = true;
+        bool iblUpdate = false;
+        bool shadowPass = false;
+    };
+
+    CameraPassPlan ComputeCameraPassPlan(
+        const CameraOpticsSettings& optics,
+        RenderFidelityTier mainTier,
+        bool shadowProjectionEnabled);
 
     struct SimCameraConfig
     {

@@ -389,6 +389,156 @@ namespace FRCBananaSim::Renderer::UI
             }
 
             // ================================================================
+            // TAB: Camera Visuals (per-camera tier + post/optics tuning)
+            // ================================================================
+            if (ImGui::BeginTabItem("Camera Visuals"))
+            {
+                ImGui::TextWrapped("Per-camera visuals for %s, saved to limelight_profiles.json (sidecar untouched). "
+                    "Preview shows the exact output texture the detector reads. Default = Follow Main with the "
+                    "full HDR optics chain, exactly as before.", st.config.name.c_str());
+
+                auto vis = st.visual; // defaults when has=false
+                bool visDirty = false;
+                float expVal = static_cast<float>(st.config.optics.exposureTimeMs);
+                float gainVal = static_cast<float>(st.config.optics.gain);
+                float blackVal = static_cast<float>(st.config.optics.blackLevel);
+                float noiseVal = static_cast<float>(st.config.optics.sensorNoiseStdDev);
+                float bloomIntVal = static_cast<float>(st.config.optics.bloomIntensity);
+                bool rollMode = (st.config.optics.shutterMode == "rolling");
+                float rollMs = static_cast<float>(st.config.optics.rollingShutterReadoutS * 1000.0);
+                bool sensorDirty = false;
+
+                const char* tierLabels[] = { "Follow Main (default)", "Ultra", "High", "Medium", "Legacy (cheap LDR)", "Diagnostic Clay" };
+                int tierIdx = vis.tierOverride + 1; // -1 -> 0
+                if (ImGui::Combo("Render Tier", &tierIdx, tierLabels, 6))
+                {
+                    vis.tierOverride = tierIdx - 1;
+                    visDirty = true;
+                }
+                HelpTooltip("Follow Main renders the camera at the main viewport tier through the full HDR optics chain. "
+                    "Legacy renders cheap LDR geometry straight to the output: no HDR, bloom, motion blur, distortion, or noise passes.");
+                ImGui::SameLine();
+                if (ImGui::Button("Reset Visuals to Default"))
+                {
+                    nlohmann::json patch;
+                    patch["resetVisual"] = true;
+                    std::string err;
+                    visionSystem.ApplyConfigJsonPatch(static_cast<size_t>(selectedCamIdx_), patch.dump(),
+                        profileStore, profileStorePath, robotKey, &err);
+                    statusBanner_ = err.empty() ? "Camera visuals reset to default." : err;
+                }
+
+                const bool legacy = (vis.tierOverride == static_cast<int>(RenderFidelityTier::LowLegacy));
+                auto gated = [&](bool disabled, const char* reason, auto&& draw) {
+                    if (disabled) ImGui::BeginDisabled();
+                    ImGui::BeginGroup();
+                    draw();
+                    ImGui::EndGroup();
+                    if (disabled)
+                    {
+                        ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", reason);
+                    }
+                };
+                const char* legacyReason = "Legacy camera mode skips the HDR/optics passes, so this does nothing. Choose another tier to edit.";
+
+                ImGui::SeparatorText("Exposure & Sensor");
+                gated(legacy, legacyReason, [&] {
+                    sensorDirty |= ImGui::SliderFloat("Exposure (ms)", &expVal, 0.25f, 33.0f, "%.2f");
+                    sensorDirty |= ImGui::SliderFloat("Gain", &gainVal, 0.25f, 16.0f, "%.2f");
+                    sensorDirty |= ImGui::SliderFloat("Black Level", &blackVal, 0.0f, 0.2f, "%.4f");
+                    visDirty |= ImGui::Checkbox("Auto-Normalize Exposure", &vis.autoNormalizeExposure);
+                });
+                gated(legacy || !vis.autoNormalizeExposure, legacy ? legacyReason
+                    : "Reference exposure only applies while Auto-Normalize Exposure is on.", [&] {
+                    float refMs = static_cast<float>(vis.referenceExposureMs);
+                    if (ImGui::SliderFloat("Reference Exposure (ms)", &refMs, 0.25f, 33.0f, "%.2f"))
+                    { vis.referenceExposureMs = refMs; visDirty = true; }
+                });
+                gated(legacy, legacyReason, [&] {
+                    float compEv = static_cast<float>(vis.exposureCompensationEv);
+                    if (ImGui::SliderFloat("Exposure Compensation (EV)", &compEv, -4.0f, 4.0f, "%.2f"))
+                    { vis.exposureCompensationEv = compEv; visDirty = true; }
+                    sensorDirty |= ImGui::SliderFloat("Sensor Noise", &noiseVal, 0.0f, 0.1f, "%.4f");
+                    float shot = static_cast<float>(vis.shotNoiseStrength);
+                    if (ImGui::SliderFloat("Shot Noise", &shot, 0.0f, 0.1f, "%.4f"))
+                    { vis.shotNoiseStrength = shot; visDirty = true; }
+                    visDirty |= ImGui::Checkbox("Monochrome Noise", &vis.monochromeNoise);
+                });
+
+                ImGui::SeparatorText("Post Processing");
+                gated(legacy, legacyReason, [&] {
+                    visDirty |= ImGui::Checkbox("Bloom", &vis.bloomEnabled);
+                });
+                gated(legacy || !vis.bloomEnabled, legacy ? legacyReason : "Bloom is off.", [&] {
+                    float thr = static_cast<float>(vis.bloomThreshold);
+                    if (ImGui::SliderFloat("Bloom Threshold", &thr, 0.0f, 4.0f, "%.2f"))
+                    { vis.bloomThreshold = thr; visDirty = true; }
+                    sensorDirty |= ImGui::SliderFloat("Bloom Intensity", &bloomIntVal, 0.0f, 1.0f, "%.2f");
+                });
+                gated(legacy, legacyReason, [&] {
+                    const char* toneLabels[] = { "ACES Filmic", "AgX", "Reinhard", "Neutral (Uncharted2)", "Linear (Off)" };
+                    visDirty |= ImGui::Combo("Tone Mapping", &vis.toneMapMode, toneLabels, 5);
+                    float gamma = static_cast<float>(vis.gamma);
+                    if (ImGui::SliderFloat("Gamma", &gamma, 0.5f, 3.5f, "%.2f"))
+                    { vis.gamma = gamma; visDirty = true; }
+                });
+
+                ImGui::SeparatorText("Optics");
+                gated(legacy, legacyReason, [&] {
+                    visDirty |= ImGui::Checkbox("Lens Distortion", &vis.enableDistortion);
+                    visDirty |= ImGui::Checkbox("Motion Blur", &vis.enableMotionBlur);
+                });
+                gated(legacy || !vis.enableMotionBlur, legacy ? legacyReason : "Motion blur is off.", [&] {
+                    visDirty |= ImGui::SliderInt("Motion Blur Samples", &vis.motionBlurSamples, 1, 32);
+                });
+                gated(legacy, legacyReason, [&] {
+                    sensorDirty |= ImGui::Checkbox("Rolling Shutter", &rollMode);
+                });
+                gated(legacy || !rollMode, legacy ? legacyReason : "Rolling shutter is off (global shutter).", [&] {
+                    sensorDirty |= ImGui::SliderFloat("Rolling Readout (ms)", &rollMs, 0.0f, 50.0f, "%.1f");
+                });
+
+                if (visDirty || sensorDirty)
+                {
+                    nlohmann::json patch;
+                    if (visDirty)
+                    {
+                        patch["visual"] = {
+                            { "tierOverride", vis.tierOverride },
+                            { "autoNormalizeExposure", vis.autoNormalizeExposure },
+                            { "referenceExposureMs", vis.referenceExposureMs },
+                            { "exposureCompensationEv", vis.exposureCompensationEv },
+                            { "shotNoiseStrength", vis.shotNoiseStrength },
+                            { "monochromeNoise", vis.monochromeNoise },
+                            { "bloomEnabled", vis.bloomEnabled },
+                            { "bloomThreshold", vis.bloomThreshold },
+                            { "toneMapMode", vis.toneMapMode },
+                            { "gamma", vis.gamma },
+                            { "enableDistortion", vis.enableDistortion },
+                            { "enableMotionBlur", vis.enableMotionBlur },
+                            { "motionBlurSamples", vis.motionBlurSamples }
+                        };
+                    }
+                    if (sensorDirty)
+                    {
+                        patch["exposureTimeMs"] = static_cast<double>(expVal);
+                        patch["gain"] = static_cast<double>(gainVal);
+                        patch["blackLevel"] = static_cast<double>(blackVal);
+                        patch["sensorNoiseStdDev"] = static_cast<double>(noiseVal);
+                        patch["bloomIntensity"] = static_cast<double>(bloomIntVal);
+                        patch["shutterMode"] = rollMode ? "rolling" : "global";
+                        patch["rollingShutterReadoutS"] = static_cast<double>(rollMs) / 1000.0;
+                    }
+                    std::string err;
+                    visionSystem.ApplyConfigJsonPatch(static_cast<size_t>(selectedCamIdx_), patch.dump(),
+                        profileStore, profileStorePath, robotKey, &err);
+                    if (!err.empty()) statusBanner_ = err;
+                }
+                ImGui::EndTabItem();
+            }
+
+            // ================================================================
             // TAB 2: Pipeline & Latency Tuning
             // ================================================================
             if (ImGui::BeginTabItem("Pipeline & Latency Tuning"))

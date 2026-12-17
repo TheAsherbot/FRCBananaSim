@@ -415,5 +415,56 @@ namespace FRCBananaSim::Tests
             powerServer.StopServer();
             nt::NetworkTableInstance::Destroy(powerServer);
         }
+        // Camera visuals: default untouched, patch persists to profile, reset restores
+        {
+            RobotCameraConfig cam;
+            cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
+            cam.mountOffsetM = { 0.25, 0.0, 0.35 };
+            ApplyCameraHardwarePreset(cam, "limelight_4");
+            VisionPipelineConfig p0; p0.index = 0; p0.type = "apriltag";
+            cam.pipelines = { p0 };
+            const auto tmpStore = std::filesystem::temp_directory_path() / "bananasim_visual_test_profiles.json";
+            std::error_code ec; std::filesystem::remove(tmpStore, ec);
+            LimelightProfileStore store;
+            VisionSystem vs;
+            vs.ConfigureFromSidecar({ cam }, store, "visualtest");
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].visual.has);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.tierOverride, -1);
+            TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].renderConfig.optics.enableMotionBlur);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.motionBlurSamples, 12);
+
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, vs.ApplyConfigJsonPatch(0,
+                "{\"visual\":{\"tierOverride\":3,\"bloomEnabled\":false,\"gamma\":1.8,\"motionBlurSamples\":4}}",
+                store, tmpStore, "visualtest", &err));
+            TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].visual.has);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.tierOverride, 3);
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].renderConfig.optics.bloomEnabled);
+            TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].renderConfig.optics.gamma, 1.8, 1e-6);
+
+            LimelightProfileStore reloaded;
+            TEST_EXPECT_TRUE(ctx, reloaded.LoadFromFile(tmpStore, &err));
+            const auto* ov = reloaded.FindOverride("visualtest", "limelight");
+            TEST_EXPECT_TRUE(ctx, ov != nullptr && ov->visual.has);
+            if (ov)
+            {
+                TEST_EXPECT_EQ(ctx, ov->visual.tierOverride, 3);
+                TEST_EXPECT_FALSE(ctx, ov->visual.bloomEnabled);
+                TEST_EXPECT_EQ(ctx, ov->visual.motionBlurSamples, 4);
+                // Untouched visual fields keep historical defaults.
+                TEST_EXPECT_TRUE(ctx, ov->visual.enableDistortion);
+                TEST_EXPECT_NEAR(ctx, ov->visual.bloomThreshold, 1.15, 1e-9);
+            }
+            VisionSystem vs2;
+            vs2.ConfigureFromSidecar({ cam }, reloaded, "visualtest");
+            TEST_EXPECT_EQ(ctx, vs2.GetCameras()[0].renderConfig.optics.tierOverride, 3);
+
+            TEST_EXPECT_TRUE(ctx, vs.ApplyConfigJsonPatch(0, "{\"resetVisual\":true}",
+                store, tmpStore, "visualtest", &err));
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].visual.has);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.tierOverride, -1);
+            std::filesystem::remove(tmpStore, ec);
+        }
+
     }
 }

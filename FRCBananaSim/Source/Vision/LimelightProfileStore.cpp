@@ -196,6 +196,25 @@ namespace FRCBananaSim::Vision
                             j["mountRotationQuat"][2].get<double>(),
                             j["mountRotationQuat"][3].get<double>());
                     }
+                    if (j.contains("visual") && j["visual"].is_object())
+                    {
+                        const auto& vj = j["visual"];
+                        auto& v = ov.visual;
+                        v.has = true;
+                        v.tierOverride = std::clamp(vj.value("tierOverride", -1), -1, 4);
+                        v.autoNormalizeExposure = vj.value("autoNormalizeExposure", true);
+                        v.referenceExposureMs = std::clamp(vj.value("referenceExposureMs", 4.0), 0.05, 100.0);
+                        v.exposureCompensationEv = std::clamp(vj.value("exposureCompensationEv", 0.0), -8.0, 8.0);
+                        v.shotNoiseStrength = std::clamp(vj.value("shotNoiseStrength", 0.012), 0.0, 0.25);
+                        v.monochromeNoise = vj.value("monochromeNoise", false);
+                        v.bloomEnabled = vj.value("bloomEnabled", true);
+                        v.bloomThreshold = std::clamp(vj.value("bloomThreshold", 1.15), 0.0, 8.0);
+                        v.toneMapMode = std::clamp(vj.value("toneMapMode", 0), 0, 4);
+                        v.gamma = std::clamp(vj.value("gamma", 2.2), 0.1, 4.0);
+                        v.enableDistortion = vj.value("enableDistortion", true);
+                        v.enableMotionBlur = vj.value("enableMotionBlur", true);
+                        v.motionBlurSamples = std::clamp(vj.value("motionBlurSamples", 12), 1, 64);
+                    }
                     if (j.contains("pipelines") && j["pipelines"].is_object())
                     {
                         for (auto pIt = j["pipelines"].begin(); pIt != j["pipelines"].end(); ++pIt)
@@ -296,6 +315,25 @@ namespace FRCBananaSim::Vision
                         cNode["mountRotationQuat"] = {
                             ov.mountRotationQuat.w, ov.mountRotationQuat.x,
                             ov.mountRotationQuat.y, ov.mountRotationQuat.z
+                        };
+                    }
+                    if (ov.visual.has)
+                    {
+                        const auto& v = ov.visual;
+                        cNode["visual"] = {
+                            { "tierOverride", v.tierOverride },
+                            { "autoNormalizeExposure", v.autoNormalizeExposure },
+                            { "referenceExposureMs", v.referenceExposureMs },
+                            { "exposureCompensationEv", v.exposureCompensationEv },
+                            { "shotNoiseStrength", v.shotNoiseStrength },
+                            { "monochromeNoise", v.monochromeNoise },
+                            { "bloomEnabled", v.bloomEnabled },
+                            { "bloomThreshold", v.bloomThreshold },
+                            { "toneMapMode", v.toneMapMode },
+                            { "gamma", v.gamma },
+                            { "enableDistortion", v.enableDistortion },
+                            { "enableMotionBlur", v.enableMotionBlur },
+                            { "motionBlurSamples", v.motionBlurSamples }
                         };
                     }
                     if (!ov.pipelineOverrides.empty())

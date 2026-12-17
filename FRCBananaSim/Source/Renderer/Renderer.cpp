@@ -523,6 +523,7 @@ namespace FRCBananaSim::Renderer
 
             GLuint outFbo = 0;
             GLuint outColorTex = 0;
+            GLuint outDepthRbo = 0; // for explicit-Legacy direct geometry render into outFbo
 
             AsyncPboSlot pboSlots[2];
             int pboWriteIdx = 0;
@@ -544,6 +545,7 @@ namespace FRCBananaSim::Renderer
             delTex(t.velMaxTex);
             delTex(t.outColorTex);
             if (t.hdrDepthRbo) { glDeleteRenderbuffers(1, &t.hdrDepthRbo); t.hdrDepthRbo = 0; }
+            if (t.outDepthRbo) { glDeleteRenderbuffers(1, &t.outDepthRbo); t.outDepthRbo = 0; }
             delFbo(t.hdrFbo);
             delFbo(t.bloomFbo);
             delFbo(t.velFbo);
@@ -660,6 +662,11 @@ namespace FRCBananaSim::Renderer
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.outColorTex, 0);
+                if (t.outDepthRbo) { glDeleteRenderbuffers(1, &t.outDepthRbo); t.outDepthRbo = 0; }
+                glGenRenderbuffers(1, &t.outDepthRbo);
+                glBindRenderbuffer(GL_RENDERBUFFER, t.outDepthRbo);
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, outW, outH);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t.outDepthRbo);
                 for (auto& slot : t.pboSlots)
                 {
                     if (slot.fence) { glDeleteSync(slot.fence); slot.fence = nullptr; }
@@ -2182,9 +2189,10 @@ namespace FRCBananaSim::Renderer
         const RenderProfile& profile = impl->profileStore.globalProfile;
         impl->EnsureLights();
 
-        const RenderFidelityTier camTier = (profile.fidelityTier == RenderFidelityTier::DiagnosticClay)
-            ? RenderFidelityTier::Medium
-            : profile.fidelityTier;
+        const CameraPassPlan plan = ComputeCameraPassPlan(
+            cam.optics, profile.fidelityTier,
+            profile.shadows.projectionMode != ShadowProjectionMode::Off);
+        const RenderFidelityTier camTier = plan.tier;
 
         std::vector<Impl::GlbCachedEntry*> opaqueGlbEntries(submission.opaqueGlbs.size(), nullptr);
         for (size_t i = 0; i < submission.opaqueGlbs.size(); ++i)
@@ -2203,12 +2211,12 @@ namespace FRCBananaSim::Renderer
             if (pit != impl->primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count);
         }
 
-        if (camTier == RenderFidelityTier::Ultra || camTier == RenderFidelityTier::High)
+        if (plan.iblUpdate)
         {
             impl->iblEnvironment.UpdateIfDirty(profile.ibl, impl->arenaLights, impl->shaders);
         }
 
-        if (camTier == RenderFidelityTier::Ultra && profile.shadows.projectionMode != ShadowProjectionMode::Off)
+        if (plan.shadowPass)
         {
             const float aspect = static_cast<float>(osW) / static_cast<float>(osH);
             const float vfov = static_cast<float>(cam.intrinsics.VerticalFovDeg());
@@ -2223,6 +2231,43 @@ namespace FRCBananaSim::Renderer
         }
 
         auto& target = impl->EnsureCameraTarget(cam.name, outW, outH, osW, osH);
+
+        if (plan.legacyDirect)
+        {
+            // Explicit Legacy camera: cheap LDR geometry straight into the RGBA8 output
+            // (same texture preview + PBO readback + detector consume). No HDR target,
+            // bloom, velocity, vel-max, or optics pass. Pinhole projection without
+            // overscan/distortion so pixels map 1:1 to intrinsics.
+            glBindFramebuffer(GL_FRAMEBUFFER, target.outFbo);
+            const GLenum outBuf = GL_COLOR_ATTACHMENT0;
+            glDrawBuffers(1, &outBuf);
+            glViewport(0, 0, target.outWidth, target.outHeight);
+            glClearColor(0.04f, 0.045f, 0.055f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            const glm::mat4 proj = cam.intrinsics.BuildOpenGLProjectionMatrix(1.0f);
+            const glm::mat4 viewProj = proj * camPose.viewMatrix;
+            RenderProfile camProfile = profile;
+            camProfile.shadows.projectionMode = ShadowProjectionMode::Off;
+            impl->RenderGeometryPass(
+                submission,
+                opaqueGlbEntries,
+                transGlbEntries,
+                camProfile,
+                camTier,
+                camPose.viewMatrix,
+                viewProj,
+                camPose.worldPosEngine,
+                viewProj,
+                false,
+                0.0f,
+                false);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, impl->fbWidth, impl->fbHeight);
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            return true;
+        }
 
         glBindFramebuffer(GL_FRAMEBUFFER, target.hdrFbo);
         const GLenum drawBufs[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
@@ -2263,7 +2308,7 @@ namespace FRCBananaSim::Renderer
             exposureS,
             false);
 
-        const bool doBloom = cam.optics.bloomEnabled && cam.optics.bloomIntensity > 0.001f;
+        const bool doBloom = plan.bloom;
         if (doBloom)
         {
             glBindFramebuffer(GL_FRAMEBUFFER, target.bloomFbo);
@@ -2300,8 +2345,7 @@ namespace FRCBananaSim::Renderer
             }
         }
 
-        const bool doVelMax = (cam.optics.enableMotionBlur && cam.optics.motionBlurSamples > 1)
-            || cam.optics.rollingShutterEnabled;
+        const bool doVelMax = plan.velMax;
         if (doVelMax && impl->shaders.GetVelTileProgram() && impl->shaders.GetVelNeighborMaxProgram())
         {
             glBindFramebuffer(GL_FRAMEBUFFER, target.velFbo);

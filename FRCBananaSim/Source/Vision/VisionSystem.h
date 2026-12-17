@@ -34,6 +34,8 @@ namespace FRCBananaSim::Vision
         Robot::Schema::RobotCameraConfig sidecarDefault;
         Robot::Schema::RobotCameraConfig config;
         Renderer::SimCameraConfig renderConfig;
+        // Per-camera visual tuning from limelight_profiles.json (has=false = historical defaults).
+        LimelightVisualOverride visual;
         Renderer::CameraWorldPoseAndMotion worldPose;
         LimelightVisionResult result;
 
