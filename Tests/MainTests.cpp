@@ -43,6 +43,7 @@
 #include "Interaction/BallChassisContactTest.h"
 #include "Robot/ArcRampTest.h"
 #include "Robot/CalibrationOverlayTest.h"
+#include "Robot/LimelightFetchTest.h"
 #include "Robot/CalibrationSwerveTest.h"
 #include "Robot/CalibrationMechanismTest.h"
 #include "Robot/CalibrationSupervisorTest.h"
@@ -52,6 +53,7 @@
 #include "Renderer/Block10CameraTests.h"
 #include "Robot/CameraSchemaAndLinterTests.h"
 #include "Vision/LimelightBackendAndNT4Tests.h"
+#include "Vision/Block11PixelVisionTests.h"
 
 #include <iostream>
 #include <string>
@@ -94,6 +96,7 @@ using FRCBananaSim::Tests::RunEngineCollisionTest;
 using FRCBananaSim::Tests::RunRollerContactSpikeTest;
 using FRCBananaSim::Tests::RunBallChassisContactTest;
 using FRCBananaSim::Tests::RunCalibrationOverlayTest;
+using FRCBananaSim::Tests::RunLimelightFetchTest;
 using FRCBananaSim::Tests::RunCalibrationSwerveTest;
 using FRCBananaSim::Tests::RunCalibrationMechanismTest;
 using FRCBananaSim::Tests::RunCalibrationSupervisorTest;
@@ -103,6 +106,7 @@ using FRCBananaSim::Tests::RunBlock9RenderTests;
 using FRCBananaSim::Tests::RunBlock10CameraTests;
 using FRCBananaSim::Tests::RunCameraSchemaAndLinterTests;
 using FRCBananaSim::Tests::RunLimelightBackendAndNT4Tests;
+using FRCBananaSim::Tests::RunBlock11PixelVisionTests;
 
 int main(int argc, char* argv[])
 {
@@ -314,6 +318,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunCalibrationOverlayTest(ctx);
         }
+        else if (arg == "--limelight-fetch")
+        {
+            runAll = false;
+            RunLimelightFetchTest(ctx);
+        }
         else if (arg == "--calibration-swerve")
         {
             runAll = false;
@@ -358,6 +367,11 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunLimelightBackendAndNT4Tests(ctx);
+        }
+        else if (arg == "--block11-pixel-vision")
+        {
+            runAll = false;
+            RunBlock11PixelVisionTests(ctx);
         }
         else
         {
@@ -405,6 +419,7 @@ int main(int argc, char* argv[])
         RunRobotAcceptanceTest(ctx);
         RunLinkFrameParityTest(ctx);
         RunCalibrationOverlayTest(ctx);
+        RunLimelightFetchTest(ctx);
         RunCalibrationSwerveTest(ctx);
         RunCalibrationMechanismTest(ctx);
         RunCalibrationSupervisorTest(ctx);
@@ -413,6 +428,7 @@ int main(int argc, char* argv[])
         RunBlock10CameraTests(ctx);
         RunCameraSchemaAndLinterTests(ctx);
         RunLimelightBackendAndNT4Tests(ctx);
+        RunBlock11PixelVisionTests(ctx);
     }
 
     std::cout << "======================================\n";

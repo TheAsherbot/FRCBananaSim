@@ -11,6 +11,7 @@
 #include "Calibration/CalibrationParameterRegistry.h"
 #include "Calibration/CalibrationPoseReconstructor.h"
 #include "Calibration/CalibrationRunArchive.h"
+#include "Calibration/LimelightFetch.h"
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/NT4CalibrationBridge.h"
 #include "Calibration/ReplayRunner.h"
@@ -103,12 +104,20 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void RefreshRobotPresets();
         void RefreshExampleBundles();
         void RefreshDynamicPages();
+        // True only when synced season-code registered tests include
+        // limelight calibration (limelight_report / cameras.* subsystem).
+        bool HasRegisteredLimelightCalibration() const;
         void RefreshArchiveList();
         void ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& targetId);
         void LoadSettingsMRU();
         void SaveSettingsMRU();
         void RecordRecentRobot(const std::string& folderPath);
         void RenderMaterialsPage();
+        void RenderLimelightFetchSection(const std::string& pageCameraName);
+        void StartLimelightFetch(const std::string& cameraName);
+        void ApplyFetchedLimelightCalibration(
+            const std::string& cameraName,
+            const Calibration::LimelightFetchedCalibration& fetched);
         void SetMaterialOverride(const std::string& matName, double density, double friction, double restitution);
         void SetMaterialPairOverride(const Calibration::MaterialPairOverride& pair);
         double GetPriorSI(const std::string& subsystem, const std::string& key) const;
@@ -125,8 +134,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         bool m_simNeedsRebuild = false;
 
         // Resizable Splitters & Dynamic Navigation
-        float m_leftPanelWidth = 315.0f;
-        float m_rightPanelWidth = 420.0f;
+        float m_leftPanelWidth = 300.0f;
+        float m_rightPanelWidth = 390.0f;
         std::vector<std::string> m_recentRobots;
         std::vector<Calibration::CalibrationPageDescriptor> m_pages;
         int m_selectedPageIdx = 0;
@@ -250,5 +259,24 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         std::vector<Calibration::CalibrationLogSample> m_liveSamples;
         std::chrono::steady_clock::time_point m_lastHeartbeatSent{};
         std::string m_statusBanner = "Ready. Load a robot directory and an example bundle (or connect via NT4).";
+
+        // Real-Limelight auto-fetch (worker thread; results applied to draft overlay)
+        char m_limelightHostBuf[128] = "limelight.local";
+        int m_limelightCamIdx = 0;
+        std::thread m_llFetchThread;
+        std::mutex m_llFetchMutex;
+        std::atomic<bool> m_llFetchRunning{false};
+        std::atomic<bool> m_llFetchDone{false};
+        std::atomic<bool> m_llFetchCancel{false};
+        std::string m_llFetchStatus;
+        float m_llFetchProgress = 0.0f;
+        bool m_llFetchOk = false;
+        std::string m_llFetchError;
+        std::string m_llFetchCameraName;
+        Calibration::LimelightFetchedCalibration m_llFetched{};
+        std::vector<std::string> m_llFetchSummary; // before -> after lines
+        std::string m_llFetchHost;    // host of the last fetch attempt
+        std::string m_llFetchResult;  // persistent success/failure line shown in the fetch section
+        bool m_llFetchResultOk = false;
     };
 }

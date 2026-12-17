@@ -130,6 +130,8 @@ namespace FRCBananaSim::Vision
     <select id="camSwitcher"></select>
     <span class="badge" id="cpuBadge">SysCore CPU: --%</span>
     <span class="badge" id="fpsBadge">FPS: --</span>
+    <span class="badge" id="powerBadge">OFF (inactive)</span>
+    <button id="powerBtn" onclick="togglePower()">Turn On</button>
   </div>
 </div>
 <div class="wrap">
@@ -151,6 +153,13 @@ namespace FRCBananaSim::Vision
     <div class="row"><label>Black Level</label><input id="blackLevel" type="number" step="0.005" value="0.0"/></div>
     <div class="row"><label>Noise StdDev</label><input id="sensorNoiseStdDev" type="number" step="0.002" value="0.015"/></div>
     <div class="row"><label>Shutter Mode</label><select id="shutterMode"><option value="global">global</option><option value="rolling">rolling</option></select></div>
+    <div class="row"><label>Latency Preset</label><select id="latencyPreset"><option value="ideal_zero">ideal_zero</option><option value="hardware_typical">hardware_typical</option><option value="systemcore_loaded">systemcore_loaded</option><option value="custom">custom</option></select></div>
+    <div class="row"><label>Delay / Jitter / Drop%</label><input id="extraPipelineDelayMs" type="number" step="1" style="width:62px"/><input id="latencyJitterMs" type="number" step="0.5" style="width:62px"/><input id="frameDropPct" type="number" step="0.5" style="width:62px"/></div>
+    <div class="row"><label>HSV Min (H,S,V)</label><input id="hMin" type="number" min="0" max="180" style="width:58px"/><input id="sMin" type="number" min="0" max="255" style="width:58px"/><input id="vMin" type="number" min="0" max="255" style="width:58px"/></div>
+    <div class="row"><label>HSV Max (H,S,V)</label><input id="hMax" type="number" min="0" max="180" style="width:58px"/><input id="sMax" type="number" min="0" max="255" style="width:58px"/><input id="vMax" type="number" min="0" max="255" style="width:58px"/></div>
+    <div class="row"><label>Erode / Dilate / Sort</label><input id="erosionSteps" type="number" min="0" max="8" style="width:52px"/><input id="dilationSteps" type="number" min="0" max="8" style="width:52px"/><select id="sortMode"><option value="largest">largest</option><option value="smallest">smallest</option><option value="leftmost">leftmost</option><option value="rightmost">rightmost</option><option value="closest">closest</option></select></div>
+    <div class="row"><label>ONNX Model (.onnx)</label><input id="modelPath" type="text" style="width:190px"/></div>
+    <div class="row"><label>Conf / NMS IoU</label><input id="confidenceThreshold" type="number" step="0.05" min="0.05" max="0.99" style="width:72px"/><input id="nmsIouThreshold" type="number" step="0.05" min="0.05" max="0.95" style="width:72px"/></div>
     <div class="row"><label>Offset X/Y/Z (m)</label><input id="offX" type="number" step="0.01" style="width:62px"/><input id="offY" type="number" step="0.01" style="width:62px"/><input id="offZ" type="number" step="0.01" style="width:62px"/></div>
     <div class="row">
       <button onclick="applyConfig()">Apply &amp; Save Profile</button>
@@ -179,6 +188,23 @@ async function loadInit() {
   document.getElementById("blackLevel").value = cfg.blackLevel ?? 0.0;
   document.getElementById("sensorNoiseStdDev").value = cfg.sensorNoiseStdDev ?? 0.015;
   document.getElementById("shutterMode").value = cfg.shutterMode ?? "global";
+  document.getElementById("latencyPreset").value = cfg.latencyPreset ?? "hardware_typical";
+  document.getElementById("extraPipelineDelayMs").value = cfg.extraPipelineDelayMs ?? 14.0;
+  document.getElementById("latencyJitterMs").value = cfg.latencyJitterMs ?? 2.5;
+  document.getElementById("frameDropPct").value = cfg.frameDropPct ?? 0.0;
+  const ap = (cfg.pipelines || []).find(p => p.index === (cfg.activePipeline ?? 0)) || (cfg.pipelines || [])[0] || {};
+  document.getElementById("hMin").value = (ap.hsvMin || [20,100,100])[0];
+  document.getElementById("sMin").value = (ap.hsvMin || [20,100,100])[1];
+  document.getElementById("vMin").value = (ap.hsvMin || [20,100,100])[2];
+  document.getElementById("hMax").value = (ap.hsvMax || [38,255,255])[0];
+  document.getElementById("sMax").value = (ap.hsvMax || [38,255,255])[1];
+  document.getElementById("vMax").value = (ap.hsvMax || [38,255,255])[2];
+  document.getElementById("erosionSteps").value = ap.erosionSteps ?? 1;
+  document.getElementById("dilationSteps").value = ap.dilationSteps ?? 1;
+  document.getElementById("sortMode").value = ap.sortMode ?? "largest";
+  document.getElementById("modelPath").value = ap.modelPath ?? "";
+  document.getElementById("confidenceThreshold").value = ap.confidenceThreshold ?? 0.5;
+  document.getElementById("nmsIouThreshold").value = ap.nmsIouThreshold ?? 0.45;
   if (cfg.mountOffset_m) {
     document.getElementById("offX").value = cfg.mountOffset_m[0];
     document.getElementById("offY").value = cfg.mountOffset_m[1];
@@ -188,8 +214,12 @@ async function loadInit() {
 async function pollTelemetry() {
   try {
     const st = await (await fetch(REST + "/status")).json();
+    const isActive = !!st.active;
+    document.getElementById("powerBadge").textContent = isActive ? "ON" : "OFF (inactive)";
+    document.getElementById("powerBtn").textContent = isActive ? "Turn Off" : "Turn On";
+    document.getElementById("mjpegFeed").style.opacity = isActive ? "1" : "0.25";
     document.getElementById("cpuBadge").textContent = "SysCore CPU: " + Number(st.systemcoreCpuLoadPct || 0).toFixed(1) + "%";
-    document.getElementById("fpsBadge").textContent = "FPS: " + Number(st.effectiveFps || 0).toFixed(1) + " | tl " + Number(st.tl || 0).toFixed(1) + "ms";
+    document.getElementById("fpsBadge").textContent = "Cap: " + Number(st.effectiveFps || 0).toFixed(1) + " | Out: " + Number(st.actualPublishFps || 0).toFixed(1) + " FPS | tl " + Number(st.tl || 0).toFixed(1) + "ms";
     const r = await (await fetch(REST + "/results")).json();
     const res = r.Results || {};
     document.getElementById("tvBadge").textContent = "tv: " + (res.v ?? 0);
@@ -200,20 +230,51 @@ async function pollTelemetry() {
   } catch (e) {}
 }
 async function applyConfig() {
+  const pipeIdx = parseInt(document.getElementById("activePipeline").value || "0", 10);
   const payload = {
-    activePipeline: parseInt(document.getElementById("activePipeline").value || "0", 10),
+    activePipeline: pipeIdx,
     exposureTimeMs: parseFloat(document.getElementById("exposureTimeMs").value || "4.0"),
     gain: parseFloat(document.getElementById("gain").value || "1.0"),
     blackLevel: parseFloat(document.getElementById("blackLevel").value || "0.0"),
     sensorNoiseStdDev: parseFloat(document.getElementById("sensorNoiseStdDev").value || "0.015"),
     shutterMode: document.getElementById("shutterMode").value,
+    latencyPreset: document.getElementById("latencyPreset").value,
+    extraPipelineDelayMs: parseFloat(document.getElementById("extraPipelineDelayMs").value || "14.0"),
+    latencyJitterMs: parseFloat(document.getElementById("latencyJitterMs").value || "2.5"),
+    frameDropPct: parseFloat(document.getElementById("frameDropPct").value || "0.0"),
     mountOffset_m: [
       parseFloat(document.getElementById("offX").value || "0"),
       parseFloat(document.getElementById("offY").value || "0"),
       parseFloat(document.getElementById("offZ").value || "0")
-    ]
+    ],
+    pipelinePatch: {
+      index: pipeIdx,
+      hsvMin: [
+        parseFloat(document.getElementById("hMin").value || "20"),
+        parseFloat(document.getElementById("sMin").value || "100"),
+        parseFloat(document.getElementById("vMin").value || "100")
+      ],
+      hsvMax: [
+        parseFloat(document.getElementById("hMax").value || "38"),
+        parseFloat(document.getElementById("sMax").value || "255"),
+        parseFloat(document.getElementById("vMax").value || "255")
+      ],
+      erosionSteps: parseInt(document.getElementById("erosionSteps").value || "1", 10),
+      dilationSteps: parseInt(document.getElementById("dilationSteps").value || "1", 10),
+      sortMode: document.getElementById("sortMode").value,
+      modelPath: document.getElementById("modelPath").value,
+      confidenceThreshold: parseFloat(document.getElementById("confidenceThreshold").value || "0.5"),
+      nmsIouThreshold: parseFloat(document.getElementById("nmsIouThreshold").value || "0.45")
+    }
   };
   await fetch(REST + "/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+let powerState = false;
+async function togglePower() {
+  const st = await (await fetch(REST + "/status")).json();
+  powerState = !st.active;
+  await fetch(REST + "/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ active: powerState }) });
+  pollTelemetry();
 }
 async function resetConfig() {
   await fetch(REST + "/reset", { method: "POST" });

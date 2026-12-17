@@ -28,8 +28,11 @@ namespace FRCBananaSim::Renderer::Systems
         /** Builds the current frame's RenderFrameSubmission (including entity velocities and extra triangles). */
         void BuildSubmission(RenderFrameSubmission& outSubmission);
 
-        /** Optional pointer to caller-managed extra triangles (AprilTags, indicator lights, nets) rendered inside the HDR/camera passes. */
+        /** Optional pointer to caller-managed extra triangles (indicator lights, nets) rendered inside the HDR/camera passes. */
         void SetExtraTriangles(const std::vector<SceneTriangleBatch>* tris) { extraTriangles_ = tris; }
+
+        /** Optional pointer to caller-managed PBR AprilTag boards rendered inside the PBR/camera passes. */
+        void SetAprilTagQuads(const std::vector<AprilTagQuadSubmission>* quads) { aprilTagQuads_ = quads; }
 
     private:
         Renderer& renderer;
@@ -45,5 +48,6 @@ namespace FRCBananaSim::Renderer::Systems
         std::vector<DrawEntry> opaqueGlbs_;
         std::vector<DrawEntry> translucentGlbs_;
         const std::vector<SceneTriangleBatch>* extraTriangles_ = nullptr;
+        const std::vector<AprilTagQuadSubmission>* aprilTagQuads_ = nullptr;
     };
 }

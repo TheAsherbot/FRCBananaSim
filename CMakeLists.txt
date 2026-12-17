@@ -100,6 +100,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/Sha256.cpp
     FRCBananaSim/Source/Calibration/CalibrationParameterRegistry.cpp
     FRCBananaSim/Source/Calibration/CalibrationOverlay.cpp
+    FRCBananaSim/Source/Calibration/LimelightFetch.cpp
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
     FRCBananaSim/Source/Calibration/StagedCalibrator.cpp
@@ -121,10 +122,80 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Renderer/ArenaLightingRig.cpp
     FRCBananaSim/Source/Renderer/CameraOptics.cpp
     FRCBananaSim/Source/Vision/LimelightProfileStore.cpp
-    FRCBananaSim/Source/Vision/VisionSystem.cpp
 )
 
+# Vendored AprilRobotics/apriltag C99 library (BSD-2-Clause)
+file(GLOB APRILTAG_COMMON_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/External/apriltag/common/*.c")
+set(APRILTAG_SOURCES
+    External/apriltag/apriltag.c
+    External/apriltag/apriltag_pose.c
+    External/apriltag/apriltag_quad_thresh.c
+    External/apriltag/tag16h5.c
+    External/apriltag/tag25h9.c
+    External/apriltag/tag36h10.c
+    External/apriltag/tag36h11.c
+    External/apriltag/tagCircle21h7.c
+    External/apriltag/tagCircle49h12.c
+    External/apriltag/tagCustom48h12.c
+    External/apriltag/tagStandard41h12.c
+    External/apriltag/tagStandard52h13.c
+    ${APRILTAG_COMMON_SRCS}
+)
+add_library(apriltag STATIC ${APRILTAG_SOURCES})
+set_target_properties(apriltag PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+target_include_directories(apriltag PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/apriltag
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/apriltag/common
+)
+if (MSVC)
+    target_compile_options(apriltag PRIVATE /W0)
+    target_compile_definitions(apriltag PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
+# Optional Microsoft ONNX Runtime C++ CPU SDK
+set(ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/External/onnxruntime")
+set(ONNXRUNTIME_LIB "${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib")
+set(ONNXRUNTIME_DLL "${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll")
+option(FRCBANANASIM_ENABLE_ONNX "Enable ONNX Runtime C++ CPU inference when SDK is present" ON)
+set(FRCBANANASIM_HAS_ONNX_VAL 0)
+if (FRCBANANASIM_ENABLE_ONNX AND EXISTS "${ONNXRUNTIME_LIB}" AND EXISTS "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h")
+    set(FRCBANANASIM_HAS_ONNX_VAL 1)
+endif()
+
 add_library(FRCBananaPlant STATIC ${PLANT_SOURCES})
+
+# Pixel-only vision solvers, AprilTag PnP, HSV color contour, ONNX detector, and latency ring buffer
+add_library(FRCBananaVision STATIC
+    FRCBananaSim/Source/Vision/AprilTagPnPSolver.cpp
+    FRCBananaSim/Source/Vision/ColorContourSolver.cpp
+    FRCBananaSim/Source/Vision/OnnxObjectDetector.cpp
+    FRCBananaSim/Source/Vision/LatencyRingBuffer.cpp
+    FRCBananaSim/Source/Vision/VisionSystem.cpp
+)
+target_link_libraries(FRCBananaVision PUBLIC
+    FRCBananaPlant
+    apriltag
+)
+target_compile_definitions(FRCBananaVision PUBLIC FRCBANANASIM_HAS_ONNX=${FRCBANANASIM_HAS_ONNX_VAL})
+if (FRCBANANASIM_HAS_ONNX_VAL)
+    target_include_directories(FRCBananaVision PUBLIC ${ONNXRUNTIME_ROOT}/include)
+    target_link_libraries(FRCBananaVision PUBLIC ${ONNXRUNTIME_LIB})
+    if (MSVC)
+        target_link_libraries(FRCBananaVision PUBLIC delayimp)
+        target_link_options(FRCBananaVision INTERFACE /DELAYLOAD:onnxruntime.dll)
+    endif()
+endif()
+
+function(bananasim_copy_onnx_dll target_name)
+    if (FRCBANANASIM_HAS_ONNX_VAL AND EXISTS "${ONNXRUNTIME_DLL}")
+        add_custom_command(TARGET ${target_name} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${ONNXRUNTIME_DLL}"
+                "$<TARGET_FILE_DIR:${target_name}>/onnxruntime.dll"
+            COMMENT "Copying onnxruntime.dll for ${target_name}"
+        )
+    endif()
+endfunction()
 
 # Headless WPILib NT4 calibration & Limelight transport library (robot host + desktop client)
 add_library(FRCBananaNT4 STATIC
@@ -136,6 +207,7 @@ target_compile_definitions(FRCBananaNT4 PUBLIC NO_PROTOBUF)
 target_include_directories(FRCBananaNT4 PUBLIC ${NTCORE_INCLUDES})
 target_link_libraries(FRCBananaNT4 PUBLIC
     FRCBananaPlant
+    FRCBananaVision
     ${NTCORE_LIBS}
 )
 
@@ -175,14 +247,17 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Renderer/Camera.cpp
     FRCBananaSim/Source/Renderer/Input.cpp
+    FRCBananaSim/Source/Renderer/AprilTagTextureAtlas.cpp
     FRCBananaSim/Source/Renderer/Renderer.cpp
     FRCBananaSim/Source/Renderer/ShaderLibrary.cpp
     FRCBananaSim/Source/Renderer/ShadowSystem.cpp
     FRCBananaSim/Source/Renderer/IblEnvironment.cpp
     FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
+    FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
     FRCBananaSim/Source/Renderer/UI/VisualStudioPanel.cpp
     FRCBananaSim/Source/Renderer/UI/LimelightStudioPanel.cpp
+    FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionLoader.cpp
@@ -196,6 +271,7 @@ set(ENGINE_SOURCES
     External/imgui/include/imgui/imgui_widgets.cpp
     External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+    ${IMPLOT_SOURCES}
 )
 
 # Target: Engine Shared Library (.dll & .lib)
@@ -213,6 +289,7 @@ target_include_directories(FRCBananaEngine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/External/nlohmann
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glm
     ${ENGINE_EXTERNAL_INCLUDES}
+    ${IMPLOT_INCLUDE_DIR}
 )
 
 target_link_directories(FRCBananaEngine PRIVATE
@@ -235,7 +312,7 @@ add_executable(FRCBananaSim
     FRCBananaSim/Source/Main.cpp
 )
 
-target_include_directories(FRCBananaSim PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+target_include_directories(FRCBananaSim PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR})
 
 target_link_directories(FRCBananaSim PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
@@ -259,7 +336,7 @@ add_executable(Playground
     FRCBananaSim/Source/Playground/PlaygroundMain.cpp
 )
 
-target_include_directories(Playground PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${NTCORE_INCLUDES})
+target_include_directories(Playground PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})
 
 target_link_directories(Playground PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
@@ -306,6 +383,7 @@ set(CONFIGURATOR_SOURCES
     External/imgui/include/imgui/imgui_widgets.cpp
     External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+    ${IMPLOT_SOURCES}
 )
 
 add_executable(SidecarConfigurator ${CONFIGURATOR_SOURCES})
@@ -338,6 +416,7 @@ add_executable(FieldBuilder
     External/imgui/include/imgui/imgui_widgets.cpp
     External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+    ${IMPLOT_SOURCES}
 )
 target_include_directories(FieldBuilder PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
 target_link_directories(FieldBuilder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
@@ -498,6 +577,7 @@ set(TEST_SOURCES
     Tests/Interaction/BallChassisContactTest.cpp
     Tests/Robot/ArcRampTest.cpp
     Tests/Robot/CalibrationOverlayTest.cpp
+    Tests/Robot/LimelightFetchTest.cpp
     Tests/Robot/CalibrationSwerveTest.cpp
     Tests/Robot/CalibrationMechanismTest.cpp
     Tests/Robot/CalibrationSupervisorTest.cpp
@@ -505,18 +585,22 @@ set(TEST_SOURCES
     Tests/Robot/MultiRobotWorldTest.cpp
     FRCBananaSim/Source/Renderer/Camera.cpp
     FRCBananaSim/Source/Renderer/Input.cpp
+    FRCBananaSim/Source/Renderer/AprilTagTextureAtlas.cpp
     FRCBananaSim/Source/Renderer/Renderer.cpp
     FRCBananaSim/Source/Renderer/ShaderLibrary.cpp
     FRCBananaSim/Source/Renderer/ShadowSystem.cpp
     FRCBananaSim/Source/Renderer/IblEnvironment.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
+    FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
     External/glad/src/glad.c
     External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+    ${IMPLOT_SOURCES}
     Tests/Renderer/Block9RenderTests.cpp
     Tests/Renderer/Block10CameraTests.cpp
     Tests/Robot/CameraSchemaAndLinterTests.cpp
     Tests/Vision/LimelightBackendAndNT4Tests.cpp
+    Tests/Vision/Block11PixelVisionTests.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -525,6 +609,7 @@ target_include_directories(FRCBananaSim_Tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Tests
     ${CMAKE_CURRENT_SOURCE_DIR}/Tests/Support
     ${ENGINE_EXTERNAL_INCLUDES}
+    ${IMPLOT_INCLUDE_DIR}
 )
 
 target_link_directories(FRCBananaSim_Tests PRIVATE
@@ -540,6 +625,13 @@ target_link_libraries(FRCBananaSim_Tests PRIVATE
     opengl32
     gdi32
 )
+
+bananasim_copy_onnx_dll(FRCBananaEngine)
+bananasim_copy_onnx_dll(FRCBananaSim)
+bananasim_copy_onnx_dll(Playground)
+bananasim_copy_onnx_dll(FRCBananaSimHeadless)
+bananasim_copy_onnx_dll(CalibrationConfigurator)
+bananasim_copy_onnx_dll(FRCBananaSim_Tests)
 
 add_test(NAME UnitsTest COMMAND FRCBananaSim_Tests --units)
 add_test(NAME ParameterStoreTest COMMAND FRCBananaSim_Tests --params)
@@ -574,6 +666,7 @@ add_test(NAME LinkFrameParityTest COMMAND FRCBananaSim_Tests --link-frame)
 add_test(NAME RobotAcceptanceTest COMMAND FRCBananaSim_Tests --acceptance)
 add_test(NAME ArcRampTest COMMAND FRCBananaSim_Tests --arc-ramp)
 add_test(NAME CalibrationOverlayTest COMMAND FRCBananaSim_Tests --calibration-overlay)
+add_test(NAME LimelightFetchTest COMMAND FRCBananaSim_Tests --limelight-fetch)
 add_test(NAME CalibrationSwerveTest COMMAND FRCBananaSim_Tests --calibration-swerve)
 add_test(NAME CalibrationMechanismTest COMMAND FRCBananaSim_Tests --calibration-mechanism)
 add_test(NAME CalibrationSupervisorTest COMMAND FRCBananaSim_Tests --calibration-supervisor)
@@ -590,6 +683,7 @@ add_test(NAME Block9RenderTest COMMAND FRCBananaSim_Tests --block9-render)
 add_test(NAME Block10CameraTest COMMAND FRCBananaSim_Tests --block10-camera)
 add_test(NAME CameraSchemaAndLinterTest COMMAND FRCBananaSim_Tests --camera-schema-linter)
 add_test(NAME LimelightBackendAndNT4Test COMMAND FRCBananaSim_Tests --limelight-backend-nt4)
+add_test(NAME Block11PixelVisionTest COMMAND FRCBananaSim_Tests --block11-pixel-vision)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.

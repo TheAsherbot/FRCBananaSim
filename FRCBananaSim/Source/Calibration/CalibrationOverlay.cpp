@@ -407,6 +407,35 @@ namespace FRCBananaSim::Calibration
             hashes.subsystemHashes["rollers." + r.name] = ComputeCanonicalJsonSha256(rSig);
         }
 
+        // Vision cameras (per-camera hash including pipeline type, resolution, and decimate so changing them invalidates stale FPS caps)
+        for (const auto& cam : sidecar.cameras)
+        {
+            if (cam.name.empty() || cam.cameraKind == "driver_usb") continue;
+            std::string activeType = "apriltag";
+            double activeDecimate = 1.0;
+            for (const auto& p : cam.pipelines)
+            {
+                if (p.index == cam.activePipeline)
+                {
+                    activeType = p.type;
+                    activeDecimate = p.decimate;
+                    break;
+                }
+            }
+            nlohmann::json camSig = {
+                { "name", cam.name },
+                { "cameraKind", cam.cameraKind },
+                { "hardwarePreset", cam.hardwarePreset },
+                { "targetFps", cam.targetFps },
+                { "activePipeline", cam.activePipeline },
+                { "widthPx", cam.intrinsics.widthPx },
+                { "heightPx", cam.intrinsics.heightPx },
+                { "activePipelineType", activeType },
+                { "activePipelineDecimate", activeDecimate }
+            };
+            hashes.subsystemHashes["cameras." + cam.name] = ComputeCanonicalJsonSha256(camSig);
+        }
+
         // Whole-sidecar canonical signature (combining electromechanical subsystems + inertia/mass reconciliation)
         nlohmann::json sJson = {
             { "electrical", elecJson },

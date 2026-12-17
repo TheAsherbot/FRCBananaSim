@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 // Replace with your team's real subsystem headers:
 // #include "subsystems/IntakeSubsystem.h"
@@ -121,6 +122,10 @@ namespace
 
 void RobotCalibration::Init(nt::NetworkTableInstance ntInst)
 {
+    m_ntInst = ntInst;
+    auto reportTopic = m_ntInst.GetStringTopic("/BananaCal/LimelightReport");
+    m_limelightReportPub = reportTopic.Publish();
+    reportTopic.SetRetained(true);
     m_calAgent.StartWithDefaultNT4Server(ntInst);
     m_calAgent.SetSafeStopCallback([this]() { SafeStopAll(); });
     RegisterTests();
@@ -344,10 +349,72 @@ void RobotCalibration::RegisterSteerStepTest()
         });
 }
 
+void RobotCalibration::RegisterLimelightReportTest()
+{
+    // Default Limelight calibration report: no motion, no raw motors. Samples the
+    // camera's NT table (cl/tl/tv) for the run, estimates pipeline FPS from tl
+    // updates, and publishes JSON to /BananaCal/LimelightReport for the calibrator.
+    // Lens calibration itself is fetched by the calibrator from the camera REST
+    // API (calFetchUrl below); NT does not carry intrinsics.
+    CalibrationActionSpec spec;
+    spec.actionId = "limelight_report";
+    spec.displayName = "Limelight Calibration Report";
+    spec.subsystem = "cameras";
+    spec.targetCategory = "vision";
+    spec.targetMechanism = "Limelight";
+    spec.stageLabel = "Vision";
+    spec.description = "Samples Limelight cl/tl over NT, estimates pipeline FPS, publishes report for CalibrationConfigurator.";
+    spec.purpose = "Seed calibrated pipeline FPS cap + capture/pipeline latency from the real camera.";
+    spec.requiredSetup = "Limelight powered, on the robot network, running the target pipeline.";
+    spec.hazards = "None. Robot does not move.";
+    spec.expectedMotionSummary = "Stationary sampling for the chosen duration.";
+    spec.measuredData = {"limelight_fps", "limelight_cl_ms", "limelight_tl_ms", "limelight_tv"};
+    spec.minDurationS = 2.0;
+    spec.maxDurationS = 30.0;
+    spec.args.push_back(CalibrationActionArgSpec::StringArg("tableName", "limelight", "NT table of the camera"));
+    spec.args.push_back(CalibrationActionArgSpec::StringArg("host", "limelight.local", "Camera host/IP for REST cal fetch"));
+    spec.args.push_back(CalibrationActionArgSpec::DoubleArg("durationS", 10.0, 2.0, 30.0, "s", "Sampling duration"));
+    spec.args.push_back(CalibrationActionArgSpec::DoubleArg("heartbeatTimeoutS", 0.5, 0.1, 2.0, "s", "Watchdog timeout"));
+
+    m_calAgent.RegisterTest(
+        spec,
+        [this](const ParsedActionArgs&, const CalibrationHardwareState&) {
+            m_llSumCl = m_llSumTl = 0.0; m_llLastTl = -1.0; m_llSamples = m_llFrames = 0;
+        },
+        [this](double, const ParsedActionArgs& args, const CalibrationHardwareState&) {
+            auto table = m_ntInst.GetTable(args.GetString("tableName", "limelight"));
+            const double cl = table->GetEntry("cl").GetDouble(0.0);
+            const double tl = table->GetEntry("tl").GetDouble(0.0);
+            if (cl > 0.0 || tl > 0.0)
+            {
+                m_llSumCl += cl; m_llSumTl += tl; ++m_llSamples;
+                if (tl != m_llLastTl) { ++m_llFrames; m_llLastTl = tl; }
+            }
+        },
+        [this]() { SafeStopAll(); },
+        [this](double t, const ParsedActionArgs& args, const CalibrationHardwareState&) {
+            const double dur = args.GetDouble("durationS", 10.0);
+            if (t < dur) return false;
+            const double n = std::max(1, m_llSamples);
+            char buf[512];
+            std::snprintf(buf, sizeof(buf),
+                "{\"table\":\"%s\",\"host\":\"%s\",\"fps\":%.3f,\"cl\":%.3f,\"tl\":%.3f,"
+                "\"samples\":%d,\"calFetchUrl\":\"http://%s:5807/cal-file\"}",
+                args.GetString("tableName", "limelight").c_str(),
+                args.GetString("host", "limelight.local").c_str(),
+                dur > 0.0 ? m_llFrames / dur : 0.0,
+                m_llSumCl / n, m_llSumTl / n, m_llSamples,
+                args.GetString("host", "limelight.local").c_str());
+            if (m_limelightReportPub) m_limelightReportPub.Set(buf);
+            return true;
+        });
+}
+
 void RobotCalibration::RegisterTests()
 {
     RegisterSwerveTest();
     RegisterSteerStepTest();
+    RegisterLimelightReportTest();
     // Example 1: Front Intake Roller Step
     {
         CalibrationActionSpec intakeSpec;

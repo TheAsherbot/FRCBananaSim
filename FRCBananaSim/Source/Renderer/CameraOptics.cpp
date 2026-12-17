@@ -31,6 +31,49 @@ namespace FRCBananaSim::Renderer
         }
     } // namespace
 
+    RenderFidelityTier ResolveCameraRenderTier(const CameraOpticsSettings& optics, RenderFidelityTier mainTier)
+    {
+        if (optics.tierOverride >= static_cast<int>(RenderFidelityTier::Ultra)
+            && optics.tierOverride <= static_cast<int>(RenderFidelityTier::DiagnosticClay))
+        {
+            return static_cast<RenderFidelityTier>(optics.tierOverride);
+        }
+        // Follow Main (default): historical mapping, DiagnosticClay main -> Medium camera.
+        return (mainTier == RenderFidelityTier::DiagnosticClay) ? RenderFidelityTier::Medium : mainTier;
+    }
+
+    CameraPassPlan ComputeCameraPassPlan(
+        const CameraOpticsSettings& optics,
+        RenderFidelityTier mainTier,
+        bool shadowProjectionEnabled)
+    {
+        CameraPassPlan plan;
+        plan.tier = ResolveCameraRenderTier(optics, mainTier);
+        // Only an explicit Legacy choice takes the direct-LDR path; Follow Main with a
+        // Legacy main viewport keeps the historical HDR + optics camera pipeline.
+        plan.legacyDirect = (optics.tierOverride == static_cast<int>(RenderFidelityTier::LowLegacy));
+        if (plan.legacyDirect)
+        {
+            plan.hdrTarget = false;
+            plan.bloom = false;
+            plan.velocityMrt = false;
+            plan.velMax = false;
+            plan.opticsPass = false;
+            plan.iblUpdate = false;
+            plan.shadowPass = false;
+            return plan;
+        }
+        plan.hdrTarget = true;
+        plan.bloom = optics.bloomEnabled && optics.bloomIntensity > 0.001f;
+        plan.velocityMrt = true;
+        plan.velMax = (optics.enableMotionBlur && optics.motionBlurSamples > 1)
+            || optics.rollingShutterEnabled;
+        plan.opticsPass = true;
+        plan.iblUpdate = (plan.tier == RenderFidelityTier::Ultra || plan.tier == RenderFidelityTier::High);
+        plan.shadowPass = (plan.tier == RenderFidelityTier::Ultra && shadowProjectionEnabled);
+        return plan;
+    }
+
     glm::mat3 CameraIntrinsics::CameraMatrixK() const
     {
         glm::mat3 K(1.0f);
@@ -350,16 +393,37 @@ namespace FRCBananaSim::Renderer
             if (outError) *outError = "Could not open calibration file: " + path.string();
             return false;
         }
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        return ParseCameraCalibrationJson(ss.str(), outIntrinsics, outError);
+    }
 
+    bool ParseCameraCalibrationJson(
+        const std::string& jsonText,
+        CameraIntrinsics& outIntrinsics,
+        std::string* outError)
+    {
         nlohmann::json root;
         try
         {
-            ifs >> root;
+            root = nlohmann::json::parse(jsonText);
         }
         catch (const std::exception& e)
         {
             if (outError) *outError = std::string("Invalid calibration JSON: ") + e.what();
             return false;
+        }
+
+        // Limelight REST cal endpoints may wrap the result or return a 1-entry array.
+        if (root.is_array() && !root.empty() && root[0].is_object()) root = root[0];
+        for (const char* wrap : { "calibration", "result", "data", "calibrationResult" })
+        {
+            if (root.is_object() && root.contains(wrap) && root[wrap].is_object()
+                && !root.contains("cameraMatrix") && !root.contains("camera_matrix") && !root.contains("fx"))
+            {
+                root = root[wrap];
+                break;
+            }
         }
 
         // PhotonVision config.json wraps entries in "calibrations": pick the entry
@@ -395,6 +459,11 @@ namespace FRCBananaSim::Renderer
             // PhotonVision export: "resolution": {"width": W, "height": H}
             parsed.width = root["resolution"].value("width", parsed.width);
             parsed.height = root["resolution"].value("height", parsed.height);
+        }
+        else if (root.contains("imageSize") && root["imageSize"].is_array() && root["imageSize"].size() >= 2)
+        {
+            parsed.width = root["imageSize"][0].get<int>();
+            parsed.height = root["imageSize"][1].get<int>();
         }
         else if (root.contains("Resolution") && root["Resolution"].is_array() && root["Resolution"].size() >= 2)
         {

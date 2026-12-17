@@ -33,6 +33,7 @@ namespace FRCBananaSim::Calibration
             if (auto s = NormalizePrefixPattern(key, "couplings.", "couplings.<name>"); !s.empty()) return s;
             if (auto s = NormalizePrefixPattern(key, "rollers.", "rollers.<name>"); !s.empty()) return s;
             if (auto s = NormalizePrefixPattern(key, "materials.", "materials.<name>"); !s.empty()) return s;
+            if (auto s = NormalizePrefixPattern(key, "cameras.", "cameras.<name>"); !s.empty()) return s;
             return std::string(key);
         }
 
@@ -407,7 +408,75 @@ namespace FRCBananaSim::Calibration
                 { "materials.<name>.restitution", "Material Bounce Restitution", "materials", "dimensionless",
                   0.15, 0.15, 0.10, 0.0, 0.98, false,
                   "Elastic rebound coefficient (0 = dead stop, 1 = perfect bounce).",
-                  "Drop object from known height h0 and measure bounce h1: e = sqrt(h1 / h0)." }
+                  "Drop object from known height h0 and measure bounce h1: e = sqrt(h1 / h0)." },
+
+                // =============================================================
+                // --- Vision Cameras (cameras.<name>.<field>) ---
+                // =============================================================
+                { "cameras.<name>.pipelineFpsCap", "Measured Pipeline FPS Cap", "cameras", "Hz",
+                  30.0, 30.0, 15.0, 4.0, 240.0, false,
+                  "Measured hardware vision pipeline throughput cap (Hz). Preset-seeded unless calibrated from real Limelight FPS.",
+                  "Read average FPS from the Limelight Web UI or NT while running your target pipeline and enter it here." },
+                { "cameras.<name>.intrinsics.widthPx", "Lens Calibration Image Width", "cameras", "px",
+                  1280.0, 1280.0, 320.0, 16.0, 8192.0, false,
+                  "Image width the lens calibration (fx/fy/cx/cy) was measured at.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.heightPx", "Lens Calibration Image Height", "cameras", "px",
+                  800.0, 800.0, 200.0, 16.0, 8192.0, false,
+                  "Image height the lens calibration (fx/fy/cx/cy) was measured at.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.fx", "Lens Focal Length fx", "cameras", "px",
+                  800.0, 800.0, 200.0, 10.0, 20000.0, false,
+                  "Calibrated horizontal focal length in pixels; overrides the sidecar preset at runtime.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.fy", "Lens Focal Length fy", "cameras", "px",
+                  800.0, 800.0, 200.0, 10.0, 20000.0, false,
+                  "Calibrated vertical focal length in pixels; overrides the sidecar preset at runtime.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.cx", "Lens Principal Point cx", "cameras", "px",
+                  640.0, 640.0, 160.0, 0.0, 8192.0, false,
+                  "Calibrated principal point X in pixels.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.cy", "Lens Principal Point cy", "cameras", "px",
+                  400.0, 400.0, 100.0, 0.0, 8192.0, false,
+                  "Calibrated principal point Y in pixels.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.k1", "Lens Distortion k1", "cameras", "dimensionless",
+                  -0.11, -0.11, 0.10, -2.0, 2.0, false,
+                  "Brown-Conrady radial distortion k1 from lens calibration.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.k2", "Lens Distortion k2", "cameras", "dimensionless",
+                  0.03, 0.03, 0.10, -2.0, 2.0, false,
+                  "Brown-Conrady radial distortion k2 from lens calibration.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.k3", "Lens Distortion k3", "cameras", "dimensionless",
+                  0.0, 0.0, 0.05, -2.0, 2.0, false,
+                  "Brown-Conrady radial distortion k3 from lens calibration.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.p1", "Lens Distortion p1", "cameras", "dimensionless",
+                  0.0, 0.0, 0.01, -1.0, 1.0, false,
+                  "Brown-Conrady tangential distortion p1 from lens calibration.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.intrinsics.p2", "Lens Distortion p2", "cameras", "dimensionless",
+                  0.0, 0.0, 0.01, -1.0, 1.0, false,
+                  "Brown-Conrady tangential distortion p2 from lens calibration.",
+                  "Fetch from Limelight (:5807/cal-file) or import a ChArUco calibration JSON." },
+                { "cameras.<name>.captureLatencyMs", "Measured Capture Latency (cl)", "cameras", "ms",
+                  6.0, 6.0, 3.0, 0.0, 250.0, false,
+                  "Measured Limelight capture latency cl (ms); seeds the latency model instead of the preset estimate.",
+                  "Fetch from Limelight (samples :5807/results cl) or average cl from NT/JSON results." },
+                { "cameras.<name>.pipelineLatencyMs", "Measured Pipeline Latency (tl)", "cameras", "ms",
+                  12.0, 12.0, 6.0, 0.0, 250.0, false,
+                  "Measured Limelight pipeline latency tl (ms); seeds the latency model instead of the preset estimate.",
+                  "Fetch from Limelight (samples :5807/results tl) or average tl from NT/JSON results." },
+                { "cameras.<name>.exposureTimeMs", "Measured Exposure Time", "cameras", "ms",
+                  4.0, 4.0, 2.0, 0.0, 100.0, false, // min 0: bounds clamp SI seconds too
+                  "Active-pipeline exposure time from the real Limelight; overrides sidecar optics default.",
+                  "Fetch from Limelight (active pipeline settings) or read the Input tab exposure (ticks x 0.01 ms)." },
+                { "cameras.<name>.gain", "Measured Sensor Gain", "cameras", "dimensionless",
+                  1.0, 1.0, 0.5, 0.05, 32.0, false,
+                  "Active-pipeline sensor gain multiplier from the real Limelight; overrides sidecar optics default.",
+                  "Fetch from Limelight (active pipeline settings)." }
             };
             return kSpecs;
         }
@@ -495,6 +564,13 @@ namespace FRCBananaSim::Calibration
             placeholder = "materials.<name>";
             prefix = "materials.";
         }
+        else if (subsystem.rfind("cameras.", 0) == 0)
+        {
+            instanceName = std::string(subsystem.substr(8));
+            targetSub = "cameras";
+            placeholder = "cameras.<name>";
+            prefix = "cameras.";
+        }
 
         for (const auto& spec : BuildCatalog())
         {
@@ -534,6 +610,7 @@ namespace FRCBananaSim::Calibration
         if (auto s = extractNamed("mechanisms."); !s.empty()) return s;
         if (auto s = extractNamed("couplings."); !s.empty()) return s;
         if (auto s = extractNamed("rollers."); !s.empty()) return s;
+        if (auto s = extractNamed("cameras."); !s.empty()) return s;
         return "";
     }
 
@@ -550,7 +627,7 @@ namespace FRCBananaSim::Calibration
         }
 
         double si = rawValue;
-        if (!unit.empty() && unit != "dimensionless" && unit != "none")
+        if (!unit.empty() && unit != "dimensionless" && unit != "none" && unit != "Hz" && unit != "fps")
         {
             const std::string unitStr(unit);
             if (!Core::Units::Units::IsValidUnit(unitStr))

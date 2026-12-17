@@ -252,6 +252,8 @@ namespace FRCBananaSim::Calibration
         m_telemetrySub = {};
         m_transferMetaSub = {};
         m_transferChunkSub = {};
+        m_limelightReportSub = {};
+        m_limelightReportJson.clear();
 
         if (m_inst)
         {
@@ -276,6 +278,7 @@ namespace FRCBananaSim::Calibration
         m_telemetrySub = m_inst.GetStringTopic(TOPIC_CAL_TELEMETRY_SAMPLE).Subscribe("", StreamOptions(512));
         m_transferMetaSub = m_inst.GetStringTopic(TOPIC_CAL_TRANSFER_META).Subscribe("", StreamOptions(32));
         m_transferChunkSub = m_inst.GetRawTopic(TOPIC_CAL_TRANSFER_CHUNK).Subscribe("raw", {}, StreamOptions(512));
+        m_limelightReportSub = m_inst.GetStringTopic(TOPIC_CAL_LIMELIGHT_REPORT).Subscribe("", StreamOptions(16));
     }
 
     bool CalibrationNT4Client::IsConnected() const
@@ -290,6 +293,8 @@ namespace FRCBananaSim::Calibration
             return;
         }
 
+        const std::string llReport = m_limelightReportSub.Get("");
+        if (!llReport.empty()) m_limelightReportJson = llReport;
         const std::string ver = m_protoVerSub.Get("");
         if (!ver.empty())
         {

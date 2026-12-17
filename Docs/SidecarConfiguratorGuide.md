@@ -670,6 +670,7 @@ The bottom dock hosts the continuous schema linter. As you edit parameters, the 
 | ⚠️ **Warning** | **Custom Proxy With No Colliders** | A link is `custom_proxy`/`manual` with zero extra colliders, so it has no collision (virtual bumpers aside). |
 | ⚠️ **Warning** | **SystemCore CM5 CPU Load** | A `systemcore_usb` camera runs vision on the SystemCore CM5 CPU; elevated when ≥2 are enabled. |
 | ⚠️ **Warning** | **Rolling Shutter AprilTag** | Enabled rolling-shutter camera running `apriltag` without calibration intrinsics/distortion. |
+| ⚠️ **Warning** | **Missing ONNX Model File** | A `detector`/`classifier` pipeline specifies a non-empty `.onnx` `modelPath` not found on disk (runtime falls back to HSV+circularity). |
 | ⚠️ **Warning** | **Missing Joint Limits** | Joint targeted by a mechanism has no physical stop limits defined in CAD. |
 
 The status bar and tab badge display error counts. If errors exist, the linter details the exact subsystem, controller, and conflicting ID with actionable instructions.
@@ -912,6 +913,19 @@ link, with the selected/hovered camera highlighted.
 - **Optics**: **Shutter Mode** `global` vs `rolling` (with **Rolling
   Readout (ms)** when rolling), **Exposure (ms)**, **Gain**,
   **Black Level**, **Sensor Noise StdDev**, **Bloom Intensity**.
+- **Latency & Jitter Profile**:
+  - **Latency Preset** (`latencyPreset`): `ideal_zero`,
+    `hardware_typical`, `systemcore_loaded`, or `custom`.
+  - **Extra Pipeline Delay (ms)** (`extraPipelineDelayMs`, `0.0–200.0`),
+    **Latency Jitter (ms)** (`latencyJitterMs`, `0.0–50.0`), and **Frame
+    Drop (%)** (`frameDropPct`, `0.0–95.0`). Editing any numeric value
+    automatically switches `latencyPreset` to `custom`.
+  - **Pipeline FPS Cap**: the panel displays the read-only **Estimated
+    Pipeline FPS Cap** (Hz) computed from `hardwarePreset`, `targetFps`,
+    resolution, pipeline type, and decimate (`EstimatePipelineFpsCap`).
+    Sidecar carries `hardwarePreset` and sensor `targetFps`; your real
+    camera's measured **Pipeline FPS Cap** (`cameras.<name>.pipelineFpsCap`)
+    is tuned in **CalibrationConfigurator** and saved to `calibrated.json`.
 
 ### Pipelines (0..9)
 
@@ -929,8 +943,18 @@ duplicated), edit each slot, or **Delete Slot**. Per slot: **Name**,
   family already in the sidecar stays visible as
   "`<value>` (unknown - pick a preset)" and the linter errors until you pick
   a preset. Also **Decimate** (1–8), **Enable MegaTag2**, **IMU Mode**.
-- `detector` / `classifier`: **Target Classes (csv)**.
-- `color`: HSV min/max thresholds.
+- `detector` / `classifier`: **Target Classes (csv)**, **ONNX Model (.onnx)**
+  (`modelPath`), **Labels (.txt)** (`labelsPath`), **Confidence Threshold**
+  (`confidenceThreshold`, `0.01–0.99`, default `0.50`), and **NMS IoU
+  Threshold** (`nmsIouThreshold`, `0.05–0.95`, default `0.45`). When
+  `modelPath` is empty (or missing on disk), runtime automatically uses a
+  pure-pixel HSV + circularity fallback.
+- `color`: HSV min/max thresholds (`hsvMin`, `hsvMax`), **Erosion Steps**
+  (`erosionSteps`, `0–8`, default `1`), **Dilation Steps**
+  (`dilationSteps`, `0–8`, default `1`), **Min/Max Aspect Ratio**
+  (`minAspectRatio` / `maxAspectRatio`, `0.01–50.0`), **Min Fullness**
+  (`minFullness`, `0.0–1.0`), and **Sort Mode** (`sortMode`: `largest`,
+  `smallest`, `leftmost`, `rightmost`, `closest`).
 
 ### Linter Checks & Warnings
 
@@ -940,14 +964,16 @@ non-positive resolution/FPS/exposure, FOV outside (5°, 175°), invalid
 shutter mode, non-finite mount pose, active/pipeline index outside 0–9,
 duplicate pipeline index, unknown `tagFamily`. Warnings: every
 `systemcore_usb` camera warns that vision runs on the SystemCore CM5 CPU
-(with an elevated warning when ≥2 are enabled at once), and an enabled
+(with an elevated warning when ≥2 are enabled at once), an enabled
 rolling-shutter camera running an `apriltag` pipeline without calibration
-intrinsics/distortion warns about rolling-shutter pose error.
+intrinsics/distortion warns about rolling-shutter pose error, and a
+`detector`/`classifier` pipeline whose non-empty `modelPath` `.onnx` file
+does not exist on disk warns that runtime will fall back to HSV+circularity.
 
 ### `cameras[]` JSON Schema
 
-Written only when at least one camera exists (`parentLink` omitted when
-empty; `pipelines` omitted when empty; `targetClasses` omitted when empty):
+Written only when at least one camera exists (`parentLink`, `pipelines`,
+`targetClasses`, `modelPath`, and `labelsPath` omitted when empty):
 
 ```json
 "cameras": [
@@ -972,7 +998,9 @@ empty; `pipelines` omitted when empty; `targetClasses` omitted when empty):
     "optics": {
       "shutterMode": "global", "rollingShutterReadoutS": 0.0,
       "exposureTimeMs": 4.0, "gain": 1.0, "blackLevel": 0.0,
-      "sensorNoiseStdDev": 0.015, "bloomIntensity": 0.15
+      "sensorNoiseStdDev": 0.015, "bloomIntensity": 0.15,
+      "latencyPreset": "hardware_typical", "extraPipelineDelayMs": 15.0,
+      "latencyJitterMs": 2.5, "frameDropPct": 0.0
     },
     "pipelines": [
       {
@@ -981,7 +1009,11 @@ empty; `pipelines` omitted when empty; `targetClasses` omitted when empty):
         "decimate": 1.0, "enableMegaTag2": true, "imuMode": 0,
         "minAreaPct": 0.02, "maxAreaPct": 100.0,
         "hsvMin": [20.0, 100.0, 100.0], "hsvMax": [38.0, 255.0, 255.0],
-        "cropRect": [-1.0, 1.0, -1.0, 1.0]
+        "cropRect": [-1.0, 1.0, -1.0, 1.0],
+        "confidenceThreshold": 0.5, "nmsIouThreshold": 0.45,
+        "erosionSteps": 1, "dilationSteps": 1,
+        "minAspectRatio": 0.1, "maxAspectRatio": 10.0,
+        "minFullness": 0.1, "sortMode": "largest"
       }
     ]
   }

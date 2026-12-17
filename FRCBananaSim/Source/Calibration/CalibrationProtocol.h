@@ -24,6 +24,7 @@ namespace FRCBananaSim::Calibration
     inline constexpr const char* TOPIC_CAL_TELEMETRY_SAMPLE = "/BananaCal/Telemetry/Sample";
     inline constexpr const char* TOPIC_CAL_TRANSFER_META = "/BananaCal/Transfer/Meta";
     inline constexpr const char* TOPIC_CAL_TRANSFER_CHUNK = "/BananaCal/Transfer/Chunk";
+    inline constexpr const char* TOPIC_CAL_LIMELIGHT_REPORT = "/BananaCal/LimelightReport";
 
     enum class SupervisorState
     {

@@ -148,12 +148,14 @@ On the robot-code side, set `BANANASIM_SHM_NAME` in a non-zero slot's process en
 
 ## Not carried over shared memory
 
-Block 10 Limelight vision does not use this transport: sidecar
+Block 10/11 Limelight vision does not use this transport: sidecar
 `cameras[]` results publish over NT4 (`/<ntTableName>/*`, BananaSim as
 NT4 client to robot code by default) with embedded MJPEG/web/REST
 servers, independent of which slot/transport owns motor commands.
-`botpose*` there is analytical ground truth plus modeled noise and
-`tl`/`cl` latency is claimed, not an actual delivery delay — see
+`botpose*` there is solved pixel-only from rendered frames (AprilTag
+detector + PnP, no ground-truth peeking) and delivered through the
+latency ring buffer at the capped pipeline FPS, so `tl`/`cl` reflect
+modeled delivery delay — see
 [LimelightGuide.md](LimelightGuide.md). Block 9 rendering settings
 (fidelity tiers, venue presets, per-preset `render_profiles.json`)
 are local Main-app state and likewise never travel over shared memory.

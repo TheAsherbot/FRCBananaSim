@@ -17,10 +17,16 @@
 #include "Robot/Mechanisms/Components/RollerComponent.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
 #include "Playground/RobotSession.h"
+#include "Vision/LimelightNT4Bridge.h"
+#include "Vision/LimelightProfileStore.h"
+#include "Vision/VisionSystem.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyLockInterface.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/Shape/CompoundShape.h>
@@ -64,6 +70,7 @@ namespace
         double durationS = 3.0;
         double driveVoltage = 8.0;
         double ballSpeedLimitMps = 8.0;
+        bool allowAnalyticalVisionHeadless = false;
         bool verbose = false;
         bool helpRequested = false;
         std::vector<char*> robotArgv;
@@ -80,6 +87,7 @@ namespace
             << "  --seconds <T>            Scenario/HALSim duration in seconds (default: 3.0)\n"
             << "  --drive-voltage <V>      Drive test voltage (default: 8.0)\n"
             << "  --ball-speed-limit <mps> Failure threshold for ball launch speed on bumper impact (default: 8.0)\n"
+            << "  --allow-analytical-vision-headless  Enable Block 10 analytical vision in non-GL headless mode (default: disabled/fail-closed)\n"
             << "  --verbose                Print per-50ms physics & ball telemetry\n"
             << "  --help, -h               Show this help\n";
     }
@@ -113,6 +121,7 @@ namespace
             else if (arg == "--seconds") { std::string v; if (!nextVal(v)) return false; opts.durationS = std::stod(v); }
             else if (arg == "--drive-voltage") { std::string v; if (!nextVal(v)) return false; opts.driveVoltage = std::stod(v); }
             else if (arg == "--ball-speed-limit") { std::string v; if (!nextVal(v)) return false; opts.ballSpeedLimitMps = std::stod(v); }
+            else if (arg == "--allow-analytical-vision-headless") opts.allowAnalyticalVisionHeadless = true;
             else if (arg == "--verbose") opts.verbose = true;
             else
             {
@@ -842,11 +851,97 @@ namespace
         auto* slot = world.GetSlot(0);
         std::cout << "  Listening on SHM='" << Core::SimulationWorld::DefaultShmNameForSlot(0)
                   << "' and WS port " << Core::SimulationWorld::DefaultWsPortForSlot(0) << ".\n";
+
+        Vision::LimelightProfileStore profileStore;
+        profileStore.LoadFromFile(Vision::LimelightProfileStore::ResolveDefaultPath());
+        Vision::VisionSystem visionSystem;
+        visionSystem.SetAllowAnalyticalHeadless(opts.allowAnalyticalVisionHeadless);
+        Vision::LimelightNT4Bridge limelightNt4;
+        std::vector<Field::AprilTag> fieldTags;
+        if (world.HasFieldManifest() && opts.fieldArg != "none")
+        {
+            std::filesystem::path tagJson;
+            if (auto pack = Field::DiscoverFieldPack(opts.fieldArg, Session::Detail::FindResourcesDir()))
+            {
+                tagJson = *pack / "apriltags.json";
+            }
+            else if (std::filesystem::is_regular_file(opts.fieldArg))
+            {
+                tagJson = std::filesystem::path(opts.fieldArg).parent_path() / "apriltags.json";
+            }
+            else if (std::filesystem::is_directory(opts.fieldArg))
+            {
+                tagJson = std::filesystem::path(opts.fieldArg) / "apriltags.json";
+            }
+            if (!tagJson.empty() && std::filesystem::is_regular_file(tagJson))
+            {
+                std::string tagErr;
+                Field::LoadAprilTags(tagJson, fieldTags, tagErr);
+            }
+        }
+        const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
+        const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
+
+        if (slot && !slot->loadedSidecar.cameras.empty())
+        {
+            visionSystem.ConfigureFromSidecar(
+                slot->loadedSidecar.cameras,
+                profileStore,
+                robotPaths.displayName,
+                &slot->loadedCalibrationOverlay,
+                &slot->loadedSourceHashes);
+            visionSystem.SetAllowAnalyticalHeadless(opts.allowAnalyticalVisionHeadless);
+            if (opts.allowAnalyticalVisionHeadless)
+            {
+                // No Studio button in headless: the explicit opt-in flag turns cameras on.
+                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+                    visionSystem.SetCameraActive(ci, true);
+                limelightNt4.StartClient("127.0.0.1", 5810);
+                std::cout << "  Headless analytical vision ENABLED (--allow-analytical-vision-headless) for "
+                          << visionSystem.GetCameraCount() << " camera(s).\n";
+            }
+            else
+            {
+                std::cout << "  Headless analytical vision DISABLED (fail-closed default; pass --allow-analytical-vision-headless to enable).\n";
+            }
+        }
+
         const int totalSteps = std::max(1, static_cast<int>(std::lround(opts.durationS * 200.0)));
         for (int s = 0; s < totalSteps; ++s)
         {
             const auto t0 = std::chrono::steady_clock::now();
             world.Step(0.005);
+
+            if (opts.allowAnalyticalVisionHeadless && slot && visionSystem.GetCameraCount() > 0)
+            {
+                visionSystem.UpdateCpuBudget(0.005);
+                if (limelightNt4.IsRunning()) limelightNt4.PollSubscribers(visionSystem);
+                const auto chassisW = Robot::LinkFrame::GetWorld(world.GetScene(), slot->robot.chassisEntity, &world.GetJoltContext());
+                const glm::dvec3 rNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(chassisW.position), fieldLenM, fieldWidM);
+                const glm::dquat rQ = Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisW.rotation);
+                const glm::dvec3 rEul = glm::eulerAngles(rQ);
+                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+                {
+                    const auto& camSt = visionSystem.GetCameras()[ci];
+                    if (!camSt.config.enabled || !camSt.runtimeActive || !camSt.dueThisStep) continue;
+                    Core::ECS::Core::Entity mountEnt = slot->robot.chassisEntity;
+                    if (!camSt.config.parentLink.empty())
+                    {
+                        auto lit = slot->robot.linkEntities.find(camSt.config.parentLink);
+                        if (lit != slot->robot.linkEntities.end()) mountEnt = lit->second;
+                    }
+                    const auto linkW = Robot::LinkFrame::GetWorld(world.GetScene(), mountEnt, &world.GetJoltContext());
+                    visionSystem.UpdateCameraPoseAndMotion(
+                        ci, linkW.position, linkW.rotation, linkW.linearVelocity, linkW.angularVelocity,
+                        rNwu, glm::degrees(rEul.x), glm::degrees(rEul.y), glm::degrees(rEul.z), fieldLenM, fieldWidM);
+                    visionSystem.EvaluateCamera(ci, fieldTags, fieldLenM, fieldWidM, world.GetPieceManager());
+                }
+                if (limelightNt4.IsRunning())
+                {
+                    limelightNt4.Publish(visionSystem);
+                    limelightNt4.Flush();
+                }
+            }
             if (opts.verbose && (s % 100 == 0))
             {
                 const glm::dvec3 pos = GetRobotPosNwu(world, 0);

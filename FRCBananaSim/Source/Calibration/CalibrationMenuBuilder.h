@@ -30,7 +30,8 @@ namespace FRCBananaSim::Calibration
         Differential,
         Coupling,
         RollersFallback,
-        Materials
+        Materials,
+        CameraVision
     };
 
     struct CalibrationPageDescriptor
@@ -52,10 +53,15 @@ namespace FRCBananaSim::Calibration
         /**
          * @brief Generates the ordered list of calibration pages from the loaded robot schema.
          */
+        // Vision/Limelight pages are NOT generated from the sidecar alone:
+        // they appear only when the season code actually registers
+        // limelight calibration (the limelight_report test synced from the
+        // robot). includeVisionPages carries that registration evidence.
         static std::vector<CalibrationPageDescriptor> BuildPages(
             const Robot::Schema::RobotManifest& manifest,
             const Robot::Schema::RobotSidecar& sidecar,
-            const Robot::Schema::MaterialLibrary& materials);
+            const Robot::Schema::MaterialLibrary& materials,
+            bool includeVisionPages = false);
 
         /**
          * @brief Returns unique material names referenced by manifest links/colliders and sidecar rollers/carpet.

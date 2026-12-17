@@ -17,6 +17,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include "Renderer/AprilTagTextureAtlas.h"
 #include "Renderer/ArenaLightingRig.h"
 #include "Renderer/Camera.h"
 #include "Renderer/CameraOptics.h"
@@ -70,6 +71,30 @@ namespace FRCBananaSim::Renderer
         glm::vec3 color{ 1.0f };
     };
 
+    struct AprilTagQuadSubmission
+    {
+        glm::vec3 centerEngine{ 0.0f };
+        glm::vec3 rightEngine{ 1.0f, 0.0f, 0.0f };
+        glm::vec3 upEngine{ 0.0f, 1.0f, 0.0f };
+        glm::vec3 normalEngine{ 0.0f, 0.0f, 1.0f };
+        float tagSizeM = 0.1651f; // black border size in meters (6.5" FRC tag36h11)
+        int tagId = 0;
+        std::string family = "tag36h11";
+        float roughness = 0.42f;
+        float metallic = 0.0f;
+    };
+
+    struct CompletedCameraFrame
+    {
+        std::string cameraName;
+        int width = 0;
+        int height = 0;
+        double captureSimTimeS = 0.0;
+        double readbackMs = 0.0;
+        std::vector<uint8_t> rgba8TopToBottom;
+        std::vector<uint8_t> gray8TopToBottom;
+    };
+
     struct RenderFrameSubmission
     {
         std::vector<PrimitiveBatchView> opaquePrimitives;
@@ -77,6 +102,7 @@ namespace FRCBananaSim::Renderer
         std::vector<GlbSubmission> opaqueGlbs;
         std::vector<GlbSubmission> translucentGlbs;
         const std::vector<SceneTriangleBatch>* extraTriangles = nullptr;
+        const std::vector<AprilTagQuadSubmission>* aprilTagQuads = nullptr;
     };
 
     struct GpuFrameStats
@@ -121,11 +147,18 @@ namespace FRCBananaSim::Renderer
         void BeginFrame();
         void RenderSceneFrame(const RenderFrameSubmission& submission);
 
-        // Block 10 Offscreen Camera Optics Pipeline
+        // Block 10/11 Offscreen Camera Optics & Async PBO Pipeline
         bool RenderSimCamera(
             const SimCameraConfig& cam,
             const CameraWorldPoseAndMotion& camPose,
             const RenderFrameSubmission& submission);
+        bool BeginAsyncCameraReadback(
+            const std::string& cameraName,
+            double captureSimTimeS);
+        bool ConsumeCompletedCameraReadback(
+            const std::string& cameraName,
+            CompletedCameraFrame& outFrame,
+            bool waitIfPending = false);
         uint32_t GetCameraOutputTexture(const std::string& cameraName) const;
         bool ReadCameraImageRgba8(
             const std::string& cameraName,
@@ -133,7 +166,9 @@ namespace FRCBananaSim::Renderer
             int& outHeight,
             std::vector<uint8_t>& outRgba8TopToBottom) const;
         void ClearSimCameras();
+        void RemoveSimCamera(const std::string& cameraName);
         void PruneSimCameras(const std::vector<std::string>& activeCameraNames);
+        AprilTagTextureAtlas& GetAprilTagAtlas();
 
         void DrawMesh(const MeshComponent& mesh, const WorldTransformComponent& worldTransform);
 

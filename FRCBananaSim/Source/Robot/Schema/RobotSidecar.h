@@ -719,6 +719,12 @@ namespace FRCBananaSim::Robot::Schema
         double blackLevel = 0.0;
         double sensorNoiseStdDev = 0.015;
         double bloomIntensity = 0.15;
+
+        // Block 11 Latency & Jitter Model
+        std::string latencyPreset = "hardware_typical"; ///< "ideal_zero", "hardware_typical", "systemcore_loaded", "custom"
+        double extraPipelineDelayMs = 14.0;
+        double latencyJitterMs = 2.5;
+        double frameDropPct = 0.0;
     };
 
     /// AprilTag families offered by Limelight/PhotonVision pipelines (FRC uses tag36h11).
@@ -756,6 +762,18 @@ namespace FRCBananaSim::Robot::Schema
         std::array<double, 3> hsvMin{ 20.0, 100.0, 100.0 };
         std::array<double, 3> hsvMax{ 38.0, 255.0, 255.0 };
         std::array<double, 4> cropRect{ -1.0, 1.0, -1.0, 1.0 };
+
+        // Block 11 ONNX Neural Detector / Classifier & Color Contour Filters
+        std::string modelPath;
+        std::string labelsPath;
+        double confidenceThreshold = 0.5;
+        double nmsIouThreshold = 0.45;
+        int erosionSteps = 1;
+        int dilationSteps = 1;
+        double minAspectRatio = 0.1;
+        double maxAspectRatio = 10.0;
+        double minFullness = 0.1;
+        std::string sortMode = "largest"; ///< "largest", "smallest", "leftmost", "rightmost", "closest"
     };
 
     /**
@@ -781,9 +799,19 @@ namespace FRCBananaSim::Robot::Schema
     };
 
     /**
-     * @brief Populates sensor resolution, FOVs, shutter mode, and default FPS for a hardware preset.
+     * @brief Populates sensor resolution, FOVs, shutter mode, baseline latency, and default FPS for a hardware preset.
      */
     void ApplyCameraHardwarePreset(RobotCameraConfig& cam, const std::string& preset);
+
+    /**
+     * @brief Applies a named latency/jitter preset ("ideal_zero", "hardware_typical", "systemcore_loaded", "custom").
+     */
+    void ApplyCameraLatencyPreset(CameraOpticsConfig& optics, const std::string& latencyPreset, const std::string& hardwarePreset);
+
+    /**
+     * @brief Estimates realistic hardware pipeline throughput FPS cap (Hz) from preset, resolution, pipeline type, and decimate.
+     */
+    double EstimatePipelineFpsCap(const RobotCameraConfig& cam, const VisionPipelineConfig* pipe);
 
     /**
      * @brief Validates camera configurations against the manifest and uniqueness constraints.

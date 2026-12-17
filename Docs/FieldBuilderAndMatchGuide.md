@@ -281,12 +281,13 @@ Field keeps score. Match: pack timing runs from the manual
 Driver Station auto enable is not required to start the clock.
 
 **AprilTags in Main:** the pack's `apriltags.json` tags are
-rendered in the main sim view as tag36h11 quads (6.5 in black
-square plus white margin, real bit patterns for IDs 0–32) at
-their loaded poses, so you can visually check tag placement
-against the field model. Toggle with **Draw AprilTags** in the
-Visuals & Camera tab (on by default). This is the same tag set
-the Limelight simulation detects (see Docs/LimelightGuide.md).
+always rendered in the main sim view from the mipmap-safe
+texture atlas (0.206 m quad with white margin, 0.1651 m black
+border = PnP tag size) at their loaded poses, so you can
+visually check tag placement against the field model. **Draw
+AprilTag Debug Overlays** toggles only the wireframe overlays —
+it never hides the tags from Limelight vision, which detects
+this same tag set pixel-only (see Docs/LimelightGuide.md).
 
 ## Troubleshooting
 

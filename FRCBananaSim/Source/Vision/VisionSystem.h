@@ -1,101 +1,48 @@
 /**
  * @file VisionSystem.h
- * @brief Runtime vision camera manager, SystemCore CM5 CPU budget model, and Block 10 analytical Limelight solver.
+ * @brief Block 11 pixel-only vision manager: SystemCore CM5 CPU budget, Pipeline FPS Cap + calibrated.json
+ *        integration, AprilTag/Color/ONNX pixel solvers, LatencyRingBuffer, and gated headless fallback.
  */
 
 #pragma once
 
+#include "Calibration/CalibrationOverlay.h"
 #include "Field/FieldLoader.h"
 #include "Field/FieldSchema.h"
 #include "Field/PieceManager.h"
 #include "Renderer/CameraOptics.h"
 #include "Robot/Schema/RobotSidecar.h"
 #include "Vision/LimelightProfileStore.h"
+#include "Vision/VisionTypes.h"
 
 #include <array>
-#include <atomic>
 #include <cstdint>
-#include <functional>
+#include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 namespace FRCBananaSim::Vision
 {
-    using OcclusionRayFn = std::function<bool(const glm::vec3& originEngine, const glm::vec3& targetEngine)>;
-
-    struct LiveGamePiece
-    {
-        std::string typeId = "fuel";
-        glm::vec3 worldPosEngine{ 0.0f };
-        double diameterM = 0.15;
-    };
-
-    struct VisionOverlayBox
-    {
-        std::string label;
-        std::string kind = "apriltag"; // "apriltag", "detector", "color"
-        int id = -1;
-        std::array<glm::dvec2, 4> cornersPx{};
-        double tx = 0.0;
-        double ty = 0.0;
-        double ta = 0.0;
-        double distM = 0.0;
-    };
-
-    struct LimelightVisionResult
-    {
-        bool valid = false;
-        double tv = 0.0;
-        double tx = 0.0;
-        double ty = 0.0;
-        double txnc = 0.0;
-        double tync = 0.0;
-        double ta = 0.0;
-        double tid = -1.0;
-        std::string tclass;
-        double cl = 6.0;
-        double tl = 4.0;
-        uint64_t hb = 0;
-        int activePipeline = 0;
-        std::string activePipelineType = "apriltag";
-
-        std::vector<double> t2d;           // 17 doubles
-        std::vector<double> tcornxy;       // 2 * 4 * N pixel corners
-        std::vector<double> rawfiducials;  // 7 * N: id, txnc, tync, ta, distToCam, distToRobot, ambiguity
-        std::vector<double> rawdetections; // 12 * N: classId, txnc, tync, ta, x0..y3
-        std::vector<double> botpose;       // 11 doubles
-        std::vector<double> botpose_wpiblue;     // 11 doubles
-        std::vector<double> botpose_wpired;      // 11 doubles
-        std::vector<double> botpose_orb;         // 11 doubles
-        std::vector<double> botpose_orb_wpiblue; // 11 doubles
-        std::vector<double> botpose_orb_wpired;  // 11 doubles
-        std::vector<double> stddevs;             // 12 doubles (MT1[6] + MT2[6])
-        std::vector<double> camerapose_robotspace;  // 6 doubles
-        std::vector<double> camerapose_targetspace; // 6 doubles
-        std::vector<double> targetpose_cameraspace; // 6 doubles
-        std::vector<double> targetpose_robotspace;  // 6 doubles
-        std::vector<double> botpose_targetspace;    // 6 doubles
-
-        std::string jsonDump;
-        std::vector<VisionOverlayBox> overlays;
-    };
-
-    struct SystemCoreCpuStats
-    {
-        int activeSystemCoreCameras = 0;
-        double totalCpuLoadPct = 0.0;
-        double latencyPenaltyMs = 0.0;
-        double fpsScale = 1.0;
-    };
+    class AprilTagPnPSolver;
+    class OnnxObjectDetector;
+    class LatencyRingBuffer;
 
     struct CameraRuntimeState
     {
         Robot::Schema::RobotCameraConfig sidecarDefault;
         Robot::Schema::RobotCameraConfig config;
         Renderer::SimCameraConfig renderConfig;
+        // Per-camera visual tuning from limelight_profiles.json (has=false = historical defaults).
+        LimelightVisualOverride visual;
         Renderer::CameraWorldPoseAndMotion worldPose;
         LimelightVisionResult result;
+
+        // Runtime power state: every Limelight starts INACTIVE at sim start / configure,
+        // regardless of sidecar `enabled` (which only defines that the camera exists).
+        // Turned on/off individually from the Studio panel / web UI; never persisted.
+        bool runtimeActive = false;
 
         // Live NT4 subscriber controls
         std::array<double, 4> ntCrop{ -1.0, 1.0, -1.0, 1.0 };
@@ -109,27 +56,80 @@ namespace FRCBananaSim::Vision
         bool hasCameraPoseOverride = false;
         std::array<double, 6> cameraPoseRobotSpaceOverride{}; // fwd, right, up, roll, pitch, yaw (deg)
         bool hasRobotOrientation = false;
+        double robotOrientationSetSimTimeS = -1e9;
         std::array<double, 6> robotOrientationSet{}; // yaw, yawRate, pitch, pitchRate, roll, rollRate
 
-        // Timing & effective rate under SystemCore throttling
-        double effectiveFps = 90.0;
+        // Timing, Pipeline FPS Cap & Calibration Overlay
+        double sensorFps = 90.0;
+        double pipelineFpsCap = 30.0;
+        bool hasCalibratedFpsCap = false;
+        double calibratedFpsCapHz = 0.0;
+        // calibrated.json overlay overrides fetched/entered in the Calibration
+        // Configurator (cameras.<name>.*); applied over sidecar/profile defaults.
+        bool hasCalibratedIntrinsics = false;
+        Renderer::CameraIntrinsics calibratedIntrinsics{};
+        bool hasCalibratedCaptureLatency = false;
+        double calibratedCaptureLatencyMs = 0.0;
+        bool hasCalibratedPipelineLatency = false;
+        double calibratedPipelineLatencyMs = 0.0;
+        bool hasCalibratedExposure = false;
+        double calibratedExposureTimeMs = 0.0;
+        bool hasCalibratedGain = false;
+        double calibratedGain = 1.0;
+        double effectiveFps = 30.0;
+        double currentSimTimeS = 0.0;
         double accumulatorS = 0.0;
-        bool dueThisStep = true;
+        bool dueThisStep = false;
         uint32_t frameCounter = 0;
+
+        // Post-solve Ground Truth diagnostics only (never read by pixel solvers)
+        bool hasLastGtPose = false;
+        glm::dvec3 lastGtRobotPosBlueM{ 0.0 };
+        double lastGtRobotYawDeg = 0.0;
     };
 
     class VisionSystem
     {
     public:
+        VisionSystem();
+        ~VisionSystem();
+
+        VisionSystem(const VisionSystem&) = delete;
+        VisionSystem& operator=(const VisionSystem&) = delete;
+
         void ConfigureFromSidecar(
             const std::vector<Robot::Schema::RobotCameraConfig>& sidecarCameras,
             const LimelightProfileStore& profileStore,
-            const std::string& robotKey);
+            const std::string& robotKey,
+            const Calibration::CalibrationOverlay* calibrationOverlay = nullptr,
+            const Calibration::CalibrationSourceHashes* sourceHashes = nullptr);
+
+        void ApplyCalibrationOverlay(
+            const Calibration::CalibrationOverlay& calibrationOverlay,
+            const Calibration::CalibrationSourceHashes& sourceHashes,
+            bool allowStale = false);
 
         void EnableVirtualFallbackCamera(bool enable);
+
+        /**
+         * @brief Turns one Limelight on/off at runtime. Cameras start inactive; turning on
+         *        starts capture/detect/publish at the capped FPS, turning off clears the
+         *        result (tv=0, zeroed botpose) so one cleared state is published to NT4
+         *        and no stale pose remains. Not persisted anywhere.
+         */
+        bool SetCameraActive(size_t camIndex, bool active);
+        bool IsCameraActive(size_t camIndex) const;
+
         bool IsVirtualFallbackActive() const { return virtualFallbackActive_; }
 
-        /** Computes SystemCore CM5 CPU load, latency penalty, and FPS scaling across active systemcore_usb cameras. */
+        /**
+         * @brief Headless fail-closed policy: non-GL analytical vision is disabled by default
+         *        and only runs when explicitly enabled (--allow-analytical-vision-headless).
+         */
+        void SetAllowAnalyticalHeadless(bool allow) { allowAnalyticalHeadless_ = allow; }
+        bool IsAnalyticalHeadlessAllowed() const { return allowAnalyticalHeadless_; }
+
+        /** Computes SystemCore CM5 CPU load, pipeline FPS cap, and dueThisStep flags. */
         void UpdateCpuBudget(double simDtS);
         const SystemCoreCpuStats& GetCpuStats() const { return cpuStats_; }
 
@@ -138,6 +138,7 @@ namespace FRCBananaSim::Vision
         std::vector<CameraRuntimeState>& GetCameras() { return cameras_; }
         CameraRuntimeState* FindCameraByName(const std::string& name);
         CameraRuntimeState* FindCameraByTable(const std::string& ntTable);
+        std::string GetPreferredAprilTagFamily() const;
 
         /** Updates world pose + motion for a single camera from its parent link Engine pose & velocities. */
         void UpdateCameraPoseAndMotion(
@@ -154,8 +155,25 @@ namespace FRCBananaSim::Vision
             double fieldWidthM);
 
         /**
-         * @brief Runs Block 10 analytical pipeline evaluation (AprilTag / Detector / Color + Jolt raycast occlusion).
-         * // TODO(Block 11): Replace entire analytical projection/occlusion/noise solver with real AprilTag solvePnP on async PBO readback frames.
+         * @brief Block 11 primary vision path: runs 100% pixel-based solvers (AprilTag / Color / ONNX)
+         *        on async PBO readback pixels and enqueues result into the per-camera LatencyRingBuffer.
+         */
+        void ProcessCameraPixels(
+            size_t camIndex,
+            const CapturedCameraFrame& frame,
+            const std::vector<Field::AprilTag>& aprilTags,
+            double fieldLengthM,
+            double fieldWidthM);
+
+        /**
+         * @brief Flushes ready LatencyRingBuffer packets up to currentSimTimeS into camera results.
+         * @return True if at least one camera updated its published result.
+         */
+        bool FlushReadyResults(double currentSimTimeS);
+
+        /**
+         * @brief Legacy Block 10 analytical solver — fails closed unless SetAllowAnalyticalHeadless(true)
+         *        is explicitly enabled for non-GL Fleet headless runs.
          */
         void EvaluateCamera(
             size_t camIndex,
@@ -165,6 +183,10 @@ namespace FRCBananaSim::Vision
             const Field::PieceManager* pieces,
             const OcclusionRayFn& occlusionRay = OcclusionRayFn{},
             const std::vector<LiveGamePiece>* livePieces = nullptr);
+
+        // Debug binary HSV mask preview (Tab 2)
+        void SetGenerateDebugMask(size_t camIndex, bool enable);
+        bool CopyDebugMaskRgba(size_t camIndex, int& outWidth, int& outHeight, std::vector<uint8_t>& outRgba) const;
 
         // MJPEG Frame Buffer Cache + Viewer Demand Tracking
         void SetJpegFrame(size_t camIndex, std::vector<uint8_t> jpegBytes);
@@ -190,14 +212,43 @@ namespace FRCBananaSim::Vision
             const std::string& robotKey);
 
     private:
+        struct CameraSolverContext
+        {
+            std::unique_ptr<AprilTagPnPSolver> aprilTagSolver;
+            std::unique_ptr<OnnxObjectDetector> onnxDetector;
+            std::unique_ptr<LatencyRingBuffer> latencyRing;
+            bool generateDebugMask = false;
+            std::vector<uint8_t> debugMaskRgba;
+            int debugMaskWidth = 0;
+            int debugMaskHeight = 0;
+        };
+
         const Robot::Schema::VisionPipelineConfig* ResolveActivePipeline(const CameraRuntimeState& cam) const;
+        bool SetCameraActiveLocked(size_t camIndex, bool active);
+        void ClearCameraResultLocked(size_t camIndex);
+        void RefreshCameraFpsCap(CameraRuntimeState& st) const;
+        void ApplyCameraCalibrationOverlay(
+            CameraRuntimeState& st,
+            const Calibration::CalibrationOverlay& overlay,
+            const Calibration::CalibrationSourceHashes& sourceHashes,
+            bool allowStale) const;
+        void EvaluateCameraAnalytical(
+            size_t camIndex,
+            const std::vector<Field::AprilTag>& aprilTags,
+            double fieldLengthM,
+            double fieldWidthM,
+            const Field::PieceManager* pieces,
+            const OcclusionRayFn& occlusionRay,
+            const std::vector<LiveGamePiece>* livePieces);
 
         mutable std::mutex mutex_;
         std::vector<CameraRuntimeState> cameras_;
+        std::vector<CameraSolverContext> solverContexts_;
         std::vector<std::vector<uint8_t>> jpegBuffers_;
         std::vector<int> mjpegSubscriberCounts_;
         SystemCoreCpuStats cpuStats_;
         bool virtualFallbackActive_ = false;
+        bool allowAnalyticalHeadless_ = false;
         std::string robotKey_ = "default";
     };
 }

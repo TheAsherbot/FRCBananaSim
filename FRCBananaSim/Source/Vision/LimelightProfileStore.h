@@ -16,8 +16,36 @@
 
 namespace FRCBananaSim::Vision
 {
+    /**
+     * @brief Per-camera visual tuning (render tier + post/optics) persisted in
+     *        limelight_profiles.json. Defaults are exactly the historical camera
+     *        pipeline defaults; `has=false` means never touched, so the camera
+     *        renders exactly as before this setting existed. Exposure/gain/black
+     *        level/sensor noise/bloom intensity/shutter keep their existing
+     *        override fields above; this covers everything else the camera pass does.
+     */
+    struct LimelightVisualOverride
+    {
+        bool has = false;
+        int tierOverride = -1; // -1 Follow Main, else RenderFidelityTier value
+        bool autoNormalizeExposure = true;
+        double referenceExposureMs = 4.0;
+        double exposureCompensationEv = 0.0;
+        double shotNoiseStrength = 0.012;
+        bool monochromeNoise = false;
+        bool bloomEnabled = true;
+        double bloomThreshold = 1.15;
+        int toneMapMode = 0; // ToneMapMode::AcesFilmic
+        double gamma = 2.2;
+        bool enableDistortion = true;
+        bool enableMotionBlur = true;
+        int motionBlurSamples = 12;
+    };
+
     struct LimelightCameraOverride
     {
+        LimelightVisualOverride visual;
+
         bool hasActivePipeline = false;
         int activePipeline = 0;
 
@@ -39,6 +67,12 @@ namespace FRCBananaSim::Vision
         bool hasShutter = false;
         std::string shutterMode = "global";
         double rollingShutterReadoutS = 0.0;
+
+        bool hasLatency = false;
+        std::string latencyPreset = "hardware_typical";
+        double extraPipelineDelayMs = 14.0;
+        double latencyJitterMs = 2.5;
+        double frameDropPct = 0.0;
 
         bool hasRobotSpacePoseOverride = false;
         glm::dvec3 mountOffsetM{ 0.0, 0.0, 0.0 };

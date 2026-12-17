@@ -439,6 +439,8 @@ namespace
         p0.index = 0; p0.type = "apriltag";
         scCam.pipelines = { p0 };
         vs.ConfigureFromSidecar({ scCam }, emptyProfileStore, "b10camtest");
+        vs.SetAllowAnalyticalHeadless(true);
+        vs.SetCameraActive(0, true);
 
         const double fieldL = 16.54, fieldW = 8.21;
         const glm::dvec3 robotNwu(5.0, 4.0, 0.0);
@@ -533,8 +535,67 @@ namespace
     }
 } // namespace
 
+void TestCameraVisualPlanAndDefaults(TestContext& ctx)
+{
+    using namespace Renderer;
+    // Default optics = historical pipeline for every main tier (incl. Legacy main:
+    // Follow Main still runs HDR + optics, exactly as before visual tuning existed).
+    const CameraOpticsSettings def;
+    TEST_EXPECT_EQ(ctx, def.tierOverride, -1);
+    for (auto mainTier : { RenderFidelityTier::Ultra, RenderFidelityTier::High,
+                           RenderFidelityTier::Medium, RenderFidelityTier::LowLegacy })
+    {
+        const auto plan = ComputeCameraPassPlan(def, mainTier, true);
+        TEST_EXPECT_TRUE(ctx, plan.tier == mainTier);
+        TEST_EXPECT_FALSE(ctx, plan.legacyDirect);
+        TEST_EXPECT_TRUE(ctx, plan.hdrTarget);
+        TEST_EXPECT_TRUE(ctx, plan.opticsPass);
+        TEST_EXPECT_TRUE(ctx, plan.velocityMrt);
+        TEST_EXPECT_TRUE(ctx, plan.bloom);   // bloom on, intensity 0.16
+        TEST_EXPECT_TRUE(ctx, plan.velMax);  // motion blur 12 samples
+    }
+    // DiagnosticClay main -> Medium camera (historical).
+    TEST_EXPECT_TRUE(ctx, ResolveCameraRenderTier(def, RenderFidelityTier::DiagnosticClay)
+        == RenderFidelityTier::Medium);
+    // Shadow/IBL gating unchanged.
+    TEST_EXPECT_TRUE(ctx, ComputeCameraPassPlan(def, RenderFidelityTier::Ultra, true).shadowPass);
+    TEST_EXPECT_FALSE(ctx, ComputeCameraPassPlan(def, RenderFidelityTier::Ultra, false).shadowPass);
+    TEST_EXPECT_FALSE(ctx, ComputeCameraPassPlan(def, RenderFidelityTier::High, true).shadowPass);
+    TEST_EXPECT_TRUE(ctx, ComputeCameraPassPlan(def, RenderFidelityTier::High, true).iblUpdate);
+    TEST_EXPECT_FALSE(ctx, ComputeCameraPassPlan(def, RenderFidelityTier::Medium, true).iblUpdate);
+
+    // Explicit Legacy: every heavy pass skipped.
+    CameraOpticsSettings legacy = def;
+    legacy.tierOverride = static_cast<int>(RenderFidelityTier::LowLegacy);
+    const auto lp = ComputeCameraPassPlan(legacy, RenderFidelityTier::Ultra, true);
+    TEST_EXPECT_TRUE(ctx, lp.tier == RenderFidelityTier::LowLegacy);
+    TEST_EXPECT_TRUE(ctx, lp.legacyDirect);
+    TEST_EXPECT_FALSE(ctx, lp.hdrTarget);
+    TEST_EXPECT_FALSE(ctx, lp.bloom);
+    TEST_EXPECT_FALSE(ctx, lp.velocityMrt);
+    TEST_EXPECT_FALSE(ctx, lp.velMax);
+    TEST_EXPECT_FALSE(ctx, lp.opticsPass);
+    TEST_EXPECT_FALSE(ctx, lp.iblUpdate);
+    TEST_EXPECT_FALSE(ctx, lp.shadowPass);
+
+    // Explicit tier wins over main; toggles gate their passes.
+    CameraOpticsSettings tuned = def;
+    tuned.tierOverride = static_cast<int>(RenderFidelityTier::Ultra);
+    tuned.bloomEnabled = false;
+    tuned.enableMotionBlur = false;
+    const auto tp = ComputeCameraPassPlan(tuned, RenderFidelityTier::LowLegacy, true);
+    TEST_EXPECT_TRUE(ctx, tp.tier == RenderFidelityTier::Ultra);
+    TEST_EXPECT_FALSE(ctx, tp.legacyDirect);
+    TEST_EXPECT_FALSE(ctx, tp.bloom);
+    TEST_EXPECT_FALSE(ctx, tp.velMax);
+    TEST_EXPECT_TRUE(ctx, tp.shadowPass);
+    tuned.rollingShutterEnabled = true;
+    TEST_EXPECT_TRUE(ctx, ComputeCameraPassPlan(tuned, RenderFidelityTier::LowLegacy, true).velMax);
+}
+
 void RunBlock10CameraTests(TestContext& ctx)
 {
+    TestCameraVisualPlanAndDefaults(ctx);
     TestCameraIntrinsicsDistortionAndJson(ctx);
     TestGpuBrownConradyMotionBlurExposureAndNoise(ctx);
     TestLimelightNT4ServerAndVisibility(ctx);

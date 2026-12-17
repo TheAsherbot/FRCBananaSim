@@ -126,6 +126,7 @@ namespace FRCBananaSim::Calibration
         const std::string& GetServerProtocolVersion() const { return m_serverProtoVer; }
         const SupervisorStatus& GetLatestStatus() const { return m_latestStatus; }
         bool HasStatus() const { return m_hasStatus; }
+        const std::string& GetLimelightReportJson() const { return m_limelightReportJson; }
 
         void DrainLiveSamples(std::vector<CalibrationLogSample>& outSamples);
         uint32_t GetDownloadTotalChunks() const { return m_reassembler.GetMeta().numChunks; }
@@ -156,8 +157,10 @@ namespace FRCBananaSim::Calibration
         nt::StringSubscriber m_telemetrySub;
         nt::StringSubscriber m_transferMetaSub;
         nt::RawSubscriber m_transferChunkSub;
+        nt::StringSubscriber m_limelightReportSub;
 
         std::string m_serverProtoVer;
+        std::string m_limelightReportJson;
         SupervisorStatus m_latestStatus{};
         bool m_hasStatus = false;
 

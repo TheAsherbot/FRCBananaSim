@@ -571,7 +571,13 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromFile((dir / "sidecar.json").string()));
                 side = loader.GetSidecar();
                 Robot::Schema::MaterialLibrary mats;
-                const auto pages = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats);
+                // Default (no season-code limelight registration): NO Vision
+                // pages, even though the sidecar may list cameras.
+                const auto pagesNoReg = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats);
+                for (const auto& p : pagesNoReg)
+                    TEST_EXPECT_TRUE(ctx, p.kind != Calibration::CalibrationPageKind::CameraVision);
+                // Registered (limelight_report synced): Vision pages appear.
+                const auto pages = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats, true);
 
                 bool hasSteer = false, hasDrive = false, hasMaterials = false;
                 for (const auto& p : pages)
@@ -581,6 +587,30 @@ namespace FRCBananaSim::Tests
                     if (p.kind == Calibration::CalibrationPageKind::Materials) hasMaterials = true;
                 }
                 TEST_EXPECT_TRUE(ctx, hasMaterials);
+                // Registered Vision pages must be near the top (right after
+                // Electrical) so the fetch UI is never buried below the fold.
+                {
+                    int visionCount = 0;
+                    for (size_t pi = 0; pi < pages.size(); ++pi)
+                    {
+                        if (pages[pi].kind == Calibration::CalibrationPageKind::CameraVision)
+                        {
+                            ++visionCount;
+                            TEST_EXPECT_TRUE(ctx, pi >= 1 && pi <= 3);
+                        }
+                    }
+                    int expectedVision = 0;
+                    for (const auto& cam : side.cameras)
+                        if (!cam.name.empty() && cam.cameraKind != "driver_usb") ++expectedVision;
+                    TEST_EXPECT_EQ(ctx, visionCount, expectedVision);
+                    if (dirStr.find("Robot Comp 2") != std::string::npos)
+                    {
+                        TEST_EXPECT_EQ(ctx, visionCount, 2); // limelight + limelight_1
+                        TEST_EXPECT_TRUE(ctx, pages.size() > 2 &&
+                            pages[1].title == "Vision: limelight" &&
+                            pages[2].title == "Vision: limelight_1");
+                    }
+                }
                 if (!side.swerve.modules.empty())
                 {
                     TEST_EXPECT_TRUE(ctx, hasSteer && hasDrive);

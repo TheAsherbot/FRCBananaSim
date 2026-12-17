@@ -7,11 +7,34 @@ NetworkTables (NT4) topics, serves an MJPEG stream, a web UI, and
 a REST API per camera, and renders the camera view with optics
 (distortion, exposure, motion blur, sensor noise, bloom).
 
-Detection is currently **analytical**, not image-based: tag and
-game-piece positions are projected through the camera model with
-occlusion raycasts, area/crop filtering, and noise. There is no
-AprilTag decoder running on rendered pixels yet, so results are
-cleaner and more predictable than a real camera (see Caveats).
+Detection in GPU simulation mode is **100% pixel-based**: rendered through
+OpenGL 3.3 PBR (AprilTags from a mipmap-safe texture atlas — 0.206 m
+rendered quad with white margin, 0.1651 m black border, and the PnP tag
+size is that 0.1651 m black border; shadows, arena glare, distortion,
+motion blur, and rolling shutter), transferred via non-stalling async
+double-buffered `GL_PIXEL_PACK_BUFFER` readback even when the preview
+window is closed, and solved strictly from camera pixels. **No
+ground-truth peeking:** the solve path never reads the true robot/tag
+pose; ground truth appears only afterward in the studio error readout
+and validation sweeps, for comparison.
+
+- **AprilTag (`apriltag`):** Real `AprilRobotics/apriltag` C detector +
+  distortion-aware C++ `solvePnP` (`IPPE-Square` single-tag ambiguity,
+  multi-tag Levenberg-Marquardt PnP, gyro-assisted MegaTag2, dynamic
+  `stddevs`).
+- **Color (`color`):** Pixel-space RGB -> OpenCV HSV thresholding,
+  3x3 erosion/dilation morphology, 8-connected contour extraction,
+  aspect/fullness filtering & sorting, plus live Binary HSV Mask Preview.
+- **Neural Detector / Classifier (`detector` / `classifier`):** Real
+  ONNX Runtime C++ CPU inference for user `.onnx` + `labels.txt`, with a
+  built-in pure-pixel HSV + circularity/solidity fallback when no `.onnx`
+  is attached.
+- **Headless (No-GL) Fail-Closed Policy:** `FRCBananaSimHeadless` has no
+  OpenGL context; vision is disabled by default unless
+  `--allow-analytical-vision-headless` is explicitly passed (that opt-in
+  also turns cameras on, since there is no Turn On button). Headless
+  vision is **slot-0 only** with a hardcoded NT target — a known limit,
+  not per-slot publishing.
 
 ## 1. Add a camera (Sidecar Configurator)
 
@@ -138,48 +161,60 @@ Accepted sources:
   `image_height`, `resolution`).
 
 Import overwrites resolution, fx/fy/cx/cy, FOV (recomputed),
-and distortion for that camera. This is lens calibration, not
-robot mechanism calibration (`calibrated.json` is unrelated —
-see Docs/CalibrationConfiguratorGuide.md).
+and distortion for that camera. This writes the sidecar default;
+the CalibrationConfigurator can instead fetch the same lens data
+from a real Limelight into the `calibrated.json` overlay (§10),
+which Main applies over the sidecar preset without editing it.
 
 ## 5. Pipelines: supported vs schema-only
 
 Pipeline types in the dropdown: `apriltag`, `detector`,
 `color`, `classifier`, `python_snapscript`. Slots 0–9; switch
 live via NT `pipeline`, the web UI, REST, or the studio panel.
+All supported types solve from the rendered camera pixels —
+there is no geometric projection / ground-truth shortcut.
 
-- **`apriltag` — supported.** Detects field AprilTags
-  (from the field pack's `apriltags.json`) within 0.08–14 m,
-  facing the camera, inside crop, unoccluded (Jolt raycast,
-  toggleable), area within min/max %. Options: **Tag Family**
-  dropdown — `tag36h11` (FRC), `tag16h5`, `tag25h9`,
+- **`apriltag` — supported, pixel-only.** The real
+  AprilRobotics detector runs on the readback frame; poses come
+  from IPPE-Square (single tag, with ambiguity), multi-tag
+  Levenberg–Marquardt PnP, and MegaTag2 (§9). Options: **Tag
+  Family** dropdown — `tag36h11` (FRC), `tag16h5`, `tag25h9`,
   `tagCircle21h7`, `tagCircle49h12`, `tagCustom48h12`,
   `tagStandard41h12`, `tagStandard52h13` (preset list only, no
   free text; an unknown value already in the sidecar stays
   visible and is flagged by the linter until you pick a preset).
-  Note: the family is validated/stored, but detection treats
-  every loaded field tag as a 6.5 in tag regardless of family.
-  **Decimate** (1–8) raises the motion-blur dropout threshold
-  and lowers SystemCore CPU cost. **Enable MegaTag2** gates the
-  `botpose_orb*` topics. **IMU Mode** is stored but currently
-  has no effect on results.
-- **`detector` — supported** for game pieces: projects live
-  field pieces, optional **Target Classes (csv)** filter
-  against piece type ids, area/crop/occlusion filtering.
-  Publishes `tclass`, `rawdetections`, `tcornxy`.
-- **`color` — partially supported.** Same game-piece
-  projection as detector (no target-class filter); the
-  HSV min/max fields are stored but **not used** — there is no
-  color thresholding. Treat it as detector without classes.
-- **`classifier` — schema-only.** Configurable and counted in
-  the SystemCore CPU model, but produces no detections:
-  `tv=0` always.
+  Known limit: the rendered atlas/PnP use the first enabled
+  AprilTag camera's family for all tag quads and a hardcoded
+  0.1651 m tag size for every family. **Decimate** (1–8) scales
+  detector work and the FPS-cap estimate. **Enable MegaTag2**
+  gates the `botpose_orb*` topics. **IMU Mode** is stored but
+  currently has no effect on results.
+- **`detector` — supported, pixel-only.** ONNX Runtime CPU
+  inference on the frame for your `.onnx` + `labels.txt`
+  (confidence/NMS thresholds, optional **Target Classes (csv)**
+  filter); with no model attached it falls back to a pure-pixel
+  HSV + circularity/solidity detector. Publishes `tclass`,
+  `rawdetections`, `tcornxy`.
+- **`color` — supported, pixel-only.** RGB→HSV thresholding
+  with the pipeline's HSV min/max, 3×3 erosion/dilation
+  morphology, 8-connected contours, aspect/fullness filtering
+  and sorting; the studio shows a live binary HSV mask preview.
+- **`classifier` — supported, pixel-only.** ONNX Runtime
+  classification (`.onnx` + `labels.txt`), HSV+circularity
+  fallback with no model.
 - **`python_snapscript` — schema-only.** No script execution;
   `tv=0` always.
 
 Common options: Min/Max Area (%), Crop
 `[xMin,xMax,yMin,yMax]` in normalized −1..1 coordinates,
 JSON Dump Enabled (publishes the `json` NT topic).
+
+Performance note (known limit): detection/JPEG currently run
+inline on the main thread (single-threaded detector, decimate
+1.0 by default), so one active camera at full resolution can
+cost far more frame time than the main view alone — raising
+decimate or lowering pipeline resolution is the lever today;
+a worker-thread detector is not implemented yet.
 
 ## 6. Running in Main
 
@@ -198,15 +233,30 @@ code's NT server (sim robot code on the same machine:
 run a standalone NT server instead (e.g. no robot code; point
 Shuffleboard/Glass at this machine).
 
+**Every Limelight starts inactive (OFF) when the sim starts.**
+An inactive Limelight does not render, detect, stream MJPEG, or
+publish detections — robot code sees one cleared state
+(`tv=0`, zeroed `botpose*`) so no stale pose lingers. Turn each
+Limelight on individually with its **Turn On** button at the top
+of the Camera & Vision Studio panel (or the Turn On button /
+`POST /config {"active":true}` in its web UI/REST); **Turn Off**
+clears it again the same way. Power state is runtime-only and
+never saved — the sidecar `enabled` field only defines that the
+camera exists, and every sim start begins with all Limelights
+off. (Headless exception: `--allow-analytical-vision-headless`
+is the explicit opt-in and turns cameras on, since there is no
+button to click.)
+
 In Main, open **Limelight & Camera Optics** (menu or the
 Limelight button) for the studio panel: NT4 host/port/reconnect,
 Jolt Occlusion toggle, per-camera web UI link, live preview
 with 2D detection overlay, tv/tx/ty/ta/tid/cl/tl readout, MT1/
 MT2 botpose readout, and live profile tuning (§8).
 
-AprilTags are also drawn in the main 3D view (Visuals & Camera
-tab → **Draw AprilTags**, on by default) so you can check tag
-placement against what the camera should see.
+AprilTags are always drawn in the main 3D view from the texture
+atlas (that is what the cameras see); **Draw AprilTag Debug
+Overlays** only toggles the wireframe debug overlays and never
+blinds vision.
 
 ## 7. NT4 topics
 
@@ -223,8 +273,8 @@ publish nothing). Published:
 | `tclass` | string | Best detector/color class (piece type id) |
 | `getpipe` | double | Active pipeline index |
 | `getpipetype` | string | Active pipeline type |
-| `cl` | double | Capture latency ms (claimed, see Caveats) |
-| `tl` | double | Pipeline latency ms (claimed, see Caveats) |
+| `cl` | double | Capture latency ms (modeled delivery delay, §10) |
+| `tl` | double | Pipeline latency ms (modeled delivery delay, §10) |
 | `hb` | double | Frame counter heartbeat |
 | `t2d` | double[17] | Limelight t2d summary array |
 | `tcornxy` | double[] | Pixel corners, 8 per target |
@@ -287,10 +337,12 @@ merged over the sidecar at startup and **never modify
 If tuning seems to "stick" after editing the sidecar, reset the
 profile first.
 
-SystemCore cameras share a CPU budget model: pipeline type,
+Every camera is pipeline-FPS-capped like real hardware (§10):
+`effectiveFps = min(sensorFps, pipelineFps)`, frames above the
+cap are dropped/coalesced, never queued. SystemCore cameras
+additionally share a CM5 CPU budget model: pipeline type,
 resolution, decimate, and FPS set the load; above ~45% load,
-effective FPS scales down and latency penalty grows. Dedicated
-Limelight hardware cameras are not throttled.
+effective FPS scales down further and latency penalty grows.
 
 ## 9. MegaTag2 orientation
 
@@ -299,43 +351,74 @@ With **Enable MegaTag2** on an AprilTag pipeline, the
 solving yaw from tags: publish `robot_orientation_set`
 (`[yaw, yawRate, pitch, pitchRate, roll, rollRate]`, yaw in
 degrees, WPILib blue-origin field frame) from robot code each
-loop, exactly as with a real Limelight. MT2 position noise is
-modeled at 0.55× the MT1 sigma, and `stddevs` reports MT2 yaw
-sigma 0.5° when orientation is being received. If you never
-publish orientation, MT2 falls back to the MT1 yaw (and MT1 yaw
-sigma) — it does not go invalid.
+loop, exactly as with a real Limelight. Without fresh
+orientation (never published, or stale), MT2 does **not** fall
+back to MT1: `botpose_orb*` is zeroed and its `stddevs` entries
+are huge (9999999), so pose estimators reject it — publish
+orientation every loop if you consume MT2.
 
-## 10. Caveats (read before trusting numbers)
+## 10. Studio Tabs, Latency Ring Buffer, Pipeline FPS Cap & Caveats
 
-- **Botpose is ground truth + Gaussian noise.** The pose is
-  derived from the simulated robot's true pose (camera pose
-  minus mount offset), then perturbed with Gaussian noise whose
-  sigma scales with `sensorNoiseStdDev`, average tag distance,
-  tag count, and motion blur. It is *not* solved from tag
-  geometry: no ambiguity flips, no single-tag pose jumps, roll/
-  pitch always 0, and accuracy does not degrade the way real
-  solvePnP does at grazing angles. Set Sensor Noise StdDev to
-  0 for exact ground truth. The same applies to tx/ty/ta:
-  projected from truth with pixel jitter, not measured from an
-  image.
-- **Latency is claimed, not applied.** `cl`/`tl` (and the
-  botpose latency field, `cl+tl`) report modeled values —
-  `cl` 6 ms (9 ms SystemCore), `tl` 4.5 ms (9.5 ms detector;
-  SystemCore adds CPU-load penalty) — but results are published
-  for the current frame with no actual delay. Your pose
-  estimator's latency compensation will see timestamps that are
-  effectively "now"; don't tune latency handling against this.
-- **No image-based detection.** Lighting, tag print quality,
-  partial tag occlusion (only the tag center is raycast),
-  and detector false positives do not exist. Motion blur can
-  drop AprilTag results entirely past a threshold
-  (28/√decimate px of blur), which is the main "real camera"
-  failure mode modeled.
-- **Tag family/size are fixed in detection.** Every field tag
-  is treated as a 6.5 in tag36h11 for area/distance math,
-  whatever family the pipeline names.
-- **Schema-only features** (`classifier`, `python_snapscript`,
-  HSV thresholds, IMU mode, LED/cam/stream/snapshot modes,
-  fiducial downscale) accept configuration and publish
-  `tv=0`/no-op, so robot code paths that set them won't error —
-  but they do nothing.
+- **Studio (`Camera & Vision Studio`):**
+  1. **Live Preview & Telemetry:** Live GPU feed + 2D overlays, MegaTag2 IMU
+     (`robot_orientation_set`) heartbeat badge, live MT1 & MT2 vs. ground-truth
+     error (`cm` / `deg`), Latency Ring Buffer readout (`cl`, `tl`, jitter,
+     dropped frames, sensor vs. capped vs. publish FPS), and 3D Ghost Robot Pose
+     wireframe toggle in the arena.
+  2. **Camera Visuals:** Per-camera render tier + post/optics tuning, saved to
+     `limelight_profiles.json` (sidecar untouched). **Render Tier** defaults to
+     **Follow Main**: the camera renders at the main viewport tier through the full
+     HDR optics chain (bloom, motion blur, distortion, noise, ACES tonemap) — this
+     is exactly the historical default: geometry/shading settings follow the
+     main tier (so a Legacy main view means Legacy shading) while the HDR
+     post/optics chain still runs on top. The live preview pinned at the top
+     of the tab shows the same output texture the detector reads — detector
+     pixels, not the main viewport — and slider changes apply on the next
+     capture, no save or tab switch needed. Pick
+     Ultra/High/Medium/Diagnostic Clay to pin a tier, or **Legacy** for a cheap
+     LDR render straight to the output (no HDR/bloom/velocity/optics passes;
+     post/optics controls gray out because they no longer apply). Everything the
+     camera pass does is tunable: exposure/gain/black level, auto-normalize +
+     reference exposure, exposure compensation, sensor/shot/monochrome noise,
+     bloom on/off + threshold + intensity, tone mapping, gamma, lens distortion,
+     motion blur on/off + samples, rolling shutter + readout. **Reset Visuals to
+     Default** restores Follow Main + factory optics.
+  3. **Pipeline & Latency Tuning:** Latency/jitter presets (`ideal_zero`,
+     `hardware_typical`, `systemcore_loaded`, `custom`), HSV thresholding +
+     erosion/dilation + **Live Binary HSV Mask Preview**, ONNX `.onnx`/`.txt`
+     paths + confidence/NMS, and optics/decimate controls persisted to
+     `limelight_profiles.json`.
+  4. **Validation & Stress Suite:** Automated Distance (`0.5–8.0 m`), Grazing
+     Angle (`0–75°`), Spin Motion Blur (`0–540 deg/s`), and Arena Glare sweeps
+     with live `ImPlot` error/detection curves and CSV/JSON export.
+- **Pipeline FPS Cap (`calibrated.json`):** `effectiveFps = min(sensorFps, pipelineFps)`.
+  Hardware presets seed a realistic estimate (LL3 ~23, LL3G ~34, LL4 ~45 FPS
+  at full res `decimate=1`), and teams can enter their real camera's measured FPS in
+  **CalibrationConfigurator** (`cameras.<name>.pipelineFpsCap` -> `calibrated.json`).
+  Changing pipeline type, resolution, or decimate re-derives the preset estimate
+  until re-calibrated.
+- **Fetch from Limelight (CalibrationConfigurator):** Vision camera pages only
+  appear when the season code registers limelight calibration (the
+  `limelight_report` test from the RobotIntegration template, synced over NT);
+  cameras in the sidecar alone do not create pages. On a Vision camera page,
+  enter the real Limelight's host/IP (default `limelight.local`) and click
+  **Fetch from Limelight**. It reads lens calibration from `:5807/cal-file`
+  (fallback `/cal-eeprom`, then factory `/cal-default`, with the source shown),
+  samples `/results` + `/status` for ~10 s to average pipeline FPS and
+  `cl`/`tl` latency, and reads active-pipeline exposure/gain. Everything is
+  stored as `cameras.<name>.*` in `calibrated.json` (sidecar untouched) and
+  applied by Main over the sidecar preset: intrinsics/distortion, FPS cap,
+  latency-model seeding (measured `cl`/`tl`), and exposure/gain optics.
+  Draft honesty: the Draft column stays `--` until a value is actually
+  fetched/fitted/explicitly set (priors are labeled **Preset Prior**), and
+  an unreachable Limelight fails fast with "no values changed" — preset
+  estimates are never presented or saved as measurements.
+- **Latency Ring Buffer:** Frames are stamped at physics shutter capture time
+  and queued through `LatencyRingBuffer` (PBO readback + CPU compute +
+  `extraPipelineDelayMs` + deterministic jitter + `frameDropPct`), publishing
+  matching `cl`, `tl`, `t2d[2]`, and `botpose[6]` timestamps for WPILib
+  `SwerveDrivePoseEstimator`.
+- **Accuracy Aims:** Simulation accuracy targets (`< 3–5 cm` MT1 `< 3 m`,
+  `< 3 cm` MT2) are provisional aims pending comparison against real Limelight
+  bench/field recordings; genuine single-tag `IPPE-Square` flips, motion-blur
+  dropouts, and arena glare blowouts occur naturally from rendered pixels.

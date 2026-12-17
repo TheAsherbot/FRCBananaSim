@@ -2,11 +2,27 @@
 
 > **Tool README:** [FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md](../FRCBananaSim/Source/Tools/CalibrationConfigurator/README.md) (quick overview); see also [Docs/RobotIntegration.md](RobotIntegration.md).
 
-> **Not camera calibration:** this app calibrates robot
-> mechanism/drivetrain parameters (`calibrated.json`). Camera
-> lens intrinsics calibration (Limelight/PhotonVision import)
-> lives in the Sidecar Configurator CameraPanel — see
-> [Docs/LimelightGuide.md](LimelightGuide.md).
+> **Camera calibration:** per-camera vision calibration lives here in
+> `calibrated.json` (`cameras.<name>.*`), never in the sidecar. Vision
+> camera pages appear only when the season code registers the
+> `limelight_report` calibration test (from the RobotIntegration
+> template) and syncs it over NT — sidecar cameras alone do not create
+> pages. On a Vision page, **Fetch from Limelight** pulls from a real
+> Limelight at `host:5807` (default `limelight.local`): lens calibration
+> (`/cal-file`, falling back to `/cal-eeprom`, then factory
+> `/cal-default`, source shown), sampled pipeline FPS + `cl`/`tl`
+> latency (~10 s of `/results` + `/status`), and active-pipeline
+> exposure/gain. The Draft column stays empty (`--`) until a value is
+> actually fetched, fitted, or explicitly set — preset priors are
+> labeled **Preset Prior**, never presented as measured, and an
+> unreachable Limelight fails fast with a clear "no values changed"
+> error. Review before→after, then **Accept & Save**; Main applies the
+> overlay over sidecar presets. Manual entry (incl.
+> `cameras.<name>.pipelineFpsCap`, preset-seeded LL3 ~23 / LL3G ~34 /
+> LL4 ~45 FPS and invalidated if pipeline type, resolution, or
+> decimate changes) still works. Sidecar CameraPanel intrinsics import
+> (Limelight/PhotonVision/OpenCV) remains available for lens data —
+> see [Docs/LimelightGuide.md](LimelightGuide.md).
 
 `CalibrationConfigurator` is a standalone desktop application (OpenGL 3.3 Core + ImGui + ImPlot + WPILib NT4, with zero Jolt dependency) for acquiring real-robot calibration logs, comparing real vs. 1 kHz simulated physics side-by-side in full 3D and synchronized plots, running automated system identification, and interactively tuning `calibrated.json` overlays.
 
@@ -82,7 +98,7 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
 
 ### C. Right Panel — Parameter Editor & Export
 
-- Parameters are grouped by subsystem (`electrical`, `swerve`, `mechanisms.shooter (flywheel)`, `mechanisms.arm`, `mechanisms.elevator`) from `CalibrationParameterRegistry`.
+- Parameters are grouped by subsystem (`electrical`, `swerve`, `mechanisms.shooter (flywheel)`, `mechanisms.arm`, `mechanisms.elevator`, and `cameras.<name>` for vision: `pipelineFpsCap`, intrinsics, `cl`/`tl` latency, exposure, gain) from `CalibrationParameterRegistry`. Vision pages exist only for cameras whose season code registered `limelight_report` (synced over NT); each `cameras.<name>.pipelineFpsCap` (Hz) is preset-seeded from `EstimatePipelineFpsCap` (LL3 ~23 / LL3G ~34 / LL4 ~45), lets you enter or fetch your real camera's measured pipeline throughput FPS, and is automatically invalidated if the camera's pipeline type, resolution, or decimate changes in `sidecar.json`.
 - **Live Reactive Replay**: Dragging any parameter slider immediately clamps to physical bounds, updates the draft overlay, re-runs `ReplayRunner` at 1 kHz, and updates the Right 3D viewport, `ImPlot` traces, and Holdout RMS on the same frame.
 - **Prior**: Resets an individual parameter back to its sidecar/registry prior.
 - **Revert Draft**: Discards all unsaved draft edits and reverts to the loaded disk overlay/baseline.

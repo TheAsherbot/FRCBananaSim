@@ -92,6 +92,7 @@ namespace FRCBananaSim::Tests
             sc0.name = "sc0"; sc0.cameraKind = "systemcore_usb"; sc0.systemcoreUsbPort = 0; sc0.ntTableName = "limelightsc0";
             ApplyCameraHardwarePreset(sc0, "arducam_ov9281");
             vs1.ConfigureFromSidecar({ sc0 }, emptyStore, "testbot");
+            vs1.SetCameraActive(0, true);
             vs1.UpdateCpuBudget(0.01);
             const auto stats1 = vs1.GetCpuStats();
 
@@ -106,6 +107,7 @@ namespace FRCBananaSim::Tests
             }
             VisionSystem vs4;
             vs4.ConfigureFromSidecar(fourCams, emptyStore, "testbot");
+            for (size_t i = 0; i < vs4.GetCameraCount(); ++i) vs4.SetCameraActive(i, true);
             vs4.UpdateCpuBudget(0.01);
             const auto stats4 = vs4.GetCpuStats();
 
@@ -120,6 +122,7 @@ namespace FRCBananaSim::Tests
         {
             LimelightProfileStore emptyStore;
             VisionSystem vs;
+            vs.SetAllowAnalyticalHeadless(true);
             RobotCameraConfig cam;
             cam.name = "limelight";
             cam.cameraKind = "limelight_hw";
@@ -133,6 +136,8 @@ namespace FRCBananaSim::Tests
             cam.pipelines = { p0 };
 
             vs.ConfigureFromSidecar({ cam }, emptyStore, "testbot");
+            vs.SetAllowAnalyticalHeadless(true);
+            vs.SetCameraActive(0, true);
             vs.UpdateCpuBudget(0.02);
             vs.UpdateCameraPoseAndMotion(0, robotEng, robotRotEng, glm::vec3(0.0f), glm::vec3(0.0f), robotNwu, 0.0, 0.0, 0.0, fieldL, fieldW);
             vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);
@@ -184,6 +189,7 @@ namespace FRCBananaSim::Tests
 
                 LimelightProfileStore emptyStore;
                 VisionSystem vs;
+                vs.SetAllowAnalyticalHeadless(true);
                 RobotCameraConfig cam;
                 cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
                 ApplyCameraHardwarePreset(cam, "limelight_3g");
@@ -193,6 +199,8 @@ namespace FRCBananaSim::Tests
                 VisionPipelineConfig p3{ 3, "Det3", "detector" };
                 cam.pipelines = { p0, p3 };
                 vs.ConfigureFromSidecar({ cam }, emptyStore, "nttest");
+                vs.SetAllowAnalyticalHeadless(true);
+                vs.SetCameraActive(0, true);
 
                 LimelightNT4Bridge bridge;
                 TEST_EXPECT_TRUE(ctx, bridge.StartClient("127.0.0.1", testNtPort));
@@ -236,10 +244,13 @@ namespace FRCBananaSim::Tests
 
             LimelightProfileStore profileStore;
             VisionSystem vs;
+            vs.SetAllowAnalyticalHeadless(true);
             RobotCameraConfig cam;
             cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
             ApplyCameraHardwarePreset(cam, "limelight_2_plus");
             vs.ConfigureFromSidecar({ cam }, profileStore, "httptest");
+            vs.SetAllowAnalyticalHeadless(true);
+            vs.SetCameraActive(0, true);
             vs.UpdateCpuBudget(0.02);
             vs.UpdateCameraPoseAndMotion(0, robotEng, robotRotEng, glm::vec3(0.0f), glm::vec3(0.0f), robotNwu, 0.0, 0.0, 0.0, fieldL, fieldW);
             vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);
@@ -305,5 +316,155 @@ namespace FRCBananaSim::Tests
             http.Stop();
             std::filesystem::remove(tmpStore);
         }
+
+        // 5. Limelights start inactive; per-camera Turn On/Off gates detect + NT publish
+        {
+            LimelightProfileStore emptyStore;
+            VisionSystem vs;
+            vs.SetAllowAnalyticalHeadless(true);
+            RobotCameraConfig camA;
+            camA.name = "limelight"; camA.cameraKind = "limelight_hw"; camA.ntTableName = "limelight";
+            camA.mountOffsetM = { 0.0, 0.0, 0.35 };
+            camA.optics.sensorNoiseStdDev = 0.0;
+            ApplyCameraHardwarePreset(camA, "limelight_3g");
+            camA.intrinsics.k1 = camA.intrinsics.k2 = camA.intrinsics.k3 = 0.0;
+            VisionPipelineConfig p0;
+            p0.index = 0; p0.type = "apriltag";
+            camA.pipelines = { p0 };
+            RobotCameraConfig camB = camA;
+            camB.name = "limelight-back"; camB.ntTableName = "limelight-back";
+            vs.ConfigureFromSidecar({ camA, camB }, emptyStore, "powertest");
+            vs.SetAllowAnalyticalHeadless(true);
+
+            // Default: both inactive, never due, cleared result, no detection
+            TEST_EXPECT_FALSE(ctx, vs.IsCameraActive(0));
+            TEST_EXPECT_FALSE(ctx, vs.IsCameraActive(1));
+            vs.UpdateCpuBudget(0.05);
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].dueThisStep);
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[1].dueThisStep);
+            vs.UpdateCameraPoseAndMotion(0, robotEng, robotRotEng, glm::vec3(0.0f), glm::vec3(0.0f), robotNwu, 0.0, 0.0, 0.0, fieldL, fieldW);
+            vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].result.valid);
+            TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.tv, 0.0, 1e-9);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].result.botpose_wpiblue.size(), size_t(11));
+            TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_wpiblue[7], 0.0, 1e-9);
+
+            // Pixel path also gated: frame counter does not advance while inactive
+            std::vector<uint8_t> gray(64u * 64u, 0u);
+            CapturedCameraFrame frame;
+            frame.width = 64; frame.height = 64;
+            frame.grayTopToBottom = gray.data();
+            frame.graySizeBytes = gray.size();
+            vs.ProcessCameraPixels(0, frame, tags, fieldL, fieldW);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].frameCounter, uint32_t(0));
+
+            // NT: inactive publishes exactly one cleared state, then dedupes
+            const uint16_t powerPort = 15813;
+            nt::NetworkTableInstance powerServer = nt::NetworkTableInstance::Create();
+            powerServer.StartServer("", "", 0, powerPort);
+            {
+                auto tvSub = powerServer.GetDoubleTopic("/limelight/tv").Subscribe(-1.0);
+                LimelightNT4Bridge bridge;
+                TEST_EXPECT_TRUE(ctx, bridge.StartClient("127.0.0.1", powerPort));
+                bridge.Publish(vs, 0.0);
+                bridge.Flush();
+                const uint64_t afterFirst = bridge.GetStatus().publishedFrames;
+                TEST_EXPECT_TRUE(ctx, afterFirst >= 1);
+                bridge.Publish(vs, 0.02);
+                bridge.Flush();
+                TEST_EXPECT_EQ(ctx, bridge.GetStatus().publishedFrames, afterFirst);
+
+                // Turn ONLY camera 0 on: it detects/publishes, camera 1 stays off
+                TEST_EXPECT_TRUE(ctx, vs.SetCameraActive(0, true));
+                TEST_EXPECT_TRUE(ctx, vs.IsCameraActive(0));
+                TEST_EXPECT_FALSE(ctx, vs.IsCameraActive(1));
+                vs.UpdateCpuBudget(0.001);
+                TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].dueThisStep);
+                TEST_EXPECT_FALSE(ctx, vs.GetCameras()[1].dueThisStep);
+                vs.EvaluateCamera(0, tags, fieldL, fieldW, nullptr);
+                TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].result.valid);
+                TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.tv, 1.0, 1e-9);
+                bridge.Publish(vs, 0.04);
+                bridge.Flush();
+                TEST_EXPECT_TRUE(ctx, bridge.GetStatus().publishedFrames > afterFirst);
+
+                // REST config patch toggles power without persisting it
+                std::string patchErr;
+                TEST_EXPECT_TRUE(ctx, vs.ApplyConfigJsonPatch(1, "{\"active\":true}", emptyStore, "", "powertest", &patchErr));
+                TEST_EXPECT_TRUE(ctx, vs.IsCameraActive(1));
+                TEST_EXPECT_TRUE(ctx, vs.ApplyConfigJsonPatch(1, "{\"active\":false}", emptyStore, "", "powertest", &patchErr));
+                TEST_EXPECT_FALSE(ctx, vs.IsCameraActive(1));
+
+                // Turn camera 0 off: result cleared immediately, one cleared NT publish, then dedupe
+                TEST_EXPECT_TRUE(ctx, vs.SetCameraActive(0, false));
+                TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].result.valid);
+                TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.tv, 0.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_wpiblue[0], 0.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_wpiblue[7], 0.0, 1e-9);
+                vs.UpdateCpuBudget(0.05);
+                TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].dueThisStep);
+                bridge.Publish(vs, 0.06);
+                bridge.Flush();
+                const uint64_t afterOff = bridge.GetStatus().publishedFrames;
+                bridge.Publish(vs, 0.08);
+                bridge.Flush();
+                TEST_EXPECT_EQ(ctx, bridge.GetStatus().publishedFrames, afterOff);
+                (void)tvSub;
+                bridge.Stop();
+            }
+            powerServer.StopServer();
+            nt::NetworkTableInstance::Destroy(powerServer);
+        }
+        // Camera visuals: default untouched, patch persists to profile, reset restores
+        {
+            RobotCameraConfig cam;
+            cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
+            cam.mountOffsetM = { 0.25, 0.0, 0.35 };
+            ApplyCameraHardwarePreset(cam, "limelight_4");
+            VisionPipelineConfig p0; p0.index = 0; p0.type = "apriltag";
+            cam.pipelines = { p0 };
+            const auto tmpStore = std::filesystem::temp_directory_path() / "bananasim_visual_test_profiles.json";
+            std::error_code ec; std::filesystem::remove(tmpStore, ec);
+            LimelightProfileStore store;
+            VisionSystem vs;
+            vs.ConfigureFromSidecar({ cam }, store, "visualtest");
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].visual.has);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.tierOverride, -1);
+            TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].renderConfig.optics.enableMotionBlur);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.motionBlurSamples, 12);
+
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, vs.ApplyConfigJsonPatch(0,
+                "{\"visual\":{\"tierOverride\":3,\"bloomEnabled\":false,\"gamma\":1.8,\"motionBlurSamples\":4}}",
+                store, tmpStore, "visualtest", &err));
+            TEST_EXPECT_TRUE(ctx, vs.GetCameras()[0].visual.has);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.tierOverride, 3);
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].renderConfig.optics.bloomEnabled);
+            TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].renderConfig.optics.gamma, 1.8, 1e-6);
+
+            LimelightProfileStore reloaded;
+            TEST_EXPECT_TRUE(ctx, reloaded.LoadFromFile(tmpStore, &err));
+            const auto* ov = reloaded.FindOverride("visualtest", "limelight");
+            TEST_EXPECT_TRUE(ctx, ov != nullptr && ov->visual.has);
+            if (ov)
+            {
+                TEST_EXPECT_EQ(ctx, ov->visual.tierOverride, 3);
+                TEST_EXPECT_FALSE(ctx, ov->visual.bloomEnabled);
+                TEST_EXPECT_EQ(ctx, ov->visual.motionBlurSamples, 4);
+                // Untouched visual fields keep historical defaults.
+                TEST_EXPECT_TRUE(ctx, ov->visual.enableDistortion);
+                TEST_EXPECT_NEAR(ctx, ov->visual.bloomThreshold, 1.15, 1e-9);
+            }
+            VisionSystem vs2;
+            vs2.ConfigureFromSidecar({ cam }, reloaded, "visualtest");
+            TEST_EXPECT_EQ(ctx, vs2.GetCameras()[0].renderConfig.optics.tierOverride, 3);
+
+            TEST_EXPECT_TRUE(ctx, vs.ApplyConfigJsonPatch(0, "{\"resetVisual\":true}",
+                store, tmpStore, "visualtest", &err));
+            TEST_EXPECT_FALSE(ctx, vs.GetCameras()[0].visual.has);
+            TEST_EXPECT_EQ(ctx, vs.GetCameras()[0].renderConfig.optics.tierOverride, -1);
+            std::filesystem::remove(tmpStore, ec);
+        }
+
     }
 }

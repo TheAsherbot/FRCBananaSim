@@ -21,6 +21,7 @@
 #include <imgui/imgui_internal.h>
 #include <imgui/backend/imgui_impl_glfw.h>
 #include <imgui/backend/imgui_impl_opengl3.h>
+#include <implot.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -480,6 +481,23 @@ namespace FRCBananaSim::Renderer
         GLuint prevModelsUbo = 0;
         uint32_t camNoiseFrame = 0;
 
+        AprilTagTextureAtlas aprilTagAtlas;
+        GLuint aprilTagQuadVao = 0;
+        GLuint aprilTagQuadVbo = 0;
+        GLuint aprilTagQuadEbo = 0;
+
+        struct AsyncPboSlot
+        {
+            GLuint pbo = 0;
+            GLsync fence = nullptr;
+            uint32_t width = 0;
+            uint32_t height = 0;
+            size_t capacityBytes = 0;
+            double captureSimTimeS = 0.0;
+            uint64_t seq = 0;
+            bool pending = false;
+        };
+
         struct CameraGpuTarget
         {
             int outWidth = 0;
@@ -505,6 +523,13 @@ namespace FRCBananaSim::Renderer
 
             GLuint outFbo = 0;
             GLuint outColorTex = 0;
+            GLuint outDepthRbo = 0; // for explicit-Legacy direct geometry render into outFbo
+
+            AsyncPboSlot pboSlots[2];
+            int pboWriteIdx = 0;
+            uint64_t pboNextSeq = 1;
+            std::vector<uint8_t> lastCompletedRgba;
+            std::vector<uint8_t> lastCompletedGray;
         };
         std::unordered_map<std::string, CameraGpuTarget> camTargets;
 
@@ -520,10 +545,22 @@ namespace FRCBananaSim::Renderer
             delTex(t.velMaxTex);
             delTex(t.outColorTex);
             if (t.hdrDepthRbo) { glDeleteRenderbuffers(1, &t.hdrDepthRbo); t.hdrDepthRbo = 0; }
+            if (t.outDepthRbo) { glDeleteRenderbuffers(1, &t.outDepthRbo); t.outDepthRbo = 0; }
             delFbo(t.hdrFbo);
             delFbo(t.bloomFbo);
             delFbo(t.velFbo);
             delFbo(t.outFbo);
+            for (auto& slot : t.pboSlots)
+            {
+                if (slot.fence) { glDeleteSync(slot.fence); slot.fence = nullptr; }
+                if (slot.pbo) { glDeleteBuffers(1, &slot.pbo); slot.pbo = 0; }
+                slot.width = slot.height = 0;
+                slot.capacityBytes = 0;
+                slot.pending = false;
+            }
+            t.pboWriteIdx = 0;
+            t.lastCompletedRgba.clear();
+            t.lastCompletedGray.clear();
             t.outWidth = t.outHeight = t.osWidth = t.osHeight = t.bloomWidth = t.bloomHeight = t.velTileW = t.velTileH = 0;
         }
 
@@ -625,6 +662,16 @@ namespace FRCBananaSim::Renderer
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.outColorTex, 0);
+                if (t.outDepthRbo) { glDeleteRenderbuffers(1, &t.outDepthRbo); t.outDepthRbo = 0; }
+                glGenRenderbuffers(1, &t.outDepthRbo);
+                glBindRenderbuffer(GL_RENDERBUFFER, t.outDepthRbo);
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, outW, outH);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t.outDepthRbo);
+                for (auto& slot : t.pboSlots)
+                {
+                    if (slot.fence) { glDeleteSync(slot.fence); slot.fence = nullptr; }
+                    slot.pending = false;
+                }
             }
 
             glBindTexture(GL_TEXTURE_2D, 0);
@@ -1248,6 +1295,65 @@ namespace FRCBananaSim::Renderer
                 }
             }
 
+            if (submission.aprilTagQuads && !submission.aprilTagQuads->empty() && aprilTagQuadVao != 0)
+            {
+                const PbrShaderKey staticKey{ effectiveTier, shadowProj, shadowFilter, false, writeVelocity };
+                const GLuint staticProg = shaders.GetPbrProgram(staticKey);
+                if (staticProg)
+                {
+                    const auto& loc = shaders.GetPbrUniformLocs(staticProg);
+                    glUseProgram(staticProg);
+                    UploadFrameUniforms(loc, profile, viewMat, viewProjMat, camPos, prevViewProjMat);
+                    if (!legacyFast) iblEnvironment.BindForPbrPass();
+                    if (shadowProj != ShadowProjectionMode::Off) shadowSystem.BindForPbrPass(loc, profile.shadows);
+
+                    glBindVertexArray(aprilTagQuadVao);
+                    std::vector<GLuint> tagTexVec(1, 0u);
+                    for (const auto& q : *submission.aprilTagQuads)
+                    {
+                        const auto* texEntry = aprilTagAtlas.GetOrCreateTexture(q.family, q.tagId);
+                        if (!texEntry || texEntry->textureId == 0) continue;
+
+                        const float fullSize = q.tagSizeM * static_cast<float>(texEntry->totalWidth)
+                            / static_cast<float>(std::max(1, texEntry->widthAtBorder));
+                        glm::mat4 model(1.0f);
+                        model[0] = glm::vec4(q.rightEngine * fullSize, 0.0f);
+                        model[1] = glm::vec4(q.upEngine * fullSize, 0.0f);
+                        model[2] = glm::vec4(q.normalEngine, 0.0f);
+                        model[3] = glm::vec4(q.centerEngine + q.normalEngine * 0.002f, 1.0f);
+                        const glm::mat3 normMat = glm::transpose(glm::inverse(glm::mat3(model)));
+
+                        if (loc.uModel >= 0) glUniformMatrix4fv(loc.uModel, 1, GL_FALSE, glm::value_ptr(model));
+                        if (writeVelocity && loc.uPrevModel >= 0)
+                        {
+                            glUniformMatrix4fv(loc.uPrevModel, 1, GL_FALSE, glm::value_ptr(model));
+                        }
+                        if (loc.uNormalMat >= 0) glUniformMatrix3fv(loc.uNormalMat, 1, GL_FALSE, glm::value_ptr(normMat));
+                        const glm::vec4 whiteTint(1.0f);
+                        if (loc.uColorTint >= 0) glUniform4fv(loc.uColorTint, 1, glm::value_ptr(whiteTint));
+
+                        ResolvedMaterial rm;
+                        rm.baseColorFactor = glm::vec4(1.0f);
+                        rm.metallicFactor = q.metallic;
+                        rm.roughnessFactor = q.roughness;
+                        rm.wearCategory = WearCategory::None;
+                        rm.doubleSided = false;
+                        rm.baseColorTexture.textureIndex = 0;
+                        tagTexVec[0] = texEntry->textureId;
+                        BindMaterialUniforms(loc, rm, tagTexVec, legacyFast);
+
+                        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+                        if (countStats)
+                        {
+                            ++frameStats.drawCalls;
+                            frameStats.trianglesSubmitted += 2;
+                        }
+                    }
+                    glBindVertexArray(0);
+                    glEnable(GL_CULL_FACE);
+                }
+            }
+
             if (submission.extraTriangles && !submission.extraTriangles->empty())
             {
                 const GLuint triProg = shaders.GetSceneTriProgram(writeVelocity);
@@ -1593,6 +1699,27 @@ namespace FRCBananaSim::Renderer
 
         glGenVertexArrays(1, &impl->debugLineVao);
         glGenBuffers(1, &impl->debugLineVbo);
+
+        // Unit quad in (X=right, Y=up, Z=normal) for PBR AprilTag boards
+        {
+            const GlbVertex qVerts[4] = {
+                GlbVertex{ { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
+                GlbVertex{ {  0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
+                GlbVertex{ {  0.5f,  0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
+                GlbVertex{ { -0.5f,  0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } }
+            };
+            const uint32_t qIdx[6] = { 0, 1, 2, 0, 2, 3 };
+            glGenVertexArrays(1, &impl->aprilTagQuadVao);
+            glGenBuffers(1, &impl->aprilTagQuadVbo);
+            glGenBuffers(1, &impl->aprilTagQuadEbo);
+            glBindVertexArray(impl->aprilTagQuadVao);
+            glBindBuffer(GL_ARRAY_BUFFER, impl->aprilTagQuadVbo);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(qVerts), qVerts, GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, impl->aprilTagQuadEbo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(qIdx), qIdx, GL_STATIC_DRAW);
+            BindGlbVertexAndInstanceAttribs(impl->aprilTagQuadVbo, 0);
+            glBindVertexArray(0);
+        }
         glGenBuffers(1, &impl->prevModelsUbo);
         glBindBuffer(GL_UNIFORM_BUFFER, impl->prevModelsUbo);
         glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(256 * sizeof(glm::mat4)), nullptr, GL_STREAM_DRAW);
@@ -1607,6 +1734,7 @@ namespace FRCBananaSim::Renderer
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
+        ImPlot::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         ImGui::StyleColorsDark();
@@ -1635,6 +1763,7 @@ namespace FRCBananaSim::Renderer
                 }
                 ImGui_ImplOpenGL3_Shutdown();
                 ImGui_ImplGlfw_Shutdown();
+                ImPlot::DestroyContext();
                 ImGui::DestroyContext();
             }
 
@@ -1675,6 +1804,11 @@ namespace FRCBananaSim::Renderer
                 Impl::DestroyCameraTarget(t);
             }
             impl->camTargets.clear();
+
+            impl->aprilTagAtlas.Clear();
+            if (impl->aprilTagQuadVao) { glDeleteVertexArrays(1, &impl->aprilTagQuadVao); impl->aprilTagQuadVao = 0; }
+            if (impl->aprilTagQuadVbo) { glDeleteBuffers(1, &impl->aprilTagQuadVbo); impl->aprilTagQuadVbo = 0; }
+            if (impl->aprilTagQuadEbo) { glDeleteBuffers(1, &impl->aprilTagQuadEbo); impl->aprilTagQuadEbo = 0; }
 
             glDeleteVertexArrays(1, &impl->debugLineVao);
             glDeleteBuffers(1, &impl->debugLineVbo);
@@ -2055,9 +2189,10 @@ namespace FRCBananaSim::Renderer
         const RenderProfile& profile = impl->profileStore.globalProfile;
         impl->EnsureLights();
 
-        const RenderFidelityTier camTier = (profile.fidelityTier == RenderFidelityTier::DiagnosticClay)
-            ? RenderFidelityTier::Medium
-            : profile.fidelityTier;
+        const CameraPassPlan plan = ComputeCameraPassPlan(
+            cam.optics, profile.fidelityTier,
+            profile.shadows.projectionMode != ShadowProjectionMode::Off);
+        const RenderFidelityTier camTier = plan.tier;
 
         std::vector<Impl::GlbCachedEntry*> opaqueGlbEntries(submission.opaqueGlbs.size(), nullptr);
         for (size_t i = 0; i < submission.opaqueGlbs.size(); ++i)
@@ -2076,12 +2211,12 @@ namespace FRCBananaSim::Renderer
             if (pit != impl->primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count);
         }
 
-        if (camTier == RenderFidelityTier::Ultra || camTier == RenderFidelityTier::High)
+        if (plan.iblUpdate)
         {
             impl->iblEnvironment.UpdateIfDirty(profile.ibl, impl->arenaLights, impl->shaders);
         }
 
-        if (profile.shadows.projectionMode != ShadowProjectionMode::Off)
+        if (plan.shadowPass)
         {
             const float aspect = static_cast<float>(osW) / static_cast<float>(osH);
             const float vfov = static_cast<float>(cam.intrinsics.VerticalFovDeg());
@@ -2096,6 +2231,43 @@ namespace FRCBananaSim::Renderer
         }
 
         auto& target = impl->EnsureCameraTarget(cam.name, outW, outH, osW, osH);
+
+        if (plan.legacyDirect)
+        {
+            // Explicit Legacy camera: cheap LDR geometry straight into the RGBA8 output
+            // (same texture preview + PBO readback + detector consume). No HDR target,
+            // bloom, velocity, vel-max, or optics pass. Pinhole projection without
+            // overscan/distortion so pixels map 1:1 to intrinsics.
+            glBindFramebuffer(GL_FRAMEBUFFER, target.outFbo);
+            const GLenum outBuf = GL_COLOR_ATTACHMENT0;
+            glDrawBuffers(1, &outBuf);
+            glViewport(0, 0, target.outWidth, target.outHeight);
+            glClearColor(0.04f, 0.045f, 0.055f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            const glm::mat4 proj = cam.intrinsics.BuildOpenGLProjectionMatrix(1.0f);
+            const glm::mat4 viewProj = proj * camPose.viewMatrix;
+            RenderProfile camProfile = profile;
+            camProfile.shadows.projectionMode = ShadowProjectionMode::Off;
+            impl->RenderGeometryPass(
+                submission,
+                opaqueGlbEntries,
+                transGlbEntries,
+                camProfile,
+                camTier,
+                camPose.viewMatrix,
+                viewProj,
+                camPose.worldPosEngine,
+                viewProj,
+                false,
+                0.0f,
+                false);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, impl->fbWidth, impl->fbHeight);
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            return true;
+        }
 
         glBindFramebuffer(GL_FRAMEBUFFER, target.hdrFbo);
         const GLenum drawBufs[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
@@ -2115,11 +2287,18 @@ namespace FRCBananaSim::Renderer
             impl->shaders);
 
         const float exposureS = std::max(0.0f, cam.optics.exposureTimeMs * 0.001f);
+        RenderProfile camProfile = profile;
+        if (camTier != RenderFidelityTier::Ultra)
+        {
+            // Non-Ultra cameras skip RenderShadowPassForView, so disable shadow map sampling
+            // instead of reading a stale shadow map from another view/pass.
+            camProfile.shadows.projectionMode = ShadowProjectionMode::Off;
+        }
         impl->RenderGeometryPass(
             submission,
             opaqueGlbEntries,
             transGlbEntries,
-            profile,
+            camProfile,
             camTier,
             camPose.viewMatrix,
             camPose.viewProjMatrix,
@@ -2129,7 +2308,7 @@ namespace FRCBananaSim::Renderer
             exposureS,
             false);
 
-        const bool doBloom = cam.optics.bloomEnabled && cam.optics.bloomIntensity > 0.001f;
+        const bool doBloom = plan.bloom;
         if (doBloom)
         {
             glBindFramebuffer(GL_FRAMEBUFFER, target.bloomFbo);
@@ -2166,8 +2345,7 @@ namespace FRCBananaSim::Renderer
             }
         }
 
-        const bool doVelMax = (cam.optics.enableMotionBlur && cam.optics.motionBlurSamples > 1)
-            || cam.optics.rollingShutterEnabled;
+        const bool doVelMax = plan.velMax;
         if (doVelMax && impl->shaders.GetVelTileProgram() && impl->shaders.GetVelNeighborMaxProgram())
         {
             glBindFramebuffer(GL_FRAMEBUFFER, target.velFbo);
@@ -2277,6 +2455,148 @@ namespace FRCBananaSim::Renderer
         return (it != impl->camTargets.end()) ? it->second.outColorTex : 0u;
     }
 
+    AprilTagTextureAtlas& Renderer::GetAprilTagAtlas()
+    {
+        return impl->aprilTagAtlas;
+    }
+
+    bool Renderer::BeginAsyncCameraReadback(
+        const std::string& cameraName,
+        double captureSimTimeS)
+    {
+        if (!impl->valid) return false;
+        const std::string key = cameraName.empty() ? "limelight" : cameraName;
+        auto it = impl->camTargets.find(key);
+        if (it == impl->camTargets.end() || !it->second.outFbo) return false;
+
+        auto& t = it->second;
+        if (t.outWidth <= 0 || t.outHeight <= 0) return false;
+
+        const size_t byteCount = static_cast<size_t>(t.outWidth) * static_cast<size_t>(t.outHeight) * 4u;
+        auto& slot = t.pboSlots[t.pboWriteIdx];
+        if (slot.fence)
+        {
+            glDeleteSync(slot.fence);
+            slot.fence = nullptr;
+        }
+        if (slot.pbo == 0)
+        {
+            glGenBuffers(1, &slot.pbo);
+        }
+
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+        if (slot.capacityBytes != byteCount)
+        {
+            glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
+            slot.capacityBytes = byteCount;
+        }
+        else
+        {
+            // Orphan previous buffer storage to avoid driver stall if still in flight
+            glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
+        }
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, t.outFbo);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, t.outWidth, t.outHeight, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+        slot.width = static_cast<uint32_t>(t.outWidth);
+        slot.height = static_cast<uint32_t>(t.outHeight);
+        slot.captureSimTimeS = captureSimTimeS;
+        slot.seq = t.pboNextSeq++;
+        slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        slot.pending = true;
+        t.pboWriteIdx ^= 1;
+        return true;
+    }
+
+    bool Renderer::ConsumeCompletedCameraReadback(
+        const std::string& cameraName,
+        CompletedCameraFrame& outFrame,
+        bool waitIfPending)
+    {
+        if (!impl->valid) return false;
+        const std::string key = cameraName.empty() ? "limelight" : cameraName;
+        auto it = impl->camTargets.find(key);
+        if (it == impl->camTargets.end()) return false;
+
+        auto& t = it->second;
+        int bestSlot = -1;
+        uint64_t oldestSeq = UINT64_MAX;
+        for (int i = 0; i < 2; ++i)
+        {
+            if (t.pboSlots[i].pending && t.pboSlots[i].seq < oldestSeq)
+            {
+                oldestSeq = t.pboSlots[i].seq;
+                bestSlot = i;
+            }
+        }
+        if (bestSlot < 0) return false;
+
+        auto& slot = t.pboSlots[bestSlot];
+        if (slot.fence)
+        {
+            const GLuint64 timeoutNs = waitIfPending ? 2000000000ULL : 0ULL;
+            const GLenum waitRes = glClientWaitSync(slot.fence, GL_SYNC_FLUSH_COMMANDS_BIT, timeoutNs);
+            if (waitRes != GL_ALREADY_SIGNALED && waitRes != GL_CONDITION_SATISFIED)
+            {
+                return false;
+            }
+            glDeleteSync(slot.fence);
+            slot.fence = nullptr;
+        }
+
+        const auto tStart = std::chrono::steady_clock::now();
+        const int w = static_cast<int>(slot.width);
+        const int h = static_cast<int>(slot.height);
+        const size_t byteCount = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+        const uint8_t* mapped = static_cast<const uint8_t*>(
+            glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, static_cast<GLsizeiptr>(byteCount), GL_MAP_READ_BIT));
+        if (!mapped)
+        {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            slot.pending = false;
+            return false;
+        }
+
+        t.lastCompletedRgba.resize(byteCount);
+        t.lastCompletedGray.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+        const size_t rowBytes = static_cast<size_t>(w) * 4u;
+        for (int y = 0; y < h; ++y)
+        {
+            const int srcY = h - 1 - y;
+            const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
+            uint8_t* dstRgba = t.lastCompletedRgba.data() + static_cast<size_t>(y) * rowBytes;
+            uint8_t* dstGray = t.lastCompletedGray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+            std::memcpy(dstRgba, srcRow, rowBytes);
+            for (int x = 0; x < w; ++x)
+            {
+                const uint32_t r = srcRow[x * 4 + 0];
+                const uint32_t g = srcRow[x * 4 + 1];
+                const uint32_t b = srcRow[x * 4 + 2];
+                dstGray[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
+            }
+        }
+
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        slot.pending = false;
+
+        const auto tEnd = std::chrono::steady_clock::now();
+        outFrame.cameraName = key;
+        outFrame.width = w;
+        outFrame.height = h;
+        outFrame.captureSimTimeS = slot.captureSimTimeS;
+        outFrame.readbackMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+        outFrame.rgba8TopToBottom = t.lastCompletedRgba;
+        outFrame.gray8TopToBottom = t.lastCompletedGray;
+        return true;
+    }
+
     bool Renderer::ReadCameraImageRgba8(
         const std::string& cameraName,
         int& outWidth,
@@ -2319,6 +2639,17 @@ namespace FRCBananaSim::Renderer
             Impl::DestroyCameraTarget(t);
         }
         impl->camTargets.clear();
+    }
+
+    void Renderer::RemoveSimCamera(const std::string& cameraName)
+    {
+        const std::string key = cameraName.empty() ? "limelight" : cameraName;
+        auto it = impl->camTargets.find(key);
+        if (it != impl->camTargets.end())
+        {
+            Impl::DestroyCameraTarget(it->second);
+            impl->camTargets.erase(it);
+        }
     }
 
     void Renderer::PruneSimCameras(const std::vector<std::string>& activeCameraNames)

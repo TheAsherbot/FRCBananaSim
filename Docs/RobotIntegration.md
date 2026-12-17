@@ -376,11 +376,56 @@ Practice/Match teleport publishes `/BananaSim/PoseReset/{seq,x_m,y_m,heading_deg
 over NT4 when the NT4 bridge is connected; robot code may subscribe
 to reset odometry. No helper file required.
 
-## Limelight Vision NT4 & Web UI (Block 10)
+## Limelight Vision NT4 & Web UI (Block 11)
 `FRCBananaSim` connects as an **NT4 Client by default** (`127.0.0.1:5810` to WPILib robot code's NT4 server, overrideable via `--nt4-host`, `--nt4-port`, or `--nt4-server`) and exposes every configured non-driver camera in `sidecar.cameras[]` under `/<ntTableName>/*` (such as `/limelight/*` and SystemCore USB streams `/limelightsc0/*`..`/limelightsc3/*`):
 
+- **100% Pixel-Based Vision Pipeline:** GPU simulation renders each camera via OpenGL 3.3 PBR (with distortion, exposure, motion blur, sensor noise, bloom, and rolling shutter) and transfers frames through non-stalling async double-buffered `GL_PIXEL_PACK_BUFFER` (PBO) readback **even when the preview window is closed**. Results are solved strictly from rendered pixels:
+  - **`apriltag`**: `AprilRobotics/apriltag` C detector + distortion-aware C++ `solvePnP` (`IPPE-Square` single-tag ambiguity, multi-tag Levenberg-Marquardt PnP, gyro-assisted MegaTag2).
+  - **`color`**: Pixel-space HSV thresholding + 3x3 erosion/dilation morphology + 8-connected contour extraction + aspect/fullness filtering.
+  - **`detector` / `classifier`**: ONNX Runtime C++ CPU inference (`.onnx` + `labels.txt`), with pure-pixel HSV + circularity fallback when no `.onnx` is attached.
+  - *(Headless no-GL note: `FRCBananaSimHeadless` has no OpenGL context; vision is disabled by default unless `--allow-analytical-vision-headless` is passed, and headless vision is slot-0 only.)*
+- **Start inactive:** every Limelight starts OFF each sim launch (runtime-only, sidecar `enabled` just defines existence); turn each on in the Camera & Vision Studio or its web UI. Inactive = no render/detect/stream, one cleared `tv=0` NT state.
+- **MegaTag2 needs orientation:** publish fresh `robot_orientation_set` every loop; without it (or after it goes stale) `botpose_orb*` is zeroed with huge stddevs — it does not fall back to MT1 yaw.
+- **Latency Ring Buffer & Pipeline FPS Caps:** Each frame is stamped at physics shutter capture time and queued through a timestamped `LatencyRingBuffer` modeling `cl` (PBO readback + capture delay), `tl` (pipeline compute + `extraPipelineDelayMs` + SystemCore load penalty + deterministic jitter), `frameDropPct`, and hardware pipeline FPS caps (`effectiveFps = min(sensorFps, pipelineFps)`; preset estimates LL3 ~23 / LL3G ~34 / LL4 ~45 FPS, measured value tuned in `calibrated.json` via CalibrationConfigurator fetch/manual entry). Both `cl`/`tl` and `botpose[6]` (`t2d[2]`) reflect the actual simulated shutter-to-publish delay.
 - **Published topics:** `tv`, `tx`, `ty`, `txnc`, `tync`, `ta`, `tid`, `t2d`, `tcornxy`, `rawfiducials`, `rawdetections`, `stddevs`, `botpose`, `botpose_wpiblue`, `botpose_wpired`, `botpose_orb`, `botpose_orb_wpiblue`, `botpose_orb_wpired`, `camerapose_robotspace`, `camerapose_targetspace`, `targetpose_cameraspace`, `targetpose_robotspace`, `botpose_targetspace`, `getpipe`, `getpipetype`, `tclass`, `hb`, `cl`, `tl`, `json`.
 - **Subscribed robot controls:** `pipeline`, `ledMode`, `camMode`, `stream`, `snapshot`, `crop`, `camerapose_robotspace_set`, `robot_orientation_set`, `fiducial_id_filters_set`, `fiducial_downscale_set`, `imu_mode_set`.
+- **Consuming MegaTag1 / MegaTag2 in Robot Code (Java example):**
+
+  ```java
+  // 1. Publish gyro heading each loop so MegaTag2 (botpose_orb_wpiblue) stays locked
+  var llTable = NetworkTableInstance.getDefault().getTable("limelight");
+  llTable.getEntry("robot_orientation_set").setDoubleArray(new double[] {
+      gyroYawDeg, gyroYawRateDegPerSec, 0.0, 0.0, 0.0, 0.0
+  });
+
+  // 2. Consume botpose_orb_wpiblue (MT2) or botpose_wpiblue (MT1) with latency compensation & stddevs
+  double[] pose = llTable.getEntry("botpose_orb_wpiblue").getDoubleArray(new double[0]);
+  double[] stddevs = llTable.getEntry("stddevs").getDoubleArray(new double[12]);
+  if (pose.length >= 11 && pose[7] >= 1.0) { // pose[7] == tagCount
+      double cl = llTable.getEntry("cl").getDouble(0.0);
+      double tl = llTable.getEntry("tl").getDouble(0.0);
+      double captureTimestampS = Timer.getFPGATimestamp() - (cl + tl) / 1000.0;
+      // Equivalent: Timer.getFPGATimestamp() - pose[6] / 1000.0 (pose[6] == total latency ms)
+
+      Pose2d visionPose = new Pose2d(pose[0], pose[1], Rotation2d.fromDegrees(pose[5]));
+      // stddevs layout: [0..5] = MT1 (x,y,z,r,p,yaw), [6..11] = MT2 (x,y,z,r,p,yaw)
+      poseEstimator.addVisionMeasurement(
+          visionPose,
+          captureTimestampS,
+          VecBuilder.fill(stddevs[6], stddevs[7], Units.degreesToRadians(stddevs[11])));
+  }
+  ```
+
+  *(For MegaTag1 `botpose_wpiblue`, use `stddevs[0]`, `stddevs[1]`, and `Units.degreesToRadians(stddevs[5])`.)*
 - **Embedded Web UI, MJPEG & REST (`+10*i` per camera):** Camera `i` serves the Limelight Web Dashboard at `http://127.0.0.1:<5801+10*i>`, MJPEG stream at `http://127.0.0.1:<5800+10*i>/stream.mjpg`, and REST JSON (`/results`, `/status`, `/config`, `/reset`) at `http://127.0.0.1:<5807+10*i>` (disable with `--no-vision-web`). Live Web UI or simulator tuning saves to `FRCBananaSim/Resources/Config/limelight_profiles.json` without ever modifying `sidecar.json`, `manifest.json`, or `calibrated.json`.
-- **Caveats (read before trusting pose/latency):** `botpose` / `botpose_wpiblue` / `botpose_wpired` (MegaTag1-style) and `botpose_orb*` (MegaTag2-style) are computed analytically from the true simulated camera/robot pose (ground truth) plus modeled Gaussian noise scaled by distance, sensor-noise setting, and motion blur — with sensor noise at zero they are exact ground truth. They are **not** produced by detecting AprilTags in rendered pixels / solvePnP; that detector validation is Block 11. Likewise `cl` (6 ms, or 9 ms for `systemcore_usb`) and `tl` (pipeline cost, plus a CPU-overload penalty for `systemcore_usb`) are *claimed* latency values published in `cl`/`tl` and in `botpose[6]`; results are not actually delayed by that amount before publishing, so robot code that compensates by `tl + cl` will over-compensate in sim.
 - Full setup (sidecar `cameras[]` fields, pipelines, ports, tuning): [LimelightGuide.md](LimelightGuide.md).
+
+
+## Default Limelight calibration report
+
+The copied `RobotCalibration` (C++ and Java) registers a default `limelight_report`
+test: no motion, samples the camera NT table (`tableName` arg, default `limelight`)
+cl/tl for `durationS`, estimates pipeline FPS from tl updates, and publishes JSON to
+`/BananaCal/LimelightReport` (fps/cl/tl/host/table/calFetchUrl). CalibrationConfigurator
+shows it on the Vision page and can apply FPS/latency to the draft overlay; lens
+calibration is fetched by the calibrator from `http://<host>:5807/cal-file`.

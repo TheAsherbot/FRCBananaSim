@@ -874,6 +874,10 @@ namespace FRCBananaSim::Robot::Schema
                 oj["blackLevel"] = cam.optics.blackLevel;
                 oj["sensorNoiseStdDev"] = cam.optics.sensorNoiseStdDev;
                 oj["bloomIntensity"] = cam.optics.bloomIntensity;
+                oj["latencyPreset"] = cam.optics.latencyPreset;
+                oj["extraPipelineDelayMs"] = cam.optics.extraPipelineDelayMs;
+                oj["latencyJitterMs"] = cam.optics.latencyJitterMs;
+                oj["frameDropPct"] = cam.optics.frameDropPct;
                 cj["optics"] = oj;
 
                 if (!cam.pipelines.empty())
@@ -896,6 +900,16 @@ namespace FRCBananaSim::Robot::Schema
                         pj["hsvMin"] = { pipe.hsvMin[0], pipe.hsvMin[1], pipe.hsvMin[2] };
                         pj["hsvMax"] = { pipe.hsvMax[0], pipe.hsvMax[1], pipe.hsvMax[2] };
                         pj["cropRect"] = { pipe.cropRect[0], pipe.cropRect[1], pipe.cropRect[2], pipe.cropRect[3] };
+                        if (!pipe.modelPath.empty()) pj["modelPath"] = pipe.modelPath;
+                        if (!pipe.labelsPath.empty()) pj["labelsPath"] = pipe.labelsPath;
+                        pj["confidenceThreshold"] = pipe.confidenceThreshold;
+                        pj["nmsIouThreshold"] = pipe.nmsIouThreshold;
+                        pj["erosionSteps"] = pipe.erosionSteps;
+                        pj["dilationSteps"] = pipe.dilationSteps;
+                        pj["minAspectRatio"] = pipe.minAspectRatio;
+                        pj["maxAspectRatio"] = pipe.maxAspectRatio;
+                        pj["minFullness"] = pipe.minFullness;
+                        pj["sortMode"] = pipe.sortMode;
                         pArray.push_back(pj);
                     }
                     cj["pipelines"] = pArray;
