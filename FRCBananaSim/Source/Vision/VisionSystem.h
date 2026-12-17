@@ -49,6 +49,7 @@ namespace FRCBananaSim::Vision
         bool hasCameraPoseOverride = false;
         std::array<double, 6> cameraPoseRobotSpaceOverride{}; // fwd, right, up, roll, pitch, yaw (deg)
         bool hasRobotOrientation = false;
+        double robotOrientationSetSimTimeS = -1e9;
         std::array<double, 6> robotOrientationSet{}; // yaw, yawRate, pitch, pitchRate, roll, rollRate
 
         // Timing, Pipeline FPS Cap & Calibration Overlay
@@ -57,6 +58,7 @@ namespace FRCBananaSim::Vision
         bool hasCalibratedFpsCap = false;
         double calibratedFpsCapHz = 0.0;
         double effectiveFps = 30.0;
+        double currentSimTimeS = 0.0;
         double accumulatorS = 0.0;
         bool dueThisStep = true;
         uint32_t frameCounter = 0;
@@ -107,6 +109,7 @@ namespace FRCBananaSim::Vision
         std::vector<CameraRuntimeState>& GetCameras() { return cameras_; }
         CameraRuntimeState* FindCameraByName(const std::string& name);
         CameraRuntimeState* FindCameraByTable(const std::string& ntTable);
+        std::string GetPreferredAprilTagFamily() const;
 
         /** Updates world pose + motion for a single camera from its parent link Engine pose & velocities. */
         void UpdateCameraPoseAndMotion(

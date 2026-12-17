@@ -1133,7 +1133,7 @@ int main(int argc, char* argv[])
     bool showTrajectoryTrails = true;
     bool debugDrawAlwaysOnTop = false;
     bool hideSolidMeshes = false;
-    bool showAprilTags = true;
+    bool showAprilTags = false;
 
     world.onRobotAssembled = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot& assembled)
     {
@@ -1725,9 +1725,10 @@ int main(int argc, char* argv[])
             }
         }
 
-        if (showAprilTags && world.HasFieldManifest() && !fieldAprilTags.empty())
+        if (world.HasFieldManifest() && !fieldAprilTags.empty())
         {
             const auto& manifest = world.GetFieldManifest();
+            const std::string activeFamily = visionSystem.GetPreferredAprilTagFamily();
             for (const auto& tag : fieldAprilTags)
             {
                 const double yaw = tag.yawDeg * 3.14159265358979323846 / 180.0;
@@ -1740,7 +1741,7 @@ int main(int argc, char* argv[])
                 quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
                 quad.tagSizeM = 0.1651f;
                 quad.tagId = tag.id;
-                quad.family = "tag36h11";
+                quad.family = activeFamily;
                 quad.roughness = 0.42f;
                 quad.metallic = 0.0f;
                 sceneAprilTagQuads.push_back(std::move(quad));
@@ -1752,11 +1753,14 @@ int main(int argc, char* argv[])
 
         // B2. Block 11 Pixel-Only Vision: Async Double-Buffered PBO Readback -> Pixel Solvers -> LatencyRingBuffer -> NT4
         {
-            static auto s_prevVisionTime = std::chrono::steady_clock::now();
-            const auto nowTp = std::chrono::steady_clock::now();
-            const double visionDtS = std::clamp(std::chrono::duration<double>(nowTp - s_prevVisionTime).count(), 0.001, 0.25);
-            s_prevVisionTime = nowTp;
-            visionSystem.UpdateCpuBudget(visionDtS);
+            static double s_prevVisionSimTimeS = 0.0;
+            if (simTimeS < s_prevVisionSimTimeS)
+            {
+                s_prevVisionSimTimeS = simTimeS;
+            }
+            const double visionSimDtS = std::max(0.0, simTimeS - s_prevVisionSimTimeS);
+            s_prevVisionSimTimeS = simTimeS;
+            visionSystem.UpdateCpuBudget(visionSimDtS);
             limelightNt4.PollSubscribers(visionSystem);
 
             const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
@@ -1795,9 +1799,9 @@ int main(int argc, char* argv[])
                 }
             }
 
-            // 2. Flush ready LatencyRingBuffer packets up to current simTimeS -> NT4
-            visionSystem.FlushReadyResults(simTimeS);
-            if (limelightNt4.IsRunning())
+            // 2. Flush ready LatencyRingBuffer packets up to current simTimeS -> NT4 (publish only when updated)
+            const bool anyVisionPublished = visionSystem.FlushReadyResults(simTimeS);
+            if (anyVisionPublished && limelightNt4.IsRunning())
             {
                 limelightNt4.Publish(visionSystem);
                 limelightNt4.Flush();
@@ -1873,6 +1877,24 @@ int main(int argc, char* argv[])
         // C. Immediate-mode debug wireframes (queued lines, flushed
         // below; after propagation so beam-break world transforms and
         // link poses are this frame's, not last frame's).
+        if (showAprilTags)
+        {
+            for (const auto& q : sceneAprilTagQuads)
+            {
+                const float h = q.tagSizeM * 0.5f;
+                const glm::vec3 c = q.centerEngine + q.normalEngine * 0.005f;
+                const glm::vec3 p0 = c - q.rightEngine * h - q.upEngine * h;
+                const glm::vec3 p1 = c + q.rightEngine * h - q.upEngine * h;
+                const glm::vec3 p2 = c + q.rightEngine * h + q.upEngine * h;
+                const glm::vec3 p3 = c - q.rightEngine * h + q.upEngine * h;
+                const glm::vec3 cyan(0.15f, 0.90f, 1.0f);
+                FRCBananaSim::Utils::DebugDraw::Line(p0, p1, cyan, debugDrawAlwaysOnTop);
+                FRCBananaSim::Utils::DebugDraw::Line(p1, p2, cyan, debugDrawAlwaysOnTop);
+                FRCBananaSim::Utils::DebugDraw::Line(p2, p3, cyan, debugDrawAlwaysOnTop);
+                FRCBananaSim::Utils::DebugDraw::Line(p3, p0, cyan, debugDrawAlwaysOnTop);
+                FRCBananaSim::Utils::DebugDraw::Line(c, c + q.normalEngine * 0.12f, glm::vec3(1.0f, 0.85f, 0.1f), debugDrawAlwaysOnTop);
+            }
+        }
         RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
             showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
             projectileTrajectoryHistory,
@@ -1890,7 +1912,7 @@ int main(int argc, char* argv[])
             const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
             auto drawGhost = [&](const std::vector<double>& bp, const glm::vec3& col, float yOff)
             {
-                if (bp.size() < 6 || !r.valid) return;
+                if (bp.size() < 8 || !r.valid || bp[7] < 0.5) return;
                 const glm::dvec3 pEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
                     glm::dvec3(bp[0], bp[1], bp[2]), fieldLenM, fieldWidM);
                 const glm::quat qEng = glm::angleAxis(glm::radians(static_cast<float>(bp[5])), glm::vec3(0.0f, 1.0f, 0.0f));
@@ -2357,7 +2379,7 @@ int main(int argc, char* argv[])
                     ImGui::Checkbox("Draw Swerve Wheels & Contact Spikes", &showWheelContacts);
                     ImGui::Checkbox("Draw Beam-Break Lasers", &showBeamBreakLasers);
                     ImGui::Checkbox("Draw Ball Trajectory Trails", &showTrajectoryTrails);
-                    ImGui::Checkbox("Draw AprilTags", &showAprilTags);
+                    ImGui::Checkbox("Draw AprilTag Debug Overlays", &showAprilTags);
                     ImGui::Checkbox("Always On Top (No Depth Occlusion)", &debugDrawAlwaysOnTop);
 
                     if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSolidMeshes))

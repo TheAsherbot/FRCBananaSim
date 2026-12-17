@@ -243,6 +243,13 @@ namespace FRCBananaSim::Vision
 
             RefreshCameraFpsCap(st);
             st.effectiveFps = st.pipelineFpsCap;
+            if (sidecarCameras.size() > 1)
+            {
+                // Stagger camera due phases evenly across the pipeline period to avoid same-frame hitches
+                const double periodS = 1.0 / std::max(1.0, st.effectiveFps);
+                st.accumulatorS = (static_cast<double>(idx) / static_cast<double>(sidecarCameras.size())) * periodS;
+                st.dueThisStep = false;
+            }
 
             CameraSolverContext ctx;
             ctx.aprilTagSolver = std::make_unique<AprilTagPnPSolver>();
@@ -389,8 +396,22 @@ namespace FRCBananaSim::Vision
             cam.effectiveFps = (cam.config.cameraKind == "systemcore_usb")
                 ? std::max(4.0, cappedBase * cpuStats_.fpsScale)
                 : cappedBase;
+
+            cam.currentSimTimeS += std::max(0.0, simDtS);
+            if (cam.hasRobotOrientation && cam.robotOrientationSetSimTimeS >= -1e8
+                && (cam.currentSimTimeS - cam.robotOrientationSetSimTimeS) > 1.0)
+            {
+                cam.hasRobotOrientation = false;
+            }
+
+            if (simDtS <= 1e-7)
+            {
+                cam.dueThisStep = false;
+                continue;
+            }
+
             const double periodS = 1.0 / cam.effectiveFps;
-            cam.accumulatorS += std::max(0.0, simDtS);
+            cam.accumulatorS += simDtS;
             if (cam.accumulatorS >= periodS || cam.frameCounter == 0)
             {
                 cam.accumulatorS = std::fmod(cam.accumulatorS, periodS);
@@ -419,6 +440,21 @@ namespace FRCBananaSim::Vision
             if (cam.config.ntTableName == ntTable) return &cam;
         }
         return nullptr;
+    }
+
+    std::string VisionSystem::GetPreferredAprilTagFamily() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& cam : cameras_)
+        {
+            if (!cam.config.enabled || cam.config.cameraKind == "driver_usb") continue;
+            const auto* pipe = ResolveActivePipeline(cam);
+            if (pipe && pipe->type == "apriltag" && !pipe->tagFamily.empty())
+            {
+                return pipe->tagFamily;
+            }
+        }
+        return "tag36h11";
     }
 
     void VisionSystem::UpdateCameraPoseAndMotion(
@@ -501,6 +537,14 @@ namespace FRCBananaSim::Vision
         const std::array<double, 4> crop = st.hasNtCrop ? st.ntCrop : activePipe.cropRect;
         double pipeComputeMs = 0.0;
 
+        const bool freshOrientation = st.hasRobotOrientation
+            && (st.robotOrientationSetSimTimeS < -1e8
+                || (frame.captureSimTimeS - st.robotOrientationSetSimTimeS) <= 1.0);
+        if (st.hasRobotOrientation && !freshOrientation)
+        {
+            st.hasRobotOrientation = false;
+        }
+
         if (pipeType == "apriltag" && frame.grayTopToBottom)
         {
             const AprilTagSolveOutput solve = ctx.aprilTagSolver->DetectAndSolve(
@@ -514,10 +558,10 @@ namespace FRCBananaSim::Vision
                 aprilTags,
                 fieldLengthM,
                 fieldWidthM,
-                st.hasRobotOrientation,
+                freshOrientation,
                 st.robotOrientationSet,
                 0.1651);
-            pipeComputeMs = solve.computeMs;
+            (void)solve.computeMs;
 
             if (solve.valid && !solve.detections.empty())
             {
@@ -733,6 +777,9 @@ namespace FRCBananaSim::Vision
         LatencyModelConfig latCfg;
         latCfg.effectiveFpsCap = st.effectiveFps;
         latCfg.seedBase = 0xB11CA3u + static_cast<uint32_t>(camIndex * 1009u);
+        // Deterministic hardware capture & DSP compute times so lockstep determinism does not depend on host PC speed
+        double captureLatencyMs = 0.0;
+        double detPipeCostMs = 0.0;
         if (st.config.optics.latencyPreset == "ideal_zero")
         {
             latCfg.extraCaptureDelayMs = 0.0;
@@ -742,9 +789,16 @@ namespace FRCBananaSim::Vision
         }
         else
         {
+            const double dec = std::max(1.0, activePipe.decimate);
+            if (pipeType == "apriltag") detPipeCostMs = 4.0 / (dec * dec);
+            else if (pipeType == "detector") detPipeCostMs = 9.0;
+            else if (pipeType == "classifier") detPipeCostMs = 7.0;
+            else detPipeCostMs = 2.0;
+
+            captureLatencyMs = 0.5 * std::max(0.0, static_cast<double>(st.config.optics.exposureTimeMs)) + 1.5;
             latCfg.extraCaptureDelayMs = (st.config.cameraKind == "systemcore_usb") ? 5.0 : 2.5;
             const double minBudgetMs = (st.pipelineFpsCap < 90.0) ? (0.55 * (1000.0 / std::max(4.0, st.effectiveFps))) : 0.0;
-            latCfg.extraPipelineDelayMs = std::max(st.config.optics.extraPipelineDelayMs, std::max(0.0, minBudgetMs - pipeComputeMs));
+            latCfg.extraPipelineDelayMs = std::max(st.config.optics.extraPipelineDelayMs, std::max(0.0, minBudgetMs - detPipeCostMs));
             latCfg.latencyJitterMs = st.config.optics.latencyJitterMs;
             latCfg.frameDropPct = st.config.optics.frameDropPct;
         }
@@ -763,8 +817,8 @@ namespace FRCBananaSim::Vision
         ctx.latencyRing->PushFrame(
             std::move(out),
             frame.captureSimTimeS,
-            frame.pboReadbackMs,
-            pipeComputeMs,
+            captureLatencyMs,
+            detPipeCostMs,
             sysPenalty,
             latCfg);
     }
@@ -1073,12 +1127,13 @@ namespace FRCBananaSim::Vision
                 fillPose11(out.botpose_wpired, fieldLengthM - mt1X, fieldWidthM - mt1Y, mt1Z, 0.0, 0.0, WrapDeg180(mt1Yaw + 180.0));
                 fillPose11(out.botpose, mt1X - fieldLengthM * 0.5, mt1Y - fieldWidthM * 0.5, mt1Z, 0.0, 0.0, mt1Yaw);
 
-                const bool mt2Enabled = (!pipe || pipe->enableMegaTag2);
+                const bool freshOri = st.hasRobotOrientation
+                    && (st.robotOrientationSetSimTimeS < -1e8
+                        || (st.currentSimTimeS - st.robotOrientationSetSimTimeS) <= 1.0);
+                const bool mt2Enabled = (!pipe || pipe->enableMegaTag2) && freshOri;
                 if (mt2Enabled)
                 {
-                    const double mt2Yaw = st.hasRobotOrientation
-                        ? WrapDeg180(st.robotOrientationSet[0])
-                        : mt1Yaw;
+                    const double mt2Yaw = WrapDeg180(st.robotOrientationSet[0]);
                     const double mt2X = estRobotBlue.x + gauss(rng) * basePosSigmaMT2;
                     const double mt2Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT2;
                     fillPose11(out.botpose_orb_wpiblue, mt2X, mt2Y, mt1Z, 0.0, 0.0, mt2Yaw);
@@ -1088,7 +1143,10 @@ namespace FRCBananaSim::Vision
 
                 out.stddevs = {
                     basePosSigmaMT1, basePosSigmaMT1, basePosSigmaMT1 * 1.5, 5.0, 5.0, baseYawSigmaMT1,
-                    basePosSigmaMT2, basePosSigmaMT2, basePosSigmaMT2 * 1.5, 9999.0, 9999.0, st.hasRobotOrientation ? 0.5 : baseYawSigmaMT1
+                    mt2Enabled ? basePosSigmaMT2 : 9999999.0,
+                    mt2Enabled ? basePosSigmaMT2 : 9999999.0,
+                    mt2Enabled ? (basePosSigmaMT2 * 1.5) : 9999999.0,
+                    9999999.0, 9999999.0, 9999999.0
                 };
 
                 const glm::vec3 bestTagEng = Field::FieldCoords::WpiNwuToEngine(best.tagPosWpi, fieldLengthM, fieldWidthM);

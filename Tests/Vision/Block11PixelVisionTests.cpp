@@ -156,6 +156,64 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, staticOk);
             TEST_EXPECT_TRUE(ctx, highSpinDegraded);
 
+        // 5. Fail-closed MT2 without robot_orientation_set & realistic ambiguity (1.2m) + stddevs (5.0m)
+        {
+            const Renderer::SimCameraConfig sc = Renderer::SimCameraConfigFromSidecar(camCfg);
+            AprilTagPnPSolver solver;
+            const std::vector<Field::AprilTag> tags = { { 7, { 8.0, 4.0, 0.55 }, 180.0 } };
+            const double fieldL = 16.54, fieldW = 8.21;
+            const double angRad = DegToRad(30.0);
+            Renderer::RenderFrameSubmission tagSub;
+            std::vector<Renderer::AprilTagQuadSubmission> tagQuads;
+            const double yawRad = DegToRad(tags[0].yawDeg);
+            const glm::dvec3 cEng = Field::FieldCoords::WpiNwuToEngine(tags[0].pos, fieldL, fieldW);
+            Renderer::AprilTagQuadSubmission q;
+            q.centerEngine = glm::vec3(cEng);
+            q.normalEngine = glm::vec3(static_cast<float>(std::sin(yawRad)), 0.0f, static_cast<float>(std::cos(yawRad)));
+            q.rightEngine = glm::vec3(static_cast<float>(std::cos(yawRad)), 0.0f, static_cast<float>(-std::sin(yawRad)));
+            q.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
+            q.tagSizeM = 0.1651f;
+            q.tagId = 7;
+            q.family = "tag36h11";
+            tagQuads.push_back(q);
+            tagSub.aprilTagQuads = &tagQuads;
+
+            auto evalAtDist = [&](double distM, AprilTagSolveOutput& outSolve) -> bool
+            {
+                const double rx = tags[0].pos.x - distM * std::cos(angRad);
+                const double ry = tags[0].pos.y - distM * std::sin(angRad);
+                const glm::dvec3 rPosEng = Field::FieldCoords::WpiNwuToEngine(glm::dvec3(rx, ry, 0.0), fieldL, fieldW);
+                const glm::quat rRotEng = glm::angleAxis(static_cast<float>(angRad), glm::vec3(0.0f, 1.0f, 0.0f));
+                auto pose = Renderer::ComputeCameraWorldPoseAndMotion(sc, glm::vec3(rPosEng), rRotEng, glm::vec3(0.0f), glm::vec3(0.0f));
+                if (!renderer.RenderSimCamera(sc, pose, tagSub) || !renderer.BeginAsyncCameraReadback(sc.name, 0.0)) return false;
+                Renderer::CompletedCameraFrame frm;
+                if (!renderer.ConsumeCompletedCameraReadback(sc.name, frm, true) || frm.gray8TopToBottom.empty()) return false;
+                outSolve = solver.DetectAndSolve(
+                    frm.gray8TopToBottom.data(), frm.width, frm.height, sc, p0,
+                    { -1.0, 1.0, -1.0, 1.0 }, {}, tags, fieldL, fieldW, false, {}, 0.1651);
+                return outSolve.valid && !outSolve.detections.empty();
+            };
+
+            AprilTagSolveOutput closeOut, farOut;
+            TEST_EXPECT_TRUE(ctx, evalAtDist(1.2, closeOut));
+            if (closeOut.valid && !closeOut.detections.empty())
+            {
+                std::cout << "[Block11] Close 1.2m@30deg IPPE ambiguity=" << closeOut.detections[0].ambiguity << "\n";
+                TEST_EXPECT_TRUE(ctx, closeOut.detections[0].ambiguity < 0.65);
+            }
+
+            TEST_EXPECT_TRUE(ctx, evalAtDist(5.0, farOut));
+            if (farOut.valid && !farOut.detections.empty())
+            {
+                std::cout << "[Block11] Far 5.0m no-ori stddevs[0]=" << farOut.stddevs[0] << " stddevs[6]=" << farOut.stddevs[6] << "\n";
+                TEST_EXPECT_FALSE(ctx, farOut.hasMt2);
+                TEST_EXPECT_TRUE(ctx, farOut.stddevs[6] > 100000.0);
+                TEST_EXPECT_TRUE(ctx, farOut.stddevs[11] > 100000.0);
+                TEST_EXPECT_TRUE(ctx, farOut.stddevs[0] >= 0.08);
+            }
+            renderer.RemoveSimCamera(sc.name);
+        }
+
             // 4. Arena Glare & Exposure Sweep
             const auto glareRep = VisionValidationRunner::RunSweep(
                 ValidationSweepKind::GlareExposure, renderer, camCfg, &p0, 34.0);
@@ -245,6 +303,19 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, detOut.valid);
             TEST_EXPECT_FALSE(ctx, detOut.usedOnnx);
             TEST_EXPECT_EQ(ctx, detOut.detections[0].className, std::string("fuel"));
+        // Invalid/missing ONNX model latches failure and still falls back cleanly to pixel HSV
+        {
+            VisionPipelineConfig badOnnx = colorPipe;
+            badOnnx.type = "detector";
+            badOnnx.modelPath = "nonexistent_corrupt_model_block11.onnx";
+            badOnnx.targetClasses = { "fuel" };
+            badOnnx.confidenceThreshold = 0.2;
+            const auto badOut = det.Detect(
+                frame.rgba8TopToBottom.data(), frame.width, frame.height,
+                simCam.intrinsics, badOnnx, fullCrop, false);
+            TEST_EXPECT_FALSE(ctx, badOut.usedOnnx);
+            TEST_EXPECT_TRUE(ctx, badOut.valid);
+        }
             renderer.RemoveSimCamera(simCam.name);
         }
 
@@ -367,6 +438,14 @@ namespace FRCBananaSim::Tests
                 LimelightNT4Bridge bridge;
                 TEST_EXPECT_TRUE(ctx, bridge.StartClient("127.0.0.1", port));
 
+                bool connected = false;
+                const auto connDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+                while (std::chrono::steady_clock::now() < connDeadline)
+                {
+                    if (bridge.GetStatus().connected) { connected = true; break; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+
                 // Simulated robot moving along +X at 1.0 m/s with drifting odometry (+0.25 m bias)
                 // receiving latency-compensated NT4 vision updates
                 double estX = 2.25, estY = 4.0;
@@ -381,7 +460,6 @@ namespace FRCBananaSim::Tests
 
                 // History of odometry for simple latency-compensated replay
                 std::vector<std::pair<double, double>> odomHistX;
-                bool connected = false;
                 for (int step = 0; step < 80; ++step)
                 {
                     const double t = step * 0.02;
@@ -393,6 +471,7 @@ namespace FRCBananaSim::Tests
                     LimelightVisionResult r;
                     r.valid = true;
                     r.tv = 1.0;
+                    r.hb = static_cast<uint64_t>(step + 1);
                     r.botpose_wpiblue = { trueX, trueY, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.5, 2.0, 1.5 };
                     r.botpose_orb_wpiblue = r.botpose_wpiblue;
                     r.botpose = r.botpose_wpiblue;
@@ -482,6 +561,7 @@ namespace FRCBananaSim::Tests
         TestHeadlessFailClosedPolicy(ctx);
 
         Renderer::Renderer renderer(640, 480, "Block11PixelVisionTest", true);
+        TEST_EXPECT_TRUE(ctx, renderer.IsValid());
         if (renderer.IsValid())
         {
             TestMipmapSafeTagTextures(ctx, renderer);

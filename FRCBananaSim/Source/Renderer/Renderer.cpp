@@ -2208,7 +2208,7 @@ namespace FRCBananaSim::Renderer
             impl->iblEnvironment.UpdateIfDirty(profile.ibl, impl->arenaLights, impl->shaders);
         }
 
-        if (profile.shadows.projectionMode != ShadowProjectionMode::Off)
+        if (camTier == RenderFidelityTier::Ultra && profile.shadows.projectionMode != ShadowProjectionMode::Off)
         {
             const float aspect = static_cast<float>(osW) / static_cast<float>(osH);
             const float vfov = static_cast<float>(cam.intrinsics.VerticalFovDeg());

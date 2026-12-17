@@ -240,6 +240,82 @@ namespace FRCBananaSim::Vision
             return std::sqrt(sqSum / 4.0);
         }
 
+        // Exact IPPE optimal translation t* for a fixed candidate rotation R (does not allow R to migrate to the mirror branch)
+        void SolveTranslationForFixedRotation(
+            const glm::dmat3& R_cam_tag,
+            glm::dvec3& ioT,
+            const std::array<glm::dvec3, 4>& objPts,
+            const std::array<glm::dvec2, 4>& imgNormPts,
+            double fx,
+            double fy)
+        {
+            double AtA[3][3]{};
+            double Atb[3]{};
+            for (int i = 0; i < 4; ++i)
+            {
+                const glm::dvec3 Q = R_cam_tag * objPts[i];
+                const double x = imgNormPts[i].x;
+                const double y = imgNormPts[i].y;
+                const double r0[3] = { 1.0, 0.0, -x };
+                const double b0 = x * Q.z - Q.x;
+                const double r1[3] = { 0.0, 1.0, -y };
+                const double b1 = y * Q.z - Q.y;
+                for (int r = 0; r < 3; ++r)
+                {
+                    Atb[r] += r0[r] * b0 + r1[r] * b1;
+                    for (int c = 0; c < 3; ++c) AtA[r][c] += r0[r] * r0[c] + r1[r] * r1[c];
+                }
+            }
+            double tVec[3]{};
+            if (SolveLinearSystem<3>(AtA, Atb, tVec) && std::isfinite(tVec[2]) && tVec[2] > 1e-4)
+            {
+                const glm::dvec3 linT(tVec[0], tVec[1], tVec[2]);
+                if (EvaluatePlanarPoseErrorPx(R_cam_tag, linT, objPts, imgNormPts, fx, fy)
+                    < EvaluatePlanarPoseErrorPx(R_cam_tag, ioT, objPts, imgNormPts, fx, fy))
+                {
+                    ioT = linT;
+                }
+            }
+            double curErr = EvaluatePlanarPoseErrorPx(R_cam_tag, ioT, objPts, imgNormPts, fx, fy);
+            double lambda = 1e-3;
+            for (int it = 0; it < 6; ++it)
+            {
+                double H[3][3]{};
+                double g[3]{};
+                for (int i = 0; i < 4; ++i)
+                {
+                    const glm::dvec3 p = R_cam_tag * objPts[i] + ioT;
+                    if (p.z <= 1e-5) break;
+                    const double invZ = 1.0 / p.z;
+                    const double invZ2 = invZ * invZ;
+                    const double rx = (p.x * invZ - imgNormPts[i].x) * fx;
+                    const double ry = (p.y * invZ - imgNormPts[i].y) * fy;
+                    const double jx[3] = { fx * invZ, 0.0, -fx * p.x * invZ2 };
+                    const double jy[3] = { 0.0, fy * invZ, -fy * p.y * invZ2 };
+                    for (int r = 0; r < 3; ++r)
+                    {
+                        g[r] -= jx[r] * rx + jy[r] * ry;
+                        for (int c = 0; c < 3; ++c) H[r][c] += jx[r] * jx[c] + jy[r] * jy[c];
+                    }
+                }
+                for (int r = 0; r < 3; ++r) H[r][r] += lambda * (1.0 + H[r][r]);
+                double dt[3]{};
+                if (!SolveLinearSystem<3>(H, g, dt)) { lambda *= 10.0; continue; }
+                const glm::dvec3 candT = ioT + glm::dvec3(dt[0], dt[1], dt[2]);
+                const double candErr = EvaluatePlanarPoseErrorPx(R_cam_tag, candT, objPts, imgNormPts, fx, fy);
+                if (candErr < curErr)
+                {
+                    ioT = candT;
+                    curErr = candErr;
+                    lambda = std::max(1e-6, lambda * 0.3);
+                }
+                else
+                {
+                    lambda = std::min(1e6, lambda * 5.0);
+                }
+            }
+        }
+
         void RefinePlanarPoseLM(
             glm::dmat3& ioR,
             glm::dvec3& ioT,
@@ -611,12 +687,13 @@ namespace FRCBananaSim::Vision
 
         glm::dmat3 R_cands[2]{};
         glm::dvec3 t_cands[2]{};
-        double errs[2]{};
+        double branchErrs[2]{};
 
         for (int bIdx = 0; bIdx < 2; ++bIdx)
         {
             const double sgn = (bIdx == 0) ? 1.0 : -1.0;
-            glm::dvec3 r1 = glm::normalize(glm::dvec3(M[0][0], M[1][0], sgn * a * V[1][0]));
+            // For M = U * diag(1, ratio) * V^T (row-major V), V^T row 1 is (V[0][1], V[1][1])
+            glm::dvec3 r1 = glm::normalize(glm::dvec3(M[0][0], M[1][0], sgn * a * V[0][1]));
             glm::dvec3 r2(M[0][1], M[1][1], sgn * a * V[1][1]);
             r2 -= glm::dot(r1, r2) * r1;
             const double r2Len = glm::length(r2);
@@ -626,21 +703,26 @@ namespace FRCBananaSim::Vision
             R_cands[bIdx] = Rv * glm::dmat3(r1, r2, r3);
             t_cands[bIdx] = Rv * glm::dvec3(0.0, 0.0, half * tzCanon);
 
-            RefinePlanarPoseLM(R_cands[bIdx], t_cands[bIdx], objPts, undistortedNormCorners, fx, fy, 12);
-            errs[bIdx] = EvaluatePlanarPoseErrorPx(R_cands[bIdx], t_cands[bIdx], objPts, undistortedNormCorners, fx, fy);
+            SolveTranslationForFixedRotation(R_cands[bIdx], t_cands[bIdx], objPts, undistortedNormCorners, fx, fy);
+            branchErrs[bIdx] = EvaluatePlanarPoseErrorPx(R_cands[bIdx], t_cands[bIdx], objPts, undistortedNormCorners, fx, fy);
         }
 
-        int best = (errs[0] <= errs[1]) ? 0 : 1;
+        int best = (branchErrs[0] <= branchErrs[1]) ? 0 : 1;
         int alt = 1 - best;
+        const double branchMin = std::min(branchErrs[0], branchErrs[1]);
+        const double branchMax = std::max(branchErrs[0], branchErrs[1]);
 
-        res.valid = std::isfinite(errs[best]) && errs[best] < 1e6;
+        RefinePlanarPoseLM(R_cands[best], t_cands[best], objPts, undistortedNormCorners, fx, fy, 12);
+        const double finalBestErr = EvaluatePlanarPoseErrorPx(R_cands[best], t_cands[best], objPts, undistortedNormCorners, fx, fy);
+
+        res.valid = std::isfinite(finalBestErr) && finalBestErr < 1e6;
         res.R_cam_tag = R_cands[best];
         res.t_cam_tag = t_cands[best];
-        res.reprojectionRmsePx1 = errs[best];
+        res.reprojectionRmsePx1 = finalBestErr;
         res.R_cam_tag_alt = R_cands[alt];
         res.t_cam_tag_alt = t_cands[alt];
-        res.reprojectionRmsePx2 = errs[alt];
-        res.ambiguity = std::clamp(errs[best] / std::max(errs[alt], 1e-9), 0.0, 1.0);
+        res.reprojectionRmsePx2 = branchErrs[alt];
+        res.ambiguity = std::clamp(branchMin / std::max(branchMax, 1e-9), 0.0, 1.0);
         return res;
     }
 
@@ -1093,21 +1175,17 @@ namespace FRCBananaSim::Vision
                     out.hasMt1 = true;
                 }
 
-                // MegaTag2: Yaw/orientation-constrained solver using robot_orientation_set
-                if (pipe.enableMegaTag2)
+                // MegaTag2: Yaw/orientation-constrained solver — ONLY active when fresh robot_orientation_set exists
+                if (pipe.enableMegaTag2 && hasRobotOrientation)
                 {
-                    glm::dmat3 mt2R_cv_world = mt1R;
-                    if (hasRobotOrientation)
-                    {
-                        const double rYawRad = DegToRad(robotOrientationSet[0]);
-                        const double rPitchRad = DegToRad(robotOrientationSet[2]);
-                        const double rRollRad = DegToRad(robotOrientationSet[4]);
-                        const glm::dquat robotNwuQ = glm::normalize(glm::dquat(glm::dvec3(rRollRad, rPitchRad, rYawRad)));
-                        const glm::dquat robotEngQ = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(robotNwuQ);
-                        const glm::dquat camWorldEngQ = glm::normalize(robotEngQ * localRotEng);
-                        const glm::dmat3 R_world_cv = CvRotFromEngineCam(glm::mat3_cast(camWorldEngQ));
-                        mt2R_cv_world = glm::transpose(R_world_cv);
-                    }
+                    const double rYawRad = DegToRad(robotOrientationSet[0]);
+                    const double rPitchRad = DegToRad(robotOrientationSet[2]);
+                    const double rRollRad = DegToRad(robotOrientationSet[4]);
+                    const glm::dquat robotNwuQ = glm::normalize(glm::dquat(glm::dvec3(rRollRad, rPitchRad, rYawRad)));
+                    const glm::dquat robotEngQ = Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(robotNwuQ);
+                    const glm::dquat camWorldEngQ = glm::normalize(robotEngQ * localRotEng);
+                    const glm::dmat3 R_world_cv = CvRotFromEngineCam(glm::mat3_cast(camWorldEngQ));
+                    const glm::dmat3 mt2R_cv_world = glm::transpose(R_world_cv);
 
                     glm::dvec3 camPosMt2Eng(0.0);
                     double mt2Rmse = 0.0;
@@ -1119,23 +1197,26 @@ namespace FRCBananaSim::Vision
                     }
                 }
 
-                // Dynamic stddevs[12] from tag count, reprojection RMSE, pixel area, and IPPE ambiguity
+                // Dynamic stddevs[12] from distance^2, tag count, reprojection RMSE, and IPPE ambiguity
                 const double tagCnt = static_cast<double>(worldPts.size() / 4);
                 double avgDist = 0.0;
                 for (const auto& d : out.detections) avgDist += d.distToCamM;
                 avgDist /= std::max<size_t>(1, out.detections.size());
 
-                const double ambPenalty = (tagCnt < 1.5) ? (1.0 + 4.0 * bestSeed->det.ambiguity) : 1.0;
-                const double rmseTerm1 = std::max(0.15, out.mt1ReprojRmsePx);
-                const double sigmaPos1 = std::clamp(0.015 * avgDist * rmseTerm1 * ambPenalty / std::sqrt(tagCnt), 0.01, 2.5);
-                const double sigmaYaw1 = std::clamp(0.8 * avgDist * rmseTerm1 * ambPenalty / std::sqrt(tagCnt), 0.3, 45.0);
+                const double distSq = std::max(0.25, avgDist * avgDist);
+                const double ambPenalty = (tagCnt < 1.5) ? (1.0 + 3.0 * bestSeed->det.ambiguity) : 1.0;
+                const double rmseTerm1 = std::max(0.35, out.mt1ReprojRmsePx);
+                const double sigmaPos1 = std::clamp((0.008 * distSq + 0.018 * avgDist) * rmseTerm1 * ambPenalty / std::sqrt(tagCnt), 0.015, 3.0);
+                const double sigmaYaw1 = std::clamp((0.6 * distSq + 1.0 * avgDist) * rmseTerm1 * ambPenalty / std::sqrt(tagCnt), 0.5, 60.0);
 
-                const double rmseTerm2 = std::max(0.15, out.mt2ReprojRmsePx);
-                const double sigmaPos2 = std::clamp(0.010 * avgDist * rmseTerm2 / std::sqrt(tagCnt), 0.008, 1.5);
+                const double rmseTerm2 = std::max(0.30, out.mt2ReprojRmsePx);
+                const double sigmaPos2 = out.hasMt2
+                    ? std::clamp((0.004 * distSq + 0.010 * avgDist) * rmseTerm2 / std::sqrt(tagCnt), 0.010, 2.0)
+                    : 9999999.0;
                 out.stddevs = {
                     sigmaPos1, sigmaPos1, sigmaPos1 * 1.5, 5.0, 5.0, sigmaYaw1,
-                    sigmaPos2, sigmaPos2, sigmaPos2 * 1.5, 9999999.0, 9999999.0,
-                    hasRobotOrientation ? 9999999.0 : sigmaYaw1
+                    sigmaPos2, sigmaPos2, out.hasMt2 ? (sigmaPos2 * 1.5) : 9999999.0,
+                    9999999.0, 9999999.0, 9999999.0
                 };
             }
         }

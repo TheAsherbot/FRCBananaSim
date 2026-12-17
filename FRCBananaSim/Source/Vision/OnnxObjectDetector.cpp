@@ -8,6 +8,15 @@
 #include "Vision/ColorContourSolver.h"
 
 #if defined(FRCBANANASIM_HAS_ONNX) && FRCBANANASIM_HAS_ONNX
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <onnxruntime_cxx_api.h>
 #endif
 
@@ -24,6 +33,24 @@ namespace FRCBananaSim::Vision
     namespace
     {
         constexpr double kPi = 3.14159265358979323846;
+
+        bool CheckOnnxRuntimeDllLoadable()
+        {
+#if defined(FRCBANANASIM_HAS_ONNX) && FRCBANANASIM_HAS_ONNX
+#ifdef _WIN32
+            static const bool s_loaded = []() -> bool
+            {
+                if (GetModuleHandleW(L"onnxruntime.dll") != nullptr) return true;
+                return LoadLibraryW(L"onnxruntime.dll") != nullptr;
+            }();
+            return s_loaded;
+#else
+            return true;
+#endif
+#else
+            return false;
+#endif
+        }
 
         double RadToDeg(double rad) { return rad * (180.0 / kPi); }
 
@@ -70,6 +97,8 @@ namespace FRCBananaSim::Vision
         std::unique_ptr<Ort::Session> session;
         std::string loadedModelPath;
         std::string loadedLabelsPath;
+        std::string failedModelPath;
+        std::string failedModelError;
         std::vector<std::string> labels;
         int inputW = 320;
         int inputH = 320;
@@ -80,10 +109,22 @@ namespace FRCBananaSim::Vision
         bool EnsureLoaded(const std::string& modelPath, const std::string& labelsPath, std::string& outErr)
         {
             if (modelPath.empty()) return false;
+            if (!CheckOnnxRuntimeDllLoadable())
+            {
+                outErr = "onnxruntime.dll not found (using HSV fallback)";
+                return false;
+            }
+            if (failedModelPath == modelPath)
+            {
+                outErr = failedModelError;
+                return false;
+            }
             std::error_code ec;
             if (!std::filesystem::exists(modelPath, ec))
             {
-                outErr = "ONNX model not found: " + modelPath;
+                failedModelPath = modelPath;
+                failedModelError = "ONNX model not found: " + modelPath;
+                outErr = failedModelError;
                 return false;
             }
             if (session && loadedModelPath == modelPath)
@@ -151,6 +192,8 @@ namespace FRCBananaSim::Vision
 
                 loadedModelPath = modelPath;
                 loadedLabelsPath = labelsPath;
+                failedModelPath.clear();
+                failedModelError.clear();
                 labels = LoadLabelsFile(labelsPath);
                 return !outputNames.empty();
             }
@@ -158,7 +201,9 @@ namespace FRCBananaSim::Vision
             {
                 session.reset();
                 loadedModelPath.clear();
-                outErr = std::string("ONNX load failed: ") + e.what();
+                failedModelPath = modelPath;
+                failedModelError = std::string("ONNX load failed: ") + e.what();
+                outErr = failedModelError;
                 return false;
             }
         }
@@ -176,11 +221,7 @@ namespace FRCBananaSim::Vision
 
     bool OnnxObjectDetector::IsOnnxRuntimeAvailable()
     {
-#if defined(FRCBANANASIM_HAS_ONNX) && FRCBANANASIM_HAS_ONNX
-        return true;
-#else
-        return false;
-#endif
+        return CheckOnnxRuntimeDllLoadable();
     }
 
     ObjectDetectOutput OnnxObjectDetector::Detect(
@@ -323,8 +364,42 @@ namespace FRCBananaSim::Vision
                             rawDets.push_back(std::move(det));
                         };
 
-                        if (pipe.type == "classifier" && shape.size() == 2 && shape[1] >= 1)
+                        bool recognizedOutput = false;
+
+                        if (outputs.size() >= 4
+                            && outputs[0].IsTensor() && outputs[1].IsTensor()
+                            && outputs[2].IsTensor() && outputs[3].IsTensor())
                         {
+                            // Multi-output SSD layout: boxes [1,M,4], classes [1,M], scores [1,M], count [1]
+                            const auto bShape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
+                            if (bShape.size() == 3 && bShape[2] == 4)
+                            {
+                                recognizedOutput = true;
+                                const float* boxes = outputs[0].GetTensorData<float>();
+                                const float* classes = outputs[1].GetTensorData<float>();
+                                const float* scores = outputs[2].GetTensorData<float>();
+                                const float* cntPtr = outputs[3].GetTensorData<float>();
+                                const int maxDet = static_cast<int>(bShape[1]);
+                                const int nDet = std::clamp(static_cast<int>(std::lround(cntPtr ? cntPtr[0] : static_cast<float>(maxDet))), 0, maxDet);
+                                for (int i = 0; i < nDet; ++i)
+                                {
+                                    const double score = scores[i];
+                                    const int clsId = static_cast<int>(std::lround(classes[i]));
+                                    double y0 = boxes[i * 4 + 0];
+                                    double x0 = boxes[i * 4 + 1];
+                                    double y1 = boxes[i * 4 + 2];
+                                    double x1 = boxes[i * 4 + 3];
+                                    if (x1 <= 1.5 && y1 <= 1.5)
+                                    {
+                                        x0 *= dstW; x1 *= dstW; y0 *= dstH; y1 *= dstH;
+                                    }
+                                    pushBox(0.5 * (x0 + x1), 0.5 * (y0 + y1), x1 - x0, y1 - y0, clsId, score);
+                                }
+                            }
+                        }
+                        else if (pipe.type == "classifier" && shape.size() == 2 && shape[1] >= 1)
+                        {
+                            recognizedOutput = true;
                             // Classifier logits/probs [1, C]
                             int bestCls = 0;
                             double bestScore = -1e9;
@@ -350,6 +425,7 @@ namespace FRCBananaSim::Vision
                         }
                         else if (shape.size() == 3 && shape[1] >= 5 && shape[2] > shape[1])
                         {
+                            recognizedOutput = true;
                             // YOLOv8/v11 transposed [1, 4+C, N]
                             const int dims = static_cast<int>(shape[1]);
                             const int numCand = static_cast<int>(shape[2]);
@@ -379,6 +455,7 @@ namespace FRCBananaSim::Vision
                         }
                         else if (shape.size() == 3 && shape[2] == 6)
                         {
+                            recognizedOutput = true;
                             // Post-NMS [1, N, 6]: x0, y0, x1, y1, score, classId
                             const int numCand = static_cast<int>(shape[1]);
                             for (int i = 0; i < numCand; ++i)
@@ -393,8 +470,24 @@ namespace FRCBananaSim::Vision
                                 pushBox(cx, cy, bw, bh, clsId, score);
                             }
                         }
+                        else if (shape.size() == 3 && shape[2] == 5)
+                        {
+                            recognizedOutput = true;
+                            // Single-class YOLOv5 [1, N, 5]: cx, cy, bw, bh, conf
+                            const int numCand = static_cast<int>(shape[1]);
+                            for (int i = 0; i < numCand; ++i)
+                            {
+                                const float* row = data + static_cast<size_t>(i) * 5u;
+                                const double conf = row[4];
+                                if (conf >= pipe.confidenceThreshold)
+                                {
+                                    pushBox(row[0], row[1], row[2], row[3], 0, conf);
+                                }
+                            }
+                        }
                         else if (shape.size() == 3 && shape[2] >= 6)
                         {
+                            recognizedOutput = true;
                             // YOLOv5/v7 [1, N, 5+C]
                             const int numCand = static_cast<int>(shape[1]);
                             const int stride = static_cast<int>(shape[2]);
@@ -419,36 +512,47 @@ namespace FRCBananaSim::Vision
                         }
                         (void)elemCount;
 
-                        // Non-maximum suppression
-                        std::sort(rawDets.begin(), rawDets.end(), [](const ObjectDetectionPixel& a, const ObjectDetectionPixel& b)
+                        if (!recognizedOutput)
                         {
-                            return a.confidence > b.confidence;
-                        });
-                        std::vector<bool> suppressed(rawDets.size(), false);
-                        for (size_t i = 0; i < rawDets.size(); ++i)
+                            impl_->failedModelPath = pipe.modelPath;
+                            impl_->failedModelError = "Unrecognized ONNX output tensor shape (using HSV fallback)";
+                            out.statusMessage = impl_->failedModelError;
+                        }
+                        else
                         {
-                            if (suppressed[i]) continue;
-                            out.detections.push_back(rawDets[i]);
-                            for (size_t j = i + 1; j < rawDets.size(); ++j)
+                            // Non-maximum suppression
+                            std::sort(rawDets.begin(), rawDets.end(), [](const ObjectDetectionPixel& a, const ObjectDetectionPixel& b)
                             {
-                                if (!suppressed[j] && ComputeIoU(rawDets[i].cornersPx, rawDets[j].cornersPx) > pipe.nmsIouThreshold)
+                                return a.confidence > b.confidence;
+                            });
+                            std::vector<bool> suppressed(rawDets.size(), false);
+                            for (size_t i = 0; i < rawDets.size(); ++i)
+                            {
+                                if (suppressed[i]) continue;
+                                out.detections.push_back(rawDets[i]);
+                                for (size_t j = i + 1; j < rawDets.size(); ++j)
                                 {
-                                    suppressed[j] = true;
+                                    if (!suppressed[j] && ComputeIoU(rawDets[i].cornersPx, rawDets[j].cornersPx) > pipe.nmsIouThreshold)
+                                    {
+                                        suppressed[j] = true;
+                                    }
                                 }
                             }
-                        }
 
-                        out.usedOnnx = true;
-                        out.valid = !out.detections.empty();
-                        out.statusMessage = "ONNX Runtime active";
-                        const auto tEnd = std::chrono::steady_clock::now();
-                        out.computeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-                        return out;
+                            out.usedOnnx = true;
+                            out.valid = !out.detections.empty();
+                            out.statusMessage = "ONNX Runtime active";
+                            const auto tEnd = std::chrono::steady_clock::now();
+                            out.computeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+                            return out;
+                        }
                     }
                 }
                 catch (const std::exception& e)
                 {
-                    out.statusMessage = std::string("ONNX inference error (fallback): ") + e.what();
+                    impl_->failedModelPath = pipe.modelPath;
+                    impl_->failedModelError = std::string("ONNX inference error (fallback): ") + e.what();
+                    out.statusMessage = impl_->failedModelError;
                 }
             }
             else

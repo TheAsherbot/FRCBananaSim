@@ -179,6 +179,10 @@ target_compile_definitions(FRCBananaVision PUBLIC FRCBANANASIM_HAS_ONNX=${FRCBAN
 if (FRCBANANASIM_HAS_ONNX_VAL)
     target_include_directories(FRCBananaVision PUBLIC ${ONNXRUNTIME_ROOT}/include)
     target_link_libraries(FRCBananaVision PUBLIC ${ONNXRUNTIME_LIB})
+    if (MSVC)
+        target_link_libraries(FRCBananaVision PUBLIC delayimp)
+        target_link_options(FRCBananaVision INTERFACE /DELAYLOAD:onnxruntime.dll)
+    endif()
 endif()
 
 function(bananasim_copy_onnx_dll target_name)

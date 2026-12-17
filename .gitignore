@@ -50,3 +50,6 @@ build*/
 cmake-build-*
 .vscode
 CLAUDE.md
+enc_temp_folder/
+FRCBananaSim/Resources/Config/limelight_profiles.json
+External/onnxruntime/lib/*.pdb

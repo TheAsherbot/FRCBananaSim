@@ -198,6 +198,7 @@ namespace FRCBananaSim::Vision
             {
                 h.lastOriSetUs = oriAtomic.time;
                 cam.hasRobotOrientation = true;
+                cam.robotOrientationSetSimTimeS = cam.currentSimTimeS;
                 for (int k = 0; k < 6; ++k) cam.robotOrientationSet[k] = oriAtomic.value[k];
             }
 
@@ -223,6 +224,12 @@ namespace FRCBananaSim::Vision
             if (!cam.config.enabled || cam.config.cameraKind == "driver_usb") continue;
             const auto& r = cam.result;
             TableHandles& h = EnsureTable(cam.config.ntTableName);
+            if (r.hb != 0 && h.lastPublishedHb == r.hb && h.lastPublishedPipe == r.activePipeline)
+            {
+                continue;
+            }
+            h.lastPublishedHb = r.hb;
+            h.lastPublishedPipe = r.activePipeline;
 
             h.tv.Set(r.tv);
             h.tx.Set(r.tx);
@@ -246,12 +253,9 @@ namespace FRCBananaSim::Vision
             h.botpose.Set(r.botpose);
             h.botposeWpiBlue.Set(r.botpose_wpiblue);
             h.botposeWpiRed.Set(r.botpose_wpired);
-            if (!r.botpose_orb_wpiblue.empty())
-            {
-                h.botposeOrb.Set(r.botpose_orb);
-                h.botposeOrbWpiBlue.Set(r.botpose_orb_wpiblue);
-                h.botposeOrbWpiRed.Set(r.botpose_orb_wpired);
-            }
+            h.botposeOrb.Set(r.botpose_orb);
+            h.botposeOrbWpiBlue.Set(r.botpose_orb_wpiblue);
+            h.botposeOrbWpiRed.Set(r.botpose_orb_wpired);
             h.stddevs.Set(r.stddevs);
 
             h.cameraposeRobotspace.Set(r.camerapose_robotspace);

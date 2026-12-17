@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -633,11 +634,12 @@ namespace FRCBananaSim::Renderer::UI
 
                     const auto& rep = validationReports_[static_cast<size_t>(selectedReportIdx_)];
                     std::vector<double> xs, mt1Cm, mt2Cm, detPct;
+                    const double kGap = std::numeric_limits<double>::quiet_NaN();
                     for (const auto& s : rep.samples)
                     {
                         xs.push_back(s.paramValue);
-                        mt1Cm.push_back(s.detected ? s.mt1ErrorCm : 0.0);
-                        mt2Cm.push_back(s.detected ? s.mt2ErrorCm : 0.0);
+                        mt1Cm.push_back(s.detected ? s.mt1ErrorCm : kGap);
+                        mt2Cm.push_back(s.detected ? s.mt2ErrorCm : kGap);
                         detPct.push_back(s.detectionRatePct);
                     }
 

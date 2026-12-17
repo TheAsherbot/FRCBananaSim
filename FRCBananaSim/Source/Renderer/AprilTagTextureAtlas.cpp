@@ -35,6 +35,19 @@ namespace FRCBananaSim::Renderer
 {
     namespace
     {
+        uint8_t LinearToSrgbByte(float lin)
+        {
+            const float c = std::clamp(lin, 0.0f, 1.0f);
+            const float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+            return static_cast<uint8_t>(std::lround(std::clamp(s, 0.0f, 1.0f) * 255.0f));
+        }
+
+        float SrgbByteToLinear(uint8_t b)
+        {
+            const float c = static_cast<float>(b) / 255.0f;
+            return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+
         constexpr uint8_t kPrintedWhiteRgb = 242;
         constexpr uint8_t kPrintedBlackRgb = 18;
 
@@ -199,11 +212,25 @@ namespace FRCBananaSim::Renderer
                     const size_t dst = (static_cast<size_t>(y) * nextDim + x) * 4u;
                     for (int c = 0; c < 3; ++c)
                     {
-                        const uint32_t sum = static_cast<uint32_t>(prev[i00 + c])
-                            + static_cast<uint32_t>(prev[i10 + c])
-                            + static_cast<uint32_t>(prev[i01 + c])
-                            + static_cast<uint32_t>(prev[i11 + c]);
-                        next[dst + c] = static_cast<uint8_t>((sum + 2u) / 4u);
+                        if (curDim > cells)
+                        {
+                            // Exact integer-aligned mips (>= 10x10): all 4 sub-texels belong to the same bit cell
+                            const uint32_t sum = static_cast<uint32_t>(prev[i00 + c])
+                                + static_cast<uint32_t>(prev[i10 + c])
+                                + static_cast<uint32_t>(prev[i01 + c])
+                                + static_cast<uint32_t>(prev[i11 + c]);
+                            next[dst + c] = static_cast<uint8_t>((sum + 2u) / 4u);
+                        }
+                        else
+                        {
+                            // Sub-cell mips (< 10x10): average in linear light for energy-preserving sRGB
+                            const float linAvg = 0.25f * (
+                                SrgbByteToLinear(prev[i00 + c])
+                                + SrgbByteToLinear(prev[i10 + c])
+                                + SrgbByteToLinear(prev[i01 + c])
+                                + SrgbByteToLinear(prev[i11 + c]));
+                            next[dst + c] = LinearToSrgbByte(linAvg);
+                        }
                     }
                     next[dst + 3u] = 255u;
                 }
@@ -244,7 +271,7 @@ namespace FRCBananaSim::Renderer
         for (size_t level = 0; level < mips.size(); ++level)
         {
             const int d = dims[level];
-            glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), GL_RGBA8, d, d, 0,
+            glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), GL_SRGB8_ALPHA8, d, d, 0,
                 GL_RGBA, GL_UNSIGNED_BYTE, mips[level].data());
         }
 

@@ -84,6 +84,8 @@ namespace FRCBananaSim::Vision
             int64_t lastOriSetUs = 0;
             int64_t lastCropSetUs = 0;
             int64_t lastFilterSetUs = 0;
+            uint64_t lastPublishedHb = UINT64_MAX;
+            int lastPublishedPipe = -1;
         };
 
         TableHandles& EnsureTable(const std::string& tableName);
