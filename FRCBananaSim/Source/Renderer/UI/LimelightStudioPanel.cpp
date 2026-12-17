@@ -393,6 +393,54 @@ namespace FRCBananaSim::Renderer::UI
             // ================================================================
             if (ImGui::BeginTabItem("Camera Visuals"))
             {
+                // Live preview pinned above the controls: same output texture the
+                // detector reads, so slider changes are visible on the next capture
+                // without switching tabs. Controls scroll in a child region below.
+                {
+                    const float availW = std::max(240.0f, ImGui::GetContentRegionAvail().x);
+                    const float availH = std::max(200.0f, ImGui::GetContentRegionAvail().y);
+                    const float aspect = static_cast<float>(std::max(1, st.renderConfig.intrinsics.height))
+                        / static_cast<float>(std::max(1, st.renderConfig.intrinsics.width));
+                    float previewW = std::min(availW, 640.0f);
+                    float previewH = previewW * aspect;
+                    const float maxPreviewH = availH * 0.45f;
+                    if (previewH > maxPreviewH)
+                    {
+                        previewH = maxPreviewH;
+                        previewW = previewH / aspect;
+                    }
+                    const ImVec2 imgSize(previewW, previewH);
+                    const float indent = std::max(0.0f, (availW - previewW) * 0.5f);
+                    if (indent > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+                    const ImVec2 imgOrigin = ImGui::GetCursorScreenPos();
+                    const uint32_t texId = st.runtimeActive ? renderer.GetCameraOutputTexture(st.renderConfig.name) : 0u;
+                    if (texId != 0u)
+                    {
+                        ImGui::Image(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(texId)), imgSize, ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+                    }
+                    else
+                    {
+                        ImGui::Dummy(imgSize);
+                        ImGui::GetWindowDrawList()->AddRectFilled(
+                            imgOrigin, ImVec2(imgOrigin.x + imgSize.x, imgOrigin.y + imgSize.y), IM_COL32(18, 20, 26, 255));
+                        const char* msg = st.runtimeActive ? "Waiting for first capture..." : "Limelight is OFF";
+                        const ImVec2 textSize = ImGui::CalcTextSize(msg);
+                        ImGui::GetWindowDrawList()->AddText(
+                            ImVec2(imgOrigin.x + (imgSize.x - textSize.x) * 0.5f,
+                                   imgOrigin.y + (imgSize.y - textSize.y) * 0.5f - 14.0f),
+                            IM_COL32(240, 160, 80, 255), msg);
+                        if (!st.runtimeActive)
+                        {
+                            const float btnW = 110.0f;
+                            ImGui::SetCursorScreenPos(ImVec2(imgOrigin.x + (imgSize.x - btnW) * 0.5f,
+                                                              imgOrigin.y + imgSize.y * 0.5f + 6.0f));
+                            if (ImGui::Button("Turn On##VisualsPreview", ImVec2(btnW, 0.0f)))
+                                visionSystem.SetCameraActive(static_cast<size_t>(selectedCamIdx_), true);
+                            ImGui::SetCursorScreenPos(ImVec2(imgOrigin.x, imgOrigin.y + imgSize.y + 4.0f));
+                        }
+                    }
+                }
+                ImGui::BeginChild("##CameraVisualsControls", ImVec2(0.0f, 0.0f), false);
                 ImGui::TextWrapped("Per-camera visuals for %s, saved to limelight_profiles.json (sidecar untouched). "
                     "Preview shows the exact output texture the detector reads. Default = Follow Main with the "
                     "full HDR optics chain, exactly as before.", st.config.name.c_str());
@@ -535,6 +583,7 @@ namespace FRCBananaSim::Renderer::UI
                         profileStore, profileStorePath, robotKey, &err);
                     if (!err.empty()) statusBanner_ = err;
                 }
+                ImGui::EndChild();
                 ImGui::EndTabItem();
             }
 
