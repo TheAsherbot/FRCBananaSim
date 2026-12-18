@@ -10,6 +10,7 @@
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/ReplayRunner.h"
 #include "Recording/RecordingTypes.h"
+#include "Robot/Schema/RobotSidecar.h"
 
 #include <string>
 #include <vector>
@@ -51,10 +52,15 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
          *        Channels are looked up by key in the schema; a mechanism
          *        without those keys plots its first channels instead.
          */
+        /// Motor-rotation channels are converted to mechanism SI with
+        /// the sidecar (when given) and labeled as converted; a
+        /// conversion error is shown instead of plotting raw rotations
+        /// as if they were SI.
         void RenderLiveMechanismPlots(
             const Recording::RecordingSchema& schema,
             const std::vector<Recording::Frame>& frames,
-            const std::vector<std::string>& activeMechanisms);
+            const std::vector<std::string>& activeMechanisms,
+            const Robot::Schema::RobotSidecar* sidecar = nullptr);
 
         /** @brief Generic channel-keyed series plot (one axes, N traces). */
         void RenderChannelSeriesPlot(

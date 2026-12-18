@@ -25,7 +25,7 @@ bs::BananaSimRecorder m_recorder{"Banana2027"};
 Robot::Robot() {
   m_recorder.AddBattery();
   m_recorder.AddSwerve("Swerve", [this] { return m_drive.GetRecorderSample(); });
-  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead(), {.gearing = 9.0, .drumRadiusM = 0.0254});
+  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead());  // no gearing/drum numbers: see below
   m_recorder.AddArm("Wrist", [this] { return bs::MechSample{ .appliedVolts = m_wrist.Volts(),
       .position = m_wrist.AngleRad(), .velocity = m_wrist.VelRadps(), .statorCurrentA = m_wrist.Amps() }; });
   m_recorder.SetPoseSource([this] { return m_poseEstimator.GetEstimatedPosition(); });
@@ -55,24 +55,47 @@ Call all of these once, before `Start()`. Registering after `Start()` is rejecte
 | Call | Meaning |
 | :--- | :--- |
 | `AddBattery(totalCurrentA = nullptr)` | Battery voltage from `RobotController`, plus an optional total-current getter (A). Without it, `totalCurrent` streams NaN. |
-| `AddSwerve(name, fn)` | `fn` returns `SwerveSample`: 4 modules (FL, FR, BL, BR) × steer/drive `MechSample` (steer rad, drive wheel rad), robot-relative measured `ChassisSpeeds`, gyro yaw rad. |
-| `AddElevator(name, fn)` | `MechSample` in m, m/s. |
-| `AddArm(name, fn)` | Rotary joint in rad, rad/s — arm/hood/wrist/turret/four-bar; sidecar role picks the fitter. |
-| `AddFlywheel(name, fn)` / `AddRoller(name, fn)` | Rotary in rad, rad/s. |
-| `AddDifferential(name, fn)` / `AddCoupling(name, fn)` | `fn` returns `std::array<MechSample, 2>` (axes A and B). |
+| `AddSwerve(name, fn[, units])` | `fn` returns `SwerveSample`: 4 modules (FL, FR, BL, BR) × steer/drive `MechSample` (steer rad, drive wheel rad), robot-relative measured `ChassisSpeeds`, gyro yaw rad. |
+| `AddElevator(name, fn[, units])` | `MechSample` in m, m/s. |
+| `AddArm(name, fn[, units])` | Rotary joint in rad, rad/s — arm/hood/wrist/turret/four-bar; sidecar role picks the fitter. |
+| `AddFlywheel(name, fn[, units])` / `AddRoller(name, fn[, units])` | Rotary in rad, rad/s. |
+| `AddDifferential(name, fn[, units])` / `AddCoupling(name, fn[, units])` | `fn` returns `std::array<MechSample, 2>` (axes A and B). |
 | `AddLimelight(ntTableName)` | Subscribes to that Limelight NT table for botpose/report channels. The recorder never writes to the table. |
 | `SetPoseSource(fn)` | `fn` returns `frc::Pose2d` or `frc::Pose3d` (two overloads). |
-| `SetSoftLimits(name, minPos, maxPos)` | Flag-only position limits in mechanism SI. May be called before or after `Start()`. |
+| `SetSoftLimits(name, minPos, maxPos)` | Flag-only position limits in mechanism SI. May be called before or after `Start()`. Ignored (with a warning) for motor-rotation mechanisms — the recorder does not know the gearing, so it cannot compare rotations against SI limits. |
 | `AddMainThreadUpdateHook(fn)` | Runs at the top of every `Update()` on the main thread. The vendor adapters register their cache refresh here. |
 
-`MechSample` is all SI at the mechanism output. Leave anything unknown as NaN; it streams as "missing", never as a made-up zero. Record **both** `appliedVolts` (measured motor output voltage — the primary replay input; it already includes real battery sag, so replay drives it as-is without re-sagging) and `command` (mode + setpoint, for plots and command replay). `ControlMode` is `Disabled / DutyCycle / Voltage / TorqueCurrent / PositionVoltage / VelocityVoltage / MotionMagic / Other`.
+`MechSample` position/velocity (and position/velocity setpoint demands) are SI at the mechanism output by default (`SampleUnits::MechanismSI`). Pass `SampleUnits::MotorRotations` as the optional last `Add*` argument to stream raw motor rotations instead — the schema tags those channels `unitKind: "motorRotations"` and the desktop converts them to SI from the sidecar (below). That is what the vendor adapters do. Leave anything unknown as NaN; it streams as "missing", never as a made-up zero. Record **both** `appliedVolts` (measured motor output voltage — the primary replay input; it already includes real battery sag, so replay drives it as-is without re-sagging) and `command` (mode + setpoint, for plots and command replay). `ControlMode` is `Disabled / DutyCycle / Voltage / TorqueCurrent / PositionVoltage / VelocityVoltage / MotionMagic / Other`.
 
-### Vendor adapters (optional one-liners)
+### Vendor adapters — `BananaSimRecorderCTRE.h` / `BananaSimRecorderREV.h` (optional one-liners)
 
-`bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller/AddDifferential/AddCoupling(rec, name, talon, options)` and the same set under `bs::rev::` for SparkMax/SparkFlex. Options: `gearing` (motor rotations per mechanism rotation), `drumRadiusM` (>0 for linear m, m/s output), `positionOffset`, `invertPosition`. If your Talon `SensorToMechanismRatio` or REV encoder conversion already reports mechanism units, leave `gearing` at 1.0.
+**What they are:** one-line registration helpers for a mechanism driven by a CTRE TalonFX (or other Phoenix 6 motor) or a REV SparkMax/SparkFlex. Instead of you writing a getter lambda that reads the controller every loop, the adapter does it: applied volts, stator/supply current, encoder position/velocity, and the control mode + setpoint the controller is actually running. Values are snapshotted on the main thread in `Update()`; the sampled getter only copies that snapshot, so `EnableHighRate()` sampling never touches Phoenix/REVLib off the main thread (at high rate adapter channels update at main-loop rate and repeat between refreshes).
 
-- **CTRE** reads motor voltage, stator/supply current, position, velocity, and the applied control request mode + setpoint. Status signals are refreshed and snapshotted on the main thread in `Update()`; the sampled getter only copies the snapshot, so high-rate sampling never touches Phoenix off the main thread. At high rate CTRE channels therefore update at main-loop rate and repeat between refreshes.
-- **REV** reads `GetAppliedOutput() * GetBusVoltage()`, output (stator) current, encoder position/velocity, and the closed-loop setpoint + control type, snapshotted the same way. REV controllers report no direct supply current, so `supplyA` streams NaN rather than an estimate.
+**Add one when** the mechanism runs on that vendor's controllers and you want zero getter boilerplate — the common case:
+
+```cpp
+#include "BananaSimRecorderCTRE.h"   // or BananaSimRecorderREV.h
+bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead());
+bs::rev::AddRoller(m_recorder, "Intake", m_intake.Spark());
+```
+
+**Skip them when** position comes from a custom/external sensor, the actuator is a servo or another vendor's controller, or you want to report something the adapter cannot see (a fused/estimated state, a mechanism-side encoder). Write the `MechSample` getter yourself instead — the core recorder works completely without either adapter header:
+
+```cpp
+// Same elevator, no adapter: hand-written getter in mechanism SI.
+m_recorder.AddElevator("Elevator", [this] {
+  return bs::MechSample{ .appliedVolts = m_elevator.Volts(),
+      .position = m_elevator.HeightM(), .velocity = m_elevator.VelMps(),
+      .statorCurrentA = m_elevator.Amps() };
+});
+```
+
+**Units — no gearing or drum numbers in robot code.** Adapters stream **raw motor rotations** (position in rotations, velocity in rotations/s, position/velocity setpoints likewise), tagged `unitKind: "motorRotations"` in the schema so every recording self-describes. CalibrationConfigurator converts to mechanism SI on the desktop using the sidecar — `gearRatio` for rotary mechanisms (differential/coupling axes use `gearRatios[0]/[1]` when set; swerve motor-unit channels use `steerGearRatio`/`driveGearRatio`), plus `drumRadius_m` (Sidecar Configurator → mechanism → Spool Radius) for elevators. Conversion is applied in the fit path and live plots and labeled with the factors used; if the sidecar mechanism is missing, `gearRatio` is not positive, or an elevator has no `drumRadius_m`, you get a clear error naming the field to set — never a silent assumption. The recording itself always stores what was streamed.
+
+That means the encoder must report **motor** rotations: do not set Phoenix `SensorToMechanismRatio` (or set it to 1) and leave REV encoder position/velocity conversion factors at 1, or the desktop would divide by the gear ratio a second time. The only adapter options left are robot-side wiring/zero knowledge the sidecar does not carry: `positionOffsetRot` (added to streamed position, in motor rotations) and `invertPosition` (flip position/velocity/setpoint sign), e.g. `bs::ctre::AddArm(m_recorder, "Wrist", talon, {.invertPosition = true})`.
+
+- **CTRE** (`bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller/AddDifferential/AddCoupling(rec, name, talon[, options])`) reads motor voltage, stator/supply current, position, velocity, and the applied control request mode + setpoint.
+- **REV** (same set under `bs::rev::`) reads `GetAppliedOutput() * GetBusVoltage()`, output (stator) current, encoder position/velocity (RPM converted to rotations/s), and the closed-loop setpoint + control type. REV controllers report no direct supply current, so `supplyA` streams NaN rather than an estimate.
 
 ## Lifecycle
 
@@ -102,14 +125,14 @@ While FMS is connected the recorder publishes state only (schema + `State` at ~2
 | Topic | Type | Dir | Content |
 | :--- | :--- | :--- | :--- |
 | `/BananaSim/ProtocolVersion` | string, retained | R→D | `"3.0.0"` |
-| `/BananaSim/Schema` | string JSON, retained | R→D | `{robotName, bootId, schemaHash, frameLayoutVersion, channelCount, mechanisms:[{name, kind, channels:[{key, unit, index}]}], poseSource:{type, channels}, limelights:[{name, table, channels}], channels:[flat index/key/unit/mechanism]}` |
+| `/BananaSim/Schema` | string JSON, retained | R→D | `{robotName, bootId, schemaHash, frameLayoutVersion, channelCount, mechanisms:[{name, kind, channels:[{key, unit, unitKind, index}]}], poseSource:{type, channels}, limelights:[{name, table, channels}], channels:[flat index/key/unit/unitKind/mechanism]}` |
 | `/BananaSim/Frames` | raw, `sendAll`, pollStorage 1024 | R→D | 1..N frames per message (N > 1 in high-rate mode) |
 | `/BananaSim/State` | string JSON, retained, on change + ~2 Hz | R→D | `{aliveCounter, mode, enabled, fms:{connected,event,matchType,matchNum,alliance}, streamOnFms, highRate, recording:{state: IDLE/RECORDING/READY, id, label, active[], firstSeq, lastSeq, bundleAvailable, bundleAcked, events[]}, bufferFirstSeq, nextSeq, softLimitFlags[], softLimitLatched[]}` |
 | `/BananaSim/Request` | string JSON, `sendAll` | D→R | `{reqId, type: "BACKFILL" with ranges:[{fromSeq,toSeq}] (or single fromSeq/toSeq) / "REQUEST_BUNDLE" / "BUNDLE_ACK" with optional sha256, recordingId}` |
 | `/BananaSim/Backfill` | raw, `sendAll` | R→D | Frames, same encoding as `Frames` |
 | `/BananaSim/Transfer/Meta`, `/Transfer/Chunk` | string retained / raw `sendAll` | R→D | Final bundle metadata (incl. SHA-256, frame counts, `truncated`) + 16 KiB chunks |
 
-Frame encoding (little-endian, 28-byte header + f32 values): `u16 magic 0xBA5E | u8 layoutVer (=1) | u8 flags (enabled, test, auto, teleop, fms, highRate) | u32 schemaHash | u32 seq (wraps; compare within a recording) | u32 recordingId (0 = not in a Test recording; high 16 bits from the random per-`Start()` boot id, low 16 a per-boot counter) | f64 fpgaTimeS (sample time) | f32 matchTimeS (NaN when no match) | f32 values[channelCount] (NaN = missing; order defined by Schema)`. Every `MechSample` expands to 7 channels: `appliedV, cmdMode, cmdDemand, pos, vel, statorA, supplyA`. Channel order is mechanisms in registration order, then pose, then Limelights; the schema's per-channel `index` is authoritative.
+Frame encoding (little-endian, 28-byte header + f32 values): `u16 magic 0xBA5E | u8 layoutVer (=1) | u8 flags (enabled, test, auto, teleop, fms, highRate) | u32 schemaHash | u32 seq (wraps; compare within a recording) | u32 recordingId (0 = not in a Test recording; high 16 bits from the random per-`Start()` boot id, low 16 a per-boot counter) | f64 fpgaTimeS (sample time) | f32 matchTimeS (NaN when no match) | f32 values[channelCount] (NaN = missing; order defined by Schema)`. Every `MechSample` expands to 7 channels: `appliedV, cmdMode, cmdDemand, pos, vel, statorA, supplyA`. `pos`/`vel`/`cmdDemand` carry a per-channel `unitKind`: `"mechanismSI"` (hand-written getters; m or rad at the mechanism output) or `"motorRotations"` (vendor adapters; raw motor rotations and rotations/s, converted to SI on the desktop from the sidecar before fitting/plotting). Channel order is mechanisms in registration order, then pose, then Limelights; the schema's per-channel `index` is authoritative.
 
 Bundle payload: `"BSB1" | u32 schemaJsonLen | schema JSON | u32 metaJsonLen | meta JSON | concatenated encoded frames`. Each chunk message is the established 16-byte chunk frame `u32 bundleSeq (= recordingId) | u32 chunkIndex | u32 numChunks | u32 payloadBytes | payload (≤16384 B)`, and `Transfer/Meta` carries the SHA-256 of the whole payload.
 

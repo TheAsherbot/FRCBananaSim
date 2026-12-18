@@ -5,6 +5,8 @@
 
 #include "Recording/FitGates.h"
 
+#include "Recording/UnitConversion.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -345,5 +347,19 @@ namespace FRCBananaSim::Recording
                 recording, recording.schema.ChannelIndex("Pose", keys[i]), fpgaTimeS);
         }
         return true;
+    }
+
+    FitGateResult EvaluateFitGates(const Recording& recording, const std::string& mechanismName,
+                                   const Robot::Schema::RobotSidecar& sidecar)
+    {
+        UnitConversionResult converted = ConvertMotorUnitsToSI(recording, sidecar, mechanismName);
+        if (!converted.Ok())
+        {
+            FitGateResult result;
+            result.pass = false;
+            result.reasons = converted.errors;
+            return result;
+        }
+        return EvaluateFitGates(converted.recording, mechanismName);
     }
 }

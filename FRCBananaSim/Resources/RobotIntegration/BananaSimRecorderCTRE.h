@@ -3,7 +3,7 @@
  * @brief Optional Phoenix 6 one-liner adapters for BananaSimRecorder.
  *
  * Example:
- *   bs::ctre::AddElevator(rec, "Elevator", talon, {.gearing = 9.0, .drumRadiusM = 0.0254});
+ *   bs::ctre::AddElevator(rec, "Elevator", talon);
  *
  * Each adapter registers the mechanism with the recorder plus a main-thread
  * refresh hook: status signals are refreshed and the applied control request
@@ -13,11 +13,14 @@
  * the main-loop rate and repeat between refreshes; their frame timestamp is
  * still the sample time.
  *
- * Conversions: gearing is motor rotations per mechanism rotation and
- * drumRadiusM (when > 0) turns mechanism radians into meters. If your Talon
- * config already applies SensorToMechanismRatio so GetPosition() reports
- * mechanism rotations, leave gearing at 1.0. Position/velocity setpoint
- * demands are converted with the same factors as measured position/velocity.
+ * Units: position/velocity and position/velocity setpoint demands stream
+ * as raw MOTOR rotations (rotations/s for velocity), tagged
+ * unitKind="motorRotations" in the schema. There are no gearing/drum
+ * numbers to type here: CalibrationConfigurator converts to mechanism
+ * SI using the sidecar gearRatio (and drumRadius_m for elevators).
+ * That means GetPosition() must report motor rotations: do NOT set
+ * SensorToMechanismRatio (or set it to 1), or the desktop would divide
+ * by the gear ratio a second time.
  * Duty-cycle closed-loop requests (PositionDutyCycle etc.) report as the
  * matching PositionVoltage/VelocityVoltage/MotionMagic mode, since the
  * demand units are the same; open-loop duty cycle reports DutyCycle.
@@ -52,36 +55,27 @@
 
 namespace FRCBananaSim::RobotIntegration::ctre
 {
+    /// No gearing/drum options on purpose: the adapter streams raw motor
+    /// rotations and the desktop converts to mechanism SI from the
+    /// sidecar (gearRatio, drumRadius_m). The two options left are
+    /// robot-side wiring/zero knowledge the sidecar mechanism does not
+    /// carry: where the encoder zero sits, and its sign.
     struct MotorOptions
     {
-        double gearing = 1.0;      ///< motor rotations per mechanism rotation
-        double drumRadiusM = 0.0;  ///< >0: linear output, pos/vel in m, m/s
-        double positionOffset = 0.0; ///< added after conversion, mechanism SI
-        bool invertPosition = false;
+        double positionOffsetRot = 0.0; ///< added to streamed position, motor rotations
+        bool invertPosition = false;    ///< flip position/velocity/setpoint sign
     };
 
     namespace detail
     {
-        inline double RotationsToSI(double rotations, const MotorOptions& opt)
+        inline double MotorPosition(double rotations, const MotorOptions& opt)
         {
-            const double gearing = opt.gearing != 0.0 ? opt.gearing : 1.0;
-            double mechRad = rotations / gearing * 6.283185307179586;
-            if (opt.invertPosition)
-            {
-                mechRad = -mechRad;
-            }
-            return opt.drumRadiusM > 0.0 ? mechRad * opt.drumRadiusM : mechRad;
+            return (opt.invertPosition ? -rotations : rotations) + opt.positionOffsetRot;
         }
 
-        inline double RotationsPerSecToSI(double rps, const MotorOptions& opt)
+        inline double MotorVelocity(double rps, const MotorOptions& opt)
         {
-            const double gearing = opt.gearing != 0.0 ? opt.gearing : 1.0;
-            double mechRadPerSec = rps / gearing * 6.283185307179586;
-            if (opt.invertPosition)
-            {
-                mechRadPerSec = -mechRadPerSec;
-            }
-            return opt.drumRadiusM > 0.0 ? mechRadPerSec * opt.drumRadiusM : mechRadPerSec;
+            return opt.invertPosition ? -rps : rps;
         }
 
         /// Main-thread-refreshed snapshot of one Phoenix motor. The recorder
@@ -113,9 +107,8 @@ namespace FRCBananaSim::RobotIntegration::ctre
                 sample.appliedVolts = voltage.GetValueAsDouble();
                 sample.statorCurrentA = stator.GetValueAsDouble();
                 sample.supplyCurrentA = supply.GetValueAsDouble();
-                sample.position = RotationsToSI(position.GetValueAsDouble(), m_options) +
-                                  m_options.positionOffset;
-                sample.velocity = RotationsPerSecToSI(velocity.GetValueAsDouble(), m_options);
+                sample.position = MotorPosition(position.GetValueAsDouble(), m_options);
+                sample.velocity = MotorVelocity(velocity.GetValueAsDouble(), m_options);
                 sample.command = ReadAppliedCommand();
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_snapshot = sample;
@@ -148,32 +141,32 @@ namespace FRCBananaSim::RobotIntegration::ctre
                 if (const auto* req = dynamic_cast<const PositionVoltage*>(&request))
                 {
                     return {ControlMode::PositionVoltage,
-                            RotationsToSI(req->Position.value(), m_options) + m_options.positionOffset};
+                            MotorPosition(req->Position.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const PositionDutyCycle*>(&request))
                 {
                     return {ControlMode::PositionVoltage,
-                            RotationsToSI(req->Position.value(), m_options) + m_options.positionOffset};
+                            MotorPosition(req->Position.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const VelocityVoltage*>(&request))
                 {
                     return {ControlMode::VelocityVoltage,
-                            RotationsPerSecToSI(req->Velocity.value(), m_options)};
+                            MotorVelocity(req->Velocity.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const VelocityDutyCycle*>(&request))
                 {
                     return {ControlMode::VelocityVoltage,
-                            RotationsPerSecToSI(req->Velocity.value(), m_options)};
+                            MotorVelocity(req->Velocity.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const MotionMagicVoltage*>(&request))
                 {
                     return {ControlMode::MotionMagic,
-                            RotationsToSI(req->Position.value(), m_options) + m_options.positionOffset};
+                            MotorPosition(req->Position.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const MotionMagicDutyCycle*>(&request))
                 {
                     return {ControlMode::MotionMagic,
-                            RotationsToSI(req->Position.value(), m_options) + m_options.positionOffset};
+                            MotorPosition(req->Position.value(), m_options)};
                 }
                 return {ControlMode::Other, 0.0};
             }
@@ -221,7 +214,7 @@ namespace FRCBananaSim::RobotIntegration::ctre
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddElevator(std::move(n), std::move(fn));
+                              r.AddElevator(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -231,7 +224,7 @@ namespace FRCBananaSim::RobotIntegration::ctre
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddArm(std::move(n), std::move(fn));
+                              r.AddArm(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -241,7 +234,7 @@ namespace FRCBananaSim::RobotIntegration::ctre
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddFlywheel(std::move(n), std::move(fn));
+                              r.AddFlywheel(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -251,7 +244,7 @@ namespace FRCBananaSim::RobotIntegration::ctre
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddRoller(std::move(n), std::move(fn));
+                              r.AddRoller(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -261,7 +254,7 @@ namespace FRCBananaSim::RobotIntegration::ctre
     {
         detail::AddPair(rec, std::move(name), motorA, motorB, optionsA, optionsB,
                         [](BananaSimRecorder& r, std::string n, auto fn) {
-                            r.AddDifferential(std::move(n), std::move(fn));
+                            r.AddDifferential(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                         });
     }
 
@@ -271,7 +264,7 @@ namespace FRCBananaSim::RobotIntegration::ctre
     {
         detail::AddPair(rec, std::move(name), motorA, motorB, optionsA, optionsB,
                         [](BananaSimRecorder& r, std::string n, auto fn) {
-                            r.AddCoupling(std::move(n), std::move(fn));
+                            r.AddCoupling(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                         });
     }
 } // namespace FRCBananaSim::RobotIntegration::ctre

@@ -5,6 +5,8 @@
 
 #include "Recording/RecordingAdapters.h"
 
+#include "Recording/UnitConversion.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -231,13 +233,18 @@ namespace FRCBananaSim::Recording
     }
 
     CalibrationLogBundle ToLegacyBundle(
-        const Recording& recording,
+        const Recording& recordingIn,
         const std::string& mechanismName,
         const Robot::Schema::RobotSidecar& sidecar,
         ReplayInputPolicy policy,
         std::string* outWarning)
     {
         std::vector<std::string> warnings;
+        // Motor rotations -> mechanism SI from the sidecar, before any
+        // fitting math sees the values.
+        UnitConversionResult converted = ConvertMotorUnitsToSI(recordingIn, sidecar, mechanismName);
+        for (const auto& note : converted.notes) warnings.push_back("converted: " + note);
+        const Recording& recording = converted.recording;
         CalibrationLogBundle bundle;
         bundle.robotName = recording.schema.robotName;
         bundle.testId = recording.label;
@@ -295,6 +302,13 @@ namespace FRCBananaSim::Recording
         else
         {
             bundle.subsystem = "mechanisms." + mechanismName;
+        }
+
+        if (!converted.Ok())
+        {
+            for (const auto& err : converted.errors) warnings.push_back(err);
+            if (outWarning) *outWarning = JoinWarnings(warnings);
+            return bundle; // no samples: unconverted motor units must not fit
         }
 
         const RecordingSchema& schema = recording.schema;

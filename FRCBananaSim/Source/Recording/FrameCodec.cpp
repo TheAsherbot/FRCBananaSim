@@ -176,7 +176,7 @@ namespace FRCBananaSim::Recording
         for (const auto& m : schema.mechanisms)
         {
             mix("mech:" + m.name + ":" + m.kind);
-            for (const auto& c : m.channels) mix("chan:" + c.key + ":" + c.unit);
+            for (const auto& c : m.channels) mix("chan:" + c.key + ":" + c.unit + ":" + c.unitKind);
         }
         return hash;
     }
@@ -234,7 +234,8 @@ namespace FRCBananaSim::Recording
                             if (cj.is_object() && cj.contains("key") && cj["key"].is_string())
                             {
                                 pose.channels.push_back({ cj["key"].get<std::string>(),
-                                                          cj.value("unit", "") });
+                                                          cj.value("unit", ""),
+                                                          cj.value("unitKind", kUnitKindMechanismSI) });
                             }
                         }
                         if (!pose.channels.empty()) trailingMechanisms.push_back(std::move(pose));
@@ -281,7 +282,8 @@ namespace FRCBananaSim::Recording
                                 if (cj.is_object() && cj.contains("key") && cj["key"].is_string())
                                 {
                                     mech.channels.push_back({ cj["key"].get<std::string>(),
-                                                              cj.value("unit", "") });
+                                                              cj.value("unit", ""),
+                                                              cj.value("unitKind", kUnitKindMechanismSI) });
                                 }
                             }
                             if (!mech.channels.empty())
@@ -326,11 +328,11 @@ namespace FRCBananaSim::Recording
                         {
                             if (cj.is_string())
                             {
-                                mech.channels.push_back({ cj.get<std::string>(), "" });
+                                mech.channels.push_back({ cj.get<std::string>(), "", kUnitKindMechanismSI });
                             }
                             else if (cj.is_object() && cj.contains("key") && cj["key"].is_string())
                             {
-                                mech.channels.push_back({ cj["key"].get<std::string>(), cj.value("unit", "") });
+                                mech.channels.push_back({ cj["key"].get<std::string>(), cj.value("unit", ""), cj.value("unitKind", kUnitKindMechanismSI) });
                             }
                             else
                             {
@@ -380,7 +382,7 @@ namespace FRCBananaSim::Recording
             nlohmann::json channels = nlohmann::json::array();
             for (const auto& c : m.channels)
             {
-                channels.push_back({ { "key", c.key }, { "unit", c.unit } });
+                channels.push_back({ { "key", c.key }, { "unit", c.unit }, { "unitKind", c.unitKind } });
             }
             mechs.push_back({ { "name", m.name }, { "kind", m.kind }, { "channels", std::move(channels) } });
         }

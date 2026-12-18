@@ -1449,7 +1449,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
             for (const auto& mech : mechs)
             {
-                auto gate = Recording::EvaluateFitGates(entry.recording, mech);
+                auto gate = Recording::EvaluateFitGates(entry.recording, mech, m_sidecar);
                 entry.gateReasons[mech] = gate.pass
                                               ? std::vector<std::string>{}
                                               : gate.reasons;
@@ -3774,7 +3774,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 ImGui::BeginChild("##BottomLiveSimPlots", ImVec2(0.0f, 0.0f), false);
                 m_plotPanels.RenderLiveMechanismPlots(
                     m_streamClient.GetSchema(), m_liveFrames,
-                    m_streamClient.GetState().activeMechanisms);
+                    m_streamClient.GetState().activeMechanisms,
+                    m_hasRobot ? &m_sidecar : nullptr);
                 ImGui::EndChild();
             }
             else
@@ -3821,7 +3822,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             {
                 m_plotPanels.RenderLiveMechanismPlots(
                     m_streamClient.GetSchema(), m_liveFrames,
-                    m_streamClient.GetState().activeMechanisms);
+                    m_streamClient.GetState().activeMechanisms,
+                    m_hasRobot ? &m_sidecar : nullptr);
             }
             else
             {

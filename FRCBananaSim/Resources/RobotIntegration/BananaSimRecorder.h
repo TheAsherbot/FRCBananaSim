@@ -34,7 +34,14 @@
  *   f32 values[channelCount] (NaN = missing; order defined by Schema)
  * Flags: bit0 enabled, bit1 test, bit2 auto, bit3 teleop, bit4 fms,
  * bit5 highRate. Every MechSample expands to 7 channels:
- * appliedV, cmdMode, cmdDemand, pos, vel, statorA, supplyA.
+ * appliedV, cmdMode, cmdDemand, pos, vel, statorA, supplyA. The Schema
+ * JSON tags pos/vel/cmdDemand with a per-channel "unitKind":
+ * "mechanismSI" (hand-written getters; m or rad at the mechanism
+ * output) or "motorRotations" (the CTRE/REV adapters; raw motor
+ * rotations and rotations/s). Motor-unit channels carry NO gearing or
+ * drum numbers in robot code: the desktop converts them to mechanism
+ * SI from the sidecar (gearRatio, drumRadius_m for linear mechanisms)
+ * before fitting/plotting.
  * recordingId packs the boot id: high 16 bits are the low 16 bits of the
  * random per-Start() bootId (full bootId is in Schema/State), low 16 bits
  * are a per-boot recording counter starting at 1, so ids do not collide
@@ -156,14 +163,30 @@ namespace FRCBananaSim::RobotIntegration
     struct MotorCommand
     {
         ControlMode mode = ControlMode::Disabled;
-        double demand = 0.0; ///< V, duty, A, or position/velocity setpoint in mechanism SI, per mode.
+        /// V, duty, A, or position/velocity setpoint in the sample's units
+        /// (mechanism SI, or motor rotations for adapter samples), per mode.
+        double demand = 0.0;
     };
 
-    /// All values SI at the mechanism output: m, m/s (linear) or rad, rad/s
-    /// (rotary). Leave anything unknown as NaN; it streams as "missing".
-    /// appliedVolts is the measured motor output voltage (primary replay
-    /// input: it already includes real battery sag). command is what you
-    /// asked for (mode + setpoint), for plots and command replay.
+    /// Units a registered getter reports position/velocity in.
+    /// MechanismSI: m, m/s (linear) or rad, rad/s (rotary) at the
+    /// mechanism output -- the hand-written getter default.
+    /// MotorRotations: raw motor rotations and rotations/s; the desktop
+    /// converts via the sidecar gearRatio (+ drumRadius_m when linear),
+    /// so robot code carries no gearing/drum numbers. The CTRE/REV
+    /// adapters register as MotorRotations.
+    enum class SampleUnits
+    {
+        MechanismSI,
+        MotorRotations
+    };
+
+    /// Position/velocity in the units declared at registration (see
+    /// SampleUnits). Leave anything unknown as NaN; it streams as
+    /// "missing". appliedVolts is the measured motor output voltage
+    /// (primary replay input: it already includes real battery sag).
+    /// command is what you asked for (mode + setpoint), for plots and
+    /// command replay.
     struct MechSample
     {
         double appliedVolts = std::numeric_limits<double>::quiet_NaN();
@@ -176,8 +199,8 @@ namespace FRCBananaSim::RobotIntegration
 
     struct SwerveModuleSample
     {
-        MechSample steer; ///< rad, rad/s (azimuth)
-        MechSample drive; ///< wheel rad, rad/s
+        MechSample steer; ///< azimuth rad, rad/s (or motor rotations if registered so)
+        MechSample drive; ///< wheel rad, rad/s (or motor rotations if registered so)
     };
 
     struct SwerveSample
@@ -932,18 +955,20 @@ namespace FRCBananaSim::RobotIntegration
                          {{"vbat", "V"}, {"totalCurrent", "A"}});
         }
 
-        void AddSwerve(std::string name, std::function<SwerveSample()> fn)
+        void AddSwerve(std::string name, std::function<SwerveSample()> fn,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
             Mechanism mech;
             mech.name = std::move(name);
             mech.kind = "swerve";
             mech.swerveFn = std::move(fn);
+            mech.units = units;
             std::vector<ChannelSpec> channels;
             static constexpr const char* kModules[4] = {"FL", "FR", "BL", "BR"};
             for (const char* module : kModules)
             {
-                AppendMechChannels(channels, std::string(module) + ".steer", "rad", "rad/s");
-                AppendMechChannels(channels, std::string(module) + ".drive", "rad", "rad/s");
+                AppendMechChannels(channels, std::string(module) + ".steer", "rad", "rad/s", units);
+                AppendMechChannels(channels, std::string(module) + ".drive", "rad", "rad/s", units);
             }
             channels.push_back({"chassis.vx", "m/s"});
             channels.push_back({"chassis.vy", "m/s"});
@@ -952,36 +977,42 @@ namespace FRCBananaSim::RobotIntegration
             AddMechanism(std::move(mech), std::move(channels));
         }
 
-        void AddElevator(std::string name, std::function<MechSample()> fn)
+        void AddElevator(std::string name, std::function<MechSample()> fn,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
-            AddSingle(std::move(name), "elevator", std::move(fn), "m", "m/s");
+            AddSingle(std::move(name), "elevator", std::move(fn), "m", "m/s", units);
         }
 
         /// Arm covers arm/hood/wrist/turret/four-bar style rotary joints; the
         /// fitter is chosen from the mechanism's sidecar role on the desktop.
-        void AddArm(std::string name, std::function<MechSample()> fn)
+        void AddArm(std::string name, std::function<MechSample()> fn,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
-            AddSingle(std::move(name), "arm", std::move(fn), "rad", "rad/s");
+            AddSingle(std::move(name), "arm", std::move(fn), "rad", "rad/s", units);
         }
 
-        void AddFlywheel(std::string name, std::function<MechSample()> fn)
+        void AddFlywheel(std::string name, std::function<MechSample()> fn,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
-            AddSingle(std::move(name), "flywheel", std::move(fn), "rad", "rad/s");
+            AddSingle(std::move(name), "flywheel", std::move(fn), "rad", "rad/s", units);
         }
 
-        void AddRoller(std::string name, std::function<MechSample()> fn)
+        void AddRoller(std::string name, std::function<MechSample()> fn,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
-            AddSingle(std::move(name), "roller", std::move(fn), "rad", "rad/s");
+            AddSingle(std::move(name), "roller", std::move(fn), "rad", "rad/s", units);
         }
 
-        void AddDifferential(std::string name, std::function<std::array<MechSample, 2>()> fn)
+        void AddDifferential(std::string name, std::function<std::array<MechSample, 2>()> fn,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
-            AddPair(std::move(name), "differential", std::move(fn));
+            AddPair(std::move(name), "differential", std::move(fn), units);
         }
 
-        void AddCoupling(std::string name, std::function<std::array<MechSample, 2>()> fn)
+        void AddCoupling(std::string name, std::function<std::array<MechSample, 2>()> fn,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
-            AddPair(std::move(name), "coupling", std::move(fn));
+            AddPair(std::move(name), "coupling", std::move(fn), units);
         }
 
         /// Registers a Limelight NT table (e.g. "limelight-front") for botpose
@@ -1028,7 +1059,10 @@ namespace FRCBananaSim::RobotIntegration
             m_pose2dFn = nullptr;
         }
 
-        /// Declares position soft limits for a registered mechanism. Breaches
+        /// Declares position soft limits (mechanism SI) for a registered
+        /// mechanism. Ignored with a warning for MotorRotations
+        /// mechanisms: the recorder does not know the gearing, so it
+        /// cannot compare motor rotations against SI limits. Breaches
         /// are flagged in State (softLimitFlags) and latched into the
         /// recording, but NEVER enforced: stopping is your code's job.
         /// May be called before or after Start(); the name must match a
@@ -1306,12 +1340,14 @@ namespace FRCBananaSim::RobotIntegration
         {
             std::string key;
             std::string unit;
+            std::string unitKind = "mechanismSI";
         };
 
         struct ChannelDesc
         {
             std::string key;
             std::string unit;
+            std::string unitKind = "mechanismSI";
             size_t index = 0;
         };
 
@@ -1319,6 +1355,7 @@ namespace FRCBananaSim::RobotIntegration
         {
             std::string name;
             std::string kind;
+            SampleUnits units = SampleUnits::MechanismSI;
             std::vector<ChannelDesc> channels;
             std::vector<size_t> posChannelIndices; ///< for soft-limit flagging
             std::function<double()> batteryCurrentFn;
@@ -1385,41 +1422,48 @@ namespace FRCBananaSim::RobotIntegration
         static void AppendMechChannels(std::vector<ChannelSpec>& channels,
                                        const std::string& prefix,
                                        const char* posUnit,
-                                       const char* velUnit)
+                                       const char* velUnit,
+                                       SampleUnits units = SampleUnits::MechanismSI)
         {
+            const bool motor = units == SampleUnits::MotorRotations;
+            const std::string kind = motor ? "motorRotations" : "mechanismSI";
             const std::string p = prefix.empty() ? "" : prefix + ".";
-            channels.push_back({p + "appliedV", "V"});
-            channels.push_back({p + "cmdMode", "mode"});
-            channels.push_back({p + "cmdDemand", "demand"});
-            channels.push_back({p + "pos", posUnit});
-            channels.push_back({p + "vel", velUnit});
-            channels.push_back({p + "statorA", "A"});
-            channels.push_back({p + "supplyA", "A"});
+            channels.push_back({p + "appliedV", "V", "mechanismSI"});
+            channels.push_back({p + "cmdMode", "mode", "mechanismSI"});
+            channels.push_back({p + "cmdDemand", "demand", kind});
+            channels.push_back({p + "pos", motor ? "motorRot" : posUnit, kind});
+            channels.push_back({p + "vel", motor ? "motorRot/s" : velUnit, kind});
+            channels.push_back({p + "statorA", "A", "mechanismSI"});
+            channels.push_back({p + "supplyA", "A", "mechanismSI"});
         }
 
         void AddSingle(std::string name, const char* kind,
                        std::function<MechSample()> fn,
-                       const char* posUnit, const char* velUnit)
+                       const char* posUnit, const char* velUnit,
+                       SampleUnits units = SampleUnits::MechanismSI)
         {
             Mechanism mech;
             mech.name = std::move(name);
             mech.kind = kind;
+            mech.units = units;
             mech.singleFn = std::move(fn);
             std::vector<ChannelSpec> channels;
-            AppendMechChannels(channels, "", posUnit, velUnit);
+            AppendMechChannels(channels, "", posUnit, velUnit, units);
             AddMechanism(std::move(mech), std::move(channels));
         }
 
         void AddPair(std::string name, const char* kind,
-                     std::function<std::array<MechSample, 2>()> fn)
+                     std::function<std::array<MechSample, 2>()> fn,
+                     SampleUnits units = SampleUnits::MechanismSI)
         {
             Mechanism mech;
             mech.name = std::move(name);
             mech.kind = kind;
+            mech.units = units;
             mech.pairFn = std::move(fn);
             std::vector<ChannelSpec> channels;
-            AppendMechChannels(channels, "A", "rad", "rad/s");
-            AppendMechChannels(channels, "B", "rad", "rad/s");
+            AppendMechChannels(channels, "A", "rad", "rad/s", units);
+            AppendMechChannels(channels, "B", "rad", "rad/s", units);
             AddMechanism(std::move(mech), std::move(channels));
         }
 
@@ -1442,6 +1486,7 @@ namespace FRCBananaSim::RobotIntegration
                 ChannelDesc desc;
                 desc.key = spec.key;
                 desc.unit = spec.unit;
+                desc.unitKind = spec.unitKind;
                 desc.index = m_nextMechanismChannel++;
                 if (spec.key == "pos" || spec.key == "A.pos" || spec.key == "B.pos")
                 {
@@ -1462,7 +1507,7 @@ namespace FRCBananaSim::RobotIntegration
             {
                 for (const ChannelSpec& spec : {ChannelSpec{"x", "m"}, {"y", "m"}, {"yaw", "rad"}})
                 {
-                    m_poseChannels.push_back({spec.key, spec.unit, next++});
+                    m_poseChannels.push_back({spec.key, spec.unit, spec.unitKind, next++});
                 }
             }
             else if (m_poseKind == PoseKind::Pose3d)
@@ -1470,7 +1515,7 @@ namespace FRCBananaSim::RobotIntegration
                 for (const ChannelSpec& spec : {ChannelSpec{"x", "m"}, {"y", "m"}, {"z", "m"},
                                                 {"roll", "rad"}, {"pitch", "rad"}, {"yaw", "rad"}})
                 {
-                    m_poseChannels.push_back({spec.key, spec.unit, next++});
+                    m_poseChannels.push_back({spec.key, spec.unit, spec.unitKind, next++});
                 }
             }
             m_limelights.clear();
@@ -1490,7 +1535,7 @@ namespace FRCBananaSim::RobotIntegration
                 };
                 for (const ChannelSpec& spec : kSpecs)
                 {
-                    ll.channels.push_back({spec.key, spec.unit, next++});
+                    ll.channels.push_back({spec.key, spec.unit, spec.unitKind, next++});
                 }
                 m_limelights.push_back(std::move(ll));
             }
@@ -1512,6 +1557,11 @@ namespace FRCBananaSim::RobotIntegration
                     detail::ReportWarningLiteral("BananaSimRecorder: SetSoftLimits name is not a registered single/pair mechanism; ignored.");
                     continue;
                 }
+                if (it->units == SampleUnits::MotorRotations)
+                {
+                    detail::ReportWarningLiteral("BananaSimRecorder: SetSoftLimits is mechanism SI but the mechanism streams motor rotations; ignored (desktop converts via sidecar).");
+                    continue;
+                }
                 m_softLimits.push_back({name, range.first, range.second, it->posChannelIndices});
             }
         }
@@ -1524,6 +1574,7 @@ namespace FRCBananaSim::RobotIntegration
                 if (i > 0) out.push_back(',');
                 out += "{\"key\":" + detail::QuoteJson(channels[i].key) +
                        ",\"unit\":" + detail::QuoteJson(channels[i].unit) +
+                       ",\"unitKind\":" + detail::QuoteJson(channels[i].unitKind) +
                        ",\"index\":" + std::to_string(channels[i].index) + "}";
             }
             out.push_back(']');
@@ -1550,20 +1601,20 @@ namespace FRCBananaSim::RobotIntegration
                 canonical += "|mech:" + mech.name + ":" + mech.kind;
                 for (const ChannelDesc& ch : mech.channels)
                 {
-                    canonical += "," + ch.key + "(" + ch.unit + ")";
+                    canonical += "," + ch.key + "(" + ch.unit + ":" + ch.unitKind + ")";
                 }
             }
             canonical += "|pose:" + PoseKindString();
             for (const ChannelDesc& ch : m_poseChannels)
             {
-                canonical += "," + ch.key + "(" + ch.unit + ")";
+                canonical += "," + ch.key + "(" + ch.unit + ":" + ch.unitKind + ")";
             }
             for (const LimelightChannels& ll : m_limelights)
             {
                 canonical += "|limelight:" + ll.table;
                 for (const ChannelDesc& ch : ll.channels)
                 {
-                    canonical += "," + ch.key + "(" + ch.unit + ")";
+                    canonical += "," + ch.key + "(" + ch.unit + ":" + ch.unitKind + ")";
                 }
             }
             m_schemaHash = detail::Fnv1a32(canonical);
@@ -1603,6 +1654,7 @@ namespace FRCBananaSim::RobotIntegration
                     out += "{\"index\":" + std::to_string(ch.index) +
                            ",\"key\":" + detail::QuoteJson(owner + "." + ch.key) +
                            ",\"unit\":" + detail::QuoteJson(ch.unit) +
+                           ",\"unitKind\":" + detail::QuoteJson(ch.unitKind) +
                            ",\"mechanism\":" + detail::QuoteJson(owner) + "}";
                 }
             };

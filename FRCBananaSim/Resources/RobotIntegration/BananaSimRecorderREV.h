@@ -3,7 +3,7 @@
  * @brief Optional REVLib one-liner adapters for BananaSimRecorder.
  *
  * Example:
- *   bs::rev::AddRoller(rec, "Intake", spark, {.gearing = 3.0});
+ *   bs::rev::AddRoller(rec, "Intake", spark);
  *
  * Each adapter registers the mechanism with the recorder plus a main-thread
  * refresh hook: motor/encoder/closed-loop values are snapshotted in
@@ -15,12 +15,15 @@
  * Applied volts are GetAppliedOutput() * GetBusVoltage(). Stator current is
  * GetOutputCurrent(). REV controllers do not report a direct supply-current
  * measurement, so supplyA streams NaN rather than an estimate dressed up as
- * a measurement. Encoder position is rotations and velocity is RPM before
- * conversion; gearing is motor rotations per mechanism rotation and
- * drumRadiusM (when > 0) turns mechanism radians into meters. If your
- * encoder conversion factors already report mechanism units, leave gearing
- * at 1.0 and set the options to match what the encoder actually returns.
- * Position/velocity setpoint demands are converted with the same factors.
+ * a measurement. Units: encoder position streams as raw MOTOR rotations
+ * and velocity as motor rotations/s (RPM / 60), tagged
+ * unitKind="motorRotations" in the schema; position setpoints stream in
+ * motor rotations and velocity setpoints in motor rotations/s. There
+ * are no gearing/drum numbers to type here: CalibrationConfigurator
+ * converts to mechanism SI using the sidecar gearRatio (and
+ * drumRadius_m for elevators). That means the encoder must report motor
+ * rotations: leave position/velocity conversion factors at 1, or the
+ * desktop would divide by the gear ratio a second time.
  *
  * Requires REVLib 2026 (2027 alpha from Phase 1.5). Register before Start(),
  * exactly like the core Add* calls.
@@ -44,36 +47,28 @@
 
 namespace FRCBananaSim::RobotIntegration::rev
 {
+    /// No gearing/drum options on purpose: the adapter streams raw motor
+    /// rotations and the desktop converts to mechanism SI from the
+    /// sidecar (gearRatio, drumRadius_m). The two options left are
+    /// robot-side wiring/zero knowledge the sidecar mechanism does not
+    /// carry: where the encoder zero sits, and its sign.
     struct MotorOptions
     {
-        double gearing = 1.0;      ///< motor rotations per mechanism rotation
-        double drumRadiusM = 0.0;  ///< >0: linear output, pos/vel in m, m/s
-        double positionOffset = 0.0; ///< added after conversion, mechanism SI
-        bool invertPosition = false;
+        double positionOffsetRot = 0.0; ///< added to streamed position, motor rotations
+        bool invertPosition = false;    ///< flip position/velocity/setpoint sign
     };
 
     namespace detail
     {
-        inline double RotationsToSI(double rotations, const MotorOptions& opt)
+        inline double MotorPosition(double rotations, const MotorOptions& opt)
         {
-            const double gearing = opt.gearing != 0.0 ? opt.gearing : 1.0;
-            double mechRad = rotations / gearing * 6.283185307179586;
-            if (opt.invertPosition)
-            {
-                mechRad = -mechRad;
-            }
-            return opt.drumRadiusM > 0.0 ? mechRad * opt.drumRadiusM : mechRad;
+            return (opt.invertPosition ? -rotations : rotations) + opt.positionOffsetRot;
         }
 
-        inline double RpmToSI(double rpm, const MotorOptions& opt)
+        inline double MotorVelocityFromRpm(double rpm, const MotorOptions& opt)
         {
-            const double gearing = opt.gearing != 0.0 ? opt.gearing : 1.0;
-            double mechRadPerSec = rpm / 60.0 / gearing * 6.283185307179586;
-            if (opt.invertPosition)
-            {
-                mechRadPerSec = -mechRadPerSec;
-            }
-            return opt.drumRadiusM > 0.0 ? mechRadPerSec * opt.drumRadiusM : mechRadPerSec;
+            const double rps = rpm / 60.0;
+            return opt.invertPosition ? -rps : rps;
         }
 
         /// Main-thread-refreshed snapshot of one REV motor. The recorder
@@ -97,9 +92,8 @@ namespace FRCBananaSim::RobotIntegration::rev
                 sample.supplyCurrentA = std::numeric_limits<double>::quiet_NaN();
                 // BANANASIM-2027-ALPHA: revlib-encoder-getters — recheck GetEncoder().GetPosition() rotations / GetVelocity() RPM on the REVLib 2027 alpha/release.
                 auto& encoder = m_motor.GetEncoder();
-                sample.position = RotationsToSI(encoder.GetPosition(), m_options) +
-                                  m_options.positionOffset;
-                sample.velocity = RpmToSI(encoder.GetVelocity(), m_options);
+                sample.position = MotorPosition(encoder.GetPosition(), m_options);
+                sample.velocity = MotorVelocityFromRpm(encoder.GetVelocity(), m_options);
                 sample.command = ReadAppliedCommand(sample.appliedVolts);
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_snapshot = sample;
@@ -134,20 +128,20 @@ namespace FRCBananaSim::RobotIntegration::rev
                 if (controlType == ControlType::kPosition)
                 {
                     return {ControlMode::PositionVoltage,
-                            RotationsToSI(setpoint, m_options) + m_options.positionOffset};
+                            MotorPosition(setpoint, m_options)};
                 }
                 if (controlType == ControlType::kVelocity)
                 {
-                    return {ControlMode::VelocityVoltage, RpmToSI(setpoint, m_options)};
+                    return {ControlMode::VelocityVoltage, MotorVelocityFromRpm(setpoint, m_options)};
                 }
                 if (controlType == ControlType::kMAXMotionPositionControl)
                 {
                     return {ControlMode::MotionMagic,
-                            RotationsToSI(setpoint, m_options) + m_options.positionOffset};
+                            MotorPosition(setpoint, m_options)};
                 }
                 if (controlType == ControlType::kMAXMotionVelocityControl)
                 {
-                    return {ControlMode::VelocityVoltage, RpmToSI(setpoint, m_options)};
+                    return {ControlMode::VelocityVoltage, MotorVelocityFromRpm(setpoint, m_options)};
                 }
                 (void)appliedVolts;
                 return {ControlMode::Other, setpoint};
@@ -196,7 +190,7 @@ namespace FRCBananaSim::RobotIntegration::rev
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddElevator(std::move(n), std::move(fn));
+                              r.AddElevator(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -206,7 +200,7 @@ namespace FRCBananaSim::RobotIntegration::rev
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddArm(std::move(n), std::move(fn));
+                              r.AddArm(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -216,7 +210,7 @@ namespace FRCBananaSim::RobotIntegration::rev
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddFlywheel(std::move(n), std::move(fn));
+                              r.AddFlywheel(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -226,7 +220,7 @@ namespace FRCBananaSim::RobotIntegration::rev
     {
         detail::AddSingle(rec, std::move(name), motor, options,
                           [](BananaSimRecorder& r, std::string n, auto fn) {
-                              r.AddRoller(std::move(n), std::move(fn));
+                              r.AddRoller(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
     }
 
@@ -236,7 +230,7 @@ namespace FRCBananaSim::RobotIntegration::rev
     {
         detail::AddPair(rec, std::move(name), motorA, motorB, optionsA, optionsB,
                         [](BananaSimRecorder& r, std::string n, auto fn) {
-                            r.AddDifferential(std::move(n), std::move(fn));
+                            r.AddDifferential(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                         });
     }
 
@@ -246,7 +240,7 @@ namespace FRCBananaSim::RobotIntegration::rev
     {
         detail::AddPair(rec, std::move(name), motorA, motorB, optionsA, optionsB,
                         [](BananaSimRecorder& r, std::string n, auto fn) {
-                            r.AddCoupling(std::move(n), std::move(fn));
+                            r.AddCoupling(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                         });
     }
 } // namespace FRCBananaSim::RobotIntegration::rev

@@ -1290,7 +1290,7 @@ bs::BananaSimRecorder m_recorder{"Banana2027"};
 Robot::Robot() {
   m_recorder.AddBattery();
   m_recorder.AddSwerve("Swerve", [this] { return m_drive.GetRecorderSample(); });
-  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead(), {.gearing = 9.0, .drumRadiusM = 0.0254});
+  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead());  // adapter: no gearing/drum numbers (below)
   m_recorder.AddArm("Wrist", [this] { return bs::MechSample{ .appliedVolts = m_wrist.Volts(),
       .position = m_wrist.AngleRad(), .velocity = m_wrist.VelRadps(), .statorCurrentA = m_wrist.Amps() }; });
   m_recorder.SetPoseSource([this] { return m_poseEstimator.GetEstimatedPosition(); });
@@ -1311,6 +1311,7 @@ void Robot::TestPeriodic() {               // your test, your safety
 }
 ```
 
+- **Vendor adapters**: `BananaSimRecorderCTRE.h` / `BananaSimRecorderREV.h` are optional one-liner registration helpers for mechanisms on CTRE TalonFX / REV SparkMax/SparkFlex controllers: they read applied volts, currents, encoder position/velocity, and control mode/setpoint (main-thread snapshot) so you write no getter boilerplate. Use one when the mechanism runs on that vendor's controllers; skip it for custom/external sensors, servos, other vendors, or fused state, and write a `MechSample` getter instead — the core recorder works completely without either adapter (with/without examples in [Docs/RobotIntegration.md](RobotIntegration.md)). Adapters stream **raw motor rotations** (schema `unitKind: "motorRotations"`); the desktop converts to mechanism SI from the sidecar (`gearRatio`, plus `drumRadius_m` for elevators) before fitting/plotting, labeled, with a clear error if a sidecar value is missing. Hand-written getters stream mechanism SI by default.
 - **Registration**: `AddBattery`, `AddSwerve`, `AddElevator`, `AddArm` (arm/hood/wrist/turret/four-bar), `AddFlywheel`, `AddRoller`, `AddDifferential`, `AddCoupling`, `AddLimelight`, `SetPoseSource`, `SetSoftLimits` — all before `Start()` (registering after `Start()` is rejected, because the schema hash must stay stable). Mechanism names must match sidecar mechanism names; the configurator's mechanism check flags unknown names and role mismatches.
 - **Streaming**: everything registered is always streamed — 50 Hz in `Update()` while enabled, 10 Hz while disabled, opt-in `EnableHighRate(5_ms)` Notifier sampling up to 200 Hz (getters then run on the Notifier thread and must be thread-safe; the CTRE/REV adapters cache on the main thread). `SetActive({...})` (default: all) only marks what gets **fitted**; the fitter is chosen from the mechanism's sidecar role, not a test-type enum. Record both measured `appliedVolts` and `command` (mode + setpoint) — see replay input policy in §9C. Unknown values stream as NaN ("missing"), never as made-up zeros.
 - **Test boundaries**: 1 Test-mode enable = 1 recording. `SetTestLabel()` in `TestInit` names it, else it auto-names `test_001`, `test_002`, … per boot; renameable in the configurator. `MarkEvent("hit top")` adds an optional timeline marker. Disabling finalizes a SHA-256-verified bundle (schema + all frames) that the desktop downloads as a safety net after back-filling live gaps; if robot code dies mid-test, the desktop finalizes from live frames on alive-timeout, marked unverified but still fittable.
@@ -1322,7 +1323,7 @@ void Robot::TestPeriodic() {               // your test, your safety
 | Topic | Type | Dir | Content |
 | :--- | :--- | :--- | :--- |
 | `/BananaSim/ProtocolVersion` | string, retained | R→D | `"3.0.0"` |
-| `/BananaSim/Schema` | string JSON, retained | R→D | `{robotName, bootId, schemaHash, frameLayoutVersion, channelCount, mechanisms:[{name, kind, channels:[{key, unit, index}]}], poseSource:{type, channels}, limelights:[{name, table, channels}], channels:[flat index/key/unit/mechanism]}` |
+| `/BananaSim/Schema` | string JSON, retained | R→D | `{robotName, bootId, schemaHash, frameLayoutVersion, channelCount, mechanisms:[{name, kind, channels:[{key, unit, unitKind, index}]}], poseSource:{type, channels}, limelights:[{name, table, channels}], channels:[flat index/key/unit/unitKind/mechanism]}` |
 | `/BananaSim/Frames` | raw, `sendAll`, pollStorage 1024 | R→D | 1..N frames per message (N > 1 in high-rate mode) |
 | `/BananaSim/State` | string JSON, retained, on change + ~2 Hz | R→D | `{aliveCounter, mode, enabled, fms:{connected,event,matchType,matchNum,alliance}, streamOnFms, highRate, recording:{state: IDLE/RECORDING/READY, id, label, active[], firstSeq, lastSeq, bundleAvailable, bundleAcked, events[]}, bufferFirstSeq, nextSeq, softLimitFlags[], softLimitLatched[]}` |
 | `/BananaSim/Request` | string JSON, `sendAll` | D→R | `{reqId, type: "BACKFILL" with ranges:[{fromSeq,toSeq}] / "REQUEST_BUNDLE" / "BUNDLE_ACK" with optional sha256, recordingId}` |

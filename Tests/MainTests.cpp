@@ -49,6 +49,7 @@
 #include "Recording/FrameCodecTest.h"
 #include "Recording/RecordingStoreTest.h"
 #include "Recording/RecordingAdaptersTest.h"
+#include "Recording/UnitConversionTest.h"
 #include "Recording/LegacyRunConverterTest.h"
 #include "Recording/FitGateTest.h"
 #include "Recording/ClockAlignmentTest.h"
@@ -109,6 +110,7 @@ using FRCBananaSim::Tests::RunCalibrationMechanismTest;
 using FRCBananaSim::Tests::RunFrameCodecTest;
 using FRCBananaSim::Tests::RunRecordingStoreTest;
 using FRCBananaSim::Tests::RunRecordingAdaptersTest;
+using FRCBananaSim::Tests::RunUnitConversionTest;
 using FRCBananaSim::Tests::RunLegacyRunConverterTest;
 using FRCBananaSim::Tests::RunFitGateTest;
 using FRCBananaSim::Tests::RunClockAlignmentTest;
@@ -367,6 +369,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunRecordingAdaptersTest(ctx);
         }
+        else if (arg == "--unit-conversion")
+        {
+            runAll = false;
+            RunUnitConversionTest(ctx);
+        }
         else if (arg == "--legacy-run-converter")
         {
             runAll = false;
@@ -474,6 +481,7 @@ int main(int argc, char* argv[])
         RunFrameCodecTest(ctx);
         RunRecordingStoreTest(ctx);
         RunRecordingAdaptersTest(ctx);
+        RunUnitConversionTest(ctx);
         RunLegacyRunConverterTest(ctx);
         RunFitGateTest(ctx);
         RunClockAlignmentTest(ctx);

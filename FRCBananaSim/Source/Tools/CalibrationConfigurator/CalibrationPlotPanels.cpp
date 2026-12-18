@@ -1,5 +1,7 @@
 #include "CalibrationPlotPanels.h"
 
+#include "Recording/UnitConversion.h"
+
 #include <imgui.h>
 #include <implot.h>
 
@@ -223,10 +225,37 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     }
 
     void CalibrationPlotPanels::RenderLiveMechanismPlots(
-        const Recording::RecordingSchema& schema,
-        const std::vector<Recording::Frame>& frames,
-        const std::vector<std::string>& activeMechanisms)
+        const Recording::RecordingSchema& schemaIn,
+        const std::vector<Recording::Frame>& framesIn,
+        const std::vector<std::string>& activeMechanisms,
+        const Robot::Schema::RobotSidecar* sidecar)
     {
+        // Motor rotations -> mechanism SI from the sidecar, labeled.
+        Recording::Recording live;
+        live.schema = schemaIn;
+        live.frames = framesIn;
+        Recording::UnitConversionResult converted;
+        const Recording::RecordingSchema* schemaPtr = &schemaIn;
+        const std::vector<Recording::Frame>* framesPtr = &framesIn;
+        if (sidecar && Recording::HasMotorUnitChannels(schemaIn))
+        {
+            converted = Recording::ConvertMotorUnitsToSI(live, *sidecar);
+            for (const auto& err : converted.errors)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", err.c_str());
+            }
+            for (const auto& note : converted.notes)
+            {
+                ImGui::TextDisabled("Converted: %s", note.c_str());
+            }
+            if (converted.Ok())
+            {
+                schemaPtr = &converted.recording.schema;
+                framesPtr = &converted.recording.frames;
+            }
+        }
+        const Recording::RecordingSchema& schema = *schemaPtr;
+        const std::vector<Recording::Frame>& frames = *framesPtr;
         if (frames.empty())
         {
             ImGui::TextDisabled("Waiting for live frames on /BananaSim/Frames...");
@@ -314,7 +343,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             std::vector<ChannelSeries> motion;
             {
                 ChannelSeries pos = buildSeries("pos", "pos");
+                if (!pos.unit.empty()) pos.label = "pos (" + pos.unit + ")";
                 ChannelSeries vel = buildSeries("vel", "vel");
+                if (!vel.unit.empty()) vel.label = "vel (" + vel.unit + ")";
                 ChannelSeries cur = buildSeries("statorA", "stator A");
                 if (!pos.timesS.empty()) motion.push_back(std::move(pos));
                 if (!vel.timesS.empty()) motion.push_back(std::move(vel));

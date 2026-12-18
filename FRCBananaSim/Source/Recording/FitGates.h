@@ -38,6 +38,7 @@
 #pragma once
 
 #include "Recording/RecordingTypes.h"
+#include "Robot/Schema/RobotSidecar.h"
 
 #include <array>
 #include <string>
@@ -52,7 +53,14 @@ namespace FRCBananaSim::Recording
     };
 
     /// Evaluates the excitation/saturation/gap gates for one mechanism.
+    /// Thresholds are mechanism SI; motor-rotation channels are NOT
+    /// converted by this overload (prefer the sidecar overload).
     FitGateResult EvaluateFitGates(const Recording& recording, const std::string& mechanismName);
+
+    /// Sidecar overload: converts motor-rotation channels to mechanism
+    /// SI first; a conversion error fails the gate with that reason.
+    FitGateResult EvaluateFitGates(const Recording& recording, const std::string& mechanismName,
+                                   const Robot::Schema::RobotSidecar& sidecar);
 
     /**
      * @brief Linearly interpolates one channel to an FPGA time.

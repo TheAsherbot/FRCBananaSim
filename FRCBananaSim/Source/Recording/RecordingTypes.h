@@ -27,11 +27,19 @@
  * table with kind "limelight", ordered after Pose as on the wire;
  * RecordingSchema::limelights lists the registered table names.
  *
- * Canonical per-motor channel keys (MechSample expansion, SI at the
- * mechanism output; NaN = missing/unknown):
+ * Canonical per-motor channel keys (MechSample expansion; NaN =
+ * missing/unknown):
  *   appliedV (V, measured), cmdMode (recorder ControlMode code, see
- *   RecordingAdapters.h), cmdDemand (mode units), pos (m or rad),
- *   vel (m/s or rad/s), statorA (A), supplyA (A), and optionally
+ *   RecordingAdapters.h), cmdDemand (mode units), pos, vel, statorA (A),
+ *   supplyA (A), and optionally
+ * pos/vel (and position/velocity-mode cmdDemand) carry a per-channel
+ * `unitKind`: "mechanismSI" (m or rad, m/s or rad/s at the mechanism
+ * output; hand-written getters) or "motorRotations" (raw motor
+ * rotations and rotations/s; the CTRE/REV vendor adapters). Motor-unit
+ * channels are converted to mechanism SI on the desktop from the
+ * sidecar (gearRatio, plus drumRadius_m for linear mechanisms) by
+ * Recording/UnitConversion.h before fitting/plotting; the recording
+ * itself always stores what was streamed.
  *   brake (1 = brake neutral mode, 0 = coast; absent means unknown).
  * Differential/coupling mechanisms prefix each axis: "A.<key>" and
  * "B.<key>". Swerve prefixes each module/motor: "FL.steer.<key>",
@@ -56,10 +64,19 @@ namespace FRCBananaSim::Recording
      *        (e.g. "appliedV", "a.pos", "fl.steer.vel"); the fully-qualified
      *        key is "<mechanismName>.<key>".
      */
+    /// ChannelDef::unitKind values. Absent/empty in old schema JSON means
+    /// mechanism SI (every pre-motor-units recording).
+    inline constexpr const char* kUnitKindMechanismSI = "mechanismSI";
+    inline constexpr const char* kUnitKindMotorRotations = "motorRotations";
+
     struct ChannelDef
     {
         std::string key;
         std::string unit;
+        /// kUnitKindMechanismSI (default) or kUnitKindMotorRotations.
+        std::string unitKind = kUnitKindMechanismSI;
+
+        bool IsMotorRotations() const { return unitKind == kUnitKindMotorRotations; }
     };
 
     /**

@@ -1765,6 +1765,7 @@ namespace FRCBananaSim::Tools::Configurator
                     }
                     double drumDiamInches = (mech.drumRadiusM * 2.0) / 0.0254;
                     ImGui::TextDisabled("  Effective Diameter: %.3f in (%.1f mm)", drumDiamInches, drumDiamInches * 25.4);
+                    ImGui::TextDisabled("  Used with Gear Ratio to convert recorder motor rotations to meters.");
 
                     float sForce = static_cast<float>(mech.springAssist.forceN);
                     if (SliderWithDirectInput("Spring Assist (N)##ElevSpring", &sForce, 0.0f, 250.0f, "%.1f"))

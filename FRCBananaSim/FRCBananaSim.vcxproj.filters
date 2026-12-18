@@ -99,6 +99,9 @@
     <ClCompile Include="Source\Recording\FitGates.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Recording\UnitConversion.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\External\implot\implot.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

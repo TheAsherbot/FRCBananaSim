@@ -28,6 +28,12 @@
  * 6 MotionMagic (mapped to PositionVoltage; closed-loop), 7 Other (mapped
  * to Disabled). NaN cmdMode reads as Disabled.
  *
+ * Motor-rotation channels (vendor adapters) are converted to
+ * mechanism SI from the sidecar first (Recording/UnitConversion.h);
+ * the conversion is named in the warning string, and a conversion
+ * error (mechanism not in sidecar, missing gearRatio/drumRadius_m)
+ * yields an empty bundle plus that error -- never a silent assumption.
+ *
  * The legacy bundle cannot represent missing data (its validation rejects
  * NaN), so missing/NaN channels project to 0 (battery voltage to 12.6 V).
  * Sample timestamps are seconds relative to the first frame, matching the
