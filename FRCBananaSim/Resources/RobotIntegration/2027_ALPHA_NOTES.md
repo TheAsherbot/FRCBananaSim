@@ -45,7 +45,7 @@ No alpha API is chased in P1. When an alpha is first built against, record its e
 | `BananaSimRecorder.h` | `BANANASIM-2027-ALPHA: wpilib-notifier-stop — recheck frc::Notifier::Stop() on the WPILib 2027 alpha/release.` |
 | `BananaSimRecorder.h` | `BANANASIM-2027-ALPHA: wpilib-pose2d — recheck frc::Pose2d X/Y/Rotation units access on the WPILib 2027 alpha/release.` |
 | `BananaSimRecorder.h` | `BANANASIM-2027-ALPHA: wpilib-pose3d — recheck frc::Pose3d/Rotation3d X/Y/Z units access on the WPILib 2027 alpha/release.` |
-| `BananaSimRecorder.h` | `BANANASIM-2027-ALPHA: wpilib-report-warning — recheck frc::DriverStation::ReportWarning signature on the WPILib 2027 alpha/release.` |
+| `BananaSimRecorder.h` | `BANANASIM-2027-ALPHA: wpilib-report-warning — recheck FRC_ReportWarning macro in frc/Errors.h on the WPILib 2027 alpha/release.` |
 | `BananaSimRecorder.h` | `BANANASIM-2027-ALPHA: wpilib-units-second — recheck units::second_t value access on the WPILib 2027 alpha/release.` |
 | `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-applied-control — recheck GetAppliedControl() and control-request types/fields (Output/Position/Velocity) on the Phoenix 2027 alpha/release.` |
 | `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-headers — recheck Phoenix 6 TalonFX/control-request/status-signal header paths on the Phoenix 2027 alpha/release.` |

@@ -79,6 +79,7 @@
 
 // BANANASIM-2027-ALPHA: wpilib-headers — recheck DriverStation/Notifier/RobotController/Timer/geometry/kinematics header paths and units types on the WPILib 2027 alpha/release.
 #include <frc/DriverStation.h>
+#include <frc/Errors.h>
 #include <frc/Notifier.h>
 #include <frc/RobotController.h>
 #include <frc/Timer.h>
@@ -894,12 +895,13 @@ namespace FRCBananaSim::RobotIntegration
             return ds;
         }
 
-        // Literal-only on purpose: a string literal is accepted by both the
-        // string_view and the fmt-style ReportWarning signatures.
+        // C++ WPILib has no DriverStation::ReportWarning (that's Java);
+        // warnings go through the FRC_ReportWarning macro in frc/Errors.h.
+        // "{}" keeps braces in the message from being read as fmt fields.
         inline void ReportWarningLiteral(const char* message)
         {
-            // BANANASIM-2027-ALPHA: wpilib-report-warning — recheck frc::DriverStation::ReportWarning signature on the WPILib 2027 alpha/release.
-            frc::DriverStation::ReportWarning(message);
+            // BANANASIM-2027-ALPHA: wpilib-report-warning — recheck FRC_ReportWarning macro in frc/Errors.h on the WPILib 2027 alpha/release.
+            FRC_ReportWarning("{}", message);
         }
     } // namespace detail
 
