@@ -1244,6 +1244,7 @@ int main(int argc, char* argv[])
     double simTimeS = 0.0;
     std::string diagnosticLogStatus;
 
+
     auto spawnFloorBall = [&](const glm::vec3& pos) -> Entity
     {
         Entity ball = world.SpawnFreeGamePiece(pos, glm::vec3(0.0f));
@@ -1254,6 +1255,7 @@ int main(int argc, char* argv[])
         ++totalBallsSpawned;
         return ball;
     };
+
 
     auto trackManagedPieces = [&]()
     {
@@ -1266,12 +1268,15 @@ int main(int argc, char* argv[])
         }
     };
 
+
     std::string fieldStatus = "no field pack loaded";
     std::string loadedFieldPack;
+
     std::vector<Entity> fieldVisualEntities;
     std::vector<std::pair<Entity,int>> fieldIndicatorEntities;
     std::vector<FRCBananaSim::Field::AprilTag> fieldAprilTags;
     bool hasFieldVisualGlb = false;
+
     auto loadFieldPack = [&](const std::string& want) -> bool
     {
         for (auto root : {"FRCBananaSim/Resources", "Resources",
@@ -1286,9 +1291,10 @@ int main(int argc, char* argv[])
                     pack = std::filesystem::path(root) / "Fields" / packs[0];
             }
             if (!pack) continue;
+
             std::string err;
-            if (world.LoadFieldFromFile(
-                    (pack.value() / "field.json").string(), err)) {
+            if (world.LoadFieldFromFile((pack.value() / "field.json").string(), err)) 
+            {
                 fieldStatus = world.GetFieldManifest().seasonName;
                 loadedFieldPack = pack.value().filename().string();
                 BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
@@ -1296,21 +1302,25 @@ int main(int argc, char* argv[])
                     fieldIndicatorEntities);
                 trackManagedPieces();
                 fieldAprilTags.clear();
-                { std::string tagErr;
-                  FRCBananaSim::Field::LoadAprilTags(
-                      pack.value() / "apriltags.json", fieldAprilTags, tagErr); }
+                { 
+                    std::string tagErr;
+                    FRCBananaSim::Field::LoadAprilTags(pack.value() / "apriltags.json", fieldAprilTags, tagErr); 
+                }
+                    
                 renderer.SetActiveAssetKeys(loadedFieldPack, robotDisplayName);
+
+
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
                 // chassis-delta tracker flings the target away.
-                if (auto* ct = scene.GetComponent<TransformComponent>(
-                        robot.chassisEntity)) {
+                if (auto* ct = scene.GetComponent<TransformComponent>(robot.chassisEntity)) 
+                {
                     lastChassisPos = ct->position;
-                    if (camera.GetMode() ==
-                        FRCBananaSim::Renderer::Camera::Mode::Orbit)
-                        camera.orbitTarget =
-                            ct->position + glm::vec3(0.0f, 0.30f, 0.0f);
+                
+                    if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
+                        camera.orbitTarget = ct->position + glm::vec3(0.0f, 0.30f, 0.0f);
                 }
+            
                 return true;
             }
             fieldStatus = err;
@@ -1330,9 +1340,9 @@ int main(int argc, char* argv[])
         if (world.HasFieldManifest())
         {
             trackManagedPieces();
+
         }
     };
-
 
     auto resetSimulation = [&]()
     {
@@ -1366,7 +1376,6 @@ int main(int argc, char* argv[])
             world.ResetFieldPieces();
         }
     };
-
 
     // 11. Simulation Timing & HALSim Connection State
     double simSpeed = 1.0;
@@ -1438,7 +1447,6 @@ int main(int argc, char* argv[])
             }
         }
     };
-
 
     world.onSubstepComplete = [&](double dt)
     {
@@ -1515,7 +1523,6 @@ int main(int argc, char* argv[])
             }
             sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
 
-
             // Contact-force diagnostics for the latest Jolt step
             // (step index repeats if this sample fell between physics
             // steps; see Docs/ContactDiagnostics.md).
@@ -1532,6 +1539,7 @@ int main(int argc, char* argv[])
                 sample.plantDeltaAngNwuXRadS = plantDeltaAng.x;
                 sample.plantDeltaAngNwuYRadS = plantDeltaAng.y;
                 sample.plantDeltaAngNwuZRadS = plantDeltaAng.z;
+
             }
 
             diagnosticLogger.RecordSample(sample);
@@ -1540,7 +1548,7 @@ int main(int argc, char* argv[])
         simTimeS += dt;
         ++totalSimSteps;
     };
-
+    
     // 12. Engine Loop Configuration (200 Hz outer loop; SimulationWorld substeps at 1 kHz).
     FRCBananaSim::Core::Engine engine(
         FRCBananaSim::Session::kOuterStepHz, 0.0);
@@ -1704,6 +1712,7 @@ int main(int argc, char* argv[])
                 sceneExtraTriangles.push_back(std::move(batch));
             }
         }
+
 
         if (!robot.nets.empty())
         {
@@ -2289,6 +2298,7 @@ int main(int argc, char* argv[])
                                     glm::degrees(arm->currentAngleRad),
                                     glm::degrees(arm->currentVelocityRadPerSec),
                                     arm->statorCurrentA);
+
                             }
                             else
                             {
