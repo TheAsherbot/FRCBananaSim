@@ -2,7 +2,7 @@
 
 > **Other copy:** [Docs/RobotIntegration.md](../../../Docs/RobotIntegration.md) (keep both copies in sync).
 
-Drop `BananaSimRecorder.h` + `BananaSimRecorderVersion.h` (and optionally `BananaSimRecorderCTRE.h` / `BananaSimRecorderREV.h`) into your WPILib **2026** C++ robot project. Register every mechanism **once**, call `recorder.Update()` in `RobotPeriodic()`, and write calibration tests as plain code in `TestPeriodic()`. Each Test-mode enable becomes one labeled recording that streams live over NT4 (`/BananaSim` v3) to CalibrationConfigurator; the configurator is a passive listener that labels and fits. The same stream feeds MatchRecorder for matches and drive practice.
+Drop [`BananaSimRecorder.h`](BananaSimRecorder.h) + [`BananaSimRecorderVersion.h`](BananaSimRecorderVersion.h) (and optionally [`BananaSimRecorderCTRE.h`](BananaSimRecorderCTRE.h) / [`BananaSimRecorderREV.h`](BananaSimRecorderREV.h)) into your WPILib **2026** C++ robot project. Register every mechanism **once**, call `recorder.Update()` in `RobotPeriodic()`, and write calibration tests as plain code in `TestPeriodic()`. Each Test-mode enable becomes one labeled recording that streams live over NT4 (`/BananaSim` v3) to CalibrationConfigurator; the configurator is a passive listener that labels and fits. The same stream feeds MatchRecorder for matches and drive practice.
 
 This replaces the old desktop-driven calibration agent (`BananaCalibrationAgent` + copy-and-edit `RobotCalibration`, `/BananaCal` v2), which is deleted for C++. **Java:** `BananaCalibrationAgent.java` / `RobotCalibration.java` stay on v2 until Phase 4, so a Java robot cannot talk to the new configurator yet.
 
