@@ -200,56 +200,59 @@ namespace FRCBananaSim::RobotIntegration::ctre
             {
                 using namespace ::ctre::phoenix6::controls;
                 // BANANASIM-2027-ALPHA: phoenix-applied-control — recheck GetAppliedControl() and control-request types/fields (Output/Position/Velocity) on the Phoenix 2027 alpha/release.
-                const ControlRequest& request = m_motor.GetAppliedControl();
-                if (const auto* req = dynamic_cast<const VoltageOut*>(&request))
+                // C++ Phoenix returns shared_ptr<ControlRequest const> (Java
+                // returns it directly); keep the shared_ptr alive for the
+                // casts — dereferencing the temporary can dangle.
+                const auto request = m_motor.GetAppliedControl();
+                if (const auto* req = dynamic_cast<const VoltageOut*>(request.get()))
                 {
                     return {ControlMode::Voltage, req->Output.value()};
                 }
-                if (const auto* req = dynamic_cast<const DutyCycleOut*>(&request))
+                if (const auto* req = dynamic_cast<const DutyCycleOut*>(request.get()))
                 {
-                    return {ControlMode::DutyCycle, req->Output};
+                    return {ControlMode::DutyCycle, req->Output.value()};
                 }
-                if (const auto* req = dynamic_cast<const TorqueCurrentFOC*>(&request))
+                if (const auto* req = dynamic_cast<const TorqueCurrentFOC*>(request.get()))
                 {
                     return {ControlMode::TorqueCurrent, req->Output.value()};
                 }
                 const double nan = std::numeric_limits<double>::quiet_NaN();
-                if (const auto* req = dynamic_cast<const PositionVoltage*>(&request))
+                if (const auto* req = dynamic_cast<const PositionVoltage*>(request.get()))
                 {
                     return {ControlMode::PositionVoltage,
                             m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
-                if (const auto* req = dynamic_cast<const PositionDutyCycle*>(&request))
+                if (const auto* req = dynamic_cast<const PositionDutyCycle*>(request.get()))
                 {
                     return {ControlMode::PositionVoltage,
                             m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
-                if (const auto* req = dynamic_cast<const VelocityVoltage*>(&request))
+                if (const auto* req = dynamic_cast<const VelocityVoltage*>(request.get()))
                 {
                     return {ControlMode::VelocityVoltage,
                             m_rotorUnits ? nan : MotorVelocity(req->Velocity.value(), m_options)};
                 }
-                if (const auto* req = dynamic_cast<const VelocityDutyCycle*>(&request))
+                if (const auto* req = dynamic_cast<const VelocityDutyCycle*>(request.get()))
                 {
                     return {ControlMode::VelocityVoltage,
                             m_rotorUnits ? nan : MotorVelocity(req->Velocity.value(), m_options)};
                 }
-                if (const auto* req = dynamic_cast<const MotionMagicVoltage*>(&request))
+                if (const auto* req = dynamic_cast<const MotionMagicVoltage*>(request.get()))
                 {
                     return {ControlMode::MotionMagic,
                             m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
-                if (const auto* req = dynamic_cast<const MotionMagicDutyCycle*>(&request))
+                if (const auto* req = dynamic_cast<const MotionMagicDutyCycle*>(request.get()))
                 {
                     return {ControlMode::MotionMagic,
                             m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
-                if (const auto* req = dynamic_cast<const MotionMagicExpoVoltage*>(&request))
+                if (const auto* req = dynamic_cast<const MotionMagicExpoVoltage*>(request.get()))
                 {
                     return {ControlMode::MotionMagic,
                             m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
-                if (const auto* req = dynamic_cast<const MotionMagicExpoDutyCycle*>(&request))
+                if (const auto* req = dynamic_cast<const MotionMagicExpoDutyCycle*>(request.get()))
                 {
                     return {ControlMode::MotionMagic,
                             m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};

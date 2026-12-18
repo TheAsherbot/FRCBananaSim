@@ -100,8 +100,9 @@ Mechanism names must match your robot's sidecar mechanism names — the configur
 | Adapter call | Registers |
 | :--- | :--- |
 | `bs::ctre::AddSwerve(rec, name, drivetrain)` | A whole CTRE `SwerveDrivetrain` (incl. generated `TunerSwerveDrivetrain`): 4 modules' drive/steer TalonFXs, chassis speeds from `GetState().Speeds`, gyro yaw from the Pigeon 2. Module order = constructor order, streamed FL/FR/BL/BR — **must match the sidecar module order**. |
-| `bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller(rec, name, talon[, followers][, options])` | One TalonFX mechanism (arm covers arm/hood/wrist/turret/four-bar; sidecar role picks the fitter). |
-| `bs::ctre::AddDifferential/AddCoupling(rec, name, talonA, talonB, ...)` | Two-axis mechanism. |
+| `bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller(rec, name, talon[, followers][, options])` | One TalonFX mechanism (arm covers arm/hood/wrist/turret/four-bar; roller covers intake/roller; sidecar role picks the fitter). |
+| `bs::ctre::AddDifferential(rec, name, talonA, talonB, ...)` | Differential (two motors, two axes). |
+| `bs::ctre::AddCoupling(rec, name, talonA, talonB, ...)` | Coupled/coaxial mechanism — two shafts on one axis; register under the sidecar `couplings[]` name with both motors. |
 | Same set under `bs::rev::` (except swerve) | SparkMax/SparkFlex mechanisms. REV reports no direct supply current, so `supplyA` streams NaN rather than an estimate; encoder RPM is converted to rotations/s. |
 
 **Units — no gearing or drum numbers in robot code.** Adapters stream **raw motor rotations** (position in rotations, velocity in rotations/s, position/velocity setpoints likewise), tagged `unitKind: "motorRotations"` in the schema so every recording self-describes. CalibrationConfigurator converts to mechanism SI on the desktop using the sidecar — `gearRatio` for rotary mechanisms (differential/coupling axes use `gearRatios[0]/[1]` when set; swerve uses `steerGearRatio`/`driveGearRatio`), plus `drumRadius_m` (Sidecar Configurator → mechanism → Spool Radius) for elevators. Conversion is applied in the fit path and live plots and labeled with the factors used; if the sidecar mechanism is missing, `gearRatio` is not positive, or an elevator has no `drumRadius_m`, you get a clear error naming the field to set — never a silent assumption. The recording itself always stores what was streamed.
@@ -144,8 +145,10 @@ Skip the adapters when position comes from a custom/external sensor, the actuato
 | `AddSwerve(name, fn[, units])` | `SwerveSample`: 4 modules (FL, FR, BL, BR) × steer/drive `MechSample`, robot-relative measured `ChassisSpeeds`, gyro yaw rad. |
 | `AddElevator(name, fn[, units])` | `MechSample` for a linear mechanism. |
 | `AddArm(name, fn[, units])` | `MechSample` for a rotary joint — arm/hood/wrist/turret/four-bar; sidecar role picks the fitter. |
-| `AddFlywheel(name, fn[, units])` / `AddRoller(name, fn[, units])` | `MechSample`, rotary. |
-| `AddDifferential(name, fn[, units])` / `AddCoupling(name, fn[, units])` | `std::array<MechSample, 2>` (axes A and B). |
+| `AddFlywheel(name, fn[, units])` | `MechSample`, rotary (shooter wheel). |
+| `AddRoller(name, fn[, units])` | `MechSample`, rotary — intake/roller mechanisms (sidecar role `intake` or `roller`). |
+| `AddDifferential(name, fn[, units])` | `std::array<MechSample, 2>` (axes A and B) for a differential wrist/arm. |
+| `AddCoupling(name, fn[, units])` | `std::array<MechSample, 2>` (axes A and B) for coupled/coaxial mechanisms — two shafts on one axis (sidecar `couplings[]` entry, roles `coupling`/`coaxial`). Register under the coupling's sidecar name with both motors. |
 
 **Units for manual getters:** by default your getter reports mechanism SI (`SampleUnits::MechanismSI` — m/m/s linear, rad/rad/s rotary), because a hand-written getter may read an absolute encoder or fused pose that is not motor rotations at all. If your getter *does* return raw motor rotations, pass `SampleUnits::MotorRotations` as the last argument and the desktop converts from the sidecar exactly like an adapter — do not hand-convert with your own gearing numbers, that is the error-prone duplication the adapters exist to remove.
 
