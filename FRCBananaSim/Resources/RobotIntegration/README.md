@@ -19,6 +19,8 @@ This replaces the old desktop-driven calibration agent (`BananaCalibrationAgent`
 
 Register each mechanism with the vendor adapter for its controllers. Adapters stream **raw motor rotations**; CalibrationConfigurator converts to mechanism units on the desktop from the sidecar, so there are no gearing/drum numbers anywhere in robot code.
 
+**Why two call styles?** `bs::ctre::Add...()` / `bs::rev::Add...()` are free functions in the optional vendor adapter headers — they know how to read a TalonFX or SparkMax/Flex, so you hand them the motor controller and they register the mechanism for you (that's why the recorder is their first argument). `m_recorder.Add...()` / `m_recorder.Set...()` are methods on the recorder itself, from the core header: things that aren't a vendor motor — battery, Limelight, pose source, test label/active set — plus the manual-getter fallback for mechanisms no adapter covers. Rule of thumb: if it's driven by a TalonFX or Spark, use the adapter; everything else is a recorder method.
+
 ```cpp
 // Robot.h
 #include "BananaSimRecorder.h"
