@@ -4090,7 +4090,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 }
                 ImGui::EndChild();
 
-                if (ImGui::Button("Move Selected -> Backup"))
+                if (ImGui::Button("Archive Selected"))
                 {
                     std::vector<std::filesystem::path> toMove;
                     for (const auto& r : m_archivedRuns)
@@ -4111,7 +4111,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     }
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Erase All -> Backup"))
+                if (ImGui::Button("Archive All"))
                 {
                     std::filesystem::path bDir;
                     std::string err;
@@ -4124,7 +4124,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 }
             }
 
-            if (ImGui::Button("Erase Whole Robot -> Backup"))
+            if (ImGui::Button("Archive Robot"))
             {
                 std::filesystem::path bDir;
                 std::string err;
