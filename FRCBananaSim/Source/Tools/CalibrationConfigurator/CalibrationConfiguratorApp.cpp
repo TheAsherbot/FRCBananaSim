@@ -2521,6 +2521,21 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             {
                 verdict = "OK - electrical";
             }
+            else if (family == "pose")
+            {
+                verdict = "OK - pose";
+            }
+            else if (family == "limelight")
+            {
+                bool found = false;
+                for (const auto& c : m_sidecar.cameras)
+                {
+                    if (c.name == mech.name) found = true;
+                }
+                verdict = found ? "OK - limelight"
+                                : "WARN - no sidecar camera with this name";
+                if (!found) color = ImVec4(1.0f, 0.72f, 0.20f, 1.0f);
+            }
             else if (family == "swerve")
             {
                 if (!m_sidecar.swerve.modules.empty())
