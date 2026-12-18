@@ -151,6 +151,21 @@ Skip the adapters when position comes from a custom/external sensor, the actuato
 
 Leave anything unknown as NaN; it streams as "missing", never as a made-up zero. Record **both** `appliedVolts` (measured motor output voltage — the primary replay input; it already includes real battery sag, so replay drives it as-is without re-sagging) and `command` (mode + setpoint, for plots and command replay). `ControlMode` is `Disabled / DutyCycle / Voltage / TorqueCurrent / PositionVoltage / VelocityVoltage / MotionMagic / Other`. Two motors follow the same leader/follower rules as above: volts/position/velocity from the leader, currents summed (flip an opposed follower's signed stator current first), never average opposed encoders.
 
+Servo example — a PWM servo (`frc::Servo`) has no adapter and no feedback: it cannot report applied volts, current, or measured position, only the angle you commanded. Register it with a manual getter reporting that commanded angle as position (mechanism radians, the manual-getter default) and leave the rest NaN — never invent volts/current for it. In the module that owns the servo:
+
+```cpp
+void RegisterRecorder(bs::BananaSimRecorder& recorder) {
+  recorder.AddArm("Hood", [this] {
+    const double angleRad = hoodServo.GetAngle() * std::numbers::pi / 180.0;
+    return bs::MechSample{
+        .command = {bs::ControlMode::PositionVoltage, angleRad},
+        .position = angleRad};  // commanded angle; volts/current stay NaN
+  });
+}
+```
+
+Use the mechanism name/role from the sidecar (`Hood`, role `arm`); the desktop knows from the sidecar that it is a servo. Because there is no measured feedback, a servo recording shows commanded motion only — it cannot be fitted like a motor mechanism, and the fit gates will say so rather than fit invented data.
+
 Manual swerve example — filling a `SwerveSample` from your own module motor arrays (only needed if you are *not* on the CTRE swerve API; CTRE teams use `bs::ctre::AddSwerve` above). Here `m_steerMotors`/`m_driveMotors` are your `std::array<ctre::phoenix6::hardware::TalonFX, 4>` in FL/FR/BL/BR order, `m_measuredSpeeds` your robot-relative `frc::ChassisSpeeds`, and `m_gyroYawRad` your gyro yaw; motor rotations are streamed and converted on the desktop:
 
 ```cpp
