@@ -502,8 +502,24 @@ namespace FRCBananaSim::Recording
                 warnings.push_back(mechanismName + ": no position data in recording");
             }
             const bool useApplied = ResolveUseApplied(policy, stats, mechanismName, warnings);
-            const double statorLimit = sidecarMech ? sidecarMech->statorCurrentLimitA : 60.0;
-            const double supplyLimit = sidecarMech ? sidecarMech->supplyCurrentLimitA : 40.0;
+            // Multi-motor mechanism: statorA/supplyA stream as the SUM over
+            // leader + followers (see recorder FollowerMotor), and the
+            // sidecar lists every controller, so per-motor current limits
+            // scale to mechanism totals for replay -- otherwise the plant
+            // (scaled by motorCount) would clamp at one motor's limit.
+            const size_t motorCount = sidecarMech
+                ? std::max<size_t>(1, sidecarMech->controllers.size()) : 1;
+            if (motorCount > 1)
+            {
+                warnings.push_back(mechanismName + ": " + std::to_string(motorCount) +
+                    " sidecar controllers; statorA/supplyA treated as summed "
+                    "leader+follower totals, replay current limits scaled x" +
+                    std::to_string(motorCount));
+            }
+            const double statorLimit = (sidecarMech ? sidecarMech->statorCurrentLimitA : 60.0) *
+                                       static_cast<double>(motorCount);
+            const double supplyLimit = (sidecarMech ? sidecarMech->supplyCurrentLimitA : 40.0) *
+                                       static_cast<double>(motorCount);
             for (size_t i = 0; i < recording.frames.size(); ++i)
             {
                 const Frame& f = recording.frames[i];

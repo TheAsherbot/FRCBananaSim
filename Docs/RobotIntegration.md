@@ -4,6 +4,8 @@
 
 Drop [`BananaSimRecorder.h`](../FRCBananaSim/Resources/RobotIntegration/BananaSimRecorder.h) + [`BananaSimRecorderVersion.h`](../FRCBananaSim/Resources/RobotIntegration/BananaSimRecorderVersion.h) (and optionally [`BananaSimRecorderCTRE.h`](../FRCBananaSim/Resources/RobotIntegration/BananaSimRecorderCTRE.h) / [`BananaSimRecorderREV.h`](../FRCBananaSim/Resources/RobotIntegration/BananaSimRecorderREV.h)) into your WPILib **2026** C++ robot project. Register every mechanism **once**, call `recorder.Update()` in `RobotPeriodic()`, and write calibration tests as plain code in `TestPeriodic()`. Each Test-mode enable becomes one labeled recording that streams live over NT4 (`/BananaSim` v3) to CalibrationConfigurator; the configurator is a passive listener that labels and fits. The same stream feeds MatchRecorder for matches and drive practice.
 
+**Header-only — no DLL to copy anywhere.** The recorder compiles into your robot program and only uses WPILib/ntcore (plus Phoenix 6 / REVLib if you use a vendor adapter), which your season project already links. The only BananaSim DLL is the existing `halsim_bananasim.dll` for running robot code against the sim; the recorder does not change it.
+
 This replaces the old desktop-driven calibration agent (`BananaCalibrationAgent` + copy-and-edit `RobotCalibration`, `/BananaCal` v2), which is deleted for C++. **Java:** `BananaCalibrationAgent.java` / `RobotCalibration.java` stay on v2 until Phase 4, so a Java robot cannot talk to the new configurator yet.
 
 ## Safety ownership — read this first
@@ -96,6 +98,41 @@ That means the encoder must report **motor** rotations: do not set Phoenix `Sens
 
 - **CTRE** (`bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller/AddDifferential/AddCoupling(rec, name, talon[, options])`) reads motor voltage, stator/supply current, position, velocity, and the applied control request mode + setpoint.
 - **REV** (same set under `bs::rev::`) reads `GetAppliedOutput() * GetBusVoltage()`, output (stator) current, encoder position/velocity (RPM converted to rotations/s), and the closed-loop setpoint + control type. REV controllers report no direct supply current, so `supplyA` streams NaN rather than an estimate.
+
+### Two motors on one mechanism (leader + follower)
+
+Register the mechanism **once**, under its sidecar name, with the leader motor plus every follower — never register a follower as its own mechanism, and make sure the sidecar mechanism lists **both** controllers (that is how the desktop plant knows the motor count behind the summed current). What gets streamed:
+
+- **Position, velocity, appliedVolts, command mode/setpoint: leader only.** Followers receive the same command, so the leader's applied volts are the mechanism's. Do **not** average the two encoders — on opposed motors (left/right pivot style) the signs cancel and you record ~0.
+- **Stator and supply current: summed over leader + followers** — total mechanism draw. NaN samples are skipped; if every motor reports NaN the channel stays NaN, never a made-up zero.
+- **Opposed follower** (mounted/inverted opposite the leader, the usual left/right pivot): mark it `opposed` so its signed stator current is flipped before summing instead of cancelling the leader's. Supply current is battery draw and is never flipped.
+
+CTRE, intake-pivot style (left leader, right follower opposed):
+
+```cpp
+bs::ctre::AddArm(m_recorder, "IntakePivot", m_leftPivot, {{&m_rightPivot, true}});
+// Same-direction follower: no opposed flag needed.
+bs::ctre::AddElevator(m_recorder, "Elevator", m_elevatorLead, {&m_elevatorFollow});
+// Three or more motors: list every follower.
+bs::ctre::AddFlywheel(m_recorder, "Shooter", m_shooterLead, {&m_shooterFollow1, &m_shooterFollow2});
+```
+
+REV is identical under `bs::rev::` (`bs::rev::AddElevator(m_recorder, "Elevator", leadSpark, {&followSpark});` — note REV supply current is NaN per motor, so the summed supply stays NaN; stator sums normally). Differential/coupling axes take follower lists per axis as the last two arguments: `AddDifferential(rec, name, motorA, motorB, optionsA, optionsB, followersA, followersB)`.
+
+Hand-written getter (no adapter): same rules — volts/position/velocity from the leader, currents summed (flip an opposed follower's signed stator current first):
+
+```cpp
+m_recorder.AddArm("IntakePivot", [this] {
+  return bs::MechSample{
+      .appliedVolts = m_leftPivot.Volts(),          // leader only
+      .position = m_leftPivot.AngleRad(),           // leader only, never averaged
+      .velocity = m_leftPivot.VelRadps(),
+      .statorCurrentA = m_leftPivot.Amps() - m_rightPivot.Amps(),  // opposed: flip, then sum
+      .supplyCurrentA = m_leftPivot.SupplyAmps() + m_rightPivot.SupplyAmps()};
+});
+```
+
+On the desktop nothing extra is needed: the fit plant scales by the sidecar controller count, replay current limits scale to mechanism totals, and the fit warnings label the currents as summed leader+follower totals. If the sidecar lists only one controller for a two-motor mechanism, the plant will model one motor against two motors' summed current — fix the sidecar, not the registration.
 
 ## Lifecycle
 

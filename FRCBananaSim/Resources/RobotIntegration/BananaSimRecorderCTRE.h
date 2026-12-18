@@ -4,6 +4,11 @@
  *
  * Example:
  *   bs::ctre::AddElevator(rec, "Elevator", talon);
+ *   // Two motors on one mechanism: leader + follower(s), registered once.
+ *   bs::ctre::AddArm(rec, "IntakePivot", leftPivot, {&rightPivot});
+ *   // Follower mounted opposed (inverted vs leader): mark it opposed so
+ *   // its signed stator current adds instead of cancelling the leader's.
+ *   bs::ctre::AddArm(rec, "IntakePivot", leftPivot, {{&rightPivot, true}});
  *
  * Each adapter registers the mechanism with the recorder plus a main-thread
  * refresh hook: status signals are refreshed and the applied control request
@@ -48,10 +53,13 @@
 
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace FRCBananaSim::RobotIntegration::ctre
 {
@@ -64,6 +72,31 @@ namespace FRCBananaSim::RobotIntegration::ctre
     {
         double positionOffsetRot = 0.0; ///< added to streamed position, motor rotations
         bool invertPosition = false;    ///< flip position/velocity/setpoint sign
+    };
+
+    /// One follower motor on the same mechanism as the leader passed to
+    /// Add*. Register the mechanism ONCE under its sidecar name with the
+    /// leader plus every follower -- never register a follower as its own
+    /// mechanism. Position/velocity/appliedVolts/command come from the
+    /// leader only (followers receive the same command; averaging opposed
+    /// encoders would cancel). Stator and supply current are SUMMED over
+    /// leader + followers (total mechanism draw; NaN samples are skipped,
+    /// all-NaN stays NaN). Set `opposed` when the follower is mounted /
+    /// inverted opposite the leader so its signed stator current is
+    /// flipped before summing; supply current (battery draw) is never
+    /// flipped. The sidecar mechanism should list every controller, so
+    /// the desktop plant knows the motor count behind the summed current.
+    template <typename MotorT>
+    struct FollowerMotor
+    {
+        MotorT* motor = nullptr;
+        bool opposed = false;
+
+        FollowerMotor() = default;
+        FollowerMotor(MotorT* followerMotor, bool opposedToLeader = false)
+            : motor(followerMotor), opposed(opposedToLeader)
+        {
+        }
     };
 
     namespace detail
@@ -110,6 +143,7 @@ namespace FRCBananaSim::RobotIntegration::ctre
                 sample.position = MotorPosition(position.GetValueAsDouble(), m_options);
                 sample.velocity = MotorVelocity(velocity.GetValueAsDouble(), m_options);
                 sample.command = ReadAppliedCommand();
+                MergeFollowerCurrents(sample);
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_snapshot = sample;
             }
@@ -120,7 +154,32 @@ namespace FRCBananaSim::RobotIntegration::ctre
                 return m_snapshot;
             }
 
+            void AddFollower(std::shared_ptr<CachedMotor> follower, bool opposed)
+            {
+                m_followers.emplace_back(std::move(follower), opposed);
+            }
+
         private:
+            // Leader keeps position/velocity/volts/command; currents sum
+            // over every motor on the mechanism (see FollowerMotor).
+            void MergeFollowerCurrents(MechSample& sample)
+            {
+                const auto addFinite = [](double& total, double value) {
+                    if (std::isfinite(value))
+                    {
+                        total = std::isfinite(total) ? total + value : value;
+                    }
+                };
+                for (auto& [follower, opposed] : m_followers)
+                {
+                    follower->Refresh();
+                    const MechSample f = follower->Snapshot();
+                    addFinite(sample.statorCurrentA,
+                              opposed ? -f.statorCurrentA : f.statorCurrentA);
+                    addFinite(sample.supplyCurrentA, f.supplyCurrentA);
+                }
+            }
+
             MotorCommand ReadAppliedCommand() const
             {
                 using namespace ::ctre::phoenix6::controls;
@@ -173,15 +232,35 @@ namespace FRCBananaSim::RobotIntegration::ctre
 
             MotorT& m_motor;
             MotorOptions m_options;
+            std::vector<std::pair<std::shared_ptr<CachedMotor>, bool>> m_followers;
             mutable std::mutex m_mutex;
             MechSample m_snapshot{};
         };
 
-        template <typename MotorT, typename AddFn>
-        void AddSingle(BananaSimRecorder& rec, std::string name, MotorT& motor,
-                       MotorOptions options, AddFn&& addFn)
+        template <typename MotorT>
+        std::shared_ptr<CachedMotor<MotorT>> MakeCached(
+            MotorT& motor, MotorOptions options,
+            std::initializer_list<FollowerMotor<MotorT>> followers)
         {
             auto cached = std::make_shared<CachedMotor<MotorT>>(motor, options);
+            for (const auto& follower : followers)
+            {
+                if (follower.motor != nullptr && follower.motor != &motor)
+                {
+                    cached->AddFollower(
+                        std::make_shared<CachedMotor<MotorT>>(*follower.motor, MotorOptions{}),
+                        follower.opposed);
+                }
+            }
+            return cached;
+        }
+
+        template <typename MotorT, typename AddFn>
+        void AddSingle(BananaSimRecorder& rec, std::string name, MotorT& motor,
+                       MotorOptions options, AddFn&& addFn,
+                       std::initializer_list<FollowerMotor<MotorT>> followers = {})
+        {
+            auto cached = MakeCached(motor, options, followers);
             addFn(rec, name, [cached] { return cached->Snapshot(); });
             if (!rec.IsStarted())
             {
@@ -191,10 +270,12 @@ namespace FRCBananaSim::RobotIntegration::ctre
 
         template <typename MotorT, typename AddFn>
         void AddPair(BananaSimRecorder& rec, std::string name, MotorT& motorA, MotorT& motorB,
-                     MotorOptions optionsA, MotorOptions optionsB, AddFn&& addFn)
+                     MotorOptions optionsA, MotorOptions optionsB, AddFn&& addFn,
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followersA = {},
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followersB = {})
         {
-            auto cachedA = std::make_shared<CachedMotor<MotorT>>(motorA, optionsA);
-            auto cachedB = std::make_shared<CachedMotor<MotorT>>(motorB, optionsB);
+            auto cachedA = MakeCached(motorA, optionsA, followersA);
+            auto cachedB = MakeCached(motorB, optionsB, followersB);
             addFn(rec, name, [cachedA, cachedB] {
                 return std::array<MechSample, 2>{cachedA->Snapshot(), cachedB->Snapshot()};
             });
@@ -219,6 +300,17 @@ namespace FRCBananaSim::RobotIntegration::ctre
     }
 
     template <typename MotorT>
+    void AddElevator(BananaSimRecorder& rec, std::string name, MotorT& motor,
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followers,
+                     MotorOptions options = {})
+    {
+        detail::AddSingle(rec, std::move(name), motor, options,
+                          [](BananaSimRecorder& r, std::string n, auto fn) {
+                              r.AddElevator(std::move(n), std::move(fn), SampleUnits::MotorRotations);
+                          }, followers);
+    }
+
+    template <typename MotorT>
     void AddArm(BananaSimRecorder& rec, std::string name, MotorT& motor,
                 MotorOptions options = {})
     {
@@ -226,6 +318,17 @@ namespace FRCBananaSim::RobotIntegration::ctre
                           [](BananaSimRecorder& r, std::string n, auto fn) {
                               r.AddArm(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                           });
+    }
+
+    template <typename MotorT>
+    void AddArm(BananaSimRecorder& rec, std::string name, MotorT& motor,
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followers,
+                MotorOptions options = {})
+    {
+        detail::AddSingle(rec, std::move(name), motor, options,
+                          [](BananaSimRecorder& r, std::string n, auto fn) {
+                              r.AddArm(std::move(n), std::move(fn), SampleUnits::MotorRotations);
+                          }, followers);
     }
 
     template <typename MotorT>
@@ -239,6 +342,17 @@ namespace FRCBananaSim::RobotIntegration::ctre
     }
 
     template <typename MotorT>
+    void AddFlywheel(BananaSimRecorder& rec, std::string name, MotorT& motor,
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followers,
+                     MotorOptions options = {})
+    {
+        detail::AddSingle(rec, std::move(name), motor, options,
+                          [](BananaSimRecorder& r, std::string n, auto fn) {
+                              r.AddFlywheel(std::move(n), std::move(fn), SampleUnits::MotorRotations);
+                          }, followers);
+    }
+
+    template <typename MotorT>
     void AddRoller(BananaSimRecorder& rec, std::string name, MotorT& motor,
                    MotorOptions options = {})
     {
@@ -249,22 +363,37 @@ namespace FRCBananaSim::RobotIntegration::ctre
     }
 
     template <typename MotorT>
+    void AddRoller(BananaSimRecorder& rec, std::string name, MotorT& motor,
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followers,
+                   MotorOptions options = {})
+    {
+        detail::AddSingle(rec, std::move(name), motor, options,
+                          [](BananaSimRecorder& r, std::string n, auto fn) {
+                              r.AddRoller(std::move(n), std::move(fn), SampleUnits::MotorRotations);
+                          }, followers);
+    }
+
+    template <typename MotorT>
     void AddDifferential(BananaSimRecorder& rec, std::string name, MotorT& motorA, MotorT& motorB,
-                         MotorOptions optionsA = {}, MotorOptions optionsB = {})
+                         MotorOptions optionsA = {}, MotorOptions optionsB = {},
+                         std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followersA = {},
+                         std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followersB = {})
     {
         detail::AddPair(rec, std::move(name), motorA, motorB, optionsA, optionsB,
                         [](BananaSimRecorder& r, std::string n, auto fn) {
                             r.AddDifferential(std::move(n), std::move(fn), SampleUnits::MotorRotations);
-                        });
+                        }, followersA, followersB);
     }
 
     template <typename MotorT>
     void AddCoupling(BananaSimRecorder& rec, std::string name, MotorT& motorA, MotorT& motorB,
-                     MotorOptions optionsA = {}, MotorOptions optionsB = {})
+                     MotorOptions optionsA = {}, MotorOptions optionsB = {},
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followersA = {},
+                     std::type_identity_t<std::initializer_list<FollowerMotor<MotorT>>> followersB = {})
     {
         detail::AddPair(rec, std::move(name), motorA, motorB, optionsA, optionsB,
                         [](BananaSimRecorder& r, std::string n, auto fn) {
                             r.AddCoupling(std::move(n), std::move(fn), SampleUnits::MotorRotations);
-                        });
+                        }, followersA, followersB);
     }
 } // namespace FRCBananaSim::RobotIntegration::ctre

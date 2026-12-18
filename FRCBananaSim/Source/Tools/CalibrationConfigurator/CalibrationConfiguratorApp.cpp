@@ -884,6 +884,15 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 p.flywheelInertiaKgm2 = (m.flywheelInertiaKgm2 > 1e-5) ? m.flywheelInertiaKgm2 : 0.0035;
                 p.coulombFrictionNm = m.coulombFriction;
                 p.viscousDampingNms = m.viscousDamping;
+                // Leader + followers: sidecar lists every controller;
+                // streamed currents are summed totals, plant scales by count.
+                p.motorCount = static_cast<uint32_t>(
+                    m.controllers.empty() ? 1 : m.controllers.size());
+                if (m.statorCurrentLimitA > 0.0)
+                {
+                    p.statorCurrentLimitA = m.statorCurrentLimitA *
+                                            static_cast<double>(p.motorCount);
+                }
                 break;
             }
         }
@@ -916,6 +925,15 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 p.useGasStrutCosine = (m.springAssist.type == "gas_strut");
                 p.coulombFrictionNm = m.coulombFriction;
                 p.viscousDampingNms = m.viscousDamping;
+                // Leader + followers: sidecar lists every controller;
+                // streamed currents are summed totals, plant scales by count.
+                p.motorCount = static_cast<uint32_t>(
+                    m.controllers.empty() ? 1 : m.controllers.size());
+                if (m.statorCurrentLimitA > 0.0)
+                {
+                    p.statorCurrentLimitA = m.statorCurrentLimitA *
+                                            static_cast<double>(p.motorCount);
+                }
                 break;
             }
         }
@@ -951,6 +969,15 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 p.springPreloadForceN = m.springAssist.forceN;
                 p.staticFrictionN = m.coulombFriction;
                 p.viscousDampingNspm = m.viscousDamping;
+                // Leader + followers: sidecar lists every controller;
+                // streamed currents are summed totals, plant scales by count.
+                p.motorCount = static_cast<uint32_t>(
+                    m.controllers.empty() ? 1 : m.controllers.size());
+                if (m.statorCurrentLimitA > 0.0)
+                {
+                    p.statorCurrentLimitA = m.statorCurrentLimitA *
+                                            static_cast<double>(p.motorCount);
+                }
                 break;
             }
         }
