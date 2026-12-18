@@ -2591,6 +2591,29 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                                mech.name.c_str(), mech.kind.c_str());
             ImGui::PopStyleColor();
         }
+        std::string missingNames;
+        for (const auto& m : m_sidecar.mechanisms)
+        {
+            bool registered = false;
+            for (const auto& mech : schema.mechanisms)
+            {
+                if (mech.name == m.name) registered = true;
+            }
+            if (!registered)
+            {
+                if (!missingNames.empty()) missingNames += ", ";
+                missingNames += m.name;
+            }
+        }
+        if (!missingNames.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImVec4(1.0f, 0.72f, 0.20f, 1.0f));
+            ImGui::TextWrapped(
+                "WARN - in sidecar but not registered in robot code: %s",
+                missingNames.c_str());
+            ImGui::PopStyleColor();
+        }
         ImGui::TextDisabled("Nothing is written to the sidecar; fix names/roles in robot code or the configurator.");
     }
 
