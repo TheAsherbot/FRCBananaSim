@@ -36,7 +36,7 @@ Robot::Robot() {
   // constructor, streamed FL/FR/BL/BR — must match the sidecar order.
   bs::ctre::AddSwerve(m_recorder, "Swerve", m_drivetrain);
   bs::ctre::AddElevator(m_recorder, "Elevator", m_elevatorLead, {&m_elevatorFollow});
-  bs::ctre::AddArm(m_recorder, "IntakePivot", m_leftPivot, {{&m_rightPivot, true}});  // opposed follower
+  bs::ctre::AddArm(m_recorder, "IntakePivot", m_leftPivot, {{&m_rightPivot, true}});  // true = right motor is mirrored/inverted vs left (see "Two motors" below)
   bs::rev::AddRoller(m_recorder, "Intake", m_intakeSpark);
   m_recorder.SetPoseSource([this] { return m_drivetrain.GetState().Pose; });
   m_recorder.AddLimelight("limelight-front");
