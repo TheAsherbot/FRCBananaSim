@@ -383,6 +383,29 @@ int main(int argc, char** argv) {
 
     {
         FRCBananaSim::Tools::CalibrationConfigurator::CalibrationConfiguratorApp app;
+        // Paint one frame before Initialize() loads robot/field GLBs
+        // synchronously, so startup is a dark loading screen instead of a
+        // white unresponsive window.
+        {
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplGlfw_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(24.0f, 24.0f));
+            ImGui::Begin("##Loading", nullptr,
+                         ImGuiWindowFlags_NoDecoration |
+                             ImGuiWindowFlags_AlwaysAutoResize);
+            ImGui::Text("Loading robot and field...");
+            ImGui::End();
+            ImGui::Render();
+            int w = 0, h = 0;
+            glfwGetFramebufferSize(window, &w, &h);
+            glViewport(0, 0, w, h);
+            glClearColor(0.07f, 0.08f, 0.10f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            glfwSwapBuffers(window);
+            glfwPollEvents();
+        }
         app.Initialize();
 
         double prevTime = glfwGetTime();
