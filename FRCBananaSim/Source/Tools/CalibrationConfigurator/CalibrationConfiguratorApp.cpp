@@ -2586,9 +2586,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     verdict = "OK - " + match->role;
                 }
             }
-            ImGui::TextColored(color, "%s", verdict.c_str());
-            ImGui::SameLine();
-            ImGui::TextWrapped("%s (%s)", mech.name.c_str(), mech.kind.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, color);
+            ImGui::TextWrapped("%s %s (%s)", verdict.c_str(),
+                               mech.name.c_str(), mech.kind.c_str());
+            ImGui::PopStyleColor();
         }
         ImGui::TextDisabled("Nothing is written to the sidecar; fix names/roles in robot code or the configurator.");
     }
