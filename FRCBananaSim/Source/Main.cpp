@@ -29,17 +29,16 @@
   *
   */
 
-
-
   /**
    * Stuff to do:
+   *  - Add Live Robot Follower. (Goes with later config settings change)
    *  - Make a FRCMatch.exe that just runs raven in a full match without any season code, or any ecternal file dependancies for a demo. Just the .exe
    *  - Redo the CalibrationConfigurer so you just drive the robot arround, and it will record each mechanism individually so you do not have to do 1 mechanism at a time.
    *  - Add the fleet.
    *  - Optimize like crazy. rn it is really slow so fleet will not work very good. Make sure to actually test each optimization individually. Not just guess on what is fast. Or multiple at a time. Controlled testing.
    *      - Optimize the Physics Engine (Especially the balls. Need to figure out a better way to simulate 500 game elements.)
    *      - Optimize the Renderer (Nothing to do with limelight)
-   *      - Optimize the limeligth algorithms. Make run async with rendering on Single thread.
+   *      - Optimize the limeligth algorithms. Make run async with rendering on Single thread. Also add 3 limelight modes. #1 Fast mode (analitical mode) that analitically solves the models with 100% percision. #2 In between mode (analitical + vision) that uses vision to correct the analitical model. #3 Vision only mode that uses vision to solve the models with 100% error percision.
    *      - Add Multi threading for single instance.
    *      - Test different ways to run Multi threading on the fleet.
    *  - Add mechanism tests so I can easily test each part of the robot in the sim.
