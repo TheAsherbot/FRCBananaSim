@@ -24,7 +24,7 @@ Replace today's desktop-driven calibration flow (`BananaCalibrationAgent` + copy
 | Q10 | Pose | Priority: `SetPoseSource()` → Limelight botpose (if a Limelight is registered) → swerve odometry → configurable spawn pose. Field pack dropdown, remembered per robot folder. |
 | Q11 | MatchRecorder format | Our own JSON + CSV recording format, the **same** one used for calibration recordings, so a match can later be fed to the calibrator. |
 | Q12 | MatchRecorder gating | Records **only** while the desktop Record button is on **and** the robot's `recorder.Update()` is actively running. If either is false, nothing is recorded. |
-| Q13 | Phasing | P1 recorder + protocol + configurator ingestion. P2 render lib + field + live dual view. P3 MatchRecorder. P4 Java + legacy polish. |
+| Q13 | Phasing | P1 recorder + protocol + configurator ingestion (2026 APIs only). P1.5 2027 alpha support. P2 render lib + field + live dual view. P3 MatchRecorder. P4 Java + legacy polish. |
 | Q14 | App name | `MatchRecorder` |
 | Q15 | Replay input | Record **both** measured applied voltage and command (mode + setpoint). The configurator picks per fit. |
 
@@ -52,6 +52,14 @@ Replace today's desktop-driven calibration flow (`BananaCalibrationAgent` + copy
 | MatchRecorder gaps | Any gap **> 1.0 s** (Record off, `Update()` not running, or the robot unreachable) **ends the current recording**; the next live frame starts a **new** recording. Gaps ≤ 1 s stay in the same file as a back-filled or `dropped` span. |
 | Disabled streaming | 10 Hz while disabled, full rate while enabled. |
 | Ring buffer | 10 min at 50 Hz (about 12 MB), configurable via `SetBufferSeconds()`. |
+| Clock discipline | Every frame timestamp is the **sample** time (FPGA clock at the moment the getters ran), never publish/arrival time. The desktop estimates robot↔desktop clock offset from `State` round-trips and stores it in the recording; all alignment (pose, botpose, mechanism frames) is done in robot FPGA time. Botpose/pose samples carry their own capture timestamps and are interpolated to frame time, never snapped to arrival time. |
+| High-rate threading | `EnableHighRate` runs getters on the Notifier thread. Contract: getters must be thread-safe and non-blocking. CTRE/REV adapters satisfy this by caching status signals refreshed on the main thread; hand-written lambdas that touch robot state must either be made thread-safe by the user or stay at 50 Hz. The recorder documents this at `EnableHighRate` and in the README example. |
+| Applied-voltage replay vs battery model | Recorded applied voltage already includes real battery sag from every mechanism that was running. Replaying it through the fitter's battery model would sag it twice. Rule: `AppliedVoltage` replay drives the mechanism with the recorded voltage **as-is** and the battery model does not re-sag that mechanism; the battery model still applies to `Command` replay and to mechanisms without a recorded voltage channel. The fit report states which rule was used. |
+| FMS / event bandwidth | Streaming is not unconditional at an event. When FMS is connected, the recorder drops to state-only (schema + `State` at 2 Hz, no frames) unless the robot code explicitly calls `SetStreamOnFms(true)`. MatchRecorder recording at an event therefore requires that opt-in, made deliberately in robot code. Backfill/bundle transfers never run while FMS-enabled. |
+| Request topic trust | `/BananaSim/Request` is unauthenticated, like all of NT. The robot only honors BACKFILL/BUNDLE requests for the most recent recording, rate-limits them, and ignores all requests while FMS-enabled. Nothing in the protocol can command motors, so worst case is bandwidth, which the FMS rule above bounds. |
+| Fit data-quality gates | Auto-fit never fits garbage silently. Per mechanism, before fitting: excitation check (position/velocity/command actually spanned a usable range), saturation check (fraction of samples at current/voltage limits), and gap check (dropped spans inside the active window). Failing a gate flags the recording in the UI with the reason and excludes it from auto-fit; the user can override per recording. `SetActive` default-all is for streaming/fit candidacy, not a promise everything gets fitted. |
+| Crash / stale-state edges | If robot code dies mid-test (aliveCounter stalls > 2 s during RECORDING), the desktop finalizes the recording from live frames, marks it `bundleVerified = false` and `finalizedBy = "desktop-timeout"`, and still offers fit. Schema is keyed by `schemaHash` + robot boot id (random per `Start()`); a retained schema from a previous boot/code version never matches new frames. `recordingId` includes the boot id so ids cannot collide across reboots; `seq` is u32 and wraps are handled by comparing within a recording, never across. |
+| 2027 alpha scope | Alpha support is its own phase (P1.5), not part of P1. P1 ships WPILib/Phoenix/REVLib **2026 only**; the version header, markers, and tracker land in P1 so the seams exist, but no alpha API is chased until P1 works on a real robot. |
 
 > [!IMPORTANT]
 > **2027 alpha tracking.** Every place that depends on an API that differs between 2026 and the 2027 alpha (or might still change before the 2027 release) gets:
@@ -193,8 +201,9 @@ public:
     // ---- lifecycle ----
     void Start(nt::NetworkTableInstance inst = nt::NetworkTableInstance::GetDefault());
     void Update();                          // call every RobotPeriodic()
-    void EnableHighRate(units::second_t period); // optional Notifier sampling (<= 200 Hz)
+    void EnableHighRate(units::second_t period); // optional Notifier sampling (<= 200 Hz); getters run on the Notifier thread and must be thread-safe
     void SetBufferSeconds(double s);        // ring buffer length (default 600)
+    void SetStreamOnFms(bool on);           // default false: state-only while FMS connected
 
     // ---- per-test metadata (call in TestInit) ----
     void SetTestLabel(std::string label);
@@ -205,7 +214,7 @@ public:
 ```
 
 What `Update()` does:
-1. Samples every registered getter (or drains samples from the high-rate Notifier).
+1. Samples every registered getter (or drains samples from the high-rate Notifier), stamping each frame with the FPGA **sample** time. While FMS is connected and `SetStreamOnFms` was not enabled, it publishes state only and skips frame streaming (frames still enter the ring buffer).
 2. Builds a frame and pushes it into the ring buffer.
 3. Publishes batched frames.
 4. Handles Test-enable edges: rising edge opens recording `id`, falling edge finalizes the bundle.
@@ -309,7 +318,7 @@ CalibrationLogBundle ToLegacyBundle(const Recording&, const std::string& mechani
                                     const RobotSidecar&, ReplayInputPolicy policy,
                                     std::string* outWarning);
 ```
-- `AppliedVoltage` → `mechCmd = {MotorControlMode::Voltage, appliedV}`. The replay already clamps Voltage-mode commands to the bus voltage.
+- `AppliedVoltage` → `mechCmd = {MotorControlMode::Voltage, appliedV}`, driven as-is: the recorded voltage already contains real battery sag, so the fitter's battery model must not sag it a second time. (Clamping to bus voltage still applies as a sanity bound.) `Command` replay keeps the battery model, since a setpoint has no sag baked in.
 - `Command` → passes mode + demand through. If the mode is closed-loop (`Position/VelocityVoltage`, `MotionMagic`), the replay would produce 0 V, so this returns a warning.
 - `Auto` (default per fit) → `AppliedVoltage` when that channel exists and isn't all NaN, or when the command mode is closed-loop. Otherwise `Command`.
 - `testType` is derived from the sidecar `role`: elevator → `Elevator`, arm/hood/wrist/turret/four_bar → `Arm`, flywheel/shooter → `Flywheel`, intake/roller → `Intake`, differential, coupling, swerve. For swerve, the sub-type (`SteerScrub` / `DriveCoast` / `FullSwerve`) is inferred from which channels carry commands and can be overridden in the UI.
@@ -334,7 +343,7 @@ Delete only after their tests are ported. The `ChunkReassembler` and SHA helpers
   - **Mechanism check** list: each registered mechanism shows ✓ when it matches a sidecar mechanism with a compatible role, ⚠ when the name isn't in `sidecar.json`, and ⚠ on a role mismatch. These are reported only; nothing is written to the sidecar.
   - **Recordings** list: auto-created per Test enable. Each shows a live badge while running, label (editable), active set, frames, gaps, and verified ✓. Rename, delete-to-backup, and a multi-select "include in fit" checkbox.
 - **Fitting:** "Run Joint Multi-Run Auto-Fit" now groups the selected recordings **by active mechanism name**. It dispatches by sidecar role to the existing `FitElevator / FitArm / FitFlywheel / FitDifferential / FitCoupled / FitSwerve* / FitBattery`, and shows a per-fit "Replay input: Auto / Applied V / Command" selector (Q15).
-- **Auto-pipeline on test end:** back-fill, then bundle verify, then save to `<robotDir>/calibration_runs/<label>_<utc>/`, then optional auto-fit.
+- **Auto-pipeline on test end:** back-fill, then bundle verify, then save to `<robotDir>/calibration_runs/<label>_<utc>/`, then optional auto-fit. If the robot dies mid-test, the desktop finalizes from live frames on alive-timeout instead (marked unverified, still fittable). Auto-fit applies the data-quality gates (excitation / saturation / gaps) per mechanism and flags exclusions with reasons instead of fitting everything in the active set.
 - **Live plots:** per active mechanism (applied V vs command, position, velocity, current), fed from `DrainFrames()`.
 - `--fit-headless` CLI accepts v3 recording folders as well as legacy bundles.
 
@@ -476,6 +485,9 @@ New `MatchRecorder` exe linking `FRCBananaRender`, `FRCBananaRuntime`, `FRCBanan
 | P2 | `Tests/Robot/KinematicPuppetTest` (`--kinematic-puppet`) | Joint states and pose from a frame produce the expected link world transforms (vs `CalibrationPoseReconstructor`) |
 | P2 | `Tests/Robot/SimSessionExternalFramesTest` (`--sim-external-frames`) | Injected applied voltages move the Jolt mechanism in the expected direction and magnitude |
 | P3 | `Tests/Recording/MatchRecordGatingTest` (`--match-record-gating`) | Records only when button ∧ alive; a gap > 1.0 s splits into a new recording; ≤ 1 s stays in the same file |
+| P1 | `Tests/Recording/FitGateTest` (`--recording-fit-gates`) | Unexcited, saturated, and gapped recordings are flagged and excluded from auto-fit; a clean recording passes |
+| P1 | `Tests/Recording/FmsGatingTest` (`--recording-fms-gating`) | FMS-connected state drops to state-only streaming, requests are ignored while FMS-enabled, and `SetStreamOnFms(true)` re-enables frames |
+| P1 | `Tests/Recording/ClockAlignmentTest` (`--recording-clock`) | Pose/botpose samples interpolate to frame sample-time; arrival-time jitter does not move the aligned pose |
 | All | `Tools/check_alpha_markers.py` (CTest) | Every `BANANASIM-2027-ALPHA` marker in the source is listed in `Docs/2027AlphaCompatibility.md`, and the tracker has no stale entries |
 
 Commands:
