@@ -2792,7 +2792,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             int& policyIdx = m_replayPolicyIdx[mech];
             ImGui::TextWrapped("%s", mech.c_str());
             ImGui::SetNextItemWidth(-1.0f);
-            ImGui::Combo(("Replay input##policy_" + mech).c_str(), &policyIdx,
+            ImGui::Combo(("##policy_" + mech).c_str(), &policyIdx,
                          "Auto\0Applied V (measured, no re-sag)\0Command\0");
         }
         ImGui::TextDisabled("Fitted values come from recordings. The Preset Prior "
@@ -2802,6 +2802,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     void CalibrationConfiguratorApp::RenderLeftWizardPanel(float width)
     {
         ImGui::BeginChild("##LeftWizard", ImVec2(width, 0.0f), true);
+        ImGui::PushTextWrapPos(0.0f);
 
         ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "1. ROBOT TARGET (Read-Only)");
         ImGui::SetNextItemWidth(-125.0f);
@@ -3166,6 +3167,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
         }
 
+        ImGui::PopTextWrapPos();
         ImGui::EndChild();
     }
 
@@ -3916,7 +3918,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         if (ImGui::Begin("##CalibrationConfiguratorRoot", nullptr, rootFlags))
         {
             ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "FRC BananaSim Calibration Configurator");
-            ImGui::TextDisabled("%s", m_statusBanner.c_str());
+            ImGui::TextWrapped("%s", m_statusBanner.c_str());
             ImGui::Separator();
 
             const float availW = ImGui::GetContentRegionAvail().x;
