@@ -19,7 +19,7 @@ BananaSimRecorder Phase 1 targets the **2026 season only**: WPILib 2026, Phoenix
 
 No alpha API is chased in P1. When an alpha is first built against, record its exact version here and flip the matching switch in `BananaSimRecorderVersion.h` through real detection, not a project override.
 
-## Marker index (34 markers)
+## Marker index (37 markers)
 
 | File | Marker (exact source text) |
 | :--- | :--- |
@@ -50,6 +50,9 @@ No alpha API is chased in P1. When an alpha is first built against, record its e
 | `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-applied-control — recheck GetAppliedControl() and control-request types/fields (Output/Position/Velocity) on the Phoenix 2027 alpha/release.` |
 | `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-headers — recheck Phoenix 6 TalonFX/control-request/status-signal header paths on the Phoenix 2027 alpha/release.` |
 | `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-status-signals — recheck GetMotorVoltage/GetStatorCurrent/GetSupplyCurrent/GetPosition/GetVelocity signal accessors, Refresh(), and GetValueAsDouble() on the Phoenix 2027 alpha/release.` |
+| `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-pigeon2-yaw — recheck CorePigeon2 GetYaw() degree signal, Refresh(), and GetValueAsDouble() on the Phoenix 2027 alpha/release.` |
+| `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-rotor-signals — recheck GetRotorPosition/GetRotorVelocity signal accessors on the Phoenix 2027 alpha/release.` |
+| `BananaSimRecorderCTRE.h` | `BANANASIM-2027-ALPHA: phoenix-swerve-drivetrain — recheck SwerveDrivetrain GetModule/GetModules/GetState().Speeds/GetPigeon2 and SwerveModule GetDriveMotor/GetSteerMotor on the Phoenix 2027 alpha/release.` |
 | `BananaSimRecorderREV.h` | `BANANASIM-2027-ALPHA: revlib-closed-loop — recheck GetClosedLoopController().GetSetpoint()/GetControlType() and ControlType enumerators on the REVLib 2027 alpha/release.` |
 | `BananaSimRecorderREV.h` | `BANANASIM-2027-ALPHA: revlib-encoder-getters — recheck GetEncoder().GetPosition() rotations / GetVelocity() RPM on the REVLib 2027 alpha/release.` |
 | `BananaSimRecorderREV.h` | `BANANASIM-2027-ALPHA: revlib-headers — recheck REVLib SparkMax/SparkFlex header paths and rev::spark namespace on the REVLib 2027 alpha/release.` |

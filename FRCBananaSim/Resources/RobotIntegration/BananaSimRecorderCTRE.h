@@ -3,6 +3,7 @@
  * @brief Optional Phoenix 6 one-liner adapters for BananaSimRecorder.
  *
  * Example:
+ *   bs::ctre::AddSwerve(rec, "Swerve", drivetrain);  // CTRE SwerveDrivetrain
  *   bs::ctre::AddElevator(rec, "Elevator", talon);
  *   // Two motors on one mechanism: leader + follower(s), registered once.
  *   bs::ctre::AddArm(rec, "IntakePivot", leftPivot, {&rightPivot});
@@ -25,7 +26,10 @@
  * SI using the sidecar gearRatio (and drumRadius_m for elevators).
  * That means GetPosition() must report motor rotations: do NOT set
  * SensorToMechanismRatio (or set it to 1), or the desktop would divide
- * by the gear ratio a second time.
+ * by the gear ratio a second time. AddSwerve is the exception: the CTRE
+ * swerve API configures SensorToMechanismRatio itself, so it reads the
+ * rotor signals (GetRotorPosition/GetRotorVelocity) instead -- see its
+ * comment for the setpoint-demand consequence.
  * Duty-cycle closed-loop requests (PositionDutyCycle etc.) report as the
  * matching PositionVoltage/VelocityVoltage/MotionMagic mode, since the
  * demand units are the same; open-loop duty cycle reports DutyCycle.
@@ -43,6 +47,8 @@
 #include <ctre/phoenix6/TalonFX.hpp>
 #include <ctre/phoenix6/controls/DutyCycleOut.hpp>
 #include <ctre/phoenix6/controls/MotionMagicDutyCycle.hpp>
+#include <ctre/phoenix6/controls/MotionMagicExpoDutyCycle.hpp>
+#include <ctre/phoenix6/controls/MotionMagicExpoVoltage.hpp>
 #include <ctre/phoenix6/controls/MotionMagicVoltage.hpp>
 #include <ctre/phoenix6/controls/PositionDutyCycle.hpp>
 #include <ctre/phoenix6/controls/PositionVoltage.hpp>
@@ -54,6 +60,7 @@
 #include <array>
 #include <cmath>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -118,8 +125,16 @@ namespace FRCBananaSim::RobotIntegration::ctre
         class CachedMotor
         {
         public:
-            CachedMotor(MotorT& motor, MotorOptions options)
-                : m_motor(motor), m_options(options)
+            // rotorUnits: stream GetRotorPosition/GetRotorVelocity (true
+            // motor rotations) instead of GetPosition/GetVelocity
+            // (mechanism rotations when SensorToMechanismRatio is set,
+            // as the CTRE swerve API sets it). Position/velocity
+            // setpoint demands are mechanism rotations in that case and
+            // cannot be re-tagged as motor rotations without the ratio,
+            // so they stream NaN (mode still streams); voltage/duty/
+            // current demands are unit-free and stream normally.
+            CachedMotor(MotorT& motor, MotorOptions options, bool rotorUnits = false)
+                : m_motor(motor), m_options(options), m_rotorUnits(rotorUnits)
             {
             }
 
@@ -130,8 +145,9 @@ namespace FRCBananaSim::RobotIntegration::ctre
                 auto& voltage = m_motor.GetMotorVoltage();
                 auto& stator = m_motor.GetStatorCurrent();
                 auto& supply = m_motor.GetSupplyCurrent();
-                auto& position = m_motor.GetPosition();
-                auto& velocity = m_motor.GetVelocity();
+                // BANANASIM-2027-ALPHA: phoenix-rotor-signals — recheck GetRotorPosition/GetRotorVelocity signal accessors on the Phoenix 2027 alpha/release.
+                auto& position = m_rotorUnits ? m_motor.GetRotorPosition() : m_motor.GetPosition();
+                auto& velocity = m_rotorUnits ? m_motor.GetRotorVelocity() : m_motor.GetVelocity();
                 voltage.Refresh();
                 stator.Refresh();
                 supply.Refresh();
@@ -197,41 +213,53 @@ namespace FRCBananaSim::RobotIntegration::ctre
                 {
                     return {ControlMode::TorqueCurrent, req->Output.value()};
                 }
+                const double nan = std::numeric_limits<double>::quiet_NaN();
                 if (const auto* req = dynamic_cast<const PositionVoltage*>(&request))
                 {
                     return {ControlMode::PositionVoltage,
-                            MotorPosition(req->Position.value(), m_options)};
+                            m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const PositionDutyCycle*>(&request))
                 {
                     return {ControlMode::PositionVoltage,
-                            MotorPosition(req->Position.value(), m_options)};
+                            m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const VelocityVoltage*>(&request))
                 {
                     return {ControlMode::VelocityVoltage,
-                            MotorVelocity(req->Velocity.value(), m_options)};
+                            m_rotorUnits ? nan : MotorVelocity(req->Velocity.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const VelocityDutyCycle*>(&request))
                 {
                     return {ControlMode::VelocityVoltage,
-                            MotorVelocity(req->Velocity.value(), m_options)};
+                            m_rotorUnits ? nan : MotorVelocity(req->Velocity.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const MotionMagicVoltage*>(&request))
                 {
                     return {ControlMode::MotionMagic,
-                            MotorPosition(req->Position.value(), m_options)};
+                            m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
                 if (const auto* req = dynamic_cast<const MotionMagicDutyCycle*>(&request))
                 {
                     return {ControlMode::MotionMagic,
-                            MotorPosition(req->Position.value(), m_options)};
+                            m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
+                }
+                if (const auto* req = dynamic_cast<const MotionMagicExpoVoltage*>(&request))
+                {
+                    return {ControlMode::MotionMagic,
+                            m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
+                }
+                if (const auto* req = dynamic_cast<const MotionMagicExpoDutyCycle*>(&request))
+                {
+                    return {ControlMode::MotionMagic,
+                            m_rotorUnits ? nan : MotorPosition(req->Position.value(), m_options)};
                 }
                 return {ControlMode::Other, 0.0};
             }
 
             MotorT& m_motor;
             MotorOptions m_options;
+            bool m_rotorUnits = false;
             std::vector<std::pair<std::shared_ptr<CachedMotor>, bool>> m_followers;
             mutable std::mutex m_mutex;
             MechSample m_snapshot{};
@@ -395,5 +423,126 @@ namespace FRCBananaSim::RobotIntegration::ctre
                         [](BananaSimRecorder& r, std::string n, auto fn) {
                             r.AddCoupling(std::move(n), std::move(fn), SampleUnits::MotorRotations);
                         }, followersA, followersB);
+    }
+
+    namespace detail
+    {
+        /// Main-thread-refreshed snapshot of a CTRE SwerveDrivetrain.
+        /// Duck-typed on the drivetrain type (the generated
+        /// TunerSwerveDrivetrain / CommandSwerveDrivetrain subclass works):
+        /// GetModule(i).GetDriveMotor()/GetSteerMotor(), GetState().Speeds,
+        /// GetPigeon2().GetYaw(). No SwerveDrivetrain header is included
+        /// here; your TunerConstants include provides the type.
+        template <typename DrivetrainT>
+        class CachedSwerve
+        {
+        public:
+            using DriveMotorT = std::remove_reference_t<
+                decltype(std::declval<DrivetrainT&>().GetModule(0).GetDriveMotor())>;
+            using SteerMotorT = std::remove_reference_t<
+                decltype(std::declval<DrivetrainT&>().GetModule(0).GetSteerMotor())>;
+
+            explicit CachedSwerve(DrivetrainT& drivetrain)
+                : m_drivetrain(drivetrain),
+                  m_drive{MakeRotor(drivetrain, 0, DriveTag{}), MakeRotor(drivetrain, 1, DriveTag{}),
+                          MakeRotor(drivetrain, 2, DriveTag{}), MakeRotor(drivetrain, 3, DriveTag{})},
+                  m_steer{MakeRotor(drivetrain, 0, SteerTag{}), MakeRotor(drivetrain, 1, SteerTag{}),
+                          MakeRotor(drivetrain, 2, SteerTag{}), MakeRotor(drivetrain, 3, SteerTag{})}
+            {
+            }
+
+            void Refresh()
+            {
+                SwerveSample sample;
+                for (size_t i = 0; i < 4; ++i)
+                {
+                    m_steer[i]->Refresh();
+                    m_drive[i]->Refresh();
+                    sample.modules[i].steer = m_steer[i]->Snapshot();
+                    sample.modules[i].drive = m_drive[i]->Snapshot();
+                }
+                // BANANASIM-2027-ALPHA: phoenix-swerve-drivetrain — recheck SwerveDrivetrain GetModule/GetModules/GetState().Speeds/GetPigeon2 and SwerveModule GetDriveMotor/GetSteerMotor on the Phoenix 2027 alpha/release.
+                sample.measuredSpeeds = m_drivetrain.GetState().Speeds;
+                // BANANASIM-2027-ALPHA: phoenix-pigeon2-yaw — recheck CorePigeon2 GetYaw() degree signal, Refresh(), and GetValueAsDouble() on the Phoenix 2027 alpha/release.
+                auto& yaw = m_drivetrain.GetPigeon2().GetYaw();
+                yaw.Refresh();
+                constexpr double kDegToRad = 3.141592653589793 / 180.0;
+                sample.gyroYawRad = yaw.GetValueAsDouble() * kDegToRad;
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_snapshot = sample;
+            }
+
+            SwerveSample Snapshot() const
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                return m_snapshot;
+            }
+
+        private:
+            struct DriveTag {};
+            struct SteerTag {};
+            static std::shared_ptr<CachedMotor<DriveMotorT>> MakeRotor(
+                DrivetrainT& drivetrain, size_t index, DriveTag)
+            {
+                return std::make_shared<CachedMotor<DriveMotorT>>(
+                    drivetrain.GetModule(index).GetDriveMotor(), MotorOptions{}, true);
+            }
+            static std::shared_ptr<CachedMotor<SteerMotorT>> MakeRotor(
+                DrivetrainT& drivetrain, size_t index, SteerTag)
+            {
+                return std::make_shared<CachedMotor<SteerMotorT>>(
+                    drivetrain.GetModule(index).GetSteerMotor(), MotorOptions{}, true);
+            }
+
+            DrivetrainT& m_drivetrain;
+            std::array<std::shared_ptr<CachedMotor<DriveMotorT>>, 4> m_drive;
+            std::array<std::shared_ptr<CachedMotor<SteerMotorT>>, 4> m_steer;
+            mutable std::mutex m_mutex;
+            SwerveSample m_snapshot{};
+        };
+    } // namespace detail
+
+    /// Register a CTRE Phoenix 6 SwerveDrivetrain (including the generated
+    /// TunerSwerveDrivetrain subclass) in one line:
+    ///   bs::ctre::AddSwerve(m_recorder, "Swerve", drivetrain);
+    /// There is no GetRecorderSample() to write -- this reads the four
+    /// modules' drive/steer TalonFXs (applied volts, stator/supply
+    /// current, control mode), chassis speeds from GetState().Speeds, and
+    /// gyro yaw from the Pigeon 2, snapshotted on the main thread in
+    /// Update() like the other adapters.
+    ///
+    /// Module order is the order modules were passed to the drivetrain
+    /// constructor, streamed as FL, FR, BL, BR -- it MUST match the
+    /// sidecar module order or every module's data lands on the wrong
+    /// corner. (Tuner X generated code passes FL, FR, BL, BR.)
+    ///
+    /// Units: drive/steer position/velocity stream as raw MOTOR (rotor)
+    /// rotations, tagged unitKind="motorRotations"; the desktop converts
+    /// to wheel/azimuth radians from the sidecar steerGearRatio /
+    /// driveGearRatio. Rotor signals are used because the CTRE swerve
+    /// API sets SensorToMechanismRatio on both motors, so
+    /// GetPosition()/GetVelocity() already report mechanism rotations
+    /// and tagging those as motor rotations would divide by the gear
+    /// ratio twice. The one casualty: position/velocity setpoint
+    /// demands are mechanism rotations on a swerve Talon and cannot be
+    /// re-tagged without the ratio, so cmdDemand streams NaN for
+    /// closed-loop position/velocity/MotionMagic modes (cmdMode still
+    /// streams; voltage/duty/current demands stream normally).
+    /// appliedVolts -- the primary replay input -- is unaffected.
+    template <typename DrivetrainT>
+    void AddSwerve(BananaSimRecorder& rec, std::string name, DrivetrainT& drivetrain)
+    {
+        if (drivetrain.GetModules().size() != 4)
+        {
+            // Recorder schema is fixed at 4 modules (FL/FR/BL/BR).
+            return;
+        }
+        auto cached = std::make_shared<detail::CachedSwerve<DrivetrainT>>(drivetrain);
+        rec.AddSwerve(std::move(name), [cached] { return cached->Snapshot(); },
+                      SampleUnits::MotorRotations);
+        if (!rec.IsStarted())
+        {
+            rec.AddMainThreadUpdateHook([cached] { cached->Refresh(); });
+        }
     }
 } // namespace FRCBananaSim::RobotIntegration::ctre

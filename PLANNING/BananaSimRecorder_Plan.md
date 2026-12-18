@@ -240,11 +240,10 @@ bs::BananaSimRecorder m_recorder{"Banana2027"};
 // Robot.cpp
 Robot::Robot() {
   m_recorder.AddBattery();
-  m_recorder.AddSwerve("Swerve", [this] { return m_drive.GetRecorderSample(); });
-  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead(), {.gearing = 9.0, .drumRadiusM = 0.0254});
-  m_recorder.AddArm("Wrist", [this] { return bs::MechSample{ .appliedVolts = m_wrist.Volts(),
-      .position = m_wrist.AngleRad(), .velocity = m_wrist.VelRadps(), .statorCurrentA = m_wrist.Amps() }; });
-  m_recorder.SetPoseSource([this] { return m_poseEstimator.GetEstimatedPosition(); });
+  bs::ctre::AddSwerve(m_recorder, "Swerve", m_drivetrain);
+  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevatorLead);  // motor rotations; desktop converts from sidecar
+  bs::ctre::AddArm(m_recorder, "IntakePivot", m_leftPivot, {{&m_rightPivot, true}});
+  m_recorder.SetPoseSource([this] { return m_drivetrain.GetState().Pose; });
   m_recorder.AddLimelight("limelight-front");
   m_recorder.Start();
 }
@@ -258,7 +257,7 @@ void Robot::TestInit() {
 void Robot::TestPeriodic() {               // your test, your safety
   auto t = (frc::Timer::GetFPGATimestamp() - m_t0).value();
   auto v = units::volt_t{std::min(0.5 * t, 6.0)};
-  m_elevator.SetVoltage(m_elevator.HeightM() < 1.2 ? v : 0_V);
+  m_elevatorLead.SetVoltage(v);  // your soft limits here
 }
 ```
 

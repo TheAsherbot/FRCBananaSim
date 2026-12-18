@@ -15,22 +15,28 @@ This replaces the old desktop-driven calibration agent (`BananaCalibrationAgent`
 - `SetSoftLimits()` only **flags** breaches in the recording and UI. It never enforces them.
 - Nothing in the `/BananaSim` protocol can command motors. The only desktop-to-robot topic is `Request` (back-fill / bundle download / ack), honored only for the most recent recording, rate-limited, and ignored while FMS-enabled. Worst case for a bogus request is bounded bandwidth.
 
-## Example
+## Example — adapters first (the normal way)
+
+Register each mechanism with the vendor adapter for its controllers. Adapters stream **raw motor rotations**; CalibrationConfigurator converts to mechanism units on the desktop from the sidecar, so there are no gearing/drum numbers anywhere in robot code.
 
 ```cpp
 // Robot.h
 #include "BananaSimRecorder.h"
-#include "BananaSimRecorderCTRE.h"
+#include "BananaSimRecorderCTRE.h"   // TalonFX mechanisms + CTRE swerve
+#include "BananaSimRecorderREV.h"    // only if you have SparkMax/SparkFlex mechanisms
 bs::BananaSimRecorder m_recorder{"Banana2027"};
 
-// Robot.cpp
+// Robot.cpp — register every mechanism once, under its sidecar name, before Start()
 Robot::Robot() {
   m_recorder.AddBattery();
-  m_recorder.AddSwerve("Swerve", [this] { return m_drive.GetRecorderSample(); });
-  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead());  // no gearing/drum numbers: see below
-  m_recorder.AddArm("Wrist", [this] { return bs::MechSample{ .appliedVolts = m_wrist.Volts(),
-      .position = m_wrist.AngleRad(), .velocity = m_wrist.VelRadps(), .statorCurrentA = m_wrist.Amps() }; });
-  m_recorder.SetPoseSource([this] { return m_poseEstimator.GetEstimatedPosition(); });
+  // CTRE SwerveDrivetrain (incl. generated TunerSwerveDrivetrain): one line,
+  // no getter to write. Module order = order passed to the drivetrain
+  // constructor, streamed FL/FR/BL/BR — must match the sidecar order.
+  bs::ctre::AddSwerve(m_recorder, "Swerve", m_drivetrain);
+  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevatorLead, {&m_elevatorFollow});
+  bs::ctre::AddArm(m_recorder, "IntakePivot", m_leftPivot, {{&m_rightPivot, true}});  // opposed follower
+  bs::rev::AddRoller(m_recorder, "Intake", m_intakeSpark);
+  m_recorder.SetPoseSource([this] { return m_drivetrain.GetState().Pose; });
   m_recorder.AddLimelight("limelight-front");
   m_recorder.Start();
 }
@@ -41,63 +47,33 @@ void Robot::TestInit() {
   m_recorder.SetActive({"Elevator"});
   m_t0 = frc::Timer::GetFPGATimestamp();
 }
-void Robot::TestPeriodic() {               // your test, your safety
+void Robot::TestPeriodic() {               // your test, your safety/soft limits
   auto t = (frc::Timer::GetFPGATimestamp() - m_t0).value();
-  auto v = units::volt_t{std::min(0.5 * t, 6.0)};
-  m_elevator.SetVoltage(m_elevator.HeightM() < 1.2 ? v : 0_V);
+  m_elevatorLead.SetVoltage(units::volt_t{std::min(0.5 * t, 6.0)});
 }
 ```
 
-Mechanism names must match your robot's sidecar mechanism names — the configurator checks them against the sidecar and flags mismatches (it never writes to the sidecar). Everything registered is always streamed; `SetActive({...})` (default: all) only marks what gets **fitted**, and the fitter is chosen from the mechanism's sidecar role.
+Mechanism names must match your robot's sidecar mechanism names — the configurator checks them against the sidecar and flags mismatches (it never writes to the sidecar). Everything registered is always streamed; `SetActive({...})` (default: all) only marks what gets **fitted**, and the fitter is chosen from the mechanism's sidecar role. Call all registration once, before `Start()`; registering after `Start()` is rejected with a Driver Station warning, because the schema hash must stay stable.
 
-## Registration API
+## Registering mechanisms — vendor adapters
 
-Call all of these once, before `Start()`. Registering after `Start()` is rejected with a Driver Station warning, because the schema hash must stay stable.
+**What they are:** one-line registration helpers in [`BananaSimRecorderCTRE.h`](BananaSimRecorderCTRE.h) (CTRE TalonFX / Phoenix 6) and [`BananaSimRecorderREV.h`](BananaSimRecorderREV.h) (REV SparkMax/SparkFlex). Instead of you writing a getter lambda that reads the controller every loop, the adapter does it: applied volts, stator/supply current, encoder position/velocity, and the control mode + setpoint the controller is actually running. Values are snapshotted on the main thread in `Update()`; the sampled getter only copies that snapshot, so `EnableHighRate()` sampling never touches Phoenix/REVLib off the main thread (at high rate adapter channels update at main-loop rate and repeat between refreshes).
 
-| Call | Meaning |
+| Adapter call | Registers |
 | :--- | :--- |
-| `AddBattery(totalCurrentA = nullptr)` | Battery voltage from `RobotController`, plus an optional total-current getter (A). Without it, `totalCurrent` streams NaN. |
-| `AddSwerve(name, fn[, units])` | `fn` returns `SwerveSample`: 4 modules (FL, FR, BL, BR) × steer/drive `MechSample` (steer rad, drive wheel rad), robot-relative measured `ChassisSpeeds`, gyro yaw rad. |
-| `AddElevator(name, fn[, units])` | `MechSample` in m, m/s. |
-| `AddArm(name, fn[, units])` | Rotary joint in rad, rad/s — arm/hood/wrist/turret/four-bar; sidecar role picks the fitter. |
-| `AddFlywheel(name, fn[, units])` / `AddRoller(name, fn[, units])` | Rotary in rad, rad/s. |
-| `AddDifferential(name, fn[, units])` / `AddCoupling(name, fn[, units])` | `fn` returns `std::array<MechSample, 2>` (axes A and B). |
-| `AddLimelight(ntTableName)` | Subscribes to that Limelight NT table for botpose/report channels. The recorder never writes to the table. |
-| `SetPoseSource(fn)` | `fn` returns `frc::Pose2d` or `frc::Pose3d` (two overloads). |
-| `SetSoftLimits(name, minPos, maxPos)` | Flag-only position limits in mechanism SI. May be called before or after `Start()`. Ignored (with a warning) for motor-rotation mechanisms — the recorder does not know the gearing, so it cannot compare rotations against SI limits. |
-| `AddMainThreadUpdateHook(fn)` | Runs at the top of every `Update()` on the main thread. The vendor adapters register their cache refresh here. |
+| `bs::ctre::AddSwerve(rec, name, drivetrain)` | A whole CTRE `SwerveDrivetrain` (incl. generated `TunerSwerveDrivetrain`): 4 modules' drive/steer TalonFXs, chassis speeds from `GetState().Speeds`, gyro yaw from the Pigeon 2. Module order = constructor order, streamed FL/FR/BL/BR — **must match the sidecar module order**. |
+| `bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller(rec, name, talon[, followers][, options])` | One TalonFX mechanism (arm covers arm/hood/wrist/turret/four-bar; sidecar role picks the fitter). |
+| `bs::ctre::AddDifferential/AddCoupling(rec, name, talonA, talonB, ...)` | Two-axis mechanism. |
+| Same set under `bs::rev::` (except swerve) | SparkMax/SparkFlex mechanisms. REV reports no direct supply current, so `supplyA` streams NaN rather than an estimate; encoder RPM is converted to rotations/s. |
 
-`MechSample` position/velocity (and position/velocity setpoint demands) are SI at the mechanism output by default (`SampleUnits::MechanismSI`). Pass `SampleUnits::MotorRotations` as the optional last `Add*` argument to stream raw motor rotations instead — the schema tags those channels `unitKind: "motorRotations"` and the desktop converts them to SI from the sidecar (below). That is what the vendor adapters do. Leave anything unknown as NaN; it streams as "missing", never as a made-up zero. Record **both** `appliedVolts` (measured motor output voltage — the primary replay input; it already includes real battery sag, so replay drives it as-is without re-sagging) and `command` (mode + setpoint, for plots and command replay). `ControlMode` is `Disabled / DutyCycle / Voltage / TorqueCurrent / PositionVoltage / VelocityVoltage / MotionMagic / Other`.
+**Units — no gearing or drum numbers in robot code.** Adapters stream **raw motor rotations** (position in rotations, velocity in rotations/s, position/velocity setpoints likewise), tagged `unitKind: "motorRotations"` in the schema so every recording self-describes. CalibrationConfigurator converts to mechanism SI on the desktop using the sidecar — `gearRatio` for rotary mechanisms (differential/coupling axes use `gearRatios[0]/[1]` when set; swerve uses `steerGearRatio`/`driveGearRatio`), plus `drumRadius_m` (Sidecar Configurator → mechanism → Spool Radius) for elevators. Conversion is applied in the fit path and live plots and labeled with the factors used; if the sidecar mechanism is missing, `gearRatio` is not positive, or an elevator has no `drumRadius_m`, you get a clear error naming the field to set — never a silent assumption. The recording itself always stores what was streamed.
 
-### Vendor adapters — `BananaSimRecorderCTRE.h` / `BananaSimRecorderREV.h` (optional one-liners)
+Two encoder caveats, both about not dividing by the gear ratio twice:
 
-**What they are:** one-line registration helpers for a mechanism driven by a CTRE TalonFX (or other Phoenix 6 motor) or a REV SparkMax/SparkFlex. Instead of you writing a getter lambda that reads the controller every loop, the adapter does it: applied volts, stator/supply current, encoder position/velocity, and the control mode + setpoint the controller is actually running. Values are snapshotted on the main thread in `Update()`; the sampled getter only copies that snapshot, so `EnableHighRate()` sampling never touches Phoenix/REVLib off the main thread (at high rate adapter channels update at main-loop rate and repeat between refreshes).
+- **Mechanisms:** the Talon must report motor rotations, so do not set Phoenix `SensorToMechanismRatio` (or set it to 1) and leave REV encoder conversion factors at 1.
+- **Swerve:** the CTRE swerve API sets `SensorToMechanismRatio` itself, so `AddSwerve` reads the rotor signals (`GetRotorPosition`/`GetRotorVelocity`, true motor rotations) instead of `GetPosition`/`GetVelocity`. The one casualty is `cmdDemand`: closed-loop position/velocity/MotionMagic setpoints on a swerve Talon are mechanism rotations and cannot be re-tagged as motor rotations without the ratio, so they stream NaN (`cmdMode` still streams; voltage/duty/current demands stream normally). `appliedVolts` — the primary replay input — is unaffected.
 
-**Add one when** the mechanism runs on that vendor's controllers and you want zero getter boilerplate — the common case:
-
-```cpp
-#include "BananaSimRecorderCTRE.h"   // or BananaSimRecorderREV.h
-bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead());
-bs::rev::AddRoller(m_recorder, "Intake", m_intake.Spark());
-```
-
-**Skip them when** position comes from a custom/external sensor, the actuator is a servo or another vendor's controller, or you want to report something the adapter cannot see (a fused/estimated state, a mechanism-side encoder). Write the `MechSample` getter yourself instead — the core recorder works completely without either adapter header:
-
-```cpp
-// Same elevator, no adapter: hand-written getter in mechanism SI.
-m_recorder.AddElevator("Elevator", [this] {
-  return bs::MechSample{ .appliedVolts = m_elevator.Volts(),
-      .position = m_elevator.HeightM(), .velocity = m_elevator.VelMps(),
-      .statorCurrentA = m_elevator.Amps() };
-});
-```
-
-**Units — no gearing or drum numbers in robot code.** Adapters stream **raw motor rotations** (position in rotations, velocity in rotations/s, position/velocity setpoints likewise), tagged `unitKind: "motorRotations"` in the schema so every recording self-describes. CalibrationConfigurator converts to mechanism SI on the desktop using the sidecar — `gearRatio` for rotary mechanisms (differential/coupling axes use `gearRatios[0]/[1]` when set; swerve motor-unit channels use `steerGearRatio`/`driveGearRatio`), plus `drumRadius_m` (Sidecar Configurator → mechanism → Spool Radius) for elevators. Conversion is applied in the fit path and live plots and labeled with the factors used; if the sidecar mechanism is missing, `gearRatio` is not positive, or an elevator has no `drumRadius_m`, you get a clear error naming the field to set — never a silent assumption. The recording itself always stores what was streamed.
-
-That means the encoder must report **motor** rotations: do not set Phoenix `SensorToMechanismRatio` (or set it to 1) and leave REV encoder position/velocity conversion factors at 1, or the desktop would divide by the gear ratio a second time. The only adapter options left are robot-side wiring/zero knowledge the sidecar does not carry: `positionOffsetRot` (added to streamed position, in motor rotations) and `invertPosition` (flip position/velocity/setpoint sign), e.g. `bs::ctre::AddArm(m_recorder, "Wrist", talon, {.invertPosition = true})`.
-
-- **CTRE** (`bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller/AddDifferential/AddCoupling(rec, name, talon[, options])`) reads motor voltage, stator/supply current, position, velocity, and the applied control request mode + setpoint.
-- **REV** (same set under `bs::rev::`) reads `GetAppliedOutput() * GetBusVoltage()`, output (stator) current, encoder position/velocity (RPM converted to rotations/s), and the closed-loop setpoint + control type. REV controllers report no direct supply current, so `supplyA` streams NaN rather than an estimate.
+The only adapter options are robot-side wiring/zero knowledge the sidecar does not carry: `positionOffsetRot` (added to streamed position, in motor rotations) and `invertPosition` (flip position/velocity/setpoint sign), e.g. `bs::ctre::AddArm(m_recorder, "Wrist", m_wristTalon, {.invertPosition = true})`.
 
 ### Two motors on one mechanism (leader + follower)
 
@@ -117,22 +93,64 @@ bs::ctre::AddElevator(m_recorder, "Elevator", m_elevatorLead, {&m_elevatorFollow
 bs::ctre::AddFlywheel(m_recorder, "Shooter", m_shooterLead, {&m_shooterFollow1, &m_shooterFollow2});
 ```
 
-REV is identical under `bs::rev::` (`bs::rev::AddElevator(m_recorder, "Elevator", leadSpark, {&followSpark});` — note REV supply current is NaN per motor, so the summed supply stays NaN; stator sums normally). Differential/coupling axes take follower lists per axis as the last two arguments: `AddDifferential(rec, name, motorA, motorB, optionsA, optionsB, followersA, followersB)`.
-
-Hand-written getter (no adapter): same rules — volts/position/velocity from the leader, currents summed (flip an opposed follower's signed stator current first):
-
-```cpp
-m_recorder.AddArm("IntakePivot", [this] {
-  return bs::MechSample{
-      .appliedVolts = m_leftPivot.Volts(),          // leader only
-      .position = m_leftPivot.AngleRad(),           // leader only, never averaged
-      .velocity = m_leftPivot.VelRadps(),
-      .statorCurrentA = m_leftPivot.Amps() - m_rightPivot.Amps(),  // opposed: flip, then sum
-      .supplyCurrentA = m_leftPivot.SupplyAmps() + m_rightPivot.SupplyAmps()};
-});
-```
+REV is identical under `bs::rev::` (`bs::rev::AddElevator(m_recorder, "Elevator", m_leadSpark, {&m_followSpark});` — note REV supply current is NaN per motor, so the summed supply stays NaN; stator sums normally). Differential/coupling axes take follower lists per axis as the last two arguments: `AddDifferential(rec, name, motorA, motorB, optionsA, optionsB, followersA, followersB)`.
 
 On the desktop nothing extra is needed: the fit plant scales by the sidecar controller count, replay current limits scale to mechanism totals, and the fit warnings label the currents as summed leader+follower totals. If the sidecar lists only one controller for a two-motor mechanism, the plant will model one motor against two motors' summed current — fix the sidecar, not the registration.
+
+## Manual getters — fallback for custom sensors, servos, other vendors
+
+Skip the adapters when position comes from a custom/external sensor, the actuator is a servo or another vendor's controller, or you want to report a fused/estimated state the adapter cannot see. Then you write the getter yourself on the core recorder — it works completely without either adapter header. This is the fallback, not the main path: if a TalonFX or Spark drives it, use the adapter above and let the desktop convert.
+
+| Call | Getter returns |
+| :--- | :--- |
+| `AddSwerve(name, fn[, units])` | `SwerveSample`: 4 modules (FL, FR, BL, BR) × steer/drive `MechSample`, robot-relative measured `ChassisSpeeds`, gyro yaw rad. |
+| `AddElevator(name, fn[, units])` | `MechSample` for a linear mechanism. |
+| `AddArm(name, fn[, units])` | `MechSample` for a rotary joint — arm/hood/wrist/turret/four-bar; sidecar role picks the fitter. |
+| `AddFlywheel(name, fn[, units])` / `AddRoller(name, fn[, units])` | `MechSample`, rotary. |
+| `AddDifferential(name, fn[, units])` / `AddCoupling(name, fn[, units])` | `std::array<MechSample, 2>` (axes A and B). |
+
+**Units for manual getters:** by default your getter reports mechanism SI (`SampleUnits::MechanismSI` — m/m/s linear, rad/rad/s rotary), because a hand-written getter may read an absolute encoder or fused pose that is not motor rotations at all. If your getter *does* return raw motor rotations, pass `SampleUnits::MotorRotations` as the last argument and the desktop converts from the sidecar exactly like an adapter — do not hand-convert with your own gearing numbers, that is the error-prone duplication the adapters exist to remove.
+
+Leave anything unknown as NaN; it streams as "missing", never as a made-up zero. Record **both** `appliedVolts` (measured motor output voltage — the primary replay input; it already includes real battery sag, so replay drives it as-is without re-sagging) and `command` (mode + setpoint, for plots and command replay). `ControlMode` is `Disabled / DutyCycle / Voltage / TorqueCurrent / PositionVoltage / VelocityVoltage / MotionMagic / Other`. Two motors follow the same leader/follower rules as above: volts/position/velocity from the leader, currents summed (flip an opposed follower's signed stator current first), never average opposed encoders.
+
+Manual swerve example — filling a `SwerveSample` from your own module motor arrays (only needed if you are *not* on the CTRE swerve API; CTRE teams use `bs::ctre::AddSwerve` above). Here `m_steerMotors`/`m_driveMotors` are your `std::array<ctre::phoenix6::hardware::TalonFX, 4>` in FL/FR/BL/BR order, `m_measuredSpeeds` your robot-relative `frc::ChassisSpeeds`, and `m_gyroYawRad` your gyro yaw; motor rotations are streamed and converted on the desktop:
+
+```cpp
+m_recorder.AddSwerve("Swerve", [this] {
+  bs::SwerveSample sample;
+  for (int i = 0; i < 4; ++i) {
+    auto& steer = m_steerMotors[i];
+    auto& drive = m_driveMotors[i];
+    sample.modules[i].steer = {
+        .appliedVolts = steer.GetMotorVoltage().GetValueAsDouble(),
+        .position = steer.GetRotorPosition().GetValueAsDouble(),   // motor rotations
+        .velocity = steer.GetRotorVelocity().GetValueAsDouble(),
+        .statorCurrentA = steer.GetStatorCurrent().GetValueAsDouble(),
+        .supplyCurrentA = steer.GetSupplyCurrent().GetValueAsDouble()};
+    sample.modules[i].drive = {
+        .appliedVolts = drive.GetMotorVoltage().GetValueAsDouble(),
+        .position = drive.GetRotorPosition().GetValueAsDouble(),
+        .velocity = drive.GetRotorVelocity().GetValueAsDouble(),
+        .statorCurrentA = drive.GetStatorCurrent().GetValueAsDouble(),
+        .supplyCurrentA = drive.GetSupplyCurrent().GetValueAsDouble()};
+  }
+  sample.measuredSpeeds = m_measuredSpeeds;
+  sample.gyroYawRad = m_gyroYawRad;
+  return sample;
+}, bs::SampleUnits::MotorRotations);
+```
+
+Note the getters above call Phoenix APIs directly, so this lambda must stay on the main thread (default 50 Hz sampling) — do not combine it with `EnableHighRate()` unless you cache the values yourself, which is what the adapters do for you.
+
+## Other registration calls
+
+| Call | Meaning |
+| :--- | :--- |
+| `AddBattery(totalCurrentA = nullptr)` | Battery voltage from `RobotController`, plus an optional total-current getter (A). Without it, `totalCurrent` streams NaN. |
+| `AddLimelight(ntTableName)` | Subscribes to that Limelight NT table for botpose/report channels. The recorder never writes to the table. |
+| `SetPoseSource(fn)` | `fn` returns `frc::Pose2d` or `frc::Pose3d` (two overloads), e.g. `[this] { return m_drivetrain.GetState().Pose; }`. |
+| `SetSoftLimits(name, minPos, maxPos)` | Flag-only position limits in mechanism SI. May be called before or after `Start()`. Ignored (with a warning) for motor-rotation mechanisms — the recorder does not know the gearing, so it cannot compare rotations against SI limits. |
+| `AddMainThreadUpdateHook(fn)` | Runs at the top of every `Update()` on the main thread. The vendor adapters register their cache refresh here. |
 
 ## Lifecycle
 

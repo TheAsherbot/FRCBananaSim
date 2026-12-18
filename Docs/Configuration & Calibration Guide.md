@@ -1289,11 +1289,10 @@ bs::BananaSimRecorder m_recorder{"Banana2027"};
 // Robot.cpp — register every mechanism once, under sidecar names, before Start()
 Robot::Robot() {
   m_recorder.AddBattery();
-  m_recorder.AddSwerve("Swerve", [this] { return m_drive.GetRecorderSample(); });
-  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead());  // adapter: no gearing/drum numbers (below)
-  m_recorder.AddArm("Wrist", [this] { return bs::MechSample{ .appliedVolts = m_wrist.Volts(),
-      .position = m_wrist.AngleRad(), .velocity = m_wrist.VelRadps(), .statorCurrentA = m_wrist.Amps() }; });
-  m_recorder.SetPoseSource([this] { return m_poseEstimator.GetEstimatedPosition(); });
+  bs::ctre::AddSwerve(m_recorder, "Swerve", m_drivetrain);  // CTRE drivetrain, one line
+  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevatorLead, {&m_elevatorFollow});
+  bs::ctre::AddArm(m_recorder, "IntakePivot", m_leftPivot, {{&m_rightPivot, true}});
+  m_recorder.SetPoseSource([this] { return m_drivetrain.GetState().Pose; });
   m_recorder.AddLimelight("limelight-front");
   m_recorder.Start();
 }
@@ -1304,14 +1303,14 @@ void Robot::TestInit() {
   m_recorder.SetActive({"Elevator"});
   m_t0 = frc::Timer::GetFPGATimestamp();
 }
-void Robot::TestPeriodic() {               // your test, your safety
+void Robot::TestPeriodic() {               // your test, your safety/soft limits
   auto t = (frc::Timer::GetFPGATimestamp() - m_t0).value();
   auto v = units::volt_t{std::min(0.5 * t, 6.0)};
-  m_elevator.SetVoltage(m_elevator.HeightM() < 1.2 ? v : 0_V);
+  m_elevatorLead.SetVoltage(v);  // your soft limits here
 }
 ```
 
-- **Vendor adapters**: `BananaSimRecorderCTRE.h` / `BananaSimRecorderREV.h` are optional one-liner registration helpers for mechanisms on CTRE TalonFX / REV SparkMax/SparkFlex controllers: they read applied volts, currents, encoder position/velocity, and control mode/setpoint (main-thread snapshot) so you write no getter boilerplate. Use one when the mechanism runs on that vendor's controllers; skip it for custom/external sensors, servos, other vendors, or fused state, and write a `MechSample` getter instead — the core recorder works completely without either adapter (with/without examples in [Docs/RobotIntegration.md](RobotIntegration.md)). Adapters stream **raw motor rotations** (schema `unitKind: "motorRotations"`); the desktop converts to mechanism SI from the sidecar (`gearRatio`, plus `drumRadius_m` for elevators) before fitting/plotting, labeled, with a clear error if a sidecar value is missing. Hand-written getters stream mechanism SI by default.
+- **Vendor adapters**: `BananaSimRecorderCTRE.h` / `BananaSimRecorderREV.h` are optional one-liner registration helpers for mechanisms on CTRE TalonFX / REV SparkMax/SparkFlex controllers: they read applied volts, currents, encoder position/velocity, and control mode/setpoint (main-thread snapshot) so you write no getter boilerplate. Use one when the mechanism runs on that vendor's controllers; skip it for custom/external sensors, servos, other vendors, or fused state, and write a `MechSample` getter instead — the core recorder works completely without either adapter (with/without examples in [Docs/RobotIntegration.md](RobotIntegration.md)). Adapters stream **raw motor rotations** (schema `unitKind: "motorRotations"`); the desktop converts to mechanism SI from the sidecar (`gearRatio`, plus `drumRadius_m` for elevators) before fitting/plotting, labeled, with a clear error if a sidecar value is missing. Hand-written getters are the fallback (custom sensors/servos/other vendors) and stream mechanism SI by default, or motor rotations with `SampleUnits::MotorRotations`.
 - **Registration**: `AddBattery`, `AddSwerve`, `AddElevator`, `AddArm` (arm/hood/wrist/turret/four-bar), `AddFlywheel`, `AddRoller`, `AddDifferential`, `AddCoupling`, `AddLimelight`, `SetPoseSource`, `SetSoftLimits` — all before `Start()` (registering after `Start()` is rejected, because the schema hash must stay stable). Mechanism names must match sidecar mechanism names; the configurator's mechanism check flags unknown names and role mismatches.
 - **Streaming**: everything registered is always streamed — 50 Hz in `Update()` while enabled, 10 Hz while disabled, opt-in `EnableHighRate(5_ms)` Notifier sampling up to 200 Hz (getters then run on the Notifier thread and must be thread-safe; the CTRE/REV adapters cache on the main thread). `SetActive({...})` (default: all) only marks what gets **fitted**; the fitter is chosen from the mechanism's sidecar role, not a test-type enum. Record both measured `appliedVolts` and `command` (mode + setpoint) — see replay input policy in §9C. Unknown values stream as NaN ("missing"), never as made-up zeros.
 - **Test boundaries**: 1 Test-mode enable = 1 recording. `SetTestLabel()` in `TestInit` names it, else it auto-names `test_001`, `test_002`, … per boot; renameable in the configurator. `MarkEvent("hit top")` adds an optional timeline marker. Disabling finalizes a SHA-256-verified bundle (schema + all frames) that the desktop downloads as a safety net after back-filling live gaps; if robot code dies mid-test, the desktop finalizes from live frames on alive-timeout, marked unverified but still fittable.
