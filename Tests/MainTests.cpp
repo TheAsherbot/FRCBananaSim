@@ -46,6 +46,10 @@
 #include "Robot/LimelightFetchTest.h"
 #include "Robot/CalibrationSwerveTest.h"
 #include "Robot/CalibrationMechanismTest.h"
+#include "Calibration/ReplayStreamEquivalenceTest.h"
+#include "Renderer/OffscreenViewportTest.h"
+#include "Robot/KinematicPuppetTest.h"
+#include "Robot/SimSessionExternalFramesTest.h"
 #include "Recording/FrameCodecTest.h"
 #include "Recording/RecordingStoreTest.h"
 #include "Recording/RecordingAdaptersTest.h"
@@ -107,6 +111,10 @@ using FRCBananaSim::Tests::RunCalibrationOverlayTest;
 using FRCBananaSim::Tests::RunLimelightFetchTest;
 using FRCBananaSim::Tests::RunCalibrationSwerveTest;
 using FRCBananaSim::Tests::RunCalibrationMechanismTest;
+using FRCBananaSim::Tests::RunReplayStreamEquivalenceTest;
+using FRCBananaSim::Tests::RunOffscreenViewportTest;
+using FRCBananaSim::Tests::RunKinematicPuppetTest;
+using FRCBananaSim::Tests::RunSimSessionExternalFramesTest;
 using FRCBananaSim::Tests::RunFrameCodecTest;
 using FRCBananaSim::Tests::RunRecordingStoreTest;
 using FRCBananaSim::Tests::RunRecordingAdaptersTest;
@@ -404,6 +412,26 @@ int main(int argc, char* argv[])
             runAll = false;
             RunCalibrationSplitViewTest(ctx);
         }
+        else if (arg == "--replay-stream-equivalence")
+        {
+            runAll = false;
+            RunReplayStreamEquivalenceTest(ctx);
+        }
+        else if (arg == "--offscreen-viewport")
+        {
+            runAll = false;
+            RunOffscreenViewportTest(ctx);
+        }
+        else if (arg == "--kinematic-puppet")
+        {
+            runAll = false;
+            RunKinematicPuppetTest(ctx);
+        }
+        else if (arg == "--sim-external-frames")
+        {
+            runAll = false;
+            RunSimSessionExternalFramesTest(ctx);
+        }
         else if (arg == "--block9-render")
         {
             runAll = false;
@@ -478,6 +506,10 @@ int main(int argc, char* argv[])
         RunLimelightFetchTest(ctx);
         RunCalibrationSwerveTest(ctx);
         RunCalibrationMechanismTest(ctx);
+        RunReplayStreamEquivalenceTest(ctx);
+        RunOffscreenViewportTest(ctx);
+        RunKinematicPuppetTest(ctx);
+        RunSimSessionExternalFramesTest(ctx);
         RunFrameCodecTest(ctx);
         RunRecordingStoreTest(ctx);
         RunRecordingAdaptersTest(ctx);

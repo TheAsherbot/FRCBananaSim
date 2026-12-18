@@ -15,18 +15,27 @@
 #include "Calibration/LimelightFetch.h"
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/BananaSimStreamClient.h"
+#include "Calibration/ReplayRunner.h"
+#include "Calibration/ReplayStreams.h"
+#include "Calibration/StagedCalibrator.h"
+#include "Core/ECS/Core/Scene.h"
+#include "Field/FieldLoader.h"
+#include "Field/FieldSchema.h"
 #include "Recording/FitGates.h"
 #include "Recording/RecordingAdapters.h"
 #include "Recording/RecordingStore.h"
 #include "Recording/RecordingTypes.h"
-#include "Calibration/ReplayRunner.h"
-#include "Calibration/StagedCalibrator.h"
+#include "Renderer/Renderer.h"
+#include "Renderer/Scene/FieldVisualBuilder.h"
+#include "Renderer/Scene/KinematicRobotPuppet.h"
+#include "Renderer/Scene/RobotVisualBuilder.h"
+#include "Renderer/Scene/ViewportCameraController.h"
+#include "Renderer/Systems/RenderSystem.h"
 #include "Robot/Schema/MaterialLibrary.h"
 #include "Robot/Schema/RobotManifest.h"
 #include "Robot/Schema/RobotSidecar.h"
 
 #include "CalibrationPlotPanels.h"
-#include "DualViewport3D.h"
 #include "SimulatedRobotSession.h"
 
 #include <atomic>
@@ -44,6 +53,12 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         SplitAndPlots = 0,
         Split3DOnly,
         PlotsOnly
+    };
+
+    enum class SimViewMode
+    {
+        Model = 0,
+        Physics = 1
     };
 
     class CalibrationConfiguratorApp
@@ -108,6 +123,39 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
         void RefreshRobotPresets();
         void RefreshExampleBundles();
+        void RefreshAvailableFieldPacks();
+        bool SelectFieldPack(const std::string& packName, bool persistForRobot = true);
+        void RebuildViewScenes();
+        void EnsureRenderer();
+        void SyncLiveModelStreamFromDraft();
+        void AdvanceLiveModelStream(const Recording::Frame& frame, const Recording::RecordingSchema& schema);
+        void SyncPhysicsPlaybackToTime(double targetTimeS);
+        void ResetOdometry();
+        void UpdateOdometryFromFrame(const Recording::Frame& frame, const Recording::RecordingSchema& schema);
+        struct ResolvedPoseSources
+        {
+            bool hasPoseChannel = false;
+            glm::dvec3 poseChannel{ 0.0 };
+            double poseYaw = 0.0;
+            bool hasLimelight = false;
+            glm::dvec3 llPose{ 0.0 };
+            double llYaw = 0.0;
+            bool hasSwerveOdom = false;
+            glm::dvec3 odomPose{ 0.0 };
+            double odomYaw = 0.0;
+            glm::dvec3 spawnPose{ 0.0 };
+            double spawnYaw = 0.0;
+            glm::dvec3 chosenPose{ 0.0 };
+            double chosenYaw = 0.0;
+            std::string activeSourceLabel = "Spawn";
+        };
+        ResolvedPoseSources ResolvePoseForFrame(
+            const Recording::Frame& frame,
+            const Recording::RecordingSchema& schema,
+            bool updateOdometry = false);
+        void BuildPoseCompareTriangles(
+            const ResolvedPoseSources& poses,
+            std::vector<Renderer::SceneTriangleBatch>& outBatches) const;
         void RefreshDynamicPages();
         // True only when the connected robot's /BananaSim schema lists a
         // Limelight (AddLimelight registration). Sidecar cameras alone do
@@ -140,7 +188,80 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void SetMaterialPairOverride(const Calibration::MaterialPairOverride& pair);
         double GetPriorSI(const std::string& subsystem, const std::string& key) const;
 
-        DualViewport3D m_viewport3D;
+        std::unique_ptr<Renderer::Renderer> m_renderer;
+        std::unique_ptr<Core::ECS::Core::Scene> m_realScene;
+        Renderer::KinematicRobotPuppet m_realPuppet;
+        std::unique_ptr<Renderer::Systems::RenderSystem> m_realRenderSystem;
+        std::vector<Core::ECS::Core::Entity> m_realFieldEntities;
+        bool m_realFieldHasGlb = false;
+        std::vector<std::pair<Core::ECS::Core::Entity, int>> m_realFieldIndicators;
+        std::vector<Renderer::SceneTriangleBatch> m_realExtraTriangles;
+
+        std::unique_ptr<Core::ECS::Core::Scene> m_simModelScene;
+        Renderer::KinematicRobotPuppet m_simModelPuppet;
+        std::unique_ptr<Renderer::Systems::RenderSystem> m_simModelRenderSystem;
+        std::vector<Core::ECS::Core::Entity> m_simModelFieldEntities;
+        bool m_simModelFieldHasGlb = false;
+        std::vector<std::pair<Core::ECS::Core::Entity, int>> m_simModelFieldIndicators;
+
+        std::unique_ptr<Renderer::Systems::RenderSystem> m_simPhysicsRenderSystem;
+        Core::ECS::Core::Scene* m_lastSimPhysicsScenePtr = nullptr;
+
+        Renderer::ViewportCameraController m_leftCam;
+        Renderer::ViewportCameraController m_rightCam;
+        int m_cameraPresetIdx = 0;
+        bool m_syncCameras = true;
+        bool m_showGhostOverlay = true;
+        bool m_showGrid = true;
+        bool m_shadowsEnabled = true;
+        bool m_showCadMeshes = true;
+        bool m_showBumpers = true;
+        bool m_comparePoseSources = false;
+        SimViewMode m_simViewMode = SimViewMode::Model;
+
+        // Field pack selection & per-robot persistence (stored in configurator_settings.json)
+        std::vector<std::string> m_availableFieldPacks;
+        std::vector<std::filesystem::path> m_fieldPackDirs;
+        std::string m_selectedFieldPack;
+        bool m_hasFieldManifest = false;
+        Field::FieldManifest m_fieldManifest{};
+        std::filesystem::path m_fieldPackDir;
+        std::unordered_map<std::string, std::string> m_robotFieldPacks;
+
+        // Pose resolution (Q10) & swerve odometry integration state
+        float m_spawnPoseX = 0.0f;
+        float m_spawnPoseY = 0.0f;
+        float m_spawnPoseYawDeg = 0.0f;
+        bool m_odomInitialized = false;
+        double m_odomX = 0.0;
+        double m_odomY = 0.0;
+        double m_odomYaw = 0.0;
+        std::array<double, 4> m_odomPrevDriveRad{};
+        bool m_odomHasPrevDrive = false;
+
+        // Active v3 recording for full-robot puppet + Physics playback
+        bool m_hasActiveRecording = false;
+        Recording::Recording m_activeRecording;
+        std::string m_activeRecordingMechName;
+
+        // Live streaming Model replay (updated on incoming frames and draft edits)
+        bool m_liveModelInitialized = false;
+        bool m_liveModelDirty = false;
+        uint32_t m_liveModelRecId = 0;
+        std::string m_liveModelMechName;
+        Calibration::LogTestType m_liveModelTestType = Calibration::LogTestType::Unknown;
+        Recording::RecordingSchema m_liveModelSchema;
+        std::vector<Recording::Frame> m_liveModelFrames;
+        Calibration::BatteryReplayStream m_liveBatteryStream;
+        Calibration::MechanismReplayStream m_liveMechStream;
+        Calibration::SwerveReplayStream m_liveSwerveStream;
+        Calibration::ReplayPredictedPoint m_liveLastPred{};
+        double m_livePrevFrameTimeS = 0.0;
+
+        // Physics playback scrubbing cursor (ExternalFrames mode)
+        double m_physicsPlaybackTimeS = -1.0;
+        size_t m_physicsPlaybackIdx = 0;
+
         CalibrationPlotPanels m_plotPanels;
         SimulatedRobotSession m_simSession;
         bool m_showLiveSimView = false;

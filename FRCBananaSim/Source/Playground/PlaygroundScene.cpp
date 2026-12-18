@@ -8,6 +8,7 @@
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Core/ECS/Components/HierarchyComponent.h"
 #include "Renderer/Components/MeshComponent.h"
+#include "Renderer/Scene/RobotVisualBuilder.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Physics/Components/JointComponent.h"
@@ -3649,286 +3650,32 @@ namespace FRCBananaSim::Playground
     void PlaygroundScene::BuildAutoVisualsForRobot(const Robot::AssembledRobot& robot)
     {
         if (!activeScene) return;
-        Scene& scene = *activeScene;
+        Renderer::RobotVisualSets sets;
+        std::vector<Renderer::RollerVisualBinding> bindings;
+        Renderer::BuildAutoVisualsForRobot(
+            *activeScene,
+            robot,
+            {},
+            hideSyntheticVisuals,
+            /*renderRobotGlbMeshes=*/false,
+            /*renderBumpersOnGlb=*/false,
+            sets,
+            bindings,
+            /*buildNetStrandEntities=*/true);
 
-        const float visAlpha = hideSyntheticVisuals ? 0.0f : 1.0f;
-
-        auto ensureParentHierarchy = [&](Entity parent)
-        {
-            if (!scene.GetComponent<HierarchyComponent>(parent))
-            {
-                HierarchyComponent hc;
-                scene.AddComponent(parent, hc);
-            }
-        };
-
-        auto attachChildVisual = [&](Entity parentLink,
-            Renderer::Components::PrimitiveShape shape,
-            const glm::vec3& localPos,
-            const glm::quat& localRot,
-            const glm::vec3& scale,
-            const glm::vec3& color) -> Entity
-        {
-            if (parentLink == invalidEntity) return invalidEntity;
-
-            ensureParentHierarchy(parentLink);
-
-            Entity vis = scene.CreateEntity();
-
-            TransformComponent tc;
-            tc.position = localPos;
-            tc.rotation = localRot;
-            tc.scale = scale;
-            scene.AddComponent(vis, tc);
-
-            WorldTransformComponent wt;
-            if (auto* pWt = scene.GetComponent<WorldTransformComponent>(parentLink))
-            {
-                wt.worldPosition = pWt->worldPosition + pWt->worldRotation * localPos;
-                wt.worldRotation = pWt->worldRotation * localRot;
-            }
-            else if (auto* pT = scene.GetComponent<TransformComponent>(parentLink))
-            {
-                wt.worldPosition = pT->position + pT->rotation * localPos;
-                wt.worldRotation = pT->rotation * localRot;
-            }
-            wt.worldScale = scale;
-            scene.AddComponent(vis, wt);
-
-            HierarchyComponent childHc;
-            childHc.parent = parentLink;
-            scene.AddComponent(vis, childHc);
-
-            if (auto* parentHc = scene.GetComponent<HierarchyComponent>(parentLink))
-            {
-                parentHc->children.push_back(vis);
-            }
-
-            Renderer::Components::MeshComponent mesh;
-            mesh.shape = shape;
-            mesh.color = color;
-            mesh.alpha = visAlpha;
-            scene.AddComponent(vis, mesh);
-
-            robotVisualEntities.push_back(vis);
-            return vis;
-        };
-
-        auto colorForCollider = [](uint32_t roleFlags, const std::string& mat, ColliderShape shape) -> glm::vec3
-        {
-            if ((roleFlags & ColliderRoleFlags::Bumper) != 0u || mat.find("bumper") != std::string::npos)
-                return glm::vec3(0.84f, 0.14f, 0.16f);
-            if ((roleFlags & ColliderRoleFlags::IgnoreBall) != 0u)
-                return glm::vec3(0.22f, 0.24f, 0.28f);
-            if ((roleFlags & ColliderRoleFlags::BallGuide) != 0u || shape == ColliderShape::ArcRamp || mat.find("polycarbonate") != std::string::npos)
-                return glm::vec3(0.18f, 0.65f, 0.88f);
-            if (mat.find("aluminum") != std::string::npos)
-                return glm::vec3(0.74f, 0.77f, 0.82f);
-            if (mat.find("steel") != std::string::npos)
-                return glm::vec3(0.42f, 0.45f, 0.50f);
-            return glm::vec3(0.58f, 0.62f, 0.68f);
-        };
-
-        auto emitColliderVisual = [&](Entity linkEntity,
-            ColliderShape shape,
-            const glm::vec3& boxHalfExt,
-            float radius,
-            float halfHeight,
-            const std::vector<glm::vec3>& hullPts,
-            const glm::vec3& offset,
-            const glm::quat& rot,
-            uint32_t roleFlags,
-            const std::string& mat,
-            float arcRadius,
-            float arcSweepDeg,
-            float arcStartDeg,
-            float arcWidth,
-            float arcThickness,
-            const glm::vec3& arcInAxis)
-        {
-            glm::vec3 color = colorForCollider(roleFlags, mat, shape);
-
-            if (shape == ColliderShape::Box)
-            {
-                if (glm::length(boxHalfExt) > 1e-4f)
-                {
-                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cube,
-                        offset, rot, boxHalfExt * 2.0f, color);
-                }
-            }
-            else if (shape == ColliderShape::Sphere)
-            {
-                if (radius > 1e-4f)
-                {
-                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Sphere,
-                        offset, rot, glm::vec3(radius * 2.0f), color);
-                }
-            }
-            else if (shape == ColliderShape::Cylinder || shape == ColliderShape::Capsule)
-            {
-                if (radius > 1e-4f && halfHeight > 1e-4f)
-                {
-                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cylinder,
-                        offset, rot, glm::vec3(radius * 2.0f, halfHeight * 2.0f, radius * 2.0f), color);
-                }
-            }
-            else if (shape == ColliderShape::ConvexHull)
-            {
-                if (!hullPts.empty())
-                {
-                    glm::vec3 minP = hullPts[0];
-                    glm::vec3 maxP = hullPts[0];
-                    for (const auto& pt : hullPts)
-                    {
-                        minP = glm::min(minP, pt);
-                        maxP = glm::max(maxP, pt);
-                    }
-                    glm::vec3 centerLocal = 0.5f * (minP + maxP);
-                    glm::vec3 sizeLocal = glm::max(maxP - minP, glm::vec3(0.01f));
-                    attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cube,
-                        offset + rot * centerLocal, rot, sizeLocal, color);
-                }
-            }
-            else if (shape == ColliderShape::ArcRamp)
-            {
-                if (arcRadius > 1e-4f && arcSweepDeg > 1e-4f && arcWidth > 1e-4f)
-                {
-                    // Exact match to PhysicsSystem::AddArcRampToCompound
-                    constexpr int N = 12;
-                    float sweepRad = glm::radians(arcSweepDeg);
-                    float startRad = glm::radians(arcStartDeg);
-                    float stepRad = sweepRad / static_cast<float>(N);
-
-                    glm::vec3 axis = glm::length(arcInAxis) > 1e-5f ? glm::normalize(arcInAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
-                    glm::vec3 ref = (std::abs(axis.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
-                    glm::vec3 u = glm::normalize(ref - glm::dot(ref, axis) * axis);
-                    glm::vec3 v = glm::cross(axis, u);
-
-                    float midRadius = arcRadius + arcThickness * 0.5f;
-                    float chordHalf = (midRadius + arcThickness * 0.5f) * std::tan(stepRad * 0.5f) * 1.02f;
-
-                    for (int k = 0; k < N; ++k)
-                    {
-                        float theta = startRad + (static_cast<float>(k) + 0.5f) * stepRad;
-                        glm::vec3 r_k = std::cos(theta) * u + std::sin(theta) * v;
-                        glm::vec3 t_k = -std::sin(theta) * u + std::cos(theta) * v;
-
-                        glm::vec3 pLocal = midRadius * r_k;
-                        glm::mat3 rotMat(t_k, axis, r_k);
-                        glm::quat qSeg = glm::quat_cast(rotMat);
-
-                        glm::vec3 finalPos = offset + (rot * pLocal);
-                        glm::quat finalRot = rot * qSeg;
-
-                        attachChildVisual(linkEntity, Renderer::Components::PrimitiveShape::Cube,
-                            finalPos, finalRot, glm::vec3(chordHalf * 2.0f, arcWidth, arcThickness), color);
-                    }
-                }
-            }
-        };
-
-        // 1. Auto-generate solid primitive visuals from every link's real ColliderComponent
-        for (const auto& [linkName, linkEntity] : robot.linkEntities)
-        {
-            auto* col = scene.GetComponent<ColliderComponent>(linkEntity);
-            if (!col) continue;
-
-            emitColliderVisual(linkEntity, col->shape, col->boxHalfExtents, col->radius, col->halfHeight,
-                col->hullPoints, col->localOffset, col->localRotation, col->GetEffectiveRoleFlags(), col->materialName,
-                col->arcRadius, col->arcSweepAngleDeg, col->arcStartAngleDeg, col->arcWidth, col->arcThickness, col->arcAxis);
-
-            for (const auto& sub : col->subColliders)
-            {
-                emitColliderVisual(linkEntity, sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight,
-                    sub.hullPoints, sub.localOffset, sub.localRotation, sub.GetEffectiveRoleFlags(), sub.materialName,
-                    sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg, sub.arcWidth, sub.arcThickness, sub.arcAxis);
-            }
-        }
-
-        // 2. Auto-generate cylindrical visuals for every real RollerComponent, parented to its linkEntity
+        robotVisualEntities.insert(robotVisualEntities.end(), sets.allEntities.begin(), sets.allEntities.end());
         robotRollerVisuals.clear();
-        for (const auto& [rollerName, rollerEntity] : robot.rollerEntities)
+        robotRollerVisuals.reserve(bindings.size());
+        for (const auto& b : bindings)
         {
-            auto* roller = scene.GetComponent<RollerComponent>(rollerEntity);
-            if (!roller) continue;
-
-            Entity parentLink = roller->linkEntity != invalidEntity
-                ? roller->linkEntity
-                : (robot.chassisEntity != invalidEntity ? robot.chassisEntity : robot.rootLinkEntity);
-
-            glm::vec3 localAxis = glm::length(roller->axisLocal) > 1e-4f
-                ? glm::normalize(roller->axisLocal)
-                : glm::vec3(1.0f, 0.0f, 0.0f);
-
-            glm::vec3 uY(0.0f, 1.0f, 0.0f);
-            float dot = glm::dot(uY, localAxis);
-            glm::quat qAlign(1.0f, 0.0f, 0.0f, 0.0f);
-            if (std::abs(dot - 1.0f) > 1e-4f)
-            {
-                if (std::abs(dot + 1.0f) < 1e-4f)
-                {
-                    qAlign = glm::angleAxis(glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f));
-                }
-                else
-                {
-                    glm::vec3 rotAxis = glm::normalize(glm::cross(uY, localAxis));
-                    float angle = std::acos(std::clamp(dot, -1.0f, 1.0f));
-                    qAlign = glm::angleAxis(angle, rotAxis);
-                }
-            }
-
-            float radius = static_cast<float>(roller->radiusM > 0.001 ? roller->radiusM : 0.0508);
-            float length = static_cast<float>(roller->lengthM > 0.001 ? roller->lengthM : 0.300);
-
-            glm::vec3 rollerColor = roller->rigid
-                ? glm::vec3(0.92f, 0.72f, 0.15f)
-                : (roller->surfaceMaterial == "silicone_green"
-                    ? glm::vec3(0.12f, 0.85f, 0.28f)
-                    : glm::vec3(0.25f, 0.72f, 0.85f));
-
-            Entity vis = attachChildVisual(parentLink, Renderer::Components::PrimitiveShape::Cylinder,
-                roller->centerLocalM, qAlign, glm::vec3(radius * 2.0f, length, radius * 2.0f), rollerColor);
-
-            if (vis != invalidEntity)
-            {
-                RobotRollerVisual rv;
-                rv.visualEntity = vis;
-                rv.driverEntity = roller->driverEntity;
-                rv.baseLocalRot = qAlign;
-                rv.spinAxisLocal = localAxis;
-                rv.speedRatio = roller->speedRatio;
-                rv.inverted = roller->inverted;
-                robotRollerVisuals.push_back(rv);
-            }
-        }
-
-        // Net/cover segments as black strands (longitudinal + cross thin
-        // cubes parented to the segment entity), not a solid slab. Main
-        // batches the same strand layout into one triangle draw.
-        for (const auto& net : robot.nets)
-        {
-            for (const auto& segment : net.segments)
-            {
-                const glm::vec3 black(0.02f, 0.02f, 0.02f);
-                const float hx = segment.halfExtents.x;
-                const float hz = segment.halfExtents.z;
-                const int across = std::max(2, static_cast<int>(std::lround(2.0f * hx / 0.045f)) + 1);
-                for (int i = 0; i < across; ++i)
-                {
-                    const float x = -hx + 2.0f * hx * static_cast<float>(i) / static_cast<float>(across - 1);
-                    attachChildVisual(segment.entity, Renderer::Components::PrimitiveShape::Cube,
-                        glm::vec3(x, 0.0f, 0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                        glm::vec3(0.005f, 0.005f, 2.0f * hz), black);
-                }
-                const int along = std::max(2, static_cast<int>(std::lround(2.0f * hz / 0.045f)) + 1);
-                for (int i = 0; i < along; ++i)
-                {
-                    const float z = -hz + 2.0f * hz * static_cast<float>(i) / static_cast<float>(along - 1);
-                    attachChildVisual(segment.entity, Renderer::Components::PrimitiveShape::Cube,
-                        glm::vec3(0.0f, 0.0f, z), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                        glm::vec3(2.0f * hx, 0.005f, 0.005f), black);
-                }
-            }
+            RobotRollerVisual rv;
+            rv.visualEntity = b.visualEntity;
+            rv.driverEntity = b.driverEntity;
+            rv.baseLocalRot = b.baseLocalRot;
+            rv.spinAxisLocal = b.spinAxisLocal;
+            rv.speedRatio = b.speedRatio;
+            rv.inverted = b.inverted;
+            robotRollerVisuals.push_back(rv);
         }
     }
 

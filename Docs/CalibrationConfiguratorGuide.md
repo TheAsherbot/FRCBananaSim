@@ -49,10 +49,11 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
 
 ### A. Left Panel — Robot Target, Live NT4 & Offline Bundles
 
-1. **Robot Target (Read-Only)**
-   - Enter a robot directory path or pick from the **Presets** dropdown (`FRCBananaSim/Resources/Robots/*`) and click **Load**.
-   - Reads `manifest.json`, `sidecar.json`, `materials.json`, and any existing `calibrated.json` **strictly read-only** (never edits `manifest.json` or `sidecar.json`).
-   - Displays per-subsystem SHA-256 staleness badges (`VALID` vs `STALE`) comparing `calibrated.json` against the current base schema.
+   - **Robot Target (Read-Only)**:
+     - Enter a robot directory path or pick from the **Presets** dropdown (`FRCBananaSim/Resources/Robots/*`) and click **Load**.
+     - Reads `manifest.json`, `sidecar.json`, `materials.json`, and any existing `calibrated.json` **strictly read-only** (never edits `manifest.json` or `sidecar.json`).
+     - **Field Pack selector**: Pick any discovered field pack (`FieldLoader::ListFieldPacks`) or `None (Grid Only)`; remembered per robot folder in `configurator_settings.json` (never written into `sidecar.json`).
+     - Displays per-subsystem SHA-256 staleness badges (`VALID` vs `STALE`) comparing `calibrated.json` against the current base schema.
 
 2. **Recorder Stream (Passive) (`NT4 /BananaSim` v3)**
    - Connect either by **Host + Port** (default `127.0.0.1:5810` for local sim/loopback) or by **Team #**. There is nothing to start from here: tests run from robot code in Test mode, and this app only listens. The only desktop-to-robot messages are back-fill / bundle-download requests for the most recent recording; nothing in the protocol can command motors.
@@ -80,16 +81,16 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
    - **Play / Pause**, **-10ms** / **+10ms** single-step, **Loop** toggle, **Speed** (`0.1x` to `2.0x`), and **Time Scrubber** (`t = ... s`).
    - Layout modes: **3D+Plots**, **3D Only**, **Plots Only**.
 
-2. **Dual 3D Split-View (`DualViewport3D`)**
-   - **Left Viewport (`REAL ROBOT`)**: Reconstructs the real robot's articulated 3D pose from the logged data (chassis X/Y/Yaw, 4 swerve azimuth housings, rolling tires + spoke bars, virtual bumpers, and elevator/arm/flywheel motion), plus live `Vbat`, chassis `(x, y)`, and `Yaw` readout.
-   - **Right Viewport (`SIM 1 kHz REPLAY`)**: Reconstructs the headless 1 kHz Zero-Order Hold (`ReplayRunner`) prediction using the exact logged commands and current draft parameters, plus live `dPos (mm)`, `dSteer0 (deg)`, and `dMech (SI)` error readout.
+2. **Dual 3D Split-View (`FRCBananaRender` Offscreen PBR Viewports)**
+   - **Left Viewport (`REAL ROBOT`)**: Renders a `KinematicRobotPuppet` (assembled via `RobotAssembler(..., jolt = nullptr)` + `RobotVisualBuilder`) and the selected field pack via `FRCBananaRender::RenderViewport` — live during a Test recording and scrubbable after the test. Pose resolves in priority order: `poseSource` → Limelight `botpose` → integrated swerve odometry → configurable **Spawn Pose (NWU m, deg)**; toggle **Compare Poses** to overlay markers for all available sources.
+   - **Right Viewport (`SIM`)**: Switchable between **Model** (streaming `ReplayStreams` 1 kHz ODE plant predictions driving a second `KinematicRobotPuppet`) and **Physics (Jolt)** (live `SimulatedRobotSession` Jolt scene fed via `ExternalFrames` or HALSim). Dragging any draft parameter slider immediately re-seeds the Model stream and invalidates Physics playback so changes appear live.
    - **Viewport Controls**:
-     - **Sync Cameras**: Links orbit/pan/zoom between Left and Right viewports.
-     - **Follow Chassis**: Keeps the camera target centered on the robot chassis.
-     - **Ghost Diff Overlay**: Renders the Real robot pose as a translucent cyan ghost inside the Sim viewport for direct spatial comparison.
-     - **Grid**: Toggles the metric carpet grid and world origin triad.
-     - **Camera Presets**: `Iso`, `Top`, `Front`, `Side`.
-     - **Mouse Controls**: Left-drag = orbit, Right-drag (or `Shift` + Left-drag) = pan, Scroll wheel = zoom.
+     - **Model / Physics (Jolt)**: Switches the right-hand sim renderer between plant-model stream replay and full Jolt physics.
+     - **Ghost Real**: Renders the Real robot as a translucent cyan ghost overlay inside the Sim viewport (both scenes share `glbCache`).
+     - **Sync Cams**: Links orbit/pan/zoom between Left and Right viewports.
+     - **Grid / Shadows / CAD / Bumpers**: Toggles the metric carpet grid, shadow passes, CAD `.glb` link meshes, and bumper colliders.
+     - **Camera Presets**: `Follow Robot`, `Field Overview`, `DS Blue`, `DS Red`, `Iso Local`, `Top Down`, `Front`, `Side`.
+     - **Mouse Controls**: Left-drag = orbit, Right-drag (or `Shift` + Left-drag / Middle-drag) = pan, Scroll wheel = zoom.
 
 3. **Synchronized `ImPlot` Traces (`CalibrationPlotPanels`)**
    - **Comparison Mode**: 4 synchronized plots (`Module M0..M3 Steer Angle`, `Steer Angular Velocity` or `Drive Wheel Velocity`, `Battery Terminal Voltage`, and `Mechanism Position/Speed` or `Chassis Speed`). Each plot overlays **Real Log**, **Sim 1 kHz**, and **Residual (Sim-Real)**, marks the **Holdout** split, and includes a draggable yellow vertical time cursor synced with the 3D viewports.

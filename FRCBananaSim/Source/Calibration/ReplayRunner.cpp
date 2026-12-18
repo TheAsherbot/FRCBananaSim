@@ -4,6 +4,7 @@
  */
 
 #include "Calibration/ReplayRunner.h"
+#include "Calibration/ReplayStreams.h"
 #include "Robot/DeviceSlotMap.h"
 
 #include <algorithm>
@@ -23,13 +24,6 @@ namespace FRCBananaSim::Calibration
             while (d > kPi) d -= 2.0 * kPi;
             while (d < -kPi) d += 2.0 * kPi;
             return d;
-        }
-
-        double QuatYawRad(const glm::quat& q)
-        {
-            const double siny = 2.0 * (static_cast<double>(q.w) * q.z + static_cast<double>(q.x) * q.y);
-            const double cosy = 1.0 - 2.0 * (static_cast<double>(q.y) * q.y + static_cast<double>(q.z) * q.z);
-            return std::atan2(siny, cosy);
         }
 
         bool IsZeroPlaceholderSample(const CalibrationLogSample& s)
@@ -77,48 +71,6 @@ namespace FRCBananaSim::Calibration
                 }
             }
             return false;
-        }
-
-        ReplayPredictedPoint CaptureSwervePoint(
-            double timestampS,
-            const Robot::Drivetrain::Model::SwerveDrivetrainModel& model)
-        {
-            ReplayPredictedPoint pt;
-            pt.timestampS = timestampS;
-            pt.batteryVoltageV = model.GetBatteryTerminalVoltage();
-            const auto& cs = model.GetChassisState();
-            pt.chassisX_m = cs.position.x;
-            pt.chassisY_m = cs.position.y;
-            pt.chassisYawRad = QuatYawRad(cs.orientation);
-            // Bundle chassisVx/Vy are robot-frame (CTRE ChassisSpeeds);
-            // model linearVelocity is world-frame. Convert to robot frame
-            // or speed residuals compare opposite signs at yaw ~180 deg.
-            {
-                const double cy = std::cos(pt.chassisYawRad);
-                const double sy = std::sin(pt.chassisYawRad);
-                pt.chassisVxMps = cy * cs.linearVelocity.x + sy * cs.linearVelocity.y;
-                pt.chassisVyMps = -sy * cs.linearVelocity.x + cy * cs.linearVelocity.y;
-            }
-            pt.chassisOmegaRadps = cs.angularVelocity.z;
-
-            for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
-            {
-                const auto& mod = model.GetModule(i);
-                const auto& ms = mod.GetState();
-                const double driveRatio = std::max(1e-6, mod.GetDriveMotor().GetGearRatio());
-                const double cEff = (mod.GetDriveParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::DCMotor &&
-                                     std::abs(mod.GetSteerParams().coupleRatio) > 1e-6)
-                    ? ((mod.GetPlacement().driveMotorInverted ? -1.0 : 1.0) * mod.GetSteerParams().coupleRatio)
-                    : 0.0;
-                const double coupleToWheel = cEff / driveRatio;
-                pt.steerPosRad[i] = ms.unwrappedSteerAngle;
-                pt.steerVelRadps[i] = ms.steerVelocity;
-                pt.steerCurrentA[i] = ms.steerStatorCurrent;
-                pt.drivePosRad[i] = ms.wheelPosition + coupleToWheel * ms.unwrappedSteerAngle;
-                pt.driveVelRadps[i] = ms.wheelVelocity + coupleToWheel * ms.steerVelocity;
-                pt.driveCurrentA[i] = ms.driveStatorCurrent;
-            }
-            return pt;
         }
     }
 
@@ -264,31 +216,14 @@ namespace FRCBananaSim::Calibration
         if (lo >= hi) return res;
 
         res.predicted.reserve(hi - lo);
-        constexpr double kBatteryTauS = 0.015;
-        double filteredV = battery.CalculateTerminalVoltage(bundle.samples[lo].totalCurrentA);
-
-        ReplayPredictedPoint p0;
-        p0.timestampS = bundle.samples[lo].timestampS;
-        p0.batteryVoltageV = filteredV;
-        res.predicted.push_back(p0);
+        BatteryReplayStream stream;
+        stream.Reset(battery, bundle.samples[lo]);
+        res.predicted.push_back(stream.CurrentPoint(bundle.samples[lo].timestampS));
 
         for (size_t k = lo; k + 1 < hi; ++k)
         {
-            const double curA = bundle.samples[k].totalCurrentA;
             const double dtInterval = std::max(0.0, bundle.samples[k + 1].timestampS - bundle.samples[k].timestampS);
-            const double targetV = battery.CalculateTerminalVoltage(curA);
-            double remaining = dtInterval;
-            while (remaining > 1e-9)
-            {
-                const double subDt = std::min(0.001, remaining);
-                const double alpha = 1.0 - std::exp(-subDt / kBatteryTauS);
-                filteredV += alpha * (targetV - filteredV);
-                remaining -= subDt;
-            }
-            ReplayPredictedPoint pk;
-            pk.timestampS = bundle.samples[k + 1].timestampS;
-            pk.batteryVoltageV = filteredV;
-            res.predicted.push_back(pk);
+            res.predicted.push_back(stream.Advance(bundle.samples[k], dtInterval, bundle.samples[k + 1].timestampS));
         }
 
         res.metrics = ComputeRms(bundle, res.predicted, lo, hi);
@@ -312,104 +247,21 @@ namespace FRCBananaSim::Calibration
         const size_t hi = std::min(endIdx, n);
         if (lo >= hi) return res;
 
-        FlatCarpetTerrainProvider defaultCarpet;
-        AirNoContactTerrainProvider defaultAir;
-        const Robot::Drivetrain::Model::ITerrainProvider& effTerrain =
-            terrain ? *terrain : (onGround ? static_cast<const Robot::Drivetrain::Model::ITerrainProvider&>(defaultCarpet)
-                                           : static_cast<const Robot::Drivetrain::Model::ITerrainProvider&>(defaultAir));
-
-        Robot::Drivetrain::Model::SwerveDrivetrainModel model(cfg, battery);
-
-        // Seed initial chassis pose & twist from the first valid sample.
-        // Leading placeholder samples (all-zero before first hardware populate)
-        // are skipped when seeding and not integrated across.
         const size_t seedIdx = FindFirstValidSampleIndex(bundle, lo, hi);
-        double steerVelScaleRatio = 1.0;
-        const bool steerVelMismatch = DetectSteerVelocityScaleMismatch(bundle, &steerVelScaleRatio);
-        const auto& s0 = bundle.samples[seedIdx];
-        const glm::vec3 curPos = model.GetChassisState().position;
-        const glm::quat initRot = glm::angleAxis(static_cast<float>(s0.chassisYawRad), glm::vec3(0.0f, 0.0f, 1.0f));
-        model.ApplyExternalCorrections(
-            glm::vec3(static_cast<float>(s0.chassisX_m), static_cast<float>(s0.chassisY_m), curPos.z),
-            initRot,
-            // Seed velocity: bundle is robot-frame, model wants world.
-            glm::vec3(
-                static_cast<float>(std::cos(s0.chassisYawRad) * s0.chassisVxMps -
-                                   std::sin(s0.chassisYawRad) * s0.chassisVyMps),
-                static_cast<float>(std::sin(s0.chassisYawRad) * s0.chassisVxMps +
-                                   std::cos(s0.chassisYawRad) * s0.chassisVyMps),
-                0.0f),
-            glm::vec3(0.0f, 0.0f, static_cast<float>(s0.chassisOmegaRadps)));
-
-        // Seed module steer/wheel state from the first valid logged sample.
-        {
-            auto snap = model.CaptureSnapshot();
-            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
-            {
-                auto& ms = snap.moduleStates[m];
-                const auto& mod = model.GetModule(m);
-                const double driveRatio = std::max(1e-6, mod.GetDriveMotor().GetGearRatio());
-                const double cEff = (mod.GetDriveParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::DCMotor &&
-                                     std::abs(mod.GetSteerParams().coupleRatio) > 1e-6)
-                    ? ((mod.GetPlacement().driveMotorInverted ? -1.0 : 1.0) * mod.GetSteerParams().coupleRatio)
-                    : 0.0;
-                const double coupleToWheel = cEff / driveRatio;
-
-                const double raw = s0.steerPosRad[m];
-                double wrapped = std::fmod(raw + 3.141592653589793, 6.283185307179586);
-                if (wrapped < 0.0) wrapped += 6.283185307179586;
-                wrapped -= 3.141592653589793;
-                ms.steerAngle = wrapped;
-                ms.lastSteerAngle = wrapped;
-                ms.unwrappedSteerAngle = raw;
-                ms.steerVelocity = GetConsistentSteerVelRadps(bundle, seedIdx, m, steerVelMismatch, steerVelScaleRatio, seedIdx);
-                ms.wheelPosition = s0.drivePosRad[m] - coupleToWheel * raw;
-                ms.wheelVelocity = s0.driveVelRadps[m] - coupleToWheel * ms.steerVelocity;
-                ms.linearVelocity = ms.wheelVelocity * cfg.tire.wheelRadius;
-            }
-            model.RestoreSnapshot(snap);
-        }
+        SwerveReplayStream stream;
+        stream.Reset(cfg, battery, bundle, seedIdx, onGround, terrain);
 
         res.predicted.reserve(hi - lo);
-        // Fill any skipped leading placeholder indices with the seeded state at their timestamps,
-        // then start integrating from seedIdx so indices stay 1:1 aligned with bundle.samples[lo..hi).
         for (size_t k = lo; k <= seedIdx; ++k)
         {
-            res.predicted.push_back(CaptureSwervePoint(bundle.samples[k].timestampS, model));
+            res.predicted.push_back(stream.CurrentPoint(bundle.samples[k].timestampS));
         }
-
-        Control::SimInputs inputs;
-        inputs.robotEnabled = true;
 
         for (size_t k = seedIdx; k + 1 < hi; ++k)
         {
             const auto& sk = bundle.samples[k];
-            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
-            {
-                inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)] = sk.steerCmds[m];
-                inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)] = sk.driveCmds[m];
-                // Bundle logs agent-default 60/60 A limits; real Phoenix
-                // limits may differ, so cap replay torque at cfg limits when set.
-                if (cfg.steer.statorCurrentLimitA > 0.0)
-                    inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].statorCurrentLimit =
-                        cfg.steer.statorCurrentLimitA;
-                if (cfg.drive.statorCurrentLimitA > 0.0)
-                    inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].statorCurrentLimit =
-                        cfg.drive.statorCurrentLimitA;
-            }
-
-            double remaining = std::max(0.0, bundle.samples[k + 1].timestampS - sk.timestampS);
-            while (remaining > 1e-7)
-            {
-                const double subDt = std::min(0.001, remaining);
-                model.Step(subDt, inputs, effTerrain, 1);
-                // Standalone replay has no ElectricalSystem; update the
-                // model's bus from its own supply current each step.
-                model.GetBatteryBus()->Update(subDt, model.GetTotalSupplyCurrent());
-                remaining -= subDt;
-            }
-
-            res.predicted.push_back(CaptureSwervePoint(bundle.samples[k + 1].timestampS, model));
+            const double dt = std::max(0.0, bundle.samples[k + 1].timestampS - sk.timestampS);
+            res.predicted.push_back(stream.Advance(sk, dt, bundle.samples[k + 1].timestampS));
         }
 
         res.metrics = ComputeRms(bundle, res.predicted, lo, hi);
@@ -509,15 +361,13 @@ namespace FRCBananaSim::Calibration
 
     namespace
     {
-        template <typename StateT, typename StepFn, typename ReadFn>
-        ReplayResult ReplayMechanismGeneric(
+        template <typename ParamsT>
+        ReplayResult RunMechanismStreamReplay(
+            const ParamsT& params,
             const Actuation::BatteryModel& battery,
             const CalibrationLogBundle& bundle,
             size_t startIdx,
-            size_t endIdx,
-            StateT state,
-            StepFn&& stepFn,
-            ReadFn&& readFn)
+            size_t endIdx)
         {
             ReplayResult res;
             if (bundle.samples.empty()) return res;
@@ -528,32 +378,21 @@ namespace FRCBananaSim::Calibration
             if (lo >= hi) return res;
 
             const size_t seedIdx = ReplayRunner::FindFirstValidSampleIndex(bundle, lo, hi);
+            MechanismReplayStream stream;
+            stream.Reset(params, battery, bundle.samples[seedIdx]);
+
             res.predicted.reserve(hi - lo);
             for (size_t k = lo; k <= seedIdx; ++k)
             {
-                ReplayPredictedPoint pk;
-                pk.timestampS = bundle.samples[k].timestampS;
-                pk.batteryVoltageV = bundle.samples[seedIdx].batteryVoltageV;
-                readFn(state, pk);
-                res.predicted.push_back(pk);
+                res.predicted.push_back(
+                    stream.CurrentPoint(bundle.samples[k].timestampS, bundle.samples[seedIdx].batteryVoltageV));
             }
 
             for (size_t k = seedIdx; k + 1 < hi; ++k)
             {
                 const auto& sk = bundle.samples[k];
-                const double busV = battery.CalculateTerminalVoltage(sk.totalCurrentA);
-                double remaining = std::max(0.0, bundle.samples[k + 1].timestampS - sk.timestampS);
-                while (remaining > 1e-7)
-                {
-                    const double subDt = std::min(0.001, remaining);
-                    stepFn(state, sk, busV, subDt);
-                    remaining -= subDt;
-                }
-                ReplayPredictedPoint pk;
-                pk.timestampS = bundle.samples[k + 1].timestampS;
-                pk.batteryVoltageV = busV;
-                readFn(state, pk);
-                res.predicted.push_back(pk);
+                const double dt = std::max(0.0, bundle.samples[k + 1].timestampS - sk.timestampS);
+                res.predicted.push_back(stream.Advance(sk, dt, bundle.samples[k + 1].timestampS));
             }
 
             res.metrics = ReplayRunner::ComputeRms(bundle, res.predicted, lo, hi);
@@ -568,25 +407,7 @@ namespace FRCBananaSim::Calibration
         size_t startIdx,
         size_t endIdx)
     {
-        Robot::Mechanisms::Model::FlywheelPlantState state;
-        const size_t seedIdx = FindFirstValidSampleIndex(bundle, startIdx, endIdx);
-        if (!bundle.samples.empty() && seedIdx < bundle.samples.size())
-        {
-            state.angularPositionRad = bundle.samples[seedIdx].mechPosSI;
-            state.angularVelocityRadps = bundle.samples[seedIdx].mechVelSI;
-        }
-        return ReplayMechanismGeneric(
-            battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::FlywheelPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
-            {
-                Robot::Mechanisms::Model::FlywheelPlantModel::Step(params, st, sk.mechCmd, vBus, dt);
-            },
-            [](const Robot::Mechanisms::Model::FlywheelPlantState& st, ReplayPredictedPoint& pt)
-            {
-                pt.mechPosSI = st.angularPositionRad;
-                pt.mechVelSI = st.angularVelocityRadps;
-                pt.mechCurrentA = st.statorCurrentA;
-            });
+        return RunMechanismStreamReplay(params, battery, bundle, startIdx, endIdx);
     }
 
     ReplayResult ReplayRunner::ReplayArm(
@@ -596,25 +417,7 @@ namespace FRCBananaSim::Calibration
         size_t startIdx,
         size_t endIdx)
     {
-        Robot::Mechanisms::Model::ArmPlantState state;
-        const size_t seedIdx = FindFirstValidSampleIndex(bundle, startIdx, endIdx);
-        if (!bundle.samples.empty() && seedIdx < bundle.samples.size())
-        {
-            state.angleRad = bundle.samples[seedIdx].mechPosSI;
-            state.angularVelocityRadps = bundle.samples[seedIdx].mechVelSI;
-        }
-        return ReplayMechanismGeneric(
-            battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::ArmPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
-            {
-                Robot::Mechanisms::Model::ArmPlantModel::Step(params, st, sk.mechCmd, vBus, dt);
-            },
-            [](const Robot::Mechanisms::Model::ArmPlantState& st, ReplayPredictedPoint& pt)
-            {
-                pt.mechPosSI = st.angleRad;
-                pt.mechVelSI = st.angularVelocityRadps;
-                pt.mechCurrentA = st.statorCurrentA;
-            });
+        return RunMechanismStreamReplay(params, battery, bundle, startIdx, endIdx);
     }
 
     ReplayResult ReplayRunner::ReplayElevator(
@@ -624,25 +427,7 @@ namespace FRCBananaSim::Calibration
         size_t startIdx,
         size_t endIdx)
     {
-        Robot::Mechanisms::Model::ElevatorPlantState state;
-        const size_t seedIdx = FindFirstValidSampleIndex(bundle, startIdx, endIdx);
-        if (!bundle.samples.empty() && seedIdx < bundle.samples.size())
-        {
-            state.positionM = bundle.samples[seedIdx].mechPosSI;
-            state.velocityMps = bundle.samples[seedIdx].mechVelSI;
-        }
-        return ReplayMechanismGeneric(
-            battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::ElevatorPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
-            {
-                Robot::Mechanisms::Model::ElevatorPlantModel::Step(params, st, sk.mechCmd, vBus, dt);
-            },
-            [](const Robot::Mechanisms::Model::ElevatorPlantState& st, ReplayPredictedPoint& pt)
-            {
-                pt.mechPosSI = st.positionM;
-                pt.mechVelSI = st.velocityMps;
-                pt.mechCurrentA = st.statorCurrentA;
-            });
+        return RunMechanismStreamReplay(params, battery, bundle, startIdx, endIdx);
     }
 
     ReplayResult ReplayRunner::ReplayDifferential(
@@ -652,30 +437,7 @@ namespace FRCBananaSim::Calibration
         size_t startIdx,
         size_t endIdx)
     {
-        Robot::Mechanisms::Model::DifferentialPlantState state;
-        const size_t seedIdx = FindFirstValidSampleIndex(bundle, startIdx, endIdx);
-        if (!bundle.samples.empty() && seedIdx < bundle.samples.size())
-        {
-            state.posARad = bundle.samples[seedIdx].mechPosSI;
-            state.velARadps = bundle.samples[seedIdx].mechVelSI;
-            state.posBRad = bundle.samples[seedIdx].mechPosBSI;
-            state.velBRadps = bundle.samples[seedIdx].mechVelBSI;
-        }
-        return ReplayMechanismGeneric(
-            battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::DifferentialPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
-            {
-                Robot::Mechanisms::Model::DifferentialPlantModel::Step(params, st, sk.mechCmd, sk.mechCmdB, vBus, dt);
-            },
-            [](const Robot::Mechanisms::Model::DifferentialPlantState& st, ReplayPredictedPoint& pt)
-            {
-                pt.mechPosSI = st.posARad;
-                pt.mechVelSI = st.velARadps;
-                pt.mechCurrentA = st.currentAA;
-                pt.mechPosBSI = st.posBRad;
-                pt.mechVelBSI = st.velBRadps;
-                pt.mechCurrentBA = st.currentBA;
-            });
+        return RunMechanismStreamReplay(params, battery, bundle, startIdx, endIdx);
     }
 
     ReplayResult ReplayRunner::ReplayCoupled(
@@ -685,29 +447,6 @@ namespace FRCBananaSim::Calibration
         size_t startIdx,
         size_t endIdx)
     {
-        Robot::Mechanisms::Model::CoupledPlantState state;
-        const size_t seedIdx = FindFirstValidSampleIndex(bundle, startIdx, endIdx);
-        if (!bundle.samples.empty() && seedIdx < bundle.samples.size())
-        {
-            state.posASI = bundle.samples[seedIdx].mechPosSI;
-            state.velASI = bundle.samples[seedIdx].mechVelSI;
-            state.posBSI = bundle.samples[seedIdx].mechPosBSI;
-            state.velBSI = bundle.samples[seedIdx].mechVelBSI;
-        }
-        return ReplayMechanismGeneric(
-            battery, bundle, startIdx, endIdx, state,
-            [&](Robot::Mechanisms::Model::CoupledPlantState& st, const CalibrationLogSample& sk, double vBus, double dt)
-            {
-                Robot::Mechanisms::Model::CoupledPlantModel::Step(params, st, sk.mechCmd, sk.mechCmdB, vBus, dt);
-            },
-            [](const Robot::Mechanisms::Model::CoupledPlantState& st, ReplayPredictedPoint& pt)
-            {
-                pt.mechPosSI = st.posASI;
-                pt.mechVelSI = st.velASI;
-                pt.mechCurrentA = st.currentAA;
-                pt.mechPosBSI = st.posBSI;
-                pt.mechVelBSI = st.velBSI;
-                pt.mechCurrentBA = st.currentBA;
-            });
+        return RunMechanismStreamReplay(params, battery, bundle, startIdx, endIdx);
     }
 }

@@ -408,6 +408,7 @@ namespace FRCBananaSim::Renderer
         GLFWwindow* window = nullptr;
         bool valid = false;
         bool hiddenWindow = false;
+        bool ownsContext = true;
 
         ShaderLibrary shaders;
         ShadowSystem shadowSystem;
@@ -532,6 +533,165 @@ namespace FRCBananaSim::Renderer
             std::vector<uint8_t> lastCompletedGray;
         };
         std::unordered_map<std::string, CameraGpuTarget> camTargets;
+
+        struct ViewportGpuTarget
+        {
+            int width = 0;
+            int height = 0;
+
+            GLuint hdrFbo = 0;
+            GLuint hdrColorTex = 0;
+            GLuint hdrDepthRbo = 0;
+
+            GLuint bloomFbo = 0;
+            GLuint bloomTex[2]{};
+            int bloomWidth = 0;
+            int bloomHeight = 0;
+
+            GLuint outFbo = 0;
+            GLuint outColorTex = 0;
+            GLuint outDepthRbo = 0;
+        };
+        std::unordered_map<std::string, ViewportGpuTarget> viewportTargets;
+
+        static void DestroyViewportTarget(ViewportGpuTarget& t)
+        {
+            auto delTex = [](GLuint& tex) { if (tex) { glDeleteTextures(1, &tex); tex = 0; } };
+            auto delFbo = [](GLuint& fbo) { if (fbo) { glDeleteFramebuffers(1, &fbo); fbo = 0; } };
+            delTex(t.hdrColorTex);
+            delTex(t.bloomTex[0]);
+            delTex(t.bloomTex[1]);
+            delTex(t.outColorTex);
+            if (t.hdrDepthRbo) { glDeleteRenderbuffers(1, &t.hdrDepthRbo); t.hdrDepthRbo = 0; }
+            if (t.outDepthRbo) { glDeleteRenderbuffers(1, &t.outDepthRbo); t.outDepthRbo = 0; }
+            delFbo(t.hdrFbo);
+            delFbo(t.bloomFbo);
+            delFbo(t.outFbo);
+            t.width = t.height = t.bloomWidth = t.bloomHeight = 0;
+        }
+
+        ViewportGpuTarget& EnsureViewportTarget(const std::string& id, int w, int h)
+        {
+            const std::string key = id.empty() ? "default" : id;
+            ViewportGpuTarget& t = viewportTargets[key];
+            w = std::max(1, w);
+            h = std::max(1, h);
+            if (t.outFbo != 0 && t.width == w && t.height == h)
+            {
+                return t;
+            }
+
+            DestroyViewportTarget(t);
+            t.width = w;
+            t.height = h;
+
+            glGenFramebuffers(1, &t.hdrFbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, t.hdrFbo);
+            glGenTextures(1, &t.hdrColorTex);
+            glBindTexture(GL_TEXTURE_2D, t.hdrColorTex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.hdrColorTex, 0);
+
+            glGenRenderbuffers(1, &t.hdrDepthRbo);
+            glBindRenderbuffer(GL_RENDERBUFFER, t.hdrDepthRbo);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t.hdrDepthRbo);
+
+            const int bw = std::max(1, w / 2);
+            const int bh = std::max(1, h / 2);
+            t.bloomWidth = bw;
+            t.bloomHeight = bh;
+            glGenFramebuffers(1, &t.bloomFbo);
+            glGenTextures(2, t.bloomTex);
+            for (int i = 0; i < 2; ++i)
+            {
+                glBindTexture(GL_TEXTURE_2D, t.bloomTex[i]);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, bw, bh, 0, GL_RGBA, GL_FLOAT, nullptr);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+
+            glGenFramebuffers(1, &t.outFbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, t.outFbo);
+            glGenTextures(1, &t.outColorTex);
+            glBindTexture(GL_TEXTURE_2D, t.outColorTex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.outColorTex, 0);
+
+            glGenRenderbuffers(1, &t.outDepthRbo);
+            glBindRenderbuffer(GL_RENDERBUFFER, t.outDepthRbo);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t.outDepthRbo);
+
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return t;
+        }
+
+        void DrawViewportGrid(const glm::mat4& viewMat, const glm::mat4& projMat, float halfExtentM, float stepM)
+        {
+            const GLuint lineProg = shaders.GetDebugLineProgram();
+            if (!lineProg || debugLineVao == 0 || debugLineVbo == 0) return;
+
+            const float step = std::max(0.1f, stepM);
+            const int count = std::max(1, static_cast<int>(std::round(halfExtentM / step)));
+            const float limit = static_cast<float>(count) * step;
+            const float y = 0.002f;
+
+            std::vector<DebugLineVertex> verts;
+            verts.reserve(static_cast<size_t>((count * 2 + 1) * 4 + 6));
+            const glm::vec3 minorCol(0.32f, 0.36f, 0.42f);
+            const glm::vec3 majorCol(0.45f, 0.50f, 0.58f);
+
+            for (int i = -count; i <= count; ++i)
+            {
+                const float c = static_cast<float>(i) * step;
+                const glm::vec3 col = (i == 0) ? majorCol : minorCol;
+                verts.push_back({ { -limit, y, c }, col });
+                verts.push_back({ {  limit, y, c }, col });
+                verts.push_back({ { c, y, -limit }, col });
+                verts.push_back({ { c, y,  limit }, col });
+            }
+
+            // World origin axes triad (+X Left/Red, +Y Up/Green, +Z Forward/Blue)
+            verts.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.90f, 0.20f, 0.20f } });
+            verts.push_back({ { 0.6f, y + 0.002f, 0.0f }, { 0.90f, 0.20f, 0.20f } });
+            verts.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.20f, 0.85f, 0.25f } });
+            verts.push_back({ { 0.0f, 0.602f,     0.0f }, { 0.20f, 0.85f, 0.25f } });
+            verts.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.25f, 0.45f, 0.95f } });
+            verts.push_back({ { 0.0f, y + 0.002f, 0.6f }, { 0.25f, 0.45f, 0.95f } });
+
+            glUseProgram(lineProg);
+            glUniformMatrix4fv(glGetUniformLocation(lineProg, "uView"), 1, GL_FALSE, glm::value_ptr(viewMat));
+            glUniformMatrix4fv(glGetUniformLocation(lineProg, "uProjection"), 1, GL_FALSE, glm::value_ptr(projMat));
+
+            glBindVertexArray(debugLineVao);
+            glBindBuffer(GL_ARRAY_BUFFER, debugLineVbo);
+            glBufferData(GL_ARRAY_BUFFER,
+                static_cast<GLsizeiptr>(verts.size() * sizeof(DebugLineVertex)),
+                verts.data(), GL_DYNAMIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, position)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, color)));
+
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(verts.size()));
+            glDepthMask(GL_TRUE);
+            glBindVertexArray(0);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+        }
 
         static void DestroyCameraTarget(CameraGpuTarget& t)
         {
@@ -1616,12 +1776,281 @@ namespace FRCBananaSim::Renderer
                 shaders,
                 drawShadowGeometry);
         }
+        bool InitializeSharedGpuResources()
+        {
+            profileStorePath = ResolveDefaultRenderProfilesPath();
+            LoadRenderProfileStore(profileStorePath, profileStore);
+            lightsDirty = true;
+
+            if (!shaders.InitializeCoreShaders()
+                || !shadowSystem.Initialize()
+                || !iblEnvironment.Initialize(shaders))
+            {
+                SIM_LOG_FATAL("Block 9 Renderer core shaders/systems failed to initialize: " << shaders.LastError());
+                return false;
+            }
+
+            glGenVertexArrays(1, &postQuadVao);
+
+            auto createSolid1x1 = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a) -> GLuint
+            {
+                GLuint tex = 0;
+                const uint8_t px[4] = { r, g, b, a };
+                glGenTextures(1, &tex);
+                glBindTexture(GL_TEXTURE_2D, tex);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                return tex;
+            };
+            white1x1Tex = createSolid1x1(255, 255, 255, 255);
+            black1x1Tex = createSolid1x1(0, 0, 0, 255);
+
+            primitives[PrimitiveShape::Cube] = UploadPrimitiveMesh(GenerateCube());
+            primitives[PrimitiveShape::Sphere] = UploadPrimitiveMesh(GenerateSphere());
+            primitives[PrimitiveShape::Plane] = UploadPrimitiveMesh(GeneratePlane());
+            primitives[PrimitiveShape::Cylinder] = UploadPrimitiveMesh(GenerateCylinderY());
+            primitives[PrimitiveShape::CylinderX] = UploadPrimitiveMesh(GenerateCylinderX());
+
+            glGenVertexArrays(1, &debugLineVao);
+            glGenBuffers(1, &debugLineVbo);
+
+            // Unit quad in (X=right, Y=up, Z=normal) for PBR AprilTag boards
+            {
+                const GlbVertex qVerts[4] = {
+                    GlbVertex{ { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
+                    GlbVertex{ {  0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
+                    GlbVertex{ {  0.5f,  0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
+                    GlbVertex{ { -0.5f,  0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } }
+                };
+                const uint32_t qIdx[6] = { 0, 1, 2, 0, 2, 3 };
+                glGenVertexArrays(1, &aprilTagQuadVao);
+                glGenBuffers(1, &aprilTagQuadVbo);
+                glGenBuffers(1, &aprilTagQuadEbo);
+                glBindVertexArray(aprilTagQuadVao);
+                glBindBuffer(GL_ARRAY_BUFFER, aprilTagQuadVbo);
+                glBufferData(GL_ARRAY_BUFFER, sizeof(qVerts), qVerts, GL_STATIC_DRAW);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, aprilTagQuadEbo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(qIdx), qIdx, GL_STATIC_DRAW);
+                BindGlbVertexAndInstanceAttribs(aprilTagQuadVbo, 0);
+                glBindVertexArray(0);
+            }
+            glGenBuffers(1, &prevModelsUbo);
+            glBindBuffer(GL_UNIFORM_BUFFER, prevModelsUbo);
+            glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(256 * sizeof(glm::mat4)), nullptr, GL_STREAM_DRAW);
+            glBindBuffer(GL_UNIFORM_BUFFER, 0);
+            return true;
+        }
+
+        void RenderSceneInternal(
+            GLuint targetFbo,
+            GLuint targetHdrFbo,
+            GLuint targetHdrColorTex,
+            int targetHdrW,
+            int targetHdrH,
+            GLuint targetBloomFbo,
+            GLuint targetBloomTex0,
+            GLuint targetBloomTex1,
+            int targetBloomW,
+            int targetBloomH,
+            int outW,
+            int outH,
+            const glm::mat4& viewMat,
+            const glm::mat4& projMat,
+            const glm::vec3& camPos,
+            float fovDeg,
+            float nearPlane,
+            const RenderFrameSubmission& submission,
+            bool shadowsEnabled,
+            bool showGrid,
+            float gridHalfExtentM,
+            float gridStepM)
+        {
+            frameStats = GpuFrameStats{};
+            RenderProfile profile = profileStore.globalProfile;
+            if (!shadowsEnabled)
+            {
+                profile.shadows.projectionMode = ShadowProjectionMode::Off;
+            }
+            lightsDirty = true;
+            EnsureLights();
+
+            const RenderFidelityTier effectiveTier = (profile.diagnosticMode != DiagnosticChannelMode::None)
+                ? RenderFidelityTier::DiagnosticClay
+                : profile.fidelityTier;
+
+            std::vector<GlbCachedEntry*> opaqueGlbEntries(submission.opaqueGlbs.size(), nullptr);
+            for (size_t i = 0; i < submission.opaqueGlbs.size(); ++i)
+            {
+                opaqueGlbEntries[i] = LoadOrGetGlbModel(submission.opaqueGlbs[i].path, submission.opaqueGlbs[i].scopeKey);
+            }
+            std::vector<GlbCachedEntry*> transGlbEntries(submission.translucentGlbs.size(), nullptr);
+            for (size_t i = 0; i < submission.translucentGlbs.size(); ++i)
+            {
+                transGlbEntries[i] = LoadOrGetGlbModel(submission.translucentGlbs[i].path, submission.translucentGlbs[i].scopeKey);
+            }
+
+            for (auto& [shape, mesh] : primitives) mesh.uploadedInstanceCount = 0;
+            for (const auto& pv : submission.opaquePrimitives)
+            {
+                auto pit = primitives.find(pv.shape);
+                if (pit != primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count);
+            }
+
+            if (effectiveTier == RenderFidelityTier::Ultra || effectiveTier == RenderFidelityTier::High)
+            {
+                iblEnvironment.UpdateIfDirty(profile.ibl, arenaLights, shaders);
+            }
+
+            const float aspect = static_cast<float>(std::max(1, outW)) / static_cast<float>(std::max(1, outH));
+            const glm::mat4 viewProjMat = projMat * viewMat;
+
+            const auto tShadowStart = std::chrono::high_resolution_clock::now();
+            if (shadowsEnabled)
+            {
+                RenderShadowPassForView(
+                    submission,
+                    opaqueGlbEntries,
+                    profile,
+                    viewMat,
+                    fovDeg,
+                    aspect,
+                    nearPlane);
+            }
+            const auto tShadowEnd = std::chrono::high_resolution_clock::now();
+            frameStats.shadowMs = std::chrono::duration<double, std::milli>(tShadowEnd - tShadowStart).count();
+            frameStats.shadowPasses = shadowsEnabled ? shadowSystem.GetLastPassCount() : 0;
+
+            const bool useHdrPipeline = (effectiveTier != RenderFidelityTier::LowLegacy
+                && effectiveTier != RenderFidelityTier::DiagnosticClay);
+
+            const auto tMainStart = std::chrono::high_resolution_clock::now();
+            if (useHdrPipeline)
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, targetHdrFbo);
+                glViewport(0, 0, targetHdrW, targetHdrH);
+                glClearColor(0.04f, 0.045f, 0.055f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                iblEnvironment.RenderSkybox(viewMat, projMat, profile.ibl, shaders);
+            }
+            else
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+                glViewport(0, 0, outW, outH);
+                if (targetFbo != 0)
+                {
+                    glClearColor(0.06f, 0.065f, 0.08f, 1.0f);
+                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                }
+            }
+
+            RenderGeometryPass(
+                submission,
+                opaqueGlbEntries,
+                transGlbEntries,
+                profile,
+                effectiveTier,
+                viewMat,
+                viewProjMat,
+                camPos,
+                viewProjMat,
+                false,
+                0.0f,
+                true);
+
+            if (showGrid)
+            {
+                DrawViewportGrid(viewMat, projMat, gridHalfExtentM, gridStepM);
+            }
+
+            const auto tMainEnd = std::chrono::high_resolution_clock::now();
+            frameStats.mainPassMs = std::chrono::duration<double, std::milli>(tMainEnd - tMainStart).count();
+
+            const auto tPostStart = std::chrono::high_resolution_clock::now();
+            if (useHdrPipeline)
+            {
+                const bool doBloom = profile.postProcess.bloomEnabled && targetBloomFbo != 0;
+                if (doBloom)
+                {
+                    glBindFramebuffer(GL_FRAMEBUFFER, targetBloomFbo);
+                    glViewport(0, 0, targetBloomW, targetBloomH);
+                    glDisable(GL_DEPTH_TEST);
+                    glDisable(GL_BLEND);
+
+                    const GLuint extractProg = shaders.GetBloomExtractProgram();
+                    glUseProgram(extractProg);
+                    glUniform1i(glGetUniformLocation(extractProg, "uHdrColor"), 0);
+                    glUniform1f(glGetUniformLocation(extractProg, "uThreshold"), profile.postProcess.bloomThreshold);
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, targetHdrColorTex);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, targetBloomTex0, 0);
+                    glBindVertexArray(postQuadVao);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+                    const GLuint blurProg = shaders.GetBloomBlurProgram();
+                    glUseProgram(blurProg);
+                    glUniform1i(glGetUniformLocation(blurProg, "uSource"), 0);
+                    GLuint bloomPair[2] = { targetBloomTex0, targetBloomTex1 };
+                    for (int iter = 0; iter < 4; ++iter)
+                    {
+                        const int srcIdx = (iter % 2 == 0) ? 0 : 1;
+                        const int dstIdx = 1 - srcIdx;
+                        const glm::vec2 off = (iter % 2 == 0)
+                            ? glm::vec2(1.0f / targetBloomW, 0.0f)
+                            : glm::vec2(0.0f, 1.0f / targetBloomH);
+                        glUniform2fv(glGetUniformLocation(blurProg, "uTexelOffset"), 1, glm::value_ptr(off));
+                        glBindTexture(GL_TEXTURE_2D, bloomPair[srcIdx]);
+                        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloomPair[dstIdx], 0);
+                        glDrawArrays(GL_TRIANGLES, 0, 3);
+                    }
+                }
+
+                glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+                glViewport(0, 0, outW, outH);
+                glDisable(GL_DEPTH_TEST);
+                glDisable(GL_BLEND);
+
+                const GLuint postProg = shaders.GetPostCompositeProgram();
+                glUseProgram(postProg);
+                glUniform1i(glGetUniformLocation(postProg, "uHdrColor"), 0);
+                glUniform1i(glGetUniformLocation(postProg, "uBloomColor"), 1);
+                glUniform1i(glGetUniformLocation(postProg, "uToneMapMode"), static_cast<int>(profile.postProcess.toneMapMode));
+                glUniform1f(glGetUniformLocation(postProg, "uExposure"), profile.postProcess.exposureEv);
+                glUniform1f(glGetUniformLocation(postProg, "uBloomIntensity"), doBloom ? profile.postProcess.bloomIntensity : 0.0f);
+                glUniform1f(glGetUniformLocation(postProg, "uGamma"), profile.postProcess.gamma);
+
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, targetHdrColorTex);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, doBloom ? targetBloomTex0 : black1x1Tex);
+
+                glBindVertexArray(postQuadVao);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glBindVertexArray(0);
+
+                // Blit HDR scene depth buffer to target FBO
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, targetHdrFbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, targetFbo);
+                glBlitFramebuffer(0, 0, targetHdrW, targetHdrH, 0, 0, outW, outH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+                glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+
+                glEnable(GL_DEPTH_TEST);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            }
+
+            const auto tPostEnd = std::chrono::high_resolution_clock::now();
+            frameStats.postMs = std::chrono::duration<double, std::milli>(tPostEnd - tPostStart).count();
+            frameStats.cachedPbrShaders = shaders.CachedPbrProgramCount();
+        }
     };
 
     Renderer::Renderer(int width, int height, const char* title, bool hiddenWindow)
         : impl(std::make_unique<Impl>())
     {
         impl->hiddenWindow = hiddenWindow;
+        impl->ownsContext = true;
 
         if (!glfwInit())
         {
@@ -1659,71 +2088,13 @@ namespace FRCBananaSim::Renderer
         }
         SIM_LOG_INFO("OpenGL " << GLVersion.major << "." << GLVersion.minor << " loaded");
 
-        impl->profileStorePath = ResolveDefaultRenderProfilesPath();
-        LoadRenderProfileStore(impl->profileStorePath, impl->profileStore);
-        impl->lightsDirty = true;
-
-        if (!impl->shaders.InitializeCoreShaders()
-            || !impl->shadowSystem.Initialize()
-            || !impl->iblEnvironment.Initialize(impl->shaders))
+        if (!impl->InitializeSharedGpuResources())
         {
-            SIM_LOG_FATAL("Block 9 Renderer core shaders/systems failed to initialize: " << impl->shaders.LastError());
             glfwDestroyWindow(impl->window);
             impl->window = nullptr;
             glfwTerminate();
             return;
         }
-
-        glGenVertexArrays(1, &impl->postQuadVao);
-
-        auto createSolid1x1 = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a) -> GLuint
-        {
-            GLuint tex = 0;
-            const uint8_t px[4] = { r, g, b, a };
-            glGenTextures(1, &tex);
-            glBindTexture(GL_TEXTURE_2D, tex);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            return tex;
-        };
-        impl->white1x1Tex = createSolid1x1(255, 255, 255, 255);
-        impl->black1x1Tex = createSolid1x1(0, 0, 0, 255);
-
-        impl->primitives[PrimitiveShape::Cube] = UploadPrimitiveMesh(GenerateCube());
-        impl->primitives[PrimitiveShape::Sphere] = UploadPrimitiveMesh(GenerateSphere());
-        impl->primitives[PrimitiveShape::Plane] = UploadPrimitiveMesh(GeneratePlane());
-        impl->primitives[PrimitiveShape::Cylinder] = UploadPrimitiveMesh(GenerateCylinderY());
-        impl->primitives[PrimitiveShape::CylinderX] = UploadPrimitiveMesh(GenerateCylinderX());
-
-        glGenVertexArrays(1, &impl->debugLineVao);
-        glGenBuffers(1, &impl->debugLineVbo);
-
-        // Unit quad in (X=right, Y=up, Z=normal) for PBR AprilTag boards
-        {
-            const GlbVertex qVerts[4] = {
-                GlbVertex{ { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
-                GlbVertex{ {  0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
-                GlbVertex{ {  0.5f,  0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } },
-                GlbVertex{ { -0.5f,  0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } }
-            };
-            const uint32_t qIdx[6] = { 0, 1, 2, 0, 2, 3 };
-            glGenVertexArrays(1, &impl->aprilTagQuadVao);
-            glGenBuffers(1, &impl->aprilTagQuadVbo);
-            glGenBuffers(1, &impl->aprilTagQuadEbo);
-            glBindVertexArray(impl->aprilTagQuadVao);
-            glBindBuffer(GL_ARRAY_BUFFER, impl->aprilTagQuadVbo);
-            glBufferData(GL_ARRAY_BUFFER, sizeof(qVerts), qVerts, GL_STATIC_DRAW);
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, impl->aprilTagQuadEbo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(qIdx), qIdx, GL_STATIC_DRAW);
-            BindGlbVertexAndInstanceAttribs(impl->aprilTagQuadVbo, 0);
-            glBindVertexArray(0);
-        }
-        glGenBuffers(1, &impl->prevModelsUbo);
-        glBindBuffer(GL_UNIFORM_BUFFER, impl->prevModelsUbo);
-        glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(256 * sizeof(glm::mat4)), nullptr, GL_STREAM_DRAW);
-        glBindBuffer(GL_UNIFORM_BUFFER, 0);
 
         glfwGetFramebufferSize(impl->window, &impl->fbWidth, &impl->fbHeight);
 
@@ -1750,11 +2121,46 @@ namespace FRCBananaSim::Renderer
         glfwPollEvents();
     }
 
+    Renderer::Renderer(ExternalContext externalContext)
+        : impl(std::make_unique<Impl>())
+    {
+        impl->ownsContext = false;
+        impl->hiddenWindow = false;
+        impl->window = externalContext.window ? externalContext.window : glfwGetCurrentContext();
+
+        if (!glfwGetCurrentContext())
+        {
+            SIM_LOG_FATAL("Renderer(ExternalContext) requires an active OpenGL 3.3+ context");
+            return;
+        }
+
+        if (GLVersion.major == 0)
+        {
+            if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)))
+            {
+                SIM_LOG_FATAL("gladLoadGLLoader() failed in ExternalContext mode");
+                return;
+            }
+        }
+
+        if (!impl->InitializeSharedGpuResources())
+        {
+            return;
+        }
+
+        if (impl->window)
+        {
+            glfwGetFramebufferSize(impl->window, &impl->fbWidth, &impl->fbHeight);
+        }
+        impl->valid = true;
+        impl->lastFrameTime = glfwGetTime();
+    }
+
     Renderer::~Renderer()
     {
         if (impl && impl->valid)
         {
-            if (ImGui::GetCurrentContext())
+            if (impl->ownsContext && ImGui::GetCurrentContext())
             {
                 ImGuiContext& g = *GImGui;
                 if (g.WithinFrameScope)
@@ -1767,65 +2173,80 @@ namespace FRCBananaSim::Renderer
                 ImGui::DestroyContext();
             }
 
-            impl->iblEnvironment.Shutdown();
-            impl->shadowSystem.Shutdown();
-            impl->shaders.Shutdown();
-
-            auto delTex = [](GLuint& t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
-            delTex(impl->hdrColorTex);
-            delTex(impl->bloomTex[0]);
-            delTex(impl->bloomTex[1]);
-            delTex(impl->white1x1Tex);
-            delTex(impl->black1x1Tex);
-            if (impl->hdrDepthRbo) { glDeleteRenderbuffers(1, &impl->hdrDepthRbo); impl->hdrDepthRbo = 0; }
-            if (impl->hdrFbo) { glDeleteFramebuffers(1, &impl->hdrFbo); impl->hdrFbo = 0; }
-            if (impl->bloomFbo) { glDeleteFramebuffers(1, &impl->bloomFbo); impl->bloomFbo = 0; }
-            if (impl->postQuadVao) { glDeleteVertexArrays(1, &impl->postQuadVao); impl->postQuadVao = 0; }
-
-            for (auto& [shape, mesh] : impl->primitives)
+            if (impl->ownsContext || glfwGetCurrentContext() != nullptr)
             {
-                if (mesh.vao) glDeleteVertexArrays(1, &mesh.vao);
-                if (mesh.vbo) glDeleteBuffers(1, &mesh.vbo);
-                if (mesh.instanceVbo) glDeleteBuffers(1, &mesh.instanceVbo);
-            }
+                impl->iblEnvironment.Shutdown();
+                impl->shadowSystem.Shutdown();
+                impl->shaders.Shutdown();
 
-            for (auto& [path, entry] : impl->glbCache)
-            {
-                for (GLuint t : entry.gpuTextures)
+                auto delTex = [](GLuint& t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
+                delTex(impl->hdrColorTex);
+                delTex(impl->bloomTex[0]);
+                delTex(impl->bloomTex[1]);
+                delTex(impl->white1x1Tex);
+                delTex(impl->black1x1Tex);
+                if (impl->hdrDepthRbo) { glDeleteRenderbuffers(1, &impl->hdrDepthRbo); impl->hdrDepthRbo = 0; }
+                if (impl->hdrFbo) { glDeleteFramebuffers(1, &impl->hdrFbo); impl->hdrFbo = 0; }
+                if (impl->bloomFbo) { glDeleteFramebuffers(1, &impl->bloomFbo); impl->bloomFbo = 0; }
+                if (impl->postQuadVao) { glDeleteVertexArrays(1, &impl->postQuadVao); impl->postQuadVao = 0; }
+
+                for (auto& [shape, mesh] : impl->primitives)
                 {
-                    if (t) glDeleteTextures(1, &t);
+                    if (mesh.vao) glDeleteVertexArrays(1, &mesh.vao);
+                    if (mesh.vbo) glDeleteBuffers(1, &mesh.vbo);
+                    if (mesh.instanceVbo) glDeleteBuffers(1, &mesh.instanceVbo);
                 }
-                Impl::DestroyEntryGpuGeometry(entry);
-            }
-            impl->glbCache.clear();
 
-            for (auto& [k, t] : impl->camTargets)
+                for (auto& [path, entry] : impl->glbCache)
+                {
+                    for (GLuint t : entry.gpuTextures)
+                    {
+                        if (t) glDeleteTextures(1, &t);
+                    }
+                    Impl::DestroyEntryGpuGeometry(entry);
+                }
+                impl->glbCache.clear();
+
+                for (auto& [k, t] : impl->camTargets)
+                {
+                    Impl::DestroyCameraTarget(t);
+                }
+                impl->camTargets.clear();
+
+                for (auto& [k, v] : impl->viewportTargets)
+                {
+                    Impl::DestroyViewportTarget(v);
+                }
+                impl->viewportTargets.clear();
+
+                impl->aprilTagAtlas.Clear();
+                if (impl->aprilTagQuadVao) { glDeleteVertexArrays(1, &impl->aprilTagQuadVao); impl->aprilTagQuadVao = 0; }
+                if (impl->aprilTagQuadVbo) { glDeleteBuffers(1, &impl->aprilTagQuadVbo); impl->aprilTagQuadVbo = 0; }
+                if (impl->aprilTagQuadEbo) { glDeleteBuffers(1, &impl->aprilTagQuadEbo); impl->aprilTagQuadEbo = 0; }
+
+                glDeleteVertexArrays(1, &impl->debugLineVao);
+                glDeleteBuffers(1, &impl->debugLineVbo);
+                if (impl->prevModelsUbo) { glDeleteBuffers(1, &impl->prevModelsUbo); impl->prevModelsUbo = 0; }
+            }
+
+            if (impl->ownsContext)
             {
-                Impl::DestroyCameraTarget(t);
+                if (impl->window)
+                {
+                    glfwDestroyWindow(impl->window);
+                    impl->window = nullptr;
+                }
+                glfwTerminate();
             }
-            impl->camTargets.clear();
-
-            impl->aprilTagAtlas.Clear();
-            if (impl->aprilTagQuadVao) { glDeleteVertexArrays(1, &impl->aprilTagQuadVao); impl->aprilTagQuadVao = 0; }
-            if (impl->aprilTagQuadVbo) { glDeleteBuffers(1, &impl->aprilTagQuadVbo); impl->aprilTagQuadVbo = 0; }
-            if (impl->aprilTagQuadEbo) { glDeleteBuffers(1, &impl->aprilTagQuadEbo); impl->aprilTagQuadEbo = 0; }
-
-            glDeleteVertexArrays(1, &impl->debugLineVao);
-            glDeleteBuffers(1, &impl->debugLineVbo);
-            if (impl->prevModelsUbo) { glDeleteBuffers(1, &impl->prevModelsUbo); impl->prevModelsUbo = 0; }
-
-            if (impl->window)
-            {
-                glfwDestroyWindow(impl->window);
-                impl->window = nullptr;
-            }
-            glfwTerminate();
             impl->valid = false;
         }
     }
 
     bool Renderer::IsValid() const { return impl->valid; }
-    bool Renderer::ShouldClose() const { return !impl->valid || glfwWindowShouldClose(impl->window); }
+    bool Renderer::ShouldClose() const
+    {
+        return !impl->valid || (impl->window && glfwWindowShouldClose(impl->window));
+    }
     Camera& Renderer::GetCamera() { return impl->camera; }
     const Camera& Renderer::GetCamera() const { return impl->camera; }
     Input& Renderer::GetInput() { return impl->input; }
@@ -1944,7 +2365,7 @@ namespace FRCBananaSim::Renderer
 
     void Renderer::BeginFrame()
     {
-        if (!impl->valid) return;
+        if (!impl->valid || !impl->ownsContext) return;
 
         glfwPollEvents();
         impl->input.Update();
@@ -2011,168 +2432,160 @@ namespace FRCBananaSim::Renderer
         if (!impl->valid) return;
         SIM_PROFILE_SCOPE("Renderer::RenderSceneFrame");
 
-        impl->frameStats = GpuFrameStats{};
         const RenderProfile& profile = impl->profileStore.globalProfile;
-        impl->lightsDirty = true;
-        impl->EnsureLights();
-
         const RenderFidelityTier effectiveTier = (profile.diagnosticMode != DiagnosticChannelMode::None)
             ? RenderFidelityTier::DiagnosticClay
             : profile.fidelityTier;
-
-        // Pre-resolve all GLBs in submission
-        std::vector<Impl::GlbCachedEntry*> opaqueGlbEntries(submission.opaqueGlbs.size(), nullptr);
-        for (size_t i = 0; i < submission.opaqueGlbs.size(); ++i)
-        {
-            opaqueGlbEntries[i] = impl->LoadOrGetGlbModel(submission.opaqueGlbs[i].path, submission.opaqueGlbs[i].scopeKey);
-        }
-        std::vector<Impl::GlbCachedEntry*> transGlbEntries(submission.translucentGlbs.size(), nullptr);
-        for (size_t i = 0; i < submission.translucentGlbs.size(); ++i)
-        {
-            transGlbEntries[i] = impl->LoadOrGetGlbModel(submission.translucentGlbs[i].path, submission.translucentGlbs[i].scopeKey);
-        }
-
-        // Upload primitive instance buffers ONCE per frame before shadows + main pass
-        for (auto& [shape, mesh] : impl->primitives) mesh.uploadedInstanceCount = 0;
-        for (const auto& pv : submission.opaquePrimitives)
-        {
-            auto pit = impl->primitives.find(pv.shape);
-            if (pit != impl->primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count);
-        }
-
-        if (effectiveTier == RenderFidelityTier::Ultra || effectiveTier == RenderFidelityTier::High)
-        {
-            impl->iblEnvironment.UpdateIfDirty(profile.ibl, impl->arenaLights, impl->shaders);
-        }
-
-        // 1. Shadow Pass(es)
-        const auto tShadowStart = std::chrono::high_resolution_clock::now();
-        impl->RenderShadowPassForView(
-            submission,
-            opaqueGlbEntries,
-            profile,
-            impl->cachedView,
-            impl->camera.fovDegrees,
-            impl->cachedAspect,
-            impl->camera.nearPlane);
-        const auto tShadowEnd = std::chrono::high_resolution_clock::now();
-        impl->frameStats.shadowMs = std::chrono::duration<double, std::milli>(tShadowEnd - tShadowStart).count();
-        impl->frameStats.shadowPasses = impl->shadowSystem.GetLastPassCount();
-
-        // Direct-to-Default-FBO fast path for LowLegacy & DiagnosticClay when bloom is off
         const bool useHdrPipeline = (effectiveTier != RenderFidelityTier::LowLegacy
             && effectiveTier != RenderFidelityTier::DiagnosticClay);
-
-        // 2. Main Scene Pass
-        const auto tMainStart = std::chrono::high_resolution_clock::now();
         if (useHdrPipeline)
         {
             impl->EnsureHdrTargets(impl->fbWidth, impl->fbHeight);
-            glBindFramebuffer(GL_FRAMEBUFFER, impl->hdrFbo);
-            glViewport(0, 0, impl->hdrWidth, impl->hdrHeight);
-            glClearColor(0.04f, 0.045f, 0.055f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            impl->iblEnvironment.RenderSkybox(impl->cachedView, impl->cachedProj, profile.ibl, impl->shaders);
-        }
-        else
-        {
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glViewport(0, 0, impl->fbWidth, impl->fbHeight);
         }
 
-        impl->RenderGeometryPass(
-            submission,
-            opaqueGlbEntries,
-            transGlbEntries,
-            profile,
-            effectiveTier,
+        impl->RenderSceneInternal(
+            0,
+            impl->hdrFbo,
+            impl->hdrColorTex,
+            impl->hdrWidth,
+            impl->hdrHeight,
+            impl->bloomFbo,
+            impl->bloomTex[0],
+            impl->bloomTex[1],
+            impl->bloomWidth,
+            impl->bloomHeight,
+            impl->fbWidth,
+            impl->fbHeight,
             impl->cachedView,
-            impl->cachedViewProj,
+            impl->cachedProj,
             impl->camera.position,
-            impl->cachedViewProj,
+            impl->camera.fovDegrees,
+            impl->camera.nearPlane,
+            submission,
+            true,
             false,
-            0.0f,
-            true);
+            10.0f,
+            1.0f);
+    }
 
-        const auto tMainEnd = std::chrono::high_resolution_clock::now();
-        impl->frameStats.mainPassMs = std::chrono::duration<double, std::milli>(tMainEnd - tMainStart).count();
+    uint32_t Renderer::RenderViewport(
+        const std::string& viewportId,
+        const Camera& cam,
+        const RenderFrameSubmission& sub,
+        int width,
+        int height,
+        const ViewportOptions& opt)
+    {
+        if (!impl->valid) return 0u;
+        const int w = std::max(1, width);
+        const int h = std::max(1, height);
 
-        // 3. HDR Post-Processing (only when HDR pipeline is active)
-        const auto tPostStart = std::chrono::high_resolution_clock::now();
-        if (useHdrPipeline)
+        GLint prevFbo = 0;
+        GLint prevViewport[4] = { 0, 0, impl->fbWidth, impl->fbHeight };
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_VIEWPORT, prevViewport);
+
+        Impl::ViewportGpuTarget& vp = impl->EnsureViewportTarget(viewportId, w, h);
+
+        const float aspect = static_cast<float>(w) / static_cast<float>(h);
+        const glm::mat4 viewMat = cam.GetViewMatrix();
+        const glm::mat4 projMat = cam.GetProjectionMatrix(aspect);
+
+        RenderFrameSubmission mergedSub = sub;
+        std::vector<std::vector<PrimitiveInstance>> ghostPrimitiveStorage;
+        if (opt.ghostOverlay != nullptr)
         {
-            const bool doBloom = profile.postProcess.bloomEnabled;
-            if (doBloom)
+            const RenderFrameSubmission& g = *opt.ghostOverlay;
+            auto appendGhostPrimitives = [&](const std::vector<PrimitiveBatchView>& batches)
             {
-                glBindFramebuffer(GL_FRAMEBUFFER, impl->bloomFbo);
-                glViewport(0, 0, impl->bloomWidth, impl->bloomHeight);
-                glDisable(GL_DEPTH_TEST);
-                glDisable(GL_BLEND);
-
-                const GLuint extractProg = impl->shaders.GetBloomExtractProgram();
-                glUseProgram(extractProg);
-                glUniform1i(glGetUniformLocation(extractProg, "uHdrColor"), 0);
-                glUniform1f(glGetUniformLocation(extractProg, "uThreshold"), profile.postProcess.bloomThreshold);
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, impl->hdrColorTex);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, impl->bloomTex[0], 0);
-                glBindVertexArray(impl->postQuadVao);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
-
-                const GLuint blurProg = impl->shaders.GetBloomBlurProgram();
-                glUseProgram(blurProg);
-                glUniform1i(glGetUniformLocation(blurProg, "uSource"), 0);
-                for (int iter = 0; iter < 4; ++iter)
+                for (const auto& bv : batches)
                 {
-                    const int srcIdx = (iter % 2 == 0) ? 0 : 1;
-                    const int dstIdx = 1 - srcIdx;
-                    const glm::vec2 off = (iter % 2 == 0)
-                        ? glm::vec2(1.0f / impl->bloomWidth, 0.0f)
-                        : glm::vec2(0.0f, 1.0f / impl->bloomHeight);
-                    glUniform2fv(glGetUniformLocation(blurProg, "uTexelOffset"), 1, glm::value_ptr(off));
-                    glBindTexture(GL_TEXTURE_2D, impl->bloomTex[srcIdx]);
-                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, impl->bloomTex[dstIdx], 0);
-                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                    if (!bv.instances || bv.count == 0) continue;
+                    ghostPrimitiveStorage.emplace_back(bv.instances, bv.instances + bv.count);
+                    auto& vec = ghostPrimitiveStorage.back();
+                    for (auto& inst : vec)
+                    {
+                        const glm::vec3 tinted = glm::mix(glm::vec3(inst.color), glm::vec3(opt.ghostTint), 0.75f);
+                        inst.color = glm::vec4(tinted, inst.color.a * opt.ghostTint.a);
+                    }
+                    mergedSub.translucentPrimitives.push_back(PrimitiveBatchView{
+                        bv.shape, vec.data(), vec.size() });
                 }
-            }
+            };
+            appendGhostPrimitives(g.opaquePrimitives);
+            appendGhostPrimitives(g.translucentPrimitives);
 
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glViewport(0, 0, impl->fbWidth, impl->fbHeight);
-            glDisable(GL_DEPTH_TEST);
-            glDisable(GL_BLEND);
-
-            const GLuint postProg = impl->shaders.GetPostCompositeProgram();
-            glUseProgram(postProg);
-            glUniform1i(glGetUniformLocation(postProg, "uHdrColor"), 0);
-            glUniform1i(glGetUniformLocation(postProg, "uBloomColor"), 1);
-            glUniform1i(glGetUniformLocation(postProg, "uToneMapMode"), static_cast<int>(profile.postProcess.toneMapMode));
-            glUniform1f(glGetUniformLocation(postProg, "uExposure"), profile.postProcess.exposureEv);
-            glUniform1f(glGetUniformLocation(postProg, "uBloomIntensity"), doBloom ? profile.postProcess.bloomIntensity : 0.0f);
-            glUniform1f(glGetUniformLocation(postProg, "uGamma"), profile.postProcess.gamma);
-
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, impl->hdrColorTex);
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, doBloom ? impl->bloomTex[0] : impl->black1x1Tex);
-
-            glBindVertexArray(impl->postQuadVao);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            glBindVertexArray(0);
-
-            // Blit HDR scene depth buffer to Default FBO 0
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, impl->hdrFbo);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            glBlitFramebuffer(0, 0, impl->hdrWidth, impl->hdrHeight, 0, 0, impl->fbWidth, impl->fbHeight, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-            glEnable(GL_DEPTH_TEST);
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            auto appendGhostGlbs = [&](const std::vector<GlbSubmission>& glbs)
+            {
+                for (GlbSubmission gs : glbs)
+                {
+                    gs.tint = glm::vec4(
+                        opt.ghostTint.r,
+                        opt.ghostTint.g,
+                        opt.ghostTint.b,
+                        gs.tint.a * opt.ghostTint.a);
+                    mergedSub.translucentGlbs.push_back(std::move(gs));
+                }
+            };
+            appendGhostGlbs(g.opaqueGlbs);
+            appendGhostGlbs(g.translucentGlbs);
         }
 
-        const auto tPostEnd = std::chrono::high_resolution_clock::now();
-        impl->frameStats.postMs = std::chrono::duration<double, std::milli>(tPostEnd - tPostStart).count();
-        impl->frameStats.cachedPbrShaders = impl->shaders.CachedPbrProgramCount();
+        impl->RenderSceneInternal(
+            vp.outFbo,
+            vp.hdrFbo,
+            vp.hdrColorTex,
+            vp.width,
+            vp.height,
+            vp.bloomFbo,
+            vp.bloomTex[0],
+            vp.bloomTex[1],
+            vp.bloomWidth,
+            vp.bloomHeight,
+            vp.width,
+            vp.height,
+            viewMat,
+            projMat,
+            cam.position,
+            cam.fovDegrees,
+            cam.nearPlane,
+            mergedSub,
+            opt.shadowsEnabled,
+            opt.showGrid,
+            opt.gridHalfExtentM,
+            opt.gridStepM);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+        glDisable(GL_CULL_FACE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_TRUE);
+
+        return vp.outColorTex;
+    }
+
+    void Renderer::RemoveViewport(const std::string& viewportId)
+    {
+        if (!impl || !impl->valid) return;
+        const std::string key = viewportId.empty() ? "default" : viewportId;
+        auto it = impl->viewportTargets.find(key);
+        if (it != impl->viewportTargets.end())
+        {
+            Impl::DestroyViewportTarget(it->second);
+            impl->viewportTargets.erase(it);
+        }
+    }
+
+    void Renderer::ClearViewports()
+    {
+        if (!impl || !impl->valid) return;
+        for (auto& [k, v] : impl->viewportTargets)
+        {
+            Impl::DestroyViewportTarget(v);
+        }
+        impl->viewportTargets.clear();
     }
 
     bool Renderer::RenderSimCamera(
@@ -2807,7 +3220,7 @@ namespace FRCBananaSim::Renderer
 
     void Renderer::EndFrame()
     {
-        if (!impl->valid) return;
+        if (!impl->valid || !impl->ownsContext) return;
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(impl->window);

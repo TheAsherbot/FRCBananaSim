@@ -10,8 +10,13 @@
 #endif
 #include "CalibrationConfiguratorApp.h"
 
+#include "Core/ECS/Components/TransformComponent.h"
+#include "Recording/UnitConversion.h"
+#include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 
+#include <GLFW/glfw3.h>
+#include <imgui/imgui.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -170,6 +175,158 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return "configurator_settings.json";
         }
 
+        double WrapAngleRad(double a)
+        {
+            constexpr double kPi = 3.14159265358979323846;
+            constexpr double kTwoPi = 2.0 * kPi;
+            double v = std::fmod(a + kPi, kTwoPi);
+            if (v < 0.0) v += kTwoPi;
+            return v - kPi;
+        }
+
+        double ReadFrameChannel(
+            const Recording::Frame& frame,
+            const Recording::RecordingSchema& schema,
+            const std::string& mech,
+            const std::string& key,
+            double fallback = std::numeric_limits<double>::quiet_NaN())
+        {
+            const int idx = schema.ChannelIndex(mech, key);
+            if (idx < 0 || static_cast<size_t>(idx) >= frame.values.size()) return fallback;
+            const float v = frame.values[static_cast<size_t>(idx)];
+            return std::isfinite(v) ? static_cast<double>(v) : fallback;
+        }
+
+        Recording::Frame SampleRecordingAtTime(const Recording::Recording& rec, double relTimeS)
+        {
+            if (rec.frames.empty()) return {};
+            if (rec.frames.size() == 1) return rec.frames.front();
+            const double t0 = rec.frames.front().fpgaTimeS;
+            const double targetAbs = t0 + relTimeS;
+            if (targetAbs <= rec.frames.front().fpgaTimeS) return rec.frames.front();
+            if (targetAbs >= rec.frames.back().fpgaTimeS) return rec.frames.back();
+
+            auto it = std::lower_bound(
+                rec.frames.begin(), rec.frames.end(), targetAbs,
+                [](const Recording::Frame& f, double t) { return f.fpgaTimeS < t; });
+            if (it == rec.frames.begin()) return rec.frames.front();
+            if (it == rec.frames.end()) return rec.frames.back();
+            const auto& b = *it;
+            const auto& a = *(it - 1);
+            const double dt = std::max(1e-9, b.fpgaTimeS - a.fpgaTimeS);
+            const double alpha = std::clamp((targetAbs - a.fpgaTimeS) / dt, 0.0, 1.0);
+            Recording::Frame out = a;
+            out.fpgaTimeS = a.fpgaTimeS + alpha * (b.fpgaTimeS - a.fpgaTimeS);
+            const size_t n = std::min(a.values.size(), b.values.size());
+            out.values.resize(n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                if (std::isfinite(a.values[i]) && std::isfinite(b.values[i]))
+                {
+                    out.values[i] = static_cast<float>(a.values[i] + alpha * (b.values[i] - a.values[i]));
+                }
+                else
+                {
+                    out.values[i] = a.values[i];
+                }
+            }
+            return out;
+        }
+
+        void BundleSampleToFrame(
+            const Calibration::CalibrationLogBundle& bundle,
+            const Calibration::CalibrationLogSample& sample,
+            const std::string& preferredMechName,
+            Recording::RecordingSchema& outSchema,
+            Recording::Frame& outFrame)
+        {
+            outSchema = Recording::RecordingSchema{};
+            outSchema.hasPose = true;
+
+            Recording::MechanismChannels sw;
+            sw.name = "Swerve";
+            sw.kind = "swerve";
+            static constexpr const char* kMods[4] = { "FL", "FR", "BL", "BR" };
+            for (int m = 0; m < 4; ++m)
+            {
+                sw.channels.push_back({ std::string(kMods[m]) + ".steer.pos", "rad", Recording::kUnitKindMechanismSI });
+                sw.channels.push_back({ std::string(kMods[m]) + ".drive.pos", "rad", Recording::kUnitKindMechanismSI });
+                sw.channels.push_back({ std::string(kMods[m]) + ".steer.appliedV", "V", Recording::kUnitKindMechanismSI });
+                sw.channels.push_back({ std::string(kMods[m]) + ".drive.appliedV", "V", Recording::kUnitKindMechanismSI });
+            }
+            outSchema.mechanisms.push_back(sw);
+
+            std::string mechName = preferredMechName;
+            if (mechName.empty())
+            {
+                if (bundle.subsystem.rfind("mechanisms.", 0) == 0) mechName = bundle.subsystem.substr(11);
+                else if (bundle.subsystem.rfind("couplings.", 0) == 0) mechName = bundle.subsystem.substr(10);
+                else mechName = "Mechanism";
+            }
+            const bool twoAxis = (bundle.testType == Calibration::LogTestType::Differential ||
+                                  bundle.testType == Calibration::LogTestType::Coupled);
+            Recording::MechanismChannels mc;
+            mc.name = mechName;
+            if (bundle.testType == Calibration::LogTestType::Elevator) mc.kind = "elevator";
+            else if (bundle.testType == Calibration::LogTestType::Flywheel) mc.kind = "flywheel";
+            else if (bundle.testType == Calibration::LogTestType::Differential) mc.kind = "differential";
+            else if (bundle.testType == Calibration::LogTestType::Coupled) mc.kind = "coupling";
+            else mc.kind = "arm";
+
+            if (twoAxis)
+            {
+                mc.channels.push_back({ "A.pos", "rad", Recording::kUnitKindMechanismSI });
+                mc.channels.push_back({ "A.vel", "rad/s", Recording::kUnitKindMechanismSI });
+                mc.channels.push_back({ "B.pos", "rad", Recording::kUnitKindMechanismSI });
+                mc.channels.push_back({ "B.vel", "rad/s", Recording::kUnitKindMechanismSI });
+            }
+            else
+            {
+                mc.channels.push_back({ "pos", "SI", Recording::kUnitKindMechanismSI });
+                mc.channels.push_back({ "vel", "SI/s", Recording::kUnitKindMechanismSI });
+                mc.channels.push_back({ "appliedV", "V", Recording::kUnitKindMechanismSI });
+            }
+            outSchema.mechanisms.push_back(mc);
+
+            outFrame = Recording::Frame{};
+            outFrame.fpgaTimeS = sample.timestampS;
+            outFrame.flags = Recording::kFrameEnabled;
+            outFrame.values.assign(outSchema.ChannelCount(), std::numeric_limits<float>::quiet_NaN());
+
+            auto setVal = [&](const std::string& m, const std::string& k, double v)
+            {
+                const int idx = outSchema.ChannelIndex(m, k);
+                if (idx >= 0) outFrame.values[static_cast<size_t>(idx)] = static_cast<float>(v);
+            };
+            setVal("Pose", "x", sample.chassisX_m);
+            setVal("Pose", "y", sample.chassisY_m);
+            setVal("Pose", "z", 0.0);
+            setVal("Pose", "roll", 0.0);
+            setVal("Pose", "pitch", 0.0);
+            setVal("Pose", "yaw", sample.chassisYawRad);
+
+            for (int m = 0; m < 4; ++m)
+            {
+                setVal("Swerve", std::string(kMods[m]) + ".steer.pos", sample.steerPosRad[m]);
+                setVal("Swerve", std::string(kMods[m]) + ".drive.pos", sample.drivePosRad[m]);
+                setVal("Swerve", std::string(kMods[m]) + ".steer.appliedV", sample.steerCmds[m].demand);
+                setVal("Swerve", std::string(kMods[m]) + ".drive.appliedV", sample.driveCmds[m].demand);
+            }
+            if (twoAxis)
+            {
+                setVal(mechName, "A.pos", sample.mechPosSI);
+                setVal(mechName, "A.vel", sample.mechVelSI);
+                setVal(mechName, "B.pos", sample.mechPosBSI);
+                setVal(mechName, "B.vel", sample.mechVelBSI);
+            }
+            else
+            {
+                setVal(mechName, "pos", sample.mechPosSI);
+                setVal(mechName, "vel", sample.mechVelSI);
+                setVal(mechName, "appliedV", sample.mechCmd.demand);
+            }
+        }
+
 #ifdef _WIN32
         int CALLBACK BrowseFolderCallback(HWND hwnd, UINT uMsg, LPARAM, LPARAM lpData)
         {
@@ -214,12 +371,201 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             [this](const Recording::Recording& rec) { OnStreamRecordingFinished(rec); });
         RefreshRobotPresets();
         RefreshExampleBundles();
+        RefreshAvailableFieldPacks();
         LoadSettingsMRU();
+    }
+
+    void CalibrationConfiguratorApp::EnsureRenderer()
+    {
+        if (m_renderer) return;
+        if (!glfwGetCurrentContext()) return;
+        Renderer::ExternalContext ext;
+        ext.window = glfwGetCurrentContext();
+        auto r = std::make_unique<Renderer::Renderer>(ext);
+        if (r->IsValid())
+        {
+            m_renderer = std::move(r);
+            RebuildViewScenes();
+        }
+    }
+
+    void CalibrationConfiguratorApp::RefreshAvailableFieldPacks()
+    {
+        m_availableFieldPacks.clear();
+        m_fieldPackDirs.clear();
+        std::set<std::string> seen;
+        for (const char* root : {
+            "FRCBananaSim/Resources",
+            "Resources",
+            "../FRCBananaSim/Resources",
+            "../../FRCBananaSim/Resources" })
+        {
+            const auto packs = Field::ListFieldPacks(root);
+            for (const auto& name : packs)
+            {
+                if (seen.insert(name).second)
+                {
+                    m_availableFieldPacks.push_back(name);
+                    m_fieldPackDirs.push_back(std::filesystem::path(root) / "Fields" / name);
+                }
+            }
+        }
+    }
+
+    bool CalibrationConfiguratorApp::SelectFieldPack(const std::string& packName, bool persistForRobot)
+    {
+        m_selectedFieldPack = packName;
+        m_hasFieldManifest = false;
+        m_fieldManifest = Field::FieldManifest{};
+        m_fieldPackDir.clear();
+
+        if (!packName.empty())
+        {
+            std::filesystem::path foundDir;
+            for (size_t i = 0; i < m_availableFieldPacks.size(); ++i)
+            {
+                if (m_availableFieldPacks[i] == packName)
+                {
+                    foundDir = m_fieldPackDirs[i];
+                    break;
+                }
+            }
+            if (foundDir.empty())
+            {
+                for (const char* root : {
+                    "FRCBananaSim/Resources",
+                    "Resources",
+                    "../FRCBananaSim/Resources",
+                    "../../FRCBananaSim/Resources" })
+                {
+                    if (auto p = Field::DiscoverFieldPack(packName, root))
+                    {
+                        foundDir = *p;
+                        break;
+                    }
+                }
+            }
+            if (!foundDir.empty())
+            {
+                std::string err;
+                if (Field::LoadFieldManifest((foundDir / "field.json").string(), m_fieldManifest, err))
+                {
+                    m_hasFieldManifest = true;
+                    m_fieldPackDir = foundDir;
+                }
+            }
+        }
+
+        if (persistForRobot && m_hasRobot)
+        {
+            const std::string key = std::filesystem::path(m_robotDirBuf).lexically_normal().generic_string();
+            m_robotFieldPacks[key] = m_selectedFieldPack;
+            SaveSettingsMRU();
+        }
+
+        m_realPuppet.SetFieldDimensions(m_hasFieldManifest, m_fieldManifest.fieldLengthM, m_fieldManifest.fieldWidthM);
+        m_simModelPuppet.SetFieldDimensions(m_hasFieldManifest, m_fieldManifest.fieldLengthM, m_fieldManifest.fieldWidthM);
+
+        if (m_renderer)
+        {
+            if (m_realScene)
+            {
+                if (m_hasFieldManifest)
+                {
+                    Renderer::BuildFieldVisuals(
+                        *m_realScene, *m_renderer, m_fieldManifest, m_fieldPackDir,
+                        false, m_realFieldEntities, m_realFieldHasGlb, m_realFieldIndicators);
+                }
+                else
+                {
+                    for (auto e : m_realFieldEntities)
+                        if (e != Core::ECS::Core::invalidEntity && m_realScene->IsEntityValid(e))
+                            m_realScene->DestroyEntity(e);
+                    m_realFieldEntities.clear();
+                    m_realFieldIndicators.clear();
+                    m_realFieldHasGlb = false;
+                }
+            }
+            if (m_simModelScene)
+            {
+                if (m_hasFieldManifest)
+                {
+                    Renderer::BuildFieldVisuals(
+                        *m_simModelScene, *m_renderer, m_fieldManifest, m_fieldPackDir,
+                        false, m_simModelFieldEntities, m_simModelFieldHasGlb, m_simModelFieldIndicators);
+                }
+                else
+                {
+                    for (auto e : m_simModelFieldEntities)
+                        if (e != Core::ECS::Core::invalidEntity && m_simModelScene->IsEntityValid(e))
+                            m_simModelScene->DestroyEntity(e);
+                    m_simModelFieldEntities.clear();
+                    m_simModelFieldIndicators.clear();
+                    m_simModelFieldHasGlb = false;
+                }
+            }
+            if (m_simSession.IsRunning())
+            {
+                if (m_hasFieldManifest)
+                    m_simSession.LoadField(m_fieldManifest, m_fieldPackDir, m_renderer.get(), false);
+                else
+                    m_simSession.ClearField();
+            }
+            m_renderer->SetActiveAssetKeys(m_selectedFieldPack, m_manifest.robotName);
+        }
+        return true;
+    }
+
+    void CalibrationConfiguratorApp::RebuildViewScenes()
+    {
+        m_realPuppet.Teardown();
+        m_simModelPuppet.Teardown();
+        m_realRenderSystem.reset();
+        m_simModelRenderSystem.reset();
+        m_realFieldEntities.clear();
+        m_realFieldIndicators.clear();
+        m_realFieldHasGlb = false;
+        m_simModelFieldEntities.clear();
+        m_simModelFieldIndicators.clear();
+        m_simModelFieldHasGlb = false;
+
+        m_realScene = std::make_unique<Core::ECS::Core::Scene>();
+        m_simModelScene = std::make_unique<Core::ECS::Core::Scene>();
+
+        if (m_renderer)
+        {
+            m_realRenderSystem = std::make_unique<Renderer::Systems::RenderSystem>(*m_realScene, *m_renderer);
+            m_realRenderSystem->SetExtraTriangles(&m_realExtraTriangles);
+            m_simModelRenderSystem = std::make_unique<Renderer::Systems::RenderSystem>(*m_simModelScene, *m_renderer);
+        }
+
+        if (m_hasRobot)
+        {
+            Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+            m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+            const std::filesystem::path robDir(m_robotDirBuf);
+            std::string err;
+            m_realPuppet.Build(*m_realScene, m_manifest, m_sidecar, effMats, robDir, m_showCadMeshes, m_showBumpers, &err);
+            m_simModelPuppet.Build(*m_simModelScene, m_manifest, m_sidecar, effMats, robDir, m_showCadMeshes, m_showBumpers, &err);
+            m_realPuppet.SetFieldDimensions(m_hasFieldManifest, m_fieldManifest.fieldLengthM, m_fieldManifest.fieldWidthM);
+            m_simModelPuppet.SetFieldDimensions(m_hasFieldManifest, m_fieldManifest.fieldLengthM, m_fieldManifest.fieldWidthM);
+        }
+
+        if (m_renderer && m_hasFieldManifest)
+        {
+            Renderer::BuildFieldVisuals(
+                *m_realScene, *m_renderer, m_fieldManifest, m_fieldPackDir,
+                false, m_realFieldEntities, m_realFieldHasGlb, m_realFieldIndicators);
+            Renderer::BuildFieldVisuals(
+                *m_simModelScene, *m_renderer, m_fieldManifest, m_fieldPackDir,
+                false, m_simModelFieldEntities, m_simModelFieldHasGlb, m_simModelFieldIndicators);
+            m_renderer->SetActiveAssetKeys(m_selectedFieldPack, m_manifest.robotName);
+        }
     }
 
     bool CalibrationConfiguratorApp::Initialize()
     {
-        const bool ok3D = m_viewport3D.Initialize();
+        EnsureRenderer();
         bool loadedRecent = false;
         std::error_code ec;
         for (const auto& dir : m_recentRobots)
@@ -238,7 +584,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             LoadBundleFile(m_exampleBundlePaths.front());
         }
-        return ok3D;
+        return !glfwGetCurrentContext() || (m_renderer && m_renderer->IsValid());
     }
 
     void CalibrationConfiguratorApp::Shutdown()
@@ -252,9 +598,17 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             m_llFetchThread.join();
         }
+        m_simPhysicsRenderSystem.reset();
+        m_lastSimPhysicsScenePtr = nullptr;
         m_simSession.Stop();
         m_streamClient.Disconnect();
-        m_viewport3D.Shutdown();
+        m_realPuppet.Teardown();
+        m_simModelPuppet.Teardown();
+        m_realRenderSystem.reset();
+        m_simModelRenderSystem.reset();
+        m_realScene.reset();
+        m_simModelScene.reset();
+        m_renderer.reset();
     }
 
     void CalibrationConfiguratorApp::RefreshRobotPresets()
@@ -309,6 +663,17 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     if (item.is_string()) m_recentRobots.push_back(item.get<std::string>());
                 }
             }
+            m_robotFieldPacks.clear();
+            if (j.contains("robotFieldPacks") && j["robotFieldPacks"].is_object())
+            {
+                for (auto it = j["robotFieldPacks"].begin(); it != j["robotFieldPacks"].end(); ++it)
+                {
+                    if (it.value().is_string())
+                    {
+                        m_robotFieldPacks[it.key()] = it.value().get<std::string>();
+                    }
+                }
+            }
         }
         catch (...) {}
     }
@@ -325,6 +690,12 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
         }
         j["calibrationRecentFolders"] = m_recentRobots;
+        nlohmann::json fpObj = nlohmann::json::object();
+        for (const auto& [robKey, pack] : m_robotFieldPacks)
+        {
+            fpObj[robKey] = pack;
+        }
+        j["robotFieldPacks"] = fpObj;
         std::ofstream out(path, std::ios::trunc);
         if (out.is_open())
         {
@@ -459,7 +830,24 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         RecordRecentRobot(robotDir);
         RefreshDynamicPages();
         RefreshArchiveList();
-        m_viewport3D.LoadRobotMeshes(dir, m_manifest);
+
+        m_simSession.SetRobotDirectory(dir);
+        m_simSession.SetVisualVisibility(false, m_showCadMeshes, m_showBumpers);
+
+        // Restore remembered field pack for this robot folder (never stored in sidecar.json)
+        {
+            const std::string key = std::filesystem::path(robotDir).lexically_normal().generic_string();
+            auto fpit = m_robotFieldPacks.find(key);
+            if (fpit != m_robotFieldPacks.end())
+            {
+                SelectFieldPack(fpit->second, false);
+            }
+            else if (!m_availableFieldPacks.empty() && !m_hasFieldManifest)
+            {
+                SelectFieldPack(m_availableFieldPacks.front(), false);
+            }
+        }
+        RebuildViewScenes();
 
         if (m_simSession.IsRunning())
         {
@@ -467,6 +855,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
             m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
             m_simSession.Rebuild(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr);
+            if (m_hasFieldManifest && m_renderer)
+            {
+                m_simSession.LoadField(m_fieldManifest, m_fieldPackDir, m_renderer.get(), false);
+            }
         }
 
         if (m_hasBundle)
@@ -543,6 +935,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             {
                 LoadBundle(std::move(bundle));
             }
+            m_hasActiveRecording = true;
+            m_activeRecording = rec;
+            m_activeRecordingMechName = mechName;
+            m_physicsPlaybackTimeS = -1.0;
+            m_physicsPlaybackIdx = 0;
             if (!warn.empty())
             {
                 m_statusBanner = "Loaded recording '" + rec.label + "' (" +
@@ -559,6 +956,12 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     void CalibrationConfiguratorApp::LoadBundle(Calibration::CalibrationLogBundle bundle)
     {
+        m_hasActiveRecording = false;
+        m_activeRecording = Recording::Recording{};
+        m_activeRecordingMechName.clear();
+        m_physicsPlaybackTimeS = -1.0;
+        m_physicsPlaybackIdx = 0;
+        ResetOdometry();
         m_realBundle = std::move(bundle);
         m_hasBundle = !m_realBundle.samples.empty();
         m_hasFitReport = false;
@@ -1446,7 +1849,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
         m_draftOverlay.MergeSubsystemCalibration(result.subsystem, subToCommit, m_sourceHashes);
         m_replayDirty = true;
+        m_liveModelDirty = true;
         m_simNeedsRebuild = true;
+        m_physicsPlaybackTimeS = -1.0;
         RunReplayNow();
 
         m_statusBanner = "Auto-fit (" + std::to_string(result.bundleCount) + " run(s)) converged=" +
@@ -1794,7 +2199,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         mo.restitution = restitution;
         subCal.materialOverrides.push_back(std::move(mo));
         m_draftOverlay.SetSubsystemCalibration("materials", subCal, m_sourceHashes);
+        m_liveModelDirty = true;
         m_simNeedsRebuild = true;
+        m_physicsPlaybackTimeS = -1.0;
     }
 
     void CalibrationConfiguratorApp::SetMaterialPairOverride(const Calibration::MaterialPairOverride& pair)
@@ -1819,7 +2226,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
         subCal.materialPairs.push_back(pair);
         m_draftOverlay.SetSubsystemCalibration("materials", subCal, m_sourceHashes);
+        m_liveModelDirty = true;
         m_simNeedsRebuild = true;
+        m_physicsPlaybackTimeS = -1.0;
     }
 
     void CalibrationConfiguratorApp::SetDraftParamSI(const std::string& subsystem, const std::string& key, double siValue)
@@ -1840,7 +2249,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         subCal.parameters[key] = entry;
         m_draftOverlay.SetSubsystemCalibration(subsystem, subCal, m_sourceHashes);
         m_replayDirty = true;
+        m_liveModelDirty = true;
         m_simNeedsRebuild = true;
+        m_physicsPlaybackTimeS = -1.0;
         RunReplayNow();
     }
 
@@ -1856,7 +2267,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
         }
         m_replayDirty = true;
+        m_liveModelDirty = true;
         m_simNeedsRebuild = true;
+        m_physicsPlaybackTimeS = -1.0;
         RunReplayNow();
     }
 
@@ -1909,7 +2322,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             m_draftOverlay = m_baselineCompareOverlay;
             m_manualCompareActive = false;
             m_replayDirty = true;
+            m_liveModelDirty = true;
             m_simNeedsRebuild = true;
+            m_physicsPlaybackTimeS = -1.0;
             RunReplayNow();
             m_statusBanner = "Discarded manual edits back to pre-compare baseline.";
         }
@@ -1928,9 +2343,456 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         m_manualCompareActive = false;
         m_autoFitValuesSI.clear();
         m_replayDirty = true;
+        m_liveModelDirty = true;
         m_simNeedsRebuild = true;
+        m_physicsPlaybackTimeS = -1.0;
         RunReplayNow();
         m_statusBanner = "Reverted draft parameters back to saved calibrated.json.";
+    }
+
+    void CalibrationConfiguratorApp::ResetOdometry()
+    {
+        m_odomInitialized = true;
+        m_odomX = static_cast<double>(m_spawnPoseX);
+        m_odomY = static_cast<double>(m_spawnPoseY);
+        m_odomYaw = glm::radians(static_cast<double>(m_spawnPoseYawDeg));
+        m_odomHasPrevDrive = false;
+        m_odomPrevDriveRad.fill(0.0);
+    }
+
+    void CalibrationConfiguratorApp::UpdateOdometryFromFrame(
+        const Recording::Frame& frame,
+        const Recording::RecordingSchema& schema)
+    {
+        if (!m_odomInitialized) ResetOdometry();
+
+        std::string swerveName;
+        for (const auto& mech : schema.mechanisms)
+        {
+            if (mech.kind == "swerve") { swerveName = mech.name; break; }
+        }
+        if (swerveName.empty()) return;
+
+        const double wheelR = (m_sidecar.swerve.wheelRadiusM > 0.005) ? m_sidecar.swerve.wheelRadiusM : 0.0508;
+        const double gearR = (m_sidecar.swerve.driveGearRatio > 0.1) ? m_sidecar.swerve.driveGearRatio : 6.75;
+        const double steerR = (m_sidecar.swerve.steerGearRatio > 0.1) ? m_sidecar.swerve.steerGearRatio : 12.8;
+        constexpr double kTwoPi = 6.283185307179586;
+
+        static constexpr const char* kModNames[4] = { "FL", "FR", "BL", "BR" };
+        std::array<double, 4> steerPos{};
+        std::array<double, 4> drivePos{};
+        for (int m = 0; m < 4; ++m)
+        {
+            const std::string p(kModNames[m]);
+            const int sIdx = schema.ChannelIndex(swerveName, p + ".steer.pos");
+            const int dIdx = schema.ChannelIndex(swerveName, p + ".drive.pos");
+            if (sIdx < 0 || dIdx < 0 ||
+                static_cast<size_t>(sIdx) >= frame.values.size() ||
+                static_cast<size_t>(dIdx) >= frame.values.size())
+            {
+                return;
+            }
+            float sv = frame.values[static_cast<size_t>(sIdx)];
+            float dv = frame.values[static_cast<size_t>(dIdx)];
+            if (!std::isfinite(sv) || !std::isfinite(dv)) return;
+            if (schema.mechanisms[0].channels.size() > 0)
+            {
+                for (const auto& mech : schema.mechanisms)
+                {
+                    if (mech.name == swerveName)
+                    {
+                        for (const auto& ch : mech.channels)
+                        {
+                            if (ch.key == p + ".steer.pos" && ch.IsMotorRotations())
+                                sv = static_cast<float>(sv * kTwoPi / steerR);
+                            if (ch.key == p + ".drive.pos" && ch.IsMotorRotations())
+                                dv = static_cast<float>(dv * kTwoPi / gearR);
+                        }
+                        break;
+                    }
+                }
+            }
+            steerPos[m] = static_cast<double>(sv);
+            drivePos[m] = static_cast<double>(dv);
+        }
+
+        if (!m_odomHasPrevDrive)
+        {
+            m_odomPrevDriveRad = drivePos;
+            m_odomHasPrevDrive = true;
+            return;
+        }
+
+        double vxRobot = 0.0;
+        double vyRobot = 0.0;
+        double dYawSum = 0.0;
+        int validMods = 0;
+        for (int m = 0; m < 4; ++m)
+        {
+            const double dWheel = drivePos[m] - m_odomPrevDriveRad[m];
+            const double dist = dWheel * wheelR;
+            const double dx = dist * std::cos(steerPos[m]);
+            const double dy = dist * std::sin(steerPos[m]);
+            vxRobot += dx;
+            vyRobot += dy;
+            if (m < static_cast<int>(m_sidecar.swerve.modules.size()))
+            {
+                const glm::dvec2 loc = Robot::Schema::ModuleLocationNWU(m_sidecar.swerve.modules[m].posM);
+                const double r2 = loc.x * loc.x + loc.y * loc.y;
+                if (r2 > 1e-4)
+                {
+                    dYawSum += (loc.x * dy - loc.y * dx) / r2;
+                    ++validMods;
+                }
+            }
+        }
+        vxRobot *= 0.25;
+        vyRobot *= 0.25;
+        const double dYaw = (validMods > 0) ? (dYawSum / static_cast<double>(validMods)) : 0.0;
+
+        const double cy = std::cos(m_odomYaw + 0.5 * dYaw);
+        const double sy = std::sin(m_odomYaw + 0.5 * dYaw);
+        m_odomX += cy * vxRobot - sy * vyRobot;
+        m_odomY += sy * vxRobot + cy * vyRobot;
+        m_odomYaw = WrapAngleRad(m_odomYaw + dYaw);
+        m_odomPrevDriveRad = drivePos;
+    }
+
+    CalibrationConfiguratorApp::ResolvedPoseSources CalibrationConfiguratorApp::ResolvePoseForFrame(
+        const Recording::Frame& frame,
+        const Recording::RecordingSchema& schema,
+        bool updateOdometry)
+    {
+        if (updateOdometry)
+        {
+            UpdateOdometryFromFrame(frame, schema);
+        }
+
+        ResolvedPoseSources out;
+        out.spawnPose = glm::dvec3(static_cast<double>(m_spawnPoseX), static_cast<double>(m_spawnPoseY), 0.0);
+        out.spawnYaw = glm::radians(static_cast<double>(m_spawnPoseYawDeg));
+
+        const double px = ReadFrameChannel(frame, schema, "Pose", "x");
+        const double py = ReadFrameChannel(frame, schema, "Pose", "y");
+        const double pz = ReadFrameChannel(frame, schema, "Pose", "z", 0.0);
+        const double pyaw = ReadFrameChannel(frame, schema, "Pose", "yaw", 0.0);
+        if (std::isfinite(px) && std::isfinite(py))
+        {
+            out.hasPoseChannel = true;
+            out.poseChannel = glm::dvec3(px, py, std::isfinite(pz) ? pz : 0.0);
+            out.poseYaw = std::isfinite(pyaw) ? pyaw : 0.0;
+        }
+
+        for (const auto& mech : schema.mechanisms)
+        {
+            if (mech.kind != "limelight" && mech.name.rfind("limelight", 0) != 0) continue;
+            const double lx = ReadFrameChannel(frame, schema, mech.name, "botpose_x",
+                              ReadFrameChannel(frame, schema, mech.name, "x"));
+            const double ly = ReadFrameChannel(frame, schema, mech.name, "botpose_y",
+                              ReadFrameChannel(frame, schema, mech.name, "y"));
+            const double lyaw = ReadFrameChannel(frame, schema, mech.name, "botpose_yaw",
+                                ReadFrameChannel(frame, schema, mech.name, "yaw", 0.0));
+            if (std::isfinite(lx) && std::isfinite(ly))
+            {
+                out.hasLimelight = true;
+                out.llPose = glm::dvec3(lx, ly, 0.0);
+                out.llYaw = std::isfinite(lyaw) ? lyaw : 0.0;
+                break;
+            }
+        }
+
+        if (m_odomHasPrevDrive)
+        {
+            out.hasSwerveOdom = true;
+            out.odomPose = glm::dvec3(m_odomX, m_odomY, 0.0);
+            out.odomYaw = m_odomYaw;
+        }
+
+        // Priority Q10: poseSource -> Limelight botpose -> swerve odometry -> spawn pose
+        if (out.hasPoseChannel)
+        {
+            out.chosenPose = out.poseChannel;
+            out.chosenYaw = out.poseYaw;
+            out.activeSourceLabel = "poseSource";
+        }
+        else if (out.hasLimelight)
+        {
+            out.chosenPose = out.llPose;
+            out.chosenYaw = out.llYaw;
+            out.activeSourceLabel = "Limelight";
+        }
+        else if (out.hasSwerveOdom)
+        {
+            out.chosenPose = out.odomPose;
+            out.chosenYaw = out.odomYaw;
+            out.activeSourceLabel = "Swerve Odom";
+        }
+        else
+        {
+            out.chosenPose = out.spawnPose;
+            out.chosenYaw = out.spawnYaw;
+            out.activeSourceLabel = "Spawn";
+        }
+        return out;
+    }
+
+    void CalibrationConfiguratorApp::BuildPoseCompareTriangles(
+        const ResolvedPoseSources& poses,
+        std::vector<Renderer::SceneTriangleBatch>& outBatches) const
+    {
+        outBatches.clear();
+        if (!m_comparePoseSources) return;
+
+        auto emitMarker = [&](const glm::dvec3& pNwu, double yawRad, const glm::vec3& color)
+        {
+            const glm::dvec3 engD = m_hasFieldManifest
+                ? Field::FieldCoords::WpiNwuToEngine(pNwu, m_fieldManifest.fieldLengthM, m_fieldManifest.fieldWidthM)
+                : Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(pNwu);
+            const glm::vec3 center(static_cast<float>(engD.x), 0.06f, static_cast<float>(engD.z));
+            const glm::quat rot(Robot::Schema::RobotSchemaLoader::ConvertNWUQuatToEngine(
+                glm::angleAxis(yawRad, glm::dvec3(0.0, 0.0, 1.0))));
+
+            const glm::vec3 tip = center + rot * glm::vec3(0.0f, 0.0f, 0.35f);
+            const glm::vec3 left = center + rot * glm::vec3(0.16f, 0.0f, -0.18f);
+            const glm::vec3 right = center + rot * glm::vec3(-0.16f, 0.0f, -0.18f);
+
+            Renderer::SceneTriangleBatch batch;
+            batch.color = color;
+            batch.positions = { tip, left, right, tip, right, left };
+            outBatches.push_back(std::move(batch));
+        };
+
+        if (poses.hasPoseChannel) emitMarker(poses.poseChannel, poses.poseYaw, glm::vec3(0.95f, 0.95f, 0.95f));
+        if (poses.hasLimelight)   emitMarker(poses.llPose, poses.llYaw, glm::vec3(0.20f, 0.95f, 0.35f));
+        if (poses.hasSwerveOdom)  emitMarker(poses.odomPose, poses.odomYaw, glm::vec3(0.95f, 0.85f, 0.20f));
+        emitMarker(poses.spawnPose, poses.spawnYaw, glm::vec3(0.90f, 0.30f, 0.95f));
+    }
+
+    void CalibrationConfiguratorApp::SyncLiveModelStreamFromDraft()
+    {
+        if (m_liveModelFrames.empty()) return;
+
+        // Determine active mechanism name for live Model stream
+        std::string mechName = m_liveModelMechName;
+        if (mechName.empty())
+        {
+            for (const auto& m : m_liveModelSchema.mechanisms)
+            {
+                if (m.name != "Pose" && m.name != "Battery" && m.kind != "limelight")
+                {
+                    mechName = m.name;
+                    break;
+                }
+            }
+        }
+        if (mechName.empty()) return;
+        m_liveModelMechName = mechName;
+
+        Recording::Recording tmpRec;
+        tmpRec.schema = m_liveModelSchema;
+        tmpRec.frames = m_liveModelFrames;
+        const int polIdx = m_replayPolicyIdx.count(mechName) ? m_replayPolicyIdx.at(mechName) : 0;
+        std::string warn;
+        const auto bundle = Recording::ToLegacyBundle(tmpRec, mechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
+        if (bundle.samples.empty()) return;
+
+        m_liveModelTestType = bundle.testType;
+        const size_t seedIdx = Calibration::ReplayRunner::FindFirstValidSampleIndex(bundle);
+        const Actuation::BatteryModel battery = BuildBatteryModel(&m_draftOverlay);
+        const std::string mechSub = GuessSubsystemForBundle(bundle);
+
+        switch (bundle.testType)
+        {
+        case Calibration::LogTestType::BatteryLoad:
+            m_liveBatteryStream.Reset(battery, bundle.samples[seedIdx]);
+            m_liveLastPred = m_liveBatteryStream.CurrentPoint(bundle.samples.back().timestampS);
+            for (size_t k = seedIdx; k + 1 < bundle.samples.size(); ++k)
+            {
+                m_liveLastPred = m_liveBatteryStream.Advance(
+                    bundle.samples[k],
+                    std::max(0.0, bundle.samples[k + 1].timestampS - bundle.samples[k].timestampS),
+                    bundle.samples[k + 1].timestampS);
+            }
+            break;
+        case Calibration::LogTestType::Flywheel:
+        case Calibration::LogTestType::Intake:
+            m_liveMechStream.Reset(BuildFlywheelParams(mechSub, &m_draftOverlay), battery, bundle.samples[seedIdx]);
+            break;
+        case Calibration::LogTestType::Arm:
+            m_liveMechStream.Reset(BuildArmParams(mechSub, &m_draftOverlay), battery, bundle.samples[seedIdx]);
+            break;
+        case Calibration::LogTestType::Elevator:
+            m_liveMechStream.Reset(BuildElevatorParams(mechSub, &m_draftOverlay), battery, bundle.samples[seedIdx]);
+            break;
+        case Calibration::LogTestType::Differential:
+            m_liveMechStream.Reset(BuildDifferentialParams(mechSub, &m_draftOverlay), battery, bundle.samples[seedIdx]);
+            break;
+        case Calibration::LogTestType::Coupled:
+            m_liveMechStream.Reset(BuildCoupledParams(mechSub, &m_draftOverlay), battery, bundle.samples[seedIdx]);
+            break;
+        case Calibration::LogTestType::SteerScrub:
+        case Calibration::LogTestType::DriveCoast:
+        case Calibration::LogTestType::DriveTraction:
+        case Calibration::LogTestType::FullSwerve:
+        default:
+        {
+            auto cfg = BuildSwerveConfig(&m_draftOverlay);
+            m_liveSwerveStream.Reset(cfg, battery, bundle, seedIdx, m_replayOnGround);
+            m_liveLastPred = m_liveSwerveStream.CurrentPoint(bundle.samples[seedIdx].timestampS);
+            for (size_t k = seedIdx; k + 1 < bundle.samples.size(); ++k)
+            {
+                m_liveLastPred = m_liveSwerveStream.Advance(
+                    bundle.samples[k],
+                    std::max(0.0, bundle.samples[k + 1].timestampS - bundle.samples[k].timestampS),
+                    bundle.samples[k + 1].timestampS);
+            }
+            m_livePrevFrameTimeS = bundle.samples.back().timestampS;
+            m_liveModelInitialized = true;
+            m_liveModelDirty = false;
+            return;
+        }
+        }
+
+        if (bundle.testType != Calibration::LogTestType::BatteryLoad)
+        {
+            m_liveLastPred = m_liveMechStream.CurrentPoint(
+                bundle.samples[seedIdx].timestampS, bundle.samples[seedIdx].batteryVoltageV);
+            for (size_t k = seedIdx; k + 1 < bundle.samples.size(); ++k)
+            {
+                m_liveLastPred = m_liveMechStream.Advance(
+                    bundle.samples[k],
+                    std::max(0.0, bundle.samples[k + 1].timestampS - bundle.samples[k].timestampS),
+                    bundle.samples[k + 1].timestampS);
+            }
+        }
+        m_livePrevFrameTimeS = bundle.samples.back().timestampS;
+        m_liveModelInitialized = true;
+        m_liveModelDirty = false;
+    }
+
+    void CalibrationConfiguratorApp::AdvanceLiveModelStream(
+        const Recording::Frame& frame,
+        const Recording::RecordingSchema& schema)
+    {
+        m_liveModelSchema = schema;
+        m_liveModelFrames.push_back(frame);
+        if (m_liveModelFrames.size() > 20000)
+        {
+            m_liveModelFrames.erase(m_liveModelFrames.begin());
+        }
+
+        if (!m_liveModelInitialized || m_liveModelDirty)
+        {
+            SyncLiveModelStreamFromDraft();
+            return;
+        }
+
+        // Convert just the last pair (prevFrame, curFrame) into a 2-sample bundle step
+        Recording::Recording stepRec;
+        stepRec.schema = schema;
+        stepRec.frames = { m_liveModelFrames[m_liveModelFrames.size() - 2], frame };
+        const int polIdx = m_replayPolicyIdx.count(m_liveModelMechName) ? m_replayPolicyIdx.at(m_liveModelMechName) : 0;
+        std::string warn;
+        const auto bundle = Recording::ToLegacyBundle(stepRec, m_liveModelMechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
+        if (bundle.samples.size() < 2) return;
+
+        const double dt = std::max(0.0, bundle.samples[1].timestampS - bundle.samples[0].timestampS);
+        if (m_liveModelTestType == Calibration::LogTestType::BatteryLoad)
+        {
+            m_liveLastPred = m_liveBatteryStream.Advance(bundle.samples[0], dt, bundle.samples[1].timestampS);
+        }
+        else if (m_liveModelTestType == Calibration::LogTestType::SteerScrub ||
+                 m_liveModelTestType == Calibration::LogTestType::DriveCoast ||
+                 m_liveModelTestType == Calibration::LogTestType::DriveTraction ||
+                 m_liveModelTestType == Calibration::LogTestType::FullSwerve)
+        {
+            m_liveLastPred = m_liveSwerveStream.Advance(bundle.samples[0], dt, bundle.samples[1].timestampS);
+        }
+        else if (m_liveMechStream.IsInitialized())
+        {
+            m_liveLastPred = m_liveMechStream.Advance(bundle.samples[0], dt, bundle.samples[1].timestampS);
+        }
+    }
+
+    void CalibrationConfiguratorApp::SyncPhysicsPlaybackToTime(double targetTimeS)
+    {
+        if (!m_hasRobot) return;
+        const bool hasRecFrames = m_hasActiveRecording && !m_activeRecording.frames.empty();
+        const bool hasBundleSamples = m_hasBundle && !m_realBundle.samples.empty();
+        if (!hasRecFrames && !hasBundleSamples) return;
+
+        const double t0 = hasRecFrames ? m_activeRecording.frames.front().fpgaTimeS : 0.0;
+        const double absTarget = hasRecFrames ? (t0 + targetTimeS) : targetTimeS;
+
+        const bool needReset =
+            !m_simSession.IsRunning() ||
+            m_simSession.GetInputSource() != SimulatedRobotSession::InputSource::ExternalFrames ||
+            m_simNeedsRebuild ||
+            m_physicsPlaybackTimeS < 0.0 ||
+            targetTimeS < m_physicsPlaybackTimeS - 1e-6;
+
+        if (needReset)
+        {
+            m_simSession.SetInputSource(SimulatedRobotSession::InputSource::ExternalFrames);
+            m_simSession.SetRobotDirectory(std::filesystem::path(m_robotDirBuf));
+            m_simSession.SetVisualVisibility(false, m_showCadMeshes, m_showBumpers);
+            const std::string activeMech = !m_activeRecordingMechName.empty()
+                ? m_activeRecordingMechName
+                : GuessSubsystemForBundle(m_realBundle);
+            const int polIdx = m_replayPolicyIdx.count(activeMech) ? m_replayPolicyIdx.at(activeMech) : 0;
+            m_simSession.SetReplayInputPolicy(PolicyFromIdx(polIdx));
+
+            std::string simErr;
+            Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+            m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+            if (!m_simSession.IsRunning() || m_simNeedsRebuild)
+            {
+                m_simSession.Rebuild(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr);
+                m_simNeedsRebuild = false;
+                if (m_hasFieldManifest && m_renderer)
+                {
+                    m_simSession.LoadField(m_fieldManifest, m_fieldPackDir, m_renderer.get(), false);
+                }
+            }
+
+            if (hasRecFrames)
+            {
+                const auto p0 = ResolvePoseForFrame(m_activeRecording.frames.front(), m_activeRecording.schema, false);
+                m_simSession.ResetToPose(p0.chosenPose.x, p0.chosenPose.y, p0.chosenYaw);
+            }
+            else
+            {
+                const auto& s0 = m_realBundle.samples.front();
+                m_simSession.ResetToPose(s0.chassisX_m, s0.chassisY_m, s0.chassisYawRad);
+            }
+            m_physicsPlaybackIdx = 0;
+            m_physicsPlaybackTimeS = 0.0;
+        }
+
+        if (hasRecFrames)
+        {
+            while (m_physicsPlaybackIdx < m_activeRecording.frames.size() &&
+                   m_activeRecording.frames[m_physicsPlaybackIdx].fpgaTimeS <= absTarget + 1e-6)
+            {
+                m_simSession.InjectFrame(m_activeRecording.frames[m_physicsPlaybackIdx], m_activeRecording.schema);
+                ++m_physicsPlaybackIdx;
+            }
+        }
+        else
+        {
+            Recording::RecordingSchema tmpSchema;
+            Recording::Frame tmpFrame;
+            while (m_physicsPlaybackIdx < m_realBundle.samples.size() &&
+                   m_realBundle.samples[m_physicsPlaybackIdx].timestampS <= absTarget + 1e-6)
+            {
+                BundleSampleToFrame(m_realBundle, m_realBundle.samples[m_physicsPlaybackIdx],
+                                    m_activeRecordingMechName, tmpSchema, tmpFrame);
+                m_simSession.InjectFrame(tmpFrame, tmpSchema);
+                ++m_physicsPlaybackIdx;
+            }
+        }
+        m_physicsPlaybackTimeS = targetTimeS;
+        m_simSession.UpdateVisualsBeforeRender();
     }
 
     void CalibrationConfiguratorApp::OnStreamRecordingStarted(const Recording::Recording& rec)
@@ -1943,6 +2805,34 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         entry.includeInFit = true;
         std::snprintf(entry.labelBuf, sizeof(entry.labelBuf), "%s", rec.label.c_str());
         m_recordings.push_back(std::move(entry));
+
+        // Reset live Model + Physics + Odometry state for the new Test-mode recording
+        ResetOdometry();
+        m_liveModelInitialized = false;
+        m_liveModelDirty = false;
+        m_liveModelRecId = state.recordingId;
+        m_liveModelMechName = rec.active.empty() ? std::string{} : rec.active.front();
+        m_liveModelSchema = rec.schema;
+        m_liveModelFrames.clear();
+        m_liveLastPred = Calibration::ReplayPredictedPoint{};
+
+        if (m_hasRobot && m_simViewMode == SimViewMode::Physics &&
+            m_simSession.GetInputSource() == SimulatedRobotSession::InputSource::ExternalFrames)
+        {
+            std::string simErr;
+            Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+            m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+            m_simSession.Rebuild(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr);
+            if (m_hasFieldManifest && m_renderer)
+            {
+                m_simSession.LoadField(m_fieldManifest, m_fieldPackDir, m_renderer.get(), false);
+            }
+            m_simSession.ResetToPose(
+                static_cast<double>(m_spawnPoseX),
+                static_cast<double>(m_spawnPoseY),
+                glm::radians(static_cast<double>(m_spawnPoseYawDeg)));
+        }
+
         m_statusBanner = "Recording '" + rec.label + "' started (robot-driven test).";
     }
 
@@ -2024,6 +2914,40 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             }
         }
         m_pipelineJobs.push_back(job);
+        // Make the just-finished test immediately scrubbable in the dual 3D view.
+        if (!entry.recording.frames.empty())
+        {
+            std::string mechName = entry.recording.active.empty()
+                ? std::string{}
+                : entry.recording.active.front();
+            if (mechName.empty())
+            {
+                for (const auto& m : entry.recording.schema.mechanisms)
+                {
+                    if (m.name != "Pose" && m.name != "Battery" && m.kind != "limelight")
+                    {
+                        mechName = m.name;
+                        break;
+                    }
+                }
+            }
+            if (!mechName.empty())
+            {
+                std::string warn;
+                const int polIdx = m_replayPolicyIdx.count(mechName) ? m_replayPolicyIdx.at(mechName) : 0;
+                auto bundle = Recording::ToLegacyBundle(
+                    entry.recording, mechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
+                if (!bundle.samples.empty())
+                {
+                    LoadBundle(std::move(bundle));
+                }
+                m_hasActiveRecording = true;
+                m_activeRecording = entry.recording;
+                m_activeRecordingMechName = mechName;
+                m_physicsPlaybackTimeS = -1.0;
+                m_physicsPlaybackIdx = 0;
+            }
+        }
         m_statusBanner = "Recording '" + entry.recording.label + "' finished (" +
                          std::to_string(rec.frames.size()) + " frames, " +
                          std::to_string(rec.gaps.size()) + " gap span(s)). " +
@@ -2274,14 +3198,51 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 RefreshDynamicPages();
             }
         }
-        // Live frames for plots (dedupe backfill re-sends by recording+seq).
+        // Live frames for plots & live dual view (dedupe backfill re-sends by recording+seq).
+        const bool isLiveRecording =
+            m_streamClient.GetState().recordingState ==
+            Calibration::BananaSimStreamState::RecordingState::Recording;
+        const auto schemaNow = m_streamClient.HasSchema() ? m_streamClient.GetSchema() : Recording::RecordingSchema{};
+
         for (auto& frame : m_streamClient.DrainFrames())
         {
             const uint64_t key = (static_cast<uint64_t>(frame.recordingId) << 32) |
                                  frame.seq;
             if (m_liveFrameKeys.count(key)) continue;
             m_liveFrameKeys[key] = true;
+
+            if (isLiveRecording && m_streamClient.HasSchema())
+            {
+                const auto poseNow = ResolvePoseForFrame(frame, schemaNow, true);
+                AdvanceLiveModelStream(frame, schemaNow);
+                if (m_hasRobot && m_simViewMode == SimViewMode::Physics &&
+                    (!m_simSession.IsRunning() ||
+                     m_simSession.GetInputSource() == SimulatedRobotSession::InputSource::ExternalFrames))
+                {
+                    if (!m_simSession.IsRunning())
+                    {
+                        m_simSession.SetInputSource(SimulatedRobotSession::InputSource::ExternalFrames);
+                        m_simSession.SetRobotDirectory(std::filesystem::path(m_robotDirBuf));
+                        std::string simErr;
+                        Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
+                        m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+                        m_simSession.Start(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr);
+                        if (m_hasFieldManifest && m_renderer)
+                        {
+                            m_simSession.LoadField(m_fieldManifest, m_fieldPackDir, m_renderer.get(), false);
+                        }
+                        m_simSession.ResetToPose(poseNow.chosenPose.x, poseNow.chosenPose.y, poseNow.chosenYaw);
+                    }
+                    m_simSession.InjectFrame(frame, schemaNow);
+                }
+            }
+
             m_liveFrames.push_back(std::move(frame));
+        }
+
+        if (isLiveRecording && m_liveModelDirty && m_liveModelFrames.size() >= 2)
+        {
+            SyncLiveModelStreamFromDraft();
         }
         if (m_liveFrames.size() > 20000)
         {
@@ -2767,6 +3728,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                         {
                             LoadBundle(std::move(bundle));
                         }
+                        m_hasActiveRecording = true;
+                        m_activeRecording = entry.recording;
+                        m_activeRecordingMechName = mechName;
+                        m_physicsPlaybackTimeS = -1.0;
+                        m_physicsPlaybackIdx = 0;
                         if (!warn.empty()) m_statusBanner = warn;
                     }
                 }
@@ -2913,6 +3879,28 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             ImGui::EndCombo();
         }
 
+        // Field Pack selector (persisted per robot folder in configurator_settings.json)
+        {
+            const char* curField = m_selectedFieldPack.empty() ? "None (Grid Only)" : m_selectedFieldPack.c_str();
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##FieldPackLeft", curField))
+            {
+                if (ImGui::Selectable("None (Grid Only)", m_selectedFieldPack.empty()))
+                {
+                    SelectFieldPack("", true);
+                }
+                for (const auto& packName : m_availableFieldPacks)
+                {
+                    const bool sel = (packName == m_selectedFieldPack);
+                    if (ImGui::Selectable(packName.c_str(), sel))
+                    {
+                        SelectFieldPack(packName, true);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
+
         if (m_hasRobot && !m_pages.empty())
         {
             ImGui::Separator();
@@ -2988,8 +3976,16 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     std::string simErr;
                     Robot::Schema::MaterialLibrary effMats = m_baseMaterials;
                     m_draftOverlay.ApplyToMaterialLibrary(effMats, m_sourceHashes, true);
+                    m_simSession.SetInputSource(SimulatedRobotSession::InputSource::HalTransport);
+                    m_simSession.SetRobotDirectory(std::filesystem::path(m_robotDirBuf));
+                    m_simSession.SetVisualVisibility(false, m_showCadMeshes, m_showBumpers);
                     if (m_simSession.Start(m_manifest, m_sidecar, effMats, m_draftOverlay, m_sourceHashes, simErr))
                     {
+                        if (m_hasFieldManifest && m_renderer)
+                        {
+                            m_simSession.LoadField(m_fieldManifest, m_fieldPackDir, m_renderer.get(), false);
+                        }
+                        m_simViewMode = SimViewMode::Physics;
                         m_showLiveSimView = true;
                         m_useTeamNumber = false;
                         std::snprintf(m_hostBuf, sizeof(m_hostBuf), "127.0.0.1");
@@ -3816,6 +4812,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     void CalibrationConfiguratorApp::RenderCenterCompareArea()
     {
+        EnsureRenderer();
         ImGui::BeginChild("##CenterPane", ImVec2(0.0f, 0.0f), false);
 
         if (ImGui::Button(m_playing ? "Pause" : "Play"))
@@ -3856,73 +4853,295 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         ImGui::SameLine();
         if (ImGui::SmallButton("Plots Only")) m_layoutMode = CenterLayoutMode::PlotsOnly;
 
-        if (m_simSession.IsRunning() && (m_showLiveSimView || !m_hasBundle))
+        const bool liveRecording =
+            m_streamClient.GetState().recordingState ==
+            Calibration::BananaSimStreamState::RecordingState::Recording;
+
+        // 3D Viewport toolbar (Model <-> Physics toggle, ghost, field, camera presets, pose fallback)
+        if (m_layoutMode != CenterLayoutMode::PlotsOnly)
         {
-            Calibration::ReconstructedRobotScene liveSimScene;
-            m_simSession.ExtractSceneSnapshot(m_hasRobot ? &m_manifest : nullptr, liveSimScene);
-            char liveHdr[192];
-            std::snprintf(liveHdr, sizeof(liveHdr),
-                          "LIVE SIMULATED ROBOT (Embedded Jolt 1 kHz) | t = %.2f s | HALSim: %s | %s",
-                          m_simSession.GetSimTimeS(),
-                          m_simSession.GetTransportLabel().c_str(),
-                          m_simSession.IsRobotEnabled() ? "ENABLED" : "DISABLED");
-            const float totalH = ImGui::GetContentRegionAvail().y;
-            const bool liveRecording =
-                m_streamClient.GetState().recordingState ==
-                Calibration::BananaSimStreamState::RecordingState::Recording;
-            if (!m_liveFrames.empty() && liveRecording)
+            ImGui::Separator();
+            int simModeInt = static_cast<int>(m_simViewMode);
+            if (ImGui::RadioButton("Model##SimMode", &simModeInt, 0))
             {
-                ImGui::BeginChild("##TopLiveSim3D", ImVec2(0.0f, totalH * 0.56f), false);
-                m_viewport3D.RenderSingleViewportUI(liveHdr, liveSimScene);
+                m_simViewMode = SimViewMode::Model;
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Physics (Jolt)##SimMode", &simModeInt, 1))
+            {
+                m_simViewMode = SimViewMode::Physics;
+                m_physicsPlaybackTimeS = -1.0;
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Ghost Real", &m_showGhostOverlay);
+            ImGui::SameLine();
+            ImGui::Checkbox("Sync Cams", &m_syncCameras);
+            ImGui::SameLine();
+            ImGui::Checkbox("Grid", &m_showGrid);
+            ImGui::SameLine();
+            ImGui::Checkbox("Shadows", &m_shadowsEnabled);
+            ImGui::SameLine();
+            if (ImGui::Checkbox("CAD", &m_showCadMeshes) || ImGui::Checkbox("Bumpers", &m_showBumpers))
+            {
+                m_realPuppet.SetVisualVisibility(false, m_showCadMeshes, m_showBumpers);
+                m_simModelPuppet.SetVisualVisibility(false, m_showCadMeshes, m_showBumpers);
+                m_simSession.SetVisualVisibility(false, m_showCadMeshes, m_showBumpers);
+            }
+            ImGui::SameLine();
+            static constexpr const char* kCamPresets[] = {
+                "Follow Robot", "Field Overview", "DS Blue", "DS Red",
+                "Iso Local", "Top Down", "Front", "Side"
+            };
+            ImGui::SetNextItemWidth(120.0f);
+            if (ImGui::Combo("##CamPreset", &m_cameraPresetIdx, kCamPresets, IM_ARRAYSIZE(kCamPresets)))
+            {
+                const auto preset = static_cast<Renderer::ViewportCameraPreset>(m_cameraPresetIdx);
+                const float fLen = m_hasFieldManifest ? static_cast<float>(m_fieldManifest.fieldLengthM) : 16.54f;
+                const float fWid = m_hasFieldManifest ? static_cast<float>(m_fieldManifest.fieldWidthM) : 8.21f;
+                m_leftCam.ApplyPreset(preset, m_realPuppet.GetChassisWorldPosEngine(), fLen, fWid);
+                m_rightCam.ApplyPreset(preset, m_simModelPuppet.GetChassisWorldPosEngine(), fLen, fWid);
+            }
+
+            // Spawn Pose (Q10 fallback) & Pose comparison markers
+            ImGui::TextDisabled("Spawn Pose (NWU m, deg):");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(65.0f);
+            ImGui::DragFloat("X##SpX", &m_spawnPoseX, 0.05f, -20.0f, 20.0f, "%.2f");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(65.0f);
+            ImGui::DragFloat("Y##SpY", &m_spawnPoseY, 0.05f, -20.0f, 20.0f, "%.2f");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(65.0f);
+            ImGui::DragFloat("Yaw##SpYaw", &m_spawnPoseYawDeg, 1.0f, -180.0f, 180.0f, "%.0f");
+            ImGui::SameLine();
+            ImGui::Checkbox("Compare Poses", &m_comparePoseSources);
+        }
+
+        auto renderDual3D = [&](float areaHeight)
+        {
+            if (!m_renderer || !m_renderer->IsValid())
+            {
+                ImGui::BeginChild("##NoGl3D", ImVec2(0.0f, areaHeight), true);
+                ImGui::TextDisabled("OpenGL 3.3 viewport unavailable in headless mode.");
                 ImGui::EndChild();
-                ImGui::BeginChild("##BottomLiveSimPlots", ImVec2(0.0f, 0.0f), false);
-                m_plotPanels.RenderLiveMechanismPlots(
-                    m_streamClient.GetSchema(), m_liveFrames,
-                    m_streamClient.GetState().activeMechanisms,
-                    m_hasRobot ? &m_sidecar : nullptr);
-                ImGui::EndChild();
+                return;
+            }
+
+            // 1. Update Left (Real) & Right (Sim) scene states
+            ResolvedPoseSources activePoses;
+            std::string realPoseLabel = "Spawn";
+
+            if (liveRecording && !m_liveFrames.empty() && m_streamClient.HasSchema())
+            {
+                const auto& latestF = m_liveFrames.back();
+                const auto schemaNow = m_streamClient.GetSchema();
+                activePoses = ResolvePoseForFrame(latestF, schemaNow, false);
+                realPoseLabel = activePoses.activeSourceLabel;
+                m_realPuppet.Apply(latestF, schemaNow, m_sidecar, &activePoses.chosenPose, &activePoses.chosenYaw);
+
+                if (m_simViewMode == SimViewMode::Model)
+                {
+                    m_simModelPuppet.ApplyReplayPoint(m_liveModelMechName, m_liveLastPred, m_sidecar);
+                }
+                else
+                {
+                    m_simSession.UpdateVisualsBeforeRender();
+                }
+            }
+            else if (m_simSession.IsRunning() && m_showLiveSimView &&
+                     m_simSession.GetInputSource() == SimulatedRobotSession::InputSource::HalTransport)
+            {
+                // Embedded HALSim live mode: show live HALSim robot on right (or both)
+                m_simSession.UpdateVisualsBeforeRender();
+                if (m_hasActiveRecording && !m_activeRecording.frames.empty())
+                {
+                    const auto f = SampleRecordingAtTime(m_activeRecording, m_currentTimeS);
+                    activePoses = ResolvePoseForFrame(f, m_activeRecording.schema, false);
+                    realPoseLabel = activePoses.activeSourceLabel;
+                    m_realPuppet.Apply(f, m_activeRecording.schema, m_sidecar, &activePoses.chosenPose, &activePoses.chosenYaw);
+                }
+            }
+            else if (m_hasActiveRecording && !m_activeRecording.frames.empty())
+            {
+                const auto realFrame = SampleRecordingAtTime(m_activeRecording, m_currentTimeS);
+                activePoses = ResolvePoseForFrame(realFrame, m_activeRecording.schema, false);
+                realPoseLabel = activePoses.activeSourceLabel;
+                m_realPuppet.Apply(realFrame, m_activeRecording.schema, m_sidecar, &activePoses.chosenPose, &activePoses.chosenYaw);
+
+                if (m_simViewMode == SimViewMode::Model)
+                {
+                    const Calibration::CalibrationLogSample simSample = (m_hasBundle && !m_simBundle.samples.empty())
+                        ? Calibration::CalibrationPoseReconstructor::SampleBundleAtTime(m_simBundle, m_currentTimeS)
+                        : Calibration::CalibrationLogSample{};
+                    Calibration::ReplayPredictedPoint simPt;
+                    simPt.timestampS = simSample.timestampS;
+                    simPt.chassisX_m = simSample.chassisX_m;
+                    simPt.chassisY_m = simSample.chassisY_m;
+                    simPt.chassisYawRad = simSample.chassisYawRad;
+                    simPt.steerPosRad = simSample.steerPosRad;
+                    simPt.drivePosRad = simSample.drivePosRad;
+                    simPt.mechPosSI = simSample.mechPosSI;
+                    simPt.mechVelSI = simSample.mechVelSI;
+                    simPt.mechPosBSI = simSample.mechPosBSI;
+                    simPt.mechVelBSI = simSample.mechVelBSI;
+                    // If the active recording didn't use poseSource and bundle has 0 pose, anchor sim to resolved pose
+                    if (!activePoses.hasPoseChannel &&
+                        m_realBundle.testType != Calibration::LogTestType::FullSwerve &&
+                        m_realBundle.testType != Calibration::LogTestType::DriveCoast)
+                    {
+                        simPt.chassisX_m = activePoses.chosenPose.x;
+                        simPt.chassisY_m = activePoses.chosenPose.y;
+                        simPt.chassisYawRad = activePoses.chosenYaw;
+                    }
+                    m_simModelPuppet.ApplyReplayPoint(m_activeRecordingMechName, simPt, m_sidecar);
+                }
+                else
+                {
+                    SyncPhysicsPlaybackToTime(m_currentTimeS);
+                }
+            }
+            else if (m_hasBundle)
+            {
+                const auto realSample = Calibration::CalibrationPoseReconstructor::SampleBundleAtTime(m_realBundle, m_currentTimeS);
+                const auto simSample = (!m_simBundle.samples.empty())
+                    ? Calibration::CalibrationPoseReconstructor::SampleBundleAtTime(m_simBundle, m_currentTimeS)
+                    : realSample;
+
+                Recording::RecordingSchema realSchema;
+                Recording::Frame realFrame;
+                BundleSampleToFrame(m_realBundle, realSample, m_activeRecordingMechName, realSchema, realFrame);
+                activePoses = ResolvePoseForFrame(realFrame, realSchema, false);
+                realPoseLabel = activePoses.activeSourceLabel;
+                m_realPuppet.Apply(realFrame, realSchema, m_sidecar, &activePoses.chosenPose, &activePoses.chosenYaw);
+
+                if (m_simViewMode == SimViewMode::Model)
+                {
+                    Recording::RecordingSchema simSchema;
+                    Recording::Frame simFrame;
+                    BundleSampleToFrame(m_simBundle.samples.empty() ? m_realBundle : m_simBundle,
+                                        simSample, m_activeRecordingMechName, simSchema, simFrame);
+                    m_simModelPuppet.Apply(simFrame, simSchema, m_sidecar);
+                }
+                else
+                {
+                    SyncPhysicsPlaybackToTime(m_currentTimeS);
+                }
+            }
+
+            BuildPoseCompareTriangles(activePoses, m_realExtraTriangles);
+
+            // Follow camera updates
+            m_leftCam.UpdateFollow(m_realPuppet.GetChassisWorldPosEngine());
+            const glm::vec3 rightTarget = (m_simViewMode == SimViewMode::Physics && m_simSession.IsRunning())
+                ? m_simSession.GetChassisWorldPosEngine()
+                : m_simModelPuppet.GetChassisWorldPosEngine();
+            m_rightCam.UpdateFollow(rightTarget);
+
+            // Build RenderFrameSubmissions
+            Renderer::RenderFrameSubmission realSub;
+            if (m_realRenderSystem)
+            {
+                m_realRenderSystem->BuildSubmission(realSub);
+            }
+
+            Renderer::RenderFrameSubmission simSub;
+            if (m_simViewMode == SimViewMode::Physics && m_simSession.IsRunning() && m_simSession.GetScene())
+            {
+                auto* physScene = m_simSession.GetScene();
+                if (!m_simPhysicsRenderSystem || m_lastSimPhysicsScenePtr != physScene)
+                {
+                    m_simPhysicsRenderSystem = std::make_unique<Renderer::Systems::RenderSystem>(*physScene, *m_renderer);
+                    m_lastSimPhysicsScenePtr = physScene;
+                }
+                m_simPhysicsRenderSystem->BuildSubmission(simSub);
+            }
+            else if (m_simModelRenderSystem)
+            {
+                m_simModelRenderSystem->BuildSubmission(simSub);
+            }
+
+            // Render side-by-side ImGui panes
+            ImGui::BeginChild("##DualViewportContainer", ImVec2(0.0f, areaHeight), false);
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const float halfW = std::max(120.0f, (avail.x - 8.0f) * 0.5f);
+            const float paneH = std::max(120.0f, avail.y);
+
+            Renderer::ViewportOptions leftOpt;
+            leftOpt.showGrid = m_showGrid;
+            leftOpt.shadowsEnabled = m_shadowsEnabled;
+            leftOpt.gridHalfExtentM = m_hasFieldManifest ? static_cast<float>(m_fieldManifest.fieldLengthM * 0.6) : 10.0f;
+
+            Renderer::ViewportOptions rightOpt = leftOpt;
+            if (m_showGhostOverlay)
+            {
+                rightOpt.ghostOverlay = &realSub;
+                rightOpt.ghostTint = glm::vec4(0.15f, 0.85f, 1.0f, 0.35f);
+            }
+
+            // Left pane: Real
+            ImGui::BeginChild("##LeftRealVP", ImVec2(halfW, paneH), true, ImGuiWindowFlags_NoScrollbar);
+            ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
+                "REAL ROBOT (%s | Pose: %s | Field: %s)",
+                liveRecording ? "LIVE" : "Replay",
+                realPoseLabel.c_str(),
+                m_selectedFieldPack.empty() ? "Grid" : m_selectedFieldPack.c_str());
+            const ImVec2 lImgSz = ImGui::GetContentRegionAvail();
+            const int lW = std::max(64, static_cast<int>(lImgSz.x));
+            const int lH = std::max(64, static_cast<int>(lImgSz.y));
+            const uint32_t leftTex = m_renderer->RenderViewport("real", m_leftCam.GetCamera(), realSub, lW, lH, leftOpt);
+            if (leftTex != 0u)
+            {
+                ImGui::Image(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(leftTex)),
+                             ImVec2(static_cast<float>(lW), static_cast<float>(lH)),
+                             ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+                if (m_leftCam.HandleImGuiInput(ImGui::IsItemHovered()) && m_syncCameras)
+                {
+                    m_rightCam.SyncFrom(m_leftCam);
+                }
+            }
+            ImGui::EndChild();
+
+            ImGui::SameLine();
+
+            // Right pane: Sim (Model or Physics)
+            ImGui::BeginChild("##RightSimVP", ImVec2(0.0f, paneH), true, ImGuiWindowFlags_NoScrollbar);
+            if (m_simViewMode == SimViewMode::Physics)
+            {
+                ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.35f, 1.0f),
+                    "SIM PHYSICS (Jolt 1 kHz | t = %.2f s | %s)",
+                    m_simSession.GetSimTimeS(),
+                    m_simSession.GetTransportLabel().c_str());
             }
             else
             {
-                m_viewport3D.RenderSingleViewportUI(liveHdr, liveSimScene);
+                ImGui::TextColored(ImVec4(0.55f, 0.92f, 0.65f, 1.0f),
+                    "SIM MODEL (1 kHz ODE%s)",
+                    m_showGhostOverlay ? " + Real Ghost" : "");
+            }
+            const ImVec2 rImgSz = ImGui::GetContentRegionAvail();
+            const int rW = std::max(64, static_cast<int>(rImgSz.x));
+            const int rH = std::max(64, static_cast<int>(rImgSz.y));
+            const uint32_t rightTex = m_renderer->RenderViewport("sim", m_rightCam.GetCamera(), simSub, rW, rH, rightOpt);
+            if (rightTex != 0u)
+            {
+                ImGui::Image(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(rightTex)),
+                             ImVec2(static_cast<float>(rW), static_cast<float>(rH)),
+                             ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+                if (m_rightCam.HandleImGuiInput(ImGui::IsItemHovered()) && m_syncCameras)
+                {
+                    m_leftCam.SyncFrom(m_rightCam);
+                }
             }
             ImGui::EndChild();
-            return;
-        }
-
-        const Calibration::CalibrationLogSample realSample = m_hasBundle
-            ? Calibration::CalibrationPoseReconstructor::SampleBundleAtTime(m_realBundle, m_currentTimeS)
-            : Calibration::CalibrationLogSample{};
-        const Calibration::CalibrationLogSample simSample = (m_hasBundle && !m_simBundle.samples.empty())
-            ? Calibration::CalibrationPoseReconstructor::SampleBundleAtTime(m_simBundle, m_currentTimeS)
-            : realSample;
-
-        const Calibration::LogTestType testType = m_hasBundle ? m_realBundle.testType : Calibration::LogTestType::Unknown;
-        const auto realScene = Calibration::CalibrationPoseReconstructor::ReconstructScene(
-            m_hasRobot ? &m_manifest : nullptr,
-            m_hasRobot ? &m_sidecar : nullptr,
-            realSample,
-            testType,
-            m_replayOnGround);
-        const auto simScene = Calibration::CalibrationPoseReconstructor::ReconstructScene(
-            m_hasRobot ? &m_manifest : nullptr,
-            m_hasRobot ? &m_sidecar : nullptr,
-            simSample,
-            testType,
-            m_replayOnGround);
+            ImGui::EndChild();
+        };
 
         const float totalH = ImGui::GetContentRegionAvail().y;
         if (m_layoutMode == CenterLayoutMode::SplitAndPlots)
         {
-            const float topH = totalH * 0.52f;
-            ImGui::BeginChild("##TopSplit3D", ImVec2(0.0f, topH), false);
-            m_viewport3D.RenderSideBySideUI(realScene, simScene, m_currentTimeS, realSample, simSample);
-            ImGui::EndChild();
-
+            renderDual3D(totalH * 0.54f);
             ImGui::BeginChild("##BottomPlots", ImVec2(0.0f, 0.0f), false);
-            if (!m_liveFrames.empty() &&
-                m_streamClient.GetState().recordingState ==
-                    Calibration::BananaSimStreamState::RecordingState::Recording)
+            if (!m_liveFrames.empty() && liveRecording)
             {
                 m_plotPanels.RenderLiveMechanismPlots(
                     m_streamClient.GetSchema(), m_liveFrames,
@@ -3944,18 +5163,28 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
         else if (m_layoutMode == CenterLayoutMode::Split3DOnly)
         {
-            m_viewport3D.RenderSideBySideUI(realScene, simScene, m_currentTimeS, realSample, simSample);
+            renderDual3D(0.0f);
         }
         else
         {
-            m_plotPanels.RenderComparisonPlots(
-                m_realBundle,
-                m_hasBundle ? &m_simBundle : nullptr,
-                m_hasBundle ? &m_fullRms : nullptr,
-                m_hasBundle ? &m_holdoutRms : nullptr,
-                m_currentTimeS,
-                m_selectedModule,
-                m_manualCompareActive ? &m_baselineSimBundle : nullptr);
+            if (!m_liveFrames.empty() && liveRecording)
+            {
+                m_plotPanels.RenderLiveMechanismPlots(
+                    m_streamClient.GetSchema(), m_liveFrames,
+                    m_streamClient.GetState().activeMechanisms,
+                    m_hasRobot ? &m_sidecar : nullptr);
+            }
+            else
+            {
+                m_plotPanels.RenderComparisonPlots(
+                    m_realBundle,
+                    m_hasBundle ? &m_simBundle : nullptr,
+                    m_hasBundle ? &m_fullRms : nullptr,
+                    m_hasBundle ? &m_holdoutRms : nullptr,
+                    m_currentTimeS,
+                    m_selectedModule,
+                    m_manualCompareActive ? &m_baselineSimBundle : nullptr);
+            }
         }
 
         ImGui::EndChild();
