@@ -4,10 +4,10 @@
 
 > **Camera calibration:** per-camera vision calibration lives here in
 > `calibrated.json` (`cameras.<name>.*`), never in the sidecar. Vision
-> camera pages appear only when the season code registers the
-> `limelight_report` calibration test (from the RobotIntegration
-> template) and syncs it over NT — sidecar cameras alone do not create
-> pages. On a Vision page, **Fetch from Limelight** pulls from a real
+> camera pages appear only when the season code registers a
+> Limelight with `BananaSimRecorder::AddLimelight(...)` and the
+> connected robot's `/BananaSim` schema lists it — sidecar cameras
+> alone do not create pages. On a Vision page, **Fetch from Limelight** pulls from a real
 > Limelight at `host:5807` (default `limelight.local`): lens calibration
 > (`/cal-file`, falling back to `/cal-eeprom`, then factory
 > `/cal-default`, source shown), sampled pipeline FPS + `cl`/`tl`
@@ -24,7 +24,7 @@
 > (Limelight/PhotonVision/OpenCV) remains available for lens data —
 > see [Docs/LimelightGuide.md](LimelightGuide.md).
 
-`CalibrationConfigurator` is a standalone desktop application (OpenGL 3.3 Core + ImGui + ImPlot + WPILib NT4, with zero Jolt dependency) for acquiring real-robot calibration logs, comparing real vs. 1 kHz simulated physics side-by-side in full 3D and synchronized plots, running automated system identification, and interactively tuning `calibrated.json` overlays.
+`CalibrationConfigurator` is a standalone desktop application (OpenGL 3.3 Core + ImGui + ImPlot + WPILib NT4) and a **passive listener**: robot code owns the test, the configurator only receives, labels, replays, and fits. It ingests `BananaSimRecorder` recordings over NT4 `/BananaSim` v3, compares real vs. 1 kHz simulated physics side-by-side in full 3D and synchronized plots, runs automated system identification, and interactively tunes `calibrated.json` overlays. It never commands motors.
 
 ---
 
@@ -54,17 +54,18 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
    - Reads `manifest.json`, `sidecar.json`, `materials.json`, and any existing `calibrated.json` **strictly read-only** (never edits `manifest.json` or `sidecar.json`).
    - Displays per-subsystem SHA-256 staleness badges (`VALID` vs `STALE`) comparing `calibrated.json` against the current base schema.
 
-2. **Live Robot (`NT4 /BananaCal`)**
-   - Connect either by **Host + Port** (default `127.0.0.1:5810` for local sim/loopback) or by **Team #** (`Connect by Team #`).
-   - **Sync Actions from Robot**: Fetches the robot's registered calibration actions (`LIST_ACTIONS`).
-   - **Action Selector & Typed Arguments**: Displays the action's expected motion summary, wheels-off-ground requirement warning, and bounded sliders/checkboxes for its arguments (e.g. `durationS`, `voltageV`, `wheelsOffGround`, `minAngleRad`, `maxAngleRad`, `heartbeatTimeoutS`).
-   - **Preflight Check**: Runs `PREFLIGHT_CHECK` on the robot and displays pass/fail checks (robot enabled, no FMS conflict, ownership lock, argument bounds, battery voltage, initial position limits, wheels-off-ground confirmation).
-   - **Arm & Run**: Starts the supervised test on the robot while automatically sending `HEARTBEAT` keepalives every `0.1 s` and streaming live telemetry into the plots.
-   - **ABORT**: High-contrast red button that immediately sends `ABORT` to engage fail-closed `SafeStop()`.
-   - **Download & Verify Bundle (ACK)**: Downloads the recorded bundle over indexed NT4 raw chunks, automatically retries any missing chunks, verifies full SHA-256 checksum and sample count, sends `BUNDLE_ACK` back to the robot, and loads the bundle into the split-view.
+2. **Recorder Stream (Passive) (`NT4 /BananaSim` v3)**
+   - Connect either by **Host + Port** (default `127.0.0.1:5810` for local sim/loopback) or by **Team #**. There is nothing to start from here: tests run from robot code in Test mode, and this app only listens. The only desktop-to-robot messages are back-fill / bundle-download requests for the most recent recording; nothing in the protocol can command motors.
+   - **Connection card**: robot alive indicator (`ROBOT ALIVE` / `CONNECTED, NO STREAM` / `OFFLINE`), robot name, schema hash + boot id, mechanism/channel/Limelight counts, DS mode + enabled, recording state (`IDLE` / `RECORDING` / `READY`) with its label, FMS match info when connected, soft-limit flags (flagged only — robot code owns safety), and the estimated desktop↔robot clock offset.
+   - **Mechanism check (report only)**: each mechanism registered in the recorder schema is checked against the loaded sidecar — OK when the name matches a sidecar mechanism with a compatible role, a warning when the name is not in `sidecar.json`, and a warning on a schema-kind vs sidecar-role mismatch (couplings and swerve are checked against their sidecar sections). Nothing is written to the sidecar; fix names/roles in robot code or the Sidecar Configurator.
+   - **Recordings list**: one entry is auto-created per Test-mode enable (label from `SetTestLabel()`, else auto-named `test_001`, …). Each entry shows a `LIVE` badge while running, an editable label (**Rename** re-saves in place), the active set from `SetActive({...})` (default all registered), frame count, gap spans, bundle verified/unverified, how it was finalized, any fit-gate failures with reasons, and an **include in fit** checkbox. **Load for replay** loads it into the split-view; **Delete** is delete-to-backup (moved under `calibration_runs/backups/`, never erased).
+   - **Auto-pipeline on test end**: when you disable, the configurator back-fills any live frame gaps from the robot's ring buffer, downloads and SHA-256-verifies the final bundle (the bundle wins on mismatch), saves the recording to `<robotDir>/calibration_runs/<label>_<utc>/` (`recording.json` + `frames.csv`), and optionally auto-fits (**Auto-fit after each test**). If robot code dies mid-test, the recording is finalized from the live frames on alive-timeout instead, marked unverified, and still fittable.
+   - **FMS**: while FMS is connected the recorder streams state only (schema + `State`, no frames) unless robot code explicitly called `SetStreamOnFms(true)`; back-fill/bundle transfers never run while FMS-enabled, so an FMS recording is saved from the live copy, unverified.
+   - **Fit grouping & replay input**: **Run Joint Multi-Run Auto-Fit** groups the recordings checked **include in fit** by active mechanism name and dispatches each group by sidecar role to the existing fitters. Per mechanism you pick the **Replay input**: `Auto` / `Applied V (measured, no re-sag)` / `Command`. Recorded applied voltage already contains real battery sag, so applied-voltage replay drives it as-is and the battery model does not sag it a second time; command replay keeps the battery model, and a closed-loop command (position/velocity/MotionMagic) warns because it would replay as 0 V — `Auto` picks applied voltage when that channel exists or the command is closed-loop, otherwise command.
+   - **Fit gates**: before fitting, each recording/mechanism is checked for excitation (position/velocity/command actually spanned a usable range), saturation (fraction of samples at current/voltage limits), and gaps (dropped spans inside the active window). Failing a gate flags the recording with the reason and excludes it from auto-fit; **Override fit gates for this recording** re-includes it deliberately. `SetActive` default-all is fit candidacy, not a promise everything gets fitted.
 
-3. **Offline Log Bundles**
-   - Load any single-file `.json` bundle or directory (`bundle_meta.json` + `samples.csv`), or pick from **Examples**:
+3. **Offline Recordings & Legacy Bundles**
+   - Load a v3 recording folder (`recording.json` + `frames.csv`), any single-file `.json` bundle or directory (`bundle_meta.json` + `samples.csv`), or pick from **Examples**. Legacy v2 `calibration_runs/` bundles are **converted to v3 recordings on load**, in memory; the originals stay untouched, and saving the converted copy is your choice. `--fit-headless` accepts v3 recording folders as well as legacy bundles:
      - `example_swerve_steer_scrub.json`
      - `example_flywheel_step_coast.json`
      - `example_elevator_sweep.json`
@@ -92,13 +93,13 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
 
 3. **Synchronized `ImPlot` Traces (`CalibrationPlotPanels`)**
    - **Comparison Mode**: 4 synchronized plots (`Module M0..M3 Steer Angle`, `Steer Angular Velocity` or `Drive Wheel Velocity`, `Battery Terminal Voltage`, and `Mechanism Position/Speed` or `Chassis Speed`). Each plot overlays **Real Log**, **Sim 1 kHz**, and **Residual (Sim-Real)**, marks the **Holdout** split, and includes a draggable yellow vertical time cursor synced with the 3D viewports.
-   - **Live Mode**: While an NT4 action is actively running, displays real-time **Live Battery & Mech** and **Live Swerve M0** plots.
+   - **Live Mode**: While a Test recording is streaming, displays live per-active-mechanism plots (applied V vs command, position, velocity, current) fed from the recorder frames.
 
 ---
 
 ### C. Right Panel — Parameter Editor & Export
 
-- Parameters are grouped by subsystem (`electrical`, `swerve`, `mechanisms.shooter (flywheel)`, `mechanisms.arm`, `mechanisms.elevator`, and `cameras.<name>` for vision: `pipelineFpsCap`, intrinsics, `cl`/`tl` latency, exposure, gain) from `CalibrationParameterRegistry`. Vision pages exist only for cameras whose season code registered `limelight_report` (synced over NT); each `cameras.<name>.pipelineFpsCap` (Hz) is preset-seeded from `EstimatePipelineFpsCap` (LL3 ~23 / LL3G ~34 / LL4 ~45), lets you enter or fetch your real camera's measured pipeline throughput FPS, and is automatically invalidated if the camera's pipeline type, resolution, or decimate changes in `sidecar.json`.
+- Parameters are grouped by subsystem (`electrical`, `swerve`, `mechanisms.shooter (flywheel)`, `mechanisms.arm`, `mechanisms.elevator`, and `cameras.<name>` for vision: `pipelineFpsCap`, intrinsics, `cl`/`tl` latency, exposure, gain) from `CalibrationParameterRegistry`. Vision pages exist only when the connected robot's schema lists a Limelight registered with `AddLimelight(...)` in season code (sidecar cameras alone never create them); each `cameras.<name>.pipelineFpsCap` (Hz) is preset-seeded from `EstimatePipelineFpsCap` (LL3 ~23 / LL3G ~34 / LL4 ~45), lets you enter or fetch your real camera's measured pipeline throughput FPS, and is automatically invalidated if the camera's pipeline type, resolution, or decimate changes in `sidecar.json`.
 - **Live Reactive Replay**: Dragging any parameter slider immediately clamps to physical bounds, updates the draft overlay, re-runs `ReplayRunner` at 1 kHz, and updates the Right 3D viewport, `ImPlot` traces, and Holdout RMS on the same frame.
 - **Prior**: Resets an individual parameter back to its sidecar/registry prior.
 - **Revert Draft**: Discards all unsaved draft edits and reverts to the loaded disk overlay/baseline.
@@ -108,8 +109,9 @@ On startup, the app automatically loads `FRCBananaSim/Resources/Robots/Reference
 
 ## 3. Robot-Side Integration & Safety
 
-Both **WPILib C++** and **WPILib Java** teams are supported via zero-dependency drop-in files (see [RobotIntegration/README.md](../FRCBananaSim/Resources/RobotIntegration/README.md)):
-- **C++**: Drop [BananaCalibrationAgent.h](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.h), [RobotCalibration.h](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.h), and [RobotCalibration.cpp](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.cpp) into your robot project so `Robot.cpp` only calls `Init()`, `Periodic()`, and `DisabledInit()`.
-- **Java**: Drop [BananaCalibrationAgent.java](../FRCBananaSim/Resources/RobotIntegration/BananaCalibrationAgent.java) and [RobotCalibration.java](../FRCBananaSim/Resources/RobotIntegration/RobotCalibration.java) into your robot project so `Robot.java` only calls `init()`, `periodic()`, and `disabledInit()`.
-- **Season-Code Test Registration (`/BananaCal` v2.0.0)**: Teams register calibration tests inside `RobotCalibration` (`RegisterTest` in C++, `registerTest` in Java) so team software soft limits, interlocks, and homing remain active without cluttering `Robot.cpp` / `Robot.java`. Desktop simulation (`simulateJava` / `simulateNative`) also works out of the box over HALSim WebSocket (`:3300`) or SharedMemory.
-- **Fail-Closed Safety**: FMS/disabled interlocks, single-client ownership lock, heartbeat watchdog (`SafeStop()` on timeout or disconnect), and hard current, brownout, position, and velocity limits.
+C++ robot code uses the header-only `BananaSimRecorder` (see [RobotIntegration.md](RobotIntegration.md) for the full drop-in guide):
+
+- **Register once, stream always**: drop `BananaSimRecorder.h` + `BananaSimRecorderVersion.h` (optionally the CTRE/REV one-liner adapters) into a WPILib **2026** C++ project, register every mechanism once (`AddBattery`, `AddSwerve`, `AddElevator`, `AddArm`, `AddFlywheel`, `AddRoller`, `AddDifferential`, `AddCoupling`, `AddLimelight`, `SetPoseSource`) under names matching the sidecar, call `Start()`, then `recorder.Update()` every `RobotPeriodic()`. Everything registered is always streamed (50 Hz enabled, 10 Hz disabled; opt-in high-rate Notifier sampling up to 200 Hz); `SetActive({...})` only marks what gets fitted, and the fitter is chosen from the mechanism's sidecar role.
+- **Test enable = labeled recording**: write the test as plain code in `TestPeriodic()`; optionally `SetTestLabel("elevator_quasistatic_up")` and `SetActive({"Elevator"})` in `TestInit()`. Each Test-mode enable becomes one recording; disabling finalizes the SHA-verified bundle the configurator downloads after back-filling gaps.
+- **Safety is robot code's job**: the recorder never commands motors and cannot stop them. There is no desktop preflight, heartbeat watchdog, FMS lockout of your test code, argument bounds, or position-limit auto-stop — your `TestPeriodic()` owns soft limits and stop conditions exactly like teleop code. `SetSoftLimits()` only flags breaches in the recording and UI. While FMS is connected the recorder drops to state-only streaming unless robot code calls `SetStreamOnFms(true)`.
+- **Java (Phase 4 pending)**: the Java agent stays on the old v2 protocol until Phase 4, so a Java robot **cannot** talk to this configurator yet. Desktop-sim C++ robot code using `BananaSimRecorder` streams over localhost NT exactly like a real robot.

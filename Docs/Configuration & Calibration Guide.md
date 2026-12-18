@@ -1,7 +1,7 @@
 # FRCBananaSim Robot Configuration & Calibration Guide
 
 > [!NOTE]
-> **Status:** Block 2, Block 3 & Block 7 Verified — 6-DOF Analytic Swerve Dynamics, Jolt Rigid Body Chassis, Tire Contact Model, Battery Electromechanics, Robot Data Schema v1 (`manifest.json`, `sidecar.json`, `materials.json`), `calibrated.json` v2 Overlay, Season-Code Calibration Protocol `/BananaCal` v2.0.0 (C++ & Java `BananaCalibrationAgent`), Embedded 1 kHz Sim Engine + `.glb` CAD Rendering in `CalibrationConfigurator`, `DifferentialPlantModel`/`CoupledPlantModel` 1 kHz Auto-Fitters, Per-Robot Offline Run Archive (`calibration_runs/` + non-destructive `backups/`), 3-Column Prior/Auto-Fit/Draft Manual Comparison + Manual Compare Mode, and Editable Materials & Material Pairs.
+> **Status:** Block 2, Block 3 & Block 7 Verified — 6-DOF Analytic Swerve Dynamics, Jolt Rigid Body Chassis, Tire Contact Model, Battery Electromechanics, Robot Data Schema v1 (`manifest.json`, `sidecar.json`, `materials.json`), `calibrated.json` v2 Overlay, Robot-Driven Calibration Recording (`BananaSimRecorder` C++, NT4 `/BananaSim` v3, passive `CalibrationConfigurator`; Java recorder is Phase 4 and Java robots cannot talk to the new configurator until then), Embedded 1 kHz Sim Engine + `.glb` CAD Rendering in `CalibrationConfigurator`, `DifferentialPlantModel`/`CoupledPlantModel` 1 kHz Auto-Fitters, Per-Robot Offline Run Archive (`calibration_runs/` + non-destructive `backups/`), 3-Column Prior/Auto-Fit/Draft Manual Comparison + Manual Compare Mode, and Editable Materials & Material Pairs.
 >
 > This document is the living reference guide for modeling, measuring, configuring, and calibrating robots in **FRCBananaSim**. It covers the complete modeling pipeline from **Fusion 360 CAD authoring**, to physical workbench measurements, to configuration file dictionaries for **Block 2 Standalone Swerve (`robot_swerve.json`)** and **Block 3 Full-Robot Schema v1 (`manifest.json`, `sidecar.json`, `materials.json`)**.
 
@@ -1255,135 +1255,104 @@ This table lists every single property read by `RobotSpawner` and `SwerveDrivetr
 
 ---
 
-## 9. Block 7 Calibration Configurator Guide (`CalibrationConfigurator` & `/BananaCal` v2)
+## 9. Calibration Configurator Guide (`CalibrationConfigurator`, `BananaSimRecorder` & `/BananaSim` v3)
 
-### A. Overview: Real Robot vs Embedded Simulated Robot vs Past Data
+### A. Overview: Robot-Driven Recording, Passive Configurator
 
-`CalibrationConfigurator` operates on one unified **three-source workflow** so teams can verify tests before competition, collect real hardware data in the pit, or re-fit past runs offline:
+Calibration is **robot-driven**. C++ robot code registers every mechanism once with the header-only `BananaSimRecorder`, calls `recorder.Update()` in `RobotPeriodic()`, and writes each test as plain code in `TestPeriodic()`. Each Test-mode enable becomes one labeled recording that streams live over NT4 `/BananaSim` v3 to `CalibrationConfigurator`, which is a **passive listener**: it shows the mechanism check and recordings list, replays real vs. 1 kHz sim in 3D + plots, fits by sidecar role, and saves the `calibrated.json` overlay. It never commands motors — the only desktop-to-robot messages are back-fill / bundle-download requests for the most recent recording.
 
-1. **Real Robot (`mDNS` Team # or Host `:5810`)**: Connects over WPILib NT4 `/BananaCal` v2.0.0 to `BananaCalibrationAgent` running inside your season robot code on the roboRIO. Executes **your registered test actions**, streams live telemetry, downloads SHA-256 verified bundles, archives them under `<robotDir>/calibration_runs/<target_id>/`, and fits physics parameters against real behavior.
-2. **Embedded Simulated Robot (`127.0.0.1:5810` + HALSim SharedMemory / WebSocket `:3300`)**: Launches the full `FRCBananaEngine` (ECS + Jolt + 1 kHz substeps + real `.glb` CAD meshes) inside `CalibrationConfigurator`. Run your desktop season code (`simulateNative` / `simulateJava`) against the embedded engine to rehearse tests, test draft overrides, or spawn game pieces (`Spawn Game Piece`) even **before any real-robot logs exist**.
-3. **Past / Offline Recorded Data**: Loads `.json` / directory log bundles from disk or the per-robot run archive, compares **Real Log** vs **1 kHz Sim Replay** side-by-side in 3D + ImPlot, runs **Joint Multi-Run Auto-Fit**, and supports **Manual Comparison Mode** before saving `<robotDir>/calibrated.json`.
+1. **Real Robot (Team # or Host `:5810`)**: Connect to the recorder stream, check the **mechanism check** (registered names/roles vs. the sidecar, report only — nothing is written to the sidecar), then enable Test mode on the robot. The recording appears live in the **recordings list**; on disable the configurator back-fills frame gaps, downloads and SHA-256-verifies the final bundle, saves `<robotDir>/calibration_runs/<label>_<utc>/` (`recording.json` + `frames.csv`), and optionally auto-fits.
+2. **Embedded Simulated Robot (`127.0.0.1:5810` + HALSim SharedMemory / WebSocket `:3300`)**: Desktop season code using `BananaSimRecorder` streams over localhost NT exactly like a real robot, so tests can be rehearsed against the embedded engine before any real-robot logs exist.
+3. **Past / Offline Recordings**: Load v3 recording folders or legacy bundles from disk or the per-robot archive, compare **Real Log** vs **1 kHz Sim Replay** side-by-side in 3D + ImPlot, run **Joint Multi-Run Auto-Fit**, and use **Manual Comparison Mode** before saving `<robotDir>/calibrated.json`. Legacy v2 `calibration_runs/` bundles are **converted to v3 recordings on load**, in memory; originals stay untouched and saving the converted copy is your choice. `--fit-headless` accepts v3 recording folders as well as legacy bundles.
 
 > [!IMPORTANT]
 > **Schema Immutability Rule:** `manifest.json` and `sidecar.json` are strictly **read-only** inputs during calibration, and global `FRCBananaSim/Resources/Config/materials.json` is never modified. All calibrated parameters and material overrides are written atomically to `<robotDir>/calibrated.json` (v2.0.0) with per-subsystem SHA-256 provenance digests so stale calibration overlays are automatically flagged if `sidecar.json` or `manifest.json` changes.
 
+> [!WARNING]
+> **Safety is robot code's job.** The recorder never commands motors and cannot stop them. There is no desktop preflight, heartbeat watchdog, FMS lockout of your test code, argument bounds, or position-limit auto-stop. Your `TestPeriodic()` code owns soft limits and stop conditions, exactly like teleop code. `SetSoftLimits()` only flags breaches in the recording and UI; it never enforces them.
+
+> [!NOTE]
+> **Java (Phase 4 pending):** the Java agent stays on the old v2 protocol until Phase 4, so a Java robot **cannot** talk to the new configurator yet. The C++ recorder targets WPILib / Phoenix 6 / REVLib **2026 only** in Phase 1.
+
 ---
 
-### B. Registering Calibration Tests in Season Robot Code (C++ & Java `/BananaCal` v2.0.0)
+### B. Registering Mechanisms & Writing Tests in Season Robot Code (C++)
 
-**Zero calibration tests are hardcoded in FRCBananaSim.** Every callable test in the Configurator comes dynamically from tests registered in your robot project via `BananaCalibrationAgent` and the dedicated `RobotCalibration` wrapper (`FRCBananaSim/Resources/RobotIntegration/`). Keeping test definitions, `SafeStop`, and `CalibrationSample` population inside `RobotCalibration` keeps `Robot.cpp` / `Robot.java` clean (only `Init` / `init`, `Periodic` / `periodic`, and `DisabledInit` / `disabledInit`) while keeping your **software soft limits, interlocks, homing state, and coordinated multi-joint sequencing 100% active**. See [Docs/RobotIntegration.md](RobotIntegration.md) for the complete drop-in guide.
+Drop `BananaSimRecorder.h` + `BananaSimRecorderVersion.h` (and optionally `BananaSimRecorderCTRE.h` / `BananaSimRecorderREV.h` one-liner adapters) into your WPILib 2026 C++ robot project. See [Docs/RobotIntegration.md](RobotIntegration.md) for the complete drop-in guide; the shape is:
 
-#### 1. C++ Season Code Integration (`RobotCalibration.h`/`.cpp` + `BananaCalibrationAgent.h`)
 ```cpp
-// In Robot.cpp (delegating all test definitions & telemetry to RobotCalibration.cpp):
-Robot::Robot()              { m_calibration.Init(); }
-void Robot::RobotPeriodic() { m_calibration.Periodic(); }
-void Robot::DisabledInit()  { m_calibration.DisabledInit(); }
+// Robot.h
+#include "BananaSimRecorder.h"
+#include "BananaSimRecorderCTRE.h"
+bs::BananaSimRecorder m_recorder{"Banana2027"};
 
-// Inside RobotCalibration::RegisterTests():
-FRCBananaSim::RobotIntegration::CalibrationActionSpec spec;
-spec.actionId = "shooter_spinup_coast";
-spec.displayName = "Shooter Flywheel Spinup + Coast";
-spec.subsystem = "mechanisms.Shooter";
-spec.targetCategory = "flywheel";
-spec.targetMechanism = "Shooter";
-spec.testType = FRCBananaSim::RobotIntegration::LogTestType::Flywheel;
-spec.description = "Spins flywheel to target voltage then coasts to measure inertia and friction.";
-spec.purpose = "Identify momentOfInertiaKgM2, coulombFrictionTorqueNm, and viscousDampingNmsPerRad.";
-spec.requiredSetup = "Clear shooter exit lane; robot disabled -> Arm & Run.";
-spec.hazards = "High-RPM rotating wheels; stay clear of exit.";
-spec.expectedMotionSummary = "Spins shooter wheels forward then coasts to rest.";
-spec.requiresWheelsOffGround = false;
-spec.measuredData = {"battery_voltage_v", "motor_voltage_v", "shooter_vel_rad_s", "stator_current_a"};
-spec.maxDurationS = 5.0;
-spec.defaultLimits.maxAbsCurrentA = 60.0;
+// Robot.cpp — register every mechanism once, under sidecar names, before Start()
+Robot::Robot() {
+  m_recorder.AddBattery();
+  m_recorder.AddSwerve("Swerve", [this] { return m_drive.GetRecorderSample(); });
+  bs::ctre::AddElevator(m_recorder, "Elevator", m_elevator.Lead(), {.gearing = 9.0, .drumRadiusM = 0.0254});
+  m_recorder.AddArm("Wrist", [this] { return bs::MechSample{ .appliedVolts = m_wrist.Volts(),
+      .position = m_wrist.AngleRad(), .velocity = m_wrist.VelRadps(), .statorCurrentA = m_wrist.Amps() }; });
+  m_recorder.SetPoseSource([this] { return m_poseEstimator.GetEstimatedPosition(); });
+  m_recorder.AddLimelight("limelight-front");
+  m_recorder.Start();
+}
+void Robot::RobotPeriodic() { frc2::CommandScheduler::GetInstance().Run(); m_recorder.Update(); }
 
-m_calAgent.RegisterTest(
-    spec,
-    [this](const auto& args, const auto&) { m_shooter.SetOpenLoop(args.GetDouble("voltage", 8.0)); },
-    [this](double t, const auto& args, const auto&) {
-        m_shooter.CheckSoftLimitsAndInterlocks(); // Season safety preserved!
-        m_shooter.SetOpenLoop(t < 2.5 ? args.GetDouble("voltage", 8.0) : 0.0);
-    },
-    [this]() { m_shooter.Stop(); });
+void Robot::TestInit() {
+  m_recorder.SetTestLabel("elevator_quasistatic_up");
+  m_recorder.SetActive({"Elevator"});
+  m_t0 = frc::Timer::GetFPGATimestamp();
+}
+void Robot::TestPeriodic() {               // your test, your safety
+  auto t = (frc::Timer::GetFPGATimestamp() - m_t0).value();
+  auto v = units::volt_t{std::min(0.5 * t, 6.0)};
+  m_elevator.SetVoltage(m_elevator.HeightM() < 1.2 ? v : 0_V);
+}
 ```
 
-#### 2. Java Season Code Integration (`RobotCalibration.java` + `BananaCalibrationAgent.java`)
-```java
-// In Robot.java (delegating all test definitions & telemetry to RobotCalibration.java):
-@Override public void robotInit()     { calibration.init(); }
-@Override public void robotPeriodic() { calibration.periodic(); }
-@Override public void disabledInit()  { calibration.disabledInit(); }
+- **Registration**: `AddBattery`, `AddSwerve`, `AddElevator`, `AddArm` (arm/hood/wrist/turret/four-bar), `AddFlywheel`, `AddRoller`, `AddDifferential`, `AddCoupling`, `AddLimelight`, `SetPoseSource`, `SetSoftLimits` — all before `Start()` (registering after `Start()` is rejected, because the schema hash must stay stable). Mechanism names must match sidecar mechanism names; the configurator's mechanism check flags unknown names and role mismatches.
+- **Streaming**: everything registered is always streamed — 50 Hz in `Update()` while enabled, 10 Hz while disabled, opt-in `EnableHighRate(5_ms)` Notifier sampling up to 200 Hz (getters then run on the Notifier thread and must be thread-safe; the CTRE/REV adapters cache on the main thread). `SetActive({...})` (default: all) only marks what gets **fitted**; the fitter is chosen from the mechanism's sidecar role, not a test-type enum. Record both measured `appliedVolts` and `command` (mode + setpoint) — see replay input policy in §9C. Unknown values stream as NaN ("missing"), never as made-up zeros.
+- **Test boundaries**: 1 Test-mode enable = 1 recording. `SetTestLabel()` in `TestInit` names it, else it auto-names `test_001`, `test_002`, … per boot; renameable in the configurator. `MarkEvent("hit top")` adds an optional timeline marker. Disabling finalizes a SHA-256-verified bundle (schema + all frames) that the desktop downloads as a safety net after back-filling live gaps; if robot code dies mid-test, the desktop finalizes from live frames on alive-timeout, marked unverified but still fittable.
+- **FMS / event bandwidth**: while FMS is connected the recorder publishes state only (schema + `State` at ~2 Hz, no frames) unless robot code explicitly calls `SetStreamOnFms(true)` — recording at an event requires that deliberate opt-in. Frames still enter the RAM ring buffer (default 10 min at 50 Hz, `SetBufferSeconds()`). Back-fill/bundle transfers never run while FMS-enabled, and all desktop requests are ignored while FMS-enabled.
+- **Vision pages**: registering a Limelight with `AddLimelight("limelight-front")` is what enables the configurator's Vision pages (its botpose/report channels stream with every frame); sidecar cameras alone do not create pages.
 
-// Inside RobotCalibration.registerTests():
-BananaCalibrationAgent.TestDescriptor spec = new BananaCalibrationAgent.TestDescriptor();
-spec.actionId = "arm_quasi_sine";
-spec.displayName = "Arm Shoulder Quasi-Static + Sine";
-spec.subsystem = "mechanisms.Arm";
-spec.targetCategory = "arm";
-spec.targetMechanism = "Arm";
-spec.testType = "arm";
-spec.description = "Moves arm slowly within safe angles then excites inertial motion.";
-spec.purpose = "Fit effectiveInertiaKgM2, gravityTorquePeakNm, comAngleOffsetRad, coulomb, viscous.";
-spec.requiredSetup = "Verify clear sweep arc above bumper.";
-spec.hazards = "Pinch hazard near frame perimeter.";
-spec.requiresWheelsOffGround = false;
-java.util.Collections.addAll(spec.measuredData, "Arm angle (rad)", "angular velocity (rad/s)", "stator current (A)", "voltage");
-spec.maxDurationS = 6.0;
-spec.defaultLimits.maxAbsCurrentA = 50.0;
+#### `/BananaSim` v3 Protocol Reference
 
-calAgent.registerTest(spec, new BananaCalibrationAgent.TestLifecycle() {
-    @Override
-    public void onStart(java.util.Map<String, Object> args, BananaCalibrationAgent.CalibrationSample currentSensors) {
-        arm.runOpenLoop(((Number) args.getOrDefault("voltage", 4.0)).doubleValue());
-    }
+| Topic | Type | Dir | Content |
+| :--- | :--- | :--- | :--- |
+| `/BananaSim/ProtocolVersion` | string, retained | R→D | `"3.0.0"` |
+| `/BananaSim/Schema` | string JSON, retained | R→D | `{robotName, bootId, schemaHash, frameLayoutVersion, channelCount, mechanisms:[{name, kind, channels:[{key, unit, index}]}], poseSource:{type, channels}, limelights:[{name, table, channels}], channels:[flat index/key/unit/mechanism]}` |
+| `/BananaSim/Frames` | raw, `sendAll`, pollStorage 1024 | R→D | 1..N frames per message (N > 1 in high-rate mode) |
+| `/BananaSim/State` | string JSON, retained, on change + ~2 Hz | R→D | `{aliveCounter, mode, enabled, fms:{connected,event,matchType,matchNum,alliance}, streamOnFms, highRate, recording:{state: IDLE/RECORDING/READY, id, label, active[], firstSeq, lastSeq, bundleAvailable, bundleAcked, events[]}, bufferFirstSeq, nextSeq, softLimitFlags[], softLimitLatched[]}` |
+| `/BananaSim/Request` | string JSON, `sendAll` | D→R | `{reqId, type: "BACKFILL" with ranges:[{fromSeq,toSeq}] / "REQUEST_BUNDLE" / "BUNDLE_ACK" with optional sha256, recordingId}` |
+| `/BananaSim/Backfill` | raw, `sendAll` | R→D | Frames, same encoding as `Frames` |
+| `/BananaSim/Transfer/Meta`, `/Transfer/Chunk` | string retained / raw `sendAll` | R→D | Final bundle metadata (incl. SHA-256, frame counts, `truncated`) + 16 KiB chunks |
 
-    @Override
-    public void onPeriodic(double elapsedS, java.util.Map<String, Object> args, BananaCalibrationAgent.CalibrationSample currentSensors) {
-        arm.enforceSoftLimits();
-    }
+Frame encoding (little-endian, 28-byte header + f32 values): `u16 magic 0xBA5E | u8 layoutVer (=1) | u8 flags (enabled, test, auto, teleop, fms, highRate) | u32 schemaHash | u32 seq (wraps; compare within a recording) | u32 recordingId (0 = not in a Test recording; high 16 bits from the random per-Start() boot id, low 16 a per-boot counter) | f64 fpgaTimeS (sample time — when the getters ran, never publish/arrival time) | f32 matchTimeS (NaN when no match) | f32 values[channelCount] (NaN = missing; order defined by Schema)`. Every `MechSample` expands to 7 channels: `appliedV, cmdMode, cmdDemand, pos, vel, statorA, supplyA`. Frames whose `schemaHash` does not match the current schema are rejected, so a retained schema from a previous boot/code version never matches new frames.
 
-    @Override
-    public void onStop() {
-        arm.stop();
-    }
-});
-```
-
-#### 3. Built-In Safety Interlocks & Fault Trips
-- **Watchdog Heartbeat**: Desktop sends `/BananaCal/Command/Heartbeat` every `0.10 s`. If communication drops for `> 0.35 s`, `RobotCalibrationSupervisor` immediately triggers `SafeStop`.
-- **Overcurrent / Thermal Trip**: Any sample exceeding `maxCurrentA` on drive, steer, `mechCurrentA`, or `mechCurrentBA` immediately aborts the action and disables actuators.
-- **Instant Operator ABORT**: Pressing **ABORT** (red button) or disabling the DriverStation stops the action immediately.
-
-#### 4. How a Test Ends: `durationS`, `isDone`, and `maxDurationS`
-- **`durationS`** is a reserved argument name, not a spec field. Declare it in `spec.args` to make the planned run length adjustable in the Configurator; without it, the planned length falls back to `spec.minDurationS` (default `0.5` s).
-- **`isDone(elapsedS, args, sensors)`** is your optional finish condition: return `true` once the mechanism has done the thing (reached the target, settled at speed, finished coasting) and the test completes normally. In C++ it is the optional 5th `RegisterTest` argument: `RegisterTest(spec, onStart, onPeriodic, onStop, isDone)`. In Java, override `isDone(...)` inside the `TestLifecycle`. Keep it a pure check; `onStop()` + `SafeStopAll()` handle stopping. Providing `isDone` replaces the planned-duration finish in both languages, so only `isDone` (or the cap below) ends the test normally.
-- **`spec.maxDurationS`** (default `20.0` s) is the hard safety cap, not the planned length. Reaching it faults the test (`"Calibration action exceeded maxDurationS."`) and safe-stops, so set it comfortably above the longest legitimate run — never equal to the planned duration. The `spec.maxDurationS = 5.0;` / `6.0;` lines in the examples above are caps of that kind.
-
-See the Complete Key at the end of [Docs/RobotIntegration.md](RobotIntegration.md#complete-key-everything-you-can-set-or-call) for every spec field, argument, limit, callback, and sample channel.
+Bundle payload: `"BSB1" | u32 schemaJsonLen | schema JSON | u32 metaJsonLen | meta JSON | concatenated encoded frames`, transferred in 16-byte-header chunk frames (`u32 bundleSeq (= recordingId) | u32 chunkIndex | u32 numChunks | u32 payloadBytes | payload (≤16384 B)`); `Transfer/Meta` carries the SHA-256 of the whole payload, and a `BUNDLE_ACK` whose `sha256` does not match does not ack it. Request rules: only the most recent recording is honored, back-fill is capped at 2000 frames per request and one honored back-fill per 100 ms, bundle resends one per second, and requests are ignored while FMS-enabled. Nothing in the protocol can command motors, so the worst case for a bogus request is bounded bandwidth.
 
 ---
 
-### C. Run Archive, Reliability Thresholds & Auto-Fit Workflow
+### C. Recordings, Fit Gates, Replay Input & Auto-Fit Workflow
 
-1. **Per-Robot Offline Run Archive (`<robotDir>/calibration_runs/<target_id>/`)**:
-   - Every downloaded NT4 bundle or saved offline bundle is stored per target (`electrical`, `swerve_steering`, `swerve_driving`, `mechanisms.<name>`, `couplings.<name>`).
-   - **Non-Destructive Erase & Restore**: Clicking `Move Selected -> Backup` or `Erase All -> Backup` **never deletes files**; it moves runs into `<robotDir>/calibration_runs/backups/<YYYYMMDD_HHMMSS>/<target_id>/`. Select any backup batch and click **Restore** to bring archived runs back.
-2. **Reliability Threshold Warnings** (evaluated per active target):
-   - `< 3 runs`: **IMPORTANT WARNING (Red)** — Parameters may be severely under-constrained / overfit.
-   - `3–4 runs`: **WARNING (Amber)** — Moderate reliability; 5+ runs recommended.
-   - `5–9 runs`: **Notice (Blue)** — Usable fit; 10+ runs recommended for tight uncertainty bands.
-   - `>= 10 runs`: **High Reliability (Green)**.
-3. **Joint Multi-Run Auto-Fit & Holdout Validation**:
+1. **Recordings list & archive (`<robotDir>/calibration_runs/<label>_<utc>/`)**:
+   - Each Test enable auto-creates an entry: `LIVE` badge while running, editable label (rename re-saves in place), active set, frame count, gap spans, bundle verified/unverified, finalized-by, fit-gate failures with reasons, and an **include in fit** checkbox. **Load for replay** loads it into the split-view; **Delete** is delete-to-backup under `calibration_runs/backups/` (never erased). Saved recordings are `recording.json` (meta, schema, gaps, events) + `frames.csv` (wide table: `t, seq, mode, <channel keys…>`), written atomically.
+   - Legacy v2 runs loaded from the archive are converted to v3 recordings on load (originals untouched); archived-run backup/restore batches remain available for the legacy archive.
+2. **Fit gates** (per recording, per mechanism, before fitting): excitation check (position/velocity/command actually spanned a usable range), saturation check (fraction of samples at current/voltage limits), and gap check (dropped spans inside the active window). Failing a gate flags the recording in the UI with the reason and excludes it from auto-fit — auto-fit never fits garbage silently — and **Override fit gates for this recording** re-includes it deliberately. `SetActive` default-all is fit candidacy, not a promise everything gets fitted.
+3. **Replay input policy** (per mechanism, **Replay input**: `Auto` / `Applied V (measured, no re-sag)` / `Command`): both measured applied voltage and command (mode + setpoint) are recorded, and the configurator picks per fit. Recorded applied voltage already includes real battery sag, so applied-voltage replay drives it as-is and the fitter's battery model does not sag it a second time (clamping to bus voltage still applies as a sanity bound); command replay keeps the battery model, since a setpoint has no sag baked in. A closed-loop command (`PositionVoltage` / `VelocityVoltage` / `MotionMagic`) would replay as 0 V, so command replay warns; `Auto` (default) picks applied voltage when that channel exists and is not all NaN, or when the command mode is closed-loop, otherwise command. The fit report states which rule was used.
+4. **Joint Multi-Run Auto-Fit & Holdout Validation**:
+   - **Run Joint Multi-Run Auto-Fit** groups the recordings checked **include in fit** by active mechanism name and dispatches each group by sidecar role to the existing fitters (`FitElevator` / `FitArm` / `FitFlywheel` / `FitDifferential` / `FitCoupled` / `FitSwerve*` / `FitBattery`). For swerve, the sub-type (steer scrub / drive coast / full swerve) is inferred from which channels carry commands and can be overridden in the UI.
    - `StagedCalibrator` fits bounded MAP Levenberg-Marquardt with Huber robust loss (`huberDelta = 3.0`) across **all selected runs jointly**, leaving the trailing `25%` (`holdoutFraction = 0.25`) of each run as an out-of-sample check.
    - Review per-run RMS breakdown (`runId: before -> after`) and cross-run standard deviation (`spread`) plus Jacobi SVD condition number and parameter posterior uncertainty ($\sigma$) before accepting.
+   - Reliability guidance still applies: fewer than 3 runs per mechanism is severely under-constrained, 5+ is recommended, 10+ gives tight uncertainty bands.
 
 ---
 
 ### D. Prior / Auto-Fit / Draft Manual Table & Manual Comparison Mode
 
-1. **Persistent 3-Column Comparison Table**: Every parameter row shows **Prior** (from `sidecar.json` / `manifest.json`), **Auto-Fit** (with one-click `Use`), and interactive **Draft Manual** (with one-click `Discard` back to Prior). Hover any row for full description, allowed range, and quick-measure hint.
+1. **Persistent 3-Column Comparison Table**: Every parameter row shows **Prior** (from `sidecar.json` / `manifest.json`), **Auto-Fit** (with one-click `Use`), and interactive **Draft Manual** (with one-click `Discard` back to Prior). Hover any row for full description, allowed range, and quick-measure hint. The Prior column is an estimate, not a measurement; fitted values come from recordings.
 2. **Manual Comparison Mode (A/B Verification)**:
    - Click **Enter Manual Comparison Mode** to snapshot the current candidate state as **Baseline-Sim**.
    - Adjust **Draft Manual** sliders; ImPlot overlays **Real Log (Cyan)**, **Baseline-Sim (Purple)**, and **Candidate-Sim (Gold)** simultaneously.

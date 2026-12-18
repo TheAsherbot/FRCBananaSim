@@ -104,8 +104,12 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
     FRCBananaSim/Source/Calibration/StagedCalibrator.cpp
-    FRCBananaSim/Source/Calibration/CalibrationProtocol.cpp
-    FRCBananaSim/Source/Calibration/RobotCalibrationSupervisor.cpp
+    FRCBananaSim/Source/Calibration/ChunkTransfer.cpp
+    FRCBananaSim/Source/Recording/FrameCodec.cpp
+    FRCBananaSim/Source/Recording/RecordingStore.cpp
+    FRCBananaSim/Source/Recording/RecordingAdapters.cpp
+    FRCBananaSim/Source/Recording/LegacyRunConverter.cpp
+    FRCBananaSim/Source/Recording/FitGates.cpp
     FRCBananaSim/Source/Calibration/CalibrationPoseReconstructor.cpp
     FRCBananaSim/Source/Calibration/CalibrationMenuBuilder.cpp
     FRCBananaSim/Source/Calibration/CalibrationRunArchive.cpp
@@ -199,7 +203,7 @@ endfunction()
 
 # Headless WPILib NT4 calibration & Limelight transport library (robot host + desktop client)
 add_library(FRCBananaNT4 STATIC
-    FRCBananaSim/Source/Calibration/NT4CalibrationBridge.cpp
+    FRCBananaSim/Source/Calibration/BananaSimStreamClient.cpp
     FRCBananaSim/Source/Vision/LimelightNT4Bridge.cpp
     FRCBananaSim/Source/Vision/LimelightHttpServer.cpp
 )
@@ -580,7 +584,14 @@ set(TEST_SOURCES
     Tests/Robot/LimelightFetchTest.cpp
     Tests/Robot/CalibrationSwerveTest.cpp
     Tests/Robot/CalibrationMechanismTest.cpp
-    Tests/Robot/CalibrationSupervisorTest.cpp
+    Tests/Recording/FrameCodecTest.cpp
+    Tests/Recording/RecordingStoreTest.cpp
+    Tests/Recording/RecordingAdaptersTest.cpp
+    Tests/Recording/LegacyRunConverterTest.cpp
+    Tests/Recording/FitGateTest.cpp
+    Tests/Recording/ClockAlignmentTest.cpp
+    Tests/Recording/RecorderLoopbackTest.cpp
+    Tests/Recording/FmsGatingTest.cpp
     Tests/Robot/CalibrationSplitViewTest.cpp
     Tests/Robot/MultiRobotWorldTest.cpp
     FRCBananaSim/Source/Renderer/Camera.cpp
@@ -669,7 +680,18 @@ add_test(NAME CalibrationOverlayTest COMMAND FRCBananaSim_Tests --calibration-ov
 add_test(NAME LimelightFetchTest COMMAND FRCBananaSim_Tests --limelight-fetch)
 add_test(NAME CalibrationSwerveTest COMMAND FRCBananaSim_Tests --calibration-swerve)
 add_test(NAME CalibrationMechanismTest COMMAND FRCBananaSim_Tests --calibration-mechanism)
-add_test(NAME CalibrationSupervisorTest COMMAND FRCBananaSim_Tests --calibration-supervisor)
+add_test(NAME FrameCodecTest COMMAND FRCBananaSim_Tests --recording-frame-codec)
+add_test(NAME RecordingStoreTest COMMAND FRCBananaSim_Tests --recording-store)
+add_test(NAME RecordingAdaptersTest COMMAND FRCBananaSim_Tests --recording-adapters)
+add_test(NAME LegacyRunConverterTest COMMAND FRCBananaSim_Tests --legacy-run-converter)
+add_test(NAME FitGateTest COMMAND FRCBananaSim_Tests --recording-fit-gates)
+add_test(NAME ClockAlignmentTest COMMAND FRCBananaSim_Tests --recording-clock)
+add_test(NAME RecorderLoopbackTest COMMAND FRCBananaSim_Tests --recorder-loopback)
+add_test(NAME FmsGatingTest COMMAND FRCBananaSim_Tests --recording-fms-gating)
+find_program(BANANASIM_PYTHON3 python3)
+if (BANANASIM_PYTHON3)
+    add_test(NAME AlphaMarkersTest COMMAND ${BANANASIM_PYTHON3} Tools/check_alpha_markers.py)
+endif()
 add_test(NAME CalibrationSplitViewTest COMMAND FRCBananaSim_Tests --calibration-split-view)
 add_test(NAME CalibrationConfiguratorSmokeTest COMMAND CalibrationConfigurator --smoke-test)
 add_test(NAME DeviceSlotMapTest COMMAND FRCBananaSim_Tests --device-slot-map)

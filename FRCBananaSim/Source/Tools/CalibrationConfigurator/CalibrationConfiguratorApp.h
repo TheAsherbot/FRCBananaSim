@@ -1,7 +1,8 @@
 /**
  * @file CalibrationConfiguratorApp.h
  * @brief Interactive desktop Calibration Configurator application state, wizard workflow,
- *        parameter editor, auto-fit dispatch, live NT4 client, and side-by-side 3D + ImPlot view.
+ *        parameter editor, auto-fit dispatch, passive BananaSimRecorder stream
+ *        listener (/BananaSim v3), and side-by-side 3D + ImPlot view.
  */
 
 #pragma once
@@ -13,7 +14,11 @@
 #include "Calibration/CalibrationRunArchive.h"
 #include "Calibration/LimelightFetch.h"
 #include "Calibration/LogBundleImporter.h"
-#include "Calibration/NT4CalibrationBridge.h"
+#include "Calibration/BananaSimStreamClient.h"
+#include "Recording/FitGates.h"
+#include "Recording/RecordingAdapters.h"
+#include "Recording/RecordingStore.h"
+#include "Recording/RecordingTypes.h"
 #include "Calibration/ReplayRunner.h"
 #include "Calibration/StagedCalibrator.h"
 #include "Robot/Schema/MaterialLibrary.h"
@@ -104,9 +109,22 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void RefreshRobotPresets();
         void RefreshExampleBundles();
         void RefreshDynamicPages();
-        // True only when synced season-code registered tests include
-        // limelight calibration (limelight_report / cameras.* subsystem).
-        bool HasRegisteredLimelightCalibration() const;
+        // True only when the connected robot's /BananaSim schema lists a
+        // Limelight (AddLimelight registration). Sidecar cameras alone do
+        // not create Vision pages.
+        bool SchemaListsLimelight() const;
+        // Passive-recorder UI + pipeline (BananaSimRecorder P1).
+        void RenderConnectionCard();
+        void RenderMechanismCheck();
+        void RenderRecordingsList();
+        void RenderFitGroupingControls();
+        void OnStreamRecordingStarted(const Recording::Recording& rec);
+        void OnStreamRecordingFinished(const Recording::Recording& rec);
+        void AdvanceRecordingPipeline();
+        void StartGroupedFit(bool synchronous, std::string* outError);
+        bool LoadRecordingDirectory(const std::string& dir, std::string* outError);
+        void RefreshFitGateNotes();
+        std::string SaveRecordingEntry(size_t entryIdx, std::string* outError);
         void RefreshArchiveList();
         void ArchiveCurrentOrBundle(const Calibration::CalibrationLogBundle& bundle, const std::string& targetId);
         void LoadSettingsMRU();
@@ -121,11 +139,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void SetMaterialOverride(const std::string& matName, double density, double friction, double restitution);
         void SetMaterialPairOverride(const Calibration::MaterialPairOverride& pair);
         double GetPriorSI(const std::string& subsystem, const std::string& key) const;
-        void SyncActionArgDefaults();
-        // Fetches registered test descriptors from the connected robot.
-        // Success includes a robot that reports zero tests; that is a
-        // synced empty state, not a fetch failure.
-        bool SyncActionsFromRobot();
 
         DualViewport3D m_viewport3D;
         CalibrationPlotPanels m_plotPanels;
@@ -224,7 +237,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
         std::thread m_fitThread;
         std::mutex m_fitMutex;
-        PendingFitResult m_pendingFit{};
+        std::vector<PendingFitResult> m_pendingFits;
         std::atomic<bool> m_fitRunning{false};
         std::atomic<bool> m_fitDone{false};
         std::chrono::steady_clock::time_point m_fitStart{};
@@ -240,25 +253,53 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         int m_selectedModule = 0;
         CenterLayoutMode m_layoutMode = CenterLayoutMode::SplitAndPlots;
 
-        // Live NT4 Supervised Test Acquisition
-        Calibration::CalibrationNT4Client m_ntClient{"CalibrationConfigurator"};
+        // Passive BananaSimRecorder stream (/BananaSim v3). The robot drives
+        // tests; this app only listens, labels, saves, and fits.
+        Calibration::BananaSimStreamClient m_streamClient{"CalibrationConfigurator"};
         bool m_useTeamNumber = false;
         int m_teamNumber = 0;
         char m_hostBuf[128] = "127.0.0.1";
         int m_port = 5810;
-        std::vector<Calibration::CalibrationActionSpec> m_actions;
-        int m_selectedActionIdx = 0;
         bool m_wasConnected = false;
-        bool m_actionsSynced = false;
-        std::string m_actionSyncError;
-        std::chrono::steady_clock::time_point m_lastActionSyncAttempt{};
-        std::unordered_map<std::string, double> m_argDoubles;
-        std::unordered_map<std::string, bool> m_argBools;
-        Calibration::PreflightReport m_lastPreflight{};
-        bool m_hasPreflight = false;
-        std::vector<Calibration::CalibrationLogSample> m_liveSamples;
-        std::chrono::steady_clock::time_point m_lastHeartbeatSent{};
-        std::string m_statusBanner = "Ready. Load a robot directory and an example bundle (or connect via NT4).";
+        uint32_t m_lastSchemaHash = 0;
+        uint32_t m_lastSchemaBootId = 0;
+        size_t m_lastSchemaLimelightCount = 0;
+        bool m_autoFitAfterTest = true;
+        std::vector<Recording::Frame> m_liveFrames;
+        std::unordered_map<uint64_t, bool> m_liveFrameKeys;
+        std::string m_statusBanner = "Ready. Load a robot directory, then connect to the robot recorder stream.";
+
+        struct RecordingEntry
+        {
+            Recording::Recording recording;
+            uint32_t recordingId = 0; ///< Stream id (0 for disk-loaded recordings).
+            bool live = false;
+            bool includeInFit = true;
+            bool gateOverride = false;
+            std::string savedDir;
+            std::string pipelineNote;
+            char labelBuf[128] = "";
+            bool labelDirty = false;
+            bool confirmDelete = false;
+            // Per-mechanism fit-gate reasons (empty = passes), cached.
+            std::unordered_map<std::string, std::vector<std::string>> gateReasons;
+            size_t gateFrameCount = static_cast<size_t>(-1);
+        };
+        std::vector<RecordingEntry> m_recordings;
+        // Per-mechanism replay-input policy for grouped fits (Q15).
+        std::unordered_map<std::string, int> m_replayPolicyIdx; // 0 Auto, 1 Applied V, 2 Command
+
+        // Auto-pipeline on test end: backfill -> bundle verify -> save ->
+        // optional auto-fit. Non-blocking state machine advanced in Tick().
+        struct PipelineJob
+        {
+            uint32_t recordingId = 0;
+            enum class Stage { BackfillWait, BundleWait, Save, Done } stage = Stage::BackfillWait;
+            std::chrono::steady_clock::time_point stageDeadline{};
+            int bundleRetries = 0;
+            bool bundleRequested = false;
+        };
+        std::vector<PipelineJob> m_pipelineJobs;
 
         // Real-Limelight auto-fetch (worker thread; results applied to draft overlay)
         char m_limelightHostBuf[128] = "limelight.local";
