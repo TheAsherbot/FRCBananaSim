@@ -356,7 +356,7 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-    GLFWwindow* window = glfwCreateWindow(1720, 1020, "FRC BananaSim - Calibration Configurator", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1600, 920, "FRC BananaSim - Calibration Configurator", nullptr, nullptr);
     if (!window) {
         std::fprintf(stderr, "Failed to create GLFW window.\n");
         glfwTerminate();
