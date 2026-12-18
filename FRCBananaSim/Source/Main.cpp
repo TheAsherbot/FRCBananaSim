@@ -1306,9 +1306,8 @@ int main(int argc, char* argv[])
                     std::string tagErr;
                     FRCBananaSim::Field::LoadAprilTags(pack.value() / "apriltags.json", fieldAprilTags, tagErr); 
                 }
-                    
-                renderer.SetActiveAssetKeys(loadedFieldPack, robotDisplayName);
 
+                renderer.SetActiveAssetKeys(loadedFieldPack, robotDisplayName);
 
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
@@ -1320,10 +1319,12 @@ int main(int argc, char* argv[])
                     if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
                         camera.orbitTarget = ct->position + glm::vec3(0.0f, 0.30f, 0.0f);
                 }
-            
+
                 return true;
             }
             fieldStatus = err;
+
+
             return false;
         }
         fieldStatus = "no field pack found";
