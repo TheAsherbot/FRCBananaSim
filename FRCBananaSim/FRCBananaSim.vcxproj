@@ -235,6 +235,11 @@
     <ClCompile Include="Source\Main.cpp" />
     <ClCompile Include="Source\Calibration\LogBundleImporter.cpp" />
     <ClCompile Include="Source\Calibration\ReplayRunner.cpp" />
+    <ClCompile Include="Source\Calibration\ReplayStreams.cpp" />
+    <ClCompile Include="Source\Renderer\Scene\FieldVisualBuilder.cpp" />
+    <ClCompile Include="Source\Renderer\Scene\KinematicRobotPuppet.cpp" />
+    <ClCompile Include="Source\Renderer\Scene\RobotVisualBuilder.cpp" />
+    <ClCompile Include="Source\Renderer\Scene\ViewportCameraController.cpp" />
     <ClCompile Include="Source\Calibration\StagedCalibrator.cpp" />
     <ClCompile Include="Source\Calibration\ChunkTransfer.cpp" />
     <ClCompile Include="Source\Recording\FrameCodec.cpp" />
