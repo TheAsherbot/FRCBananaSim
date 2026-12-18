@@ -2670,14 +2670,37 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 ImGui::TextWrapped("%s", entry.pipelineNote.c_str());
             }
             bool anyGateFail = false;
+            std::string excludedNames;
+            int excludedCount = 0;
             for (const auto& [mech, reasons] : entry.gateReasons)
             {
-                for (const auto& reason : reasons)
+                if (!reasons.empty())
                 {
                     anyGateFail = true;
-                    ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.20f, 1.0f),
-                                       "Fit gate (%s): %s", mech.c_str(),
-                                       reason.c_str());
+                    ++excludedCount;
+                    if (!excludedNames.empty()) excludedNames += ", ";
+                    excludedNames += mech;
+                }
+            }
+            if (anyGateFail)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                                      ImVec4(1.0f, 0.72f, 0.20f, 1.0f));
+                ImGui::TextWrapped(
+                    "Fit gates excluded %d mechanism(s) (did not move "
+                    "enough to fit): %s",
+                    excludedCount, excludedNames.c_str());
+                ImGui::PopStyleColor();
+                if (ImGui::CollapsingHeader("Fit gate details"))
+                {
+                    for (const auto& [mech, reasons] : entry.gateReasons)
+                    {
+                        for (const auto& reason : reasons)
+                        {
+                            ImGui::TextWrapped("%s: %s", mech.c_str(),
+                                               reason.c_str());
+                        }
+                    }
                 }
             }
             if (anyGateFail && !entry.live)
