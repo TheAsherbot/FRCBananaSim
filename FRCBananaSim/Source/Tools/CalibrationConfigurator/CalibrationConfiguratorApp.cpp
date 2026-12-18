@@ -4375,7 +4375,13 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     {
         if (m_llFetchRunning.load() || cameraName.empty()) return;
         if (m_llFetchThread.joinable()) m_llFetchThread.join();
-        const std::string host = m_limelightHostBuf;
+        std::string host = m_limelightHostBuf;
+        // A renamed Limelight answers mDNS at <name>.local, not limelight.local.
+        if (host == "limelight.local" && cameraName != "limelight")
+        {
+            host = cameraName + ".local";
+            std::snprintf(m_limelightHostBuf, sizeof(m_limelightHostBuf), "%s", host.c_str());
+        }
         {
             std::lock_guard<std::mutex> lock(m_llFetchMutex);
             m_llFetchStatus = "Connecting to " + host + ":5807...";
