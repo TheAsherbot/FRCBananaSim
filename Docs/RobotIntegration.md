@@ -55,6 +55,42 @@ void Robot::TestPeriodic() {               // your test, your safety/soft limits
 }
 ```
 
+## Motors private inside modules (the usual layout)
+
+Most teams keep motor controllers as private members of a module/subsystem class, so `Robot` cannot pass them to the adapters directly — and it should not have to. Each module registers its own mechanisms, where it can see its private motors; `Robot` only calls one registration method per module before `Start()`. Nothing becomes public and no motor accessors are needed:
+
+```cpp
+// IntakeModule.h
+#include "BananaSimRecorder.h"
+#include "BananaSimRecorderCTRE.h"
+class IntakeModule {
+ public:
+  void RegisterRecorder(bs::BananaSimRecorder& recorder) {
+    // Leader is a reference, followers are pointers — dereference a
+    // pointer-held leader, pass pointer-held followers as-is.
+    bs::ctre::AddArm(recorder, "IntakePivot", *leftPivotMotor,
+                     {{rightPivotMotor, true}});  // right mirrored vs left
+    bs::ctre::AddRoller(recorder, "FrontIntake", *frontIntakeMotor);
+    bs::ctre::AddRoller(recorder, "BackIntake", *backIntakeMotor);
+  }
+ private:
+  ctre::phoenix6::hardware::TalonFX* leftPivotMotor;
+  ctre::phoenix6::hardware::TalonFX* rightPivotMotor;
+  // ...
+};
+
+// Robot.cpp
+Robot::Robot() {
+  m_recorder.AddBattery();
+  bs::ctre::AddSwerve(m_recorder, "Swerve", m_drivetrain);
+  intakeModule->RegisterRecorder(m_recorder);
+  shooterModule->RegisterRecorder(m_recorder);
+  m_recorder.Start();
+}
+```
+
+Register each mechanism exactly once, under its sidecar name, from whichever class owns the motors. The recorder only keeps references/pointers to the controllers, so they must outlive it — module members do. (The simulator itself never sees your class layout; it identifies motors by CAN ID through HALSim. This is purely about who can name the motor object at registration time.)
+
 Mechanism names must match your robot's sidecar mechanism names — the configurator checks them against the sidecar and flags mismatches (it never writes to the sidecar). Everything registered is always streamed; `SetActive({...})` (default: all) only marks what gets **fitted**, and the fitter is chosen from the mechanism's sidecar role. Call all registration once, before `Start()`; registering after `Start()` is rejected with a Driver Station warning, because the schema hash must stay stable.
 
 ## Registering mechanisms — vendor adapters
