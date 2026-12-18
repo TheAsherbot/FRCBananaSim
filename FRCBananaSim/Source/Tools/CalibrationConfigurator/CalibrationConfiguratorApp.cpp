@@ -2605,6 +2605,19 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 missingNames += m.name;
             }
         }
+        for (const auto& c : m_sidecar.cameras)
+        {
+            bool registered = false;
+            for (const auto& mech : schema.mechanisms)
+            {
+                if (mech.name == c.name) registered = true;
+            }
+            if (!registered)
+            {
+                if (!missingNames.empty()) missingNames += ", ";
+                missingNames += c.name + " (camera)";
+            }
+        }
         if (!missingNames.empty())
         {
             ImGui::PushStyleColor(ImGuiCol_Text,
