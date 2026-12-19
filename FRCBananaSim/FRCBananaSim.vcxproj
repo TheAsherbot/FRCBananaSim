@@ -236,6 +236,10 @@
     <ClCompile Include="Source\Calibration\LogBundleImporter.cpp" />
     <ClCompile Include="Source\Calibration\ReplayRunner.cpp" />
     <ClCompile Include="Source\Calibration\ReplayStreams.cpp" />
+    <ClCompile Include="Source\Recording\MatchRecordSession.cpp" />
+    <ClCompile Include="Source\Tools\MatchRecorder\MatchRecorderMain.cpp" />
+    <ClCompile Include="Source\Tools\MatchRecorder\MatchRecorderApp.cpp" />
+    <ClCompile Include="Source\Tools\MatchRecorder\MatchPlotPanel.cpp" />
     <ClCompile Include="Source\Renderer\Scene\FieldVisualBuilder.cpp" />
     <ClCompile Include="Source\Renderer\Scene\KinematicRobotPuppet.cpp" />
     <ClCompile Include="Source\Renderer\Scene\RobotVisualBuilder.cpp" />
