@@ -1,7 +1,9 @@
 /**
  * @file LegacyRunConverterTest.cpp
  * @brief v2 bundle -> v3 Recording -> legacy projection gives identical
- *        fit inputs; originals untouched.
+ *        fit inputs; batch convert-all writes v3 folders next to the
+ *        originals, skips already-converted runs, and reports failures;
+ *        originals untouched.
  */
 
 #include "LegacyRunConverterTest.h"
@@ -9,6 +11,7 @@
 #include "Calibration/LogBundleImporter.h"
 #include "Recording/LegacyRunConverter.h"
 #include "Recording/RecordingAdapters.h"
+#include "Recording/RecordingStore.h"
 
 #include <cmath>
 #include <filesystem>
@@ -196,6 +199,102 @@ namespace FRCBananaSim::Tests
         // Missing path fails closed.
         Recording dummy;
         TEST_EXPECT_FALSE(ctx, ::FRCBananaSim::Recording::LoadLegacyRun((dir / "nope.json").string(), dummy, &err));
+
+        // ---- Batch convert-all over a synthetic robot archive ----
+        namespace Rec = ::FRCBananaSim::Recording;
+        const fs::path robotDir = dir / "robot";
+        const fs::path targetDir = robotDir / "calibration_runs" / "mechanisms.Elevator";
+        fs::create_directories(targetDir, ec);
+        auto writeFile = [](const fs::path& p, const std::string& text) {
+            std::error_code wec;
+            fs::create_directories(p.parent_path(), wec);
+            std::ofstream out(p, std::ios::binary | std::ios::trunc);
+            out << text;
+        };
+        const std::string bundleText = LogBundleImporter::ToJsonString(original);
+        writeFile(targetDir / "run_a.json", bundleText);          // target JSON bundle
+        TEST_EXPECT_TRUE(ctx, LogBundleImporter::SaveToDirectory(
+                                  original, (targetDir / "run_b").string(), &err)); // bundle dir
+        writeFile(robotDir / "calibration_runs" / "loose.json", bundleText); // top-level bundle
+        writeFile(targetDir / "broken.json", "{not a bundle");    // unreadable -> Failed
+        writeFile(targetDir / "blocked.json", bundleText);        // destination blocked below
+        writeFile(targetDir / "blocked_v3" / "keep.txt", "mine"); // not a v3 recording
+        const fs::path backupRun =
+            robotDir / "calibration_runs" / "backups" / "20260101_000000" /
+            "mechanisms.Elevator" / "old.json";
+        writeFile(backupRun, bundleText);                         // archived away: skipped entirely
+        writeFile(robotDir / "calibration_runs" / "test_001_20260101Z" / "recording.json", "{}");
+        writeFile(robotDir / "calibration_runs" / "test_001_20260101Z" / "frames.csv", "t,seq\n");
+
+        Rec::LegacyConvertReport report;
+        TEST_EXPECT_TRUE(ctx, Rec::ConvertAllLegacyRuns(robotDir.string(), report, &err));
+        TEST_EXPECT_EQ(ctx, report.entries.size(), size_t{ 5 });
+        TEST_EXPECT_EQ(ctx, report.ConvertedCount(), size_t{ 3 });
+        TEST_EXPECT_EQ(ctx, report.SkippedCount(), size_t{ 0 });
+        TEST_EXPECT_EQ(ctx, report.FailedCount(), size_t{ 2 });
+        TEST_EXPECT_TRUE(ctx, report.Summary().find("Converted 3") != std::string::npos);
+        TEST_EXPECT_TRUE(ctx, report.Summary().find("broken.json") != std::string::npos);
+        TEST_EXPECT_TRUE(ctx, report.Summary().find("blocked.json") != std::string::npos);
+
+        // Converted folders sit next to their originals and load as v3.
+        for (const fs::path& outDir : { targetDir / "run_a_v3", targetDir / "run_b_v3",
+                                        robotDir / "calibration_runs" / "loose_v3" })
+        {
+            Recording loaded;
+            TEST_EXPECT_TRUE(ctx, Rec::LoadRecording(outDir.string(), loaded, &err));
+            TEST_EXPECT_EQ(ctx, loaded.frames.size(), size_t{ 50 });
+            TEST_EXPECT_EQ(ctx, loaded.label, std::string("elevator_quasistatic_up"));
+            TEST_EXPECT_EQ(ctx, loaded.finalizedBy, std::string("legacy-converter"));
+            TEST_EXPECT_EQ(ctx, loaded.robotDir, robotDir.string());
+            bool hasProvenance = false;
+            for (const auto& e : loaded.events)
+            {
+                if (e.text.find("batch-converted from") != std::string::npos) hasProvenance = true;
+            }
+            TEST_EXPECT_TRUE(ctx, hasProvenance);
+        }
+        for (const auto& e : report.entries)
+        {
+            if (e.status == Rec::LegacyConvertStatus::Converted)
+            {
+                TEST_EXPECT_EQ(ctx, e.frameCount, size_t{ 50 });
+            }
+        }
+
+        // Originals, the blocked destination, and backups are untouched.
+        {
+            std::ifstream in(targetDir / "run_a.json", std::ios::binary);
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            TEST_EXPECT_EQ(ctx, ss.str(), bundleText);
+            std::ifstream keep(targetDir / "blocked_v3" / "keep.txt", std::ios::binary);
+            std::ostringstream kss;
+            kss << keep.rdbuf();
+            TEST_EXPECT_EQ(ctx, kss.str(), std::string("mine"));
+        }
+        TEST_EXPECT_FALSE(ctx, fs::exists(backupRun.parent_path() / "old_v3", ec));
+        TEST_EXPECT_FALSE(ctx, fs::exists(targetDir / "broken_v3", ec));
+
+        // Re-running skips the converted runs instead of duplicating them;
+        // the two failures are reported again, not hidden.
+        Rec::LegacyConvertReport second;
+        TEST_EXPECT_TRUE(ctx, Rec::ConvertAllLegacyRuns(robotDir.string(), second, &err));
+        TEST_EXPECT_EQ(ctx, second.entries.size(), size_t{ 5 });
+        TEST_EXPECT_EQ(ctx, second.ConvertedCount(), size_t{ 0 });
+        TEST_EXPECT_EQ(ctx, second.SkippedCount(), size_t{ 3 });
+        TEST_EXPECT_EQ(ctx, second.FailedCount(), size_t{ 2 });
+        TEST_EXPECT_TRUE(ctx, second.Summary().find("skipped 3") != std::string::npos);
+
+        // No calibration_runs yet: successful empty report. Empty robot
+        // directory: scan-level failure.
+        const fs::path emptyRobot = dir / "empty_robot";
+        fs::create_directories(emptyRobot, ec);
+        Rec::LegacyConvertReport empty;
+        TEST_EXPECT_TRUE(ctx, Rec::ConvertAllLegacyRuns(emptyRobot.string(), empty, &err));
+        TEST_EXPECT_TRUE(ctx, empty.entries.empty());
+        TEST_EXPECT_TRUE(ctx, empty.Summary().find("No legacy v2 runs") != std::string::npos);
+        Rec::LegacyConvertReport unused;
+        TEST_EXPECT_FALSE(ctx, Rec::ConvertAllLegacyRuns("", unused, &err));
 
         fs::remove_all(dir, ec);
     }

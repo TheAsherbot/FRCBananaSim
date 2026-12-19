@@ -1,4 +1,4 @@
-# BananaSimRecorder — Robot-Side Season-Code Integration (C++)
+# BananaSimRecorder — Robot-Side Season-Code Integration (C++ and Java)
 
 > **Other copy:** [Docs/RobotIntegration.md](../../../Docs/RobotIntegration.md) (keep both copies in sync).
 
@@ -6,7 +6,94 @@ Drop [`BananaSimRecorder.h`](BananaSimRecorder.h) + [`BananaSimRecorderVersion.h
 
 **Header-only — no DLL to copy anywhere.** The recorder compiles into your robot program and only uses WPILib/ntcore (plus Phoenix 6 / REVLib if you use a vendor adapter), which your season project already links. The only BananaSim DLL is the existing `halsim_bananasim.dll` for running robot code against the sim; the recorder does not change it.
 
-This replaces the old desktop-driven calibration agent (`BananaCalibrationAgent` + copy-and-edit `RobotCalibration`, `/BananaCal` v2), which is deleted for C++. **Java:** `BananaCalibrationAgent.java` / `RobotCalibration.java` stay on v2 until Phase 4, so a Java robot cannot talk to the new configurator yet.
+This replaces the old desktop-driven calibration agent (`BananaCalibrationAgent` + copy-and-edit `RobotCalibration`, `/BananaCal` v2), which is deleted for both C++ and Java. Java teams use the Java mirror below — same protocol, same desktop apps.
+
+## Java
+
+Drop [`BananaSimRecorder.java`](BananaSimRecorder.java) into your WPILib **2026** Java robot project (package `frc.robot.calibration` — change the package line if your project layout differs), plus optionally [`BananaSimRecorderCTRE.java`](BananaSimRecorderCTRE.java) (Phoenix 6 TalonFX + CTRE swerve) and/or [`BananaSimRecorderREV.java`](BananaSimRecorderREV.java) (REV SparkMax/SparkFlex). No extra dependency or binary to copy: the recorder compiles into your robot program and only uses WPILib/ntcore (plus Phoenix 6 / REVLib if you use a vendor adapter), which your season project already has. It speaks the identical `/BananaSim` v3 protocol as the C++ header — same topics, frame encoding (shared golden-frame test vector), schema hash, bundle, FMS state-only default, and `BACKFILL_ROLLING` — so CalibrationConfigurator and MatchRecorder cannot tell a Java robot from a C++ one.
+
+**Call styles, same rule as C++:** `BananaSimRecorderCTRE.add...()` / `BananaSimRecorderREV.add...()` are static adapter methods — hand them the motor controller and they register the mechanism for you (recorder is the first argument). `m_recorder.add...()` / `m_recorder.set...()` are methods on the recorder itself: battery, Limelight, pose source, test label/active set, plus the manual-getter fallback. If it's driven by a TalonFX or Spark, use the adapter; everything else is a recorder method. Adapters stream **raw motor rotations** (`unitKind: "motorRotations"`); the desktop converts from the sidecar, so there are no gearing/drum numbers in robot code — and the same encoder caveats apply: do not set Phoenix `SensorToMechanismRatio` (or set it to 1), leave REV conversion factors at 1, and CTRE swerve reads rotor signals with closed-loop `cmdDemand` streaming NaN.
+
+```java
+// Robot.java
+import frc.robot.calibration.BananaSimRecorder;
+import frc.robot.calibration.BananaSimRecorderCTRE;
+import frc.robot.calibration.BananaSimRecorderREV;
+
+private final BananaSimRecorder m_recorder = new BananaSimRecorder("Banana2027");
+
+public Robot() {
+  m_recorder.addBattery();
+  // CTRE SwerveDrivetrain (incl. generated TunerSwerveDrivetrain): one line.
+  // Module order = constructor order, streamed FL/FR/BL/BR — must match sidecar.
+  BananaSimRecorderCTRE.addSwerve(m_recorder, "Swerve", m_drivetrain);
+  BananaSimRecorderCTRE.addElevator(m_recorder, "Elevator", m_elevatorLead,
+      new BananaSimRecorderCTRE.FollowerMotor(m_elevatorFollow));
+  // true = right motor is mirrored/inverted vs left (opposed follower)
+  BananaSimRecorderCTRE.addArm(m_recorder, "IntakePivot", m_leftPivot,
+      new BananaSimRecorderCTRE.FollowerMotor(m_rightPivot, true));
+  BananaSimRecorderREV.addRoller(m_recorder, "Intake", m_intakeSpark);
+  m_recorder.setPoseSource(() -> m_drivetrain.getState().Pose);
+  m_recorder.addLimelight("limelight-front");
+  m_recorder.start();
+}
+
+@Override public void robotPeriodic() {
+  CommandScheduler.getInstance().run();
+  m_recorder.update();
+}
+
+@Override public void testInit() {
+  m_recorder.setTestLabel("elevator_quasistatic_up");
+  m_recorder.setActive("Elevator");
+  m_t0 = Timer.getFPGATimestamp();
+}
+
+@Override public void testPeriodic() {  // your test, your safety/soft limits
+  double t = Timer.getFPGATimestamp() - m_t0;
+  m_elevatorLead.setVoltage(Math.min(0.5 * t, 6.0));
+}
+```
+
+Motors private inside subsystems work the same way as C++: each subsystem registers its own mechanisms where it can see its private motors, and `Robot` calls one registration method per subsystem before `start()`:
+
+```java
+// IntakeSubsystem.java
+public void registerRecorder(BananaSimRecorder recorder) {
+  BananaSimRecorderCTRE.addArm(recorder, "IntakePivot", m_leftPivot,
+      new BananaSimRecorderCTRE.FollowerMotor(m_rightPivot, true)); // right mirrored
+  BananaSimRecorderCTRE.addRoller(recorder, "FrontIntake", m_frontIntakeMotor);
+}
+```
+
+Java API parity notes (everything else mirrors the C++ tables above, camelCase):
+
+| C++ | Java |
+| :--- | :--- |
+| `bs::ctre::AddElevator/AddArm/AddFlywheel/AddRoller(rec, name, talon[, followers][, options])` | `BananaSimRecorderCTRE.addElevator/addArm/addFlywheel/addRoller(rec, name, talon[, followers...])`, options via `new BananaSimRecorderCTRE.MotorOptions().withInvertPosition(true)` as the argument before followers |
+| `bs::ctre::AddDifferential/AddCoupling(rec, name, a, b, ...)` | `BananaSimRecorderCTRE.addDifferential/addCoupling(rec, name, a, b)` or with `(optionsA, optionsB, followersA, followersB)` arrays |
+| Same set under `bs::rev::` (except swerve) | Same set under `BananaSimRecorderREV.`; SparkMax and SparkFlex both work |
+| `AddSwerve/AddElevator/...(name, fn[, units])` manual getters | `addSwerve/addElevator/...(name, () -> sample)` returning `BananaSimRecorder.SwerveSample` / `MechSample` / `MechSample[]` (differential/coupling); pass `BananaSimRecorder.SampleUnits.MOTOR_ROTATIONS` as the last argument if your getter returns raw motor rotations instead of mechanism SI |
+| `SetPoseSource(fn)` Pose2d/Pose3d overloads | `setPoseSource(() -> pose2d)` / `setPoseSource3d(() -> pose3d)` |
+| `EnableHighRate(period)` | `enableHighRate(periodSeconds)` (double seconds, same 200 Hz clamp and getter thread-safety contract) |
+| `Start()` / `Update()` / `SetTestLabel` / `SetActive({...})` / `MarkEvent` / `SetBufferSeconds` / `SetStreamOnFms` / `SetSoftLimits` / `AddBattery` / `AddLimelight` | `start()` / `update()` / `setTestLabel` / `setActive("A", "B")` / `markEvent` / `setBufferSeconds` / `setStreamOnFms` / `setSoftLimits` / `addBattery` / `addLimelight` |
+
+Manual-getter servo example (no adapter, no feedback — commanded angle only, volts/current stay NaN, cannot be fitted):
+
+```java
+public void registerRecorder(BananaSimRecorder recorder) {
+  recorder.addArm("Hood", () -> {
+    double angleRad = Math.toRadians(m_hoodServo.getAngle());
+    BananaSimRecorder.MechSample sample = new BananaSimRecorder.MechSample();
+    sample.command = new BananaSimRecorder.MotorCommand(
+        BananaSimRecorder.ControlMode.POSITION_VOLTAGE, angleRad);
+    sample.position = angleRad; // commanded angle; volts/current stay NaN
+    return sample;
+  });
+}
+```
+
+Two motors on one mechanism follow the identical leader+follower rules as C++: register once under the sidecar name, position/velocity/volts/command from the leader, stator+supply currents summed (opposed follower's signed stator flipped first), never average opposed encoders, and list both controllers in the sidecar mechanism.
 
 ## Safety ownership — read this first
 
@@ -239,7 +326,7 @@ While FMS is connected the recorder publishes state only (schema + `State` at ~2
 | `/BananaSim/Schema` | string JSON, retained | R→D | `{robotName, bootId, schemaHash, frameLayoutVersion, channelCount, mechanisms:[{name, kind, channels:[{key, unit, unitKind, index}]}], poseSource:{type, channels}, limelights:[{name, table, channels}], channels:[flat index/key/unit/unitKind/mechanism]}` |
 | `/BananaSim/Frames` | raw, `sendAll`, pollStorage 1024 | R→D | 1..N frames per message (N > 1 in high-rate mode) |
 | `/BananaSim/State` | string JSON, retained, on change + ~2 Hz | R→D | `{aliveCounter, mode, enabled, fms:{connected,event,matchType,matchNum,alliance}, streamOnFms, highRate, recording:{state: IDLE/RECORDING/READY, id, label, active[], firstSeq, lastSeq, bundleAvailable, bundleAcked, events[]}, bufferFirstSeq, nextSeq, softLimitFlags[], softLimitLatched[]}` |
-| `/BananaSim/Request` | string JSON, `sendAll` | D→R | `{reqId, type: "BACKFILL" with ranges:[{fromSeq,toSeq}] (or single fromSeq/toSeq) / "REQUEST_BUNDLE" / "BUNDLE_ACK" with optional sha256, recordingId}` |
+| `/BananaSim/Request` | string JSON, `sendAll` | D→R | `{reqId, type: "BACKFILL" with ranges:[{fromSeq,toSeq}] (or single fromSeq/toSeq) / "BACKFILL_ROLLING" with ranges (MatchRecorder short-gap recovery, newest 1000 seqs, max 400 frames/request, no recordingId) / "REQUEST_BUNDLE" / "BUNDLE_ACK" with optional sha256, recordingId}` |
 | `/BananaSim/Backfill` | raw, `sendAll` | R→D | Frames, same encoding as `Frames` |
 | `/BananaSim/Transfer/Meta`, `/Transfer/Chunk` | string retained / raw `sendAll` | R→D | Final bundle metadata (incl. SHA-256, frame counts, `truncated`) + 16 KiB chunks |
 
@@ -247,13 +334,13 @@ Frame encoding (little-endian, 28-byte header + f32 values): `u16 magic 0xBA5E |
 
 Bundle payload: `"BSB1" | u32 schemaJsonLen | schema JSON | u32 metaJsonLen | meta JSON | concatenated encoded frames`. Each chunk message is the established 16-byte chunk frame `u32 bundleSeq (= recordingId) | u32 chunkIndex | u32 numChunks | u32 payloadBytes | payload (≤16384 B)`, and `Transfer/Meta` carries the SHA-256 of the whole payload.
 
-Request rules: only the most recent recording is honored (a live `RECORDING` or the finalized `READY` one); backfill is capped at 2000 frames per request and one honored backfill per 100 ms, bundle resends one per second; requests are ignored while FMS-enabled. A `BUNDLE_ACK` whose `sha256` does not match the sent bundle does not ack it.
+Request rules: only the most recent recording is honored (a live `RECORDING` or the finalized `READY` one); backfill is capped at 2000 frames per request and one honored backfill per 100 ms, bundle resends one per second; requests are ignored while FMS-enabled. `BACKFILL_ROLLING` is the one exception to the recording rule: it serves only the newest 1000 seqs of the ring, at most 400 frames per request, rate-limited the same way, and is still ignored while FMS-enabled. A `BUNDLE_ACK` whose `sha256` does not match the sent bundle does not ack it.
 
 Limelight channels per registered table: `tv, tx, ty, ta, tid, cl, tl`, `botpose.x/y/z/roll/pitch/yaw/latencyMs/tagCount/tagSpan/avgTagDist/avgTagArea` (from `botpose_wpiblue`, falling back to `botpose`; rotation in degrees as Limelight reports it), and MT1 `stddev.x/y/z/roll/pitch/yaw`. With no target (`tv < 0.5`) everything except `tv/cl/tl` streams NaN, never stale zeros. Botpose capture time is frame sample time minus `botpose.latencyMs`.
 
 ## Versions
 
-WPILib / Phoenix 6 / REVLib **2026 only** in Phase 1; anything older is a compile error from `BananaSimRecorderVersion.h`. The 2027 alphas are Phase 1.5: the version switches, source markers, and tracker ([2027_ALPHA_NOTES.md](2027_ALPHA_NOTES.md)) land now so the seams exist, but no alpha API is chased until P1 works on a real robot.
+WPILib / Phoenix 6 / REVLib **2026 only**; for C++ anything older is a compile error from `BananaSimRecorderVersion.h`. The 2027 alphas are Phase 1.5: the version switches, source markers, and tracker ([2027_ALPHA_NOTES.md](2027_ALPHA_NOTES.md)) land now so the seams exist, but no alpha API is chased until P1 works on a real robot.
 
 ## Pose reset (Block 8A)
 Practice/Match teleport publishes `/BananaSim/PoseReset/{seq,x_m,y_m,heading_deg,timestamp_s}`
@@ -304,4 +391,4 @@ to reset odometry. No helper file required.
 
 ## Limelight calibration data
 
-Register each camera with `AddLimelight("limelight-front")`: its presence in the schema is what enables the configurator's Vision pages, and its botpose/report channels stream with every frame for camera calibration. (The old C++ `limelight_report` test went away with `RobotCalibration`; the Java template still registers it until Phase 4.)
+Register each camera with `AddLimelight("limelight-front")` (Java: `addLimelight("limelight-front")`): its presence in the schema is what enables the configurator's Vision pages, and its botpose/report channels stream with every frame for camera calibration. (The old `limelight_report` test went away with `RobotCalibration` in both languages.)

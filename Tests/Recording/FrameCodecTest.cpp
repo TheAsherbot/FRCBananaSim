@@ -190,6 +190,46 @@ namespace FRCBananaSim::Tests
         TEST_EXPECT_EQ(ctx, reparsed.ChannelCount(), size_t{ 12 });
         TEST_EXPECT_EQ(ctx, reparsed.ChannelIndex("limelight-front", "botpose.x"), 8);
 
+        // Shared golden-frame vector (P4): the Java recorder's encodeFrame
+        // must produce these exact bytes for these inputs, and vice versa.
+        // flags=0x23 (enabled|test|highRate), schemaHash=0xDEADBEEF,
+        // seq=0x01020304, recordingId=0x5A310001, fpgaTimeS=1234.5,
+        // matchTimeS=135.25f, values={4.5,-0.25,NaN,0,0.001,-12,60}.
+        // The same hex is recorded in BananaSimRecorder.java encodeFrame.
+        {
+            RecordingSchema golden;
+            golden.robotName = "Golden";
+            golden.hash = 0xDEADBEEFu;
+            golden.mechanisms = {
+                { "Elevator", "elevator",
+                  { { "appliedV", "V" }, { "cmdMode", "mode" }, { "cmdDemand", "demand" },
+                    { "pos", "m" }, { "vel", "m/s" }, { "statorA", "A" }, { "supplyA", "A" } } }
+            };
+            Frame frame;
+            frame.flags = 0x23;
+            frame.seq = 0x01020304u;
+            frame.recordingId = 0x5A310001u;
+            frame.fpgaTimeS = 1234.5;
+            frame.matchTimeS = 135.25f;
+            frame.values = { 4.5f, -0.25f, nan, 0.0f, 0.001f, -12.0f, 60.0f };
+            const auto goldenBytes = ::FRCBananaSim::Recording::EncodeFrames(golden, { frame });
+            const char* expectedHex =
+                "5eba0123efbeadde040302010100315a00000000004a934000"
+                "40074300009040000080be0000c07f000000006f12833a000040c100007042";
+            std::string actualHex;
+            const char* digits = "0123456789abcdef";
+            for (uint8_t byte : goldenBytes)
+            {
+                actualHex.push_back(digits[byte >> 4]);
+                actualHex.push_back(digits[byte & 0xF]);
+            }
+            TEST_EXPECT_EQ(ctx, actualHex, std::string(expectedHex));
+            std::vector<Frame> goldenDecoded;
+            TEST_EXPECT_TRUE(ctx, ::FRCBananaSim::Recording::DecodeFrames(
+                goldenBytes.data(), goldenBytes.size(), golden, goldenDecoded, &err));
+            TEST_EXPECT_EQ(ctx, goldenDecoded.size(), size_t{ 1 });
+        }
+
         // Malformed JSON fails closed.
         TEST_EXPECT_FALSE(ctx, ::FRCBananaSim::Recording::ParseSchemaJson("{not json", parsed, &err));
         TEST_EXPECT_FALSE(ctx, ::FRCBananaSim::Recording::ParseSchemaJson(R"({"mechanisms": [{"kind": "arm"}]})", parsed, &err));

@@ -8,7 +8,9 @@
 #include "Calibration/LogBundleImporter.h"
 #include "Recording/FrameCodec.h"
 #include "Recording/RecordingAdapters.h"
+#include "Recording/RecordingStore.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -230,6 +232,218 @@ namespace FRCBananaSim::Recording
         }
 
         out = std::move(rec);
+        return true;
+    }
+
+    namespace
+    {
+        namespace fs = std::filesystem;
+
+        bool IsV3RecordingDir(const fs::path& dir)
+        {
+            std::error_code ec;
+            return fs::is_regular_file(dir / "recording.json", ec);
+        }
+
+        bool IsCompleteV3RecordingDir(const fs::path& dir)
+        {
+            std::error_code ec;
+            return IsV3RecordingDir(dir) && fs::is_regular_file(dir / "frames.csv", ec);
+        }
+
+        bool IsLegacyBundleDir(const fs::path& dir)
+        {
+            std::error_code ec;
+            return fs::is_regular_file(dir / "bundle_meta.json", ec) &&
+                   fs::is_regular_file(dir / "samples.csv", ec);
+        }
+
+        // Sorted directory listing; false (with err set) when the directory
+        // exists but cannot be listed. A missing directory lists as empty.
+        bool ListSorted(const fs::path& dir, std::vector<fs::path>& out, std::string* err)
+        {
+            out.clear();
+            std::error_code ec;
+            if (!fs::exists(dir, ec)) return true;
+            for (const auto& entry : fs::directory_iterator(dir, ec))
+            {
+                out.push_back(entry.path());
+            }
+            if (ec)
+            {
+                if (err) *err = "failed to list " + dir.string() + ": " + ec.message();
+                return false;
+            }
+            std::sort(out.begin(), out.end());
+            return true;
+        }
+
+        // Collects legacy bundle paths (JSON files and bundle directories)
+        // directly inside `dir`. v3 recording folders and anything else
+        // (temp files, unrelated folders) are not legacy runs.
+        void CollectLegacyBundles(const std::vector<fs::path>& children,
+                                  std::vector<fs::path>& out)
+        {
+            std::error_code ec;
+            for (const fs::path& child : children)
+            {
+                if (fs::is_regular_file(child, ec) && child.extension() == ".json")
+                {
+                    out.push_back(child);
+                }
+                else if (fs::is_directory(child, ec) && IsLegacyBundleDir(child))
+                {
+                    out.push_back(child);
+                }
+            }
+        }
+
+        LegacyConvertEntry ConvertOneLegacyRun(const fs::path& source, const std::string& robotDir)
+        {
+            LegacyConvertEntry entry;
+            entry.sourcePath = source.string();
+            // Deterministic destination next to the original, so a re-run
+            // finds the earlier conversion and skips instead of duplicating.
+            std::error_code destEc;
+            const std::string base = fs::is_directory(source, destEc)
+                                         ? source.filename().string()
+                                         : source.stem().string();
+            const fs::path dest = source.parent_path() / (base + "_v3");
+            entry.outputDir = dest.string();
+
+            std::error_code ec;
+            if (fs::exists(dest, ec))
+            {
+                if (IsCompleteV3RecordingDir(dest))
+                {
+                    entry.status = LegacyConvertStatus::Skipped;
+                    entry.message = "already converted";
+                }
+                else
+                {
+                    // Never overwrite whatever is there; surface it instead.
+                    entry.status = LegacyConvertStatus::Failed;
+                    entry.message = "destination " + dest.filename().string() +
+                                    " already exists but is not a complete v3 recording; "
+                                    "left untouched (rename or remove it to convert this run)";
+                }
+                return entry;
+            }
+
+            Recording rec;
+            std::string loadErr;
+            if (!LoadLegacyRun(source.string(), rec, &loadErr))
+            {
+                entry.status = LegacyConvertStatus::Failed;
+                entry.message = loadErr.empty() ? "failed to load legacy bundle" : loadErr;
+                return entry;
+            }
+            rec.robotDir = robotDir;
+            rec.events.push_back({ rec.frames.empty() ? 0.0 : rec.frames.front().fpgaTimeS,
+                                   "batch-converted from " + source.filename().string() +
+                                       "; original v2 bundle kept" });
+
+            std::string saveErr;
+            if (!SaveRecording(dest.string(), rec, &saveErr))
+            {
+                entry.status = LegacyConvertStatus::Failed;
+                entry.message = saveErr.empty() ? "failed to save v3 recording" : saveErr;
+                return entry;
+            }
+            entry.status = LegacyConvertStatus::Converted;
+            entry.frameCount = rec.frames.size();
+            entry.message = "converted " + std::to_string(entry.frameCount) + " frame(s)";
+            return entry;
+        }
+    }
+
+    size_t LegacyConvertReport::ConvertedCount() const
+    {
+        return static_cast<size_t>(std::count_if(entries.begin(), entries.end(),
+            [](const LegacyConvertEntry& e) { return e.status == LegacyConvertStatus::Converted; }));
+    }
+
+    size_t LegacyConvertReport::SkippedCount() const
+    {
+        return static_cast<size_t>(std::count_if(entries.begin(), entries.end(),
+            [](const LegacyConvertEntry& e) { return e.status == LegacyConvertStatus::Skipped; }));
+    }
+
+    size_t LegacyConvertReport::FailedCount() const
+    {
+        return static_cast<size_t>(std::count_if(entries.begin(), entries.end(),
+            [](const LegacyConvertEntry& e) { return e.status == LegacyConvertStatus::Failed; }));
+    }
+
+    std::string LegacyConvertReport::Summary() const
+    {
+        if (entries.empty())
+        {
+            return "No legacy v2 runs found under calibration_runs/; nothing to convert.";
+        }
+        std::string out = "Converted " + std::to_string(ConvertedCount()) +
+                          " legacy run(s) to v3, skipped " + std::to_string(SkippedCount()) +
+                          " already converted, " + std::to_string(FailedCount()) +
+                          " failed. Originals kept.";
+        for (const auto& e : entries)
+        {
+            if (e.status != LegacyConvertStatus::Failed) continue;
+            out += " Failed: " + fs::path(e.sourcePath).filename().string() +
+                   " (" + e.message + ").";
+        }
+        return out;
+    }
+
+    bool ConvertAllLegacyRuns(const std::string& robotDir, LegacyConvertReport& outReport,
+                              std::string* err)
+    {
+        outReport = LegacyConvertReport{};
+        if (robotDir.empty())
+        {
+            if (err) *err = "Robot directory is empty.";
+            return false;
+        }
+        const fs::path runsRoot = fs::path(robotDir) / "calibration_runs";
+
+        std::vector<fs::path> topLevel;
+        if (!ListSorted(runsRoot, topLevel, err)) return false;
+
+        std::vector<fs::path> sources;
+        CollectLegacyBundles(topLevel, sources);
+        std::error_code ec;
+        for (const fs::path& child : topLevel)
+        {
+            if (!fs::is_directory(child, ec)) continue;
+            // backups/ holds archived-away runs; v3 folders and bundle
+            // directories were already handled (or are not target folders).
+            if (child.filename() == "backups" || IsV3RecordingDir(child) ||
+                IsLegacyBundleDir(child))
+            {
+                continue;
+            }
+            std::vector<fs::path> targetChildren;
+            std::string listErr;
+            if (!ListSorted(child, targetChildren, &listErr))
+            {
+                LegacyConvertEntry entry;
+                entry.status = LegacyConvertStatus::Failed;
+                entry.sourcePath = child.string();
+                entry.message = listErr;
+                outReport.entries.push_back(std::move(entry));
+                continue;
+            }
+            CollectLegacyBundles(targetChildren, sources);
+        }
+
+        std::sort(sources.begin(), sources.end());
+        for (const fs::path& source : sources)
+        {
+            outReport.entries.push_back(ConvertOneLegacyRun(source, robotDir));
+        }
+        std::sort(outReport.entries.begin(), outReport.entries.end(),
+                  [](const LegacyConvertEntry& a, const LegacyConvertEntry& b) {
+                      return a.sourcePath < b.sourcePath;
+                  });
         return true;
     }
 }

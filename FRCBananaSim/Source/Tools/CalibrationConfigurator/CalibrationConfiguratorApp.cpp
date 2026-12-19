@@ -11,6 +11,7 @@
 #include "CalibrationConfiguratorApp.h"
 
 #include "Core/ECS/Components/TransformComponent.h"
+#include "Recording/LegacyRunConverter.h"
 #include "Recording/UnitConversion.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
@@ -4138,6 +4139,27 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 {
                     m_statusBanner = "Whole-robot backup move failed: " + err;
                 }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Convert All Runs"))
+            {
+                Recording::LegacyConvertReport report;
+                std::string err;
+                if (Recording::ConvertAllLegacyRuns(m_robotDirBuf, report, &err))
+                {
+                    m_statusBanner = report.Summary();
+                }
+                else
+                {
+                    m_statusBanner = "Convert all runs failed: " + err;
+                }
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Convert every legacy v2 bundle in calibration_runs/ to a v3 "
+                                  "recording folder (<run>_v3) next to the original. Originals "
+                                  "are kept, backups/ is skipped, and runs already converted "
+                                  "are skipped.");
             }
 
             if (!m_backupBatches.empty())
