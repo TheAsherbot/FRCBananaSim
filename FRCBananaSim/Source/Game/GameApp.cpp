@@ -1,27 +1,123 @@
 #include "Game/GameApp.h"
+#include "Game/AnalyticalLimelight.h"
 #include "Game/GameInput.h"
+#include "Game/RobotLogic/AutoAim.h"
 #include "Game/RobotLogic/DriveModule.h"
+#include "Game/RobotLogic/IntakeModule.h"
+#include "Game/RobotLogic/ShooterModule.h"
+#include "Game/RobotLogic/TurretModule.h"
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Field/FieldLoader.h"
+#include "Field/FieldSchema.h"
+#include "Physics/Components/JointComponent.h"
 #include "Playground/RobotSession.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Scene/FieldVisualBuilder.h"
 #include "Renderer/Scene/RobotVisualBuilder.h"
 #include "Renderer/Systems/RenderSystem.h"
+#include "Robot/LinkFrame.h"
+#include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 #include "Utils/Log.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <imgui/imgui.h>
+#include <glm/gtc/quaternion.hpp>
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace FRCBananaSim::Game
 {
+    namespace
+    {
+        std::string Lower(std::string s)
+        {
+            std::transform(s.begin(), s.end(), s.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            return s;
+        }
+        bool Contains(const std::string& haystack, const char* needle)
+        {
+            return Lower(haystack).find(needle) != std::string::npos;
+        }
+
+        // Bind one sidecar mechanism to its plant slot/limits/gear.
+        // Sidecar + assembled plant are the single source; nothing about
+        // the mechanism is re-typed in game code.
+        RobotLogic::MechanismBinding BindMechanism(
+            Core::ECS::Core::Scene& scene, Core::RobotSlot& slot,
+            const Robot::Schema::MechanismConfig& cfg)
+        {
+            RobotLogic::MechanismBinding b;
+            b.name = cfg.name;
+            b.gearRatio = cfg.gearRatio > 0.0 ? cfg.gearRatio : 1.0;
+            b.rollerRadiusM = cfg.rollerRadiusM;
+            for (const auto& roller : slot.loadedSidecar.rollers)
+            {
+                if (roller.mechanism == cfg.name)
+                    b.rollerRadiusM = std::max(b.rollerRadiusM, roller.radiusM);
+            }
+            auto it = slot.robot.mechanismEntities.find(cfg.name);
+            if (it == slot.robot.mechanismEntities.end()) return b;
+            const auto entity = it->second;
+            using namespace Robot::Mechanisms::Components;
+            if (auto* arm = scene.GetComponent<ArmComponent>(entity))
+            {
+                b.present = true;
+                b.gearRatio = arm->gearRatio > 0.0 ? arm->gearRatio : b.gearRatio;
+                b.isServo = arm->actuatorType == ActuatorType::Servo ||
+                            cfg.actuatorType == "servo";
+                b.pwmChannel = arm->pwmChannel;
+                b.servoTravelDeg = cfg.servo.travelRangeDeg > 1.0
+                    ? cfg.servo.travelRangeDeg : 300.0;
+                b.motorSlot = arm->GetPrimaryMotorSlot();
+                if (arm->jointEntity != Core::ECS::Core::invalidEntity)
+                {
+                    if (auto* jc = scene.GetComponent<
+                            Physics::Components::JointComponent>(arm->jointEntity))
+                    {
+                        b.hasLimits = jc->hasLimits;
+                        b.minJointRad = jc->minLimit;
+                        b.maxJointRad = jc->maxLimit;
+                    }
+                }
+                if (!b.hasLimits)
+                {
+                    // Fall back to the sidecar joint override limits.
+                    if (const auto* ov =
+                            slot.loadedSidecar.FindJointOverride(cfg.targetJoint))
+                    {
+                        if (ov->hasLimits)
+                        {
+                            b.hasLimits = true;
+                            const double scale = ov->unit == "deg"
+                                ? RobotLogic::kPi / 180.0 : 1.0;
+                            b.minJointRad = ov->lower * scale;
+                            b.maxJointRad = ov->upper * scale;
+                        }
+                    }
+                }
+            }
+            else if (auto* fw = scene.GetComponent<FlywheelComponent>(entity))
+            {
+                b.present = true;
+                b.gearRatio = fw->gearRatio > 0.0 ? fw->gearRatio : b.gearRatio;
+                b.motorSlot = fw->GetPrimaryMotorSlot();
+                if (b.rollerRadiusM <= 0.0) b.rollerRadiusM = fw->rollerRadiusM;
+            }
+            return b;
+        }
+    }
+
     int RunGame(int argc, char* argv[])
     {
         // Zero setup: same robot discovery as Main (baked bundle layout
@@ -88,6 +184,7 @@ namespace FRCBananaSim::Game
         std::vector<std::pair<Core::ECS::Core::Entity, int>> fieldIndicators;
         bool hasFieldGlb = false;
         std::string fieldStatus = "no field pack found";
+        std::filesystem::path fieldPackDir;
         for (const char* root : { "Resources", "FRCBananaSim/Resources",
                                   "../FRCBananaSim/Resources", "../../FRCBananaSim/Resources" })
         {
@@ -98,11 +195,161 @@ namespace FRCBananaSim::Game
             if (world.LoadFieldFromFile((pack / "field.json").string(), err))
             {
                 fieldStatus = packs[0];
+                fieldPackDir = pack;
                 Renderer::BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
                     pack, false, fieldVisuals, hasFieldGlb, fieldIndicators);
             }
             else fieldStatus = err;
             break;
+        }
+        const auto& fieldManifest = world.GetFieldManifest();
+        const double fieldLengthM = fieldManifest.fieldLengthM > 0.0
+            ? fieldManifest.fieldLengthM : 16.54;
+        const double fieldWidthM = fieldManifest.fieldWidthM > 0.0
+            ? fieldManifest.fieldWidthM : 8.21;
+
+        // ---- Phase 2: robot logic modules bound from the sidecar ----
+        RobotLogic::IntakeModule intake;
+        RobotLogic::ShooterModule shooter;
+        RobotLogic::TurretModule turret;
+        RobotLogic::AutoAim autoAim;
+        std::string mechStatus;
+        for (const auto& cfg : slot->loadedSidecar.mechanisms)
+        {
+            auto binding = BindMechanism(scene, *slot, cfg);
+            if (!binding.present) continue;
+            const std::string role = Lower(cfg.role);
+            if (role == "turret" && !turret.turret.present)
+            {
+                turret.turret = binding;
+                mechStatus += " turret:" + cfg.name;
+            }
+            else if (Contains(cfg.name, "hood") && !shooter.hood.present)
+            {
+                shooter.hood = binding;
+                mechStatus += " hood:" + cfg.name;
+            }
+            else if (role == "flywheel" && !shooter.flywheel.present)
+            {
+                shooter.flywheel = binding;
+                mechStatus += " flywheel:" + cfg.name;
+            }
+            else if ((Contains(cfg.name, "intake") &&
+                      Contains(cfg.name, "pivot")) || role == "four_bar")
+            {
+                if (!intake.pivot.present)
+                {
+                    intake.pivot = binding;
+                    mechStatus += " pivot:" + cfg.name;
+                }
+            }
+            else if (role == "intake")
+            {
+                if (Contains(cfg.name, "funnel") ||
+                    Contains(cfg.name, "basket"))
+                {
+                    shooter.feedRollers.push_back(binding);
+                    mechStatus += " feed:" + cfg.name;
+                }
+                else
+                {
+                    intake.rollers.push_back(binding);
+                    mechStatus += " intake:" + cfg.name;
+                }
+            }
+        }
+        // Robot with no distinct feed rollers: the intake roller doubles
+        // as the feed (modules leave idle demands untouched, so they do
+        // not fight over the shared slot).
+        if (shooter.feedRollers.empty() && !intake.rollers.empty())
+            shooter.feedRollers = intake.rollers;
+        if (mechStatus.empty()) mechStatus = " (none bound)";
+
+        // Hood travel + turret stops come from the plant bindings.
+        if (shooter.hood.present && shooter.hood.hasLimits)
+        {
+            autoAim.config.hoodMinJointRad = shooter.hood.minJointRad;
+            autoAim.config.hoodMaxJointRad = shooter.hood.maxJointRad;
+        }
+        autoAim.config.hasTurret = turret.turret.present;
+        autoAim.config.turretMinAzimuthRad = turret.MinAzimuthRad();
+        autoAim.config.turretMaxAzimuthRad = turret.MaxAzimuthRad();
+
+        // Hub target: blue alliance hub scoring zone from the field pack
+        // (alliance pick is a Phase 3 menu question; blue is the default).
+        bool hasHub = false;
+        RobotLogic::Vec3 hubTarget;
+        for (const auto& zone : fieldManifest.scoringZones)
+        {
+            if (!Contains(zone.alliance, "blue")) continue;
+            if (zone.type != "PieceEntersZone") continue;
+            const bool isHub = Contains(zone.id, "hub") ||
+                               Contains(zone.name, "hub");
+            if (isHub || !hasHub)
+            {
+                hubTarget = { zone.centerM.x, zone.centerM.y, zone.centerM.z };
+                hasHub = true;
+                if (isHub) break;
+            }
+        }
+        // Ball size/mass from the field pack piece type when declared.
+        if (!fieldManifest.pieceTypes.empty())
+        {
+            const auto& piece = fieldManifest.pieceTypes[0];
+            const double diameter = piece.EffectiveSizeM().z;
+            if (diameter > 0.01) autoAim.config.ballRadiusM = diameter * 0.5;
+            if (piece.massKg > 0.01) autoAim.config.ballMassKg = piece.massKg;
+        }
+
+        // Analytical Limelight: sidecar camera (prefer limelight-main),
+        // AprilTags from the field pack. No rendering, no NT.
+        AnalyticalLimelight limelight;
+        std::string cameraStatus = "no camera in sidecar (default mount estimate)";
+        {
+            const Robot::Schema::RobotCameraConfig* chosen = nullptr;
+            for (const auto& cam : slot->loadedSidecar.cameras)
+            {
+                if (!cam.enabled) continue;
+                if (cam.name == "limelight-main") { chosen = &cam; break; }
+                if (!chosen && cam.cameraKind == "limelight_hw") chosen = &cam;
+                if (!chosen) chosen = &cam;
+            }
+            if (chosen)
+            {
+                auto& c = limelight.config;
+                c.mountOffsetRobotM = { chosen->mountOffsetM.x,
+                                        chosen->mountOffsetM.y,
+                                        chosen->mountOffsetM.z };
+                const glm::dvec3 fwd = glm::normalize(chosen->mountRotationQuat) *
+                                       glm::dvec3(1.0, 0.0, 0.0);
+                c.mountYawRad = std::atan2(fwd.y, fwd.x);
+                c.mountPitchRad = std::asin(std::clamp(fwd.z, -1.0, 1.0));
+                c.horizontalFovDeg = chosen->intrinsics.horizontalFovDeg;
+                c.verticalFovDeg = chosen->intrinsics.verticalFovDeg;
+                c.frameRateHz = chosen->targetFps > 1.0 ? chosen->targetFps : 90.0;
+                // Latency from sidecar optics config (not measured).
+                c.latencyS = (chosen->optics.extraPipelineDelayMs +
+                              chosen->optics.exposureTimeMs) / 1000.0;
+                c.latencyJitterS = chosen->optics.latencyJitterMs / 1000.0;
+                cameraStatus = chosen->name;
+            }
+            if (!fieldPackDir.empty())
+            {
+                const std::string layoutName = fieldManifest.aprilTagLayout.empty()
+                    ? "apriltags.json" : fieldManifest.aprilTagLayout;
+                Field::AprilTagLayout layout;
+                std::string tagErr;
+                if (Field::LoadAprilTagLayout(fieldPackDir / layoutName,
+                                              layout, tagErr))
+                {
+                    for (const auto& tag : layout.tags)
+                    {
+                        limelight.tags.push_back(AnalyticalTag{
+                            tag.id, { tag.pos.x, tag.pos.y, tag.pos.z },
+                            tag.yawDeg });
+                    }
+                }
+            }
         }
 
         auto& camera = renderer.GetCamera();
@@ -120,10 +367,19 @@ namespace FRCBananaSim::Game
         GameActions actions;
         bool quit = false;
 
+        // Phase 2 runtime state (HUD + solve cache; AutoAim's numeric
+        // solve runs at 25 Hz, not every 200 Hz plant step).
+        double simTimeS = 0.0;
+        double nextSolveS = 0.0;
+        AnalyticalLimelight::Estimate estimate;
+        RobotLogic::AutoAim::Solution solution;
+        double holdTurretAzimuthRad = 0.0;
+
         auto resetMatch = [&]()
         {
             world.ClearAllGamePieces();
             world.ResetFieldPieces();
+            limelight.Reset();
             // TODO(Phase 3): full match reset (robot pose/score/clock).
         };
 
@@ -131,12 +387,66 @@ namespace FRCBananaSim::Game
         engine.SetFixedUpdateCallback([&](double dt)
         {
             if (state != State::Playing) return;
+            simTimeS += dt;
             Control::SimInputs inputs{};
             inputs.robotEnabled = true;
+            // Per-slot current limits from the sidecar (same seeding
+            // Playground/Main do before driving the plant directly).
+            if (slot->robot.dispatcher)
+                slot->robot.dispatcher->SeedInputLimits(inputs);
             drive.Apply(actions, slot->outputs.gyroYaw, slot->loadedSidecar,
                         slot->outputs, inputs);
-            // Phase 2 stubs: intake/shoot/lift input is real, mechanism
-            // modules land next phase. No duct-tape motor hacks here.
+
+            // True pose/velocity from the plant (engine -> NWU).
+            const auto chassisWorld = Robot::LinkFrame::GetWorld(
+                scene, slot->robot.chassisEntity, &world.GetJoltContext());
+            const glm::dvec3 robotPosNwu = Field::FieldCoords::EngineToWpiNwu(
+                glm::dvec3(chassisWorld.position), fieldLengthM, fieldWidthM);
+            const RobotLogic::Vec3 chassisVelNwu{
+                chassisWorld.linearVelocity.z,
+                chassisWorld.linearVelocity.x,
+                chassisWorld.linearVelocity.y };
+            estimate = limelight.Update(simTimeS,
+                RobotLogic::Vec3{ robotPosNwu.x, robotPosNwu.y, 0.0 },
+                slot->outputs.gyroYaw);
+
+            if (simTimeS >= nextSolveS)
+            {
+                nextSolveS = simTimeS + 0.04; // 25 Hz aim solve
+                RobotLogic::AutoAim::Input aimIn;
+                aimIn.robotPosNwu = estimate.botposeNwu;
+                aimIn.robotYawRad = estimate.botposeYawRad;
+                // Chassis velocity stands in for odometry velocity
+                // (estimate: no odometry noise modeled in the game).
+                aimIn.chassisVelNwu = chassisVelNwu;
+                aimIn.targetNwu = hubTarget;
+                aimIn.hasBotpose = estimate.valid && hasHub;
+                solution = autoAim.Solve(aimIn);
+                if (solution.valid)
+                    holdTurretAzimuthRad = solution.turretAzimuthRad;
+            }
+
+            // Shift = intake, E = lift, Space = aim + spin up + feed
+            // when every interlock is green.
+            intake.Apply(actions.intake && !actions.shoot,
+                         actions.liftIntake && !actions.shoot,
+                         slot->outputs, inputs);
+            turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
+            RobotLogic::ShooterModule::Command shootCmd;
+            shootCmd.spinUp = actions.shoot;
+            shootCmd.feedRequested = actions.shoot;
+            shootCmd.turretOnTarget = solution.valid &&
+                solution.turretInRange && turret.GetStatus().onTarget;
+            // Spin up toward the solved speed; without a solution use a
+            // mid-range estimate so the flywheel is ready when aim locks.
+            shootCmd.targetExitSpeedMps = solution.valid
+                ? solution.exitSpeedMps : 8.0;
+            shootCmd.targetHoodJointRad = solution.valid
+                ? solution.hoodJointRad
+                : 0.5 * (autoAim.config.hoodMinJointRad +
+                         autoAim.config.hoodMaxJointRad);
+            shooter.Apply(shootCmd, dt, slot->outputs, inputs);
+
             world.SetSlotDirectInputs(0, inputs);
             world.Step(dt);
         });
@@ -178,6 +488,10 @@ namespace FRCBananaSim::Game
                 ImGui::Begin(state == State::Menu ? "BananaGame" : "Paused", nullptr,
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
                 ImGui::Text("Field: %s", fieldStatus.c_str());
+                ImGui::Text("Mechanisms:%s", mechStatus.c_str());
+                ImGui::Text("Limelight (analytical): %s, %d tags",
+                            cameraStatus.c_str(),
+                            static_cast<int>(limelight.tags.size()));
                 ImGui::Text("WASD drive, arrows rotate, Shift intake, Space shoot, E lift");
                 ImGui::Text("C: %s drive", drive.fieldCentric ? "field-centric" : "robot-centric");
                 if (ImGui::Button(state == State::Menu ? "Play" : "Resume", ImVec2(220, 40)))
@@ -198,9 +512,29 @@ namespace FRCBananaSim::Game
                 ImGui::Text("%s drive (C to toggle)%s",
                     drive.fieldCentric ? "Field-centric" : "Robot-centric",
                     actions.controllerConnected ? " | controller" : "");
-                if (actions.intake) ImGui::Text("Intake (Phase 2)");
-                if (actions.shoot) ImGui::Text("Shoot (Phase 2)");
-                if (actions.liftIntake) ImGui::Text("Lift intake (Phase 2)");
+                ImGui::Text("Limelight tv=%d tags=%d tx=%.1f (estimate)",
+                            estimate.valid ? 1 : 0, estimate.visibleTagCount,
+                            estimate.txDeg);
+                if (solution.valid)
+                {
+                    ImGui::Text("Aim hub %.2f m az %.0f deg hood %.0f deg exit %.1f m/s%s",
+                        solution.distanceM,
+                        solution.turretAzimuthRad * 180.0 / RobotLogic::kPi,
+                        solution.hoodJointRad * 180.0 / RobotLogic::kPi,
+                        solution.exitSpeedMps,
+                        solution.turretInRange ? "" : " OUT OF TURRET RANGE");
+                }
+                else
+                {
+                    ImGui::Text("Aim: %s",
+                        hasHub ? solution.reason.c_str() : "no hub zone in field pack");
+                }
+                ImGui::Text("Intake %s%s | Flywheel %s | %s",
+                    intake.GetStatus().deployedTarget ? "deployed" : "lifted",
+                    intake.GetStatus().rollersRunning ? " running" : "",
+                    shooter.GetStatus().flywheelAtSpeed ? "at speed" : "spinning",
+                    shooter.GetStatus().feeding ? "FEEDING" :
+                        (actions.shoot ? "holding (interlock)" : "ready"));
                 ImGui::End();
             }
             renderer.EndFrame();

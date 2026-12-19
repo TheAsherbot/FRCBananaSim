@@ -510,6 +510,11 @@ add_executable(BananaGame
     FRCBananaSim/Source/Game/GameApp.cpp
     FRCBananaSim/Source/Game/GameInput.cpp
     FRCBananaSim/Source/Game/RobotLogic/DriveModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/IntakeModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/ShooterModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/TurretModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/AutoAim.cpp
+    FRCBananaSim/Source/Game/AnalyticalLimelight.cpp
 )
 target_compile_definitions(BananaGame PRIVATE NO_PROTOBUF)
 target_include_directories(BananaGame PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})
