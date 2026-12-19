@@ -14,6 +14,10 @@ namespace FRCBananaSim::Game
         bool toggleDriveFrame = false; // edge
         bool pause = false;         // edge (Esc / Start)
         bool restart = false;       // edge (R / Back)
+        int cameraSelect = -1;      // edge: 0-4 for keys 1-5, else -1
+        int cycleCamera = 0;        // edge: +1 (V / RB), -1 (LB)
+        bool toggleDebug = false;   // edge (F3)
+        bool confirm = false;       // edge (Enter / controller A in menus)
         bool controllerConnected = false;
     };
     class GameInput
@@ -22,5 +26,8 @@ namespace FRCBananaSim::Game
         GameActions Poll(const Renderer::Input& input, GLFWwindow* window);
     private:
         bool m_prevToggle = false, m_prevPause = false, m_prevRestart = false;
+        bool m_prevCameraKey[5] = {};
+        bool m_prevCycleNext = false, m_prevCyclePrev = false;
+        bool m_prevDebug = false, m_prevConfirm = false;
     };
 }

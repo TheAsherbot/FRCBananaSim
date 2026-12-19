@@ -1,6 +1,7 @@
 #pragma once
 namespace FRCBananaSim::Game
 {
-    // Phase 1 game app: menu -> drive on baked field/robot, pause/restart.
+    // Game app: menus -> countdown -> full match on the baked
+    // field/robot, HUD, 5 cameras, pause/restart/results.
     int RunGame(int argc, char* argv[]);
 }

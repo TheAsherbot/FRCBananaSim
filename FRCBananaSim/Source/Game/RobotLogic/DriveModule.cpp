@@ -16,8 +16,11 @@ namespace FRCBananaSim::Game::RobotLogic
         if (mag > maxSpeedMps) { vx *= maxSpeedMps / mag; vy *= maxSpeedMps / mag; }
         if (fieldCentric)
         {
-            // Field frame -> robot frame: rotate by -heading.
-            const double c = std::cos(headingRad), s = std::sin(headingRad);
+            // Input is in the reference frame (forward =
+            // fieldReferenceYawRad in the field frame); rotating by
+            // -(heading - reference) takes it straight to robot frame.
+            const double rel = headingRad - fieldReferenceYawRad;
+            const double c = std::cos(rel), s = std::sin(rel);
             const double rvx = c * vx + s * vy;
             const double rvy = -s * vx + c * vy;
             vx = rvx; vy = rvy;

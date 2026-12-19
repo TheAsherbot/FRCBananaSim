@@ -27,6 +27,16 @@ namespace FRCBananaSim::Game
         bool toggle = input.IsKeyDown(GLFW_KEY_C);
         bool pause = input.IsKeyDown(GLFW_KEY_ESCAPE);
         bool restart = input.IsKeyDown(GLFW_KEY_R);
+        bool cycleNext = input.IsKeyDown(GLFW_KEY_V);
+        bool cyclePrev = false;
+        bool debug = input.IsKeyDown(GLFW_KEY_F3);
+        bool confirm = input.IsKeyDown(GLFW_KEY_ENTER) ||
+                       input.IsKeyDown(GLFW_KEY_KP_ENTER);
+        static constexpr int kCameraKeys[5] = {
+            GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_4, GLFW_KEY_5 };
+        for (int i = 0; i < 5; ++i)
+            if (Edge(input.IsKeyDown(kCameraKeys[i]), m_prevCameraKey[i]))
+                a.cameraSelect = i;
         (void)window;
         for (int jid = GLFW_JOYSTICK_1; jid <= GLFW_JOYSTICK_LAST; ++jid)
         {
@@ -43,6 +53,12 @@ namespace FRCBananaSim::Game
             toggle = toggle || pad.buttons[GLFW_GAMEPAD_BUTTON_Y] == GLFW_PRESS;
             pause = pause || pad.buttons[GLFW_GAMEPAD_BUTTON_START] == GLFW_PRESS;
             restart = restart || pad.buttons[GLFW_GAMEPAD_BUTTON_BACK] == GLFW_PRESS;
+            cycleNext = cycleNext ||
+                pad.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] == GLFW_PRESS;
+            cyclePrev = cyclePrev ||
+                pad.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] == GLFW_PRESS;
+            confirm = confirm ||
+                pad.buttons[GLFW_GAMEPAD_BUTTON_A] == GLFW_PRESS;
             break;
         }
         a.driveForward = std::clamp(a.driveForward, -1.0, 1.0);
@@ -51,6 +67,10 @@ namespace FRCBananaSim::Game
         a.toggleDriveFrame = Edge(toggle, m_prevToggle);
         a.pause = Edge(pause, m_prevPause);
         a.restart = Edge(restart, m_prevRestart);
+        if (Edge(cycleNext, m_prevCycleNext)) a.cycleCamera = 1;
+        if (Edge(cyclePrev, m_prevCyclePrev)) a.cycleCamera = -1;
+        a.toggleDebug = Edge(debug, m_prevDebug);
+        a.confirm = Edge(confirm, m_prevConfirm);
         return a;
     }
 }

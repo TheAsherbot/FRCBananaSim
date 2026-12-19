@@ -1,6 +1,10 @@
 #include "Game/GameApp.h"
 #include "Game/AnalyticalLimelight.h"
+#include "Game/GameCameras.h"
 #include "Game/GameInput.h"
+#include "Game/GameMenus.h"
+#include "Game/Hud.h"
+#include "Game/MatchFlow.h"
 #include "Game/RobotLogic/AutoAim.h"
 #include "Game/RobotLogic/DriveModule.h"
 #include "Game/RobotLogic/IntakeModule.h"
@@ -14,6 +18,7 @@
 #include "Field/FieldSchema.h"
 #include "Physics/Components/JointComponent.h"
 #include "Playground/RobotSession.h"
+#include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Scene/FieldVisualBuilder.h"
 #include "Renderer/Scene/RobotVisualBuilder.h"
@@ -30,6 +35,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -151,7 +157,11 @@ namespace FRCBananaSim::Game
         }
         auto& scene = world.GetScene();
         auto renderSystem = std::make_unique<Renderer::Systems::RenderSystem>(scene, renderer);
+        auto* renderSystemPtr = renderSystem.get();
         scene.AddSystem(std::move(renderSystem));
+        // Indicator-light faces are submitted per frame (like Main).
+        std::vector<Renderer::SceneTriangleBatch> sceneExtraTriangles;
+        renderSystemPtr->SetExtraTriangles(&sceneExtraTriangles);
 
         const std::filesystem::path robotDir =
             std::filesystem::path(robotSelection.paths.manifestPath).parent_path();
@@ -168,6 +178,10 @@ namespace FRCBananaSim::Game
 
         Core::RobotSlotConfig slotConfig;
         slotConfig.enabled = true;
+        // Blue alliance, station 2 (alliance pick default). This is
+        // also what makes ScoringEngine credit RobotInZone zones to
+        // Blue and resolves the station start pose on field load.
+        slotConfig.allianceStation = Control::AllianceStation::Blue2;
         slotConfig.paths = robotSelection.paths;
         slotConfig.hasExplicitStartPose = false;
         slotConfig.enableTransports = false; // game drives the plant directly
@@ -276,7 +290,7 @@ namespace FRCBananaSim::Game
         autoAim.config.turretMaxAzimuthRad = turret.MaxAzimuthRad();
 
         // Hub target: blue alliance hub scoring zone from the field pack
-        // (alliance pick is a Phase 3 menu question; blue is the default).
+        // (blue alliance is the default; no alliance pick yet).
         bool hasHub = false;
         RobotLogic::Vec3 hubTarget;
         for (const auto& zone : fieldManifest.scoringZones)
@@ -352,23 +366,78 @@ namespace FRCBananaSim::Game
             }
         }
 
+        auto robotEnginePos = [&]() -> glm::vec3
+        {
+            if (auto* ct = scene.GetComponent<
+                    Core::ECS::Components::TransformComponent>(
+                    slot->robot.chassisEntity))
+                return ct->position;
+            return glm::vec3(0.0f);
+        };
+
+        // GameCameras owns the renderer camera (orbit representation);
+        // keyboard/mouse camera control stays off so WASD/Tab/scroll
+        // never fight the game cameras.
         auto& camera = renderer.GetCamera();
         camera.SetMode(Renderer::Camera::Mode::Orbit);
-        camera.orbitDistance = 6.0f;
-        camera.pitchDegrees = 35.0f;
-        camera.yawDegrees = -90.0f;
-        glm::vec3 lastChassisPos{ 0.0f };
-        bool cameraAnchored = false;
+        camera.SetKeyboardMovementEnabled(false);
+        GameCameras cameras;
+        cameras.Configure(fieldManifest);
+        cameras.Snap(robotEnginePos());
 
-        enum class State { Menu, Playing, Paused };
+        // Robot start pose: Blue2 station pose when the pack defines
+        // one, else the clearance-checked spawn SimulationWorld
+        // resolved on field load (seeded into PracticePose).
+        Field::PoseConfig startPose;
+        if (auto* matchCtl = world.GetMatchController())
+            startPose = matchCtl->PracticePose();
+        if (auto it = fieldManifest.allianceStations.find("Blue2");
+            it != fieldManifest.allianceStations.end() &&
+            it->second.hasStartPose)
+        {
+            startPose.xM = it->second.xM;
+            startPose.yM = it->second.yM;
+            startPose.headingDeg = it->second.headingDeg;
+        }
+
+        enum class State { Menu, Countdown, Playing, Paused, Results };
+        enum class MenuPage { Main, Controls, Quality };
         State state = State::Menu;
+        MenuPage menuPage = MenuPage::Main;
         GameInput input;
         RobotLogic::DriveModule drive;
         GameActions actions;
         bool quit = false;
+        bool showDebug = false; // F3 overlay, off by default
+        MatchFlow::Countdown countdown;
 
-        // Phase 2 runtime state (HUD + solve cache; AutoAim's numeric
-        // solve runs at 25 Hz, not every 200 Hz plant step).
+        // Quality = renderer fidelity tier, in-memory only (never
+        // writes the user's render_profiles.json).
+        int qualityIndex = 2;
+        switch (renderer.GetRenderSettings().fidelityTier)
+        {
+        case Renderer::RenderFidelityTier::LowLegacy: qualityIndex = 0; break;
+        case Renderer::RenderFidelityTier::Medium: qualityIndex = 1; break;
+        case Renderer::RenderFidelityTier::High: qualityIndex = 2; break;
+        case Renderer::RenderFidelityTier::Ultra: qualityIndex = 3; break;
+        default: qualityIndex = 2; break;
+        }
+        auto applyQuality = [&](int index)
+        {
+            static constexpr Renderer::RenderFidelityTier kTiers[4] = {
+                Renderer::RenderFidelityTier::LowLegacy,
+                Renderer::RenderFidelityTier::Medium,
+                Renderer::RenderFidelityTier::High,
+                Renderer::RenderFidelityTier::Ultra };
+            qualityIndex = std::clamp(index, 0, 3);
+            auto profile = renderer.GetRenderSettings();
+            profile.fidelityTier = kTiers[qualityIndex];
+            renderer.ApplyRenderSettings(profile);
+        };
+
+        // Phase 2 runtime state (debug overlay + solve cache;
+        // AutoAim's numeric solve runs at 25 Hz, not every 200 Hz
+        // plant step).
         double simTimeS = 0.0;
         double nextSolveS = 0.0;
         AnalyticalLimelight::Estimate estimate;
@@ -377,24 +446,76 @@ namespace FRCBananaSim::Game
 
         auto resetMatch = [&]()
         {
-            world.ClearAllGamePieces();
+            if (world.HasFieldManifest())
+                world.TeleportRobot(0,
+                    glm::dvec3(startPose.xM, startPose.yM, 0.002),
+                    glm::radians(startPose.headingDeg), true);
+            // ResetFieldPieces only: ClearAllGamePieces destroys the
+            // managed piece entities and the reset cannot respawn
+            // them, which would delete every field ball on restart.
             world.ResetFieldPieces();
+            if (auto* matchCtl = world.GetMatchController())
+            {
+                matchCtl->ClearScore();
+                // Start+Stop: mode Match with the clock at 0 and
+                // stopped; the countdown end calls StartMatch again.
+                matchCtl->StartMatch();
+                matchCtl->StopMatch();
+            }
             limelight.Reset();
-            // TODO(Phase 3): full match reset (robot pose/score/clock).
+            estimate = AnalyticalLimelight::Estimate{};
+            solution = RobotLogic::AutoAim::Solution{};
+            holdTurretAzimuthRad = 0.0;
+            nextSolveS = simTimeS;
+            cameras.Snap(robotEnginePos());
+        };
+        auto startCountdown = [&]()
+        {
+            resetMatch();
+            menuPage = MenuPage::Main;
+            countdown.Start(3.0);
+            state = State::Countdown;
         };
 
         Core::Engine engine(Session::kOuterStepHz, 0.0);
         engine.SetFixedUpdateCallback([&](double dt)
         {
             if (state != State::Playing) return;
+            // Match clock/phase/scoring advance inside world.Step
+            // (MatchController + ScoringEngine); the game only gates
+            // driver input and stops stepping at the buzzer.
+            auto* matchCtl = world.GetMatchController();
+            const double matchElapsedS =
+                matchCtl ? matchCtl->MatchElapsedS() : 0.0;
+            if (matchCtl && MatchFlow::IsFinished(
+                    fieldManifest.matchTiming, matchElapsedS))
+                return; // Update callback moves to Results
+            const bool driverAllowed = !matchCtl ||
+                MatchFlow::DriverControlAllowed(
+                    fieldManifest.matchTiming, matchElapsedS);
+            GameActions effective = actions;
+            if (!driverAllowed)
+            {
+                // Auto: sit still (zero demands, mechanisms idle).
+                effective.driveForward = 0.0;
+                effective.driveLeft = 0.0;
+                effective.rotate = 0.0;
+                effective.intake = false;
+                effective.shoot = false;
+                effective.liftIntake = false;
+            }
             simTimeS += dt;
             Control::SimInputs inputs{};
             inputs.robotEnabled = true;
+            inputs.isAutonomous = matchCtl && MatchFlow::IsAutonomous(
+                fieldManifest.matchTiming, matchElapsedS);
+            inputs.dsAttached = true;
+            inputs.allianceStation = Control::AllianceStation::Blue2;
             // Per-slot current limits from the sidecar (same seeding
             // Playground/Main do before driving the plant directly).
             if (slot->robot.dispatcher)
                 slot->robot.dispatcher->SeedInputLimits(inputs);
-            drive.Apply(actions, slot->outputs.gyroYaw, slot->loadedSidecar,
+            drive.Apply(effective, slot->outputs.gyroYaw, slot->loadedSidecar,
                         slot->outputs, inputs);
 
             // True pose/velocity from the plant (engine -> NWU).
@@ -428,13 +549,13 @@ namespace FRCBananaSim::Game
 
             // Shift = intake, E = lift, Space = aim + spin up + feed
             // when every interlock is green.
-            intake.Apply(actions.intake && !actions.shoot,
-                         actions.liftIntake && !actions.shoot,
+            intake.Apply(effective.intake && !effective.shoot,
+                         effective.liftIntake && !effective.shoot,
                          slot->outputs, inputs);
             turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
             RobotLogic::ShooterModule::Command shootCmd;
-            shootCmd.spinUp = actions.shoot;
-            shootCmd.feedRequested = actions.shoot;
+            shootCmd.spinUp = effective.shoot;
+            shootCmd.feedRequested = effective.shoot;
             shootCmd.turretOnTarget = solution.valid &&
                 solution.turretInRange && turret.GetStatus().onTarget;
             // Spin up toward the solved speed; without a solution use a
@@ -450,92 +571,241 @@ namespace FRCBananaSim::Game
             world.SetSlotDirectInputs(0, inputs);
             world.Step(dt);
         });
-        engine.SetUpdateCallback([&](double)
+        engine.SetUpdateCallback([&](double dt)
         {
             if (renderer.ShouldClose() || quit) { engine.RequestExit(); return; }
             actions = input.Poll(renderer.GetInput(), renderer.GetWindow());
             if (actions.toggleDriveFrame) drive.fieldCentric = !drive.fieldCentric;
-            if (actions.pause && state == State::Playing) state = State::Paused;
-            else if (actions.pause && state == State::Paused) state = State::Playing;
-            if (actions.restart && state != State::Menu) { resetMatch(); state = State::Playing; }
+            if (actions.toggleDebug) showDebug = !showDebug;
+            if (actions.cameraSelect >= 0)
+                cameras.Select(static_cast<GameCameraMode>(actions.cameraSelect));
+            if (actions.cycleCamera != 0) cameras.Cycle(actions.cycleCamera);
 
-            if (auto* ct = scene.GetComponent<Core::ECS::Components::TransformComponent>(
-                    slot->robot.chassisEntity))
+            if (actions.pause && state == State::Playing)
             {
-                if (!cameraAnchored)
-                {
-                    camera.orbitTarget = ct->position + glm::vec3(0.0f, 0.3f, 0.0f);
-                    cameraAnchored = true;
-                }
-                else camera.orbitTarget += ct->position - lastChassisPos;
-                lastChassisPos = ct->position;
+                state = State::Paused;
+                menuPage = MenuPage::Main;
             }
+            else if (actions.pause && state == State::Paused &&
+                     menuPage == MenuPage::Main)
+                state = State::Playing;
+            else if (actions.pause && menuPage != MenuPage::Main &&
+                     (state == State::Menu || state == State::Paused))
+                menuPage = MenuPage::Main;
+
+            if (actions.restart && state != State::Menu) startCountdown();
+            if (actions.confirm)
+            {
+                if (menuPage != MenuPage::Main &&
+                    (state == State::Menu || state == State::Paused))
+                    menuPage = MenuPage::Main;
+                else if (state == State::Menu) startCountdown();
+                else if (state == State::Paused) state = State::Playing;
+                else if (state == State::Results) startCountdown();
+            }
+
+            // Countdown ticks on frame time with the world and the
+            // match clock frozen; at zero the match clock starts.
+            if (state == State::Countdown && countdown.Update(dt))
+            {
+                if (auto* matchCtl = world.GetMatchController())
+                    matchCtl->StartMatch();
+                state = State::Playing;
+            }
+            if (state == State::Playing)
+            {
+                if (auto* matchCtl = world.GetMatchController();
+                    matchCtl && MatchFlow::IsFinished(
+                        fieldManifest.matchTiming,
+                        matchCtl->MatchElapsedS()))
+                {
+                    matchCtl->StopMatch();
+                    state = State::Results;
+                }
+            }
+
+            // Camera pose is applied before BeginFrame, whose
+            // ProcessInput derives the eye from the orbit pose.
+            const GameCameraPose pose = cameras.Update(dt, robotEnginePos());
+            camera.orbitTarget = pose.orbitTarget;
+            camera.yawDegrees = pose.yawDeg;
+            camera.pitchDegrees = pose.pitchDeg;
+            camera.orbitDistance = pose.distanceM;
+            camera.fovDegrees = pose.fovDeg;
+            drive.fieldReferenceYawRad = cameras.FacingHeadingRad();
         });
         engine.SetRenderCallback([&](double)
         {
             if (renderer.ShouldClose()) return;
             if (slot->robot.flywheelSystem) slot->robot.flywheelSystem->RenderUpdate();
             if (slot->robot.swerveSystem) slot->robot.swerveSystem->RenderUpdate();
+            // Indicator lights: bright while the bound zone/segment
+            // is active per the timeline, flashing before a shift
+            // ends, dim otherwise (ScoringEngine::IndicatorLit,
+            // same as Main). Box lights recolor their mesh; picked
+            // faces are submitted as extra triangles each frame.
+            auto* matchCtl = world.GetMatchController();
+            const double matchElapsedS =
+                matchCtl ? matchCtl->MatchElapsedS() : 0.0;
+            const double displayMatchS =
+                (state == State::Menu || state == State::Countdown)
+                    ? 0.0 : matchElapsedS;
+            renderer.SyncAllianceState("Blue", displayMatchS);
+            sceneExtraTriangles.clear();
+            for (const auto& light : fieldManifest.indicatorLights)
+            {
+                if (!light.enabled || light.faceTrianglesM.empty()) continue;
+                const bool lit = !matchCtl ||
+                    matchCtl->Scoring().IndicatorLit(light, displayMatchS);
+                const glm::vec3 base = light.alliance == "Red"
+                    ? glm::vec3(1.0f, 0.15f, 0.15f)
+                    : glm::vec3(0.15f, 0.35f, 1.0f);
+                Renderer::SceneTriangleBatch batch;
+                batch.color = lit ? base : base * 0.12f;
+                batch.positions.reserve(light.faceTrianglesM.size());
+                for (const auto& v : light.faceTrianglesM)
+                {
+                    const auto e = Field::FieldCoords::WpiNwuToEngine(
+                        v, fieldLengthM, fieldWidthM);
+                    batch.positions.push_back(
+                        { static_cast<float>(e.x),
+                          static_cast<float>(e.y) + 0.002f,
+                          static_cast<float>(e.z) });
+                }
+                sceneExtraTriangles.push_back(std::move(batch));
+            }
+            for (auto& [entity, index] : fieldIndicators)
+            {
+                if (index < 0 ||
+                    index >= static_cast<int>(
+                        fieldManifest.indicatorLights.size()))
+                    continue;
+                auto* mesh = scene.GetComponent<
+                    Renderer::Components::MeshComponent>(entity);
+                if (!mesh) continue;
+                const auto& light = fieldManifest.indicatorLights[index];
+                const bool lit = !matchCtl ||
+                    matchCtl->Scoring().IndicatorLit(light, displayMatchS);
+                const glm::vec3 base = light.alliance == "Red"
+                    ? glm::vec3(1.0f, 0.15f, 0.15f)
+                    : glm::vec3(0.15f, 0.35f, 1.0f);
+                mesh->color = lit ? base : base * 0.12f;
+                mesh->alpha = lit ? 1.0f : 0.55f;
+            }
+
             renderer.BeginFrame();
             scene.RenderUpdateSystems();
             renderer.FlushDebugDraw();
 
-            const ImVec2 center(ImGui::GetIO().DisplaySize.x * 0.5f,
-                                ImGui::GetIO().DisplaySize.y * 0.5f);
+            const int blueScore =
+                matchCtl ? matchCtl->Scoring().BlueScore() : 0;
+            const int redScore =
+                matchCtl ? matchCtl->Scoring().RedScore() : 0;
+
+            // HUD: game timer, shift timer, blue/red points, phase.
+            // Nothing else (plan Q10).
+            if (state == State::Playing || state == State::Countdown)
+                DrawHud(ComputeHudState(fieldManifest.matchTiming,
+                                        displayMatchS,
+                                        blueScore, redScore));
+            if (state == State::Countdown)
+                DrawCountdown(countdown.DisplaySeconds());
+
+            MenuInfo menuInfo;
+            menuInfo.blueScore = blueScore;
+            menuInfo.redScore = redScore;
+            menuInfo.qualityIndex = qualityIndex;
+            menuInfo.fieldCentric = drive.fieldCentric;
+            menuInfo.cameraName = cameras.Name();
+            MenuResult menu;
             if (state == State::Menu || state == State::Paused)
             {
-                ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-                ImGui::Begin(state == State::Menu ? "BananaGame" : "Paused", nullptr,
-                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
-                ImGui::Text("Field: %s", fieldStatus.c_str());
-                ImGui::Text("Mechanisms:%s", mechStatus.c_str());
-                ImGui::Text("Limelight (analytical): %s, %d tags",
-                            cameraStatus.c_str(),
-                            static_cast<int>(limelight.tags.size()));
-                ImGui::Text("WASD drive, arrows rotate, Shift intake, Space shoot, E lift");
-                ImGui::Text("C: %s drive", drive.fieldCentric ? "field-centric" : "robot-centric");
-                if (ImGui::Button(state == State::Menu ? "Play" : "Resume", ImVec2(220, 40)))
-                    state = State::Playing;
-                if (state == State::Paused && ImGui::Button("Restart", ImVec2(220, 40)))
-                {
-                    resetMatch();
-                    state = State::Playing;
-                }
-                if (ImGui::Button("Quit", ImVec2(220, 40))) quit = true;
-                ImGui::End();
+                if (menuPage == MenuPage::Controls)
+                    menu = DrawControlsScreen(menuInfo);
+                else if (menuPage == MenuPage::Quality)
+                    menu = DrawQualityMenu(menuInfo);
+                else if (state == State::Menu)
+                    menu = DrawMainMenu(menuInfo);
+                else
+                    menu = DrawPauseMenu(menuInfo);
             }
-            else
+            else if (state == State::Results)
+                menu = DrawResultsMenu(menuInfo);
+            switch (menu.action)
             {
-                ImGui::SetNextWindowPos(ImVec2(16, 16));
-                ImGui::Begin("##hud", nullptr,
-                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration);
-                ImGui::Text("%s drive (C to toggle)%s",
+            case MenuAction::Play:
+            case MenuAction::Restart: startCountdown(); break;
+            case MenuAction::Resume: state = State::Playing; break;
+            case MenuAction::Quit: quit = true; break;
+            case MenuAction::OpenControls: menuPage = MenuPage::Controls; break;
+            case MenuAction::OpenQuality: menuPage = MenuPage::Quality; break;
+            case MenuAction::Back: menuPage = MenuPage::Main; break;
+            case MenuAction::MainMenu:
+                resetMatch();
+                menuPage = MenuPage::Main;
+                state = State::Menu;
+                break;
+            case MenuAction::SetQuality: applyQuality(menu.qualityIndex); break;
+            case MenuAction::None: break;
+            }
+
+            if (showDebug)
+            {
+                char buf[512];
+                std::vector<std::string> lines;
+                lines.push_back("Field: " + fieldStatus);
+                lines.push_back("Mechanisms:" + mechStatus);
+                std::snprintf(buf, sizeof(buf),
+                    "Limelight (analytical): %s, %d tags",
+                    cameraStatus.c_str(),
+                    static_cast<int>(limelight.tags.size()));
+                lines.emplace_back(buf);
+                std::snprintf(buf, sizeof(buf),
+                    "%s drive (C to toggle)%s | camera: %s (1-5/V)",
                     drive.fieldCentric ? "Field-centric" : "Robot-centric",
-                    actions.controllerConnected ? " | controller" : "");
-                ImGui::Text("Limelight tv=%d tags=%d tx=%.1f (estimate)",
-                            estimate.valid ? 1 : 0, estimate.visibleTagCount,
-                            estimate.txDeg);
+                    actions.controllerConnected ? " | controller" : "",
+                    cameras.Name());
+                lines.emplace_back(buf);
+                std::snprintf(buf, sizeof(buf),
+                    "Limelight tv=%d tags=%d tx=%.1f (estimate)",
+                    estimate.valid ? 1 : 0, estimate.visibleTagCount,
+                    estimate.txDeg);
+                lines.emplace_back(buf);
                 if (solution.valid)
                 {
-                    ImGui::Text("Aim hub %.2f m az %.0f deg hood %.0f deg exit %.1f m/s%s",
+                    std::snprintf(buf, sizeof(buf),
+                        "Aim hub %.2f m az %.0f deg hood %.0f deg "
+                        "exit %.1f m/s%s",
                         solution.distanceM,
                         solution.turretAzimuthRad * 180.0 / RobotLogic::kPi,
                         solution.hoodJointRad * 180.0 / RobotLogic::kPi,
                         solution.exitSpeedMps,
                         solution.turretInRange ? "" : " OUT OF TURRET RANGE");
+                    lines.emplace_back(buf);
                 }
                 else
                 {
-                    ImGui::Text("Aim: %s",
-                        hasHub ? solution.reason.c_str() : "no hub zone in field pack");
+                    lines.push_back("Aim: " + (hasHub
+                        ? solution.reason
+                        : std::string("no hub zone in field pack")));
                 }
-                ImGui::Text("Intake %s%s | Flywheel %s | %s",
+                std::snprintf(buf, sizeof(buf),
+                    "Intake %s%s | Flywheel %s | %s",
                     intake.GetStatus().deployedTarget ? "deployed" : "lifted",
                     intake.GetStatus().rollersRunning ? " running" : "",
-                    shooter.GetStatus().flywheelAtSpeed ? "at speed" : "spinning",
+                    shooter.GetStatus().flywheelAtSpeed
+                        ? "at speed" : "spinning",
                     shooter.GetStatus().feeding ? "FEEDING" :
                         (actions.shoot ? "holding (interlock)" : "ready"));
-                ImGui::End();
+                lines.emplace_back(buf);
+                std::snprintf(buf, sizeof(buf),
+                    "Match t=%.1f phase=%s running=%d quality=%s",
+                    matchElapsedS,
+                    matchCtl ? matchCtl->Phase().c_str() : "(none)",
+                    matchCtl && matchCtl->MatchRunning() ? 1 : 0,
+                    QualityName(qualityIndex));
+                lines.emplace_back(buf);
+                DrawDebugOverlay(lines);
             }
             renderer.EndFrame();
         });

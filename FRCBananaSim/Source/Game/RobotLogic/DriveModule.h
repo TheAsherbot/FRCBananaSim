@@ -10,6 +10,11 @@ namespace FRCBananaSim::Game::RobotLogic
     {
     public:
         bool fieldCentric = true; // Q5: field-centric is the default
+        // NWU heading "forward" (W) points along in field-centric
+        // mode. 0 = blue-to-red (blue driver station view); the game
+        // sets it from the active camera so W always drives away
+        // from the camera, including the red-to-blue follow view.
+        double fieldReferenceYawRad = 0.0;
         double maxSpeedMps = 4.5;
         double maxOmegaRadPerSec = 3.141592653589793;
         // headingRad: robot yaw in field frame (gyro). Fills steer/drive

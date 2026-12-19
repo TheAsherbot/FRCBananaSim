@@ -509,6 +509,9 @@ add_executable(BananaGame
     FRCBananaSim/Source/Game/GameMain.cpp
     FRCBananaSim/Source/Game/GameApp.cpp
     FRCBananaSim/Source/Game/GameInput.cpp
+    FRCBananaSim/Source/Game/Hud.cpp
+    FRCBananaSim/Source/Game/GameMenus.cpp
+    FRCBananaSim/Source/Game/GameCameras.cpp
     FRCBananaSim/Source/Game/RobotLogic/DriveModule.cpp
     FRCBananaSim/Source/Game/RobotLogic/IntakeModule.cpp
     FRCBananaSim/Source/Game/RobotLogic/ShooterModule.cpp
