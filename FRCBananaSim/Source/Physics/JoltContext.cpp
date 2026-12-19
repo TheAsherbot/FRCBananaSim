@@ -199,6 +199,11 @@ namespace FRCBananaSim::Physics
         bool hasMaterialLibrary = false;
         Robot::Schema::MaterialLibrary materialLibrary;
         std::unordered_map<uint32_t, std::string> bodyMaterials;
+        // Resolved material-pair cache: ResolveContactProperties
+        // builds a heap string key per contact per step; with
+        // 1000+ awake contacts that allocation+hash serialized
+        // Jolt's job threads. Key = ordered pair of name hashes.
+        mutable std::unordered_map<uint64_t, Robot::Schema::MaterialPairProperties> materialPairCache;
 
         // One-way gates (field colliders): body id -> allowed
         // travel direction + gate center (engine frame).
@@ -735,7 +740,16 @@ namespace FRCBananaSim::Physics
                 if (it2 == bodyMaterials.end()) return;
                 mat2 = it2->second;
             }
-            const auto props = materialLibrary.ResolveContactProperties(mat1, mat2);
+            const uint64_t h1 = std::hash<std::string>{}(mat1);
+            const uint64_t h2 = std::hash<std::string>{}(mat2);
+            const uint64_t pairKey = (h1 < h2)
+                ? (h1 * 1099511628211ULL ^ h2)
+                : (h2 * 1099511628211ULL ^ h1);
+            auto cacheIt = materialPairCache.find(pairKey);
+            if (cacheIt == materialPairCache.end())
+                cacheIt = materialPairCache.emplace(pairKey,
+                    materialLibrary.ResolveContactProperties(mat1, mat2)).first;
+            const auto& props = cacheIt->second;
 
             // Use static friction near zero tangential slip and dynamic friction once sliding
             const JPH::Vec3 relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
@@ -1011,6 +1025,14 @@ namespace FRCBananaSim::Physics
         settings.mNumPositionSteps = PhysicsConfig::defaultPositionSteps;
         settings.mBaumgarte = PhysicsConfig::defaultBaumgarte;
         settings.mDeterministicSimulation = true;
+        // Balls in touching grids/piles jitter above Jolt's default
+        // 0.03 m/s sleep threshold and stay awake forever, so a
+        // 411-ball field solves every contact island every step and
+        // cost grows as more of the pile wakes. Foam pieces at
+        // <0.10 m/s point velocity are at rest for gameplay; let
+        // them sleep (wake on real contact still applies).
+        settings.mPointVelocitySleepThreshold = 0.10f;
+        settings.mTimeBeforeSleep = 0.25f;
         physicsSystem->SetPhysicsSettings(settings);
 
         isInitialized = true;
@@ -1354,6 +1376,7 @@ namespace FRCBananaSim::Physics
         if (!contactListener) return;
         std::lock_guard<std::mutex> lock(contactListener->materialMutex);
         contactListener->materialLibrary = materials;
+        contactListener->materialPairCache.clear();
         contactListener->hasMaterialLibrary = true;
     }
 

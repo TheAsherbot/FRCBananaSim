@@ -506,7 +506,13 @@ namespace FRCBananaSim::Core
             rb->linearVelocity = glm::vec3(0.0f);
             rb->angularVelocity = glm::vec3(0.0f);
             rb->useCCD = false;
-            rb->syncedSleepingPose = false;
+            // Mirror spawn-asleep: a piece reset to rest height with
+            // zero velocity must not wake. Activating all 408 grid
+            // balls on every match reset formed giant touching
+            // islands that rarely re-sleep (physics 21->130 ms).
+            const bool resetAsleep =
+                mp.spawn.z <= mp.config.RestHeightM() + 0.01;
+            rb->syncedSleepingPose = resetAsleep;
             if (!rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
             {
                 auto& bi = joltContext_.GetBodyInterface();
@@ -516,9 +522,12 @@ namespace FRCBananaSim::Core
                         rb->bodyID,
                         JPH::RVec3(posEngine.x, posEngine.y, posEngine.z),
                         JPH::Quat::sIdentity(),
-                        JPH::EActivation::Activate);
+                        resetAsleep ? JPH::EActivation::DontActivate
+                                    : JPH::EActivation::Activate);
                     bi.SetLinearAndAngularVelocity(rb->bodyID, JPH::Vec3::sZero(), JPH::Vec3::sZero());
                     bi.SetMotionQuality(rb->bodyID, JPH::EMotionQuality::Discrete);
+                    if (resetAsleep)
+                        bi.DeactivateBody(rb->bodyID);
                 }
             }
         }

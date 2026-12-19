@@ -22,6 +22,7 @@
 #include "Field/FieldLoader.h"
 #include "Field/FieldSchema.h"
 #include "Physics/Components/JointComponent.h"
+#include "Physics/JoltContext.h"
 #include "Playground/RobotSession.h"
 #include "Renderer/Components/MeshComponent.h"
 #include "Renderer/Renderer.h"
@@ -1277,6 +1278,18 @@ namespace FRCBananaSim::Game
                         gpu.drawCalls, gpu.shadowMs, gpu.shadowPasses,
                         gpu.mainPassMs, gpu.postMs, profile.rig.lightCount);
                     lines.emplace_back(buf);
+                    {
+                        auto& jolt = world.GetJoltContext();
+                        const unsigned awake = jolt.IsInitialized()
+                            ? jolt.GetPhysicsSystem().GetNumActiveBodies(
+                                  JPH::EBodyType::Dynamic)
+                            : 0u;
+                        std::snprintf(buf, sizeof(buf),
+                            "Awake dynamic bodies %u (balls+robot) | "
+                            "physics/step %.2f ms at 4 steps/frame cap",
+                            awake, (physSum / n) / 4.0);
+                        lines.emplace_back(buf);
+                    }
                     std::snprintf(buf, sizeof(buf),
                         "Balls %zu managed + %zu free | tier %s "
                         "shadows %s bloom %s robotGLB %s | F3 profiler",

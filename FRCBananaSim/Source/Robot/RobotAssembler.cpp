@@ -2554,7 +2554,12 @@ namespace FRCBananaSim::Robot
 
         // Keep child-link and net subshapes inside the chassis MutableCompoundShape synchronized
         // with their forward-kinematic transforms in base_link local coordinates.
-        if (robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
+        // Only on the substep where Jolt actually steps (rollerDt > 0):
+        // this ran at the 1 kHz plant rate, and every turret/hood/intake
+        // micro-move called NotifyShapeChanged (broadphase refit of the
+        // whole chassis compound) 1000x/s, waking/re-testing every ball
+        // touching the robot. Jolt only reads shapes at 200 Hz.
+        if (rollerDt > 0.0 && robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
         {
             auto* chassisRb = robot.scene->GetComponent<Physics::Components::RigidBodyComponent>(robot.chassisEntity);
             auto* chassisTc = robot.scene->GetComponent<Core::ECS::Components::TransformComponent>(robot.chassisEntity);
@@ -2589,13 +2594,13 @@ namespace FRCBananaSim::Robot
                         updates.push_back({ entry.subShapeIndex, localPos, localRot });
                         if (dt > 1e-7)
                         {
-                            const glm::vec3 vRel = dPos / static_cast<float>(dt);
+                            const glm::vec3 vRel = dPos / static_cast<float>(rollerDt);
                             glm::vec3 wRel(0.0f);
                             const glm::vec3 dqVec(dq.x, dq.y, dq.z);
                             const float vecLen = glm::length(dqVec);
                             if (vecLen > 1e-6f && angleRad > 1e-6f)
                             {
-                                wRel = (dqVec / vecLen) * (angleRad / static_cast<float>(dt));
+                                wRel = (dqVec / vecLen) * (angleRad / static_cast<float>(rollerDt));
                             }
                             joltCtx.UpdateSubShapeMotion(
                                 chassisRb->bodyID, entry.subShapeTag,
