@@ -376,6 +376,11 @@ namespace FRCBananaSim::Game
         // Indicator-light faces are submitted per frame (like Main).
         std::vector<Renderer::SceneTriangleBatch> sceneExtraTriangles;
         renderSystemPtr->SetExtraTriangles(&sceneExtraTriangles);
+        // AprilTag boards (texture-atlas quads, same submission Main
+        // makes every frame; the game builds them once from the
+        // field pack layout -- tags never move).
+        std::vector<Renderer::AprilTagQuadSubmission> sceneAprilTagQuads;
+        renderSystemPtr->SetAprilTagQuads(&sceneAprilTagQuads);
 
         const std::filesystem::path robotDir =
             std::filesystem::path(robotSelection.paths.manifestPath).parent_path();
@@ -634,11 +639,38 @@ namespace FRCBananaSim::Game
                 if (Field::LoadAprilTagLayout(fieldPackDir / layoutName,
                                               layout, tagErr))
                 {
+                    std::string tagFamily = "tag36h11";
+                    if (chosen)
+                        for (const auto& pipe : chosen->pipelines)
+                            if (pipe.type == "apriltag" &&
+                                !pipe.tagFamily.empty())
+                            { tagFamily = pipe.tagFamily; break; }
                     for (const auto& tag : layout.tags)
                     {
                         limelight.tags.push_back(AnalyticalTag{
                             tag.id, { tag.pos.x, tag.pos.y, tag.pos.z },
                             tag.yawDeg });
+                        // Same quad construction as Main.
+                        const double yaw = tag.yawDeg *
+                            3.14159265358979323846 / 180.0;
+                        const glm::dvec3 centerEng =
+                            Field::FieldCoords::WpiNwuToEngine(
+                                tag.pos, fieldLengthM, fieldWidthM);
+                        Renderer::AprilTagQuadSubmission quad;
+                        quad.centerEngine = glm::vec3(centerEng);
+                        quad.normalEngine = glm::vec3(
+                            static_cast<float>(std::sin(yaw)), 0.0f,
+                            static_cast<float>(std::cos(yaw)));
+                        quad.rightEngine = glm::vec3(
+                            static_cast<float>(std::cos(yaw)), 0.0f,
+                            static_cast<float>(-std::sin(yaw)));
+                        quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
+                        quad.tagSizeM = 0.1651f;
+                        quad.tagId = tag.id;
+                        quad.family = tagFamily;
+                        quad.roughness = 0.42f;
+                        quad.metallic = 0.0f;
+                        sceneAprilTagQuads.push_back(std::move(quad));
                     }
                 }
             }
@@ -681,6 +713,7 @@ namespace FRCBananaSim::Game
         enum class State { Menu, Countdown, Playing, Paused, Results };
         enum class MenuPage { Main, Controls, Quality };
         State state = State::Menu;
+        State resumeState = State::Playing; // where Pause returns to
         MenuPage menuPage = MenuPage::Main;
         GameInput input;
         RobotLogic::DriveModule drive;
@@ -702,13 +735,15 @@ namespace FRCBananaSim::Game
         bool showDebug = false; // F3 overlay, off by default
         MatchFlow::Countdown countdown;
 
-        // Quality = renderer fidelity tier. The first-run default
-        // (Medium, GameSettings) is the preset chosen to hold 60 FPS
-        // on a typical gaming PC; the menu pick persists in
-        // banana_game_settings.txt next to the exe. Only the tier is
-        // overridden -- the rest of the render profile still comes
-        // from Resources/Config/render_profiles.json, which the game
-        // never writes.
+        // Quality = renderer fidelity tier; the menu pick persists
+        // in banana_game_settings.txt next to the exe. The venue
+        // look is the game's own, NOT the saved sim profile: the
+        // shipped render_profiles.json active preset is Performance
+        // / Legacy Fast (2 lights, 4 m ceiling), which lit the game
+        // as one bright pool in the middle of the field. Start from
+        // the Championship Arena factory preset and spread a full
+        // uniform grid over the whole field; render_profiles.json
+        // is never written by the game.
         int qualityIndex = settings.qualityIndex;
         auto applyQuality = [&](int index)
         {
@@ -718,8 +753,20 @@ namespace FRCBananaSim::Game
                 Renderer::RenderFidelityTier::High,
                 Renderer::RenderFidelityTier::Ultra };
             qualityIndex = std::clamp(index, 0, 3);
-            auto profile = renderer.GetRenderSettings();
+            auto profile = Renderer::CreateVenuePreset(
+                Renderer::VenuePresetId::ChampionshipArena);
+            // Keep the player's material/robot-GLB choices; only the
+            // venue lighting + tier are the game's.
+            profile.smartPbr = renderer.GetRenderSettings().smartPbr;
             profile.fidelityTier = kTiers[qualityIndex];
+            profile.rig.arrangement = Renderer::RigArrangement::UniformGrid;
+            profile.rig.lightCount = 12;
+            profile.rig.ceilingHeightM = 11.0f;
+            profile.rig.arenaLengthM = static_cast<float>(fieldLengthM);
+            profile.rig.arenaWidthM = static_cast<float>(fieldWidthM);
+            profile.rig.beamSpreadScale = 1.15f;
+            profile.rig.masterIntensity = 1.1f;
+            profile.ibl.enabled = true;
             renderer.ApplyRenderSettings(profile);
             settings.qualityIndex = qualityIndex;
             saveSettings();
@@ -904,14 +951,16 @@ namespace FRCBananaSim::Game
                 saveSettings();
             }
 
-            if (actions.pause && state == State::Playing)
+            if (actions.pause &&
+                (state == State::Playing || state == State::Countdown))
             {
+                resumeState = state;
                 state = State::Paused;
                 menuPage = MenuPage::Main;
             }
             else if (actions.pause && state == State::Paused &&
                      menuPage == MenuPage::Main)
-                state = State::Playing;
+                state = resumeState;
             else if (actions.pause && menuPage != MenuPage::Main &&
                      (state == State::Menu || state == State::Paused))
                 menuPage = MenuPage::Main;
@@ -923,7 +972,7 @@ namespace FRCBananaSim::Game
                     (state == State::Menu || state == State::Paused))
                     menuPage = MenuPage::Main;
                 else if (state == State::Menu) startCountdown();
-                else if (state == State::Paused) state = State::Playing;
+                else if (state == State::Paused) state = resumeState;
                 else if (state == State::Results) startCountdown();
             }
 
@@ -1058,7 +1107,7 @@ namespace FRCBananaSim::Game
             {
             case MenuAction::Play:
             case MenuAction::Restart: startCountdown(); break;
-            case MenuAction::Resume: state = State::Playing; break;
+            case MenuAction::Resume: state = resumeState; break;
             case MenuAction::Quit: quit = true; break;
             case MenuAction::OpenControls: menuPage = MenuPage::Controls; break;
             case MenuAction::OpenQuality: menuPage = MenuPage::Quality; break;

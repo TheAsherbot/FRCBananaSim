@@ -18,27 +18,36 @@ namespace FRCBananaSim::Game
     GameActions GameInput::Poll(const Renderer::Input& input, GLFWwindow* window)
     {
         GameActions a;
-        a.driveForward = (input.IsKeyDown(GLFW_KEY_W) ? 1.0 : 0.0) - (input.IsKeyDown(GLFW_KEY_S) ? 1.0 : 0.0);
-        a.driveLeft = (input.IsKeyDown(GLFW_KEY_A) ? 1.0 : 0.0) - (input.IsKeyDown(GLFW_KEY_D) ? 1.0 : 0.0);
-        a.rotate = (input.IsKeyDown(GLFW_KEY_LEFT) ? 1.0 : 0.0) - (input.IsKeyDown(GLFW_KEY_RIGHT) ? 1.0 : 0.0);
-        a.intake = input.IsKeyDown(GLFW_KEY_LEFT_SHIFT) || input.IsKeyDown(GLFW_KEY_RIGHT_SHIFT);
-        a.shoot = input.IsKeyDown(GLFW_KEY_SPACE);
-        a.liftIntake = input.IsKeyDown(GLFW_KEY_E);
-        bool toggle = input.IsKeyDown(GLFW_KEY_C);
-        bool pause = input.IsKeyDown(GLFW_KEY_ESCAPE);
-        bool restart = input.IsKeyDown(GLFW_KEY_R);
-        bool cycleNext = input.IsKeyDown(GLFW_KEY_V);
+        // Poll GLFW directly: Renderer::Input is refreshed inside
+        // BeginFrame (render), after the update callback that polls
+        // us, so its snapshot is a frame stale -- and if a menu
+        // button kept ImGui focus, Space/Enter went to the button.
+        // Direct glfwGetKey is the live keyboard state.
+        auto keyDown = [&](int key)
+        {
+            return window ? glfwGetKey(window, key) == GLFW_PRESS
+                          : input.IsKeyDown(key);
+        };
+        a.driveForward = (keyDown(GLFW_KEY_W) ? 1.0 : 0.0) - (keyDown(GLFW_KEY_S) ? 1.0 : 0.0);
+        a.driveLeft = (keyDown(GLFW_KEY_A) ? 1.0 : 0.0) - (keyDown(GLFW_KEY_D) ? 1.0 : 0.0);
+        a.rotate = (keyDown(GLFW_KEY_LEFT) ? 1.0 : 0.0) - (keyDown(GLFW_KEY_RIGHT) ? 1.0 : 0.0);
+        a.intake = keyDown(GLFW_KEY_LEFT_SHIFT) || keyDown(GLFW_KEY_RIGHT_SHIFT);
+        a.shoot = keyDown(GLFW_KEY_SPACE);
+        a.liftIntake = keyDown(GLFW_KEY_E);
+        bool toggle = keyDown(GLFW_KEY_C);
+        bool pause = keyDown(GLFW_KEY_ESCAPE);
+        bool restart = keyDown(GLFW_KEY_R);
+        bool cycleNext = keyDown(GLFW_KEY_V);
         bool cyclePrev = false;
-        bool feed = input.IsKeyDown(GLFW_KEY_F);
-        bool debug = input.IsKeyDown(GLFW_KEY_F3);
-        bool confirm = input.IsKeyDown(GLFW_KEY_ENTER) ||
-                       input.IsKeyDown(GLFW_KEY_KP_ENTER);
+        bool feed = keyDown(GLFW_KEY_F);
+        bool debug = keyDown(GLFW_KEY_F3);
+        bool confirm = keyDown(GLFW_KEY_ENTER) ||
+                       keyDown(GLFW_KEY_KP_ENTER);
         static constexpr int kCameraKeys[5] = {
             GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_4, GLFW_KEY_5 };
         for (int i = 0; i < 5; ++i)
-            if (Edge(input.IsKeyDown(kCameraKeys[i]), m_prevCameraKey[i]))
+            if (Edge(keyDown(kCameraKeys[i]), m_prevCameraKey[i]))
                 a.cameraSelect = i;
-        (void)window;
         for (int jid = GLFW_JOYSTICK_1; jid <= GLFW_JOYSTICK_LAST; ++jid)
         {
             GLFWgamepadstate pad{};
