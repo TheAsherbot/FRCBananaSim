@@ -97,5 +97,6 @@ namespace FRCBananaSim::Calibration
         int timeoutMs,
         std::string& outBody,
         int& outStatus,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        const std::atomic<bool>* cancel = nullptr);
 }
