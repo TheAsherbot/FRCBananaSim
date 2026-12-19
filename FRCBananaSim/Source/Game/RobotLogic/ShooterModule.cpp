@@ -49,10 +49,14 @@ namespace FRCBananaSim::Game::RobotLogic
 
         if (flywheel.present && cmd.spinUp && targetJointRadPerSec != 0.0)
         {
-            // Velocity gains (V per rotor RPS): kV from a Kraken-class
-            // free speed ~110 rotor RPS at 12 V. Estimate.
+            // Velocity gains (V per rotor RPS): kV from the Kraken
+            // X44 free speed 7758 rpm = 129 rotor RPS at 12 V, so
+            // kV = 12/129 = 0.093. The old kV 0.11 (110 RPS) drove
+            // the wheel to ~110% of target in sim, outside the
+            // at-speed window, so feeding stopped ~0.4 s after it
+            // started and never resumed (reproduced 2026-12-19).
             static constexpr Control::ClosedLoopGains kFlywheelGains{
-                0.10, 0.0, 0.0, 0.10, 0.11, 0.0, 0.0 };
+                0.20, 0.0, 0.0, 0.10, 0.093, 0.0, 0.0 };
             CommandJointVelocity(flywheel, targetJointRadPerSec,
                                  kFlywheelGains, inputs);
         }
@@ -75,8 +79,9 @@ namespace FRCBananaSim::Game::RobotLogic
         m_status.feeding = cmd.feedRequested && cmd.turretOnTarget &&
             m_status.flywheelAtSpeed && m_status.hoodSettled &&
             m_status.hasFeed;
+        // Same X44 kV as the flywheel (see above).
         static constexpr Control::ClosedLoopGains kFeedGains{
-            0.08, 0.0, 0.0, 0.10, 0.11, 0.0, 0.0 };
+            0.15, 0.0, 0.0, 0.10, 0.093, 0.0, 0.0 };
         for (const auto& roller : feedRollers)
         {
             if (!cmd.spinUp && !cmd.feedRequested) continue; // idle: see above

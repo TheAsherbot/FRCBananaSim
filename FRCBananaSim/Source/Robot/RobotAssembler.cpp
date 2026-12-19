@@ -1084,20 +1084,24 @@ namespace FRCBananaSim::Robot
                 }
 
                 // Rest-pose capture for forward kinematics at spawn.
-                // The CAD rest pose is q = 0 unless the joint limits
-                // exclude 0 (e.g. a turret authored over [pi/2, 3pi/2]):
-                // then the mechanism plant's hard stop forces q to the
-                // nearest limit on its first step, so seed the joint
-                // state and the FK rest position at that same limit.
-                // Seeding q = 0 with restPosition = 0 left the plant to
-                // snap q to the limit while FK rotated the link subtree
-                // (q - restPosition) away from its CAD pose.
+                // The CAD rest pose is q = 0 when the joint limits
+                // include 0. When they exclude 0 (e.g. a turret
+                // authored over [pi/2, 3pi/2] = left stop, forward,
+                // right stop), the CAD pose is the center of travel:
+                // seed q and the FK rest position at the limit center
+                // so FK rotation (q - restPosition) is zero at the CAD
+                // pose and the stops land symmetric about it. Seeding
+                // at the nearest limit instead shifted the whole visual
+                // sweep by half the travel (turret swept front->back
+                // through one side instead of left->front->right).
                 // Hinges only: arm/differential plants enforce the joint
                 // limits as hard stops; the elevator plant's stops are
                 // its own height limits, not the slider joint limits.
                 const float restQ = (jc.type == Physics::Components::JointType::Hinge &&
                         jc.hasLimits && jc.minLimit <= jc.maxLimit)
-                    ? std::clamp(0.0f, jc.minLimit, jc.maxLimit)
+                    ? ((jc.minLimit <= 0.0f && jc.maxLimit >= 0.0f)
+                           ? 0.0f
+                           : 0.5f * (jc.minLimit + jc.maxLimit))
                     : 0.0f;
                 jc.SetState(restQ, 0.0);
                 jc.restCaptured = true;
