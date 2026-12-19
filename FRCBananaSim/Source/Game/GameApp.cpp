@@ -1282,7 +1282,7 @@ namespace FRCBananaSim::Game
                         auto& jolt = world.GetJoltContext();
                         const unsigned awake = jolt.IsInitialized()
                             ? jolt.GetPhysicsSystem().GetNumActiveBodies(
-                                  JPH::EBodyType::Dynamic)
+                                  JPH::EBodyType::RigidBody)
                             : 0u;
                         std::snprintf(buf, sizeof(buf),
                             "Awake dynamic bodies %u (balls+robot) | "
