@@ -18,13 +18,14 @@ namespace FRCBananaSim::Game::RobotLogic
             static constexpr Control::ClosedLoopGains kHoodGains{
                 24.0, 0.0, 1.2, 0.0, 0.0, 0.0, 0.0 };
             CommandJointPosition(hood, target, kHoodGains, inputs);
-            if (std::abs(target - m_lastHoodTargetRad) > 1e-4)
-                m_hoodStillTimeS = 0.0;
-            else
-                m_hoodStillTimeS += dtS;
-            m_lastHoodTargetRad = target;
+            if (m_hoodEstRad > 1e8) m_hoodEstRad = target;
+            const double maxStep =
+                config.hoodServoSlewRadPerSecEstimate * dtS;
+            m_hoodEstRad += Clamp(target - m_hoodEstRad,
+                                  -maxStep, maxStep);
             m_status.hoodSettled = hood.isServo
-                ? (m_hoodStillTimeS >= config.hoodServoSettleS_Estimate)
+                ? (std::abs(m_hoodEstRad - target) <=
+                   config.hoodAtTargetTolRad)
                 : (std::abs(JointAngleRad(hood, outputs) - target) <=
                    config.hoodAtTargetTolRad);
         }

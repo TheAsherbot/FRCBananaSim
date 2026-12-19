@@ -174,6 +174,13 @@ namespace FRCBananaSim::Game
                         b.hasLimits = jc->hasLimits;
                         b.minJointRad = jc->minLimit;
                         b.maxJointRad = jc->maxLimit;
+                        // Engine frame: +Y is up. A turret joint
+                        // authored with a down axis rotates CW for
+                        // increasing q; read the real sign instead
+                        // of assuming CCW (wrong-side turret).
+                        if (std::abs(jc->restAxisWorld.y) > 0.5f)
+                            b.jointAxisUpSign =
+                                jc->restAxisWorld.y > 0.0f ? 1.0 : -1.0;
                     }
                 }
                 if (!b.hasLimits)
@@ -619,6 +626,10 @@ namespace FRCBananaSim::Game
             shooter.feedRollers = intake.rollers;
         if (mechStatus.empty()) mechStatus = " (none bound)";
 
+        // Turret rotation direction from the real joint axis sign.
+        if (turret.turret.present)
+            turret.config.directionSignEstimate =
+                turret.turret.jointAxisUpSign;
         // Hood travel + turret stops come from the plant bindings.
         if (shooter.hood.present && shooter.hood.hasLimits)
         {
@@ -757,6 +768,15 @@ namespace FRCBananaSim::Game
                                 std::to_string(glm::degrees(
                                     turret.turret.maxJointRad)) + " deg"
                           : std::string("none"))
+                  << " | turret axis up-sign "
+                  << turret.turret.jointAxisUpSign
+                  << " | joint min/center/max azimuth deg "
+                  << glm::degrees(turret.AzimuthForJoint(
+                         turret.turret.minJointRad)) << "/"
+                  << glm::degrees(turret.CenterAzimuthRad()) << "/"
+                  << glm::degrees(turret.AzimuthForJoint(
+                         turret.turret.maxJointRad))
+                  << " (0=front +90=left 180=back -90=right)"
                   << "\n";
         GameCameras cameras;
         cameras.Configure(fieldManifest);
@@ -775,6 +795,23 @@ namespace FRCBananaSim::Game
             startPose.xM = it->second.xM;
             startPose.yM = it->second.yM;
             startPose.headingDeg = it->second.headingDeg;
+        }
+        // Spawn with the turret's center of travel pointing at the
+        // hub. Comp 2's turret sweeps left-back-right, so the
+        // station heading (nose at the hub) puts the hub dead
+        // front -- outside the hard stops: turret clamped to a
+        // side stop and the feed interlock never goes green, so
+        // balls jam at the funnel. Heading = hub direction minus
+        // turret center azimuth (back-to-hub for Comp 2).
+        if (hasHub && turret.turret.present)
+        {
+            const double hubDirRad = std::atan2(
+                hubTarget.y - startPose.yM, hubTarget.x - startPose.xM);
+            startPose.headingDeg = glm::degrees(RobotLogic::WrapPi(
+                hubDirRad - turret.CenterAzimuthRad()));
+            std::cout << "[BananaGame] spawn heading deg "
+                      << startPose.headingDeg
+                      << " (turret center toward hub)\n";
         }
 
         enum class State { Menu, Countdown, Playing, Paused, Results };
@@ -1534,6 +1571,19 @@ namespace FRCBananaSim::Game
                             ? world.GetPieceManager()->SpawnerStock(
                                   feedSpawnerIndex)
                             : -1);
+                    lines.emplace_back(buf);
+                    const auto& ss = shooter.GetStatus();
+                    std::snprintf(buf, sizeof(buf),
+                        "Feed %s | turretInRange %s onTarget %s | "
+                        "flywheelAtSpeed %s (%.0f/%.0f rad/s) | "
+                        "hoodSettled %s",
+                        ss.feeding ? "RUNNING" : "blocked",
+                        solution.turretInRange ? "yes" : "NO",
+                        ts.onTarget ? "yes" : "no",
+                        ss.flywheelAtSpeed ? "yes" : "no",
+                        ss.actualFlywheelJointRadPerSec,
+                        ss.targetFlywheelJointRadPerSec,
+                        ss.hoodSettled ? "yes" : "no");
                     lines.emplace_back(buf);
                 }
                 DrawDebugOverlay(lines);

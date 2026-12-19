@@ -27,10 +27,15 @@ namespace FRCBananaSim::Game::RobotLogic
             double feedDirectionSignEstimate = 1.0;
             double atSpeedFraction = 0.97;   // within 3% below target
             double atSpeedOvershoot = 1.06;  // and not wildly over
-            // Servo hood has no position feedback in the plant outputs;
-            // treat it as settled this long after the target stops
-            // moving. Estimate from a goBILDA torque servo's slew.
-            double hoodServoSettleS_Estimate = 0.25;
+            // Servo hood has no position feedback in the plant
+            // outputs; estimate its position by slewing toward the
+            // target at this rate and call it settled within
+            // hoodAtTargetTolRad. (The old target-still timer reset
+            // on every 25 Hz aim solve while driving, so the feed
+            // interlock never went green on the move and balls
+            // jammed at the funnel.) Estimate from a goBILDA torque
+            // servo's slew.
+            double hoodServoSlewRadPerSecEstimate = 4.0;
             double hoodAtTargetTolRad = 0.02;
         };
         struct Command
@@ -65,7 +70,6 @@ namespace FRCBananaSim::Game::RobotLogic
 
     private:
         Status m_status;
-        double m_lastHoodTargetRad = 1e9;
-        double m_hoodStillTimeS = 0.0;
+        double m_hoodEstRad = 1e9; // 1e9 = uninitialized
     };
 }

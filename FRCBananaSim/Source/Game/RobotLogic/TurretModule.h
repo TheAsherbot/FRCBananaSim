@@ -27,7 +27,10 @@ namespace FRCBananaSim::Game::RobotLogic
             // the real robot.
             double azimuthAtJointCenterRadEstimate = kPi;
             // +1 = increasing joint angle rotates CCW (left -> back ->
-            // right over the Comp 2 [90deg, 270deg] stops).
+            // right over the Comp 2 [90deg, 270deg] stops); -1 if
+            // the manifest joint axis points down. GameApp sets
+            // this from the assembled joint's real axis sign --
+            // the default is only for robots with no joint data.
             double directionSignEstimate = 1.0;
             double onTargetTolRad = 0.026; // ~1.5 deg
         };

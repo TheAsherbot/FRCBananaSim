@@ -51,6 +51,13 @@ namespace FRCBananaSim::Game::RobotLogic
         // dispatcher that applies sidecar controller inversion in
         // Main, so the sign lives on the binding.
         double directionSign = 1.0;
+        // Sign of the joint axis vs world up (engine +Y) at rest,
+        // read from the assembled plant JointComponent. +1 = joint
+        // axis points up (increasing q rotates CCW from above),
+        // -1 = axis points down (increasing q rotates CW). The
+        // manifest axis direction is authored in CAD and can be
+        // either; modules must not guess it.
+        double jointAxisUpSign = 1.0;
         bool isServo = false;        // PWM servo instead of a CAN motor
         uint32_t pwmChannel = 0;
         double servoTravelDeg = 300.0;
