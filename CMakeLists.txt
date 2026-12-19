@@ -42,8 +42,15 @@ if (MSVC)
     # restart dropped the default CRT/Win32 libs (652 unresolved
     # _purecall/wcscmp/__imp_* in BananaGame). Ask for /LTCG up front and
     # name the static CRT libs explicitly so they always resolve.
+    # They must go LAST on each link line (appended per-target below,
+    # after all targets exist): directory-scope link_libraries() put
+    # libcmt first, so the CRT's operator new/delete were pulled before
+    # FRCBananaPlant's MemoryTracker overrides (active in Debug and in
+    # RelWithDebInfo via SIM_FORCE_PROFILING) -> LNK2005 duplicates.
+    # Project libs first = MemoryTracker wins, CRT fills the rest,
+    # exactly how Debug/Main linked before the explicit libs existed.
     add_link_options("$<$<NOT:$<CONFIG:Debug>>:/LTCG>")
-    link_libraries("$<IF:$<CONFIG:Debug>,libcmtd,libcmt>" "$<IF:$<CONFIG:Debug>,libcpmtd,libcpmt>" oldnames)
+    set(BANANA_CRT_LIBS "$<IF:$<CONFIG:Debug>,libcmtd,libcmt>" "$<IF:$<CONFIG:Debug>,libcpmtd,libcpmt>" oldnames)
 endif()
 
 # Core plant/calibration include directories (strictly free of Jolt, GLFW, glad, ImGui)
@@ -675,6 +682,20 @@ target_link_libraries(FRCBananaSim_Tests PRIVATE
     FRCBananaNT4
     FRCBananaPlant
 )
+
+# Explicit static CRT libs, appended LAST to every exe/DLL link line
+# (see BANANA_CRT_LIBS note at the top): after the project libs so
+# MemoryTracker's operator new/delete win over libcmt's, while still
+# resolving the CRT symbols the LTCG restart pass dropped.
+if (MSVC)
+    foreach(banana_target
+            FRCBananaEngine halsim_bananasim
+            FRCBananaSim Playground SidecarConfigurator FieldBuilder
+            FRCBananaSimHeadless CalibrationConfigurator MatchRecorder
+            BananaGame FRCBananaSim_Tests)
+        target_link_libraries(${banana_target} PRIVATE ${BANANA_CRT_LIBS})
+    endforeach()
+endif()
 
 bananasim_copy_onnx_dll(FRCBananaEngine)
 bananasim_copy_onnx_dll(FRCBananaSim)
