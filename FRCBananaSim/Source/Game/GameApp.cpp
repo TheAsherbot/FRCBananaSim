@@ -1,6 +1,7 @@
 #include "Game/GameApp.h"
 #include "Game/AnalyticalLimelight.h"
 #include "Game/AssetDiscovery.h"
+#include "Game/EmbeddedAssets.h"
 #include "Game/FieldPackSelect.h"
 #include "Game/GameCameras.h"
 #include "Game/GameInput.h"
@@ -260,8 +261,12 @@ namespace FRCBananaSim::Game
             // launch cwd to the real Resources. Anchor cwd at its
             // parent so every CWD-relative discovery (robot, field,
             // render profiles) resolves the same asset root.
-            const auto resourcesDir =
+            auto resourcesDir =
                 FindGameResourcesDir({ exeDir, launchDir });
+            // No folder Resources anywhere: single-exe build --
+            // extract the embedded packs to the cache and use them.
+            if (resourcesDir.empty())
+                resourcesDir = ExtractEmbeddedResources();
             std::filesystem::current_path(
                 resourcesDir.empty() ? exeDir
                                      : resourcesDir.parent_path(), ec);

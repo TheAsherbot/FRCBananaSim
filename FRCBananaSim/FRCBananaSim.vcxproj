@@ -104,6 +104,9 @@
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
       <DelayLoadDLLs>onnxruntime.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
+    <PreBuildEvent>
+      <Command>python "$(ProjectDir)..\Tools\embed_game_assets.py" --repo-root "$(ProjectDir).." --out-dir "$(IntDir)game_assets"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>if exist "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" copy /Y "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" "$(OutDir)onnxruntime.dll"</Command>
     </PostBuildEvent>
@@ -133,6 +136,9 @@
       <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
       <DelayLoadDLLs>onnxruntime.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
+    <PreBuildEvent>
+      <Command>python "$(ProjectDir)..\Tools\embed_game_assets.py" --repo-root "$(ProjectDir).." --out-dir "$(IntDir)game_assets"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>if exist "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" copy /Y "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" "$(OutDir)onnxruntime.dll"</Command>
     </PostBuildEvent>
@@ -158,6 +164,9 @@
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
       <DelayLoadDLLs>onnxruntime.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
+    <PreBuildEvent>
+      <Command>python "$(ProjectDir)..\Tools\embed_game_assets.py" --repo-root "$(ProjectDir).." --out-dir "$(IntDir)game_assets"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>if exist "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" copy /Y "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" "$(OutDir)onnxruntime.dll"</Command>
     </PostBuildEvent>
@@ -187,6 +196,9 @@
       <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
       <DelayLoadDLLs>onnxruntime.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
+    <PreBuildEvent>
+      <Command>python "$(ProjectDir)..\Tools\embed_game_assets.py" --repo-root "$(ProjectDir).." --out-dir "$(IntDir)game_assets"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>if exist "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" copy /Y "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" "$(OutDir)onnxruntime.dll"</Command>
     </PostBuildEvent>
@@ -235,6 +247,7 @@
     <ClCompile Include="Source\Main.cpp" />
     <!-- 2026Game branch: game sources so VS F5 (Main) runs BananaGame; no GameMain.cpp (duplicate main) -->
     <ClCompile Include="Source\Game\GameApp.cpp" />
+    <ResourceCompile Include="$(IntDir)game_assets\banana_game_assets.rc" />
     <ClCompile Include="Source\Game\GameInput.cpp" />
     <ClCompile Include="Source\Game\Hud.cpp" />
     <ClCompile Include="Source\Game\GameMenus.cpp" />

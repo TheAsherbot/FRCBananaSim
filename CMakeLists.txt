@@ -351,6 +351,31 @@ endif()
 # FRCBananaSim Main target, whose main() launches the game by default
 # (--sim runs the old sim). GameMain.cpp is BananaGame-only: Main.cpp
 # provides the FRCBananaSim entry point, so no duplicate main.
+# Single-exe game assets (Windows): embed baked field/robot packs as
+# RCDATA resources at build time; EmbeddedAssets.h extracts them to a
+# cache on first run. Folder Resources still wins when present.
+set(GAME_ASSET_RC "")
+if (WIN32)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(GAME_ASSET_DIR ${CMAKE_CURRENT_BINARY_DIR}/game_assets)
+    file(GLOB_RECURSE GAME_ASSET_DEPS CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/Robots/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/Fields/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/Config/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/banana_sim.cfg)
+    add_custom_command(
+        OUTPUT ${GAME_ASSET_DIR}/banana_game_assets.rc
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/Tools/embed_game_assets.py
+            --repo-root ${CMAKE_CURRENT_SOURCE_DIR}
+            --out-dir ${GAME_ASSET_DIR}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Tools/embed_game_assets.py
+                ${GAME_ASSET_DEPS}
+        COMMENT "Embedding BananaGame assets into the exe"
+        VERBATIM)
+    set(GAME_ASSET_RC ${GAME_ASSET_DIR}/banana_game_assets.rc)
+endif()
+
 set(GAME_SOURCES
     FRCBananaSim/Source/Game/GameApp.cpp
     FRCBananaSim/Source/Game/GameInput.cpp
@@ -369,6 +394,7 @@ set(GAME_SOURCES
 add_executable(FRCBananaSim
     ${ENGINE_SOURCES}
     ${GAME_SOURCES}
+    ${GAME_ASSET_RC}
     FRCBananaSim/Source/Main.cpp
 )
 
@@ -527,6 +553,7 @@ target_link_libraries(MatchRecorder PRIVATE
 add_executable(BananaGame
     FRCBananaSim/Source/Game/GameMain.cpp
     ${GAME_SOURCES}
+    ${GAME_ASSET_RC}
 )
 target_compile_definitions(BananaGame PRIVATE NO_PROTOBUF)
 target_include_directories(BananaGame PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})
