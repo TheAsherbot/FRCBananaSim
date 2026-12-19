@@ -168,6 +168,19 @@ namespace FRCBananaSim::Interaction::Systems
             {
                 prim.friction = static_cast<double>(rb->friction);
             }
+            // ball_guide is documented as a LOW-FRICTION guide surface
+            // (funnel/hood arcs), but the resolved material pair
+            // (steel_4140 vs foam) gave mu 0.513. In a squeeze channel
+            // (Comp 2 funnel: 0.1437 m gap vs 0.150 m ball) the arc
+            // normal force is ~4.8 N, so wall drag was ~2.5 N against
+            // ~5.8 N roller traction minus up to 2.2 N gravity: net
+            // ~1.2 N before cheek-plate/ball-pile friction, i.e. the
+            // ball wedges in the funnel. Cap guide-arc friction at
+            // the low-friction value the role promises.
+            if ((roleFlags & ColliderRoleFlags::BallGuide) != 0u)
+            {
+                prim.friction = std::min(prim.friction, 0.15);
+            }
 
             if (arcRestitution >= 0.0f)
             {

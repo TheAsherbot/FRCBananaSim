@@ -25,6 +25,8 @@ namespace FRCBananaSim::Game::RobotLogic
             // IntakeModule rollers). Estimates.
             double feedSurfaceSpeedMpsEstimate = 4.0;
             double feedDirectionSignEstimate = 1.0;
+            // Basket/indexer surface speed relative to funnel roller.
+            double indexerSpeedScaleEstimate = 1.5;
             double atSpeedFraction = 0.97;   // within 3% below target
             double atSpeedOvershoot = 1.06;  // and not wildly over
             // Servo hood has no position feedback in the plant

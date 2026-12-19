@@ -94,9 +94,18 @@ namespace FRCBananaSim::Game::RobotLogic
                 CommandDisabled(roller, inputs);
                 continue;
             }
+            // Indexer (basket) runs faster than the funnel roller so
+            // balls are pushed into the funnel entry instead of
+            // stalling at its mouth, where the funnel surface tangent
+            // points up/forward until the ball center reaches funnel
+            // center height. Estimate ratio.
+            const double speedScale =
+                (roller.name.find("asket") != std::string::npos)
+                    ? config.indexerSpeedScaleEstimate : 1.0;
             const double jointRadPerSec = roller.directionSign *
                 config.feedDirectionSignEstimate *
-                config.feedSurfaceSpeedMpsEstimate / roller.rollerRadiusM;
+                config.feedSurfaceSpeedMpsEstimate * speedScale /
+                roller.rollerRadiusM;
             CommandJointVelocity(roller, jointRadPerSec, kFeedGains, inputs);
         }
     }

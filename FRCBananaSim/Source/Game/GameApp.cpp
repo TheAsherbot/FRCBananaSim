@@ -1608,6 +1608,39 @@ namespace FRCBananaSim::Game
                         feedLine += rb;
                     }
                     lines.emplace_back(feedLine);
+                    // Nearest free ball to the chassis: if shooting
+                    // still jams, this says where the closest ball
+                    // sits (basket ~0.2-0.4 m, funnel ~0.45 m from
+                    // chassis center) and whether it is moving.
+                    {
+                        const auto chassisPose =
+                            Robot::LinkFrame::GetWorld(
+                                scene, slot->robot.chassisEntity,
+                                &world.GetJoltContext());
+                        double bestDist = 1e9;
+                        glm::vec3 bestPos(0.0f);
+                        for (auto e : world.GetFreePieceEntities())
+                        {
+                            const auto* wt = scene.GetComponent<
+                                Core::ECS::Components::
+                                    WorldTransformComponent>(e);
+                            if (!wt) continue;
+                            const double d = glm::length(
+                                wt->worldPosition -
+                                chassisPose.position);
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                bestPos = wt->worldPosition;
+                            }
+                        }
+                        std::snprintf(buf, sizeof(buf),
+                            "Nearest free ball %.2f m from chassis "
+                            "center, height %.2f m (jam check)",
+                            bestDist > 1e8 ? -1.0 : bestDist,
+                            static_cast<double>(bestPos.y));
+                        lines.emplace_back(buf);
+                    }
                 }
                 DrawDebugOverlay(lines);
             }
