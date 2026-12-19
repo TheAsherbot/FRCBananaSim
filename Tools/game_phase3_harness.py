@@ -353,7 +353,9 @@ int main()
             a.driveForward = 1.0; // W
             Control::SimInputs inputs{};
             Control::SimOutputs outputs{};
-            drive.Apply(a, 0.0, sidecar, outputs, inputs);
+            // Step past the command slew (Phase 4) to full speed.
+            for (int i = 0; i < 200; ++i)
+                drive.Apply(a, 0.0, sidecar, outputs, inputs, 1.0 / 200.0);
             const double steerJoint =
                 inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(0)].demand *
                 2.0 * 3.141592653589793 / sidecar.swerve.steerGearRatio;

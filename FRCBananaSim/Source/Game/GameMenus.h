@@ -42,4 +42,9 @@ namespace FRCBananaSim::Game
 
     // Big centered countdown number (pre-match, world frozen).
     void DrawCountdown(int seconds);
+
+    // Loading screen drawn between startup stages (no white window
+    // while the robot/field packs load). Stage text names what is
+    // loading right now, e.g. "Loading field...".
+    void DrawLoadingScreen(const char* stage);
 }

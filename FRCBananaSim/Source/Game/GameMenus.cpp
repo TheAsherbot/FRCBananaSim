@@ -127,6 +127,8 @@ namespace FRCBananaSim::Game
         ImGui::TextUnformatted("Shift (hold)  intake");
         ImGui::TextUnformatted("Space (hold)  auto-aim + shoot");
         ImGui::TextUnformatted("E (hold)      lift intake");
+        ImGui::TextUnformatted("F             human player feeds a ball");
+        ImGui::TextUnformatted("             (also feeds on its own in teleop)");
         ImGui::Text("C             drive frame (%s)",
                     info.fieldCentric ? "field-centric" : "robot-centric");
         ImGui::Text("1-5           camera (%s)", info.cameraName.c_str());
@@ -140,7 +142,8 @@ namespace FRCBananaSim::Game
         ImGui::TextUnformatted("F3            debug overlay");
         ImGui::Spacing();
         ImGui::TextUnformatted("Controller: sticks drive/rotate, LT intake,");
-        ImGui::TextUnformatted("RT or A shoot, B lift, Y drive frame,");
+        ImGui::TextUnformatted("RT or A shoot, B lift, X feed ball,");
+        ImGui::TextUnformatted("Y drive frame,");
         ImGui::TextUnformatted("LB/RB camera, Start pause, Back restart");
         ImGui::Spacing();
         if (BigButton("Back")) result.action = MenuAction::Back;
@@ -167,6 +170,14 @@ namespace FRCBananaSim::Game
         if (BigButton("Back")) result.action = MenuAction::Back;
         EndCentered();
         return result;
+    }
+
+    void DrawLoadingScreen(const char* stage)
+    {
+        BeginCentered("Loading");
+        Title("BananaGame");
+        ImGui::TextUnformatted(stage ? stage : "Loading...");
+        EndCentered();
     }
 
     void DrawCountdown(int seconds)

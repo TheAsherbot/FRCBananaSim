@@ -1,6 +1,7 @@
 
 #include "Field/FieldLoader.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -22,6 +23,9 @@ std::vector<std::string> ListFieldPacks(const fs::path& resourcesDir){
     std::error_code ec; if(!fs::exists(root,ec)) return out;
     for(auto&e:fs::directory_iterator(root,ec)) if(e.is_directory()&&IsPack(e.path()))
         out.push_back(e.path().filename().string());
+    // Directory iteration order is unspecified; callers that fall back
+    // to packs[0] must not get a different field per filesystem.
+    std::sort(out.begin(),out.end());
     return out;
 }
 std::optional<fs::path> DiscoverFieldPack(const std::string& arg,const fs::path& resourcesDir){

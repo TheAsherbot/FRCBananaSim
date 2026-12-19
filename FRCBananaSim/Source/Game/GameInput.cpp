@@ -29,6 +29,7 @@ namespace FRCBananaSim::Game
         bool restart = input.IsKeyDown(GLFW_KEY_R);
         bool cycleNext = input.IsKeyDown(GLFW_KEY_V);
         bool cyclePrev = false;
+        bool feed = input.IsKeyDown(GLFW_KEY_F);
         bool debug = input.IsKeyDown(GLFW_KEY_F3);
         bool confirm = input.IsKeyDown(GLFW_KEY_ENTER) ||
                        input.IsKeyDown(GLFW_KEY_KP_ENTER);
@@ -50,6 +51,7 @@ namespace FRCBananaSim::Game
             a.shoot = a.shoot || pad.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] > 0.3f
                 || pad.buttons[GLFW_GAMEPAD_BUTTON_A] == GLFW_PRESS;
             a.liftIntake = a.liftIntake || pad.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
+            feed = feed || pad.buttons[GLFW_GAMEPAD_BUTTON_X] == GLFW_PRESS;
             toggle = toggle || pad.buttons[GLFW_GAMEPAD_BUTTON_Y] == GLFW_PRESS;
             pause = pause || pad.buttons[GLFW_GAMEPAD_BUTTON_START] == GLFW_PRESS;
             restart = restart || pad.buttons[GLFW_GAMEPAD_BUTTON_BACK] == GLFW_PRESS;
@@ -69,6 +71,7 @@ namespace FRCBananaSim::Game
         a.restart = Edge(restart, m_prevRestart);
         if (Edge(cycleNext, m_prevCycleNext)) a.cycleCamera = 1;
         if (Edge(cyclePrev, m_prevCyclePrev)) a.cycleCamera = -1;
+        a.feedBall = Edge(feed, m_prevFeed);
         a.toggleDebug = Edge(debug, m_prevDebug);
         a.confirm = Edge(confirm, m_prevConfirm);
         return a;

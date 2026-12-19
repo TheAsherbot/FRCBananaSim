@@ -1,19 +1,53 @@
 #include "Game/RobotLogic/DriveModule.h"
 #include "Playground/SwerveIk.h"
 #include "Robot/DeviceSlotMap.h"
+#include <algorithm>
 #include <cmath>
 namespace FRCBananaSim::Game::RobotLogic
 {
+    void DriveModule::Reset()
+    {
+        m_cmdVx = 0.0;
+        m_cmdVy = 0.0;
+        m_cmdOmega = 0.0;
+    }
+
     void DriveModule::Apply(const GameActions& a, double headingRad,
                             const Robot::Schema::RobotSidecar& sidecar,
                             const Control::SimOutputs& outputs,
-                            Control::SimInputs& inputs) const
+                            Control::SimInputs& inputs, double dt)
     {
         if (sidecar.swerve.modules.size() != Control::SWERVE_MODULE_COUNT) return;
         double vx = a.driveForward * maxSpeedMps;
         double vy = a.driveLeft * maxSpeedMps;
         const double mag = std::hypot(vx, vy);
         if (mag > maxSpeedMps) { vx *= maxSpeedMps / mag; vy *= maxSpeedMps / mag; }
+        // Slew-limit the commanded velocity vector (and yaw rate)
+        // toward the driver demand; see maxAccelMps2. A non-positive
+        // dt means no time passes, so the command holds.
+        if (dt > 0.0)
+        {
+            const double dvx = vx - m_cmdVx;
+            const double dvy = vy - m_cmdVy;
+            const double dv = std::hypot(dvx, dvy);
+            const double maxDv = maxAccelMps2 * dt;
+            if (dv > maxDv && dv > 0.0)
+            {
+                m_cmdVx += dvx * (maxDv / dv);
+                m_cmdVy += dvy * (maxDv / dv);
+            }
+            else
+            {
+                m_cmdVx = vx;
+                m_cmdVy = vy;
+            }
+            const double targetOmega = a.rotate * maxOmegaRadPerSec;
+            const double maxDomega = maxAngularAccelRadPerSec2 * dt;
+            m_cmdOmega += std::clamp(targetOmega - m_cmdOmega,
+                                     -maxDomega, maxDomega);
+        }
+        vx = m_cmdVx;
+        vy = m_cmdVy;
         if (fieldCentric)
         {
             // Input is in the reference frame (forward =
@@ -25,7 +59,7 @@ namespace FRCBananaSim::Game::RobotLogic
             const double rvy = -s * vx + c * vy;
             vx = rvx; vy = rvy;
         }
-        const double omega = a.rotate * maxOmegaRadPerSec;
+        const double omega = m_cmdOmega;
         std::array<Playground::SwerveIkModuleLocation, Control::SWERVE_MODULE_COUNT> locations{};
         std::array<double, Control::SWERVE_MODULE_COUNT> currentAngles{};
         for (size_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)

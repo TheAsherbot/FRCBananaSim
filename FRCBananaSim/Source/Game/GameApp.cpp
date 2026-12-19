@@ -1,10 +1,13 @@
 #include "Game/GameApp.h"
 #include "Game/AnalyticalLimelight.h"
+#include "Game/FieldPackSelect.h"
 #include "Game/GameCameras.h"
 #include "Game/GameInput.h"
 #include "Game/GameMenus.h"
+#include "Game/GameSettings.h"
 #include "Game/Hud.h"
 #include "Game/MatchFlow.h"
+#include "Game/SpawnerFeed.h"
 #include "Game/RobotLogic/AutoAim.h"
 #include "Game/RobotLogic/DriveModule.h"
 #include "Game/RobotLogic/IntakeModule.h"
@@ -37,9 +40,19 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace FRCBananaSim::Game
 {
@@ -54,6 +67,66 @@ namespace FRCBananaSim::Game
         bool Contains(const std::string& haystack, const char* needle)
         {
             return Lower(haystack).find(needle) != std::string::npos;
+        }
+
+        // Directory containing BananaGame.exe. Every bundled asset
+        // (Resources/, settings) resolves relative to this, never to
+        // the working directory, so a shortcut or a launch from
+        // another folder still finds the baked field/robot packs.
+        std::filesystem::path ExeDirectory(const char* argv0)
+        {
+            std::error_code ec;
+#ifdef _WIN32
+            std::vector<wchar_t> buf(32768);
+            const DWORD len = GetModuleFileNameW(
+                nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+            if (len > 0 && len < buf.size())
+                return std::filesystem::path(
+                    std::wstring(buf.data(), len)).parent_path();
+#else
+            std::vector<char> buf(4096);
+            const ssize_t len = readlink("/proc/self/exe", buf.data(),
+                                         buf.size() - 1);
+            if (len > 0)
+                return std::filesystem::path(
+                    std::string(buf.data(), static_cast<size_t>(len)))
+                    .parent_path();
+#endif
+            if (argv0 && argv0[0])
+            {
+                const auto p = std::filesystem::absolute(argv0, ec);
+                if (!ec && p.has_parent_path()) return p.parent_path();
+            }
+            return std::filesystem::current_path(ec);
+        }
+
+        // Missing-asset / startup failure: a clear message the
+        // player can act on (console + message box on Windows, since
+        // a double-clicked exe's console flashes away), never a
+        // crash or a silent exit.
+        void ShowFatalMessage(const std::string& message)
+        {
+            std::cerr << message << "\n";
+#ifdef _WIN32
+            MessageBoxA(nullptr, message.c_str(), "BananaGame",
+                        MB_OK | MB_ICONERROR);
+#endif
+        }
+
+        std::string ExpectedBundleLayout(
+            const std::filesystem::path& exeDir)
+        {
+            return "BananaGame loads its baked assets from the folder "
+                   "containing BananaGame.exe:\n  " +
+                   exeDir.string() +
+                   "\nExpected layout:\n"
+                   "  BananaGame.exe\n"
+                   "  Resources\\banana_sim.cfg\n"
+                   "  Resources\\Robots\\<robot>\\manifest.json + "
+                   "sidecar.json\n"
+                   "  Resources\\Fields\\<field>\\field.json\n"
+                   "Re-unzip the whole BananaGame bundle and launch "
+                   "BananaGame.exe from inside that folder.";
         }
 
         // Bind one sidecar mechanism to its plant slot/limits/gear.
@@ -126,9 +199,105 @@ namespace FRCBananaSim::Game
 
     int RunGame(int argc, char* argv[])
     {
+        // Asset paths resolve relative to the exe, not the working
+        // directory (Phase 5 packaging): the bundle is double-clicked
+        // or shortcut-launched from anywhere, and Resources/ sits
+        // next to BananaGame.exe. The shared discovery code
+        // (RobotSession, FieldLoader, render profiles) searches
+        // CWD-relative layouts covering bundle (Resources/), repo
+        // root (FRCBananaSim/Resources/), and build dirs
+        // (../../FRCBananaSim/Resources/), so anchoring the working
+        // directory at the exe makes every one of those resolve
+        // exe-relative in the game only; Main/Playground are
+        // untouched. Relative CLI paths the user typed are made
+        // absolute first so they keep meaning what they meant.
+        const std::filesystem::path exeDir =
+            ExeDirectory(argc > 0 ? argv[0] : nullptr);
+        std::vector<std::string> argStrings;
+        std::vector<char*> argPtrs;
+        {
+            std::error_code ec;
+            const auto launchDir = std::filesystem::current_path(ec);
+            auto absolutize = [&](std::string value)
+            {
+                const std::filesystem::path p(value);
+                if (!p.is_absolute() && !launchDir.empty() &&
+                    std::filesystem::exists(launchDir / p, ec))
+                    return (launchDir / p).string();
+                return value;
+            };
+            for (int i = 0; i < argc; ++i)
+            {
+                std::string arg = argv[i] ? argv[i] : "";
+                bool consumedValue = false;
+                for (const char* flag :
+                     { "--robot", "--manifest", "--sidecar",
+                       "--materials" })
+                {
+                    const std::string prefix = std::string(flag) + "=";
+                    if (arg == flag && i + 1 < argc)
+                    {
+                        argStrings.push_back(arg);
+                        argStrings.push_back(absolutize(
+                            argv[i + 1] ? argv[i + 1] : ""));
+                        ++i;
+                        consumedValue = true;
+                        break;
+                    }
+                    if (arg.rfind(prefix, 0) == 0)
+                    {
+                        arg = prefix +
+                              absolutize(arg.substr(prefix.size()));
+                        break;
+                    }
+                }
+                if (!consumedValue) argStrings.push_back(arg);
+            }
+            for (auto& s : argStrings) argPtrs.push_back(s.data());
+            std::filesystem::current_path(exeDir, ec);
+        }
+        const int gameArgc = static_cast<int>(argPtrs.size());
+        char** gameArgv = argPtrs.data();
+
+        // Settings persist in the bundle folder next to the exe
+        // (never the working directory, never render_profiles.json).
+        const std::filesystem::path settingsPath =
+            exeDir / "banana_game_settings.txt";
+        GameSettings settings;
+        {
+            std::ifstream in(settingsPath);
+            if (in)
+            {
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                settings = ParseGameSettings(ss.str());
+            }
+        }
+        auto saveSettings = [&]()
+        {
+            // Write-then-rename so a crash mid-save cannot leave a
+            // truncated settings file. A read-only bundle folder
+            // just means settings do not persist; play continues.
+            const auto tmpPath = settingsPath.string() + ".tmp";
+            {
+                std::ofstream out(tmpPath, std::ios::trunc);
+                if (!out) return;
+                out << SerializeGameSettings(settings);
+                if (!out.good()) return;
+            }
+            std::error_code ec;
+            std::filesystem::rename(tmpPath, settingsPath, ec);
+            if (ec)
+            {
+                std::filesystem::remove(settingsPath, ec);
+                std::filesystem::rename(tmpPath, settingsPath, ec);
+            }
+        };
+
         // Zero setup: same robot discovery as Main (baked bundle layout
         // resolves through Resources/ next to the exe).
-        const auto robotSelection = Session::ResolveRobotSelection(argc, argv);
+        const auto robotSelection =
+            Session::ResolveRobotSelection(gameArgc, gameArgv);
         if (robotSelection.helpRequested)
         {
             std::cout << Session::RobotSelectionUsage();
@@ -136,8 +305,24 @@ namespace FRCBananaSim::Game
         }
         if (!robotSelection.ok)
         {
-            std::cerr << robotSelection.error;
+            ShowFatalMessage(
+                "BananaGame could not find its baked robot pack.\n\n" +
+                robotSelection.error + "\n" +
+                ExpectedBundleLayout(exeDir));
             return 2;
+        }
+        for (const std::string& required :
+             { robotSelection.paths.manifestPath,
+               robotSelection.paths.sidecarPath })
+        {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(required, ec))
+            {
+                ShowFatalMessage(
+                    "BananaGame is missing a baked robot file:\n  " +
+                    required + "\n\n" + ExpectedBundleLayout(exeDir));
+                return 2;
+            }
         }
         Telemetry::TelemetryManager::Get().Initialize();
         Telemetry::TelemetryManager::Get().SetMode(Telemetry::TelemetryMode::Minimal);
@@ -145,14 +330,28 @@ namespace FRCBananaSim::Game
         Renderer::Renderer renderer(1600, 900, "BananaGame");
         if (!renderer.IsValid())
         {
-            SIM_LOG_FATAL("Failed to initialize renderer");
+            ShowFatalMessage(
+                "BananaGame could not create its window / OpenGL "
+                "context. Update your graphics driver and try again.");
             return -1;
         }
+        // Loading screen between startup stages: the first presented
+        // frame is this, not a white window, while the robot and
+        // field packs (field GLB included) load.
+        auto presentLoading = [&](const char* stage)
+        {
+            renderer.BeginFrame();
+            DrawLoadingScreen(stage);
+            renderer.EndFrame();
+        };
+        presentLoading("Loading robot...");
 
         Core::SimulationWorld world;
         if (!world.Initialize(true))
         {
-            SIM_LOG_FATAL("Failed to initialize SimulationWorld");
+            ShowFatalMessage(
+                "BananaGame could not initialize the simulation "
+                "world.");
             return -1;
         }
         auto& scene = world.GetScene();
@@ -188,12 +387,20 @@ namespace FRCBananaSim::Game
         std::string slotError;
         if (!world.ConfigureRobotSlot(0, slotConfig, slotError))
         {
-            SIM_LOG_FATAL("Failed to assemble robot: " << slotError);
+            ShowFatalMessage(
+                "BananaGame could not assemble its baked robot:\n  " +
+                slotError + "\n\n" + ExpectedBundleLayout(exeDir));
             return -1;
         }
+        presentLoading("Loading field...");
         auto* slot = world.GetSlot(0);
 
-        // Baked field pack: first pack found under Resources (bundle or repo).
+        // Baked field pack under Resources (bundle or repo). An
+        // explicit selection (BANANASIM_FIELD / banana_sim.cfg
+        // field=) wins, same as Main/Headless; otherwise load the
+        // most complete pack instead of packs[0] of a directory
+        // listing -- a stub pack next to the real one must not decide
+        // whether the bump/depot exist (FieldPackSelect.h).
         std::vector<Core::ECS::Core::Entity> fieldVisuals;
         std::vector<std::pair<Core::ECS::Core::Entity, int>> fieldIndicators;
         bool hasFieldGlb = false;
@@ -204,18 +411,72 @@ namespace FRCBananaSim::Game
         {
             auto packs = Field::ListFieldPacks(root);
             if (packs.empty()) continue;
-            auto pack = std::filesystem::path(root) / "Fields" / packs[0];
+            std::filesystem::path pack;
+            std::string packName;
+            if (auto discovered = Field::DiscoverFieldPack("", root))
+            {
+                pack = *discovered;
+                packName = pack.filename().string();
+            }
+            else
+            {
+                std::vector<PackCompleteness> completeness;
+                for (const auto& name : packs)
+                {
+                    const auto dir =
+                        std::filesystem::path(root) / "Fields" / name;
+                    PackCompleteness c;
+                    Field::FieldManifest manifest;
+                    std::string manifestErr;
+                    if (Field::LoadFieldManifest(
+                            (dir / "field.json").string(), manifest,
+                            manifestErr))
+                    {
+                        c.colliders =
+                            static_cast<int>(manifest.colliders.size());
+                        c.spawners =
+                            static_cast<int>(manifest.pieceSpawners.size());
+                        c.spawnGrids =
+                            static_cast<int>(manifest.spawnGrids.size());
+                        c.scoringZones =
+                            static_cast<int>(manifest.scoringZones.size());
+                        c.timelineSegments = static_cast<int>(
+                            manifest.matchTiming.segments.size());
+                        std::error_code ec;
+                        c.hasVisualGlb = !manifest.visualGlb.empty() &&
+                            std::filesystem::is_regular_file(
+                                dir / manifest.visualGlb, ec);
+                        c.hasAprilTags = std::filesystem::is_regular_file(
+                            dir / "apriltags.json", ec);
+                    }
+                    completeness.push_back(c);
+                }
+                const int best = ChooseBestPackIndex(completeness);
+                packName = packs[best < 0 ? 0 : best];
+                pack = std::filesystem::path(root) / "Fields" / packName;
+            }
             std::string err;
             if (world.LoadFieldFromFile((pack / "field.json").string(), err))
             {
-                fieldStatus = packs[0];
+                fieldStatus = packName;
                 fieldPackDir = pack;
+                presentLoading("Building field visuals...");
                 Renderer::BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
                     pack, false, fieldVisuals, hasFieldGlb, fieldIndicators);
             }
             else fieldStatus = err;
             break;
         }
+        if (fieldPackDir.empty())
+        {
+            // A match needs the baked field; running without one
+            // would be a broken game, so say what is missing.
+            ShowFatalMessage(
+                "BananaGame could not load its baked field pack (" +
+                fieldStatus + ").\n\n" + ExpectedBundleLayout(exeDir));
+            return 2;
+        }
+        presentLoading("Loading mechanisms...");
         const auto& fieldManifest = world.GetFieldManifest();
         const double fieldLengthM = fieldManifest.fieldLengthM > 0.0
             ? fieldManifest.fieldLengthM : 16.54;
@@ -406,22 +667,32 @@ namespace FRCBananaSim::Game
         MenuPage menuPage = MenuPage::Main;
         GameInput input;
         RobotLogic::DriveModule drive;
+        // Human-player outpost feed (SpawnerFeed.h): the blue
+        // spawner's stock reaches the field during driver control.
+        // No spawner in the pack = no feed, honestly.
+        SpawnerFeed spawnerFeed;
+        int feedSpawnerIndex = -1;
+        for (int i = 0; i < static_cast<int>(
+                 fieldManifest.pieceSpawners.size()); ++i)
+        {
+            const auto& sp = fieldManifest.pieceSpawners[i];
+            if (!sp.enabled || sp.spawnEvent.empty()) continue;
+            if (Contains(sp.name, "blue")) { feedSpawnerIndex = i; break; }
+            if (feedSpawnerIndex < 0) feedSpawnerIndex = i;
+        }
         GameActions actions;
         bool quit = false;
         bool showDebug = false; // F3 overlay, off by default
         MatchFlow::Countdown countdown;
 
-        // Quality = renderer fidelity tier, in-memory only (never
-        // writes the user's render_profiles.json).
-        int qualityIndex = 2;
-        switch (renderer.GetRenderSettings().fidelityTier)
-        {
-        case Renderer::RenderFidelityTier::LowLegacy: qualityIndex = 0; break;
-        case Renderer::RenderFidelityTier::Medium: qualityIndex = 1; break;
-        case Renderer::RenderFidelityTier::High: qualityIndex = 2; break;
-        case Renderer::RenderFidelityTier::Ultra: qualityIndex = 3; break;
-        default: qualityIndex = 2; break;
-        }
+        // Quality = renderer fidelity tier. The first-run default
+        // (Medium, GameSettings) is the preset chosen to hold 60 FPS
+        // on a typical gaming PC; the menu pick persists in
+        // banana_game_settings.txt next to the exe. Only the tier is
+        // overridden -- the rest of the render profile still comes
+        // from Resources/Config/render_profiles.json, which the game
+        // never writes.
+        int qualityIndex = settings.qualityIndex;
         auto applyQuality = [&](int index)
         {
             static constexpr Renderer::RenderFidelityTier kTiers[4] = {
@@ -433,7 +704,13 @@ namespace FRCBananaSim::Game
             auto profile = renderer.GetRenderSettings();
             profile.fidelityTier = kTiers[qualityIndex];
             renderer.ApplyRenderSettings(profile);
+            settings.qualityIndex = qualityIndex;
+            saveSettings();
         };
+        applyQuality(qualityIndex);
+        drive.fieldCentric = settings.fieldCentric;
+        cameras.Select(static_cast<GameCameraMode>(settings.cameraIndex));
+        cameras.Snap(robotEnginePos());
 
         // Phase 2 runtime state (debug overlay + solve cache;
         // AutoAim's numeric solve runs at 25 Hz, not every 200 Hz
@@ -462,6 +739,8 @@ namespace FRCBananaSim::Game
                 matchCtl->StartMatch();
                 matchCtl->StopMatch();
             }
+            drive.Reset();
+            spawnerFeed.Reset();
             limelight.Reset();
             estimate = AnalyticalLimelight::Estimate{};
             solution = RobotLogic::AutoAim::Solution{};
@@ -503,6 +782,7 @@ namespace FRCBananaSim::Game
                 effective.intake = false;
                 effective.shoot = false;
                 effective.liftIntake = false;
+                effective.feedBall = false;
             }
             simTimeS += dt;
             Control::SimInputs inputs{};
@@ -516,7 +796,7 @@ namespace FRCBananaSim::Game
             if (slot->robot.dispatcher)
                 slot->robot.dispatcher->SeedInputLimits(inputs);
             drive.Apply(effective, slot->outputs.gyroYaw, slot->loadedSidecar,
-                        slot->outputs, inputs);
+                        slot->outputs, inputs, dt);
 
             // True pose/velocity from the plant (engine -> NWU).
             const auto chassisWorld = Robot::LinkFrame::GetWorld(
@@ -568,6 +848,22 @@ namespace FRCBananaSim::Game
                          autoAim.config.hoodMaxJointRad);
             shooter.Apply(shootCmd, dt, slot->outputs, inputs);
 
+            // Human player feeds the outpost stock during driver
+            // control (auto cadence, F/X for one now). A blocked
+            // spawn point or empty stock simply releases nothing;
+            // the next interval retries.
+            if (feedSpawnerIndex >= 0 &&
+                spawnerFeed.Update(dt, driverAllowed, effective.feedBall))
+            {
+                const auto& sp =
+                    fieldManifest.pieceSpawners[feedSpawnerIndex];
+                const FeedVelocity v = SpawnerFeedVelocity(
+                    sp.yawDeg, sp.pitchDeg,
+                    spawnerFeed.exitSpeedMpsEstimate);
+                world.FireFieldEvent(sp.spawnEvent,
+                                     glm::dvec3(v.x, v.y, v.z));
+            }
+
             world.SetSlotDirectInputs(0, inputs);
             world.Step(dt);
         });
@@ -575,11 +871,21 @@ namespace FRCBananaSim::Game
         {
             if (renderer.ShouldClose() || quit) { engine.RequestExit(); return; }
             actions = input.Poll(renderer.GetInput(), renderer.GetWindow());
-            if (actions.toggleDriveFrame) drive.fieldCentric = !drive.fieldCentric;
+            if (actions.toggleDriveFrame)
+            {
+                drive.fieldCentric = !drive.fieldCentric;
+                settings.fieldCentric = drive.fieldCentric;
+                saveSettings();
+            }
             if (actions.toggleDebug) showDebug = !showDebug;
             if (actions.cameraSelect >= 0)
                 cameras.Select(static_cast<GameCameraMode>(actions.cameraSelect));
             if (actions.cycleCamera != 0) cameras.Cycle(actions.cycleCamera);
+            if (actions.cameraSelect >= 0 || actions.cycleCamera != 0)
+            {
+                settings.cameraIndex = static_cast<int>(cameras.Mode());
+                saveSettings();
+            }
 
             if (actions.pause && state == State::Playing)
             {
@@ -754,6 +1060,19 @@ namespace FRCBananaSim::Game
                 char buf[512];
                 std::vector<std::string> lines;
                 lines.push_back("Field: " + fieldStatus);
+                if (feedSpawnerIndex >= 0)
+                {
+                    const auto& sp =
+                        fieldManifest.pieceSpawners[feedSpawnerIndex];
+                    const int stock = world.GetPieceManager()
+                        ? world.GetPieceManager()->SpawnerStock(
+                              feedSpawnerIndex)
+                        : 0;
+                    std::snprintf(buf, sizeof(buf),
+                        "Human player: %s stock %d (F feeds now)",
+                        sp.name.c_str(), stock);
+                    lines.emplace_back(buf);
+                }
                 lines.push_back("Mechanisms:" + mechStatus);
                 std::snprintf(buf, sizeof(buf),
                     "Limelight (analytical): %s, %d tags",
@@ -809,6 +1128,7 @@ namespace FRCBananaSim::Game
             }
             renderer.EndFrame();
         });
+        presentLoading("Ready");
         engine.Run();
         Telemetry::TelemetryManager::Get().Shutdown();
         return 0;
