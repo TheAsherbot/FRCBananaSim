@@ -426,10 +426,13 @@ namespace FRCBananaSim::Game
         world.onRobotAssembled = [&](uint32_t slotIdx, Robot::AssembledRobot& assembled)
         {
             if (slotIdx != 0) return;
+            // Blue alliance robot: blue bumpers (game-side visual
+            // override only; the sidecar is untouched).
             Renderer::BuildAutoVisualsForRobot(scene, assembled, robotDir, false,
                 renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
                 renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb,
-                robotVisuals, rollerVisuals);
+                robotVisuals, rollerVisuals, false,
+                glm::vec3(0.08f, 0.32f, 0.92f));
         };
 
         Core::RobotSlotConfig slotConfig;

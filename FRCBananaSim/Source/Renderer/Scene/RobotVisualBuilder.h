@@ -63,7 +63,11 @@ namespace FRCBananaSim::Renderer
         bool renderBumpersOnGlb,
         RobotVisualSets& outVisuals,
         std::vector<RollerVisualBinding>& outRollerVisuals,
-        bool buildNetStrandEntities = false);
+        bool buildNetStrandEntities = false,
+        // Alliance bumper color for the primitive bumper visuals.
+        // Default red (Main/Playground); the game passes blue for its
+        // blue-alliance robot without touching the sidecar.
+        const glm::vec3& bumperColor = glm::vec3(0.84f, 0.14f, 0.16f));
 
     /**
      * @brief Creates unparented steer/wheel visual entities and binds SwerveModuleComponent entries on @p robot.chassisEntity

@@ -76,7 +76,8 @@ namespace FRCBananaSim::Renderer
         bool renderBumpersOnGlb,
         RobotVisualSets& outVisuals,
         std::vector<RollerVisualBinding>& outRollerVisuals,
-        bool buildNetStrandEntities)
+        bool buildNetStrandEntities,
+        const glm::vec3& bumperColor)
     {
         outVisuals = RobotVisualSets{};
         outRollerVisuals.clear();
@@ -173,10 +174,10 @@ namespace FRCBananaSim::Renderer
             }
         }
 
-        auto colorForCollider = [](uint32_t roleFlags, const std::string& mat, ColliderShape shape) -> glm::vec3
+        auto colorForCollider = [&bumperColor](uint32_t roleFlags, const std::string& mat, ColliderShape shape) -> glm::vec3
         {
             if ((roleFlags & ColliderRoleFlags::Bumper) != 0u || mat.find("bumper") != std::string::npos)
-                return glm::vec3(0.84f, 0.14f, 0.16f);
+                return bumperColor;
 
             if ((roleFlags & ColliderRoleFlags::IgnoreBall) != 0u)
                 return glm::vec3(0.22f, 0.24f, 0.28f);
