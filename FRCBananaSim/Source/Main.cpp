@@ -82,6 +82,8 @@
 #include "Renderer/Renderer.h"
 #include "Renderer/CameraOptics.h"
 #include "Renderer/Components/MeshComponent.h"
+#include "Renderer/Scene/FieldVisualBuilder.h"
+#include "Renderer/Scene/RobotVisualBuilder.h"
 #include "Renderer/Systems/RenderSystem.h"
 #include "Renderer/UI/VisualStudioPanel.h"
 #include "Renderer/UI/LimelightStudioPanel.h"
@@ -145,15 +147,13 @@ using namespace FRCBananaSim::Interaction::Components;
 
 namespace
 {
-    struct RollerVisualBinding
-    {
-        Entity visualEntity{ invalidEntity };
-        Entity driverEntity{ invalidEntity };
-        glm::quat baseLocalRot{ 1.0f, 0.0f, 0.0f, 0.0f };
-        glm::vec3 spinAxisLocal{ 1.0f, 0.0f, 0.0f };
-        double speedRatio{ 1.0 };
-        bool inverted{ false };
-    };
+    using FRCBananaSim::Renderer::ApplyRobotVisualVisibility;
+    using FRCBananaSim::Renderer::BuildAutoVisualsForRobot;
+    using FRCBananaSim::Renderer::BuildFieldVisuals;
+    using FRCBananaSim::Renderer::FieldColliderEngineRotation;
+    using FRCBananaSim::Renderer::SetGroundVisualAlpha;
+    using FRCBananaSim::Renderer::RobotVisualSets;
+    using FRCBananaSim::Renderer::RollerVisualBinding;
 
     struct ShotRecord
     {
@@ -202,543 +202,6 @@ namespace
         FRCBananaSim::Utils::DebugDraw::Line(c[1], c[5], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[2], c[6], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[3], c[7], color, depthTest);
-    }
-
-    struct RobotVisualSets
-    {
-        std::vector<Entity> allEntities;
-        std::vector<Entity> glbEntities;
-        std::vector<Entity> bumperPrimitiveEntities;
-        std::vector<Entity> coveredPrimitiveEntities;
-        std::vector<Entity> uncoveredPrimitiveEntities;
-    };
-
-    void ApplyRobotVisualVisibility(
-        Scene& scene,
-        const RobotVisualSets& sets,
-        bool hideSolidMeshes,
-        bool renderRobotGlbMeshes,
-        bool renderBumpersOnGlb)
-    {
-        auto setAlpha = [&](const std::vector<Entity>& list, float alpha)
-        {
-            for (Entity vis : list)
-            {
-                if (auto* m = scene.GetComponent<MeshComponent>(vis))
-                {
-                    m->alpha = alpha;
-                }
-            }
-        };
-
-        if (hideSolidMeshes)
-        {
-            setAlpha(sets.allEntities, 0.0f);
-            return;
-        }
-        setAlpha(sets.glbEntities, renderRobotGlbMeshes ? 1.0f : 0.0f);
-        setAlpha(sets.bumperPrimitiveEntities, (!renderRobotGlbMeshes || renderBumpersOnGlb) ? 1.0f : 0.0f);
-        setAlpha(sets.coveredPrimitiveEntities, renderRobotGlbMeshes ? 0.0f : 1.0f);
-        setAlpha(sets.uncoveredPrimitiveEntities, 1.0f);
-    }
-
-    void BuildAutoVisualsForRobot(
-        Scene& scene,
-        const FRCBananaSim::Robot::AssembledRobot& robot,
-        const std::filesystem::path& robotDir,
-        bool hideSolidMeshes,
-        bool renderRobotGlbMeshes,
-        bool renderBumpersOnGlb,
-        RobotVisualSets& outVisuals,
-        std::vector<RollerVisualBinding>& outRollerVisuals)
-    {
-        outVisuals = RobotVisualSets{};
-        outRollerVisuals.clear();
-
-        auto ensureParentHierarchy = [&](Entity parent)
-        {
-            if (!scene.GetComponent<HierarchyComponent>(parent))
-            {
-                scene.AddComponent(parent, HierarchyComponent{});
-            }
-        };
-
-
-        auto attachChildVisual = [&](Entity parentLink,
-            PrimitiveShape shape,
-            const glm::vec3& localPos,
-            const glm::quat& localRot,
-            const glm::vec3& scale,
-            const glm::vec3& color,
-            const std::string& glbPath = std::string(),
-            const std::string& scopeKey = std::string()) -> Entity
-        {
-            if (parentLink == invalidEntity) return invalidEntity;
-            ensureParentHierarchy(parentLink);
-
-            Entity vis = scene.CreateEntity();
-
-
-
-            TransformComponent tc;
-            tc.position = localPos;
-            tc.rotation = localRot;
-            tc.scale = scale;
-            scene.AddComponent(vis, tc);
-
-
-            WorldTransformComponent wt;
-            if (auto* pWt = scene.GetComponent<WorldTransformComponent>(parentLink))
-            {
-                wt.worldPosition = pWt->worldPosition + pWt->worldRotation * localPos;
-                wt.worldRotation = pWt->worldRotation * localRot;
-            }
-            else if (auto* pT = scene.GetComponent<TransformComponent>(parentLink))
-            {
-                wt.worldPosition = pT->position + pT->rotation * localPos;
-                wt.worldRotation = pT->rotation * localRot;
-            }
-            wt.worldScale = scale;
-            scene.AddComponent(vis, wt);
-
-            HierarchyComponent childHc;
-            childHc.parent = parentLink;
-            scene.AddComponent(vis, childHc);
-
-            if (auto* parentHc = scene.GetComponent<HierarchyComponent>(parentLink))
-            {
-                parentHc->children.push_back(vis);
-            }
-
-            MeshComponent mesh;
-            mesh.shape = shape;
-            mesh.color = color;
-            mesh.alpha = 1.0f;
-            mesh.glbAssetPath = glbPath;
-            mesh.assetScopeKey = scopeKey;
-            scene.AddComponent(vis, mesh);
-
-            outVisuals.allEntities.push_back(vis);
-            return vis;
-        };
-        // 0. Attach CAD GLB link visual meshes when present
-        std::unordered_map<Entity, bool> linkHasGlb;
-        for (const auto& [linkName, linkEntity] : robot.linkEntities)
-        {
-            auto vit = robot.linkVisualMeshes.find(linkName);
-            if (vit == robot.linkVisualMeshes.end() || vit->second.empty()) continue;
-            std::error_code ec;
-            const std::filesystem::path meshPath = robotDir / std::filesystem::path(vit->second);
-            if (!std::filesystem::exists(meshPath, ec)) continue;
-
-            Entity vis = attachChildVisual(
-                linkEntity,
-                PrimitiveShape::GlbMesh,
-                glm::vec3(0.0f),
-                glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                glm::vec3(1.0f),
-                glm::vec3(1.0f),
-                meshPath.string(),
-                "robot:" + linkName);
-            if (vis != invalidEntity)
-            {
-                outVisuals.glbEntities.push_back(vis);
-                linkHasGlb[linkEntity] = true;
-            }
-        }
-
-
-        auto colorForCollider = [](uint32_t roleFlags, const std::string& mat, ColliderShape shape) -> glm::vec3
-        {
-            if ((roleFlags & ColliderRoleFlags::Bumper) != 0u || mat.find("bumper") != std::string::npos)
-                return glm::vec3(0.84f, 0.14f, 0.16f);
-
-            if ((roleFlags & ColliderRoleFlags::IgnoreBall) != 0u)
-                return glm::vec3(0.22f, 0.24f, 0.28f);
-            if ((roleFlags & ColliderRoleFlags::BallGuide) != 0u || shape == ColliderShape::ArcRamp || mat.find("polycarbonate") != std::string::npos)
-                return glm::vec3(0.18f, 0.65f, 0.88f);
-            if (mat.find("aluminum") != std::string::npos)
-                return glm::vec3(0.74f, 0.77f, 0.82f);
-            if (mat.find("steel") != std::string::npos)
-                return glm::vec3(0.42f, 0.45f, 0.50f);
-            return glm::vec3(0.58f, 0.62f, 0.68f);
-
-        };
-
-
-        auto emitColliderVisual = [&](Entity linkEntity,
-            ColliderShape shape,
-            const glm::vec3& boxHalfExt,
-            float radius,
-            float halfHeight,
-            const std::vector<glm::vec3>& hullPts,
-            const glm::vec3& offset,
-            const glm::quat& rot,
-            uint32_t roleFlags,
-            const std::string& mat,
-            float arcRadius,
-            float arcSweepDeg,
-            float arcStartDeg,
-            float arcWidth,
-            float arcThickness,
-            const glm::vec3& arcInAxis)
-        {
-            glm::vec3 color = colorForCollider(roleFlags, mat, shape);
-            const bool isBumper = (roleFlags & ColliderRoleFlags::Bumper) != 0u || mat.find("bumper") != std::string::npos;
-            auto recordPrim = [&](Entity vis)
-            {
-                if (vis == invalidEntity) return;
-                if (isBumper) outVisuals.bumperPrimitiveEntities.push_back(vis);
-                else if (linkHasGlb[linkEntity]) outVisuals.coveredPrimitiveEntities.push_back(vis);
-                else outVisuals.uncoveredPrimitiveEntities.push_back(vis);
-            };
-
-            if (shape == ColliderShape::Box)
-            {
-                if (glm::length(boxHalfExt) > 1e-4f)
-                {
-                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cube,
-                        offset, rot, boxHalfExt * 2.0f, color));
-                }
-            }
-            else if (shape == ColliderShape::Sphere)
-            {
-                if (radius > 1e-4f)
-                {
-                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Sphere,
-                        offset, rot, glm::vec3(radius * 2.0f), color));
-                }
-            }
-            else if (shape == ColliderShape::Cylinder || shape == ColliderShape::Capsule)
-            {
-                if (radius > 1e-4f && halfHeight > 1e-4f)
-                {
-                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cylinder,
-                        offset, rot, glm::vec3(radius * 2.0f, halfHeight * 2.0f, radius * 2.0f), color));
-                }
-            }
-            else if (shape == ColliderShape::ConvexHull)
-            {
-                if (!hullPts.empty())
-                {
-                    glm::vec3 minP = hullPts[0];
-                    glm::vec3 maxP = hullPts[0];
-                    for (const auto& pt : hullPts)
-                    {
-                        minP = glm::min(minP, pt);
-                        maxP = glm::max(maxP, pt);
-                    }
-                    glm::vec3 centerLocal = 0.5f * (minP + maxP);
-                    glm::vec3 sizeLocal = glm::max(maxP - minP, glm::vec3(0.01f));
-                    recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cube,
-                        offset + rot * centerLocal, rot, sizeLocal, color));
-                }
-            }
-            else if (shape == ColliderShape::ArcRamp)
-            {
-                if (arcRadius > 1e-4f && arcSweepDeg > 1e-4f && arcWidth > 1e-4f)
-                {
-                    constexpr int N = 12;
-                    float sweepRad = glm::radians(arcSweepDeg);
-                    float startRad = glm::radians(arcStartDeg);
-                    float stepRad = sweepRad / static_cast<float>(N);
-
-                    glm::vec3 axis = glm::length(arcInAxis) > 1e-5f ? glm::normalize(arcInAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
-                    glm::vec3 ref = (std::abs(axis.x) < 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
-                    glm::vec3 u = glm::normalize(ref - glm::dot(ref, axis) * axis);
-                    glm::vec3 v = glm::cross(axis, u);
-
-                    float midRadius = arcRadius + arcThickness * 0.5f;
-                    float chordHalf = (midRadius + arcThickness * 0.5f) * std::tan(stepRad * 0.5f) * 1.02f;
-
-                    for (int k = 0; k < N; ++k)
-                    {
-                        float theta = startRad + (static_cast<float>(k) + 0.5f) * stepRad;
-                        glm::vec3 r_k = std::cos(theta) * u + std::sin(theta) * v;
-                        glm::vec3 t_k = -std::sin(theta) * u + std::cos(theta) * v;
-
-                        glm::vec3 pLocal = midRadius * r_k;
-                        glm::mat3 rotMat(t_k, axis, r_k);
-                        glm::quat qSeg = glm::quat_cast(rotMat);
-
-                        glm::vec3 finalPos = offset + (rot * pLocal);
-                        glm::quat finalRot = rot * qSeg;
-
-
-                        recordPrim(attachChildVisual(linkEntity, PrimitiveShape::Cube,
-                            finalPos, finalRot, glm::vec3(chordHalf * 2.0f, arcWidth, arcThickness), color));
-                    }
-                }
-            }
-        };
-
-
-        // 1. Auto-generate solid primitive visuals from every link's real ColliderComponent
-        for (const auto& [linkName, linkEntity] : robot.linkEntities)
-        {
-            auto* col = scene.GetComponent<ColliderComponent>(linkEntity);
-            if (!col) continue;
-
-            emitColliderVisual(linkEntity, col->shape, col->boxHalfExtents, col->radius, col->halfHeight,
-                col->hullPoints, col->localOffset, col->localRotation, col->GetEffectiveRoleFlags(), col->materialName,
-                col->arcRadius, col->arcSweepAngleDeg, col->arcStartAngleDeg, col->arcWidth, col->arcThickness, col->arcAxis);
-
-
-            for (const auto& sub : col->subColliders)
-            {
-                emitColliderVisual(linkEntity, sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight,
-                    sub.hullPoints, sub.localOffset, sub.localRotation, sub.GetEffectiveRoleFlags(), sub.materialName,
-                    sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg, sub.arcWidth, sub.arcThickness, sub.arcAxis);
-            }
-        }
-
-        // 2. Auto-generate cylindrical visuals for every real RollerComponent, parented to its linkEntity
-        for (const auto& [rollerName, rollerEntity] : robot.rollerEntities)
-        {
-            auto* roller = scene.GetComponent<RollerComponent>(rollerEntity);
-            if (!roller) continue;
-
-            Entity parentLink = roller->linkEntity != invalidEntity
-                ? roller->linkEntity
-                : (robot.chassisEntity != invalidEntity ? robot.chassisEntity : robot.rootLinkEntity);
-
-            glm::vec3 localAxis = glm::length(roller->axisLocal) > 1e-4f
-                ? glm::normalize(roller->axisLocal)
-                : glm::vec3(1.0f, 0.0f, 0.0f);
-
-
-            glm::vec3 uY(0.0f, 1.0f, 0.0f);
-            float dot = glm::dot(uY, localAxis);
-            glm::quat qAlign(1.0f, 0.0f, 0.0f, 0.0f);
-            if (std::abs(dot - 1.0f) > 1e-4f)
-            {
-                if (std::abs(dot + 1.0f) < 1e-4f)
-                {
-                    qAlign = glm::angleAxis(glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f));
-                }
-                else
-                {
-                    glm::vec3 rotAxis = glm::normalize(glm::cross(uY, localAxis));
-                    float angle = std::acos(std::clamp(dot, -1.0f, 1.0f));
-                    qAlign = glm::angleAxis(angle, rotAxis);
-                }
-            }
-
-            float radius = static_cast<float>(roller->radiusM > 0.001 ? roller->radiusM : 0.0508);
-            float length = static_cast<float>(roller->lengthM > 0.001 ? roller->lengthM : 0.300);
-
-            glm::vec3 rollerColor = roller->rigid
-                ? glm::vec3(0.92f, 0.72f, 0.15f)
-                : (roller->surfaceMaterial == "silicone_green"
-                    ? glm::vec3(0.12f, 0.85f, 0.28f)
-                    : glm::vec3(0.25f, 0.72f, 0.85f));
-
-            Entity vis = attachChildVisual(parentLink, PrimitiveShape::Cylinder,
-                roller->centerLocalM, qAlign, glm::vec3(radius * 2.0f, length, radius * 2.0f), rollerColor);
-
-            if (vis != invalidEntity)
-            {
-                if (linkHasGlb[parentLink]) outVisuals.coveredPrimitiveEntities.push_back(vis);
-                else outVisuals.uncoveredPrimitiveEntities.push_back(vis);
-
-                RollerVisualBinding rv;
-                rv.visualEntity = vis;
-                rv.driverEntity = roller->driverEntity;
-                rv.baseLocalRot = qAlign;
-                rv.spinAxisLocal = localAxis;
-                rv.speedRatio = roller->speedRatio;
-                rv.inverted = roller->inverted;
-                outRollerVisuals.push_back(rv);
-
-            }
-        }
-
-
-        ApplyRobotVisualVisibility(scene, outVisuals, hideSolidMeshes, renderRobotGlbMeshes, renderBumpersOnGlb);
-
-        // 3. Net/cover segments get no solid visual: the render callback
-        // draws them as black strands so the cover
-        // reads as netting, not a slab.
-    }
-
-    glm::quat FieldColliderEngineRotation(const FRCBananaSim::Field::Collider& c)
-    {
-        const glm::quat qYaw = glm::angleAxis(glm::radians(static_cast<float>(c.yawDeg)), glm::vec3(0.0f, 1.0f, 0.0f));
-        const glm::quat qPitch = glm::angleAxis(glm::radians(static_cast<float>(-c.pitchDeg)), glm::vec3(1.0f, 0.0f, 0.0f));
-        const glm::quat qRoll = glm::angleAxis(glm::radians(static_cast<float>(c.rollDeg)), glm::vec3(0.0f, 0.0f, 1.0f));
-        glm::quat rot = qYaw * qPitch * qRoll;
-        if (c.shape == "Bar")
-        {
-            rot = rot * glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-        }
-        return rot;
-    }
-
-    void SetGroundVisualAlpha(Scene& scene, float alpha)
-    {
-        auto entities = scene.Query<ColliderComponent, MeshComponent>();
-        for (Entity e : entities)
-        {
-            auto* col = scene.GetComponent<ColliderComponent>(e);
-            auto* mesh = scene.GetComponent<MeshComponent>(e);
-            if (col && mesh && col->isGround)
-            {
-                mesh->alpha = alpha;
-            }
-        }
-    }
-
-    void BuildFieldVisuals(
-        Scene& scene,
-        FRCBananaSim::Renderer::Renderer& renderer,
-        const FRCBananaSim::Field::FieldManifest& manifest,
-        const std::filesystem::path& packDir,
-        bool hideSolidMeshes,
-        std::vector<Entity>& outVisualEntities,
-        bool& outHasGlb,
-        std::vector<std::pair<Entity,int>>& outIndicators)
-    {
-        outIndicators.clear();
-        for (Entity vis : outVisualEntities)
-        {
-            if (vis != invalidEntity && scene.IsEntityValid(vis))
-            {
-                scene.DestroyEntity(vis);
-            }
-        }
-        outVisualEntities.clear();
-        outHasGlb = false;
-
-        auto addVisualEntity = [&](const glm::vec3& pos, const glm::quat& rot, const glm::vec3& scale,
-                                   PrimitiveShape shape, const glm::vec3& color, float alpha,
-                                   const std::string& glbPath = std::string())
-        {
-            Entity vis = scene.CreateEntity();
-            TransformComponent t;
-            t.position = pos;
-            t.rotation = rot;
-            t.scale = scale;
-            scene.AddComponent(vis, t);
-
-            WorldTransformComponent wt;
-            wt.worldPosition = pos;
-            wt.worldRotation = rot;
-            wt.worldScale = scale;
-            scene.AddComponent(vis, wt);
-
-            MeshComponent m;
-            m.shape = shape;
-            m.color = color;
-            m.alpha = alpha;
-            m.glbAssetPath = glbPath;
-            scene.AddComponent(vis, m);
-            outVisualEntities.push_back(vis);
-        };
-
-        if (!manifest.visualGlb.empty())
-        {
-            std::error_code ec;
-            const std::filesystem::path glbPath = packDir / manifest.visualGlb;
-            if (std::filesystem::exists(glbPath, ec))
-            {
-                glm::vec3 pos(0.0f);
-                glm::quat rot(1.0f, 0.0f, 0.0f, 0.0f);
-                if (renderer.GetGlbFieldTransform(
-                        glbPath.string(), manifest.visualOffsetM, manifest.visualYawDeg, pos, rot))
-                {
-                    addVisualEntity(pos, rot, glm::vec3(1.0f), PrimitiveShape::GlbMesh,
-                        glm::vec3(1.0f), hideSolidMeshes ? 0.0f : 1.0f, glbPath.string());
-                    outHasGlb = true;
-                }
-            }
-        }
-
-        // Indicator lights render on top of GLB or colliders.
-        for (int i=0;i<(int)manifest.indicatorLights.size();++i)
-        {
-            const auto& o=manifest.indicatorLights[i];
-            if (!o.enabled) continue;
-            if (!o.faceTrianglesM.empty()) continue; // face drawn per-frame
-            glm::dvec3 ctr=o.centerM, half=o.halfExtentsM;
-            double yaw=o.yawDeg,pitch=o.pitchDeg,roll=o.rollDeg;
-            const glm::dvec3 engD=FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                ctr,manifest.fieldLengthM,manifest.fieldWidthM);
-            glm::vec3 pos((float)engD.x,(float)engD.y,(float)engD.z);
-            FRCBananaSim::Field::Collider fake;
-            fake.yawDeg=yaw; fake.pitchDeg=pitch; fake.rollDeg=roll;
-            glm::quat rot=FieldColliderEngineRotation(fake);
-            glm::vec3 scale((float)(std::max(0.005,half.y)*2.0),
-                            (float)(std::max(0.005,half.z)*2.0),
-                            (float)(std::max(0.005,half.x)*2.0));
-            glm::vec3 col=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
-                                           :glm::vec3(0.15f,0.35f,1.0f);
-            size_t before=outVisualEntities.size();
-            addVisualEntity(pos,rot,scale,PrimitiveShape::Cube,col,1.0f);
-            if (outVisualEntities.size()>before)
-                outIndicators.push_back({outVisualEntities.back(),i});
-        }
-
-        if (outHasGlb)
-        {
-            // Hide the flat green ground mesh to prevent Z-fighting with the GLB carpet.
-            SetGroundVisualAlpha(scene, 0.0f);
-            return;
-        }
-
-        SetGroundVisualAlpha(scene, hideSolidMeshes ? 0.0f : 1.0f);
-
-        for (const auto& c : manifest.colliders)
-        {
-            if (c.hidden) continue;
-
-            const glm::dvec3 engD = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                c.centerM, manifest.fieldLengthM, manifest.fieldWidthM);
-            const glm::vec3 pos(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
-            const glm::quat rot = FieldColliderEngineRotation(c);
-
-            glm::dvec3 h = c.halfExtentsM;
-            h.x = std::max(0.005, h.x);
-            h.y = std::max(0.005, h.y);
-            h.z = std::max(0.005, h.z);
-
-            PrimitiveShape shape = PrimitiveShape::Cube;
-            glm::vec3 scale(
-                static_cast<float>(h.y * 2.0),
-                static_cast<float>(h.z * 2.0),
-                static_cast<float>(h.x * 2.0));
-
-            if (c.shape == "Sphere")
-            {
-                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max({h.x, h.y, h.z}));
-                shape = PrimitiveShape::Sphere;
-                scale = glm::vec3(r * 2.0f);
-            }
-            else if (c.shape == "Bar")
-            {
-                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : h.x);
-                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.y);
-                shape = PrimitiveShape::Cylinder;
-                scale = glm::vec3(r * 2.0f, hh * 2.0f, r * 2.0f);
-            }
-            else if (c.shape == "Cylinder")
-            {
-                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
-                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.z);
-                shape = PrimitiveShape::Cylinder;
-                scale = glm::vec3(r * 2.0f, hh * 2.0f, r * 2.0f);
-            }
-            else if (c.shape == "Capsule")
-            {
-                const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
-                const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : std::max(0.01, h.z - r));
-                shape = PrimitiveShape::Cylinder;
-                scale = glm::vec3(r * 2.0f, (hh + r) * 2.0f, r * 2.0f);
-            }
-
-            addVisualEntity(pos, rot, scale, shape,
-                c.oneWay ? glm::vec3(0.30f, 0.72f, 0.88f) : glm::vec3(0.55f, 0.60f, 0.68f),
-                hideSolidMeshes ? 0.0f : (c.oneWay ? 0.35f : 0.85f));
-        }
     }
 
     void RenderSceneDebugDraw(
@@ -1244,6 +707,7 @@ int main(int argc, char* argv[])
     double simTimeS = 0.0;
     std::string diagnosticLogStatus;
 
+
     auto spawnFloorBall = [&](const glm::vec3& pos) -> Entity
     {
         Entity ball = world.SpawnFreeGamePiece(pos, glm::vec3(0.0f));
@@ -1254,6 +718,7 @@ int main(int argc, char* argv[])
         ++totalBallsSpawned;
         return ball;
     };
+
 
     auto trackManagedPieces = [&]()
     {
@@ -1266,12 +731,15 @@ int main(int argc, char* argv[])
         }
     };
 
+
     std::string fieldStatus = "no field pack loaded";
     std::string loadedFieldPack;
+
     std::vector<Entity> fieldVisualEntities;
     std::vector<std::pair<Entity,int>> fieldIndicatorEntities;
     std::vector<FRCBananaSim::Field::AprilTag> fieldAprilTags;
     bool hasFieldVisualGlb = false;
+
     auto loadFieldPack = [&](const std::string& want) -> bool
     {
         for (auto root : {"FRCBananaSim/Resources", "Resources",
@@ -1286,9 +754,10 @@ int main(int argc, char* argv[])
                     pack = std::filesystem::path(root) / "Fields" / packs[0];
             }
             if (!pack) continue;
+
             std::string err;
-            if (world.LoadFieldFromFile(
-                    (pack.value() / "field.json").string(), err)) {
+            if (world.LoadFieldFromFile((pack.value() / "field.json").string(), err)) 
+            {
                 fieldStatus = world.GetFieldManifest().seasonName;
                 loadedFieldPack = pack.value().filename().string();
                 BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
@@ -1296,30 +765,39 @@ int main(int argc, char* argv[])
                     fieldIndicatorEntities);
                 trackManagedPieces();
                 fieldAprilTags.clear();
-                { std::string tagErr;
-                  FRCBananaSim::Field::LoadAprilTags(
-                      pack.value() / "apriltags.json", fieldAprilTags, tagErr); }
+                { 
+                    std::string tagErr;
+                    FRCBananaSim::Field::LoadAprilTags(pack.value() / "apriltags.json", fieldAprilTags, tagErr); 
+                }
+
                 renderer.SetActiveAssetKeys(loadedFieldPack, robotDisplayName);
+
                 // Field load teleports the robot to its start
                 // pose; re-anchor the orbit camera there or the
                 // chassis-delta tracker flings the target away.
-                if (auto* ct = scene.GetComponent<TransformComponent>(
-                        robot.chassisEntity)) {
+                if (auto* ct = scene.GetComponent<TransformComponent>(robot.chassisEntity)) 
+                {
                     lastChassisPos = ct->position;
-                    if (camera.GetMode() ==
-                        FRCBananaSim::Renderer::Camera::Mode::Orbit)
-                        camera.orbitTarget =
-                            ct->position + glm::vec3(0.0f, 0.30f, 0.0f);
+                
+                    if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
+                        camera.orbitTarget = ct->position + glm::vec3(0.0f, 0.30f, 0.0f);
                 }
+
                 return true;
             }
             fieldStatus = err;
+
             return false;
         }
+
         fieldStatus = "no field pack found";
         return false;
     };
+
+
     loadFieldPack("");
+
+
 
     auto clearFloorBalls = [&]()
     {
@@ -1332,7 +810,6 @@ int main(int argc, char* argv[])
             trackManagedPieces();
         }
     };
-
 
     auto resetSimulation = [&]()
     {
@@ -1367,14 +844,13 @@ int main(int argc, char* argv[])
         }
     };
 
-
     // 11. Simulation Timing & HALSim Connection State
     double simSpeed = 1.0;
     double simAccumulator = 0.0;
+
     bool doSingleStep = false;
     uint64_t totalSimSteps = 0;
     FRCBananaSim::Session::TransportState& lastTransportState = slot0->lastTransportState;
-
     auto updateBallAndRollerTracking = [&](double stepDt)
     {
         // Sync visual roller spins from FlywheelComponent::angularPositionRad
@@ -1385,11 +861,10 @@ int main(int argc, char* argv[])
             auto* t = scene.GetComponent<TransformComponent>(rv.visualEntity);
             if (!fw || !t) continue;
 
+
             float spinRad = static_cast<float>(fw->angularPositionRad * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
-
-
         // Track ball flight & trajectory trails using transforms/velocities
         // already pulled from Jolt (avoids per-substep Jolt mutex locks across 400+ balls).
         for (auto& bt : ballTrackers)
@@ -1410,8 +885,10 @@ int main(int argc, char* argv[])
             {
                 bt.launched = true;
                 bt.exitSpeedMPerS = std::sqrt(speedSq);
+
                 bt.launchVel = vel;
             }
+
             else if (bt.launched && !bt.landed && pos.y <= 0.14f && bt.lifeTimeS > 0.35)
             {
                 bt.landed = true;
@@ -1438,7 +915,6 @@ int main(int argc, char* argv[])
             }
         }
     };
-
 
     world.onSubstepComplete = [&](double dt)
     {
@@ -1515,7 +991,6 @@ int main(int argc, char* argv[])
             }
             sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
 
-
             // Contact-force diagnostics for the latest Jolt step
             // (step index repeats if this sample fell between physics
             // steps; see Docs/ContactDiagnostics.md).
@@ -1532,6 +1007,7 @@ int main(int argc, char* argv[])
                 sample.plantDeltaAngNwuXRadS = plantDeltaAng.x;
                 sample.plantDeltaAngNwuYRadS = plantDeltaAng.y;
                 sample.plantDeltaAngNwuZRadS = plantDeltaAng.z;
+
             }
 
             diagnosticLogger.RecordSample(sample);
@@ -1540,7 +1016,7 @@ int main(int argc, char* argv[])
         simTimeS += dt;
         ++totalSimSteps;
     };
-
+    
     // 12. Engine Loop Configuration (200 Hz outer loop; SimulationWorld substeps at 1 kHz).
     FRCBananaSim::Core::Engine engine(
         FRCBananaSim::Session::kOuterStepHz, 0.0);
@@ -1704,6 +1180,7 @@ int main(int argc, char* argv[])
                 sceneExtraTriangles.push_back(std::move(batch));
             }
         }
+
 
         if (!robot.nets.empty())
         {
@@ -2289,6 +1766,7 @@ int main(int argc, char* argv[])
                                     glm::degrees(arm->currentAngleRad),
                                     glm::degrees(arm->currentVelocityRadPerSec),
                                     arm->statorCurrentA);
+
                             }
                             else
                             {

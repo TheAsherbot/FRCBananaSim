@@ -175,7 +175,9 @@ namespace FRCBananaSim::Calibration
         {
             if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
             CalibrationLogBundle b;
-            if (!LogBundleImporter::LoadFromPath(entry.path().string(), b, nullptr)) continue;
+            // Only runs archived from v3 recordings; old v2 runs are ignored.
+            if (!LogBundleImporter::LoadFromPath(entry.path().string(), b, nullptr) ||
+                b.schemaVersion != "3.0.0") continue;
             ArchivedRunEntry item;
             item.runId = entry.path().stem().string();
             item.targetId = safeTarget;
@@ -205,7 +207,8 @@ namespace FRCBananaSim::Calibration
             if (!e.selectedForFit) continue;
             CalibrationLogBundle b;
             std::string err;
-            if (LogBundleImporter::LoadFromPath(e.filePath.string(), b, &err))
+            if (LogBundleImporter::LoadFromPath(e.filePath.string(), b, &err) &&
+                b.schemaVersion == "3.0.0")
             {
                 if (b.testId.empty()) b.testId = e.runId;
                 out.push_back(std::move(b));

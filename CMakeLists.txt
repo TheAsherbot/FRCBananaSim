@@ -103,9 +103,15 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/LimelightFetch.cpp
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
+    FRCBananaSim/Source/Calibration/ReplayStreams.cpp
     FRCBananaSim/Source/Calibration/StagedCalibrator.cpp
-    FRCBananaSim/Source/Calibration/CalibrationProtocol.cpp
-    FRCBananaSim/Source/Calibration/RobotCalibrationSupervisor.cpp
+    FRCBananaSim/Source/Calibration/ChunkTransfer.cpp
+    FRCBananaSim/Source/Recording/FrameCodec.cpp
+    FRCBananaSim/Source/Recording/RecordingStore.cpp
+    FRCBananaSim/Source/Recording/RecordingAdapters.cpp
+    FRCBananaSim/Source/Recording/FitGates.cpp
+    FRCBananaSim/Source/Recording/UnitConversion.cpp
+    FRCBananaSim/Source/Recording/MatchRecordSession.cpp
     FRCBananaSim/Source/Calibration/CalibrationPoseReconstructor.cpp
     FRCBananaSim/Source/Calibration/CalibrationMenuBuilder.cpp
     FRCBananaSim/Source/Calibration/CalibrationRunArchive.cpp
@@ -199,7 +205,7 @@ endfunction()
 
 # Headless WPILib NT4 calibration & Limelight transport library (robot host + desktop client)
 add_library(FRCBananaNT4 STATIC
-    FRCBananaSim/Source/Calibration/NT4CalibrationBridge.cpp
+    FRCBananaSim/Source/Calibration/BananaSimStreamClient.cpp
     FRCBananaSim/Source/Vision/LimelightNT4Bridge.cpp
     FRCBananaSim/Source/Vision/LimelightHttpServer.cpp
 )
@@ -211,8 +217,7 @@ target_link_libraries(FRCBananaNT4 PUBLIC
     ${NTCORE_LIBS}
 )
 
-# Common core simulation sources (ECS, Jolt, Rendering, Sensors, Systems)
-set(ENGINE_SOURCES
+set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
@@ -234,7 +239,6 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
-    FRCBananaSim/Source/Core/Engine.cpp
     FRCBananaSim/Source/Core/SimulationWorld.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
@@ -243,8 +247,20 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Physics/JoltContext.cpp
     FRCBananaSim/Source/Physics/FieldColliderBodies.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
-    FRCBananaSim/Source/Physics/Systems/PhysicsDebugDrawSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
+    FRCBananaSim/Source/Utils/DebugDraw.cpp
+)
+
+add_library(FRCBananaRuntime STATIC ${SIM_RUNTIME_SOURCES})
+target_include_directories(FRCBananaRuntime PUBLIC ${ENGINE_EXTERNAL_INCLUDES})
+target_link_directories(FRCBananaRuntime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>)
+target_link_libraries(FRCBananaRuntime PUBLIC
+    FRCBananaNT4
+    FRCBananaPlant
+    Jolt
+)
+
+set(RENDER_SOURCES
     FRCBananaSim/Source/Renderer/Camera.cpp
     FRCBananaSim/Source/Renderer/Input.cpp
     FRCBananaSim/Source/Renderer/AprilTagTextureAtlas.cpp
@@ -252,18 +268,11 @@ set(ENGINE_SOURCES
     FRCBananaSim/Source/Renderer/ShaderLibrary.cpp
     FRCBananaSim/Source/Renderer/ShadowSystem.cpp
     FRCBananaSim/Source/Renderer/IblEnvironment.cpp
-    FRCBananaSim/Source/Renderer/GlbMeshLoader.cpp
     FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
-    FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
-    FRCBananaSim/Source/Renderer/UI/VisualStudioPanel.cpp
-    FRCBananaSim/Source/Renderer/UI/LimelightStudioPanel.cpp
-    FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionLoader.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionManager.cpp
-    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryOverlay.cpp
-    FRCBananaSim/Source/Utils/DebugDraw.cpp
+    FRCBananaSim/Source/Renderer/Scene/FieldVisualBuilder.cpp
+    FRCBananaSim/Source/Renderer/Scene/RobotVisualBuilder.cpp
+    FRCBananaSim/Source/Renderer/Scene/KinematicRobotPuppet.cpp
+    FRCBananaSim/Source/Renderer/Scene/ViewportCameraController.cpp
     External/glad/src/glad.c
     External/imgui/include/imgui/imgui.cpp
     External/imgui/include/imgui/imgui_draw.cpp
@@ -272,6 +281,36 @@ set(ENGINE_SOURCES
     External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
     External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
     ${IMPLOT_SOURCES}
+)
+
+add_library(FRCBananaRender STATIC ${RENDER_SOURCES})
+target_include_directories(FRCBananaRender PUBLIC
+    ${ENGINE_EXTERNAL_INCLUDES}
+    ${IMPLOT_INCLUDE_DIR}
+)
+target_link_directories(FRCBananaRender PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
+)
+target_link_libraries(FRCBananaRender PUBLIC
+    FRCBananaRuntime
+    FRCBananaPlant
+    glfw3
+    opengl32
+    gdi32
+)
+
+# App-level engine sources (loop, debug draw UI, studio panels, profiler)
+set(ENGINE_SOURCES
+    FRCBananaSim/Source/Core/Engine.cpp
+    FRCBananaSim/Source/Physics/Systems/PhysicsDebugDrawSystem.cpp
+    FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
+    FRCBananaSim/Source/Renderer/UI/VisualStudioPanel.cpp
+    FRCBananaSim/Source/Renderer/UI/LimelightStudioPanel.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerUI.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/ProfilerWindow.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionLoader.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/SessionManager.cpp
+    FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryOverlay.cpp
 )
 
 # Target: Engine Shared Library (.dll & .lib)
@@ -292,19 +331,21 @@ target_include_directories(FRCBananaEngine PUBLIC
     ${IMPLOT_INCLUDE_DIR}
 )
 
-target_link_directories(FRCBananaEngine PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
+target_link_libraries(FRCBananaEngine PUBLIC
+    FRCBananaRender
+    FRCBananaRuntime
+    FRCBananaPlant
+    FRCBananaNT4
 )
-
-target_link_libraries(FRCBananaEngine PUBLIC FRCBananaPlant FRCBananaNT4)
 target_link_libraries(FRCBananaEngine PRIVATE
-    glfw3
-    Jolt
-    opengl32
-    gdi32
     ws2_32
 )
+if (MSVC)
+    target_link_options(FRCBananaEngine PRIVATE
+        "/WHOLEARCHIVE:$<TARGET_FILE:FRCBananaRuntime>"
+        "/WHOLEARCHIVE:$<TARGET_FILE:FRCBananaRender>"
+    )
+endif()
 
 # Target 1: Interactive Simulation Executable
 add_executable(FRCBananaSim
@@ -314,18 +355,11 @@ add_executable(FRCBananaSim
 
 target_include_directories(FRCBananaSim PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR})
 
-target_link_directories(FRCBananaSim PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
-)
-
 target_link_libraries(FRCBananaSim PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
     FRCBananaNT4
     FRCBananaPlant
-    glfw3
-    Jolt
-    opengl32
-    gdi32
     ws2_32
 )
 
@@ -338,18 +372,11 @@ add_executable(Playground
 
 target_include_directories(Playground PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})
 
-target_link_directories(Playground PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
-)
-
 target_link_libraries(Playground PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
     FRCBananaNT4
     FRCBananaPlant
-    glfw3
-    Jolt
-    opengl32
-    gdi32
     ws2_32
 )
 
@@ -422,76 +449,23 @@ target_include_directories(FieldBuilder PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
 target_link_directories(FieldBuilder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
 target_link_libraries(FieldBuilder PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
 
-set(SIM_RUNTIME_SOURCES
-    FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp
-    FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp
-    FRCBananaSim/Source/Robot/RobotAssembler.cpp
-    FRCBananaSim/Source/Robot/LinkFrame.cpp
-    FRCBananaSim/Source/Robot/Mechanisms/Systems/ElevatorSystem.cpp
-    FRCBananaSim/Source/Robot/Mechanisms/Systems/CompositeMassSystem.cpp
-    FRCBananaSim/Source/Robot/Mechanisms/Systems/MechanismSystem.cpp
-    FRCBananaSim/Source/Robot/Mechanisms/Systems/FlywheelSystem.cpp
-    FRCBananaSim/Source/Robot/Mechanisms/Systems/DifferentialMechanismSystem.cpp
-    FRCBananaSim/Source/Interaction/Systems/FlightAerodynamicsSystem.cpp
-    FRCBananaSim/Source/Interaction/Model/RollerBallContactModel.cpp
-    FRCBananaSim/Source/Interaction/Model/CompliantSurfaceModel.cpp
-    FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp
-    FRCBananaSim/Source/Robot/Sensors/Models/EncoderSensorModel.cpp
-    FRCBananaSim/Source/Robot/Sensors/Models/IMUSensorModel.cpp
-    FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
-    FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp
-    FRCBananaSim/Source/Bridge/Sha1.cpp
-    FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
-    FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
-    FRCBananaSim/Source/Core/SimulationWorld.cpp
-    FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
-    FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
-    FRCBananaSim/Source/Core/ECS/Core/System.cpp
-    FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
-    FRCBananaSim/Source/Physics/JoltContext.cpp
-    FRCBananaSim/Source/Physics/FieldColliderBodies.cpp
-    FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
-    FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
-    FRCBananaSim/Source/Utils/DebugDraw.cpp
-)
-
 # Target: Standalone Headless Simulation CLI Runner (No OpenGL/GLFW dependency)
 add_executable(FRCBananaSimHeadless
-    ${SIM_RUNTIME_SOURCES}
     FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp
 )
 
-target_include_directories(FRCBananaSimHeadless PRIVATE
-    ${ENGINE_EXTERNAL_INCLUDES}
-)
-
-target_link_directories(FRCBananaSimHeadless PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
-)
-
 target_link_libraries(FRCBananaSimHeadless PRIVATE
+    FRCBananaRuntime
     FRCBananaNT4
     FRCBananaPlant
-    Jolt
 )
 
 # Target 2B: Calibration Configurator (Standalone ImGui + ImPlot + Dual 3D + Embedded Sim Engine + NT4 Client)
 set(CALIBRATION_CONFIGURATOR_SOURCES
     FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorMain.cpp
     FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationConfiguratorApp.cpp
-    FRCBananaSim/Source/Tools/CalibrationConfigurator/DualViewport3D.cpp
     FRCBananaSim/Source/Tools/CalibrationConfigurator/CalibrationPlotPanels.cpp
     FRCBananaSim/Source/Tools/CalibrationConfigurator/SimulatedRobotSession.cpp
-    ${SIM_RUNTIME_SOURCES}
-    External/glad/src/glad.c
-    External/imgui/include/imgui/imgui.cpp
-    External/imgui/include/imgui/imgui_draw.cpp
-    External/imgui/include/imgui/imgui_tables.cpp
-    External/imgui/include/imgui/imgui_widgets.cpp
-    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
-    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
-    ${IMPLOT_SOURCES}
 )
 
 add_executable(CalibrationConfigurator ${CALIBRATION_CONFIGURATOR_SOURCES})
@@ -499,34 +473,41 @@ add_executable(CalibrationConfigurator ${CALIBRATION_CONFIGURATOR_SOURCES})
 target_compile_definitions(CalibrationConfigurator PRIVATE NO_PROTOBUF)
 
 target_include_directories(CalibrationConfigurator PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glad/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/imgui/include/imgui
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/include
-    ${IMPLOT_INCLUDE_DIR}
     ${NTCORE_INCLUDES}
 )
 
-target_link_directories(CalibrationConfigurator PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
-)
-
 target_link_libraries(CalibrationConfigurator PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
     FRCBananaNT4
     FRCBananaPlant
-    Jolt
-    glfw3
-    opengl32
-    gdi32
+)
+
+set(MATCH_RECORDER_SOURCES
+    FRCBananaSim/Source/Tools/MatchRecorder/MatchRecorderMain.cpp
+    FRCBananaSim/Source/Tools/MatchRecorder/MatchRecorderApp.cpp
+    FRCBananaSim/Source/Tools/MatchRecorder/MatchPlotPanel.cpp
+)
+
+add_executable(MatchRecorder ${MATCH_RECORDER_SOURCES})
+
+target_compile_definitions(MatchRecorder PRIVATE NO_PROTOBUF)
+
+target_include_directories(MatchRecorder PRIVATE
+    ${NTCORE_INCLUDES}
+)
+
+target_link_libraries(MatchRecorder PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
+    FRCBananaNT4
+    FRCBananaPlant
 )
 
 # Target 3: Headless CTest Executable
 enable_testing()
 
 set(TEST_SOURCES
-    ${SIM_RUNTIME_SOURCES}
     Tests/Support/TestTerrain.cpp
     Tests/MainTests.cpp
     Tests/Core/UnitsTest.cpp
@@ -555,10 +536,6 @@ set(TEST_SOURCES
     Tests/Robot/ServoMechanismTest.cpp
     FRCBananaSim/Source/Tools/Configurator/ConfiguratorState.cpp
     FRCBananaSim/Source/Tools/Configurator/Panels/CADViewportPanel.cpp
-    External/imgui/include/imgui/imgui.cpp
-    External/imgui/include/imgui/imgui_draw.cpp
-    External/imgui/include/imgui/imgui_tables.cpp
-    External/imgui/include/imgui/imgui_widgets.cpp
     Tests/Robot/SchemaSerializationTest.cpp
     Tests/Robot/ConfiguratorTest.cpp
     Tests/RoundTripPipelineTest.cpp
@@ -580,22 +557,23 @@ set(TEST_SOURCES
     Tests/Robot/LimelightFetchTest.cpp
     Tests/Robot/CalibrationSwerveTest.cpp
     Tests/Robot/CalibrationMechanismTest.cpp
-    Tests/Robot/CalibrationSupervisorTest.cpp
+    Tests/Calibration/ReplayStreamEquivalenceTest.cpp
+    Tests/Renderer/OffscreenViewportTest.cpp
+    Tests/Robot/KinematicPuppetTest.cpp
+    Tests/Robot/SimSessionExternalFramesTest.cpp
+    FRCBananaSim/Source/Tools/CalibrationConfigurator/SimulatedRobotSession.cpp
+    Tests/Recording/FrameCodecTest.cpp
+    Tests/Recording/RecordingStoreTest.cpp
+    Tests/Recording/RecordingAdaptersTest.cpp
+    Tests/Recording/UnitConversionTest.cpp
+    Tests/Recording/FitGateTest.cpp
+    Tests/Recording/ClockAlignmentTest.cpp
+    Tests/Recording/RecorderLoopbackTest.cpp
+    Tests/Recording/FmsGatingTest.cpp
+    Tests/Recording/MatchRecordGatingTest.cpp
     Tests/Robot/CalibrationSplitViewTest.cpp
     Tests/Robot/MultiRobotWorldTest.cpp
-    FRCBananaSim/Source/Renderer/Camera.cpp
-    FRCBananaSim/Source/Renderer/Input.cpp
-    FRCBananaSim/Source/Renderer/AprilTagTextureAtlas.cpp
-    FRCBananaSim/Source/Renderer/Renderer.cpp
-    FRCBananaSim/Source/Renderer/ShaderLibrary.cpp
-    FRCBananaSim/Source/Renderer/ShadowSystem.cpp
-    FRCBananaSim/Source/Renderer/IblEnvironment.cpp
-    FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp
     FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
-    External/glad/src/glad.c
-    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
-    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
-    ${IMPLOT_SOURCES}
     Tests/Renderer/Block9RenderTests.cpp
     Tests/Renderer/Block10CameraTests.cpp
     Tests/Robot/CameraSchemaAndLinterTests.cpp
@@ -608,22 +586,13 @@ add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
 target_include_directories(FRCBananaSim_Tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Tests
     ${CMAKE_CURRENT_SOURCE_DIR}/Tests/Support
-    ${ENGINE_EXTERNAL_INCLUDES}
-    ${IMPLOT_INCLUDE_DIR}
-)
-
-target_link_directories(FRCBananaSim_Tests PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>
 )
 
 target_link_libraries(FRCBananaSim_Tests PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
     FRCBananaNT4
     FRCBananaPlant
-    Jolt
-    glfw3
-    opengl32
-    gdi32
 )
 
 bananasim_copy_onnx_dll(FRCBananaEngine)
@@ -631,6 +600,7 @@ bananasim_copy_onnx_dll(FRCBananaSim)
 bananasim_copy_onnx_dll(Playground)
 bananasim_copy_onnx_dll(FRCBananaSimHeadless)
 bananasim_copy_onnx_dll(CalibrationConfigurator)
+bananasim_copy_onnx_dll(MatchRecorder)
 bananasim_copy_onnx_dll(FRCBananaSim_Tests)
 
 add_test(NAME UnitsTest COMMAND FRCBananaSim_Tests --units)
@@ -669,9 +639,26 @@ add_test(NAME CalibrationOverlayTest COMMAND FRCBananaSim_Tests --calibration-ov
 add_test(NAME LimelightFetchTest COMMAND FRCBananaSim_Tests --limelight-fetch)
 add_test(NAME CalibrationSwerveTest COMMAND FRCBananaSim_Tests --calibration-swerve)
 add_test(NAME CalibrationMechanismTest COMMAND FRCBananaSim_Tests --calibration-mechanism)
-add_test(NAME CalibrationSupervisorTest COMMAND FRCBananaSim_Tests --calibration-supervisor)
+add_test(NAME ReplayStreamEquivalenceTest COMMAND FRCBananaSim_Tests --replay-stream-equivalence)
+add_test(NAME OffscreenViewportTest COMMAND FRCBananaSim_Tests --offscreen-viewport)
+add_test(NAME KinematicPuppetTest COMMAND FRCBananaSim_Tests --kinematic-puppet)
+add_test(NAME SimSessionExternalFramesTest COMMAND FRCBananaSim_Tests --sim-external-frames)
+add_test(NAME FrameCodecTest COMMAND FRCBananaSim_Tests --recording-frame-codec)
+add_test(NAME RecordingStoreTest COMMAND FRCBananaSim_Tests --recording-store)
+add_test(NAME RecordingAdaptersTest COMMAND FRCBananaSim_Tests --recording-adapters)
+add_test(NAME UnitConversionTest COMMAND FRCBananaSim_Tests --unit-conversion)
+add_test(NAME FitGateTest COMMAND FRCBananaSim_Tests --recording-fit-gates)
+add_test(NAME ClockAlignmentTest COMMAND FRCBananaSim_Tests --recording-clock)
+add_test(NAME RecorderLoopbackTest COMMAND FRCBananaSim_Tests --recorder-loopback)
+add_test(NAME FmsGatingTest COMMAND FRCBananaSim_Tests --recording-fms-gating)
+add_test(NAME MatchRecordGatingTest COMMAND FRCBananaSim_Tests --match-record-gating)
+find_program(BANANASIM_PYTHON3 python3)
+if (BANANASIM_PYTHON3)
+    add_test(NAME AlphaMarkersTest COMMAND ${BANANASIM_PYTHON3} Tools/check_alpha_markers.py)
+endif()
 add_test(NAME CalibrationSplitViewTest COMMAND FRCBananaSim_Tests --calibration-split-view)
 add_test(NAME CalibrationConfiguratorSmokeTest COMMAND CalibrationConfigurator --smoke-test)
+add_test(NAME MatchRecorderSmokeTest COMMAND MatchRecorder --smoke-test)
 add_test(NAME DeviceSlotMapTest COMMAND FRCBananaSim_Tests --device-slot-map)
 add_test(NAME ShooterSqueezeTest COMMAND FRCBananaSim_Tests --shooter-squeeze)
 add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)

@@ -11,6 +11,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <thread>
 
 #ifdef _WIN32
@@ -240,28 +242,6 @@ namespace FRCBananaSim::Calibration
         return any;
     }
 
-    bool ParseLimelightNtReportJson(const std::string& jsonText, LimelightFetchedCalibration& out,
-                                    std::string* outHost, std::string* outTable)
-    {
-        json root;
-        try { root = json::parse(jsonText); } catch (...) { return false; }
-        if (!root.is_object()) return false;
-        bool any = false; double v = 0.0;
-        if (NumAny(root, {"fps", "pipelineFps", "avgFps"}, v) && v > 0.0)
-        { out.hasFps = true; out.fps = v; any = true; }
-        double cl = 0.0, tl = 0.0;
-        const bool hasCl = NumAny(root, {"cl", "captureLatencyMs", "avgClMs"}, cl);
-        const bool hasTl = NumAny(root, {"tl", "pipelineLatencyMs", "avgTlMs"}, tl);
-        if (hasCl || hasTl)
-        { out.hasLatency = true; out.captureLatencyMs = hasCl ? cl : 0.0;
-          out.pipelineLatencyMs = hasTl ? tl : 0.0; any = true; }
-        std::string str;
-        if (outHost && FindStringDeep(root, {"host", "limelightHost"}, str)) *outHost = str;
-        if (outTable && FindStringDeep(root, {"table", "ntTable", "tableName"}, str)) *outTable = str;
-        if (FindStringDeep(root, {"calFetchUrl", "calibrationFetchUrl"}, str))
-            out.warnings.push_back("Season-code report cal fetch: " + str);
-        return any;
-    }
 
     // ------------------------------------------------------------------ HTTP GET
     bool LimelightHttpGet(
@@ -271,8 +251,10 @@ namespace FRCBananaSim::Calibration
         int timeoutMs,
         std::string& outBody,
         int& outStatus,
-        std::string* outError)
+        std::string* outError,
+        const std::atomic<bool>* cancel)
     {
+        auto cancelled = [&]() { return cancel && cancel->load(); };
         outBody.clear();
         outStatus = 0;
         std::string host = hostIn;
@@ -312,15 +294,64 @@ namespace FRCBananaSim::Calibration
         auto closeSock = [](SocketT s) { ::close(s); };
 #endif
 
-        addrinfo hints{};
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* res = nullptr;
         const std::string portStr = std::to_string(port);
-        if (getaddrinfo(host.c_str(), portStr.c_str(), &hints, &res) != 0 || !res)
+        struct ResolveState
+        {
+            std::mutex mutex;
+            addrinfo* res = nullptr;
+            int rc = -1;
+            bool done = false;
+            bool abandoned = false;
+        };
+        auto resolveState = std::make_shared<ResolveState>();
+        std::thread([resolveState, host, portStr]() {
+            addrinfo hints{};
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            addrinfo* r = nullptr;
+            const int rc = getaddrinfo(host.c_str(), portStr.c_str(), &hints, &r);
+            std::lock_guard<std::mutex> lock(resolveState->mutex);
+            if (resolveState->abandoned)
+            {
+                if (r) freeaddrinfo(r);
+                return;
+            }
+            resolveState->res = r;
+            resolveState->rc = rc;
+            resolveState->done = true;
+        }).detach();
+        addrinfo* res = nullptr;
+        {
+            const auto resolveDeadline = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds(timeoutMs);
+            for (;;)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(resolveState->mutex);
+                    if (resolveState->done)
+                    {
+                        res = resolveState->res;
+                        if (resolveState->rc != 0) res = nullptr;
+                        break;
+                    }
+                }
+                if (cancelled() || std::chrono::steady_clock::now() >= resolveDeadline)
+                {
+                    std::lock_guard<std::mutex> lock(resolveState->mutex);
+                    resolveState->abandoned = true;
+                    if (outError) *outError = cancelled()
+                        ? "Fetch cancelled while resolving '" + host + "'."
+                        : "Could not resolve '" + host + "' within " + std::to_string(timeoutMs)
+                            + " ms. A renamed Limelight answers at <name>.local (e.g. limelight-main.local), "
+                              "or enter its IP address (10.TE.AM.x) directly.";
+                    return false;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+        }
+        if (!res)
         {
             if (outError) *outError = "Could not resolve '" + host + "'. Check the address and that the Limelight is on this network.";
-            if (res) freeaddrinfo(res);
             return false;
         }
 
@@ -423,6 +454,12 @@ namespace FRCBananaSim::Calibration
         char buf[8192];
         for (;;)
         {
+            if (cancelled() || std::chrono::steady_clock::now() > deadline + std::chrono::milliseconds(timeoutMs))
+            {
+                closeSock(sock);
+                if (outError) *outError = cancelled() ? "Fetch cancelled." : "Timed out reading from " + host + ".";
+                return false;
+            }
             const int n = ::recv(sock, buf, sizeof(buf), 0);
             if (n > 0)
             {
@@ -497,7 +534,7 @@ namespace FRCBananaSim::Calibration
             std::string body;
             int status = 0;
             std::string err;
-            if (!LimelightHttpGet(host, options.port, t.path, options.requestTimeoutMs, body, status, &err))
+            if (!LimelightHttpGet(host, options.port, t.path, options.requestTimeoutMs, body, status, &err, options.cancel))
             {
                 if (firstError.empty()) firstError = err;
                 continue;
@@ -555,7 +592,7 @@ namespace FRCBananaSim::Calibration
                 std::string body;
                 int status = 0;
                 std::string err;
-                if (LimelightHttpGet(host, options.port, "/results", options.requestTimeoutMs, body, status, &err)
+                if (LimelightHttpGet(host, options.port, "/results", options.requestTimeoutMs, body, status, &err, options.cancel)
                     && status == 200)
                 {
                     anyContact = true;
@@ -583,7 +620,7 @@ namespace FRCBananaSim::Calibration
                 {
                     std::string sbody;
                     int sstatus = 0;
-                    if (LimelightHttpGet(host, options.port, "/status", options.requestTimeoutMs, sbody, sstatus, nullptr)
+                    if (LimelightHttpGet(host, options.port, "/status", options.requestTimeoutMs, sbody, sstatus, nullptr, options.cancel)
                         && sstatus == 200)
                     {
                         anyContact = true;
@@ -647,7 +684,7 @@ namespace FRCBananaSim::Calibration
             {
                 std::string body;
                 int status = 0;
-                if (LimelightHttpGet(host, options.port, path, options.requestTimeoutMs, body, status, nullptr)
+                if (LimelightHttpGet(host, options.port, path, options.requestTimeoutMs, body, status, nullptr, options.cancel)
                     && status == 200 && ParseLimelightPipelineJson(body, out))
                 {
                     anyContact = true;

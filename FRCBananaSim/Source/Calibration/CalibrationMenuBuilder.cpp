@@ -104,8 +104,13 @@ namespace FRCBananaSim::Calibration
         }
 
         // 2. Vision Cameras (near top: fetch UI lives on these pages, must not hide below fold)
-        //    Gated on season-code registration (limelight_report synced), not
-        //    merely on cameras existing in the sidecar.
+        //    Gated on season-code registration: includeVisionPages is true
+        //    only when the connected robot's /BananaSim schema lists a
+        //    Limelight (BananaSimRecorder::AddLimelight). Sidecar cameras
+        //    alone never create Vision pages; the configurator shows a hint
+        //    naming the missing registration instead. Pages themselves are
+        //    built per sidecar camera, since calibration parameters live
+        //    under cameras.<name> in the overlay.
         for (const auto& cam : sidecar.cameras)
         {
             if (!includeVisionPages || cam.name.empty() || cam.cameraKind == "driver_usb") continue;

@@ -48,13 +48,17 @@
         -1.063288424787886e-17,
         0.9848077530122082
       ],
-      "name": "limelight",
+      "name": "limelight-side",
       "ntTableName": "limelight",
       "optics": {
         "blackLevel": 0.0,
         "bloomIntensity": 0.15,
         "exposureTimeMs": 4.0,
+        "extraPipelineDelayMs": 10.0,
+        "frameDropPct": 0.0,
         "gain": 1.0,
+        "latencyJitterMs": 1.5,
+        "latencyPreset": "hardware_typical",
         "rollingShutterReadoutS": 0.0,
         "sensorNoiseStdDev": 0.015,
         "shutterMode": "global"
@@ -62,6 +66,7 @@
       "parentLink": "base_link",
       "pipelines": [
         {
+          "confidenceThreshold": 0.5,
           "cropRect": [
             -1.0,
             1.0,
@@ -69,7 +74,9 @@
             1.0
           ],
           "decimate": 1.0,
+          "dilationSteps": 1,
           "enableMegaTag2": true,
+          "erosionSteps": 1,
           "hsvMax": [
             38.0,
             255.0,
@@ -84,8 +91,13 @@
           "index": 0,
           "jsonDumpEnabled": false,
           "maxAreaPct": 100.0,
+          "maxAspectRatio": 10.0,
           "minAreaPct": 0.02,
+          "minAspectRatio": 0.1,
+          "minFullness": 0.1,
           "name": "AprilTag",
+          "nmsIouThreshold": 0.45,
+          "sortMode": "largest",
           "tagFamily": "tag36h11",
           "type": "apriltag"
         }
@@ -124,13 +136,17 @@
         -0.12278780396897285,
         0.696364240320019
       ],
-      "name": "limelight_1",
+      "name": "limelight-main",
       "ntTableName": "limelight_1",
       "optics": {
         "blackLevel": 0.0,
         "bloomIntensity": 0.15,
         "exposureTimeMs": 4.0,
+        "extraPipelineDelayMs": 18.0,
+        "frameDropPct": 0.0,
         "gain": 1.0,
+        "latencyJitterMs": 3.0,
+        "latencyPreset": "hardware_typical",
         "rollingShutterReadoutS": 0.012,
         "sensorNoiseStdDev": 0.015,
         "shutterMode": "rolling"
@@ -138,6 +154,7 @@
       "parentLink": "base_link",
       "pipelines": [
         {
+          "confidenceThreshold": 0.5,
           "cropRect": [
             -1.0,
             1.0,
@@ -145,7 +162,9 @@
             1.0
           ],
           "decimate": 1.0,
+          "dilationSteps": 1,
           "enableMegaTag2": true,
+          "erosionSteps": 1,
           "hsvMax": [
             38.0,
             255.0,
@@ -160,8 +179,13 @@
           "index": 0,
           "jsonDumpEnabled": false,
           "maxAreaPct": 100.0,
+          "maxAspectRatio": 10.0,
           "minAreaPct": 0.02,
+          "minAspectRatio": 0.1,
+          "minFullness": 0.1,
           "name": "AprilTag",
+          "nmsIouThreshold": 0.45,
+          "sortMode": "largest",
           "tagFamily": "tag36h11",
           "type": "apriltag"
         }

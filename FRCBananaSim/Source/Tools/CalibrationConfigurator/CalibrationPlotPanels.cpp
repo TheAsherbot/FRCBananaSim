@@ -1,5 +1,7 @@
 #include "CalibrationPlotPanels.h"
 
+#include "Recording/UnitConversion.h"
+
 #include <imgui.h>
 #include <implot.h>
 
@@ -78,7 +80,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     {
         if (realBundle.samples.empty())
         {
-            ImGui::TextDisabled("Load or download a calibration log bundle to inspect Real vs 1 kHz Sim traces.");
+            ImGui::TextDisabled("Load a calibration log bundle or recording to inspect Real vs 1 kHz Sim traces.");
             return;
         }
 
@@ -197,44 +199,191 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
     }
 
-    void CalibrationPlotPanels::RenderLiveTelemetryPlots(
-        const std::vector<Calibration::CalibrationLogSample>& liveSamples)
+    void CalibrationPlotPanels::RenderChannelSeriesPlot(
+        const std::string& title,
+        const std::string& yLabel,
+        const std::vector<ChannelSeries>& series,
+        float heightPx)
     {
-        if (liveSamples.empty())
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const ImVec2 size(std::max(240.0f, avail.x), std::max(120.0f, heightPx));
+        if (ImPlot::BeginPlot(title.c_str(), size))
         {
-            ImGui::TextDisabled("Waiting for live robot telemetry samples from /BananaCal/Telemetry/Sample...");
+            ImPlot::SetupAxes("Time (s, robot FPGA)", yLabel.c_str(),
+                              ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+            for (const auto& s : series)
+            {
+                if (s.timesS.empty() || s.timesS.size() != s.values.size())
+                {
+                    continue;
+                }
+                ImPlot::PlotLine(s.label.c_str(), s.timesS.data(), s.values.data(),
+                                 static_cast<int>(s.timesS.size()));
+            }
+            ImPlot::EndPlot();
+        }
+    }
+
+    void CalibrationPlotPanels::RenderLiveMechanismPlots(
+        const Recording::RecordingSchema& schemaIn,
+        const std::vector<Recording::Frame>& framesIn,
+        const std::vector<std::string>& activeMechanisms,
+        const Robot::Schema::RobotSidecar* sidecar)
+    {
+        // Motor rotations -> mechanism SI from the sidecar, labeled.
+        Recording::Recording live;
+        live.schema = schemaIn;
+        live.frames = framesIn;
+        Recording::UnitConversionResult converted;
+        const Recording::RecordingSchema* schemaPtr = &schemaIn;
+        const std::vector<Recording::Frame>* framesPtr = &framesIn;
+        if (sidecar && Recording::HasMotorUnitChannels(schemaIn))
+        {
+            converted = Recording::ConvertMotorUnitsToSI(live, *sidecar);
+            for (const auto& err : converted.errors)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", err.c_str());
+            }
+            for (const auto& note : converted.notes)
+            {
+                ImGui::TextDisabled("Converted: %s", note.c_str());
+            }
+            if (converted.Ok())
+            {
+                schemaPtr = &converted.recording.schema;
+                framesPtr = &converted.recording.frames;
+            }
+        }
+        const Recording::RecordingSchema& schema = *schemaPtr;
+        const std::vector<Recording::Frame>& frames = *framesPtr;
+        if (frames.empty())
+        {
+            ImGui::TextDisabled("Waiting for live frames on /BananaSim/Frames...");
+            return;
+        }
+        if (schema.mechanisms.empty())
+        {
+            ImGui::TextDisabled("No recording schema yet; live plots need the schema to name channels.");
             return;
         }
 
-        const size_t n = liveSamples.size();
-        std::vector<double> t(n), vbat(n), steerDeg(n), driveVel(n), mechPos(n);
-        for (size_t i = 0; i < n; ++i)
+        // Active set first; fall back to every registered mechanism so the
+        // plots are never blank just because SetActive was not called.
+        std::vector<std::string> mechNames = activeMechanisms;
+        if (mechNames.empty())
         {
-            t[i] = liveSamples[i].timestampS;
-            vbat[i] = liveSamples[i].batteryVoltageV;
-            steerDeg[i] = liveSamples[i].steerPosRad[0] * RAD_TO_DEG;
-            driveVel[i] = liveSamples[i].driveVelRadps[0];
-            mechPos[i] = liveSamples[i].mechPosSI;
+            for (const auto& m : schema.mechanisms)
+            {
+                mechNames.push_back(m.name);
+            }
         }
 
-        const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const float w = std::max(240.0f, (avail.x - 10.0f) * 0.5f);
-        const float h = std::max(140.0f, avail.y - 8.0f);
+        const float availY = ImGui::GetContentRegionAvail().y;
+        const float perMechH = std::max(
+            150.0f, availY / static_cast<float>(std::max<size_t>(1, mechNames.size())));
 
-        if (ImPlot::BeginPlot("Live Battery & Mech##Live1", ImVec2(w, h)))
+        for (const auto& mechName : mechNames)
         {
-            ImPlot::SetupAxes("Time (s)", "Value", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-            ImPlot::PlotLine("Vbat (V)", t.data(), vbat.data(), static_cast<int>(n));
-            ImPlot::PlotLine("MechPos (SI)", t.data(), mechPos.data(), static_cast<int>(n));
-            ImPlot::EndPlot();
-        }
-        ImGui::SameLine();
-        if (ImPlot::BeginPlot("Live Swerve M0##Live2", ImVec2(w, h)))
-        {
-            ImPlot::SetupAxes("Time (s)", "deg / radps", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-            ImPlot::PlotLine("Steer0 (deg)", t.data(), steerDeg.data(), static_cast<int>(n));
-            ImPlot::PlotLine("DriveVel0 (rad/s)", t.data(), driveVel.data(), static_cast<int>(n));
-            ImPlot::EndPlot();
+            const Recording::MechanismChannels* mech = nullptr;
+            for (const auto& m : schema.mechanisms)
+            {
+                if (m.name == mechName)
+                {
+                    mech = &m;
+                    break;
+                }
+            }
+            if (!mech)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.20f, 1.0f),
+                                   "Active mechanism '%s' is not in the recording schema.",
+                                   mechName.c_str());
+                continue;
+            }
+
+            auto buildSeries = [&](const char* channelKey, const char* label) {
+                ChannelSeries s;
+                s.key = mechName + "." + channelKey;
+                s.label = label;
+                const int idx = schema.ChannelIndex(mechName, channelKey);
+                if (idx < 0)
+                {
+                    return s;
+                }
+                for (const auto& ch : mech->channels)
+                {
+                    if (ch.key == channelKey)
+                    {
+                        s.unit = ch.unit;
+                        break;
+                    }
+                }
+                s.timesS.reserve(frames.size());
+                s.values.reserve(frames.size());
+                for (const auto& f : frames)
+                {
+                    if (idx < static_cast<int>(f.values.size()))
+                    {
+                        s.timesS.push_back(f.fpgaTimeS);
+                        s.values.push_back(static_cast<double>(f.values[idx]));
+                    }
+                }
+                return s;
+            };
+
+            // Voltage plot: measured applied V against commanded demand.
+            // Both are measured/recorded values, never priors.
+            std::vector<ChannelSeries> voltage;
+            {
+                ChannelSeries applied = buildSeries("appliedV", "applied V (measured)");
+                ChannelSeries demand = buildSeries("cmdDemand", "cmd demand");
+                if (!applied.timesS.empty()) voltage.push_back(std::move(applied));
+                if (!demand.timesS.empty()) voltage.push_back(std::move(demand));
+            }
+            std::vector<ChannelSeries> motion;
+            {
+                ChannelSeries pos = buildSeries("pos", "pos");
+                if (!pos.unit.empty()) pos.label = "pos (" + pos.unit + ")";
+                ChannelSeries vel = buildSeries("vel", "vel");
+                if (!vel.unit.empty()) vel.label = "vel (" + vel.unit + ")";
+                ChannelSeries cur = buildSeries("statorA", "stator A");
+                if (!pos.timesS.empty()) motion.push_back(std::move(pos));
+                if (!vel.timesS.empty()) motion.push_back(std::move(vel));
+                if (!cur.timesS.empty()) motion.push_back(std::move(cur));
+            }
+            if (voltage.empty() && motion.empty())
+            {
+                // Unknown channel layout (e.g. battery/swerve expansions):
+                // plot the mechanism's first channels by key rather than
+                // showing nothing.
+                std::vector<ChannelSeries> generic;
+                for (size_t i = 0; i < mech->channels.size() && generic.size() < 4; ++i)
+                {
+                    ChannelSeries s = buildSeries(mech->channels[i].key.c_str(),
+                                                  mech->channels[i].key.c_str());
+                    if (!s.timesS.empty())
+                    {
+                        generic.push_back(std::move(s));
+                    }
+                }
+                RenderChannelSeriesPlot(mechName + " (live)##live_" + mechName,
+                                        "value", generic, perMechH);
+                continue;
+            }
+
+            ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
+                               "%s (%s) - live", mechName.c_str(), mech->kind.c_str());
+            const float halfH = std::max(110.0f, perMechH * 0.5f - 14.0f);
+            if (!voltage.empty())
+            {
+                RenderChannelSeriesPlot(mechName + " voltage##liveV_" + mechName,
+                                        "V", voltage, halfH);
+            }
+            if (!motion.empty())
+            {
+                RenderChannelSeriesPlot(mechName + " pos / vel / current##liveM_" + mechName,
+                                        "SI", motion, halfH);
+            }
         }
     }
 }

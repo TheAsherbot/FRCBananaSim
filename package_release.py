@@ -23,6 +23,13 @@ def package():
     if os.path.exists(pdb_path):
         shutil.copy2(pdb_path, os.path.join(staging_dir, "FRCBananaSim.pdb"))
 
+    match_recorder_exe = os.path.join(build_dir, "MatchRecorder.exe")
+    match_recorder_pdb = os.path.join(build_dir, "MatchRecorder.pdb")
+    if os.path.exists(match_recorder_exe):
+        shutil.copy2(match_recorder_exe, os.path.join(staging_dir, "MatchRecorder.exe"))
+        if os.path.exists(match_recorder_pdb):
+            shutil.copy2(match_recorder_pdb, os.path.join(staging_dir, "MatchRecorder.pdb"))
+
     # 2. Copy Resources directory (exclude heavy 500MB unused CAD .glb files by default)
     dest_resources = os.path.join(staging_dir, "Resources")
     shutil.copytree(resources_dir, dest_resources, ignore=shutil.ignore_patterns("*.glb", "*.obj"))

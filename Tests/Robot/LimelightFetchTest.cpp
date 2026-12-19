@@ -59,18 +59,6 @@ namespace FRCBananaSim::Tests
         // --- /results + /status parsers, several spellings ---
         {
             LimelightResultsSample s;
-            // Season-code NT report (/BananaCal/LimelightReport)
-            {
-                LimelightFetchedCalibration rep; std::string host, table;
-                TEST_EXPECT_TRUE(ctx, ParseLimelightNtReportJson(
-                    "{\"table\":\"limelight\",\"host\":\"10.23.52.11\",\"fps\":23.5,\"cl\":6.0,\"tl\":12.9,\"samples\":235,\"calFetchUrl\":\"http://10.23.52.11:5807/cal-file\"}",
-                    rep, &host, &table));
-                TEST_EXPECT_TRUE(ctx, rep.hasFps && rep.hasLatency);
-                TEST_EXPECT_NEAR(ctx, rep.fps, 23.5, 1e-9);
-                TEST_EXPECT_NEAR(ctx, rep.captureLatencyMs, 6.0, 1e-9);
-                TEST_EXPECT_NEAR(ctx, rep.pipelineLatencyMs, 12.9, 1e-9);
-                TEST_EXPECT_TRUE(ctx, host == "10.23.52.11" && table == "limelight");
-            }
             TEST_EXPECT_TRUE(ctx, ParseLimelightResultsJson(
                 R"({"cl": 7.5, "tl": 13.25, "hb": 1234, "pID": 2, "fps": 44.5})", s));
             TEST_EXPECT_TRUE(ctx, s.hasCl && s.hasTl && s.hasFps && s.hasHeartbeat);

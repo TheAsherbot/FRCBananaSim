@@ -125,6 +125,21 @@ namespace FRCBananaSim::Renderer
         std::vector<ResolvedMaterial> materials;
     };
 
+    struct ExternalContext
+    {
+        GLFWwindow* window = nullptr;
+    };
+
+    struct ViewportOptions
+    {
+        bool showGrid = true;
+        bool shadowsEnabled = true;
+        float gridHalfExtentM = 10.0f;
+        float gridStepM = 1.0f;
+        const RenderFrameSubmission* ghostOverlay = nullptr;
+        glm::vec4 ghostTint{ 0.15f, 0.85f, 1.0f, 0.35f };
+    };
+
     /**
      * @class Renderer
      * @brief Manages the GLFW window context, PBR shaders, shadows, IBL, HDR FBO, and frame presentation.
@@ -136,6 +151,7 @@ namespace FRCBananaSim::Renderer
         using MeshComponent = Components::MeshComponent;
 
         Renderer(int width, int height, const char* title, bool hiddenWindow = false);
+        explicit Renderer(ExternalContext externalContext);
         ~Renderer();
 
         Renderer(const Renderer&) = delete;
@@ -146,6 +162,16 @@ namespace FRCBananaSim::Renderer
 
         void BeginFrame();
         void RenderSceneFrame(const RenderFrameSubmission& submission);
+
+        uint32_t RenderViewport(
+            const std::string& viewportId,
+            const Camera& cam,
+            const RenderFrameSubmission& sub,
+            int width,
+            int height,
+            const ViewportOptions& opt = {});
+        void RemoveViewport(const std::string& viewportId);
+        void ClearViewports();
 
         // Block 10/11 Offscreen Camera Optics & Async PBO Pipeline
         bool RenderSimCamera(

@@ -1159,6 +1159,20 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
+        // Recorder motor-unit conversion reads gearRatio/drumRadius_m
+        // from here; missing values must be visible before recording.
+        for (const auto& mech : sidecar.mechanisms)
+        {
+            if (!(mech.gearRatio > 0.0))
+                linterWarnings.push_back("Mechanism '" + mech.name +
+                    "' has no positive gearRatio; BananaSimRecorder motor-rotation "
+                    "streams cannot be converted to mechanism SI on the desktop.");
+            if (mech.role == "elevator" && !(mech.drumRadiusM > 0.0))
+                linterWarnings.push_back("Elevator '" + mech.name +
+                    "' has no drumRadius_m (Spool Radius); BananaSimRecorder "
+                    "motor-rotation streams cannot be converted to meters.");
+        }
+
         // Check sensor CAN IDs
         for (const auto& sensor : sidecar.sensors)
         {

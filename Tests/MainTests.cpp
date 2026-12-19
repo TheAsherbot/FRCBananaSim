@@ -46,7 +46,19 @@
 #include "Robot/LimelightFetchTest.h"
 #include "Robot/CalibrationSwerveTest.h"
 #include "Robot/CalibrationMechanismTest.h"
-#include "Robot/CalibrationSupervisorTest.h"
+#include "Calibration/ReplayStreamEquivalenceTest.h"
+#include "Renderer/OffscreenViewportTest.h"
+#include "Robot/KinematicPuppetTest.h"
+#include "Robot/SimSessionExternalFramesTest.h"
+#include "Recording/FrameCodecTest.h"
+#include "Recording/RecordingStoreTest.h"
+#include "Recording/MatchRecordGatingTest.h"
+#include "Recording/RecordingAdaptersTest.h"
+#include "Recording/UnitConversionTest.h"
+#include "Recording/FitGateTest.h"
+#include "Recording/ClockAlignmentTest.h"
+#include "Recording/RecorderLoopbackTest.h"
+#include "Recording/FmsGatingTest.h"
 #include "Robot/CalibrationSplitViewTest.h"
 #include "Robot/MultiRobotWorldTest.h"
 #include "Renderer/Block9RenderTests.h"
@@ -99,7 +111,19 @@ using FRCBananaSim::Tests::RunCalibrationOverlayTest;
 using FRCBananaSim::Tests::RunLimelightFetchTest;
 using FRCBananaSim::Tests::RunCalibrationSwerveTest;
 using FRCBananaSim::Tests::RunCalibrationMechanismTest;
-using FRCBananaSim::Tests::RunCalibrationSupervisorTest;
+using FRCBananaSim::Tests::RunReplayStreamEquivalenceTest;
+using FRCBananaSim::Tests::RunOffscreenViewportTest;
+using FRCBananaSim::Tests::RunKinematicPuppetTest;
+using FRCBananaSim::Tests::RunSimSessionExternalFramesTest;
+using FRCBananaSim::Tests::RunFrameCodecTest;
+using FRCBananaSim::Tests::RunRecordingStoreTest;
+using FRCBananaSim::Tests::RunMatchRecordGatingTest;
+using FRCBananaSim::Tests::RunRecordingAdaptersTest;
+using FRCBananaSim::Tests::RunUnitConversionTest;
+using FRCBananaSim::Tests::RunFitGateTest;
+using FRCBananaSim::Tests::RunClockAlignmentTest;
+using FRCBananaSim::Tests::RunRecorderLoopbackTest;
+using FRCBananaSim::Tests::RunFmsGatingTest;
 using FRCBananaSim::Tests::RunCalibrationSplitViewTest;
 using FRCBananaSim::Tests::RunMultiRobotWorldTest;
 using FRCBananaSim::Tests::RunBlock9RenderTests;
@@ -338,15 +362,79 @@ int main(int argc, char* argv[])
             runAll = false;
             RunCalibrationMechanismTest(ctx);
         }
-        else if (arg == "--calibration-supervisor")
+        else if (arg == "--recording-frame-codec")
         {
             runAll = false;
-            RunCalibrationSupervisorTest(ctx);
+            RunFrameCodecTest(ctx);
+        }
+        else if (arg == "--recording-store")
+        {
+            runAll = false;
+            RunRecordingStoreTest(ctx);
+        }
+        else if (arg == "--match-record-gating")
+        {
+            runAll = false;
+            RunMatchRecordGatingTest(ctx);
+        }
+        else if (arg == "--recording-adapters")
+        {
+            runAll = false;
+            RunRecordingAdaptersTest(ctx);
+        }
+        else if (arg == "--unit-conversion")
+        {
+            runAll = false;
+            RunUnitConversionTest(ctx);
+        }
+        {
+            runAll = false;
+        }
+        else if (arg == "--recording-fit-gates")
+        {
+            runAll = false;
+            RunFitGateTest(ctx);
+        }
+        else if (arg == "--recording-clock")
+        {
+            runAll = false;
+            RunClockAlignmentTest(ctx);
+        }
+        else if (arg == "--recorder-loopback")
+        {
+            runAll = false;
+            RunRecorderLoopbackTest(ctx);
+        }
+        else if (arg == "--recording-fms-gating")
+        {
+            runAll = false;
+            RunFmsGatingTest(ctx);
+        RunMatchRecordGatingTest(ctx);
         }
         else if (arg == "--calibration-split-view")
         {
             runAll = false;
             RunCalibrationSplitViewTest(ctx);
+        }
+        else if (arg == "--replay-stream-equivalence")
+        {
+            runAll = false;
+            RunReplayStreamEquivalenceTest(ctx);
+        }
+        else if (arg == "--offscreen-viewport")
+        {
+            runAll = false;
+            RunOffscreenViewportTest(ctx);
+        }
+        else if (arg == "--kinematic-puppet")
+        {
+            runAll = false;
+            RunKinematicPuppetTest(ctx);
+        }
+        else if (arg == "--sim-external-frames")
+        {
+            runAll = false;
+            RunSimSessionExternalFramesTest(ctx);
         }
         else if (arg == "--block9-render")
         {
@@ -422,7 +510,19 @@ int main(int argc, char* argv[])
         RunLimelightFetchTest(ctx);
         RunCalibrationSwerveTest(ctx);
         RunCalibrationMechanismTest(ctx);
-        RunCalibrationSupervisorTest(ctx);
+        RunReplayStreamEquivalenceTest(ctx);
+        RunOffscreenViewportTest(ctx);
+        RunKinematicPuppetTest(ctx);
+        RunSimSessionExternalFramesTest(ctx);
+        RunFrameCodecTest(ctx);
+        RunRecordingStoreTest(ctx);
+        RunRecordingAdaptersTest(ctx);
+        RunUnitConversionTest(ctx);
+        RunFitGateTest(ctx);
+        RunClockAlignmentTest(ctx);
+        RunRecorderLoopbackTest(ctx);
+        RunFmsGatingTest(ctx);
+        RunMatchRecordGatingTest(ctx);
         RunCalibrationSplitViewTest(ctx);
         RunBlock9RenderTests(ctx);
         RunBlock10CameraTests(ctx);
