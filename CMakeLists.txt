@@ -504,6 +504,23 @@ target_link_libraries(MatchRecorder PRIVATE
     FRCBananaPlant
 )
 
+# Target: BananaGame (Game branch playable showcase; CMake-only, not in VS project)
+add_executable(BananaGame
+    FRCBananaSim/Source/Game/GameMain.cpp
+    FRCBananaSim/Source/Game/GameApp.cpp
+    FRCBananaSim/Source/Game/GameInput.cpp
+    FRCBananaSim/Source/Game/RobotLogic/DriveModule.cpp
+)
+target_compile_definitions(BananaGame PRIVATE NO_PROTOBUF)
+target_include_directories(BananaGame PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})
+target_link_libraries(BananaGame PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
+    FRCBananaNT4
+    FRCBananaPlant
+    ws2_32
+)
+
 # Target 3: Headless CTest Executable
 enable_testing()
 
@@ -601,6 +618,7 @@ bananasim_copy_onnx_dll(Playground)
 bananasim_copy_onnx_dll(FRCBananaSimHeadless)
 bananasim_copy_onnx_dll(CalibrationConfigurator)
 bananasim_copy_onnx_dll(MatchRecorder)
+bananasim_copy_onnx_dll(BananaGame)
 bananasim_copy_onnx_dll(FRCBananaSim_Tests)
 
 add_test(NAME UnitsTest COMMAND FRCBananaSim_Tests --units)
