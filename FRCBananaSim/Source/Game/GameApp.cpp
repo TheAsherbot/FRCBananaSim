@@ -857,6 +857,11 @@ namespace FRCBananaSim::Game
         };
 
         Core::Engine engine(Session::kOuterStepHz, 0.0);
+        // 4 outer steps = 20 ms of sim per frame max. At 8, a slow
+        // frame owed 40 ms of 456-ball physics, keeping frames at
+        // 100+ ms (death spiral / permanent slow motion). Excess
+        // time drops instead; the game slows briefly, then recovers.
+        engine.SetMaxStepsPerFrame(4);
         engine.SetFixedUpdateCallback([&](double dt)
         {
             if (state != State::Playing) return;

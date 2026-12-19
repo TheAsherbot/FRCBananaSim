@@ -4,6 +4,7 @@
  */
 
 #pragma once
+#include <cstdint>
 
 #include <functional>
 
@@ -61,6 +62,11 @@ namespace FRCBananaSim::Core
          */
         void SetMaxFrameRate(double maxFrameRate);
 
+        /// @brief Caps fixed steps per frame (default 8). Excess
+        /// accumulated time is dropped (slow motion under load)
+        /// instead of feeding a physics death spiral.
+        void SetMaxStepsPerFrame(std::uint32_t maxSteps);
+
         /**
          * @brief Gets the current maximum frame rate limit.
          * @return Maximum frame rate in frames per second, or 0.0 if uncapped.
@@ -104,6 +110,7 @@ namespace FRCBananaSim::Core
     private:
         bool isRunning = true;
         double maxFrameRate = 0.0;
+        std::uint32_t maxStepsPerFrame = 8;
         FixedTimestep* fixedTimestep = nullptr;
 
         FixedUpdateCallback fixedUpdateCallback;

@@ -43,8 +43,20 @@ namespace FRCBananaSim::Utils
         double maxFrameDelta = std::max(fixedDelta * 8.0, 0.100);
         if (frameDelta > maxFrameDelta)
         {
-            SIM_LOG_WARN("Frame delta clamped: " << frameDelta << "s -> " << maxFrameDelta
-                << "s (possible stall - breakpoint, OS hitch, or heavy frame)");
+            // Rate-limit: under sustained overload this fires every
+            // frame, and console+file logging per frame makes the
+            // overload worse.
+            static double lastClampLogS = -1.0;
+            static std::uint32_t suppressedClamps = 0;
+            if (now - lastClampLogS >= 1.0)
+            {
+                SIM_LOG_WARN("Frame delta clamped: " << frameDelta << "s -> " << maxFrameDelta
+                    << "s (possible stall - breakpoint, OS hitch, or heavy frame; "
+                    << suppressedClamps << " more suppressed)");
+                lastClampLogS = now;
+                suppressedClamps = 0;
+            }
+            else ++suppressedClamps;
             frameDelta = maxFrameDelta;
         }
 

@@ -58,6 +58,11 @@ namespace FRCBananaSim::Core
         return maxFrameRate;
     }
 
+    void Engine::SetMaxStepsPerFrame(std::uint32_t maxSteps)
+    {
+        maxStepsPerFrame = std::max<std::uint32_t>(maxSteps, 1u);
+    }
+
     void Engine::SetFixedUpdateCallback(FixedUpdateCallback fixedUpdateCallBack)
     {
         this->fixedUpdateCallback = std::move(fixedUpdateCallBack);
@@ -103,7 +108,7 @@ namespace FRCBananaSim::Core
             }
 
             // Cap catch-up steps per frame to avoid spiral of death after window drag stalls (allow up to 8 steps = 40 ms at 200 Hz)
-            steps = std::min<std::uint32_t>(steps, 8u);
+            steps = std::min<std::uint32_t>(steps, maxStepsPerFrame);
 
             auto frameStart = std::chrono::high_resolution_clock::now();
             double fixedDeltaTime = fixedTimestep->FixedDeltaSeconds();
