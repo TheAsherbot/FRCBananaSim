@@ -1,7 +1,7 @@
 /**
  * @file CalibrationPlotPanels.h
  * @brief Synchronized ImPlot trace panels: Real log vs 1 kHz Sim Replay
- *        (legacy bundles) and channel-keyed live mechanism plots fed from
+ *        (fit bundles) and channel-keyed live mechanism plots fed from
  *        BananaSimStreamClient::DrainFrames().
  */
 

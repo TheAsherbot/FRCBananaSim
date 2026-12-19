@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include "Calibration/LogBundleImporter.h"
 
 #include <cstdint>
 #include <string>
@@ -24,9 +23,8 @@ namespace FRCBananaSim::Calibration
      * @struct BundleTransferMeta
      * @brief Metadata published on /BananaSim/Transfer/Meta before chunks.
      *
-     * Parsing is tolerant: v3 fields (recordingId) and the legacy v2 fields
-     * (subsystem/testId/isSimulated/testType) are all optional on the wire;
-     * bundleId, sha256, totalBytes and numChunks are what verification needs.
+     * bundleId, sha256, totalBytes and numChunks are what verification needs;
+     * the v3 recording extras are optional on the wire.
      */
     struct BundleTransferMeta
     {
@@ -34,10 +32,6 @@ namespace FRCBananaSim::Calibration
         uint32_t bundleSeq = 0;
         uint32_t recordingId = 0;   ///< v3: recording this bundle finalizes (0 = unspecified)
         std::string robotName;
-        std::string subsystem;      ///< Legacy v2 only; empty for v3 bundles.
-        std::string testId;         ///< Legacy v2 only; empty for v3 bundles.
-        bool isSimulated = false;   ///< Legacy v2 only.
-        LogTestType testType = LogTestType::Unknown; ///< Legacy v2 only.
         uint64_t totalBytes = 0;
         uint32_t chunkSize = 16384;
         uint32_t numChunks = 0;
@@ -114,11 +108,6 @@ namespace FRCBananaSim::Calibration
          */
         bool VerifyAndAssemble(std::string& outPayload, std::string* outError = nullptr) const;
 
-        /**
-         * @brief Legacy v2 payloads only: verify, then parse the payload as
-         *        a CalibrationLogBundle JSON and check the sample count.
-         */
-        bool VerifyAndAssembleBundle(CalibrationLogBundle& outBundle, std::string* outError = nullptr) const;
 
     private:
         BundleTransferMeta m_meta;

@@ -138,7 +138,7 @@ namespace FRCBananaSim::Tests
 
             // Fit path sees meters, with the conversion labeled.
             std::string warning;
-            auto bundle = ToLegacyBundle(rec, "Elevator", sidecar,
+            auto bundle = ToFitBundle(rec, "Elevator", sidecar,
                                          ReplayInputPolicy::AppliedVoltage, &warning);
             TEST_EXPECT_TRUE(ctx, bundle.samples.size() == 1);
             TEST_EXPECT_NEAR(ctx, bundle.samples[0].mechPosSI, kTwoPi * 0.0254, 1e-6);
@@ -162,7 +162,7 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, HasMotorUnitChannels(out.recording.schema)); // unconverted
 
             std::string warning;
-            auto bundle = ToLegacyBundle(rec, "Elevator", sidecar,
+            auto bundle = ToFitBundle(rec, "Elevator", sidecar,
                                          ReplayInputPolicy::AppliedVoltage, &warning);
             TEST_EXPECT_TRUE(ctx, bundle.samples.empty());
             TEST_EXPECT_TRUE(ctx, warning.find("drumRadius_m") != std::string::npos);

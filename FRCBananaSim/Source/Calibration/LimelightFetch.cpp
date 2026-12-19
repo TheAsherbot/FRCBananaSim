@@ -242,28 +242,6 @@ namespace FRCBananaSim::Calibration
         return any;
     }
 
-    bool ParseLimelightNtReportJson(const std::string& jsonText, LimelightFetchedCalibration& out,
-                                    std::string* outHost, std::string* outTable)
-    {
-        json root;
-        try { root = json::parse(jsonText); } catch (...) { return false; }
-        if (!root.is_object()) return false;
-        bool any = false; double v = 0.0;
-        if (NumAny(root, {"fps", "pipelineFps", "avgFps"}, v) && v > 0.0)
-        { out.hasFps = true; out.fps = v; any = true; }
-        double cl = 0.0, tl = 0.0;
-        const bool hasCl = NumAny(root, {"cl", "captureLatencyMs", "avgClMs"}, cl);
-        const bool hasTl = NumAny(root, {"tl", "pipelineLatencyMs", "avgTlMs"}, tl);
-        if (hasCl || hasTl)
-        { out.hasLatency = true; out.captureLatencyMs = hasCl ? cl : 0.0;
-          out.pipelineLatencyMs = hasTl ? tl : 0.0; any = true; }
-        std::string str;
-        if (outHost && FindStringDeep(root, {"host", "limelightHost"}, str)) *outHost = str;
-        if (outTable && FindStringDeep(root, {"table", "ntTable", "tableName"}, str)) *outTable = str;
-        if (FindStringDeep(root, {"calFetchUrl", "calibrationFetchUrl"}, str))
-            out.warnings.push_back("Season-code report cal fetch: " + str);
-        return any;
-    }
 
     // ------------------------------------------------------------------ HTTP GET
     bool LimelightHttpGet(

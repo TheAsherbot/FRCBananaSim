@@ -55,7 +55,6 @@
 #include "Recording/MatchRecordGatingTest.h"
 #include "Recording/RecordingAdaptersTest.h"
 #include "Recording/UnitConversionTest.h"
-#include "Recording/LegacyRunConverterTest.h"
 #include "Recording/FitGateTest.h"
 #include "Recording/ClockAlignmentTest.h"
 #include "Recording/RecorderLoopbackTest.h"
@@ -121,7 +120,6 @@ using FRCBananaSim::Tests::RunRecordingStoreTest;
 using FRCBananaSim::Tests::RunMatchRecordGatingTest;
 using FRCBananaSim::Tests::RunRecordingAdaptersTest;
 using FRCBananaSim::Tests::RunUnitConversionTest;
-using FRCBananaSim::Tests::RunLegacyRunConverterTest;
 using FRCBananaSim::Tests::RunFitGateTest;
 using FRCBananaSim::Tests::RunClockAlignmentTest;
 using FRCBananaSim::Tests::RunRecorderLoopbackTest;
@@ -389,10 +387,8 @@ int main(int argc, char* argv[])
             runAll = false;
             RunUnitConversionTest(ctx);
         }
-        else if (arg == "--legacy-run-converter")
         {
             runAll = false;
-            RunLegacyRunConverterTest(ctx);
         }
         else if (arg == "--recording-fit-gates")
         {
@@ -522,7 +518,6 @@ int main(int argc, char* argv[])
         RunRecordingStoreTest(ctx);
         RunRecordingAdaptersTest(ctx);
         RunUnitConversionTest(ctx);
-        RunLegacyRunConverterTest(ctx);
         RunFitGateTest(ctx);
         RunClockAlignmentTest(ctx);
         RunRecorderLoopbackTest(ctx);

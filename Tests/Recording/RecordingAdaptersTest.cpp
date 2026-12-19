@@ -162,7 +162,7 @@ namespace FRCBananaSim::Tests
                 f.values[5] = 18.0f;
             }
             std::string warning;
-            const auto bundle = ::FRCBananaSim::Recording::ToLegacyBundle(rec, "Elevator", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
+            const auto bundle = ::FRCBananaSim::Recording::ToFitBundle(rec, "Elevator", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, bundle.testType == LogTestType::Elevator);
             TEST_EXPECT_EQ(ctx, bundle.subsystem, std::string("mechanisms.Elevator"));
             TEST_EXPECT_EQ(ctx, bundle.testId, std::string("test_label"));
@@ -184,7 +184,7 @@ namespace FRCBananaSim::Tests
             }
 
             // Explicit Command on closed-loop data warns and passes mode through.
-            const auto cmdBundle = ::FRCBananaSim::Recording::ToLegacyBundle(rec, "Elevator", sidecar,
+            const auto cmdBundle = ::FRCBananaSim::Recording::ToFitBundle(rec, "Elevator", sidecar,
                                                   ::FRCBananaSim::Recording::ReplayInputPolicy::Command, &warning);
             TEST_EXPECT_TRUE(ctx, warning.find("closed-loop") != std::string::npos);
             if (!cmdBundle.samples.empty())
@@ -208,7 +208,7 @@ namespace FRCBananaSim::Tests
                 f.values[5] = 25.0f;
             }
             std::string warning;
-            const auto bundle = ::FRCBananaSim::Recording::ToLegacyBundle(rec, "Shooter", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
+            const auto bundle = ::FRCBananaSim::Recording::ToFitBundle(rec, "Shooter", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, bundle.testType == LogTestType::Flywheel); // Role "shooter".
             TEST_EXPECT_TRUE(ctx, warning.empty());
             if (!bundle.samples.empty())
@@ -218,7 +218,7 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, bundle.samples[0].mechCmd.demand, 0.75, 1e-6);
             }
             // Explicit AppliedVoltage with no data falls back with a warning.
-            const auto fallback = ::FRCBananaSim::Recording::ToLegacyBundle(rec, "Shooter", sidecar,
+            const auto fallback = ::FRCBananaSim::Recording::ToFitBundle(rec, "Shooter", sidecar,
                                                  ::FRCBananaSim::Recording::ReplayInputPolicy::AppliedVoltage, &warning);
             TEST_EXPECT_TRUE(ctx, warning.find("falling back") != std::string::npos);
             if (!fallback.samples.empty())
@@ -231,7 +231,7 @@ namespace FRCBananaSim::Tests
         // Swerve sub-type inference.
         {
             std::string warning;
-            const auto scrub = ::FRCBananaSim::Recording::ToLegacyBundle(MakeSwerveRecording(true, false), "Swerve", sidecar,
+            const auto scrub = ::FRCBananaSim::Recording::ToFitBundle(MakeSwerveRecording(true, false), "Swerve", sidecar,
                                               ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, scrub.testType == LogTestType::SteerScrub);
             TEST_EXPECT_EQ(ctx, scrub.subsystem, std::string("swerve"));
@@ -245,7 +245,7 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, scrub.samples[0].chassisVxMps, 1.5, 1e-6);
             }
 
-            const auto coast = ::FRCBananaSim::Recording::ToLegacyBundle(MakeSwerveRecording(false, true), "Swerve", sidecar,
+            const auto coast = ::FRCBananaSim::Recording::ToFitBundle(MakeSwerveRecording(false, true), "Swerve", sidecar,
                                               ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, coast.testType == LogTestType::DriveCoast);
             if (!coast.samples.empty())
@@ -254,7 +254,7 @@ namespace FRCBananaSim::Tests
                                           Control::NeutralMode::Coast);
             }
 
-            const auto full = ::FRCBananaSim::Recording::ToLegacyBundle(MakeSwerveRecording(true, true), "Swerve", sidecar,
+            const auto full = ::FRCBananaSim::Recording::ToFitBundle(MakeSwerveRecording(true, true), "Swerve", sidecar,
                                              ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, full.testType == LogTestType::FullSwerve);
         }
@@ -291,7 +291,7 @@ namespace FRCBananaSim::Tests
                 rec.frames.push_back(f);
             }
             std::string warning;
-            const auto bundle = ::FRCBananaSim::Recording::ToLegacyBundle(rec, "WristDiff", diffSidecar,
+            const auto bundle = ::FRCBananaSim::Recording::ToFitBundle(rec, "WristDiff", diffSidecar,
                                                ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, bundle.testType == LogTestType::Differential);
             if (!bundle.samples.empty())
@@ -308,12 +308,12 @@ namespace FRCBananaSim::Tests
         {
             Recording rec = MakeMechRecording("Elevator", "elevator", 10);
             std::string warning;
-            const auto battery = ::FRCBananaSim::Recording::ToLegacyBundle(rec, "Battery", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
+            const auto battery = ::FRCBananaSim::Recording::ToFitBundle(rec, "Battery", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, battery.testType == LogTestType::BatteryLoad);
             TEST_EXPECT_EQ(ctx, battery.subsystem, std::string("electrical"));
             TEST_EXPECT_EQ(ctx, battery.samples.size(), size_t{ 10 });
 
-            const auto missing = ::FRCBananaSim::Recording::ToLegacyBundle(rec, "Nope", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
+            const auto missing = ::FRCBananaSim::Recording::ToFitBundle(rec, "Nope", sidecar, ::FRCBananaSim::Recording::ReplayInputPolicy::Auto, &warning);
             TEST_EXPECT_TRUE(ctx, missing.testType == LogTestType::Unknown);
             TEST_EXPECT_TRUE(ctx, missing.samples.empty());
             TEST_EXPECT_TRUE(ctx, warning.find("Nope") != std::string::npos);

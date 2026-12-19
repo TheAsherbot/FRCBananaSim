@@ -42,13 +42,6 @@ namespace FRCBananaSim::Calibration
             {"numChunks", meta.numChunks},
             {"sha256", meta.sha256},
             {"sampleCount", meta.sampleCount}};
-        if (!meta.subsystem.empty()) j["subsystem"] = meta.subsystem;
-        if (!meta.testId.empty()) j["testId"] = meta.testId;
-        if (meta.isSimulated) j["isSimulated"] = true;
-        if (meta.testType != LogTestType::Unknown)
-        {
-            j["testType"] = LogBundleImporter::TestTypeToString(meta.testType);
-        }
         return j.dump();
     }
 
@@ -68,10 +61,6 @@ namespace FRCBananaSim::Calibration
         outMeta.bundleSeq = j.value("bundleSeq", uint32_t{0});
         outMeta.recordingId = j.value("recordingId", uint32_t{0});
         outMeta.robotName = j.value("robotName", std::string{});
-        outMeta.subsystem = j.value("subsystem", std::string{});
-        outMeta.testId = j.value("testId", std::string{});
-        outMeta.isSimulated = j.value("isSimulated", false);
-        outMeta.testType = LogBundleImporter::ParseTestType(j.value("testType", std::string{}));
         outMeta.totalBytes = j.value("totalBytes", uint64_t{0});
         outMeta.chunkSize = j.value("chunkSize", uint32_t{16384});
         outMeta.numChunks = j.value("numChunks", uint32_t{0});
@@ -241,27 +230,4 @@ namespace FRCBananaSim::Calibration
         return true;
     }
 
-    bool ChunkReassembler::VerifyAndAssembleBundle(
-        CalibrationLogBundle& outBundle, std::string* outError) const
-    {
-        std::string jsonPayload;
-        if (!VerifyAndAssemble(jsonPayload, outError))
-        {
-            return false;
-        }
-
-        std::string parseErr;
-        if (!LogBundleImporter::LoadFromJsonString(jsonPayload, outBundle, &parseErr))
-        {
-            SetError(outError, "Reassembled bundle JSON failed validation: " + parseErr);
-            return false;
-        }
-
-        if (m_meta.sampleCount != 0 && outBundle.samples.size() != m_meta.sampleCount)
-        {
-            SetError(outError, "Reassembled bundle sample count mismatch.");
-            return false;
-        }
-        return true;
-    }
 }

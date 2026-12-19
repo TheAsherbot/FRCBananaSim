@@ -34,10 +34,10 @@
  * error (mechanism not in sidecar, missing gearRatio/drumRadius_m)
  * yields an empty bundle plus that error -- never a silent assumption.
  *
- * The legacy bundle cannot represent missing data (its validation rejects
+ * The fit bundle cannot represent missing data (its validation rejects
  * NaN), so missing/NaN channels project to 0 (battery voltage to 12.6 V).
  * Sample timestamps are seconds relative to the first frame, matching the
- * legacy bundle convention. Current limits come from the sidecar (the
+ * fit bundle convention. Current limits come from the sidecar (the
  * recording does not carry them); neutral mode comes from the optional
  * "brake" channel when present, else Brake (Coast for drive motors of an
  * inferred DriveCoast test, where coasting is the point of the test).
@@ -74,19 +74,19 @@ namespace FRCBananaSim::Recording
     };
 
     /**
-     * @brief Maps a sidecar mechanism role to the legacy LogTestType:
+     * @brief Maps a sidecar mechanism role to the fitter LogTestType:
      *        elevator->Elevator; arm/hood/wrist/turret/four_bar->Arm;
      *        flywheel/shooter->Flywheel; intake/roller->Intake;
      *        differential->Differential; coupling/coaxial/power_coupling/
      *        elevator_cascade/four_bar_loop->Coupled; battery/electrical->
      *        BatteryLoad. Swerve roles return FullSwerve here; the sub-type
      *        (SteerScrub/DriveCoast/FullSwerve) is inferred from the data
-     *        in ToLegacyBundle. Unknown roles return Unknown.
+     *        in ToFitBundle. Unknown roles return Unknown.
      */
     Calibration::LogTestType TestTypeForRole(const std::string& role);
 
     /**
-     * @brief Builds the legacy bundle for one mechanism of a recording.
+     * @brief Builds the fit bundle for one mechanism of a recording.
      *        The fitter is chosen from the mechanism's sidecar role (schema
      *        kind is the fallback when the name is not in the sidecar).
      *        Warnings (closed-loop Command replay, missing appliedV,
@@ -95,7 +95,7 @@ namespace FRCBananaSim::Recording
      *        An unknown mechanism name yields a bundle with no samples and
      *        testType Unknown, plus a warning.
      */
-    Calibration::CalibrationLogBundle ToLegacyBundle(
+    Calibration::CalibrationLogBundle ToFitBundle(
         const Recording& recording,
         const std::string& mechanismName,
         const Robot::Schema::RobotSidecar& sidecar,

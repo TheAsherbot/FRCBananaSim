@@ -122,7 +122,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         Robot::Mechanisms::Model::CoupledPlantParams BuildCoupledParams(const std::string& coupSub, const Calibration::CalibrationOverlay* overlay) const;
 
         void RefreshRobotPresets();
-        void RefreshExampleBundles();
         void RefreshAvailableFieldPacks();
         bool SelectFieldPack(const std::string& packName, bool persistForRobot = true);
         void RebuildViewScenes();
@@ -299,7 +298,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         bool m_hasRobot = false;
         char m_robotDirBuf[512] = "FRCBananaSim/Resources/Robots/Reference2026";
         std::vector<std::string> m_robotPresetDirs;
-        std::vector<std::string> m_exampleBundlePaths;
         Robot::Schema::RobotManifest m_manifest{};
         Robot::Schema::RobotSidecar m_sidecar{};
         Robot::Schema::MaterialLibrary m_baseMaterials{};

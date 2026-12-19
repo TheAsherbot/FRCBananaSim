@@ -16,7 +16,7 @@
    - Connection card shows robot alive, schema hash/boot, mode, recording state/label, and FMS info. The **mechanism check** (report only) flags registered names missing from the sidecar and schema-kind vs sidecar-role mismatches; nothing is written to the sidecar.
    - The **recordings list** auto-creates an entry per Test enable (`LIVE` badge, editable label/rename, active set, frames, gaps, bundle verified/unverified, fit-gate failures, **include in fit** checkbox, load-for-replay, delete-to-backup). On disable it back-fills gaps, downloads and SHA-256-verifies the final bundle, saves `<robotDir>/calibration_runs/<label>_<utc>/` (`recording.json` + `frames.csv`), and optionally auto-fits; a robot that dies mid-test is finalized from live frames, unverified but fittable.
    - **Fit gates** (excitation / saturation / gaps) flag and exclude bad recordings from auto-fit with reasons, overridable per recording. Fits group selected recordings by active mechanism, dispatch by sidecar role, and take a per-mechanism **Replay input** choice (`Auto` / `Applied V (measured, no re-sag)` / `Command`): recorded applied voltage already contains battery sag and is replayed as-is, command replay keeps the battery model, and `Auto` prefers applied voltage when present or when the command is closed-loop.
-   - Legacy v2 `calibration_runs/` bundles are converted to v3 recordings on load, in memory, originals untouched. **Java** stays on v2 until Phase 4, so a Java robot cannot talk to this configurator yet.
+   - Old v2 bundles are no longer loaded. **Java** teams use the Java `BananaSimRecorder` mirror — same v3 protocol.
 3. **Full 3D Dual Split-View, Field Rendering & Ghost Overlay (`FRCBananaRender`)**:
    - **Left Viewport (Real)**: `KinematicRobotPuppet` + field visuals (`FieldVisualBuilder`) rendered via `FRCBananaRender` offscreen PBR viewports — live during Test mode and scrubbable afterward. Field packs are selectable per robot folder and remembered in `configurator_settings.json`; pose resolves via `poseSource` → Limelight `botpose` → swerve odometry → configurable Spawn Pose (with optional pose-source comparison markers).
    - **Right Viewport (Sim)**: Switchable **Model** (streaming `ReplayStreams` 1 kHz ODE plant replay) ↔ **Physics (Jolt)** (`SimulatedRobotSession` in `ExternalFrames` mode) with an optional translucent cyan Ghost Real overlay (both scenes share one `glbCache`).
@@ -25,8 +25,7 @@
    - **Run Joint Multi-Run Auto-Fit** groups recordings checked **include in fit** by active mechanism and runs `StagedCalibrator` by sidecar role (`FitBattery`, `FitSwerveSteerAndScrub`, `FitSwerveDriveAndTire`, `FitFlywheel`, `FitArm`, `FitElevator`, differential/coupling fits) with Huber IRLS + MAP priors + posterior uncertainty, after the fit gates above.
    - Dragging any parameter slider (including per-camera `cameras.<name>.pipelineFpsCap` in Hz) or reverting to Prior immediately updates the draft overlay (re-running 1 kHz replay on physics parameters and updating holdout RMS).
 
-## Headless Smoke Check & Example Bundles
-Ready-to-open example calibration bundles are in [Resources/CalibrationExamples](../../Resources/CalibrationExamples) (`example_swerve_steer_scrub.json`, `example_flywheel_step_coast.json`, `example_elevator_sweep.json`) alongside read-only `Reference2026`.
+## Headless Smoke Check
 
 ```powershell
 # Run headless pipeline smoke verification:

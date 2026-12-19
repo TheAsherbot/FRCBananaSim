@@ -64,9 +64,6 @@ namespace FRCBananaSim::Calibration
     bool ParseLimelightStatusJson(const std::string& jsonText, LimelightResultsSample& out);
     /** Defensive parse of a Limelight pipeline JSON (exposure ticks/ms + gain spellings, nested or flat). */
     bool ParseLimelightPipelineJson(const std::string& jsonText, LimelightFetchedCalibration& out);
-    /** Parse /BananaCal/LimelightReport JSON from season-code template (fps/cl/tl/host/table). */
-    bool ParseLimelightNtReportJson(const std::string& jsonText, LimelightFetchedCalibration& out,
-                                    std::string* outHost = nullptr, std::string* outTable = nullptr);
 
     struct LimelightFetchOptions
     {

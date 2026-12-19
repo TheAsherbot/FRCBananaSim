@@ -11,7 +11,6 @@
 #include "CalibrationConfiguratorApp.h"
 
 #include "Core/ECS/Components/TransformComponent.h"
-#include "Recording/LegacyRunConverter.h"
 #include "Recording/UnitConversion.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
@@ -371,7 +370,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             [this](const Recording::Recording& rec) { OnStreamRecordingStarted(rec); },
             [this](const Recording::Recording& rec) { OnStreamRecordingFinished(rec); });
         RefreshRobotPresets();
-        RefreshExampleBundles();
         RefreshAvailableFieldPacks();
         LoadSettingsMRU();
     }
@@ -581,10 +579,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             LoadRobotDirectory(m_robotPresetDirs.front());
         }
-        if (!m_exampleBundlePaths.empty())
-        {
-            LoadBundleFile(m_exampleBundlePaths.front());
-        }
         return !glfwGetCurrentContext() || (m_renderer && m_renderer->IsValid());
     }
 
@@ -745,26 +739,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                !m_streamClient.GetSchema().limelights.empty();
     }
 
-    void CalibrationConfiguratorApp::RefreshExampleBundles()
-    {
-        m_exampleBundlePaths.clear();
-        std::error_code ec;
-        const std::filesystem::path base("FRCBananaSim/Resources/CalibrationExamples");
-        if (std::filesystem::exists(base, ec))
-        {
-            for (const auto& entry : std::filesystem::directory_iterator(base, ec))
-            {
-                if (entry.is_regular_file() && entry.path().extension() == ".json")
-                {
-                    m_exampleBundlePaths.push_back(entry.path().generic_string());
-                }
-                else if (entry.is_directory() && std::filesystem::exists(entry.path() / "bundle_meta.json", ec))
-                {
-                    m_exampleBundlePaths.push_back(entry.path().generic_string());
-                }
-            }
-        }
-    }
 
     bool CalibrationConfiguratorApp::LoadRobotDirectory(const std::string& robotDir, std::string* outError)
     {
@@ -873,9 +847,9 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     bool CalibrationConfiguratorApp::LoadBundleFile(const std::string& bundlePath, std::string* outError)
     {
-        // v3 recording folder (recording.json + frames.csv) or a direct
-        // recording.json path: --fit-headless accepts these and legacy
-        // bundles through this one entry point.
+        // v3 recording folder (recording.json + frames.csv), a direct
+        // recording.json path, or an archived run saved from a v3 recording
+        // (schemaVersion 3.0.0). Old v2 bundles are not loaded.
         std::error_code ec;
         const std::filesystem::path path(bundlePath);
         const bool isV3Dir = std::filesystem::is_directory(path, ec) &&
@@ -893,8 +867,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         }
         Calibration::CalibrationLogBundle bundle;
         std::string err;
-        if (!Calibration::LogBundleImporter::LoadFromPath(bundlePath, bundle, &err))
+        if (!Calibration::LogBundleImporter::LoadFromPath(bundlePath, bundle, &err) ||
+            bundle.schemaVersion != "3.0.0")
         {
+            if (err.empty()) err = "not a v3 recording (old v2 bundles are no longer supported)";
             if (outError) *outError = err;
             m_statusBanner = "Bundle load failed: " + err;
             return false;
@@ -922,7 +898,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         m_recordings.push_back(std::move(entry));
         RefreshFitGateNotes();
 
-        // Project the first active mechanism onto a legacy bundle so the
+        // Project the first active mechanism onto a fit bundle so the
         // existing replay/plots show this recording immediately.
         std::string mechName;
         if (!rec.active.empty()) mechName = rec.active.front();
@@ -930,7 +906,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         if (!mechName.empty())
         {
             std::string warn;
-            auto bundle = Recording::ToLegacyBundle(
+            auto bundle = Recording::ToFitBundle(
                 rec, mechName, m_sidecar, Recording::ReplayInputPolicy::Auto, &warn);
             if (!bundle.samples.empty())
             {
@@ -994,7 +970,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     {
         // Recording-derived bundles carry the real mechanism name
         // (mechanisms.<Name> / couplings.<Name>); trust it when it names an
-        // actual sidecar entry. Legacy bundles fall through to the guess.
+        // actual sidecar entry.
         if (b.subsystem == "electrical" || b.subsystem == "swerve")
         {
             return b.subsystem;
@@ -1894,7 +1870,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     void CalibrationConfiguratorApp::StartGroupedFit(bool synchronous, std::string* outError)
     {
         // Group selected recordings by active mechanism; dispatch each group
-        // to the existing Fit* for its sidecar role (via the legacy-bundle
+        // to the existing Fit* for its sidecar role (via the fit-bundle
         // projection + ComputeAutoFitSnapshot). Fit gates exclude garbage
         // from auto-fit with reasons; per-recording override re-includes.
         RefreshFitGateNotes();
@@ -1935,7 +1911,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                                           ? m_replayPolicyIdx[mech]
                                           : 0;
                 std::string warn;
-                auto bundle = Recording::ToLegacyBundle(
+                auto bundle = Recording::ToFitBundle(
                     entry.recording, mech, m_sidecar, PolicyFromIdx(policyIdx), &warn);
                 if (bundle.samples.empty())
                 {
@@ -1971,7 +1947,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 if (outError) *outError = msg;
                 return;
             }
-            // Legacy path: archived runs / loaded bundle.
+            // Archived v3 runs / loaded bundle.
             std::vector<Calibration::CalibrationLogBundle> fitBundles =
                 Calibration::CalibrationRunArchive::LoadSelectedBundles(m_archivedRuns, nullptr);
             if (fitBundles.empty() && m_hasBundle)
@@ -1994,7 +1970,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 if (outError) *outError = m_statusBanner;
                 return;
             }
-            jobs["__legacy__"] = std::move(fitBundles);
+            jobs["__archive__"] = std::move(fitBundles);
         }
 
         for (const auto& e : exclusions)
@@ -2062,7 +2038,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
 
     bool CalibrationConfiguratorApp::RunAutoFitNow(std::string* outError)
     {
-        // Recordings (v3, incl. --fit-headless folders) and legacy bundles
+        // v3 recordings (incl. --fit-headless folders) and archived v3 runs
         // share this entry; StartGroupedFit picks the right source.
         std::string err;
         StartGroupedFit(true, &err);
@@ -2594,7 +2570,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         tmpRec.frames = m_liveModelFrames;
         const int polIdx = m_replayPolicyIdx.count(mechName) ? m_replayPolicyIdx.at(mechName) : 0;
         std::string warn;
-        const auto bundle = Recording::ToLegacyBundle(tmpRec, mechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
+        const auto bundle = Recording::ToFitBundle(tmpRec, mechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
         if (bundle.samples.empty()) return;
 
         m_liveModelTestType = bundle.testType;
@@ -2694,7 +2670,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         stepRec.frames = { m_liveModelFrames[m_liveModelFrames.size() - 2], frame };
         const int polIdx = m_replayPolicyIdx.count(m_liveModelMechName) ? m_replayPolicyIdx.at(m_liveModelMechName) : 0;
         std::string warn;
-        const auto bundle = Recording::ToLegacyBundle(stepRec, m_liveModelMechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
+        const auto bundle = Recording::ToFitBundle(stepRec, m_liveModelMechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
         if (bundle.samples.size() < 2) return;
 
         const double dt = std::max(0.0, bundle.samples[1].timestampS - bundle.samples[0].timestampS);
@@ -2936,7 +2912,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             {
                 std::string warn;
                 const int polIdx = m_replayPolicyIdx.count(mechName) ? m_replayPolicyIdx.at(mechName) : 0;
-                auto bundle = Recording::ToLegacyBundle(
+                auto bundle = Recording::ToFitBundle(
                     entry.recording, mechName, m_sidecar, PolicyFromIdx(polIdx), &warn);
                 if (!bundle.samples.empty())
                 {
@@ -3601,7 +3577,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             ImGui::TextWrapped("No recordings yet. Enable Test mode on the robot; "
                                "each enable becomes one labeled recording here. "
-                               "Or load a v3 recording folder / legacy bundle below.");
+                               "Or load a v3 recording folder below.");
             return;
         }
         RefreshFitGateNotes();
@@ -3722,7 +3698,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     if (!mechName.empty())
                     {
                         std::string warn;
-                        auto bundle = Recording::ToLegacyBundle(
+                        auto bundle = Recording::ToFitBundle(
                             entry.recording, mechName, m_sidecar,
                             Recording::ReplayInputPolicy::Auto, &warn);
                         if (!bundle.samples.empty())
@@ -4046,17 +4022,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             ArchiveCurrentOrBundle(m_realBundle, ActiveArchiveTargetId());
         }
-        if (!m_exampleBundlePaths.empty() && ImGui::BeginCombo("Examples##BunEx", "Load Example Bundle..."))
-        {
-            for (const auto& bp : m_exampleBundlePaths)
-            {
-                if (ImGui::Selectable(bp.c_str(), bp == std::string(m_bundlePathBuf)))
-                {
-                    LoadBundleFile(bp);
-                }
-            }
-            ImGui::EndCombo();
-        }
 
         if (m_hasRobot)
         {
@@ -4139,27 +4104,6 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                 {
                     m_statusBanner = "Whole-robot backup move failed: " + err;
                 }
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Convert All Runs"))
-            {
-                Recording::LegacyConvertReport report;
-                std::string err;
-                if (Recording::ConvertAllLegacyRuns(m_robotDirBuf, report, &err))
-                {
-                    m_statusBanner = report.Summary();
-                }
-                else
-                {
-                    m_statusBanner = "Convert all runs failed: " + err;
-                }
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Convert every legacy v2 bundle in calibration_runs/ to a v3 "
-                                  "recording folder (<run>_v3) next to the original. Originals "
-                                  "are kept, backups/ is skipped, and runs already converted "
-                                  "are skipped.");
             }
 
             if (!m_backupBatches.empty())

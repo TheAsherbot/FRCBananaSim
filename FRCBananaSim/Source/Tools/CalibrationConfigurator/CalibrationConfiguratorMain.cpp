@@ -27,7 +27,7 @@ void GlfwErrorCallback(int error, const char* description) {
 
 CalibrationLogBundle BuildFlywheelExampleBundle() {
     CalibrationLogBundle bundle;
-    bundle.schemaVersion = "1.0.0";
+    bundle.schemaVersion = "3.0.0";
     bundle.robotName = "Reference2026";
     bundle.subsystem = "mechanisms.shooter";
     bundle.testType = LogTestType::Flywheel;
@@ -66,135 +66,6 @@ CalibrationLogBundle BuildFlywheelExampleBundle() {
             trueParams, st, cmd, vbat, 0.001, 0.0);
     }
     return bundle;
-}
-
-CalibrationLogBundle BuildSwerveScrubExampleBundle() {
-    CalibrationLogBundle bundle;
-    bundle.schemaVersion = "1.0.0";
-    bundle.robotName = "Reference2026";
-    bundle.subsystem = "swerve";
-    bundle.testType = LogTestType::SteerScrub;
-    bundle.holdoutFraction = 0.25;
-
-    auto trueCfg = FRCBananaSim::Robot::Drivetrain::Model::SwerveDrivetrainConfig::CreateMK5nR3Reference();
-    trueCfg.steer.coulombFrictionTorque = 0.18;
-    trueCfg.steer.viscousDamping = 0.032;
-    trueCfg.steer.steerHousingInertia = 0.0075;
-    trueCfg.steer.scrubEffectiveRadius = 0.024;
-    trueCfg.steer.scrubStaticToKineticRatio = 1.45;
-
-    const FRCBananaSim::Actuation::BatteryModel bat(12.6, 0.023, 1.5);
-    FRCBananaSim::Robot::Drivetrain::Model::SwerveDrivetrainModel model(trueCfg, bat);
-    FlatCarpetTerrainProvider carpet(0.0);
-
-    for (int step = 0; step <= 4500; ++step) {
-        const double t = step * 0.001;
-        double steerV = 0.0;
-        if (t < 1.2) steerV = 6.5 * std::sin(2.0 * 3.1415926535 * 0.8 * t);
-        else if (t < 2.2) steerV = -5.5;
-        else if (t < 3.4) steerV = 8.0 * std::sin(2.0 * 3.1415926535 * 1.4 * t);
-        else steerV = 7.0 * std::sin(2.0 * 3.1415926535 * 1.1 * t);
-
-        std::array<FRCBananaSim::Control::MotorCommand, 4> cmds{};
-        for (auto& c : cmds) {
-            c.mode = FRCBananaSim::Control::MotorControlMode::Voltage;
-            c.demand = steerV;
-        }
-
-        FRCBananaSim::Control::SimInputs inputs{};
-        inputs.robotEnabled = true;
-        for (uint32_t m = 0; m < 4; ++m) {
-            inputs.motorCommands[m] = cmds[m];
-            inputs.motorCommands[4 + m] = FRCBananaSim::Control::MotorCommand{};
-        }
-
-        if (step % 10 == 0) {
-            CalibrationLogSample s;
-            s.timestampS = t;
-            s.batteryVoltageV = model.GetBatteryTerminalVoltage();
-            double totI = 0.0;
-            for (uint32_t m = 0; m < 4; ++m) {
-                const auto& ms = model.GetModule(m).GetState();
-                s.steerCmds[m] = cmds[m];
-                s.steerPosRad[m] = ms.unwrappedSteerAngle;
-                s.steerVelRadps[m] = ms.steerVelocity;
-                s.steerCurrentA[m] = ms.steerStatorCurrent;
-                totI += std::abs(ms.steerStatorCurrent);
-            }
-            s.totalCurrentA = totI;
-            const auto& cs = model.GetChassisState();
-            s.chassisX_m = cs.position.x;
-            s.chassisY_m = cs.position.y;
-            bundle.samples.push_back(s);
-        }
-
-        model.Step(0.001, inputs, carpet, 1);
-        model.GetBatteryBus()->Update(0.001, model.GetTotalSupplyCurrent());
-    }
-    return bundle;
-}
-
-CalibrationLogBundle BuildElevatorExampleBundle() {
-    CalibrationLogBundle bundle;
-    bundle.schemaVersion = "1.0.0";
-    bundle.robotName = "Reference2026";
-    bundle.subsystem = "mechanisms.elevator";
-    bundle.testType = LogTestType::Elevator;
-    bundle.holdoutFraction = 0.25;
-
-    FRCBananaSim::Robot::Mechanisms::Model::ElevatorPlantParams trueParams;
-    trueParams.effectiveMassKg = 8.5;
-    trueParams.gravityMassKg = 8.5;
-    trueParams.staticFrictionN = 6.2;
-    trueParams.viscousDampingNspm = 14.0;
-    FRCBananaSim::Robot::Mechanisms::Model::ElevatorPlantState st;
-    const FRCBananaSim::Actuation::BatteryModel bat(12.6, 0.023, 1.5);
-
-    for (int step = 0; step <= 4000; ++step) {
-        const double t = step * 0.001;
-        FRCBananaSim::Control::MotorCommand cmd;
-        cmd.mode = FRCBananaSim::Control::MotorControlMode::Voltage;
-        if (t < 1.2) cmd.demand = 4.5;
-        else if (t < 2.2) cmd.demand = 1.2;
-        else if (t < 3.1) cmd.demand = 5.2;
-        else cmd.demand = 1.0;
-
-        const double vbat = bat.CalculateTerminalVoltage(st.statorCurrentA);
-        if (step % 10 == 0) {
-            CalibrationLogSample s;
-            s.timestampS = t;
-            s.batteryVoltageV = vbat;
-            s.totalCurrentA = st.statorCurrentA;
-            s.mechCmd = cmd;
-            s.mechPosSI = st.positionM;
-            s.mechVelSI = st.velocityMps;
-            s.mechCurrentA = st.statorCurrentA;
-            bundle.samples.push_back(s);
-        }
-        FRCBananaSim::Robot::Mechanisms::Model::ElevatorPlantModel::Step(trueParams, st, cmd, vbat, 0.001);
-    }
-    return bundle;
-}
-
-int WriteExamples(const std::string& outDir) {
-    std::error_code ec;
-    std::filesystem::create_directories(outDir, ec);
-    auto writeOne = [&](const std::string& filename, const CalibrationLogBundle& b) -> bool {
-        const std::filesystem::path p = std::filesystem::path(outDir) / filename;
-        std::ofstream f(p, std::ios::binary | std::ios::trunc);
-        if (!f.is_open()) return false;
-        f << LogBundleImporter::ToJsonString(b);
-        return true;
-    };
-
-    if (!writeOne("example_swerve_steer_scrub.json", BuildSwerveScrubExampleBundle()) ||
-        !writeOne("example_flywheel_step_coast.json", BuildFlywheelExampleBundle()) ||
-        !writeOne("example_elevator_sweep.json", BuildElevatorExampleBundle())) {
-        std::fprintf(stderr, "Failed writing example bundles to %s\n", outDir.c_str());
-        return 1;
-    }
-    std::printf("Wrote 3 CalibrationExamples bundles to %s.\n", outDir.c_str());
-    return 0;
 }
 
 int RunSmokeTest() {
@@ -337,9 +208,6 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--smoke-test") == 0) {
             return RunSmokeTest();
-        }
-        if (std::strcmp(argv[i], "--write-examples") == 0 && i + 1 < argc) {
-            return WriteExamples(argv[i + 1]);
         }
         if (std::strcmp(argv[i], "--fit-headless") == 0 && i + 2 < argc) {
             return RunHeadlessFit(argv[i + 1], argv[i + 2]);

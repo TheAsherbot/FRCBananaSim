@@ -93,9 +93,6 @@
     <ClCompile Include="Source\Recording\RecordingAdapters.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Source\Recording\LegacyRunConverter.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="Source\Recording\FitGates.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

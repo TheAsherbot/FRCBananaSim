@@ -6,7 +6,7 @@ Drop [`BananaSimRecorder.h`](BananaSimRecorder.h) + [`BananaSimRecorderVersion.h
 
 **Header-only — no DLL to copy anywhere.** The recorder compiles into your robot program and only uses WPILib/ntcore (plus Phoenix 6 / REVLib if you use a vendor adapter), which your season project already links. The only BananaSim DLL is the existing `halsim_bananasim.dll` for running robot code against the sim; the recorder does not change it.
 
-This replaces the old desktop-driven calibration agent (`BananaCalibrationAgent` + copy-and-edit `RobotCalibration`, `/BananaCal` v2), which is deleted for both C++ and Java. Java teams use the Java mirror below — same protocol, same desktop apps.
+Java teams use the Java mirror below — same protocol, same desktop apps.
 
 ## Java
 

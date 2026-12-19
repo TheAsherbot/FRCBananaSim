@@ -105,7 +105,7 @@ namespace FRCBananaSim::Recording
     {
         std::string robotName;
         uint32_t hash = 0;    ///< schemaHash carried by every binary frame.
-        uint32_t bootId = 0;  ///< Random per recorder Start(); 0 = unknown (legacy).
+        uint32_t bootId = 0;  ///< Random per recorder Start(); 0 = unknown.
         std::vector<MechanismChannels> mechanisms;
         bool hasPose = false; ///< Appends the synthetic "Pose" mechanism (see file header).
         std::vector<std::string> limelights;
@@ -227,7 +227,7 @@ namespace FRCBananaSim::Recording
      *        `bundleVerified` is true only when the robot's final SHA-verified
      *        bundle matched (or replaced) the live copy; `finalizedBy`
      *        records how the recording was closed ("bundle",
-     *        "desktop-timeout", "legacy-converter", ...).
+     *        "desktop-timeout", ...).
      */
     struct Recording
     {

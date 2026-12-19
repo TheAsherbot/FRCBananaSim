@@ -109,7 +109,6 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Recording/FrameCodec.cpp
     FRCBananaSim/Source/Recording/RecordingStore.cpp
     FRCBananaSim/Source/Recording/RecordingAdapters.cpp
-    FRCBananaSim/Source/Recording/LegacyRunConverter.cpp
     FRCBananaSim/Source/Recording/FitGates.cpp
     FRCBananaSim/Source/Recording/UnitConversion.cpp
     FRCBananaSim/Source/Recording/MatchRecordSession.cpp
@@ -567,7 +566,6 @@ set(TEST_SOURCES
     Tests/Recording/RecordingStoreTest.cpp
     Tests/Recording/RecordingAdaptersTest.cpp
     Tests/Recording/UnitConversionTest.cpp
-    Tests/Recording/LegacyRunConverterTest.cpp
     Tests/Recording/FitGateTest.cpp
     Tests/Recording/ClockAlignmentTest.cpp
     Tests/Recording/RecorderLoopbackTest.cpp
@@ -649,7 +647,6 @@ add_test(NAME FrameCodecTest COMMAND FRCBananaSim_Tests --recording-frame-codec)
 add_test(NAME RecordingStoreTest COMMAND FRCBananaSim_Tests --recording-store)
 add_test(NAME RecordingAdaptersTest COMMAND FRCBananaSim_Tests --recording-adapters)
 add_test(NAME UnitConversionTest COMMAND FRCBananaSim_Tests --unit-conversion)
-add_test(NAME LegacyRunConverterTest COMMAND FRCBananaSim_Tests --legacy-run-converter)
 add_test(NAME FitGateTest COMMAND FRCBananaSim_Tests --recording-fit-gates)
 add_test(NAME ClockAlignmentTest COMMAND FRCBananaSim_Tests --recording-clock)
 add_test(NAME RecorderLoopbackTest COMMAND FRCBananaSim_Tests --recorder-loopback)

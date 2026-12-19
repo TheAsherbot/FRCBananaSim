@@ -246,7 +246,6 @@
     <ClCompile Include="Source\Recording\FrameCodec.cpp" />
     <ClCompile Include="Source\Recording\RecordingStore.cpp" />
     <ClCompile Include="Source\Recording\RecordingAdapters.cpp" />
-    <ClCompile Include="Source\Recording\LegacyRunConverter.cpp" />
     <ClCompile Include="Source\Recording\FitGates.cpp" />
     <ClCompile Include="Source\Recording\UnitConversion.cpp" />
     <ClCompile Include="Source\Calibration\CalibrationPoseReconstructor.cpp" />

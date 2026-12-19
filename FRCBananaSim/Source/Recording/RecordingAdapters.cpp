@@ -232,7 +232,7 @@ namespace FRCBananaSim::Recording
         return LogTestType::Unknown;
     }
 
-    CalibrationLogBundle ToLegacyBundle(
+    CalibrationLogBundle ToFitBundle(
         const Recording& recordingIn,
         const std::string& mechanismName,
         const Robot::Schema::RobotSidecar& sidecar,
@@ -246,6 +246,7 @@ namespace FRCBananaSim::Recording
         for (const auto& note : converted.notes) warnings.push_back("converted: " + note);
         const Recording& recording = converted.recording;
         CalibrationLogBundle bundle;
+        bundle.schemaVersion = "3.0.0"; // derived from a v3 recording
         bundle.robotName = recording.schema.robotName;
         bundle.testId = recording.label;
         bundle.recordedAtUtc = recording.recordedAtUtc;
