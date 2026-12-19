@@ -1086,7 +1086,7 @@ namespace FRCBananaSim::Robot
                 // Rest-pose capture for forward kinematics at spawn.
                 // The CAD rest pose is q = 0 when the joint limits
                 // include 0. When they exclude 0 (e.g. a turret
-                // authored over [pi/2, 3pi/2] = left stop, forward,
+                // authored over [pi/2, 3pi/2] = left stop, back,
                 // right stop), the CAD pose is the center of travel:
                 // seed q and the FK rest position at the limit center
                 // so FK rotation (q - restPosition) is zero at the CAD

@@ -84,7 +84,11 @@ namespace FRCBananaSim::Game::RobotLogic
             0.15, 0.0, 0.0, 0.10, 0.093, 0.0, 0.0 };
         for (const auto& roller : feedRollers)
         {
-            if (!cmd.spinUp && !cmd.feedRequested) continue; // idle: see above
+            // Not shooting: leave feed demands untouched so a roller
+            // shared with the intake (bottom basket) keeps the intake
+            // module's demand. The flywheel idles spinning all match,
+            // so spinUp alone must not disable the feed rollers.
+            if (!cmd.feedRequested) continue;
             if (!m_status.feeding || roller.rollerRadiusM <= 1e-4)
             {
                 CommandDisabled(roller, inputs);

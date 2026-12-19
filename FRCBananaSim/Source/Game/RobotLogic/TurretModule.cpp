@@ -5,33 +5,38 @@ namespace FRCBananaSim::Game::RobotLogic
 {
     double TurretModule::JointCenterRad() const
     {
-        if (config.jointAtForwardRadEstimate >= 0.0)
-            return config.jointAtForwardRadEstimate;
         if (turret.hasLimits)
             return 0.5 * (turret.minJointRad + turret.maxJointRad);
-        return 0.0;
+        return kPi;
+    }
+    double TurretModule::CenterAzimuthRad() const
+    {
+        return config.azimuthAtJointCenterRadEstimate;
+    }
+    double TurretModule::HalfRangeRad() const
+    {
+        if (!turret.present || !turret.hasLimits) return kPi / 2.0;
+        return 0.5 * std::abs(turret.maxJointRad - turret.minJointRad);
     }
     double TurretModule::JointForAzimuth(double azimuthRad) const
     {
-        return JointCenterRad() + config.directionSignEstimate * azimuthRad;
+        // Relative-to-center so azimuths near +/-pi (back) map to the
+        // middle of travel, not to a stop.
+        const double rel = WrapPi(azimuthRad - CenterAzimuthRad());
+        return JointCenterRad() + config.directionSignEstimate * rel;
     }
     double TurretModule::AzimuthForJoint(double jointRad) const
     {
-        return config.directionSignEstimate * (jointRad - JointCenterRad());
+        return WrapPi(CenterAzimuthRad() +
+            config.directionSignEstimate * (jointRad - JointCenterRad()));
     }
     double TurretModule::MinAzimuthRad() const
     {
-        if (!turret.present || !turret.hasLimits) return -kPi / 2.0;
-        const double a = AzimuthForJoint(turret.minJointRad);
-        const double b = AzimuthForJoint(turret.maxJointRad);
-        return a < b ? a : b;
+        return CenterAzimuthRad() - HalfRangeRad();
     }
     double TurretModule::MaxAzimuthRad() const
     {
-        if (!turret.present || !turret.hasLimits) return kPi / 2.0;
-        const double a = AzimuthForJoint(turret.minJointRad);
-        const double b = AzimuthForJoint(turret.maxJointRad);
-        return a > b ? a : b;
+        return CenterAzimuthRad() + HalfRangeRad();
     }
 
     bool TurretModule::Apply(double targetAzimuthRad,
@@ -42,9 +47,12 @@ namespace FRCBananaSim::Game::RobotLogic
         m_status.minAzimuthRad = MinAzimuthRad();
         m_status.maxAzimuthRad = MaxAzimuthRad();
         m_status.targetAzimuthRad = WrapPi(targetAzimuthRad);
+        // Wrap-safe range check: reachable set is center +/- half
+        // range (Comp 2: back +/- 90deg = left..right through back).
+        const double targetRel =
+            WrapPi(m_status.targetAzimuthRad - CenterAzimuthRad());
         m_status.targetInRange =
-            m_status.targetAzimuthRad >= m_status.minAzimuthRad &&
-            m_status.targetAzimuthRad <= m_status.maxAzimuthRad;
+            std::abs(targetRel) <= HalfRangeRad();
 
         if (!turret.present)
         {
@@ -56,10 +64,11 @@ namespace FRCBananaSim::Game::RobotLogic
             return m_status.onTarget;
         }
 
-        const double clampedAzimuth = Clamp(m_status.targetAzimuthRad,
-            m_status.minAzimuthRad, m_status.maxAzimuthRad);
+        const double clampedRel = Clamp(targetRel,
+            -HalfRangeRad(), HalfRangeRad());
         const double jointTarget = ClampToLimits(turret,
-            JointForAzimuth(clampedAzimuth));
+            JointCenterRad() +
+                config.directionSignEstimate * clampedRel);
         // Playground turret gains (V per rotor rotation), proven family.
         static constexpr Control::ClosedLoopGains kTurretGains{
             24.0, 0.0, 1.2, 0.0, 0.0, 0.0, 0.0 };

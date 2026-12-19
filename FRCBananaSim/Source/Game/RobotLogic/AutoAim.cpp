@@ -319,8 +319,9 @@ namespace FRCBananaSim::Game::RobotLogic
             return sol;
         }
         sol.turretInRange = !c.hasTurret ||
-            (sol.turretAzimuthRad >= c.turretMinAzimuthRad &&
-             sol.turretAzimuthRad <= c.turretMaxAzimuthRad);
+            std::abs(WrapPi(sol.turretAzimuthRad -
+                            c.turretCenterAzimuthRad)) <=
+                c.turretHalfRangeRad;
         sol.valid = true;
         if (!sol.turretInRange)
             sol.reason = "hub outside turret hard stops";

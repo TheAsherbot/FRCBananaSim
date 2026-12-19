@@ -44,9 +44,9 @@ namespace FRCBananaSim::Game::RobotLogic
         double maxJointRad = kPi;
         double rollerRadiusM = 0.0;  // 0 = not a roller mechanism
         // Per-roller direction: multiplies the module's surface-speed
-        // demand. GameApp sets -1 for the back intake and bottom
-        // basket (Asher: those run negative so their surfaces pull
-        // balls inward/upward); +1 for front intake / funnel. The
+        // demand. GameApp sets -1 for the back intake, bottom basket
+        // and funnel (Asher: those run negative so their surfaces pull
+        // balls inward/upward); +1 for front intake. The
         // game writes plant demands directly, bypassing the
         // dispatcher that applies sidecar controller inversion in
         // Main, so the sign lives on the binding.

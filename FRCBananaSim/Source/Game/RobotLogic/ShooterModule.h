@@ -18,10 +18,9 @@ namespace FRCBananaSim::Game::RobotLogic
             // robot (or in Main shot records) and set here; AutoAim
             // solves exit speed, this converts it to flywheel speed.
             double exitSpeedRatioEstimate = 0.85;
-            // Flywheel spin sign that shoots forward. Estimate: -1 for a
-            // top flywheel over the ball (axis +Y NWU). Flip here if
-            // shots eject backward on the Windows build.
-            double flywheelDirectionSignEstimate = -1.0;
+            // Flywheel spin sign that shoots forward. +1 (Asher,
+            // 2026-12-19: -1 ran the wheel backwards on his build).
+            double flywheelDirectionSignEstimate = 1.0;
             // Feed roller surface speed + direction (same convention as
             // IntakeModule rollers). Estimates.
             double feedSurfaceSpeedMpsEstimate = 3.0;

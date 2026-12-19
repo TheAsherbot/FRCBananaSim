@@ -50,9 +50,12 @@ namespace FRCBananaSim::Game::RobotLogic
             double hoodMinJointRad = 0.0;
             double hoodMaxJointRad = 0.262;
             // Turret azimuth hard stops (robot-relative, from
-            // TurretModule). Outside = honest no-shot.
-            double turretMinAzimuthRad = -kPi / 2.0;
-            double turretMaxAzimuthRad = kPi / 2.0;
+            // TurretModule) as center +/- half range: the reachable
+            // interval wraps through +/-pi on Comp 2 (left -> back ->
+            // right), so a plain [min, max] check would wrongly allow
+            // straight front. Outside = honest no-shot.
+            double turretCenterAzimuthRad = kPi;
+            double turretHalfRangeRad = kPi / 2.0;
             bool hasTurret = true;
             double maxExitSpeedMps = 18.0;  // flywheel capability estimate
             double minShotDistanceM = 1.0;  // closer = under the hub

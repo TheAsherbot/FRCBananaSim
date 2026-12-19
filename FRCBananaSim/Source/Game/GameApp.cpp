@@ -587,11 +587,12 @@ namespace FRCBananaSim::Game
                 // with bottom basket + funnel. Basket is shared; the
                 // modules leave idle demands untouched and intake is
                 // gated off while shooting, so they never fight.
-                // Direction (Asher): back intake and bottom basket run
-                // negative; front intake and funnel positive. Set on
+                // Direction (Asher): back intake, bottom basket and
+                // funnel run negative; front intake positive. Set on
                 // the binding so intake and shooter-feed paths agree.
                 if (Contains(cfg.name, "back") ||
-                    Contains(cfg.name, "basket"))
+                    Contains(cfg.name, "basket") ||
+                    Contains(cfg.name, "funnel"))
                     binding.directionSign = -1.0;
                 if (Contains(cfg.name, "funnel"))
                 {
@@ -625,8 +626,8 @@ namespace FRCBananaSim::Game
             autoAim.config.hoodMaxJointRad = shooter.hood.maxJointRad;
         }
         autoAim.config.hasTurret = turret.turret.present;
-        autoAim.config.turretMinAzimuthRad = turret.MinAzimuthRad();
-        autoAim.config.turretMaxAzimuthRad = turret.MaxAzimuthRad();
+        autoAim.config.turretCenterAzimuthRad = turret.CenterAzimuthRad();
+        autoAim.config.turretHalfRangeRad = turret.HalfRangeRad();
 
         // Hub target: blue alliance hub scoring zone from the field pack
         // (blue alliance is the default; no alliance pick yet).
@@ -888,7 +889,8 @@ namespace FRCBananaSim::Game
         double nextSolveS = 0.0;
         AnalyticalLimelight::Estimate estimate;
         RobotLogic::AutoAim::Solution solution;
-        double holdTurretAzimuthRad = 0.0;
+        // Turret center of travel = straight back (left/back/right).
+        double holdTurretAzimuthRad = RobotLogic::kPi;
 
         auto resetMatch = [&]()
         {
@@ -981,8 +983,33 @@ namespace FRCBananaSim::Game
                                     glm::vec3(Field::FieldCoords::
                                         WpiNwuToEngine(nwu, fieldLengthM,
                                                        fieldWidthM));
+                                // Same params as the field pack's
+                                // piece type (yellow Fuel), not the
+                                // orange BallParams default.
+                                Session::BallParams params;
+                                if (!fieldManifest.pieceTypes.empty())
+                                {
+                                    const auto& piece =
+                                        fieldManifest.pieceTypes[0];
+                                    params.diameterM = static_cast<float>(piece.diameterM);
+                                    params.massKg = static_cast<float>(piece.massKg);
+                                    params.friction = static_cast<float>(piece.friction);
+                                    params.restitution = static_cast<float>(piece.restitution);
+                                    params.complianceK = piece.complianceK;
+                                    params.shape = piece.shape;
+                                    params.sizeM = glm::vec3(
+                                        static_cast<float>(piece.sizeM.x),
+                                        static_cast<float>(piece.sizeM.y),
+                                        static_cast<float>(piece.sizeM.z));
+                                    params.colorRgb = glm::vec3(
+                                        static_cast<float>(piece.colorRgb.x),
+                                        static_cast<float>(piece.colorRgb.y),
+                                        static_cast<float>(piece.colorRgb.z));
+                                    params.name = piece.name;
+                                    params.subShapes = piece.subShapes;
+                                }
                                 world.SpawnFreeGamePiece(
-                                    enginePos, glm::vec3(0.0f));
+                                    enginePos, glm::vec3(0.0f), params);
                                 ++placed;
                             }
                         }
@@ -1004,7 +1031,7 @@ namespace FRCBananaSim::Game
             limelight.Reset();
             estimate = AnalyticalLimelight::Estimate{};
             solution = RobotLogic::AutoAim::Solution{};
-            holdTurretAzimuthRad = 0.0;
+            holdTurretAzimuthRad = RobotLogic::kPi;
             nextSolveS = simTimeS;
             cameras.Snap(robotEnginePos());
         };
@@ -1155,7 +1182,10 @@ namespace FRCBananaSim::Game
                 turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
             }
             RobotLogic::ShooterModule::Command shootCmd;
-            shootCmd.spinUp = effective.shoot;
+            // Flywheel never turns off once the match starts: always
+            // spinning at the aim/default speed, ready to shoot.
+            // Feeding still only happens on Space.
+            shootCmd.spinUp = true;
             shootCmd.feedRequested = effective.shoot;
             shootCmd.turretOnTarget = solution.valid &&
                 solution.turretInRange && turret.GetStatus().onTarget;
