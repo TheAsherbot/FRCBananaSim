@@ -23,7 +23,7 @@ namespace FRCBananaSim::Game::RobotLogic
             double flywheelDirectionSignEstimate = 1.0;
             // Feed roller surface speed + direction (same convention as
             // IntakeModule rollers). Estimates.
-            double feedSurfaceSpeedMpsEstimate = 3.0;
+            double feedSurfaceSpeedMpsEstimate = 4.0;
             double feedDirectionSignEstimate = 1.0;
             double atSpeedFraction = 0.97;   // within 3% below target
             double atSpeedOvershoot = 1.06;  // and not wildly over

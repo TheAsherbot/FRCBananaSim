@@ -20,7 +20,7 @@ namespace FRCBananaSim::Game::RobotLogic
     }
     double TurretModule::JointForAzimuth(double azimuthRad) const
     {
-        // Relative-to-center so azimuths near the center (front,
+        // Relative-to-center so azimuths near the center (back,
         // wheel side) map to the middle of travel, not to a stop.
         const double rel = WrapPi(azimuthRad - CenterAzimuthRad());
         return JointCenterRad() + config.directionSignEstimate * rel;
@@ -48,7 +48,7 @@ namespace FRCBananaSim::Game::RobotLogic
         m_status.maxAzimuthRad = MaxAzimuthRad();
         m_status.targetAzimuthRad = WrapPi(targetAzimuthRad);
         // Wrap-safe range check: reachable set is center +/- half
-        // range (Comp 2: front +/- 90deg = right..left, wheel side).
+        // range (Comp 2: back +/- 90deg = left..right, wheel side).
         const double targetRel =
             WrapPi(m_status.targetAzimuthRad - CenterAzimuthRad());
         m_status.targetInRange =

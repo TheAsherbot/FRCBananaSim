@@ -924,8 +924,8 @@ namespace FRCBananaSim::Game
         double nextSolveS = 0.0;
         AnalyticalLimelight::Estimate estimate;
         RobotLogic::AutoAim::Solution solution;
-        // Turret center of travel: wheel side straight front.
-        double holdTurretAzimuthRad = 0.0; // wheel side front at center
+        // Turret center of travel: wheel side straight back (left-back-right).
+        double holdTurretAzimuthRad = RobotLogic::kPi; // wheel side back at center
 
         auto resetMatch = [&]()
         {
@@ -1074,7 +1074,7 @@ namespace FRCBananaSim::Game
             limelight.Reset();
             estimate = AnalyticalLimelight::Estimate{};
             solution = RobotLogic::AutoAim::Solution{};
-            holdTurretAzimuthRad = 0.0;
+            holdTurretAzimuthRad = RobotLogic::kPi;
             nextSolveS = simTimeS;
             cameras.Snap(robotEnginePos());
         };
@@ -1597,6 +1597,17 @@ namespace FRCBananaSim::Game
                         ss.targetFlywheelJointRadPerSec,
                         ss.hoodSettled ? "yes" : "no");
                     lines.emplace_back(buf);
+                    std::string feedLine = "Feed rollers actual rad/s:";
+                    for (const auto& r : shooter.feedRollers)
+                    {
+                        char rb[96];
+                        std::snprintf(rb, sizeof(rb), " %s %.0f",
+                            r.name.c_str(),
+                            RobotLogic::JointVelocityRadPerSec(
+                                r, slot->outputs));
+                        feedLine += rb;
+                    }
+                    lines.emplace_back(feedLine);
                 }
                 DrawDebugOverlay(lines);
             }

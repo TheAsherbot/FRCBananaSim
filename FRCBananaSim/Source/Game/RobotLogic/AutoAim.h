@@ -54,7 +54,7 @@ namespace FRCBananaSim::Game::RobotLogic
             // interval wraps through +/-pi on Comp 2 (left -> back ->
             // right), so a plain [min, max] check would wrongly allow
             // straight front. Outside = honest no-shot.
-            double turretCenterAzimuthRad = 0.0; // wheel side front at center
+            double turretCenterAzimuthRad = 3.141592653589793; // wheel side back at center (left-back-right sweep)
             double turretHalfRangeRad = kPi / 2.0;
             bool hasTurret = true;
             double maxExitSpeedMps = 18.0;  // flywheel capability estimate
