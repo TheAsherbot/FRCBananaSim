@@ -6,15 +6,17 @@ namespace FRCBananaSim::Game::RobotLogic
     // Ported turret logic with real 180-degree hard stops.
     // Azimuth convention: robot-relative, 0 = robot forward, CCW positive.
     // The joint limits come from the plant (sidecar override); on Robot
-    // Comp 2 they are [90deg, 270deg]: joint 90 = straight left,
-    // 180 = straight BACK, 270 = straight right (Asher, 2026-12-19
-    // correction -- the sweep crosses the rear, never the front).
-    // Increasing joint angle rotates CCW viewed from above
-    // (left -> back -> right), hence directionSign +1, and the azimuth
-    // at the center of travel is pi (back), not 0. The reachable
-    // azimuth interval therefore wraps through +/-pi; range checks
-    // work in azimuth-relative-to-center space, never as a plain
-    // [min, max] interval (that would wrongly allow straight front).
+    // Comp 2 they are [90deg, 270deg]. WHICH SIDE SHOOTS: the WHEEL
+    // side, not the hood side (Asher, 2026-12-19: turret tracked the
+    // hub with the hood facing it -- wrong by 180deg). Sidecar
+    // geometry agrees: Flywheel mountOffset_m x = +0.227 (NWU +x =
+    // robot front, intake side) relative to the gear/turret link,
+    // while the static hood arc sits at x = +0.070 -- the wheel is
+    // the front-most part of the shooter at joint center. So the
+    // azimuth at the center of travel is 0 (wheel straight FRONT),
+    // joint 90 = wheel straight right, 270 = wheel straight left
+    // (directionSign +1); the hood faces opposite. Range checks work
+    // in azimuth-relative-to-center space (wrap-safe).
     // A target outside the stops is reported out of range and clamped
     // to the nearest stop.
     class TurretModule
@@ -22,12 +24,12 @@ namespace FRCBananaSim::Game::RobotLogic
     public:
         struct Config
         {
-            // Azimuth the shooter points at the center of joint travel.
-            // Comp 2: pi (straight back). Estimate until measured on
-            // the real robot.
-            double azimuthAtJointCenterRadEstimate = kPi;
-            // +1 = increasing joint angle rotates CCW (left -> back ->
-            // right over the Comp 2 [90deg, 270deg] stops); -1 if
+            // Azimuth the WHEEL side points at the center of joint
+            // travel. Comp 2: 0 (straight front; hood faces back).
+            // Was pi -- that aimed the hood at the hub.
+            double azimuthAtJointCenterRadEstimate = 0.0;
+            // +1 = increasing joint angle rotates CCW (wheel right ->
+            // front -> left over the Comp 2 [90deg, 270deg] stops); -1 if
             // the manifest joint axis points down. GameApp sets
             // this from the assembled joint's real axis sign --
             // the default is only for robots with no joint data.
@@ -41,10 +43,10 @@ namespace FRCBananaSim::Game::RobotLogic
             bool onTarget = false;
             double targetAzimuthRad = 0.0;
             double currentAzimuthRad = 0.0;
-            // Unwrapped reachable interval (Comp 2: [pi/2, 3pi/2],
-            // i.e. left through back to right).
-            double minAzimuthRad = kPi / 2.0;
-            double maxAzimuthRad = 3.0 * kPi / 2.0;
+            // Unwrapped reachable interval (Comp 2: [-pi/2, pi/2],
+            // i.e. wheel right through front to left).
+            double minAzimuthRad = -kPi / 2.0;
+            double maxAzimuthRad = kPi / 2.0;
         };
 
         Config config;

@@ -76,10 +76,9 @@ namespace FRCBananaSim::Game::RobotLogic
             actualMag >= config.atSpeedFraction * targetMag &&
             actualMag <= config.atSpeedOvershoot * targetMag;
 
-        // --- Feed interlock ---
-        m_status.feeding = cmd.feedRequested && cmd.turretOnTarget &&
-            m_status.flywheelAtSpeed && m_status.hoodSettled &&
-            m_status.hasFeed;
+        // --- Feed: no lock. Space = shoot, regardless of aim,
+        // flywheel speed, or hood position (Asher, 2026-12-19). ---
+        m_status.feeding = cmd.feedRequested && m_status.hasFeed;
         // Same X44 kV as the flywheel (see above).
         static constexpr Control::ClosedLoopGains kFeedGains{
             0.15, 0.0, 0.0, 0.10, 0.093, 0.0, 0.0 };

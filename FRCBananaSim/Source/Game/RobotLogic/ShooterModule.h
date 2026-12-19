@@ -4,10 +4,10 @@
 namespace FRCBananaSim::Game::RobotLogic
 {
     // Ported shooter logic: flywheel spin-up, hood angle, feed rollers.
-    // Interlock (real, not duct tape): feed rollers run only when the
-    // flywheel is at speed AND the hood has settled AND the caller says
-    // the turret is on target. Space held = spin up + aim; balls feed
-    // only when every interlock is green.
+    // NO shooter lock (Asher, 2026-12-19): Space held feeds/shoots
+    // no matter where the turret is aiming, whether the flywheel is
+    // at speed, or whether the hood has settled. At-speed/settled
+    // remain status readouts only.
     class ShooterModule
     {
     public:
@@ -42,7 +42,6 @@ namespace FRCBananaSim::Game::RobotLogic
         {
             bool spinUp = false;
             bool feedRequested = false;  // driver holding shoot
-            bool turretOnTarget = false; // from TurretModule/AutoAim
             double targetExitSpeedMps = 0.0;
             double targetHoodJointRad = 0.0;
         };

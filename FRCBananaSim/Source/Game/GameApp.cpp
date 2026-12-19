@@ -796,13 +796,11 @@ namespace FRCBananaSim::Game
             startPose.yM = it->second.yM;
             startPose.headingDeg = it->second.headingDeg;
         }
-        // Spawn with the turret's center of travel pointing at the
-        // hub. Comp 2's turret sweeps left-back-right, so the
-        // station heading (nose at the hub) puts the hub dead
-        // front -- outside the hard stops: turret clamped to a
-        // side stop and the feed interlock never goes green, so
-        // balls jam at the funnel. Heading = hub direction minus
-        // turret center azimuth (back-to-hub for Comp 2).
+        // Spawn with the turret's center of travel (WHEEL side)
+        // pointing at the hub. Heading = hub direction minus turret
+        // center azimuth (Comp 2 center = front, so nose-to-hub;
+        // the old pi center spawned back-to-hub and aimed the hood
+        // at the hub -- Asher, 2026-12-19).
         if (hasHub && turret.turret.present)
         {
             const double hubDirRad = std::atan2(
@@ -926,8 +924,8 @@ namespace FRCBananaSim::Game
         double nextSolveS = 0.0;
         AnalyticalLimelight::Estimate estimate;
         RobotLogic::AutoAim::Solution solution;
-        // Turret center of travel = straight back (left/back/right).
-        double holdTurretAzimuthRad = RobotLogic::kPi;
+        // Turret center of travel: wheel side straight front.
+        double holdTurretAzimuthRad = 0.0; // wheel side front at center
 
         auto resetMatch = [&]()
         {
@@ -1076,7 +1074,7 @@ namespace FRCBananaSim::Game
             limelight.Reset();
             estimate = AnalyticalLimelight::Estimate{};
             solution = RobotLogic::AutoAim::Solution{};
-            holdTurretAzimuthRad = RobotLogic::kPi;
+            holdTurretAzimuthRad = 0.0;
             nextSolveS = simTimeS;
             cameras.Snap(robotEnginePos());
         };
@@ -1214,8 +1212,8 @@ namespace FRCBananaSim::Game
                     holdTurretAzimuthRad = solution.turretAzimuthRad;
             }
 
-            // Shift = intake, E = lift, Space = aim + spin up + feed
-            // when every interlock is green.
+            // Shift = intake, E = lift, Space = shoot (no lock:
+            // feeds regardless of aim/speed/hood).
             {
                 SIM_PROFILE_SCOPE("Game::Intake");
                 intake.Apply(effective.intake && !effective.shoot,
@@ -1232,8 +1230,6 @@ namespace FRCBananaSim::Game
             // Feeding still only happens on Space.
             shootCmd.spinUp = true;
             shootCmd.feedRequested = effective.shoot;
-            shootCmd.turretOnTarget = solution.valid &&
-                solution.turretInRange && turret.GetStatus().onTarget;
             // Spin up toward the solved speed; without a solution use a
             // mid-range estimate so the flywheel is ready when aim locks.
             shootCmd.targetExitSpeedMps = solution.valid
@@ -1590,10 +1586,10 @@ namespace FRCBananaSim::Game
                     lines.emplace_back(buf);
                     const auto& ss = shooter.GetStatus();
                     std::snprintf(buf, sizeof(buf),
-                        "Feed %s | turretInRange %s onTarget %s | "
+                        "Feed %s (no lock) | turretInRange %s onTarget %s | "
                         "flywheelAtSpeed %s (%.0f/%.0f rad/s) | "
                         "hoodSettled %s",
-                        ss.feeding ? "RUNNING" : "blocked",
+                        ss.feeding ? "RUNNING" : "idle (Space to shoot)",
                         solution.turretInRange ? "yes" : "NO",
                         ts.onTarget ? "yes" : "no",
                         ss.flywheelAtSpeed ? "yes" : "no",
