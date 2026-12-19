@@ -22,9 +22,22 @@ add_compile_definitions(
     JPH_OBJECT_STREAM
 )
 
+# Prebuilt libs (Jolt/glfw/ntcore) only ship Debug/Release folders:
+# RelWithDebInfo (and MinSizeRel) must link the Release prebuilts.
+set(BANANA_PREBUILT_CONFIG "$<IF:$<CONFIG:Debug>,Debug,Release>")
+
 if (MSVC)
-    add_compile_options(/MP /W3 /permissive- /utf-8 "$<$<CONFIG:Release>:/Zi>")
-    add_link_options("$<$<CONFIG:Release>:/DEBUG>" "$<$<CONFIG:Release>:/OPT:REF>" "$<$<CONFIG:Release>:/OPT:ICF>")
+    # /Zi + /DEBUG in Release AND RelWithDebInfo so the profiler gets PDBs
+    # either way; RelWithDebInfo otherwise links exactly like Release
+    # (same /MT CRT via CMAKE_MSVC_RUNTIME_LIBRARY above).
+    add_compile_options(/MP /W3 /permissive- /utf-8 "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/Zi>")
+    add_link_options("$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/DEBUG>" "$<$<NOT:$<CONFIG:Debug>>:/OPT:REF>" "$<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>")
+    # Jolt.lib objects are /GL, which forces an LTCG restart pass; that
+    # restart dropped the default CRT/Win32 libs (652 unresolved
+    # _purecall/wcscmp/__imp_* in BananaGame). Ask for /LTCG up front and
+    # name the static CRT libs explicitly so they always resolve.
+    add_link_options("$<$<NOT:$<CONFIG:Debug>>:/LTCG>")
+    link_libraries("$<IF:$<CONFIG:Debug>,libcmtd,libcmt>" "$<IF:$<CONFIG:Debug>,libcpmtd,libcpmt>" oldnames)
 endif()
 
 # Core plant/calibration include directories (strictly free of Jolt, GLFW, glad, ImGui)
@@ -57,9 +70,9 @@ set(NTCORE_INCLUDES
     ${NTCORE_ROOT}/include/wpiutil
 )
 set(NTCORE_LIBS
-    ${NTCORE_ROOT}/bin/$<CONFIG>/ntcore$<$<CONFIG:Debug>:d>.lib
-    ${NTCORE_ROOT}/bin/$<CONFIG>/wpinet$<$<CONFIG:Debug>:d>.lib
-    ${NTCORE_ROOT}/bin/$<CONFIG>/wpiutil$<$<CONFIG:Debug>:d>.lib
+    ${NTCORE_ROOT}/bin/${BANANA_PREBUILT_CONFIG}/ntcore$<$<CONFIG:Debug>:d>.lib
+    ${NTCORE_ROOT}/bin/${BANANA_PREBUILT_CONFIG}/wpinet$<$<CONFIG:Debug>:d>.lib
+    ${NTCORE_ROOT}/bin/${BANANA_PREBUILT_CONFIG}/wpiutil$<$<CONFIG:Debug>:d>.lib
     ws2_32
     iphlpapi
     psapi
@@ -253,7 +266,7 @@ set(SIM_RUNTIME_SOURCES
 
 add_library(FRCBananaRuntime STATIC ${SIM_RUNTIME_SOURCES})
 target_include_directories(FRCBananaRuntime PUBLIC ${ENGINE_EXTERNAL_INCLUDES})
-target_link_directories(FRCBananaRuntime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/$<CONFIG>)
+target_link_directories(FRCBananaRuntime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/External/jolt/bin/${BANANA_PREBUILT_CONFIG})
 target_link_libraries(FRCBananaRuntime PUBLIC
     FRCBananaNT4
     FRCBananaPlant
@@ -289,7 +302,7 @@ target_include_directories(FRCBananaRender PUBLIC
     ${IMPLOT_INCLUDE_DIR}
 )
 target_link_directories(FRCBananaRender PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/${BANANA_PREBUILT_CONFIG}
 )
 target_link_libraries(FRCBananaRender PUBLIC
     FRCBananaRuntime
@@ -463,7 +476,7 @@ add_executable(SidecarConfigurator ${CONFIGURATOR_SOURCES})
 target_include_directories(SidecarConfigurator PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
 
 target_link_directories(SidecarConfigurator PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>
+    ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/${BANANA_PREBUILT_CONFIG}
 )
 
 target_link_libraries(SidecarConfigurator PRIVATE
@@ -491,7 +504,7 @@ add_executable(FieldBuilder
     ${IMPLOT_SOURCES}
 )
 target_include_directories(FieldBuilder PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
-target_link_directories(FieldBuilder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
+target_link_directories(FieldBuilder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/${BANANA_PREBUILT_CONFIG})
 target_link_libraries(FieldBuilder PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
 
 # Target: Standalone Headless Simulation CLI Runner (No OpenGL/GLFW dependency)
