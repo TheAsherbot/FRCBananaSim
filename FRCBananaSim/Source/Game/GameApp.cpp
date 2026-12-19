@@ -1,5 +1,6 @@
 #include "Game/GameApp.h"
 #include "Game/AnalyticalLimelight.h"
+#include "Game/AssetDiscovery.h"
 #include "Game/FieldPackSelect.h"
 #include "Game/GameCameras.h"
 #include "Game/GameInput.h"
@@ -254,7 +255,16 @@ namespace FRCBananaSim::Game
                 if (!consumedValue) argStrings.push_back(arg);
             }
             for (auto& s : argStrings) argPtrs.push_back(s.data());
-            std::filesystem::current_path(exeDir, ec);
+            // Bundle: Resources next to exe. Repo/VS/CMake: walk up
+            // from exe dir (VS: FRCBananaSim/Builds/x64/Release) and
+            // launch cwd to the real Resources. Anchor cwd at its
+            // parent so every CWD-relative discovery (robot, field,
+            // render profiles) resolves the same asset root.
+            const auto resourcesDir =
+                FindGameResourcesDir({ exeDir, launchDir });
+            std::filesystem::current_path(
+                resourcesDir.empty() ? exeDir
+                                     : resourcesDir.parent_path(), ec);
         }
         const int gameArgc = static_cast<int>(argPtrs.size());
         char** gameArgv = argPtrs.data();
@@ -407,7 +417,9 @@ namespace FRCBananaSim::Game
         std::string fieldStatus = "no field pack found";
         std::filesystem::path fieldPackDir;
         for (const char* root : { "Resources", "FRCBananaSim/Resources",
-                                  "../FRCBananaSim/Resources", "../../FRCBananaSim/Resources" })
+                                  "../FRCBananaSim/Resources", "../../FRCBananaSim/Resources",
+                                  "../../../FRCBananaSim/Resources",
+                                  "../../../../FRCBananaSim/Resources" })
         {
             auto packs = Field::ListFieldPacks(root);
             if (packs.empty()) continue;
