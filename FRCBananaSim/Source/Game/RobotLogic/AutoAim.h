@@ -94,6 +94,7 @@ namespace FRCBananaSim::Game::RobotLogic
         bool IntegrateToPlane(const Vec3& pos, const Vec3& vel,
                               const Vec3& relVel, double planeZ,
                               Vec3& outPos, Vec3& outVel,
-                              double& outTimeS) const;
+                              double& outTimeS,
+                              double dtS = 0.002) const;
     };
 }

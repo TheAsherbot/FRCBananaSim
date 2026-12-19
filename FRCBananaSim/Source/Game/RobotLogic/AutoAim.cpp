@@ -20,7 +20,7 @@ namespace FRCBananaSim::Game::RobotLogic
     bool AutoAim::IntegrateToPlane(const Vec3& pos, const Vec3& vel,
                                    const Vec3& relVel, double planeZ,
                                    Vec3& outPos, Vec3& outVel,
-                                   double& outTimeS) const
+                                   double& outTimeS, double dtS) const
     {
         const Config& c = config;
         const double area = kPi * c.ballRadiusM * c.ballRadiusM;
@@ -62,9 +62,10 @@ namespace FRCBananaSim::Game::RobotLogic
 
         Vec3 p = pos, v = vel, w = omega;
         double t = 0.0;
-        constexpr double dt = 0.002;
+        const double dt = std::clamp(dtS, 0.0005, 0.02);
+        const double spinDecayFactor = std::exp(-spinDecayPerSec * dt);
         bool wasAbove = p.z > planeZ;
-        for (int step = 0; step < 2500; ++step) // 5 s max
+        for (int step = 0; step < 10000 && t < 5.0; ++step) // 5 s max
         {
             // RK4 on (p, v); spin decays exponentially (exact per step).
             const Vec3 a1 = accel(v, w);
@@ -79,7 +80,7 @@ namespace FRCBananaSim::Game::RobotLogic
                                  Add(Scale(v3, 2.0), v4)), dt / 6.0));
             v = Add(v, Scale(Add(Add(a1, Scale(a2, 2.0)),
                                  Add(Scale(a3, 2.0), a4)), dt / 6.0));
-            w = Scale(w, std::exp(-spinDecayPerSec * dt));
+            w = Scale(w, spinDecayFactor);
             t += dt;
 
             if (p.z > planeZ) wasAbove = true;
@@ -139,7 +140,7 @@ namespace FRCBananaSim::Game::RobotLogic
         // assumed away.
         Vec3 aim = in.targetNwu;
         bool solved = false;
-        for (int iter = 0; iter < 4; ++iter)
+        for (int iter = 0; iter < 3; ++iter)
         {
             const Vec3 toAim = Sub(aim, shooter);
             const double aimDist = std::hypot(toAim.x, toAim.y);
@@ -160,7 +161,7 @@ namespace FRCBananaSim::Game::RobotLogic
                 double hoodJoint = 0.0, azimuthRel = 0.0;
             };
             Candidate best, fallback;
-            constexpr int kElevSteps = 12;
+            constexpr int kElevSteps = 4;
             for (int i = 0; i <= kElevSteps; ++i)
             {
                 const double elev = elevMin + (elevMax - elevMin) *
@@ -168,7 +169,7 @@ namespace FRCBananaSim::Game::RobotLogic
                 double phi = std::atan2(dir.y, dir.x); // exit azimuth guess
                 Candidate cand;
                 bool candOk = false;
-                for (int latIter = 0; latIter < 4; ++latIter)
+                for (int latIter = 0; latIter < 3; ++latIter)
                 {
                     auto relVelAt = [&](double speed) {
                         return Vec3{
@@ -181,7 +182,8 @@ namespace FRCBananaSim::Game::RobotLogic
                         const Vec3 rv = relVelAt(speed);
                         const Vec3 gv = Add(rv, in.chassisVelNwu);
                         return IntegrateToPlane(shooter, gv, rv, aim.z,
-                                                crossPos, crossVel, flightS);
+                                                crossPos, crossVel, flightS,
+                                                0.02);
                     };
                     // Miss along the ground-velocity horizontal direction.
                     auto missAlong = [&](double speed, double& miss) {
@@ -196,18 +198,65 @@ namespace FRCBananaSim::Game::RobotLogic
                                 (crossPos.y - aim.y) * gv.y) / gh;
                         return true;
                     };
-                    double lo = 1.0, hi = 24.0, missHi = 0.0;
-                    if (!missAlong(hi, missHi) || missHi < 0.0)
-                    { candOk = false; break; } // cannot reach
-                    double speed = hi;
-                    for (int b = 0; b < 28; ++b)
+                    // Exit-speed root find: miss(speed) is smooth and
+                    // monotonic, so a bracketed false-position (Illinois)
+                    // solve converges in ~5 integrations instead of 28
+                    // bisection steps. Bracket starts around the vacuum
+                    // ballistic estimate and expands until it straddles.
+                    const double dzAim = aim.z - shooter.z;
+                    const double cosE = std::cos(elev);
+                    const double denom = 2.0 * cosE * cosE *
+                        (aimDist * std::tan(elev) - dzAim);
+                    double vEst = 10.0;
+                    if (denom > 1e-6)
+                        vEst = std::sqrt(c.gravityMps2 * aimDist * aimDist /
+                                         denom);
+                    vEst = Clamp(vEst, 3.0, 20.0);
+                    double lo = std::max(1.0, vEst * 0.65);
+                    double hi = std::min(24.0, vEst * 1.45 + 1.0);
+                    double missLo = -1.0, missHi = 0.0;
+                    if (!missAlong(lo, missLo)) missLo = -1.0;
+                    if (!missAlong(hi, missHi)) missHi = -1.0;
+                    while (missHi < 0.0 && hi < 24.0)
                     {
-                        speed = 0.5 * (lo + hi);
+                        lo = hi; missLo = missHi;
+                        hi = std::min(24.0, hi * 1.35 + 1.0);
+                        if (!missAlong(hi, missHi)) missHi = -1.0;
+                    }
+                    if (missHi < 0.0)
+                    { candOk = false; break; } // cannot reach
+                    while (missLo > 0.0 && lo > 1.0)
+                    {
+                        hi = lo; missHi = missLo;
+                        lo = std::max(1.0, lo * 0.7);
+                        if (!missAlong(lo, missLo)) missLo = -1.0;
+                    }
+                    double speed = hi;
+                    int side = 0;
+                    for (int b = 0; b < 10; ++b)
+                    {
+                        const double denomM = missHi - missLo;
+                        speed = denomM > 1e-9
+                            ? hi - missHi * (hi - lo) / denomM
+                            : 0.5 * (lo + hi);
+                        speed = Clamp(speed, lo, hi);
                         double miss = 0.0;
                         if (!missAlong(speed, miss)) miss = -1.0;
-                        if (miss < 0.0) lo = speed; else hi = speed;
+                        if (std::abs(miss) < 0.01) break; // 1 cm
+                        if (miss < 0.0)
+                        {
+                            lo = speed; missLo = miss;
+                            if (side < 0) missHi *= 0.5; // Illinois
+                            side = -1;
+                        }
+                        else
+                        {
+                            hi = speed; missHi = miss;
+                            if (side > 0) missLo *= 0.5;
+                            side = 1;
+                        }
+                        if (hi - lo < 0.005) { speed = 0.5 * (lo + hi); break; }
                     }
-                    speed = 0.5 * (lo + hi);
                     Vec3 crossPos, crossVel; double flightS = 0.0;
                     if (!shotAt(speed, crossPos, crossVel, flightS))
                     { candOk = false; break; }
@@ -226,7 +275,7 @@ namespace FRCBananaSim::Game::RobotLogic
                     // Lateral miss: rotate exit azimuth to cancel it.
                     const double latMiss = -(crossPos.x - aim.x) * dir.y +
                                             (crossPos.y - aim.y) * dir.x;
-                    if (std::abs(latMiss) < 0.001) break;
+                    if (std::abs(latMiss) < 0.01) break;
                     phi -= std::atan2(latMiss, aimDist);
                 }
                 if (!candOk || cand.speed > c.maxExitSpeedMps) continue;
@@ -255,11 +304,12 @@ namespace FRCBananaSim::Game::RobotLogic
             // the virtual aim point by the lateral miss.
             Vec3 crossPos, crossVel; double flightS = 0.0;
             if (!IntegrateToPlane(shooter, chosen.groundVel, chosen.relVel,
-                                  in.targetNwu.z, crossPos, crossVel, flightS))
+                                  in.targetNwu.z, crossPos, crossVel, flightS,
+                                  0.005))
                 break;
             const double missX = crossPos.x - in.targetNwu.x;
             const double missY = crossPos.y - in.targetNwu.y;
-            if (std::hypot(missX, missY) < 0.001) break; // <1 mm: done
+            if (std::hypot(missX, missY) < 0.01) break; // <1 cm: done (hub r=53 cm)
             aim.x -= missX;
             aim.y -= missY;
         }
