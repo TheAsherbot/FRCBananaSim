@@ -441,7 +441,16 @@ namespace FRCBananaSim::Physics::Systems
     void PhysicsSystem::CreatePendingBodies()
     {
         JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
-        auto entities = scene.Query<RigidBodyComponent, TransformComponent>();
+        // Each, not Query: Query allocated a 500+ entity vector
+        // every physics step just to find zero pending bodies.
+        std::vector<Core::ECS::Core::Entity> entities;
+        scene.Each<RigidBodyComponent, TransformComponent>(
+            [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rb, TransformComponent&)
+            {
+                if (!rb.isCreated &&
+                    (ownedEntities.contains(entity) || externalEntities.contains(entity)))
+                    entities.push_back(entity);
+            });
 
         for (auto entity : entities)
         {
@@ -740,6 +749,23 @@ namespace FRCBananaSim::Physics::Systems
 
             const glm::vec3 pos = transformRef.position;
             const glm::quat rot = transformRef.rotation;
+
+            // Skip unmoved kinematic bodies: MoveKinematic every
+            // step re-tests/wakes every contact touching link/net
+            // colliders even when the mechanism is parked. One
+            // push after motion stops zeroes the kinematic
+            // velocity; after that, identical poses are no-ops.
+            const bool samePose = rigidBody->kinematicPosePushed &&
+                pos == rigidBody->lastKinematicPos &&
+                rot == rigidBody->lastKinematicRot;
+            if (samePose && rigidBody->kinematicStationary)
+            {
+                return;
+            }
+            rigidBody->kinematicStationary = samePose;
+            rigidBody->kinematicPosePushed = true;
+            rigidBody->lastKinematicPos = pos;
+            rigidBody->lastKinematicRot = rot;
 
             JPH::RVec3 joltPos(pos.x, pos.y, pos.z);
             JPH::Quat joltRot(rot.x, rot.y, rot.z, rot.w);

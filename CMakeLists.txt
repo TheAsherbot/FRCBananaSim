@@ -30,6 +30,12 @@ if (MSVC)
     # /Zi + /DEBUG in Release AND RelWithDebInfo so the profiler gets PDBs
     # either way; RelWithDebInfo otherwise links exactly like Release
     # (same /MT CRT via CMAKE_MSVC_RUNTIME_LIBRARY above).
+    # RelWithDebInfo is the profiling config: compile the
+    # SIM_PROFILE_SCOPE timers in (they are _DEBUG-only by
+    # default, which left the flame graph empty in exactly the
+    # config meant for profiling). Release stays zero-overhead.
+    add_compile_definitions($<$<CONFIG:RelWithDebInfo>:SIM_FORCE_PROFILING>
+                            $<$<CONFIG:RelWithDebInfo>:RT_FORCE_PROFILING>)
     add_compile_options(/MP /W3 /permissive- /utf-8 "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/Zi>")
     add_link_options("$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/DEBUG>" "$<$<NOT:$<CONFIG:Debug>>:/OPT:REF>" "$<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>")
     # Jolt.lib objects are /GL, which forces an LTCG restart pass; that

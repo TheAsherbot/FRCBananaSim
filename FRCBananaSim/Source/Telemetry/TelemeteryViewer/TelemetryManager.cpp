@@ -37,6 +37,11 @@ namespace FRCBananaSim::Telemetry
     void TelemetryManager::SetMode(TelemetryMode mode)
     {
         currentMode = mode;
+        // Full mode is the flame-graph window: it must actually
+        // capture. Recording was opt-in via SetRecordingEnabled,
+        // but nothing in Main/Game ever called it, so the flame
+        // graph always showed "No profiling data captured yet".
+        isRecordingEnabled = (mode == TelemetryMode::Full);
     }
 
     TelemetryMode TelemetryManager::GetMode() const

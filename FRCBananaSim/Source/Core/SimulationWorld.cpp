@@ -13,6 +13,7 @@
 #include "Interaction/Systems/RollerContactSystem.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Utils/Log.h"
+#include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLockInterface.h>
@@ -1121,6 +1122,7 @@ namespace FRCBananaSim::Core
     void SimulationWorld::StepSubstep(double subDtS, bool pollTransports,
                                       double physicsDtS)
     {
+        SIM_PROFILE_SCOPE("SimulationWorld::StepSubstep");
         if (!initialized_ || subDtS <= 0.0)
         {
             return;
@@ -1160,7 +1162,10 @@ namespace FRCBananaSim::Core
                 slot.robot.dispatcher->StepClosedLoopControllers(effectiveInputs[i], slot.outputs, subDtS);
             }
             Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputs[i], scene_);
-            Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS, physicsDtS);
+            {
+                SIM_PROFILE_SCOPE("StepPrePhysicsPipeline");
+                Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS, physicsDtS);
+            }
         }
 
         // 3. Shared aerodynamic pass for airborne game pieces.
@@ -1170,12 +1175,14 @@ namespace FRCBananaSim::Core
         // not need 1 kHz and 456 of them ate the frame.
         if (flightAeroSystem_ && physicsDtS > 0.0)
         {
+            SIM_PROFILE_SCOPE("FlightAero");
             flightAeroSystem_->FixedUpdate(physicsDtS);
         }
 
         // 4. Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
         if (physicsDtS > 0.0 && pieceManager_ && joltContext_.IsInitialized())
         {
+            SIM_PROFILE_SCOPE("PieceCcdSync");
             const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
             for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
             {
@@ -1204,6 +1211,7 @@ namespace FRCBananaSim::Core
         // 5. Single shared Jolt physics step across all robots, field colliders, and pieces
         if (physicsSystem_ && physicsDtS > 0.0)
         {
+            SIM_PROFILE_SCOPE("PhysicsStep");
             physicsSystem_->FixedUpdate(physicsDtS);
         }
 
@@ -1215,7 +1223,10 @@ namespace FRCBananaSim::Core
             {
                 continue;
             }
-            Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDtS, physicsDtS > 0.0);
+            {
+                SIM_PROFILE_SCOPE("StepPostPhysicsPipeline");
+                Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDtS, physicsDtS > 0.0);
+            }
             Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
         }
 
@@ -1229,6 +1240,7 @@ namespace FRCBananaSim::Core
 
     void SimulationWorld::SyncManagedPieceStates(double dtS)
     {
+        SIM_PROFILE_SCOPE("SyncManagedPieceStates");
         if (!pieceManager_ || !matchController_)
         {
             return;

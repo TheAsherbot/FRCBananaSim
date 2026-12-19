@@ -11,6 +11,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyID.h>
 #include <glm/vec3.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/mat3x3.hpp>
 
 #include <cstdint>
@@ -75,6 +76,10 @@ namespace FRCBananaSim::Physics::Components
         bool useMutableCompound{ false };                                         ///< True to wrap entity colliders in MutableCompoundShape (chassis + attached links/nets).
         ContactDiag::BodyKind debugKind{ ContactDiag::BodyKind::Unknown }; ///< Diagnostics identity (contact logging).
         std::string debugName;                                              ///< Diagnostics name (link/net/collider).
+        glm::vec3 lastKinematicPos{ 0.0f }; ///< Last pose pushed to Jolt (kinematic bodies).
+        glm::quat lastKinematicRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        bool kinematicPosePushed{ false };  ///< lastKinematic* are valid.
+        bool kinematicStationary{ false };  ///< Last push already zeroed kinematic velocity.
         bool isCreated{ false };                                                  ///< Tracks whether the Jolt body has been allocated.
     };
 }

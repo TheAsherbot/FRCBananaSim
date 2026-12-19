@@ -216,6 +216,10 @@ namespace FRCBananaSim::Physics
             bool open = true;
         };
         std::unordered_map<uint32_t, OneWayGate> oneWayGates;
+        // Lock-free gate count: contact callbacks run on Jolt job
+        // threads; when no gates exist (most fields) they must not
+        // serialize on materialMutex twice per contact.
+        std::atomic<size_t> oneWayGateCount{ 0 };
         // Body pairs with an accepted (blocking) one-way
         // contact, refcounted by sub-shape contact. Latched
         // until separation so a ball bouncing off the blocked
@@ -719,27 +723,32 @@ namespace FRCBananaSim::Physics
             {
                 return;
             }
-            std::string mat1, mat2;
+            // References, not copies: this runs per contact on
+            // Jolt job threads under materialMutex.
+            const std::string* mat1Ptr = nullptr;
+            const std::string* mat2Ptr = nullptr;
             if (hasOv1 && !ov1.materialName.empty())
             {
-                mat1 = ov1.materialName;
+                mat1Ptr = &ov1.materialName;
             }
             else
             {
                 auto it1 = bodyMaterials.find(inBody1.GetID().GetIndexAndSequenceNumber());
                 if (it1 == bodyMaterials.end()) return;
-                mat1 = it1->second;
+                mat1Ptr = &it1->second;
             }
             if (hasOv2 && !ov2.materialName.empty())
             {
-                mat2 = ov2.materialName;
+                mat2Ptr = &ov2.materialName;
             }
             else
             {
                 auto it2 = bodyMaterials.find(inBody2.GetID().GetIndexAndSequenceNumber());
                 if (it2 == bodyMaterials.end()) return;
-                mat2 = it2->second;
+                mat2Ptr = &it2->second;
             }
+            const std::string& mat1 = *mat1Ptr;
+            const std::string& mat2 = *mat2Ptr;
             const uint64_t h1 = std::hash<std::string>{}(mat1);
             const uint64_t h2 = std::hash<std::string>{}(mat2);
             const uint64_t pairKey = (h1 < h2)
@@ -774,6 +783,8 @@ namespace FRCBananaSim::Physics
             // An accepted one-way contact is a blocking one:
             // latch the pair until separation (see
             // oneWayBlockedPairs).
+            if (oneWayGateCount.load(std::memory_order_relaxed) == 0)
+                return;
             std::lock_guard<std::mutex> lock(materialMutex);
             OneWayGate gate; const JPH::Body* other = nullptr;
             if (FindOneWayGate(inBody1, inBody2, gate, other))
@@ -798,6 +809,7 @@ namespace FRCBananaSim::Physics
             // of the gate center): a ball rebounding off the
             // blocked side is on the exit side and stays
             // solid until it separates.
+            if (oneWayGateCount.load(std::memory_order_relaxed) > 0)
             {
                 std::lock_guard<std::mutex> lock(materialMutex);
                 OneWayGate gate; const JPH::Body* other = nullptr;
@@ -1408,6 +1420,9 @@ namespace FRCBananaSim::Physics
             bodyId.GetIndexAndSequenceNumber()] =
             {allowedDirEngine / len, centerEngine, piecesOnly,
              startOpen};
+        contactListener->oneWayGateCount.store(
+            contactListener->oneWayGates.size(),
+            std::memory_order_relaxed);
     }
 
     void JoltContext::SetOneWayBodyOpen(JPH::BodyID bodyId,
@@ -1428,6 +1443,9 @@ namespace FRCBananaSim::Physics
         std::lock_guard<std::mutex> lock(contactListener->materialMutex);
         const uint32_t id = bodyId.GetIndexAndSequenceNumber();
         contactListener->oneWayGates.erase(id);
+        contactListener->oneWayGateCount.store(
+            contactListener->oneWayGates.size(),
+            std::memory_order_relaxed);
         for (auto it = contactListener->oneWayBlockedPairs.begin();
              it != contactListener->oneWayBlockedPairs.end();)
         {

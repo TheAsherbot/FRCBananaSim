@@ -33,6 +33,7 @@
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Telemetry/TelemeteryViewer/ProfilerWindow.h"
+#include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 #include "Telemetry/TelemeteryViewer/TelemetryOverlay.h"
 #include "Utils/Log.h"
@@ -865,6 +866,7 @@ namespace FRCBananaSim::Game
         engine.SetMaxStepsPerFrame(4);
         engine.SetFixedUpdateCallback([&](double dt)
         {
+            SIM_PROFILE_SCOPE("Game::FixedUpdate");
             if (state != State::Playing) return;
             // Match clock/phase/scoring advance inside world.Step
             // (MatchController + ScoringEngine); the game only gates

@@ -51,7 +51,7 @@ namespace FRCBananaSim::Telemetry
     }
 }
 
-#if defined(_DEBUG) || defined(RT_FORCE_PROFILING)
+#if defined(_DEBUG) || defined(RT_FORCE_PROFILING) || defined(SIM_FORCE_PROFILING)
 
 void* operator new(std::size_t size)
 {
