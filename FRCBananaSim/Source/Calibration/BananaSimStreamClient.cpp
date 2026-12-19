@@ -1128,6 +1128,39 @@ namespace FRCBananaSim::Calibration
         return SendRequestJson(j.dump(), outError);
     }
 
+    bool BananaSimStreamClient::RequestRollingBackfill(
+        const std::vector<std::pair<uint32_t, uint32_t>>& ranges,
+        std::string* outError)
+    {
+        if (ranges.empty())
+        {
+            return true;
+        }
+        uint64_t reqId = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_state.hasState && m_state.fmsEnabled)
+            {
+                if (outError)
+                {
+                    *outError = "FMS-enabled: backfill requests are not sent at an event.";
+                }
+                return false;
+            }
+            reqId = m_nextReqId++;
+        }
+        nlohmann::json j;
+        j["reqId"] = reqId;
+        j["type"] = "BACKFILL_ROLLING";
+        j["recordingId"] = 0;
+        j["ranges"] = nlohmann::json::array();
+        for (const auto& [from, to] : ranges)
+        {
+            j["ranges"].push_back({{"fromSeq", from}, {"toSeq", to}});
+        }
+        return SendRequestJson(j.dump(), outError);
+    }
+
     bool BananaSimStreamClient::StartBundleDownload(
         uint32_t recordingId, std::string* outError)
     {

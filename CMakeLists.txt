@@ -112,6 +112,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Recording/LegacyRunConverter.cpp
     FRCBananaSim/Source/Recording/FitGates.cpp
     FRCBananaSim/Source/Recording/UnitConversion.cpp
+    FRCBananaSim/Source/Recording/MatchRecordSession.cpp
     FRCBananaSim/Source/Calibration/CalibrationPoseReconstructor.cpp
     FRCBananaSim/Source/Calibration/CalibrationMenuBuilder.cpp
     FRCBananaSim/Source/Calibration/CalibrationRunArchive.cpp
@@ -483,6 +484,27 @@ target_link_libraries(CalibrationConfigurator PRIVATE
     FRCBananaPlant
 )
 
+set(MATCH_RECORDER_SOURCES
+    FRCBananaSim/Source/Tools/MatchRecorder/MatchRecorderMain.cpp
+    FRCBananaSim/Source/Tools/MatchRecorder/MatchRecorderApp.cpp
+    FRCBananaSim/Source/Tools/MatchRecorder/MatchPlotPanel.cpp
+)
+
+add_executable(MatchRecorder ${MATCH_RECORDER_SOURCES})
+
+target_compile_definitions(MatchRecorder PRIVATE NO_PROTOBUF)
+
+target_include_directories(MatchRecorder PRIVATE
+    ${NTCORE_INCLUDES}
+)
+
+target_link_libraries(MatchRecorder PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
+    FRCBananaNT4
+    FRCBananaPlant
+)
+
 # Target 3: Headless CTest Executable
 enable_testing()
 
@@ -550,6 +572,7 @@ set(TEST_SOURCES
     Tests/Recording/ClockAlignmentTest.cpp
     Tests/Recording/RecorderLoopbackTest.cpp
     Tests/Recording/FmsGatingTest.cpp
+    Tests/Recording/MatchRecordGatingTest.cpp
     Tests/Robot/CalibrationSplitViewTest.cpp
     Tests/Robot/MultiRobotWorldTest.cpp
     FRCBananaSim/Source/Vision/VisionValidationRunner.cpp
@@ -579,6 +602,7 @@ bananasim_copy_onnx_dll(FRCBananaSim)
 bananasim_copy_onnx_dll(Playground)
 bananasim_copy_onnx_dll(FRCBananaSimHeadless)
 bananasim_copy_onnx_dll(CalibrationConfigurator)
+bananasim_copy_onnx_dll(MatchRecorder)
 bananasim_copy_onnx_dll(FRCBananaSim_Tests)
 
 add_test(NAME UnitsTest COMMAND FRCBananaSim_Tests --units)
@@ -630,12 +654,14 @@ add_test(NAME FitGateTest COMMAND FRCBananaSim_Tests --recording-fit-gates)
 add_test(NAME ClockAlignmentTest COMMAND FRCBananaSim_Tests --recording-clock)
 add_test(NAME RecorderLoopbackTest COMMAND FRCBananaSim_Tests --recorder-loopback)
 add_test(NAME FmsGatingTest COMMAND FRCBananaSim_Tests --recording-fms-gating)
+add_test(NAME MatchRecordGatingTest COMMAND FRCBananaSim_Tests --match-record-gating)
 find_program(BANANASIM_PYTHON3 python3)
 if (BANANASIM_PYTHON3)
     add_test(NAME AlphaMarkersTest COMMAND ${BANANASIM_PYTHON3} Tools/check_alpha_markers.py)
 endif()
 add_test(NAME CalibrationSplitViewTest COMMAND FRCBananaSim_Tests --calibration-split-view)
 add_test(NAME CalibrationConfiguratorSmokeTest COMMAND CalibrationConfigurator --smoke-test)
+add_test(NAME MatchRecorderSmokeTest COMMAND MatchRecorder --smoke-test)
 add_test(NAME DeviceSlotMapTest COMMAND FRCBananaSim_Tests --device-slot-map)
 add_test(NAME ShooterSqueezeTest COMMAND FRCBananaSim_Tests --shooter-squeeze)
 add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)

@@ -172,6 +172,14 @@ namespace FRCBananaSim::Calibration
             uint32_t recordingId,
             std::string* outError = nullptr);
 
+        /// MatchRecorder short-gap recovery: asks the robot for frames from
+        /// its rolling ring buffer by seq (any recordingId, including 0).
+        /// The robot only serves its newest 1000 seqs, rate-limited, and
+        /// never while FMS-enabled. Returned frames arrive via DrainFrames().
+        bool RequestRollingBackfill(
+            const std::vector<std::pair<uint32_t, uint32_t>>& ranges,
+            std::string* outError = nullptr);
+
         /**
          * @brief Start a final-bundle download for a recording (non-blocking;
          *        progress arrives via Poll()). Re-calling while Receiving

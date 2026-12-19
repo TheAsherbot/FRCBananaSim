@@ -794,7 +794,9 @@ int main(int argc, char* argv[])
         return false;
     };
 
+
     loadFieldPack("");
+
 
 
     auto clearFloorBalls = [&]()
@@ -806,7 +808,6 @@ int main(int argc, char* argv[])
         if (world.HasFieldManifest())
         {
             trackManagedPieces();
-
         }
     };
 
@@ -846,10 +847,10 @@ int main(int argc, char* argv[])
     // 11. Simulation Timing & HALSim Connection State
     double simSpeed = 1.0;
     double simAccumulator = 0.0;
+
     bool doSingleStep = false;
     uint64_t totalSimSteps = 0;
     FRCBananaSim::Session::TransportState& lastTransportState = slot0->lastTransportState;
-
     auto updateBallAndRollerTracking = [&](double stepDt)
     {
         // Sync visual roller spins from FlywheelComponent::angularPositionRad
@@ -860,11 +861,10 @@ int main(int argc, char* argv[])
             auto* t = scene.GetComponent<TransformComponent>(rv.visualEntity);
             if (!fw || !t) continue;
 
+
             float spinRad = static_cast<float>(fw->angularPositionRad * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
-
-
         // Track ball flight & trajectory trails using transforms/velocities
         // already pulled from Jolt (avoids per-substep Jolt mutex locks across 400+ balls).
         for (auto& bt : ballTrackers)
@@ -885,8 +885,10 @@ int main(int argc, char* argv[])
             {
                 bt.launched = true;
                 bt.exitSpeedMPerS = std::sqrt(speedSq);
+
                 bt.launchVel = vel;
             }
+
             else if (bt.launched && !bt.landed && pos.y <= 0.14f && bt.lifeTimeS > 0.35)
             {
                 bt.landed = true;

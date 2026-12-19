@@ -52,6 +52,7 @@
 #include "Robot/SimSessionExternalFramesTest.h"
 #include "Recording/FrameCodecTest.h"
 #include "Recording/RecordingStoreTest.h"
+#include "Recording/MatchRecordGatingTest.h"
 #include "Recording/RecordingAdaptersTest.h"
 #include "Recording/UnitConversionTest.h"
 #include "Recording/LegacyRunConverterTest.h"
@@ -117,6 +118,7 @@ using FRCBananaSim::Tests::RunKinematicPuppetTest;
 using FRCBananaSim::Tests::RunSimSessionExternalFramesTest;
 using FRCBananaSim::Tests::RunFrameCodecTest;
 using FRCBananaSim::Tests::RunRecordingStoreTest;
+using FRCBananaSim::Tests::RunMatchRecordGatingTest;
 using FRCBananaSim::Tests::RunRecordingAdaptersTest;
 using FRCBananaSim::Tests::RunUnitConversionTest;
 using FRCBananaSim::Tests::RunLegacyRunConverterTest;
@@ -372,6 +374,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunRecordingStoreTest(ctx);
         }
+        else if (arg == "--match-record-gating")
+        {
+            runAll = false;
+            RunMatchRecordGatingTest(ctx);
+        }
         else if (arg == "--recording-adapters")
         {
             runAll = false;
@@ -406,6 +413,7 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunFmsGatingTest(ctx);
+        RunMatchRecordGatingTest(ctx);
         }
         else if (arg == "--calibration-split-view")
         {
@@ -519,6 +527,7 @@ int main(int argc, char* argv[])
         RunClockAlignmentTest(ctx);
         RunRecorderLoopbackTest(ctx);
         RunFmsGatingTest(ctx);
+        RunMatchRecordGatingTest(ctx);
         RunCalibrationSplitViewTest(ctx);
         RunBlock9RenderTests(ctx);
         RunBlock10CameraTests(ctx);

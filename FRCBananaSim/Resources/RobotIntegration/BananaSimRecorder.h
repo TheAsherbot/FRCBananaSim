@@ -22,7 +22,8 @@
  *   Frames           raw, sendAll              1..N encoded frames per message
  *   State            string JSON, retained     on change + ~2 Hz
  *   Request          string JSON, sendAll      desktop -> robot (BACKFILL /
- *                                              REQUEST_BUNDLE / BUNDLE_ACK)
+ *                                              REQUEST_BUNDLE / BUNDLE_ACK /
+ *                                              BACKFILL_ROLLING)
  *   Backfill         raw, sendAll              encoded frames, same as Frames
  *   Transfer/Meta    string JSON, retained     final-bundle metadata + SHA-256
  *   Transfer/Chunk   raw, sendAll              16 KiB bundle chunks (see below)
@@ -69,7 +70,10 @@
  * State, no frames) unless SetStreamOnFms(true) was called in robot code.
  * Frames still enter the ring buffer. Backfill/bundle requests are never
  * honored while FMS-enabled, and requests are only ever honored for the
- * most recent recording, rate-limited. Nothing in the protocol can command
+ * most recent recording, rate-limited. The one exception is
+ * BACKFILL_ROLLING (MatchRecorder short-gap recovery), which serves only the
+ * newest 1000 seqs of the ring, at most 400 frames per request, also
+ * rate-limited and also ignored while FMS-enabled. Nothing in the protocol can command
  * motors; worst case for a bogus Request is bounded bandwidth.
  */
 
@@ -1333,6 +1337,8 @@ namespace FRCBananaSim::RobotIntegration
         static constexpr size_t kPublishMaxFramesPerUpdate = 512;
         static constexpr size_t kBackfillMaxFramesPerRequest = 2000;
         static constexpr double kBackfillMinIntervalS = 0.1;
+        static constexpr uint32_t kRollingBackfillWindowFrames = 1000;       ///< newest seqs servable by BACKFILL_ROLLING (5 s at 200 Hz)
+        static constexpr size_t kRollingBackfillMaxFramesPerRequest = 400;
         static constexpr double kBundleMinIntervalS = 1.0;
 
         enum class PoseKind { None, Pose2d, Pose3d };
@@ -2376,6 +2382,14 @@ namespace FRCBananaSim::RobotIntegration
                 {
                     continue;
                 }
+                if (request.GetString("type") == "BACKFILL_ROLLING")
+                {
+                    // MatchRecorder: short-gap recovery from the rolling ring,
+                    // independent of Test recordings. Bounded to the newest
+                    // kRollingBackfillWindowFrames seqs and rate-limited.
+                    HandleRollingBackfill(nowS, request);
+                    continue;
+                }
                 uint32_t recordingId = 0;
                 if (!request.GetU32("recordingId", recordingId) ||
                     recordingId == 0u || recordingId != m_recording.id ||
@@ -2466,6 +2480,83 @@ namespace FRCBananaSim::RobotIntegration
                     }
                 }
                 if (sent >= kBackfillMaxFramesPerRequest)
+                {
+                    break;
+                }
+            }
+            if (!message.empty())
+            {
+                PublishRaw(m_backfillPub, message);
+            }
+        }
+
+        void HandleRollingBackfill(double nowS, const detail::JsonValue& request)
+        {
+            if (nowS - m_lastRollingBackfillS < kBackfillMinIntervalS)
+            {
+                return; // rate-limited; desktop retries
+            }
+            struct Range { uint32_t fromSeq; uint32_t toSeq; };
+            std::vector<Range> ranges;
+            if (const detail::JsonValue* rangesJson = request.Find("ranges");
+                rangesJson != nullptr && rangesJson->IsArray())
+            {
+                for (const detail::JsonValue& item : rangesJson->arrVal)
+                {
+                    Range range{};
+                    if (item.IsObject() && item.GetU32("fromSeq", range.fromSeq) &&
+                        item.GetU32("toSeq", range.toSeq))
+                    {
+                        ranges.push_back(range);
+                    }
+                }
+            }
+            if (ranges.empty())
+            {
+                return;
+            }
+            m_lastRollingBackfillS = nowS;
+
+            uint32_t nextSeq = 0;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                nextSeq = m_nextSeq;
+            }
+            if (nextSeq == 0u)
+            {
+                return;
+            }
+            const uint32_t newest = nextSeq - 1u;
+            const uint32_t oldestAllowed = newest - (kRollingBackfillWindowFrames - 1u);
+
+            size_t sent = 0;
+            std::vector<uint8_t> message;
+            size_t inMessage = 0;
+            for (const Range& range : ranges)
+            {
+                // Clamp to [oldestAllowed, newest] in wrap-safe seq space.
+                int64_t fromRel = detail::SeqDistance(oldestAllowed, range.fromSeq);
+                int64_t toRel = detail::SeqDistance(oldestAllowed, range.toSeq);
+                fromRel = std::max<int64_t>(fromRel, 0);
+                toRel = std::min<int64_t>(toRel, static_cast<int64_t>(kRollingBackfillWindowFrames) - 1);
+                for (int64_t rel = fromRel; rel <= toRel && sent < kRollingBackfillMaxFramesPerRequest; ++rel)
+                {
+                    const uint32_t seq = oldestAllowed + static_cast<uint32_t>(rel);
+                    std::vector<uint8_t> bytes;
+                    if (!GetFrame(seq, bytes))
+                    {
+                        continue; // evicted; desktop marks it dropped
+                    }
+                    message.insert(message.end(), bytes.begin(), bytes.end());
+                    ++sent;
+                    if (++inMessage >= kPublishBatchFrames)
+                    {
+                        PublishRaw(m_backfillPub, message);
+                        message.clear();
+                        inMessage = 0;
+                    }
+                }
+                if (sent >= kRollingBackfillMaxFramesPerRequest)
                 {
                     break;
                 }
@@ -2695,6 +2786,7 @@ namespace FRCBananaSim::RobotIntegration
         std::vector<std::vector<uint8_t>> m_bundleChunks;
 
         double m_lastBackfillS = -1e9;
+        double m_lastRollingBackfillS = -1e9;
         double m_lastBundleS = -1e9;
         double m_lastStatePublishS = -1e9;
         std::string m_lastStateSignature;
