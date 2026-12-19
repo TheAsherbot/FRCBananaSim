@@ -31,9 +31,7 @@
 
   /**
    * Stuff to do:
-   *  - Add Live Robot Follower. (Goes with later config settings change)
    *  - Make a FRCMatch.exe that just runs raven in a full match without any season code, or any ecternal file dependancies for a demo. Just the .exe
-   *  - Redo the CalibrationConfigurer so you just drive the robot arround, and it will record each mechanism individually so you do not have to do 1 mechanism at a time.
    *  - Add the fleet.
    *  - Optimize like crazy. rn it is really slow so fleet will not work very good. Make sure to actually test each optimization individually. Not just guess on what is fast. Or multiple at a time. Controlled testing.
    *      - Optimize the Physics Engine (Especially the balls. Need to figure out a better way to simulate 500 game elements.)
@@ -52,6 +50,7 @@
    *  - Add Multi robot control so that we can actually edo a 6 robot match.
    *
    */
+
 
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
@@ -865,13 +864,13 @@ int main(int argc, char* argv[])
             float spinRad = static_cast<float>(fw->angularPositionRad * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
         }
+
         // Track ball flight & trajectory trails using transforms/velocities
         // already pulled from Jolt (avoids per-substep Jolt mutex locks across 400+ balls).
         for (auto& bt : ballTrackers)
         {
             if (bt.entity == invalidEntity || !scene.IsEntityValid(bt.entity)) continue;
             bt.lifeTimeS += stepDt;
-
 
             auto* tc = scene.GetComponent<TransformComponent>(bt.entity);
             auto* rb = scene.GetComponent<RigidBodyComponent>(bt.entity);
@@ -903,7 +902,6 @@ int main(int argc, char* argv[])
                     shotRecords.erase(shotRecords.begin());
                 }
             }
-
             if (bt.launched || speedSq > 0.0625f)
             {
                 auto& trail = projectileTrajectoryHistory[bt.entity];
@@ -949,6 +947,7 @@ int main(int argc, char* argv[])
                 sample.chassisElevation = chassisTransform->position.y;
             }
 
+
             auto* model = robot.swerveSystem ? robot.swerveSystem->GetModel() : nullptr;
             if (model)
             {
@@ -959,6 +958,7 @@ int main(int argc, char* argv[])
                 sample.chassisVelocityNwuZMps = motion.linearVelocity.z;
             }
 
+
             double driveDemandSum = 0.0;
             for (size_t i = 0; i < SWERVE_MODULE_COUNT; ++i)
             {
@@ -966,16 +966,19 @@ int main(int argc, char* argv[])
                 const auto& driveCommand = effectiveInputs.motorCommands[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
                 driveDemandSum += driveCommand.demand;
 
+
                 sample.steerAnglesDeg[i] = glm::degrees(robotOutputs.encoderPositions[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)]);
                 sample.steerVelocitiesDegS[i] = glm::degrees(robotOutputs.encoderVelocities[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)]);
                 sample.steerCommandDemands[i] = steerCommand.demand;
                 sample.steerCommandModes[i] = static_cast<int>(steerCommand.mode);
                 sample.driveCommandDemands[i] = driveCommand.demand;
+
                 sample.driveCommandModes[i] = static_cast<int>(driveCommand.mode);
                 sample.steerRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)];
                 sample.steerRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)];
                 sample.cancoderPositionsRot[i] = robotOutputs.cancoderPositionsRot[FRCBananaSim::Robot::DeviceSlotMap::CancoderSlot(i)];
                 sample.cancoderVelocitiesRps[i] = robotOutputs.cancoderVelocitiesRps[FRCBananaSim::Robot::DeviceSlotMap::CancoderSlot(i)];
+
                 sample.driveRotorPositionsRot[i] = robotOutputs.rotorPositionsRot[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
                 sample.driveRotorVelocitiesRps[i] = robotOutputs.rotorVelocitiesRps[FRCBananaSim::Robot::DeviceSlotMap::DriveSlot(i)];
                 sample.steerCurrentsA[i] = robotOutputs.motorCurrents[FRCBananaSim::Robot::DeviceSlotMap::SteerSlot(i)];
@@ -988,8 +991,10 @@ int main(int argc, char* argv[])
                     sample.normalForcesN[i] = moduleState.contactState.normalForce;
                     sample.slipRatios[i] = moduleState.contactState.saturationRatio;
                 }
+
             }
             sample.commandedVoltage = driveDemandSum / static_cast<double>(SWERVE_MODULE_COUNT);
+
 
             // Contact-force diagnostics for the latest Jolt step
             // (step index repeats if this sample fell between physics
@@ -997,6 +1002,7 @@ int main(int argc, char* argv[])
             sample.contact = joltContext.GetLatestContactDiagnostics();
             if (robot.swerveSystem)
             {
+            
                 const glm::vec3 plantDeltaLin =
                     robot.swerveSystem->GetVelocityDeltaLinNWU();
                 const glm::vec3 plantDeltaAng =
@@ -1009,6 +1015,7 @@ int main(int argc, char* argv[])
                 sample.plantDeltaAngNwuZRadS = plantDeltaAng.z;
 
             }
+
 
             diagnosticLogger.RecordSample(sample);
         }
@@ -1034,6 +1041,7 @@ int main(int argc, char* argv[])
         }
         else
         {
+
             simAccumulator += dt * simSpeed;
             int steps = 0;
             while (simAccumulator >= dt && steps < 4)
@@ -1041,6 +1049,7 @@ int main(int argc, char* argv[])
                 simAccumulator -= dt;
                 world.Step(dt);
                 updateBallAndRollerTracking(dt);
+
                 ++steps;
             }
         }
@@ -1048,6 +1057,7 @@ int main(int argc, char* argv[])
 
     engine.SetUpdateCallback([&](double dt)
     {
+
         if (renderer.ShouldClose())
         {
             engine.RequestExit();
@@ -1058,6 +1068,7 @@ int main(int argc, char* argv[])
         // Indicator lights: bright while bound zone active,
         // flashing in last seconds, dim otherwise.
         if (!fieldIndicatorEntities.empty())
+
         {
             const auto& manifest=world.GetFieldManifest();
             auto* matchCtl=world.GetMatchController();
@@ -1068,6 +1079,7 @@ int main(int argc, char* argv[])
                 auto* mesh=scene.GetComponent<MeshComponent>(ent);
                 if (!mesh) continue;
                 const auto& o=manifest.indicatorLights[idx];
+
                 bool lit=!matchCtl||matchCtl->Scoring().IndicatorLit(o,t);
                 glm::vec3 base=o.alliance=="Red"?glm::vec3(1.0f,0.15f,0.15f)
                                                 :glm::vec3(0.15f,0.35f,1.0f);
@@ -1103,17 +1115,17 @@ int main(int argc, char* argv[])
                 : ((mode == FRCBananaSim::Telemetry::TelemetryMode::Minimal)
                     ? FRCBananaSim::Telemetry::TelemetryMode::Full
                     : FRCBananaSim::Telemetry::TelemetryMode::Off);
-
             if (next == FRCBananaSim::Telemetry::TelemetryMode::Full) profilerWindow.Open(renderer.GetWindow());
             else if (profilerWindow.IsOpen()) profilerWindow.Close(renderer.GetWindow());
-
             FRCBananaSim::Telemetry::TelemetryManager::Get().SetMode(next);
         }
+
 
         // Orbit camera tracks chassis displacement while preserving user pan/orbit
         auto* chassisT = scene.GetComponent<TransformComponent>(robot.chassisEntity);
         if (chassisT)
         {
+
             glm::vec3 chassisDelta = chassisT->position - lastChassisPos;
             if (camera.GetMode() == FRCBananaSim::Renderer::Camera::Mode::Orbit)
             {
@@ -1122,17 +1134,19 @@ int main(int argc, char* argv[])
             lastChassisPos = chassisT->position;
         }
     });
-
     // Diagnostics snapshot is comparatively expensive to build; refresh the
     // cached copy at 4 Hz instead of every render frame.
     auto cachedWsDiag = slot0->wsServer
         ? slot0->wsServer->GetDiagnosticsSnapshot()
         : FRCBananaSim::Bridge::BridgeDiagnosticsSnapshot{};
+
     auto nextWsDiagRefresh = std::chrono::steady_clock::now();
 
     engine.SetRenderCallback([&](double alpha)
     {
+
         if (renderer.ShouldClose()) return;
+
 
         // A. Sync mechanism/swerve visual transforms before propagation
         // and mesh rendering; running these after RenderUpdateSystems
@@ -1143,7 +1157,9 @@ int main(int argc, char* argv[])
         // Sync active alliance & match clock into Block 9 Renderer (for emissive panels)
         if (auto* matchCtl = world.GetMatchController())
         {
+
             const auto& pose = matchCtl->PracticePose();
+
             const std::string activeAlliance =
                 (pose.xM < world.GetFieldManifest().fieldLengthM * 0.5) ? "Blue" : "Red";
             renderer.SyncAllianceState(activeAlliance, matchCtl->MatchElapsedS());
@@ -1153,12 +1169,15 @@ int main(int argc, char* argv[])
             renderer.SyncAllianceState("Blue", simTimeS);
         }
 
+
         // Build extra scene triangles (indicator faces, nets, AprilTags) BEFORE scene.RenderUpdateSystems()
         // so both the main viewport and offscreen Limelight cameras see them inside the HDR/velocity pass.
         sceneExtraTriangles.clear();
+
         sceneAprilTagQuads.clear();
         if (world.HasFieldManifest())
         {
+        
             const auto& manifest = world.GetFieldManifest();
             auto* matchCtl = world.GetMatchController();
             double t = matchCtl ? matchCtl->MatchElapsedS() : 0.0;
@@ -1169,22 +1188,24 @@ int main(int argc, char* argv[])
                 glm::vec3 base = o.alliance == "Red" ? glm::vec3(1.0f, 0.15f, 0.15f)
                                                      : glm::vec3(0.15f, 0.35f, 1.0f);
                 FRCBananaSim::Renderer::SceneTriangleBatch batch;
+
                 batch.color = lit ? base : base * 0.12f;
                 batch.positions.reserve(o.faceTrianglesM.size());
                 for (auto& v : o.faceTrianglesM)
                 {
                     auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
                         v, manifest.fieldLengthM, manifest.fieldWidthM);
+
                     batch.positions.push_back({ (float)e.x, (float)e.y + 0.002f, (float)e.z });
                 }
                 sceneExtraTriangles.push_back(std::move(batch));
             }
         }
 
-
         if (!robot.nets.empty())
         {
             FRCBananaSim::Renderer::SceneTriangleBatch netBatch;
+
             netBatch.color = glm::vec3(0.02f, 0.02f, 0.02f);
             for (const auto& net : robot.nets)
             {
@@ -1194,33 +1215,42 @@ int main(int argc, char* argv[])
                     if (!tc) continue;
                     const auto quads = FRCBananaSim::Robot::Schema::NetGeometry::StrandQuadsLocal(
                         glm::dvec3(segment.halfExtents), 0.045, 0.0025);
+
                     for (const auto& quad : quads)
                     {
                         glm::vec3 w[4];
+
                         for (int i = 0; i < 4; ++i)
                             w[i] = tc->position + tc->rotation * glm::vec3(quad[static_cast<size_t>(i)]);
                         netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[1]); netBatch.positions.push_back(w[2]);
+
                         netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[2]); netBatch.positions.push_back(w[3]);
                     }
+
                 }
             }
             if (!netBatch.positions.empty())
             {
+
                 sceneExtraTriangles.push_back(std::move(netBatch));
             }
         }
+
 
         if (world.HasFieldManifest() && !fieldAprilTags.empty())
         {
             const auto& manifest = world.GetFieldManifest();
             const std::string activeFamily = visionSystem.GetPreferredAprilTagFamily();
+
             for (const auto& tag : fieldAprilTags)
             {
                 const double yaw = tag.yawDeg * 3.14159265358979323846 / 180.0;
                 const glm::dvec3 centerEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
                     tag.pos, manifest.fieldLengthM, manifest.fieldWidthM);
                 FRCBananaSim::Renderer::AprilTagQuadSubmission quad;
+
                 quad.centerEngine = glm::vec3(centerEng);
+
                 quad.normalEngine = glm::vec3(static_cast<float>(std::sin(yaw)), 0.0f, static_cast<float>(std::cos(yaw)));
                 quad.rightEngine = glm::vec3(static_cast<float>(std::cos(yaw)), 0.0f, static_cast<float>(-std::sin(yaw)));
                 quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
@@ -1251,6 +1281,7 @@ int main(int argc, char* argv[])
             limelightNt4.PollSubscribers(visionSystem);
 
             const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
+
             const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
 
             // 1. Consume completed async PBO frames from previous renders (zero GPU stall)
@@ -1267,10 +1298,12 @@ int main(int argc, char* argv[])
                     {
                         FRCBananaSim::Vision::CapturedCameraFrame cap;
                         cap.width = completedFrame.width;
+
                         cap.height = completedFrame.height;
                         cap.captureSimTimeS = completedFrame.captureSimTimeS;
                         cap.pboReadbackMs = completedFrame.readbackMs;
                         cap.rgbaTopToBottom = completedFrame.rgba8TopToBottom.data();
+
                         cap.grayTopToBottom = completedFrame.gray8TopToBottom.data();
                         cap.rgbaSizeBytes = completedFrame.rgba8TopToBottom.size();
                         cap.graySizeBytes = completedFrame.gray8TopToBottom.size();
@@ -1313,10 +1346,11 @@ int main(int argc, char* argv[])
             if (anyGpuRenderNeeded)
             {
                 FRCBananaSim::Renderer::RenderFrameSubmission camSubmission;
-                renderSystemPtr->BuildSubmission(camSubmission);
 
+                renderSystemPtr->BuildSubmission(camSubmission);
                 const auto chassisWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, robot.chassisEntity, &joltContext);
                 const glm::dvec3 robotPosNwu = FRCBananaSim::Field::FieldCoords::EngineToWpiNwu(
+
                     glm::dvec3(chassisWorld.position), fieldLenM, fieldWidM);
                 const glm::dquat robotQuatNwu = FRCBananaSim::Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisWorld.rotation);
                 const glm::dvec3 robotEulerNwu = glm::eulerAngles(robotQuatNwu);
