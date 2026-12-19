@@ -233,6 +233,18 @@
     <ClCompile Include="Source\Robot\Drivetrain\Model\TireContactModel.cpp" />
     <ClCompile Include="Source\Robot\Drivetrain\Systems\SwerveDriveSystem.cpp" />
     <ClCompile Include="Source\Main.cpp" />
+    <!-- 2026Game branch: game sources so VS F5 (Main) runs BananaGame; no GameMain.cpp (duplicate main) -->
+    <ClCompile Include="Source\Game\GameApp.cpp" />
+    <ClCompile Include="Source\Game\GameInput.cpp" />
+    <ClCompile Include="Source\Game\Hud.cpp" />
+    <ClCompile Include="Source\Game\GameMenus.cpp" />
+    <ClCompile Include="Source\Game\GameCameras.cpp" />
+    <ClCompile Include="Source\Game\RobotLogic\DriveModule.cpp" />
+    <ClCompile Include="Source\Game\RobotLogic\IntakeModule.cpp" />
+    <ClCompile Include="Source\Game\RobotLogic\ShooterModule.cpp" />
+    <ClCompile Include="Source\Game\RobotLogic\TurretModule.cpp" />
+    <ClCompile Include="Source\Game\RobotLogic\AutoAim.cpp" />
+    <ClCompile Include="Source\Game\AnalyticalLimelight.cpp" />
     <ClCompile Include="Source\Calibration\LogBundleImporter.cpp" />
     <ClCompile Include="Source\Calibration\ReplayRunner.cpp" />
     <ClCompile Include="Source\Calibration\ReplayStreams.cpp" />

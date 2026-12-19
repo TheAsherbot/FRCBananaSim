@@ -107,6 +107,7 @@
 #include "Field/PieceManager.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
+#include "Game/GameApp.h" // 2026Game branch: Main launches the game by default
 
 #include <GLFW/glfw3.h>
 #include <imgui/imgui.h>
@@ -457,7 +458,8 @@ namespace
     }
 }
 
-int main(int argc, char* argv[])
+// Old interactive sim entry; reachable with --sim (see main below).
+static int RunSimMain(int argc, char* argv[])
 {
     // Parse Block 10 Vision / NT4 CLI options while preserving robot-selection arguments.
     std::string nt4Host = "127.0.0.1";
@@ -2205,4 +2207,26 @@ int main(int argc, char* argv[])
 
     SIM_LOG_INFO("FRC Banana Simulator " << robotDisplayName << " Test Station shut down cleanly.");
     return 0;
+}
+
+
+// 2026Game branch: running Main (VS F5 or the FRCBananaSim target) boots
+// BananaGame. Pass --sim for the old interactive simulation test station;
+// --sim is stripped before forwarding so sim arg parsing is unchanged.
+// All other args go to whichever entry runs.
+int main(int argc, char* argv[])
+{
+    for (int i = 1; i < argc; ++i)
+    {
+        if (argv[i] && std::string(argv[i]) == "--sim")
+        {
+            std::vector<char*> simArgv;
+            simArgv.reserve(static_cast<size_t>(argc));
+            if (argc > 0) simArgv.push_back(argv[0]);
+            for (int j = 1; j < argc; ++j)
+                if (j != i) simArgv.push_back(argv[j]);
+            return RunSimMain(static_cast<int>(simArgv.size()), simArgv.data());
+        }
+    }
+    return FRCBananaSim::Game::RunGame(argc, argv);
 }

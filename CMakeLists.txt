@@ -347,9 +347,28 @@ if (MSVC)
     )
 endif()
 
+# Game sources (2026Game branch): linked into both BananaGame and the
+# FRCBananaSim Main target, whose main() launches the game by default
+# (--sim runs the old sim). GameMain.cpp is BananaGame-only: Main.cpp
+# provides the FRCBananaSim entry point, so no duplicate main.
+set(GAME_SOURCES
+    FRCBananaSim/Source/Game/GameApp.cpp
+    FRCBananaSim/Source/Game/GameInput.cpp
+    FRCBananaSim/Source/Game/Hud.cpp
+    FRCBananaSim/Source/Game/GameMenus.cpp
+    FRCBananaSim/Source/Game/GameCameras.cpp
+    FRCBananaSim/Source/Game/RobotLogic/DriveModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/IntakeModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/ShooterModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/TurretModule.cpp
+    FRCBananaSim/Source/Game/RobotLogic/AutoAim.cpp
+    FRCBananaSim/Source/Game/AnalyticalLimelight.cpp
+)
+
 # Target 1: Interactive Simulation Executable
 add_executable(FRCBananaSim
     ${ENGINE_SOURCES}
+    ${GAME_SOURCES}
     FRCBananaSim/Source/Main.cpp
 )
 
@@ -504,20 +523,10 @@ target_link_libraries(MatchRecorder PRIVATE
     FRCBananaPlant
 )
 
-# Target: BananaGame (Game branch playable showcase; CMake-only, not in VS project)
+# Target: BananaGame (standalone game exe; same game sources as Main)
 add_executable(BananaGame
     FRCBananaSim/Source/Game/GameMain.cpp
-    FRCBananaSim/Source/Game/GameApp.cpp
-    FRCBananaSim/Source/Game/GameInput.cpp
-    FRCBananaSim/Source/Game/Hud.cpp
-    FRCBananaSim/Source/Game/GameMenus.cpp
-    FRCBananaSim/Source/Game/GameCameras.cpp
-    FRCBananaSim/Source/Game/RobotLogic/DriveModule.cpp
-    FRCBananaSim/Source/Game/RobotLogic/IntakeModule.cpp
-    FRCBananaSim/Source/Game/RobotLogic/ShooterModule.cpp
-    FRCBananaSim/Source/Game/RobotLogic/TurretModule.cpp
-    FRCBananaSim/Source/Game/RobotLogic/AutoAim.cpp
-    FRCBananaSim/Source/Game/AnalyticalLimelight.cpp
+    ${GAME_SOURCES}
 )
 target_compile_definitions(BananaGame PRIVATE NO_PROTOBUF)
 target_include_directories(BananaGame PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})
