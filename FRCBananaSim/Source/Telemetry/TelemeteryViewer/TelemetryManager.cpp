@@ -165,13 +165,18 @@ namespace FRCBananaSim::Telemetry
     bool TelemetryManager::DumpProfileLog(const std::string& path,
                                           const std::string& contextLines)
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        if (scopeStats.empty())
-            return false;
-        std::ofstream out(path, std::ios::app);
-        if (!out)
-            return false;
+        return DumpProfileLog(std::vector<std::string>{path}, contextLines);
+    }
 
+    bool TelemetryManager::DumpProfileLog(
+        const std::vector<std::string>& paths,
+        const std::string& contextLines)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        // Build the dump once, append it to every path. Never skip
+        // an empty dump: "no scopes recorded" in the file is the
+        // evidence that distinguishes recording-off from a lost file.
+        std::ostringstream body;
         auto now = std::chrono::system_clock::now();
         std::time_t nowTime = std::chrono::system_clock::to_time_t(now);
         std::tm timeInfo;
@@ -180,43 +185,59 @@ namespace FRCBananaSim::Telemetry
 #else
         localtime_r(&nowTime, &timeInfo);
 #endif
-        out << "\n=== BananaGame profile dump "
+        body << "\n=== BananaGame profile dump "
             << std::put_time(&timeInfo, "%Y-%m-%d %H:%M:%S")
             << " (scopes since last dump) ===\n";
         if (!contextLines.empty())
-            out << contextLines;
-        out << "scope | count | avg ms | p95 ms (approx) | max ms | total ms\n";
-
-        std::vector<std::pair<std::string, ScopeStats>> rows(
-            scopeStats.begin(), scopeStats.end());
-        std::sort(rows.begin(), rows.end(),
-            [](const auto& a, const auto& b)
-            { return a.second.totalUs > b.second.totalUs; });
-        for (const auto& [name, stats] : rows)
+            body << contextLines;
+        if (scopeStats.empty())
         {
-            const long long p95Target =
-                (stats.count * 95 + 99) / 100;
-            long long seen = 0;
-            long long p95Us = stats.maxUs;
-            for (int b = 0; b < 32; ++b)
-            {
-                seen += stats.buckets[static_cast<std::size_t>(b)];
-                if (seen >= p95Target)
-                {
-                    p95Us = std::min(stats.maxUs, 2LL << b);
-                    break;
-                }
-            }
-            out << name << " | " << stats.count << " | "
-                << std::fixed << std::setprecision(3)
-                << (stats.count ? stats.totalUs / 1000.0 / stats.count : 0.0)
-                << " | " << p95Us / 1000.0
-                << " | " << stats.maxUs / 1000.0
-                << " | " << stats.totalUs / 1000.0 << "\n";
+            body << "(no scopes recorded since last dump - "
+                    "profiler recording was off or scopes are "
+                    "compiled out)\n";
         }
-        out.flush();
+        else
+        {
+            body << "scope | count | avg ms | p95 ms (approx) | max ms | total ms\n";
+            std::vector<std::pair<std::string, ScopeStats>> rows(
+                scopeStats.begin(), scopeStats.end());
+            std::sort(rows.begin(), rows.end(),
+                [](const auto& a, const auto& b)
+                { return a.second.totalUs > b.second.totalUs; });
+            for (const auto& [name, stats] : rows)
+            {
+                const long long p95Target =
+                    (stats.count * 95 + 99) / 100;
+                long long seen = 0;
+                long long p95Us = stats.maxUs;
+                for (int b = 0; b < 32; ++b)
+                {
+                    seen += stats.buckets[static_cast<std::size_t>(b)];
+                    if (seen >= p95Target)
+                    {
+                        p95Us = std::min(stats.maxUs, 2LL << b);
+                        break;
+                    }
+                }
+                body << name << " | " << stats.count << " | "
+                    << std::fixed << std::setprecision(3)
+                    << (stats.count ? stats.totalUs / 1000.0 / stats.count : 0.0)
+                    << " | " << p95Us / 1000.0
+                    << " | " << stats.maxUs / 1000.0
+                    << " | " << stats.totalUs / 1000.0 << "\n";
+            }
+        }
         scopeStats.clear();
-        return static_cast<bool>(out);
+        bool wroteAny = false;
+        for (const auto& path : paths)
+        {
+            std::ofstream out(path, std::ios::app);
+            if (!out) continue;
+            out << body.str();
+            out.flush();
+            wroteAny = wroteAny || static_cast<bool>(out);
+        }
+        return wroteAny;
     }
 
     void TelemetryManager::WriteHeader()

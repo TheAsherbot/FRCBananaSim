@@ -107,9 +107,15 @@ namespace FRCBananaSim::Telemetry
         // since the last dump (count, avg, approx p95, max, total)
         // plus caller-supplied context lines (FPS, awake bodies,
         // ball count) to `path`, then resets the aggregates.
-        // Returns false if the file could not be opened or no
-        // scopes were recorded since the last dump.
+        // Always writes a dump, even with no scopes recorded
+        // (the dump says so), so a missing/empty log can never be
+        // mistaken for "profiler never ran". Returns false only
+        // if no path could be opened.
         bool DumpProfileLog(const std::string& path,
+                            const std::string& contextLines);
+        // Same dump appended to every path (exe dir + working
+        // dir), aggregates reset once.
+        bool DumpProfileLog(const std::vector<std::string>& paths,
                             const std::string& contextLines);
 
     private:

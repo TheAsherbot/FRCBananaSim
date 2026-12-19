@@ -275,6 +275,38 @@ namespace FRCBananaSim::Game
                 resourcesDir.empty() ? exeDir
                                      : resourcesDir.parent_path(), ec);
         }
+        // Profile log paths: next to the exe AND in the working
+        // directory. The cwd was just re-anchored at the Resources
+        // parent above, so a bare relative "banana_game_profile.log"
+        // landed in FRCBananaSim/FRCBananaSim/ -- neither the launch
+        // folder nor build_game, i.e. nowhere Asher looked. Create
+        // both files at startup with a header and print the paths,
+        // so existence never depends on the profiler being toggled.
+        std::vector<std::string> profileLogPaths;
+        {
+            std::error_code ec;
+            const auto cwd = std::filesystem::current_path(ec);
+            for (const auto& dir : { exeDir, cwd })
+            {
+                if (dir.empty()) continue;
+                const auto path =
+                    (dir / "banana_game_profile.log").lexically_normal();
+                bool dup = false;
+                for (const auto& seen : profileLogPaths)
+                    dup = dup || Lower(seen) == Lower(path.string());
+                if (!dup) profileLogPaths.push_back(path.string());
+            }
+            for (const auto& path : profileLogPaths)
+            {
+                std::ofstream out(path, std::ios::app);
+                if (out)
+                    out << "\n=== BananaGame started; F3 profiler "
+                           "dumps append below ===\n";
+                std::cout << "[BananaGame] profile log: " << path
+                          << (out ? "" : " (COULD NOT CREATE)") << "\n";
+            }
+            std::cout.flush();
+        }
         const int gameArgc = static_cast<int>(argPtrs.size());
         char** gameArgv = argPtrs.data();
 
@@ -892,8 +924,10 @@ namespace FRCBananaSim::Game
                 world.GetManagedPieceEntities().size(),
                 world.GetFreePieceEntities().size(),
                 QualityName(qualityIndex));
-            Telemetry::TelemetryManager::Get().DumpProfileLog(
-                "banana_game_profile.log", ctx);
+            if (!Telemetry::TelemetryManager::Get().DumpProfileLog(
+                    profileLogPaths, ctx))
+                std::cout << "[BananaGame] profile log dump FAILED "
+                             "for all paths\n";
         };
 
         Core::Engine engine(Session::kOuterStepHz, 0.0);
