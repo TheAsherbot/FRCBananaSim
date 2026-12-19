@@ -932,9 +932,17 @@ namespace FRCBananaSim::Game
         auto resetMatch = [&]()
         {
             if (world.HasFieldManifest())
+                // rezeroGyro MUST be false: field-centric drive, the
+                // analytical Limelight and auto-aim all treat gyroYaw
+                // as the robot's field heading. Rezeroing at the
+                // back-to-hub spawn heading (180 deg) left the gyro
+                // reading 0 while the robot faced the blue wall --
+                // WASD inverted, aim azimuth in the front hemisphere
+                // (outside the turret stops, feed interlock blocked,
+                // balls jammed at the funnel). Gyro = true heading.
                 world.TeleportRobot(0,
                     glm::dvec3(startPose.xM, startPose.yM, 0.002),
-                    glm::radians(startPose.headingDeg), true);
+                    glm::radians(startPose.headingDeg), false);
             // ResetFieldPieces only: ClearAllGamePieces destroys the
             // managed piece entities and the reset cannot respawn
             // them, which would delete every field ball on restart.
@@ -1554,6 +1562,14 @@ namespace FRCBananaSim::Game
                         profile.postProcess.bloomEnabled ? "on" : "off",
                         profile.smartPbr.renderRobotGlbMeshes
                             ? "on" : "off");
+                    lines.emplace_back(buf);
+                    std::snprintf(buf, sizeof(buf),
+                        "Gyro heading %.0f deg | drive field ref %.0f deg "
+                        "| spawn heading %.0f deg (gyro must match "
+                        "spawn at match start)",
+                        glm::degrees(slot->outputs.gyroYaw),
+                        glm::degrees(drive.fieldReferenceYawRad),
+                        startPose.headingDeg);
                     lines.emplace_back(buf);
                     const auto& ts = turret.GetStatus();
                     std::snprintf(buf, sizeof(buf),
