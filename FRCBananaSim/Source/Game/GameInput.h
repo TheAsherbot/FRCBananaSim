@@ -10,7 +10,7 @@ namespace FRCBananaSim::Game
         double rotate = 0.0;        // -1..1, CCW positive
         bool intake = false;        // Shift / controller trigger
         bool shoot = false;         // Space / controller button
-        bool liftIntake = false;    // E / controller button
+        bool liftIntake = false;    // edge: E / controller B toggles intake up/down
         bool feedBall = false;      // edge: F / controller X (human player)
         bool toggleDriveFrame = false; // edge
         bool pause = false;         // edge (Esc / Start)
@@ -30,5 +30,6 @@ namespace FRCBananaSim::Game
         bool m_prevCameraKey[5] = {};
         bool m_prevCycleNext = false, m_prevCyclePrev = false;
         bool m_prevDebug = false, m_prevConfirm = false, m_prevFeed = false;
+        bool m_prevLift = false;
     };
 }

@@ -66,7 +66,8 @@ namespace FRCBananaSim::Renderer
     void Camera::ProcessInput(Input& input, float deltaTime)
     {
         // Capture cursor while right mouse button is held down; release when not
-        bool isLookButtonDown = input.IsMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
+        bool isLookButtonDown = m_mouseLookEnabled &&
+            input.IsMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
         input.SetCursorCaptured(isLookButtonDown);
 
         // --- Mode toggle (Tab) using edge-triggered check from Input ---

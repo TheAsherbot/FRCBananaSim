@@ -636,6 +636,23 @@ namespace FRCBananaSim::Core
         }
     }
 
+    void SimulationWorld::ClearFreeGamePieces()
+    {
+        for (ECS::Core::Entity e : freePieceEntities_)
+        {
+            if (e != ECS::Core::invalidEntity && scene_.IsEntityValid(e))
+            {
+                if (physicsSystem_)
+                {
+                    physicsSystem_->DestroyBody(e);
+                    physicsSystem_->UnregisterExternalEntities({ e });
+                }
+                scene_.DestroyEntity(e);
+            }
+        }
+        freePieceEntities_.clear();
+    }
+
     std::vector<std::string>
     SimulationWorld::StartPositionWarnings() const
     {

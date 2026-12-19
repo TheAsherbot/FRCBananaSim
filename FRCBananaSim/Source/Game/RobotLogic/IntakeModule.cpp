@@ -3,12 +3,18 @@
 
 namespace FRCBananaSim::Game::RobotLogic
 {
-    void IntakeModule::Apply(bool intakeHeld, bool liftHeld,
+    void IntakeModule::Apply(bool intakeHeld, bool liftPressed,
                              const Control::SimOutputs& outputs,
                              Control::SimInputs& inputs)
     {
-        if (liftHeld) m_deployedTarget = false;
+        // E toggles up/down (edge from GameInput); Shift always
+        // redeploys. Hold-to-lift read as broken: a tap during a
+        // slow frame could pass between polls, and releasing E
+        // left the pivot wherever it was with no way back down
+        // except Shift.
+        if (liftPressed) m_deployedTarget = !m_deployedTarget;
         else if (intakeHeld) m_deployedTarget = true;
+        const bool liftHeld = liftPressed;
 
         m_status.hasPivot = pivot.present;
         m_status.hasRollers = !rollers.empty();

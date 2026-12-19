@@ -33,7 +33,7 @@ namespace FRCBananaSim::Game
         a.rotate = (keyDown(GLFW_KEY_LEFT) ? 1.0 : 0.0) - (keyDown(GLFW_KEY_RIGHT) ? 1.0 : 0.0);
         a.intake = keyDown(GLFW_KEY_LEFT_SHIFT) || keyDown(GLFW_KEY_RIGHT_SHIFT);
         a.shoot = keyDown(GLFW_KEY_SPACE);
-        a.liftIntake = keyDown(GLFW_KEY_E);
+        bool lift = keyDown(GLFW_KEY_E);
         bool toggle = keyDown(GLFW_KEY_C);
         bool pause = keyDown(GLFW_KEY_ESCAPE);
         bool restart = keyDown(GLFW_KEY_R);
@@ -59,7 +59,7 @@ namespace FRCBananaSim::Game
             a.intake = a.intake || pad.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] > 0.3f;
             a.shoot = a.shoot || pad.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] > 0.3f
                 || pad.buttons[GLFW_GAMEPAD_BUTTON_A] == GLFW_PRESS;
-            a.liftIntake = a.liftIntake || pad.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
+            lift = lift || pad.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS;
             feed = feed || pad.buttons[GLFW_GAMEPAD_BUTTON_X] == GLFW_PRESS;
             toggle = toggle || pad.buttons[GLFW_GAMEPAD_BUTTON_Y] == GLFW_PRESS;
             pause = pause || pad.buttons[GLFW_GAMEPAD_BUTTON_START] == GLFW_PRESS;
@@ -81,6 +81,7 @@ namespace FRCBananaSim::Game
         if (Edge(cycleNext, m_prevCycleNext)) a.cycleCamera = 1;
         if (Edge(cyclePrev, m_prevCyclePrev)) a.cycleCamera = -1;
         a.feedBall = Edge(feed, m_prevFeed);
+        a.liftIntake = Edge(lift, m_prevLift);
         a.toggleDebug = Edge(debug, m_prevDebug);
         a.confirm = Edge(confirm, m_prevConfirm);
         return a;

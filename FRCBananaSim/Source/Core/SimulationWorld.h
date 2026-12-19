@@ -146,6 +146,9 @@ namespace FRCBananaSim::Core
         /** Destroys all free + managed game-piece entities and clears PieceManager if loaded. */
         void ClearAllGamePieces();
 
+        /** Destroys only free game pieces (managed field pieces stay). */
+        void ClearFreeGamePieces();
+
         /** Respawns all PieceManager field pieces at their starting layout. */
         void ResetFieldPieces();
 

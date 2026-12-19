@@ -1303,6 +1303,27 @@ namespace FRCBananaSim::Robot
                     {
                         arm.linkMassKg = lDef->massKg;
                         arm.centerOfMassDistanceM = glm::length(lDef->centerOfMassM);
+                        // Gravity torque about the joint axis peaks at
+                        // m*g*|axis x up|*|com perpendicular to axis|.
+                        // The old mass*g*|com| applied full arm gravity
+                        // to vertical-axis joints too: a turret fought a
+                        // phantom gravity load varying with angle and
+                        // could never reach its aim target. Calibration
+                        // override below still wins when present.
+                        {
+                            const glm::dvec3 ax =
+                                (glm::length(jDef->axis) > 1e-6)
+                                    ? glm::normalize(jDef->axis)
+                                    : glm::dvec3(0.0, 0.0, 1.0);
+                            const glm::dvec3 com = lDef->centerOfMassM;
+                            const glm::dvec3 comPerp =
+                                com - ax * glm::dot(com, ax);
+                            const double axisVsUp = glm::length(
+                                glm::cross(ax, glm::dvec3(0.0, 0.0, 1.0)));
+                            arm.gravityTorquePeakNmOverride =
+                                lDef->massKg * 9.80665 * axisVsUp *
+                                glm::length(comPerp);
+                        }
                         // Spring assist / gas strut is strictly opt-in from sidecar (never fabricated automatically).
                         if (std::abs(mech.springAssist.forceN) > 1e-6)
                         {

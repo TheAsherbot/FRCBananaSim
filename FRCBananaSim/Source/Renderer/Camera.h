@@ -68,6 +68,11 @@ namespace FRCBananaSim::Renderer
          */
         bool IsKeyboardMovementEnabled() const { return m_keyboardMovementEnabled; }
 
+        // Right-mouse look/pan. Default on (Main/Playground); the game
+        // turns it off so RMB never orbits its broadcast cameras.
+        void SetMouseLookEnabled(bool enabled) { m_mouseLookEnabled = enabled; }
+        bool IsMouseLookEnabled() const { return m_mouseLookEnabled; }
+
         /**
          * @brief Computes the 4x4 View matrix for coordinate transformation to camera space.
          * @return View matrix.
@@ -106,6 +111,7 @@ namespace FRCBananaSim::Renderer
 
         Mode mode{ Mode::FreeFly };
         bool m_keyboardMovementEnabled{ true };
+        bool m_mouseLookEnabled{ true };
 
         double lastMouseX{ 0.0 };
         double lastMouseY{ 0.0 };

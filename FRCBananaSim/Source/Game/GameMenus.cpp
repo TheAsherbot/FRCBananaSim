@@ -126,9 +126,9 @@ namespace FRCBananaSim::Game
         ImGui::TextUnformatted("Arrow keys    rotate");
         ImGui::TextUnformatted("Shift (hold)  intake");
         ImGui::TextUnformatted("Space (hold)  auto-aim + shoot");
-        ImGui::TextUnformatted("E (hold)      lift intake");
+        ImGui::TextUnformatted("E             toggle intake up/down");
         ImGui::TextUnformatted("F             human player feeds a ball");
-        ImGui::TextUnformatted("             (also feeds on its own in teleop)");
+        ImGui::TextUnformatted("             (24 in stock, then empty)");
         ImGui::Text("C             drive frame (%s)",
                     info.fieldCentric ? "field-centric" : "robot-centric");
         ImGui::Text("1-5           camera (%s)", info.cameraName.c_str());

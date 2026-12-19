@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -578,11 +579,21 @@ namespace FRCBananaSim::Game
             }
             else if (role == "intake")
             {
-                if (Contains(cfg.name, "funnel") ||
-                    Contains(cfg.name, "basket"))
+                // Asher's wiring: intake drives front/back rollers AND
+                // the bottom basket, never the funnel. Shooting feeds
+                // with bottom basket + funnel. Basket is shared; the
+                // modules leave idle demands untouched and intake is
+                // gated off while shooting, so they never fight.
+                if (Contains(cfg.name, "funnel"))
                 {
                     shooter.feedRollers.push_back(binding);
                     mechStatus += " feed:" + cfg.name;
+                }
+                else if (Contains(cfg.name, "basket"))
+                {
+                    intake.rollers.push_back(binding);
+                    shooter.feedRollers.push_back(binding);
+                    mechStatus += " basket(intake+feed):" + cfg.name;
                 }
                 else
                 {
@@ -727,6 +738,16 @@ namespace FRCBananaSim::Game
         auto& camera = renderer.GetCamera();
         camera.SetMode(Renderer::Camera::Mode::Orbit);
         camera.SetKeyboardMovementEnabled(false);
+        camera.SetMouseLookEnabled(false); // RMB must not pan game cams
+        std::cout << "[BananaGame] mechanisms:" << mechStatus
+                  << " | turret joint limits (sidecar) "
+                  << (turret.turret.hasLimits
+                          ? std::to_string(glm::degrees(
+                                turret.turret.minJointRad)) + ".." +
+                                std::to_string(glm::degrees(
+                                    turret.turret.maxJointRad)) + " deg"
+                          : std::string("none"))
+                  << "\n";
         GameCameras cameras;
         cameras.Configure(fieldManifest);
         cameras.Snap(robotEnginePos());
@@ -775,6 +796,11 @@ namespace FRCBananaSim::Game
         Telemetry::ProfilerWindow profilerWindow;
         Telemetry::TelemetryOverlay telemetryOverlay;
         MatchFlow::Countdown countdown;
+        // Countdown runs on wall time, not frame dt: Engine dt is
+        // clamped to 0.1 s, so slow frames stretched 3 s of countdown
+        // over many real seconds. Pause freezes it (timestamp only
+        // advances while in Countdown state).
+        auto countdownLastWall = std::chrono::steady_clock::now();
 
         // Quality = renderer fidelity tier; the menu pick persists
         // in banana_game_settings.txt next to the exe. The venue
@@ -865,6 +891,97 @@ namespace FRCBananaSim::Game
             // managed piece entities and the reset cannot respawn
             // them, which would delete every field ball on restart.
             world.ResetFieldPieces();
+            // Preload: 8 balls in the basket under the net at match
+            // start. Positions from the sidecar net's widest roughly
+            // horizontal span (basket span on Comp 2): hex-ish grid,
+            // bottom layer first, top layer centered below the net.
+            // Free pieces, cleared each reset so they never accumulate.
+            world.ClearFreeGamePieces();
+            {
+                const auto& nets = slot->loadedSidecar.nets;
+                double bestArea = 0.0;
+                glm::dvec3 c0(0.0), c1(0.0);
+                double spanLen = 0.0, spanWid = 0.0, netZ = 0.0;
+                for (const auto& net : nets)
+                {
+                    if (!net.enabled) continue;
+                    for (size_t i = 0; i + 1 < net.stations.size(); ++i)
+                    {
+                        const auto& a = net.stations[i];
+                        const auto& b = net.stations[i + 1];
+                        const glm::dvec3 ca =
+                            0.5 * (a.left.pointM + a.right.pointM);
+                        const glm::dvec3 cb =
+                            0.5 * (b.left.pointM + b.right.pointM);
+                        if (std::abs(cb.z - ca.z) > 0.05) continue;
+                        const double len = glm::length(
+                            glm::dvec2(cb.x - ca.x, cb.y - ca.y));
+                        const double wid = glm::length(
+                            a.left.pointM - a.right.pointM);
+                        if (len * wid > bestArea)
+                        {
+                            bestArea = len * wid;
+                            c0 = ca; c1 = cb;
+                            spanLen = len; spanWid = wid;
+                            netZ = 0.5 * (ca.z + cb.z);
+                        }
+                    }
+                }
+                if (bestArea > 0.0)
+                {
+                    constexpr double kBallR = 0.075; // Fuel 0.15 m
+                    constexpr double kSpacing = 0.155;
+                    const glm::dvec2 u = glm::normalize(
+                        glm::dvec2(c1.x - c0.x, c1.y - c0.y));
+                    const glm::dvec2 v(-u.y, u.x);
+                    const glm::dvec2 center(
+                        0.5 * (c0.x + c1.x), 0.5 * (c0.y + c1.y));
+                    const int cols = std::max(1, static_cast<int>(
+                        (spanWid - 2.0 * kBallR) / kSpacing) + 1);
+                    const int rows = std::max(1, static_cast<int>(
+                        (spanLen - 2.0 * kBallR) / kSpacing) + 1);
+                    const double heading =
+                        glm::radians(startPose.headingDeg);
+                    const double ch = std::cos(heading);
+                    const double sh = std::sin(heading);
+                    int placed = 0;
+                    for (int layer = 0; layer < 3 && placed < 8; ++layer)
+                    {
+                        const double z = netZ - kBallR - 0.01 -
+                            (layer == 0 ? 0.13 : 0.0);
+                        // layer 0 = bottom (0.13 below top layer),
+                        // layer 1 = top under net; layer 2 unused cap.
+                        if (layer > 1) break;
+                        for (int r = 0; r < rows && placed < 8; ++r)
+                        {
+                            for (int c = 0; c < cols && placed < 8; ++c)
+                            {
+                                if (layer == 1 && cols > 2 &&
+                                    c != cols / 2)
+                                    continue; // top: centered pair
+                                const glm::dvec2 local = center +
+                                    u * ((r - (rows - 1) * 0.5) * kSpacing) +
+                                    v * ((c - (cols - 1) * 0.5) * kSpacing);
+                                const glm::dvec3 nwu(
+                                    startPose.xM + ch * local.x -
+                                        sh * local.y,
+                                    startPose.yM + sh * local.x +
+                                        ch * local.y,
+                                    z);
+                                const glm::vec3 enginePos =
+                                    glm::vec3(Field::FieldCoords::
+                                        WpiNwuToEngine(nwu, fieldLengthM,
+                                                       fieldWidthM));
+                                world.SpawnFreeGamePiece(
+                                    enginePos, glm::vec3(0.0f));
+                                ++placed;
+                            }
+                        }
+                    }
+                    std::cout << "[BananaGame] preload: " << placed
+                              << " balls in basket\n";
+                }
+            }
             if (auto* matchCtl = world.GetMatchController())
             {
                 matchCtl->ClearScore();
@@ -1046,10 +1163,9 @@ namespace FRCBananaSim::Game
                 shooter.Apply(shootCmd, dt, slot->outputs, inputs);
             }
 
-            // Human player feeds the outpost stock during driver
-            // control (auto cadence, F/X for one now). A blocked
-            // spawn point or empty stock simply releases nothing;
-            // the next interval retries.
+            // Human player feeds on F/X only -- no auto cadence.
+            // Stock is finite (startingStock, 24); PieceManager
+            // releases nothing once it hits zero.
             if (feedSpawnerIndex >= 0 &&
                 spawnerFeed.Update(dt, driverAllowed, effective.feedBall))
             {
@@ -1142,9 +1258,22 @@ namespace FRCBananaSim::Game
                 else if (state == State::Results) startCountdown();
             }
 
-            // Countdown ticks on frame time with the world and the
-            // match clock frozen; at zero the match clock starts.
-            if (state == State::Countdown && countdown.Update(dt))
+            // Countdown ticks on WALL time (real 3 s even if frames
+            // are slow); paused time does not count.
+            {
+                const auto nowWall = std::chrono::steady_clock::now();
+                const double wallDt = std::chrono::duration<double>(
+                    nowWall - countdownLastWall).count();
+                countdownLastWall = nowWall;
+                if (state == State::Countdown &&
+                    countdown.Update(wallDt))
+                {
+                    if (auto* matchCtl = world.GetMatchController())
+                        matchCtl->StartMatch();
+                    state = State::Playing;
+                }
+            }
+            if (false && state == State::Countdown && countdown.Update(dt))
             {
                 if (auto* matchCtl = world.GetMatchController())
                     matchCtl->StartMatch();
@@ -1349,6 +1478,23 @@ namespace FRCBananaSim::Game
                         profile.postProcess.bloomEnabled ? "on" : "off",
                         profile.smartPbr.renderRobotGlbMeshes
                             ? "on" : "off");
+                    lines.emplace_back(buf);
+                    const auto& ts = turret.GetStatus();
+                    std::snprintf(buf, sizeof(buf),
+                        "Turret target %.0f cur %.0f deg (stops %.0f..%.0f) "
+                        "onTarget %s | pivot %s | feed stock %d",
+                        glm::degrees(ts.targetAzimuthRad),
+                        glm::degrees(ts.currentAzimuthRad),
+                        glm::degrees(ts.minAzimuthRad),
+                        glm::degrees(ts.maxAzimuthRad),
+                        ts.onTarget ? "yes" : "no",
+                        intake.GetStatus().deployedTarget
+                            ? "deployed" : "stowed",
+                        (feedSpawnerIndex >= 0 &&
+                         world.GetPieceManager())
+                            ? world.GetPieceManager()->SpawnerStock(
+                                  feedSpawnerIndex)
+                            : -1);
                     lines.emplace_back(buf);
                 }
                 DrawDebugOverlay(lines);
