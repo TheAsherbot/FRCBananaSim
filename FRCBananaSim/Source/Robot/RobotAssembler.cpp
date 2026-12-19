@@ -1085,25 +1085,45 @@ namespace FRCBananaSim::Robot
 
                 // Rest-pose capture for forward kinematics at spawn.
                 // The CAD rest pose is q = 0 when the joint limits
-                // include 0. When they exclude 0 (e.g. a turret
-                // authored over [pi/2, 3pi/2] = left stop, back,
-                // right stop), the CAD pose is the center of travel:
-                // seed q and the FK rest position at the limit center
-                // so FK rotation (q - restPosition) is zero at the CAD
-                // pose and the stops land symmetric about it. Seeding
-                // at the nearest limit instead shifted the whole visual
-                // sweep by half the travel (turret swept front->back
-                // through one side instead of left->front->right).
+                // include 0. When they exclude 0, seed q at the limit
+                // center so the plant hard stop does not snap it.
+                // FK rest position: for most joints the CAD pose is
+                // the center of travel, so restPosition = center and
+                // FK rotation (q - restPosition) is zero at CAD pose.
+                // TURRET joints are the exception (Comp 2, verified
+                // 2026-12-19): limits [90deg, 270deg] = wheel left,
+                // BACK, right, but the CAD pose has the flywheel at
+                // mountOffset x = +0.227 m = wheel FRONT. CAD pose is
+                // q = 0 (outside the stops), so restPosition must be
+                // 0: FK rotation at center q = 180deg then turns the
+                // visual wheel front -> back, stops land wheel
+                // left/right, sweep is left-back-right. Seeding
+                // restPosition at center instead left the wheel front
+                // at center (hood back): aiming put the hood on the
+                // hub, and flipping the module center azimuth to
+                // compensate put the stops in the front hemisphere.
                 // Hinges only: arm/differential plants enforce the joint
                 // limits as hard stops; the elevator plant's stops are
                 // its own height limits, not the slider joint limits.
-                const float restQ = (jc.type == Physics::Components::JointType::Hinge &&
-                        jc.hasLimits && jc.minLimit <= jc.maxLimit)
-                    ? ((jc.minLimit <= 0.0f && jc.maxLimit >= 0.0f)
-                           ? 0.0f
-                           : 0.5f * (jc.minLimit + jc.maxLimit))
-                    : 0.0f;
-                jc.SetState(restQ, 0.0);
+                const bool limitsExcludeZero =
+                    jc.type == Physics::Components::JointType::Hinge &&
+                    jc.hasLimits && jc.minLimit <= jc.maxLimit &&
+                    !(jc.minLimit <= 0.0f && jc.maxLimit >= 0.0f);
+                bool isTurretJoint = false;
+                for (const auto& mech : sidecar.mechanisms)
+                {
+                    if (mech.role == "turret" &&
+                        mech.targetJoint == joint.name)
+                    {
+                        isTurretJoint = true;
+                        break;
+                    }
+                }
+                const float centerQ = limitsExcludeZero
+                    ? 0.5f * (jc.minLimit + jc.maxLimit) : 0.0f;
+                const float restQ = (limitsExcludeZero && !isTurretJoint)
+                    ? centerQ : 0.0f;
+                jc.SetState(centerQ, 0.0);
                 jc.restCaptured = true;
                 jc.restParentPosition = linkPoses[effectiveParentLink].worldPos;
                 jc.restParentRotation = linkPoses[effectiveParentLink].worldRot;
