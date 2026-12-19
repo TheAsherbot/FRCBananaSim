@@ -7,8 +7,10 @@
 
 #include "Telemetry/TelemeteryViewer/ProfileResult.h"
 
+#include <array>
 #include <fstream>
 #include <mutex>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -101,6 +103,15 @@ namespace FRCBananaSim::Telemetry
          */
         void ClearLiveResults();
 
+        // Appends a plain-text aggregate of every recorded scope
+        // since the last dump (count, avg, approx p95, max, total)
+        // plus caller-supplied context lines (FPS, awake bodies,
+        // ball count) to `path`, then resets the aggregates.
+        // Returns false if the file could not be opened or no
+        // scopes were recorded since the last dump.
+        bool DumpProfileLog(const std::string& path,
+                            const std::string& contextLines);
+
     private:
         TelemetryManager();
         ~TelemetryManager();
@@ -120,5 +131,18 @@ namespace FRCBananaSim::Telemetry
 
         std::vector<FrameSummary> frameHistory;
         std::vector<ProfileResult> liveResults;
+
+        // Per-scope aggregates for DumpProfileLog, updated in
+        // WriteProfile. Histogram buckets are powers of two in
+        // microseconds (bucket i covers [2^i, 2^(i+1)) us), so
+        // p95 is approximate to within a factor of two.
+        struct ScopeStats
+        {
+            long long count = 0;
+            long long totalUs = 0;
+            long long maxUs = 0;
+            std::array<long long, 32> buckets{};
+        };
+        std::unordered_map<std::string, ScopeStats> scopeStats;
     };
 }

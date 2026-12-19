@@ -150,6 +150,73 @@ namespace FRCBananaSim::Telemetry
             liveResults.erase(liveResults.begin(), liveResults.begin() + 8192);
         }
         liveResults.push_back(result);
+
+        const long long durUs =
+            std::max<long long>(0, result.endTimestamp - result.startTimestamp);
+        ScopeStats& stats = scopeStats[result.name ? result.name : "Unknown"];
+        ++stats.count;
+        stats.totalUs += durUs;
+        stats.maxUs = std::max(stats.maxUs, durUs);
+        int bucket = 0;
+        while (bucket < 31 && (durUs >> (bucket + 1)) > 0) ++bucket;
+        ++stats.buckets[static_cast<std::size_t>(bucket)];
+    }
+
+    bool TelemetryManager::DumpProfileLog(const std::string& path,
+                                          const std::string& contextLines)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (scopeStats.empty())
+            return false;
+        std::ofstream out(path, std::ios::app);
+        if (!out)
+            return false;
+
+        auto now = std::chrono::system_clock::now();
+        std::time_t nowTime = std::chrono::system_clock::to_time_t(now);
+        std::tm timeInfo;
+#if defined(_WIN32)
+        localtime_s(&timeInfo, &nowTime);
+#else
+        localtime_r(&nowTime, &timeInfo);
+#endif
+        out << "\n=== BananaGame profile dump "
+            << std::put_time(&timeInfo, "%Y-%m-%d %H:%M:%S")
+            << " (scopes since last dump) ===\n";
+        if (!contextLines.empty())
+            out << contextLines;
+        out << "scope | count | avg ms | p95 ms (approx) | max ms | total ms\n";
+
+        std::vector<std::pair<std::string, ScopeStats>> rows(
+            scopeStats.begin(), scopeStats.end());
+        std::sort(rows.begin(), rows.end(),
+            [](const auto& a, const auto& b)
+            { return a.second.totalUs > b.second.totalUs; });
+        for (const auto& [name, stats] : rows)
+        {
+            const long long p95Target =
+                (stats.count * 95 + 99) / 100;
+            long long seen = 0;
+            long long p95Us = stats.maxUs;
+            for (int b = 0; b < 32; ++b)
+            {
+                seen += stats.buckets[static_cast<std::size_t>(b)];
+                if (seen >= p95Target)
+                {
+                    p95Us = std::min(stats.maxUs, 2LL << b);
+                    break;
+                }
+            }
+            out << name << " | " << stats.count << " | "
+                << std::fixed << std::setprecision(3)
+                << (stats.count ? stats.totalUs / 1000.0 / stats.count : 0.0)
+                << " | " << p95Us / 1000.0
+                << " | " << stats.maxUs / 1000.0
+                << " | " << stats.totalUs / 1000.0 << "\n";
+        }
+        out.flush();
+        scopeStats.clear();
+        return static_cast<bool>(out);
     }
 
     void TelemetryManager::WriteHeader()

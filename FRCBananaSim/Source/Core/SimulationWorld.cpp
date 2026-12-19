@@ -1159,9 +1159,13 @@ namespace FRCBananaSim::Core
             }
             if (slot.robot.dispatcher)
             {
+                SIM_PROFILE_SCOPE("ClosedLoopControllers");
                 slot.robot.dispatcher->StepClosedLoopControllers(effectiveInputs[i], slot.outputs, subDtS);
             }
-            Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputs[i], scene_);
+            {
+                SIM_PROFILE_SCOPE("ApplyInputs");
+                Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputs[i], scene_);
+            }
             {
                 SIM_PROFILE_SCOPE("StepPrePhysicsPipeline");
                 Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS, physicsDtS);
@@ -1227,7 +1231,10 @@ namespace FRCBananaSim::Core
                 SIM_PROFILE_SCOPE("StepPostPhysicsPipeline");
                 Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDtS, physicsDtS > 0.0);
             }
-            Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
+            {
+                SIM_PROFILE_SCOPE("AssembleOutputs");
+                Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
+            }
         }
 
         simTimeS_ += subDtS;
@@ -1325,11 +1332,14 @@ namespace FRCBananaSim::Core
             }
         }
 
-        matchController_->Update(dtS, dsState);
-
-        const double matchTimeS = matchController_->MatchElapsedS();
-        matchController_->Scoring().Update(
-            simTimeS_, matchTimeS, dsState.autonomous, evalPieces, robotStates);
+        {
+            SIM_PROFILE_SCOPE("MatchScoring");
+            matchController_->Update(dtS, dsState);
+            const double matchTimeS = matchController_->MatchElapsedS();
+            matchController_->Scoring().Update(
+                simTimeS_, matchTimeS, dsState.autonomous, evalPieces,
+                robotStates);
+        }
 
         for (size_t eIdx = 0; eIdx < evalIndices.size(); ++eIdx)
         {
@@ -1362,6 +1372,7 @@ namespace FRCBananaSim::Core
 
     void SimulationWorld::Step(double outerDtS)
     {
+        SIM_PROFILE_SCOPE("SimulationWorld::Step");
         if (!initialized_ || outerDtS <= 0.0)
         {
             return;

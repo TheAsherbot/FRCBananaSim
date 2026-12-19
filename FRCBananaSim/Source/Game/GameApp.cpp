@@ -858,6 +858,44 @@ namespace FRCBananaSim::Game
             state = State::Countdown;
         };
 
+        // Plain-text profile log Asher can send back: per-scope
+        // avg/p95/max since the last dump, written every 5 s while
+        // the F3 profiler is on, when it is toggled off, and on
+        // exit. Recording runs at both F3 levels (Minimal too) so
+        // the log has data without opening the flame graph.
+        double profileLogTimerS = 0.0;
+        auto dumpProfileLog = [&]()
+        {
+            const auto& history = Telemetry::TelemetryManager::Get()
+                                      .GetFrameHistory();
+            double frameSum = 0.0, physSum = 0.0, worst = 0.0;
+            for (const auto& f : history)
+            {
+                frameSum += f.totalFrameMs;
+                physSum += f.physicsMs;
+                worst = std::max(worst, f.totalFrameMs);
+            }
+            const double n = history.empty()
+                ? 1.0 : static_cast<double>(history.size());
+            auto& jolt = world.GetJoltContext();
+            const unsigned awake = jolt.IsInitialized()
+                ? jolt.GetPhysicsSystem().GetNumActiveBodies(
+                      JPH::EBodyType::RigidBody)
+                : 0u;
+            char ctx[512];
+            std::snprintf(ctx, sizeof(ctx),
+                "FPS %.1f frame %.2f ms (worst %.2f) physics %.2f ms "
+                "| awake dynamic bodies %u | balls %zu managed + %zu "
+                "free | tier %s\n",
+                frameSum > 0.0 ? 1000.0 / (frameSum / n) : 0.0,
+                frameSum / n, worst, physSum / n, awake,
+                world.GetManagedPieceEntities().size(),
+                world.GetFreePieceEntities().size(),
+                QualityName(qualityIndex));
+            Telemetry::TelemetryManager::Get().DumpProfileLog(
+                "banana_game_profile.log", ctx);
+        };
+
         Core::Engine engine(Session::kOuterStepHz, 0.0);
         // 4 outer steps = 20 ms of sim per frame max. At 8, a slow
         // frame owed 40 ms of 456-ball physics, keeping frames at
@@ -903,8 +941,11 @@ namespace FRCBananaSim::Game
             // Playground/Main do before driving the plant directly).
             if (slot->robot.dispatcher)
                 slot->robot.dispatcher->SeedInputLimits(inputs);
-            drive.Apply(effective, slot->outputs.gyroYaw, slot->loadedSidecar,
-                        slot->outputs, inputs, dt);
+            {
+                SIM_PROFILE_SCOPE("Game::Drive");
+                drive.Apply(effective, slot->outputs.gyroYaw,
+                            slot->loadedSidecar, slot->outputs, inputs, dt);
+            }
 
             // True pose/velocity from the plant (engine -> NWU).
             const auto chassisWorld = Robot::LinkFrame::GetWorld(
@@ -915,9 +956,12 @@ namespace FRCBananaSim::Game
                 chassisWorld.linearVelocity.z,
                 chassisWorld.linearVelocity.x,
                 chassisWorld.linearVelocity.y };
-            estimate = limelight.Update(simTimeS,
+            {
+                SIM_PROFILE_SCOPE("Game::Limelight");
+                estimate = limelight.Update(simTimeS,
                 RobotLogic::Vec3{ robotPosNwu.x, robotPosNwu.y, 0.0 },
                 slot->outputs.gyroYaw);
+            }
 
             if (simTimeS >= nextSolveS)
             {
@@ -930,17 +974,26 @@ namespace FRCBananaSim::Game
                 aimIn.chassisVelNwu = chassisVelNwu;
                 aimIn.targetNwu = hubTarget;
                 aimIn.hasBotpose = estimate.valid && hasHub;
-                solution = autoAim.Solve(aimIn);
+                {
+                    SIM_PROFILE_SCOPE("Game::AutoAimSolve");
+                    solution = autoAim.Solve(aimIn);
+                }
                 if (solution.valid)
                     holdTurretAzimuthRad = solution.turretAzimuthRad;
             }
 
             // Shift = intake, E = lift, Space = aim + spin up + feed
             // when every interlock is green.
-            intake.Apply(effective.intake && !effective.shoot,
-                         effective.liftIntake && !effective.shoot,
-                         slot->outputs, inputs);
-            turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
+            {
+                SIM_PROFILE_SCOPE("Game::Intake");
+                intake.Apply(effective.intake && !effective.shoot,
+                             effective.liftIntake && !effective.shoot,
+                             slot->outputs, inputs);
+            }
+            {
+                SIM_PROFILE_SCOPE("Game::Turret");
+                turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
+            }
             RobotLogic::ShooterModule::Command shootCmd;
             shootCmd.spinUp = effective.shoot;
             shootCmd.feedRequested = effective.shoot;
@@ -954,7 +1007,10 @@ namespace FRCBananaSim::Game
                 ? solution.hoodJointRad
                 : 0.5 * (autoAim.config.hoodMinJointRad +
                          autoAim.config.hoodMaxJointRad);
-            shooter.Apply(shootCmd, dt, slot->outputs, inputs);
+            {
+                SIM_PROFILE_SCOPE("Game::Shooter");
+                shooter.Apply(shootCmd, dt, slot->outputs, inputs);
+            }
 
             // Human player feeds the outpost stock during driver
             // control (auto cadence, F/X for one now). A blocked
@@ -968,12 +1024,16 @@ namespace FRCBananaSim::Game
                 const FeedVelocity v = SpawnerFeedVelocity(
                     sp.yawDeg, sp.pitchDeg,
                     spawnerFeed.exitSpeedMpsEstimate);
+                SIM_PROFILE_SCOPE("Game::SpawnerFeed");
                 world.FireFieldEvent(sp.spawnEvent,
                                      glm::dvec3(v.x, v.y, v.z));
             }
 
             world.SetSlotDirectInputs(0, inputs);
-            world.Step(dt);
+            {
+                SIM_PROFILE_SCOPE("Game::WorldStep");
+                world.Step(dt);
+            }
         });
         engine.SetUpdateCallback([&](double dt)
         {
@@ -997,6 +1057,22 @@ namespace FRCBananaSim::Game
                 else if (profilerWindow.IsOpen())
                     profilerWindow.Close(renderer.GetWindow());
                 Telemetry::TelemetryManager::Get().SetMode(mode);
+                // Record at Minimal too (SetMode only records in
+                // Full) so banana_game_profile.log fills without
+                // the flame-graph window open.
+                Telemetry::TelemetryManager::Get().SetRecordingEnabled(
+                    profilerLevel > 0);
+                if (profilerLevel == 0)
+                    dumpProfileLog();
+            }
+            if (profilerLevel > 0)
+            {
+                profileLogTimerS += dt;
+                if (profileLogTimerS >= 5.0)
+                {
+                    profileLogTimerS = 0.0;
+                    dumpProfileLog();
+                }
             }
             if (actions.cameraSelect >= 0)
                 cameras.Select(static_cast<GameCameraMode>(actions.cameraSelect));
@@ -1184,71 +1260,6 @@ namespace FRCBananaSim::Game
                                         gpu.drawCalls);
                 char buf[512];
                 std::vector<std::string> lines;
-                lines.push_back("Field: " + fieldStatus);
-                if (feedSpawnerIndex >= 0)
-                {
-                    const auto& sp =
-                        fieldManifest.pieceSpawners[feedSpawnerIndex];
-                    const int stock = world.GetPieceManager()
-                        ? world.GetPieceManager()->SpawnerStock(
-                              feedSpawnerIndex)
-                        : 0;
-                    std::snprintf(buf, sizeof(buf),
-                        "Human player: %s stock %d (F feeds now)",
-                        sp.name.c_str(), stock);
-                    lines.emplace_back(buf);
-                }
-                lines.push_back("Mechanisms:" + mechStatus);
-                std::snprintf(buf, sizeof(buf),
-                    "Limelight (analytical): %s, %d tags",
-                    cameraStatus.c_str(),
-                    static_cast<int>(limelight.tags.size()));
-                lines.emplace_back(buf);
-                std::snprintf(buf, sizeof(buf),
-                    "%s drive (C to toggle)%s | camera: %s (1-5/V)",
-                    drive.fieldCentric ? "Field-centric" : "Robot-centric",
-                    actions.controllerConnected ? " | controller" : "",
-                    cameras.Name());
-                lines.emplace_back(buf);
-                std::snprintf(buf, sizeof(buf),
-                    "Limelight tv=%d tags=%d tx=%.1f (estimate)",
-                    estimate.valid ? 1 : 0, estimate.visibleTagCount,
-                    estimate.txDeg);
-                lines.emplace_back(buf);
-                if (solution.valid)
-                {
-                    std::snprintf(buf, sizeof(buf),
-                        "Aim hub %.2f m az %.0f deg hood %.0f deg "
-                        "exit %.1f m/s%s",
-                        solution.distanceM,
-                        solution.turretAzimuthRad * 180.0 / RobotLogic::kPi,
-                        solution.hoodJointRad * 180.0 / RobotLogic::kPi,
-                        solution.exitSpeedMps,
-                        solution.turretInRange ? "" : " OUT OF TURRET RANGE");
-                    lines.emplace_back(buf);
-                }
-                else
-                {
-                    lines.push_back("Aim: " + (hasHub
-                        ? solution.reason
-                        : std::string("no hub zone in field pack")));
-                }
-                std::snprintf(buf, sizeof(buf),
-                    "Intake %s%s | Flywheel %s | %s",
-                    intake.GetStatus().deployedTarget ? "deployed" : "lifted",
-                    intake.GetStatus().rollersRunning ? " running" : "",
-                    shooter.GetStatus().flywheelAtSpeed
-                        ? "at speed" : "spinning",
-                    shooter.GetStatus().feeding ? "FEEDING" :
-                        (actions.shoot ? "holding (interlock)" : "ready"));
-                lines.emplace_back(buf);
-                std::snprintf(buf, sizeof(buf),
-                    "Match t=%.1f phase=%s running=%d quality=%s",
-                    matchElapsedS,
-                    matchCtl ? matchCtl->Phase().c_str() : "(none)",
-                    matchCtl && matchCtl->MatchRunning() ? 1 : 0,
-                    QualityName(qualityIndex));
-                lines.emplace_back(buf);
                 {
                     const auto& history = Telemetry::TelemetryManager::
                         Get().GetFrameHistory();
@@ -1321,6 +1332,7 @@ namespace FRCBananaSim::Game
         });
         presentLoading("Ready");
         engine.Run();
+        dumpProfileLog();
         if (profilerWindow.IsOpen())
             profilerWindow.Close(renderer.GetWindow());
         Telemetry::TelemetryManager::Get().Shutdown();
