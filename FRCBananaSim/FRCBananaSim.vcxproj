@@ -17,6 +17,10 @@
       <Configuration>Release</Configuration>
       <Platform>x64</Platform>
     </ProjectConfiguration>
+    <ProjectConfiguration Include="RelWithDebInfo|x64">
+      <Configuration>RelWithDebInfo</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>
@@ -52,6 +56,16 @@
     <WholeProgramOptimization>false</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
+  <!-- Profiling config: Release optimization + full PDBs, so the VS
+       profiler / F3 flame graph names functions. Prebuilt libs only
+       exist in bin\Release, so library dirs pin Release below. -->
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
   </ImportGroup>
@@ -69,6 +83,9 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)Builds\$(Platform)\$(Configuration)\</OutDir>
@@ -83,6 +100,10 @@
     <IntDir>$(ProjectDir)Builds\Intermediates\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(ProjectDir)Builds\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)Builds\Intermediates\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
     <OutDir>$(ProjectDir)Builds\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)Builds\Intermediates\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
@@ -192,6 +213,40 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib;$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.lib;delayimp.lib</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\$(Configuration);$(ProjectDir)..\External\jolt\bin\$(Configuration);$(ProjectDir)..\External\ntcore\bin\$(Configuration)</AdditionalLibraryDirectories>
+      <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
+      <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
+      <DelayLoadDLLs>onnxruntime.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+    <PreBuildEvent>
+      <Command>python "$(ProjectDir)..\Tools\embed_game_assets.py" --repo-root "$(ProjectDir).." --out-dir "$(IntDir)game_assets"</Command>
+    </PreBuildEvent>
+    <PostBuildEvent>
+      <Command>if exist "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" copy /Y "$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.dll" "$(OutDir)onnxruntime.dll"</Command>
+    </PostBuildEvent>
+    <Manifest>
+      <EnableSegmentHeap>true</EnableSegmentHeap>
+    </Manifest>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;NO_PROTOBUF;JPH_PROFILE_ENABLED;JPH_DEBUG_RENDERER;JPH_FLOATING_POINT_EXCEPTIONS_ENABLED;JPH_OBJECT_STREAM;NDEBUG;_CONSOLE;FRCBANANASIM_HAS_ONNX=1;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)..\External\glm;$(ProjectDir)..\External\glfw\include;$(ProjectDir)..\External\glad\include;$(ProjectDir)..\External\imgui\include;$(ProjectDir)..\External\imgui\include\imgui;$(ProjectDir)..\External\jolt\include;$(ProjectDir)..\External\nlohmann;$(ProjectDir)..\External\stb;$(ProjectDir)..\External\ntcore\include\ntcore;$(ProjectDir)..\External\ntcore\include\wpinet;$(ProjectDir)..\External\ntcore\include\wpiutil;$(ProjectDir)..\External;$(ProjectDir)..\External\implot;$(ProjectDir)..\External\apriltag;$(ProjectDir)..\External\onnxruntime\include</AdditionalIncludeDirectories>
+      <AdditionalOptions>/FS /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>glfw3.lib;opengl32.lib;Gdi32.lib;Jolt.lib;ntcore.lib;wpinet.lib;wpiutil.lib;ws2_32.lib;iphlpapi.lib;psapi.lib;userenv.lib;dbghelp.lib;advapi32.lib;crypt32.lib;shell32.lib;ole32.lib;$(ProjectDir)..\External\onnxruntime\lib\onnxruntime.lib;delayimp.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\External\glfw\bin\Release;$(ProjectDir)..\External\jolt\bin\Release;$(ProjectDir)..\External\ntcore\bin\Release</AdditionalLibraryDirectories>
       <!-- Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib -->
       <AdditionalOptions>/d2:-ssa-patterns-vect- %(AdditionalOptions)</AdditionalOptions>
       <DelayLoadDLLs>onnxruntime.dll;%(DelayLoadDLLs)</DelayLoadDLLs>

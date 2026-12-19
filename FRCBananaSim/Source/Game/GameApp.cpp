@@ -31,7 +31,9 @@
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include "Telemetry/TelemeteryViewer/ProfilerWindow.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
+#include "Telemetry/TelemeteryViewer/TelemetryOverlay.h"
 #include "Utils/Log.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -340,7 +342,7 @@ namespace FRCBananaSim::Game
             }
         }
         Telemetry::TelemetryManager::Get().Initialize();
-        Telemetry::TelemetryManager::Get().SetMode(Telemetry::TelemetryMode::Minimal);
+        Telemetry::TelemetryManager::Get().SetMode(Telemetry::TelemetryMode::Off); // F3 cycles profiler
 
         Renderer::Renderer renderer(1600, 900, "BananaGame");
         if (!renderer.IsValid())
@@ -732,7 +734,12 @@ namespace FRCBananaSim::Game
         }
         GameActions actions;
         bool quit = false;
-        bool showDebug = false; // F3 overlay, off by default
+        // F3 cycles the same profiler Main has: Off -> Minimal
+        // (FPS overlay + debug lines) -> Full (flame-graph
+        // ProfilerWindow) -> Off.
+        int profilerLevel = 0;
+        Telemetry::ProfilerWindow profilerWindow;
+        Telemetry::TelemetryOverlay telemetryOverlay;
         MatchFlow::Countdown countdown;
 
         // Quality = renderer fidelity tier; the menu pick persists
@@ -760,14 +767,43 @@ namespace FRCBananaSim::Game
             profile.smartPbr = renderer.GetRenderSettings().smartPbr;
             profile.fidelityTier = kTiers[qualityIndex];
             profile.rig.arrangement = Renderer::RigArrangement::UniformGrid;
-            profile.rig.lightCount = 12;
             profile.rig.ceilingHeightM = 11.0f;
             profile.rig.arenaLengthM = static_cast<float>(fieldLengthM);
             profile.rig.arenaWidthM = static_cast<float>(fieldWidthM);
             profile.rig.beamSpreadScale = 1.15f;
             profile.rig.masterIntensity = 1.1f;
-            profile.ibl.enabled = true;
+            // Quality must scale the expensive passes, not just the
+            // shading tier: the Championship profile carries CSM
+            // shadows + bloom + IBL, and the renderer runs the
+            // shadow pass whenever the profile says so, even at
+            // LowLegacy -- so "Low" used to pay for all of it.
+            switch (qualityIndex)
+            {
+            case 0: // Low: Legacy direct, no shadow/bloom/IBL passes,
+                    // 4-light grid, robot CAD GLBs off (~620k tris).
+                profile.rig.lightCount = 4;
+                profile.shadows.projectionMode =
+                    Renderer::ShadowProjectionMode::Off;
+                profile.postProcess.bloomEnabled = false;
+                profile.ibl.enabled = false;
+                profile.smartPbr.renderRobotGlbMeshes = false;
+                break;
+            case 1: // Medium: 1-cascade 512 shadows, no bloom.
+                profile.rig.lightCount = 8;
+                profile.shadows.resolution = 512;
+                profile.shadows.csmCascadeCount = 1;
+                profile.postProcess.bloomEnabled = false;
+                profile.ibl.enabled = true;
+                break;
+            default: // High/Ultra: full Championship look.
+                profile.rig.lightCount = 12;
+                profile.ibl.enabled = true;
+                break;
+            }
             renderer.ApplyRenderSettings(profile);
+            Renderer::ApplyRobotVisualVisibility(scene, robotVisuals,
+                false, profile.smartPbr.renderRobotGlbMeshes,
+                profile.smartPbr.renderBumpersOnGlb);
             settings.qualityIndex = qualityIndex;
             saveSettings();
         };
@@ -941,7 +977,19 @@ namespace FRCBananaSim::Game
                 settings.fieldCentric = drive.fieldCentric;
                 saveSettings();
             }
-            if (actions.toggleDebug) showDebug = !showDebug;
+            if (actions.toggleDebug)
+            {
+                profilerLevel = (profilerLevel + 1) % 3;
+                using Telemetry::TelemetryMode;
+                const auto mode = profilerLevel == 0 ? TelemetryMode::Off
+                    : profilerLevel == 1 ? TelemetryMode::Minimal
+                                         : TelemetryMode::Full;
+                if (mode == TelemetryMode::Full)
+                    profilerWindow.Open(renderer.GetWindow());
+                else if (profilerWindow.IsOpen())
+                    profilerWindow.Close(renderer.GetWindow());
+                Telemetry::TelemetryManager::Get().SetMode(mode);
+            }
             if (actions.cameraSelect >= 0)
                 cameras.Select(static_cast<GameCameraMode>(actions.cameraSelect));
             if (actions.cycleCamera != 0) cameras.Cycle(actions.cycleCamera);
@@ -1121,8 +1169,11 @@ namespace FRCBananaSim::Game
             case MenuAction::None: break;
             }
 
-            if (showDebug)
+            if (profilerLevel > 0)
             {
+                const auto& gpu = renderer.GetGpuFrameStats();
+                telemetryOverlay.Render(gpu.trianglesSubmitted,
+                                        gpu.drawCalls);
                 char buf[512];
                 std::vector<std::string> lines;
                 lines.push_back("Field: " + fieldStatus);
@@ -1190,12 +1241,68 @@ namespace FRCBananaSim::Game
                     matchCtl && matchCtl->MatchRunning() ? 1 : 0,
                     QualityName(qualityIndex));
                 lines.emplace_back(buf);
+                {
+                    const auto& history = Telemetry::TelemetryManager::
+                        Get().GetFrameHistory();
+                    double frameSum = 0.0, physSum = 0.0, rendSum = 0.0,
+                           presSum = 0.0, worst = 0.0;
+                    for (const auto& f : history)
+                    {
+                        frameSum += f.totalFrameMs;
+                        physSum += f.physicsMs;
+                        rendSum += f.renderMs;
+                        presSum += f.presentMs;
+                        worst = std::max(worst, f.totalFrameMs);
+                    }
+                    const double n = history.empty()
+                        ? 1.0 : static_cast<double>(history.size());
+                    const auto& profile = renderer.GetRenderSettings();
+                    std::snprintf(buf, sizeof(buf),
+                        "FPS %.1f frame %.2f ms (worst %.2f) physics "
+                        "%.2f render %.2f present %.2f",
+                        frameSum > 0.0 ? 1000.0 / (frameSum / n) : 0.0,
+                        frameSum / n, worst, physSum / n, rendSum / n,
+                        presSum / n);
+                    lines.emplace_back(buf);
+                    std::snprintf(buf, sizeof(buf),
+                        "GPU tris %llu draws %u shadow %.2f ms (%d "
+                        "passes) main %.2f post %.2f lights %d",
+                        static_cast<unsigned long long>(
+                            gpu.trianglesSubmitted),
+                        gpu.drawCalls, gpu.shadowMs, gpu.shadowPasses,
+                        gpu.mainPassMs, gpu.postMs, profile.rig.lightCount);
+                    lines.emplace_back(buf);
+                    std::snprintf(buf, sizeof(buf),
+                        "Balls %zu managed + %zu free | tier %s "
+                        "shadows %s bloom %s robotGLB %s | F3 profiler",
+                        world.GetManagedPieceEntities().size(),
+                        world.GetFreePieceEntities().size(),
+                        QualityName(qualityIndex),
+                        profile.shadows.projectionMode ==
+                                Renderer::ShadowProjectionMode::Off
+                            ? "off" : "on",
+                        profile.postProcess.bloomEnabled ? "on" : "off",
+                        profile.smartPbr.renderRobotGlbMeshes
+                            ? "on" : "off");
+                    lines.emplace_back(buf);
+                }
                 DrawDebugOverlay(lines);
             }
+        });
+        // Present (ImGui draw + swap) in post-render, like Main, so
+        // swap wait is timed as Present, not Render, in the profiler.
+        engine.SetPostRenderCallback([&]()
+        {
             renderer.EndFrame();
+            if (Telemetry::TelemetryManager::Get().GetMode() ==
+                    Telemetry::TelemetryMode::Full &&
+                profilerWindow.IsOpen())
+                profilerWindow.Render(renderer.GetWindow());
         });
         presentLoading("Ready");
         engine.Run();
+        if (profilerWindow.IsOpen())
+            profilerWindow.Close(renderer.GetWindow());
         Telemetry::TelemetryManager::Get().Shutdown();
         return 0;
     }

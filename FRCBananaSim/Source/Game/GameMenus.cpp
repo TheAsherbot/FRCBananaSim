@@ -139,7 +139,7 @@ namespace FRCBananaSim::Game
         ImGui::TextUnformatted("R             restart match");
         ImGui::TextUnformatted("Esc           pause");
         ImGui::TextUnformatted("Enter         confirm menu choice");
-        ImGui::TextUnformatted("F3            debug overlay");
+        ImGui::TextUnformatted("F3            profiler (off / FPS overlay / flame graph)");
         ImGui::Spacing();
         ImGui::TextUnformatted("Controller: sticks drive/rotate, LT intake,");
         ImGui::TextUnformatted("RT or A shoot, B lift, X feed ball,");

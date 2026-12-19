@@ -552,6 +552,7 @@ target_link_libraries(MatchRecorder PRIVATE
 # Target: BananaGame (standalone game exe; same game sources as Main)
 add_executable(BananaGame
     FRCBananaSim/Source/Game/GameMain.cpp
+    ${ENGINE_SOURCES}
     ${GAME_SOURCES}
     ${GAME_ASSET_RC}
 )
