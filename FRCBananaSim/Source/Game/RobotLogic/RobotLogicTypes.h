@@ -43,6 +43,14 @@ namespace FRCBananaSim::Game::RobotLogic
         double minJointRad = -kPi;   // joint hard stops from the plant
         double maxJointRad = kPi;
         double rollerRadiusM = 0.0;  // 0 = not a roller mechanism
+        // Per-roller direction: multiplies the module's surface-speed
+        // demand. GameApp sets -1 for the back intake and bottom
+        // basket (Asher: those run negative so their surfaces pull
+        // balls inward/upward); +1 for front intake / funnel. The
+        // game writes plant demands directly, bypassing the
+        // dispatcher that applies sidecar controller inversion in
+        // Main, so the sign lives on the binding.
+        double directionSign = 1.0;
         bool isServo = false;        // PWM servo instead of a CAN motor
         uint32_t pwmChannel = 0;
         double servoTravelDeg = 300.0;

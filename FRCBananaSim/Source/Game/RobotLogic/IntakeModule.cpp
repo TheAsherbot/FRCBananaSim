@@ -60,7 +60,8 @@ namespace FRCBananaSim::Game::RobotLogic
                 CommandDisabled(roller, inputs);
                 continue;
             }
-            const double jointRadPerSec = config.rollerDirectionSignEstimate *
+            const double jointRadPerSec = roller.directionSign *
+                config.rollerDirectionSignEstimate *
                 config.intakeSurfaceSpeedMpsEstimate / roller.rollerRadiusM;
             CommandJointVelocity(roller, jointRadPerSec, kRollerGains, inputs);
         }

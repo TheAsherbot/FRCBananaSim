@@ -584,6 +584,12 @@ namespace FRCBananaSim::Game
                 // with bottom basket + funnel. Basket is shared; the
                 // modules leave idle demands untouched and intake is
                 // gated off while shooting, so they never fight.
+                // Direction (Asher): back intake and bottom basket run
+                // negative; front intake and funnel positive. Set on
+                // the binding so intake and shooter-feed paths agree.
+                if (Contains(cfg.name, "back") ||
+                    Contains(cfg.name, "basket"))
+                    binding.directionSign = -1.0;
                 if (Contains(cfg.name, "funnel"))
                 {
                     shooter.feedRollers.push_back(binding);
