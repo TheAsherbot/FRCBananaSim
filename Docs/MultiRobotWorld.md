@@ -43,7 +43,7 @@ All per-robot systems scope their ECS queries to their owning robot rather than 
 ## Verification & Scope Notes
 
 - Verified by `MultiRobotWorldTest` (`FRCBananaSim_Tests.exe --multi-robot`), covering 6 concurrent full `AssembledRobot` instances in one world, bumper-to-bumper collision impulse, isolated electrical/input/sensor state, and `TeleportRobot`.
-- Multi-slot UI controls (6-slot Match roster GUI) and fleet coordination remain planned/deferred for Block 8C; a standalone headless runner source exists (`Source/Headless/HeadlessRunnerMain.cpp`) but is not a fleet/match-roster system.
+- Fleet coordination remains Block 8C-3/8C-4; the 6-slot Match roster GUI landed in Block 8C-2 (below), and the headless runner (`Source/Headless/HeadlessRunnerMain.cpp`) drives lockstep workers (Block 8C-1, see [HeadlessLockstepGuide.md](HeadlessLockstepGuide.md)). Lockstep headless workers use deterministic single-thread Jolt so results reproduce across speeds/machines; parallelism comes from many workers, not threads inside one worker.
 - Block 9 rendering (Visual & Lighting Studio, five fidelity tiers / five venue presets, per-preset `render_profiles.json`, AprilTag atlas quads in Main, **Draw AprilTag Debug Overlays** for wireframes only) and Block 10/11 Limelight vision are Main-app features: vision is configured from the loaded (primary) robot's sidecar `cameras[]` and publishes NT4/MJPEG/web/REST for that robot — there is no per-slot Limelight publishing for slots 1..5, and headless vision is likewise slot-0 only. Limelight `botpose*` is solved pixel-only (AprilTag detector + PnP on rendered frames, no ground-truth peeking) and published through the latency ring buffer at the capped pipeline FPS; see [LimelightGuide.md](LimelightGuide.md).
 - Robot-to-robot contact uses the same two-way model as single-robot: mechanism links and net segments are subshapes of each robot's one dynamic chassis body (mutable compound), ground-backed pieces use implicit compliant Hunt-Crossley contact, and internal ball forces cancel on the chassis. Indicator lights / manual **START MATCH** are field/match state owned by the world (`MatchController`), shared across slots.
 
@@ -57,3 +57,12 @@ All per-robot systems scope their ECS queries to their owning robot rather than 
   transport poll/output, piece-state sync, match/scoring
   update, diagnostic logging.
 - **50 Hz:** HALSim WebSocket publish to robot code.
+
+## Match Roster UI in Main (Block 8C-2)
+
+Main's **Match Roster** tab builds a full 6-robot match from the GUI alone:
+
+- **Slot 0** is the launch robot (`--robot` / `banana_sim.cfg`) and is read-only in the panel; its behavior is unchanged.
+- **Slots 1–5**: pick a robot folder (**Browse...** or type a folder / `Resources/Robots/` name / `manifest.json` path; the folder must contain `manifest.json` + `sidecar.json`), pick an alliance station (`Blue1`–`Blue3` / `Red1`–`Red3`, duplicate stations warn), and pick the start pose — **Station pose** (from the field pack's `allianceStations`, with a visible warning when the pack defines none for that station) or **Custom pose** (X / Y / Heading in meters/degrees, seeded from the station pose). **Add Robot** assembles it with its own visuals and transports; **Apply / Rebuild** re-assembles after edits; **Remove** tears it down. Reset respawns roster robots at their roster poses.
+- Each slot shows its shared-memory name and WebSocket port plus a live DS badge (`[EMPTY]`, `[DS: NO CODE]`, `[DS: DISABLED SHM]`, `[DS: ENABLED AUTO/TELEOP/TEST WS]`, `[DS: E-STOPPED ...]`). Start that slot's robot code with `BANANASIM_SHM_NAME` set to the slot's name (slot 0 keeps the default; slots 1–5 use the `_slot<N>` suffix), or point its HALSim WebSocket at the slot's port (`3300 + slot`).
+- Limelight vision remains slot-0 only (see scope notes above); roster robots get physics, mechanisms, transports, and rendering, not per-slot cameras.

@@ -543,7 +543,13 @@ namespace
         std::string& outError)
     {
         const auto& env = opts.env;
-        if (!outWorld.Initialize(true))
+        // Lockstep workers run deterministic single-thread Jolt:
+        // multithreaded contact/island ordering varies run-to-run,
+        // which would make fleet results irreproducible across
+        // speeds/machines. Parallelism comes from many workers,
+        // not threads inside one worker. Non-lockstep headless
+        // keeps the multithreaded pool for raw speed.
+        if (!outWorld.Initialize(true, env.lockstep))
         {
             outError = "Failed to initialize SimulationWorld";
             return false;
@@ -1236,6 +1242,8 @@ namespace
         }
         std::cout << "\n=== Scenario: halsim (live SHM + WS server) ===\n"
                   << "[HeadlessEnv] lockstep=" << (env.lockstep ? "on" : "off")
+                  << " physics=" << (env.lockstep
+                        ? "deterministic-single-thread" : "multithreaded")
                   << " speedX=" << env.speedX
                   << " robotsPerWorker=" << env.robotsPerWorker
                   << " phase=" << Headless::ToString(env.phase)

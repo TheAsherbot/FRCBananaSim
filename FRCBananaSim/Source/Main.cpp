@@ -119,6 +119,8 @@
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -133,6 +135,7 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <shlobj.h>
 #endif
 
 using namespace FRCBananaSim::Core::ECS::Core;
@@ -172,6 +175,57 @@ namespace
         double lifeTimeS{ 0.0 };
     };
 
+
+    // Block 8C-2 match roster (Main slots 0..5). Slot 0 is the
+    // launch-configured robot and stays read-only in the panel;
+    // slots 1..5 are added/removed from the Match Roster tab.
+    struct RosterEntry
+    {
+        char folder[512]{};
+        int stationIdx = 0; // index into kRosterStations
+        int poseMode = 0;   // 0 = station pose, 1 = custom X/Y/heading
+        double xM = 0.0;
+        double yM = 0.0;
+        double headingDeg = 0.0;
+        std::string status;
+    };
+    inline constexpr const char* kRosterStationLabels[7] = {
+        "Unknown", "Blue1", "Blue2", "Blue3", "Red1", "Red2", "Red3" };
+    inline constexpr FRCBananaSim::Control::AllianceStation kRosterStations[7] = {
+        FRCBananaSim::Control::AllianceStation::Unknown,
+        FRCBananaSim::Control::AllianceStation::Blue1,
+        FRCBananaSim::Control::AllianceStation::Blue2,
+        FRCBananaSim::Control::AllianceStation::Blue3,
+        FRCBananaSim::Control::AllianceStation::Red1,
+        FRCBananaSim::Control::AllianceStation::Red2,
+        FRCBananaSim::Control::AllianceStation::Red3 };
+
+#ifdef _WIN32
+    inline int CALLBACK RosterBrowseCallback(HWND hwnd, UINT uMsg,
+        LPARAM, LPARAM lpData)
+    {
+        if (uMsg == BFFM_INITIALIZED && lpData)
+            SendMessageA(hwnd, BFFM_SETSELECTIONA, TRUE, lpData);
+        return 0;
+    }
+    inline std::string ShowRosterFolderDialog(const std::string& defaultDir)
+    {
+        char displayName[MAX_PATH]{};
+        BROWSEINFOA bi{};
+        bi.hwndOwner = GetActiveWindow();
+        bi.pszDisplayName = displayName;
+        bi.lpszTitle = "Select Robot Folder (manifest.json + sidecar.json)";
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        bi.lpfn = RosterBrowseCallback;
+        bi.lParam = reinterpret_cast<LPARAM>(defaultDir.c_str());
+        LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+        if (!pidl) return {};
+        char path[MAX_PATH]{};
+        const bool ok = SHGetPathFromIDListA(pidl, path) != FALSE;
+        CoTaskMemFree(pidl);
+        return ok ? std::string(path) : std::string{};
+    }
+#endif
 
     void DrawOrientedBox(const glm::vec3& center, const glm::quat& orientation,
         const glm::vec3& halfExtents, const glm::vec3& color, bool depthTest)
@@ -611,8 +665,10 @@ int main(int argc, char* argv[])
     FRCBananaSim::Renderer::UI::VisualStudioPanel visualStudioPanel;
     const std::filesystem::path robotDir = std::filesystem::path(robotSelection.paths.manifestPath).parent_path();
 
-    RobotVisualSets robotVisualSets;
-    std::vector<RollerVisualBinding> rollerVisuals;
+    std::array<RobotVisualSets, 6> slotVisualSets;
+    std::array<std::vector<RollerVisualBinding>, 6> slotRollerVisuals;
+    RobotVisualSets& robotVisualSets = slotVisualSets[0];
+    std::vector<RollerVisualBinding>& rollerVisuals = slotRollerVisuals[0];
 
     // Visual debug options
     bool showColliders = false;
@@ -625,33 +681,35 @@ int main(int argc, char* argv[])
 
     world.onRobotAssembled = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot& assembled)
     {
-        if (slotIdx == 0)
-        {
-            BuildAutoVisualsForRobot(
-                scene,
-                assembled,
-                robotDir,
-                hideSolidMeshes,
-                renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
-                renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb,
-                robotVisualSets,
-                rollerVisuals);
-        }
+        if (slotIdx >= slotVisualSets.size()) return;
+        // Visuals come from that slot's own robot folder (GLB meshes
+        // beside its manifest), so roster robots render like slot 0.
+        std::filesystem::path dir = robotDir;
+        if (auto* slot = world.GetSlot(slotIdx);
+            slot && !slot->config.paths.manifestPath.empty())
+            dir = std::filesystem::path(slot->config.paths.manifestPath).parent_path();
+        BuildAutoVisualsForRobot(
+            scene,
+            assembled,
+            dir,
+            hideSolidMeshes,
+            renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
+            renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb,
+            slotVisualSets[slotIdx],
+            slotRollerVisuals[slotIdx]);
     };
     world.onRobotTeardown = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot&)
     {
-        if (slotIdx == 0)
+        if (slotIdx >= slotVisualSets.size()) return;
+        for (Entity vis : slotVisualSets[slotIdx].allEntities)
         {
-            for (Entity vis : robotVisualSets.allEntities)
+            if (vis != invalidEntity && scene.IsEntityValid(vis))
             {
-                if (vis != invalidEntity && scene.IsEntityValid(vis))
-                {
-                    scene.DestroyEntity(vis);
-                }
+                scene.DestroyEntity(vis);
             }
-            robotVisualSets = RobotVisualSets{};
-            rollerVisuals.clear();
         }
+        slotVisualSets[slotIdx] = RobotVisualSets{};
+        slotRollerVisuals[slotIdx].clear();
     };
 
     FRCBananaSim::Core::RobotSlotConfig slot0Config;
@@ -675,6 +733,55 @@ int main(int argc, char* argv[])
 
     std::cout << "[Simulator] " << robotDisplayName
               << " assembled successfully.\n";
+
+    // Block 8C-2 roster state. Defaults: same robot folder as slot 0
+    // (Add works immediately; pick another folder per slot as needed)
+    // and the next stations in Blue1..3/Red1..3 order.
+    std::array<RosterEntry, 6> roster;
+    for (uint32_t i = 0; i < roster.size(); ++i)
+    {
+        std::snprintf(roster[i].folder, sizeof(roster[i].folder), "%s",
+                      robotDir.string().c_str());
+        roster[i].stationIdx = static_cast<int>(i) + 1; // slot0 Blue1 .. slot5 Red3
+    }
+    auto applyRosterSlot = [&](uint32_t slotIdx) -> bool
+    {
+        RosterEntry& entry = roster[slotIdx];
+        // Reuse the launch-time robot resolution: folder may be a
+        // robot directory, a name under Resources/Robots/, or a
+        // manifest.json path; materials resolve the same way.
+        std::string folder = entry.folder;
+        char* fakeArgv[] = { const_cast<char*>("FRCBananaSim"),
+                             const_cast<char*>("--robot"),
+                             const_cast<char*>(folder.c_str()) };
+        const auto selection =
+            FRCBananaSim::Session::ResolveRobotSelection(3, fakeArgv);
+        if (!selection.ok)
+        {
+            entry.status = selection.error;
+            return false;
+        }
+        FRCBananaSim::Core::RobotSlotConfig cfg;
+        cfg.enabled = true;
+        cfg.paths = selection.paths;
+        cfg.allianceStation = kRosterStations[entry.stationIdx];
+        cfg.hasExplicitStartPose = entry.poseMode == 1;
+        cfg.startXM = entry.xM;
+        cfg.startYM = entry.yM;
+        cfg.startHeadingDeg = entry.headingDeg;
+        cfg.enableTransports = true;
+        std::string err;
+        if (!world.ConfigureRobotSlot(slotIdx, cfg, err))
+        {
+            entry.status = err;
+            return false;
+        }
+        entry.status = "Added " + selection.paths.displayName + " as " +
+            kRosterStationLabels[entry.stationIdx] + ".";
+        for (const auto& w : world.StartPositionWarnings())
+            entry.status += "\nStart warning: " + w;
+        return true;
+    };
 
     // Initialize Block 11 VisionSystem & Embedded Limelight Web UI (:5801/5800/5807) from loaded sidecar.cameras[] + calibrated.json overlay
     visionSystem.ConfigureFromSidecar(
@@ -814,6 +921,24 @@ int main(int argc, char* argv[])
 
     loadFieldPack("");
 
+    // Seed roster X/Y/heading fields from the pack's station poses
+    // (when defined) so Custom mode starts from a sane pose.
+    if (world.HasFieldManifest())
+    {
+        for (uint32_t i = 0; i < roster.size(); ++i)
+        {
+            const std::string key = kRosterStationLabels[roster[i].stationIdx];
+            auto it = world.GetFieldManifest().allianceStations.find(key);
+            if (it != world.GetFieldManifest().allianceStations.end() &&
+                it->second.hasStartPose)
+            {
+                roster[i].xM = it->second.xM;
+                roster[i].yM = it->second.yM;
+                roster[i].headingDeg = it->second.headingDeg;
+            }
+        }
+    }
+
 
 
     auto clearFloorBalls = [&]()
@@ -855,6 +980,12 @@ int main(int argc, char* argv[])
                 camera.orbitTarget = robotSpawnPos + glm::vec3(0.0f, 0.30f, 0.0f);
             }
         }
+        // Roster robots respawn at their roster start poses too.
+        for (uint32_t i = 1; i < roster.size(); ++i)
+        {
+            if (auto* slot = world.GetSlot(i); slot && slot->active)
+                applyRosterSlot(i);
+        }
         if (world.HasFieldManifest())
         {
             world.ResetFieldPieces();
@@ -871,7 +1002,8 @@ int main(int argc, char* argv[])
     auto updateBallAndRollerTracking = [&](double stepDt)
     {
         // Sync visual roller spins from FlywheelComponent::angularPositionRad
-        for (const auto& rv : rollerVisuals)
+        for (const auto& slotRollers : slotRollerVisuals)
+        for (const auto& rv : slotRollers)
         {
             if (rv.visualEntity == invalidEntity || rv.driverEntity == invalidEntity) continue;
             auto* fw = scene.GetComponent<FlywheelComponent>(rv.driverEntity);
@@ -1492,9 +1624,10 @@ int main(int argc, char* argv[])
         }
         if (robotGlbToggleChanged)
         {
-            ApplyRobotVisualVisibility(
+            for (auto& sets : slotVisualSets)
+                ApplyRobotVisualVisibility(
                 scene,
-                robotVisualSets,
+                sets,
                 hideSolidMeshes,
                 renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
                 renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb);
@@ -1925,9 +2058,10 @@ int main(int argc, char* argv[])
 
                     if (ImGui::Checkbox("Colliders Only (Hide Solid Meshes)", &hideSolidMeshes))
                     {
-                        ApplyRobotVisualVisibility(
+                        for (auto& sets : slotVisualSets)
+                            ApplyRobotVisualVisibility(
                             scene,
-                            robotVisualSets,
+                            sets,
                             hideSolidMeshes,
                             renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
                             renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb);
@@ -1955,9 +2089,10 @@ int main(int argc, char* argv[])
                         }
                         if (visChanged)
                         {
-                            ApplyRobotVisualVisibility(
+                            for (auto& sets : slotVisualSets)
+                                ApplyRobotVisualVisibility(
                                 scene,
-                                robotVisualSets,
+                                sets,
                                 hideSolidMeshes,
                                 smartPbr.renderRobotGlbMeshes,
                                 smartPbr.renderBumpersOnGlb);
@@ -2073,6 +2208,181 @@ int main(int argc, char* argv[])
 
                     }
 
+                    ImGui::EndTabItem();
+                }
+
+                if (ImGui::BeginTabItem("Match Roster"))
+                {
+                    ImGui::TextWrapped("6-robot match roster. Slot 0 is the "
+                        "launch robot; add slots 1-5 here, then start each "
+                        "robot code with that slot's BANANASIM_SHM_NAME "
+                        "(WebSocket port is the fallback).");
+                    auto dsBadge = [](const FRCBananaSim::Core::RobotSlot* slot,
+                                      ImVec4& color) -> std::string
+                    {
+                        if (!slot || !slot->active)
+                        {
+                            color = ImVec4(0.6f, 0.6f, 0.6f, 1.0f);
+                            return "[EMPTY]";
+                        }
+                        const auto& ts = slot->lastTransportState;
+                        const char* transport =
+                            ts.active == FRCBananaSim::Session::ActiveTransport::SharedMemory
+                                ? "SHM" :
+                            ts.active == FRCBananaSim::Session::ActiveTransport::WebSocket
+                                ? "WS" : "none";
+                        if (ts.active == FRCBananaSim::Session::ActiveTransport::None)
+                        {
+                            color = ImVec4(1.0f, 0.55f, 0.2f, 1.0f);
+                            return "[DS: NO CODE]";
+                        }
+                        if (ts.eStopped)
+                        {
+                            color = ImVec4(1.0f, 0.25f, 0.25f, 1.0f);
+                            return std::string("[DS: E-STOPPED ") + transport + "]";
+                        }
+                        if (ts.robotEnabled)
+                        {
+                            color = ImVec4(0.2f, 0.95f, 0.4f, 1.0f);
+                            return std::string("[DS: ENABLED ") +
+                                (ts.autonomous ? "AUTO" :
+                                 ts.testMode ? "TEST" : "TELEOP") +
+                                " " + transport + "]";
+                        }
+                        color = ImVec4(1.0f, 0.8f, 0.2f, 1.0f);
+                        return std::string("[DS: DISABLED ") + transport + "]";
+                    };
+
+                    for (uint32_t i = 0; i < roster.size(); ++i)
+                    {
+                        RosterEntry& entry = roster[i];
+                        auto* slot = world.GetSlot(i);
+                        const bool active = slot && slot->active;
+                        ImGui::PushID(static_cast<int>(i));
+                        ImVec4 badgeColor;
+                        const std::string badge = dsBadge(slot, badgeColor);
+                        std::string header = "Slot " + std::to_string(i) + " - " +
+                            (active ? slot->config.paths.displayName
+                                    : std::string("(empty)")) +
+                            " - " + kRosterStationLabels[entry.stationIdx] +
+                            " " + badge;
+                        if (ImGui::CollapsingHeader(header.c_str(),
+                                i == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+                        {
+                            ImGui::Text("SHM: %s",
+                                FRCBananaSim::Core::SimulationWorld::DefaultShmNameForSlot(i).c_str());
+                            ImGui::Text("BANANASIM_SHM_NAME=%s  |  WS port %u",
+                                FRCBananaSim::Core::SimulationWorld::DefaultShmNameForSlot(i).c_str(),
+                                static_cast<unsigned>(
+                                    FRCBananaSim::Core::SimulationWorld::DefaultWsPortForSlot(i)));
+                            ImGui::TextColored(badgeColor, "%s", badge.c_str());
+                            if (i == 0)
+                            {
+                                ImGui::TextWrapped("Configured at launch "
+                                    "(--robot / banana_sim.cfg); behavior "
+                                    "unchanged by the roster.");
+                            }
+                            else
+                            {
+                                ImGui::SetNextItemWidth(-90.0f);
+                                ImGui::InputText("##folder", entry.folder,
+                                                 sizeof(entry.folder));
+#ifdef _WIN32
+                                ImGui::SameLine();
+                                if (ImGui::Button("Browse..."))
+                                {
+                                    const std::string picked =
+                                        ShowRosterFolderDialog(entry.folder);
+                                    if (!picked.empty())
+                                        std::snprintf(entry.folder,
+                                            sizeof(entry.folder), "%s",
+                                            picked.c_str());
+                                }
+#endif
+                                ImGui::TextDisabled("Robot folder (manifest.json + sidecar.json)");
+                                ImGui::Combo("Station", &entry.stationIdx,
+                                             kRosterStationLabels, 7);
+                                // Duplicate-station warning (both directions).
+                                if (entry.stationIdx != 0)
+                                {
+                                    for (uint32_t j = 0; j < roster.size(); ++j)
+                                    {
+                                        if (j == i) continue;
+                                        auto* other = world.GetSlot(j);
+                                        if (other && other->active &&
+                                            roster[j].stationIdx == entry.stationIdx)
+                                            ImGui::TextColored(
+                                                ImVec4(1.0f, 0.8f, 0.2f, 1.0f),
+                                                "Warning: slot %u also uses %s",
+                                                j, kRosterStationLabels[entry.stationIdx]);
+                                    }
+                                }
+                                static const char* kPoseModes[2] = {
+                                    "Station pose", "Custom pose" };
+                                ImGui::Combo("Start pose", &entry.poseMode,
+                                             kPoseModes, 2);
+                                if (entry.poseMode == 0 &&
+                                    world.HasFieldManifest())
+                                {
+                                    const std::string key =
+                                        kRosterStationLabels[entry.stationIdx];
+                                    auto it = world.GetFieldManifest()
+                                        .allianceStations.find(key);
+                                    if (it == world.GetFieldManifest().allianceStations.end() ||
+                                        !it->second.hasStartPose)
+                                        ImGui::TextColored(
+                                            ImVec4(1.0f, 0.8f, 0.2f, 1.0f),
+                                            "Field pack defines no %s start "
+                                            "pose; a clear generic spot is used. "
+                                            "Pick Custom pose to place it.",
+                                            key.c_str());
+                                }
+                                ImGui::BeginDisabled(entry.poseMode == 0);
+                                ImGui::InputDouble("X (m)", &entry.xM);
+                                ImGui::InputDouble("Y (m)", &entry.yM);
+                                ImGui::InputDouble("Heading (deg)",
+                                                   &entry.headingDeg);
+                                ImGui::EndDisabled();
+                                if (ImGui::Button("Use station pose values") &&
+                                    world.HasFieldManifest())
+                                {
+                                    const std::string key =
+                                        kRosterStationLabels[entry.stationIdx];
+                                    auto it = world.GetFieldManifest()
+                                        .allianceStations.find(key);
+                                    if (it != world.GetFieldManifest().allianceStations.end() &&
+                                        it->second.hasStartPose)
+                                    {
+                                        entry.xM = it->second.xM;
+                                        entry.yM = it->second.yM;
+                                        entry.headingDeg = it->second.headingDeg;
+                                        entry.status = "Pose fields set from " +
+                                            key + " station pose.";
+                                    }
+                                    else
+                                    {
+                                        entry.status = "No " + key +
+                                            " start pose in the field pack.";
+                                    }
+                                }
+                                if (ImGui::Button(active ? "Apply / Rebuild"
+                                                         : "Add Robot"))
+                                    applyRosterSlot(i);
+                                ImGui::SameLine();
+                                ImGui::BeginDisabled(!active);
+                                if (ImGui::Button("Remove"))
+                                {
+                                    world.RemoveRobotSlot(i);
+                                    entry.status = "Removed.";
+                                }
+                                ImGui::EndDisabled();
+                                if (!entry.status.empty())
+                                    ImGui::TextWrapped("%s",
+                                                       entry.status.c_str());
+                            }
+                        }
+                        ImGui::PopID();
+                    }
                     ImGui::EndTabItem();
                 }
 
