@@ -1646,6 +1646,26 @@ namespace FRCBananaSim::Game
                         feedLine += rb;
                     }
                     lines.emplace_back(feedLine);
+                    // Shot calibration line: solved exit vs flywheel
+                    // surface demand/actual, so undershoot can be
+                    // measured instead of guessed (exit ratio is an
+                    // estimate in ShooterModule config).
+                    std::snprintf(buf, sizeof(buf),
+                        "Shot dist %.2f m solved exit %.2f m/s hood "
+                        "%.0f deg elev %.0f deg | wheel surface "
+                        "demand %.2f actual %.2f m/s (ratio est %.2f)",
+                        solution.distanceM, solution.exitSpeedMps,
+                        glm::degrees(solution.hoodJointRad),
+                        glm::degrees(autoAim.config
+                            .baseElevationRadEstimate +
+                            autoAim.config.hoodSignEstimate *
+                                solution.hoodJointRad),
+                        std::abs(ss.targetFlywheelJointRadPerSec) *
+                            shooter.flywheel.rollerRadiusM,
+                        std::abs(ss.actualFlywheelJointRadPerSec) *
+                            shooter.flywheel.rollerRadiusM,
+                        shooter.config.exitSpeedRatioEstimate);
+                    lines.emplace_back(buf);
                     // Nearest free ball to the chassis: if shooting
                     // still jams, this says where the closest ball
                     // sits (basket ~0.2-0.4 m, funnel ~0.45 m from

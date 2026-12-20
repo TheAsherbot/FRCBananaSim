@@ -17,7 +17,16 @@ namespace FRCBananaSim::Game::RobotLogic
             // flywheel + hood squeeze. Estimate: measure on the real
             // robot (or in Main shot records) and set here; AutoAim
             // solves exit speed, this converts it to flywheel speed.
-            double exitSpeedRatioEstimate = 0.85;
+            // 0.85 was far too optimistic: shots fell well short on
+            // Asher's build (2026-12-20) even with the wheel at
+            // demand. A single wheel + passive hood slips a lot --
+            // the ball only gets part of the surface speed during
+            // the short squeeze contact, and less Magnus spin than
+            // the solver assumes. 0.60 is the typical single-wheel
+            // FRC range (0.55-0.65) and raises surface demand by
+            // 0.85/0.60 = 1.42x; range scales ~speed^2, so the old
+            // value landed at roughly half the solved range.
+            double exitSpeedRatioEstimate = 0.60;
             // Flywheel spin sign that shoots forward. +1 (Asher,
             // 2026-12-19: -1 ran the wheel backwards on his build).
             double flywheelDirectionSignEstimate = 1.0;
