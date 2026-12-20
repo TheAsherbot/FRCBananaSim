@@ -413,7 +413,6 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunFmsGatingTest(ctx);
-        RunMatchRecordGatingTest(ctx);
         }
         else if (arg == "--calibration-split-view")
         {
