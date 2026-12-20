@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <string>
 
 namespace FRCBananaSim::Game
@@ -21,11 +22,18 @@ namespace FRCBananaSim::Game
         int qualityIndex = 1;
         bool fieldCentric = true; // plan Q5: field-centric default
         int cameraIndex = 4;      // follow blue-to-red (GameCameras)
+        // Measured ball-exit / flywheel-surface speed ratio, fitted
+        // in game from actual shots (GameApp shot measurement).
+        // 0 = never measured; the ShooterModule estimate is used
+        // until the first measured shot replaces it.
+        double exitSpeedRatio = 0.0;
 
         void Clamp()
         {
             qualityIndex = std::clamp(qualityIndex, 0, 3);
             cameraIndex = std::clamp(cameraIndex, 0, 4);
+            if (exitSpeedRatio != 0.0)
+                exitSpeedRatio = std::clamp(exitSpeedRatio, 0.15, 0.90);
         }
     };
 
@@ -40,6 +48,14 @@ namespace FRCBananaSim::Game
         out += std::string("field_centric=") +
                (clamped.fieldCentric ? "1" : "0") + "\n";
         out += "camera=" + std::to_string(clamped.cameraIndex) + "\n";
+        if (clamped.exitSpeedRatio > 0.0)
+        {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf),
+                          "exit_speed_ratio=%.4f\n",
+                          clamped.exitSpeedRatio);
+            out += buf;
+        }
         return out;
     }
 
@@ -99,6 +115,17 @@ namespace FRCBananaSim::Game
                 const std::string v = lower(value);
                 if (v == "1" || v == "true") s.fieldCentric = true;
                 else if (v == "0" || v == "false") s.fieldCentric = false;
+            }
+            else if (key == "exit_speed_ratio")
+            {
+                try
+                {
+                    size_t used = 0;
+                    const double ratio = std::stod(value, &used);
+                    if (used == value.size() && ratio > 0.0)
+                        s.exitSpeedRatio = ratio;
+                }
+                catch (...) {}
             }
         }
         s.Clamp();

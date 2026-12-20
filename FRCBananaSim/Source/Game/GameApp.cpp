@@ -22,6 +22,7 @@
 #include "Field/FieldLoader.h"
 #include "Field/FieldSchema.h"
 #include "Physics/Components/JointComponent.h"
+#include "Physics/Components/RigidBodyComponent.h"
 #include "Physics/JoltContext.h"
 #include "Playground/RobotSession.h"
 #include "Renderer/Components/MeshComponent.h"
@@ -35,7 +36,6 @@
 #include "Telemetry/TelemeteryViewer/ProfilerWindow.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
-#include "Telemetry/TelemeteryViewer/TelemetryOverlay.h"
 #include "Utils/Log.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -51,6 +51,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -640,6 +641,16 @@ namespace FRCBananaSim::Game
         autoAim.config.hasTurret = turret.turret.present;
         autoAim.config.turretCenterAzimuthRad = turret.CenterAzimuthRad();
         autoAim.config.turretHalfRangeRad = turret.HalfRangeRad();
+        // Exit-speed ratio measured from real shots in a previous
+        // session (settings file) beats the module estimate.
+        if (settings.exitSpeedRatio > 0.0)
+        {
+            shooter.config.exitSpeedRatioEstimate =
+                settings.exitSpeedRatio;
+            std::cout << "[BananaGame] exit-speed ratio "
+                      << settings.exitSpeedRatio
+                      << " (measured, from settings)\n";
+        }
 
         // Hub target: the hub OPENING, not the scoring-zone center.
         // Block_Field's blue_score zone center is (5.0, 3.84, 1.0) --
@@ -872,12 +883,12 @@ namespace FRCBananaSim::Game
         }
         GameActions actions;
         bool quit = false;
-        // F3 cycles the same profiler Main has: Off -> Minimal
-        // (FPS overlay + debug lines) -> Full (flame-graph
-        // ProfilerWindow) -> Off.
+        // F3 cycles: Off -> Minimal (FPS + shot line only; Asher
+        // 2026-12-20: the big informational box was not helpful)
+        // -> Full (flame-graph ProfilerWindow) -> Off. Profile log
+        // recording runs at both levels.
         int profilerLevel = 0;
         Telemetry::ProfilerWindow profilerWindow;
-        Telemetry::TelemetryOverlay telemetryOverlay;
         MatchFlow::Countdown countdown;
         // Countdown runs on wall time, not frame dt: Engine dt is
         // clamped to 0.1 s, so slow frames stretched 3 s of countdown
@@ -964,6 +975,35 @@ namespace FRCBananaSim::Game
         RobotLogic::AutoAim::Solution solution;
         // Turret center of travel: wheel side straight back (left-back-right).
         double holdTurretAzimuthRad = RobotLogic::kPi; // wheel side back at center
+
+        // ---- Measured shot calibration ----
+        // The exit-speed ratio was a guess (0.85, then 0.60) and
+        // shots still fell well short: no harness on Linux runs
+        // Jolt ball/roller contact, so exit speed was never
+        // measured. Measure it here instead: a ball crossing a
+        // 0.65 m ring around the chassis, fast, rising and moving
+        // outward shortly after Space was held, is a shot leaving
+        // the shooter. Its speed relative to the chassis divided
+        // by the flywheel surface speed (recent peak, the wheel
+        // slows as the ball leaves) is one ratio sample; the
+        // median of the last samples replaces the estimate and
+        // persists in settings. Elevation is logged too, so a
+        // hood-mapping error shows up as measured-vs-solved
+        // elevation instead of hiding inside the ratio.
+        struct ShotSample
+        {
+            double measuredExitMps = 0.0;
+            double measuredElevDeg = 0.0;
+            double solvedExitMps = 0.0;
+            double solvedElevDeg = 0.0;
+            double wheelSurfaceMps = 0.0;
+            double ratio = 0.0;
+        };
+        std::vector<ShotSample> shotSamples;
+        std::unordered_map<std::uint32_t, bool> ballInsideRing;
+        std::unordered_map<std::uint32_t, double> ballLastShotS;
+        double lastShootHeldS = -1e9;
+        double wheelSurfacePeakMps = 0.0;
 
         auto resetMatch = [&]()
         {
@@ -1112,6 +1152,10 @@ namespace FRCBananaSim::Game
             limelight.Reset();
             estimate = AnalyticalLimelight::Estimate{};
             solution = RobotLogic::AutoAim::Solution{};
+            ballInsideRing.clear();
+            ballLastShotS.clear();
+            lastShootHeldS = -1e9;
+            wheelSurfacePeakMps = 0.0;
             holdTurretAzimuthRad = RobotLogic::kPi;
             nextSolveS = simTimeS;
             cameras.Snap(robotEnginePos());
@@ -1280,6 +1324,18 @@ namespace FRCBananaSim::Game
                 SIM_PROFILE_SCOPE("Game::Shooter");
                 shooter.Apply(shootCmd, dt, slot->outputs, inputs);
             }
+            if (effective.shoot) lastShootHeldS = simTimeS;
+            {
+                const double surface =
+                    std::abs(shooter.GetStatus()
+                                 .actualFlywheelJointRadPerSec) *
+                    shooter.flywheel.rollerRadiusM;
+                // Recent peak (0.5 s decay): the wheel slows while
+                // the ball is in the squeeze, so the surface speed
+                // that launched it is the peak just before exit.
+                wheelSurfacePeakMps = std::max(
+                    wheelSurfacePeakMps * std::exp(-dt / 0.5), surface);
+            }
 
             // Human player feeds on F/X only -- no auto cadence.
             // Stock is finite (startingStock, 24); PieceManager
@@ -1301,6 +1357,105 @@ namespace FRCBananaSim::Game
             {
                 SIM_PROFILE_SCOPE("Game::WorldStep");
                 world.Step(dt);
+            }
+
+            // Measured shot detection (see shotSamples above).
+            // Engine frame: y is up, x/z are the field plane.
+            {
+                constexpr double kRingM = 0.65;
+                auto scanPieces = [&](const std::vector<
+                                          Core::ECS::Core::Entity>& pieces)
+                {
+                    for (auto e : pieces)
+                    {
+                        const auto* wt = scene.GetComponent<
+                            Core::ECS::Components::
+                                WorldTransformComponent>(e);
+                        const auto* rb = scene.GetComponent<
+                            Physics::Components::RigidBodyComponent>(e);
+                        if (!wt || !rb) continue;
+                        const glm::vec3 rel =
+                            wt->worldPosition - chassisWorld.position;
+                        const double horiz =
+                            std::hypot(rel.x, rel.z);
+                        const bool inside = horiz < kRingM;
+                        const bool wasInside =
+                            ballInsideRing.count(e) &&
+                            ballInsideRing[e];
+                        ballInsideRing[e] = inside;
+                        if (inside || !wasInside) continue;
+                        // Crossed out of the ring this step.
+                        if (simTimeS - lastShootHeldS > 1.5) continue;
+                        if (ballLastShotS.count(e) &&
+                            simTimeS - ballLastShotS[e] < 1.0)
+                            continue;
+                        const glm::vec3 vel = rb->linearVelocity -
+                            chassisWorld.linearVelocity;
+                        const double speed = glm::length(vel);
+                        const double horizSpeed =
+                            std::hypot(vel.x, vel.z);
+                        const double radial = horiz > 1e-6
+                            ? (vel.x * rel.x + vel.z * rel.z) / horiz
+                            : 0.0;
+                        if (speed < 3.5 || vel.y < 1.0 ||
+                            radial < 1.5 ||
+                            wt->worldPosition.y < 0.35 ||
+                            !solution.valid ||
+                            wheelSurfacePeakMps < 3.0)
+                            continue;
+                        ShotSample s;
+                        s.measuredExitMps = speed;
+                        s.measuredElevDeg = glm::degrees(
+                            std::atan2(static_cast<double>(vel.y),
+                                       horizSpeed));
+                        s.solvedExitMps = solution.exitSpeedMps;
+                        s.solvedElevDeg = glm::degrees(
+                            autoAim.config.baseElevationRadEstimate +
+                            autoAim.config.hoodSignEstimate *
+                                solution.hoodJointRad);
+                        s.wheelSurfaceMps = wheelSurfacePeakMps;
+                        s.ratio = speed / wheelSurfacePeakMps;
+                        if (s.ratio < 0.10 || s.ratio > 1.0)
+                        {
+                            std::cout << "[BananaGame] shot "
+                                         "discarded (ratio "
+                                      << s.ratio << ")\n";
+                            continue;
+                        }
+                        ballLastShotS[e] = simTimeS;
+                        shotSamples.push_back(s);
+                        if (shotSamples.size() > 7)
+                            shotSamples.erase(shotSamples.begin());
+                        std::vector<double> ratios;
+                        for (const auto& x : shotSamples)
+                            ratios.push_back(x.ratio);
+                        std::sort(ratios.begin(), ratios.end());
+                        const double fitted =
+                            ratios[ratios.size() / 2];
+                        shooter.config.exitSpeedRatioEstimate =
+                            std::clamp(fitted, 0.15, 0.90);
+                        settings.exitSpeedRatio =
+                            shooter.config.exitSpeedRatioEstimate;
+                        saveSettings();
+                        std::cout << "[BananaGame] shot measured "
+                                     "exit "
+                                  << s.measuredExitMps << " m/s elev "
+                                  << s.measuredElevDeg
+                                  << " deg | solved "
+                                  << s.solvedExitMps << " m/s elev "
+                                  << s.solvedElevDeg
+                                  << " deg | wheel surface "
+                                  << s.wheelSurfaceMps
+                                  << " m/s | ratio " << s.ratio
+                                  << " -> fitted "
+                                  << shooter.config
+                                         .exitSpeedRatioEstimate
+                                  << " (" << shotSamples.size()
+                                  << " samples)\n";
+                    }
+                };
+                scanPieces(world.GetManagedPieceEntities());
+                scanPieces(world.GetFreePieceEntities());
             }
         });
         engine.SetUpdateCallback([&](double dt)
@@ -1536,169 +1691,50 @@ namespace FRCBananaSim::Game
 
             if (profilerLevel > 0)
             {
-                const auto& gpu = renderer.GetGpuFrameStats();
-                telemetryOverlay.Render(gpu.trianglesSubmitted,
-                                        gpu.drawCalls);
+                // Minimal F3: FPS + shot calibration only (Asher
+                // 2026-12-20: big informational box removed; the
+                // profile log still records full scope timings).
                 char buf[512];
                 std::vector<std::string> lines;
+                const auto& history = Telemetry::TelemetryManager::
+                    Get().GetFrameHistory();
+                double frameSum = 0.0;
+                for (const auto& f : history)
+                    frameSum += f.totalFrameMs;
+                const double n = history.empty()
+                    ? 1.0 : static_cast<double>(history.size());
+                std::snprintf(buf, sizeof(buf), "FPS %.1f",
+                    frameSum > 0.0 ? 1000.0 / (frameSum / n) : 0.0);
+                lines.emplace_back(buf);
+                const auto& ss = shooter.GetStatus();
+                std::snprintf(buf, sizeof(buf),
+                    "Shot dist %.2f m solved exit %.2f m/s hood "
+                    "%.0f deg elev %.0f deg | wheel surface "
+                    "demand %.2f actual %.2f m/s (ratio %.2f%s)",
+                    solution.distanceM, solution.exitSpeedMps,
+                    glm::degrees(solution.hoodJointRad),
+                    glm::degrees(autoAim.config
+                        .baseElevationRadEstimate +
+                        autoAim.config.hoodSignEstimate *
+                            solution.hoodJointRad),
+                    std::abs(ss.targetFlywheelJointRadPerSec) *
+                        shooter.flywheel.rollerRadiusM,
+                    std::abs(ss.actualFlywheelJointRadPerSec) *
+                        shooter.flywheel.rollerRadiusM,
+                    shooter.config.exitSpeedRatioEstimate,
+                    shotSamples.empty() ? " est" : " fitted");
+                lines.emplace_back(buf);
+                if (!shotSamples.empty())
                 {
-                    const auto& history = Telemetry::TelemetryManager::
-                        Get().GetFrameHistory();
-                    double frameSum = 0.0, physSum = 0.0, rendSum = 0.0,
-                           presSum = 0.0, worst = 0.0;
-                    for (const auto& f : history)
-                    {
-                        frameSum += f.totalFrameMs;
-                        physSum += f.physicsMs;
-                        rendSum += f.renderMs;
-                        presSum += f.presentMs;
-                        worst = std::max(worst, f.totalFrameMs);
-                    }
-                    const double n = history.empty()
-                        ? 1.0 : static_cast<double>(history.size());
-                    const auto& profile = renderer.GetRenderSettings();
+                    const auto& last = shotSamples.back();
                     std::snprintf(buf, sizeof(buf),
-                        "FPS %.1f frame %.2f ms (worst %.2f) physics "
-                        "%.2f render %.2f present %.2f",
-                        frameSum > 0.0 ? 1000.0 / (frameSum / n) : 0.0,
-                        frameSum / n, worst, physSum / n, rendSum / n,
-                        presSum / n);
+                        "Last shot measured exit %.2f m/s elev %.0f "
+                        "deg (solved %.2f m/s elev %.0f) ratio %.2f "
+                        "(%zu samples)",
+                        last.measuredExitMps, last.measuredElevDeg,
+                        last.solvedExitMps, last.solvedElevDeg,
+                        last.ratio, shotSamples.size());
                     lines.emplace_back(buf);
-                    std::snprintf(buf, sizeof(buf),
-                        "GPU tris %llu draws %u shadow %.2f ms (%d "
-                        "passes) main %.2f post %.2f lights %d",
-                        static_cast<unsigned long long>(
-                            gpu.trianglesSubmitted),
-                        gpu.drawCalls, gpu.shadowMs, gpu.shadowPasses,
-                        gpu.mainPassMs, gpu.postMs, profile.rig.lightCount);
-                    lines.emplace_back(buf);
-                    {
-                        auto& jolt = world.GetJoltContext();
-                        const unsigned awake = jolt.IsInitialized()
-                            ? jolt.GetPhysicsSystem().GetNumActiveBodies(
-                                  JPH::EBodyType::RigidBody)
-                            : 0u;
-                        std::snprintf(buf, sizeof(buf),
-                            "Awake dynamic bodies %u (balls+robot) | "
-                            "physics/step %.2f ms at 4 steps/frame cap",
-                            awake, (physSum / n) / 4.0);
-                        lines.emplace_back(buf);
-                    }
-                    std::snprintf(buf, sizeof(buf),
-                        "Balls %zu managed + %zu free | tier %s "
-                        "shadows %s bloom %s robotGLB %s | F3 profiler",
-                        world.GetManagedPieceEntities().size(),
-                        world.GetFreePieceEntities().size(),
-                        QualityName(qualityIndex),
-                        profile.shadows.projectionMode ==
-                                Renderer::ShadowProjectionMode::Off
-                            ? "off" : "on",
-                        profile.postProcess.bloomEnabled ? "on" : "off",
-                        profile.smartPbr.renderRobotGlbMeshes
-                            ? "on" : "off");
-                    lines.emplace_back(buf);
-                    std::snprintf(buf, sizeof(buf),
-                        "Gyro heading %.0f deg | drive field ref %.0f deg "
-                        "| spawn heading %.0f deg (gyro must match "
-                        "spawn at match start)",
-                        glm::degrees(slot->outputs.gyroYaw),
-                        glm::degrees(drive.fieldReferenceYawRad),
-                        startPose.headingDeg);
-                    lines.emplace_back(buf);
-                    const auto& ts = turret.GetStatus();
-                    std::snprintf(buf, sizeof(buf),
-                        "Turret target %.0f cur %.0f deg (stops %.0f..%.0f) "
-                        "onTarget %s | pivot %s | feed stock %d",
-                        glm::degrees(ts.targetAzimuthRad),
-                        glm::degrees(ts.currentAzimuthRad),
-                        glm::degrees(ts.minAzimuthRad),
-                        glm::degrees(ts.maxAzimuthRad),
-                        ts.onTarget ? "yes" : "no",
-                        intake.GetStatus().deployedTarget
-                            ? "deployed" : "stowed",
-                        (feedSpawnerIndex >= 0 &&
-                         world.GetPieceManager())
-                            ? world.GetPieceManager()->SpawnerStock(
-                                  feedSpawnerIndex)
-                            : -1);
-                    lines.emplace_back(buf);
-                    const auto& ss = shooter.GetStatus();
-                    std::snprintf(buf, sizeof(buf),
-                        "Feed %s (no lock) | turretInRange %s onTarget %s | "
-                        "flywheelAtSpeed %s (%.0f/%.0f rad/s) | "
-                        "hoodSettled %s",
-                        ss.feeding ? "RUNNING" : "idle (Space to shoot)",
-                        solution.turretInRange ? "yes" : "NO",
-                        ts.onTarget ? "yes" : "no",
-                        ss.flywheelAtSpeed ? "yes" : "no",
-                        ss.actualFlywheelJointRadPerSec,
-                        ss.targetFlywheelJointRadPerSec,
-                        ss.hoodSettled ? "yes" : "no");
-                    lines.emplace_back(buf);
-                    std::string feedLine = "Feed rollers actual rad/s:";
-                    for (const auto& r : shooter.feedRollers)
-                    {
-                        char rb[96];
-                        std::snprintf(rb, sizeof(rb), " %s %.0f",
-                            r.name.c_str(),
-                            RobotLogic::JointVelocityRadPerSec(
-                                r, slot->outputs));
-                        feedLine += rb;
-                    }
-                    lines.emplace_back(feedLine);
-                    // Shot calibration line: solved exit vs flywheel
-                    // surface demand/actual, so undershoot can be
-                    // measured instead of guessed (exit ratio is an
-                    // estimate in ShooterModule config).
-                    std::snprintf(buf, sizeof(buf),
-                        "Shot dist %.2f m solved exit %.2f m/s hood "
-                        "%.0f deg elev %.0f deg | wheel surface "
-                        "demand %.2f actual %.2f m/s (ratio est %.2f)",
-                        solution.distanceM, solution.exitSpeedMps,
-                        glm::degrees(solution.hoodJointRad),
-                        glm::degrees(autoAim.config
-                            .baseElevationRadEstimate +
-                            autoAim.config.hoodSignEstimate *
-                                solution.hoodJointRad),
-                        std::abs(ss.targetFlywheelJointRadPerSec) *
-                            shooter.flywheel.rollerRadiusM,
-                        std::abs(ss.actualFlywheelJointRadPerSec) *
-                            shooter.flywheel.rollerRadiusM,
-                        shooter.config.exitSpeedRatioEstimate);
-                    lines.emplace_back(buf);
-                    // Nearest free ball to the chassis: if shooting
-                    // still jams, this says where the closest ball
-                    // sits (basket ~0.2-0.4 m, funnel ~0.45 m from
-                    // chassis center) and whether it is moving.
-                    {
-                        const auto chassisPose =
-                            Robot::LinkFrame::GetWorld(
-                                scene, slot->robot.chassisEntity,
-                                &world.GetJoltContext());
-                        double bestDist = 1e9;
-                        glm::vec3 bestPos(0.0f);
-                        for (auto e : world.GetFreePieceEntities())
-                        {
-                            const auto* wt = scene.GetComponent<
-                                Core::ECS::Components::
-                                    WorldTransformComponent>(e);
-                            if (!wt) continue;
-                            const double d = glm::length(
-                                wt->worldPosition -
-                                chassisPose.position);
-                            if (d < bestDist)
-                            {
-                                bestDist = d;
-                                bestPos = wt->worldPosition;
-                            }
-                        }
-                        std::snprintf(buf, sizeof(buf),
-                            "Nearest free ball %.2f m from chassis "
-                            "center, height %.2f m (jam check)",
-                            bestDist > 1e8 ? -1.0 : bestDist,
-                            static_cast<double>(bestPos.y));
-                        lines.emplace_back(buf);
-                    }
                 }
                 DrawDebugOverlay(lines);
             }
