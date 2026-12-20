@@ -10,8 +10,8 @@ Deliver a complete, season-reusable parallel autonomous-testing environment for 
 1. **Lockstep Drive & Headless Speed Control** — Wire the already-built lockstep primitives (`simStepRequestSeq` / `clientStepAckSeq` handshake, `halsim_bananasim` `PauseTiming` / `StepTiming`) into an actual driver: `SharedMemoryBridge::StepLockstepSync()` currently has **zero callers**, so `BANANASIM_LOCKSTEP=1` robot code would pause and wait forever. **[Locked: lockstep wiring first — nothing else in 8C matters until lockstep is driven end-to-end.]** Add `--lockstep`, `--speed <1.0..20.0>` **[Locked: max sim speed 20×, not v1's 30×]**, `--shm-name`, `--ws-port`, `--nt4-port`, `--exit-after-sim-s`, and `--pose` to the existing `FRCBananaSimHeadless` executable, with achieved-speed telemetry and a clear ack-timeout failure path (never hang forever silently).
 2. **Fleet GUI App (Own Executable) & `FleetCoordinator` (1–50 instances, 1–20× speed)** — Build Fleet as its **own GUI app, 100%** **[Locked: not a panel in Main; separate executable like MatchRecorder, CMake-only target, never added to the VS Main project]**, backed by a `FleetCoordinator` that spawns `1–50` headless worker pairs (one headless BananaSim + one copy of the team's robot code in WPILib sim mode per worker) at `1–20×`. **[Locked: worker cap is 50; the auto-benchmark *recommends* a count (expected ~10) and the recommendation never forbids going higher.]** The GUI controls the whole fleet — worker count, sim speed, **Start / Pause / Resume / Stop**, per-worker status, and a results table — so the user never opens instances by hand.
 3. **Watched Fleet Member (Independent Render Rate)** — Pick any one fleet member to render live while it runs the **identical physics/lockstep** as the headless workers; it just also draws. **[Locked: render FPS is independent of sim speed — e.g. 30 FPS render at 20× sim speed = one rendered frame per ~0.67 s of sim time.]**
-4. **Environment Picker (Compute Savings)** — Per fleet run, select the simulation environment to save compute: field pack, **full field / half field**, and **ball count (none / few / full)** **[Locked]**, plus robot folder / robot code exe and start pose/station. The same environment applies to every worker in a run (per-worker variation only if a later need appears). Fewer balls means much cheaper Jolt, so auto-routine testing that does not need game pieces runs faster and with more workers.
-5. **Fleet Benchmark & Per-Machine Profile** — Automated benchmarking that probes instance counts against a fixed workload and recommends `(instances, speedX)` from the throughput knee, saved to `FRCBananaSim/Saved/fleet_profile.json` (git-ignored) with user override controls that always win over the recommendation. The match **roster UI** (Main slots 1–6 for 6-robot matches) is included as a separate, Fleet-independent deliverable **[Locked: roster UI is separate from Fleet]**.
+4. **Environment Picker (Compute Savings)** — Per fleet run, select the simulation environment to save compute: field pack, **Field: None / 1/4 / 1/2 / Full**, **Ball Count: None / Few / Half / Full**, and **Limelight: None / Analytical / Full (pixel)** — all user-selectable dropdowns, nothing forced **[Locked]**, plus robot folder / robot code exe and start pose/station. The same environment applies to every worker in a run (per-worker variation only if a later need appears). Fewer balls means much cheaper Jolt, so auto-routine testing that does not need game pieces runs faster and with more workers.
+5. **Fleet Benchmark & Per-Machine Profile** — Automated benchmarking that probes instance counts against the **user-selected environment** (no forced worst case) and recommends `(instances, speedX)` from the throughput knee, saved to `FRCBananaSim/Saved/fleet_profile.json` (git-ignored) with user override controls that always win over the recommendation. The match **roster UI** (Main slots 1–6 for 6-robot matches) is included as a separate, Fleet-independent deliverable **[Locked: roster UI is separate from Fleet]**.
 
 ---
 
@@ -27,7 +27,7 @@ Deliver a complete, season-reusable parallel autonomous-testing environment for 
 
 > [!WARNING]
 > **Vision & Recorder Port Collisions Across Workers:**
-> Limelight HTTP servers bind fixed ports (`5800`/`5801`/`5807`, +10 per camera) and NT4 defaults to `5810`, so N fleet workers collide without per-worker port offsets. **[Locked: analytical vision stays as-is — fail-closed, opt-in only (`--allow-analytical-vision-headless`), for fleet/headless where rendering N cameras is impossible; Block 11 pixel vision remains the real path in Main and is off in Fleet.]** **[Locked: BananaSimRecorder is off by default in fleet runs; every worker still gets a distinct NT4 port so recordings never land in one configurator.]** Calibration no longer needs Fleet (BananaSimRecorder + configurator fit does it) and match recording exists (MatchRecorder); Fleet's unique value is parallel auto-routine / behavior rollouts.
+> Limelight HTTP servers bind fixed ports (`5800`/`5801`/`5807`, +10 per camera) and NT4 defaults to `5810`, so N fleet workers collide without per-worker port offsets. **[Locked: analytical vision stays as-is — fail-closed, opt-in only (`--allow-analytical-vision-headless`), for fleet/headless where rendering N cameras is impossible; Block 11 pixel vision remains the real path in Main; in Fleet it is the user-selectable **Full** Limelight option — allowed, never forced, and expected to need a very strong PC at fleet scale.]** **[Locked: BananaSimRecorder is off by default in fleet runs; every worker still gets a distinct NT4 port so recordings never land in one configurator.]** Calibration no longer needs Fleet (BananaSimRecorder + configurator fit does it) and match recording exists (MatchRecorder); Fleet's unique value is parallel auto-routine / behavior rollouts.
 
 > [!NOTE]
 > **2027 SystemCore Timing Is Owned by Recorder P1.5:**
@@ -69,7 +69,7 @@ flowchart TB
     end
 
     subgraph Environment["5. Environment Picker (Same for All Workers in a Run)"]
-        ENV["Field Pack + Full/Half Field + Ball Count (None/Few/Full)"]
+        ENV["Field Pack + Field (None/1-4/1-2/Full) + Balls (None/Few/Half/Full) + Limelight (None/Analytical/Full)"]
         ENV --> W0
         ENV --> WATCH
     end
@@ -81,7 +81,7 @@ flowchart TB
 - SHM: `Local\BananaSimSharedStateV4_fleet_<i>`
 - HALSim WebSocket: `3400 + i`
 - NT4: `5900 + i` (recorder off by default; if enabled, recordings stay per-worker)
-- Limelight HTTP (only if analytical vision is opted in): base `5800`/`5801`/`5807` offset per worker; pixel vision never runs in Fleet.
+- Limelight HTTP (Analytical or Full selected): base `5800`/`5801`/`5807` offset per worker; None binds no vision ports.
 
 ---
 
@@ -98,9 +98,9 @@ Components are ordered bottom-up by dependency layer.
   - `--speed <1.0..20.0>` (decoupled speed multiplier; removes real-time pacing in lockstep/accelerated mode)
   - `--shm-name <name>`, `--ws-port <port>`, `--nt4-port <port>`
   - `--exit-after-sim-s <seconds>` & `--pose <x,y,headingDeg>`
-  - Environment flags: `--field <name|dir>`, `--half-field`, `--balls none|few|full`
+  - Environment flags: `--field <name|dir>`, `--field-extent none|quarter|half|full`, `--balls none|few|half|full`, `--limelight none|analytical|full`
 - Achieved-speed telemetry (`achievedSpeedX`, `simTimeS`, `cpuMsPerStep`) reported for the Fleet heartbeat without throttling the worker.
-- Analytical vision remains fail-closed opt-in (`--allow-analytical-vision-headless`); recorder off by default.
+- Analytical vision remains fail-closed opt-in (`--allow-analytical-vision-headless`, set only when Limelight=Analytical); Limelight=Full runs Block 11 pixel vision per worker; recorder off by default.
 - DLL recopy step (`build_dll.bat`) verified and documented; stale DLLs fail visibly by version/heartbeat mismatch.
 
 ### Component 2: Match Roster UI in Main
@@ -115,25 +115,25 @@ Components are ordered bottom-up by dependency layer.
 - **Multi-Process Worker Orchestrator (Windows `CreateProcess` + Win32 Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`):**
   - Guarantees zero orphaned/zombie child processes if the coordinator exits, stops, or crashes.
   - Supports `1..50` headless worker pairs (headless BananaSim + robot code), one of which may be the watched member:
-    - Worker `i = 0..N-1` gets unique `BANANASIM_SHM_NAME=Local\BananaSimSharedStateV4_fleet_<i>`, `HALSIMWS_PORT=3400+i`, `NT4_PORT=5900+i`, Limelight HTTP port offset (analytical opt-in only), `BANANASIM_LOCKSTEP=1`, `--speed <speedX>` (`1.0..20.0`).
+    - Worker `i = 0..N-1` gets unique `BANANASIM_SHM_NAME=Local\BananaSimSharedStateV4_fleet_<i>`, `HALSIMWS_PORT=3400+i`, `NT4_PORT=5900+i`, Limelight HTTP port offset (when Limelight is Analytical or Full), `BANANASIM_LOCKSTEP=1`, `--speed <speedX>` (`1.0..20.0`).
     - **Pause / Resume / Stop semantics:** pause stops pulsing lockstep (workers hold state, robot clocks held); resume continues pulsing; stop tears down every pair via the Job Object.
   - **Runs Whatever Robot Code Is Enabled:** Lockstep lives inside `halsim_bananasim` (`PauseTiming` + `StepTiming`), so Fleet runs Auto, Teleop, or Test code identically with zero robot-code changes.
   - **Live Status & Resource Control:** Reads lightweight per-worker heartbeat (`simTimeS`, `achievedSpeedX`, `score`, `robotPose`, `cpuMsPerStep`) for the Fleet GUI without throttling workers.
 
 #### [NEW] Fleet GUI App *(under `FRCBananaSim/Source/Tools/Fleet/`, own executable, CMake-only target — never added to the VS Main project)*
 - **Fleet Controls:** Worker count (`1..50`), sim speed (`1×..20×`), **Start / Pause / Resume / Stop**, per-worker status table, and results table (score, final pose, logged values) collected as runs finish. The user never opens instances by hand.
-- **Environment Picker:** Field pack dropdown (discovered packs), field extent (full / half), ball count (none / few / full, exact counts from the pack), robot folder / robot code exe picker, start pose/station, and the sweep variable (what varies per run).
+- **Environment Picker (all user-selectable, nothing forced):** Field pack dropdown (discovered packs); **Field: None / 1/4 / 1/2 / Full**; **Ball Count: None / Few / Half / Full**; **Limelight: None / Analytical / Full (pixel)**; robot folder / robot code exe picker, start pose/station, and the sweep variable (what varies per run). **Generic across every game/season [Locked]:** field fractions and ball counts are derived from the loaded field pack (its dimensions, colliders, spawners/grids, and piece counts) — no hardcoded 2026 field size, piece count, or game element names anywhere in Fleet, headless flags, or benchmark. Few/Half are fractions of the pack's own piece total; 1/4 and 1/2 field keep the corresponding fraction of the pack's field area/colliders by a generic rule, not a 2026 layout.
 - **Watched Worker:** Pick any one fleet member to render live at a user-picked render FPS independent of sim speed (e.g. 30 FPS at 20× = one rendered frame per ~0.67 s of sim time), running identical physics/lockstep as the headless workers.
 
 ### Component 4: Fleet Benchmark & Per-Machine Profile
 
 #### [NEW] `FleetBenchmark.h` & `FleetBenchmark.cpp` *(under `FRCBananaSim/Source/Fleet/`)*
-- **Deterministic Fixed Workload:** Spawns workers against the active robot + field pack + chosen environment (with either the user's robot command or a synthetic lockstep load generator) for a fixed simulated duration per trial, measuring wall-clock duration, per-instance achieved `speedX`, aggregate `simSecondsPerWallSecond`, host CPU %, and working-set RAM MB.
+- **Selected-Environment Workload (no forced worst case) [Locked]:** Benchmark spawns workers against the active robot + field pack + **the environment exactly as the user selected it** (Field / Ball Count / Limelight dropdowns) — it never forces full field, all balls, or Full vision. With either the user's robot command or a synthetic lockstep load generator, for a fixed simulated duration per trial, measuring wall-clock duration, per-instance achieved `speedX`, aggregate `simSecondsPerWallSecond`, host CPU %, and working-set RAM MB. **The recommendation is valid only for that selection and is labeled with it** (e.g. "12 workers @ 10× — Field 1/2, Balls Few, Limelight Analytical"); changing the environment re-labels/re-runs rather than silently reusing a stale number.
 - **Auto-Recommend Sweep (First):** Probes instance counts (`1..50`) and finds the highest `totalSimSecPerWallSec` knee where every instance still achieves `>= minAcceptableSpeedX`, recording both the recommended `(instances, speedX)` and the throughput curve. The cap stays 50; the recommendation is advice and user override is always allowed.
 - **Deferred v1 Modes:** Target Min Speed → Max Instances, and Target Min Instances → Fastest Speed, are added only if the auto-recommend sweep proves useful.
 - **Per-Machine Persistence (`FRCBananaSim/Saved/fleet_profile.json`):**
   - Add `FRCBananaSim/Saved/` to `.gitignore`.
-  - Stores CPU brand, core count, RAM, benchmark timestamp, sweep table, recommended `(instances, speedX)`, and user's saved overrides (`configuredInstances`, `configuredSpeedX`, `watchEnabled`, `watchRenderFps`, environment).
+  - Stores CPU brand, core count, RAM, benchmark timestamp, sweep table, recommended `(instances, speedX)`, **the exact environment selection the recommendation was measured under (field pack, Field extent, Ball Count, Limelight mode)**, and user's saved overrides (`configuredInstances`, `configuredSpeedX`, `watchEnabled`, `watchRenderFps`, environment). GUI shows the label next to the recommendation; a different selection shows "not benchmarked for this environment" instead of applying the old number.
 
 ---
 
@@ -168,8 +168,8 @@ New test suites:
 ### Manual Verification (User Acceptance)
 1. **Lockstep & Speed (8C-1):** Run one robot code + headless sim at 20×: a 15 s auto completes in 0.75 s of wall time with the same result as the 1× run.
 2. **Match Roster (8C-2):** Build a full 6-robot match from the roster panel alone (folders, stations, start poses), start it, and confirm slot 0 behavior is unchanged.
-3. **Fleet GUI & Watched Member (8C-3):** From the Fleet GUI only, set worker count, speed, and environment (e.g. half field, few balls), launch the fleet with one watched member rendering at a picked FPS, pause/resume/stop, and confirm no leftover processes in Task Manager and results collected in the table.
-4. **Fleet Benchmark (8C-4):** Run the auto-recommend benchmark, confirm `Saved/fleet_profile.json` persists and the GUI defaults from it, then override above the recommendation (up to the 50 cap) and confirm the override persists.
+3. **Fleet GUI & Watched Member (8C-3):** From the Fleet GUI only, set worker count, speed, and environment (e.g. Field 1/2, Balls Few, Limelight Analytical), launch the fleet with one watched member rendering at a picked FPS, pause/resume/stop, and confirm no leftover processes in Task Manager and results collected in the table.
+4. **Fleet Benchmark (8C-4):** Run the auto-recommend benchmark under a chosen environment, confirm the recommendation is labeled with that selection, `Saved/fleet_profile.json` persists, and the GUI defaults from it only for that same selection, then override above the recommendation (up to the 50 cap) and confirm the override persists.
 
 ### Risks / Open Questions
 - **Instance ceiling is empirical.** Benchmark before trusting counts; IPC/memory may cap before CPU.
