@@ -31,12 +31,12 @@
 
   /**
    * Stuff to do:
-   *  - Make a FRCMatch.exe that just runs raven in a full match without any season code, or any ecternal file dependancies for a demo. Just the .exe
    *  - Add the fleet.
    *  - Optimize like crazy. rn it is really slow so fleet will not work very good. Make sure to actually test each optimization individually. Not just guess on what is fast. Or multiple at a time. Controlled testing.
    *      - Optimize the Physics Engine (Especially the balls. Need to figure out a better way to simulate 500 game elements.)
    *      - Optimize the Renderer (Nothing to do with limelight)
    *      - Optimize the limeligth algorithms. Make run async with rendering on Single thread. Also add 3 limelight modes. #1 Fast mode (analitical mode) that analitically solves the models with 100% percision. #2 In between mode (analitical + vision) that uses vision to correct the analitical model. #3 Vision only mode that uses vision to solve the models with 100% error percision.
+   *      - Optimize season code sending .dll thingy.
    *      - Add Multi threading for single instance.
    *      - Test different ways to run Multi threading on the fleet.
    *  - Add mechanism tests so I can easily test each part of the robot in the sim.
@@ -187,6 +187,7 @@ namespace
             center + orientation * glm::vec3(-halfExtents.x,  halfExtents.y,  halfExtents.z)
         };
 
+
         FRCBananaSim::Utils::DebugDraw::Line(c[0], c[1], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[1], c[2], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[2], c[3], color, depthTest);
@@ -232,6 +233,7 @@ namespace
                 if (e == robot.chassisEntity)
                 {
                     color = glm::vec3(0.2f, 0.5f, 1.0f);
+
                 }
 
                 switch (col->shape)
@@ -255,21 +257,25 @@ namespace
             {
                 for (const auto& c : fieldManifest->colliders)
                 {
+
                     if (c.hidden) continue;
                     const glm::dvec3 engD = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
                         c.centerM, fieldManifest->fieldLengthM, fieldManifest->fieldWidthM);
                     const glm::vec3 center(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
+
                     const glm::quat rot = FieldColliderEngineRotation(c);
                     const glm::vec3 color = c.oneWay
                         ? glm::vec3(0.25f, 0.85f, 0.95f)
                         : glm::vec3(0.90f, 0.65f, 0.25f);
                     glm::dvec3 h = c.halfExtentsM;
+
                     h.x = std::max(0.005, h.x);
                     h.y = std::max(0.005, h.y);
                     h.z = std::max(0.005, h.z);
 
                     if (c.shape == "Sphere")
                     {
+
                         const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max({h.x, h.y, h.z}));
                         FRCBananaSim::Utils::DebugDraw::Sphere(center, r, color, 12, depthTest);
                     }
@@ -282,6 +288,7 @@ namespace
                     else if (c.shape == "Cylinder")
                     {
                         const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+
                         const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.z);
                         FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, r, hh, color, 12, depthTest);
                     }
@@ -352,11 +359,13 @@ namespace
                 glm::quat linkRot(1.0f, 0.0f, 0.0f, 0.0f);
                 if (bb->parentLink != invalidEntity)
                 {
+
                     auto* wt = scene.GetComponent<WorldTransformComponent>(bb->parentLink);
                     auto* t = scene.GetComponent<TransformComponent>(bb->parentLink);
                     if (wt)
                     {
                         linkPos = wt->worldPosition;
+
                         linkRot = wt->worldRotation;
                     }
                     else if (t)
@@ -366,6 +375,7 @@ namespace
                     }
                 }
 
+
                 glm::vec3 p0 = linkPos + (linkRot * bb->emitterLocalPosM);
                 glm::vec3 p1 = linkPos + (linkRot * bb->receiverLocalPosM);
                 if (glm::distance(p0, p1) < 1e-4f) continue;
@@ -373,11 +383,13 @@ namespace
                 bool isTripped = bb->isBroken || bb->dioState;
                 glm::vec3 laserColor = isTripped
                     ? glm::vec3(1.0f, 0.15f, 0.15f)
+
                     : glm::vec3(0.1f, 0.95f, 0.3f);
 
                 FRCBananaSim::Utils::DebugDraw::Line(p0, p1, laserColor, false);
                 FRCBananaSim::Utils::DebugDraw::Sphere(p0, 0.015f, laserColor, 8, false);
                 FRCBananaSim::Utils::DebugDraw::Sphere(p1, 0.015f, laserColor, 8, false);
+
             }
         }
 
@@ -386,7 +398,9 @@ namespace
             for (const auto& [pe, trail] : trajectoryHistory)
             {
                 if (trail.size() < 2) continue;
+
                 glm::vec3 trailColor(1.0f, 0.55f, 0.1f);
+
                 for (size_t i = 0; i + 1 < trail.size(); ++i)
                 {
                     FRCBananaSim::Utils::DebugDraw::Line(trail[i], trail[i + 1], trailColor, depthTest);
@@ -397,16 +411,20 @@ namespace
         if (showWheelContacts && robot.swerveSystem)
         {
             auto* model = robot.swerveSystem->GetModel();
+
             auto* chassisT = scene.GetComponent<TransformComponent>(robot.chassisEntity);
             if (model && chassisT)
             {
                 const auto& cfg = model->GetConfig();
+
                 const float wheelR = static_cast<float>(cfg.tire.wheelRadius);
                 const float wheelW = static_cast<float>(cfg.tire.wheelWidth);
+
                 // chassisT is the base_link origin (at ground level; module
                 // pos_m Y = 0), not the plant CG. The plant hub offset
                 // (-centerOfMassHeight + wheelRadius) is relative to the
                 // CG, which sits centerOfMassOffset.z above the origin, so
+                // 
                 // relative to the origin the hub is at wheelRadius. Using
                 // the CG-relative offset here drew the wheels one CG
                 // height below the carpet once CompositeMassSystem set
