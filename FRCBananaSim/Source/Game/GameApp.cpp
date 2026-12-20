@@ -641,23 +641,60 @@ namespace FRCBananaSim::Game
         autoAim.config.turretCenterAzimuthRad = turret.CenterAzimuthRad();
         autoAim.config.turretHalfRangeRad = turret.HalfRangeRad();
 
-        // Hub target: blue alliance hub scoring zone from the field pack
-        // (blue alliance is the default; no alliance pick yet).
+        // Hub target: the hub OPENING, not the scoring-zone center.
+        // Block_Field's blue_score zone center is (5.0, 3.84, 1.0) --
+        // the exit slot halfway down the hub -- so aiming there sent
+        // every shot low into the hub structure (2026-12-19 redo).
+        // The opening is ringed by "Hub Rim" colliders: average
+        // their centers for xy, top of the rim for z (Block_Field:
+        // ~(4.53, 3.84, 1.84), the 72 in opening). Blue hub = rim
+        // colliders on the blue half of the field. Fallback: scoring
+        // zone center raised to the top of the zone.
         bool hasHub = false;
         RobotLogic::Vec3 hubTarget;
-        for (const auto& zone : fieldManifest.scoringZones)
         {
-            if (!Contains(zone.alliance, "blue")) continue;
-            if (zone.type != "PieceEntersZone") continue;
-            const bool isHub = Contains(zone.id, "hub") ||
-                               Contains(zone.name, "hub");
-            if (isHub || !hasHub)
+            double sumX = 0.0, sumY = 0.0, topZ = 0.0;
+            int rimCount = 0;
+            for (const auto& col : fieldManifest.colliders)
             {
-                hubTarget = { zone.centerM.x, zone.centerM.y, zone.centerM.z };
+                if (!Contains(col.name, "hub") ||
+                    !Contains(col.name, "rim"))
+                    continue;
+                if (col.centerM.x > fieldLengthM * 0.5) continue;
+                sumX += col.centerM.x;
+                sumY += col.centerM.y;
+                topZ = std::max(topZ,
+                                col.centerM.z + col.halfExtentsM.z);
+                ++rimCount;
+            }
+            if (rimCount > 0)
+            {
+                hubTarget = { sumX / rimCount, sumY / rimCount, topZ };
                 hasHub = true;
-                if (isHub) break;
             }
         }
+        if (!hasHub)
+        {
+            for (const auto& zone : fieldManifest.scoringZones)
+            {
+                if (!Contains(zone.alliance, "blue")) continue;
+                if (zone.type != "PieceEntersZone") continue;
+                const bool isHub = Contains(zone.id, "hub") ||
+                                   Contains(zone.name, "hub");
+                if (isHub || !hasHub)
+                {
+                    const double topZ = zone.centerM.z +
+                        std::max(zone.halfExtentsM.z, zone.halfHeightM);
+                    hubTarget = { zone.centerM.x, zone.centerM.y, topZ };
+                    hasHub = true;
+                    if (isHub) break;
+                }
+            }
+        }
+        if (hasHub)
+            std::cout << "[BananaGame] hub opening target ("
+                      << hubTarget.x << ", " << hubTarget.y << ", "
+                      << hubTarget.z << ") m\n";
         // Ball size/mass from the field pack piece type when declared.
         if (!fieldManifest.pieceTypes.empty())
         {

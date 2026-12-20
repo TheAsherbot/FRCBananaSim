@@ -42,11 +42,21 @@ namespace FRCBananaSim::Game::RobotLogic
             double spinFactorEstimate = 1.0;
             // Hood joint -> launch elevation mapping:
             // elevation = baseElevation + hoodSign * hoodJoint.
-            // Estimates: hood joint travel on Comp 2 is 0..15 deg; the
-            // base elevation is not in the sidecar. Measure on the real
-            // robot / in Main and set here.
-            double baseElevationRadEstimate = 48.0 * kPi / 180.0;
-            double hoodSignEstimate = 1.0;
+            // Derived from the sidecar hood arcs (2026-12-19 redo;
+            // the old 48 deg + hood guess was ~15 deg too shallow
+            // and the wrong sign, so far shots fell short and close
+            // shots overshot): Static_Hood and Moveing_Hood are both
+            // arc_ramps with start_angle 70.01 deg, radius 0.1651 m.
+            // In the engine arc basis (axis = robot left, u = up,
+            // v = robot front) the ball exits at the arc start,
+            // tangent pointing up/back at 70 deg above horizontal.
+            // The hood servo (0..15 deg) rotates the moving arc to
+            // open the exit, flattening the shot: elevation =
+            // 70 deg - hoodJoint, i.e. 55..70 deg. Still an estimate
+            // (servo rotation direction is not in the sidecar), but
+            // anchored to the arc geometry instead of guessed.
+            double baseElevationRadEstimate = 70.0 * kPi / 180.0;
+            double hoodSignEstimate = -1.0;
             double hoodMinJointRad = 0.0;
             double hoodMaxJointRad = 0.262;
             // Turret azimuth hard stops (robot-relative, from
@@ -60,8 +70,12 @@ namespace FRCBananaSim::Game::RobotLogic
             double maxExitSpeedMps = 18.0;  // flywheel capability estimate
             double minShotDistanceM = 1.0;  // closer = under the hub
             double maxShotDistanceM = 9.0;
-            // Prefer solutions entering the hub at least this steep.
+            // Prefer solutions entering the hub at least this steep,
+            // and among those the entry angle closest to the target
+            // (steep enough to drop in, flat enough to not need a
+            // mortar lob at long range).
             double minEntryAngleDegEstimate = 35.0;
+            double targetEntryAngleDegEstimate = 50.0;
             // Shooter exit point in robot frame (NWU, x fwd, y left).
             // Estimate: turret center, ~0.55 m up. Not in the sidecar.
             Vec3 shooterOffsetRobotM_Estimate{ 0.0, 0.0, 0.55 };

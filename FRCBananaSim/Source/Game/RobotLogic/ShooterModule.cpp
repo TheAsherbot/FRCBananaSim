@@ -84,11 +84,26 @@ namespace FRCBananaSim::Game::RobotLogic
             0.15, 0.0, 0.0, 0.10, 0.093, 0.0, 0.0 };
         for (const auto& roller : feedRollers)
         {
-            // Not shooting: leave feed demands untouched so a roller
-            // shared with the intake (bottom basket) keeps the intake
-            // module's demand. The flywheel idles spinning all match,
-            // so spinUp alone must not disable the feed rollers.
-            if (!cmd.feedRequested) continue;
+            // Not shooting (Space released): the funnel runs
+            // BACKWARDS (reverse of feed direction, Asher
+            // 2026-12-19) so balls back away from the shooter
+            // instead of creeping into it. The bottom basket is
+            // shared with the intake, so its demand stays untouched
+            // here and the intake module keeps control of it.
+            if (!cmd.feedRequested)
+            {
+                if (roller.name.find("unnel") != std::string::npos &&
+                    roller.rollerRadiusM > 1e-4)
+                {
+                    const double jointRadPerSec = -roller.directionSign *
+                        config.feedDirectionSignEstimate *
+                        config.feedSurfaceSpeedMpsEstimate /
+                        roller.rollerRadiusM;
+                    CommandJointVelocity(roller, jointRadPerSec,
+                                         kFeedGains, inputs);
+                }
+                continue;
+            }
             if (!m_status.feeding || roller.rollerRadiusM <= 1e-4)
             {
                 CommandDisabled(roller, inputs);

@@ -281,9 +281,25 @@ namespace FRCBananaSim::Game::RobotLogic
                 if (!candOk || cand.speed > c.maxExitSpeedMps) continue;
                 if (!fallback.ok || cand.entryDeg > fallback.entryDeg)
                     fallback = cand;
-                if (cand.entryDeg >= c.minEntryAngleDegEstimate &&
-                    (!best.ok || cand.speed < best.speed))
-                    best = cand;
+                // Score: entry angle near the target wins; speed
+                // breaks ties. (Old rule -- lowest speed above a
+                // minimum entry -- always pinned the hood to one
+                // end of travel, so hood angle never actually
+                // adjusted with distance.)
+                if (cand.entryDeg >= c.minEntryAngleDegEstimate)
+                {
+                    const double score =
+                        std::abs(cand.entryDeg -
+                                 c.targetEntryAngleDegEstimate) +
+                        0.5 * cand.speed;
+                    const double bestScore = best.ok
+                        ? std::abs(best.entryDeg -
+                                   c.targetEntryAngleDegEstimate) +
+                              0.5 * best.speed
+                        : 1e18;
+                    if (!best.ok || score < bestScore)
+                        best = cand;
+                }
             }
             const Candidate& chosen = best.ok ? best : fallback;
             if (!chosen.ok)
