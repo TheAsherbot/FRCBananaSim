@@ -25,6 +25,7 @@
 #pragma once
 
 #include "Field/FieldSchema.h"
+#include "Headless/PacingWaiter.h"
 
 #include <algorithm>
 #include <chrono>
@@ -407,9 +408,14 @@ namespace FRCBananaSim::Headless
      *        Pass an empty function for free-running pacing.
      * @param stepSlice Advances the sim exactly kRobotLoopSliceS.
      * @param onSlice Optional per-slice hook (telemetry/phase).
-     * Pacing sleeps only the remainder of slice/speedX; if compute
-     * overruns, achieved speed simply reports lower — slice size
-     * and order never change, so determinism holds at any speed.
+     * Pacing waits on an absolute deadline schedule
+     * (start + n * slice/speedX) via PacingWaiter, so a small
+     * wake overshoot is absorbed by the next slice instead of
+     * accumulating, and Windows timer-tick granularity cannot
+     * collapse achieved speed. If compute overruns a whole
+     * budget the schedule resyncs to now (no burst catch-up) and
+     * achieved speed simply reports lower — slice size and order
+     * never change, so determinism holds at any speed.
      */
     inline bool RunSlices(double durationSimS, double speedX,
                           const std::function<bool(std::string&)>& pulseLockstep,
@@ -421,10 +427,15 @@ namespace FRCBananaSim::Headless
             std::max(1LL, std::llround(durationSimS / kRobotLoopSliceS)));
         const auto wallStart = std::chrono::steady_clock::now();
         double cpuMsTotal = 0.0, ackMsTotal = 0.0;
+        PacingWaiter pacer;
+        const auto sliceBudget = speedX > 0.0
+            ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                  std::chrono::duration<double>(kRobotLoopSliceS / speedX))
+            : std::chrono::steady_clock::duration::zero();
+        auto nextDeadline = wallStart + sliceBudget;
 
         for (uint64_t slice = 0; slice < totalSlices; ++slice)
         {
-            const auto sliceStart = std::chrono::steady_clock::now();
             if (pulseLockstep)
             {
                 const auto ackStart = std::chrono::steady_clock::now();
@@ -452,13 +463,14 @@ namespace FRCBananaSim::Headless
             telemetry.ackWaitMsPerStep = ackMsTotal / static_cast<double>(slice + 1);
             if (onSlice) onSlice(telemetry);
 
-            // Pace to requested speed; never sleep past the end.
+            // Pace to requested speed; never wait past the end.
             if (slice + 1 < totalSlices && speedX > 0.0)
             {
-                const auto target = sliceStart + std::chrono::duration_cast<
-                    std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double>(kRobotLoopSliceS / speedX));
-                std::this_thread::sleep_until(target);
+                pacer.WaitUntil(nextDeadline);
+                nextDeadline += sliceBudget;
+                const auto now = std::chrono::steady_clock::now();
+                if (nextDeadline < now)
+                    nextDeadline = now + sliceBudget; // overrun: resync
             }
         }
         telemetry.wallTimeS = std::chrono::duration<double>(

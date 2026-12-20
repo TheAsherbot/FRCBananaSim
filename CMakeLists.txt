@@ -452,6 +452,7 @@ target_link_libraries(FieldBuilder PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 s
 # Target: Standalone Headless Simulation CLI Runner (No OpenGL/GLFW dependency)
 add_executable(FRCBananaSimHeadless
     FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp
+    FRCBananaSim/Source/Headless/PacingWaiter.cpp
 )
 
 target_link_libraries(FRCBananaSimHeadless PRIVATE
@@ -528,6 +529,7 @@ set(TEST_SOURCES
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Bridge/SharedMemoryBridgeTest.cpp
     Tests/Bridge/LockstepEndToEndTest.cpp
+    FRCBananaSim/Source/Headless/PacingWaiter.cpp
     Tests/Field/FieldTest.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldPreviewGeometry.cpp
