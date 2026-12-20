@@ -240,6 +240,7 @@ namespace FRCBananaSim::Core
         std::unique_ptr<Field::MatchController> matchController_;
         std::vector<ECS::Core::Entity> managedPieceEntities_;
         std::vector<ECS::Core::Entity> freePieceEntities_;
+        std::vector<Field::PieceState> freePieceStates_;
 
         std::array<RobotSlot, kMaxRobots> slots_{};
         double simTimeS_ = 0.0;

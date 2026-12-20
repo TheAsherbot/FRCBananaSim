@@ -262,6 +262,7 @@ namespace
                         c.centerM, fieldManifest->fieldLengthM, fieldManifest->fieldWidthM);
                     const glm::vec3 center(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
                     const glm::quat rot = FieldColliderEngineRotation(c);
+
                     const glm::vec3 color = c.oneWay
                         ? glm::vec3(0.25f, 0.85f, 0.95f)
                         : glm::vec3(0.90f, 0.65f, 0.25f);
@@ -323,14 +324,17 @@ namespace
                             }
                             else
                             {
+
                                 glm::vec3 centroid(0.0f);
                                 for (const auto& p : pts) centroid += p;
+
                                 centroid /= static_cast<float>(pts.size());
                                 for (const auto& p : pts)
                                     FRCBananaSim::Utils::DebugDraw::Line(
                                         centroid, p, color, depthTest);
                             }
                         }
+
                     }
                     else
                     {
@@ -342,13 +346,16 @@ namespace
             }
         }
 
+
         if (showBeamBreakLasers)
         {
+
             auto bbEntities = scene.Query<BeamBreakComponent>();
             for (Entity e : bbEntities)
             {
                 auto* bb = scene.GetComponent<BeamBreakComponent>(e);
                 if (!bb) continue;
+
 
                 glm::vec3 linkPos(0.0f);
                 glm::quat linkRot(1.0f, 0.0f, 0.0f, 0.0f);
@@ -369,6 +376,7 @@ namespace
                 }
 
                 glm::vec3 p0 = linkPos + (linkRot * bb->emitterLocalPosM);
+
                 glm::vec3 p1 = linkPos + (linkRot * bb->receiverLocalPosM);
                 if (glm::distance(p0, p1) < 1e-4f) continue;
 
@@ -379,6 +387,7 @@ namespace
 
                 FRCBananaSim::Utils::DebugDraw::Line(p0, p1, laserColor, false);
                 FRCBananaSim::Utils::DebugDraw::Sphere(p0, 0.015f, laserColor, 8, false);
+
                 FRCBananaSim::Utils::DebugDraw::Sphere(p1, 0.015f, laserColor, 8, false);
             }
         }
@@ -388,6 +397,7 @@ namespace
             for (const auto& [pe, trail] : trajectoryHistory)
             {
                 if (trail.size() < 2) continue;
+
                 glm::vec3 trailColor(1.0f, 0.55f, 0.1f);
                 for (size_t i = 0; i + 1 < trail.size(); ++i)
                 {
@@ -2153,6 +2163,7 @@ static int RunSimMain(int argc, char* argv[])
                             ImGui::Text("Piece %s: %s %.3f x %.3f x %.3f m, %.3f kg, "
                                         "friction %.2f, restitution %.2f, intended %d, placed %d",
                                 cfg.name.c_str(), cfg.shape.c_str(),
+
                                 cfg.sizeM.x, cfg.sizeM.y, cfg.sizeM.z, cfg.massKg,
                                 cfg.friction, cfg.restitution,
                                 cfg.intendedCount, placed);
@@ -2169,12 +2180,11 @@ static int RunSimMain(int argc, char* argv[])
                     }
                     ImGui::EndTabItem();
                 }
-
                 ImGui::EndTabBar();
             }
+
         }
         ImGui::End();
-
     });
 
     // Presentation (ImGui draw + buffer swap) runs in the untimed
@@ -2190,14 +2200,17 @@ static int RunSimMain(int argc, char* argv[])
         }
     });
 
+
     // 13. Run Main Engine Loop
     engine.Run();
+
 
     // 14. Clean Teardown
     if (profilerWindow.IsOpen())
     {
         profilerWindow.Close(renderer.GetWindow());
     }
+
 
     ballTrackers.clear();
     limelightHttp.Stop();
@@ -2206,8 +2219,11 @@ static int RunSimMain(int argc, char* argv[])
     FRCBananaSim::Telemetry::TelemetryManager::Get().Shutdown();
 
     SIM_LOG_INFO("FRC Banana Simulator " << robotDisplayName << " Test Station shut down cleanly.");
+
     return 0;
+
 }
+
 
 
 // 2026Game branch: running Main (VS F5 or the FRCBananaSim target) boots
@@ -2230,3 +2246,4 @@ int main(int argc, char* argv[])
     }
     return FRCBananaSim::Game::RunGame(argc, argv);
 }
+

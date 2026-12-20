@@ -15,6 +15,31 @@ namespace FRCBananaSim::Game::RobotLogic
                      a.x * b.y - a.y * b.x };
         }
         double Length(const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+
+        // Closed-form parabola model taking shooter height, hub height,
+        // horizontal distance, hood launch elevation, and gravity.
+        bool SolveParabola(double shooterHeightM, double hubHeightM,
+                           double distanceM, double hoodElevRad,
+                           double gravityMps2,
+                           double& outExitSpeedMps, double& outEntryAngleDeg,
+                           double& outFlightTimeS)
+        {
+            const double dz = hubHeightM - shooterHeightM;
+            const double cosE = std::cos(hoodElevRad);
+            const double tanE = std::tan(hoodElevRad);
+            const double denom = 2.0 * cosE * cosE * (distanceM * tanE - dz);
+            if (distanceM <= 1e-4 || cosE <= 1e-4 || denom <= 1e-6)
+                return false;
+
+            outExitSpeedMps = std::sqrt(gravityMps2 * distanceM * distanceM / denom);
+            outFlightTimeS = distanceM / (outExitSpeedMps * cosE);
+            // Slope at hub: dz/dx = tan(elev) - g*d / (v0^2 * cos^2(elev)) = 2*dz/d - tan(elev)
+            const double slopeAtHub = 2.0 * dz / distanceM - tanE;
+            if (slopeAtHub >= 0.0)
+                return false; // still rising at the hub
+            outEntryAngleDeg = std::atan(-slopeAtHub) * 180.0 / kPi;
+            return true;
+        }
     }
 
     bool AutoAim::IntegrateToPlane(const Vec3& pos, const Vec3& vel,
@@ -161,11 +186,19 @@ namespace FRCBananaSim::Game::RobotLogic
                 double hoodJoint = 0.0, azimuthRel = 0.0;
             };
             Candidate best, fallback;
-            constexpr int kElevSteps = 4;
-            for (int i = 0; i <= kElevSteps; ++i)
+            // Algebraic parabola launch angle for desired entry angle:
+            // tan(theta) = 2*dz/d + tan(entryAngle).
+            const double dzHub = aim.z - shooter.z;
+            const double targetEntryRad = c.targetEntryAngleDegEstimate * kPi / 180.0;
+            const double parabolaElev = Clamp(
+                std::atan2(2.0 * dzHub + aimDist * std::tan(targetEntryRad), aimDist),
+                elevMin, elevMax);
+            constexpr int kElevSteps = 14; // 15 evenly spaced angles + parabolaElev
+            for (int i = 0; i <= kElevSteps + 1; ++i)
             {
-                const double elev = elevMin + (elevMax - elevMin) *
-                    static_cast<double>(i) / kElevSteps;
+                const double elev = (i <= kElevSteps)
+                    ? (elevMin + (elevMax - elevMin) * static_cast<double>(i) / kElevSteps)
+                    : parabolaElev;
                 double phi = std::atan2(dir.y, dir.x); // exit azimuth guess
                 Candidate cand;
                 bool candOk = false;
@@ -203,15 +236,13 @@ namespace FRCBananaSim::Game::RobotLogic
                     // solve converges in ~5 integrations instead of 28
                     // bisection steps. Bracket starts around the vacuum
                     // ballistic estimate and expands until it straddles.
-                    const double dzAim = aim.z - shooter.z;
-                    const double cosE = std::cos(elev);
-                    const double denom = 2.0 * cosE * cosE *
-                        (aimDist * std::tan(elev) - dzAim);
                     double vEst = 10.0;
-                    if (denom > 1e-6)
-                        vEst = std::sqrt(c.gravityMps2 * aimDist * aimDist /
-                                         denom);
-                    vEst = Clamp(vEst, 3.0, 20.0);
+                    double pEntryDeg = 0.0, pFlightS = 0.0;
+                    if (SolveParabola(shooter.z, aim.z, aimDist, elev,
+                                      c.gravityMps2, vEst, pEntryDeg, pFlightS))
+                    {
+                        vEst = Clamp(vEst, 3.0, 20.0);
+                    }
                     double lo = std::max(1.0, vEst * 0.65);
                     double hi = std::min(24.0, vEst * 1.45 + 1.0);
                     double missLo = -1.0, missHi = 0.0;

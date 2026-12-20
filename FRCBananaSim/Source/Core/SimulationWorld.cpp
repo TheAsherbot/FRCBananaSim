@@ -606,6 +606,12 @@ namespace FRCBananaSim::Core
         if (e != ECS::Core::invalidEntity)
         {
             freePieceEntities_.push_back(e);
+            Field::PieceState ps;
+            ps.id = 1000000 + static_cast<int>(freePieceStates_.size());
+            ps.pos = EngineToWorldNwu(posEngine);
+            ps.prevPos = ps.pos;
+            ps.active = true;
+            freePieceStates_.push_back(ps);
         }
         return e;
     }
@@ -630,6 +636,7 @@ namespace FRCBananaSim::Core
         };
 
         destroyList(freePieceEntities_);
+        freePieceStates_.clear();
         if (pieceManager_)
         {
             destroyList(managedPieceEntities_);
@@ -651,6 +658,7 @@ namespace FRCBananaSim::Core
             }
         }
         freePieceEntities_.clear();
+        freePieceStates_.clear();
     }
 
     std::vector<std::string>
@@ -1274,6 +1282,7 @@ namespace FRCBananaSim::Core
         // skipping stationary sleeping pieces avoids copying/scanning 400+ Field::PieceStates per tick.
         std::vector<Field::PieceState> evalPieces;
         std::vector<size_t> evalIndices;
+        std::vector<bool> evalIsFree;
 
         for (size_t idx = 0; idx < pieceManager_->Pieces().size(); ++idx)
         {
@@ -1301,6 +1310,28 @@ namespace FRCBananaSim::Core
             {
                 evalPieces.push_back(mp.state);
                 evalIndices.push_back(idx);
+                evalIsFree.push_back(false);
+            }
+        }
+        // Include free/preloaded pieces in scoring evaluation as well.
+        for (size_t idx = 0; idx < freePieceEntities_.size() && idx < freePieceStates_.size(); ++idx)
+        {
+            auto& ps = freePieceStates_[idx];
+            ps.prevPos = ps.pos;
+            ECS::Core::Entity e = freePieceEntities_[idx];
+            if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
+            {
+                const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                if (!rb || !rb->syncedSleepingPose)
+                {
+                    ps.pos = EngineToWorldNwu(t->position);
+                }
+            }
+            if (ps.active && ps.pos != ps.prevPos)
+            {
+                evalPieces.push_back(ps);
+                evalIndices.push_back(idx);
+                evalIsFree.push_back(true);
             }
         }
 
@@ -1361,13 +1392,18 @@ namespace FRCBananaSim::Core
         for (size_t eIdx = 0; eIdx < evalIndices.size(); ++eIdx)
         {
             const size_t idx = evalIndices[eIdx];
-            auto& mp = pieceManager_->Pieces()[idx];
-            const bool posTeleported = glm::distance(evalPieces[eIdx].pos, mp.state.pos) > 1e-4;
-            mp.state = evalPieces[eIdx];
-            if (posTeleported && idx < managedPieceEntities_.size())
+            const bool isFree = evalIsFree[eIdx];
+            Field::PieceState& targetState = isFree
+                ? freePieceStates_[idx]
+                : pieceManager_->Pieces()[idx].state;
+            const bool posTeleported = glm::distance(evalPieces[eIdx].pos, targetState.pos) > 1e-4;
+            targetState = evalPieces[eIdx];
+            ECS::Core::Entity e = isFree
+                ? (idx < freePieceEntities_.size() ? freePieceEntities_[idx] : ECS::Core::invalidEntity)
+                : (idx < managedPieceEntities_.size() ? managedPieceEntities_[idx] : ECS::Core::invalidEntity);
+            if (posTeleported && e != ECS::Core::invalidEntity)
             {
-                const glm::vec3 newPosEngine = WorldNwuToEngine(mp.state.pos);
-                ECS::Core::Entity e = managedPieceEntities_[idx];
+                const glm::vec3 newPosEngine = WorldNwuToEngine(targetState.pos);
                 if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
                 {
                     t->position = newPosEngine;

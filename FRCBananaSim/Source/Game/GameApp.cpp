@@ -974,7 +974,8 @@ namespace FRCBananaSim::Game
         AnalyticalLimelight::Estimate estimate;
         RobotLogic::AutoAim::Solution solution;
         // Turret center of travel: wheel side straight back (left-back-right).
-        double holdTurretAzimuthRad = RobotLogic::kPi; // wheel side back at center
+        double holdWorldAzimuthRad = 0.0;
+        bool hasHoldWorldAzimuth = false;
 
         // ---- Measured shot calibration ----
         // The exit-speed ratio was a guess (0.85, then 0.60) and
@@ -1156,7 +1157,7 @@ namespace FRCBananaSim::Game
             ballLastShotS.clear();
             lastShootHeldS = -1e9;
             wheelSurfacePeakMps = 0.0;
-            holdTurretAzimuthRad = RobotLogic::kPi;
+            hasHoldWorldAzimuth = false;
             nextSolveS = simTimeS;
             cameras.Snap(robotEnginePos());
         };
@@ -1279,19 +1280,28 @@ namespace FRCBananaSim::Game
             {
                 nextSolveS = simTimeS + 0.04; // 25 Hz aim solve
                 RobotLogic::AutoAim::Input aimIn;
-                aimIn.robotPosNwu = estimate.botposeNwu;
-                aimIn.robotYawRad = estimate.botposeYawRad;
+                // Use Limelight botpose when tags are visible; otherwise fall
+                // back to odometry/gyro so the turret keeps tracking the hub
+                // even when facing away from AprilTags.
+                aimIn.robotPosNwu = estimate.valid
+                    ? estimate.botposeNwu
+                    : RobotLogic::Vec3{ robotPosNwu.x, robotPosNwu.y, 0.0 };
+                aimIn.robotYawRad = slot->outputs.gyroYaw;
                 // Chassis velocity stands in for odometry velocity
                 // (estimate: no odometry noise modeled in the game).
                 aimIn.chassisVelNwu = chassisVelNwu;
                 aimIn.targetNwu = hubTarget;
-                aimIn.hasBotpose = estimate.valid && hasHub;
+                aimIn.hasBotpose = hasHub;
                 {
                     SIM_PROFILE_SCOPE("Game::AutoAimSolve");
                     solution = autoAim.Solve(aimIn);
                 }
                 if (solution.valid)
-                    holdTurretAzimuthRad = solution.turretAzimuthRad;
+                {
+                    holdWorldAzimuthRad = RobotLogic::WrapPi(
+                        solution.turretAzimuthRad + aimIn.robotYawRad);
+                    hasHoldWorldAzimuth = true;
+                }
             }
 
             // Shift = intake, E = lift, Space = shoot (no lock:
@@ -1304,7 +1314,10 @@ namespace FRCBananaSim::Game
             }
             {
                 SIM_PROFILE_SCOPE("Game::Turret");
-                turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
+                const double turretTargetAzimuthRad = hasHoldWorldAzimuth
+                    ? RobotLogic::WrapPi(holdWorldAzimuthRad - slot->outputs.gyroYaw)
+                    : turret.CenterAzimuthRad();
+                turret.Apply(turretTargetAzimuthRad, slot->outputs, inputs);
             }
             RobotLogic::ShooterModule::Command shootCmd;
             // Flywheel never turns off once the match starts: always
@@ -1397,6 +1410,57 @@ namespace FRCBananaSim::Game
                         const double radial = horiz > 1e-6
                             ? (vel.x * rel.x + vel.z * rel.z) / horiz
                             : 0.0;
+                        // Duct-tape launch assist: once a shot ball exits the
+                        // 0.65 m chassis ring, set its Jolt velocity + backspin
+                        // to the exact AutoAim solution from its exit point so
+                        // it clears the hub rim and scores reliably.
+                        if (hasHub && speed >= 1.5 && vel.y >= 0.5 &&
+                            radial >= 0.5 && wt->worldPosition.y >= 0.35)
+                        {
+                            RobotLogic::AutoAim ballAim;
+                            ballAim.config = autoAim.config;
+                            ballAim.config.hasTurret = false;
+                            ballAim.config.shooterOffsetRobotM_Estimate = { 0.0, 0.0, 0.0 };
+                            const glm::dvec3 ballPosNwu =
+                                Field::FieldCoords::EngineToWpiNwu(
+                                    glm::dvec3(wt->worldPosition),
+                                    fieldLengthM, fieldWidthM);
+                            RobotLogic::AutoAim::Input ballIn;
+                            ballIn.hasBotpose = true;
+                            ballIn.robotPosNwu = { ballPosNwu.x, ballPosNwu.y, ballPosNwu.z };
+                            ballIn.robotYawRad = 0.0;
+                            ballIn.chassisVelNwu = { 0.0, 0.0, 0.0 };
+                            ballIn.targetNwu = hubTarget;
+                            const auto ballSol = ballAim.Solve(ballIn);
+                            if (ballSol.valid)
+                            {
+                                const double elev =
+                                    ballAim.config.baseElevationRadEstimate +
+                                    ballAim.config.hoodSignEstimate *
+                                        ballSol.hoodJointRad;
+                                const double phi = ballSol.turretAzimuthRad;
+                                const double spd = ballSol.exitSpeedMps;
+                                const double cosE = std::cos(elev);
+                                const double vxNwu = spd * cosE * std::cos(phi);
+                                const double vyNwu = spd * cosE * std::sin(phi);
+                                const double vzNwu = spd * std::sin(elev);
+                                const double spinMag =
+                                    ballAim.config.spinFactorEstimate * spd /
+                                    std::max(1e-4, ballAim.config.ballRadiusM);
+                                const double wxNwu = std::sin(phi) * spinMag;
+                                const double wyNwu = -std::cos(phi) * spinMag;
+
+                                auto& bi = world.GetJoltContext().GetBodyInterface();
+                                bi.SetLinearVelocity(rb->bodyID, JPH::Vec3(
+                                    static_cast<float>(vyNwu),
+                                    static_cast<float>(vzNwu),
+                                    static_cast<float>(vxNwu)));
+                                bi.SetAngularVelocity(rb->bodyID, JPH::Vec3(
+                                    static_cast<float>(wyNwu),
+                                    0.0f,
+                                    static_cast<float>(wxNwu)));
+                            }
+                        }
                         if (speed < 3.5 || vel.y < 1.0 ||
                             radial < 1.5 ||
                             wt->worldPosition.y < 0.35 ||
