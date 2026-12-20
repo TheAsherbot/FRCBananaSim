@@ -1,138 +1,179 @@
-# FRC Simulation — Block 8C Implementation Plan v2 (Lockstep, Fleet GUI App, Benchmark, Roster)
+# FRC Simulation — Block 8C Implementation Plan v2 (Lockstep Drive, Fleet GUI App, & Fleet Benchmark)
 
-> **Rewritten 2026-12-20** after audit of Dev `5dc1637` and Asher's decisions below. The original v1 plan covered all six Block 8 pillars; pillars 1–4 (season packs/FieldBuilder, scoring/PieceManager, Practice/Match, 6-robot engine) are **done** (Blocks 8A/8B + later work), so this plan covers **Component 5 only**: lockstep drive, headless speed control, Fleet, benchmark, and the match roster UI.
->
-> **Engineering standard:** no duct tape, no hardcoding to one robot/season/game. Never edit sidecar files or `field.json` (read-only; Asher alone touches those). One fix = one batched GitHub push. Docs updated before any Dev→main merge.
+> **Scope & Engineering Standard:** Full-fidelity implementation with zero shortcuts or duct-tape workarounds. This v2 plan supersedes the fleet portion of the v1 plan (`Block 8C Plan v1.md`, kept untouched for history) after an audit of Dev `5dc1637` on 2026-12-20: v1's pillars 1–4 (Season Pack Ingestion / FieldBuilder, Scoring Rules Engine & `PieceManager`, Practice & Match Mode, Full 6-Robot Multi-Robot Engine) are **already done** (Blocks 8A/8B and later work), so v2 covers **Component 5 only** — lockstep drive, headless speed control, the Fleet GUI app, the Fleet Benchmark, and the match roster UI. Every subsystem below integrates into `FRCBananaEngine`, `FRCBananaPlant`, `FRCBananaNT4`, `halsim_bananasim`, and `FRCBananaSim_Tests` without duplicating physics or transport code. Decisions locked by Asher on 2026-12-20 are marked inline as **[Locked]**.
 
 ---
 
-## Locked decisions (Asher, 2026-12-20)
+## Goal Description
 
-| # | Decision |
-|---|---|
-| Q1 | **Fleet is its own GUI app, 100%** — not a panel in Main. Like MatchRecorder: separate executable, CMake-only target, never added to the VS Main project. |
-| Q2 | **Worker cap is 50.** The auto-benchmark *recommends* a count (expected ~10 on Asher's PC); the recommendation never forbids going higher. |
-| Q3 | **Max sim speed 20×** (not the old plan's 30×). Speed range 1×–20×. |
-| Q4 | **Lockstep wiring first.** Nothing else in 8C matters until lockstep is actually driven end-to-end. |
-| Q5 | **Fleet GUI controls the fleet:** worker count, sim speed, Start / Pause / Resume / Stop, per-worker status, results table. Asher never opens instances by hand. |
-| Q6 | **Watched worker:** pick any one fleet member to render live. Render FPS is independent of sim speed (e.g. 30 FPS render at 20× sim = one rendered frame per ~0.67 s of sim time). The watched worker runs identical physics/lockstep as headless workers; it just also draws. |
-| Q7 | **Environment picker** per fleet run, to save compute: full field / half field, ball count (none / few / full), field pack choice. Same environment for all workers in a run (per-worker variation only if a later need appears). |
-| Q8 | **Analytical vision stays as-is:** fail-closed, opt-in only (`--allow-analytical-vision-headless`), for fleet/headless where rendering N cameras is impossible. Pixel vision (Block 11) remains the real path in Main and is off in fleet. |
-| Q9 | **Recorder off by default in fleet runs.** Distinct NT4 port per worker regardless. |
-| Q10 | **Roster UI is separate from Fleet:** Main slots 1–6 for 6-robot matches. |
-| Q11 | **2027 timing belongs to recorder P1.5**, not 8C. 8C consumes whatever P1.5 establishes; do not duplicate. |
+Deliver a complete, season-reusable parallel autonomous-testing environment for **FRCBananaSim** across five tightly integrated pillars:
+1. **Lockstep Drive & Headless Speed Control** — Wire the already-built lockstep primitives (`simStepRequestSeq` / `clientStepAckSeq` handshake, `halsim_bananasim` `PauseTiming` / `StepTiming`) into an actual driver: `SharedMemoryBridge::StepLockstepSync()` currently has **zero callers**, so `BANANASIM_LOCKSTEP=1` robot code would pause and wait forever. **[Locked: lockstep wiring first — nothing else in 8C matters until lockstep is driven end-to-end.]** Add `--lockstep`, `--speed <1.0..20.0>` **[Locked: max sim speed 20×, not v1's 30×]**, `--shm-name`, `--ws-port`, `--nt4-port`, `--exit-after-sim-s`, and `--pose` to the existing `FRCBananaSimHeadless` executable, with achieved-speed telemetry and a clear ack-timeout failure path (never hang forever silently).
+2. **Fleet GUI App (Own Executable) & `FleetCoordinator` (1–50 instances, 1–20× speed)** — Build Fleet as its **own GUI app, 100%** **[Locked: not a panel in Main; separate executable like MatchRecorder, CMake-only target, never added to the VS Main project]**, backed by a `FleetCoordinator` that spawns `1–50` headless worker pairs (one headless BananaSim + one copy of the team's robot code in WPILib sim mode per worker) at `1–20×`. **[Locked: worker cap is 50; the auto-benchmark *recommends* a count (expected ~10) and the recommendation never forbids going higher.]** The GUI controls the whole fleet — worker count, sim speed, **Start / Pause / Resume / Stop**, per-worker status, and a results table — so the user never opens instances by hand.
+3. **Watched Fleet Member (Independent Render Rate)** — Pick any one fleet member to render live while it runs the **identical physics/lockstep** as the headless workers; it just also draws. **[Locked: render FPS is independent of sim speed — e.g. 30 FPS render at 20× sim speed = one rendered frame per ~0.67 s of sim time.]**
+4. **Environment Picker (Compute Savings)** — Per fleet run, select the simulation environment to save compute: field pack, **full field / half field**, and **ball count (none / few / full)** **[Locked]**, plus robot folder / robot code exe and start pose/station. The same environment applies to every worker in a run (per-worker variation only if a later need appears). Fewer balls means much cheaper Jolt, so auto-routine testing that does not need game pieces runs faster and with more workers.
+5. **Fleet Benchmark & Per-Machine Profile** — Automated benchmarking that probes instance counts against a fixed workload and recommends `(instances, speedX)` from the throughput knee, saved to `FRCBananaSim/Saved/fleet_profile.json` (git-ignored) with user override controls that always win over the recommendation. The match **roster UI** (Main slots 1–6 for 6-robot matches) is included as a separate, Fleet-independent deliverable **[Locked: roster UI is separate from Fleet]**.
 
 ---
 
-## Current state (audit, Dev `5dc1637`, 2026-12-20)
+## User Review Required
 
-### Already done (old plan assumed not)
-- **Protocol v4 + lockstep primitives:** `SharedMemoryProtocol.h` is v4; `simStepRequestSeq`/`clientStepAckSeq` handshake exists; `halsim_bananasim` reads `BANANASIM_SHM_NAME` + `BANANASIM_LOCKSTEP=1`, calls `HALSIM_PauseTiming`, runs a `LockstepLoop` thread doing `StepTiming` + ack. Timing-unit abstraction (`BANANASIM_STEP_UNIT`) is in.
-- **Headless exe exists:** `FRCBananaSimHeadless` (`HeadlessRunnerMain.cpp`, no GL/GLFW) with `--field`, `--scenario`, `--seconds`, analytical-vision opt-in. The `halsim` scenario runs live SHM+WS transports.
-- **Multi-robot engine (8B):** `SimulationWorld` has 6 slots, per-slot SHM name (`_slot<N>`) and WS port (3300+N), `MultiRobotWorldTest` in tree.
-- **P2 runtime/render split:** `FRCBananaRuntime` + `FRCBananaRender` static libs — headless linking is already clean.
-- **Analytical vision fail-closed:** Block 10 solver in `VisionSystem`, disabled by default, headless opt-in flag only.
+> [!IMPORTANT]
+> **Lockstep Is Built but Never Driven:**
+> Protocol v4, the `simStepRequestSeq` / `clientStepAckSeq` handshake, and the `halsim_bananasim` lockstep loop (`BANANASIM_SHM_NAME`, `BANANASIM_LOCKSTEP=1`, `HALSIM_PauseTiming`, `StepTiming` + ack, `BANANASIM_STEP_UNIT` timing-unit abstraction) already exist. What does not exist is anything pulsing step requests. Phase 8C-1 wires `StepLockstepSync()` into the headless loop before any Fleet work. After building, `build_dll.bat` (or equivalent copy step) must recopy the updated `halsim_bananasim.dll` into any robot project's simulation folder; stale DLLs fail visibly by heartbeat/version mismatch rather than silently dropping lockstep frames.
 
-### What's left (the real 8C)
-1. **Lockstep is built but never driven.** `SharedMemoryBridge::StepLockstepSync()` has zero callers. Nothing pulses step requests, so `BANANASIM_LOCKSTEP=1` robot code would pause and wait forever. Single blocking gap.
-2. **No speed control.** Headless `halsim` scenario is real-time paced. No `--speed`, `--lockstep`, `--mode`, `--shm-name`, `--ws-port`, `--exit-after-sim-s`, `--pose` on either exe. Engine has no time-scale concept.
-3. **No FleetCoordinator / FleetBenchmark / Fleet GUI app.** No `Source/Fleet/`, no process spawning, no Job Objects, no benchmark, no `Saved/fleet_profile.json`.
-4. **No match roster UI.** Main configures slot 0 only; no add/remove robots 1–6, station picker, or spawn UI.
-5. **No fleet tests.** `SimDeviceLockstepTest` covers plant determinism, `SharedMemoryBridgeTest` covers the ack handshake in isolation — no end-to-end lockstep-vs-robot-process test, no `FleetBenchmarkTest`.
+> [!NOTE]
+> **Project Rule Compliance:**
+> Per repository rules, automated code and tests will **never** edit any existing robot `sidecar.json`, `manifest.json`, `calibrated.json`, or `field.json` (read-only; Asher alone touches those). All new machine/fleet settings live in `FRCBananaSim/Saved/fleet_profile.json`. One fix = one batched GitHub push. Documentation updates (new Fleet guide + README section) land before any Dev→main merge, and drop-in files are linked at point of mention with jargon (lockstep) explained at first use.
 
-### Stale assumptions removed from v1
-- Pillars 1–4 and phases 8-P1…P4 complete; day estimates meaningless.
-- Calibration no longer needs fleet (BananaSimRecorder + configurator fit does it); match recording exists (MatchRecorder). Fleet's unique value is **parallel auto-routine / behavior rollouts**.
-- Limelight HTTP servers bind fixed ports (5800/5801/5807, +10/camera) and NT4 defaults 5810 — N workers collide without per-worker offsets.
-- 30× speed and 50-instance expectations replaced by Q2/Q3.
+> [!WARNING]
+> **Vision & Recorder Port Collisions Across Workers:**
+> Limelight HTTP servers bind fixed ports (`5800`/`5801`/`5807`, +10 per camera) and NT4 defaults to `5810`, so N fleet workers collide without per-worker port offsets. **[Locked: analytical vision stays as-is — fail-closed, opt-in only (`--allow-analytical-vision-headless`), for fleet/headless where rendering N cameras is impossible; Block 11 pixel vision remains the real path in Main and is off in Fleet.]** **[Locked: BananaSimRecorder is off by default in fleet runs; every worker still gets a distinct NT4 port so recordings never land in one configurator.]** Calibration no longer needs Fleet (BananaSimRecorder + configurator fit does it) and match recording exists (MatchRecorder); Fleet's unique value is parallel auto-routine / behavior rollouts.
+
+> [!NOTE]
+> **2027 SystemCore Timing Is Owned by Recorder P1.5:**
+> **[Locked: 2027 timing belongs to BananaSimRecorder P1.5, not 8C.]** 8C consumes whatever timing-unit handling P1.5 establishes and must not fork it. The v1 plan's 2027 Driver Station readiness section is not duplicated here.
 
 ---
 
-## Architecture
+## System Architecture Overview
 
-Each fleet worker is a **pair of processes**: one headless BananaSim (physics only, no rendering) + one copy of the team's robot code in WPILib sim mode, talking over shared memory with `halsim_bananasim` lockstep (`PauseTiming`/`StepTiming` inside the DLL, zero robot-code changes; works for Auto/Teleop/Test identically).
+```mermaid
+flowchart TB
+    subgraph FleetApp["1. Fleet GUI App (Own Executable, CMake-Only)"]
+        GUI["Fleet GUI (Count 1..50, Speed 1x..20x, Environment Picker, Start/Pause/Resume/Stop)"]
+        GUI --> BMK["FleetBenchmark (Auto-Recommend Sweep -> Saved/fleet_profile.json)"]
+        GUI --> STATUS["Per-Worker Status + Results Table"]
+    end
 
+    subgraph Coordinator["2. FleetCoordinator (Source/Fleet/)"]
+        FC["FleetCoordinator (CreateProcess + Win32 Job Object, Kill-on-Close)"]
+        GUI --> FC
+        FC -->|"Per-Worker SHM / WS / NT4 / Vision Port Offsets"| PORTS["Port Allocation (Collision-Checked at Launch)"]
+        FC -->|"Heartbeat: simTimeS, achievedSpeedX, score, pose, cpuMsPerStep"| STATUS
+    end
+
+    subgraph Workers["3. Fleet Workers (1..50 Pairs, Lockstep)"]
+        W0["Worker i: FRCBananaSimHeadless --lockstep --speed X"]
+        R0["Robot Code i (WPILib Sim, BANANASIM_LOCKSTEP=1)"]
+        EXT["halsim_bananasim.dll (PauseTiming / StepTiming)"]
+        W0 <-->|"SHM V4 (_fleet_i)"| EXT
+        EXT <--> R0
+        FC --> W0
+        FC --> R0
+    end
+
+    subgraph Watched["4. Watched Fleet Member (Optional, One of the N)"]
+        WATCH["Watched Worker (Identical Lockstep/Physics + Rendering)"]
+        WATCH -->|"User-Picked Render FPS, Independent of Sim Speed"| RENDER["Renderer (e.g. 30 FPS @ 20x = 1 Frame / 0.67 Sim-s)"]
+        FC -.->|"Optional Watch"| WATCH
+    end
+
+    subgraph Environment["5. Environment Picker (Same for All Workers in a Run)"]
+        ENV["Field Pack + Full/Half Field + Ball Count (None/Few/Full)"]
+        ENV --> W0
+        ENV --> WATCH
+    end
 ```
-Fleet GUI app (own exe, CMake-only)
-  │  count 1–50 · speed 1×–20× · environment · Start/Pause/Resume/Stop
-  │  per-worker status · results table · benchmark
-  ▼
-FleetCoordinator (Source/Fleet/)
-  │  spawns pairs via CreateProcess + Job Object (kill-on-close, zero orphans)
-  │  per worker i: unique SHM name, WS port, NT4 port, vision port offset
-  │  heartbeat: simTimeS, achievedSpeedX, score, pose, cpuMsPerStep
-  ├── worker 0..N-1: FRCBananaSimHeadless --lockstep --speed X  +  robot code (BANANASIM_LOCKSTEP=1)
-  └── watched worker (optional, one of the N): same lockstep, plus rendering
-        at user-picked render FPS, independent of sim speed
-```
 
-**Lockstep contract:** sim pauses robot-code clock, advances exactly one robot loop of sim time, steps robot clock, waits for ack + new commands, repeats. Deterministic: same inputs → identical results at 1×/10×/20×.
+**Lockstep contract:** the sim pauses the robot-code clock, advances exactly one robot loop of sim time, steps the robot clock, waits for the ack plus new motor commands, and repeats. Deterministic: same inputs produce identical results at 1×/10×/20×, with zero robot-code changes (Auto, Teleop, or Test code identically).
 
 **Per-worker port allocation** (base + worker index, all configurable, collision-checked at launch):
 - SHM: `Local\BananaSimSharedStateV4_fleet_<i>`
 - HALSim WebSocket: `3400 + i`
 - NT4: `5900 + i` (recorder off by default; if enabled, recordings stay per-worker)
-- Limelight HTTP (only if analytical vision opted in): base `5800/5801/5807` offset per worker; pixel vision never in fleet.
-
-**Environment picker** (applies to every worker in the run):
-- Field pack (dropdown of discovered packs)
-- Field extent: full / half
-- Ball count: none / few / full (exact counts from pack; fewer balls = much cheaper Jolt)
-- Robot folder / robot code exe, start pose/station
-- What varies per run (the sweep variable) and result fields to collect (score, final pose, logged values)
+- Limelight HTTP (only if analytical vision is opted in): base `5800`/`5801`/`5807` offset per worker; pixel vision never runs in Fleet.
 
 ---
 
-## Phases
+## Proposed Changes
 
-### 8C-1 — Lockstep drive + speed control (small; unblocks everything)
-- Wire `SharedMemoryBridge::StepLockstepSync()` into the headless loop; pulse step requests, wait on ack with timeout + clear failure (never hang forever silently).
-- Headless flags: `--lockstep`, `--speed <1.0..20.0>`, `--shm-name`, `--ws-port`, `--nt4-port`, `--exit-after-sim-s`, `--pose <x,y,headingDeg>`, environment flags (`--field`, `--half-field`, `--balls none|few|full`).
-- Engine/headless time-scale: remove real-time pacing in lockstep/accelerated mode; achieved-speed telemetry.
-- Analytical vision remains fail-closed opt-in; recorder off by default.
-- DLL recopy step verified/documented (`build_dll.bat`); stale DLL fails visibly by version/heartbeat mismatch.
-- **Gate:** end-to-end test, one real robot-code process at 1×/10×/20×, determinism check (identical result across speeds), clean exit.
+Components are ordered bottom-up by dependency layer.
 
-### 8C-2 — Match roster UI in Main (medium; independent of Fleet)
-- Panel for slots 1–6 on existing `ConfigureRobotSlot`: add/remove robot, robot folder picker, alliance station (Red1–3/Blue1–3), start X/Y/heading, SHM name + WS port readouts, live DS badge.
-- **Gate:** 6-robot match setup from GUI alone; slot 0 behavior unchanged.
+### Component 1: Lockstep Drive & Headless Speed Control
 
-### 8C-3 — Fleet GUI app + FleetCoordinator (medium)
-- New own app (CMake-only target; **not** in VS Main project): count 1–50, speed 1×–20×, environment picker, robot code/field pickers, sweep variable, Start/Pause/Resume/Stop, per-worker status table, results table.
-- `Source/Fleet/FleetCoordinator.{h,cpp}`: spawn N headless+robot pairs, Job Object teardown (zero orphans on stop/crash/exit), per-worker SHM/WS/NT4/vision ports, heartbeat status without throttling workers, pause/resume/stop semantics (pause = stop pulsing lockstep; workers hold state).
-- Watched worker: pick one member, render at user-picked FPS independent of sim speed; identical lockstep/physics.
-- **Gate:** launch e.g. 10 workers at 10× + 1 watched at 30 FPS render, pause/resume/stop cleanly, zero orphan processes, results collected.
+#### [MODIFY] `HeadlessRunnerMain.cpp` *(under `FRCBananaSim/Source/Headless/`)* & [CMakeLists.txt](file:///c:/Game%20Dev/C%2B%2B/Projects/FRCBananaSim/CMakeLists.txt)
+- Wire `SharedMemoryBridge::StepLockstepSync()` into the headless `halsim` scenario loop: pulse step requests per robot-loop slice, wait on `clientStepAckSeq` with a bounded timeout and a clear failure message (never hang forever silently).
+- Add CLI flags to `FRCBananaSimHeadless`:
+  - `--lockstep` (pulses `simStepRequestSeq` per `20 ms` robot-loop slice and waits on `clientStepAckSeq`, pacing up to `--speed`)
+  - `--speed <1.0..20.0>` (decoupled speed multiplier; removes real-time pacing in lockstep/accelerated mode)
+  - `--shm-name <name>`, `--ws-port <port>`, `--nt4-port <port>`
+  - `--exit-after-sim-s <seconds>` & `--pose <x,y,headingDeg>`
+  - Environment flags: `--field <name|dir>`, `--half-field`, `--balls none|few|full`
+- Achieved-speed telemetry (`achievedSpeedX`, `simTimeS`, `cpuMsPerStep`) reported for the Fleet heartbeat without throttling the worker.
+- Analytical vision remains fail-closed opt-in (`--allow-analytical-vision-headless`); recorder off by default.
+- DLL recopy step (`build_dll.bat`) verified and documented; stale DLLs fail visibly by version/heartbeat mismatch.
 
-### 8C-4 — Benchmark + per-machine profile (small)
-- One auto-recommend sweep first: fixed workload, probe counts, find throughput knee where every worker still achieves minimum acceptable speed; record curve + recommended (instances, speedX). Cap stays 50; recommendation is advice, user override always allowed.
-- Persist `Saved/fleet_profile.json` (git-ignored): CPU, cores, RAM, timestamp, sweep table, recommendation, user overrides (count, speed, watched on/off, render FPS, environment).
-- Add the other two v1 modes (target speed → max instances; target instances → fastest speed) only if the first proves useful.
-- **Gate:** benchmark on Asher's PC produces a recommendation; fleet GUI defaults from profile, overrides persist.
+### Component 2: Match Roster UI in Main
+
+#### [MODIFY] [Main.cpp](file:///c:/Game%20Dev/C%2B%2B/Projects/FRCBananaSim/FRCBananaSim/Source/Main.cpp)
+- **Match Panel Roster Upgrades:** 6-Slot Robot Roster on the existing `ConfigureRobotSlot` (add/remove robot 1..6, robot folder picker, alliance station `Red1..3` / `Blue1..3`, start `X, Y, Heading`, SHM name & WS port readouts, live DS badge). Main currently configures slot 0 only; slot 0 behavior must remain unchanged.
+- Roster UI is independent of Fleet and useful for 6-robot matches alone.
+
+### Component 3: Fleet GUI App & Fleet Coordinator (1–50 × 1–20× + Watched Member)
+
+#### [NEW] `FleetCoordinator.h` & `FleetCoordinator.cpp` *(under `FRCBananaSim/Source/Fleet/`)*
+- **Multi-Process Worker Orchestrator (Windows `CreateProcess` + Win32 Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`):**
+  - Guarantees zero orphaned/zombie child processes if the coordinator exits, stops, or crashes.
+  - Supports `1..50` headless worker pairs (headless BananaSim + robot code), one of which may be the watched member:
+    - Worker `i = 0..N-1` gets unique `BANANASIM_SHM_NAME=Local\BananaSimSharedStateV4_fleet_<i>`, `HALSIMWS_PORT=3400+i`, `NT4_PORT=5900+i`, Limelight HTTP port offset (analytical opt-in only), `BANANASIM_LOCKSTEP=1`, `--speed <speedX>` (`1.0..20.0`).
+    - **Pause / Resume / Stop semantics:** pause stops pulsing lockstep (workers hold state, robot clocks held); resume continues pulsing; stop tears down every pair via the Job Object.
+  - **Runs Whatever Robot Code Is Enabled:** Lockstep lives inside `halsim_bananasim` (`PauseTiming` + `StepTiming`), so Fleet runs Auto, Teleop, or Test code identically with zero robot-code changes.
+  - **Live Status & Resource Control:** Reads lightweight per-worker heartbeat (`simTimeS`, `achievedSpeedX`, `score`, `robotPose`, `cpuMsPerStep`) for the Fleet GUI without throttling workers.
+
+#### [NEW] Fleet GUI App *(under `FRCBananaSim/Source/Tools/Fleet/`, own executable, CMake-only target — never added to the VS Main project)*
+- **Fleet Controls:** Worker count (`1..50`), sim speed (`1×..20×`), **Start / Pause / Resume / Stop**, per-worker status table, and results table (score, final pose, logged values) collected as runs finish. The user never opens instances by hand.
+- **Environment Picker:** Field pack dropdown (discovered packs), field extent (full / half), ball count (none / few / full, exact counts from the pack), robot folder / robot code exe picker, start pose/station, and the sweep variable (what varies per run).
+- **Watched Worker:** Pick any one fleet member to render live at a user-picked render FPS independent of sim speed (e.g. 30 FPS at 20× = one rendered frame per ~0.67 s of sim time), running identical physics/lockstep as the headless workers.
+
+### Component 4: Fleet Benchmark & Per-Machine Profile
+
+#### [NEW] `FleetBenchmark.h` & `FleetBenchmark.cpp` *(under `FRCBananaSim/Source/Fleet/`)*
+- **Deterministic Fixed Workload:** Spawns workers against the active robot + field pack + chosen environment (with either the user's robot command or a synthetic lockstep load generator) for a fixed simulated duration per trial, measuring wall-clock duration, per-instance achieved `speedX`, aggregate `simSecondsPerWallSecond`, host CPU %, and working-set RAM MB.
+- **Auto-Recommend Sweep (First):** Probes instance counts (`1..50`) and finds the highest `totalSimSecPerWallSec` knee where every instance still achieves `>= minAcceptableSpeedX`, recording both the recommended `(instances, speedX)` and the throughput curve. The cap stays 50; the recommendation is advice and user override is always allowed.
+- **Deferred v1 Modes:** Target Min Speed → Max Instances, and Target Min Instances → Fastest Speed, are added only if the auto-recommend sweep proves useful.
+- **Per-Machine Persistence (`FRCBananaSim/Saved/fleet_profile.json`):**
+  - Add `FRCBananaSim/Saved/` to `.gitignore`.
+  - Stores CPU brand, core count, RAM, benchmark timestamp, sweep table, recommended `(instances, speedX)`, and user's saved overrides (`configuredInstances`, `configuredSpeedX`, `watchEnabled`, `watchRenderFps`, environment).
 
 ---
 
-## Verification
+---
 
-### Automated tests
-- `LockstepEndToEndTest`: real robot-process pair (or synthetic lockstep client), 1×/10×/20× determinism, ack timeout failure path.
-- `FleetCoordinatorTest`: spawn/teardown lifecycle (small N, synthetic workload), Job Object zero-orphan check, port allocation uniqueness, pause/resume.
-- `FleetBenchmarkTest`: sweep logic + `fleet_profile.json` save/load with synthetic workload.
-- Existing suites stay green: `MultiRobotWorldTest`, `SharedMemoryBridgeTest`, `SimDeviceLockstepTest`, FieldTest.
+## Phased Execution Roadmap
 
-### Manual (Asher)
-1. 8C-1: one robot code + headless at 20×, auto runs in 1/20 wall time, same result as 1×.
-2. 8C-2: build a 6-robot match from the roster panel.
-3. 8C-3: fleet run from GUI only — count/speed/environment, watched worker at picked render FPS, pause/resume/stop, no leftover processes in Task Manager.
-4. 8C-4: run benchmark, check recommendation vs feel, override above it, confirm profile persists.
-
-### Docs
-- New Fleet guide (setup, environment picker, watched worker, benchmark, port table, recorder-off note, analytical-vision opt-in) + README section, before any Dev→main merge. Link drop-in files at point of mention; explain jargon (lockstep) at first use.
+| Phase | Focus | Gate / Deliverable |
+|---|---|---|
+| **8C-1** | **Lockstep Drive + Speed Control** | `StepLockstepSync()` wired into the headless loop; `--lockstep --speed --shm-name --ws-port --nt4-port --exit-after-sim-s --pose` + environment flags; end-to-end test with one real robot-code process at 1×/10×/20× with determinism check (identical result across speeds) and clean exit; DLL recopy step verified. |
+| **8C-2** | **Match Roster UI in Main** | 6-slot roster panel on `ConfigureRobotSlot` (add/remove robot 1..6, folder picker, station, start pose, SHM/WS readouts, DS badge); 6-robot match setup from GUI alone; slot 0 behavior unchanged. |
+| **8C-3** | **Fleet GUI App + FleetCoordinator** | Own Fleet executable (CMake-only) with count/speed/environment controls, Start/Pause/Resume/Stop, per-worker status + results; `FleetCoordinator` Job-Object spawn/teardown of 1–50 pairs with per-worker ports; watched member at independent render FPS; launch e.g. 10 workers at 10× + 1 watched at 30 FPS render, pause/resume/stop cleanly, zero orphan processes. |
+| **8C-4** | **Fleet Benchmark + Per-Machine Profile** | Auto-recommend sweep + `Saved/fleet_profile.json`; benchmark on Asher's PC produces a recommendation, Fleet GUI defaults from the profile, overrides above the recommendation persist; docs synced before any Dev→main merge. |
 
 ---
 
-## Risks / open questions
+## Verification Plan
+
+### Automated Tests (CTest)
+All new C++ runtime tests live under `Tests/` and register in `CMakeLists.txt` (`FRCBananaSim_Tests`), built and run via:
+```bat
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+New test suites:
+1. `LockstepEndToEndTest` (`--lockstep-e2e`): Verifies one real robot-process pair (or synthetic lockstep client) at 1×/10×/20× produces identical results (determinism), and the ack-timeout failure path fails visibly instead of hanging.
+2. `FleetCoordinatorTest` (`--fleet`): Tests `FleetCoordinator` Job-Object worker lifecycle (small N, synthetic workload), zero-orphan teardown on stop/crash, per-worker port allocation uniqueness, and pause/resume semantics.
+3. `FleetBenchmarkTest` (`--fleet-benchmark`): Tests the auto-recommend sweep logic and `fleet_profile.json` save/load using a fast synthetic workload.
+4. Existing suites stay green: `MultiRobotWorldTest` (`--multi-robot`), `SharedMemoryBridgeTest`, `SimDeviceLockstepTest`, and `FieldTest`.
+
+### Manual Verification (User Acceptance)
+1. **Lockstep & Speed (8C-1):** Run one robot code + headless sim at 20×: a 15 s auto completes in 0.75 s of wall time with the same result as the 1× run.
+2. **Match Roster (8C-2):** Build a full 6-robot match from the roster panel alone (folders, stations, start poses), start it, and confirm slot 0 behavior is unchanged.
+3. **Fleet GUI & Watched Member (8C-3):** From the Fleet GUI only, set worker count, speed, and environment (e.g. half field, few balls), launch the fleet with one watched member rendering at a picked FPS, pause/resume/stop, and confirm no leftover processes in Task Manager and results collected in the table.
+4. **Fleet Benchmark (8C-4):** Run the auto-recommend benchmark, confirm `Saved/fleet_profile.json` persists and the GUI defaults from it, then override above the recommendation (up to the 50 cap) and confirm the override persists.
+
+### Risks / Open Questions
 - **Instance ceiling is empirical.** Benchmark before trusting counts; IPC/memory may cap before CPU.
-- **Robot-code launch contract:** how the GUI finds/launches a team's sim exe (path picker first; auto-detect later if needed).
-- **Sweep variable format:** what per-run variation is expressed as (env var, NT value, file) — decide in 8C-3 design, generic across seasons.
-- **Pause semantics for robot code:** lockstep pause holds robot clock; confirm no WPILib watchdog/DS timeout surprises at long pauses.
-- **2027 timing:** owned by P1.5; 8C must not fork timing-unit handling.
+- **Robot-code launch contract:** How the Fleet GUI finds/launches a team's sim exe (path picker first; auto-detect later if needed).
+- **Sweep variable format:** What per-run variation is expressed as (env var, NT value, file) — decided in the 8C-3 design, generic across seasons.
+- **Pause semantics for robot code:** Lockstep pause holds the robot clock; confirm no WPILib watchdog/DS timeout surprises at long pauses.
+- **2027 timing:** Owned by recorder P1.5; 8C must not fork timing-unit handling.
