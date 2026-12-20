@@ -91,7 +91,7 @@ the sim is not waiting on a compile. Then, in a terminal opened at
 the FRCBananaSim repo root, start the headless sim **first**:
 
 ```bat
-build_test\Release\FRCBananaSimHeadless.exe --lockstep --speed 20 --exit-after-sim-s 15 --shm-name Local\BananaSimSharedStateV4_fleet_0 --ws-port 3400 --nt4-port 5900
+build_test\FRCBananaSimHeadless.exe --lockstep --speed 20 --exit-after-sim-s 15 --shm-name Local\BananaSimSharedStateV4_fleet_0 --ws-port 3400 --nt4-port 5900
 ```
 
 It prints `[Lockstep] waiting up to 30 s for 1 lockstep client(s)...`
@@ -135,8 +135,8 @@ Same setup, two runs. Only `--speed` changes; restart the robot code
 between runs:
 
 ```bat
-build_test\Release\FRCBananaSimHeadless.exe --lockstep --speed 1 --exit-after-sim-s 15 --shm-name Local\BananaSimSharedStateV4_fleet_0 --ws-port 3400 --nt4-port 5900
-build_test\Release\FRCBananaSimHeadless.exe --lockstep --speed 20 --exit-after-sim-s 15 --shm-name Local\BananaSimSharedStateV4_fleet_0 --ws-port 3400 --nt4-port 5900
+build_test\FRCBananaSimHeadless.exe --lockstep --speed 1 --exit-after-sim-s 15 --shm-name Local\BananaSimSharedStateV4_fleet_0 --ws-port 3400 --nt4-port 5900
+build_test\FRCBananaSimHeadless.exe --lockstep --speed 20 --exit-after-sim-s 15 --shm-name Local\BananaSimSharedStateV4_fleet_0 --ws-port 3400 --nt4-port 5900
 ```
 
 The 1× run takes ~15 s of wall time, the 20× run ~0.75 s if the PC
