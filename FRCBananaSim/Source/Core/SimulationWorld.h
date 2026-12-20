@@ -95,7 +95,7 @@ namespace FRCBananaSim::Core
         SimulationWorld& operator=(const SimulationWorld&) = delete;
 
         /** Initializes Jolt, ECS Scene, TransformPropagationSystem, shared PhysicsSystem, and FlightAerodynamicsSystem. */
-        bool Initialize(bool createDefaultGround = true);
+        bool Initialize(bool createDefaultGround = true, bool deterministicPhysics = false);
 
         /** Tears down all robots, pieces, field bodies, and physics resources. */
         void Shutdown();

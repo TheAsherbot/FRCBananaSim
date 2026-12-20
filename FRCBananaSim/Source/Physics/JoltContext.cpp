@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <Jolt/RegisterTypes.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/IssueReporting.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
@@ -941,7 +942,7 @@ namespace FRCBananaSim::Physics
         }
     }
 
-    bool JoltContext::Initialize()
+    bool JoltContext::Initialize(bool deterministicSingleThread)
     {
         if (isInitialized)
         {
@@ -977,11 +978,19 @@ namespace FRCBananaSim::Physics
         tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(PhysicsConfig::tempAllocatorBytes);
         // Thread pool: a full field (456 pieces) on one thread
         // ate 70+ ms/frame.
-        jobSystem = std::make_unique<JPH::JobSystemThreadPool>(
-            JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
-            std::max(1u, std::thread::hardware_concurrency() > 1
-                             ? std::thread::hardware_concurrency() - 1
-                             : 1u));
+        if (deterministicSingleThread)
+        {
+            jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(
+                JPH::cMaxPhysicsJobs);
+        }
+        else
+        {
+            jobSystem = std::make_unique<JPH::JobSystemThreadPool>(
+                JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
+                std::max(1u, std::thread::hardware_concurrency() > 1
+                                 ? std::thread::hardware_concurrency() - 1
+                                 : 1u));
+        }
 
         // 4. Broadphase & layer filter interfaces
         broadPhaseLayerInterface = std::make_unique<BPLayerInterfaceImpl>();

@@ -62,14 +62,14 @@ namespace FRCBananaSim::Core
         Shutdown();
     }
 
-    bool SimulationWorld::Initialize(bool createDefaultGround)
+    bool SimulationWorld::Initialize(bool createDefaultGround, bool deterministicPhysics)
     {
         if (initialized_)
         {
             return true;
         }
 
-        if (!joltContext_.Initialize())
+        if (!joltContext_.Initialize(deterministicPhysics))
         {
             SIM_LOG_FATAL("SimulationWorld: Failed to initialize Jolt Physics Context.");
             return false;

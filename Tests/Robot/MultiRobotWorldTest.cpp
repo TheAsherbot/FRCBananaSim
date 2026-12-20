@@ -584,7 +584,9 @@ namespace FRCBananaSim::Tests
                 c2Paths.displayName = "Robot Comp 2";
 
                 Core::SimulationWorld shootWorld;
-                TEST_EXPECT_TRUE(ctx, shootWorld.Initialize(true));
+                // Deterministic single-thread Jolt: multithreaded contact ordering
+                // made ball transit run-to-run nondeterministic (MR9 flake).
+                TEST_EXPECT_TRUE(ctx, shootWorld.Initialize(true, true));
                 Core::RobotSlotConfig cfg;
                 cfg.enabled = true;
                 cfg.paths = c2Paths;
@@ -677,6 +679,7 @@ namespace FRCBananaSim::Tests
 
                 for (size_t bi = 0; bi < maxZ.size(); ++bi)
                 {
+                    std::cout << "  MR9 ball " << bi << " maxZ=" << maxZ[bi] << " m\n";
                     TEST_EXPECT_TRUE(ctx, maxZ[bi] >= 1.0);
                 }
                 shootWorld.Shutdown();
