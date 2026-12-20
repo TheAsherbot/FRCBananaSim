@@ -20,6 +20,7 @@
 #include "Robot/DeviceSlotMapTest.h"
 #include "Bridge/SimDeviceLockstepTest.h"
 #include "Bridge/SharedMemoryBridgeTest.h"
+#include "Bridge/LockstepEndToEndTest.h"
 #include "Field/FieldTest.h"
 #include "Robot/RobotAssemblerTest.h"
 #include "Integration/FullRobotEnduranceTest.h"
@@ -87,6 +88,7 @@ using FRCBananaSim::Tests::RunSensorSuiteTest;
 using FRCBananaSim::Tests::RunDeviceSlotMapTest;
 using FRCBananaSim::Tests::RunSimDeviceLockstepTest;
 using FRCBananaSim::Tests::RunSharedMemoryBridgeTest;
+using FRCBananaSim::Tests::RunLockstepEndToEndTest;
 using FRCBananaSim::Tests::RunRobotAssemblerTest;
 using FRCBananaSim::Tests::RunFullRobotEnduranceTest;
 using FRCBananaSim::Tests::RunDifferentialMechanismTest;
@@ -221,6 +223,11 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunSharedMemoryBridgeTest(ctx);
+        }
+        else if (arg == "--lockstep-e2e")
+        {
+            runAll = false;
+            RunLockstepEndToEndTest(ctx);
         }
         else if (arg == "--simdevice-lockstep")
         {
@@ -387,9 +394,6 @@ int main(int argc, char* argv[])
             runAll = false;
             RunUnitConversionTest(ctx);
         }
-        {
-            runAll = false;
-        }
         else if (arg == "--recording-fit-gates")
         {
             runAll = false;
@@ -486,6 +490,7 @@ int main(int argc, char* argv[])
         RunDeviceSlotMapTest(ctx);
         RunSimDeviceLockstepTest(ctx);
         RunSharedMemoryBridgeTest(ctx);
+        RunLockstepEndToEndTest(ctx);
         RunRobotAssemblerTest(ctx);
         RunFullRobotEnduranceTest(ctx);
         RunDifferentialMechanismTest(ctx);

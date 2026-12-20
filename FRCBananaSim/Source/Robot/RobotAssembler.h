@@ -195,6 +195,11 @@ namespace FRCBananaSim::Robot
         std::shared_ptr<Sensors::Systems::SensorSystem> sensorSystem;
 
         uint32_t slotIndex = 0;
+        // Block 8C environment: mechanisms off = drive-only worker.
+        // Elevator/mechanism/differential/flywheel/roller stages are
+        // skipped (links hold pose via JointKinematics, mass still
+        // counts); swerve + electrical always run.
+        bool mechanismsEnabled = true;
         bool usesExternalPhysics = false;
         bool usesExternalFlightAero = false;
 

@@ -58,6 +58,30 @@ namespace FRCBananaSim::Robot::Sensors::Models
          */
         void Reset(const glm::dquat& initialOrientation = glm::dquat(1.0, 0.0, 0.0, 0.0), bool rezeroYaw = false);
 
+        const IMUConfig& Config() const { return config; }
+
+        /** Engine-wide sensor-noise toggle (Block 8C environment).
+         *  Enabling with all-zero sidecar noise parameters fills
+         *  labeled preset defaults (not measured values) so the
+         *  toggle is never a silent no-op; disabling zeroes the
+         *  stochastic terms for deterministic runs. Seed makes
+         *  noise reproducible across workers/speeds. */
+        void SetNoiseEnabled(bool enabled, uint64_t seed)
+        {
+            config.enableNoise = enabled;
+            config.randomSeed = seed;
+            rng.seed(seed);
+            if (enabled)
+            {
+                if (config.gyroNoiseStdDevRadS <= 0.0)
+                    config.gyroNoiseStdDevRadS = 0.001;      // preset
+                if (config.gyroBiasRandomWalkRadS2 <= 0.0)
+                    config.gyroBiasRandomWalkRadS2 = 0.0001; // preset
+                if (config.accelNoiseStdDevMS2 <= 0.0)
+                    config.accelNoiseStdDevMS2 = 0.01;       // preset
+            }
+        }
+
         // Gyroscope Accessors (WPILib NWU Standard)
         double GetYawRad() const;
         double GetPitchRad() const;

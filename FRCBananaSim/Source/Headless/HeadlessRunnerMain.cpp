@@ -22,6 +22,8 @@
 #include "Vision/LimelightNT4Bridge.h"
 #include "Vision/LimelightProfileStore.h"
 #include "Vision/VisionSystem.h"
+#include "Headless/HeadlessEnvironment.h"
+#include "Robot/Sensors/Components/IMUComponent.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyLockInterface.h>
@@ -41,6 +43,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -71,6 +74,9 @@ namespace
         double driveVoltage = 8.0;
         double ballSpeedLimitMps = 8.0;
         bool allowAnalyticalVisionHeadless = false;
+        bool limelightExplicit = false;
+        bool scenarioExplicit = false;
+        Headless::EnvironmentOptions env;
         bool verbose = false;
         bool helpRequested = false;
         std::vector<char*> robotArgv;
@@ -87,7 +93,27 @@ namespace
             << "  --seconds <T>            Scenario/HALSim duration in seconds (default: 3.0)\n"
             << "  --drive-voltage <V>      Drive test voltage (default: 8.0)\n"
             << "  --ball-speed-limit <mps> Failure threshold for ball launch speed on bumper impact (default: 8.0)\n"
-            << "  --allow-analytical-vision-headless  Enable Block 10 analytical vision in non-GL headless mode (default: disabled/fail-closed)\n"
+            << "  --allow-analytical-vision-headless  Legacy alias for --limelight analytical (fail-closed opt-in)\n"
+            << "Block 8C-1 lockstep & environment (halsim scenario; --lockstep implies it):\n"
+            << "  --lockstep               Pulse 20 ms robot-loop slices, wait for client ack (robot code: BANANASIM_LOCKSTEP=1)\n"
+            << "  --speed <1..20>          Sim speed multiplier (pacing only; deterministic at any speed)\n"
+            << "  --shm-name <name>        Shared-memory name for slot 0 (robot code: BANANASIM_SHM_NAME)\n"
+            << "  --ws-port <port>         HALSim WebSocket port for slot 0 (default 3300)\n"
+            << "  --nt4-port <port>        NT4 port for analytical Limelight publish (default 5810)\n"
+            << "  --exit-after-sim-s <s>   Stop after this many sim seconds (overrides --seconds/phase)\n"
+            << "  --pose <x,y,headingDeg>  Start pose, WPILib NWU meters/degrees\n"
+            << "  --field-extent none|quarter|half|full   Kept fraction of the pack field (Blue side)\n"
+            << "  --balls none|few|half|full              Kept fraction of pack pieces (few=1/8)\n"
+            << "  --limelight none|analytical|full        full=pixel vision, needs GL (fails here)\n"
+            << "  --robots-per-worker 1|6  Robots in this worker (6 = full match slots)\n"
+            << "  --mechanisms on|off      off = drive-only (mechanism stages skipped)\n"
+            << "  --phase auto|teleop|full Match phase (duration from pack timing; DS via WS)\n"
+            << "  --pose-jitter <posM,headingDeg>  Seeded start-pose randomization\n"
+            << "  --seed <n>               Jitter/noise seed (printed; default 2352)\n"
+            << "  --battery fresh|sagging  Sagging = preset lower OCV + 2x resistance\n"
+            << "  --sensor-noise off|on    IMU gyro/accel noise (seeded; encoder = quantization only)\n"
+            << "  --lockstep-ack-timeout-ms <ms>     Per-slice ack timeout (default 5000)\n"
+            << "  --lockstep-connect-timeout-s <s>   Client connect wait (default 30)\n"
             << "  --verbose                Print per-50ms physics & ball telemetry\n"
             << "  --help, -h               Show this help\n";
     }
@@ -95,18 +121,72 @@ namespace
     bool ParseArgs(int argc, char* argv[], RunnerOptions& opts, std::string& outError)
     {
         opts.robotArgv.push_back(argv[0]);
+        auto parseDouble = [&](const std::string& flag, const std::string& v, double& dst) -> bool
+        {
+            try
+            {
+                size_t used = 0;
+                dst = std::stod(v, &used);
+                if (used != v.size()) throw std::invalid_argument("trailing");
+                return true;
+            }
+            catch (...)
+            {
+                outError = "Invalid number for " + flag + ": '" + v + "'";
+                return false;
+            }
+        };
+        auto parseLong = [&](const std::string& flag, const std::string& v, long long& dst) -> bool
+        {
+            try
+            {
+                size_t used = 0;
+                dst = std::stoll(v, &used);
+                if (used != v.size()) throw std::invalid_argument("trailing");
+                return true;
+            }
+            catch (...)
+            {
+                outError = "Invalid integer for " + flag + ": '" + v + "'";
+                return false;
+            }
+        };
+
         for (int i = 1; i < argc; ++i)
         {
             std::string arg = argv[i];
-            auto nextVal = [&](std::string& dst) -> bool
+            // Value for "--flag value" or "--flag=value"; sets
+            // matched=false when arg is not this flag.
+            auto valueFor = [&](const char* flag, std::string& dst, bool& matched) -> bool
             {
-                if (i + 1 >= argc)
+                matched = false;
+                const std::string f = flag;
+                if (arg == f)
                 {
-                    outError = "Missing value for " + arg;
-                    return false;
+                    matched = true;
+                    if (i + 1 >= argc)
+                    {
+                        outError = "Missing value for " + f;
+                        return false;
+                    }
+                    dst = argv[++i];
+                    return true;
                 }
-                dst = argv[++i];
+                if (arg.rfind(f + "=", 0) == 0)
+                {
+                    matched = true;
+                    dst = arg.substr(f.size() + 1);
+                    return true;
+                }
                 return true;
+            };
+            std::string v;
+            bool m = false;
+            auto badEnum = [&](const char* flag, const char* choices) -> bool
+            {
+                outError = std::string("Invalid value for ") + flag + ": '" + v +
+                           "' (expected " + choices + ")";
+                return false;
             };
 
             if (arg == "--help" || arg == "-h")
@@ -114,15 +194,134 @@ namespace
                 opts.helpRequested = true;
                 return true;
             }
-            else if (arg == "--field") { if (!nextVal(opts.fieldArg)) return false; }
-            else if (arg.rfind("--field=", 0) == 0) opts.fieldArg = arg.substr(8);
-            else if (arg == "--scenario") { if (!nextVal(opts.scenario)) return false; }
-            else if (arg.rfind("--scenario=", 0) == 0) opts.scenario = arg.substr(11);
-            else if (arg == "--seconds") { std::string v; if (!nextVal(v)) return false; opts.durationS = std::stod(v); }
-            else if (arg == "--drive-voltage") { std::string v; if (!nextVal(v)) return false; opts.driveVoltage = std::stod(v); }
-            else if (arg == "--ball-speed-limit") { std::string v; if (!nextVal(v)) return false; opts.ballSpeedLimitMps = std::stod(v); }
-            else if (arg == "--allow-analytical-vision-headless") opts.allowAnalyticalVisionHeadless = true;
+            else if (arg == "--lockstep") opts.env.lockstep = true;
             else if (arg == "--verbose") opts.verbose = true;
+            else if (arg == "--allow-analytical-vision-headless")
+            {
+                opts.allowAnalyticalVisionHeadless = true;
+                if (!opts.limelightExplicit)
+                    opts.env.limelight = Headless::LimelightMode::Analytical;
+            }
+            else if (!valueFor("--field", v, m)) return false;
+            else if (m) opts.fieldArg = v;
+            else if (!valueFor("--scenario", v, m)) return false;
+            else if (m) { opts.scenario = v; opts.scenarioExplicit = true; }
+            else if (!valueFor("--seconds", v, m)) return false;
+            else if (m) { if (!parseDouble("--seconds", v, opts.durationS)) return false; }
+            else if (!valueFor("--drive-voltage", v, m)) return false;
+            else if (m) { if (!parseDouble("--drive-voltage", v, opts.driveVoltage)) return false; }
+            else if (!valueFor("--ball-speed-limit", v, m)) return false;
+            else if (m) { if (!parseDouble("--ball-speed-limit", v, opts.ballSpeedLimitMps)) return false; }
+            else if (!valueFor("--speed", v, m)) return false;
+            else if (m) { if (!parseDouble("--speed", v, opts.env.speedX)) return false; }
+            else if (!valueFor("--shm-name", v, m)) return false;
+            else if (m) opts.env.shmName = v;
+            else if (!valueFor("--ws-port", v, m)) return false;
+            else if (m)
+            {
+                long long port = 0;
+                if (!parseLong("--ws-port", v, port)) return false;
+                if (port < 1 || port > 65535) { outError = "--ws-port must be 1..65535"; return false; }
+                opts.env.wsPort = static_cast<uint16_t>(port);
+            }
+            else if (!valueFor("--nt4-port", v, m)) return false;
+            else if (m)
+            {
+                long long port = 0;
+                if (!parseLong("--nt4-port", v, port)) return false;
+                if (port < 1 || port > 65535) { outError = "--nt4-port must be 1..65535"; return false; }
+                opts.env.nt4Port = static_cast<uint16_t>(port);
+            }
+            else if (!valueFor("--exit-after-sim-s", v, m)) return false;
+            else if (m) { if (!parseDouble("--exit-after-sim-s", v, opts.env.exitAfterSimS)) return false; }
+            else if (!valueFor("--pose", v, m)) return false;
+            else if (m)
+            {
+                // x,y,headingDeg (WPILib NWU)
+                std::vector<std::string> parts;
+                size_t begin = 0;
+                while (true)
+                {
+                    const size_t comma = v.find(',', begin);
+                    parts.push_back(v.substr(begin, comma - begin));
+                    if (comma == std::string::npos) break;
+                    begin = comma + 1;
+                }
+                if (parts.size() != 3 ||
+                    !parseDouble("--pose", parts[0], opts.env.poseXM) ||
+                    !parseDouble("--pose", parts[1], opts.env.poseYM) ||
+                    !parseDouble("--pose", parts[2], opts.env.poseHeadingDeg))
+                {
+                    if (outError.empty())
+                        outError = "--pose expects x,y,headingDeg (got '" + v + "')";
+                    return false;
+                }
+                opts.env.hasPose = true;
+            }
+            else if (!valueFor("--field-extent", v, m)) return false;
+            else if (m) { if (!Headless::ParseFieldExtent(v, opts.env.fieldExtent)) return badEnum("--field-extent", "none|quarter|half|full"); }
+            else if (!valueFor("--balls", v, m)) return false;
+            else if (m) { if (!Headless::ParseBallCount(v, opts.env.balls)) return badEnum("--balls", "none|few|half|full"); }
+            else if (!valueFor("--limelight", v, m)) return false;
+            else if (m)
+            {
+                if (!Headless::ParseLimelightMode(v, opts.env.limelight))
+                    return badEnum("--limelight", "none|analytical|full");
+                opts.limelightExplicit = true;
+            }
+            else if (!valueFor("--robots-per-worker", v, m)) return false;
+            else if (m)
+            {
+                long long n = 0;
+                if (!parseLong("--robots-per-worker", v, n)) return false;
+                opts.env.robotsPerWorker = static_cast<int>(n);
+            }
+            else if (!valueFor("--mechanisms", v, m)) return false;
+            else if (m) { if (!Headless::ParseOnOff(v, opts.env.mechanisms)) return badEnum("--mechanisms", "on|off"); }
+            else if (!valueFor("--phase", v, m)) return false;
+            else if (m)
+            {
+                if (!Headless::ParseMatchPhase(v, opts.env.phase))
+                    return badEnum("--phase", "auto|teleop|full");
+                opts.env.phaseExplicit = true;
+            }
+            else if (!valueFor("--pose-jitter", v, m)) return false;
+            else if (m)
+            {
+                const size_t comma = v.find(',');
+                if (comma == std::string::npos ||
+                    !parseDouble("--pose-jitter", v.substr(0, comma), opts.env.poseJitterPosM) ||
+                    !parseDouble("--pose-jitter", v.substr(comma + 1), opts.env.poseJitterHeadingDeg))
+                {
+                    if (outError.empty())
+                        outError = "--pose-jitter expects posM,headingDeg (got '" + v + "')";
+                    return false;
+                }
+            }
+            else if (!valueFor("--seed", v, m)) return false;
+            else if (m)
+            {
+                long long seed = 0;
+                if (!parseLong("--seed", v, seed) || seed < 0)
+                {
+                    if (outError.empty()) outError = "--seed must be a non-negative integer";
+                    return false;
+                }
+                opts.env.seed = static_cast<uint64_t>(seed);
+            }
+            else if (!valueFor("--battery", v, m)) return false;
+            else if (m) { if (!Headless::ParseBatteryMode(v, opts.env.battery)) return badEnum("--battery", "fresh|sagging"); }
+            else if (!valueFor("--sensor-noise", v, m)) return false;
+            else if (m) { if (!Headless::ParseOnOff(v, opts.env.sensorNoise)) return badEnum("--sensor-noise", "off|on"); }
+            else if (!valueFor("--lockstep-ack-timeout-ms", v, m)) return false;
+            else if (m)
+            {
+                long long ms = 0;
+                if (!parseLong("--lockstep-ack-timeout-ms", v, ms)) return false;
+                opts.env.lockstepAckTimeoutMs = static_cast<int>(ms);
+            }
+            else if (!valueFor("--lockstep-connect-timeout-s", v, m)) return false;
+            else if (m) { if (!parseDouble("--lockstep-connect-timeout-s", v, opts.env.lockstepConnectTimeoutS)) return false; }
             else
             {
                 // Forward robot selection flags (--robot, --manifest, --sidecar, --materials)
@@ -132,6 +331,27 @@ namespace
                     opts.robotArgv.push_back(argv[++i]);
                 }
             }
+        }
+        if (opts.allowAnalyticalVisionHeadless && opts.limelightExplicit &&
+            opts.env.limelight != Headless::LimelightMode::Analytical)
+        {
+            outError = "--allow-analytical-vision-headless conflicts with --limelight " +
+                       std::string(Headless::ToString(opts.env.limelight));
+            return false;
+        }
+        if (!Headless::ValidateEnvironmentOptions(opts.env, outError))
+            return false;
+        if (opts.env.lockstep && !opts.scenarioExplicit)
+            opts.scenario = "halsim";
+        if (opts.env.lockstep && opts.scenario != "halsim")
+        {
+            outError = "--lockstep requires --scenario halsim";
+            return false;
+        }
+        if (opts.env.robotsPerWorker != 1 && opts.scenario != "halsim")
+        {
+            outError = "--robots-per-worker 6 requires --scenario halsim";
+            return false;
         }
         return true;
     }
@@ -301,58 +521,221 @@ namespace
         return Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(tc->position));
     }
 
+    // Resolve a field pack argument to its field.json (empty = none).
+    std::filesystem::path ResolveFieldJson(const std::string& fieldArg)
+    {
+        const auto resDir = Session::Detail::FindResourcesDir();
+        if (auto pack = Field::DiscoverFieldPack(fieldArg, resDir))
+            return *pack / "field.json";
+        if (std::filesystem::is_regular_file(fieldArg))
+            return fieldArg;
+        if (std::filesystem::is_directory(fieldArg) &&
+            std::filesystem::is_regular_file(std::filesystem::path(fieldArg) / "field.json"))
+            return std::filesystem::path(fieldArg) / "field.json";
+        return {};
+    }
+
     bool SetupWorld(
         const Session::RobotPaths& robotPaths,
-        const std::string& fieldArg,
+        const RunnerOptions& opts,
         bool enableTransports,
         Core::SimulationWorld& outWorld,
         std::string& outError)
     {
+        const auto& env = opts.env;
         if (!outWorld.Initialize(true))
         {
             outError = "Failed to initialize SimulationWorld";
             return false;
         }
 
-        if (fieldArg != "none")
+        // Field + environment selection. The pack manifest is
+        // transformed in memory only; field.json is never edited.
+        std::optional<Field::FieldManifest> manifest;
+        const bool loadField = opts.fieldArg != "none" &&
+                               env.fieldExtent != Headless::FieldExtent::None;
+        if (loadField)
         {
-            const auto resDir = Session::Detail::FindResourcesDir();
-            std::filesystem::path fieldJson;
-            if (auto pack = Field::DiscoverFieldPack(fieldArg, resDir))
-            {
-                fieldJson = *pack / "field.json";
-            }
-            else if (std::filesystem::is_regular_file(fieldArg))
-            {
-                fieldJson = fieldArg;
-            }
-            else if (std::filesystem::is_directory(fieldArg) &&
-                     std::filesystem::is_regular_file(std::filesystem::path(fieldArg) / "field.json"))
-            {
-                fieldJson = std::filesystem::path(fieldArg) / "field.json";
-            }
-
+            const auto fieldJson = ResolveFieldJson(opts.fieldArg);
             if (fieldJson.empty())
             {
-                outError = "Field pack not found: " + fieldArg;
+                outError = "Field pack not found: " + opts.fieldArg;
                 return false;
             }
-            if (!outWorld.LoadFieldFromFile(fieldJson.string(), outError))
+            Field::FieldManifest loaded;
+            if (!Field::LoadFieldManifest(fieldJson.string(), loaded, outError))
+                return false;
+            const auto rep = Headless::ApplyEnvironmentToManifest(loaded, env);
+            std::cout << "[HeadlessEnv] fieldExtent=" << Headless::ToString(env.fieldExtent)
+                      << " colliders=" << rep.collidersAfter << "/" << rep.collidersBefore
+                      << " balls=" << Headless::ToString(env.balls)
+                      << " pieces=" << rep.piecesAfter << "/" << rep.piecesBefore
+                      << " spawners=" << rep.spawnersAfter << "/" << rep.spawnersBefore
+                      << " seed=" << env.seed << "\n";
+            manifest = loaded;
+            if (!outWorld.LoadField(*manifest))
             {
+                outError = "Failed to load field into SimulationWorld";
                 return false;
             }
+        }
+        else
+        {
+            std::cout << "[HeadlessEnv] fieldExtent=none (no field pack loaded)"
+                      << " balls=" << Headless::ToString(env.balls)
+                      << " seed=" << env.seed << "\n";
+            if (env.balls != Headless::BallCount::Full &&
+                env.balls != Headless::BallCount::None)
+                std::cout << "[HeadlessEnv] note: --balls has no pack pieces to scale "
+                             "without a field; scenario-spawned pieces are unaffected\n";
         }
 
-        Core::RobotSlotConfig slotCfg;
-        slotCfg.enabled = true;
-        slotCfg.paths = robotPaths;
-        slotCfg.enableTransports = enableTransports;
-        slotCfg.hasExplicitStartPose = false;
-        if (!outWorld.ConfigureRobotSlot(0, slotCfg, outError))
+        const int robotCount = enableTransports ? env.robotsPerWorker : 1;
+        static constexpr Control::AllianceStation kStations[6] = {
+            Control::AllianceStation::Blue1, Control::AllianceStation::Blue2,
+            Control::AllianceStation::Blue3, Control::AllianceStation::Red1,
+            Control::AllianceStation::Red2, Control::AllianceStation::Red3 };
+
+        for (int slotIdx = 0; slotIdx < robotCount; ++slotIdx)
         {
-            return false;
+            Core::RobotSlotConfig slotCfg;
+            slotCfg.enabled = true;
+            slotCfg.paths = robotPaths;
+            slotCfg.enableTransports = enableTransports;
+            if (robotCount == 6)
+                slotCfg.allianceStation = kStations[slotIdx];
+            // Per-slot transports: slot 0 takes the CLI names/ports,
+            // further slots derive deterministically (+slot).
+            if (!env.shmName.empty())
+                slotCfg.shmMappingName = slotIdx == 0
+                    ? env.shmName
+                    : env.shmName + "_slot" + std::to_string(slotIdx);
+            if (env.wsPort != 0)
+                slotCfg.wsPort = static_cast<uint16_t>(env.wsPort + slotIdx);
+
+            // Start pose: explicit --pose (slot 0) wins, then the
+            // pack's station pose, then a generic spread derived
+            // from pack dimensions. Jitter is seeded and printed.
+            const bool jittered = env.poseJitterPosM > 0.0 ||
+                                  env.poseJitterHeadingDeg > 0.0;
+            if ((slotIdx == 0 && env.hasPose) || jittered || robotCount == 6)
+            {
+                double baseX = 0.0, baseY = 0.0, baseHeading = 0.0;
+                if (slotIdx == 0 && env.hasPose)
+                {
+                    baseX = env.poseXM; baseY = env.poseYM;
+                    baseHeading = env.poseHeadingDeg;
+                }
+                else if (manifest)
+                {
+                    const std::string key =
+                        Core::SimulationWorld::AllianceStationKey(kStations[slotIdx]);
+                    auto it = manifest->allianceStations.find(key);
+                    if (it != manifest->allianceStations.end() &&
+                        it->second.hasStartPose)
+                    {
+                        baseX = it->second.xM; baseY = it->second.yM;
+                        baseHeading = it->second.headingDeg;
+                    }
+                    else
+                    {
+                        const double L = manifest->fieldLengthM;
+                        const double W = manifest->fieldWidthM;
+                        baseX = (slotIdx < 3) ? L * 0.25 : L * 0.75;
+                        baseY = W * static_cast<double>((slotIdx % 3) + 1) / 4.0;
+                        baseHeading = (slotIdx < 3) ? 0.0 : 180.0;
+                        if (robotCount == 1) { baseX = L * 0.25; baseY = W * 0.5; baseHeading = 0.0; }
+                    }
+                }
+                else if (robotCount == 6)
+                {
+                    baseX = (slotIdx < 3) ? -2.0 : 2.0;
+                    baseY = static_cast<double>(slotIdx % 3) * 2.0 - 2.0;
+                    baseHeading = (slotIdx < 3) ? 0.0 : 180.0;
+                }
+                const auto j = Headless::ComputePoseJitter(env, slotIdx);
+                slotCfg.hasExplicitStartPose = true;
+                slotCfg.startXM = baseX + j.dxM;
+                slotCfg.startYM = baseY + j.dyM;
+                slotCfg.startHeadingDeg = baseHeading + j.dHeadingDeg;
+                std::cout << std::fixed << std::setprecision(3)
+                          << "[HeadlessEnv] slot=" << slotIdx
+                          << " startPose=(" << slotCfg.startXM << ","
+                          << slotCfg.startYM << "," << slotCfg.startHeadingDeg
+                          << "deg) jitter=(" << j.dxM << "," << j.dyM << ","
+                          << j.dHeadingDeg << "deg) seed=" << env.seed << "\n";
+            }
+
+            if (!outWorld.ConfigureRobotSlot(
+                    static_cast<uint32_t>(slotIdx), slotCfg, outError))
+                return false;
+
+            auto* slot = outWorld.GetSlot(static_cast<uint32_t>(slotIdx));
+            slot->robot.mechanismsEnabled = env.mechanisms;
+
+            // Battery: fresh = as configured in sidecar/calibration;
+            // sagging = labeled preset derived from that model.
+            if (env.battery == Headless::BatteryMode::Sagging &&
+                slot->robot.electricalSystem &&
+                slot->robot.electricalSystem->GetBatteryBus())
+            {
+                auto bus = slot->robot.electricalSystem->GetBatteryBus();
+                const auto& cur = bus->Model();
+                Actuation::BatteryModel sagging(
+                    std::max(10.5, cur.GetNominalVoltage() - 1.2),
+                    cur.GetInternalResistance() * 2.0,
+                    cur.GetQuiescentCurrent(),
+                    cur.GetStatorCurrentLimit(), cur.GetSupplyCurrentLimit(),
+                    cur.GetBrownoutWarningVoltage(), cur.GetBrownoutCutoffVoltage(),
+                    cur.GetBrownoutRecoveryVoltage());
+                bus->SetModel(sagging);
+                std::cout << std::fixed << std::setprecision(3)
+                          << "[HeadlessEnv] slot=" << slotIdx
+                          << " battery=sagging (preset: nominalV="
+                          << sagging.GetNominalVoltage()
+                          << " internalResistanceOhm="
+                          << sagging.GetInternalResistance() << ")\n";
+            }
+
+            // Sensor noise: IMU gyro/accel stochastic terms, seeded.
+            // Encoder noise is not modeled beyond CPR quantization;
+            // say so instead of silently pretending.
+            int imuCount = 0;
+            for (auto entity : slot->robot.ownedEntities)
+            {
+                if (auto* imu = outWorld.GetScene().GetComponent<
+                        Robot::Sensors::Components::IMUComponent>(entity))
+                {
+                    imu->model.SetNoiseEnabled(
+                        env.sensorNoise,
+                        env.seed + static_cast<uint64_t>(slotIdx));
+                    ++imuCount;
+                }
+            }
+            if (slotIdx == 0)
+            {
+                std::cout << "[HeadlessEnv] mechanisms="
+                          << (env.mechanisms ? "on" : "off (drive-only)")
+                          << " battery=" << Headless::ToString(env.battery)
+                          << " sensorNoise=" << (env.sensorNoise ? "on" : "off")
+                          << " imuCount=" << imuCount
+                          << " (encoder noise: quantization only, not modeled)\n";
+                if (env.sensorNoise && imuCount == 0)
+                    std::cout << "[HeadlessEnv] WARNING: --sensor-noise on but robot "
+                                 "has no IMU; noise has no effect\n";
+            }
         }
         return true;
+    }
+
+
+    bool SetupWorldNoField(const Session::RobotPaths& robotPaths,
+                           const RunnerOptions& opts,
+                           Core::SimulationWorld& outWorld, std::string& outError)
+    {
+        RunnerOptions noField = opts;
+        noField.fieldArg = "none";
+        return SetupWorld(robotPaths, noField, false, outWorld, outError);
     }
 
     bool RunDriveIntoBallsScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
@@ -360,7 +743,7 @@ namespace
         std::cout << "\n=== Scenario: drive-into-balls ===\n";
         Core::SimulationWorld world;
         std::string err;
-        if (!SetupWorld(robotPaths, opts.fieldArg, false, world, err))
+        if (!SetupWorld(robotPaths, opts, false, world, err))
         {
             std::cerr << "[FAIL] Setup error: " << err << "\n";
             return false;
@@ -496,7 +879,7 @@ namespace
         std::cout << "\n=== Scenario: field-centric ===\n";
         Core::SimulationWorld world;
         std::string err;
-        if (!SetupWorld(robotPaths, "none", false, world, err))
+        if (!SetupWorldNoField(robotPaths, opts, world, err))
         {
             std::cerr << "[FAIL] Setup error: " << err << "\n";
             return false;
@@ -550,7 +933,7 @@ namespace
         std::cout << "\n=== Scenario: intake-drive ===\n";
         Core::SimulationWorld world;
         std::string err;
-        if (!SetupWorld(robotPaths, opts.fieldArg, false, world, err))
+        if (!SetupWorld(robotPaths, opts, false, world, err))
         {
             std::cerr << "[FAIL] Setup error: " << err << "\n";
             return false;
@@ -660,7 +1043,7 @@ namespace
         {
             Core::SimulationWorld world;
             std::string err;
-            if (!SetupWorld(robotPaths, "none", false, world, err))
+            if (!SetupWorldNoField(robotPaths, opts, world, err))
             {
                 std::cerr << "[FAIL] Setup error: " << err << "\n";
                 return false;
@@ -710,7 +1093,7 @@ namespace
             {
                 Core::SimulationWorld world;
                 std::string err;
-                if (!SetupWorld(robotPaths, "none", false, world, err)) return false;
+                if (!SetupWorldNoField(robotPaths, opts, world, err)) return false;
                 world.TeleportRobot(0, glm::dvec3(0.0, 0.0, 0.002), 0.0, true);
                 auto* slot = world.GetSlot(0);
                 auto& scene = world.GetScene();
@@ -839,44 +1222,81 @@ namespace
 
     bool RunHalSimServerScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
     {
-        std::cout << "\n=== Scenario: halsim (live SHM + WS server for " << opts.durationS << " s) ===\n";
+        const auto& env = opts.env;
+        const bool analytical = env.limelight == Headless::LimelightMode::Analytical;
+
+        // Duration: --exit-after-sim-s wins, then explicit phase
+        // duration from the pack's match timing, then --seconds.
+        double durationS = opts.durationS;
+        std::string durationSource = "--seconds";
+        if (env.exitAfterSimS > 0.0)
+        {
+            durationS = env.exitAfterSimS;
+            durationSource = "--exit-after-sim-s";
+        }
+        std::cout << "\n=== Scenario: halsim (live SHM + WS server) ===\n"
+                  << "[HeadlessEnv] lockstep=" << (env.lockstep ? "on" : "off")
+                  << " speedX=" << env.speedX
+                  << " robotsPerWorker=" << env.robotsPerWorker
+                  << " phase=" << Headless::ToString(env.phase)
+                  << " limelight=" << Headless::ToString(env.limelight)
+                  << " nt4Port=" << env.nt4Port
+                  << " durationSimS=" << durationS
+                  << " (" << durationSource << ")\n";
+
         Core::SimulationWorld world;
         std::string err;
-        if (!SetupWorld(robotPaths, opts.fieldArg, true, world, err))
+        if (!SetupWorld(robotPaths, opts, true, world, err))
         {
             std::cerr << "[FAIL] Setup error: " << err << "\n";
             return false;
         }
+        if (env.exitAfterSimS <= 0.0 && env.phaseExplicit && world.HasFieldManifest())
+        {
+            durationS = Headless::PhaseDurationS(
+                world.GetFieldManifest().matchTiming, env.phase);
+            std::cout << "[HeadlessEnv] phase duration from pack match timing: "
+                      << durationS << " sim s\n";
+        }
+        else if (env.phaseExplicit && !world.HasFieldManifest() &&
+                 env.exitAfterSimS <= 0.0)
+        {
+            std::cout << "[HeadlessEnv] WARNING: --phase set but no field pack loaded; "
+                         "duration stays --seconds=" << durationS << "\n";
+        }
 
         auto* slot = world.GetSlot(0);
-        std::cout << "  Listening on SHM='" << Core::SimulationWorld::DefaultShmNameForSlot(0)
-                  << "' and WS port " << Core::SimulationWorld::DefaultWsPortForSlot(0) << ".\n";
+        for (int i = 0; i < env.robotsPerWorker; ++i)
+        {
+            const std::string shm = !env.shmName.empty()
+                ? (i == 0 ? env.shmName : env.shmName + "_slot" + std::to_string(i))
+                : Core::SimulationWorld::DefaultShmNameForSlot(static_cast<uint32_t>(i));
+            const uint16_t ws = env.wsPort != 0
+                ? static_cast<uint16_t>(env.wsPort + i)
+                : Core::SimulationWorld::DefaultWsPortForSlot(static_cast<uint32_t>(i));
+            std::cout << "  slot=" << i << " SHM='" << shm << "' WS port " << ws << "\n";
+        }
 
         Vision::LimelightProfileStore profileStore;
         profileStore.LoadFromFile(Vision::LimelightProfileStore::ResolveDefaultPath());
         Vision::VisionSystem visionSystem;
-        visionSystem.SetAllowAnalyticalHeadless(opts.allowAnalyticalVisionHeadless);
+        // Analytical vision is fail-closed opt-in only: enabled
+        // exactly when --limelight analytical (or its legacy alias)
+        // was selected, never by default.
+        visionSystem.SetAllowAnalyticalHeadless(analytical);
         Vision::LimelightNT4Bridge limelightNt4;
         std::vector<Field::AprilTag> fieldTags;
         if (world.HasFieldManifest() && opts.fieldArg != "none")
         {
-            std::filesystem::path tagJson;
-            if (auto pack = Field::DiscoverFieldPack(opts.fieldArg, Session::Detail::FindResourcesDir()))
+            const auto fieldJson = ResolveFieldJson(opts.fieldArg);
+            if (!fieldJson.empty())
             {
-                tagJson = *pack / "apriltags.json";
-            }
-            else if (std::filesystem::is_regular_file(opts.fieldArg))
-            {
-                tagJson = std::filesystem::path(opts.fieldArg).parent_path() / "apriltags.json";
-            }
-            else if (std::filesystem::is_directory(opts.fieldArg))
-            {
-                tagJson = std::filesystem::path(opts.fieldArg) / "apriltags.json";
-            }
-            if (!tagJson.empty() && std::filesystem::is_regular_file(tagJson))
-            {
-                std::string tagErr;
-                Field::LoadAprilTags(tagJson, fieldTags, tagErr);
+                const auto tagJson = fieldJson.parent_path() / "apriltags.json";
+                if (std::filesystem::is_regular_file(tagJson))
+                {
+                    std::string tagErr;
+                    Field::LoadAprilTags(tagJson, fieldTags, tagErr);
+                }
             }
         }
         const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
@@ -890,77 +1310,222 @@ namespace
                 robotPaths.displayName,
                 &slot->loadedCalibrationOverlay,
                 &slot->loadedSourceHashes);
-            visionSystem.SetAllowAnalyticalHeadless(opts.allowAnalyticalVisionHeadless);
-            if (opts.allowAnalyticalVisionHeadless)
+            visionSystem.SetAllowAnalyticalHeadless(analytical);
+            if (analytical)
             {
-                // No Studio button in headless: the explicit opt-in flag turns cameras on.
+                // No Studio button in headless: the explicit opt-in turns cameras on.
                 for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
                     visionSystem.SetCameraActive(ci, true);
-                limelightNt4.StartClient("127.0.0.1", 5810);
-                std::cout << "  Headless analytical vision ENABLED (--allow-analytical-vision-headless) for "
-                          << visionSystem.GetCameraCount() << " camera(s).\n";
+                limelightNt4.StartClient("127.0.0.1", env.nt4Port);
+                std::cout << "  Headless analytical vision ENABLED (--limelight analytical) for "
+                          << visionSystem.GetCameraCount() << " camera(s), NT4 port "
+                          << env.nt4Port << ".\n";
             }
             else
             {
-                std::cout << "  Headless analytical vision DISABLED (fail-closed default; pass --allow-analytical-vision-headless to enable).\n";
+                std::cout << "  Limelight none: vision disabled (fail-closed default), "
+                             "no NT4 vision publish.\n";
             }
         }
-
-        const int totalSteps = std::max(1, static_cast<int>(std::lround(opts.durationS * 200.0)));
-        for (int s = 0; s < totalSteps; ++s)
+        else if (analytical)
         {
-            const auto t0 = std::chrono::steady_clock::now();
-            world.Step(0.005);
-
-            if (opts.allowAnalyticalVisionHeadless && slot && visionSystem.GetCameraCount() > 0)
-            {
-                visionSystem.UpdateCpuBudget(0.005);
-                if (limelightNt4.IsRunning()) limelightNt4.PollSubscribers(visionSystem);
-                const auto chassisW = Robot::LinkFrame::GetWorld(world.GetScene(), slot->robot.chassisEntity, &world.GetJoltContext());
-                const glm::dvec3 rNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(chassisW.position), fieldLenM, fieldWidM);
-                const glm::dquat rQ = Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisW.rotation);
-                const glm::dvec3 rEul = glm::eulerAngles(rQ);
-                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
-                {
-                    const auto& camSt = visionSystem.GetCameras()[ci];
-                    if (!camSt.config.enabled || !camSt.runtimeActive || !camSt.dueThisStep) continue;
-                    Core::ECS::Core::Entity mountEnt = slot->robot.chassisEntity;
-                    if (!camSt.config.parentLink.empty())
-                    {
-                        auto lit = slot->robot.linkEntities.find(camSt.config.parentLink);
-                        if (lit != slot->robot.linkEntities.end()) mountEnt = lit->second;
-                    }
-                    const auto linkW = Robot::LinkFrame::GetWorld(world.GetScene(), mountEnt, &world.GetJoltContext());
-                    visionSystem.UpdateCameraPoseAndMotion(
-                        ci, linkW.position, linkW.rotation, linkW.linearVelocity, linkW.angularVelocity,
-                        rNwu, glm::degrees(rEul.x), glm::degrees(rEul.y), glm::degrees(rEul.z), fieldLenM, fieldWidM);
-                    visionSystem.EvaluateCamera(ci, fieldTags, fieldLenM, fieldWidM, world.GetPieceManager());
-                }
-                if (limelightNt4.IsRunning())
-                {
-                    limelightNt4.Publish(visionSystem);
-                    limelightNt4.Flush();
-                }
-            }
-            if (opts.verbose && (s % 100 == 0))
-            {
-                const glm::dvec3 pos = GetRobotPosNwu(world, 0);
-                const uint64_t ambig = slot->sharedBridge ? slot->sharedBridge->ClientAmbiguousDevices() : 0;
-                const auto b = SampleBalls(world);
-                const bool shmConn = (slot->lastTransportState.active == Session::ActiveTransport::SharedMemory);
-                std::cout << std::fixed << std::setprecision(3)
-                          << "  t=" << (s + 1) * 0.005 << "s"
-                          << " enabled=" << (slot->inputs.robotEnabled ? 1 : 0)
-                          << " shm=" << (shmConn ? 1 : 0)
-                          << " ambigDev=" << ambig
-                          << " gyroDeg=" << (slot->outputs.gyroYaw * 180.0 / kPi)
-                          << " pos=(" << pos.x << "," << pos.y << ")"
-                          << " maxBallSpd=" << b.maxSpeedMps << "m/s\n";
-            }
-            std::this_thread::sleep_until(t0 + std::chrono::milliseconds(5));
+            std::cout << "  WARNING: --limelight analytical but robot sidecar declares "
+                         "no cameras; vision has no effect.\n";
         }
+
+        auto updateVision = [&]()
+        {
+            if (!analytical || !slot || visionSystem.GetCameraCount() == 0) return;
+            visionSystem.UpdateCpuBudget(0.005);
+            if (limelightNt4.IsRunning()) limelightNt4.PollSubscribers(visionSystem);
+            const auto chassisW = Robot::LinkFrame::GetWorld(world.GetScene(), slot->robot.chassisEntity, &world.GetJoltContext());
+            const glm::dvec3 rNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(chassisW.position), fieldLenM, fieldWidM);
+            const glm::dquat rQ = Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisW.rotation);
+            const glm::dvec3 rEul = glm::eulerAngles(rQ);
+            for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+            {
+                const auto& camSt = visionSystem.GetCameras()[ci];
+                if (!camSt.config.enabled || !camSt.runtimeActive || !camSt.dueThisStep) continue;
+                Core::ECS::Core::Entity mountEnt = slot->robot.chassisEntity;
+                if (!camSt.config.parentLink.empty())
+                {
+                    auto lit = slot->robot.linkEntities.find(camSt.config.parentLink);
+                    if (lit != slot->robot.linkEntities.end()) mountEnt = lit->second;
+                }
+                const auto linkW = Robot::LinkFrame::GetWorld(world.GetScene(), mountEnt, &world.GetJoltContext());
+                visionSystem.UpdateCameraPoseAndMotion(
+                    ci, linkW.position, linkW.rotation, linkW.linearVelocity, linkW.angularVelocity,
+                    rNwu, glm::degrees(rEul.x), glm::degrees(rEul.y), glm::degrees(rEul.z), fieldLenM, fieldWidM);
+                visionSystem.EvaluateCamera(ci, fieldTags, fieldLenM, fieldWidM, world.GetPieceManager());
+            }
+            if (limelightNt4.IsRunning())
+            {
+                limelightNt4.Publish(visionSystem);
+                limelightNt4.Flush();
+            }
+        };
+
+        // Lockstep: hold sim at t=0 until every robot's extension
+        // client is connected with its clock paused. Bounded wait
+        // with a clear failure (stale DLL / missing env vars).
+        if (env.lockstep)
+        {
+            std::cout << "[Lockstep] waiting up to " << env.lockstepConnectTimeoutS
+                      << " s for " << env.robotsPerWorker
+                      << " lockstep client(s) (BANANASIM_LOCKSTEP=1, "
+                         "BANANASIM_SHM_NAME must match)...\n";
+            const auto deadline = std::chrono::steady_clock::now() +
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(env.lockstepConnectTimeoutS));
+            while (true)
+            {
+                int ready = 0;
+                for (int i = 0; i < env.robotsPerWorker; ++i)
+                {
+                    auto* s = world.GetSlot(static_cast<uint32_t>(i));
+                    if (s && s->sharedBridge && s->sharedBridge->IsClientConnected() &&
+                        s->sharedBridge->IsClientLockstepEnabled())
+                        ++ready;
+                }
+                if (ready == env.robotsPerWorker)
+                {
+                    std::cout << "[Lockstep] client(s) connected, clock paused; "
+                                 "driving 20 ms slices at " << env.speedX << "x\n";
+                    break;
+                }
+                if (std::chrono::steady_clock::now() >= deadline)
+                {
+                    std::cerr << "[FAIL] Lockstep client connect timeout: " << ready
+                              << "/" << env.robotsPerWorker
+                              << " client(s) lockstep-enabled after "
+                              << env.lockstepConnectTimeoutS
+                              << " s. Check robot code is running with "
+                                 "BANANASIM_LOCKSTEP=1 and BANANASIM_SHM_NAME matching "
+                                 "the SHM name above, and that halsim_bananasim.dll "
+                                 "was recopied (build_dll.bat) after updating.\n";
+                    return false;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+
+        bool phaseMismatchWarned = false;
+        auto pulseLockstep = [&](std::string& pulseError) -> bool
+        {
+            for (int i = 0; i < env.robotsPerWorker; ++i)
+            {
+                auto* s = world.GetSlot(static_cast<uint32_t>(i));
+                if (!s || !s->sharedBridge || !s->sharedBridge->IsClientLockstepEnabled())
+                {
+                    pulseError = "lockstep client for slot " + std::to_string(i) +
+                        " is not lockstep-enabled (disconnected or stale DLL?) at simTimeS=" +
+                        std::to_string(world.SimTimeS());
+                    return false;
+                }
+                const uint64_t sliceNs = static_cast<uint64_t>(
+                    Headless::kRobotLoopSliceS * 1'000'000'000.0);
+                if (!s->sharedBridge->StepLockstepSync(
+                        sliceNs, std::chrono::milliseconds(env.lockstepAckTimeoutMs)))
+                {
+                    pulseError = "lockstep ack timeout on slot " + std::to_string(i) +
+                        " at simTimeS=" + std::to_string(world.SimTimeS()) +
+                        " after " + std::to_string(env.lockstepAckTimeoutMs) +
+                        " ms (robot code hung, crashed, or clock not stepping)";
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        auto stepSlice = [&]()
+        {
+            // Phase DS command over WS (SHM robot code owns its DS
+            // state; mismatch is warned, never forced).
+            if (env.phaseExplicit && env.phase != Headless::MatchPhase::Full)
+            {
+                for (int i = 0; i < env.robotsPerWorker; ++i)
+                {
+                    auto* s = world.GetSlot(static_cast<uint32_t>(i));
+                    if (s && s->wsServer)
+                        s->wsServer->SetDriverStation(
+                            true, env.phase == Headless::MatchPhase::Auto);
+                }
+                if (!phaseMismatchWarned && slot && slot->sharedBridge &&
+                    slot->sharedBridge->IsClientConnected() &&
+                    slot->sharedBridge->DriverStationEnabled() &&
+                    slot->sharedBridge->Autonomous() !=
+                        (env.phase == Headless::MatchPhase::Auto))
+                {
+                    phaseMismatchWarned = true;
+                    std::cout << "[HeadlessEnv] WARNING: --phase "
+                              << Headless::ToString(env.phase)
+                              << " but SHM robot code DS reports "
+                              << (slot->sharedBridge->Autonomous() ? "autonomous" : "teleop")
+                              << "; SHM mode is owned by the robot-code DS and "
+                                 "is not forced\n";
+                }
+            }
+            // One 20 ms robot-loop slice = four 200 Hz outer steps
+            // (1 kHz plant substeps inside), at every speed.
+            for (int k = 0; k < 4; ++k)
+            {
+                world.Step(0.005);
+                updateVision();
+            }
+        };
+
+        Headless::LockstepTelemetry telemetry;
+        std::string sliceError;
+        const bool ok = Headless::RunSlices(
+            durationS, env.speedX,
+            env.lockstep ? std::function<bool(std::string&)>(pulseLockstep)
+                         : std::function<bool(std::string&)>{},
+            stepSlice,
+            [&](const Headless::LockstepTelemetry& tm)
+            {
+                if (tm.slices % 50 == 0 || opts.verbose)
+                {
+                    const glm::dvec3 pos = GetRobotPosNwu(world, 0);
+                    std::cout << std::fixed << std::setprecision(3)
+                              << "[HeadlessTelemetry] simTimeS=" << tm.simTimeS
+                              << " achievedSpeedX=" << tm.AchievedSpeedX()
+                              << " requestedSpeedX=" << env.speedX
+                              << " cpuMsPerStep=" << tm.cpuMsPerStep
+                              << " ackWaitMsPerStep=" << tm.ackWaitMsPerStep
+                              << " enabled=" << (slot->inputs.robotEnabled ? 1 : 0)
+                              << " pos=(" << pos.x << "," << pos.y << ")\n";
+                }
+            },
+            telemetry, sliceError);
+
+        const glm::dvec3 endPos = GetRobotPosNwu(world, 0);
+        const double endHeadingDeg = GetRobotHeadingNwuRad(world, 0) * 180.0 / kPi;
+        int blueScore = 0, redScore = 0;
+        if (world.GetMatchController())
+        {
+            blueScore = world.GetMatchController()->Scoring().BlueScore();
+            redScore = world.GetMatchController()->Scoring().RedScore();
+        }
+        std::cout << std::fixed << std::setprecision(3)
+                  << "[HeadlessResult] simTimeS=" << telemetry.simTimeS
+                  << " achievedSpeedX=" << telemetry.AchievedSpeedX()
+                  << " requestedSpeedX=" << env.speedX
+                  << " cpuMsPerStep=" << telemetry.cpuMsPerStep
+                  << " ackWaitMsPerStep=" << telemetry.ackWaitMsPerStep
+                  << " slices=" << telemetry.slices
+                  << " finalPose=(" << endPos.x << "," << endPos.y << ","
+                  << endHeadingDeg << "deg)"
+                  << " blueScore=" << blueScore << " redScore=" << redScore
+                  << " seed=" << env.seed << "\n";
+        if (!ok)
+        {
+            std::cerr << "[FAIL] " << sliceError << "\n";
+            return false;
+        }
+        std::cout << "[PASS] halsim\n";
         return true;
     }
+
 }
 
 int main(int argc, char* argv[])

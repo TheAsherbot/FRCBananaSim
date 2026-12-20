@@ -527,6 +527,7 @@ set(TEST_SOURCES
     Tests/Robot/DeviceSlotMapTest.cpp
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Bridge/SharedMemoryBridgeTest.cpp
+    Tests/Bridge/LockstepEndToEndTest.cpp
     Tests/Field/FieldTest.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldPreviewGeometry.cpp
@@ -619,6 +620,7 @@ add_test(NAME DifferentialMechanismTest COMMAND FRCBananaSim_Tests --differentia
 add_test(NAME SensorSuiteTest COMMAND FRCBananaSim_Tests --sensors)
 add_test(NAME SimDeviceLockstepTest COMMAND FRCBananaSim_Tests --simdevice-lockstep)
 add_test(NAME SharedMemoryBridgeTest COMMAND FRCBananaSim_Tests --shared-memory)
+add_test(NAME LockstepEndToEndTest COMMAND FRCBananaSim_Tests --lockstep-e2e)
 add_test(NAME RobotAssemblerTest COMMAND FRCBananaSim_Tests --robot-assembler)
 add_test(NAME MultiRobotWorldTest COMMAND FRCBananaSim_Tests --multi-robot)
 add_test(NAME FullRobotEnduranceTest COMMAND FRCBananaSim_Tests --full-robot-endurance)
