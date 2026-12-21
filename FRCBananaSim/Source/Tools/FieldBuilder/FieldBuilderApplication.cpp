@@ -305,6 +305,8 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
       if(ImGui::InputText("Season name",name,sizeof(name))) m.seasonName=name; }
     LabeledInputDouble("Field length X (m)",&m.fieldLengthM);
     LabeledInputDouble("Field width Y (m)",&m.fieldWidthM);
+    ImGui::Checkbox("Spawn pieces on load",&m.spawnPiecesOnLoad);
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Off: field loads with no game pieces (bare geometry). Default on.");
     { char glb[256]; std::snprintf(glb,sizeof(glb),"%s",m.visualGlb.c_str());
       if(ImGui::InputText("Visual GLB file",glb,sizeof(glb))) m.visualGlb=glb; }
     // Visual alignment nudge: automatic alignment centers the

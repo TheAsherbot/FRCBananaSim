@@ -248,6 +248,9 @@ namespace
             }
             else
             {
+                // Demo spawns its own controlled 500 balls;
+                // field-pack pieces would pollute the comparison.
+                blockFieldManifest_.spawnPiecesOnLoad = false;
                 hasBlockField_ = true;
             }
             return BuildScenario(initialScenario);
@@ -505,18 +508,19 @@ namespace
 
         void PopulateBallToFieldScenario(Core::SimulationWorld& world)
         {
-            // Block_Field already spawns 408 field pieces; add 92 dynamic volley balls aimed at walls, ramps & hub!
+            // Field pieces are not spawned (spawnPiecesOnLoad=false);
+            // spawn the full 500 volley balls aimed at walls, ramps & hub!
             auto params = DefaultDemoBallParams();
             params.colorRgb = glm::vec3(1.00f, 0.42f, 0.05f);
 
             const auto& man = world.GetFieldManifest();
-            for (int i = 0; i < 92; ++i)
+            for (int i = 0; i < 500; ++i)
             {
                 const int lane = i % 23;
                 const int tier = i / 23;
                 const double xNwu = 2.0 + (tier % 2) * 1.1;
                 const double yNwu = 0.9 + (lane / 22.0) * (man.fieldWidthM - 1.8);
-                const double zNwu = 0.55 + (tier / 2) * 0.28;
+                const double zNwu = 0.55 + ((tier / 2) % 4) * 0.28;
                 const double vx = (i % 3 == 0) ? -4.5 : +5.2;
                 const double vy = ((lane % 2 == 0) ? 1.0 : -1.0) * 1.8;
                 const glm::dvec3 pEng = Field::FieldCoords::WpiNwuToEngine({ xNwu, yNwu, zNwu }, man.fieldLengthM, man.fieldWidthM);
@@ -567,13 +571,13 @@ namespace
                 world.TeleportRobot(0, glm::dvec3(0.0, 0.0, 0.002), 0.0, true);
             }
 
-            // Add 92 extra floor balls ahead of the robot (408 + 92 = 500 total when Block_Field loaded)
+            // 500 floor balls ahead of the robot (field pieces not spawned)
             auto params = DefaultDemoBallParams();
             params.spawnAsleep = true;
-            for (int i = 0; i < 92; ++i)
+            for (int i = 0; i < 500; ++i)
             {
-                const int col = i % 10;
-                const int row = i / 10;
+                const int col = i % 20;
+                const int row = i / 20;
                 const double xNwu = 7.45 + row * 0.22;
                 const double yNwu = 1.85 + col * 0.22;
                 world.SpawnFreeGamePiece(WorldNwuToEngine(world, { xNwu, yNwu, 0.076 }), glm::vec3(0.0f), params);

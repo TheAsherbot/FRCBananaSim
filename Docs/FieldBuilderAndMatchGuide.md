@@ -185,6 +185,8 @@ empty names are rejected. Zone/piece ids stay stable underneath
   count X/Y any time. Preview and sim expand it to pieces at
   load. Old individual spawns still work alongside grids.
   Spawn Z <= 0 means resting height (diameter/2 for a ball).
+  **Spawn pieces on load** (left panel, default on): turn off
+  to load the field as bare geometry with no game pieces.
   **Compound pieces**: Preset Cone / Preset Indented Prism, or
   Add sub-shape (Box/Sphere/Cylinder/Cone/Frustum/Wedge with
   offset/size/radius). Physics is a compound body, so gripper

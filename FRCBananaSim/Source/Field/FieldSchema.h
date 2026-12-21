@@ -491,6 +491,10 @@ struct FieldManifest {
     // outlier geometry like a scoring table); this is only the
     // residual correction Asher dials in and saves from the GUI.
     glm::dvec3 visualOffsetM{0,0,0}; double visualYawDeg=0;
+    // Spawn placed/grid/intended-count pieces when the field
+    // loads. Default on; FieldBuilder can turn it off for packs
+    // used as bare geometry (tests/demos spawn their own).
+    bool spawnPiecesOnLoad=true;
     MatchTiming matchTiming;
     std::vector<Collider> colliders;
     std::vector<PieceType> pieceTypes;
