@@ -102,6 +102,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/CalibrationOverlay.cpp
     FRCBananaSim/Source/Calibration/LimelightFetch.cpp
     FRCBananaSim/Source/Calibration/SensorNoiseFit.cpp
+    FRCBananaSim/Source/Robot/Sensors/NoiseStream.cpp
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
     FRCBananaSim/Source/Calibration/ReplayStreams.cpp
@@ -233,7 +234,6 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Interaction/Model/RollerBallContactModel.cpp
     FRCBananaSim/Source/Interaction/Model/CompliantSurfaceModel.cpp
     FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp
-    FRCBananaSim/Source/Robot/Sensors/NoiseStream.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/EncoderSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/IMUSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
