@@ -177,8 +177,9 @@ namespace
 
 
     // Block 8C-2 match roster (Main slots 0..5). Slot 0 is the
-    // launch-configured robot and stays read-only in the panel;
-    // slots 1..5 are added/removed from the Match Roster tab.
+    // launch-configured robot (folder fixed at launch, but its
+    // station/start pose are adjustable here); slots 1..5 are
+    // added/removed from the Match Roster tab.
     struct RosterEntry
     {
         char folder[512]{};
@@ -191,6 +192,10 @@ namespace
         // Meters along the derived start line from its center
         // (poseMode 1); xM/yM/headingDeg stay synced with it.
         double startLineOffsetM = 0.0;
+        // Meters perpendicular to the start line (poseMode 1):
+        // positive = forward, toward field center past the
+        // line; negative = back behind it. 0 = bumper on line.
+        double startLineForwardM = 0.0;
         std::string status;
     };
     // A match start line derived from the loaded field pack
@@ -910,32 +915,84 @@ int main(int argc, char* argv[])
         return line;
     };
 
-    // Pose on the start line at offset t: center sits behind
-    // the line by half the robot length (front bumper on the
-    // line) for a thin line zone; centered in an area zone.
+    // Forward/back slider range (m) around the start line.
+    constexpr double kStartLineForwardRangeM = 2.0;
+
+    // Pose on the start line at along-line offset t and
+    // forward/back offset fwdM: at fwdM = 0 the center sits
+    // behind the line by half the robot length (front bumper
+    // on the line) for a thin line zone; centered in an area
+    // zone. Positive fwdM moves toward field center.
     auto startLinePose = [&](const RosterStartLine& line, double t,
-                             uint32_t slotIdx,
+                             double fwdM, uint32_t slotIdx,
                              double& outX, double& outY, double& outHeading)
     {
         const glm::dvec2 footprint = rosterFootprintM(slotIdx);
         const double usableHalf = std::max(0.0,
             line.halfLengthM - footprint.y * 0.5);
         const double clampedT = std::clamp(t, -usableHalf, usableHalf);
+        const double clampedFwd = std::clamp(fwdM,
+            -kStartLineForwardRangeM, kStartLineForwardRangeM);
         const double kDeg = 3.141592653589793 / 180.0;
         const glm::dvec2 forward{ std::cos(line.headingDeg * kDeg),
                                   std::sin(line.headingDeg * kDeg) };
         const double backOff = line.thinLine ? footprint.x * 0.5 : 0.0;
-        const glm::dvec2 center = line.center + line.axis * clampedT -
-                                  forward * backOff;
+        const glm::dvec2 center = line.center + line.axis * clampedT +
+                                  forward * (clampedFwd - backOff);
         outX = center.x;
         outY = center.y;
         outHeading = line.headingDeg;
         return clampedT;
     };
 
+    // Inverse of startLinePose: project an NWU pose onto the
+    // start line, giving the along-line and forward/back
+    // slider values that reproduce it (both clamped).
+    auto projectOntoStartLine = [&](const RosterStartLine& line,
+                                    uint32_t slotIdx, glm::dvec2 pose,
+                                    double& outOffsetM, double& outForwardM)
+    {
+        const glm::dvec2 footprint = rosterFootprintM(slotIdx);
+        const double usableHalf = std::max(0.0,
+            line.halfLengthM - footprint.y * 0.5);
+        const double kDeg = 3.141592653589793 / 180.0;
+        const glm::dvec2 forward{ std::cos(line.headingDeg * kDeg),
+                                  std::sin(line.headingDeg * kDeg) };
+        const double backOff = line.thinLine ? footprint.x * 0.5 : 0.0;
+        const glm::dvec2 base = line.center - forward * backOff;
+        outOffsetM = std::clamp(glm::dot(pose - base, line.axis),
+                                -usableHalf, usableHalf);
+        outForwardM = std::clamp(glm::dot(pose - base, forward),
+                                 -kStartLineForwardRangeM,
+                                 kStartLineForwardRangeM);
+    };
+
     auto applyRosterSlot = [&](uint32_t slotIdx) -> bool
     {
         RosterEntry& entry = roster[slotIdx];
+        if (slotIdx == 0)
+        {
+            // Slot 0 keeps the launch robot/folder; only its
+            // station + start pose change. Updating slot0Config
+            // makes Reset respawn it at the roster pose too.
+            slot0Config.allianceStation =
+                kRosterStations[entry.stationIdx];
+            slot0Config.hasExplicitStartPose = entry.poseMode != 0;
+            slot0Config.startXM = entry.xM;
+            slot0Config.startYM = entry.yM;
+            slot0Config.startHeadingDeg = entry.headingDeg;
+            std::string err;
+            if (!world.ConfigureRobotSlot(0, slot0Config, err))
+            {
+                entry.status = err;
+                return false;
+            }
+            entry.status = "Slot 0 start pose applied (" +
+                std::string(kRosterStationLabels[entry.stationIdx]) + ").";
+            for (const auto& w : world.StartPositionWarnings())
+                entry.status += "\nStart warning: " + w;
+            return true;
+        }
         // Reuse the launch-time robot resolution: folder may be a
         // robot directory, a name under Resources/Robots/, or a
         // manifest.json path; materials resolve the same way.
@@ -2405,7 +2462,8 @@ int main(int argc, char* argv[])
                 if (ImGui::BeginTabItem("Match Roster"))
                 {
                     ImGui::TextWrapped("6-robot match roster. Slot 0 is the "
-                        "launch robot; add slots 1-5 here, then start each "
+                        "launch robot (station/start pose adjustable here); "
+                        "add slots 1-5, then start each "
                         "robot code with that slot's BANANASIM_SHM_NAME "
                         "(WebSocket port is the fallback).");
                     if (rosterSetupMode)
@@ -2483,9 +2541,10 @@ int main(int argc, char* argv[])
                             ImGui::TextColored(badgeColor, "%s", badge.c_str());
                             if (i == 0)
                             {
-                                ImGui::TextWrapped("Configured at launch "
-                                    "(--robot / banana_sim.cfg); behavior "
-                                    "unchanged by the roster.");
+                                ImGui::TextWrapped("Robot configured at "
+                                    "launch (--robot / banana_sim.cfg); "
+                                    "station and start pose adjustable "
+                                    "below.");
                             }
                             else
                             {
@@ -2505,17 +2564,20 @@ int main(int argc, char* argv[])
                                 }
 #endif
                                 ImGui::TextDisabled("Robot folder (manifest.json + sidecar.json)");
+                            }
+                            {
                                 if (ImGui::Combo("Station", &entry.stationIdx,
                                                  kRosterStationLabels, 7) &&
                                     entry.poseMode == 1)
                                 {
                                     // New alliance = new start line;
-                                    // keep the slider offset, re-pose.
+                                    // keep both slider offsets, re-pose.
                                     const auto line =
                                         deriveStartLine(entry.stationIdx);
                                     if (line.valid)
                                         entry.startLineOffsetM = startLinePose(
-                                            line, entry.startLineOffsetM, i,
+                                            line, entry.startLineOffsetM,
+                                            entry.startLineForwardM, i,
                                             entry.xM, entry.yM,
                                             entry.headingDeg);
                                 }
@@ -2562,17 +2624,20 @@ int main(int argc, char* argv[])
                                                          it->second.yM };
                                         }
                                         entry.poseMode = 1;
+                                        projectOntoStartLine(startLine, i,
+                                            seed, entry.startLineOffsetM,
+                                            entry.startLineForwardM);
                                         entry.startLineOffsetM =
                                             startLinePose(startLine,
-                                                glm::dot(seed - startLine.center,
-                                                         startLine.axis),
+                                                entry.startLineOffsetM,
+                                                entry.startLineForwardM,
                                                 i, entry.xM, entry.yM,
                                                 entry.headingDeg);
                                         setRosterSetupMode(true);
                                         entry.status =
                                             "Start line from " +
                                             startLine.source +
-                                            ". Drag the slider; Add/Apply "
+                                            ". Drag the sliders; Add/Apply "
                                             "places the robot there.";
                                     }
                                     else
@@ -2594,22 +2659,40 @@ int main(int argc, char* argv[])
                                                      footprint.y * 0.5);
                                         float offsetF = static_cast<float>(
                                             entry.startLineOffsetM);
+                                        float forwardF = static_cast<float>(
+                                            entry.startLineForwardM);
                                         ImGui::SetNextItemWidth(-1.0f);
-                                        if (ImGui::SliderFloat(
+                                        const bool alongDragged =
+                                            ImGui::SliderFloat(
                                                 "##startline", &offsetF,
                                                 static_cast<float>(-usableHalf),
                                                 static_cast<float>(usableHalf),
-                                                "start line %+.2f m"))
+                                                "along line %+.2f m");
+                                        ImGui::SetNextItemWidth(-1.0f);
+                                        const bool forwardDragged =
+                                            ImGui::SliderFloat(
+                                                "##startforward", &forwardF,
+                                                static_cast<float>(
+                                                    -kStartLineForwardRangeM),
+                                                static_cast<float>(
+                                                    kStartLineForwardRangeM),
+                                                "forward/back %+.2f m");
+                                        if (alongDragged || forwardDragged)
                                         {
                                             setRosterSetupMode(true);
+                                            entry.startLineForwardM =
+                                                forwardF;
                                             entry.startLineOffsetM =
                                                 startLinePose(startLine,
-                                                    offsetF, i, entry.xM,
-                                                    entry.yM,
+                                                    offsetF, forwardF, i,
+                                                    entry.xM, entry.yM,
                                                     entry.headingDeg);
-                                            // Live-move an added robot
-                                            // while dragging (collision
-                                            // is off in setup mode).
+                                            // Live-move the robot while
+                                            // dragging (collision is off
+                                            // in setup mode). Slot 0
+                                            // included; its config is
+                                            // synced so Reset respawns
+                                            // at the dragged pose.
                                             if (active)
                                                 world.TeleportRobot(i,
                                                     glm::dvec3(entry.xM,
@@ -2619,10 +2702,30 @@ int main(int argc, char* argv[])
                                                         3.141592653589793 /
                                                         180.0,
                                                     true);
+                                            if (i == 0)
+                                            {
+                                                slot0Config
+                                                    .allianceStation =
+                                                    kRosterStations[
+                                                        entry.stationIdx];
+                                                slot0Config
+                                                    .hasExplicitStartPose =
+                                                    true;
+                                                slot0Config.startXM =
+                                                    entry.xM;
+                                                slot0Config.startYM =
+                                                    entry.yM;
+                                                slot0Config
+                                                    .startHeadingDeg =
+                                                    entry.headingDeg;
+                                            }
                                         }
                                         ImGui::TextDisabled(
                                             "Drag along the %s start line "
-                                            "(%s), facing field center.",
+                                            "(%s), facing field center. "
+                                            "Forward/back: + toward field "
+                                            "center, - behind the line, "
+                                            "0 = bumper on the line.",
                                             entry.stationIdx <= 3 ? "Blue"
                                                                   : "Red",
                                             startLine.source.c_str());
@@ -2663,19 +2766,14 @@ int main(int argc, char* argv[])
                                 if (numericEdited && entry.poseMode == 1 &&
                                     startLine.valid)
                                 {
-                                    // Keep the slider synced to the
-                                    // typed pose's projection on the
-                                    // line (next drag snaps back).
-                                    const glm::dvec2 footprint =
-                                        rosterFootprintM(i);
-                                    const double usableHalf = std::max(
-                                        0.0, startLine.halfLengthM -
-                                                 footprint.y * 0.5);
-                                    entry.startLineOffsetM = std::clamp(
-                                        glm::dot(glm::dvec2(entry.xM, entry.yM) -
-                                                     startLine.center,
-                                                 startLine.axis),
-                                        -usableHalf, usableHalf);
+                                    // Keep both sliders synced to
+                                    // the typed pose's projection
+                                    // (next drag snaps back onto
+                                    // the slider pose).
+                                    projectOntoStartLine(startLine, i,
+                                        glm::dvec2(entry.xM, entry.yM),
+                                        entry.startLineOffsetM,
+                                        entry.startLineForwardM);
                                 }
                                 if (ImGui::Button("Use station pose values") &&
                                     world.HasFieldManifest())
@@ -2690,6 +2788,13 @@ int main(int argc, char* argv[])
                                         entry.xM = it->second.xM;
                                         entry.yM = it->second.yM;
                                         entry.headingDeg = it->second.headingDeg;
+                                        if (entry.poseMode == 1 &&
+                                            startLine.valid)
+                                            projectOntoStartLine(startLine,
+                                                i, glm::dvec2(entry.xM,
+                                                              entry.yM),
+                                                entry.startLineOffsetM,
+                                                entry.startLineForwardM);
                                         entry.status = "Pose fields set from " +
                                             key + " station pose.";
                                     }
@@ -2699,7 +2804,8 @@ int main(int argc, char* argv[])
                                             " start pose in the field pack.";
                                     }
                                 }
-                                if (ImGui::Button(active ? "Apply / Rebuild"
+                                if (ImGui::Button(i == 0 ? "Apply Pose" :
+                                                  active ? "Apply / Rebuild"
                                                          : "Add Robot"))
                                 {
                                     // Configuring match start:
@@ -2707,14 +2813,17 @@ int main(int argc, char* argv[])
                                     setRosterSetupMode(true);
                                     applyRosterSlot(i);
                                 }
-                                ImGui::SameLine();
-                                ImGui::BeginDisabled(!active);
-                                if (ImGui::Button("Remove"))
+                                if (i != 0)
                                 {
-                                    world.RemoveRobotSlot(i);
-                                    entry.status = "Removed.";
+                                    ImGui::SameLine();
+                                    ImGui::BeginDisabled(!active);
+                                    if (ImGui::Button("Remove"))
+                                    {
+                                        world.RemoveRobotSlot(i);
+                                        entry.status = "Removed.";
+                                    }
+                                    ImGui::EndDisabled();
                                 }
-                                ImGui::EndDisabled();
                                 if (!entry.status.empty())
                                     ImGui::TextWrapped("%s",
                                                        entry.status.c_str());
