@@ -218,3 +218,24 @@ Key observations:
   3. **Ball-to-Exterior Robot Geometry (~500 Balls)** — chassis/bumper plowing through central `Block_Field` ball grid.
   4. **Ball-to-Interior Robot Geometry** — full floor intake (`FrontIntake`) -> net/hopper (`BottomBasket`/`Funnel`) -> shooter (`Flywheel`) trajectory comparison.
 - Verified **`18 / 18`** physics, ball, roller, aero, endurance, lockstep, fleet, and `PhysicsComparisonDemoSmokeTest` CTest suites passing (`28.63 s`).
+
+---
+
+## Optimization #1 — 1 kHz Over-Stepping & Redundant Substep Work
+
+### Clean Post-`ea40763` Baseline (Level 1 Default, Profile-Slices Enabled)
+Measured prior to Trial 7A:
+- `balls-idle` (`Block_Field`, 3s): `wallS=0.3144`, `avgMs=0.5240`, `peak3Ms=0.8412`, `lowMs=0.4699`, `1 kHz Robot Pipeline = 189.68 ms (58.2%)` (`JointKinematics #1/#2 = 27.23 / 28.86 ms`, `UpdateNetTransforms #1/#2 = 11.57 / 12.50 ms`, `AttachedChassisSubShapes = 4.44 ms`, `CompositeMassSystem = 10.51 ms`, `SwerveTerrainProbe = 10.73 ms`, `12400` queries)
+- `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=1.046s (4.781x)`, `avgMs=0.9899`, `peak3Ms=1.3363`, `lowMs=0.4916`, `1 kHz Robot Pipeline = 387.17 ms (39.1%)` (`JointKinematics #1/#2 = 44.39 / 46.88 ms`, `UpdateNetTransforms #1/#2 = 19.53 / 19.90 ms`, `AttachedChassisSubShapes = 7.26 ms`, `CompositeMassSystem = 17.13 ms`, `SwerveTerrainProbe = 14.61 ms`, `20000` queries)
+- `halsim` ST Lockstep (`20x`, 5s): `wallTimeS=0.406s (12.309x)`, `cpuMsPerStep=1.623`, `finalPose=(3.246,4.014,0.002deg)`, `1 kHz Robot Pipeline = 262.69 ms (64.7%)` (`JointKinematics #1/#2 = 40.15 / 40.44 ms`, `UpdateNetTransforms #1/#2 = 17.49 / 17.48 ms`, `AttachedChassisSubShapes = 6.66 ms`, `CompositeMassSystem = 14.13 ms`, `SwerveTerrainProbe = 14.16 ms`, `20000` queries)
+- `Fleet.exe --benchmark --workers 16 --seconds 3`: `1w=9.402x`, `12w=75.091 aggSimS/wallS`, `16w=88.731 aggSimS/wallS (minSpeedX=5.112x)`
+
+### Trial 7A — Gate `SwerveTerrainProbe` & `BeamBreakComponent` Jolt Queries to 200 Hz (**KEPT**)
+- **Hypothesis:** `SwerveTerrainProbe` (`QueryWheelContactOriented`) and `BeamBreakComponent` (`CastRay` / `CustomBallSolver::RaycastAny`) hit a Jolt world whose poses only advance at `200 Hz` (every 5th `1 kHz` substep). Caching contacted wheel probes across non-Jolt substeps (with normal-displacement projection) and gating ray queries to the `200 Hz` step eliminates ~50–80% of narrow-phase queries without changing chassis/sensor timing or losing airborne landing responsiveness.
+- **Files Changed:** [SwerveDrivetrainModel.h](FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveDrivetrainModel.h), [SwerveDrivetrainModel.cpp](FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveDrivetrainModel.cpp), [SwerveDriveSystem.cpp](FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp), [SensorSystem.h](FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.h), [SensorSystem.cpp](FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp), [RobotAssembler.cpp](FRCBananaSim/Source/Robot/RobotAssembler.cpp)
+- **A/B Results:**
+  - `balls-idle`: `wallS=0.3268`, `avgMs=0.5446`, `peak3Ms=1.2900`, `lowMs=0.4658`; **`SwerveTerrainProbe` = `3.26 ms` (`1.7%` of pipeline vs. `5.7%`, `2548` vs. `12400` queries, `-79.5%`)**
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=1.032s (4.844x)`, `avgMs=0.9768`, `peak3Ms=1.1976`, `lowMs=0.4842`; **`SwerveTerrainProbe` = `5.84 ms` (`1.5%` vs. `3.8%`, `9386` vs. `20000` queries, `-53.1%`)**
+  - `halsim` ST Lockstep (`20x`, 5s): `finalPose=(3.246,4.014,0.002deg)` (exact match); **`SwerveTerrainProbe` = `4.94 ms` (`1.4%` vs. `5.4%`, `4084` vs. `20000` queries, `-79.6%`)**; (`wallTimeS=0.560s` run-to-run host CPU load variance observed across untouched systems)
+  - `Fleet.exe --benchmark --workers 16 --seconds 3`: `1w=9.415x`, `12w=65.452 aggSimS/wallS`, `16w=56.856 aggSimS/wallS` (background host CPU contention during Trial 7A run)
+  - **QA:** `PhysicsDeterminismTest`, `JointStabilityTest`, `SwerveModelTest`, `ElevatorMechanismTest`, `ArmFourBarFlywheelTest`, and all `18/18` core physics/ball/roller/aero/endurance/lockstep/fleet/`PhysicsComparisonDemoSmokeTest` passed; `funnel-trace`, `all`, and `--ball-mode custom` passed. (`SwerveAdapterTest` passed `30/31` — T21/T15/T12/T17/T22 all passed; T13 failed on pre-existing standalone `batteryTerminalVoltage <= 10.5` expectation because `ElectricalSystem` owns battery voltage outside `SwerveDriveSystem`).

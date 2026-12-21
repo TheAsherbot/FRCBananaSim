@@ -63,8 +63,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     }
 
     void SwerveDrivetrainModel::Step(double tickDeltaTime, const Control::SimInputs& inputs,
-
-        const ITerrainProvider& terrain, uint32_t subSteps)
+        const ITerrainProvider& terrain, uint32_t subSteps, bool refreshTerrainProbe)
 
     {
 
@@ -94,12 +93,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
         double subDt = tickDeltaTime / static_cast<double>(subSteps);
-
-        std::array<WheelContactProbe, Control::SWERVE_MODULE_COUNT> cachedProbes;
-
-        std::array<glm::vec3, Control::SWERVE_MODULE_COUNT> cachedHubPositions;
-
-
 
         for (uint32_t step = 0; step < subSteps; ++step)
 
@@ -322,17 +315,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     glm::angleAxis(static_cast<float>(modules[i].GetState().steerAngle), glm::vec3(0.0f, 0.0f, 1.0f));
 
                 WheelContactProbe probe;
-                if (step == 0 || !cachedProbes[i].hasContact)
+                if (!terrainProbeCacheValid_ || (step == 0 && refreshTerrainProbe) || !cachedTerrainProbes_[i].hasContact)
                 {
                     probe = terrain.QueryWheelContactOriented(
                         worldHubPos, config.tire.wheelRadius, config.tire.wheelWidth, wheelOrientation);
-                    cachedProbes[i] = probe;
-                    cachedHubPositions[i] = worldHubPos;
+                    cachedTerrainProbes_[i] = probe;
+                    cachedTerrainHubPositions_[i] = worldHubPos;
                 }
                 else
                 {
-                    probe = cachedProbes[i];
-                    glm::vec3 deltaHub = worldHubPos - cachedHubPositions[i];
+                    probe = cachedTerrainProbes_[i];
+                    glm::vec3 deltaHub = worldHubPos - cachedTerrainHubPositions_[i];
                     double normalDisp = static_cast<double>(glm::dot(deltaHub, probe.surfaceNormal));
                     probe.penetrationDepth -= normalDisp;
                     probe.hasContact = (probe.penetrationDepth > 0.0);
@@ -345,6 +338,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 wheelContacts[i].penetrationDepth = probe.penetrationDepth;
                 wheelContacts[i].hasContact = probe.hasContact;
                 wheelContacts[i].springStiffnessKt = config.tire.radialStiffness;
+                if (i + 1 == Control::SWERVE_MODULE_COUNT)
+                {
+                    terrainProbeCacheValid_ = true;
+                }
 
                 // Attenuate radial viscous dashpot on steep non-drivable curb edges (nZ < 0.85)
                 // so horizontal curb impacts do not spike 3,000+ N launch impulses while
@@ -636,7 +633,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         chassisMotion.linearVelocity = correctedLinearVel;
 
         chassisMotion.angularVelocity = correctedAngularVel;
-
+        terrainProbeCacheValid_ = false;
     }
 
 
@@ -686,7 +683,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         batteryBus->RestoreState(snapshot.batteryTerminalVoltage, snapshot.isBrownedOut);
 
         energyLedger.batteryEnergyDrawnJoules = snapshot.cumulativeEnergyJoules;
-
+        terrainProbeCacheValid_ = false;
     }
 
 

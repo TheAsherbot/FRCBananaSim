@@ -82,6 +82,11 @@ namespace FRCBananaSim::Robot::Sensors::Systems
 
     void SensorSystem::FixedUpdate(double dt)
     {
+        FixedUpdate(dt, true);
+    }
+
+    void SensorSystem::FixedUpdate(double dt, bool allowRayQueries)
+    {
         SIM_PROFILE_SCOPE("SensorSystem::FixedUpdate");
 
         if (dt <= 1e-7)
@@ -461,8 +466,8 @@ namespace FRCBananaSim::Robot::Sensors::Systems
 
             bool isBroken = beam->isBroken;
 
-            // A. Physical Optical Ray Cast in Jolt Physics
-            if (joltContext && joltContext->IsInitialized())
+            // A. Physical Optical Ray Cast in Jolt Physics (200 Hz when allowRayQueries is true)
+            if (allowRayQueries && joltContext && joltContext->IsInitialized())
             {
                 JPH::BodyID parentBodyID;
                 if (beam->parentLink != Core::ECS::Core::invalidEntity)

@@ -48,6 +48,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
          * @param dt Timestep duration in seconds.
          */
         virtual void FixedUpdate(double dt) override;
+        void FixedUpdate(double dt, bool allowRayQueries);
 
         /**
          * @brief Sets external SimOutputs destination. If nullptr, internal buffer is used.

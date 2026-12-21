@@ -244,6 +244,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
         auto* compMass = scene.GetComponent<Mechanisms::Components::CompositeMassComponent>(chassisEntity);
         const bool willStepJolt = (physicsDt < 0.0) || (physicsDt > 0.0);
+        const bool refreshTerrainProbe = !awaitingJoltStep;
 
         // 1. Ingest post-Jolt state ONCE per Jolt step and restore velocity offset: V = v_Jolt + Delta.
         // Across 1 kHz substeps while Jolt has not stepped yet (awaitingJoltStep == true),
@@ -298,7 +299,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
         // 2. Advance 6-DOF swerve plant at unified 1 kHz rate
         const uint32_t subSteps = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(dt * 1000.0)));
-        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, subSteps);
+        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, subSteps, refreshTerrainProbe);
 
         // 3 & 4. Compute outer-step midpoint velocity handoff and write to Jolt right before Jolt steps
         if (willStepJolt)

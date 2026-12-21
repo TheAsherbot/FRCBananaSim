@@ -2720,7 +2720,7 @@ namespace FRCBananaSim::Robot
         if (robot.sensorSystem)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postSensorsNs);
-            robot.sensorSystem->FixedUpdate(dt);
+            robot.sensorSystem->FixedUpdate(dt, finalizeRollers);
         }
     }
 

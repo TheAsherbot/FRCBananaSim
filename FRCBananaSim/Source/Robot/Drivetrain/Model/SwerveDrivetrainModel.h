@@ -70,7 +70,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          * @param subSteps Number of internal integration steps (0 = auto 1 kHz: max(1, round(tickDeltaTime * 1000))).
          */
         void Step(double tickDeltaTime, const Control::SimInputs& inputs,
-            const ITerrainProvider& terrain, uint32_t subSteps = 0);
+            const ITerrainProvider& terrain, uint32_t subSteps = 0,
+            bool refreshTerrainProbe = true);
 
         /** The shared battery bus this drivetrain draws from (read-only here;
          * ElectricalSystem owns voltage updates in a full robot). */
@@ -153,5 +154,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double totalDrivetrainSupplyCurrent = 0.0;
 
         DrivetrainEnergyLedger energyLedger;
+
+        std::array<WheelContactProbe, Control::SWERVE_MODULE_COUNT> cachedTerrainProbes_{};
+        std::array<glm::vec3, Control::SWERVE_MODULE_COUNT> cachedTerrainHubPositions_{};
+        bool terrainProbeCacheValid_{ false };
     };
 }
