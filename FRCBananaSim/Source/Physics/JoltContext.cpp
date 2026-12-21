@@ -7,6 +7,7 @@
 #include "Physics/Components/ColliderComponent.h"
 #include "Robot/Schema/MaterialLibrary.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Utils/Log.h"
 #include <algorithm>
 #include <cmath>
@@ -718,6 +719,9 @@ namespace FRCBananaSim::Physics
             const JPH::ContactManifold& inManifold,
             JPH::ContactSettings& ioSettings) const
         {
+            Telemetry::SliceProfiler::ScopedAtomicNs matScope(
+                Telemetry::SliceProfiler::IsEnabled(),
+                Telemetry::SliceProfiler::Mutable().contactApplyMaterialNs);
             SubShapeOverride ov1, ov2;
             const bool hasOv1 = LookupSubShapeOverride(inBody1, inManifold.mSubShapeID1, ov1);
             const bool hasOv2 = LookupSubShapeOverride(inBody2, inManifold.mSubShapeID2, ov2);
@@ -766,6 +770,10 @@ namespace FRCBananaSim::Physics
             const JPH::ContactManifold& inManifold,
             JPH::ContactSettings& ioSettings) override
         {
+            Telemetry::SliceProfiler::ScopedAtomicNs cbScope(
+                Telemetry::SliceProfiler::IsEnabled(),
+                Telemetry::SliceProfiler::Mutable().contactAddedNs,
+                &Telemetry::SliceProfiler::Mutable().contactAddedCalls);
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
             ApplyMovingSubShapeSurfaceVelocity(inBody1, inBody2, inManifold, ioSettings);
             const bool compliantHandled = HandleCompliantOrSupport(inBody1, inBody2, inManifold, ioSettings);
@@ -787,6 +795,10 @@ namespace FRCBananaSim::Physics
             const JPH::ContactManifold& inManifold,
             JPH::ContactSettings& ioSettings) override
         {
+            Telemetry::SliceProfiler::ScopedAtomicNs cbScope(
+                Telemetry::SliceProfiler::IsEnabled(),
+                Telemetry::SliceProfiler::Mutable().contactPersistedNs,
+                &Telemetry::SliceProfiler::Mutable().contactPersistedCalls);
             ApplyMaterialPairSettings(inBody1, inBody2, inManifold, ioSettings);
             ApplyMovingSubShapeSurfaceVelocity(inBody1, inBody2, inManifold, ioSettings);
             // Resting on the entry face, then pushed the
@@ -841,6 +853,10 @@ namespace FRCBananaSim::Physics
             JPH::RVec3Arg inBaseOffset,
             const JPH::CollideShapeResult& inCollisionResult) override
         {
+            Telemetry::SliceProfiler::ScopedAtomicNs cbScope(
+                Telemetry::SliceProfiler::IsEnabled(),
+                Telemetry::SliceProfiler::Mutable().contactValidateNs,
+                &Telemetry::SliceProfiler::Mutable().contactValidateCalls);
             auto getSubShapeUserData = [&](const JPH::Body& body, const JPH::SubShapeID& subShapeID) -> uint64_t
             {
                 return body.GetShape()->GetSubShapeUserData(subShapeID);
@@ -1149,10 +1165,16 @@ namespace FRCBananaSim::Physics
             contactListener->BeginCompliantStep();
         }
 
-        physicsSystem->Update(deltaTime, collisionSteps, tempAllocator.get(), jobSystem.get());
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.joltUpdateNs);
+            physicsSystem->Update(deltaTime, collisionSteps, tempAllocator.get(), jobSystem.get());
+        }
 
         if (deltaTime > 0.0f && contactListener && !contactListener->compliantContacts.empty())
         {
+            Telemetry::SliceProfiler::ScopedNs compliantScope(prof, profStats.joltCompliantNs);
             const auto& lockInterface = physicsSystem->GetBodyLockInterfaceNoLock();
             JPH::BodyInterface& bodyInterface = physicsSystem->GetBodyInterfaceNoLock();
 

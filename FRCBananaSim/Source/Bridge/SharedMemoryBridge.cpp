@@ -1,5 +1,6 @@
 #include "Bridge/SharedMemoryBridge.h"
 #include "Bridge/SimDeviceDispatcher.h"
+#include "Telemetry/SliceProfileStats.h"
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -112,23 +113,29 @@ bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
     // refreshes the shared lease even between command frames.
     dispatcher_->SetActiveTransport(Transport::SharedMemory);
     Shared::CommandFrame frame;
-    if (!Shared::Read(state_->commandSequence, state_->commands, frame, seenCommandSequence_))
-        return true; // connected, no new frame this tick
-    dsFlags_ = frame.dsFlags;
-    matchTime_ = frame.matchTime;
-    allianceStation_ = frame.allianceStation <= 5
-        ? static_cast<Control::AllianceStation>(frame.allianceStation)
-        : Control::AllianceStation::Unknown;
-    matchType_ = frame.matchType <= 3 ? static_cast<Control::MatchType>(frame.matchType)
-                                       : Control::MatchType::None;
-    gameSpecificMessage_.assign(frame.gameSpecificMessage,
-        strnlen(frame.gameSpecificMessage, sizeof(frame.gameSpecificMessage)));
-    inputs.testMode = TestMode(); inputs.eStopped = EStopped();
-    inputs.dsAttached = DriverStationAttached(); inputs.fmsAttached = FmsAttached();
-    inputs.matchTimeValid = MatchTimeValid();
-    if (inputs.matchTimeValid) inputs.matchTime = matchTime_;
-    inputs.allianceStation = allianceStation_; inputs.matchType = matchType_;
-    inputs.gameSpecificMessage = gameSpecificMessage_;
+    const bool prof = Telemetry::SliceProfiler::IsEnabled();
+    auto& profStats = Telemetry::SliceProfiler::Mutable();
+    {
+        Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.shmReadNs);
+        if (!Shared::Read(state_->commandSequence, state_->commands, frame, seenCommandSequence_))
+            return true; // connected, no new frame this tick
+        dsFlags_ = frame.dsFlags;
+        matchTime_ = frame.matchTime;
+        allianceStation_ = frame.allianceStation <= 5
+            ? static_cast<Control::AllianceStation>(frame.allianceStation)
+            : Control::AllianceStation::Unknown;
+        matchType_ = frame.matchType <= 3 ? static_cast<Control::MatchType>(frame.matchType)
+                                           : Control::MatchType::None;
+        gameSpecificMessage_.assign(frame.gameSpecificMessage,
+            strnlen(frame.gameSpecificMessage, sizeof(frame.gameSpecificMessage)));
+        inputs.testMode = TestMode(); inputs.eStopped = EStopped();
+        inputs.dsAttached = DriverStationAttached(); inputs.fmsAttached = FmsAttached();
+        inputs.matchTimeValid = MatchTimeValid();
+        if (inputs.matchTimeValid) inputs.matchTime = matchTime_;
+        inputs.allianceStation = allianceStation_; inputs.matchType = matchType_;
+        inputs.gameSpecificMessage = gameSpecificMessage_;
+    }
+    Telemetry::SliceProfiler::ScopedNs applyScope(prof, profStats.dispatcherApplyCmdsNs);
     return dispatcher_->ApplySharedCommands(frame, inputs);
 }
 bool SharedMemoryBridge::IsClientLockstepEnabled() const {
@@ -152,7 +159,15 @@ void SharedMemoryBridge::SendOutputs(const Control::SimOutputs& outputs) {
     if (!IsClientConnected()) return;
     state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
     Shared::FeedbackFrame frame;
-    dispatcher_->BuildSharedFeedback(outputs, frame); // claims/preempts
-    Shared::Publish(state_->feedbackSequence, state_->feedback, frame);
+    const bool prof = Telemetry::SliceProfiler::IsEnabled();
+    auto& profStats = Telemetry::SliceProfiler::Mutable();
+    {
+        Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.dispatcherBuildFeedbackNs);
+        dispatcher_->BuildSharedFeedback(outputs, frame); // claims/preempts
+    }
+    {
+        Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.shmPublishNs);
+        Shared::Publish(state_->feedbackSequence, state_->feedback, frame);
+    }
 }
 }

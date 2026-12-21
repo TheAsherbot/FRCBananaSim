@@ -12,6 +12,7 @@
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Interaction/Systems/RollerContactSystem.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Utils/Log.h"
 
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -1148,6 +1149,14 @@ namespace FRCBananaSim::Core
             return;
         }
 
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+        if (prof)
+        {
+            ++profStats.substepCount;
+            if (physicsDtS > 0.0) ++profStats.physicsStepCalls;
+        }
+
         std::array<Control::SimInputs, kMaxRobots> effectiveInputs{};
         for (uint32_t i = 0; i < kMaxRobots; ++i)
         {
@@ -1166,6 +1175,7 @@ namespace FRCBananaSim::Core
         // 1. Reset shared game-piece roller contact telemetry once per Jolt physics step
         if (physicsDtS > 0.0)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.rollerBeginTickNs);
             Interaction::Systems::RollerContactSystem::BeginTick(scene_);
         }
 
@@ -1179,10 +1189,17 @@ namespace FRCBananaSim::Core
             }
             if (slot.robot.dispatcher)
             {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.closedLoopNs);
                 slot.robot.dispatcher->StepClosedLoopControllers(effectiveInputs[i], slot.outputs, subDtS);
             }
-            Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputs[i], scene_);
-            Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS, physicsDtS);
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.applyInputsNs);
+                Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputs[i], scene_);
+            }
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.prePhysicsNs);
+                Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDtS, physicsDtS);
+            }
         }
 
         // 3. Shared aerodynamic pass for airborne game pieces.
@@ -1190,42 +1207,47 @@ namespace FRCBananaSim::Core
         // rate (physicsDtS > 0 on the last substep); the
         // robot plant/controllers stay at 1 kHz. Balls do
         // not need 1 kHz and 456 of them ate the frame.
-        if (flightAeroSystem_ && physicsDtS > 0.0)
+        if (physicsDtS > 0.0)
         {
-            flightAeroSystem_->FixedUpdate(physicsDtS);
-        }
-
-        // 4. Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
-        if (physicsDtS > 0.0 && pieceManager_ && joltContext_.IsInitialized())
-        {
-            const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
-            for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.flightAeroCcdNs);
+            if (flightAeroSystem_)
             {
-                auto& mp = pieceManager_->Pieces()[idx];
-                ECS::Core::Entity e = managedPieceEntities_[idx];
-                auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-                if (!rb || rb->bodyID.IsInvalid())
+                flightAeroSystem_->FixedUpdate(physicsDtS);
+            }
+
+            // 4. Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
+            if (pieceManager_ && joltContext_.IsInitialized())
+            {
+                const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
                 {
-                    continue;
-                }
-                if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
-                {
-                    if (!b->IsActive())
+                    auto& mp = pieceManager_->Pieces()[idx];
+                    ECS::Core::Entity e = managedPieceEntities_[idx];
+                    auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                    if (!rb || rb->bodyID.IsInvalid())
                     {
-                        mp.speedMps = 0.0;
-                        rb->useCCD = false;
                         continue;
                     }
-                    const JPH::Vec3 v = b->GetLinearVelocity();
-                    mp.speedMps = std::sqrt(v.GetX() * v.GetX() + v.GetY() * v.GetY() + v.GetZ() * v.GetZ());
+                    if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
+                    {
+                        if (!b->IsActive())
+                        {
+                            mp.speedMps = 0.0;
+                            rb->useCCD = false;
+                            continue;
+                        }
+                        const JPH::Vec3 v = b->GetLinearVelocity();
+                        mp.speedMps = std::sqrt(v.GetX() * v.GetX() + v.GetY() * v.GetY() + v.GetZ() * v.GetZ());
+                    }
+                    rb->useCCD = pieceManager_->NeedsCcd(mp);
                 }
-                rb->useCCD = pieceManager_->NeedsCcd(mp);
             }
         }
 
         // 5. Single shared Jolt physics step across all robots, field colliders, and pieces
         if (physicsSystem_ && physicsDtS > 0.0)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.physicsFixedUpdateNs);
             physicsSystem_->FixedUpdate(physicsDtS);
         }
 
@@ -1237,8 +1259,14 @@ namespace FRCBananaSim::Core
             {
                 continue;
             }
-            Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDtS, physicsDtS > 0.0);
-            Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postPhysicsNs);
+                Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDtS, physicsDtS > 0.0);
+            }
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.assembleOutputsNs);
+                Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
+            }
         }
 
         simTimeS_ += subDtS;
@@ -1377,11 +1405,22 @@ namespace FRCBananaSim::Core
             return;
         }
 
-        for (uint32_t i = 0; i < kMaxRobots; ++i)
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+        if (prof)
         {
-            if (slots_[i].active)
+            ++profStats.worldStepCalls;
+        }
+        Telemetry::SliceProfiler::ScopedNs worldScope(prof, profStats.worldStepTotalNs);
+
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.transportPollNs);
+            for (uint32_t i = 0; i < kMaxRobots; ++i)
             {
-                UpdateSlotTransportsPoll(slots_[i]);
+                if (slots_[i].active)
+                {
+                    UpdateSlotTransportsPoll(slots_[i]);
+                }
             }
         }
 
@@ -1396,19 +1435,25 @@ namespace FRCBananaSim::Core
                         s == substeps - 1 ? outerDtS : 0.0);
         }
 
-        SyncManagedPieceStates(outerDtS);
-
-        for (uint32_t i = 0; i < kMaxRobots; ++i)
         {
-            RobotSlot& slot = slots_[i];
-            if (!slot.active || slot.useDirectInputs)
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.syncManagedPiecesNs);
+            SyncManagedPieceStates(outerDtS);
+        }
+
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.transportSendNs);
+            for (uint32_t i = 0; i < kMaxRobots; ++i)
             {
-                continue;
-            }
-            if (slot.sharedBridge && slot.wsServer)
-            {
-                Session::SendTransportOutputs(
-                    slot.lastTransportState, *slot.sharedBridge, *slot.wsServer, slot.outputs);
+                RobotSlot& slot = slots_[i];
+                if (!slot.active || slot.useDirectInputs)
+                {
+                    continue;
+                }
+                if (slot.sharedBridge && slot.wsServer)
+                {
+                    Session::SendTransportOutputs(
+                        slot.lastTransportState, *slot.sharedBridge, *slot.wsServer, slot.outputs);
+                }
             }
         }
     }

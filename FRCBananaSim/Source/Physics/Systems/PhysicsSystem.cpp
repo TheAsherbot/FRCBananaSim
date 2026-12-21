@@ -13,6 +13,7 @@
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Utils/Log.h"
 
 #include <Jolt/Jolt.h>
@@ -308,17 +309,32 @@ namespace FRCBananaSim::Physics::Systems
             return;
         }
 
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+
         // 1. Instantiate physics bodies for any newly added RigidBody components
-        CreatePendingBodies();
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.physicsCreateBodiesNs);
+            CreatePendingBodies();
+        }
 
         // 2. Push transforms from ECS into Jolt kinematic bodies
-        PushKinematicTransforms(dt);
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.physicsPushKinematicNs);
+            PushKinematicTransforms(dt);
+        }
 
         // 3. Step the physical world
-        joltContext.Step(static_cast<float>(dt));
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.joltStepNs);
+            joltContext.Step(static_cast<float>(dt));
+        }
 
         // 4. Synchronize simulated poses back to ECS transforms
-        PullSimulatedTransforms();
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.physicsPullSimulatedNs);
+            PullSimulatedTransforms();
+        }
     }
 
     JPH::RefConst<JPH::Shape> PhysicsSystem::BuildEntityColliderShape(

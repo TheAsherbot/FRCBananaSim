@@ -23,6 +23,8 @@
 #include "Vision/LimelightProfileStore.h"
 #include "Vision/VisionSystem.h"
 #include "Headless/HeadlessEnvironment.h"
+#include "Bridge/SharedMemoryProtocol.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Robot/Sensors/Components/IMUComponent.h"
 #include "Robot/Sensors/Components/EncoderComponent.h"
 
@@ -38,11 +40,18 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
+#include <thread>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 #include <iostream>
 #include <optional>
 #include <string>
@@ -79,6 +88,8 @@ namespace
         bool scenarioExplicit = false;
         Headless::EnvironmentOptions env;
         bool verbose = false;
+        bool profileSlices = false;
+        bool syntheticLockstep = false;
         bool helpRequested = false;
         std::vector<char*> robotArgv;
     };
@@ -115,6 +126,8 @@ namespace
             << "  --sensor-noise off|on    IMU gyro/accel noise (seeded; encoder = quantization only)\n"
             << "  --lockstep-ack-timeout-ms <ms>     Per-slice ack timeout (default 5000)\n"
             << "  --lockstep-connect-timeout-s <s>   Client connect wait (default 30)\n"
+            << "  --profile-slices         Print per-stage slice breakdown (Jolt/contact/1kHz/SHM/lockstep)\n"
+            << "  --synthetic-lockstep     Spawn in-process SHM lockstep client for slot 0 (with --lockstep)\n"
             << "  --verbose                Print per-50ms physics & ball telemetry\n"
             << "  --help, -h               Show this help\n";
     }
@@ -196,6 +209,8 @@ namespace
                 return true;
             }
             else if (arg == "--lockstep") opts.env.lockstep = true;
+            else if (arg == "--profile-slices") opts.profileSlices = true;
+            else if (arg == "--synthetic-lockstep") opts.syntheticLockstep = true;
             else if (arg == "--verbose") opts.verbose = true;
             else if (arg == "--allow-analytical-vision-headless")
             {
@@ -817,6 +832,7 @@ namespace
         struct PrevBall { glm::vec3 vel{ 0.0f }; };
         std::vector<PrevBall> prevBalls;
 
+        const auto tStart = std::chrono::steady_clock::now();
         for (int s = 0; s < totalSteps; ++s)
         {
             world.Step(0.005);
@@ -882,12 +898,19 @@ namespace
             }
         }
 
+        const double wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
         const bool pass = (overallMaxBallSpeed <= opts.ballSpeedLimitMps) && (overallMaxBallHeight <= 1.5);
         std::cout << std::fixed << std::setprecision(3)
                   << "  Summary: maxRobotSpeed=" << overallMaxRobotSpeed << " m/s, "
                   << "maxBallSpeed=" << overallMaxBallSpeed << " m/s (at t=" << worstStepT << "s), "
                   << "maxBallHeight=" << overallMaxBallHeight << " m, "
-                  << "maxBallOmega=" << overallMaxBallOmega << " rad/s\n";
+                  << "maxBallOmega=" << overallMaxBallOmega << " rad/s, "
+                  << "wallS=" << wallS << "\n";
+        if (Telemetry::SliceProfiler::IsEnabled())
+        {
+            Telemetry::SliceProfiler::PrintSliceReport(std::cout, totalSteps * 0.005, wallS);
+            Telemetry::SliceProfiler::Reset();
+        }
         std::cout << (pass ? "[PASS]" : "[FAIL]") << " drive-into-balls (limit=" << opts.ballSpeedLimitMps << " m/s)\n";
         return pass;
     }
@@ -989,12 +1012,14 @@ namespace
 
         const int totalSteps = std::max(1, static_cast<int>(std::lround(opts.durationS * 200.0)));
         double maxBallSpeed = 0.0;
+        const auto tStart = std::chrono::steady_clock::now();
         for (int s = 0; s < totalSteps; ++s)
         {
             world.SetSlotDirectInputs(0, inputs);
             world.Step(0.005);
             maxBallSpeed = std::max(maxBallSpeed, SampleBalls(world).maxSpeedMps);
         }
+        const double wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
 
         int capturedCount = 0;
         for (auto entity : world.GetScene().Query<Interaction::Components::GamePieceComponent>())
@@ -1011,7 +1036,13 @@ namespace
                   << "  endRobotPos=" << GetRobotPosNwu(world, 0).x << "," << GetRobotPosNwu(world, 0).y
                   << " busCurrent=" << slot->outputs.totalBusCurrent << " A"
                   << " maxBallSpeed=" << maxBallSpeed << " m/s"
-                  << " captured/non-free=" << capturedCount << "\n";
+                  << " captured/non-free=" << capturedCount
+                  << " wallS=" << wallS << "\n";
+        if (Telemetry::SliceProfiler::IsEnabled())
+        {
+            Telemetry::SliceProfiler::PrintSliceReport(std::cout, totalSteps * 0.005, wallS);
+            Telemetry::SliceProfiler::Reset();
+        }
         std::cout << (pass ? "[PASS]" : "[FAIL]") << " intake-drive\n";
         return pass;
     }
@@ -1387,6 +1418,76 @@ namespace
             }
         };
 
+        std::atomic<bool> stopSyntheticClient{false};
+        std::thread syntheticClientThread;
+        struct SyntheticClientJoiner
+        {
+            std::atomic<bool>& stop;
+            std::thread& t;
+            ~SyntheticClientJoiner()
+            {
+                stop.store(true, std::memory_order_release);
+                if (t.joinable()) t.join();
+            }
+        } syntheticJoiner{stopSyntheticClient, syntheticClientThread};
+
+        if (opts.syntheticLockstep && env.lockstep)
+        {
+#if defined(_WIN32)
+            const std::string slot0Shm = !env.shmName.empty()
+                ? env.shmName
+                : Core::SimulationWorld::DefaultShmNameForSlot(0);
+            syntheticClientThread = std::thread([slot0Shm, &stopSyntheticClient]()
+            {
+                HANDLE hMap = nullptr;
+                for (int attempt = 0; attempt < 200 && !stopSyntheticClient.load(std::memory_order_acquire); ++attempt)
+                {
+                    hMap = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, slot0Shm.c_str());
+                    if (hMap) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                if (!hMap) return;
+                auto* state = static_cast<Bridge::Shared::State*>(
+                    MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Bridge::Shared::State)));
+                if (!state)
+                {
+                    CloseHandle(hMap);
+                    return;
+                }
+                auto nowNs = []() -> uint64_t
+                {
+                    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                };
+                Bridge::Shared::CommandFrame cmd{};
+                cmd.dsFlags = Bridge::Shared::kDsEnabled | Bridge::Shared::kDsAttached;
+                Bridge::Shared::FeedbackFrame fb{};
+                uint64_t seenFb = 0;
+                uint64_t handled = 0;
+                state->clientHeartbeatNs.store(nowNs(), std::memory_order_release);
+                Bridge::Shared::Publish(state->commandSequence, state->commands, cmd);
+                state->lockstepEnabled.store(1, std::memory_order_release);
+                while (!stopSyntheticClient.load(std::memory_order_acquire))
+                {
+                    state->clientHeartbeatNs.store(nowNs(), std::memory_order_release);
+                    const uint64_t req = state->simStepRequestSeq.load(std::memory_order_acquire);
+                    if (req <= handled)
+                    {
+                        std::this_thread::yield();
+                        continue;
+                    }
+                    Bridge::Shared::Read(state->feedbackSequence, state->feedback, fb, seenFb);
+                    Bridge::Shared::Publish(state->commandSequence, state->commands, cmd);
+                    handled = req;
+                    state->clientStepAckSeq.store(req, std::memory_order_release);
+                }
+                state->lockstepEnabled.store(0, std::memory_order_release);
+                UnmapViewOfFile(state);
+                CloseHandle(hMap);
+            });
+#endif
+        }
+
         // Lockstep: hold sim at t=0 until every robot's extension
         // client is connected with its clock paused. Bounded wait
         // with a clear failure (stale DLL / missing env vars).
@@ -1434,6 +1535,8 @@ namespace
         bool phaseMismatchWarned = false;
         auto pulseLockstep = [&](std::string& pulseError) -> bool
         {
+            const bool prof = Telemetry::SliceProfiler::IsEnabled();
+            Telemetry::SliceProfiler::ScopedNs scope(prof, Telemetry::SliceProfiler::Mutable().lockstepWaitNs);
             for (int i = 0; i < env.robotsPerWorker; ++i)
             {
                 auto* s = world.GetSlot(static_cast<uint32_t>(i));
@@ -1461,6 +1564,10 @@ namespace
 
         auto stepSlice = [&]()
         {
+            const bool prof = Telemetry::SliceProfiler::IsEnabled();
+            auto& profStats = Telemetry::SliceProfiler::Mutable();
+            if (prof) ++profStats.sliceCount;
+            Telemetry::SliceProfiler::ScopedNs sliceScope(prof, profStats.stepSliceNs);
             // Phase DS command over WS (SHM robot code owns its DS
             // state; mismatch is warned, never forced).
             if (env.phaseExplicit && env.phase != Headless::MatchPhase::Full)
@@ -1492,7 +1599,10 @@ namespace
             for (int k = 0; k < 4; ++k)
             {
                 world.Step(0.005);
-                updateVision();
+                {
+                    Telemetry::SliceProfiler::ScopedNs visScope(prof, profStats.visionAnalyticalNs);
+                    updateVision();
+                }
             }
         };
 
@@ -1539,6 +1649,11 @@ namespace
                   << endHeadingDeg << "deg)"
                   << " blueScore=" << blueScore << " redScore=" << redScore
                   << " seed=" << env.seed << "\n";
+        if (Telemetry::SliceProfiler::IsEnabled())
+        {
+            Telemetry::SliceProfiler::PrintSliceReport(std::cout, telemetry.simTimeS, telemetry.wallTimeS);
+            Telemetry::SliceProfiler::Reset();
+        }
         if (!ok)
         {
             std::cerr << "[FAIL] " << sliceError << "\n";
@@ -1578,6 +1693,12 @@ int main(int argc, char* argv[])
     {
         std::cerr << robotSelection.error << "\n";
         return 2;
+    }
+
+    if (opts.profileSlices)
+    {
+        FRCBananaSim::Telemetry::SliceProfiler::Reset();
+        FRCBananaSim::Telemetry::SliceProfiler::SetEnabled(true);
     }
 
     std::cout << "[Headless] Robot: " << robotSelection.paths.displayName

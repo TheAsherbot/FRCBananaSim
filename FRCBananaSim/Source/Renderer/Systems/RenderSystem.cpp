@@ -11,6 +11,7 @@
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -197,8 +198,16 @@ namespace FRCBananaSim::Renderer::Systems
     void RenderSystem::RenderUpdate()
     {
         SIM_PROFILE_SCOPE("RenderSystem::RenderUpdate");
+        const bool prof = Telemetry::SliceProfiler::IsFrameEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
         RenderFrameSubmission submission;
-        BuildSubmission(submission);
-        renderer.RenderSceneFrame(submission);
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.renderBuildSubmission1Ns);
+            BuildSubmission(submission);
+        }
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.renderSceneFrameNs);
+            renderer.RenderSceneFrame(submission);
+        }
     }
 }

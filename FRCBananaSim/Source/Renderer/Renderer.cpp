@@ -11,6 +11,7 @@
 #include "Renderer/ShadowSystem.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
 
@@ -1868,6 +1869,9 @@ namespace FRCBananaSim::Renderer
             float gridStepM)
         {
             frameStats = GpuFrameStats{};
+            const bool frameProf = Telemetry::SliceProfiler::IsFrameEnabled();
+            const auto tPrepStart = frameProf ? std::chrono::high_resolution_clock::now()
+                                              : std::chrono::high_resolution_clock::time_point{};
             RenderProfile profile = profileStore.globalProfile;
             if (!shadowsEnabled)
             {
@@ -1907,6 +1911,11 @@ namespace FRCBananaSim::Renderer
             const glm::mat4 viewProjMat = projMat * viewMat;
 
             const auto tShadowStart = std::chrono::high_resolution_clock::now();
+            if (frameProf)
+            {
+                Telemetry::SliceProfiler::Mutable().rendererPrepNs += static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(tShadowStart - tPrepStart).count());
+            }
             if (shadowsEnabled)
             {
                 RenderShadowPassForView(
@@ -2043,6 +2052,13 @@ namespace FRCBananaSim::Renderer
             const auto tPostEnd = std::chrono::high_resolution_clock::now();
             frameStats.postMs = std::chrono::duration<double, std::milli>(tPostEnd - tPostStart).count();
             frameStats.cachedPbrShaders = shaders.CachedPbrProgramCount();
+            if (frameProf)
+            {
+                auto& fs = Telemetry::SliceProfiler::Mutable();
+                fs.rendererShadowNs += static_cast<uint64_t>(std::llround(frameStats.shadowMs * 1e6));
+                fs.rendererMainPassNs += static_cast<uint64_t>(std::llround(frameStats.mainPassMs * 1e6));
+                fs.rendererPostNs += static_cast<uint64_t>(std::llround(frameStats.postMs * 1e6));
+            }
         }
     };
 

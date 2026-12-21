@@ -28,6 +28,7 @@
 #include "Interaction/Systems/RollerContactSystem.h"
 #include "Actuation/Components/BatteryComponent.h"
 #include "Actuation/DCMotorModel.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include <unordered_set>
 #include <unordered_set>
@@ -2534,39 +2535,50 @@ namespace FRCBananaSim::Robot
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
 
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+
         // Stage 2: ElevatorSystem (Linear motor forces, Coulomb friction stick, cascade/continuous rigging)
-        if (robot.mechanismsEnabled && robot.elevatorSystem)
         {
-            robot.elevatorSystem->FixedUpdate(dt);
-        }
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preElevMechDiffNs);
+            if (robot.mechanismsEnabled && robot.elevatorSystem)
+            {
+                robot.elevatorSystem->FixedUpdate(dt);
+            }
 
-        // Stage 3: MechanismSystem (Arm hinge torques, Coulomb stick latching, four-bar loop closure, couplings)
-        if (robot.mechanismsEnabled && robot.mechanismSystem)
-        {
-            robot.mechanismSystem->FixedUpdate(dt);
-        }
+            // Stage 3: MechanismSystem (Arm hinge torques, Coulomb stick latching, four-bar loop closure, couplings)
+            if (robot.mechanismsEnabled && robot.mechanismSystem)
+            {
+                robot.mechanismSystem->FixedUpdate(dt);
+            }
 
-        // Stage 3b: DifferentialMechanismSystem (Coupled 2-DOF semi-implicit differential drives)
-        if (robot.mechanismsEnabled && robot.differentialSystem)
-        {
-            robot.differentialSystem->FixedUpdate(dt);
+            // Stage 3b: DifferentialMechanismSystem (Coupled 2-DOF semi-implicit differential drives)
+            if (robot.mechanismsEnabled && robot.differentialSystem)
+            {
+                robot.differentialSystem->FixedUpdate(dt);
+            }
         }
 
         // Stage 3c: JointKinematicsSystem (place link visuals/colliders from
         // ODE mechanism state before roller contact and composite mass)
         if (robot.jointKinematicsSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preJointKinematics1Ns);
             robot.jointKinematicsSystem->FixedUpdate(dt);
         }
 
         // Nets follow their anchor links immediately after FK so the
         // kinematic segment bodies Jolt pushes this step are current.
-        UpdateNetTransforms(robot);
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preNetTransforms1Ns);
+            UpdateNetTransforms(robot);
+        }
 
         // Keep child-link and net subshapes inside the chassis MutableCompoundShape synchronized
         // with their forward-kinematic transforms in base_link local coordinates.
         if (robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preAttachedSubShapesNs);
             auto* chassisRb = robot.scene->GetComponent<Physics::Components::RigidBodyComponent>(robot.chassisEntity);
             auto* chassisTc = robot.scene->GetComponent<Core::ECS::Components::TransformComponent>(robot.chassisEntity);
             if (chassisRb && chassisTc && !chassisRb->bodyID.IsInvalid())
@@ -2641,24 +2653,28 @@ namespace FRCBananaSim::Robot
         const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
         if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && effectiveRollerDt > 0.0)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preRollerUpdateNs);
             Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
         }
 
         // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and body reaction recoil)
         if (robot.mechanismsEnabled && robot.flywheelSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preFlywheelNs);
             robot.flywheelSystem->FixedUpdate(dt);
         }
 
         // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model)
         if (robot.compositeMassSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preCompositeMassNs);
             robot.compositeMassSystem->FixedUpdate(dt);
         }
 
         // Stage 6: SwerveDriveSystem (6-DOF analytic swerve solver and midpoint velocity handoff)
         if (robot.swerveSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preSwerveNs);
             robot.swerveSystem->FixedUpdate(dt, rollerDt);
         }
 
@@ -2667,6 +2683,7 @@ namespace FRCBananaSim::Robot
         // Consumers read the new voltage next step (1 ms coupling latency).
         if (robot.electricalSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preElectricalNs);
             robot.electricalSystem->FixedUpdate(dt);
         }
     }
@@ -2675,9 +2692,13 @@ namespace FRCBananaSim::Robot
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
 
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+
         // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
         if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && finalizeRollers)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postRollerFinalizeNs);
             Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
         }
 
@@ -2685,15 +2706,20 @@ namespace FRCBananaSim::Robot
         // pose Jolt just integrated; what you see is the mechanism state.
         if (robot.jointKinematicsSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postJointKinematics2Ns);
             robot.jointKinematicsSystem->FixedUpdate(dt);
         }
 
         // Keep net visuals glued to the rendered link poses.
-        UpdateNetTransforms(robot);
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postNetTransforms2Ns);
+            UpdateNetTransforms(robot);
+        }
 
         // Stage 8: SensorSystem (Joint telemetry, noisy IMU, debounce beam breaks -> SimOutputs)
         if (robot.sensorSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postSensorsNs);
             robot.sensorSystem->FixedUpdate(dt);
         }
     }

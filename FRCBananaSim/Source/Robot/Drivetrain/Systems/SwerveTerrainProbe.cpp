@@ -6,6 +6,7 @@
 #include "Robot/Drivetrain/Systems/SwerveTerrainProbe.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -126,17 +127,23 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
 
-        context.GetPhysicsSystem().GetNarrowPhaseQuery().CollideShape(
-            wheelShape.GetPtr(),
-            JPH::Vec3::sReplicate(1.0f),
-            queryTransform,
-            settings,
-            joltHubPos,
-            collector,
-            broadphaseFilter,
-            objectFilter,
-            bodyFilter
-        );
+        {
+            const bool prof = Telemetry::SliceProfiler::IsEnabled();
+            auto& profStats = Telemetry::SliceProfiler::Mutable();
+            if (prof) ++profStats.swerveTerrainProbeCalls;
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.swerveTerrainProbeNs);
+            context.GetPhysicsSystem().GetNarrowPhaseQuery().CollideShape(
+                wheelShape.GetPtr(),
+                JPH::Vec3::sReplicate(1.0f),
+                queryTransform,
+                settings,
+                joltHubPos,
+                collector,
+                broadphaseFilter,
+                objectFilter,
+                bodyFilter
+            );
+        }
 
         if (!collector.mHits.empty())
         {

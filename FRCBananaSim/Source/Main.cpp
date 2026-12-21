@@ -29,9 +29,9 @@
   *
   */
 
+
   /**
    * Stuff to do:
-   *  - Add the fleet.
    *  - Optimize like crazy. rn it is really slow so fleet will not work very good. Make sure to actually test each optimization individually. Not just guess on what is fast. Or multiple at a time. Controlled testing.
    *      - Optimize the Physics Engine (Especially the balls. Need to figure out a better way to simulate 500 game elements.)
    *      - Optimize the Renderer (Nothing to do with limelight)
@@ -46,6 +46,7 @@
    *
    *
    *
+   * 
    *
    *  - Add Multi robot control so that we can actually edo a 6 robot match.
    *
@@ -54,6 +55,7 @@
 
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Core/ECS/Core/Scene.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Core/ECS/Components/HierarchyComponent.h"
@@ -254,13 +256,16 @@ namespace
         const glm::vec3& halfExtents, const glm::vec3& color, bool depthTest)
     {
         glm::vec3 c[8] = {
+
             center + orientation * glm::vec3(-halfExtents.x, -halfExtents.y, -halfExtents.z),
             center + orientation * glm::vec3( halfExtents.x, -halfExtents.y, -halfExtents.z),
             center + orientation * glm::vec3( halfExtents.x,  halfExtents.y, -halfExtents.z),
             center + orientation * glm::vec3(-halfExtents.x,  halfExtents.y, -halfExtents.z),
+
             center + orientation * glm::vec3(-halfExtents.x, -halfExtents.y,  halfExtents.z),
             center + orientation * glm::vec3( halfExtents.x, -halfExtents.y,  halfExtents.z),
             center + orientation * glm::vec3( halfExtents.x,  halfExtents.y,  halfExtents.z),
+
             center + orientation * glm::vec3(-halfExtents.x,  halfExtents.y,  halfExtents.z)
         };
 
@@ -452,7 +457,6 @@ namespace
                     }
                 }
 
-
                 glm::vec3 p0 = linkPos + (linkRot * bb->emitterLocalPosM);
                 glm::vec3 p1 = linkPos + (linkRot * bb->receiverLocalPosM);
                 if (glm::distance(p0, p1) < 1e-4f) continue;
@@ -558,6 +562,11 @@ int main(int argc, char* argv[])
     uint16_t nt4Port = 5810;
     bool nt4ServerMode = false;
     bool enableVisionWeb = true;
+    bool profileFrames = false;
+    bool activateLimelights = false;
+    double exitAfterSimS = 0.0;
+    uint64_t exitAfterFrames = 0;
+    std::string fieldOverride;
     std::vector<char*> filteredArgv;
     filteredArgv.reserve(static_cast<size_t>(argc));
     if (argc > 0) filteredArgv.push_back(argv[0]);
@@ -571,6 +580,38 @@ int main(int argc, char* argv[])
         else if (arg == "--no-vision-web")
         {
             enableVisionWeb = false;
+        }
+        else if (arg == "--profile-frames")
+        {
+            profileFrames = true;
+        }
+        else if (arg == "--activate-limelights")
+        {
+            activateLimelights = true;
+        }
+        else if (arg == "--exit-after-sim-s" && i + 1 < argc)
+        {
+            exitAfterSimS = std::max(0.0, std::atof(argv[++i]));
+        }
+        else if (arg.rfind("--exit-after-sim-s=", 0) == 0)
+        {
+            exitAfterSimS = std::max(0.0, std::atof(arg.substr(18).c_str()));
+        }
+        else if (arg == "--exit-after-frames" && i + 1 < argc)
+        {
+            exitAfterFrames = static_cast<uint64_t>(std::max(0LL, std::atoll(argv[++i])));
+        }
+        else if (arg.rfind("--exit-after-frames=", 0) == 0)
+        {
+            exitAfterFrames = static_cast<uint64_t>(std::max(0LL, std::atoll(arg.substr(20).c_str())));
+        }
+        else if (arg == "--field" && i + 1 < argc)
+        {
+            fieldOverride = argv[++i];
+        }
+        else if (arg.rfind("--field=", 0) == 0)
+        {
+            fieldOverride = arg.substr(8);
         }
         else if (arg == "--nt4-host" && i + 1 < argc)
         {
@@ -596,8 +637,9 @@ int main(int argc, char* argv[])
 
     // 0. Select the robot (CLI/config/discovery; no hardcoded identity).
     const auto robotSelection =
-        FRCBananaSim::Session::ResolveRobotSelection(static_cast<int>(filteredArgv.size()), filteredArgv.data());
 
+        FRCBananaSim::Session::ResolveRobotSelection(static_cast<int>(filteredArgv.size()), filteredArgv.data());
+    
     if (robotSelection.helpRequested)
     {
         std::cout << FRCBananaSim::Session::RobotSelectionUsage()
@@ -606,6 +648,7 @@ int main(int argc, char* argv[])
                   << "  --nt4-port <port>    NT4 port (default: 5810)\n"
                   << "  --nt4-server         Run embedded standalone NT4 server instead of client\n"
                   << "  --no-vision-web      Disable embedded Limelight Web UI (:5801) / MJPEG (:5800) / REST (:5807)\n";
+
         return 0;
     }
 
@@ -631,13 +674,14 @@ int main(int argc, char* argv[])
         "FRC Banana Simulator — " + robotDisplayName + " HALSim Test Station";
     FRCBananaSim::Renderer::Renderer renderer(1600, 900, windowTitle.c_str());
     if (!renderer.IsValid())
+
     {
         SIM_LOG_FATAL("Failed to initialize OpenGL renderer window");
         return -1;
     }
 
-
     // 3. Multi-Robot SimulationWorld (owns Scene, JoltContext, shared PhysicsSystem, Field, & Slots 0..5)
+
     FRCBananaSim::Core::SimulationWorld world;
     if (!world.Initialize(true))
     {
@@ -647,6 +691,7 @@ int main(int argc, char* argv[])
 
 
     Scene& scene = world.GetScene();
+
     FRCBananaSim::Physics::JoltContext& joltContext = world.GetJoltContext();
     std::vector<FRCBananaSim::Renderer::SceneTriangleBatch> sceneExtraTriangles;
     std::vector<FRCBananaSim::Renderer::AprilTagQuadSubmission> sceneAprilTagQuads;
@@ -1384,6 +1429,13 @@ int main(int argc, char* argv[])
         robotDisplayName,
         &slot0->loadedCalibrationOverlay,
         &slot0->loadedSourceHashes);
+    if (activateLimelights)
+    {
+        for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+        {
+            visionSystem.SetCameraActive(ci, true);
+        }
+    }
     if (enableVisionWeb && visionSystem.GetCameraCount() > 0)
     {
         if (limelightHttp.Start(visionSystem, limelightProfileStore, limelightProfilePath, robotDisplayName, 5800))
@@ -1513,7 +1565,7 @@ int main(int argc, char* argv[])
     };
 
 
-    loadFieldPack("");
+    loadFieldPack(fieldOverride);
 
     // Seed roster X/Y/heading fields from the pack's station poses
     // (when defined) so Custom mode starts from a sane pose.
@@ -1801,14 +1853,18 @@ int main(int argc, char* argv[])
         }
     });
 
+    uint64_t interactiveFrames = 0;
     engine.SetUpdateCallback([&](double dt)
     {
 
-        if (renderer.ShouldClose())
+        if (renderer.ShouldClose() ||
+            (exitAfterFrames > 0 && interactiveFrames >= exitAfterFrames) ||
+            (exitAfterSimS > 0.0 && simTimeS >= exitAfterSimS))
         {
             engine.RequestExit();
             return;
         }
+        ++interactiveFrames;
 
         renderer.BeginFrame();
         // Indicator lights: bright while bound zone active,
@@ -1893,127 +1949,136 @@ int main(int argc, char* argv[])
 
         if (renderer.ShouldClose()) return;
 
+        const bool frameProf = FRCBananaSim::Telemetry::SliceProfiler::IsFrameEnabled();
+        auto& profStats = FRCBananaSim::Telemetry::SliceProfiler::Mutable();
 
-        // A. Sync mechanism/swerve visual transforms before propagation
-        // and mesh rendering; running these after RenderUpdateSystems
-        // rendered every flywheel/wheel visual one frame stale.
-        if (robot.flywheelSystem) robot.flywheelSystem->RenderUpdate();
-        if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
-
-        // Sync active alliance & match clock into Block 9 Renderer (for emissive panels)
-        if (auto* matchCtl = world.GetMatchController())
         {
+            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs preSyncScope(frameProf, profStats.renderPreSyncNs);
+            // A. Sync mechanism/swerve visual transforms before propagation
+            // and mesh rendering; running these after RenderUpdateSystems
+            // rendered every flywheel/wheel visual one frame stale.
+            if (robot.flywheelSystem) robot.flywheelSystem->RenderUpdate();
+            if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
 
-            const auto& pose = matchCtl->PracticePose();
-
-            const std::string activeAlliance =
-                (pose.xM < world.GetFieldManifest().fieldLengthM * 0.5) ? "Blue" : "Red";
-            renderer.SyncAllianceState(activeAlliance, matchCtl->MatchElapsedS());
-        }
-        else
-        {
-            renderer.SyncAllianceState("Blue", simTimeS);
-        }
-
-
-        // Build extra scene triangles (indicator faces, nets, AprilTags) BEFORE scene.RenderUpdateSystems()
-        // so both the main viewport and offscreen Limelight cameras see them inside the HDR/velocity pass.
-        sceneExtraTriangles.clear();
-
-        sceneAprilTagQuads.clear();
-        if (world.HasFieldManifest())
-        {
-        
-            const auto& manifest = world.GetFieldManifest();
-            auto* matchCtl = world.GetMatchController();
-            double t = matchCtl ? matchCtl->MatchElapsedS() : 0.0;
-            for (auto& o : manifest.indicatorLights)
+            // Sync active alliance & match clock into Block 9 Renderer (for emissive panels)
+            if (auto* matchCtl = world.GetMatchController())
             {
-                if (!o.enabled || o.faceTrianglesM.empty()) continue;
-                bool lit = !matchCtl || matchCtl->Scoring().IndicatorLit(o, t);
-                glm::vec3 base = o.alliance == "Red" ? glm::vec3(1.0f, 0.15f, 0.15f)
-                                                     : glm::vec3(0.15f, 0.35f, 1.0f);
-                FRCBananaSim::Renderer::SceneTriangleBatch batch;
 
-                batch.color = lit ? base : base * 0.12f;
-                batch.positions.reserve(o.faceTrianglesM.size());
-                for (auto& v : o.faceTrianglesM)
-                {
-                    auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                        v, manifest.fieldLengthM, manifest.fieldWidthM);
+                const auto& pose = matchCtl->PracticePose();
 
-                    batch.positions.push_back({ (float)e.x, (float)e.y + 0.002f, (float)e.z });
-                }
-                sceneExtraTriangles.push_back(std::move(batch));
+                const std::string activeAlliance =
+                    (pose.xM < world.GetFieldManifest().fieldLengthM * 0.5) ? "Blue" : "Red";
+                renderer.SyncAllianceState(activeAlliance, matchCtl->MatchElapsedS());
             }
-        }
-
-        if (!robot.nets.empty())
-        {
-            FRCBananaSim::Renderer::SceneTriangleBatch netBatch;
-
-            netBatch.color = glm::vec3(0.02f, 0.02f, 0.02f);
-            for (const auto& net : robot.nets)
+            else
             {
-                for (const auto& segment : net.segments)
-                {
-                    auto* tc = scene.GetComponent<TransformComponent>(segment.entity);
-                    if (!tc) continue;
-                    const auto quads = FRCBananaSim::Robot::Schema::NetGeometry::StrandQuadsLocal(
-                        glm::dvec3(segment.halfExtents), 0.045, 0.0025);
+                renderer.SyncAllianceState("Blue", simTimeS);
+            }
 
-                    for (const auto& quad : quads)
+
+            // Build extra scene triangles (indicator faces, nets, AprilTags) BEFORE scene.RenderUpdateSystems()
+            // so both the main viewport and offscreen Limelight cameras see them inside the HDR/velocity pass.
+            sceneExtraTriangles.clear();
+
+            sceneAprilTagQuads.clear();
+            if (world.HasFieldManifest())
+            {
+            
+                const auto& manifest = world.GetFieldManifest();
+                auto* matchCtl = world.GetMatchController();
+                double t = matchCtl ? matchCtl->MatchElapsedS() : 0.0;
+                for (auto& o : manifest.indicatorLights)
+                {
+                    if (!o.enabled || o.faceTrianglesM.empty()) continue;
+                    bool lit = !matchCtl || matchCtl->Scoring().IndicatorLit(o, t);
+                    glm::vec3 base = o.alliance == "Red" ? glm::vec3(1.0f, 0.15f, 0.15f)
+                                                         : glm::vec3(0.15f, 0.35f, 1.0f);
+                    FRCBananaSim::Renderer::SceneTriangleBatch batch;
+
+                    batch.color = lit ? base : base * 0.12f;
+                    batch.positions.reserve(o.faceTrianglesM.size());
+                    for (auto& v : o.faceTrianglesM)
                     {
-                        glm::vec3 w[4];
+                        auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                            v, manifest.fieldLengthM, manifest.fieldWidthM);
 
-                        for (int i = 0; i < 4; ++i)
-                            w[i] = tc->position + tc->rotation * glm::vec3(quad[static_cast<size_t>(i)]);
-                        netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[1]); netBatch.positions.push_back(w[2]);
-
-                        netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[2]); netBatch.positions.push_back(w[3]);
+                        batch.positions.push_back({ (float)e.x, (float)e.y + 0.002f, (float)e.z });
                     }
-
+                    sceneExtraTriangles.push_back(std::move(batch));
                 }
             }
-            if (!netBatch.positions.empty())
-            {
 
-                sceneExtraTriangles.push_back(std::move(netBatch));
+            if (!robot.nets.empty())
+            {
+                FRCBananaSim::Renderer::SceneTriangleBatch netBatch;
+
+                netBatch.color = glm::vec3(0.02f, 0.02f, 0.02f);
+                for (const auto& net : robot.nets)
+                {
+                    for (const auto& segment : net.segments)
+                    {
+                        auto* tc = scene.GetComponent<TransformComponent>(segment.entity);
+                        if (!tc) continue;
+                        const auto quads = FRCBananaSim::Robot::Schema::NetGeometry::StrandQuadsLocal(
+                            glm::dvec3(segment.halfExtents), 0.045, 0.0025);
+
+                        for (const auto& quad : quads)
+                        {
+                            glm::vec3 w[4];
+
+                            for (int i = 0; i < 4; ++i)
+                                w[i] = tc->position + tc->rotation * glm::vec3(quad[static_cast<size_t>(i)]);
+                            netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[1]); netBatch.positions.push_back(w[2]);
+
+                            netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[2]); netBatch.positions.push_back(w[3]);
+                        }
+
+                    }
+                }
+                if (!netBatch.positions.empty())
+                {
+
+                    sceneExtraTriangles.push_back(std::move(netBatch));
+                }
             }
-        }
 
 
-        if (world.HasFieldManifest() && !fieldAprilTags.empty())
-        {
-            const auto& manifest = world.GetFieldManifest();
-            const std::string activeFamily = visionSystem.GetPreferredAprilTagFamily();
-
-            for (const auto& tag : fieldAprilTags)
+            if (world.HasFieldManifest() && !fieldAprilTags.empty())
             {
-                const double yaw = tag.yawDeg * 3.14159265358979323846 / 180.0;
-                const glm::dvec3 centerEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                    tag.pos, manifest.fieldLengthM, manifest.fieldWidthM);
-                FRCBananaSim::Renderer::AprilTagQuadSubmission quad;
+                const auto& manifest = world.GetFieldManifest();
+                const std::string activeFamily = visionSystem.GetPreferredAprilTagFamily();
 
-                quad.centerEngine = glm::vec3(centerEng);
+                for (const auto& tag : fieldAprilTags)
+                {
+                    const double yaw = tag.yawDeg * 3.14159265358979323846 / 180.0;
+                    const glm::dvec3 centerEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                        tag.pos, manifest.fieldLengthM, manifest.fieldWidthM);
+                    FRCBananaSim::Renderer::AprilTagQuadSubmission quad;
 
-                quad.normalEngine = glm::vec3(static_cast<float>(std::sin(yaw)), 0.0f, static_cast<float>(std::cos(yaw)));
-                quad.rightEngine = glm::vec3(static_cast<float>(std::cos(yaw)), 0.0f, static_cast<float>(-std::sin(yaw)));
-                quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
-                quad.tagSizeM = 0.1651f;
-                quad.tagId = tag.id;
-                quad.family = activeFamily;
-                quad.roughness = 0.42f;
-                quad.metallic = 0.0f;
-                sceneAprilTagQuads.push_back(std::move(quad));
+                    quad.centerEngine = glm::vec3(centerEng);
+
+                    quad.normalEngine = glm::vec3(static_cast<float>(std::sin(yaw)), 0.0f, static_cast<float>(std::cos(yaw)));
+                    quad.rightEngine = glm::vec3(static_cast<float>(std::cos(yaw)), 0.0f, static_cast<float>(-std::sin(yaw)));
+                    quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
+                    quad.tagSizeM = 0.1651f;
+                    quad.tagId = tag.id;
+                    quad.family = activeFamily;
+                    quad.roughness = 0.42f;
+                    quad.metallic = 0.0f;
+                    sceneAprilTagQuads.push_back(std::move(quad));
+                }
             }
         }
 
         // B. Propagate world transforms and render solid 3D meshes (including PBR AprilTags).
-        scene.RenderUpdateSystems();
+        {
+            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs sceneSysScope(frameProf, profStats.renderSceneSystemsNs);
+            scene.RenderUpdateSystems();
+        }
 
         // B2. Block 11 Pixel-Only Vision: Async Double-Buffered PBO Readback -> Pixel Solvers -> LatencyRingBuffer -> NT4
         {
+            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs llScope(frameProf, profStats.renderLimelightNs);
             static double s_prevVisionSimTimeS = 0.0;
             static double s_monotonicVisionSimS = 0.0;
             if (simTimeS < s_prevVisionSimTimeS)
@@ -2031,37 +2096,40 @@ int main(int argc, char* argv[])
             const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
 
             // 1. Consume completed async PBO frames from previous renders (zero GPU stall)
-            FRCBananaSim::Renderer::CompletedCameraFrame completedFrame;
-            std::vector<uint8_t> jpegTmp;
-            for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
             {
-                const auto& camSt = visionSystem.GetCameras()[ci];
-                // Always consume so a frame rendered just before turn-off is drained
-                // and discarded instead of being detected after the next turn-on.
-                if (renderer.ConsumeCompletedCameraReadback(camSt.renderConfig.name, completedFrame, false))
+                FRCBananaSim::Telemetry::SliceProfiler::ScopedNs rbScope(frameProf, profStats.limelightReadbackNs);
+                FRCBananaSim::Renderer::CompletedCameraFrame completedFrame;
+                std::vector<uint8_t> jpegTmp;
+                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
                 {
-                    if (camSt.config.enabled && camSt.runtimeActive && camSt.config.cameraKind != "driver_usb")
+                    const auto& camSt = visionSystem.GetCameras()[ci];
+                    // Always consume so a frame rendered just before turn-off is drained
+                    // and discarded instead of being detected after the next turn-on.
+                    if (renderer.ConsumeCompletedCameraReadback(camSt.renderConfig.name, completedFrame, false))
                     {
-                        FRCBananaSim::Vision::CapturedCameraFrame cap;
-                        cap.width = completedFrame.width;
+                        if (camSt.config.enabled && camSt.runtimeActive && camSt.config.cameraKind != "driver_usb")
+                        {
+                            FRCBananaSim::Vision::CapturedCameraFrame cap;
+                            cap.width = completedFrame.width;
 
-                        cap.height = completedFrame.height;
-                        cap.captureSimTimeS = completedFrame.captureSimTimeS;
-                        cap.pboReadbackMs = completedFrame.readbackMs;
-                        cap.rgbaTopToBottom = completedFrame.rgba8TopToBottom.data();
+                            cap.height = completedFrame.height;
+                            cap.captureSimTimeS = completedFrame.captureSimTimeS;
+                            cap.pboReadbackMs = completedFrame.readbackMs;
+                            cap.rgbaTopToBottom = completedFrame.rgba8TopToBottom.data();
 
-                        cap.grayTopToBottom = completedFrame.gray8TopToBottom.data();
-                        cap.rgbaSizeBytes = completedFrame.rgba8TopToBottom.size();
-                        cap.graySizeBytes = completedFrame.gray8TopToBottom.size();
-                        visionSystem.ProcessCameraPixels(ci, cap, fieldAprilTags, fieldLenM, fieldWidM);
-                    }
-                    if (camSt.config.enabled && camSt.runtimeActive && visionSystem.HasMjpegSubscribers(ci)
-                        && !completedFrame.rgba8TopToBottom.empty()
-                        && FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
-                            completedFrame.width, completedFrame.height,
-                            completedFrame.rgba8TopToBottom.data(), 80, jpegTmp))
-                    {
-                        visionSystem.SetJpegFrame(ci, std::move(jpegTmp));
+                            cap.grayTopToBottom = completedFrame.gray8TopToBottom.data();
+                            cap.rgbaSizeBytes = completedFrame.rgba8TopToBottom.size();
+                            cap.graySizeBytes = completedFrame.gray8TopToBottom.size();
+                            visionSystem.ProcessCameraPixels(ci, cap, fieldAprilTags, fieldLenM, fieldWidM);
+                        }
+                        if (camSt.config.enabled && camSt.runtimeActive && visionSystem.HasMjpegSubscribers(ci)
+                            && !completedFrame.rgba8TopToBottom.empty()
+                            && FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
+                                completedFrame.width, completedFrame.height,
+                                completedFrame.rgba8TopToBottom.data(), 80, jpegTmp))
+                        {
+                            visionSystem.SetJpegFrame(ci, std::move(jpegTmp));
+                        }
                     }
                 }
             }
@@ -2093,7 +2161,10 @@ int main(int argc, char* argv[])
             {
                 FRCBananaSim::Renderer::RenderFrameSubmission camSubmission;
 
-                renderSystemPtr->BuildSubmission(camSubmission);
+                {
+                    FRCBananaSim::Telemetry::SliceProfiler::ScopedNs sub2Scope(frameProf, profStats.limelightBuildSubmission2Ns);
+                    renderSystemPtr->BuildSubmission(camSubmission);
+                }
                 const auto chassisWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, robot.chassisEntity, &joltContext);
                 const glm::dvec3 robotPosNwu = FRCBananaSim::Field::FieldCoords::EngineToWpiNwu(
 
@@ -2134,6 +2205,8 @@ int main(int argc, char* argv[])
                         fieldWidM);
 
                     const auto& updatedCam = visionSystem.GetCameras()[ci];
+                    FRCBananaSim::Telemetry::SliceProfiler::ScopedNs camRenderScope(frameProf, profStats.limelightRenderSimCamNs);
+                    if (frameProf) ++profStats.limelightCameraRenderCalls;
                     if (renderer.RenderSimCamera(updatedCam.renderConfig, updatedCam.worldPose, camSubmission))
                     {
                         renderer.BeginAsyncCameraReadback(updatedCam.renderConfig.name, simTimeS);
@@ -2145,58 +2218,63 @@ int main(int argc, char* argv[])
         // C. Immediate-mode debug wireframes (queued lines, flushed
         // below; after propagation so beam-break world transforms and
         // link poses are this frame's, not last frame's).
-        if (showAprilTags)
         {
-            for (const auto& q : sceneAprilTagQuads)
+            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs dbgScope(frameProf, profStats.renderDebugDrawNs);
+            if (showAprilTags)
             {
-                const float h = q.tagSizeM * 0.5f;
-                const glm::vec3 c = q.centerEngine + q.normalEngine * 0.005f;
-                const glm::vec3 p0 = c - q.rightEngine * h - q.upEngine * h;
-                const glm::vec3 p1 = c + q.rightEngine * h - q.upEngine * h;
-                const glm::vec3 p2 = c + q.rightEngine * h + q.upEngine * h;
-                const glm::vec3 p3 = c - q.rightEngine * h + q.upEngine * h;
-                const glm::vec3 cyan(0.15f, 0.90f, 1.0f);
-                FRCBananaSim::Utils::DebugDraw::Line(p0, p1, cyan, debugDrawAlwaysOnTop);
-                FRCBananaSim::Utils::DebugDraw::Line(p1, p2, cyan, debugDrawAlwaysOnTop);
-                FRCBananaSim::Utils::DebugDraw::Line(p2, p3, cyan, debugDrawAlwaysOnTop);
-                FRCBananaSim::Utils::DebugDraw::Line(p3, p0, cyan, debugDrawAlwaysOnTop);
-                FRCBananaSim::Utils::DebugDraw::Line(c, c + q.normalEngine * 0.12f, glm::vec3(1.0f, 0.85f, 0.1f), debugDrawAlwaysOnTop);
+                for (const auto& q : sceneAprilTagQuads)
+                {
+                    const float h = q.tagSizeM * 0.5f;
+                    const glm::vec3 c = q.centerEngine + q.normalEngine * 0.005f;
+                    const glm::vec3 p0 = c - q.rightEngine * h - q.upEngine * h;
+                    const glm::vec3 p1 = c + q.rightEngine * h - q.upEngine * h;
+                    const glm::vec3 p2 = c + q.rightEngine * h + q.upEngine * h;
+                    const glm::vec3 p3 = c - q.rightEngine * h + q.upEngine * h;
+                    const glm::vec3 cyan(0.15f, 0.90f, 1.0f);
+                    FRCBananaSim::Utils::DebugDraw::Line(p0, p1, cyan, debugDrawAlwaysOnTop);
+                    FRCBananaSim::Utils::DebugDraw::Line(p1, p2, cyan, debugDrawAlwaysOnTop);
+                    FRCBananaSim::Utils::DebugDraw::Line(p2, p3, cyan, debugDrawAlwaysOnTop);
+                    FRCBananaSim::Utils::DebugDraw::Line(p3, p0, cyan, debugDrawAlwaysOnTop);
+                    FRCBananaSim::Utils::DebugDraw::Line(c, c + q.normalEngine * 0.12f, glm::vec3(1.0f, 0.85f, 0.1f), debugDrawAlwaysOnTop);
+                }
             }
-        }
-        RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
-            showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
-            projectileTrajectoryHistory,
-            world.HasFieldManifest() ? &world.GetFieldManifest() : nullptr);
+            RenderSceneDebugDraw(scene, showColliders, showWheelContacts,
+                showBeamBreakLasers, showTrajectoryTrails, debugDrawAlwaysOnTop, robot,
+                projectileTrajectoryHistory,
+                world.HasFieldManifest() ? &world.GetFieldManifest() : nullptr);
 
-        // Block 11 3D Ghost Robot Pose overlay (MT1 cyan, MT2 bright green)
-        if (limelightStudioPanel.IsOpen() && limelightStudioPanel.ShowGhostRobotPose()
-            && visionSystem.GetCameraCount() > 0)
-        {
-            const size_t selIdx = static_cast<size_t>(std::clamp(
-                limelightStudioPanel.SelectedCameraIndex(), 0,
-                static_cast<int>(visionSystem.GetCameraCount()) - 1));
-            const auto& r = visionSystem.GetCameras()[selIdx].result;
-            const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
-            const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
-            auto drawGhost = [&](const std::vector<double>& bp, const glm::vec3& col, float yOff)
+            // Block 11 3D Ghost Robot Pose overlay (MT1 cyan, MT2 bright green)
+            if (limelightStudioPanel.IsOpen() && limelightStudioPanel.ShowGhostRobotPose()
+                && visionSystem.GetCameraCount() > 0)
             {
-                if (bp.size() < 8 || !r.valid || bp[7] < 0.5) return;
-                const glm::dvec3 pEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                    glm::dvec3(bp[0], bp[1], bp[2]), fieldLenM, fieldWidM);
-                const glm::quat qEng = glm::angleAxis(glm::radians(static_cast<float>(bp[5])), glm::vec3(0.0f, 1.0f, 0.0f));
-                const glm::vec3 c = glm::vec3(pEng) + glm::vec3(0.0f, yOff, 0.0f);
-                FRCBananaSim::Utils::DebugDraw::OrientedBox(c, qEng, glm::vec3(0.36f, 0.22f, 0.36f), col, false);
-                const glm::vec3 fwd = qEng * glm::vec3(0.0f, 0.0f, 0.55f);
-                FRCBananaSim::Utils::DebugDraw::Line(c, c + fwd, col, false);
-            };
-            drawGhost(r.botpose_wpiblue, glm::vec3(0.15f, 0.85f, 1.0f), 0.24f);
-            drawGhost(r.botpose_orb_wpiblue, glm::vec3(0.25f, 1.0f, 0.45f), 0.26f);
-        }
+                const size_t selIdx = static_cast<size_t>(std::clamp(
+                    limelightStudioPanel.SelectedCameraIndex(), 0,
+                    static_cast<int>(visionSystem.GetCameraCount()) - 1));
+                const auto& r = visionSystem.GetCameras()[selIdx].result;
+                const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
+                const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
+                auto drawGhost = [&](const std::vector<double>& bp, const glm::vec3& col, float yOff)
+                {
+                    if (bp.size() < 8 || !r.valid || bp[7] < 0.5) return;
+                    const glm::dvec3 pEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                        glm::dvec3(bp[0], bp[1], bp[2]), fieldLenM, fieldWidM);
+                    const glm::quat qEng = glm::angleAxis(glm::radians(static_cast<float>(bp[5])), glm::vec3(0.0f, 1.0f, 0.0f));
+                    const glm::vec3 c = glm::vec3(pEng) + glm::vec3(0.0f, yOff, 0.0f);
+                    FRCBananaSim::Utils::DebugDraw::OrientedBox(c, qEng, glm::vec3(0.36f, 0.22f, 0.36f), col, false);
+                    const glm::vec3 fwd = qEng * glm::vec3(0.0f, 0.0f, 0.55f);
+                    FRCBananaSim::Utils::DebugDraw::Line(c, c + fwd, col, false);
+                };
+                drawGhost(r.botpose_wpiblue, glm::vec3(0.15f, 0.85f, 1.0f), 0.24f);
+                drawGhost(r.botpose_orb_wpiblue, glm::vec3(0.25f, 1.0f, 0.45f), 0.26f);
+            }
 
-        // D. Flush Line Buffer to GPU
-        renderer.FlushDebugDraw();
+            // D. Flush Line Buffer to GPU
+            renderer.FlushDebugDraw();
+        }
 
         // E. Telemetry Overlay, Visual Studio & Block 10 Camera & Vision Preview
+        auto imguiBuildStart = frameProf ? std::chrono::steady_clock::now()
+                                         : std::chrono::steady_clock::time_point{};
         telemetryOverlay.Render(renderer.GetGpuFrameStats().trianglesSubmitted, renderer.GetGpuFrameStats().drawCalls);
         visualStudioPanel.DrawMainMenuBar(renderer, limelightStudioPanel.OpenPtr());
         bool robotGlbToggleChanged = false;
@@ -3411,6 +3489,12 @@ int main(int argc, char* argv[])
             }
         }
         ImGui::End();
+        if (frameProf)
+        {
+            profStats.renderImGuiBuildNs += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - imguiBuildStart).count());
+        }
 
     });
 
@@ -3419,7 +3503,12 @@ int main(int argc, char* argv[])
     // CPU render time in the frame summary.
     engine.SetPostRenderCallback([&]()
     {
-        renderer.EndFrame();
+        const bool frameProf = FRCBananaSim::Telemetry::SliceProfiler::IsFrameEnabled();
+        {
+            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs endScope(
+                frameProf, FRCBananaSim::Telemetry::SliceProfiler::Mutable().presentEndFrameNs);
+            renderer.EndFrame();
+        }
         if (FRCBananaSim::Telemetry::TelemetryManager::Get().GetMode() == FRCBananaSim::Telemetry::TelemetryMode::Full
             && profilerWindow.IsOpen())
         {
@@ -3428,7 +3517,23 @@ int main(int argc, char* argv[])
     });
 
     // 13. Run Main Engine Loop
+    if (profileFrames)
+    {
+        FRCBananaSim::Telemetry::SliceProfiler::Reset();
+        FRCBananaSim::Telemetry::SliceProfiler::SetFrameEnabled(true);
+        FRCBananaSim::Telemetry::SliceProfiler::SetEnabled(true);
+    }
+    const auto interactiveWallStart = std::chrono::steady_clock::now();
     engine.Run();
+    const double interactiveWallS = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - interactiveWallStart).count();
+    if (profileFrames)
+    {
+        FRCBananaSim::Telemetry::SliceProfiler::PrintFrameReport(std::cout);
+        FRCBananaSim::Telemetry::SliceProfiler::PrintSliceReport(std::cout, simTimeS, interactiveWallS);
+        FRCBananaSim::Telemetry::SliceProfiler::SetFrameEnabled(false);
+        FRCBananaSim::Telemetry::SliceProfiler::SetEnabled(false);
+    }
 
     // 14. Clean Teardown
     if (profilerWindow.IsOpen())

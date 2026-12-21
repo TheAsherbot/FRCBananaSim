@@ -17,6 +17,7 @@
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -497,7 +498,14 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                         }
                     }
 
-                    bool isOccluded = joltContext->GetPhysicsSystem().GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter);
+                    bool isOccluded = false;
+                    {
+                        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+                        auto& profStats = Telemetry::SliceProfiler::Mutable();
+                        if (prof) ++profStats.beamBreakRaycastCalls;
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.beamBreakRaycastNs);
+                        isOccluded = joltContext->GetPhysicsSystem().GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter);
+                    }
                     isBroken = (isOccluded && hit.mFraction <= 1.0f);
                 }
             }

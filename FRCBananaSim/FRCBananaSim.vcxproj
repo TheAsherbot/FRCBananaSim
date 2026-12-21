@@ -284,6 +284,7 @@
     <ClCompile Include="Source\Interaction\Systems\RollerContactSystem.cpp" />
     <ClCompile Include="Source\Interaction\Systems\FlightAerodynamicsSystem.cpp" />
     <ClCompile Include="Source\Telemetry\DrivetrainLogger.cpp" />
+    <ClCompile Include="Source\Telemetry\SliceProfileStats.cpp" />
     <ClCompile Include="Source\Telemetry\TelemeteryViewer\MemoryTracker.cpp" />
     <ClCompile Include="Source\Telemetry\TelemeteryViewer\ProfilerUI.cpp" />
     <ClCompile Include="Source\Telemetry\TelemeteryViewer\ProfilerWindow.cpp" />
@@ -463,6 +464,7 @@
     <ClInclude Include="Source\Robot\Sensors\Models\IMUSensorModel.h" />
     <ClInclude Include="Source\Robot\Sensors\Systems\SensorSystem.h" />
     <ClInclude Include="Source\Telemetry\DrivetrainLogger.h" />
+    <ClInclude Include="Source\Telemetry\SliceProfileStats.h" />
     <ClInclude Include="Source\Telemetry\TelemeteryViewer\MemoryTracker.h" />
     <ClInclude Include="Source\Telemetry\TelemeteryViewer\ProfileResult.h" />
     <ClInclude Include="Source\Telemetry\TelemeteryViewer\ProfilerUI.h" />

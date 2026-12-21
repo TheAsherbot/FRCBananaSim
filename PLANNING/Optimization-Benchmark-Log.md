@@ -1,0 +1,128 @@
+# FRCBananaSim Optimization Benchmark & QA Log
+
+Tracks every Step 0 baseline measurement and every A/B optimization attempt (kept or reverted) against [Optimization-Goals.md](Optimization-Goals.md) on branch `optimization`.
+
+---
+
+## Step 0: Baseline Breakdown & QA Status
+
+- **Branch / Base Commit:** `optimization` branched from `Dev` (`e2eab58`)
+- **Build Configuration:** CMake Release (`build/Release`), MSVC `14.52.37025`, `/MT`, `/Zi`, prebuilt `Jolt.lib` with `JPH_PROFILE_ENABLED`, `JPH_DEBUG_RENDERER`, `JPH_FLOATING_POINT_EXCEPTIONS_ENABLED`, `JPH_OBJECT_STREAM`, linker `/d2:-ssa-patterns-vect-`.
+- **Workload Assets:** Default robot `Robot Comp 2` (`FRCBananaSim/Resources/banana_sim.cfg`), field `Block_Field` (408 initial grid balls + 2 spawners, 88 colliders).
+
+### Baseline QA Suite (`ctest --test-dir build -C Release --output-on-failure`)
+- **Fresh `Dev` Build Result:** **63 / 70** individual test suites passed (**16,598** assertions passed, **13** assertions failed across 7 pre-existing failing suites + `AllTests`):
+  - Pre-existing failures on `Dev`: `SwerveAdapterTest` (`T13 minVoltage <= 10.5`), `RobotAssemblerTest` (`RA15 gearForward.z`), `ConfiguratorTest` (`CF11` IMU noise defaults), `PassageClearanceTest` (`PC2` Robot Comp 2 passage clearance), `RobotAcceptanceTest` (`AT1`/`AT2` ball ingestion), `ArcRampTest` (`elev0 - elev15`), `FieldTest` (`packs.size()` / `backMinX`).
+- **Step 0 Instrumented Verification Subset:** **9 / 9 passed (100%)** (`PhysicsDeterminismTest`, `SimDeviceLockstepTest`, `SharedMemoryBridgeTest`, `LockstepEndToEndTest`, `FleetCoordinatorTest`, `FleetBenchmarkTest`, `FleetSmokeTest`, `Block9RenderTest`, `Block11PixelVisionTest`).
+- **Profiler Overhead Check (`drive-into-balls`, 5 sim-s, ~965k contact callbacks):**
+  - Uninstrumented (`--profile-slices` off): `wallS = 2.099 s`
+  - Instrumented (`--profile-slices` on): `wallS = 2.177 s` (**+3.7%** overhead under worst-case contact callback storm; negligible on idle `halsim`).
+
+---
+
+### Headless / Fleet Slice Breakdown (5.000 sim-s = 250 slices = 1,000 outer steps = 5,000 substeps)
+
+#### 1. Summary Comparison Across Headless Workloads
+
+| Workload | Physics Threading | Wall (s) | Speed | PhysicsFixedUpdate | 1 kHz Robot Pipeline | 200 Hz Sim Overhead | SHM / Dispatcher | Vision / Lockstep |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `halsim` 1-robot (idle, `--balls full`) | Multithreaded | 0.540 | **9.265x** | 131.71 ms (24.4%) | 309.05 ms (57.3%) | 92.36 ms (17.1%) | 0.31 ms (0.1%) | 0.08 ms (0.0%) |
+| `halsim` 1-robot + `--lockstep --synthetic-lockstep` | Single-threaded | 0.587 | **8.512x** | 66.24 ms (11.3%) | 390.61 ms (66.5%) | 115.03 ms (19.6%) | 8.57 ms (1.5%) | 0.17 ms (0.0%) |
+| `halsim` 1-robot + `--limelight analytical` | Multithreaded | 0.566 | **8.838x** | 131.89 ms (23.3%) | 322.74 ms (57.1%) | 93.36 ms (16.5%) | 0.37 ms (0.1%) | 10.82 ms (1.9%) |
+| `drive-into-balls` 1-robot (408 active balls) | Multithreaded | 2.177 | **2.297x** | **1,564.68 ms (73.8%)** | 412.08 ms (19.4%) | 137.01 ms (6.5%) | 0.09 ms (0.0%) | 0.00 ms (0.0%) |
+| `intake-drive` 1-robot (active intake/rollers) | Multithreaded | 2.005 | **2.494x** | **1,462.09 ms (75.1%)** | 344.44 ms (17.7%) | 135.55 ms (7.0%) | 0.06 ms (0.0%) | 0.00 ms (0.0%) |
+| `halsim` 6-robot match (`--robots-per-worker 6`) | Multithreaded | 2.383 | **2.098x** | 256.52 ms (10.8%) | **2,014.06 ms (84.5%)** | 99.90 ms (4.2%) | 1.00 ms (0.0%) | 0.10 ms (0.0%) |
+
+*Note on synthetic lockstep:* `--synthetic-lockstep` spins/yields on an in-process SHM client thread publishing `CommandFrame` (`count=0`, DS enabled) and reading `FeedbackFrame` (`Dispatcher::BuildFeedback = 6.55 ms`). Real WPILib robot code via `halsim_bananasim.dll` also parses ~16–24 motor/brake entries in `ApplySharedCommands` and currently `memcpy`s the full `CommandFrame` on every individual `OnValueChanged` callback.
+
+#### 2. Physics & ContactListener Deep Dive
+
+| Metric | `halsim` 1-robot (MT) | `halsim` 1-robot (ST Lockstep) | `drive-into-balls` (MT, Active Balls) | `halsim` 6-robot (MT) |
+|---|---:|---:|---:|---:|
+| `CreatePendingBodies` (200 Hz) | 23.99 ms | 29.79 ms | 24.92 ms | 33.99 ms |
+| `PushKinematicTransforms` | 5.36 ms | 6.13 ms | 5.59 ms | 14.37 ms |
+| `JoltContext::Step` total | 94.49 ms | **23.22 ms** | **1,506.22 ms** | 195.82 ms |
+| `  physicsSystem->Update` (wall) | 94.07 ms | 23.05 ms | 1,489.61 ms | 195.29 ms |
+| `  ResolveCompliantContacts` | 0.00 ms | 0.00 ms | 3.82 ms | 0.00 ms |
+| `PullSimulatedTransforms` | 7.82 ms | 7.18 ms | 27.93 ms | 13.51 ms |
+| `ContactListener` calls (`val / add / per`) | 49 / 2 / 1,998 | 49 / 2 / 1,998 | **163,342 / 1,785 / 800,276** | 34,684 / 353 / 26,220 |
+| `ContactListener` CPU-sum (`OnContactValidate`) | 0.01 ms | 0.00 ms | **1,611.99 ms** | 33.15 ms |
+| `ContactListener` CPU-sum (`OnContactPersisted`) | 2.39 ms | 0.90 ms | **14,893.08 ms** | 133.04 ms |
+| `  [subset] ApplyMaterialPair` | 1.53 ms | 0.41 ms | **7,956.17 ms** | 94.34 ms |
+| `ContactListener` TOTAL CPU-sum (across Jolt threads) | 2.40 ms | 0.91 ms | **16,528.99 ms** | 166.67 ms |
+
+Key observations:
+- **Under active ball-to-ball / ball-to-robot contact (`drive-into-balls`), `ContactListener` burns 16.53 CPU-seconds across Jolt worker threads in 5 sim-seconds**, and over half of that (`7.96 s`) is `ApplyMaterialPairSettings` contending on `subShapeMutex` + `materialMutex` + `std::string` / `std::unordered_map` lookups.
+- **When balls are sleeping (`halsim` idle), multithreaded Jolt takes 4× longer (`94.07 ms` vs `23.05 ms`) than single-threaded Jolt** due to thread-pool dispatch/barrier overhead on small steps.
+- **`CreatePendingBodies` burns `24–34 ms` per 5 sim-s** scanning all ECS rigid bodies at 200 Hz even when zero new bodies exist.
+
+#### 3. 1 kHz Robot Pipeline & 200 Hz Sim Overhead Deep Dive
+
+| Stage | `halsim` 1-robot (ST Lockstep) | `drive-into-balls` | `halsim` 6-robot |
+|---|---:|---:|---:|
+| `ApplyInputs` (1 kHz) | 33.06 ms | 25.06 ms | 167.08 ms |
+| `JointKinematics #1 + #2` (1 kHz × 2!) | **124.43 ms** (62.08 + 62.35) | **94.62 ms** (45.79 + 48.83) | **587.24 ms** (289.28 + 297.96) |
+| `UpdateNetTransforms #1 + #2` (1 kHz × 2!) | **48.72 ms** (24.28 + 24.44) | **40.28 ms** (19.94 + 20.34) | **244.88 ms** (121.60 + 123.28) |
+| `RollerContactUpdate` (200 Hz) | 56.23 ms | **121.95 ms** | 267.76 ms |
+| `SwerveDriveSystem` (1 kHz) | 44.04 ms | 53.63 ms | 209.39 ms |
+| `  [subset] SwerveTerrainProbe` (`CollideShape` calls) | 20.04 ms (20,000 calls) | 26.35 ms (20,000 calls) | 111.37 ms (120,000 calls) |
+| `CompositeMassSystem` (1 kHz) | 20.42 ms | 17.41 ms | 106.88 ms |
+| `ElectricalSystem` (1 kHz) | 18.50 ms | 16.15 ms | 134.35 ms |
+| `SensorSystem` (1 kHz) | 14.75 ms | 13.88 ms | 117.66 ms |
+| `FlywheelSystem` (1 kHz) | 11.93 ms | 11.08 ms | 71.85 ms |
+| `AttachedChassisSubShapes` (1 kHz) | 8.07 ms | 7.52 ms | 45.47 ms |
+| `Elev/Mech/Diff` (1 kHz) | 6.73 ms | 5.99 ms | 41.70 ms |
+| `FlightAero + CCD Check` (200 Hz) | 48.04 ms | 64.91 ms | 40.22 ms |
+| `SyncManagedPieceStates` (200 Hz) | 66.21 ms | 70.42 ms | 57.22 ms |
+
+#### 4. Fleet Multi-Worker Scaling (`Fleet.exe --benchmark --benchmark-workers 1,2,4,6,8,10,12,16 --benchmark-seconds 3.0 --benchmark-balls full`)
+
+| Workers | Wall (s) | Min SpeedX | Aggregate Throughput (sim-s / wall-s) | Host CPU (%) | Host RAM (MB) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0.487 | 9.311x | 9.311 | 10.3% | 9,198 |
+| 2 | 0.545 | 8.791x | 17.586 | 16.5% | 9,215 |
+| 4 | 0.545 | 7.974x | 32.024 | 38.6% | 9,206 |
+| 6 | 0.625 | 7.497x | 45.097 | 49.8% | 9,228 |
+| 8 | 0.643 | 7.177x | 57.762 | 57.2% | 9,218 |
+| 10 | 0.726 | 6.187x | 62.550 | 76.4% | 9,245 |
+| 12 | 0.795 | 5.843x | 70.953 | 82.4% | 9,239 |
+| 16 | 0.985 | 4.579x | **77.028** | 90.7% | 9,225 |
+
+---
+
+### Interactive Frame Breakdown (`FRCBananaSim.exe --profile-frames --exit-after-frames 180 --no-vision-web`)
+
+| Stage | Limelights Off (Default) | Limelights Active (2 Cameras) |
+|---|---:|---:|
+| **Average FPS / Frame Time** | **215.42 FPS (4.64 ms/frame)** | **6.54 FPS (152.97 ms/frame)** |
+| `Physics (FixedUpdate)` | 1.833 ms/frame (39.5%) | 5.991 ms/frame (3.9%) |
+| `Update (BeginFrame + inputs)` | 0.237 ms/frame (5.1%) | 0.227 ms/frame (0.1%) |
+| `Render` (total) | 2.144 ms/frame (46.2%) | **146.206 ms/frame (95.6%)** |
+| `  PreSync (mesh/tris/tags)` | 0.269 ms/frame (5.8%) | 0.310 ms/frame (0.2%) |
+| `  SceneRenderSystems` | 1.689 ms/frame (36.4%) | 1.536 ms/frame (1.0%) |
+| `    BuildSubmission #1` | 0.089 ms/frame (1.9%) | 0.060 ms/frame (0.0%) |
+| `    RenderSceneFrame` | 1.422 ms/frame (30.6%) | 1.360 ms/frame (0.9%) |
+| `      [sub] CPU Prep (lights/GLB/inst)` | 0.163 ms/frame (3.5%) | 0.073 ms/frame (0.0%) |
+| `      [sub] Main Pass` | 1.256 ms/frame (27.1%) | 1.285 ms/frame (0.8%) |
+| `  Limelight Vision (total)` | 0.013 ms/frame (0.3%) | **144.178 ms/frame (94.3%)** |
+| `    ConsumeReadback + Pixels` | 0.001 ms/frame (0.0%) | **141.781 ms/frame (92.7%)** |
+| `    BuildSubmission #2` | 0.000 ms/frame (0.0%) | 0.087 ms/frame (0.1%) |
+| `    RenderSimCamera + AsyncDMA` | 0.000 ms/frame (0.0%) | 2.235 ms/frame (1.5%) |
+| `  DebugDraw + Flush` | 0.033 ms/frame (0.7%) | 0.066 ms/frame (0.0%) |
+| `  ImGui Build` | 0.139 ms/frame (3.0%) | 0.115 ms/frame (0.1%) |
+| `Present (EndFrame + Swap)` | 0.427 ms/frame (9.2%) | 0.549 ms/frame (0.4%) |
+
+---
+
+### Data-Driven Bottleneck Priority for Step 1+
+1. **Interactive with Limelights Active (`141.8 ms/frame` = 92.7%):** `ConsumeReadback + Pixels` runs blocking pixel/detector processing on the main thread (drops FPS from 215 -> 6.5).
+2. **Active Ball Physics (`16.53 s` ContactListener CPU-sum / `1.49 s` Jolt `Update` wall in 5 sim-s):** Lock-contended `ContactListenerImpl` (`ApplyMaterialPairSettings` = `7.96 s` across Jolt threads) + ~408–500 balls in Jolt.
+3. **1 kHz Robot Pipeline (`57–85%` of idle/6-robot Fleet slices):** Duplicate `JointKinematics` + `UpdateNetTransforms` (42–45% of robot pipeline), `RollerContactUpdate` (13–15%), `SwerveTerrainProbe` 1 kHz `CollideShape` (5–6%), `ApplyInputs` / ECS `Query<Ts...>()` allocations (8–9%).
+4. **200 Hz Sim Overhead (`17–20%` of idle 1-robot Fleet slice):** `SyncManagedPieceStates` (`51–66 ms`), `FlightAero + CCD Check` (`37–48 ms`), `CreatePendingBodies` (`24–30 ms` scanning all bodies with 0 new bodies).
+5. **Release Build Flags & Jolt ABI:** Stripping `JPH_PROFILE_ENABLED` / `JPH_DEBUG_RENDERER` / `JPH_FLOATING_POINT_EXCEPTIONS_ENABLED` / `JPH_OBJECT_STREAM`, AVX2, and `/LTCG` + `/d2:-ssa-patterns-vect-` A/B testing.
+
+---
+
+## Optimization Log (A/B Trials)
+
+*(Step 1+ entries will be recorded below, one entry per A/B test including reverted trials.)*

@@ -90,6 +90,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Robot/Schema/RobotSidecarSerializer.cpp
     FRCBananaSim/Source/Control/OnControllerPIDModel.cpp
     FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
+    FRCBananaSim/Source/Telemetry/SliceProfileStats.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/MemoryTracker.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryManager.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryTimer.cpp
