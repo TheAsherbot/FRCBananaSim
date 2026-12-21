@@ -13,7 +13,9 @@
 #include "Core/ECS/Core/System.h"
 #include "Core/ECS/Core/Entity.h"
 
-#include <unordered_set>
+#include "Physics/Components/JointComponent.h"
+
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Physics::Systems
@@ -29,10 +31,36 @@ namespace FRCBananaSim::Physics::Systems
 
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask_.size())
+            {
+                ownedMask_.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                ownedMask_[e] = 1;
+            }
         }
 
     private:
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedMask_.empty() || (entity < ownedMask_.size() && ownedMask_[entity] != 0);
+        }
+
+        struct PendingJoint
+        {
+            Core::ECS::Core::Entity jointEntity;
+            Components::JointComponent* joint;
+        };
+
+        std::vector<std::uint8_t> ownedMask_;
+        std::vector<PendingJoint> pendingScratch_;
+        std::vector<std::uint8_t> childMask_;
+        std::vector<std::uint8_t> resolvedMask_;
     };
 }

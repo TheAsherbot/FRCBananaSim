@@ -266,5 +266,11 @@ namespace FRCBananaSim::Core
         bool ballModeOverridden_ = false;
         Physics::CustomBallSolver customBallSolver_;
         bool customFieldBuilt_ = false;
+
+        // Reusable per-tick scratch containers for 200 Hz sync/custom-solver hot paths.
+        std::array<Physics::CustomRobotSlotDesc, kMaxRobots> customRobotDescs_{};
+        std::vector<Field::PieceState> evalPiecesScratch_;
+        std::vector<size_t> evalIndicesScratch_;
+        std::vector<Field::RobotState> robotStatesScratch_;
     };
 }

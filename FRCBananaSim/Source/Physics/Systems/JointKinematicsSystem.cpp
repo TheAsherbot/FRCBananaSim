@@ -74,35 +74,40 @@ namespace FRCBananaSim::Physics::Systems
     {
         SIM_PROFILE_SCOPE("JointKinematicsSystem::FixedUpdate");
 
-        struct PendingJoint
-        {
-            Entity jointEntity;
-            JointComponent* joint;
-        };
-        std::vector<PendingJoint> pending;
-        std::unordered_set<Entity> childEntities;
+        pendingScratch_.clear();
+        Entity maxChildEntity = 0;
 
-        for (auto entity : scene.Query<JointComponent>())
+        scene.Each<JointComponent>([&](Entity entity, JointComponent& joint)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity))
+            if (!IsEntityOwned(entity))
             {
-                continue;
+                return;
             }
-            auto* joint = scene.GetComponent<JointComponent>(entity);
-            if (!joint || joint->isLoopClosure || joint->childEntity == invalidEntity)
+            if (joint.isLoopClosure || joint.childEntity == invalidEntity)
             {
-                continue;
+                return;
             }
-            if (!scene.GetComponent<TransformComponent>(joint->childEntity))
+            if (!scene.GetComponent<TransformComponent>(joint.childEntity))
             {
-                continue;
+                return;
             }
-            pending.push_back({ entity, joint });
-            childEntities.insert(joint->childEntity);
+            pendingScratch_.push_back({ entity, &joint });
+            if (joint.childEntity > maxChildEntity)
+            {
+                maxChildEntity = joint.childEntity;
+            }
+        });
+
+        const std::size_t maskSize = static_cast<std::size_t>(maxChildEntity) + 1;
+        childMask_.assign(maskSize, 0);
+        resolvedMask_.assign(maskSize, 0);
+        for (const auto& p : pendingScratch_)
+        {
+            childMask_[p.joint->childEntity] = 1;
         }
 
         // Capture rest poses once, at spawn state (q = restPosition).
-        for (auto& p : pending)
+        for (auto& p : pendingScratch_)
         {
             JointComponent& joint = *p.joint;
             if (joint.restCaptured)
@@ -125,20 +130,20 @@ namespace FRCBananaSim::Physics::Systems
 
         // Resolve in tree order: a joint is ready once its parent link is not
         // itself waiting on another joint this tick.
-        std::unordered_set<Entity> resolvedChildren;
-        for (size_t pass = 0; pass <= pending.size(); ++pass)
+        for (size_t pass = 0; pass <= pendingScratch_.size(); ++pass)
         {
             bool progressed = false;
-            for (auto& p : pending)
+            for (auto& p : pendingScratch_)
             {
                 JointComponent& joint = *p.joint;
-                if (resolvedChildren.contains(joint.childEntity))
+                if (resolvedMask_[joint.childEntity] != 0)
                 {
                     continue;
                 }
                 const bool parentPending = joint.parentEntity != invalidEntity &&
-                    childEntities.contains(joint.parentEntity) &&
-                    !resolvedChildren.contains(joint.parentEntity);
+                    joint.parentEntity < childMask_.size() &&
+                    childMask_[joint.parentEntity] != 0 &&
+                    resolvedMask_[joint.parentEntity] == 0;
                 if (parentPending)
                 {
                     continue;
@@ -217,7 +222,7 @@ namespace FRCBananaSim::Physics::Systems
                     rb->angularVelocity = angVel;
                 }
 
-                resolvedChildren.insert(joint.childEntity);
+                resolvedMask_[joint.childEntity] = 1;
                 progressed = true;
             }
             if (!progressed)

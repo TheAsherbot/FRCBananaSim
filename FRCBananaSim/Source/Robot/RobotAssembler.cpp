@@ -2591,7 +2591,8 @@ namespace FRCBananaSim::Robot
                 const glm::vec3 basePos = chassisTc->position;
                 const glm::quat baseRot = chassisTc->rotation;
                 const glm::quat invBaseRot = glm::inverse(baseRot);
-                std::vector<Physics::Systems::PhysicsSystem::MutableSubShapePoseUpdate> updates;
+                auto& updates = robot.scratchSubShapeUpdates;
+                updates.clear();
                 Physics::JoltContext& joltCtx = robot.physicsSystem->GetJoltContext();
 
                 for (auto& entry : robot.attachedChassisSubShapes)
@@ -3059,6 +3060,8 @@ namespace FRCBananaSim::Robot
         {
             robot.physicsSystem->UnregisterOwnedEntities(robot.ownedEntities);
         }
+        robot.scratchSubShapeUpdates.clear();
+        robot.rollerScratch.reset();
         robot.physicsSystem.reset();
         robot.slotIndex = 0;
         robot.usesExternalPhysics = false;

@@ -70,6 +70,11 @@
 
 
 
+namespace FRCBananaSim::Interaction::Systems
+{
+    struct RollerContactScratch;
+}
+
 namespace FRCBananaSim::Robot
 
 {
@@ -178,6 +183,10 @@ namespace FRCBananaSim::Robot
         std::vector<Core::ECS::Core::Entity> cachedInputServos;
         std::vector<Core::ECS::Core::Entity> cachedInputFlywheels;
         std::size_t cachedInputOwnedCount = 0;
+
+        // Per-robot scratch storage for zero-alloc 200 Hz subshape & roller updates.
+        std::vector<Physics::Systems::PhysicsSystem::MutableSubShapePoseUpdate> scratchSubShapeUpdates;
+        std::shared_ptr<Interaction::Systems::RollerContactScratch> rollerScratch;
 
 
 

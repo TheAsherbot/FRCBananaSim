@@ -53,27 +53,57 @@ namespace FRCBananaSim::Physics::Systems
         /** Restrict body creation/destruction to these entities. */
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask.size())
+            {
+                ownedMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto entity : entities)
+            {
+                ownedMask[entity] = 1;
+            }
         }
         /** Remove entities from the owned set (e.g. after tearing down one robot slot). */
         void UnregisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
             for (auto entity : entities)
             {
-                ownedEntities.erase(entity);
+                if (entity < ownedMask.size())
+                {
+                    ownedMask[entity] = 0;
+                }
             }
         }
         /** Pre-existing scene entities (e.g. ground) whose bodies this system
          * may create but must never destroy. */
         void RegisterExternalEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            externalEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= externalMask.size())
+            {
+                externalMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto entity : entities)
+            {
+                externalMask[entity] = 1;
+            }
         }
         void UnregisterExternalEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
             for (auto entity : entities)
             {
-                externalEntities.erase(entity);
+                if (entity < externalMask.size())
+                {
+                    externalMask[entity] = 0;
+                }
             }
         }
         /** Create Jolt bodies immediately for any newly registered pending entities without stepping Jolt. */
@@ -133,11 +163,17 @@ namespace FRCBananaSim::Physics::Systems
          */
         void PullSimulatedTransforms();
 
+        bool IsManagedEntity(Core::ECS::Core::Entity entity) const
+        {
+            return (entity < ownedMask.size() && ownedMask[entity] != 0) ||
+                   (entity < externalMask.size() && externalMask[entity] != 0);
+        }
+
         JoltContext& joltContext;
         struct CreatedBody { Core::ECS::Core::Entity entity; std::uint32_t generation; JPH::BodyID bodyID; };
         std::vector<CreatedBody> createdBodies;
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
-        std::unordered_set<Core::ECS::Core::Entity> externalEntities;
+        std::vector<std::uint8_t> ownedMask;
+        std::vector<std::uint8_t> externalMask;
         JPH::Ref<JPH::GroupFilterTable> groupFilterTable;
     };
 }

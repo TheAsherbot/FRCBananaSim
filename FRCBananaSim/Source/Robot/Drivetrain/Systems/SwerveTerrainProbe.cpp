@@ -125,7 +125,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         StaticObjectLayerFilter objectFilter;
         JPH::IgnoreSingleBodyFilter bodyFilter(ignoredBodyID);
 
-        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+        auto& collector = collectorScratch_;
+        collector.Reset();
 
         {
             const bool prof = Telemetry::SliceProfiler::IsEnabled();
@@ -160,10 +161,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 return (len > 1e-5f) ? (normalNWU / len) : glm::vec3(0.0f, 0.0f, 1.0f);
             };
 
-            struct ContactHit { glm::vec3 normal; double depth; };
-            std::vector<ContactHit> positiveHits;
-            positiveHits.reserve(collector.mHits.size());
             glm::vec3 weightedNormal(0.0f);
+            glm::vec3 firstPositiveNormal(0.0f, 0.0f, 1.0f);
+            bool hasPositive = false;
             double bestSepDepth = -1e9;
             glm::vec3 bestSepNormal(0.0f, 0.0f, 1.0f);
 
@@ -173,7 +173,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 const glm::vec3 normalNWU = extractNormalNWU(hit);
                 if (depth > 1e-6)
                 {
-                    positiveHits.push_back({normalNWU, depth});
+                    if (!hasPositive)
+                    {
+                        firstPositiveNormal = normalNWU;
+                        hasPositive = true;
+                    }
                     weightedNormal += static_cast<float>(depth) * normalNWU;
                 }
                 if (depth > bestSepDepth)
@@ -183,15 +187,20 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 }
             }
 
-            if (!positiveHits.empty())
+            if (hasPositive)
             {
                 float wLen = glm::length(weightedNormal);
-                glm::vec3 blendedNormal = (wLen > 1e-5f) ? (weightedNormal / wLen) : positiveHits.front().normal;
+                glm::vec3 blendedNormal = (wLen > 1e-5f) ? (weightedNormal / wLen) : firstPositiveNormal;
                 double effectiveDepth = 0.0;
-                for (const auto& ch : positiveHits)
+                for (const auto& hit : collector.mHits)
                 {
-                    double proj = ch.depth * std::max(0.0, static_cast<double>(glm::dot(ch.normal, blendedNormal)));
-                    effectiveDepth = std::max(effectiveDepth, proj);
+                    const double depth = static_cast<double>(hit.mPenetrationDepth);
+                    if (depth > 1e-6)
+                    {
+                        const glm::vec3 normalNWU = extractNormalNWU(hit);
+                        double proj = depth * std::max(0.0, static_cast<double>(glm::dot(normalNWU, blendedNormal)));
+                        effectiveDepth = std::max(effectiveDepth, proj);
+                    }
                 }
 
                 probe.surfaceNormal = blendedNormal;

@@ -1332,9 +1332,8 @@ namespace FRCBananaSim::Core
                 physicsSystem_->FixedUpdate(physicsDtS);
                 if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
                 {
-                    std::array<Physics::CustomRobotSlotDesc, kMaxRobots> descs{};
-                    BuildCustomRobotDescs(descs);
-                    customBallSolver_.Step(physicsDtS, scene_, joltContext_, descs);
+                    BuildCustomRobotDescs(customRobotDescs_);
+                    customBallSolver_.Step(physicsDtS, scene_, joltContext_, customRobotDescs_);
                 }
             }
         }
@@ -1378,8 +1377,8 @@ namespace FRCBananaSim::Core
 
         // ScoringEngine::PieceEntersZone only triggers when p.active && p.pos != p.prevPos;
         // skipping stationary sleeping pieces avoids copying/scanning 400+ Field::PieceStates per tick.
-        std::vector<Field::PieceState> evalPieces;
-        std::vector<size_t> evalIndices;
+        evalPiecesScratch_.clear();
+        evalIndicesScratch_.clear();
 
         for (size_t idx = 0; idx < pieceManager_->Pieces().size(); ++idx)
         {
@@ -1405,12 +1404,12 @@ namespace FRCBananaSim::Core
             }
             if (mp.state.active && mp.state.pos != mp.state.prevPos)
             {
-                evalPieces.push_back(mp.state);
-                evalIndices.push_back(idx);
+                evalPiecesScratch_.push_back(mp.state);
+                evalIndicesScratch_.push_back(idx);
             }
         }
 
-        std::vector<Field::RobotState> robotStates;
+        robotStatesScratch_.clear();
         for (uint32_t i = 0; i < kMaxRobots; ++i)
         {
             const RobotSlot& slot = slots_[i];
@@ -1433,7 +1432,7 @@ namespace FRCBananaSim::Core
                 rs.alliance = alliance;
                 rs.center = EngineToWorldNwu(t->position);
                 rs.lowestZ = rs.center.z;
-                robotStates.push_back(std::move(rs));
+                robotStatesScratch_.push_back(std::move(rs));
             }
         }
 
@@ -1459,14 +1458,14 @@ namespace FRCBananaSim::Core
 
         const double matchTimeS = matchController_->MatchElapsedS();
         matchController_->Scoring().Update(
-            simTimeS_, matchTimeS, dsState.autonomous, evalPieces, robotStates);
+            simTimeS_, matchTimeS, dsState.autonomous, evalPiecesScratch_, robotStatesScratch_);
 
-        for (size_t eIdx = 0; eIdx < evalIndices.size(); ++eIdx)
+        for (size_t eIdx = 0; eIdx < evalIndicesScratch_.size(); ++eIdx)
         {
-            const size_t idx = evalIndices[eIdx];
+            const size_t idx = evalIndicesScratch_[eIdx];
             auto& mp = pieceManager_->Pieces()[idx];
-            const bool posTeleported = glm::distance(evalPieces[eIdx].pos, mp.state.pos) > 1e-4;
-            mp.state = evalPieces[eIdx];
+            const bool posTeleported = glm::distance(evalPiecesScratch_[eIdx].pos, mp.state.pos) > 1e-4;
+            mp.state = evalPiecesScratch_[eIdx];
             if (posTeleported && idx < managedPieceEntities_.size())
             {
                 const glm::vec3 newPosEngine = WorldNwuToEngine(mp.state.pos);
@@ -1624,6 +1623,9 @@ namespace FRCBananaSim::Core
             d.slotIndex = i;
             d.active = slot.active;
             d.setupCollisionMode = setupCollisionMode_;
+            d.chassisEntity = ECS::Core::invalidEntity;
+            d.chassisBodyID = JPH::BodyID();
+            d.attachedParts.clear();
             if (!slot.active) continue;
 
             d.chassisEntity = (slot.robot.chassisEntity != ECS::Core::invalidEntity)

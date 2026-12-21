@@ -10,7 +10,7 @@
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Physics/JoltContext.h"
 #include "Robot/Mechanisms/Components/CompositeMassComponent.h"
-#include <unordered_set>
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
@@ -51,11 +51,37 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask_.size())
+            {
+                ownedMask_.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                ownedMask_[e] = 1;
+            }
         }
 
     private:
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedMask_.empty() || (entity < ownedMask_.size() && ownedMask_[entity] != 0);
+        }
+
+        struct LinkContribution
+        {
+            double mass = 0.0;
+            glm::vec3 posRelChassis{ 0.0f };
+            glm::mat3 rotRelChassis{ 1.0f };
+            glm::mat3 localInertia{ 0.0f };
+        };
+
+        std::vector<std::uint8_t> ownedMask_;
+        std::vector<LinkContribution> contributionsScratch_;
         /**
          * @brief Calculates composite mass, CG, and Parallel Axis inertia for a single composite mass assembly.
          * @param comp Mutable reference to CompositeMassComponent.

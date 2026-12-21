@@ -457,18 +457,16 @@ namespace FRCBananaSim::Physics::Systems
     void PhysicsSystem::CreatePendingBodies()
     {
         JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
-        auto entities = scene.Query<RigidBodyComponent, TransformComponent>();
-
-        for (auto entity : entities)
+        scene.Each<RigidBodyComponent, TransformComponent>(
+            [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& tRef)
         {
-            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) continue;
-            auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
-            if (!rigidBody || rigidBody->isCreated)
+            auto* rigidBody = &rbRef;
+            if (rigidBody->isCreated || !IsManagedEntity(entity))
             {
-                continue;
+                return;
             }
 
-            auto* transform = scene.GetComponent<TransformComponent>(entity);
+            auto* transform = &tRef;
             auto* collider = scene.GetComponent<ColliderComponent>(entity);
 
             // Create collision shape
@@ -525,7 +523,7 @@ namespace FRCBananaSim::Physics::Systems
             if (!shape)
             {
                 SIM_LOG_ERROR("Failed to construct Jolt collision shape for Entity " << entity);
-                continue;
+                return;
             }
 
             // Apply Decoupled Center of Mass if specified
@@ -645,7 +643,7 @@ namespace FRCBananaSim::Physics::Systems
             if (!body)
             {
                 SIM_LOG_ERROR("Failed to allocate Jolt body for Entity " << entity);
-                continue;
+                return;
             }
 
             rigidBody->bodyID = body->GetID();
@@ -721,7 +719,7 @@ namespace FRCBananaSim::Physics::Systems
             rigidBody->syncedSleepingPose = spawnAsleep;
             rigidBody->isCreated = true;
             createdBodies.push_back({entity, scene.GetEntityGeneration(entity), rigidBody->bodyID});
-        }
+        });
     }
 
     void PhysicsSystem::PushKinematicTransforms(double dt)
@@ -731,7 +729,7 @@ namespace FRCBananaSim::Physics::Systems
         scene.Each<RigidBodyComponent, TransformComponent>(
             [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& transformRef)
         {
-            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) return;
+            if (!IsManagedEntity(entity)) return;
             auto* rigidBody = &rbRef;
             if (!rigidBody->isCreated)
             {
@@ -780,7 +778,7 @@ namespace FRCBananaSim::Physics::Systems
         scene.Each<RigidBodyComponent, TransformComponent>(
             [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& transformRef)
         {
-            if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) return;
+            if (!IsManagedEntity(entity)) return;
             auto* rigidBody = &rbRef;
             if (!rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
             {

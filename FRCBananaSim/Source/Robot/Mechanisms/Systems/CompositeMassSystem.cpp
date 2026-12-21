@@ -52,16 +52,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        auto entities = scene.Query<CompositeMassComponent>();
-        for (auto entity : entities)
+        scene.Each<CompositeMassComponent>([&](Core::ECS::Core::Entity entity, CompositeMassComponent& comp)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            auto* comp = scene.GetComponent<CompositeMassComponent>(entity);
-            if (comp)
-            {
-                UpdateAssembly(*comp);
-            }
-        }
+            if (!IsEntityOwned(entity)) return;
+            UpdateAssembly(comp);
+        });
     }
 
     void CompositeMassSystem::UpdateAssembly(CompositeMassComponent& comp)
@@ -91,16 +86,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         glm::dvec3 firstMoment = totalMass *
             glm::dvec3(chassisRb->centerOfMassOffset);
 
-        struct LinkContribution
+        contributionsScratch_.clear();
+        if (contributionsScratch_.capacity() < comp.mechanismLinks.size() + 1)
         {
-            double mass = 0.0;
-            glm::vec3 posRelChassis{ 0.0f };
-            glm::mat3 rotRelChassis{ 1.0f };
-            glm::mat3 localInertia{ 0.0f };
-        };
-
-        std::vector<LinkContribution> contributions;
-        contributions.reserve(comp.mechanismLinks.size() + 1);
+            contributionsScratch_.reserve(comp.mechanismLinks.size() + 1);
+        }
 
         // Add chassis link contribution (link 0)
         LinkContribution chassisContrib;
@@ -108,7 +98,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         chassisContrib.posRelChassis = chassisRb->centerOfMassOffset;
         chassisContrib.rotRelChassis = glm::mat3(1.0f);
         chassisContrib.localInertia = chassisRb->hasCustomInertia ? chassisRb->inertiaTensor : glm::mat3(1.0f);
-        contributions.push_back(chassisContrib);
+        contributionsScratch_.push_back(chassisContrib);
 
         for (auto linkEntity : comp.mechanismLinks)
         {
@@ -163,7 +153,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             contrib.rotRelChassis = relRot;
             contrib.localInertia = linkRb->hasCustomInertia ? linkRb->inertiaTensor : glm::mat3(0.05f * static_cast<float>(contrib.mass));
 
-            contributions.push_back(contrib);
+            contributionsScratch_.push_back(contrib);
 
             totalMass += contrib.mass;
             firstMoment += static_cast<double>(contrib.mass) * glm::dvec3(contrib.posRelChassis);
@@ -174,7 +164,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 2. Parallel Axis Theorem: Sum Rotated Link Inertias and Stepping Tensors
         glm::dmat3 compositeInertiaEngine(0.0);
 
-        for (const auto& item : contributions)
+        for (const auto& item : contributionsScratch_)
         {
             // Rotated local inertia about link's own COM
             glm::dmat3 rMat = glm::dmat3(item.rotRelChassis);
