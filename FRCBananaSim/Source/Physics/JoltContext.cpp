@@ -81,6 +81,7 @@ namespace FRCBananaSim::Physics
             objectToBroadPhase[ObjectLayers::GamePiece] = BroadPhaseLayers::Moving;
             objectToBroadPhase[ObjectLayers::Ground] = BroadPhaseLayers::NonMoving;
             objectToBroadPhase[ObjectLayers::KinematicTracker] = BroadPhaseLayers::Sensor;
+            objectToBroadPhase[ObjectLayers::SetupRobot] = BroadPhaseLayers::Moving;
         }
 
         virtual JPH::uint GetNumBroadPhaseLayers() const override
@@ -134,6 +135,11 @@ namespace FRCBananaSim::Physics
                 // Moving collides with everything
                 return true;
 
+            case ObjectLayers::SetupRobot:
+                // Setup chassis only tests against the static tree
+                // (Ground lives there; pair filter rejects field).
+                return inLayer2 == BroadPhaseLayers::NonMoving;
+
             case ObjectLayers::Sensor:
                 // Sensors detect moving objects (including game pieces)
                 return inLayer2 == BroadPhaseLayers::Moving;
@@ -162,8 +168,14 @@ namespace FRCBananaSim::Physics
             switch (inLayer1)
             {
             case ObjectLayers::NonMoving:
-            case ObjectLayers::Ground:
                 return inLayer2 == ObjectLayers::Moving || inLayer2 == ObjectLayers::GamePiece;
+
+            case ObjectLayers::Ground:
+                return inLayer2 == ObjectLayers::Moving || inLayer2 == ObjectLayers::GamePiece ||
+                    inLayer2 == ObjectLayers::SetupRobot;
+
+            case ObjectLayers::SetupRobot:
+                return inLayer2 == ObjectLayers::Ground;
 
             case ObjectLayers::Moving:
                 return inLayer2 == ObjectLayers::NonMoving ||
@@ -886,7 +898,8 @@ namespace FRCBananaSim::Physics
             auto validateMovingVsStatic = [&](const JPH::Body& staticBody, const JPH::Body& movingBody, const JPH::SubShapeID& movingSubId) -> bool
             {
                 const JPH::ObjectLayer staticLayer = staticBody.GetObjectLayer();
-                if (movingBody.GetObjectLayer() != ObjectLayers::Moving)
+                if (movingBody.GetObjectLayer() != ObjectLayers::Moving &&
+                    movingBody.GetObjectLayer() != ObjectLayers::SetupRobot)
                 {
                     return true;
                 }

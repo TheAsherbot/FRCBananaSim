@@ -200,6 +200,10 @@ namespace FRCBananaSim::Robot
         // skipped (links hold pose via JointKinematics, mass still
         // counts); swerve + electrical always run.
         bool mechanismsEnabled = true;
+        // Roster setup mode: chassis Jolt layer is SetupRobot
+        // (Ground only) and analytic roller contact is off, so
+        // start poses can overlap while configuring a match.
+        bool collisionEnabled = true;
         bool usesExternalPhysics = false;
         bool usesExternalFlightAero = false;
 

@@ -7,6 +7,7 @@
 #include "Core/SimulationWorld.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
+#include "Physics/PhysicsConfig.h"
 #include "Physics/Components/ColliderComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Robot/RobotOwnershipComponent.h"
@@ -684,6 +685,115 @@ namespace FRCBananaSim::Tests
                 }
                 shootWorld.Shutdown();
             }
+        }
+
+
+        // =============================================================
+        // MR10: Roster setup mode - collision off while configuring
+        // match start, restored on start/reset. Slot 0 drives
+        // straight through slot 1 with setup mode on (slot 1 must
+        // not move), then shoves it after collision is restored.
+        // =============================================================
+        std::cout << "  -> MR10: Setup collision mode drive-through + restore\n";
+        {
+            Core::SimulationWorld setupWorld;
+            TEST_EXPECT_TRUE(ctx, setupWorld.Initialize(true));
+            TEST_EXPECT_TRUE(ctx, setupWorld.LoadField(BuildSyntheticMultiRobotField()));
+            // On before assembling: slots assembled while setup mode
+            // is on must spawn collision-off too.
+            setupWorld.SetSetupCollisionMode(true);
+            TEST_EXPECT_TRUE(ctx, setupWorld.SetupCollisionMode());
+
+            const struct { Control::AllianceStation station; double x; } setupSlots[2] = {
+                { Control::AllianceStation::Blue2, 4.0 },
+                { Control::AllianceStation::Red2, 5.25 },
+            };
+            for (uint32_t sl = 0; sl < 2; ++sl)
+            {
+                Core::RobotSlotConfig cfg;
+                cfg.enabled = true;
+                cfg.allianceStation = setupSlots[sl].station;
+                cfg.hasExplicitStartPose = true;
+                cfg.startXM = setupSlots[sl].x;
+                cfg.startYM = 4.0;
+                cfg.startHeadingDeg = 0.0;
+                cfg.enableTransports = false;
+                std::string err;
+                TEST_EXPECT_TRUE(ctx, setupWorld.AssembleRobotSlotFromData(
+                    sl, loader.GetManifest(), loader.GetSidecar(),
+                    loader.GetMaterials(), cfg, err));
+                auto* rb = setupWorld.GetScene()
+                    .GetComponent<Physics::Components::RigidBodyComponent>(
+                        setupWorld.GetSlot(sl)->robot.chassisEntity);
+                TEST_EXPECT_TRUE(ctx, rb != nullptr && !rb->bodyID.IsInvalid());
+                if (rb && !rb->bodyID.IsInvalid())
+                    TEST_EXPECT_EQ(ctx,
+                        setupWorld.GetJoltContext().GetBodyInterface()
+                            .GetObjectLayer(rb->bodyID),
+                        Physics::ObjectLayers::SetupRobot);
+                TEST_EXPECT_TRUE(ctx,
+                    !setupWorld.GetSlot(sl)->robot.collisionEnabled);
+            }
+
+            Control::SimInputs driveSetup;
+            driveSetup.robotEnabled = true;
+            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+            {
+                driveSetup.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].mode =
+                    Control::MotorControlMode::Voltage;
+                driveSetup.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].demand = 0.0;
+                driveSetup.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].mode =
+                    Control::MotorControlMode::Voltage;
+                driveSetup.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].demand = 12.0;
+            }
+            Control::SimInputs idleSetup;
+            idleSetup.robotEnabled = false;
+            setupWorld.SetSlotDirectInputs(0, driveSetup);
+            setupWorld.SetSlotDirectInputs(1, idleSetup);
+            for (int step = 0; step < 500; ++step)
+                setupWorld.Step(0.005); // 2.5 s: through slot 1
+
+            auto nwuOf = [&](uint32_t sl) {
+                auto* t = setupWorld.GetScene()
+                    .GetComponent<Core::ECS::Components::TransformComponent>(
+                        setupWorld.GetSlot(sl)->robot.chassisEntity);
+                return Field::FieldCoords::EngineToWpiNwu(
+                    glm::dvec3(t->position), 16.54, 8.21);
+            };
+            const glm::dvec3 through0 = nwuOf(0);
+            const glm::dvec3 through1 = nwuOf(1);
+            std::cout << "  MR10 setup drive-through: slot0 x=" << through0.x
+                      << " slot1 x=" << through1.x << "\n";
+            TEST_EXPECT_TRUE(ctx, through0.x > 5.7); // past slot 1
+            TEST_EXPECT_NEAR(ctx, through1.x, 5.25, 0.05); // unmoved
+            TEST_EXPECT_NEAR(ctx, through1.y, 4.0, 0.05);
+
+            // Restore (match start / reset path): full collision.
+            setupWorld.SetSetupCollisionMode(false);
+            TEST_EXPECT_TRUE(ctx, !setupWorld.SetupCollisionMode());
+            auto* rb0 = setupWorld.GetScene()
+                .GetComponent<Physics::Components::RigidBodyComponent>(
+                    setupWorld.GetSlot(0)->robot.chassisEntity);
+            TEST_EXPECT_TRUE(ctx, rb0 != nullptr && !rb0->bodyID.IsInvalid());
+            if (rb0 && !rb0->bodyID.IsInvalid())
+                TEST_EXPECT_EQ(ctx,
+                    setupWorld.GetJoltContext().GetBodyInterface()
+                        .GetObjectLayer(rb0->bodyID),
+                    Physics::ObjectLayers::Moving);
+            TEST_EXPECT_TRUE(ctx,
+                setupWorld.GetSlot(0)->robot.collisionEnabled);
+
+            setupWorld.TeleportRobot(0, glm::dvec3(4.0, 4.0, 0.002), 0.0, true);
+            setupWorld.TeleportRobot(1, glm::dvec3(5.25, 4.0, 0.002), 0.0, true);
+            setupWorld.SetSlotDirectInputs(0, driveSetup);
+            setupWorld.SetSlotDirectInputs(1, idleSetup);
+            for (int step = 0; step < 300; ++step)
+                setupWorld.Step(0.005); // MR2 conditions
+            const glm::dvec3 restored1 = nwuOf(1);
+            std::cout << "  MR10 restored collision: slot1 x=" << restored1.x
+                      << "\n";
+            TEST_EXPECT_TRUE(ctx, restored1.x > 5.4); // shoved again
+            setupWorld.Shutdown();
         }
 
         std::cout << "[PASS] MultiRobotWorldTest\n";

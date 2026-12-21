@@ -2628,7 +2628,7 @@ namespace FRCBananaSim::Robot
         // Only runs when Jolt will step this substep (effectiveRollerDt > 0), preventing
         // multiple Jolt AddForce accumulations across 1 kHz plant substeps.
         const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
-        if (robot.mechanismsEnabled && robot.scene && effectiveRollerDt > 0.0)
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && effectiveRollerDt > 0.0)
         {
             Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
         }
@@ -2665,7 +2665,7 @@ namespace FRCBananaSim::Robot
         SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
 
         // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
-        if (robot.mechanismsEnabled && robot.scene && finalizeRollers)
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && finalizeRollers)
         {
             Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
         }
