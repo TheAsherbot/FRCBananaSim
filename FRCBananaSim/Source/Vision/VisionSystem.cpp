@@ -228,6 +228,12 @@ namespace FRCBananaSim::Vision
         {
             st.pipelineFpsCap = Robot::Schema::EstimatePipelineFpsCap(st.config, pipe);
         }
+
+        // Inactive cameras skip UpdateCpuBudget's effectiveFps recompute, so
+        // keep it synced here or a calibrated cap never shows until turned on.
+        if (!st.config.enabled || !st.runtimeActive)
+            st.effectiveFps = std::min(std::max(1.0, st.config.targetFps),
+                                       std::max(1.0, st.pipelineFpsCap));
     }
 
 

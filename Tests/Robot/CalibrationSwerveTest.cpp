@@ -24,6 +24,19 @@ namespace FRCBananaSim::Tests
 {
     namespace
     {
+
+        // MSVC debug asserts sigma > 0 for std::normal_distribution; zero /
+        // negative / non-finite noise means "no noise", not a crash.
+        struct SafeGaussian
+        {
+            double sigma;
+            std::normal_distribution<double> dist;
+            explicit SafeGaussian(double s)
+                : sigma((std::isfinite(s) && s > 0.0) ? s : 0.0)
+                , dist(0.0, sigma > 0.0 ? sigma : 1.0) {}
+            template <typename Rng> double operator()(Rng& rng) { return sigma > 0.0 ? dist(rng) : 0.0; }
+        };
+
         Calibration::CalibrationLogBundle GenerateSyntheticSwerveBundle(
             const Robot::Drivetrain::Model::SwerveDrivetrainConfig& truthCfg,
             const Actuation::BatteryModel& truthBat,
@@ -54,9 +67,9 @@ namespace FRCBananaSim::Tests
             Robot::Drivetrain::Model::SwerveDrivetrainModel model(truthCfg, truthBat);
 
             std::mt19937 rng(seed);
-            std::normal_distribution<double> nAngRad(0.0, angleNoiseDeg * (3.14159265358979323846 / 180.0));
-            std::normal_distribution<double> nVelRadps(0.0, velNoiseDegps * (3.14159265358979323846 / 180.0));
-            std::normal_distribution<double> nLinVel(0.0, chassisVelNoiseMps);
+            SafeGaussian nAngRad(angleNoiseDeg * (3.14159265358979323846 / 180.0));
+            SafeGaussian nVelRadps(velNoiseDegps * (3.14159265358979323846 / 180.0));
+            SafeGaussian nLinVel(chassisVelNoiseMps);
 
             const int totalSamples = static_cast<int>(std::round(durationS / sampleDtS)) + 1;
             const int subStepsPerSample = std::max(1, static_cast<int>(std::round(sampleDtS / 0.001)));
@@ -174,7 +187,7 @@ namespace FRCBananaSim::Tests
             batBundle.holdoutFraction = 0.25;
 
             std::mt19937 rng(101);
-            std::normal_distribution<double> noiseV(0.0, 0.015);
+            SafeGaussian noiseV(0.015);
             double filtV = truthBat.CalculateTerminalVoltage(5.0);
             for (int k = 0; k <= 200; ++k)
             {

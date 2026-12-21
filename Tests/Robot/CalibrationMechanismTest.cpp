@@ -29,6 +29,19 @@ namespace FRCBananaSim::Tests
 {
     namespace
     {
+
+        // MSVC debug asserts sigma > 0 for std::normal_distribution; zero /
+        // negative / non-finite noise means "no noise", not a crash.
+        struct SafeGaussian
+        {
+            double sigma;
+            std::normal_distribution<double> dist;
+            explicit SafeGaussian(double s)
+                : sigma((std::isfinite(s) && s > 0.0) ? s : 0.0)
+                , dist(0.0, sigma > 0.0 ? sigma : 1.0) {}
+            template <typename Rng> double operator()(Rng& rng) { return sigma > 0.0 ? dist(rng) : 0.0; }
+        };
+
         template <typename StateT, typename StepFn, typename ReadFn>
         Calibration::CalibrationLogBundle GenerateSyntheticMechBundle(
             Calibration::LogTestType testType,
@@ -50,8 +63,8 @@ namespace FRCBananaSim::Tests
             bundle.holdoutFraction = 0.25;
 
             std::mt19937 rng(seed);
-            std::normal_distribution<double> nPos(0.0, posNoiseSI);
-            std::normal_distribution<double> nVel(0.0, velNoiseSI);
+            SafeGaussian nPos(posNoiseSI);
+            SafeGaussian nVel(velNoiseSI);
 
             const int totalSamples = static_cast<int>(std::round(durationS / sampleDtS)) + 1;
             const int subSteps = std::max(1, static_cast<int>(std::round(sampleDtS / 0.001)));

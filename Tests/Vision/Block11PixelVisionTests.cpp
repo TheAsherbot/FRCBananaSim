@@ -628,19 +628,20 @@ namespace FRCBananaSim::Tests
                 return frames;
             };
 
-            // Noise off: exact ground-truth pose and zero stddev every frame.
+            // Noise off: ground-truth pose (to float pose-input precision)
+            // and zero stddev every frame.
             for (const auto& f : runFrames(false, 42, 1.0))
             {
-                TEST_EXPECT_NEAR(ctx, f[0], 5.0, 1e-9);
-                TEST_EXPECT_NEAR(ctx, f[1], 4.0, 1e-9);
-                TEST_EXPECT_NEAR(ctx, f[2], 0.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, f[0], 5.0, 1e-6);
+                TEST_EXPECT_NEAR(ctx, f[1], 4.0, 1e-6);
+                TEST_EXPECT_NEAR(ctx, f[2], 0.0, 1e-6);
                 TEST_EXPECT_NEAR(ctx, f[3], 0.0, 1e-12);
             }
             // Scale 0 with noise on is also exactly clean.
             for (const auto& f : runFrames(true, 42, 0.0))
             {
-                TEST_EXPECT_NEAR(ctx, f[0], 5.0, 1e-9);
-                TEST_EXPECT_NEAR(ctx, f[1], 4.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, f[0], 5.0, 1e-6);
+                TEST_EXPECT_NEAR(ctx, f[1], 4.0, 1e-6);
             }
 
             const auto a = runFrames(true, 42, 1.0);
