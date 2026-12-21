@@ -179,3 +179,19 @@ Key observations:
   - `FRCBananaSimHeadless --scenario all --field Block_Field --seconds 3 --ball-mode hybrid` passed all scenarios (`drive-into-balls`, `field-centric`, `intake-drive`, `funnel-trace`).
   - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.78 s`).
   - Lockstep repeatability verified identical at `10x` and `20x` under `--ball-mode hybrid` (`finalPose=(3.246,4.014,0.002deg)`).
+
+### Trial 6 — Level 3: Custom Lightweight Sphere Physics Solver (`BallPhysicsMode::CustomSolverLevel3`) (**KEPT**)
+- **Change:** Implemented [CustomBallSolver.h](FRCBananaSim/Source/Physics/CustomBallSolver.h) & [CustomBallSolver.cpp](FRCBananaSim/Source/Physics/CustomBallSolver.cpp) (added to `CMakeLists.txt` & `FRCBananaSim/FRCBananaSim.vcxproj`) and integrated with [SimulationWorld](FRCBananaSim/Source/Core/SimulationWorld.cpp), [GamePieceComponent.h](FRCBananaSim/Source/Interaction/Components/GamePieceComponent.h), [FlightAerodynamicsSystem.cpp](FRCBananaSim/Source/Interaction/Systems/FlightAerodynamicsSystem.cpp), [RollerContactSystem.cpp](FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp), [SensorSystem.cpp](FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp), and [HeadlessRunnerMain.cpp](FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp) (`--ball-mode custom`).
+  - Removes managed ball bodies from Jolt (`ObjectLayers::GamePiece`) and simulates them in a SoA/flat 4× sub-stepped (`1.25 ms`) custom sphere solver with `0.20 m` spatial hash ball-ball contact, `1 m × 1 m` field grid (`Box`/`Sphere`/`Cylinder`/`Capsule`/`Hull` + one-way gates), Jolt-extracted robot `RobotCache` (restoring `CompoundShape::GetCenterOfMass()` + `ConvexHullShape::GetCenterOfMass()` frames and applying Hunt-Crossley compliant pinch for floor-backed robot contacts), inline flight aero, sleeping fast-out (`awakeCount == 0`), analytic `BeamBreak` sphere raycast, and bidirectional `Level 1/2 <-> Level 3` runtime state handoff.
+- **A/B Benchmark Results (`--ball-mode custom` vs. Trial 4 Level 1B `jolt` and Step 0 Baseline):**
+  - `drive-into-balls` (408 balls, 5 sim-s, uninstrumented): **`0.822 s`** (vs. `1.024 s` Level 1B, `1.088 s` Level 1A, `2.099 s` Step 0 -> **2.55× faster than Step 0 baseline**)
+  - `drive-into-balls` (408 balls, 5 sim-s, `--profile-slices`): **`0.819 s` (`6.103x`)** (`PhysicsFixedUpdate: 270.09 ms`, `physicsSystem->Update: 81.3 ms` Jolt vs. `378.84 ms` Level 1B, `ContactListener TOTAL CPU-sum = 0.60 ms`)
+  - `drive-into-balls` (500 balls, `--extra-balls 92`, 5 sim-s): **`0.958 s` (`5.219x`)** (vs. `1.125 s` Level 1B, `1.128 s` Level 2; `physicsSystem->Update: 83.12 ms`)
+  - `intake-drive` (408 balls, 5 sim-s, `--profile-slices`): **`0.778 s` (`6.425x`)** (vs. `0.963 s` Level 1B, `0.984 s` Level 2, `2.005 s` Step 0 -> **2.58× faster than Step 0**)
+  - `halsim` 1-robot MT (`20x`, idle, 408 balls): **`0.592 s` (`8.450x`)**, `physicsSystem->Update: 78.31 ms`
+  - `halsim` 1-robot Lockstep ST (`20x`, idle, 408 balls): **`0.440 s` (`11.351x`, `cpuMsPerStep=1.760`)**, `physicsSystem->Update: 9.95 ms`
+- **QA:**
+  - `FRCBananaSimHeadless --scenario funnel-trace --field none --ball-mode custom` passed both `6wide_basket` (6/6 launched, `maxZ = 1.077..2.316 m`) and `drive_floor_4balls` (4/4 floor balls intaked, funneled, and launched, `maxZ = 2.238..2.327 m`).
+  - `FRCBananaSimHeadless --scenario all --field Block_Field --seconds 3 --ball-mode custom` passed all scenarios (`drive-into-balls`, `field-centric`, `intake-drive`, `funnel-trace`).
+  - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.58 s`).
+  - Lockstep repeatability verified identical at `10x` and `20x` (`finalPose=(3.246,4.014,0.002deg)`).

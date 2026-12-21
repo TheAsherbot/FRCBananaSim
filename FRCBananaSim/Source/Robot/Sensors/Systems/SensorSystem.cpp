@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Sensors/Systems/SensorSystem.h"
+#include "Physics/CustomBallSolver.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
@@ -507,6 +508,10 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                         isOccluded = joltContext->GetPhysicsSystem().GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter);
                     }
                     isBroken = (isOccluded && hit.mFraction <= 1.0f);
+                    if (!isBroken && customBallSolver)
+                    {
+                        isBroken = customBallSolver->RaycastAny(pEmitter, rayDir / rayLen, rayLen);
+                    }
                 }
             }
 

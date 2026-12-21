@@ -9,6 +9,7 @@
 #include "Core/ECS/Core/Scene.h"
 #include "Physics/PhysicsConfig.h"
 #include "Physics/JoltContext.h"
+#include "Physics/CustomBallSolver.h"
 #include "Physics/FieldColliderBodies.h"
 #include "Physics/Systems/PhysicsSystem.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
@@ -239,6 +240,8 @@ namespace FRCBananaSim::Core
         void UpdateHybridBallPromotion(double physicsDtS);
         void UpdateHybridBallDemotion(double physicsDtS);
         void RestoreAllHybridBalls();
+        void BuildCustomRobotDescs(std::array<Physics::CustomRobotSlotDesc, kMaxRobots>& outDescs) const;
+        void ApplyCustomSolverHooks();
         void ApplySetupCollisionToSlot(RobotSlot& slot);
         void UpdateSlotTransportsPoll(RobotSlot& slot);
         void StartSlotTransports(RobotSlot& slot);
@@ -275,6 +278,8 @@ namespace FRCBananaSim::Core
         static constexpr float kHybridGridMinM = -16.0f;
         static constexpr float kHybridGridInvCell = 2.0f; // 0.5 m cells covering [-16m, +16m]
         std::array<uint8_t, kHybridGridN * kHybridGridN> hybridActiveCells_{};
+        Physics::CustomBallSolver customBallSolver_;
+        bool customFieldBuilt_ = false;
         struct HybridBallEntry
         {
             ECS::Core::Entity entity = ECS::Core::invalidEntity;

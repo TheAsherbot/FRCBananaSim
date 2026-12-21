@@ -17,6 +17,11 @@
 #include <unordered_set>
 #include <vector>
 
+namespace FRCBananaSim::Physics
+{
+    class CustomBallSolver;
+}
+
 namespace FRCBananaSim::Robot::Sensors::Systems
 {
     /**
@@ -80,6 +85,9 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         /** Resets owned IMU models and velocity finite-difference state after teleportation. */
         void ResetPose(const glm::dquat& chassisOrientationNWU, bool rezeroGyro);
 
+        /** Optional Level 3 custom ball solver hook so BeamBreak raycasts detect non-Jolt custom spheres. */
+        void SetCustomBallSolver(const Physics::CustomBallSolver* solver) { customBallSolver = solver; }
+
     private:
         bool IsEntityOwned(Core::ECS::Core::Entity entity) const
         {
@@ -87,6 +95,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         }
 
         Physics::JoltContext* joltContext = nullptr;
+        const Physics::CustomBallSolver* customBallSolver = nullptr;
         Control::SimOutputs* externalOutputs = nullptr;
         Control::SimOutputs currentOutputs;
 

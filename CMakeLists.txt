@@ -249,6 +249,7 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
     FRCBananaSim/Source/Physics/JoltContext.cpp
     FRCBananaSim/Source/Physics/FieldColliderBodies.cpp
+    FRCBananaSim/Source/Physics/CustomBallSolver.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp

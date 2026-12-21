@@ -435,7 +435,7 @@ namespace
                 summary.maxHeightM = tc->position.y;
             }
 
-            if (!rb->bodyID.IsInvalid())
+            if (!rb->hybridDemoted && !gp->customSolverManaged && !rb->bodyID.IsInvalid())
             {
                 if (const JPH::Body* b = lockIf.TryGetBody(rb->bodyID))
                 {
@@ -459,6 +459,28 @@ namespace
                             summary.maxOmegaRadS = omega;
                         }
                     }
+                }
+            }
+            else if (gp->customSolverManaged || !rb->syncedSleepingPose)
+            {
+                const glm::vec3& v = gp->linearVelocity;
+                const glm::vec3& w = gp->angularVelocity;
+                const double speed = std::sqrt(double(v.x) * v.x + double(v.y) * v.y + double(v.z) * v.z);
+                const double omega = std::sqrt(double(w.x) * w.x + double(w.y) * w.y + double(w.z) * w.z);
+                if (speed > 0.01 || omega > 0.05 || gp->state != Interaction::Components::GamePieceState::Free)
+                {
+                    ++summary.activePieces;
+                }
+                if (speed > summary.maxSpeedMps)
+                {
+                    summary.maxSpeedMps = speed;
+                    summary.fastestPieceIndex = idx;
+                    summary.fastestPieceVelEng = v;
+                    summary.fastestPiecePosEng = tc->position;
+                }
+                if (omega > summary.maxOmegaRadS)
+                {
+                    summary.maxOmegaRadS = omega;
                 }
             }
             ++idx;
@@ -1265,13 +1287,25 @@ namespace
                     world.Step(0.005);
                     for (size_t bi = 0; bi < balls.size(); ++bi)
                     {
+                        auto* bGp = scene.GetComponent<Interaction::Components::GamePieceComponent>(balls[bi]);
                         auto* bRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(balls[bi]);
-                        const JPH::Body* jb = (bRb && !bRb->bodyID.IsInvalid()) ? lockIf.TryGetBody(bRb->bodyID) : nullptr;
-                        if (!jb) continue;
-                        const JPH::RVec3 bp = jb->GetPosition();
-                        const JPH::Vec3 bv = jb->GetLinearVelocity();
-                        const glm::dvec3 pNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bp.GetX(), bp.GetY(), bp.GetZ()));
-                        const glm::dvec3 vNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bv.GetX(), bv.GetY(), bv.GetZ()));
+                        auto* bTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(balls[bi]);
+                        glm::dvec3 pNwu(0.0);
+                        glm::dvec3 vNwu(0.0);
+                        if (bGp && bGp->customSolverManaged && bTc)
+                        {
+                            pNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bTc->position));
+                            vNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bGp->linearVelocity));
+                        }
+                        else
+                        {
+                            const JPH::Body* jb = (bRb && !bRb->bodyID.IsInvalid()) ? lockIf.TryGetBody(bRb->bodyID) : nullptr;
+                            if (!jb) continue;
+                            const JPH::RVec3 bp = jb->GetPosition();
+                            const JPH::Vec3 bv = jb->GetLinearVelocity();
+                            pNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bp.GetX(), bp.GetY(), bp.GetZ()));
+                            vNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bv.GetX(), bv.GetY(), bv.GetZ()));
+                        }
                         maxZs[bi] = std::max(maxZs[bi], pNwu.z);
                         maxSpds[bi] = std::max(maxSpds[bi], glm::length(vNwu));
                         if (opts.verbose && (s % 40 == 0 || s == 799))
@@ -1285,12 +1319,17 @@ namespace
                 }
                 for (size_t bi = 0; bi < balls.size(); ++bi)
                 {
+                    auto* bGp = scene.GetComponent<Interaction::Components::GamePieceComponent>(balls[bi]);
                     auto* bRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(balls[bi]);
-                    const JPH::Body* jb = (bRb && !bRb->bodyID.IsInvalid()) ? lockIf.TryGetBody(bRb->bodyID) : nullptr;
+                    auto* bTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(balls[bi]);
+                    const JPH::Body* jb = (bRb && !bRb->bodyID.IsInvalid() && (!bGp || !bGp->customSolverManaged))
+                        ? lockIf.TryGetBody(bRb->bodyID) : nullptr;
                     glm::dvec3 pNwu(0.0);
                     if (jb) {
                         const JPH::RVec3 bp = jb->GetPosition();
                         pNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bp.GetX(), bp.GetY(), bp.GetZ()));
+                    } else if (bTc) {
+                        pNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(bTc->position));
                     }
                     std::string hitsStr;
                     if (jb && pNwu.z < 0.6)

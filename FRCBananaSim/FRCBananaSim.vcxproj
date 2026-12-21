@@ -254,6 +254,7 @@
     <ClCompile Include="Source\Core\SimulationWorld.cpp" />
     <ClCompile Include="Source\Physics\JoltContext.cpp" />
     <ClCompile Include="Source\Physics\FieldColliderBodies.cpp" />
+    <ClCompile Include="Source\Physics\CustomBallSolver.cpp" />
     <ClCompile Include="Source\Physics\Systems\JointKinematicsSystem.cpp" />
     <ClCompile Include="Source\Physics\Systems\PhysicsDebugDrawSystem.cpp" />
     <ClCompile Include="Source\Physics\Systems\PhysicsSystem.cpp" />

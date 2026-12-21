@@ -317,6 +317,11 @@ namespace FRCBananaSim::Interaction::Systems
             piece.currentNormalForceN = 0.0;
             piece.currentTractionForceN = 0.0;
             piece.hasAnalyticChannelState = false;
+            piece.customRollerPending = false;
+            piece.customAnalyticApplied = false;
+            piece.customPendingForce = glm::vec3(0.0f);
+            piece.customPendingTorque = glm::vec3(0.0f);
+            piece.customSecantVel = glm::vec3(0.0f);
         });
     }
 
@@ -532,34 +537,55 @@ namespace FRCBananaSim::Interaction::Systems
             if (piece->ownerRobotSlot >= 0 && piece->ownerRobotSlot != robotSlot) return;
 
             auto* pieceRb = scene.GetComponent<RigidBodyComponent>(pEntity);
-            if (piece->hybridDemoted || (pieceRb && pieceRb->hybridDemoted)) return;
-            JPH::BodyID ballBodyID = !piece->bodyID.IsInvalid() ? piece->bodyID
-                : (pieceRb && !pieceRb->bodyID.IsInvalid() ? pieceRb->bodyID : JPH::BodyID());
-            if (ballBodyID.IsInvalid()) return;
-
-            const JPH::Body* b = lockInterface.TryGetBody(ballBodyID);
-            if (!b || !b->IsInBroadPhase()) return;
-
-            const JPH::RVec3 jp = b->GetPosition();
-            const float px = static_cast<float>(jp.GetX());
-            const float py = static_cast<float>(jp.GetY());
-            const float pz = static_cast<float>(jp.GetZ());
-            if (px < roiMin.x || px > roiMax.x ||
-                py < roiMin.y || py > roiMax.y ||
-                pz < roiMin.z || pz > roiMax.z)
-            {
-                return;
-            }
+            if (!piece->customSolverManaged && (piece->hybridDemoted || (pieceRb && pieceRb->hybridDemoted))) return;
 
             NearbyPiece np;
             np.entity = pEntity;
             np.piece = piece;
             np.rb = pieceRb;
-            np.bodyID = ballBodyID;
-            np.pos = jp;
-            np.vel = b->GetLinearVelocity();
-            np.angVel = b->GetAngularVelocity();
-            np.rot = b->GetRotation();
+
+            if (piece->customSolverManaged)
+            {
+                auto* t = scene.GetComponent<Core::ECS::Components::TransformComponent>(pEntity);
+                if (!t) return;
+                if (t->position.x < roiMin.x || t->position.x > roiMax.x ||
+                    t->position.y < roiMin.y || t->position.y > roiMax.y ||
+                    t->position.z < roiMin.z || t->position.z > roiMax.z)
+                {
+                    return;
+                }
+                np.bodyID = JPH::BodyID();
+                np.pos = JPH::RVec3(t->position.x, t->position.y, t->position.z);
+                np.vel = JPH::Vec3(piece->linearVelocity.x, piece->linearVelocity.y, piece->linearVelocity.z);
+                np.angVel = JPH::Vec3(piece->angularVelocity.x, piece->angularVelocity.y, piece->angularVelocity.z);
+                np.rot = JPH::Quat(t->rotation.x, t->rotation.y, t->rotation.z, t->rotation.w);
+            }
+            else
+            {
+                JPH::BodyID ballBodyID = !piece->bodyID.IsInvalid() ? piece->bodyID
+                    : (pieceRb && !pieceRb->bodyID.IsInvalid() ? pieceRb->bodyID : JPH::BodyID());
+                if (ballBodyID.IsInvalid()) return;
+
+                const JPH::Body* b = lockInterface.TryGetBody(ballBodyID);
+                if (!b || !b->IsInBroadPhase()) return;
+
+                const JPH::RVec3 jp = b->GetPosition();
+                const float px = static_cast<float>(jp.GetX());
+                const float py = static_cast<float>(jp.GetY());
+                const float pz = static_cast<float>(jp.GetZ());
+                if (px < roiMin.x || px > roiMax.x ||
+                    py < roiMin.y || py > roiMax.y ||
+                    pz < roiMin.z || pz > roiMax.z)
+                {
+                    return;
+                }
+
+                np.bodyID = ballBodyID;
+                np.pos = jp;
+                np.vel = b->GetLinearVelocity();
+                np.angVel = b->GetAngularVelocity();
+                np.rot = b->GetRotation();
+            }
             np.isDisk = (piece->spec.innerRadiusM > 0.01 ||
                          piece->spec.name.find("Note") != std::string::npos ||
                          piece->spec.name.find("Disk") != std::string::npos) &&
@@ -957,16 +983,27 @@ namespace FRCBananaSim::Interaction::Systems
             piece->ownerRobotSlot = robotSlot;
             piece->capturingRobot = robot.chassisEntity;
 
-            // Set Jolt pre-step secant velocity so Jolt arrives smoothly at p3d while cheek plates/ball-ball collisions remain active
+            // Set pre-step secant velocity so ball arrives smoothly at p3d while cheek plates/ball-ball collisions remain active
             glm::dvec3 secantD = (p3d - ballPos0) / dt;
-            glm::vec3 secantVel = glm::vec3(static_cast<float>(secantD.x), static_cast<float>(secantD.y), static_cast<float>(secantD.z))
-                - worldGravity * static_cast<float>(dt * gravFactor);
-            bi->SetLinearVelocity(ballBodyID, JPH::Vec3(secantVel.x, secantVel.y, secantVel.z));
-            bi->SetAngularVelocity(ballBodyID, JPH::Vec3(
-                static_cast<float>(w3d.x),
-                static_cast<float>(w3d.y),
-                static_cast<float>(w3d.z)));
-            bi->ActivateBody(ballBodyID);
+            glm::vec3 secantVel = piece->customSolverManaged
+                ? glm::vec3(static_cast<float>(secantD.x), static_cast<float>(secantD.y), static_cast<float>(secantD.z))
+                : (glm::vec3(static_cast<float>(secantD.x), static_cast<float>(secantD.y), static_cast<float>(secantD.z))
+                   - worldGravity * static_cast<float>(dt * gravFactor));
+            if (piece->customSolverManaged)
+            {
+                piece->customSecantVel = secantVel;
+                piece->angularVelocity = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
+                piece->customRollerPending = true;
+            }
+            else
+            {
+                bi->SetLinearVelocity(ballBodyID, JPH::Vec3(secantVel.x, secantVel.y, secantVel.z));
+                bi->SetAngularVelocity(ballBodyID, JPH::Vec3(
+                    static_cast<float>(w3d.x),
+                    static_cast<float>(w3d.y),
+                    static_cast<float>(w3d.z)));
+                bi->ActivateBody(ballBodyID);
+            }
 
             piece->hasAnalyticChannelState = true;
             piece->analyticExpectedPos = glm::vec3(static_cast<float>(p3d.x), static_cast<float>(p3d.y), static_cast<float>(p3d.z));
@@ -1181,17 +1218,32 @@ namespace FRCBananaSim::Interaction::Systems
                 if (std::isfinite(avgForce.x) && std::isfinite(avgForce.y) && std::isfinite(avgForce.z) &&
                     std::isfinite(avgTorque.x) && std::isfinite(avgTorque.y) && std::isfinite(avgTorque.z))
                 {
-                    // Apply integrated average force at ball COM and tangential torque separately
-                    // so spin torque (r x F_t) is applied once without double-counting.
-                    bi->AddForce(ballBodyID, JPH::Vec3(
-                        static_cast<float>(avgForce.x),
-                        static_cast<float>(avgForce.y),
-                        static_cast<float>(avgForce.z)));
-                    bi->AddTorque(ballBodyID, JPH::Vec3(
-                        static_cast<float>(avgTorque.x),
-                        static_cast<float>(avgTorque.y),
-                        static_cast<float>(avgTorque.z)));
-                    bi->ActivateBody(ballBodyID);
+                    if (piece->customSolverManaged)
+                    {
+                        piece->customPendingForce += glm::vec3(
+                            static_cast<float>(avgForce.x),
+                            static_cast<float>(avgForce.y),
+                            static_cast<float>(avgForce.z));
+                        piece->customPendingTorque += glm::vec3(
+                            static_cast<float>(avgTorque.x),
+                            static_cast<float>(avgTorque.y),
+                            static_cast<float>(avgTorque.z));
+                        piece->customRollerPending = true;
+                    }
+                    else
+                    {
+                        // Apply integrated average force at ball COM and tangential torque separately
+                        // so spin torque (r x F_t) is applied once without double-counting.
+                        bi->AddForce(ballBodyID, JPH::Vec3(
+                            static_cast<float>(avgForce.x),
+                            static_cast<float>(avgForce.y),
+                            static_cast<float>(avgForce.z)));
+                        bi->AddTorque(ballBodyID, JPH::Vec3(
+                            static_cast<float>(avgTorque.x),
+                            static_cast<float>(avgTorque.y),
+                            static_cast<float>(avgTorque.z)));
+                        bi->ActivateBody(ballBodyID);
+                    }
                 }
 
                 for (const auto& sr : candRollers)
@@ -1240,6 +1292,43 @@ namespace FRCBananaSim::Interaction::Systems
             piece->hasAnalyticChannelState = false;
 
             auto* pieceRb = scene.GetComponent<RigidBodyComponent>(pEntity);
+            if (piece->customSolverManaged)
+            {
+                auto* t = scene.GetComponent<Core::ECS::Components::TransformComponent>(pEntity);
+                if (!t) return;
+                const glm::vec3 dPos = t->position - piece->analyticExpectedPos;
+                constexpr float kMaxUndeflectedPosDriftM = 0.0005f;
+                if (piece->hasSinglePlaneAxis)
+                {
+                    const glm::vec3 dPosPlane = dPos - piece->analyticPlaneAxis * glm::dot(dPos, piece->analyticPlaneAxis);
+                    if (glm::length(dPosPlane) < kMaxUndeflectedPosDriftM)
+                    {
+                        const glm::vec3 postVel = piece->linearVelocity;
+                        const glm::vec3 postAng = piece->angularVelocity;
+                        const glm::vec3 endVelPlane = piece->analyticEndVel - piece->analyticPlaneAxis * glm::dot(piece->analyticEndVel, piece->analyticPlaneAxis);
+                        const glm::vec3 axialVel = piece->analyticPlaneAxis * glm::dot(postVel, piece->analyticPlaneAxis);
+                        const glm::vec3 finalVel = endVelPlane + axialVel;
+                        const float axialDefl = std::abs(glm::dot(dPos, piece->analyticPlaneAxis));
+                        const glm::vec3 finalAng = (axialDefl > 0.0003f)
+                            ? ((postAng - piece->analyticPlaneAxis * glm::dot(postAng, piece->analyticPlaneAxis))
+                               + piece->analyticPlaneAxis * glm::dot(piece->analyticEndAngularVel, piece->analyticPlaneAxis))
+                            : piece->analyticEndAngularVel;
+                        piece->linearVelocity = finalVel;
+                        piece->angularVelocity = finalAng;
+                        piece->customAnalyticApplied = true;
+                        if (pieceRb) { pieceRb->linearVelocity = finalVel; pieceRb->angularVelocity = finalAng; }
+                    }
+                }
+                else if (glm::length(dPos) < kMaxUndeflectedPosDriftM)
+                {
+                    piece->linearVelocity = piece->analyticEndVel;
+                    piece->angularVelocity = piece->analyticEndAngularVel;
+                    piece->customAnalyticApplied = true;
+                    if (pieceRb) { pieceRb->linearVelocity = piece->analyticEndVel; pieceRb->angularVelocity = piece->analyticEndAngularVel; }
+                }
+                return;
+            }
+
             JPH::BodyID ballBodyID = !piece->bodyID.IsInvalid() ? piece->bodyID
                 : (pieceRb && !pieceRb->bodyID.IsInvalid() ? pieceRb->bodyID : JPH::BodyID());
             if (ballBodyID.IsInvalid() || !bi.IsAdded(ballBodyID)) return;

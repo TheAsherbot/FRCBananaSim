@@ -99,6 +99,8 @@ namespace FRCBananaSim::Core
         hybridBallListDirty_ = true;
         hybridDemotedCount_ = 0;
         hybridDemoteTickDiv_ = 0;
+        customFieldBuilt_ = false;
+        customBallSolver_.Reset();
         initialized_ = true;
         return true;
     }
@@ -370,6 +372,13 @@ namespace FRCBananaSim::Core
         hybridBallListDirty_ = true;
         hybridDemotedCount_ = 0;
         hybridDemoteTickDiv_ = 0;
+        customFieldBuilt_ = false;
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            customBallSolver_.BuildFieldColliders(fieldManifest_);
+            customFieldBuilt_ = true;
+            customBallSolver_.ActivateForScene(scene_, joltContext_);
+        }
 
         // Robots configured before the field existed sit at the
         // engine origin = field center, inside colliders.
@@ -430,6 +439,8 @@ namespace FRCBananaSim::Core
         matchController_.reset();
         pieceManager_.reset();
         hasFieldManifest_ = false;
+        customFieldBuilt_ = false;
+        customBallSolver_.ClearFieldColliders();
     }
 
     void SimulationWorld::SpawnManagedPieceEntities()
@@ -477,8 +488,13 @@ namespace FRCBananaSim::Core
                 static_cast<float>(velNwu.y),
                 static_cast<float>(velNwu.z),
                 static_cast<float>(velNwu.x));
-            return SpawnPieceEntity(
+            ECS::Core::Entity e = SpawnPieceEntity(
                 scene_, physicsSystem_.get(), posEngine, velEngine, params);
+            if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3 && e != ECS::Core::invalidEntity)
+            {
+                customBallSolver_.AddOrSyncBallEntity(e, scene_, joltContext_);
+            }
+            return e;
         }
     }
 
@@ -519,6 +535,11 @@ namespace FRCBananaSim::Core
             rb->useCCD = false;
             rb->appliedUseCCD = false;
             rb->syncedSleepingPose = false;
+            if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+            {
+                customBallSolver_.TeleportBall(entity, posEngine, identityRot);
+                return;
+            }
             if (!rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
             {
                 auto& bi = joltContext_.GetBodyInterface();
@@ -631,6 +652,10 @@ namespace FRCBananaSim::Core
         {
             freePieceEntities_.push_back(e);
             hybridBallListDirty_ = true;
+            if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+            {
+                customBallSolver_.AddOrSyncBallEntity(e, scene_, joltContext_);
+            }
         }
         return e;
     }
@@ -666,6 +691,10 @@ namespace FRCBananaSim::Core
         hybridBalls_.clear();
         hybridHotIndices_.clear();
         hybridColdIndices_.clear();
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            customBallSolver_.ActivateForScene(scene_, joltContext_);
+        }
     }
 
     std::vector<std::string>
@@ -804,6 +833,14 @@ namespace FRCBananaSim::Core
             StartSlotTransports(slot);
         }
 
+        ApplyCustomSolverHooks();
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            std::array<Physics::CustomRobotSlotDesc, kMaxRobots> descs{};
+            BuildCustomRobotDescs(descs);
+            customBallSolver_.RebuildRobotCache(descs[slotIndex], joltContext_, scene_);
+        }
+
         if (onRobotAssembled)
         {
             onRobotAssembled(slotIndex, slot.robot);
@@ -897,6 +934,14 @@ namespace FRCBananaSim::Core
             StartSlotTransports(slot);
         }
 
+        ApplyCustomSolverHooks();
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            std::array<Physics::CustomRobotSlotDesc, kMaxRobots> descs{};
+            BuildCustomRobotDescs(descs);
+            customBallSolver_.RebuildRobotCache(descs[slotIndex], joltContext_, scene_);
+        }
+
         if (onRobotAssembled)
         {
             onRobotAssembled(slotIndex, slot.robot);
@@ -969,6 +1014,7 @@ namespace FRCBananaSim::Core
 
             Robot::RobotAssembler::TeardownRobot(slot.robot);
         }
+        customBallSolver_.ClearRobotCache(slotIndex);
 
         slot.active = false;
         slot.useDirectInputs = false;
@@ -1254,51 +1300,80 @@ namespace FRCBananaSim::Core
         if (physicsDtS > 0.0)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.flightAeroCcdNs);
-            if (flightAeroSystem_)
+            if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
             {
-                flightAeroSystem_->FixedUpdate(physicsDtS);
-            }
-
-            // 4. Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
-            if (pieceManager_ && joltContext_.IsInitialized())
-            {
-                const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
-                for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
+                // Level 3 handles aero + tunneling-free substepping inline without Jolt bodies.
+                if (pieceManager_)
                 {
-                    auto& mp = pieceManager_->Pieces()[idx];
-                    ECS::Core::Entity e = managedPieceEntities_[idx];
-                    auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-                    if (!rb || rb->bodyID.IsInvalid() || rb->hybridDemoted)
+                    for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
                     {
-                        if (rb && rb->hybridDemoted)
+                        auto& mp = pieceManager_->Pieces()[idx];
+                        ECS::Core::Entity e = managedPieceEntities_[idx];
+                        auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                        auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e);
+                        if (rb) rb->useCCD = false;
+                        if (gp)
                         {
-                            mp.speedMps = 0.0;
-                            rb->useCCD = false;
+                            const glm::vec3 v = gp->linearVelocity;
+                            mp.speedMps = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
                         }
-                        continue;
                     }
-                    if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
+                }
+            }
+            else
+            {
+                if (flightAeroSystem_)
+                {
+                    flightAeroSystem_->FixedUpdate(physicsDtS);
+                }
+
+                // 4. Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
+                if (pieceManager_ && joltContext_.IsInitialized())
+                {
+                    const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                    for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
                     {
-                        if (!b->IsActive())
+                        auto& mp = pieceManager_->Pieces()[idx];
+                        ECS::Core::Entity e = managedPieceEntities_[idx];
+                        auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                        if (!rb || rb->bodyID.IsInvalid() || rb->hybridDemoted)
                         {
-                            mp.speedMps = 0.0;
-                            rb->useCCD = false;
+                            if (rb && rb->hybridDemoted)
+                            {
+                                mp.speedMps = 0.0;
+                                rb->useCCD = false;
+                            }
                             continue;
                         }
-                        const JPH::Vec3 v = b->GetLinearVelocity();
-                        mp.speedMps = std::sqrt(v.GetX() * v.GetX() + v.GetY() * v.GetY() + v.GetZ() * v.GetZ());
+                        if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
+                        {
+                            if (!b->IsActive())
+                            {
+                                mp.speedMps = 0.0;
+                                rb->useCCD = false;
+                                continue;
+                            }
+                            const JPH::Vec3 v = b->GetLinearVelocity();
+                            mp.speedMps = std::sqrt(v.GetX() * v.GetX() + v.GetY() * v.GetY() + v.GetZ() * v.GetZ());
+                        }
+                        rb->useCCD = pieceManager_->NeedsCcd(mp);
                     }
-                    rb->useCCD = pieceManager_->NeedsCcd(mp);
                 }
             }
         }
 
-        // 5. Single shared Jolt physics step across all robots, field colliders, and pieces
+        // 5. Single shared Jolt physics step across all robots, field colliders, and (Level 1/2) pieces
         if (physicsSystem_ && physicsDtS > 0.0)
         {
             {
                 Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.physicsFixedUpdateNs);
                 physicsSystem_->FixedUpdate(physicsDtS);
+                if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+                {
+                    std::array<Physics::CustomRobotSlotDesc, kMaxRobots> descs{};
+                    BuildCustomRobotDescs(descs);
+                    customBallSolver_.Step(physicsDtS, scene_, joltContext_, descs);
+                }
             }
             if (ballPhysicsMode_ == Physics::BallPhysicsMode::HybridLevel2)
             {
@@ -1325,6 +1400,10 @@ namespace FRCBananaSim::Core
                 Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.assembleOutputsNs);
                 Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
             }
+        }
+        if (physicsDtS > 0.0 && ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            customBallSolver_.PullAnalyticPostStep(scene_);
         }
 
         simTimeS_ += subDtS;
@@ -1443,7 +1522,12 @@ namespace FRCBananaSim::Core
                 }
                 if (auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e))
                 {
-                    if (!rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
+                    if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+                    {
+                        customBallSolver_.TeleportBall(e, newPosEngine, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+                        rb->syncedSleepingPose = false;
+                    }
+                    else if (!rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
                     {
                         auto& bi = joltContext_.GetBodyInterface();
                         const JPH::RVec3 jpos(newPosEngine.x, newPosEngine.y, newPosEngine.z);
@@ -1566,10 +1650,88 @@ namespace FRCBananaSim::Core
         {
             RestoreAllHybridBalls();
         }
+        else if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            customBallSolver_.RestoreToJolt(scene_, joltContext_);
+        }
         ballPhysicsMode_ = mode;
         hybridWarmupDone_ = false;
         hybridBallListDirty_ = true;
         hybridDemoteTickDiv_ = 0;
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            if (hasFieldManifest_ && !customFieldBuilt_)
+            {
+                customBallSolver_.BuildFieldColliders(fieldManifest_);
+                customFieldBuilt_ = true;
+            }
+            customBallSolver_.ActivateForScene(scene_, joltContext_);
+            std::array<Physics::CustomRobotSlotDesc, kMaxRobots> descs{};
+            BuildCustomRobotDescs(descs);
+            for (uint32_t i = 0; i < kMaxRobots; ++i)
+            {
+                if (slots_[i].active)
+                {
+                    customBallSolver_.RebuildRobotCache(descs[i], joltContext_, scene_);
+                }
+            }
+        }
+        ApplyCustomSolverHooks();
+    }
+
+    void SimulationWorld::BuildCustomRobotDescs(std::array<Physics::CustomRobotSlotDesc, kMaxRobots>& outDescs) const
+    {
+        for (uint32_t i = 0; i < kMaxRobots; ++i)
+        {
+            const RobotSlot& slot = slots_[i];
+            auto& d = outDescs[i];
+            d.slotIndex = i;
+            d.active = slot.active;
+            d.setupCollisionMode = setupCollisionMode_;
+            if (!slot.active) continue;
+
+            d.chassisEntity = (slot.robot.chassisEntity != ECS::Core::invalidEntity)
+                ? slot.robot.chassisEntity
+                : slot.robot.rootLinkEntity;
+            if (const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(d.chassisEntity))
+            {
+                d.chassisBodyID = rb->bodyID;
+            }
+            d.attachedParts.reserve(slot.robot.attachedChassisSubShapes.size());
+            for (const auto& att : slot.robot.attachedChassisSubShapes)
+            {
+                Physics::CustomBallAttachDesc ad;
+                ad.entity = att.entity;
+                ad.subShapeIndex = att.subShapeIndex;
+                ad.isNetSegment = false;
+                for (const auto& net : slot.robot.nets)
+                {
+                    for (const auto& seg : net.segments)
+                    {
+                        if (seg.entity == att.entity)
+                        {
+                            ad.isNetSegment = true;
+                            break;
+                        }
+                    }
+                    if (ad.isNetSegment) break;
+                }
+                d.attachedParts.push_back(ad);
+            }
+        }
+    }
+
+    void SimulationWorld::ApplyCustomSolverHooks()
+    {
+        const Physics::CustomBallSolver* hook =
+            (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3) ? &customBallSolver_ : nullptr;
+        for (uint32_t i = 0; i < kMaxRobots; ++i)
+        {
+            if (slots_[i].active && slots_[i].robot.sensorSystem)
+            {
+                slots_[i].robot.sensorSystem->SetCustomBallSolver(hook);
+            }
+        }
     }
 
     Physics::BallSolverStats SimulationWorld::GetBallSolverStats() const
@@ -1959,5 +2121,9 @@ namespace FRCBananaSim::Core
         hybridBalls_.clear();
         hybridHotIndices_.clear();
         hybridColdIndices_.clear();
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            customBallSolver_.ActivateForScene(scene_, joltContext_);
+        }
     }
 }
