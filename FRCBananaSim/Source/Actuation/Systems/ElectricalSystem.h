@@ -10,7 +10,7 @@
 #include "Control/SimControlBoundary.h"
 #include "Actuation/Components/BatteryComponent.h"
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
-#include <unordered_set>
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Actuation::Systems
@@ -105,18 +105,30 @@ namespace FRCBananaSim::Actuation::Systems
         /** Restricts electrical aggregation to entities owned by this robot. */
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask.size())
+            {
+                ownedMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                ownedMask[e] = 1;
+            }
         }
 
     private:
         bool IsEntityOwned(Core::ECS::Core::Entity entity) const
         {
-            return ownedEntities.empty() || ownedEntities.contains(entity);
+            return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
         }
 
         FRCBananaSim::Robot::Drivetrain::Systems::SwerveDriveSystem* swerveSystem = nullptr;
         Control::SimOutputs* externalOutputs = nullptr;
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        std::vector<std::uint8_t> ownedMask;
 
         std::shared_ptr<BatteryBus> batteryBus = std::make_shared<BatteryBus>();
         double currentTotalCurrent = 1.5;

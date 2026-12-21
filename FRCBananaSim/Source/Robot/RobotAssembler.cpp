@@ -2794,9 +2794,6 @@ namespace FRCBananaSim::Robot
             }
         };
 
-        const std::unordered_set<Core::ECS::Core::Entity> ownedSet(
-            robot.ownedEntities.begin(), robot.ownedEntities.end());
-
         // 1. Forward to Swerve Drivetrain System
         if (robot.swerveSystem)
         {
@@ -2811,158 +2808,183 @@ namespace FRCBananaSim::Robot
             return;
         }
 
-        // 2. Elevators
-        auto elevatorEntities = scene.Query<Mechanisms::Components::ElevatorComponent>();
-        for (auto entity : elevatorEntities)
+        auto applyElevator = [&](Mechanisms::Components::ElevatorComponent& elev)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* elev = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity);
-            if (!elev) continue;
-
-            if (elev->actuatorType == Mechanisms::Components::ActuatorType::Servo)
+            if (elev.actuatorType == Mechanisms::Components::ActuatorType::Servo)
             {
-                if (elev->pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[elev->pwmChannel].isServo)
+                if (elev.pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[elev.pwmChannel].isServo)
                 {
-                    elev->servoModel.SetTargetNormalized(inputs.pwmCommands[elev->pwmChannel].position);
+                    elev.servoModel.SetTargetNormalized(inputs.pwmCommands[elev.pwmChannel].position);
                 }
                 else
                 {
-                    uint32_t slot = elev->GetPrimaryMotorSlot();
+                    uint32_t slot = elev.GetPrimaryMotorSlot();
                     if (slot < Control::MAX_MOTOR_SLOTS && inputs.motorCommands[slot].mode != Control::MotorControlMode::Disabled)
                     {
-                        elev->servoModel.SetTargetNormalized(0.5 + 0.5 * std::clamp(inputs.motorCommands[slot].demand / 12.0, -1.0, 1.0));
+                        elev.servoModel.SetTargetNormalized(0.5 + 0.5 * std::clamp(inputs.motorCommands[slot].demand / 12.0, -1.0, 1.0));
                     }
                 }
             }
             else
             {
-                uint32_t slot = elev->GetPrimaryMotorSlot();
+                uint32_t slot = elev.GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    double drumRadS = elev->totalCarriageVelocityMps / std::max(1e-4, elev->drumRadiusM);
-                    double rotorRadS = drumRadS * elev->gearRatio;
-                    elev->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], elev->motorModel, rotorRadS);
-                    elev->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                    elev->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                    elev->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                    double drumRadS = elev.totalCarriageVelocityMps / std::max(1e-4, elev.drumRadiusM);
+                    double rotorRadS = drumRadS * elev.gearRatio;
+                    elev.commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], elev.motorModel, rotorRadS);
+                    elev.brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
+                    elev.statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
+                    elev.supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
                 }
             }
-        }
+        };
 
-        // 3. Arms / Wrists
-        auto armEntities = scene.Query<Mechanisms::Components::ArmComponent>();
-        for (auto entity : armEntities)
+        auto applyArm = [&](Mechanisms::Components::ArmComponent& arm)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* arm = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity);
-            if (!arm) continue;
-
-            if (arm->actuatorType == Mechanisms::Components::ActuatorType::Servo)
+            if (arm.actuatorType == Mechanisms::Components::ActuatorType::Servo)
             {
-                if (arm->pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[arm->pwmChannel].isServo)
+                if (arm.pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[arm.pwmChannel].isServo)
                 {
-                    arm->servoModel.SetTargetNormalized(inputs.pwmCommands[arm->pwmChannel].position);
+                    arm.servoModel.SetTargetNormalized(inputs.pwmCommands[arm.pwmChannel].position);
                 }
                 else
                 {
-                    uint32_t slot = arm->GetPrimaryMotorSlot();
+                    uint32_t slot = arm.GetPrimaryMotorSlot();
                     if (slot < Control::MAX_MOTOR_SLOTS && inputs.motorCommands[slot].mode != Control::MotorControlMode::Disabled)
                     {
-                        arm->servoModel.SetTargetAngle(inputs.motorCommands[slot].demand);
+                        arm.servoModel.SetTargetAngle(inputs.motorCommands[slot].demand);
                     }
                 }
             }
             else
             {
-                uint32_t slot = arm->GetPrimaryMotorSlot();
+                uint32_t slot = arm.GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    double rotorRadS = arm->currentVelocityRadPerSec * arm->gearRatio;
-                    arm->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], arm->motorModel, rotorRadS);
-                    arm->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                    arm->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                    arm->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                    double rotorRadS = arm.currentVelocityRadPerSec * arm.gearRatio;
+                    arm.commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], arm.motorModel, rotorRadS);
+                    arm.brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
+                    arm.statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
+                    arm.supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
                 }
             }
-        }
+        };
 
-        // 4. Differential Mechanisms
-        auto diffEntities = scene.Query<Mechanisms::Components::DifferentialComponent>();
-        for (auto entity : diffEntities)
+        auto applyDifferential = [&](Mechanisms::Components::DifferentialComponent& diff)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* diff = scene.GetComponent<Mechanisms::Components::DifferentialComponent>(entity);
-            if (!diff) continue;
-
-            if (diff->actuatorType == Mechanisms::Components::ActuatorType::Servo)
+            if (diff.actuatorType == Mechanisms::Components::ActuatorType::Servo)
             {
-                if (diff->pwmChannelA < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff->pwmChannelA].isServo)
+                if (diff.pwmChannelA < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff.pwmChannelA].isServo)
                 {
-                    diff->servoModelA.SetTargetNormalized(inputs.pwmCommands[diff->pwmChannelA].position);
+                    diff.servoModelA.SetTargetNormalized(inputs.pwmCommands[diff.pwmChannelA].position);
                 }
-                if (diff->pwmChannelB < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff->pwmChannelB].isServo)
+                if (diff.pwmChannelB < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff.pwmChannelB].isServo)
                 {
-                    diff->servoModelB.SetTargetNormalized(inputs.pwmCommands[diff->pwmChannelB].position);
+                    diff.servoModelB.SetTargetNormalized(inputs.pwmCommands[diff.pwmChannelB].position);
                 }
             }
             else
             {
-                if (diff->motorSlotA < Control::MAX_MOTOR_SLOTS)
+                if (diff.motorSlotA < Control::MAX_MOTOR_SLOTS)
                 {
-                    diff->commandedVoltageA = resolveCommandVoltage(
-                        inputs.motorCommands[diff->motorSlotA], diff->motorModelA, diff->motorRotorSpeedsRadS.x);
-                    diff->brakeModeA = (inputs.motorCommands[diff->motorSlotA].neutralMode == Control::NeutralMode::Brake);
-                    diff->statorCurrentLimitA = inputs.motorCommands[diff->motorSlotA].statorCurrentLimit;
-                    diff->supplyCurrentLimitA = inputs.motorCommands[diff->motorSlotA].supplyCurrentLimit;
+                    diff.commandedVoltageA = resolveCommandVoltage(
+                        inputs.motorCommands[diff.motorSlotA], diff.motorModelA, diff.motorRotorSpeedsRadS.x);
+                    diff.brakeModeA = (inputs.motorCommands[diff.motorSlotA].neutralMode == Control::NeutralMode::Brake);
+                    diff.statorCurrentLimitA = inputs.motorCommands[diff.motorSlotA].statorCurrentLimit;
+                    diff.supplyCurrentLimitA = inputs.motorCommands[diff.motorSlotA].supplyCurrentLimit;
                 }
-                if (diff->motorSlotB < Control::MAX_MOTOR_SLOTS)
+                if (diff.motorSlotB < Control::MAX_MOTOR_SLOTS)
                 {
-                    diff->commandedVoltageB = resolveCommandVoltage(
-                        inputs.motorCommands[diff->motorSlotB], diff->motorModelB, diff->motorRotorSpeedsRadS.y);
-                    diff->brakeModeB = (inputs.motorCommands[diff->motorSlotB].neutralMode == Control::NeutralMode::Brake);
-                    diff->statorCurrentLimitB = inputs.motorCommands[diff->motorSlotB].statorCurrentLimit;
-                    diff->supplyCurrentLimitB = inputs.motorCommands[diff->motorSlotB].supplyCurrentLimit;
+                    diff.commandedVoltageB = resolveCommandVoltage(
+                        inputs.motorCommands[diff.motorSlotB], diff.motorModelB, diff.motorRotorSpeedsRadS.y);
+                    diff.brakeModeB = (inputs.motorCommands[diff.motorSlotB].neutralMode == Control::NeutralMode::Brake);
+                    diff.statorCurrentLimitB = inputs.motorCommands[diff.motorSlotB].statorCurrentLimit;
+                    diff.supplyCurrentLimitB = inputs.motorCommands[diff.motorSlotB].supplyCurrentLimit;
                 }
             }
-        }
+        };
 
-        // 5. Standalone Servos
-        auto servoEntities = scene.Query<Actuation::Components::ServoComponent>();
-        for (auto entity : servoEntities)
+        auto applyServo = [&](Actuation::Components::ServoComponent& servo)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity);
-            if (!servo) continue;
-
-            if (servo->pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[servo->pwmChannel].isServo)
+            if (servo.pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[servo.pwmChannel].isServo)
             {
-                if (servo->servoModel.GetMode() == Actuation::ServoMode::Continuous)
+                if (servo.servoModel.GetMode() == Actuation::ServoMode::Continuous)
                 {
-                    servo->servoModel.SetSpeed(inputs.pwmCommands[servo->pwmChannel].speed);
+                    servo.servoModel.SetSpeed(inputs.pwmCommands[servo.pwmChannel].speed);
                 }
                 else
                 {
-                    servo->servoModel.SetTargetNormalized(inputs.pwmCommands[servo->pwmChannel].position);
+                    servo.servoModel.SetTargetNormalized(inputs.pwmCommands[servo.pwmChannel].position);
                 }
             }
-        }
+        };
 
-        // 6. Flywheels / Intakes
-        auto flywheelEntities = scene.Query<Mechanisms::Components::FlywheelComponent>();
-        for (auto entity : flywheelEntities)
+        auto applyFlywheel = [&](Mechanisms::Components::FlywheelComponent& fw)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* fw = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity);
-            if (!fw) continue;
-
-            uint32_t slot = fw->GetPrimaryMotorSlot();
+            uint32_t slot = fw.GetPrimaryMotorSlot();
             if (slot < Control::MAX_MOTOR_SLOTS)
             {
-                double rotorRadS = fw->angularVelocityRadPerSec * fw->gearRatio;
-                fw->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], fw->motorModel, rotorRadS);
-                fw->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                fw->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                fw->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                double rotorRadS = fw.angularVelocityRadPerSec * fw.gearRatio;
+                fw.commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], fw.motorModel, rotorRadS);
+                fw.brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
+                fw.statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
+                fw.supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+            }
+        };
+
+        if (robot.ownedEntities.empty())
+        {
+            scene.Each<Mechanisms::Components::ElevatorComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::ElevatorComponent& elev) { applyElevator(elev); });
+            scene.Each<Mechanisms::Components::ArmComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::ArmComponent& arm) { applyArm(arm); });
+            scene.Each<Mechanisms::Components::DifferentialComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::DifferentialComponent& diff) { applyDifferential(diff); });
+            scene.Each<Actuation::Components::ServoComponent>(
+                [&](Core::ECS::Core::Entity, Actuation::Components::ServoComponent& servo) { applyServo(servo); });
+            scene.Each<Mechanisms::Components::FlywheelComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::FlywheelComponent& fw) { applyFlywheel(fw); });
+        }
+        else
+        {
+            if (robot.cachedInputOwnedCount != robot.ownedEntities.size())
+            {
+                robot.cachedInputElevators.clear();
+                robot.cachedInputArms.clear();
+                robot.cachedInputDifferentials.clear();
+                robot.cachedInputServos.clear();
+                robot.cachedInputFlywheels.clear();
+                for (auto entity : robot.ownedEntities)
+                {
+                    if (scene.HasComponent<Mechanisms::Components::ElevatorComponent>(entity)) robot.cachedInputElevators.push_back(entity);
+                    if (scene.HasComponent<Mechanisms::Components::ArmComponent>(entity)) robot.cachedInputArms.push_back(entity);
+                    if (scene.HasComponent<Mechanisms::Components::DifferentialComponent>(entity)) robot.cachedInputDifferentials.push_back(entity);
+                    if (scene.HasComponent<Actuation::Components::ServoComponent>(entity)) robot.cachedInputServos.push_back(entity);
+                    if (scene.HasComponent<Mechanisms::Components::FlywheelComponent>(entity)) robot.cachedInputFlywheels.push_back(entity);
+                }
+                robot.cachedInputOwnedCount = robot.ownedEntities.size();
+            }
+
+            for (auto entity : robot.cachedInputElevators)
+            {
+                if (auto* elev = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity)) applyElevator(*elev);
+            }
+            for (auto entity : robot.cachedInputArms)
+            {
+                if (auto* arm = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity)) applyArm(*arm);
+            }
+            for (auto entity : robot.cachedInputDifferentials)
+            {
+                if (auto* diff = scene.GetComponent<Mechanisms::Components::DifferentialComponent>(entity)) applyDifferential(*diff);
+            }
+            for (auto entity : robot.cachedInputServos)
+            {
+                if (auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity)) applyServo(*servo);
+            }
+            for (auto entity : robot.cachedInputFlywheels)
+            {
+                if (auto* fw = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity)) applyFlywheel(*fw);
             }
         }
     }

@@ -40,35 +40,26 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
 
         // 1. Articulated arms (ODE plant step per arm)
-        for (auto entity : scene.Query<ArmComponent>())
+        scene.Each<ArmComponent>([&](Core::ECS::Core::Entity entity, ArmComponent& arm)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            if (auto* arm = scene.GetComponent<ArmComponent>(entity))
-            {
-                UpdateArm(*arm, dt);
-            }
-        }
+            if (!IsEntityOwned(entity)) return;
+            UpdateArm(arm, dt);
+        });
 
         // 2. Four-bar follower tracks the crank joint state
-        for (auto entity : scene.Query<FourBarComponent>())
+        scene.Each<FourBarComponent>([&](Core::ECS::Core::Entity entity, FourBarComponent& fourBar)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            if (auto* fourBar = scene.GetComponent<FourBarComponent>(entity))
-            {
-                UpdateFourBar(*fourBar);
-            }
-        }
+            if (!IsEntityOwned(entity)) return;
+            UpdateFourBar(fourBar);
+        });
 
         // 3. Power couplings: kinematic ratio drive for unactuated slaves,
         // coaxial drag torque for independently actuated slaves.
-        for (auto entity : scene.Query<CouplingComponent>())
+        scene.Each<CouplingComponent>([&](Core::ECS::Core::Entity entity, CouplingComponent& coupling)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            if (auto* coupling = scene.GetComponent<CouplingComponent>(entity))
-            {
-                UpdateCoupling(*coupling, dt);
-            }
-        }
+            if (!IsEntityOwned(entity)) return;
+            UpdateCoupling(coupling, dt);
+        });
     }
 
     void MechanismSystem::UpdateArm(ArmComponent& arm, double dt)
@@ -260,23 +251,18 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // slave and master arm plants on their next steps.
         ArmComponent* slaveArm = nullptr;
         ArmComponent* masterArm = nullptr;
-        for (auto armEntity : scene.Query<ArmComponent>())
+        scene.Each<ArmComponent>([&](Core::ECS::Core::Entity armEntity, ArmComponent& armComp)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(armEntity)) continue;
-            auto* armComp = scene.GetComponent<ArmComponent>(armEntity);
-            if (!armComp)
+            if (!IsEntityOwned(armEntity)) return;
+            if (armComp.jointEntity == coupling.slaveJoint)
             {
-                continue;
+                slaveArm = &armComp;
             }
-            if (armComp->jointEntity == coupling.slaveJoint)
+            if (armComp.jointEntity == coupling.masterJoint)
             {
-                slaveArm = armComp;
+                masterArm = &armComp;
             }
-            if (armComp->jointEntity == coupling.masterJoint)
-            {
-                masterArm = armComp;
-            }
-        }
+        });
 
         const double sign = coupling.inverted ? -1.0 : 1.0;
         const double ratio = coupling.ratio;

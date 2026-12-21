@@ -8,7 +8,7 @@
 #include "Core/ECS/Core/System.h"
 #include "Core/ECS/Core/Entity.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
-#include <unordered_set>
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
@@ -35,13 +35,30 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask.size())
+            {
+                ownedMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                ownedMask[e] = 1;
+            }
         }
 
     private:
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
+        }
+
         void UpdateElevator(Components::ElevatorComponent& elevator, double dt);
 
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        std::vector<std::uint8_t> ownedMask;
 
 
     };

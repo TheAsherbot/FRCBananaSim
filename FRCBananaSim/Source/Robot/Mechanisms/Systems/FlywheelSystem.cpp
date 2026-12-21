@@ -44,57 +44,49 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        auto entities = scene.Query<FlywheelComponent>();
-        for (auto entity : entities)
+        scene.Each<FlywheelComponent>([&](Core::ECS::Core::Entity entity, FlywheelComponent& flywheel)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            auto* flywheel = scene.GetComponent<FlywheelComponent>(entity);
-            if (flywheel)
-            {
-                UpdateFlywheel(*flywheel, dt);
-            }
-        }
+            if (!IsEntityOwned(entity)) return;
+            UpdateFlywheel(flywheel, dt);
+        });
     }
 
     void FlywheelSystem::RenderUpdate()
     {
         SIM_PROFILE_SCOPE("FlywheelSystem::RenderUpdate");
 
-        auto entities = scene.Query<FlywheelComponent>();
-        for (auto entity : entities)
+        scene.Each<FlywheelComponent>([&](Core::ECS::Core::Entity entity, FlywheelComponent& flywheel)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            auto* flywheel = scene.GetComponent<FlywheelComponent>(entity);
-            if (!flywheel || flywheel->visualEntity == invalidEntity)
+            if (!IsEntityOwned(entity) || flywheel.visualEntity == invalidEntity)
             {
-                continue;
+                return;
             }
 
             // Rotate visual mesh about spin axis by accumulated angular position
-            glm::vec3 axis = glm::normalize(flywheel->spinAxis);
-            glm::quat spinQuat = glm::angleAxis(static_cast<float>(flywheel->angularPositionRad), axis);
+            glm::vec3 axis = glm::normalize(flywheel.spinAxis);
+            glm::quat spinQuat = glm::angleAxis(static_cast<float>(flywheel.angularPositionRad), axis);
 
-            if (flywheel->parentEntity != invalidEntity)
+            if (flywheel.parentEntity != invalidEntity)
             {
-                auto linkPose = LinkFrame::GetWorld(scene, flywheel->parentEntity, joltContext);
-                glm::vec3 worldPos = linkPose.position + (linkPose.rotation * flywheel->visualLocalOffset);
+                auto linkPose = LinkFrame::GetWorld(scene, flywheel.parentEntity, joltContext);
+                glm::vec3 worldPos = linkPose.position + (linkPose.rotation * flywheel.visualLocalOffset);
                 glm::quat worldRot = glm::normalize(linkPose.rotation * spinQuat);
 
-                auto* t = scene.GetComponent<TransformComponent>(flywheel->visualEntity);
+                auto* t = scene.GetComponent<TransformComponent>(flywheel.visualEntity);
                 if (t)
                 {
                     t->position = worldPos;
                     t->rotation = worldRot;
                 }
 
-                    auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel->visualEntity);
+                    auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel.visualEntity);
                     if (wt)
                     {
                         wt->worldPosition = worldPos;
                         wt->worldRotation = worldRot;
                     }
 
-                    auto* h = scene.GetComponent<HierarchyComponent>(flywheel->visualEntity);
+                    auto* h = scene.GetComponent<HierarchyComponent>(flywheel.visualEntity);
                     if (h)
                     {
                         for (auto child : h->children)
@@ -112,19 +104,19 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
             else
             {
-                auto* t = scene.GetComponent<TransformComponent>(flywheel->visualEntity);
+                auto* t = scene.GetComponent<TransformComponent>(flywheel.visualEntity);
                 if (t)
                 {
                     t->rotation = spinQuat;
                 }
 
-                auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel->visualEntity);
+                auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel.visualEntity);
                 if (wt)
                 {
                     wt->worldRotation = spinQuat;
                 }
             }
-        }
+        });
     }
 
     void FlywheelSystem::UpdateFlywheel(FlywheelComponent& flywheel, double dt)

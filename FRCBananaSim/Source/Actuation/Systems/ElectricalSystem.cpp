@@ -208,265 +208,117 @@ namespace FRCBananaSim::Actuation::Systems
 
 
 
-        // 2. Elevators Supply Current Aggregation (CAN motors)
+        double totalServoAmps = 0.0;
+        bool hasAnyServo = false;
+        bool hasServoElev = false;
+        bool hasServoArm = false;
+        bool hasServoDiff = false;
 
-        auto elevatorEntities = scene.Query<Robot::Mechanisms::Components::ElevatorComponent>();
-
-        for (auto entity : elevatorEntities)
-
+        // 2. Elevators Supply Current Aggregation (CAN + Servo rail in one pass)
+        scene.Each<Robot::Mechanisms::Components::ElevatorComponent>(
+            [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::ElevatorComponent& elevator)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* elevator = scene.GetComponent<Robot::Mechanisms::Components::ElevatorComponent>(entity);
-
-            if (elevator && elevator->actuatorType != Robot::Mechanisms::Components::ActuatorType::Servo)
-
+            if (!IsEntityOwned(entity)) return;
+            if (elevator.actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
             {
-
-                Actuation::DCMotorModel motor = elevator->motorModel.WithMotorCount(elevator->motorCount);
-
-                double rDrum = std::max(elevator->drumRadiusM, 1e-4);
-
-                double omegaRotor = (elevator->stages.empty() ? 0.0 : (elevator->stages[0].currentVelocityMps / rDrum)) * elevator->gearRatio;
-
-                double statorI = std::abs(elevator->statorCurrentA);
-
-                double vWinding = std::min(std::abs(elevator->appliedVoltage),
-
-                    (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
-
-                double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
-
-                double supply = std::min(elevator->supplyCurrentLimitA, duty * statorI);
-
-                totalAmps += supply;
-
+                totalServoAmps += std::abs(elevator.statorCurrentA);
+                hasServoElev = true;
             }
+            else
+            {
+                Actuation::DCMotorModel motor = elevator.motorModel.WithMotorCount(elevator.motorCount);
+                double rDrum = std::max(elevator.drumRadiusM, 1e-4);
+                double omegaRotor = (elevator.stages.empty() ? 0.0 : (elevator.stages[0].currentVelocityMps / rDrum)) * elevator.gearRatio;
+                double statorI = std::abs(elevator.statorCurrentA);
+                double vWinding = std::min(std::abs(elevator.appliedVoltage),
+                    (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
+                double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
+                double supply = std::min(elevator.supplyCurrentLimitA, duty * statorI);
+                totalAmps += supply;
+            }
+        });
 
-        }
-
-
-
-        // 3. Arms Supply Current Aggregation (CAN motors)
-
-        auto armEntities = scene.Query<Robot::Mechanisms::Components::ArmComponent>();
-
-        for (auto entity : armEntities)
-
+        // 3. Arms Supply Current Aggregation (CAN + Servo rail in one pass)
+        scene.Each<Robot::Mechanisms::Components::ArmComponent>(
+            [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::ArmComponent& arm)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(entity);
-
-            if (arm && arm->actuatorType != Robot::Mechanisms::Components::ActuatorType::Servo)
-
+            if (!IsEntityOwned(entity)) return;
+            if (arm.actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
             {
-
-                Actuation::DCMotorModel motor = arm->motorModel.WithMotorCount(arm->motorCount);
-
-                double omegaRotor = arm->currentVelocityRadPerSec * arm->gearRatio;
-
-                double statorI = std::abs(arm->statorCurrentA);
-
-                double vWinding = std::min(std::abs(arm->appliedVoltage),
-
-                    (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
-
-                double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
-
-                double supply = std::min(arm->supplyCurrentLimitA, duty * statorI);
-
-                totalAmps += supply;
-
+                totalServoAmps += std::abs(arm.statorCurrentA);
+                hasServoArm = true;
             }
-
-        }
-
-
+            else
+            {
+                Actuation::DCMotorModel motor = arm.motorModel.WithMotorCount(arm.motorCount);
+                double omegaRotor = arm.currentVelocityRadPerSec * arm.gearRatio;
+                double statorI = std::abs(arm.statorCurrentA);
+                double vWinding = std::min(std::abs(arm.appliedVoltage),
+                    (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
+                double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
+                double supply = std::min(arm.supplyCurrentLimitA, duty * statorI);
+                totalAmps += supply;
+            }
+        });
 
         // 4. Flywheels Supply Current Aggregation (CAN motors)
-
-        auto flywheelEntities = scene.Query<Robot::Mechanisms::Components::FlywheelComponent>();
-
-        for (auto entity : flywheelEntities)
-
+        scene.Each<Robot::Mechanisms::Components::FlywheelComponent>(
+            [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::FlywheelComponent& flywheel)
         {
-            if (!IsEntityOwned(entity)) continue;
+            if (!IsEntityOwned(entity)) return;
+            Actuation::DCMotorModel motor = flywheel.motorModel.WithMotorCount(flywheel.motorCount);
+            double omegaRotor = flywheel.angularVelocityRadPerSec * flywheel.gearRatio;
+            double statorI = std::abs(flywheel.statorCurrentA);
+            double vWinding = std::min(std::abs(flywheel.appliedVoltage),
+                (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
+            double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
+            double supply = std::min(flywheel.supplyCurrentLimitA, duty * statorI);
+            totalAmps += supply;
+        });
 
-            auto* flywheel = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(entity);
-
-            if (flywheel)
-
-            {
-
-                Actuation::DCMotorModel motor = flywheel->motorModel.WithMotorCount(flywheel->motorCount);
-
-                double omegaRotor = flywheel->angularVelocityRadPerSec * flywheel->gearRatio;
-
-                double statorI = std::abs(flywheel->statorCurrentA);
-
-                double vWinding = std::min(std::abs(flywheel->appliedVoltage),
-
-                    (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
-
-                double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
-
-                double supply = std::min(flywheel->supplyCurrentLimitA, duty * statorI);
-
-                totalAmps += supply;
-
-            }
-
-        }
-
-
-
-        // 4b. Differential Mechanisms Supply Current Aggregation (2 CAN Motors per Mechanism)
-
-        auto diffEntities = scene.Query<Robot::Mechanisms::Components::DifferentialComponent>();
-
-        for (auto entity : diffEntities)
-
+        // 4b. Differential Mechanisms Supply Current Aggregation (CAN + Servo rail in one pass)
+        scene.Each<Robot::Mechanisms::Components::DifferentialComponent>(
+            [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::DifferentialComponent& diff)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
-
-            if (!diff || diff->actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
-
+            if (!IsEntityOwned(entity)) return;
+            if (diff.actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
             {
-
-                continue;
-
+                totalServoAmps += std::abs(diff.motorStatorCurrentsA.x) + std::abs(diff.motorStatorCurrentsA.y);
+                hasServoDiff = true;
+                return;
             }
-
-
 
             double vBus = std::max(1.0, currentTerminalVoltage);
 
-
-
             // Motor A (Left)
-
-            Actuation::DCMotorModel motorA = diff->motorModelA.WithMotorCount(diff->motorCountA);
-
-            double omegaA = diff->motorRotorSpeedsRadS.x;
-
-            double statorIA = std::abs(diff->motorStatorCurrentsA.x);
-
-            double vWindingA = std::min(std::abs(diff->commandedVoltageA),
-
+            Actuation::DCMotorModel motorA = diff.motorModelA.WithMotorCount(diff.motorCountA);
+            double omegaA = diff.motorRotorSpeedsRadS.x;
+            double statorIA = std::abs(diff.motorStatorCurrentsA.x);
+            double vWindingA = std::min(std::abs(diff.commandedVoltageA),
                 (statorIA * motorA.GetResistance()) + std::abs(motorA.GetBackEmfConstantKe() * omegaA));
-
             double dutyA = std::clamp(vWindingA / vBus, 0.0, 1.0);
-
-            double supplyA = std::min(diff->supplyCurrentLimitA, dutyA * statorIA);
-
+            double supplyA = std::min(diff.supplyCurrentLimitA, dutyA * statorIA);
             totalAmps += supplyA;
 
-
-
             // Motor B (Right)
-
-            Actuation::DCMotorModel motorB = diff->motorModelB.WithMotorCount(diff->motorCountB);
-
-            double omegaB = diff->motorRotorSpeedsRadS.y;
-
-            double statorIB = std::abs(diff->motorStatorCurrentsA.y);
-
-            double vWindingB = std::min(std::abs(diff->commandedVoltageB),
-
+            Actuation::DCMotorModel motorB = diff.motorModelB.WithMotorCount(diff.motorCountB);
+            double omegaB = diff.motorRotorSpeedsRadS.y;
+            double statorIB = std::abs(diff.motorStatorCurrentsA.y);
+            double vWindingB = std::min(std::abs(diff.commandedVoltageB),
                 (statorIB * motorB.GetResistance()) + std::abs(motorB.GetBackEmfConstantKe() * omegaB));
-
             double dutyB = std::clamp(vWindingB / vBus, 0.0, 1.0);
-
-            double supplyB = std::min(diff->supplyCurrentLimitB, dutyB * statorIB);
-
+            double supplyB = std::min(diff.supplyCurrentLimitB, dutyB * statorIB);
             totalAmps += supplyB;
-
-        }
-
-
+        });
 
         // 4c. Regulated Servo Rail Aggregation (5V / 6V Rail)
-
-        double totalServoAmps = 0.0;
-
-        auto servoEntities = scene.Query<Actuation::Components::ServoComponent>();
-
-        for (auto entity : servoEntities)
-
+        scene.Each<Actuation::Components::ServoComponent>(
+            [&](Core::ECS::Core::Entity entity, Actuation::Components::ServoComponent& servo)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity);
-
-            if (servo)
-
-            {
-
-                totalServoAmps += std::abs(servo->currentDraw);
-
-            }
-
-        }
-
-
-
-        // Aggregate current from mechanisms with ActuatorType::Servo
-
-        for (auto entity : elevatorEntities)
-
-        {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* elev = scene.GetComponent<Robot::Mechanisms::Components::ElevatorComponent>(entity);
-
-            if (elev && elev->actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
-
-            {
-
-                totalServoAmps += std::abs(elev->statorCurrentA);
-
-            }
-
-        }
-
-        for (auto entity : armEntities)
-
-        {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(entity);
-
-            if (arm && arm->actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
-
-            {
-
-                totalServoAmps += std::abs(arm->statorCurrentA);
-
-            }
-
-        }
-
-        for (auto entity : diffEntities)
-
-        {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
-
-            if (diff && diff->actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
-
-            {
-
-                totalServoAmps += std::abs(diff->motorStatorCurrentsA.x) + std::abs(diff->motorStatorCurrentsA.y);
-
-            }
-
-        }
-
-
+            if (!IsEntityOwned(entity)) return;
+            totalServoAmps += std::abs(servo.currentDraw);
+            hasAnyServo = true;
+        });
 
         // Aggregate current from swerve modules using servo steering or drive
 
@@ -536,76 +388,55 @@ namespace FRCBananaSim::Actuation::Systems
 
 
 
-        // Update supply rail voltage on all active servos and mechanisms
-
-        for (auto entity : servoEntities)
-
+        // Update supply rail voltage on all active servos and mechanisms (only re-scanning when present)
+        if (hasAnyServo)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity);
-
-            if (servo)
-
+            scene.Each<Actuation::Components::ServoComponent>(
+                [&](Core::ECS::Core::Entity entity, Actuation::Components::ServoComponent& servo)
             {
-
-                servo->servoModel.SetSupplyVoltage(currentRegulatedRailVoltage);
-
-            }
-
+                if (!IsEntityOwned(entity)) return;
+                servo.servoModel.SetSupplyVoltage(currentRegulatedRailVoltage);
+            });
         }
 
-        for (auto entity : elevatorEntities)
-
+        if (hasServoElev)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* elev = scene.GetComponent<Robot::Mechanisms::Components::ElevatorComponent>(entity);
-
-            if (elev && elev->actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
-
+            scene.Each<Robot::Mechanisms::Components::ElevatorComponent>(
+                [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::ElevatorComponent& elev)
             {
-
-                elev->servoModel.SetSupplyVoltage(currentRegulatedRailVoltage);
-
-            }
-
+                if (!IsEntityOwned(entity)) return;
+                if (elev.actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
+                {
+                    elev.servoModel.SetSupplyVoltage(currentRegulatedRailVoltage);
+                }
+            });
         }
 
-        for (auto entity : armEntities)
-
+        if (hasServoArm)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(entity);
-
-            if (arm && arm->actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
-
+            scene.Each<Robot::Mechanisms::Components::ArmComponent>(
+                [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::ArmComponent& arm)
             {
-
-                arm->servoModel.SetSupplyVoltage(currentRegulatedRailVoltage);
-
-            }
-
+                if (!IsEntityOwned(entity)) return;
+                if (arm.actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
+                {
+                    arm.servoModel.SetSupplyVoltage(currentRegulatedRailVoltage);
+                }
+            });
         }
 
-        for (auto entity : diffEntities)
-
+        if (hasServoDiff)
         {
-            if (!IsEntityOwned(entity)) continue;
-
-            auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
-
-            if (diff && diff->actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
-
+            scene.Each<Robot::Mechanisms::Components::DifferentialComponent>(
+                [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::DifferentialComponent& diff)
             {
-
-                diff->servoModelA.SetSupplyVoltage(currentRegulatedRailVoltage);
-
-                diff->servoModelB.SetSupplyVoltage(currentRegulatedRailVoltage);
-
-            }
-
+                if (!IsEntityOwned(entity)) return;
+                if (diff.actuatorType == Robot::Mechanisms::Components::ActuatorType::Servo)
+                {
+                    diff.servoModelA.SetSupplyVoltage(currentRegulatedRailVoltage);
+                    diff.servoModelB.SetSupplyVoltage(currentRegulatedRailVoltage);
+                }
+            });
         }
 
         if (swerveSystem)
@@ -664,17 +495,15 @@ namespace FRCBananaSim::Actuation::Systems
         // only writer. Swerve/mechanisms read this voltage next pipeline
         // step, so load changes couple with one step (1 ms) of latency in
         // both directions rather than each subsystem sagging separately.
-        auto batteryEntities = scene.Query<Components::BatteryComponent>();
-        for (auto entity : batteryEntities)
+        bool foundBattery = false;
+        scene.Each<Components::BatteryComponent>(
+            [&](Core::ECS::Core::Entity entity, Components::BatteryComponent& battery)
         {
-            if (!IsEntityOwned(entity)) continue;
-            if (auto* battery = scene.GetComponent<Components::BatteryComponent>(entity))
-            {
-                if (battery->bus && battery->bus != batteryBus)
-                    batteryBus = battery->bus;
-            }
-            break;
-        }
+            if (foundBattery || !IsEntityOwned(entity)) return;
+            if (battery.bus && battery.bus != batteryBus)
+                batteryBus = battery.bus;
+            foundBattery = true;
+        });
         batteryBus->Update(dt, totalAmps);
 
         currentTotalCurrent = batteryBus->TotalCurrentA();

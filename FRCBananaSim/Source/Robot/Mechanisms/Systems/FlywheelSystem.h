@@ -9,7 +9,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Physics/JoltContext.h"
-#include <unordered_set>
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
@@ -46,11 +46,28 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask.size())
+            {
+                ownedMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                ownedMask[e] = 1;
+            }
         }
 
     private:
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
+        }
+
+        std::vector<std::uint8_t> ownedMask;
         /**
          * @brief Solves 1D semi-implicit rotational ODE across sub-steps for a single flywheel instance.
          * @param flywheel Mutable reference to FlywheelComponent.

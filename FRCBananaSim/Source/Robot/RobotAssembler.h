@@ -171,6 +171,14 @@ namespace FRCBananaSim::Robot
         std::optional<DeviceSlotMap> deviceSlotMap;
         std::vector<Core::ECS::Core::Entity> ownedEntities; ///< Every entity Assemble created.
 
+        // Lazy-cached component entity sublists for zero-allocation 1 kHz ApplyInputs.
+        std::vector<Core::ECS::Core::Entity> cachedInputElevators;
+        std::vector<Core::ECS::Core::Entity> cachedInputArms;
+        std::vector<Core::ECS::Core::Entity> cachedInputDifferentials;
+        std::vector<Core::ECS::Core::Entity> cachedInputServos;
+        std::vector<Core::ECS::Core::Entity> cachedInputFlywheels;
+        std::size_t cachedInputOwnedCount = 0;
+
 
 
         // System Pointers in 8-Stage Order

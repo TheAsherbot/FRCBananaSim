@@ -14,7 +14,7 @@
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
 #include "Physics/JoltContext.h"
-#include <unordered_set>
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Physics
@@ -77,7 +77,19 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         /** Restricts sensor evaluation to entities owned by this robot. */
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask.size())
+            {
+                ownedMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                ownedMask[e] = 1;
+            }
         }
 
         /** Binds this sensor system to its owning robot's chassis entity. */
@@ -92,7 +104,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
     private:
         bool IsEntityOwned(Core::ECS::Core::Entity entity) const
         {
-            return ownedEntities.empty() || ownedEntities.contains(entity);
+            return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
         }
 
         Physics::JoltContext* joltContext = nullptr;
@@ -101,7 +113,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         Control::SimOutputs currentOutputs;
 
         Core::ECS::Core::Entity boundChassisEntity = Core::ECS::Core::invalidEntity;
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        std::vector<std::uint8_t> ownedMask;
         std::vector<Core::ECS::Core::Entity> mRobotLinks;
 
         glm::vec3 previousChassisVelocity = { 0.0f, 0.0f, 0.0f };

@@ -10,7 +10,7 @@
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
 #include <glm/mat2x2.hpp>
 #include <glm/vec2.hpp>
-#include <unordered_set>
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
@@ -37,7 +37,19 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask.size())
+            {
+                ownedMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                ownedMask[e] = 1;
+            }
         }
 
         /**
@@ -72,7 +84,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          */
         void UpdateDifferential(Components::DifferentialComponent& diff, double dt);
 
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
+        }
+
+        std::vector<std::uint8_t> ownedMask;
 
 
     };
