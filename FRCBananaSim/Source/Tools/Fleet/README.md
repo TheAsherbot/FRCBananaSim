@@ -21,6 +21,15 @@ the Visual Studio project (Main exe only).
 
 ## Configuration
 
+User-facing setup (finding the robot exe, `HALSIM_EXTENSIONS`,
+first run, benchmark fields) is documented step by step in
+[`Docs/FleetGuide.md`](../../../../Docs/FleetGuide.md). In short:
+build robot code in WPILib VS Code, point **Robot exe** at
+`<robot project>\build\exe\frcUserProgram\windowsx86-64\release\frcUserProgram.exe`,
+launch Fleet from a terminal with `HALSIM_EXTENSIONS` set (the
+`build.gradle` lines do not apply when Fleet launches the exe
+directly), then Start.
+
 - Workers 1–50 (hard cap; the benchmark only recommends), speed
   1–20x, per-worker duration in sim seconds.
 - Headless exe defaults to `FRCBananaSimHeadless.exe` next to the

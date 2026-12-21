@@ -34,27 +34,140 @@ cmake --build build_rel --config Release --parallel --target Fleet FRCBananaSimH
 ```
 
 That builds both executables Fleet needs: `Fleet` (the GUI) and
-`FRCBananaSimHeadless` (the worker sim it spawns). Fleet is a
-CMake-only target — it is not part of the Visual Studio Main project,
-so building Main in VS does not build Fleet. If you use a different
-build folder, swap `build_rel` for yours.
+`FRCBananaSimHeadless` (the worker sim it spawns). With the command
+above they land at:
+
+```text
+build_rel\Fleet.exe
+build_rel\FRCBananaSimHeadless.exe
+```
+
+Fleet is a CMake-only target — it is not part of the Visual Studio
+Main project, so building Main in VS does not build Fleet. If you use
+a different build folder, swap `build_rel` for yours. The **Headless
+exe** field in the Fleet window is pre-filled with the
+`FRCBananaSimHeadless.exe` sitting next to `Fleet.exe`, so normally
+you never touch it; only change it if you moved one of the two.
+
+Use a **Release** build for Fleet work. A Debug headless worker is
+far slower than real time with a full field (measured ~0.6× achieved
+at 20× requested), which makes every fleet number meaningless.
+
+## First run, step by step
+
+1. Build Fleet + headless (above), in Release.
+2. Build your robot code (next section) and find its `.exe`.
+3. Open a terminal at the FRCBananaSim repo root, set
+   `HALSIM_EXTENSIONS` as shown in "What your robot code needs"
+   below, and launch `build_rel\Fleet.exe` **from that terminal**.
+   Fleet passes its own environment on to every worker, which is how
+   the robot-code processes find the BananaSim extension DLL.
+4. In the Fleet window, fill in **Robot exe** (full path to your
+   robot code `.exe`), leave **Robot args** empty, and set **Robot
+   folder** to your BananaSim robot (e.g. `Robot Comp 2`) or leave it
+   empty for the default robot from `banana_sim.cfg`.
+5. Pick the field pack and environment (below). For a first test:
+   Workers 2, Speed 10, Duration 15, Phase auto, Balls few.
+6. Set the Driver Station to **Autonomous** and click **Enable**
+   (see the DS note below), then press **Start** in Fleet.
+7. Watch the status table: each worker should go Running, sim time
+   should climb, and **achieved speed** tells you what you really
+   got. **Pause/Resume/Stop** control the whole fleet.
 
 ## What your robot code needs
 
 Fleet launches your robot code itself, so it needs a **robot code
 executable**: the built WPILib simulation program for your robot
-project (the `.exe` your sim build produces), picked in the Fleet
-window along with the robot folder. Prerequisites:
+project. Fleet does not build it for you and does not launch it
+through VS Code or Gradle — it starts the `.exe` directly, once per
+worker. So you build it once, find the file, and paste its full path
+into the **Robot exe** field.
 
-- The `halsim_bananasim` extension is already set up in your robot
-  project (the `HALSIM_EXTENSIONS` lines in `build.gradle`), exactly
-  as for normal BananaSim use — see
-  [SharedMemoryTransport.md](SharedMemoryTransport.md). After updating
-  BananaSim, recopy the extension DLL into the robot project
-  (`build_dll.bat`); a stale DLL fails visibly at connect time instead
-  of silently dropping lockstep frames.
-- Build your robot code before pressing Start, so workers are not
-  sitting idle waiting on a compile.
+### Finding the robot exe (C++ robot code)
+
+1. Open your season robot project in WPILib VS Code and run
+   **WPILib: Build Robot Code** (Ctrl+Shift+P). Desktop/simulation
+   support must be enabled in the project, the same as for normal
+   BananaSim sim. If the file below does not exist after building,
+   run **WPILib: Simulate Robot Code** once and stop it — that
+   definitely builds the desktop program.
+2. The simulation executable is inside your robot project at:
+
+   ```text
+   <your robot project>\build\exe\frcUserProgram\windowsx86-64\release\frcUserProgram.exe
+   ```
+
+   For example:
+   `C:\...\2026_SeasonCode\build\exe\frcUserProgram\windowsx86-64\release\frcUserProgram.exe`
+
+   Pick the **`windowsx86-64\release`** one. Do not pick
+   `linuxathena` (that is the roboRIO build; it cannot run on your
+   PC) and prefer `release` over `debug` (debug robot code is much
+   slower and needs the debug DLLs). If you cannot find it, run this
+   in a terminal at your robot project root and pick the
+   `windowsx86-64\release` line from the results:
+
+   ```bat
+   dir /s /b build\frcUserProgram.exe
+   ```
+
+3. Paste that full path into **Robot exe**. Spaces in the path are
+   fine; do not add quotes around it. Leave **Robot args** empty —
+   normal WPILib robot code takes no command-line arguments.
+4. Rebuild robot code after every code change before pressing Start.
+   Fleet runs the `.exe` on disk, so a stale build tests stale code.
+
+Java robot code has no `.exe` — it builds a `.jar` under
+`build\libs\`. Fleet's Robot exe field expects a directly launchable
+program, so Java teams would point it at `java.exe` with the jar in
+Robot args; that path is not yet verified with Fleet. The verified
+path today is C++ `frcUserProgram.exe`.
+
+### The extension DLL (`HALSIM_EXTENSIONS`)
+
+The `halsim_bananasim` extension DLL must load inside every
+robot-code process; it is what connects robot code to its sim worker
+and drives the lockstep clock. For normal sim, the
+`wpi.sim.envVar("HALSIM_EXTENSIONS", ...)` lines in `build.gradle`
+arrange that — **but those lines only apply when Gradle/VS Code
+launches the sim. Fleet launches the `.exe` directly, so
+`build.gradle` is never read.** Instead, set `HALSIM_EXTENSIONS` in
+the terminal you launch Fleet from; Fleet inherits it and passes it
+to every worker:
+
+```bat
+set HALSIM_EXTENSIONS=C:\FRC\Libs\halsim_bananasim.dll;<your robot project>\build\install\frcUserProgram\windowsx86-64\release\lib\halsim_ds_socket.dll
+build_rel\Fleet.exe
+```
+
+- First path: wherever you copied `halsim_bananasim.dll` with
+  `build_dll.bat` (adjust to your actual copy location). After
+  updating BananaSim, recopy it; a stale DLL fails visibly at connect
+  time instead of silently dropping lockstep frames. See
+  [SharedMemoryTransport.md](SharedMemoryTransport.md).
+- Second path: the DriverStation socket extension from your robot
+  project's own build output, so the real Driver Station can
+  enable/disable the workers. Use the `release` folder and the
+  non-`d` DLL name to match the release robot exe (debug builds use
+  `halsim_ds_socketd.dll` under `debug\lib`).
+- Do **not** add `halsim_gui.dll` for Fleet: it would open one Sim
+  GUI window per worker.
+- If a worker dies instantly with a missing-DLL error, your robot
+  code's WPILib/vendor DLLs are not on the search path when launched
+  outside Gradle. Add your robot project's
+  `build\install\frcUserProgram\windowsx86-64\release\lib` folder to
+  `PATH` in the same terminal before launching Fleet:
+  `set PATH=<that folder>;%PATH%`.
+
+**Driver Station note (current limitation):** Fleet does not yet
+enable workers itself. The Phase setting controls run duration and
+commands DS state over the WebSocket fallback, but lockstep robot
+code owns its DS state through the extension — so today you set the
+real Driver Station to Autonomous/Teleop and Enable before Start,
+exactly like the single-worker lockstep guide, and every worker
+hears the same DS. Per-worker automatic enable is not implemented
+yet; until it is, treat multi-worker enable behavior as unverified
+and check the status table's enabled/pose columns on your first run.
 
 You do **not** put any Fleet settings in robot code. For each worker,
 Fleet starts the robot process with these **environment variables**
@@ -132,8 +245,23 @@ it was measured under.
 
 ## Running a fleet
 
-Set the worker count (1–50), sim speed (1×–20×), run duration,
-environment, and robot executable, then **Start**. Fleet spawns every
+Every field in the left-hand config panel, top to bottom:
+
+| Field | What to put |
+|---|---|
+| Workers | How many worker pairs to run, 1–50. Start small (2–4) until one run works end to end |
+| Speed (x) | Requested sim speed, 1–20×. Achieved speed in the status table is what you really got |
+| Duration (sim s) | How many sim seconds each worker runs before finishing (e.g. 15 for an auto) |
+| Headless exe | Pre-filled with the `FRCBananaSimHeadless.exe` next to `Fleet.exe`. Leave it unless you moved the files |
+| Robot exe | Full path to your built robot code `.exe` (see "Finding the robot exe"). Empty = headless-only free-running workers with no robot code and no lockstep — only useful for physics/benchmark smoke tests |
+| Robot args | Command-line arguments for robot code. Normally empty |
+| Robot folder | Which BananaSim robot the workers simulate: a robot name under `Resources/Robots/` (e.g. `Robot Comp 2`) or a path. Empty = the default robot from `banana_sim.cfg` |
+| Discovered packs / Field pack | Pick a discovered field pack from the dropdown, or type a pack name/path. This is the field the workers load |
+| Environment dropdowns | Field / Balls / Limelight / Robots per worker / Mechanisms / Phase / jitter / Seed / Battery / Sensor noise — see "Choosing the environment" above |
+| Sweep env var / Sweep NT topic / Sweep values | Optional per-worker variant delivery — see "Optional: per-worker sweep variable". All empty = off |
+| Watch enabled / Watch index / Watch render FPS | Optional 2D watched member — see "Watched member" below. Index counts from 0 |
+
+Then press **Start**. Fleet spawns every
 worker pair, and the status table fills in per worker: state
 (running/paused/finished/failed), sim time, achieved speed (what you
 actually got — if the PC cannot keep up, this reads lower than
@@ -172,10 +300,22 @@ visuals or real camera pipelines, run that one robot in Main.
 ## Benchmark and the machine profile
 
 How many workers your PC can actually run depends on your CPU and on
-the environment you selected, so Fleet can measure it: **Run
-Benchmark** probes several worker counts under **the environment
-exactly as you selected it** — it never forces full field, all balls,
-or full vision to make a worst case. For each probe it records wall
+the environment you selected, so Fleet can measure it. Set the
+environment (and Robot exe, if you want robot code included in the
+measurement — benchmark workers are the same worker pairs as a normal
+run) exactly as you plan to run it, then **Run benchmark**. Its three
+fields:
+
+| Field | Meaning |
+|---|---|
+| Min acceptable speed (x) | Slowest per-worker achieved speed you still consider useful (default 5×). The recommendation is the largest worker count whose every worker still achieves at least this |
+| Max probe (workers) | Highest worker count the sweep tries, up to the 50 cap. Lower it (e.g. 16) for a faster benchmark |
+| Trial duration (sim s) | Sim seconds per probe count. Longer is steadier but slower; 15 s matches an auto |
+
+**Cancel benchmark** stops the sweep and keeps whatever trials
+finished. The benchmark probes several worker counts under **the
+environment exactly as you selected it** — it never forces full
+field, all balls, or full vision to make a worst case. For each probe it records wall
 time, per-worker achieved speed, and aggregate throughput (total sim
 seconds per wall second), then recommends the count at the throughput
 knee: the highest total throughput where every worker still achieves
@@ -237,12 +377,27 @@ vision-enabled fleet at the same time.
   genuinely orphaned workers, that is a bug worth reporting with the
   worker count and speed you used.
 - **Robot code never connects / connect timeout.** Check, in order:
-  the robot executable path points at a current sim build; the robot
-  code was built before Start; `halsim_bananasim.dll` was recopied
-  with `build_dll.bat` after updating BananaSim (a stale DLL fails
+  the Robot exe path points at a current `windowsx86-64\release`
+  sim build (not `linuxathena`, not a stale build); Fleet was
+  launched from a terminal where `HALSIM_EXTENSIONS` was set first
+  (the `build.gradle` lines do **not** apply to Fleet — see "The
+  extension DLL"); `halsim_bananasim.dll` was recopied with
+  `build_dll.bat` after updating BananaSim (a stale DLL fails
   visibly at connect instead of dropping frames). The worker log
   names the SHM name it is waiting on — it must match the
   `BANANASIM_SHM_NAME` Fleet set for that worker.
+- **Worker robot code exits instantly / missing DLL.** The robot
+  `.exe` was launched outside Gradle, so WPILib/vendor DLLs may not
+  be findable. Add the robot project's
+  `build\install\frcUserProgram\windowsx86-64\release\lib` to `PATH`
+  in the terminal before launching Fleet, and make sure the
+  extension DLLs in `HALSIM_EXTENSIONS` match the release build
+  (no `d` suffix).
+- **Workers run but the robot never moves / never enables.** The
+  Driver Station was not set to the right mode and Enabled before
+  Start, or `halsim_ds_socket.dll` is missing from
+  `HALSIM_EXTENSIONS`. See the Driver Station note above — Fleet
+  does not enable workers itself yet.
 - **Robot code frozen in normal Main sim.** Lockstep variables from
   the single-worker setup are still set in `build.gradle` or
   `launch.json`. Fleet sets its own per process, so remove those
