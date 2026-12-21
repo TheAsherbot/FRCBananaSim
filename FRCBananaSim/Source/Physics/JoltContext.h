@@ -10,6 +10,7 @@
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Core/JobSystem.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -67,7 +68,13 @@ namespace FRCBananaSim::Physics
          * @brief Initializes Jolt factories, job system, collision filtering, and physics system.
          * @return True if initialized successfully, false otherwise.
          */
-        bool Initialize();
+        /** deterministicSingleThread: run Jolt jobs on the calling
+         *  thread (JobSystemSingleThreaded). Multithreaded Jolt
+         *  contact/island ordering depends on thread scheduling, so
+         *  identical inputs can diverge run-to-run; deterministic
+         *  mode is required for lockstep/fleet reproducibility and
+         *  for physics tests asserting exact transit outcomes. */
+        bool Initialize(bool deterministicSingleThread = false);
 
         /**
          * @brief Shuts down the physics world and deallocates Jolt resources.
@@ -182,7 +189,7 @@ namespace FRCBananaSim::Physics
     private:
         bool isInitialized;
         std::unique_ptr<JPH::TempAllocator> tempAllocator;
-        std::unique_ptr<JPH::JobSystemThreadPool> jobSystem;
+        std::unique_ptr<JPH::JobSystem> jobSystem;
         std::unique_ptr<BPLayerInterfaceImpl> broadPhaseLayerInterface;
         std::unique_ptr<ObjectVsBroadPhaseLayerFilterImpl> objectVsBroadPhaseLayerFilter;
         std::unique_ptr<ObjectLayerPairFilterImpl> objectLayerPairFilter;

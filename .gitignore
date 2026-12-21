@@ -54,3 +54,5 @@ enc_temp_folder/
 FRCBananaSim/Resources/Config/limelight_profiles.json
 FRCBananaSim/Resources/Config/configurator_settings.json
 External/onnxruntime/lib/*.pdb
+# Fleet per-machine profile (Block 8C-4)
+FRCBananaSim/Saved/

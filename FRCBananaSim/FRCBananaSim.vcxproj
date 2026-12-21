@@ -275,6 +275,7 @@
     <ClCompile Include="Source\Robot\Schema\RobotSchemaLoader.cpp" />
     <ClCompile Include="Source\Robot\Schema\RobotSidecar.cpp" />
     <ClCompile Include="Source\Robot\Schema\RobotSidecarSerializer.cpp" />
+    <ClCompile Include="Source\Robot\Sensors\NoiseStream.cpp" />
     <ClCompile Include="Source\Robot\Sensors\Models\EncoderSensorModel.cpp" />
     <ClCompile Include="Source\Robot\Sensors\Models\IMUSensorModel.cpp" />
     <ClCompile Include="Source\Robot\Sensors\Systems\SensorSystem.cpp" />

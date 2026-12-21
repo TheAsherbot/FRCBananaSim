@@ -846,6 +846,16 @@ namespace FRCBananaSim::Robot::Schema
                 sensor.gyroNoiseStdDevRadS = sNode.value("gyroNoiseStdDev_rad_s", 0.0);
                 sensor.gyroBiasRandomWalkRadS2 = sNode.value("gyroBiasRandomWalk_rad_s2", 0.0);
                 sensor.accelNoiseStdDevMS2 = sNode.value("accelNoiseStdDev_m_s2", 0.0);
+                sensor.gyroWhiteNoiseDensity = sNode.value("gyroWhiteNoiseDensity", sensor.gyroNoiseStdDevRadS);
+                sensor.gyroBiasInstability = sNode.value("gyroBiasInstability", 0.0);
+                sensor.gyroBiasCorrelationTimeS = sNode.value("gyroBiasCorrelationTimeS", 300.0);
+                sensor.gyroInitialBiasStdDev = sNode.value("gyroInitialBiasStdDev", 0.0);
+                sensor.gyroScaleFactorErrorPpm = sNode.value("gyroScaleFactorErrorPpm", 0.0);
+                sensor.accelWhiteNoiseDensity = sNode.value("accelWhiteNoiseDensity", sensor.accelNoiseStdDevMS2);
+                sensor.accelBiasStdDev = sNode.value("accelBiasStdDev", 0.0);
+                sensor.accelScaleFactorErrorPpm = sNode.value("accelScaleFactorErrorPpm", 0.0);
+                sensor.encoderPositionNoiseStdDevRot = sNode.value("encoderPositionNoiseStdDevRot", 0.0);
+                sensor.encoderVelocityNoiseStdDevRps = sNode.value("encoderVelocityNoiseStdDevRps", 0.0);
                 sensor.sensorToMechanismRatio = sNode.value("sensorToMechanismRatio", 1.0);
                 sensor.cpr = sNode.value("cpr", 4096);
                 sensor.offsetRad = sNode.value("offset_rad", 0.0);

@@ -1,0 +1,218 @@
+/**
+ * @file FleetMain.cpp
+ * @brief Entry point and headless smoke test for the Fleet GUI.
+ *
+ * CMake-only tool app: never linked into Main (VS project).
+ */
+
+#include <glad/glad.h>
+#include <GLFW/glfw3.h>
+#include <imgui.h>
+#include "backend/imgui_impl_glfw.h"
+#include "backend/imgui_impl_opengl3.h"
+
+#include "FleetApp.h"
+#include "Fleet/FleetBenchmark.h"
+#include "Fleet/FleetCoordinator.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <set>
+
+namespace
+{
+    void GlfwErrorCallback(int error, const char* description)
+    {
+        std::fprintf(stderr, "GLFW error (%d): %s\n", error, description ? description : "(null)");
+    }
+
+    std::filesystem::path ExeDirFromArgv0(const char* argv0)
+    {
+        std::error_code ec;
+        if (!argv0 || !argv0[0]) return {};
+        const std::filesystem::path abs = std::filesystem::absolute(argv0, ec);
+        if (ec) return {};
+        return abs.parent_path();
+    }
+
+    int RunSmokeTest()
+    {
+        IMGUI_CHECKVERSION();
+        ImGuiContext* imguiCtx = ImGui::CreateContext();
+        if (!imguiCtx)
+        {
+            std::fprintf(stderr, "Fleet smoke test failed: ImGui init failed.\n");
+            return 1;
+        }
+        auto fail = [&](const char* what)
+        {
+            std::fprintf(stderr, "Fleet smoke test failed: %s\n", what);
+            ImGui::DestroyContext(imguiCtx);
+            return 1;
+        };
+
+        {
+            FRCBananaSim::Tools::Fleet::FleetApp app;
+            const FRCBananaSim::Fleet::FleetConfig config = app.BuildConfig();
+
+            std::string error;
+            if (!FRCBananaSim::Fleet::ValidateFleetConfig(config, error))
+            {
+                std::fprintf(stderr, "Fleet smoke test: default config invalid: %s\n",
+                             error.c_str());
+                return fail("default config did not validate");
+            }
+
+            // Allocation check: one collision-free allocation per
+            // worker (SHM name, WS/NT4/Limelight ports, seed).
+            const auto allocs = FRCBananaSim::Fleet::AllocateWorkers(config);
+            if (static_cast<int>(allocs.size()) != config.workerCount)
+                return fail("allocation count != worker count");
+            std::set<std::string> shmNames;
+            std::set<int> wsPorts, nt4Ports, limelightPorts;
+            std::set<uint64_t> seeds;
+            for (const auto& a : allocs)
+            {
+                if (!shmNames.insert(a.shmName).second ||
+                    !wsPorts.insert(a.wsPort).second ||
+                    !nt4Ports.insert(a.nt4Port).second ||
+                    !limelightPorts.insert(a.limelightPortBase).second ||
+                    !seeds.insert(a.seed).second)
+                    return fail("duplicate worker allocation");
+                if (a.seed != config.seedBase + static_cast<uint64_t>(a.index))
+                    return fail("worker seed != seedBase + index");
+            }
+
+            // Profile save/load round-trip in a temp file.
+            FRCBananaSim::Fleet::FleetProfile profile;
+            FRCBananaSim::Fleet::FillMachineInfo(profile);
+            profile.environmentLabel = FRCBananaSim::Fleet::EnvironmentLabel(config);
+            profile.recommendedInstances = 4;
+            profile.recommendedSpeedX = 10.0;
+            profile.configuredInstances = config.workerCount;
+            profile.configuredSpeedX = config.speedX;
+            profile.fieldPack = config.fieldPack;
+
+            std::error_code ec;
+            const auto tmpPath = std::filesystem::temp_directory_path(ec) /
+                                 "bananasim_fleet_smoke_profile.json";
+            if (ec) return fail("no temp directory");
+            std::filesystem::remove(tmpPath, ec);
+            if (!FRCBananaSim::Fleet::SaveProfile(tmpPath.string(), profile, error))
+            {
+                std::fprintf(stderr, "Fleet smoke test: SaveProfile: %s\n", error.c_str());
+                return fail("profile save failed");
+            }
+            FRCBananaSim::Fleet::FleetProfile loaded;
+            const bool loadedOk =
+                FRCBananaSim::Fleet::LoadProfile(tmpPath.string(), loaded, error);
+            std::filesystem::remove(tmpPath, ec);
+            if (!loadedOk)
+            {
+                std::fprintf(stderr, "Fleet smoke test: LoadProfile: %s\n", error.c_str());
+                return fail("profile load failed");
+            }
+            if (loaded.recommendedInstances != profile.recommendedInstances ||
+                loaded.recommendedSpeedX != profile.recommendedSpeedX ||
+                loaded.environmentLabel != profile.environmentLabel)
+                return fail("profile round-trip mismatch");
+        }
+
+        ImGui::DestroyContext(imguiCtx);
+        std::printf("Fleet smoke test passed.\n");
+        return 0;
+    }
+} // namespace
+
+int main(int argc, char** argv)
+{
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--smoke-test") == 0)
+        {
+            return RunSmokeTest();
+        }
+    }
+
+    glfwSetErrorCallback(GlfwErrorCallback);
+    if (!glfwInit())
+    {
+        std::fprintf(stderr, "Failed to initialize GLFW.\n");
+        return 1;
+    }
+
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
+    GLFWwindow* window = glfwCreateWindow(1600, 950, "FRC BananaSim - Fleet", nullptr, nullptr);
+    if (!window)
+    {
+        std::fprintf(stderr, "Failed to create GLFW window.\n");
+        glfwTerminate();
+        return 1;
+    }
+
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);
+
+    if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)))
+    {
+        std::fprintf(stderr, "Failed to load OpenGL functions via GLAD.\n");
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+
+    ImGui_ImplGlfw_InitForOpenGL(window, true);
+    ImGui_ImplOpenGL3_Init("#version 330");
+
+    {
+        FRCBananaSim::Tools::Fleet::FleetApp app(ExeDirFromArgv0(argc > 0 ? argv[0] : nullptr));
+        app.Initialize();
+
+        double prevTime = glfwGetTime();
+        while (!glfwWindowShouldClose(window))
+        {
+            glfwPollEvents();
+            const double now = glfwGetTime();
+            const double dt = std::min(0.1, std::max(0.0, now - prevTime));
+            prevTime = now;
+
+            app.Tick(dt);
+
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplGlfw_NewFrame();
+            ImGui::NewFrame();
+
+            app.RenderUI();
+
+            ImGui::Render();
+            int displayW = 0;
+            int displayH = 0;
+            glfwGetFramebufferSize(window, &displayW, &displayH);
+            glViewport(0, 0, displayW, displayH);
+            glClearColor(0.07f, 0.08f, 0.10f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+            glfwSwapBuffers(window);
+        }
+
+        app.Shutdown();
+    }
+
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 0;
+}

@@ -718,7 +718,8 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             prevId = m_pages[m_selectedPageIdx].id;
         }
         m_pages = Calibration::CalibrationMenuBuilder::BuildPages(
-            m_manifest, m_sidecar, m_baseMaterials, SchemaListsLimelight());
+            m_manifest, m_sidecar, m_baseMaterials, SchemaListsLimelight(),
+            RegisteredImuNames());
         m_selectedPageIdx = 0;
         for (int i = 0; i < static_cast<int>(m_pages.size()); ++i)
         {
@@ -739,6 +740,196 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                !m_streamClient.GetSchema().limelights.empty();
     }
 
+
+
+    std::vector<std::string> CalibrationConfiguratorApp::RegisteredImuNames() const
+    {
+        std::vector<std::string> names;
+        auto addFrom = [&](const Recording::RecordingSchema& schema) {
+            for (const auto& mech : schema.mechanisms)
+            {
+                if (mech.kind == "imu" && !mech.name.empty() &&
+                    std::find(names.begin(), names.end(), mech.name) == names.end())
+                    names.push_back(mech.name);
+            }
+        };
+        if (m_streamClient.HasSchema()) addFrom(m_streamClient.GetSchema());
+        for (const auto& entry : m_recordings) addFrom(entry.recording.schema);
+        return names;
+    }
+
+    void CalibrationConfiguratorApp::RenderSensorNoisePage(const std::string& imuName)
+    {
+        ImGui::TextWrapped(
+            "Stationary Allan fit for '%s'. Record 60-120 s with the robot "
+            "still and disabled (AddIMU registered in season code), then fit. "
+            "Allan deviation separates white noise (density, -1/2 slope) from "
+            "bias instability (floor). Match/teleop recordings are never fit.",
+            imuName.c_str());
+
+        // Eligible recordings: carry this IMU's gyro channels.
+        std::vector<int> eligible;
+        for (int i = 0; i < static_cast<int>(m_recordings.size()); ++i)
+        {
+            const auto& rec = m_recordings[i].recording;
+            if (rec.schema.ChannelIndex(imuName, "gyroRateZ") >= 0)
+                eligible.push_back(i);
+        }
+        if (eligible.empty())
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                "No recording with %s gyro channels yet. Connect and record a stationary test.", imuName.c_str());
+            return;
+        }
+        if (std::find(eligible.begin(), eligible.end(), m_sensorNoiseRecIdx) == eligible.end())
+            m_sensorNoiseRecIdx = eligible.back();
+
+        const auto& selRec = m_recordings[m_sensorNoiseRecIdx].recording;
+        std::string selLabel = selRec.label.empty() ? "(unlabeled)" : selRec.label;
+        selLabel += " (" + std::to_string(selRec.frames.size()) + " frames, " + selRec.source + ")";
+        if (ImGui::BeginCombo("Stationary recording", selLabel.c_str()))
+        {
+            for (int idx : eligible)
+            {
+                const auto& rec = m_recordings[idx].recording;
+                std::string label = rec.label.empty() ? "(unlabeled)" : rec.label;
+                label += " (" + std::to_string(rec.frames.size()) + " frames, " + rec.source + ")";
+                if (ImGui::Selectable(label.c_str(), idx == m_sensorNoiseRecIdx))
+                    m_sensorNoiseRecIdx = idx;
+            }
+            ImGui::EndCombo();
+        }
+        const char* axes[3] = { "gyroRateX", "gyroRateY", "gyroRateZ (yaw)" };
+        ImGui::Combo("Gyro axis", &m_sensorNoiseAxis, axes, 3);
+
+        if (ImGui::Button("Fit stationary Allan", ImVec2(-1.0f, 0.0f)))
+        {
+            const auto& rec = m_recordings[m_sensorNoiseRecIdx].recording;
+            const char* chan[3] = { "gyroRateX", "gyroRateY", "gyroRateZ" };
+            const int ci = rec.schema.ChannelIndex(imuName, chan[m_sensorNoiseAxis]);
+            m_sensorNoiseFit = Calibration::StationaryGyroFit{};
+            m_sensorNoiseFitImu = imuName;
+            m_sensorNoiseFitLabel = rec.label;
+            m_hasSensorNoiseFit = true;
+            if (rec.source == "match")
+            {
+                m_sensorNoiseFit.gateFailure = "match/teleop recording: never fit from these";
+            }
+            else if (!rec.gaps.empty())
+            {
+                m_sensorNoiseFit.gateFailure = "recording has frame gaps; re-record stationary test";
+            }
+            else if (ci < 0)
+            {
+                m_sensorNoiseFit.gateFailure = "gyro channel missing in recording schema";
+            }
+            else
+            {
+                std::vector<double> rate;
+                std::vector<double> dts;
+                rate.reserve(rec.frames.size());
+                size_t nanCount = 0;
+                double prevT = 0.0; bool havePrev = false;
+                for (const auto& frame : rec.frames)
+                {
+                    if (ci >= static_cast<int>(frame.values.size())) continue;
+                    const double v = frame.values[ci];
+                    if (!std::isfinite(v)) { ++nanCount; continue; }
+                    rate.push_back(v);
+                    if (havePrev && frame.fpgaTimeS > prevT)
+                        dts.push_back(frame.fpgaTimeS - prevT);
+                    prevT = frame.fpgaTimeS; havePrev = true;
+                }
+                double dt = 0.0;
+                if (!dts.empty())
+                {
+                    std::sort(dts.begin(), dts.end());
+                    dt = dts[dts.size() / 2];
+                }
+                m_sensorNoiseFitRateHz = dt > 0.0 ? 1.0 / dt : 0.0;
+                if (!rec.frames.empty() && nanCount > rec.frames.size() / 100)
+                    m_sensorNoiseFit.gateFailure = "too many missing (NaN) gyro samples";
+                else
+                    m_sensorNoiseFit = Calibration::FitStationaryGyro(rate, dt);
+            }
+        }
+
+        if (!m_hasSensorNoiseFit || m_sensorNoiseFitImu != imuName) return;
+        const auto& fit = m_sensorNoiseFit;
+        if (!fit.ok)
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f),
+                "Gate refused fit: %s", fit.gateFailure.c_str());
+            return;
+        }
+        ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f),
+            "Measured (%.4g Hz samples): density %.4g rad/s/sqrt(Hz), bias instability %.4g rad/s, "
+            "correlation %.4g s, drift %.3f deg/min, holdout Allan error %.1f%%",
+            m_sensorNoiseFitRateHz, fit.whiteNoiseDensity, fit.biasInstability,
+            fit.biasCorrelationTimeS, fit.driftSlopeRadS * 57.2957795 * 60.0,
+            fit.holdoutAdevError * 100.0);
+
+        // Allan deviation log-log plot (tau vs adev), fitted floor marked.
+        if (fit.allan.size() >= 2)
+        {
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            const float w = std::max(220.0f, ImGui::GetContentRegionAvail().x);
+            const float h = 160.0f;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRect(origin, ImVec2(origin.x + w, origin.y + h),
+                        ImGui::GetColorU32(ImGuiCol_Border));
+            double ltMin = 1e30, ltMax = -1e30, laMin = 1e30, laMax = -1e30;
+            for (const auto& pt : fit.allan)
+            {
+                if (pt.tauS <= 0 || pt.adev <= 0) continue;
+                ltMin = std::min(ltMin, std::log10(pt.tauS));
+                ltMax = std::max(ltMax, std::log10(pt.tauS));
+                laMin = std::min(laMin, std::log10(pt.adev));
+                laMax = std::max(laMax, std::log10(pt.adev));
+            }
+            if (ltMax > ltMin && laMax > laMin)
+            {
+                ImVec2 prev{}; bool havePrev = false;
+                for (const auto& pt : fit.allan)
+                {
+                    if (pt.tauS <= 0 || pt.adev <= 0) continue;
+                    const float x = origin.x + 6.0f + (w - 12.0f) *
+                        static_cast<float>((std::log10(pt.tauS) - ltMin) / (ltMax - ltMin));
+                    const float y = origin.y + h - 6.0f - (h - 12.0f) *
+                        static_cast<float>((std::log10(pt.adev) - laMin) / (laMax - laMin));
+                    dl->AddCircleFilled(ImVec2(x, y), 2.5f,
+                        ImGui::GetColorU32(ImVec4(0.45f, 0.90f, 1.0f, 1.0f)));
+                    if (havePrev)
+                        dl->AddLine(prev, ImVec2(x, y),
+                            ImGui::GetColorU32(ImVec4(0.45f, 0.90f, 1.0f, 0.7f)));
+                    prev = ImVec2(x, y); havePrev = true;
+                }
+            }
+            ImGui::Dummy(ImVec2(w, h));
+            ImGui::TextDisabled("Allan deviation vs tau (log-log): %.3g s .. %.3g s",
+                fit.allan.front().tauS, fit.allan.back().tauS);
+        }
+
+        const std::string sub = "sensors." + imuName;
+        if (ImGui::Button("Apply fit to draft (measured)", ImVec2(-1.0f, 0.0f)))
+        {
+            const std::pair<const char*, double> vals[3] = {
+                { "gyroWhiteNoiseDensity", fit.whiteNoiseDensity },
+                { "gyroBiasInstability", fit.biasInstability },
+                { "gyroBiasCorrelationTimeS", fit.biasCorrelationTimeS },
+            };
+            for (const auto& [field, value] : vals)
+            {
+                const std::string key = sub + "." + field;
+                m_autoFitValuesSI[key] = value;
+                SetDraftParamSI(sub, key, value);
+            }
+            m_statusBanner = "Sensor noise fit applied to draft for " + imuName +
+                " (measured). Review below, then Accept & Save.";
+        }
+        if (ImGui::Button("Accept & Save calibrated.json", ImVec2(-1.0f, 0.0f)))
+            SaveDraftCalibratedOverlay();
+    }
 
     bool CalibrationConfiguratorApp::LoadRobotDirectory(const std::string& robotDir, std::string* outError)
     {
@@ -896,6 +1087,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         entry.includeInFit = true;
         std::snprintf(entry.labelBuf, sizeof(entry.labelBuf), "%s", rec.label.c_str());
         m_recordings.push_back(std::move(entry));
+        RefreshDynamicPages(); // recording schema may register an IMU
         RefreshFitGateNotes();
 
         // Project the first active mechanism onto a fit bundle so the
@@ -3928,6 +4120,21 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                         "cameras alone do not create Vision pages.");
                 }
             }
+            bool hasSensorNoisePage = false;
+            for (const auto& pg : m_pages)
+                if (pg.kind == Calibration::CalibrationPageKind::SensorNoise) hasSensorNoisePage = true;
+            if (!hasSensorNoisePage)
+            {
+                bool sidecarHasImu = false;
+                for (const auto& s : m_sidecar.sensors)
+                    if (s.type.rfind("imu", 0) == 0) sidecarHasImu = true;
+                if (sidecarHasImu)
+                    ImGui::TextWrapped(
+                        "Sensor Noise pages are hidden: no IMU is registered. "
+                        "Register one in season code (BananaSimRecorder::AddIMU) "
+                        "and connect or load a stationary recording; sidecar "
+                        "sensors alone do not create Sensor Noise pages.");
+            }
         }
 
         if (m_hasRobot)
@@ -4661,6 +4868,12 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         if (page.kind == Calibration::CalibrationPageKind::CameraVision)
         {
             RenderLimelightFetchSection(page.mechanismName);
+            ImGui::Separator();
+        }
+
+        if (page.kind == Calibration::CalibrationPageKind::SensorNoise)
+        {
+            RenderSensorNoisePage(page.mechanismName);
             ImGui::Separator();
         }
 

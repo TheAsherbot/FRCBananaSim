@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <Jolt/RegisterTypes.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/IssueReporting.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
@@ -80,6 +81,7 @@ namespace FRCBananaSim::Physics
             objectToBroadPhase[ObjectLayers::GamePiece] = BroadPhaseLayers::Moving;
             objectToBroadPhase[ObjectLayers::Ground] = BroadPhaseLayers::NonMoving;
             objectToBroadPhase[ObjectLayers::KinematicTracker] = BroadPhaseLayers::Sensor;
+            objectToBroadPhase[ObjectLayers::SetupRobot] = BroadPhaseLayers::Moving;
         }
 
         virtual JPH::uint GetNumBroadPhaseLayers() const override
@@ -133,6 +135,11 @@ namespace FRCBananaSim::Physics
                 // Moving collides with everything
                 return true;
 
+            case ObjectLayers::SetupRobot:
+                // Setup chassis only tests against the static tree
+                // (Ground lives there; pair filter rejects field).
+                return inLayer2 == BroadPhaseLayers::NonMoving;
+
             case ObjectLayers::Sensor:
                 // Sensors detect moving objects (including game pieces)
                 return inLayer2 == BroadPhaseLayers::Moving;
@@ -161,8 +168,14 @@ namespace FRCBananaSim::Physics
             switch (inLayer1)
             {
             case ObjectLayers::NonMoving:
-            case ObjectLayers::Ground:
                 return inLayer2 == ObjectLayers::Moving || inLayer2 == ObjectLayers::GamePiece;
+
+            case ObjectLayers::Ground:
+                return inLayer2 == ObjectLayers::Moving || inLayer2 == ObjectLayers::GamePiece ||
+                    inLayer2 == ObjectLayers::SetupRobot;
+
+            case ObjectLayers::SetupRobot:
+                return inLayer2 == ObjectLayers::Ground;
 
             case ObjectLayers::Moving:
                 return inLayer2 == ObjectLayers::NonMoving ||
@@ -885,7 +898,8 @@ namespace FRCBananaSim::Physics
             auto validateMovingVsStatic = [&](const JPH::Body& staticBody, const JPH::Body& movingBody, const JPH::SubShapeID& movingSubId) -> bool
             {
                 const JPH::ObjectLayer staticLayer = staticBody.GetObjectLayer();
-                if (movingBody.GetObjectLayer() != ObjectLayers::Moving)
+                if (movingBody.GetObjectLayer() != ObjectLayers::Moving &&
+                    movingBody.GetObjectLayer() != ObjectLayers::SetupRobot)
                 {
                     return true;
                 }
@@ -941,7 +955,7 @@ namespace FRCBananaSim::Physics
         }
     }
 
-    bool JoltContext::Initialize()
+    bool JoltContext::Initialize(bool deterministicSingleThread)
     {
         if (isInitialized)
         {
@@ -977,11 +991,19 @@ namespace FRCBananaSim::Physics
         tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(PhysicsConfig::tempAllocatorBytes);
         // Thread pool: a full field (456 pieces) on one thread
         // ate 70+ ms/frame.
-        jobSystem = std::make_unique<JPH::JobSystemThreadPool>(
-            JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
-            std::max(1u, std::thread::hardware_concurrency() > 1
-                             ? std::thread::hardware_concurrency() - 1
-                             : 1u));
+        if (deterministicSingleThread)
+        {
+            jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(
+                JPH::cMaxPhysicsJobs);
+        }
+        else
+        {
+            jobSystem = std::make_unique<JPH::JobSystemThreadPool>(
+                JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
+                std::max(1u, std::thread::hardware_concurrency() > 1
+                                 ? std::thread::hardware_concurrency() - 1
+                                 : 1u));
+        }
 
         // 4. Broadphase & layer filter interfaces
         broadPhaseLayerInterface = std::make_unique<BPLayerInterfaceImpl>();

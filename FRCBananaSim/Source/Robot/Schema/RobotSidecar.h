@@ -292,9 +292,20 @@ namespace FRCBananaSim::Robot::Schema
         bool inverted = false;
         glm::dvec3 mountOffsetM = { 0.0, 0.0, 0.0 };
         glm::dquat mountRotationQuat = { 1.0, 0.0, 0.0, 0.0 };
-        double gyroNoiseStdDevRadS = 0.0;
+        double gyroNoiseStdDevRadS = 0.0; // legacy, migrated
         double gyroBiasRandomWalkRadS2 = 0.0;
         double accelNoiseStdDevMS2 = 0.0;
+        // Canonical sensor-noise parameters (Sensor Noise Plan v1)
+        double gyroWhiteNoiseDensity = 0.0;
+        double gyroBiasInstability = 0.0;
+        double gyroBiasCorrelationTimeS = 300.0;
+        double gyroInitialBiasStdDev = 0.0;
+        double gyroScaleFactorErrorPpm = 0.0;
+        double accelWhiteNoiseDensity = 0.0;
+        double accelBiasStdDev = 0.0;
+        double accelScaleFactorErrorPpm = 0.0;
+        double encoderPositionNoiseStdDevRot = 0.0;
+        double encoderVelocityNoiseStdDevRps = 0.0;
         double sensorToMechanismRatio = 1.0;
         uint32_t cpr = 4096;
         double offsetRad = 0.0;

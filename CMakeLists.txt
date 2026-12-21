@@ -101,6 +101,8 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/CalibrationParameterRegistry.cpp
     FRCBananaSim/Source/Calibration/CalibrationOverlay.cpp
     FRCBananaSim/Source/Calibration/LimelightFetch.cpp
+    FRCBananaSim/Source/Calibration/SensorNoiseFit.cpp
+    FRCBananaSim/Source/Robot/Sensors/NoiseStream.cpp
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
     FRCBananaSim/Source/Calibration/ReplayStreams.cpp
@@ -452,6 +454,7 @@ target_link_libraries(FieldBuilder PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 s
 # Target: Standalone Headless Simulation CLI Runner (No OpenGL/GLFW dependency)
 add_executable(FRCBananaSimHeadless
     FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp
+    FRCBananaSim/Source/Headless/PacingWaiter.cpp
 )
 
 target_link_libraries(FRCBananaSimHeadless PRIVATE
@@ -504,6 +507,27 @@ target_link_libraries(MatchRecorder PRIVATE
     FRCBananaPlant
 )
 
+
+# Target: Fleet GUI App (Block 8C-3/8C-4, own executable, CMake-only;
+# never added to the VS Main project)
+set(FLEET_SOURCES
+    FRCBananaSim/Source/Fleet/FleetCoordinator.cpp
+    FRCBananaSim/Source/Fleet/FleetBenchmark.cpp
+    FRCBananaSim/Source/Tools/Fleet/FleetMain.cpp
+    FRCBananaSim/Source/Tools/Fleet/FleetApp.cpp
+    External/glad/src/glad.c
+    External/imgui/include/imgui/imgui.cpp
+    External/imgui/include/imgui/imgui_draw.cpp
+    External/imgui/include/imgui/imgui_tables.cpp
+    External/imgui/include/imgui/imgui_widgets.cpp
+    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
+    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+)
+add_executable(Fleet ${FLEET_SOURCES})
+target_include_directories(Fleet PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+target_link_directories(Fleet PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
+target_link_libraries(Fleet PRIVATE FRCBananaNT4 FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
+
 # Target 3: Headless CTest Executable
 enable_testing()
 
@@ -524,9 +548,17 @@ set(TEST_SOURCES
     Tests/Robot/ArmFourBarFlywheelTest.cpp
     Tests/Robot/DifferentialMechanismTest.cpp
     Tests/Robot/SensorSuiteTest.cpp
+    Tests/Sensors/SensorNoiseTest.cpp
+    Tests/Calibration/SensorNoiseFitTest.cpp
     Tests/Robot/DeviceSlotMapTest.cpp
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Bridge/SharedMemoryBridgeTest.cpp
+    Tests/Bridge/LockstepEndToEndTest.cpp
+    Tests/Fleet/FleetCoordinatorTest.cpp
+    Tests/Fleet/FleetBenchmarkTest.cpp
+    FRCBananaSim/Source/Fleet/FleetCoordinator.cpp
+    FRCBananaSim/Source/Fleet/FleetBenchmark.cpp
+    FRCBananaSim/Source/Headless/PacingWaiter.cpp
     Tests/Field/FieldTest.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldPreviewGeometry.cpp
@@ -617,8 +649,14 @@ add_test(NAME ElevatorMechanismTest COMMAND FRCBananaSim_Tests --elevator-mechan
 add_test(NAME ArmFourBarFlywheelTest COMMAND FRCBananaSim_Tests --arm-fourbar-flywheel)
 add_test(NAME DifferentialMechanismTest COMMAND FRCBananaSim_Tests --differential-mechanism)
 add_test(NAME SensorSuiteTest COMMAND FRCBananaSim_Tests --sensors)
+add_test(NAME SensorNoiseTest COMMAND FRCBananaSim_Tests --sensor-noise)
+add_test(NAME SensorNoiseFitTest COMMAND FRCBananaSim_Tests --sensor-noise-fit)
 add_test(NAME SimDeviceLockstepTest COMMAND FRCBananaSim_Tests --simdevice-lockstep)
 add_test(NAME SharedMemoryBridgeTest COMMAND FRCBananaSim_Tests --shared-memory)
+add_test(NAME LockstepEndToEndTest COMMAND FRCBananaSim_Tests --lockstep-e2e)
+add_test(NAME FleetCoordinatorTest COMMAND FRCBananaSim_Tests --fleet)
+add_test(NAME FleetBenchmarkTest COMMAND FRCBananaSim_Tests --fleet-benchmark)
+add_test(NAME FleetSmokeTest COMMAND Fleet --smoke-test)
 add_test(NAME RobotAssemblerTest COMMAND FRCBananaSim_Tests --robot-assembler)
 add_test(NAME MultiRobotWorldTest COMMAND FRCBananaSim_Tests --multi-robot)
 add_test(NAME FullRobotEnduranceTest COMMAND FRCBananaSim_Tests --full-robot-endurance)

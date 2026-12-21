@@ -62,14 +62,14 @@ namespace FRCBananaSim::Core
         Shutdown();
     }
 
-    bool SimulationWorld::Initialize(bool createDefaultGround)
+    bool SimulationWorld::Initialize(bool createDefaultGround, bool deterministicPhysics)
     {
         if (initialized_)
         {
             return true;
         }
 
-        if (!joltContext_.Initialize())
+        if (!joltContext_.Initialize(deterministicPhysics))
         {
             SIM_LOG_FATAL("SimulationWorld: Failed to initialize Jolt Physics Context.");
             return false;
@@ -127,6 +127,7 @@ namespace FRCBananaSim::Core
         physicsSystem_.reset();
         scene_.Clear();
         joltContext_.Shutdown();
+        setupCollisionMode_ = false;
         initialized_ = false;
     }
 
@@ -732,6 +733,7 @@ namespace FRCBananaSim::Core
         }
 
         slot.active = true;
+        ApplySetupCollisionToSlot(slot);
         slot.useDirectInputs = false;
         slot.inputs = Control::SimInputs{};
         if (slot.robot.dispatcher)
@@ -824,6 +826,7 @@ namespace FRCBananaSim::Core
         }
 
         slot.active = true;
+        ApplySetupCollisionToSlot(slot);
         slot.useDirectInputs = false;
         slot.inputs = Control::SimInputs{};
         if (slot.robot.dispatcher)
@@ -858,6 +861,34 @@ namespace FRCBananaSim::Core
             onRobotAssembled(slotIndex, slot.robot);
         }
         return true;
+    }
+
+    void SimulationWorld::ApplySetupCollisionToSlot(RobotSlot& slot)
+    {
+        slot.robot.collisionEnabled = !setupCollisionMode_;
+        if (!initialized_ || !joltContext_.IsInitialized())
+            return;
+        auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(
+            slot.robot.chassisEntity);
+        if (!rb || rb->bodyID.IsInvalid())
+            return;
+        auto& bodyInterface = joltContext_.GetBodyInterface();
+        bodyInterface.SetObjectLayer(rb->bodyID, setupCollisionMode_
+            ? Physics::ObjectLayers::SetupRobot
+            : Physics::ObjectLayers::Moving);
+        bodyInterface.SetLinearVelocity(rb->bodyID, JPH::Vec3::sZero());
+        bodyInterface.SetAngularVelocity(rb->bodyID, JPH::Vec3::sZero());
+        bodyInterface.ActivateBody(rb->bodyID);
+    }
+
+    void SimulationWorld::SetSetupCollisionMode(bool enabled)
+    {
+        if (setupCollisionMode_ == enabled)
+            return;
+        setupCollisionMode_ = enabled;
+        for (auto& slot : slots_)
+            if (slot.active)
+                ApplySetupCollisionToSlot(slot);
     }
 
     void SimulationWorld::RemoveRobotSlot(uint32_t slotIndex)

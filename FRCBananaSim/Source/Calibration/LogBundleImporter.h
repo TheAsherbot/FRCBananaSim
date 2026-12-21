@@ -79,7 +79,10 @@ namespace FRCBananaSim::Calibration
      */
     struct CalibrationLogBundle
     {
-        std::string schemaVersion = "1.0.0";
+        // Newly constructed bundles are current-format (v3 recorder);
+        // imported files overwrite this with the version on disk, so
+        // legacy bundles stay labeled legacy and are filtered out.
+        std::string schemaVersion = "3.0.0";
         std::string robotName;
         std::string subsystem;          ///< e.g. "electrical", "swerve", "mechanisms.FrontIntake", "couplings.ArmWrist"
         std::string testId;             ///< Registered season-code test ID (e.g. "intake_roller_step")

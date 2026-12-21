@@ -50,6 +50,17 @@ namespace FRCBananaSim::Actuation
         }
 
         const BatteryModel& Model() const { return model_; }
+
+        /** Swap battery parameters (e.g. fresh vs sagging test
+         *  condition) without touching the shared bus identity;
+         *  terminal voltage clamps to the new nominal. */
+        void SetModel(BatteryModel model)
+        {
+            model_ = model;
+            terminalVoltage_ = std::min(terminalVoltage_,
+                                        model_.GetNominalVoltage());
+            brownedOut_ = model_.IsBrownoutCritical(terminalVoltage_);
+        }
         double TerminalVoltage() const { return terminalVoltage_; }
         double TotalCurrentA() const { return totalCurrentA_; }
         bool IsBrownedOut() const { return brownedOut_; }

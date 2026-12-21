@@ -129,6 +129,30 @@ namespace FRCBananaSim::Vision
         void SetAllowAnalyticalHeadless(bool allow) { allowAnalyticalHeadless_ = allow; }
         bool IsAnalyticalHeadlessAllowed() const { return allowAnalyticalHeadless_; }
 
+        /**
+         * @brief Seeded sensor noise for the ANALYTICAL (headless) Limelight path only,
+         *        mirroring IMU/encoder SetNoiseEnabled. Off by default: analytical
+         *        botpose/corners are then exact (zero perturbation, zero stddevs).
+         *        When on, corner + MT1/MT2 pose perturbation is drawn from the
+         *        counter-based NoiseStream keyed by (seed, robotSlot, camera name,
+         *        channel, frame counter), so the same seed reproduces the same
+         *        stream at any sim speed. Amplitude comes from the camera's
+         *        optics.sensorNoiseStdDev stddev path, multiplied by scale (0..2).
+         *        The pixel (Full) path is never touched here: it already carries
+         *        optics noise in the render shader, so adding this there would
+         *        double-count (Docs/SensorNoiseGuide.md).
+         */
+        void SetSensorNoise(bool enabled, uint64_t seed, double scale = 1.0,
+                            uint32_t robotSlot = 0)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            sensorNoiseEnabled_ = enabled;
+            sensorNoiseSeed_ = seed;
+            sensorNoiseScale_ = scale;
+            sensorNoiseRobotSlot_ = robotSlot;
+        }
+        bool IsSensorNoiseEnabled() const { return sensorNoiseEnabled_; }
+
         /** Computes SystemCore CM5 CPU load, pipeline FPS cap, and dueThisStep flags. */
         void UpdateCpuBudget(double simDtS);
         const SystemCoreCpuStats& GetCpuStats() const { return cpuStats_; }
@@ -249,6 +273,11 @@ namespace FRCBananaSim::Vision
         SystemCoreCpuStats cpuStats_;
         bool virtualFallbackActive_ = false;
         bool allowAnalyticalHeadless_ = false;
+        // Analytical-path seeded sensor noise (see SetSensorNoise). Default off.
+        bool sensorNoiseEnabled_ = false;
+        uint64_t sensorNoiseSeed_ = 1337;
+        double sensorNoiseScale_ = 1.0;
+        uint32_t sensorNoiseRobotSlot_ = 0;
         std::string robotKey_ = "default";
     };
 }

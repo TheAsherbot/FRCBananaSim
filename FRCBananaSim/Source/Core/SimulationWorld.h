@@ -95,7 +95,7 @@ namespace FRCBananaSim::Core
         SimulationWorld& operator=(const SimulationWorld&) = delete;
 
         /** Initializes Jolt, ECS Scene, TransformPropagationSystem, shared PhysicsSystem, and FlightAerodynamicsSystem. */
-        bool Initialize(bool createDefaultGround = true);
+        bool Initialize(bool createDefaultGround = true, bool deterministicPhysics = false);
 
         /** Tears down all robots, pieces, field bodies, and physics resources. */
         void Shutdown();
@@ -127,6 +127,15 @@ namespace FRCBananaSim::Core
 
         /** Tears down the robot and stops IPC transports in slotIndex [0..5]. */
         void RemoveRobotSlot(uint32_t slotIndex);
+
+        /** Roster setup mode: while on, every robot chassis collides
+         *  with Ground only (no robot/field/piece contact, analytic
+         *  roller contact off) so match start poses can be configured
+         *  overlapping without exploding. Applies to current slots and
+         *  any slot assembled while on. Turn off on match start/reset
+         *  to restore full collision. Velocities are zeroed on toggle. */
+        void SetSetupCollisionMode(bool enabled);
+        bool SetupCollisionMode() const { return setupCollisionMode_; }
 
         /** Sets direct SimInputs for a disconnected/test slot (bypasses transport clear). */
         void SetSlotDirectInputs(uint32_t slotIndex, const Control::SimInputs& inputs);
@@ -217,6 +226,7 @@ namespace FRCBananaSim::Core
             const glm::dvec3& velNwu);
         void SyncManagedPieceStates(double dtS);
         void SyncPieceBodyToManaged(Field::ManagedPiece& mp, ECS::Core::Entity entity);
+        void ApplySetupCollisionToSlot(RobotSlot& slot);
         void UpdateSlotTransportsPoll(RobotSlot& slot);
         void StartSlotTransports(RobotSlot& slot);
         void StopSlotTransports(RobotSlot& slot);
@@ -224,6 +234,7 @@ namespace FRCBananaSim::Core
         glm::vec3 WorldNwuToEngine(const glm::dvec3& pNwu) const;
 
         bool initialized_ = false;
+        bool setupCollisionMode_ = false;
         ECS::Core::Scene scene_;
         Physics::JoltContext joltContext_;
         std::unique_ptr<Physics::Systems::PhysicsSystem> physicsSystem_;

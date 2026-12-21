@@ -547,18 +547,15 @@ namespace FRCBananaSim::Robot::Schema
 
                 if (sensor.type.find("imu") != std::string::npos)
                 {
-                    if (sensor.gyroNoiseStdDevRadS > 0.0)
-                    {
-                        s["gyroNoiseStdDev_rad_s"] = sensor.gyroNoiseStdDevRadS;
-                    }
-                    if (sensor.gyroBiasRandomWalkRadS2 > 0.0)
-                    {
-                        s["gyroBiasRandomWalk_rad_s2"] = sensor.gyroBiasRandomWalkRadS2;
-                    }
-                    if (sensor.accelNoiseStdDevMS2 > 0.0)
-                    {
-                        s["accelNoiseStdDev_m_s2"] = sensor.accelNoiseStdDevMS2;
-                    }
+                    auto put = [&](const char* k, double v){ if (v != 0.0) s[k] = v; };
+                    put("gyroWhiteNoiseDensity", sensor.gyroWhiteNoiseDensity);
+                    put("gyroBiasInstability", sensor.gyroBiasInstability);
+                    if (sensor.gyroBiasCorrelationTimeS != 300.0) s["gyroBiasCorrelationTimeS"] = sensor.gyroBiasCorrelationTimeS;
+                    put("gyroInitialBiasStdDev", sensor.gyroInitialBiasStdDev);
+                    put("gyroScaleFactorErrorPpm", sensor.gyroScaleFactorErrorPpm);
+                    put("accelWhiteNoiseDensity", sensor.accelWhiteNoiseDensity);
+                    put("accelBiasStdDev", sensor.accelBiasStdDev);
+                    put("accelScaleFactorErrorPpm", sensor.accelScaleFactorErrorPpm);
                 }
 
                 if (sensor.type == "cancoder" || sensor.type == "rev_through_bore")
@@ -566,6 +563,8 @@ namespace FRCBananaSim::Robot::Schema
                     s["sensorToMechanismRatio"] = sensor.sensorToMechanismRatio;
                     s["cpr"] = sensor.cpr;
                     s["offset_rad"] = sensor.offsetRad;
+                    if (sensor.encoderPositionNoiseStdDevRot != 0.0) s["encoderPositionNoiseStdDevRot"] = sensor.encoderPositionNoiseStdDevRot;
+                    if (sensor.encoderVelocityNoiseStdDevRps != 0.0) s["encoderVelocityNoiseStdDevRps"] = sensor.encoderVelocityNoiseStdDevRps;
                 }
 
                 if (!sensor.customNumericParams.empty())

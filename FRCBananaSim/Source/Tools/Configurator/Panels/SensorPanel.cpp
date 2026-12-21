@@ -62,6 +62,108 @@ namespace FRCBananaSim::Tools::Configurator
         "Forward Limit", "Reverse Limit"
     };
 
+    // -------------------------------------------------------------
+    // Per-sensor noise (canonical SensorConfig fields, Sensor Noise
+    // Plan v1). Sidecar values are priors until fitted from a
+    // stationary recording; measured fits live in calibrated.json.
+    // -------------------------------------------------------------
+    static bool NoiseField(const char* label, double& value, float vMin, float vMax, const char* format)
+    {
+        float v = static_cast<float>(value);
+        if (SliderWithDirectInput(label, &v, vMin, vMax, format, 100.0f, 65.0f))
+        {
+            value = static_cast<double>(v);
+            return true;
+        }
+        return false;
+    }
+
+    // Engine priors substituted by IMUSensorModel::SetNoiseEnabled when
+    // noise is on and the sidecar values are zero. Priors, not measured.
+    static void ApplyImuNoisePreset(Robot::Schema::SensorConfig& sens, bool enginePrior)
+    {
+        sens.gyroWhiteNoiseDensity = enginePrior ? 0.001 : 0.0;
+        sens.gyroBiasInstability = enginePrior ? 0.0001 : 0.0;
+        sens.gyroBiasCorrelationTimeS = 300.0;
+        sens.gyroInitialBiasStdDev = 0.0;
+        sens.gyroScaleFactorErrorPpm = 0.0;
+        sens.accelWhiteNoiseDensity = enginePrior ? 0.01 : 0.0;
+        sens.accelBiasStdDev = 0.0;
+        sens.accelScaleFactorErrorPpm = 0.0;
+    }
+
+    static void RenderImuNoise(Robot::Schema::SensorConfig& sens, const char* idSuffix)
+    {
+        const std::string treeLabel = std::string("Noise & Drift Calibration##") + idSuffix;
+        if (!ImGui::TreeNode(treeLabel.c_str()))
+        {
+            return;
+        }
+
+        const bool isOff = sens.gyroWhiteNoiseDensity == 0.0 && sens.gyroBiasInstability == 0.0 &&
+            sens.gyroBiasCorrelationTimeS == 300.0 && sens.gyroInitialBiasStdDev == 0.0 &&
+            sens.gyroScaleFactorErrorPpm == 0.0 && sens.accelWhiteNoiseDensity == 0.0 &&
+            sens.accelBiasStdDev == 0.0 && sens.accelScaleFactorErrorPpm == 0.0;
+        const bool isPrior = sens.gyroWhiteNoiseDensity == 0.001 && sens.gyroBiasInstability == 0.0001 &&
+            sens.gyroBiasCorrelationTimeS == 300.0 && sens.gyroInitialBiasStdDev == 0.0 &&
+            sens.gyroScaleFactorErrorPpm == 0.0 && sens.accelWhiteNoiseDensity == 0.01 &&
+            sens.accelBiasStdDev == 0.0 && sens.accelScaleFactorErrorPpm == 0.0;
+        static const char* kNoisePresets[] = {
+            "Off (zero; engine prior applies when noise is on)",
+            "Engine Prior (not measured)",
+            "Custom"
+        };
+        int presetIdx = isOff ? 0 : (isPrior ? 1 : 2);
+        ImGui::SetNextItemWidth(260.0f);
+        const std::string presetLabel = std::string("Noise Preset##") + idSuffix;
+        if (ImGui::Combo(presetLabel.c_str(), &presetIdx, kNoisePresets, IM_ARRAYSIZE(kNoisePresets)))
+        {
+            if (presetIdx == 0) { ApplyImuNoisePreset(sens, false); }
+            else if (presetIdx == 1) { ApplyImuNoisePreset(sens, true); }
+            // Custom: keep current values; editing any field below lands here.
+        }
+
+        auto field = [&](const char* name, double& value, float vMin, float vMax, const char* format)
+        {
+            const std::string label = std::string(name) + "##" + idSuffix;
+            NoiseField(label.c_str(), value, vMin, vMax, format);
+        };
+        field("Gyro White Noise Density (rad/s/sqrt(Hz))", sens.gyroWhiteNoiseDensity, 0.0f, 0.1f, "%.6f");
+        field("Gyro Bias Instability (rad/s)", sens.gyroBiasInstability, 0.0f, 0.01f, "%.6f");
+        field("Gyro Bias Correlation Time (s)", sens.gyroBiasCorrelationTimeS, 1.0f, 3600.0f, "%.0f");
+        field("Gyro Initial Bias StdDev (rad/s)", sens.gyroInitialBiasStdDev, 0.0f, 0.01f, "%.6f");
+        field("Gyro Scale Factor Error (ppm)", sens.gyroScaleFactorErrorPpm, -50000.0f, 50000.0f, "%.0f");
+        field("Accel White Noise Density (m/s^2/sqrt(Hz))", sens.accelWhiteNoiseDensity, 0.0f, 0.2f, "%.5f");
+        field("Accel Bias StdDev (m/s^2)", sens.accelBiasStdDev, 0.0f, 0.2f, "%.5f");
+        field("Accel Scale Factor Error (ppm)", sens.accelScaleFactorErrorPpm, -50000.0f, 50000.0f, "%.0f");
+
+        if (sens.gyroBiasRandomWalkRadS2 != 0.0 && sens.gyroBiasInstability == 0.0)
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f),
+                "Legacy gyro bias random-walk value present; it is not saved. Set Gyro Bias Instability instead.");
+        }
+        ImGui::TextDisabled("Priors, not measured, until fitted from a stationary recording; measured fits live in calibrated.json.");
+        ImGui::TreePop();
+    }
+
+    static void RenderEncoderNoise(Robot::Schema::SensorConfig& sens, const char* idSuffix)
+    {
+        const std::string treeLabel = std::string("Noise Calibration##") + idSuffix;
+        if (!ImGui::TreeNode(treeLabel.c_str()))
+        {
+            return;
+        }
+        auto field = [&](const char* name, double& value, float vMin, float vMax, const char* format)
+        {
+            const std::string label = std::string(name) + "##" + idSuffix;
+            NoiseField(label.c_str(), value, vMin, vMax, format);
+        };
+        field("Position Noise StdDev (rot)", sens.encoderPositionNoiseStdDevRot, 0.0f, 0.1f, "%.6f");
+        field("Velocity Noise StdDev (rot/s)", sens.encoderVelocityNoiseStdDevRps, 0.0f, 1.0f, "%.5f");
+        ImGui::TextDisabled("Excess noise above CPR quantization; zero = quantization only. Priors, not measured, until fitted from a stationary recording.");
+        ImGui::TreePop();
+    }
+
     void SensorPanel::Render(ConfiguratorState& state)
     {
         ImGui::PushTextWrapPos(0.0f);
@@ -447,27 +549,7 @@ namespace FRCBananaSim::Tools::Configurator
                         state.RunLinter();
                     }
 
-                    // Advanced Noise Calibration
-                    if (ImGui::TreeNode("Noise & Drift Calibration##Pigeon"))
-                    {
-                        float gyroNoise = static_cast<float>(sens.gyroNoiseStdDevRadS);
-                        float gyroBias = static_cast<float>(sens.gyroBiasRandomWalkRadS2);
-                        float accelNoise = static_cast<float>(sens.accelNoiseStdDevMS2);
-
-                        if (SliderWithDirectInput("Gyro Noise StdDev (rad/s)##Pigeon", &gyroNoise, 0.0f, 0.05f, "%.5f", 100.0f, 65.0f))
-                        {
-                            sens.gyroNoiseStdDevRadS = gyroNoise;
-                        }
-                        if (SliderWithDirectInput("Gyro Bias Walk (rad/s^2)##Pigeon", &gyroBias, 0.0f, 0.001f, "%.6f", 100.0f, 65.0f))
-                        {
-                            sens.gyroBiasRandomWalkRadS2 = gyroBias;
-                        }
-                        if (SliderWithDirectInput("Accel Noise StdDev (m/s^2)##Pigeon", &accelNoise, 0.0f, 0.2f, "%.4f", 100.0f, 65.0f))
-                        {
-                            sens.accelNoiseStdDevMS2 = accelNoise;
-                        }
-                        ImGui::TreePop();
-                    }
+                    RenderImuNoise(sens, "Pigeon");
                 }
                 // CASE B: navX2 (Kauai Labs 6-Axis IMU)
                 else if (sens.type == "imu_navx")
@@ -542,27 +624,7 @@ namespace FRCBananaSim::Tools::Configurator
                         state.RunLinter();
                     }
 
-                    // Advanced Noise Calibration
-                    if (ImGui::TreeNode("Noise & Drift Calibration##NavX"))
-                    {
-                        float gyroNoise = static_cast<float>(sens.gyroNoiseStdDevRadS);
-                        float gyroBias = static_cast<float>(sens.gyroBiasRandomWalkRadS2);
-                        float accelNoise = static_cast<float>(sens.accelNoiseStdDevMS2);
-
-                        if (SliderWithDirectInput("Gyro Noise StdDev (rad/s)##NavX", &gyroNoise, 0.0f, 0.05f, "%.5f", 100.0f, 65.0f))
-                        {
-                            sens.gyroNoiseStdDevRadS = gyroNoise;
-                        }
-                        if (SliderWithDirectInput("Gyro Bias Walk (rad/s^2)##NavX", &gyroBias, 0.0f, 0.001f, "%.6f", 100.0f, 65.0f))
-                        {
-                            sens.gyroBiasRandomWalkRadS2 = gyroBias;
-                        }
-                        if (SliderWithDirectInput("Accel Noise StdDev (m/s^2)##NavX", &accelNoise, 0.0f, 0.2f, "%.4f", 100.0f, 65.0f))
-                        {
-                            sens.accelNoiseStdDevMS2 = accelNoise;
-                        }
-                        ImGui::TreePop();
-                    }
+                    RenderImuNoise(sens, "NavX");
                 }
                 // CASE C: CANcoder (CTRE Magnetic Encoder)
                 else if (sens.type == "cancoder")
@@ -644,6 +706,8 @@ namespace FRCBananaSim::Tools::Configurator
                     {
                         sens.cpr = static_cast<uint32_t>(std::max(1, cprInt));
                     }
+
+                    RenderEncoderNoise(sens, "CANcoder");
                 }
                 // CASE D: Beam Break (Optical Digital Sensor)
                 else if (sens.type == "beam_break")
@@ -1176,6 +1240,8 @@ namespace FRCBananaSim::Tools::Configurator
                         sens.inverted = inv;
                     }
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inverts counting direction (+rad vs -rad).");
+
+                    RenderEncoderNoise(sens, "REV");
                 }
                 // CASE J: AndyMark LIDAR-Lite v3 / CAN Lidar (am-3829 / am-5684)
                 else if (sens.type == "andymark_lidar3")

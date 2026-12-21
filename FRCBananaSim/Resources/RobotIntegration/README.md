@@ -74,6 +74,7 @@ Java API parity notes (everything else mirrors the C++ tables above, camelCase):
 | `bs::ctre::AddDifferential/AddCoupling(rec, name, a, b, ...)` | `BananaSimRecorderCTRE.addDifferential/addCoupling(rec, name, a, b)` or with `(optionsA, optionsB, followersA, followersB)` arrays |
 | Same set under `bs::rev::` (except swerve) | Same set under `BananaSimRecorderREV.`; SparkMax and SparkFlex both work |
 | `AddSwerve/AddElevator/...(name, fn[, units])` manual getters | `addSwerve/addElevator/...(name, () -> sample)` returning `BananaSimRecorder.SwerveSample` / `MechSample` / `MechSample[]` (differential/coupling); pass `BananaSimRecorder.SampleUnits.MOTOR_ROTATIONS` as the last argument if your getter returns raw motor rotations instead of mechanism SI |
+| `AddIMU(name, fn)` | `addImu(name, () -> sample)` returning `BananaSimRecorder.ImuSample` (gyro rates rad/s, accel m/s^2, yaw rad) |
 | `SetPoseSource(fn)` Pose2d/Pose3d overloads | `setPoseSource(() -> pose2d)` / `setPoseSource3d(() -> pose3d)` |
 | `EnableHighRate(period)` | `enableHighRate(periodSeconds)` (double seconds, same 200 Hz clamp and getter thread-safety contract) |
 | `Start()` / `Update()` / `SetTestLabel` / `SetActive({...})` / `MarkEvent` / `SetBufferSeconds` / `SetStreamOnFms` / `SetSoftLimits` / `AddBattery` / `AddLimelight` | `start()` / `update()` / `setTestLabel` / `setActive("A", "B")` / `markEvent` / `setBufferSeconds` / `setStreamOnFms` / `setSoftLimits` / `addBattery` / `addLimelight` |
@@ -229,6 +230,7 @@ Skip the adapters when position comes from a custom/external sensor, the actuato
 
 | Call | Getter returns |
 | :--- | :--- |
+| `AddIMU(name, fn)` | `ImuSample`: gyro rates X/Y/Z (rad/s), accel X/Y/Z (m/s^2), yaw (rad) — IMU channels for sensor-noise calibration (stationary Allan fit). Leave unknown fields NaN. |
 | `AddSwerve(name, fn[, units])` | `SwerveSample`: 4 modules (FL, FR, BL, BR) × steer/drive `MechSample`, robot-relative measured `ChassisSpeeds`, gyro yaw rad. |
 | `AddElevator(name, fn[, units])` | `MechSample` for a linear mechanism. |
 | `AddArm(name, fn[, units])` | `MechSample` for a rotary joint — arm/hood/wrist/turret/four-bar; sidecar role picks the fitter. |

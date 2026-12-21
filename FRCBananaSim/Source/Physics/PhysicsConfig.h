@@ -25,7 +25,8 @@ namespace FRCBananaSim::Physics
         inline constexpr JPH::ObjectLayer GamePiece = 3; ///< Dynamic balls/game pieces.
         inline constexpr JPH::ObjectLayer Ground = 4;    ///< Static ground/carpet floor plane.
         inline constexpr JPH::ObjectLayer KinematicTracker = 5; ///< Non-colliding FK tracker bodies whose shapes live on chassis MutableCompoundShape.
-        inline constexpr JPH::ObjectLayer NumLayers = 6; ///< Total number of object layers.
+        inline constexpr JPH::ObjectLayer SetupRobot = 6; ///< Roster setup mode chassis: collides with Ground only (no robots/field/pieces) so start poses can overlap while configuring.
+        inline constexpr JPH::ObjectLayer NumLayers = 7; ///< Total number of object layers.
     }
 
     /**

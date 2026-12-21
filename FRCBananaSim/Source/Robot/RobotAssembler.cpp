@@ -1801,6 +1801,7 @@ namespace FRCBananaSim::Robot
                     enc.targetJoint = jIt->second;
                 }
                 enc.model = Sensors::Models::EncoderSensorModel(s.cpr, s.sensorToMechanismRatio, s.inverted, s.offsetRad);
+                enc.model.SetNoiseParams(s.encoderPositionNoiseStdDevRot, s.encoderVelocityNoiseStdDevRps, s.name);
                 scene.AddComponent(se, enc);
             }
             else if (s.type == "imu_pigeon2" || s.type == "imu_navx")
@@ -1815,6 +1816,16 @@ namespace FRCBananaSim::Robot
                 cfg.gyroNoiseStdDevRadS = s.gyroNoiseStdDevRadS;
                 cfg.gyroBiasRandomWalkRadS2 = s.gyroBiasRandomWalkRadS2;
                 cfg.accelNoiseStdDevMS2 = s.accelNoiseStdDevMS2;
+                cfg.gyroWhiteNoiseDensity = s.gyroWhiteNoiseDensity;
+                cfg.gyroBiasInstability = s.gyroBiasInstability;
+                cfg.gyroBiasCorrelationTimeS = s.gyroBiasCorrelationTimeS;
+                cfg.gyroInitialBiasStdDev = s.gyroInitialBiasStdDev;
+                cfg.gyroScaleFactorErrorPpm = s.gyroScaleFactorErrorPpm;
+                cfg.accelWhiteNoiseDensity = s.accelWhiteNoiseDensity;
+                cfg.accelBiasStdDev = s.accelBiasStdDev;
+                cfg.accelScaleFactorErrorPpm = s.accelScaleFactorErrorPpm;
+                cfg.sensorName = s.name;
+                cfg.enableNoise = false; // engine toggle turns on (Main/headless/Fleet)
                 imu.model = Sensors::Models::IMUSensorModel(cfg);
                 imu.model.Reset(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(worldSpawnOrientation));
                 scene.AddComponent(se, imu);
@@ -2524,19 +2535,19 @@ namespace FRCBananaSim::Robot
         SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
 
         // Stage 2: ElevatorSystem (Linear motor forces, Coulomb friction stick, cascade/continuous rigging)
-        if (robot.elevatorSystem)
+        if (robot.mechanismsEnabled && robot.elevatorSystem)
         {
             robot.elevatorSystem->FixedUpdate(dt);
         }
 
         // Stage 3: MechanismSystem (Arm hinge torques, Coulomb stick latching, four-bar loop closure, couplings)
-        if (robot.mechanismSystem)
+        if (robot.mechanismsEnabled && robot.mechanismSystem)
         {
             robot.mechanismSystem->FixedUpdate(dt);
         }
 
         // Stage 3b: DifferentialMechanismSystem (Coupled 2-DOF semi-implicit differential drives)
-        if (robot.differentialSystem)
+        if (robot.mechanismsEnabled && robot.differentialSystem)
         {
             robot.differentialSystem->FixedUpdate(dt);
         }
@@ -2628,13 +2639,13 @@ namespace FRCBananaSim::Robot
         // Only runs when Jolt will step this substep (effectiveRollerDt > 0), preventing
         // multiple Jolt AddForce accumulations across 1 kHz plant substeps.
         const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
-        if (robot.scene && effectiveRollerDt > 0.0)
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && effectiveRollerDt > 0.0)
         {
             Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
         }
 
         // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and body reaction recoil)
-        if (robot.flywheelSystem)
+        if (robot.mechanismsEnabled && robot.flywheelSystem)
         {
             robot.flywheelSystem->FixedUpdate(dt);
         }
@@ -2665,7 +2676,7 @@ namespace FRCBananaSim::Robot
         SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
 
         // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
-        if (robot.scene && finalizeRollers)
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && finalizeRollers)
         {
             Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
         }
@@ -2746,6 +2757,14 @@ namespace FRCBananaSim::Robot
         if (robot.swerveSystem)
         {
             robot.swerveSystem->SetInputs(inputs);
+        }
+
+        // Mechanisms off (drive-only environment): mechanism
+        // demands are ignored entirely, so no phantom mechanism
+        // current reaches the battery either.
+        if (!robot.mechanismsEnabled)
+        {
+            return;
         }
 
         // 2. Elevators
