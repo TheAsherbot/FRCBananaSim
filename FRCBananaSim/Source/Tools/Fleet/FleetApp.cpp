@@ -819,11 +819,17 @@ namespace FRCBananaSim::Tools::Fleet
         {
             m_errorText = "Benchmark done, but profile save failed: " + saveError;
         }
+        char speedBuf[32];
+        std::snprintf(speedBuf, sizeof(speedBuf), "%.1f",
+                      m_profile.recommendedSpeedX);
         m_statusText = "Benchmark done: recommended " +
                        std::to_string(m_profile.recommendedInstances) +
-                       " worker(s) at " +
-                       std::to_string(m_profile.recommendedSpeedX) +
-                       "x for: " + m_profile.environmentLabel;
+                       " worker(s) at " + speedBuf +
+                       "x (measured sustainable speed" +
+                       (m_profile.recommendationMeetsFloor
+                            ? std::string{}
+                            : ", below your min acceptable speed") +
+                       ") for: " + m_profile.environmentLabel;
     }
 
     // ------------------------------------------------------------------
@@ -1099,8 +1105,12 @@ namespace FRCBananaSim::Tools::Fleet
         if (ImGui::Button("Cancel benchmark")) m_benchCancel.store(true);
         ImGui::EndDisabled();
         if (bench) ImGui::SameLine(), ImGui::TextUnformatted("Benchmark running...");
-        HelpText("Sweep runs the environment exactly as selected above; the "
-                 "recommendation is labeled with that selection.");
+        HelpText("Sweep runs the environment exactly as selected above and "
+                 "labels the recommendation with that selection. Probes "
+                 "always request 20x (your Speed slider is ignored while "
+                 "benchmarking) so achieved speed measures this PC; the "
+                 "recommended speed is what the slowest worker at the "
+                 "recommended count actually sustained.");
 
         // Live/final trial table (snapshot under the mutex).
         std::vector<BenchmarkTrial> trials;
@@ -1145,6 +1155,12 @@ namespace FRCBananaSim::Tools::Fleet
             {
                 ImGui::Text("Recommended: %d worker(s) at %.1fx",
                             m_profile.recommendedInstances, m_profile.recommendedSpeedX);
+                if (!m_profile.recommendationMeetsFloor)
+                    ImGui::TextColored(
+                        ImVec4(1.0f, 0.75f, 0.35f, 1.0f),
+                        "Below your min acceptable speed (%.1fx): no probed "
+                        "count sustained it; this is the best measured.",
+                        m_profile.benchmarkMinAcceptableSpeedX);
                 ImGui::TextWrapped("Measured under: %s", m_profile.environmentLabel.c_str());
                 if (!m_profile.cpuBrand.empty())
                     HelpText((m_profile.cpuBrand + ", " +

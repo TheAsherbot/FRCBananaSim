@@ -42,7 +42,9 @@ namespace FRCBananaSim::Fleet
         std::string environmentLabel;       ///< Selection measured under.
         std::vector<BenchmarkTrial> trials;
         int recommendedInstances = 0;       ///< 0 = none.
-        double recommendedSpeedX = 0.0;
+        double recommendedSpeedX = 0.0;     ///< Measured sustainable, see below.
+        double benchmarkMinAcceptableSpeedX = 0.0; ///< Floor used.
+        bool recommendationMeetsFloor = true; ///< False = below floor.
         // User overrides (always win over the recommendation).
         int configuredInstances = 4;
         double configuredSpeedX = 10.0;
@@ -75,6 +77,43 @@ namespace FRCBananaSim::Fleet
     int RecommendTrialIndex(const std::vector<BenchmarkTrial>& trials,
                             double minAcceptableSpeedX);
 
+    /**
+     * @brief Speed a trial actually sustained (pure): its slowest
+     * worker's achieved speed, floored to 0.1x and clamped to
+     * the 1..20x requestable range. This is measured, never the
+     * GUI's current Speed setting: requesting 20x on a trial that
+     * achieved 5.67x recommends 5.6x, not 20x.
+     */
+    double RecommendedSpeedXForTrial(const BenchmarkTrial& trial);
+
+    struct BenchmarkRecommendation
+    {
+        int instances = 0;      ///< 0 = no usable trial.
+        double speedX = 0.0;    ///< RecommendedSpeedXForTrial(pick).
+        bool meetsFloor = false;
+    };
+
+    /**
+     * @brief Full recommendation from measured trials only (pure).
+     * Takes no FleetConfig on purpose: the current worker count
+     * and Speed slider cannot leak into the result. Instances
+     * come from the knee pick (RecommendTrialIndex); speed from
+     * that trial's measured min achieved speed. meetsFloor is
+     * false when even the best trial fell below
+     * minAcceptableSpeedX (GUI must label it, not hide it).
+     */
+    BenchmarkRecommendation RecommendFromTrials(
+        const std::vector<BenchmarkTrial>& trials,
+        double minAcceptableSpeedX);
+
+    /// Probe speed for every benchmark trial. Trials always
+    /// request the max so achieved speed measures machine
+    /// capacity: probing at the GUI's Speed setting would cap
+    /// achieved at that setting (a 1.2x slider can never meet a
+    /// 5x floor, and aggregate grows linearly with workers, so
+    /// the "knee" degenerates to the max probe count).
+    inline constexpr double kBenchmarkProbeSpeedX = Headless::kMaxSpeedX;
+
     /// Default probe counts up to maxInstances (cap 50).
     std::vector<int> DefaultProbeCounts(int maxInstances);
 
@@ -87,7 +126,10 @@ namespace FRCBananaSim::Fleet
     /**
      * @brief Run the sweep: for each probe count, run that many
      * workers for trialDurationSimS under config's environment
-     * and measure. progress(trial) fires after each trial;
+     * (exactly as selected; only the requested speed is forced
+     * to kBenchmarkProbeSpeedX so achieved measures capacity,
+     * independent of config.speedX / config.workerCount) and
+     * measure. progress(trial) fires after each trial;
      * return false from it to cancel (current fleet is stopped).
      * Fills profile trials + recommendation. Blocking: call from
      * a worker thread in the GUI.

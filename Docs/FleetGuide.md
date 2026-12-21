@@ -414,19 +414,27 @@ fields:
 
 | Field | Meaning |
 |---|---|
-| Min acceptable speed (x) | Slowest per-worker achieved speed you still consider useful (default 5×). The recommendation is the largest worker count whose every worker still achieves at least this |
+| Min acceptable speed (x) | Slowest per-worker achieved speed you still consider useful (default 5×). Only probe counts whose every worker achieves at least this can be recommended (if none do, the best measured is shown labeled below-floor) |
 | Max probe (workers) | Highest worker count the sweep tries, up to the 50 cap. Lower it (e.g. 16) for a faster benchmark |
 | Trial duration (sim s) | Sim seconds per probe count. Longer is steadier but slower; 15 s matches an auto |
 
 **Cancel benchmark** stops the sweep and keeps whatever trials
 finished. The benchmark probes several worker counts under **the
 environment exactly as you selected it** — it never forces full
-field, all balls, or full vision to make a worst case. For each probe it records wall
-time, per-worker achieved speed, and aggregate throughput (total sim
-seconds per wall second), then recommends the count at the throughput
-knee: the highest total throughput where every worker still achieves
-at least the minimum acceptable speed. Past the knee, more workers
-only add contention.
+field, all balls, or full vision to make a worst case. The one thing
+it does **not** take from your current settings is the Speed slider:
+every probe requests 20× so the achieved speed measures what your PC
+can actually sustain (probing at, say, 1.2× would cap every achieved
+speed at 1.2× and measure nothing). Your current Workers value is
+likewise ignored. For each probe it records wall time, per-worker
+achieved speed, and aggregate throughput (total sim seconds per wall
+second), then recommends the count at the throughput knee: the highest
+total throughput where every worker still achieves at least the
+minimum acceptable speed. Past the knee, more workers only add
+contention. The recommended speed is the slowest worker's measured
+achieved speed at that count (rounded down to 0.1×) — e.g. "4 workers
+@ 5.6×" means 4 workers each sustained about 5.6×, not that you
+should request 20× and hope.
 
 The recommendation is saved to `Saved/fleet_profile.json`
 (git-ignored, per-machine) together with your CPU, core count, RAM,

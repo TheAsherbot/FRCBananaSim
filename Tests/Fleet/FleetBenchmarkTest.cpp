@@ -130,6 +130,66 @@ void RunFleetBenchmarkTest(TestContext& ctx)
             RecommendTrialIndex(std::vector<BenchmarkTrial>{}, 5.0), -1);
     }
 
+    // ---- RecommendFromTrials: measured, never GUI echo. ----
+    {
+        // Regression (2026-12-20, Asher's PC): GUI at 4 workers /
+        // 20x, floor 5x. Trials below are that run's table. The
+        // old code recommended "4 at 20.0x" by copying the Speed
+        // slider; the pick's slowest worker only achieved
+        // 5.67x, so the recommendation must say 5.6x.
+        const std::vector<BenchmarkTrial> asher20 = {
+            Trial(1, 10.33, 10.33), Trial(2, 17.45, 8.66),
+            Trial(4, 22.84, 5.67),  Trial(6, 25.52, 4.17),
+            Trial(8, 27.56, 3.34),  Trial(10, 26.97, 2.63),
+        };
+        const BenchmarkRecommendation rec =
+            RecommendFromTrials(asher20, 5.0);
+        TEST_EXPECT_EQ(ctx, rec.instances, 4);
+        TEST_EXPECT_NEAR(ctx, rec.speedX, 5.6, 1e-9);
+        TEST_EXPECT_TRUE(ctx, rec.meetsFloor);
+
+        // Same trials, lower floor: knee moves to the aggregate
+        // peak (8) and speed follows that trial's measurement.
+        const BenchmarkRecommendation recLow =
+            RecommendFromTrials(asher20, 3.0);
+        TEST_EXPECT_EQ(ctx, recLow.instances, 8);
+        TEST_EXPECT_NEAR(ctx, recLow.speedX, 3.3, 1e-9);
+        TEST_EXPECT_TRUE(ctx, recLow.meetsFloor);
+
+        // Pacing-capped table (old 1.2x-slider probe): nothing
+        // meets the 5x floor. Fallback is best aggregate, but
+        // labeled below-floor and speed is measured (clamped to
+        // the 1x requestable minimum), never the slider value.
+        const std::vector<BenchmarkTrial> capped = {
+            Trial(1, 1.16, 1.16), Trial(2, 2.30, 1.15),
+            Trial(4, 4.44, 1.11), Trial(10, 10.14, 0.99),
+        };
+        const BenchmarkRecommendation recCapped =
+            RecommendFromTrials(capped, 5.0);
+        TEST_EXPECT_EQ(ctx, recCapped.instances, 10);
+        TEST_EXPECT_NEAR(ctx, recCapped.speedX, 1.0, 1e-9);
+        TEST_EXPECT_FALSE(ctx, recCapped.meetsFloor);
+
+        // No usable trials: empty recommendation.
+        const BenchmarkRecommendation recNone =
+            RecommendFromTrials({}, 5.0);
+        TEST_EXPECT_EQ(ctx, recNone.instances, 0);
+        TEST_EXPECT_NEAR(ctx, recNone.speedX, 0.0, 1e-9);
+        TEST_EXPECT_FALSE(ctx, recNone.meetsFloor);
+
+        // Speed derivation: floored to 0.1, clamped 1..20.
+        TEST_EXPECT_NEAR(ctx,
+            RecommendedSpeedXForTrial(Trial(1, 25.0, 25.0)), 20.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx,
+            RecommendedSpeedXForTrial(Trial(1, 0.71, 0.71)), 1.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx,
+            RecommendedSpeedXForTrial(Trial(1, 5.69, 5.69)), 5.6, 1e-9);
+
+        // Probes request max speed so achieved measures
+        // capacity independent of the GUI Speed slider.
+        TEST_EXPECT_NEAR(ctx, kBenchmarkProbeSpeedX, 20.0, 1e-9);
+    }
+
     // ---- DefaultProbeCounts: ascending, unique, within cap. ----
     {
         const auto probes = DefaultProbeCounts(kMaxWorkers);
@@ -228,6 +288,8 @@ void RunFleetBenchmarkTest(TestContext& ctx)
         p.environmentLabel = EnvironmentLabel(SelectedConfig());
         p.recommendedInstances = 8;
         p.recommendedSpeedX = 10.0;
+        p.benchmarkMinAcceptableSpeedX = 5.0;
+        p.recommendationMeetsFloor = false;
         p.configuredInstances = 12;  // user override above advice
         p.configuredSpeedX = 15.0;
         p.watchEnabled = true;
@@ -257,6 +319,9 @@ void RunFleetBenchmarkTest(TestContext& ctx)
         TEST_EXPECT_EQ(ctx, loaded.environmentLabel, p.environmentLabel);
         TEST_EXPECT_EQ(ctx, loaded.recommendedInstances, 8);
         TEST_EXPECT_NEAR(ctx, loaded.recommendedSpeedX, 10.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx, loaded.benchmarkMinAcceptableSpeedX,
+                         5.0, 1e-9);
+        TEST_EXPECT_FALSE(ctx, loaded.recommendationMeetsFloor);
         TEST_EXPECT_EQ(ctx, loaded.configuredInstances, 12);
         TEST_EXPECT_NEAR(ctx, loaded.configuredSpeedX, 15.0, 1e-9);
         TEST_EXPECT_TRUE(ctx, loaded.watchEnabled);

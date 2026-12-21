@@ -89,6 +89,33 @@ namespace FRCBananaSim::Fleet
         return -1;
     }
 
+    double RecommendedSpeedXForTrial(const BenchmarkTrial& trial)
+    {
+        if (!std::isfinite(trial.minAchievedSpeedX) ||
+            trial.minAchievedSpeedX <= 0.0)
+            return Headless::kMinSpeedX;
+        // Floor to 0.1x: recommend only what was measured, with
+        // the rounding always in the sustainable direction.
+        const double floored =
+            std::floor(trial.minAchievedSpeedX * 10.0) / 10.0;
+        return std::clamp(floored, Headless::kMinSpeedX,
+                          Headless::kMaxSpeedX);
+    }
+
+    BenchmarkRecommendation RecommendFromTrials(
+        const std::vector<BenchmarkTrial>& trials,
+        double minAcceptableSpeedX)
+    {
+        BenchmarkRecommendation rec;
+        const int best = RecommendTrialIndex(trials, minAcceptableSpeedX);
+        if (best < 0) return rec;
+        const BenchmarkTrial& pick = trials[static_cast<size_t>(best)];
+        rec.instances = pick.instances;
+        rec.speedX = RecommendedSpeedXForTrial(pick);
+        rec.meetsFloor = pick.minAchievedSpeedX >= minAcceptableSpeedX;
+        return rec;
+    }
+
     std::vector<int> DefaultProbeCounts(int maxInstances)
     {
         const int cap = std::clamp(maxInstances, 1, kMaxWorkers);
@@ -212,6 +239,8 @@ namespace FRCBananaSim::Fleet
         for (const auto& t : p.trials) j["trials"].push_back(TrialToJson(t));
         j["recommendedInstances"] = p.recommendedInstances;
         j["recommendedSpeedX"] = p.recommendedSpeedX;
+        j["benchmarkMinAcceptableSpeedX"] = p.benchmarkMinAcceptableSpeedX;
+        j["recommendationMeetsFloor"] = p.recommendationMeetsFloor;
         j["configuredInstances"] = p.configuredInstances;
         j["configuredSpeedX"] = p.configuredSpeedX;
         j["watchEnabled"] = p.watchEnabled;
@@ -264,6 +293,10 @@ namespace FRCBananaSim::Fleet
             for (const auto& tj : j["trials"]) p.trials.push_back(TrialFromJson(tj));
         p.recommendedInstances = j.value("recommendedInstances", 0);
         p.recommendedSpeedX = j.value("recommendedSpeedX", 0.0);
+        p.benchmarkMinAcceptableSpeedX =
+            j.value("benchmarkMinAcceptableSpeedX", 0.0);
+        p.recommendationMeetsFloor =
+            j.value("recommendationMeetsFloor", true);
         p.configuredInstances = j.value("configuredInstances", 4);
         p.configuredSpeedX = j.value("configuredSpeedX", 10.0);
         p.watchEnabled = j.value("watchEnabled", false);
@@ -354,6 +387,8 @@ namespace FRCBananaSim::Fleet
         profile.trials.clear();
         profile.recommendedInstances = 0;
         profile.recommendedSpeedX = 0.0;
+        profile.benchmarkMinAcceptableSpeedX = minAcceptableSpeedX;
+        profile.recommendationMeetsFloor = false;
         profile.environmentLabel = EnvironmentLabel(config);
         profile.fieldPack = config.fieldPack;
         profile.fieldExtent = Headless::ToString(config.env.fieldExtent);
@@ -370,6 +405,12 @@ namespace FRCBananaSim::Fleet
         {
             FleetConfig trialConfig = config;
             trialConfig.workerCount = std::clamp(count, 1, kMaxWorkers);
+            // Probe at max requested speed regardless of the
+            // GUI Speed slider: achieved speed must measure
+            // capacity, not echo the pacing cap. Environment
+            // selection stays exactly as the user picked it.
+            trialConfig.speedX = kBenchmarkProbeSpeedX;
+            trialConfig.env.speedX = kBenchmarkProbeSpeedX;
             trialConfig.durationSimS = trialDurationSimS;
             trialConfig.watchEnabled = false;
 
@@ -444,13 +485,13 @@ namespace FRCBananaSim::Fleet
             if (progress && !progress(trial)) break;
         }
 
-        const int best = RecommendTrialIndex(profile.trials, minAcceptableSpeedX);
-        if (best >= 0)
-        {
-            profile.recommendedInstances =
-                profile.trials[static_cast<size_t>(best)].instances;
-            profile.recommendedSpeedX = config.speedX;
-        }
+        // Recommendation derives from measured trials only;
+        // config.workerCount / config.speedX never enter it.
+        const BenchmarkRecommendation rec =
+            RecommendFromTrials(profile.trials, minAcceptableSpeedX);
+        profile.recommendedInstances = rec.instances;
+        profile.recommendedSpeedX = rec.speedX;
+        profile.recommendationMeetsFloor = rec.meetsFloor;
         return true;
     }
 }
