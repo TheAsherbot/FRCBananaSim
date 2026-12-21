@@ -223,6 +223,7 @@ Across all 3D viewports, CAD exports, and simulation dynamics:
 - [MatchRecorder Guide](Docs/MatchRecorderGuide.md) — Recording matches/drive practice, live field view, playback (also see [tool README](FRCBananaSim/Source/Tools/MatchRecorder/README.md)).
 - [Shared-Memory Transport](Docs/SharedMemoryTransport.md) — Precision robot-code setup via the `halsim_bananasim` HALSim extension (protocol v4 + multi-robot slots); WebSocket is the fallback.
 - [Fleet Guide](Docs/FleetGuide.md) — Block 8C-3/8C-4: Fleet GUI app, FleetCoordinator worker pairs, environment picker, watched member, benchmark + `Saved/fleet_profile.json`.
+- [Sensor Noise Guide](Docs/SensorNoiseGuide.md) — engine-wide gyro/accel/encoder noise, seeded determinism, Allan calibration from recorder data.
 - [Headless Lockstep & Environment](Docs/HeadlessLockstepGuide.md) — Block 8C-1: `FRCBananaSimHeadless --lockstep --speed 1..20`, per-worker SHM/WS/NT4 ports, environment picker (field extent, balls, Limelight, robots, mechanisms, phase, pose jitter, battery, sensor noise), achieved-speed telemetry.
 - [Multi-Robot `SimulationWorld`](Docs/MultiRobotWorld.md) — Architecture of the 6-slot shared physics world, per-robot entity ownership, IPC channels, and `TeleportRobot`.
 - [FieldBuilder & Match Guide](Docs/FieldBuilderAndMatchGuide.md) — Authoring Season Field Packs (`field.json`, `visual.glb`, WPILib `apriltags.json`), indicator lights, and Practice/Match field rules.

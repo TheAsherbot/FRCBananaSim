@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Sensors/Models/EncoderSensorModel.h"
+#include "Robot/Sensors/NoiseStream.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -81,7 +82,22 @@ namespace FRCBananaSim::Robot::Sensors::Models
             filteredVelocityRadPerSec = sign * gearRatio * jointVelocity;
         }
 
-        // 4. Engineering Units Conversion (Rotations and RPS)
+        // 4. Noise above quantization (reported values only; history
+        //    above stays clean so velocity isn't noise-differentiated).
+        double reportedPosRad = quantizedPositionRad;
+        double reportedVelRadS = filteredVelocityRadPerSec;
+        if (noiseEnabled && noiseScale > 0)
+        {
+            uint64_t idx = static_cast<uint64_t>(accumulatedTime * 200.0);
+            uint64_t id = NoiseStream::StableId(sensorName);
+            constexpr double twoPi = 2.0 * std::numbers::pi;
+            reportedPosRad += noiseScale * posNoiseRot * twoPi *
+                NoiseStream::Gaussian(noiseSeed, slot, id, 0, idx);
+            reportedVelRadS += noiseScale * velNoiseRps * twoPi *
+                NoiseStream::Gaussian(noiseSeed, slot, id, 1, idx);
+        }
+        quantizedPositionRad = reportedPosRad;
+        filteredVelocityRadPerSec = reportedVelRadS;
         constexpr double invTwoPi = 1.0 / (2.0 * std::numbers::pi);
         positionRotations = quantizedPositionRad * invTwoPi;
         velocityRps = filteredVelocityRadPerSec * invTwoPi;

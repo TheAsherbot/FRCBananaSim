@@ -24,6 +24,7 @@
 #include "Vision/VisionSystem.h"
 #include "Headless/HeadlessEnvironment.h"
 #include "Robot/Sensors/Components/IMUComponent.h"
+#include "Robot/Sensors/Components/EncoderComponent.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyLockInterface.h>
@@ -313,6 +314,10 @@ namespace
             else if (m) { if (!Headless::ParseBatteryMode(v, opts.env.battery)) return badEnum("--battery", "fresh|sagging"); }
             else if (!valueFor("--sensor-noise", v, m)) return false;
             else if (m) { if (!Headless::ParseOnOff(v, opts.env.sensorNoise)) return badEnum("--sensor-noise", "off|on"); }
+            else if (!valueFor("--sensor-noise-scale", v, m)) return false;
+            else if (m) { if (!parseDouble("--sensor-noise-scale", v, opts.env.sensorNoiseScale) ||
+                              opts.env.sensorNoiseScale < 0.0 || opts.env.sensorNoiseScale > 2.0)
+                          { if (outError.empty()) outError = "--sensor-noise-scale must be 0..2"; return false; } }
             else if (!valueFor("--lockstep-ack-timeout-ms", v, m)) return false;
             else if (m)
             {
@@ -714,10 +719,17 @@ namespace
                 {
                     imu->model.SetNoiseEnabled(
                         env.sensorNoise,
-                        env.seed + static_cast<uint64_t>(slotIdx));
+                        env.seed + static_cast<uint64_t>(slotIdx),
+                        env.sensorNoiseScale);
                     ++imuCount;
                 }
             }
+            for (auto entity : slot->robot.ownedEntities)
+                if (auto* enc = outWorld.GetScene().GetComponent<
+                        Robot::Sensors::Components::EncoderComponent>(entity))
+                    enc->model.SetNoiseEnabled(env.sensorNoise,
+                        env.seed + static_cast<uint64_t>(slotIdx),
+                        env.sensorNoiseScale, static_cast<uint32_t>(slotIdx));
             if (slotIdx == 0)
             {
                 std::cout << "[HeadlessEnv] mechanisms="
@@ -725,7 +737,7 @@ namespace
                           << " battery=" << Headless::ToString(env.battery)
                           << " sensorNoise=" << (env.sensorNoise ? "on" : "off")
                           << " imuCount=" << imuCount
-                          << " (encoder noise: quantization only, not modeled)\n";
+                          << " sensorNoiseScale=" << env.sensorNoiseScale << " seed=" << env.seed << "\n";
                 if (env.sensorNoise && imuCount == 0)
                     std::cout << "[HeadlessEnv] WARNING: --sensor-noise on but robot "
                                  "has no IMU; noise has no effect\n";

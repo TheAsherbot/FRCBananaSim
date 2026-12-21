@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <array>
+#include <string>
 
 namespace FRCBananaSim::Robot::Sensors::Models
 {
@@ -52,6 +53,20 @@ namespace FRCBananaSim::Robot::Sensors::Models
         double GetPositionRotations() const;
         double GetVelocityRps() const;
         double GetRawPositionRad() const;
+        // Sensor noise (SN-2): excess above CPR quantization.
+        void SetNoiseParams(double posStdDevRot, double velStdDevRps,
+                            const std::string& name = "encoder")
+        { posNoiseRot=posStdDevRot; velNoiseRps=velStdDevRps; sensorName=name; }
+        void SetNoiseEnabled(bool enabled, uint64_t seed, double scale = 1.0,
+                             uint32_t robotSlot = 0)
+        { noiseEnabled=enabled; noiseSeed=seed; noiseScale=scale; slot=robotSlot;
+          if (enabled) { // labeled preset priors if sidecar zero
+              if (posNoiseRot<=0) posNoiseRot=0.0005;
+              if (velNoiseRps<=0) velNoiseRps=0.005; } }
+        // Convenience for tests
+        void SetNoise(double p,double v,bool e,uint64_t seed,double sc=1.0,
+                      uint32_t rs=0,const std::string& n="encoder")
+        { SetNoiseParams(p,v,n); SetNoiseEnabled(e,seed,sc,rs); }
         uint32_t GetCPR() const;
         double GetGearRatio() const;
         bool IsInverted() const;
@@ -76,5 +91,8 @@ namespace FRCBananaSim::Robot::Sensors::Models
         size_t historyCount = 0;
         size_t headIndex = 0;
         double accumulatedTime = 0.0;
+        double posNoiseRot=0.0, velNoiseRps=0.0, noiseScale=1.0;
+        bool noiseEnabled=false; uint64_t noiseSeed=1337; uint32_t slot=0;
+        std::string sensorName="encoder";
     };
 }

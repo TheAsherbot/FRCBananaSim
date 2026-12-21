@@ -21,6 +21,8 @@
 #include "Robot/ElevatorMechanismTest.h"
 #include "Robot/ArmFourBarFlywheelTest.h"
 #include "Robot/SensorSuiteTest.h"
+#include "Sensors/SensorNoiseTest.h"
+#include "Calibration/SensorNoiseFitTest.h"
 #include "Robot/DeviceSlotMapTest.h"
 #include "Bridge/SimDeviceLockstepTest.h"
 #include "Bridge/SharedMemoryBridgeTest.h"
@@ -91,6 +93,8 @@ using FRCBananaSim::Tests::RunRobotSchemaTest;
 using FRCBananaSim::Tests::RunElevatorMechanismTest;
 using FRCBananaSim::Tests::RunArmFourBarFlywheelTest;
 using FRCBananaSim::Tests::RunSensorSuiteTest;
+using FRCBananaSim::Tests::RunSensorNoiseTest;
+using FRCBananaSim::Tests::RunSensorNoiseFitTest;
 using FRCBananaSim::Tests::RunDeviceSlotMapTest;
 using FRCBananaSim::Tests::RunSimDeviceLockstepTest;
 using FRCBananaSim::Tests::RunSharedMemoryBridgeTest;
@@ -241,6 +245,16 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunSensorSuiteTest(ctx);
+        }
+        else if (arg == "--sensor-noise")
+        {
+            runAll = false;
+            RunSensorNoiseTest(ctx);
+        }
+        else if (arg == "--sensor-noise-fit")
+        {
+            runAll = false;
+            RunSensorNoiseFitTest(ctx);
         }
         else if (arg == "--device-slot-map")
         {

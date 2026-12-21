@@ -45,7 +45,7 @@ namespace FRCBananaSim::Fleet
         label += Headless::ToString(e.phase);
         label += ", battery ";
         label += Headless::ToString(e.battery);
-        label += e.sensorNoise ? ", noise on" : ", noise off";
+        label += e.sensorNoise ? ", noise on x" + std::to_string(e.sensorNoiseScale) : ", noise off";
         label += ", pack " + (c.fieldPack.empty() ? std::string("none") : c.fieldPack);
         return label;
     }

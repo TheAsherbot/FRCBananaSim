@@ -403,6 +403,7 @@ namespace FRCBananaSim::Tools::Fleet
             { "seed", m_seedBase },
             { "battery", kBatteryLabels[std::clamp(m_batteryIdx, 0, 1)] },
             { "sensorNoise", m_sensorNoise },
+            { "sensorNoiseScale", m_sensorNoiseScale },
         };
         j["sweep"] = {
             { "envVar", m_sweepEnvVarBuf },
@@ -497,6 +498,7 @@ namespace FRCBananaSim::Tools::Fleet
             if (JsonString(e, "battery", s))
                 m_batteryIdx = IndexOfLabel(kBatteryLabels, 2, s, m_batteryIdx);
             if (JsonBool(e, "sensorNoise", b)) m_sensorNoise = b;
+            if (JsonDouble(e, "sensorNoiseScale", d)) m_sensorNoiseScale = std::clamp(float(d),0.0f,2.0f);
         }
         if (j.contains("sweep") && j["sweep"].is_object())
         {
@@ -653,6 +655,7 @@ namespace FRCBananaSim::Tools::Fleet
         env.seed = m_seedBase;
         env.battery = static_cast<Headless::BatteryMode>(m_batteryIdx);
         env.sensorNoise = m_sensorNoise;
+        env.sensorNoiseScale = m_sensorNoiseScale;
         return c;
     }
 
@@ -1022,6 +1025,7 @@ namespace FRCBananaSim::Tools::Fleet
             int idx = m_sensorNoise ? 1 : 0;
             if (Combo("Sensor noise", idx, kOnOffLabels, 2)) m_sensorNoise = (idx == 1);
         }
+        ImGui::SliderFloat("Noise scale", &m_sensorNoiseScale, 0.0f, 2.0f, "%.2fx");
 
         ImGui::SeparatorText("Per-worker sweep (optional)");
         ImGui::InputText("Sweep env var", m_sweepEnvVarBuf, sizeof(m_sweepEnvVarBuf));

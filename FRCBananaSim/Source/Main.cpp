@@ -2587,6 +2587,28 @@ int main(int argc, char* argv[])
                 if (ImGui::BeginTabItem("Sensors & Ballistics"))
                 {
                     ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.4f, 1.0f), "IMU & SIDECAR SENSORS");
+                    {
+                        static bool noiseOn = false;
+                        static float noiseScale = 1.0f;
+                        bool changed = ImGui::Checkbox("Sensor Noise", &noiseOn);
+                        ImGui::SameLine();
+                        changed |= ImGui::SliderFloat("Noise Scale", &noiseScale, 0.0f, 2.0f, "%.2fx");
+                        if (changed)
+                        {
+                            for (const auto& [n, e] : robot.sensorEntities)
+                            {
+                                if (auto* imu = scene.GetComponent<IMUComponent>(e))
+                                    imu->model.SetNoiseEnabled(noiseOn, 2352, noiseScale);
+                                if (auto* enc = scene.GetComponent<EncoderComponent>(e))
+                                    enc->model.SetNoiseEnabled(noiseOn, 2352, noiseScale, 0);
+                            }
+                        }
+                        for (const auto& [n, e] : robot.sensorEntities)
+                            if (auto* imu = scene.GetComponent<IMUComponent>(e))
+                                ImGui::Text("Gyro bias z %.4f deg/s | heading error %.2f deg",
+                                    glm::degrees(imu->model.GetGyroBiasRadPerSec().z),
+                                    glm::degrees(imu->model.GetHeadingErrorRad()));
+                    }
                     for (const auto& [sensorName, sensorEntity] : robot.sensorEntities)
                     {
                         if (scene.GetComponent<IMUComponent>(sensorEntity))

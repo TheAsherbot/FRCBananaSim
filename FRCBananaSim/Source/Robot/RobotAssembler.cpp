@@ -1801,6 +1801,7 @@ namespace FRCBananaSim::Robot
                     enc.targetJoint = jIt->second;
                 }
                 enc.model = Sensors::Models::EncoderSensorModel(s.cpr, s.sensorToMechanismRatio, s.inverted, s.offsetRad);
+                enc.model.SetNoiseParams(s.encoderPositionNoiseStdDevRot, s.encoderVelocityNoiseStdDevRps, s.name);
                 scene.AddComponent(se, enc);
             }
             else if (s.type == "imu_pigeon2" || s.type == "imu_navx")
@@ -1815,6 +1816,16 @@ namespace FRCBananaSim::Robot
                 cfg.gyroNoiseStdDevRadS = s.gyroNoiseStdDevRadS;
                 cfg.gyroBiasRandomWalkRadS2 = s.gyroBiasRandomWalkRadS2;
                 cfg.accelNoiseStdDevMS2 = s.accelNoiseStdDevMS2;
+                cfg.gyroWhiteNoiseDensity = s.gyroWhiteNoiseDensity;
+                cfg.gyroBiasInstability = s.gyroBiasInstability;
+                cfg.gyroBiasCorrelationTimeS = s.gyroBiasCorrelationTimeS;
+                cfg.gyroInitialBiasStdDev = s.gyroInitialBiasStdDev;
+                cfg.gyroScaleFactorErrorPpm = s.gyroScaleFactorErrorPpm;
+                cfg.accelWhiteNoiseDensity = s.accelWhiteNoiseDensity;
+                cfg.accelBiasStdDev = s.accelBiasStdDev;
+                cfg.accelScaleFactorErrorPpm = s.accelScaleFactorErrorPpm;
+                cfg.sensorName = s.name;
+                cfg.enableNoise = false; // engine toggle turns on (Main/headless/Fleet)
                 imu.model = Sensors::Models::IMUSensorModel(cfg);
                 imu.model.Reset(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(worldSpawnOrientation));
                 scene.AddComponent(se, imu);

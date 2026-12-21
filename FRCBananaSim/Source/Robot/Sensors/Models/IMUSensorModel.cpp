@@ -4,17 +4,54 @@
  */
 
 #include "Robot/Sensors/Models/IMUSensorModel.h"
+#include "Robot/Sensors/NoiseStream.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 
 namespace FRCBananaSim::Robot::Sensors::Models
 {
-    IMUSensorModel::IMUSensorModel(const IMUConfig& config)
-        : config(config),
-        rng(config.randomSeed),
-        normalDist(0.0, 1.0)
-    {}
+    IMUSensorModel::IMUSensorModel(const IMUConfig& cfg) : config(cfg)
+    {
+        // Canonicalize legacy fields.
+        if (config.gyroWhiteNoiseDensity <= 0) config.gyroWhiteNoiseDensity = config.gyroNoiseStdDevRadS;
+        if (config.accelWhiteNoiseDensity <= 0) config.accelWhiteNoiseDensity = config.accelNoiseStdDevMS2;
+        DrawInitialBias();
+    }
+    double IMUSensorModel::Gauss(uint32_t ch, uint64_t idx) const
+    {
+        return NoiseStream::Gaussian(config.randomSeed, config.robotSlot,
+            NoiseStream::StableId(config.sensorName), ch, idx);
+    }
+    void IMUSensorModel::DrawInitialBias()
+    {
+        biasDrawn = true;
+        if (!config.enableNoise) { gyroBias = glm::dvec3(0.0); accelBias = glm::dvec3(0.0); return; }
+        double sc = config.noiseScale;
+        gyroBias = glm::dvec3(
+            sc * config.gyroInitialBiasStdDev * Gauss(100, powerCycleCount),
+            sc * config.gyroInitialBiasStdDev * Gauss(101, powerCycleCount),
+            sc * config.gyroInitialBiasStdDev * Gauss(102, powerCycleCount));
+        accelBias = glm::dvec3(
+            sc * config.accelBiasStdDev * Gauss(110, powerCycleCount),
+            sc * config.accelBiasStdDev * Gauss(111, powerCycleCount),
+            sc * config.accelBiasStdDev * Gauss(112, powerCycleCount));
+    }
+    void IMUSensorModel::PowerCycle() { ++powerCycleCount; errorQuat = glm::dquat(1,0,0,0); DrawInitialBias(); }
+    void IMUSensorModel::SetNoiseEnabled(bool enabled, uint64_t seed, double scale)
+    {
+        config.enableNoise = enabled; config.randomSeed = seed;
+        config.noiseScale = std::clamp(scale, 0.0, 2.0);
+        if (enabled)
+        {
+            // Labeled preset priors (not measured) so toggle is never a no-op.
+            if (config.gyroWhiteNoiseDensity <= 0) config.gyroWhiteNoiseDensity = 0.001;
+            if (config.gyroBiasInstability <= 0 && config.gyroBiasRandomWalkRadS2 <= 0)
+                config.gyroBiasInstability = 0.0001;
+            if (config.accelWhiteNoiseDensity <= 0) config.accelWhiteNoiseDensity = 0.01;
+        }
+        errorQuat = glm::dquat(1,0,0,0); simTimeS = 0.0; DrawInitialBias();
+    }
 
     void IMUSensorModel::Update(const glm::dvec3& trueAngularVelocityNWU,
         const glm::dvec3& cgWorldAccelerationNWU,
@@ -35,29 +72,38 @@ namespace FRCBananaSim::Robot::Sensors::Models
         previousAngularVelocity = trueAngularVelocityNWU;
         hasPreviousAngularVelocity = true;
 
-        // 2. Gyroscope Gauss-Markov Bias Drift & White Noise
-        if (config.enableNoise && config.gyroBiasRandomWalkRadS2 > 1e-9)
+        // 2. Gyro bias (Gauss-Markov OU) + white noise, counter-based.
+        simTimeS += dt;
+        const uint64_t sampleIndex = static_cast<uint64_t>(
+            simTimeS * std::max(1.0, config.sampleRateHz));
+        const double sc = config.enableNoise ? config.noiseScale : 0.0;
+        if (sc > 0)
         {
-            double decay = std::max(0.0, 1.0 - (dt / gyroBiasCorrelationTimeS));
-            double biasDiffusion = config.gyroBiasRandomWalkRadS2 * std::sqrt(dt);
-
-            gyroBias.x = (decay * gyroBias.x) + (biasDiffusion * normalDist(rng));
-            gyroBias.y = (decay * gyroBias.y) + (biasDiffusion * normalDist(rng));
-            gyroBias.z = (decay * gyroBias.z) + (biasDiffusion * normalDist(rng));
+            double tau = std::max(1.0, config.gyroBiasCorrelationTimeS);
+            double decay = std::exp(-dt / tau);
+            double sigma;
+            if (config.gyroBiasInstability > 0)
+                sigma = sc * config.gyroBiasInstability * std::sqrt(std::max(0.0, 1.0 - decay*decay));
+            else
+                sigma = sc * config.gyroBiasRandomWalkRadS2 * std::sqrt(dt);
+            if (sigma > 0)
+            {
+                gyroBias.x = decay*gyroBias.x + sigma*Gauss(10, sampleIndex);
+                gyroBias.y = decay*gyroBias.y + sigma*Gauss(11, sampleIndex);
+                gyroBias.z = decay*gyroBias.z + sigma*Gauss(12, sampleIndex);
+            }
         }
-
         glm::dvec3 gyroNoise(0.0);
-        if (config.enableNoise && config.gyroNoiseStdDevRadS > 1e-9)
+        if (sc > 0 && config.gyroWhiteNoiseDensity > 0)
         {
-            double noiseScale = config.gyroNoiseStdDevRadS / std::sqrt(dt);
-            gyroNoise = glm::dvec3(
-                noiseScale * normalDist(rng),
-                noiseScale * normalDist(rng),
-                noiseScale * normalDist(rng)
-            );
+            double stddev = sc * config.gyroWhiteNoiseDensity *
+                            std::sqrt(std::max(1.0, config.sampleRateHz));
+            gyroNoise = glm::dvec3(stddev*Gauss(0,sampleIndex),
+                                   stddev*Gauss(1,sampleIndex),
+                                   stddev*Gauss(2,sampleIndex));
         }
-
-        glm::dvec3 noisyBodyOmega = trueAngularVelocityNWU + gyroBias + gyroNoise;
+        const double scaleErr = 1.0 + sc * config.gyroScaleFactorErrorPpm * 1e-6;
+        glm::dvec3 noisyBodyOmega = trueAngularVelocityNWU * scaleErr + gyroBias + gyroNoise;
 
         // Transform angular velocity from body frame to sensor mounting frame
         glm::dmat3 mountRotInv = glm::transpose(glm::mat3_cast(config.mountRotationQuat));
@@ -74,7 +120,24 @@ namespace FRCBananaSim::Robot::Sensors::Models
         // Sensor-frame orientation: yaw/pitch/roll, rates, and accel all
         // describe the same mounted sensor, so the mount rotation applies
         // here exactly as it does to rates/accel above/below.
-        orientationQuat = glm::normalize(chassisOrientationNWU * config.mountRotationQuat);
+        // Reported heading integrates noisy rate via error quaternion:
+        // bias/noise/scale error accumulate as real heading drift.
+        // Noise off => error identity => identical to true orientation.
+        if (sc > 0)
+        {
+            glm::dvec3 errRate = gyroBias + gyroNoise +
+                trueAngularVelocityNWU * (scaleErr - 1.0);
+            glm::dquat omegaQ(0.0, errRate.x, errRate.y, errRate.z);
+            glm::dquat dq = errorQuat * omegaQ;
+            errorQuat = glm::normalize(glm::dquat(
+                errorQuat.w + 0.5*dt*dq.w, errorQuat.x + 0.5*dt*dq.x,
+                errorQuat.y + 0.5*dt*dq.y, errorQuat.z + 0.5*dt*dq.z));
+        }
+        orientationQuat = glm::normalize(chassisOrientationNWU * config.mountRotationQuat * errorQuat);
+        {
+            glm::dmat3 eMat = glm::mat3_cast(errorQuat);
+            headingErrorRad = std::atan2(eMat[0][1], eMat[0][0]);
+        }
         {
             glm::dmat3 oMat = glm::mat3_cast(orientationQuat);
             const double orientationYawRad = std::atan2(oMat[0][1], oMat[0][0]);
@@ -121,12 +184,15 @@ namespace FRCBananaSim::Robot::Sensors::Models
         glm::dvec3 mountSpecificForce = mountRotInv * totalBodySpecificForce;
 
         // Accelerometer white noise injection
-        if (config.enableNoise && config.accelNoiseStdDevMS2 > 1e-9)
+        mountSpecificForce *= (1.0 + sc * config.accelScaleFactorErrorPpm * 1e-6);
+        mountSpecificForce += accelBias;
+        if (sc > 0 && config.accelWhiteNoiseDensity > 0)
         {
-            double noiseScale = config.accelNoiseStdDevMS2 / std::sqrt(dt);
-            mountSpecificForce.x += noiseScale * normalDist(rng);
-            mountSpecificForce.y += noiseScale * normalDist(rng);
-            mountSpecificForce.z += noiseScale * normalDist(rng);
+            double stddev = sc * config.accelWhiteNoiseDensity *
+                            std::sqrt(std::max(1.0, config.sampleRateHz));
+            mountSpecificForce.x += stddev * Gauss(20, sampleIndex);
+            mountSpecificForce.y += stddev * Gauss(21, sampleIndex);
+            mountSpecificForce.z += stddev * Gauss(22, sampleIndex);
         }
 
         measuredSpecificForce = mountSpecificForce;
@@ -147,7 +213,8 @@ namespace FRCBananaSim::Robot::Sensors::Models
         hasPreviousAngularVelocity = false;
         previousOrientationYawRad = orientationYawRad;
         hasPreviousOrientationYaw = true;
-        gyroBias = glm::dvec3(0.0);
+        if (rezeroYaw) { errorQuat = glm::dquat(1,0,0,0); headingErrorRad = 0.0; }
+        // Bias persists across re-zero (real device); PowerCycle redraws.
     }
 
     double IMUSensorModel::GetYawRad() const { return continuousYawRad; }

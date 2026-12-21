@@ -196,6 +196,7 @@ namespace FRCBananaSim::Fleet
         add("--seed", std::to_string(a.seed));
         add("--battery", Headless::ToString(e.battery));
         add("--sensor-noise", e.sensorNoise ? "on" : "off");
+        add("--sensor-noise-scale", std::to_string(e.sensorNoiseScale));
         if (e.hasPose)
             add("--pose", Num(e.poseXM) + "," + Num(e.poseYM) + "," + Num(e.poseHeadingDeg));
         add("--lockstep-ack-timeout-ms", std::to_string(e.lockstepAckTimeoutMs));

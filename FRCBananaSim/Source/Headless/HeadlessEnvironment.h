@@ -74,6 +74,7 @@ namespace FRCBananaSim::Headless
         uint64_t seed = 2352;             ///< Jitter/noise seed; always printed.
         BatteryMode battery = BatteryMode::Fresh;
         bool sensorNoise = false;
+        double sensorNoiseScale = 1.0; ///< 0..2
         int lockstepAckTimeoutMs = 5000;
         double lockstepConnectTimeoutS = 30.0;
     };

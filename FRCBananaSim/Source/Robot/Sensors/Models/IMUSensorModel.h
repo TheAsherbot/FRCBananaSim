@@ -7,7 +7,8 @@
 
 #include <glm/vec3.hpp>
 #include <glm/gtc/quaternion.hpp>
-#include <random>
+#include <cstdint>
+#include <string>
 
 namespace FRCBananaSim::Robot::Sensors::Models
 {
@@ -19,11 +20,26 @@ namespace FRCBananaSim::Robot::Sensors::Models
     {
         glm::dvec3 mountOffsetM = { 0.0, 0.0, 0.0 };              ///< Translation offset from chassis center of mass (m).
         glm::dquat mountRotationQuat = { 1.0, 0.0, 0.0, 0.0 };    ///< Mounting rotation quaternion in body coordinates.
-        double gyroNoiseStdDevRadS = 0.0;                         ///< Gyroscope white noise standard deviation (rad/s).
-        double gyroBiasRandomWalkRadS2 = 0.0;                     ///< Gyroscope bias random walk rate (rad/s^2).
-        double accelNoiseStdDevMS2 = 0.0;                         ///< Accelerometer white noise standard deviation (m/s^2).
-        uint64_t randomSeed = 1337;                               ///< Deterministic random seed for headless reproducibility.
-        bool enableNoise = true;                                  ///< Set false for deterministic noise-free calibration replay.
+        // Legacy sidecar fields (migrated to canonical densities on load;
+        // density = legacy stddev because std = density*sqrt(rate)).
+        double gyroNoiseStdDevRadS = 0.0;
+        double gyroBiasRandomWalkRadS2 = 0.0;
+        double accelNoiseStdDevMS2 = 0.0;
+        // Canonical parameters (Sensor Noise Plan v1).
+        double gyroWhiteNoiseDensity = 0.0;      ///< rad/s/sqrt(Hz)
+        double gyroBiasInstability = 0.0;        ///< rad/s, Gauss-Markov magnitude
+        double gyroBiasCorrelationTimeS = 300.0; ///< s
+        double gyroInitialBiasStdDev = 0.0;      ///< rad/s per power cycle
+        double gyroScaleFactorErrorPpm = 0.0;
+        double accelWhiteNoiseDensity = 0.0;     ///< m/s^2/sqrt(Hz)
+        double accelBiasStdDev = 0.0;            ///< m/s^2 per axis
+        double accelScaleFactorErrorPpm = 0.0;
+        double noiseScale = 1.0;                 ///< 0..2 robustness multiplier
+        double sampleRateHz = 200.0;             ///< modeled device update rate
+        uint32_t robotSlot = 0;
+        std::string sensorName = "imu";
+        uint64_t randomSeed = 1337;
+        bool enableNoise = true;
     };
 
     /**
@@ -66,21 +82,10 @@ namespace FRCBananaSim::Robot::Sensors::Models
          *  toggle is never a silent no-op; disabling zeroes the
          *  stochastic terms for deterministic runs. Seed makes
          *  noise reproducible across workers/speeds. */
-        void SetNoiseEnabled(bool enabled, uint64_t seed)
-        {
-            config.enableNoise = enabled;
-            config.randomSeed = seed;
-            rng.seed(seed);
-            if (enabled)
-            {
-                if (config.gyroNoiseStdDevRadS <= 0.0)
-                    config.gyroNoiseStdDevRadS = 0.001;      // preset
-                if (config.gyroBiasRandomWalkRadS2 <= 0.0)
-                    config.gyroBiasRandomWalkRadS2 = 0.0001; // preset
-                if (config.accelNoiseStdDevMS2 <= 0.0)
-                    config.accelNoiseStdDevMS2 = 0.01;       // preset
-            }
-        }
+        void SetNoiseEnabled(bool enabled, uint64_t seed, double scale = 1.0);
+        void PowerCycle(); ///< redraw initial bias (real device behavior)
+        glm::dvec3 GetGyroBiasRadPerSec() const { return gyroBias; }
+        double GetHeadingErrorRad() const { return headingErrorRad; }
 
         // Gyroscope Accessors (WPILib NWU Standard)
         double GetYawRad() const;
@@ -110,12 +115,14 @@ namespace FRCBananaSim::Robot::Sensors::Models
         double previousOrientationYawRad = 0.0;
         bool hasPreviousOrientationYaw = false;
 
-        // Gauss-Markov Bias State
         glm::dvec3 gyroBias = { 0.0, 0.0, 0.0 };
-        static constexpr double gyroBiasCorrelationTimeS = 300.0; // 5-minute bias drift time constant
-
-        // Deterministic Pseudo-Random Number Generator
-        std::mt19937_64 rng;
-        std::normal_distribution<double> normalDist;
+        glm::dvec3 accelBias = { 0.0, 0.0, 0.0 };
+        glm::dquat errorQuat = { 1.0, 0.0, 0.0, 0.0 }; ///< integrated noise/bias orientation error
+        double headingErrorRad = 0.0;
+        double simTimeS = 0.0;
+        uint64_t powerCycleCount = 0;
+        bool biasDrawn = false;
+        double Gauss(uint32_t channel, uint64_t sampleIndex) const;
+        void DrawInitialBias();
     };
 }

@@ -101,6 +101,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Calibration/CalibrationParameterRegistry.cpp
     FRCBananaSim/Source/Calibration/CalibrationOverlay.cpp
     FRCBananaSim/Source/Calibration/LimelightFetch.cpp
+    FRCBananaSim/Source/Calibration/SensorNoiseFit.cpp
     FRCBananaSim/Source/Calibration/LogBundleImporter.cpp
     FRCBananaSim/Source/Calibration/ReplayRunner.cpp
     FRCBananaSim/Source/Calibration/ReplayStreams.cpp
@@ -232,6 +233,7 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Interaction/Model/RollerBallContactModel.cpp
     FRCBananaSim/Source/Interaction/Model/CompliantSurfaceModel.cpp
     FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp
+    FRCBananaSim/Source/Robot/Sensors/NoiseStream.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/EncoderSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Models/IMUSensorModel.cpp
     FRCBananaSim/Source/Robot/Sensors/Systems/SensorSystem.cpp
@@ -546,6 +548,8 @@ set(TEST_SOURCES
     Tests/Robot/ArmFourBarFlywheelTest.cpp
     Tests/Robot/DifferentialMechanismTest.cpp
     Tests/Robot/SensorSuiteTest.cpp
+    Tests/Sensors/SensorNoiseTest.cpp
+    Tests/Calibration/SensorNoiseFitTest.cpp
     Tests/Robot/DeviceSlotMapTest.cpp
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Bridge/SharedMemoryBridgeTest.cpp
@@ -645,6 +649,8 @@ add_test(NAME ElevatorMechanismTest COMMAND FRCBananaSim_Tests --elevator-mechan
 add_test(NAME ArmFourBarFlywheelTest COMMAND FRCBananaSim_Tests --arm-fourbar-flywheel)
 add_test(NAME DifferentialMechanismTest COMMAND FRCBananaSim_Tests --differential-mechanism)
 add_test(NAME SensorSuiteTest COMMAND FRCBananaSim_Tests --sensors)
+add_test(NAME SensorNoiseTest COMMAND FRCBananaSim_Tests --sensor-noise)
+add_test(NAME SensorNoiseFitTest COMMAND FRCBananaSim_Tests --sensor-noise-fit)
 add_test(NAME SimDeviceLockstepTest COMMAND FRCBananaSim_Tests --simdevice-lockstep)
 add_test(NAME SharedMemoryBridgeTest COMMAND FRCBananaSim_Tests --shared-memory)
 add_test(NAME LockstepEndToEndTest COMMAND FRCBananaSim_Tests --lockstep-e2e)
