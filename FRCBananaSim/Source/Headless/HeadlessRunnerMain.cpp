@@ -90,6 +90,7 @@ namespace
         bool verbose = false;
         bool profileSlices = false;
         bool syntheticLockstep = false;
+        int extraBalls = 0;
         bool helpRequested = false;
         std::vector<char*> robotArgv;
     };
@@ -128,6 +129,7 @@ namespace
             << "  --lockstep-connect-timeout-s <s>   Client connect wait (default 30)\n"
             << "  --profile-slices         Print per-stage slice breakdown (Jolt/contact/1kHz/SHM/lockstep)\n"
             << "  --synthetic-lockstep     Spawn in-process SHM lockstep client for slot 0 (with --lockstep)\n"
+            << "  --extra-balls <N>        Spawn N extra floor balls (e.g. 92 on Block_Field = 500 total)\n"
             << "  --verbose                Print per-50ms physics & ball telemetry\n"
             << "  --help, -h               Show this help\n";
     }
@@ -342,6 +344,17 @@ namespace
             }
             else if (!valueFor("--lockstep-connect-timeout-s", v, m)) return false;
             else if (m) { if (!parseDouble("--lockstep-connect-timeout-s", v, opts.env.lockstepConnectTimeoutS)) return false; }
+            else if (!valueFor("--extra-balls", v, m)) return false;
+            else if (m)
+            {
+                long long nb = 0;
+                if (!parseLong("--extra-balls", v, nb) || nb < 0)
+                {
+                    if (outError.empty()) outError = "--extra-balls must be >= 0";
+                    return false;
+                }
+                opts.extraBalls = static_cast<int>(nb);
+            }
             else
             {
                 // Forward robot selection flags (--robot, --manifest, --sidecar, --materials)
@@ -757,6 +770,19 @@ namespace
                     std::cout << "[HeadlessEnv] WARNING: --sensor-noise on but robot "
                                  "has no IMU; noise has no effect\n";
             }
+        }
+        if (opts.extraBalls > 0)
+        {
+            const int cols = 10;
+            for (int bi = 0; bi < opts.extraBalls; ++bi)
+            {
+                const int row = bi / cols;
+                const int col = bi % cols;
+                const float x = -1.5f + static_cast<float>(col) * 0.22f;
+                const float z = 1.6f + static_cast<float>(row) * 0.22f;
+                outWorld.SpawnFreeGamePiece(glm::vec3(x, 0.085f, z), glm::vec3(0.0f));
+            }
+            std::cout << "[HeadlessEnv] extraBalls=" << opts.extraBalls << "\n";
         }
         return true;
     }

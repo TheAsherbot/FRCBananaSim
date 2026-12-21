@@ -125,4 +125,22 @@ Key observations:
 
 ## Optimization Log (A/B Trials)
 
-*(Step 1+ entries will be recorded below, one entry per A/B test including reverted trials.)*
+### Trial 1 — Level 1A: Lock-Free, Flat-Indexed, String-Free `ContactListenerImpl` (**KEPT**)
+- **Change:** Replaced `ContactListenerImpl` per-contact mutexes (`materialMutex`, `subShapeMutex`, `compliantMutex`) and `std::string`/`std::unordered_map` lookups in [JoltContext.cpp](FRCBananaSim/Source/Physics/JoltContext.cpp) with:
+  - Precomputed flat 2D `FlatContactPairProps` table indexed by interned `uint16_t` material IDs.
+  - Pre-allocated `BodyContactSlot` array (`PhysicsConfig::maxBodies = 10240`) indexed by `BodyID::GetIndex()` with `GetIndexAndSequenceNumber()` generation guard, holding `materialId`, `OneWayGate` fast flag, `GamePieceContactProps`, and flat `tag`-indexed `subShapes` vector.
+  - Lock-free `CompliantThreadShard` thread-local accumulation + atomic `currSupportFlag` merged post-`Update()` in `FinalizeCompliantStep()`.
+  - Also added `--extra-balls <N>` to `FRCBananaSimHeadless` to benchmark exact 500-ball workloads.
+- **A/B Benchmark Results (vs. Step 0 Baseline):**
+  - `drive-into-balls` (408 balls, 5 sim-s, uninstrumented): **`2.099 s` -> `1.088 s` (1.93× faster)**
+  - `drive-into-balls` (408 balls, 5 sim-s, `--profile-slices`): `2.177 s` (`2.297x`) -> **`1.090 s` (`4.589x`)**
+    - `PhysicsFixedUpdate`: `1,564.68 ms` -> **`498.28 ms` (3.14× faster)**
+    - `ContactListener TOTAL CPU-sum`: `16,528.99 ms` -> **`164.10 ms` (100.7× faster)** (`OnContactValidate`: `1,611.99 -> 6.81 ms`; `OnContactPersisted`: `14,893.08 -> 156.93 ms`; `ApplyMaterialPair`: `7,956.17 -> 27.92 ms`)
+  - `drive-into-balls` (500 balls, `--extra-balls 92`, 5 sim-s): **`1.167 s` (`4.284x`)**, `ContactListener TOTAL CPU-sum = 199.63 ms` across `1.20M` callbacks.
+  - `intake-drive` (408 balls, 5 sim-s): `2.005 s` (`2.494x`) -> **`1.022 s` (`4.892x`, 1.96× faster)**
+  - `halsim` 1-robot MT (idle, 408 balls): `0.540 s` (`9.265x`) -> **`0.516 s` (`9.685x`)**
+  - `halsim` 1-robot Lockstep + synthetic SHM (ST Jolt): `0.587 s` (`8.512x`) -> **`0.395 s` (`12.672x`)**
+  - `Fleet.exe --benchmark` (16 workers, 3 sim-s, 408 balls): `77.028` -> **`93.141` agg sim-s/wall-s (+20.9%)**, `minSpeedX` `4.579x -> 5.514x`.
+- **QA:**
+  - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.45 s`).
+  - Lockstep determinism verified at `10x` and `20x` (`finalPose=(3.246,4.014,-0.003deg)` identical).
