@@ -7,6 +7,7 @@
 #include "Vision/VisionSystem.h"
 #include "Field/FieldSchema.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
+#include "Robot/Sensors/NoiseStream.h"
 #include "Vision/AprilTagPnPSolver.h"
 #include "Vision/ColorContourSolver.h"
 #include "Vision/LatencyRingBuffer.h"
@@ -19,7 +20,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <random>
 
 namespace FRCBananaSim::Vision
 {
@@ -1110,9 +1110,31 @@ namespace FRCBananaSim::Vision
         const double camYawDeg = RadToDeg(std::atan2(fwdWpi.y, fwdWpi.x));
         const double camPitchDeg = RadToDeg(std::asin(std::clamp(fwdWpi.z, -1.0, 1.0)));
 
-        std::mt19937 rng(0xB10C10u + static_cast<uint32_t>(camIndex * 1009u + st.frameCounter));
-        std::normal_distribution<double> gauss(0.0, 1.0);
-        const double noiseAmp = st.config.optics.sensorNoiseStdDev;
+        // Seeded analytical noise (stddev path): off by default, in which case
+        // noiseAmp is 0 and every perturbation below is exactly zero, so the
+        // reported pose/corners/stddevs are the clean analytical values.
+        // When on, draws are pure functions of (seed, robotSlot, camera name,
+        // channel, frameCounter) via NoiseStream: same seed = same stream,
+        // independent of call order, other cameras/sensors, and sim speed.
+        // Pixel mode never reaches this function, so optics shader noise is
+        // not double-counted.
+        const double noiseAmp = sensorNoiseEnabled_
+            ? std::max(0.0, st.config.optics.sensorNoiseStdDev)
+                  * std::clamp(sensorNoiseScale_, 0.0, 2.0)
+            : 0.0;
+        const uint64_t noiseSensorId = Robot::Sensors::NoiseStream::StableId(
+            "limelight-analytical:" + st.config.name);
+        auto gauss = [&](uint32_t channel) -> double
+        {
+            return Robot::Sensors::NoiseStream::Gaussian(
+                sensorNoiseSeed_, sensorNoiseRobotSlot_, noiseSensorId,
+                channel, static_cast<uint64_t>(st.frameCounter));
+        };
+        // NoiseStream channels: 1..5 = MT1 x/y/yaw, MT2 x/y; tag corners are
+        // keyed by tag id (not visibility order) at 1000 + id*8 + corner*2 + axis.
+        constexpr uint32_t kChMt1X = 1, kChMt1Y = 2, kChMt1Yaw = 3;
+        constexpr uint32_t kChMt2X = 4, kChMt2Y = 5;
+        constexpr uint32_t kChCornerBase = 1000;
 
         if (pipeType == "apriltag")
         {
@@ -1180,8 +1202,11 @@ namespace FRCBananaSim::Vision
                     const double pxNoise = noiseAmp * (6.0 + distCam * 2.5) * blurFactor;
                     if (pxNoise > 0.0)
                     {
-                        cornersPx[c].x += gauss(rng) * pxNoise;
-                        cornersPx[c].y += gauss(rng) * pxNoise;
+                        const uint32_t cornerCh = kChCornerBase
+                            + static_cast<uint32_t>(std::max(0, tag.id)) * 8u
+                            + static_cast<uint32_t>(c) * 2u;
+                        cornersPx[c].x += gauss(cornerCh) * pxNoise;
+                        cornersPx[c].y += gauss(cornerCh + 1u) * pxNoise;
                     }
                     if (cornersPx[c].x < -64.0 || cornersPx[c].x > imgW + 64.0
                         || cornersPx[c].y < -64.0 || cornersPx[c].y > imgH + 64.0)
@@ -1291,10 +1316,10 @@ namespace FRCBananaSim::Vision
                     : 0.0;
                 const double basePosSigmaMT2 = basePosSigmaMT1 * 0.55;
 
-                const double mt1X = estRobotBlue.x + gauss(rng) * basePosSigmaMT1;
-                const double mt1Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT1;
+                const double mt1X = estRobotBlue.x + gauss(kChMt1X) * basePosSigmaMT1;
+                const double mt1Y = estRobotBlue.y + gauss(kChMt1Y) * basePosSigmaMT1;
                 const double mt1Z = estRobotBlue.z;
-                const double mt1Yaw = WrapDeg180(robotYawDeg + gauss(rng) * baseYawSigmaMT1);
+                const double mt1Yaw = WrapDeg180(robotYawDeg + gauss(kChMt1Yaw) * baseYawSigmaMT1);
 
                 auto fillPose11 = [&](std::vector<double>& vec, double x, double y, double z, double r, double p, double yaw)
                 {
@@ -1312,8 +1337,8 @@ namespace FRCBananaSim::Vision
                 if (mt2Enabled)
                 {
                     const double mt2Yaw = WrapDeg180(st.robotOrientationSet[0]);
-                    const double mt2X = estRobotBlue.x + gauss(rng) * basePosSigmaMT2;
-                    const double mt2Y = estRobotBlue.y + gauss(rng) * basePosSigmaMT2;
+                    const double mt2X = estRobotBlue.x + gauss(kChMt2X) * basePosSigmaMT2;
+                    const double mt2Y = estRobotBlue.y + gauss(kChMt2Y) * basePosSigmaMT2;
                     fillPose11(out.botpose_orb_wpiblue, mt2X, mt2Y, mt1Z, 0.0, 0.0, mt2Yaw);
                     fillPose11(out.botpose_orb_wpired, fieldLengthM - mt2X, fieldWidthM - mt2Y, mt1Z, 0.0, 0.0, WrapDeg180(mt2Yaw + 180.0));
                     fillPose11(out.botpose_orb, mt2X - fieldLengthM * 0.5, mt2Y - fieldWidthM * 0.5, mt1Z, 0.0, 0.0, mt2Yaw);

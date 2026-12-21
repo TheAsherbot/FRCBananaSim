@@ -7,6 +7,7 @@
 #include "Robot/CalibrationMechanismTest.h"
 
 #include "Calibration/CalibrationMenuBuilder.h"
+#include "Calibration/CalibrationParameterRegistry.h"
 #include "Calibration/CalibrationRunArchive.h"
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/ReplayRunner.h"
@@ -575,7 +576,31 @@ namespace FRCBananaSim::Tests
                 // pages, even though the sidecar may list cameras.
                 const auto pagesNoReg = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats);
                 for (const auto& p : pagesNoReg)
+                {
                     TEST_EXPECT_TRUE(ctx, p.kind != Calibration::CalibrationPageKind::CameraVision);
+                    // No AddIMU registration: no Sensor Noise page either,
+                    // even if the sidecar lists an IMU sensor.
+                    TEST_EXPECT_TRUE(ctx, p.kind != Calibration::CalibrationPageKind::SensorNoise);
+                }
+                // AddIMU registered: Sensor Noise page with sensors.<name> keys.
+                {
+                    const auto pagesImu = Calibration::CalibrationMenuBuilder::BuildPages(
+                        man, side, mats, false, {"pigeon"});
+                    int noisePages = 0;
+                    for (const auto& p : pagesImu)
+                    {
+                        if (p.kind != Calibration::CalibrationPageKind::SensorNoise) continue;
+                        ++noisePages;
+                        TEST_EXPECT_TRUE(ctx, p.overlaySubsystem == "sensors.pigeon");
+                        TEST_EXPECT_TRUE(ctx, !p.paramKeys.empty());
+                        for (const auto& k : p.paramKeys)
+                            TEST_EXPECT_TRUE(ctx, k.rfind("sensors.pigeon.", 0) == 0);
+                    }
+                    TEST_EXPECT_EQ(ctx, noisePages, 1);
+                    TEST_EXPECT_TRUE(ctx,
+                        Calibration::CalibrationParameterRegistry::ExtractSubsystemFromKey(
+                            "sensors.pigeon.gyroWhiteNoiseDensity") == "sensors.pigeon");
+                }
                 // Registered (limelight_report synced): Vision pages appear.
                 const auto pages = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats, true);
 

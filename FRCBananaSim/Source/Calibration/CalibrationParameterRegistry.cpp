@@ -596,6 +596,13 @@ namespace FRCBananaSim::Calibration
             placeholder = "cameras.<name>";
             prefix = "cameras.";
         }
+        else if (subsystem.rfind("sensors.", 0) == 0)
+        {
+            instanceName = std::string(subsystem.substr(8));
+            targetSub = "sensors";
+            placeholder = "sensors.<name>";
+            prefix = "sensors.";
+        }
 
         for (const auto& spec : BuildCatalog())
         {
@@ -636,6 +643,7 @@ namespace FRCBananaSim::Calibration
         if (auto s = extractNamed("couplings."); !s.empty()) return s;
         if (auto s = extractNamed("rollers."); !s.empty()) return s;
         if (auto s = extractNamed("cameras."); !s.empty()) return s;
+        if (auto s = extractNamed("sensors."); !s.empty()) return s;
         return "";
     }
 

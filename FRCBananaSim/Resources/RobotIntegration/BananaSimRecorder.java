@@ -225,6 +225,34 @@ public class BananaSimRecorder {
     }
   }
 
+  /**
+   * IMU sample for sensor-noise calibration (stationary Allan fit). Leave
+   * anything unknown as NaN; it streams as "missing".
+   */
+  public static final class ImuSample {
+    public double gyroRateXRadS = Double.NaN;
+    public double gyroRateYRadS = Double.NaN;
+    public double gyroRateZRadS = Double.NaN;
+    public double accelXMps2 = Double.NaN;
+    public double accelYMps2 = Double.NaN;
+    public double accelZMps2 = Double.NaN;
+    public double yawRad = Double.NaN;
+
+    public ImuSample() {}
+
+    ImuSample copy() {
+      ImuSample c = new ImuSample();
+      c.gyroRateXRadS = gyroRateXRadS;
+      c.gyroRateYRadS = gyroRateYRadS;
+      c.gyroRateZRadS = gyroRateZRadS;
+      c.accelXMps2 = accelXMps2;
+      c.accelYMps2 = accelYMps2;
+      c.accelZMps2 = accelZMps2;
+      c.yawRad = yawRad;
+      return c;
+    }
+  }
+
   // ------------------------------------------------------------------
   // Registration (call once, before start(); rejected after start())
   // ------------------------------------------------------------------
@@ -277,6 +305,18 @@ public class BananaSimRecorder {
     mech.kind = "battery";
     mech.batteryCurrentFn = totalCurrentA;
     addMechanism(mech, new String[][] {{"vbat", "V"}, {"totalCurrent", "A"}});
+  }
+
+  /** IMU channels for sensor-noise calibration (stationary Allan fit). */
+  public void addImu(String name, Supplier<ImuSample> fn) {
+    Mechanism mech = new Mechanism();
+    mech.name = name;
+    mech.kind = "imu";
+    mech.imuFn = fn;
+    addMechanism(mech, new String[][] {
+      {"gyroRateX", "rad/s"}, {"gyroRateY", "rad/s"}, {"gyroRateZ", "rad/s"},
+      {"accelX", "m/s^2"}, {"accelY", "m/s^2"}, {"accelZ", "m/s^2"}, {"yaw", "rad"}
+    });
   }
 
   public void addSwerve(String name, Supplier<SwerveSample> fn) {
@@ -671,6 +711,7 @@ public class BananaSimRecorder {
     Supplier<MechSample> singleFn;
     Supplier<MechSample[]> pairFn;
     Supplier<SwerveSample> swerveFn;
+    Supplier<ImuSample> imuFn;
   }
 
   private static final class LimelightChannels {
@@ -857,7 +898,8 @@ public class BananaSimRecorder {
       return;
     }
     boolean hasGetter = "battery".equals(mech.kind)
-        || mech.singleFn != null || mech.pairFn != null || mech.swerveFn != null;
+        || mech.singleFn != null || mech.pairFn != null || mech.swerveFn != null
+        || mech.imuFn != null;
     boolean duplicate = false;
     for (Mechanism m : mechanisms) {
       if (m.name != null && m.name.equals(mech.name)) {
@@ -1299,6 +1341,15 @@ public class BananaSimRecorder {
           if (mech.batteryCurrentFn != null) {
             values[base + 1] = (float) mech.batteryCurrentFn.getAsDouble();
           }
+        } else if (mech.imuFn != null) {
+          ImuSample imu = mech.imuFn.get();
+          values[base] = (float) imu.gyroRateXRadS;
+          values[base + 1] = (float) imu.gyroRateYRadS;
+          values[base + 2] = (float) imu.gyroRateZRadS;
+          values[base + 3] = (float) imu.accelXMps2;
+          values[base + 4] = (float) imu.accelYMps2;
+          values[base + 5] = (float) imu.accelZMps2;
+          values[base + 6] = (float) imu.yawRad;
         } else if (mech.singleFn != null) {
           writeMechSample(values, base, mech.singleFn.get());
         } else if (mech.pairFn != null) {

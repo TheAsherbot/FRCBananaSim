@@ -13,7 +13,9 @@ zero sidecar parameters uses labeled preset priors, never measured values.
   heading error; bias persists until power cycle.
 - Accel: white noise density + per-axis bias + scale error.
 - Encoders: Gaussian position/velocity noise above CPR quantization.
-- Limelight Full (pixel): optics noise only. Analytical: stddev path.
+- Limelight Full (pixel): optics noise only. Analytical: seeded
+  NoiseStream stddev path (optics.sensorNoiseStdDev x scale), keyed by
+  seed/slot/camera/channel/frame; exact clean pose when noise is off.
   Never both (no double-counting).
 - Determinism: counter-based RNG keyed by seed, robot slot, sensor
   name, channel, sample index. Same seed = same stream at any speed.
@@ -32,12 +34,19 @@ zero sidecar parameters uses labeled preset priors, never measured values.
   Legacy gyroNoiseStdDev_rad_s etc. migrate on load, never written back.
 
 ## Calibration
-Register `AddIMU(name, fn)` in season code (gyro rates, accel, yaw),
-record a labeled stationary test (robot still, disabled, 60-120 s),
-fit with the Allan-deviation fitter (`SensorNoiseFit`): white-noise
-density from the -1/2 slope region, bias instability from the Allan
-floor. Gates refuse short/bumped recordings with named reasons;
-holdout error is reported. Fitted values go to calibrated.json
-`sensors.<name>.*` only on Accept & Save, labeled measured; preset
-defaults remain priors. Rotation test fits gyro scale factor.
-Teleop/match recordings are never fit from.
+Register `AddIMU(name, fn)` in season code (Java: `addImu(name, fn)`;
+gyro rates, accel, yaw), record a labeled stationary test (robot
+still, disabled, 60-120 s), then open the Calibration Configurator:
+a "Sensor Noise: <name>" page appears only from that registration
+(connected schema or a loaded recording), never from sidecar sensors
+alone. Pick the stationary recording + gyro axis, Fit stationary
+Allan: white-noise density from the -1/2 slope region, bias
+instability from the Allan floor, log-log Allan plot, drift in
+deg/min, holdout error. Gates refuse short/bumped/gapped/NaN and
+match/teleop recordings with named reasons. Apply fit to draft
+(measured), review the parameter table, Accept & Save writes
+calibrated.json `sensors.<name>.*`; preset defaults remain priors.
+Rotation test fits gyro scale factor. Per-sensor priors are editable
+in the Sidecar Configurator Sensors panel (Noise preset dropdown:
+Off / Engine Prior (not measured) / Custom, plus every canonical
+field for IMU and encoder sensor types).

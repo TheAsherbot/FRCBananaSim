@@ -29,6 +29,7 @@
 #include <networktables/NetworkTableInstance.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -580,6 +581,86 @@ namespace FRCBananaSim::Tests
             vs.EvaluateCamera(0, tags, 16.54, 8.21, nullptr);
             TEST_EXPECT_NEAR(ctx, vs.GetCameras()[0].result.botpose_orb_wpiblue[7], 0.0, 1e-6);
         }
+
+        // Seeded analytical Limelight noise: off = exact clean pose, same seed
+        // = identical stream, different seed differs, scale 0 = clean.
+        void TestAnalyticalSensorNoiseSeeded(TestContext& ctx)
+        {
+            using namespace Robot::Schema;
+            using namespace Vision;
+
+            auto runFrames = [](bool noiseOn, uint64_t seed, double scale)
+            {
+                LimelightProfileStore store;
+                VisionSystem vs;
+                RobotCameraConfig cam;
+                cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
+                cam.mountOffsetM = { 0.0, 0.0, 0.35 };
+                cam.optics.sensorNoiseStdDev = 0.015;
+                ApplyCameraHardwarePreset(cam, "limelight_3g");
+                cam.intrinsics.k1 = cam.intrinsics.k2 = cam.intrinsics.k3 = 0.0;
+                VisionPipelineConfig p0;
+                p0.index = 0; p0.type = "apriltag";
+                cam.pipelines = { p0 };
+                vs.ConfigureFromSidecar({ cam }, store, "analytical_noise_test");
+                vs.SetAllowAnalyticalHeadless(true);
+                vs.SetCameraActive(0, true);
+                vs.SetSensorNoise(noiseOn, seed, scale, 0);
+                vs.UpdateCpuBudget(0.02);
+
+                const std::vector<Field::AprilTag> tags = { { 7, { 8.0, 4.0, 0.35 }, 180.0 } };
+                const glm::dvec3 robotNwu(5.0, 4.0, 0.0);
+                const glm::dvec3 robotEngD = Field::FieldCoords::WpiNwuToEngine(robotNwu, 16.54, 8.21);
+                const glm::vec3 robotEng(static_cast<float>(robotEngD.x),
+                                         static_cast<float>(robotEngD.y),
+                                         static_cast<float>(robotEngD.z));
+                vs.UpdateCameraPoseAndMotion(0, robotEng, glm::quat(1.0f, 0, 0, 0),
+                                             glm::vec3(0), glm::vec3(0), robotNwu,
+                                             0, 0, 0, 16.54, 8.21);
+                std::vector<std::array<double, 4>> frames; // x, y, yaw, stddevX
+                for (int i = 0; i < 8; ++i)
+                {
+                    vs.EvaluateCamera(0, tags, 16.54, 8.21, nullptr);
+                    const auto& r = vs.GetCameras()[0].result;
+                    frames.push_back({ r.botpose_wpiblue[0], r.botpose_wpiblue[1],
+                                       r.botpose_wpiblue[5], r.stddevs[0] });
+                }
+                return frames;
+            };
+
+            // Noise off: exact ground-truth pose and zero stddev every frame.
+            for (const auto& f : runFrames(false, 42, 1.0))
+            {
+                TEST_EXPECT_NEAR(ctx, f[0], 5.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, f[1], 4.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, f[2], 0.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, f[3], 0.0, 1e-12);
+            }
+            // Scale 0 with noise on is also exactly clean.
+            for (const auto& f : runFrames(true, 42, 0.0))
+            {
+                TEST_EXPECT_NEAR(ctx, f[0], 5.0, 1e-9);
+                TEST_EXPECT_NEAR(ctx, f[1], 4.0, 1e-9);
+            }
+
+            const auto a = runFrames(true, 42, 1.0);
+            const auto b = runFrames(true, 42, 1.0);
+            const auto c = runFrames(true, 43, 1.0);
+            bool perturbed = false, seedDiffers = false, variesByFrame = false;
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                // Same seed, fresh VisionSystem: bit-identical stream.
+                TEST_EXPECT_TRUE(ctx, a[i] == b[i]);
+                TEST_EXPECT_TRUE(ctx, a[i][3] > 0.0);
+                if (std::abs(a[i][0] - 5.0) > 1e-9 || std::abs(a[i][1] - 4.0) > 1e-9)
+                    perturbed = true;
+                if (a[i] != c[i]) seedDiffers = true;
+                if (i > 0 && a[i] != a[0]) variesByFrame = true;
+            }
+            TEST_EXPECT_TRUE(ctx, perturbed);
+            TEST_EXPECT_TRUE(ctx, seedDiffers);
+            TEST_EXPECT_TRUE(ctx, variesByFrame);
+        }
     } // namespace
 
     void RunBlock11PixelVisionTests(TestContext& ctx)
@@ -587,6 +668,7 @@ namespace FRCBananaSim::Tests
         TestPipelineFpsCapAndCalibrationOverlay(ctx);
         TestLatencyRingNt4PoseEstimatorFusion(ctx);
         TestHeadlessFailClosedPolicy(ctx);
+        TestAnalyticalSensorNoiseSeeded(ctx);
 
         Renderer::Renderer renderer(640, 480, "Block11PixelVisionTest", true);
         TEST_EXPECT_TRUE(ctx, renderer.IsValid());

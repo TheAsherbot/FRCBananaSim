@@ -2602,6 +2602,8 @@ int main(int argc, char* argv[])
                                 if (auto* enc = scene.GetComponent<EncoderComponent>(e))
                                     enc->model.SetNoiseEnabled(noiseOn, 2352, noiseScale, 0);
                             }
+                            // Analytical Limelight only; pixel path untouched.
+                            visionSystem.SetSensorNoise(noiseOn, 2352, noiseScale, 0);
                         }
                         for (const auto& [n, e] : robot.sensorEntities)
                             if (auto* imu = scene.GetComponent<IMUComponent>(e))

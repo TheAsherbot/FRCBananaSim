@@ -1331,6 +1331,8 @@ namespace
                 &slot->loadedCalibrationOverlay,
                 &slot->loadedSourceHashes);
             visionSystem.SetAllowAnalyticalHeadless(analytical);
+            visionSystem.SetSensorNoise(env.sensorNoise, env.seed,
+                                        env.sensorNoiseScale, 0);
             if (analytical)
             {
                 // No Studio button in headless: the explicit opt-in turns cameras on.

@@ -82,7 +82,8 @@ namespace FRCBananaSim::Calibration
         const Robot::Schema::RobotManifest& manifest,
         const Robot::Schema::RobotSidecar& sidecar,
         const Robot::Schema::MaterialLibrary& materials,
-        bool includeVisionPages)
+        bool includeVisionPages,
+        const std::vector<std::string>& registeredImuNames)
     {
         (void)manifest;
         (void)materials;
@@ -129,6 +130,23 @@ namespace FRCBananaSim::Calibration
             pages.push_back(std::move(p));
         }
 
+
+        // 2b. Sensor Noise pages, one per registered IMU (AddIMU).
+        for (const auto& imuName : registeredImuNames)
+        {
+            if (imuName.empty()) continue;
+            CalibrationPageDescriptor p;
+            p.id = "sensor." + imuName;
+            p.title = "Sensor Noise: " + imuName;
+            p.kind = CalibrationPageKind::SensorNoise;
+            p.overlaySubsystem = "sensors." + imuName;
+            p.targetId = p.overlaySubsystem;
+            p.mechanismName = imuName;
+            p.mechanismRole = "imu";
+            for (const auto& s : CalibrationParameterRegistry::GetSpecsForSubsystem(p.overlaySubsystem))
+                p.paramKeys.push_back(s.canonicalKey);
+            pages.push_back(std::move(p));
+        }
 
         // 3. Swerve Pages (only if swerve modules are configured)
         if (!sidecar.swerve.modules.empty())
