@@ -413,6 +413,10 @@ namespace FRCBananaSim::Fleet
         ExtractDouble(line, "ackWaitMsPerStep", st.ackWaitMsPerStep);
         if (isTelemetry)
         {
+            st.hasTelemetry = true;
+            int enabled = 0;
+            if (ExtractInt(line, "enabled", enabled))
+                st.robotEnabled = enabled != 0;
             const size_t pos = line.find("pos=(");
             if (pos != std::string::npos)
             {
@@ -440,6 +444,79 @@ namespace FRCBananaSim::Fleet
             }
         }
         return true;
+    }
+
+    void AppendWorkerLogLine(WorkerStatus& st, const std::string& source,
+                             const std::string& line)
+    {
+        if (line.empty()) return;
+        // Lockstep connect markers come from the headless worker.
+        if (line.find("[Lockstep] waiting") != std::string::npos)
+            st.lockstepWaiting = true;
+        if (line.find("[Lockstep] client(s) connected") != std::string::npos)
+        {
+            st.lockstepConnected = true;
+            st.lockstepWaiting = false;
+        }
+        constexpr size_t kMaxLogLines = 80;
+        constexpr size_t kMaxLogLineChars = 500;
+        std::string entry = "[" + source + "] " + line;
+        if (entry.size() > kMaxLogLineChars)
+            entry = entry.substr(0, kMaxLogLineChars) + "...";
+        st.logTail.push_back(std::move(entry));
+        if (st.logTail.size() > kMaxLogLines)
+            st.logTail.erase(st.logTail.begin(),
+                             st.logTail.begin() +
+                                 static_cast<std::ptrdiff_t>(
+                                     st.logTail.size() - kMaxLogLines));
+    }
+
+    std::string DescribeWorkerDetail(const WorkerStatus& st, bool lockstep,
+                                     double lockstepConnectTimeoutS)
+    {
+        auto secs = [](double v) {
+            return std::to_string(static_cast<int>(v + 0.5)) + "s";
+        };
+        if (!st.failureReason.empty()) return st.failureReason;
+        if (st.state == WorkerState::Finished)
+            return "finished: result received";
+        if (st.state == WorkerState::Stopped)
+            return "stopped";
+        if (st.robotExited && !st.hasResult)
+            return "robot code exited (code " +
+                   std::to_string(st.robotExitCode) + ")" +
+                   (lockstep && !st.lockstepConnected
+                        ? " before connecting to lockstep"
+                        : " before finishing") +
+                   " - see [robot] lines in the worker log below";
+        if (st.headlessExited && !st.hasResult)
+            return "headless sim exited (code " +
+                   std::to_string(st.exitCode) +
+                   ") without a result - see [sim] lines in the worker log below";
+        if (st.state == WorkerState::Paused)
+            return "paused (headless suspended, robot clock held)";
+        if (lockstep && !st.lockstepConnected)
+        {
+            if (st.lockstepWaiting)
+                return "waiting for lockstep client (" +
+                       secs(st.elapsedWallS) + " of " +
+                       secs(lockstepConnectTimeoutS) +
+                       " connect timeout): robot code has not connected "
+                       "yet - check [robot] log lines and "
+                       "halsim_bananasim.dll";
+            return "starting (" + secs(st.elapsedWallS) +
+                   "): headless loading, lockstep client not connected yet";
+        }
+        if (lockstep && st.lockstepConnected && !st.hasTelemetry)
+            return "lockstep connected, first telemetry not received yet";
+        if (st.hasTelemetry)
+            return std::string("running (robot ") +
+                   (st.robotEnabled
+                        ? "enabled"
+                        : "disabled - DS enable controls motion, "
+                          "not sim advance") +
+                   ")";
+        return "running";
     }
 
     // ---- process layer -------------------------------------------------
@@ -571,6 +648,7 @@ namespace FRCBananaSim::Fleet
         }
         bool paused = false;
         bool stopped = false;
+        std::chrono::steady_clock::time_point startedAt{};
 #if defined(_WIN32)
         HANDLE job = nullptr;
 #endif
@@ -702,12 +780,20 @@ namespace FRCBananaSim::Fleet
 #endif
         }
 
-        void Drain(ChildProcess& child, WorkerStatus* status)
+        // Drain one child's merged stdout/stderr into the worker
+        // status: every line lands in the capped log tail under
+        // its source prefix ([sim]/[robot]); headless lines also
+        // feed telemetry parsing and lastLine. Bounded per call
+        // so a chatty robot program cannot stall Poll.
+        void Drain(ChildProcess& child, WorkerStatus* status,
+                   const char* source)
         {
             if (!child.started) return;
             char buf[4096];
+            size_t drainedBytes = 0;
             for (;;)
             {
+                if (drainedBytes > 256 * 1024) break;
                 int n = 0;
 #if defined(_WIN32)
                 DWORD avail = 0;
@@ -727,6 +813,7 @@ namespace FRCBananaSim::Fleet
                 if (r <= 0) break;
                 n = static_cast<int>(r);
 #endif
+                drainedBytes += static_cast<size_t>(n);
                 child.partialLine.append(buf, buf + n);
                 size_t nl;
                 while ((nl = child.partialLine.find('\n')) != std::string::npos)
@@ -736,10 +823,41 @@ namespace FRCBananaSim::Fleet
                     child.partialLine.erase(0, nl + 1);
                     if (status && !line.empty())
                     {
-                        status->lastLine = line;
-                        ParseTelemetryLine(line, *status);
+                        AppendWorkerLogLine(*status, source, line);
+                        if (std::strcmp(source, "sim") == 0)
+                        {
+                            status->lastLine = line;
+                            ParseTelemetryLine(line, *status);
+                        }
                     }
                 }
+                // A child printing without newlines must not grow
+                // the partial buffer without bound.
+                if (child.partialLine.size() > 8192)
+                {
+                    if (status)
+                        AppendWorkerLogLine(*status, source,
+                                            child.partialLine);
+                    child.partialLine.clear();
+                }
+            }
+        }
+
+        // Emit a trailing partial line once the child has exited
+        // (crash messages often have no final newline).
+        void FlushPartial(ChildProcess& child, WorkerStatus& status,
+                          const char* source)
+        {
+            if (!child.exited || child.partialLine.empty()) return;
+            std::string line = child.partialLine;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            child.partialLine.clear();
+            if (line.empty()) return;
+            AppendWorkerLogLine(status, source, line);
+            if (std::strcmp(source, "sim") == 0)
+            {
+                status.lastLine = line;
+                ParseTelemetryLine(line, status);
             }
         }
 
@@ -869,6 +987,32 @@ namespace FRCBananaSim::Fleet
             m_impl->statuses[i].alloc = allocs[i];
             m_impl->statuses[i].state = WorkerState::Running;
         }
+        m_impl->startedAt = std::chrono::steady_clock::now();
+        // An explicit exe path that does not exist is a config
+        // error worth naming in full: the GUI fields truncate
+        // long paths, so "RUNNING at sim 0" must never be how a
+        // typo'd Headless/Robot exe path presents. Bare names
+        // (no separator) still resolve through PATH at spawn.
+        auto checkExePath = [&](const std::string& exe,
+                                const char* field) -> bool {
+            if (exe.find_first_of("\\/") == std::string::npos) return true;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(exe, ec)) return true;
+            error = std::string(field) + " exe not found: " + exe +
+                    " (check the " + field + " exe field in Fleet)";
+            for (auto& st : m_impl->statuses)
+            {
+                st.state = WorkerState::Failed;
+                st.failureReason = error;
+                st.detail = error;
+                AppendWorkerLogLine(st, "fleet", error);
+            }
+            return false;
+        };
+        if (!checkExePath(config.headlessExe, "Headless")) return false;
+        if (!config.robotExe.empty() &&
+            !checkExePath(config.robotExe, "Robot"))
+            return false;
         // Resolve how robot code launches outside Gradle: PATH
         // with its install lib dir, HALSIM_EXTENSIONS naming the
         // actual halsim_bananasim.dll found on disk, and the
@@ -907,7 +1051,13 @@ namespace FRCBananaSim::Fleet
                 error = "halsim_bananasim.dll not found (looked beside Fleet/headless, "
                         "in build outputs, C:\\Rototics\\FRC\\Libs, C:\\FRC\\Libs, and the "
                         "robot install lib). Run build_dll.bat, then Start again.";
-                for (auto& st : m_impl->statuses) st.state = WorkerState::Failed;
+                for (auto& st : m_impl->statuses)
+                {
+                    st.state = WorkerState::Failed;
+                    st.failureReason = error;
+                    st.detail = error;
+                    AppendWorkerLogLine(st, "fleet", error);
+                }
                 return false;
             }
         }
@@ -949,39 +1099,75 @@ namespace FRCBananaSim::Fleet
         // worker's robot code sees its sweep value as soon as its
         // NT server comes up -- before any enable.
         m_impl->StartNtSweep(config, allocs);
+        auto failAll = [&](const std::string& reason) {
+            for (auto& st : m_impl->statuses)
+            {
+                st.state = WorkerState::Failed;
+                st.failureReason = reason;
+                st.detail = reason;
+                AppendWorkerLogLine(st, "fleet", reason);
+            }
+        };
         for (size_t i = 0; i < allocs.size(); ++i)
         {
+            auto& st = m_impl->statuses[i];
             auto args = BuildHeadlessArgs(config, allocs[i]);
             if (!config.headlessExtraArgs.empty())
             {
                 auto extra = SplitArgs(config.headlessExtraArgs);
                 args.insert(args.end(), extra.begin(), extra.end());
             }
+            // The exact spawn config goes in the worker log: the
+            // GUI path fields truncate, and "which exe / SHM /
+            // DLL did this worker actually get" is the first
+            // question when one sits at sim 0.
+            std::string cmd = config.headlessExe;
+            for (const auto& a : args) cmd += " " + a;
+            AppendWorkerLogLine(st, "fleet", "headless: " + cmd);
             if (!m_impl->Spawn(config.headlessExe, args,
                                BuildRobotEnv(config, allocs[i]),
                                m_impl->headless[i], error))
             {
                 error = "worker " + std::to_string(i) + " headless: " + error;
                 m_impl->Teardown();
-                for (auto& st : m_impl->statuses) st.state = WorkerState::Failed;
+                failAll(error);
                 return false;
             }
             if (!config.robotExe.empty())
             {
+                const auto robotEnv = robotEnvFor(allocs[i]);
+                const std::string robotCwd =
+                    config.workingDirectory.empty()
+                        ? launchPlan.workingDirectory
+                        : config.workingDirectory;
+                auto envVal = [&](const char* key) {
+                    const auto it = robotEnv.find(key);
+                    return it == robotEnv.end() ? std::string("(unset)")
+                                               : it->second;
+                };
+                AppendWorkerLogLine(st, "fleet",
+                    "robot: " + config.robotExe +
+                    (config.robotArgs.empty() ? "" : " " + config.robotArgs) +
+                    " cwd=" + robotCwd +
+                    " BANANASIM_LOCKSTEP=" + envVal("BANANASIM_LOCKSTEP") +
+                    " BANANASIM_SHM_NAME=" + envVal("BANANASIM_SHM_NAME") +
+                    " HALSIM_EXTENSIONS=" + envVal("HALSIM_EXTENSIONS"));
                 // Headless first: it waits (bounded) for the lockstep
                 // client, so robot code can start right after.
                 if (!m_impl->Spawn(config.robotExe, SplitArgs(config.robotArgs),
-                                   robotEnvFor(allocs[i]),
+                                   robotEnv,
                                    m_impl->robot[i], error,
                                    config.workingDirectory.empty()
                                        ? launchPlan.workingDirectory : ""))
                 {
                     error = "worker " + std::to_string(i) + " robot code: " + error;
                     m_impl->Teardown();
-                    for (auto& st : m_impl->statuses) st.state = WorkerState::Failed;
+                    failAll(error);
                     return false;
                 }
             }
+            st.detail = DescribeWorkerDetail(
+                st, config.lockstep, config.env.lockstepConnectTimeoutS);
         }
         return true;
     }
@@ -1036,32 +1222,83 @@ namespace FRCBananaSim::Fleet
                 m_impl->ntSweep[i].inst &&
                 m_impl->ntSweep[i].inst.IsConnected();
         }
+        const double elapsedS = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - m_impl->startedAt).count();
         for (size_t i = 0; i < m_impl->statuses.size(); ++i)
         {
             auto& st = m_impl->statuses[i];
+            if (st.state == WorkerState::Running ||
+                st.state == WorkerState::Paused)
+                st.elapsedWallS = elapsedS;
             if (i < m_impl->headless.size())
             {
-                m_impl->Drain(m_impl->headless[i], &st);
+                m_impl->Drain(m_impl->headless[i], &st, "sim");
                 m_impl->CheckExit(m_impl->headless[i]);
+                // Final drain after exit so the [FAIL]/result
+                // line is captured even if it raced CheckExit.
+                m_impl->Drain(m_impl->headless[i], &st, "sim");
+                m_impl->FlushPartial(m_impl->headless[i], st, "sim");
                 st.headlessExited = m_impl->headless[i].exited;
                 if (st.headlessExited) st.exitCode = m_impl->headless[i].exitCode;
             }
             if (i < m_impl->robot.size() && m_impl->robot[i].started)
             {
-                m_impl->Drain(m_impl->robot[i], nullptr);
+                m_impl->Drain(m_impl->robot[i], &st, "robot");
                 m_impl->CheckExit(m_impl->robot[i]);
+                m_impl->Drain(m_impl->robot[i], &st, "robot");
+                m_impl->FlushPartial(m_impl->robot[i], st, "robot");
                 st.robotExited = m_impl->robot[i].exited;
+                if (st.robotExited)
+                    st.robotExitCode = m_impl->robot[i].exitCode;
             }
-            if (st.headlessExited &&
-                (st.state == WorkerState::Running || st.state == WorkerState::Paused))
+            const bool active = st.state == WorkerState::Running ||
+                                st.state == WorkerState::Paused;
+            if (active && m_impl->config.lockstep && st.robotExited &&
+                !st.hasResult && !st.headlessExited)
+            {
+                // Dead robot code can never connect or ack: fail
+                // now with the reason instead of sitting at
+                // RUNNING sim 0 until the connect/ack timeout.
+                st.state = WorkerState::Failed;
+                st.failureReason =
+                    "robot code exited (code " +
+                    std::to_string(st.robotExitCode) + ")" +
+                    (st.lockstepConnected
+                         ? " mid-run"
+                         : " before connecting to lockstep") +
+                    " - see [robot] lines in the worker log below";
+                AppendWorkerLogLine(st, "fleet", st.failureReason);
+                if (i < m_impl->headless.size())
+                    m_impl->Terminate(m_impl->headless[i]);
+            }
+            else if (active && st.headlessExited)
             {
                 st.state = (st.exitCode == 0 && st.hasResult)
                                ? WorkerState::Finished
                                : WorkerState::Failed;
+                if (st.state == WorkerState::Failed &&
+                    st.failureReason.empty())
+                {
+                    // Prefer the headless worker's own [FAIL]
+                    // line (connect timeout, ack timeout, ...)
+                    // over a bare exit code.
+                    for (auto it = st.logTail.rbegin();
+                         it != st.logTail.rend(); ++it)
+                    {
+                        if (it->find("[FAIL]") != std::string::npos)
+                        {
+                            st.failureReason = *it;
+                            break;
+                        }
+                    }
+                }
                 // Headless done: its robot code has nothing to ack.
                 if (i < m_impl->robot.size())
                     m_impl->Terminate(m_impl->robot[i]);
             }
+            st.detail = DescribeWorkerDetail(
+                st, m_impl->config.lockstep,
+                m_impl->config.env.lockstepConnectTimeoutS);
         }
     }
 

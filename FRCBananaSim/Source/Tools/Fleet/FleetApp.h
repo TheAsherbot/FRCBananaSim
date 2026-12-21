@@ -145,6 +145,7 @@ namespace FRCBananaSim::Tools::Fleet
         // --- Run state ---
         FRCBananaSim::Fleet::FleetCoordinator m_coordinator;
         bool m_fleetStarted = false;
+        int m_logWorkerIndex = 0; ///< Worker shown in the log panel.
         std::string m_statusText = "Idle.";
         std::string m_errorText;
 

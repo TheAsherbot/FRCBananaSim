@@ -378,6 +378,23 @@ vision-enabled fleet at the same time.
 
 ## Troubleshooting
 
+- **Workers RUNNING at sim 0.00, no telemetry.** Read the
+  **Detail** column first, then the **Worker log** panel under the
+  Workers table (pick the worker in the dropdown). The log tail
+  shows both processes, prefixed `[fleet]` (the exact exe paths,
+  SHM name, and `HALSIM_EXTENSIONS` Fleet launched with), `[sim]`
+  (headless), and `[robot]` (robot code). Usual readings:
+  *waiting for lockstep client (Ns of 30s)* means the headless sim
+  is up but robot code's extension has not connected yet — check
+  the `[robot]` lines for a crash or extension-load error;
+  *robot code exited (code N) before connecting* means the robot
+  process died (missing DLL, stale build, crash on startup) and
+  Fleet fails the worker immediately instead of waiting out the
+  connect timeout. A disabled robot is **not** a stuck worker:
+  lockstep advances sim time while disabled, DS enable only
+  controls motion. If the log shows the client connected and
+  telemetry lines, the worker is running and the table updates
+  from those lines.
 - **Workers fail immediately / "port in use".** Something else is
   holding a fleet port: a previous Fleet or headless worker still
   running, or another app on the same port. Stop the other
@@ -427,7 +444,8 @@ vision-enabled fleet at the same time.
 - **`--limelight full` rejected.** Pixel vision needs a GL renderer
   and cannot run in headless workers. Use Analytical for the fleet,
   or Main for full vision.
-- **A worker failed mid-run.** Its row shows the failure and last log
-  line; the rest of the fleet keeps running. The recorded seed (and
+- **A worker failed mid-run.** Its Detail column shows the failure
+  reason and the Worker log panel has its last output lines from
+  both processes; the rest of the fleet keeps running. The recorded seed (and
   sweep value) reproduces that worker exactly — re-run it alone at
   1×, or in Main, to debug.

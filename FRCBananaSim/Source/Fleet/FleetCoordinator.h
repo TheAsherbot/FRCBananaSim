@@ -86,12 +86,43 @@ namespace FRCBananaSim::Fleet
         bool hasPose = false;
         int blueScore = 0, redScore = 0;
         bool hasResult = false;
-        int exitCode = 0;
+        int exitCode = 0;          ///< Headless exit code.
+        int robotExitCode = 0;     ///< Robot-code exit code.
         bool headlessExited = false;
         bool robotExited = false;
-        std::string lastLine;
+        std::string lastLine;      ///< Last headless stdout/stderr line.
         bool sweepNtConnected = false; ///< NT sweep client connected to worker NT server.
+        // Live diagnosis, so a worker stuck at sim 0 says why
+        // instead of just RUNNING: plain-language detail, the
+        // lockstep connect state parsed from headless output,
+        // wall time since Start, and a capped tail of BOTH
+        // processes' output (prefixed [fleet]/[sim]/[robot]).
+        // Robot-code output used to be drained and discarded,
+        // which hid exactly the lines that explain a stuck
+        // worker (missing DLL, extension load failure, crash).
+        std::string detail;
+        std::string failureReason; ///< Set when the coordinator fails the worker itself.
+        bool lockstepWaiting = false;   ///< Headless printed its connect wait.
+        bool lockstepConnected = false; ///< Extension client connected, clock paused.
+        bool robotEnabled = false;      ///< From telemetry enabled= (DS state).
+        bool hasTelemetry = false;
+        double elapsedWallS = 0.0;
+        std::vector<std::string> logTail;
     };
+
+    /// Append one output line to a worker's capped log tail
+    /// (prefixed "[source] ", long lines truncated) and update
+    /// the lockstep connect markers from headless output. Pure.
+    void AppendWorkerLogLine(WorkerStatus& status,
+                             const std::string& source,
+                             const std::string& line);
+
+    /// Plain-language "what is this worker doing / stuck on"
+    /// from its status. Pure; Poll refreshes WorkerStatus::detail
+    /// with this every tick.
+    std::string DescribeWorkerDetail(const WorkerStatus& status,
+                                     bool lockstep,
+                                     double lockstepConnectTimeoutS);
 
     const char* ToString(WorkerState s);
 

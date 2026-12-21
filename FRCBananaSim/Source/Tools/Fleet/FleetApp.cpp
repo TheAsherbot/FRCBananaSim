@@ -1249,9 +1249,22 @@ namespace FRCBananaSim::Tools::Fleet
         }
         else
         {
-            ImGui::TextUnformatted(m_fleetStarted
-                ? "No pose telemetry from the watched worker yet."
-                : "Start the fleet to watch this worker.");
+            if (m_fleetStarted)
+            {
+                const auto& statuses = m_coordinator.Statuses();
+                if (m_watchIndex >= 0 &&
+                    m_watchIndex < static_cast<int>(statuses.size()))
+                    ImGui::TextWrapped(
+                        "No pose telemetry yet - watched worker: %s "
+                        "(see Worker log below)",
+                        statuses[static_cast<size_t>(m_watchIndex)]
+                            .detail.c_str());
+                else
+                    ImGui::TextUnformatted(
+                        "No pose telemetry from the watched worker yet.");
+            }
+            else
+                ImGui::TextUnformatted("Start the fleet to watch this worker.");
         }
     }
 
@@ -1264,13 +1277,14 @@ namespace FRCBananaSim::Tools::Fleet
             HelpText("No workers yet. Configure on the left, then Start.");
             return;
         }
-        if (ImGui::BeginTable("WorkerStatus", 10,
+        if (ImGui::BeginTable("WorkerStatus", 11,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_SizingStretchProp |
-                              ImGuiTableFlags_ScrollY, ImVec2(0.0f, 260.0f)))
+                              ImGuiTableFlags_ScrollY, ImVec2(0.0f, 200.0f)))
         {
             ImGui::TableSetupColumn("#");
             ImGui::TableSetupColumn("State");
+            ImGui::TableSetupColumn("Detail", ImGuiTableColumnFlags_WidthStretch, 3.0f);
             ImGui::TableSetupColumn("Sim s");
             ImGui::TableSetupColumn("Achieved (x)");
             ImGui::TableSetupColumn("CPU ms/step");
@@ -1286,6 +1300,12 @@ namespace FRCBananaSim::Tools::Fleet
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn(); ImGui::Text("%d", s.alloc.index);
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(ToString(s.state));
+                ImGui::TableNextColumn();
+                if (s.state == WorkerState::Failed)
+                    ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f),
+                                       "%s", s.detail.c_str());
+                else
+                    ImGui::TextWrapped("%s", s.detail.c_str());
                 ImGui::TableNextColumn(); ImGui::Text("%.2f", s.simTimeS);
                 ImGui::TableNextColumn(); ImGui::Text("%.2f", s.achievedSpeedX);
                 ImGui::TableNextColumn(); ImGui::Text("%.2f", s.cpuMsPerStep);
@@ -1300,6 +1320,51 @@ namespace FRCBananaSim::Tools::Fleet
                 ImGui::TextUnformatted(s.alloc.sweepValue.empty() ? "-" : s.alloc.sweepValue.c_str());
             }
             ImGui::EndTable();
+        }
+
+        // Per-worker log tail: both processes' output, prefixed
+        // [fleet] spawn config / [sim] headless / [robot] robot
+        // code. This is where a worker stuck at sim 0 explains
+        // itself (waiting for lockstep client, robot code exit,
+        // missing DLL, connect timeout).
+        ImGui::SeparatorText("Worker log");
+        m_logWorkerIndex = std::clamp(
+            m_logWorkerIndex, 0,
+            static_cast<int>(statuses.size()) - 1);
+        {
+            const auto& sel =
+                statuses[static_cast<size_t>(m_logWorkerIndex)];
+            const std::string preview =
+                "Worker " + std::to_string(sel.alloc.index) + " - " +
+                ToString(sel.state) + " - " + sel.detail;
+            if (ImGui::BeginCombo("Log worker", preview.c_str()))
+            {
+                for (const auto& s : statuses)
+                {
+                    const std::string label =
+                        "Worker " + std::to_string(s.alloc.index) +
+                        " - " + ToString(s.state) + " - " + s.detail;
+                    const bool isSelected =
+                        s.alloc.index == m_logWorkerIndex;
+                    if (ImGui::Selectable(label.c_str(), isSelected))
+                        m_logWorkerIndex = s.alloc.index;
+                    if (isSelected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::BeginChild("WorkerLogTail", ImVec2(0.0f, 170.0f),
+                                  true,
+                                  ImGuiWindowFlags_HorizontalScrollbar))
+            {
+                if (sel.logTail.empty())
+                    HelpText("No output from this worker yet.");
+                for (const auto& line : sel.logTail)
+                    ImGui::TextUnformatted(line.c_str());
+                // Follow new output while already at the bottom.
+                if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.0f)
+                    ImGui::SetScrollHereY(1.0f);
+            }
+            ImGui::EndChild();
         }
 
         ImGui::SeparatorText("Results");

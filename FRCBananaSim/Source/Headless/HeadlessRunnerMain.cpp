@@ -1538,6 +1538,12 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    // Fleet reads this process through a pipe, where stdout is
+    // fully buffered by default: [Lockstep] waiting/connected
+    // and [HeadlessTelemetry] lines would sit in the buffer
+    // while the GUI shows RUNNING at sim 0 with no reason.
+    // unitbuf flushes after every insertion, pipe or terminal.
+    std::cout << std::unitbuf;
     RunnerOptions opts;
     std::string parseError;
     if (!ParseArgs(argc, argv, opts, parseError))

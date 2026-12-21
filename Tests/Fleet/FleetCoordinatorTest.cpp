@@ -378,6 +378,93 @@ void RunFleetCoordinatorTest(TestContext& ctx)
         TEST_EXPECT_FALSE(ctx, ParseTelemetryLine("", untouched));
     }
 
+    // ---- Worker log tail + stuck-reason detail (sim 0 diagnosis). ----
+    {
+        WorkerStatus s;
+        s.state = WorkerState::Running;
+        s.elapsedWallS = 12.0;
+        AppendWorkerLogLine(s, "fleet", "headless: C:\\x\\FRCBananaSimHeadless.exe --lockstep");
+        AppendWorkerLogLine(s, "sim",
+            "[Lockstep] waiting up to 30 s for 1 lockstep client(s) "
+            "(BANANASIM_LOCKSTEP=1, BANANASIM_SHM_NAME must match)...");
+        AppendWorkerLogLine(s, "robot", "HAL: extension load failed");
+        TEST_EXPECT_EQ(ctx, static_cast<int>(s.logTail.size()), 3);
+        TEST_EXPECT_TRUE(ctx, s.logTail[0].rfind("[fleet] ", 0) == 0);
+        TEST_EXPECT_TRUE(ctx, s.logTail[2].rfind("[robot] ", 0) == 0);
+        TEST_EXPECT_TRUE(ctx, s.lockstepWaiting);
+        TEST_EXPECT_FALSE(ctx, s.lockstepConnected);
+        // Waiting detail names the elapsed/timeout and where to look.
+        const std::string waiting = DescribeWorkerDetail(s, true, 30.0);
+        TEST_EXPECT_TRUE(ctx, waiting.find("waiting for lockstep client") !=
+                                  std::string::npos);
+        TEST_EXPECT_TRUE(ctx, waiting.find("12s of 30s") != std::string::npos);
+
+        AppendWorkerLogLine(s, "sim",
+            "[Lockstep] client(s) connected, clock paused; driving 20 ms slices at 10x");
+        TEST_EXPECT_TRUE(ctx, s.lockstepConnected);
+        TEST_EXPECT_FALSE(ctx, s.lockstepWaiting);
+
+        // Dead robot code is the headline, with its exit code.
+        WorkerStatus dead;
+        dead.state = WorkerState::Running;
+        dead.robotExited = true;
+        dead.robotExitCode = 3;
+        const std::string deadDetail = DescribeWorkerDetail(dead, true, 30.0);
+        TEST_EXPECT_TRUE(ctx, deadDetail.find("robot code exited (code 3)") !=
+                                  std::string::npos);
+        TEST_EXPECT_TRUE(ctx, deadDetail.find("before connecting") !=
+                                  std::string::npos);
+
+        // Disabled robot still advances sim; detail must not
+        // blame the DS for a stuck worker.
+        WorkerStatus disabled;
+        disabled.state = WorkerState::Running;
+        disabled.lockstepConnected = true;
+        ParseTelemetryLine(
+            "[HeadlessTelemetry] simTimeS=1.000 achievedSpeedX=6.000 "
+            "requestedSpeedX=10.000 cpuMsPerStep=2.000 "
+            "ackWaitMsPerStep=1.000 enabled=0 pos=(3.000,4.000)",
+            disabled);
+        TEST_EXPECT_TRUE(ctx, disabled.hasTelemetry);
+        TEST_EXPECT_FALSE(ctx, disabled.robotEnabled);
+        TEST_EXPECT_TRUE(ctx,
+            DescribeWorkerDetail(disabled, true, 30.0)
+                    .find("not sim advance") != std::string::npos);
+
+        // Tail is capped and long lines truncated (chatty robot
+        // code cannot grow status without bound).
+        WorkerStatus chatty;
+        for (int i = 0; i < 200; ++i)
+            AppendWorkerLogLine(chatty, "robot",
+                                "line " + std::to_string(i) +
+                                    std::string(600, 'x'));
+        TEST_EXPECT_TRUE(ctx, chatty.logTail.size() <= 80);
+        TEST_EXPECT_TRUE(ctx, chatty.logTail.back().size() <= 503);
+        TEST_EXPECT_TRUE(ctx,
+            chatty.logTail.back().find("line 199") != std::string::npos);
+    }
+
+    // ---- Start names a nonexistent exe path instead of sim 0. ----
+    {
+        FleetConfig c;
+        c.workerCount = 1;
+        c.lockstep = false;
+        c.robotExe.clear();
+        c.headlessExe = "C:\\nope\\missing\\FRCBananaSimHeadless.exe";
+        FleetCoordinator coordinator;
+        std::string error;
+        TEST_EXPECT_FALSE(ctx, coordinator.Start(c, error));
+        TEST_EXPECT_TRUE(ctx, error.find("Headless exe not found") !=
+                                  std::string::npos);
+        TEST_EXPECT_TRUE(ctx, error.find(c.headlessExe) != std::string::npos);
+        TEST_EXPECT_EQ(ctx,
+            static_cast<int>(coordinator.Statuses().size()), 1);
+        TEST_EXPECT_TRUE(ctx,
+            coordinator.Statuses()[0].state == WorkerState::Failed);
+        TEST_EXPECT_FALSE(ctx, coordinator.Statuses()[0].detail.empty());
+        TEST_EXPECT_FALSE(ctx, coordinator.Statuses()[0].logTail.empty());
+    }
+
     // ---- Lifecycle: 2 fake workers (this exe, --fleet-fake-worker).
     {
         const std::string exe = CurrentExePath();
@@ -420,6 +507,22 @@ void RunFleetCoordinatorTest(TestContext& ctx)
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
         TEST_EXPECT_TRUE(ctx, bothReporting);
+
+        // Spawn config and sim output are in the worker log tail,
+        // and detail is populated (never blank RUNNING).
+        {
+            const auto& s0 = coordinator.Statuses()[0];
+            bool hasFleet = false, hasSim = false;
+            for (const auto& line : s0.logTail)
+            {
+                hasFleet |= line.rfind("[fleet] headless: ", 0) == 0;
+                hasSim |= line.find("[sim] [HeadlessTelemetry]") !=
+                          std::string::npos;
+            }
+            TEST_EXPECT_TRUE(ctx, hasFleet);
+            TEST_EXPECT_TRUE(ctx, hasSim);
+            TEST_EXPECT_FALSE(ctx, s0.detail.empty());
+        }
 
         // Pause holds the workers: no sim time may advance.
         coordinator.Pause();

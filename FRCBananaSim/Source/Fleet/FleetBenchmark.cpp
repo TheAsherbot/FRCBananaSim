@@ -431,7 +431,9 @@ namespace FRCBananaSim::Fleet
                     if (trial.error.empty())
                         trial.error = "worker " + std::to_string(st.alloc.index) +
                                       " " + ToString(st.state) + " exit " +
-                                      std::to_string(st.exitCode) + ": " + st.lastLine;
+                                      std::to_string(st.exitCode) + ": " +
+                                      (st.detail.empty() ? st.lastLine
+                                                         : st.detail);
                 }
             }
             trial.aggregateSimSPerWallS = aggregate;
