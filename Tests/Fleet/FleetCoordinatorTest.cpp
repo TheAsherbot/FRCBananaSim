@@ -291,6 +291,36 @@ void RunFleetCoordinatorTest(TestContext& ctx)
             plainEnv.find("BANANASIM_AUTO_VARIANT") == plainEnv.end());
     }
 
+    // ---- Robot launch outside Gradle: PATH/HALSIM/cwd derived. ----
+    {
+        FleetConfig c = ValidConfig();
+        c.headlessExe = "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\build_rel\\FRCBananaSimHeadless.exe";
+        c.robotExe = "C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\build\\exe\\frcUserProgram\\windowsx86-64\\release\\frcUserProgram.exe";
+        const auto plan = DeriveRobotLaunchPlan(c);
+        TEST_EXPECT_EQ(ctx, plan.workingDirectory,
+                       std::string("C:\\Rototics\\FRC\\2026\\2026_SeasonCode"));
+        bool hasInstallLib = false;
+        for (const auto& d : plan.dllSearchDirs)
+            hasInstallLib |= d == "C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\build\\install\\frcUserProgram\\windowsx86-64\\release\\lib";
+        TEST_EXPECT_TRUE(ctx, hasInstallLib);
+        TEST_EXPECT_EQ(ctx, plan.dsSocketDll,
+            std::string("C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\build\\install\\frcUserProgram\\windowsx86-64\\release\\lib\\halsim_ds_socket.dll"));
+        bool hasStableCopy = false;
+        for (const auto& d : plan.bananasimDllCandidates)
+            hasStableCopy |= d == "C:\\Rototics\\FRC\\Libs\\halsim_bananasim.dll";
+        TEST_EXPECT_TRUE(ctx, hasStableCopy);
+
+        const auto env = BuildRobotEnv(c, AllocateWorkers(c)[0],
+            "C:\\Windows\\system32",
+            "C:\\x\\halsim_gui.dll;C:\\y\\halsim_ds_socket.dll");
+        const std::string path = env.at("PATH");
+        TEST_EXPECT_TRUE(ctx, path.find("build\\install\\frcUserProgram") != std::string::npos);
+        TEST_EXPECT_TRUE(ctx, path.find("C:\\Windows\\system32") != std::string::npos);
+        const std::string ext = env.at("HALSIM_EXTENSIONS");
+        TEST_EXPECT_TRUE(ctx, ext.find("halsim_gui") == std::string::npos);
+        TEST_EXPECT_TRUE(ctx, ext.find("halsim_ds_socket.dll") != std::string::npos);
+    }
+
     // ---- NT sweep delivery config (topic normalize + allocation). ----
     {
         TEST_EXPECT_EQ(ctx, NormalizeSweepNtTopic("BananaSim/Fleet/SweepValue"),

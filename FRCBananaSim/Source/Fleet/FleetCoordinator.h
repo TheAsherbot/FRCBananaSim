@@ -105,12 +105,41 @@ namespace FRCBananaSim::Fleet
     std::vector<std::string> BuildHeadlessArgs(const FleetConfig& c,
                                                const WorkerAllocation& a);
 
+    /// How to launch the robot-code exe outside Gradle (pure
+    /// string derivation from robotExe/headlessExe): working
+    /// directory (robot project root when the exe is the standard
+    /// WPILib build output, else the exe's folder), DLL search
+    /// dirs to prepend to PATH (exe folder + the project's
+    /// build/install/.../lib where wpilibc/wpiHal/ntcore/vendor
+    /// DLLs live), and HALSIM_EXTENSIONS candidates. Without
+    /// these the exe dies instantly with missing-DLL dialogs
+    /// (wpilibc.dll, CTRE_Phoenix6_WPISim.dll, ...) because
+    /// Gradle normally arranges PATH/HALSIM_EXTENSIONS itself.
+    struct RobotLaunchPlan
+    {
+        std::string workingDirectory;
+        std::vector<std::string> dllSearchDirs;
+        std::string dsSocketDll; ///< Derived halsim_ds_socket candidate (may be empty).
+        std::vector<std::string> bananasimDllCandidates;
+    };
+    RobotLaunchPlan DeriveRobotLaunchPlan(const FleetConfig& c);
+
     /// Environment for the robot-code process (pure). Includes
-    /// BANANASIM_LOCKSTEP/SHM, ports, seed, optional sweep value.
+    /// BANANASIM_LOCKSTEP/SHM, ports, seed, optional sweep value,
+    /// PATH with the launch plan's DLL dirs prepended to
+    /// inheritedPath, and HALSIM_EXTENSIONS built from
+    /// inheritedHalsimExtensions (halsim_gui dropped -- one Sim
+    /// GUI window per worker is never wanted) plus the derived
+    /// halsim_ds_socket. Start() resolves the actual
+    /// halsim_bananasim.dll from the plan's candidates against
+    /// the filesystem and prepends it; lockstep with robot code
+    /// fails visibly at Start when no copy is found anywhere.
     /// Recorder stays off by default: nothing here enables it, and
     /// each worker's distinct NT4 port keeps streams separate.
-    std::map<std::string, std::string> BuildRobotEnv(const FleetConfig& c,
-                                                     const WorkerAllocation& a);
+    std::map<std::string, std::string> BuildRobotEnv(
+        const FleetConfig& c, const WorkerAllocation& a,
+        const std::string& inheritedPath = "",
+        const std::string& inheritedHalsimExtensions = "");
 
     /// Parse one [HeadlessTelemetry]/[HeadlessResult] line into
     /// status. Returns true when the line was telemetry/result.

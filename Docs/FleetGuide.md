@@ -57,11 +57,10 @@ at 20× requested), which makes every fleet number meaningless.
 
 1. Build Fleet + headless (above), in Release.
 2. Build your robot code (next section) and find its `.exe`.
-3. Open a terminal at the FRCBananaSim repo root, set
-   `HALSIM_EXTENSIONS` as shown in "What your robot code needs"
-   below, and launch `build_rel\Fleet.exe` **from that terminal**.
-   Fleet passes its own environment on to every worker, which is how
-   the robot-code processes find the BananaSim extension DLL.
+3. Launch `build_rel\Fleet.exe` normally (double-click is fine).
+   Fleet sets up each robot-code process itself — DLL search path,
+   `HALSIM_EXTENSIONS`, working directory — as explained in "What
+   your robot code needs" below. No terminal setup needed.
 4. In the Fleet window, fill in **Robot exe** (full path to your
    robot code `.exe`), leave **Robot args** empty, and pick your
    robot in the **Robot profile** dropdown (e.g. `Robot Comp 2`), or
@@ -123,7 +122,7 @@ program, so Java teams would point it at `java.exe` with the jar in
 Robot args; that path is not yet verified with Fleet. The verified
 path today is C++ `frcUserProgram.exe`.
 
-### The extension DLL (`HALSIM_EXTENSIONS`)
+### The extension DLL (`HALSIM_EXTENSIONS`) — Fleet sets it for you
 
 The `halsim_bananasim` extension DLL must load inside every
 robot-code process; it is what connects robot code to its sim worker
@@ -131,33 +130,37 @@ and drives the lockstep clock. For normal sim, the
 `wpi.sim.envVar("HALSIM_EXTENSIONS", ...)` lines in `build.gradle`
 arrange that — **but those lines only apply when Gradle/VS Code
 launches the sim. Fleet launches the `.exe` directly, so
-`build.gradle` is never read.** Instead, set `HALSIM_EXTENSIONS` in
-the terminal you launch Fleet from; Fleet inherits it and passes it
-to every worker:
+`build.gradle` is never read.** Fleet therefore builds the launch
+environment itself, derived from the Robot exe path you picked:
 
-```bat
-set HALSIM_EXTENSIONS=C:\FRC\Libs\halsim_bananasim.dll;<your robot project>\build\install\frcUserProgram\windowsx86-64\release\lib\halsim_ds_socket.dll
-build_rel\Fleet.exe
-```
-
-- First path: wherever you copied `halsim_bananasim.dll` with
-  `build_dll.bat` (adjust to your actual copy location). After
-  updating BananaSim, recopy it; a stale DLL fails visibly at connect
-  time instead of silently dropping lockstep frames. See
+- **DLL search path (`PATH`)**: the robot exe's folder plus your
+  robot project's
+  `build\install\frcUserProgram\windowsx86-64\release\lib` —
+  where Gradle installs `wpilibc.dll`, `wpiHal.dll`, `ntcore.dll`,
+  and the vendor DLLs (`CTRE_Phoenix6_WPISim.dll`, ...). Without
+  this, a directly launched robot exe dies instantly with
+  "wpilibc.dll was not found" dialogs; Fleet also suppresses those
+  dialogs, so a still-broken launch exits visibly in the status
+  table instead of popping one modal per worker.
+- **`HALSIM_EXTENSIONS`**: the `halsim_bananasim.dll` Fleet finds
+  on disk (beside `Fleet.exe`/`FRCBananaSimHeadless.exe`, in the
+  BananaSim build outputs, at `C:\Rototics\FRC\Libs` or
+  `C:\FRC\Libs` — the stable copy locations — or in the robot
+  install lib folder; an already-set `HALSIM_EXTENSIONS` in
+  Fleet's own environment is honored first), plus
+  `halsim_ds_socket.dll` from the robot project's install lib
+  folder so the real Driver Station can enable/disable the
+  workers. `halsim_gui.dll` is always dropped: it would open one
+  Sim GUI window per worker. If no `halsim_bananasim.dll` is found
+  anywhere, Start fails immediately and says so — run
+  `build_dll.bat` (which copies it to `C:\Rototics\FRC\Libs`)
+  and Start again. After updating BananaSim, recopy it; a stale
+  DLL fails visibly at connect time instead of silently dropping
+  lockstep frames. See
   [SharedMemoryTransport.md](SharedMemoryTransport.md).
-- Second path: the DriverStation socket extension from your robot
-  project's own build output, so the real Driver Station can
-  enable/disable the workers. Use the `release` folder and the
-  non-`d` DLL name to match the release robot exe (debug builds use
-  `halsim_ds_socketd.dll` under `debug\lib`).
-- Do **not** add `halsim_gui.dll` for Fleet: it would open one Sim
-  GUI window per worker.
-- If a worker dies instantly with a missing-DLL error, your robot
-  code's WPILib/vendor DLLs are not on the search path when launched
-  outside Gradle. Add your robot project's
-  `build\install\frcUserProgram\windowsx86-64\release\lib` folder to
-  `PATH` in the same terminal before launching Fleet:
-  `set PATH=<that folder>;%PATH%`.
+- **Working directory**: your robot project root, so relative
+  paths in robot code (deploy files etc.) behave as they do under
+  Gradle.
 
 **Driver Station note (current limitation):** Fleet does not yet
 enable workers itself. The Phase setting controls run duration and
@@ -378,25 +381,27 @@ vision-enabled fleet at the same time.
   worker count and speed you used.
 - **Robot code never connects / connect timeout.** Check, in order:
   the Robot exe path points at a current `windowsx86-64\release`
-  sim build (not `linuxathena`, not a stale build); Fleet was
-  launched from a terminal where `HALSIM_EXTENSIONS` was set first
-  (the `build.gradle` lines do **not** apply to Fleet — see "The
-  extension DLL"); `halsim_bananasim.dll` was recopied with
+  sim build (not `linuxathena`, not a stale build);
+  `halsim_bananasim.dll` was recopied with
   `build_dll.bat` after updating BananaSim (a stale DLL fails
   visibly at connect instead of dropping frames). The worker log
   names the SHM name it is waiting on — it must match the
   `BANANASIM_SHM_NAME` Fleet set for that worker.
-- **Worker robot code exits instantly / missing DLL.** The robot
-  `.exe` was launched outside Gradle, so WPILib/vendor DLLs may not
-  be findable. Add the robot project's
-  `build\install\frcUserProgram\windowsx86-64\release\lib` to `PATH`
-  in the terminal before launching Fleet, and make sure the
-  extension DLLs in `HALSIM_EXTENSIONS` match the release build
-  (no `d` suffix).
+- **Worker robot code exits instantly / missing DLL.** Fleet puts
+  the robot project's
+  `build\install\frcUserProgram\windowsx86-64\release\lib` on the
+  worker's `PATH` itself and suppresses the missing-DLL dialogs,
+  so this now means that folder does not contain the DLLs: rebuild
+  robot code in WPILib VS Code (Build or Simulate once) so Gradle
+  installs them, make sure the Robot exe is the
+  `windowsx86-64\release` build (not `debug`, whose DLLs carry a
+  `d` suffix), and Start again.
 - **Workers run but the robot never moves / never enables.** The
   Driver Station was not set to the right mode and Enabled before
-  Start, or `halsim_ds_socket.dll` is missing from
-  `HALSIM_EXTENSIONS`. See the Driver Station note above — Fleet
+  Start, or `halsim_ds_socket.dll` is missing from the robot
+  project's install lib folder (Fleet adds it to
+  `HALSIM_EXTENSIONS` itself when present). See the Driver
+  Station note above — Fleet
   does not enable workers itself yet.
 - **Robot code frozen in normal Main sim.** Lockstep variables from
   the single-worker setup are still set in `build.gradle` or

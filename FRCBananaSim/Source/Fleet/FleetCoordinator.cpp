@@ -10,12 +10,14 @@
 #include <networktables/StringTopic.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -203,8 +205,142 @@ namespace FRCBananaSim::Fleet
         return args;
     }
 
-    std::map<std::string, std::string> BuildRobotEnv(const FleetConfig& c,
-                                                     const WorkerAllocation& a)
+    namespace
+    {
+        // Split a Windows path on either separator, keeping a
+        // leading drive/root as the first component.
+        std::vector<std::string> PathParts(const std::string& path)
+        {
+            std::vector<std::string> parts;
+            std::string cur;
+            for (char ch : path)
+            {
+                if (ch == '\\' || ch == '/')
+                {
+                    if (!cur.empty()) { parts.push_back(cur); cur.clear(); }
+                }
+                else cur += ch;
+            }
+            if (!cur.empty()) parts.push_back(cur);
+            return parts;
+        }
+        std::string JoinParts(const std::vector<std::string>& parts, size_t count)
+        {
+            std::string out;
+            for (size_t i = 0; i < count && i < parts.size(); ++i)
+            {
+                if (!out.empty()) out += '\\';
+                out += parts[i];
+            }
+            return out;
+        }
+        std::string Lower(std::string s)
+        {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        }
+        bool EndsWithCI(const std::string& s, const std::string& suffix)
+        {
+            return s.size() >= suffix.size() &&
+                   Lower(s.substr(s.size() - suffix.size())) == Lower(suffix);
+        }
+        std::string DirOf(const std::string& path)
+        {
+            const auto parts = PathParts(path);
+            if (parts.size() < 2) return {};
+            return JoinParts(parts, parts.size() - 1);
+        }
+        void AddUnique(std::vector<std::string>& v, const std::string& s)
+        {
+            if (s.empty()) return;
+            for (const auto& e : v) if (Lower(e) == Lower(s)) return;
+            v.push_back(s);
+        }
+        std::vector<std::string> SplitSemi(const std::string& s)
+        {
+            std::vector<std::string> out;
+            std::string cur;
+            for (char ch : s)
+            {
+                if (ch == ';') { if (!cur.empty()) out.push_back(cur); cur.clear(); }
+                else cur += ch;
+            }
+            if (!cur.empty()) out.push_back(cur);
+            return out;
+        }
+        std::string JoinSemi(const std::vector<std::string>& v)
+        {
+            std::string out;
+            for (const auto& e : v)
+            {
+                if (e.empty()) continue;
+                if (!out.empty()) out += ';';
+                out += e;
+            }
+            return out;
+        }
+    }
+
+    RobotLaunchPlan DeriveRobotLaunchPlan(const FleetConfig& c)
+    {
+        RobotLaunchPlan plan;
+        if (c.robotExe.empty()) return plan;
+        const auto parts = PathParts(c.robotExe);
+        const std::string exeDir = DirOf(c.robotExe);
+        plan.workingDirectory = exeDir;
+        AddUnique(plan.dllSearchDirs, exeDir);
+
+        // Standard WPILib desktop output:
+        // <root>\build\exe\frcUserProgram\windowsx86-64\<cfg>\frcUserProgram.exe
+        // Its DLLs (wpilibc, wpiHal, ntcore, vendor) are installed
+        // under <root>\build\install\frcUserProgram\windowsx86-64\<cfg>\lib
+        // -- exactly where Gradle puts them on PATH for sim.
+        const size_t n = parts.size();
+        if (n >= 6 && Lower(parts[n - 6]) == "build" &&
+            Lower(parts[n - 5]) == "exe" &&
+            Lower(parts[n - 4]) == "frcuserprogram")
+        {
+            const std::string root = JoinParts(parts, n - 6);
+            const std::string arch = parts[n - 3];
+            const std::string cfg = parts[n - 2];
+            plan.workingDirectory = root;
+            const std::string installBase = root + "\\build\\install\\frcUserProgram\\" + arch + "\\" + cfg;
+            AddUnique(plan.dllSearchDirs, installBase + "\\lib");
+            AddUnique(plan.dllSearchDirs, installBase + "\\bin");
+            AddUnique(plan.dllSearchDirs, root + "\\build\\jni\\" + cfg);
+            const bool debug = Lower(cfg) == "debug";
+            plan.dsSocketDll = installBase + "\\lib\\halsim_ds_socket" +
+                               (debug ? "d.dll" : ".dll");
+        }
+
+        // halsim_bananasim.dll candidates, most specific first:
+        // beside the headless exe / in the usual build outputs,
+        // the stable copy locations build_dll.bat and the guides
+        // use, and the robot project's own install lib.
+        const std::string headlessDir = DirOf(c.headlessExe);
+        if (!headlessDir.empty())
+        {
+            AddUnique(plan.bananasimDllCandidates, headlessDir + "\\halsim_bananasim.dll");
+            AddUnique(plan.bananasimDllCandidates, headlessDir + "\\Release\\halsim_bananasim.dll");
+            const std::string parent = DirOf(headlessDir);
+            if (!parent.empty())
+            {
+                AddUnique(plan.bananasimDllCandidates, parent + "\\build\\Release\\halsim_bananasim.dll");
+                AddUnique(plan.bananasimDllCandidates, parent + "\\build_rel\\halsim_bananasim.dll");
+                AddUnique(plan.bananasimDllCandidates, parent + "\\Release\\halsim_bananasim.dll");
+            }
+        }
+        AddUnique(plan.bananasimDllCandidates, "C:\\Rototics\\FRC\\Libs\\halsim_bananasim.dll");
+        AddUnique(plan.bananasimDllCandidates, "C:\\FRC\\Libs\\halsim_bananasim.dll");
+        for (const auto& dir : plan.dllSearchDirs)
+            AddUnique(plan.bananasimDllCandidates, dir + "\\halsim_bananasim.dll");
+        return plan;
+    }
+
+    std::map<std::string, std::string> BuildRobotEnv(
+        const FleetConfig& c, const WorkerAllocation& a,
+        const std::string& inheritedPath,
+        const std::string& inheritedHalsimExtensions)
     {
         std::map<std::string, std::string> env;
         env["BANANASIM_LOCKSTEP"] = c.lockstep ? "1" : "0";
@@ -221,6 +357,25 @@ namespace FRCBananaSim::Fleet
         }
         if (!c.sweepEnvVar.empty())
             env[c.sweepEnvVar] = a.sweepValue;
+        // Launching outside Gradle: PATH must find the WPILib /
+        // vendor DLLs, and HALSIM_EXTENSIONS must name the DS
+        // socket extension (Start prepends the resolved
+        // halsim_bananasim.dll). halsim_gui is always dropped.
+        const RobotLaunchPlan plan = DeriveRobotLaunchPlan(c);
+        if (!plan.dllSearchDirs.empty())
+        {
+            std::vector<std::string> path = plan.dllSearchDirs;
+            for (const auto& e : SplitSemi(inheritedPath)) AddUnique(path, e);
+            env["PATH"] = JoinSemi(path);
+        }
+        std::vector<std::string> extensions;
+        for (const auto& e : SplitSemi(inheritedHalsimExtensions))
+            if (!EndsWithCI(e, "halsim_gui.dll") &&
+                !EndsWithCI(e, "halsim_guid.dll"))
+                AddUnique(extensions, e);
+        AddUnique(extensions, plan.dsSocketDll);
+        if (!extensions.empty())
+            env["HALSIM_EXTENSIONS"] = JoinSemi(extensions);
         return env;
     }
 
@@ -422,7 +577,8 @@ namespace FRCBananaSim::Fleet
 
         bool Spawn(const std::string& exe, const std::vector<std::string>& args,
                    const std::map<std::string, std::string>& extraEnv,
-                   ChildProcess& child, std::string& error)
+                   ChildProcess& child, std::string& error,
+                   const std::string& cwdOverride = "")
         {
 #if defined(_WIN32)
             SECURITY_ATTRIBUTES sa{};
@@ -449,7 +605,18 @@ namespace FRCBananaSim::Fleet
                 }
                 FreeEnvironmentStringsA(block);
             }
-            for (const auto& [k, v] : extraEnv) env[k] = v;
+            // Case-insensitive override: inherited "Path" must not
+            // survive next to our "PATH" (Windows would keep both
+            // and the child could read either).
+            for (const auto& [k, v] : extraEnv)
+            {
+                for (auto it = env.begin(); it != env.end();)
+                {
+                    if (Lower(it->first) == Lower(k)) it = env.erase(it);
+                    else ++it;
+                }
+                env[k] = v;
+            }
             std::string envBlock;
             for (const auto& [k, v] : env)
             {
@@ -470,8 +637,9 @@ namespace FRCBananaSim::Fleet
             si.hStdError = writePipe;
             si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
             PROCESS_INFORMATION pi{};
-            const char* cwd = config.workingDirectory.empty()
-                                  ? nullptr : config.workingDirectory.c_str();
+            const std::string cwdStr = !cwdOverride.empty() ? cwdOverride
+                                       : config.workingDirectory;
+            const char* cwd = cwdStr.empty() ? nullptr : cwdStr.c_str();
             const BOOL ok = CreateProcessA(
                 nullptr, cmdBuf.data(), nullptr, nullptr, TRUE,
                 CREATE_NO_WINDOW, envBlock.data(), cwd, &si, &pi);
@@ -510,8 +678,10 @@ namespace FRCBananaSim::Fleet
                 dup2(pipeFds[1], STDOUT_FILENO);
                 dup2(pipeFds[1], STDERR_FILENO);
                 close(pipeFds[0]); close(pipeFds[1]);
-                if (!config.workingDirectory.empty())
-                    (void)chdir(config.workingDirectory.c_str());
+                const std::string cwdStr = !cwdOverride.empty() ? cwdOverride
+                                           : config.workingDirectory;
+                if (!cwdStr.empty())
+                    (void)chdir(cwdStr.c_str());
                 for (const auto& [k, v] : extraEnv)
                     setenv(k.c_str(), v.c_str(), 1);
                 std::vector<std::string> all;
@@ -699,6 +869,72 @@ namespace FRCBananaSim::Fleet
             m_impl->statuses[i].alloc = allocs[i];
             m_impl->statuses[i].state = WorkerState::Running;
         }
+        // Resolve how robot code launches outside Gradle: PATH
+        // with its install lib dir, HALSIM_EXTENSIONS naming the
+        // actual halsim_bananasim.dll found on disk, and the
+        // robot project root as working directory. Lockstep
+        // without the extension can never connect, so fail here
+        // with the fix named instead of spawning workers that
+        // die with missing-DLL dialogs.
+        const RobotLaunchPlan launchPlan = DeriveRobotLaunchPlan(config);
+        const char* inheritedPathC = std::getenv("PATH");
+        const char* inheritedHalsimC = std::getenv("HALSIM_EXTENSIONS");
+        const std::string inheritedPath = inheritedPathC ? inheritedPathC : "";
+        const std::string inheritedHalsim = inheritedHalsimC ? inheritedHalsimC : "";
+        std::string bananasimDll;
+        if (!config.robotExe.empty())
+        {
+            std::vector<std::string> candidates;
+            for (const auto& e : SplitSemi(inheritedHalsim))
+                if (EndsWithCI(e, "halsim_bananasim.dll")) AddUnique(candidates, e);
+#if defined(_WIN32)
+            char selfBuf[MAX_PATH] = {};
+            const DWORD selfN = GetModuleFileNameA(nullptr, selfBuf, MAX_PATH);
+            if (selfN > 0 && selfN < MAX_PATH)
+            {
+                const std::string selfDir = DirOf(std::string(selfBuf, selfN));
+                AddUnique(candidates, selfDir + "\\halsim_bananasim.dll");
+                AddUnique(candidates, selfDir + "\\Release\\halsim_bananasim.dll");
+            }
+#endif
+            for (const auto& e : launchPlan.bananasimDllCandidates)
+                AddUnique(candidates, e);
+            std::error_code ec;
+            for (const auto& e : candidates)
+                if (std::filesystem::is_regular_file(e, ec)) { bananasimDll = e; break; }
+            if (bananasimDll.empty() && config.lockstep)
+            {
+                error = "halsim_bananasim.dll not found (looked beside Fleet/headless, "
+                        "in build outputs, C:\\Rototics\\FRC\\Libs, C:\\FRC\\Libs, and the "
+                        "robot install lib). Run build_dll.bat, then Start again.";
+                for (auto& st : m_impl->statuses) st.state = WorkerState::Failed;
+                return false;
+            }
+        }
+        auto robotEnvFor = [&](const WorkerAllocation& a) {
+            auto env = BuildRobotEnv(config, a, inheritedPath, inheritedHalsim);
+            if (!bananasimDll.empty())
+            {
+                std::vector<std::string> ext{bananasimDll};
+                for (const auto& e : SplitSemi(env["HALSIM_EXTENSIONS"]))
+                    if (!EndsWithCI(e, "halsim_bananasim.dll")) AddUnique(ext, e);
+                env["HALSIM_EXTENSIONS"] = JoinSemi(ext);
+            }
+            return env;
+        };
+#if defined(_WIN32)
+        // Children inherit the error mode: a robot exe that still
+        // cannot find a DLL must exit nonzero, not pop a modal
+        // "wpilibc.dll was not found" dialog per worker.
+        struct ErrorModeGuard
+        {
+            UINT old;
+            ErrorModeGuard() : old(SetErrorMode(
+                SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+                SEM_NOOPENFILEERRORBOX)) {}
+            ~ErrorModeGuard() { SetErrorMode(old); }
+        } errorModeGuard;
+#endif
 #if defined(_WIN32)
         m_impl->job = CreateJobObjectA(nullptr, nullptr);
         if (m_impl->job)
@@ -735,8 +971,10 @@ namespace FRCBananaSim::Fleet
                 // Headless first: it waits (bounded) for the lockstep
                 // client, so robot code can start right after.
                 if (!m_impl->Spawn(config.robotExe, SplitArgs(config.robotArgs),
-                                   BuildRobotEnv(config, allocs[i]),
-                                   m_impl->robot[i], error))
+                                   robotEnvFor(allocs[i]),
+                                   m_impl->robot[i], error,
+                                   config.workingDirectory.empty()
+                                       ? launchPlan.workingDirectory : ""))
                 {
                     error = "worker " + std::to_string(i) + " robot code: " + error;
                     m_impl->Teardown();
