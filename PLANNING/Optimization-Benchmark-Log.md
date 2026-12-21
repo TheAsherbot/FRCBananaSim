@@ -195,3 +195,26 @@ Key observations:
   - `FRCBananaSimHeadless --scenario all --field Block_Field --seconds 3 --ball-mode custom` passed all scenarios (`drive-into-balls`, `field-centric`, `intake-drive`, `funnel-trace`).
   - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.58 s`).
   - Lockstep repeatability verified identical at `10x` and `20x` (`finalPose=(3.246,4.014,0.002deg)`).
+
+
+---
+
+## Ball Physics Tier Summary (Level 1 vs. Level 2 vs. Level 3)
+
+| Metric | Step 0 Baseline | Level 1 (Lock-Free + 6/2 Iters) | Level 2 (Hybrid ROI) | Level 3 (Custom Solver) |
+|---|---:|---:|---:|---:|
+| `drive-into-balls` (408 balls, 5 s uninst) | `2.099 s` (`2.38x`) | `1.024 s` (`4.88x`) | `1.053 s` (`4.75x`) | **`0.822 s` (`6.08x`, 2.55x faster)** |
+| `drive-into-balls` (408 balls, 5 s profiled) | `2.177 s` (`2.30x`) | `1.025 s` (`4.88x`) | `1.053 s` (`4.75x`) | **`0.819 s` (`6.10x`, 2.66x faster)** |
+| `drive-into-balls` (500 balls, 5 s profiled) | — | `1.125 s` (`4.44x`) | `1.128 s` (`4.43x`) | **`0.958 s` (`5.22x`)** |
+| `intake-drive` (408 balls, 5 s profiled) | `2.005 s` (`2.49x`) | `0.963 s` (`5.20x`) | `0.984 s` (`5.08x`) | **`0.778 s` (`6.43x`, 2.58x faster)** |
+| `halsim` 1-bot MT (`20x`, 408 idle balls) | `0.540 s` (`9.27x`) | `0.516 s` (`9.69x`) | **`0.503 s` (`9.94x`)** | `0.592 s` (`8.45x`) |
+| `halsim` 1-bot Lockstep ST (`20x`, idle) | `0.587 s` (`8.51x`) | `0.416 s` (`12.02x`) | **`0.381 s` (`13.12x`)** | `0.440 s` (`11.35x`) |
+| Jolt `physicsSystem->Update` (`drive-into-balls` 408) | `1,564.68 ms` (`PhysicsFixedUpdate`) | `378.84 ms` | `~360 ms` | **`81.68 ms` (Jolt) / `270.09 ms` (total)** |
+
+### Visual Comparison Demo ([PhysicsComparisonDemoMain.cpp](FRCBananaSim/Source/Demo/PhysicsComparisonDemoMain.cpp))
+- Added standalone OpenGL + ImGui + ImPlot executable **`PhysicsComparisonDemo`** (`CMakeLists.txt` + `PhysicsComparisonDemoSmokeTest`) running 3 deterministic `SimulationWorld` instances (`Level 1 | Level 2 | Level 3`) side-by-side with synchronized cameras, optional Level-1 translucent ghost overlay, CAD/collider solid visibility toggle, live step-time ImPlot chart, `BallSolverStats`, and parity deltas vs. Level 1 across 4 scenarios:
+  1. **Ball-to-Ball Contact (~500 Balls)** — dense 400-ball pyramid drop + 100 colliding lateral balls.
+  2. **Ball-to-Field Contact (`Block_Field`, ~500 Balls)** — 408 field pieces + 92 dynamic wall/ramp/hub volley balls.
+  3. **Ball-to-Exterior Robot Geometry (~500 Balls)** — chassis/bumper plowing through central `Block_Field` ball grid.
+  4. **Ball-to-Interior Robot Geometry** — full floor intake (`FrontIntake`) -> net/hopper (`BottomBasket`/`Funnel`) -> shooter (`Flywheel`) trajectory comparison.
+- Verified **`18 / 18`** physics, ball, roller, aero, endurance, lockstep, fleet, and `PhysicsComparisonDemoSmokeTest` CTest suites passing (`28.63 s`).
