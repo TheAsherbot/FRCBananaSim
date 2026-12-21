@@ -33,8 +33,10 @@ directly), then Start.
 - Workers 1–50 (hard cap; the benchmark only recommends), speed
   1–20x, per-worker duration in sim seconds.
 - Headless exe defaults to `FRCBananaSimHeadless.exe` next to the
-  Fleet exe. Robot exe + args and robot folder (`--robot`) are
-  optional: with no robot exe the fleet runs headless-only
+  Fleet exe. Robot exe + args are optional, and the robot profile
+  is a dropdown of folders discovered under `Resources/Robots`
+  (sidecar/manifest; passed as `--robot <name>`, default entry =
+  `banana_sim.cfg` robot): with no robot exe the fleet runs headless-only
   (free-running, no lockstep, since there is no robot-code client
   to ack each 20 ms slice).
 - Field pack: dropdown of packs discovered under

@@ -95,6 +95,7 @@ namespace FRCBananaSim::Tools::Fleet
     void FleetApp::Initialize()
     {
         DiscoverFieldPacks();
+        DiscoverRobotProfiles();
         m_profilePath = ResolveProfilePath();
         LoadProfileFromDisk();
         RefreshFieldDimsIfNeeded();
@@ -178,6 +179,48 @@ namespace FRCBananaSim::Tools::Fleet
         }
         std::sort(m_fieldPacks.begin(), m_fieldPacks.end(),
                   [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+
+    void FleetApp::DiscoverRobotProfiles()
+    {
+        m_robotProfiles.clear();
+        std::error_code ec;
+        const fs::path cwd = fs::current_path(ec);
+        std::vector<fs::path> roots;
+        if (!cwd.empty())
+        {
+            roots.push_back(cwd / "FRCBananaSim" / "Resources" / "Robots");
+            roots.push_back(cwd / "Resources" / "Robots");
+        }
+        if (!m_exeDir.empty())
+        {
+            roots.push_back(m_exeDir / ".." / "FRCBananaSim" / "Resources" / "Robots");
+            roots.push_back(m_exeDir / ".." / ".." / "FRCBananaSim" / "Resources" / "Robots");
+            roots.push_back(m_exeDir / "Resources" / "Robots");
+        }
+        for (const auto& root : roots)
+        {
+            if (!fs::is_directory(root, ec)) continue;
+            for (const auto& entry : fs::directory_iterator(root, ec))
+            {
+                if (!entry.is_directory(ec)) continue;
+                const bool hasSidecar =
+                    fs::is_regular_file(entry.path() / "sidecar.json", ec);
+                const bool hasManifest =
+                    fs::is_regular_file(entry.path() / "manifest.json", ec);
+                if (!hasSidecar && !hasManifest) continue;
+                const std::string name = entry.path().filename().string();
+                const bool seen = std::any_of(
+                    m_robotProfiles.begin(), m_robotProfiles.end(),
+                    [&](const auto& p) { return std::get<0>(p) == name; });
+                if (!seen)
+                    m_robotProfiles.push_back({ name, entry.path(), hasManifest });
+            }
+        }
+        std::sort(m_robotProfiles.begin(), m_robotProfiles.end(),
+                  [](const auto& a, const auto& b) {
+                      return std::get<0>(a) < std::get<0>(b);
+                  });
     }
 
     void FleetApp::LoadProfileFromDisk()
@@ -548,7 +591,40 @@ namespace FRCBananaSim::Tools::Fleet
         ImGui::InputText("Robot exe", m_robotExeBuf, sizeof(m_robotExeBuf));
         HelpText("Empty robot exe = headless-only (free-running, no lockstep).");
         ImGui::InputText("Robot args", m_robotArgsBuf, sizeof(m_robotArgsBuf));
-        ImGui::InputText("Robot folder", m_robotFolderBuf, sizeof(m_robotFolderBuf));
+        {
+            // Robot profile dropdown: folders under
+            // Resources/Robots (sidecar/manifest), never free text.
+            // Empty selection = default robot from banana_sim.cfg.
+            const std::string current = Trim(m_robotFolderBuf);
+            const char* preview = current.empty()
+                ? "(default from banana_sim.cfg)"
+                : m_robotFolderBuf;
+            if (ImGui::BeginCombo("Robot profile", preview))
+            {
+                const bool defaultSelected = current.empty();
+                if (ImGui::Selectable("(default from banana_sim.cfg)",
+                                      defaultSelected))
+                    CopyToBuf(m_robotFolderBuf, sizeof(m_robotFolderBuf), "");
+                if (defaultSelected) ImGui::SetItemDefaultFocus();
+                for (const auto& profile : m_robotProfiles)
+                {
+                    const std::string& name = std::get<0>(profile);
+                    const bool hasManifest = std::get<2>(profile);
+                    const std::string label = hasManifest
+                        ? name
+                        : name + " (no manifest.json)";
+                    const bool isSelected = (name == current);
+                    if (ImGui::Selectable(label.c_str(), isSelected))
+                        CopyToBuf(m_robotFolderBuf, sizeof(m_robotFolderBuf),
+                                  name);
+                    if (isSelected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            if (m_robotProfiles.empty())
+                HelpText("No robot profiles discovered under Resources/Robots "
+                         "near the cwd or exe; default robot will be used.");
+        }
 
         ImGui::SeparatorText("Field pack");
         if (!m_fieldPacks.empty())

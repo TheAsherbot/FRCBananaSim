@@ -63,9 +63,9 @@ at 20× requested), which makes every fleet number meaningless.
    Fleet passes its own environment on to every worker, which is how
    the robot-code processes find the BananaSim extension DLL.
 4. In the Fleet window, fill in **Robot exe** (full path to your
-   robot code `.exe`), leave **Robot args** empty, and set **Robot
-   folder** to your BananaSim robot (e.g. `Robot Comp 2`) or leave it
-   empty for the default robot from `banana_sim.cfg`.
+   robot code `.exe`), leave **Robot args** empty, and pick your
+   robot in the **Robot profile** dropdown (e.g. `Robot Comp 2`), or
+   leave it on "(default from banana_sim.cfg)".
 5. Pick the field pack and environment (below). For a first test:
    Workers 2, Speed 10, Duration 15, Phase auto, Balls few.
 6. Set the Driver Station to **Autonomous** and click **Enable**
@@ -255,7 +255,7 @@ Every field in the left-hand config panel, top to bottom:
 | Headless exe | Pre-filled with the `FRCBananaSimHeadless.exe` next to `Fleet.exe`. Leave it unless you moved the files |
 | Robot exe | Full path to your built robot code `.exe` (see "Finding the robot exe"). Empty = headless-only free-running workers with no robot code and no lockstep — only useful for physics/benchmark smoke tests |
 | Robot args | Command-line arguments for robot code. Normally empty |
-| Robot folder | Which BananaSim robot the workers simulate: a robot name under `Resources/Robots/` (e.g. `Robot Comp 2`) or a path. Empty = the default robot from `banana_sim.cfg` |
+| Robot profile | Dropdown of the robot profiles discovered under `Resources/Robots/` (folders with `sidecar.json`/`manifest.json`, e.g. `Robot Comp 2`, `Reference2026`) — pick one, no typing. "(default from banana_sim.cfg)" uses the configured default robot. A profile labeled "(no manifest.json)" is missing its CAD manifest on this PC and workers will fail to load it until the manifest is present |
 | Discovered packs / Field pack | Pick a discovered field pack from the dropdown, or type a pack name/path. This is the field the workers load |
 | Environment dropdowns | Field / Balls / Limelight / Robots per worker / Mechanisms / Phase / jitter / Seed / Battery / Sensor noise — see "Choosing the environment" above |
 | Sweep env var / Sweep NT topic / Sweep values | Optional per-worker variant delivery — see "Optional: per-worker sweep variable". All empty = off |

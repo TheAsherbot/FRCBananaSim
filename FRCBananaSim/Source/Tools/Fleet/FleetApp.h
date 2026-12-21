@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -56,6 +57,7 @@ namespace FRCBananaSim::Tools::Fleet
 
     private:
         void DiscoverFieldPacks();
+        void DiscoverRobotProfiles();
         std::filesystem::path ResolveProfilePath() const;
         void LoadProfileFromDisk();
         bool SaveProfileToDisk(std::string& error);
@@ -106,6 +108,13 @@ namespace FRCBananaSim::Tools::Fleet
 
         // Discovered field packs: (pack name, pack directory).
         std::vector<std::pair<std::string, std::filesystem::path>> m_fieldPacks;
+        // Discovered robot profiles under Resources/Robots:
+        // (profile name, profile directory, has manifest.json).
+        // A profile is a folder with sidecar.json and/or
+        // manifest.json; workers need both, but a sidecar-only
+        // profile (manifest kept local) still lists, labeled.
+        std::vector<std::tuple<std::string, std::filesystem::path, bool>>
+            m_robotProfiles;
 
         // --- Run state ---
         FRCBananaSim::Fleet::FleetCoordinator m_coordinator;
