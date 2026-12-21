@@ -56,7 +56,9 @@ at 20× requested), which makes every fleet number meaningless.
 ## First run, step by step
 
 1. Build Fleet + headless (above), in Release.
-2. Build your robot code (next section) and find its `.exe`.
+2. Build your robot code in Release and find the right `.exe`
+   (next section — do not skip it; there are several copies and
+   only one is correct for Fleet).
 3. Launch `build_rel\Fleet.exe` normally (double-click is fine).
    Fleet sets up each robot-code process itself — DLL search path,
    `HALSIM_EXTENSIONS`, working directory — as explained in "What
@@ -94,39 +96,118 @@ through VS Code or Gradle — it starts the `.exe` directly, once per
 worker. So you build it once, find the file, and paste its full path
 into the **Robot exe** field.
 
-### Finding the robot exe (C++ robot code)
+### Building the robot exe and finding the right one (C++ robot code)
 
-1. Open your season robot project in WPILib VS Code and run
-   **WPILib: Build Robot Code** (Ctrl+Shift+P). Desktop/simulation
-   support must be enabled in the project, the same as for normal
-   BananaSim sim. If the file below does not exist after building,
-   run **WPILib: Simulate Robot Code** once and stop it — that
-   definitely builds the desktop program.
-2. The simulation executable is inside your robot project at:
+This is the confusing part, so take it slowly. A WPILib C++ project
+does not produce one `frcUserProgram.exe` — it produces **several
+copies** of it, in different folders, for different purposes
+(debug vs release, PC vs roboRIO, test vs sim). Picking the wrong
+copy is the most common Fleet setup failure: workers die instantly
+with a missing-DLL exit code, or quietly test robot code from days
+ago. The steps below build the right copy and prove you picked it.
 
-   ```text
-   <your robot project>\build\exe\frcUserProgram\windowsx86-64\release\frcUserProgram.exe
-   ```
+**Step 1 — build the Release simulation program.** Open a terminal
+at your robot project root — the folder containing `gradlew.bat`
+and `build.gradle`. That is not always the top folder of your repo;
+if your robot project lives in a subfolder (for example
+`2026_SeasonCode\Swerve Drive\`), the terminal goes in that
+subfolder. Then run:
 
-   For example:
-   `C:\...\2026_SeasonCode\build\exe\frcUserProgram\windowsx86-64\release\frcUserProgram.exe`
+```bat
+.\gradlew.bat simulateNativeRelease
+```
 
-   Pick the **`windowsx86-64\release`** one. Do not pick
-   `linuxathena` (that is the roboRIO build; it cannot run on your
-   PC) and prefer `release` over `debug` (debug robot code is much
-   slower and needs the debug DLLs). If you cannot find it, run this
-   in a terminal at your robot project root and pick the
-   `windowsx86-64\release` line from the results:
+`simulateNativeRelease` is the Gradle task that builds the
+**Release** desktop (simulation) version of your robot code and
+installs it together with its DLLs. If it also opens the sim GUI /
+Driver Station when the build finishes, just close/stop that — the
+built files stay on disk, and those files are what Fleet needs.
 
-   ```bat
-   dir /s /b build\frcUserProgram.exe
-   ```
+Why not just **WPILib: Build Robot Code** or **Simulate Robot
+Code** in VS Code? Those normally build the **Debug** version.
+That leaves you with a fresh debug exe and, if a release exe exists
+at all, a **stale** one from whenever release was last built. A
+stale release exe plus missing release DLLs is exactly the failure
+where every worker exits with code `-1073741515` (`0xC0000135`,
+DLL not found). Desktop/simulation support must be enabled in the
+project, the same as for normal BananaSim sim.
 
-3. Paste that full path into **Robot exe**. Spaces in the path are
-   fine; do not add quotes around it. Leave **Robot args** empty —
-   normal WPILib robot code takes no command-line arguments.
-4. Rebuild robot code after every code change before pressing Start.
-   Fleet runs the `.exe` on disk, so a stale build tests stale code.
+**Step 2 — pick the right copy.** After the Release build, the
+correct exe is at one of these two paths inside your robot project.
+They are the same program; the first is preferred because its DLLs
+(`wpilibc.dll`, `wpiHal.dll`, `ntcore.dll`, vendor DLLs, ...) sit
+in the same folder as the exe:
+
+```text
+<your robot project>\build\install\frcUserProgram\windowsx86-64\release\lib\frcUserProgram.exe   <- preferred
+<your robot project>\build\exe\frcUserProgram\windowsx86-64\release\frcUserProgram.exe           <- also correct
+```
+
+For example:
+
+```text
+C:\Rototics\FRC\2026\2026_SeasonCode\Swerve Drive\build\install\frcUserProgram\windowsx86-64\release\lib\frcUserProgram.exe
+```
+
+Reading a path piece by piece: `windowsx86-64` = built for your PC
+(never pick `linuxathena` — that is the roboRIO build and cannot
+run on your PC), `release` = the fast optimized build Fleet wants,
+and `install\...\lib` = the folder Gradle installs the exe into
+alongside its DLLs. The `build\exe\...` copy has no DLLs next to
+it; Fleet searches the project `build` tree for them, which is why
+that path also works — but the `install` path removes the guesswork.
+
+**Step 3 — if you are not sure which copies exist, list them all.**
+In a terminal at the robot project root (same folder as Step 1):
+
+```bat
+dir /s /b build\frcUserProgram.exe
+```
+
+This lists every copy under `build`. A typical result:
+
+```text
+...\build\exe\frcUserProgram\windowsx86-64\debug\frcUserProgram.exe
+...\build\exe\frcUserProgram\windowsx86-64\release\frcUserProgram.exe
+...\build\install\frcUserProgram\windowsx86-64\debug\lib\frcUserProgram.exe
+...\build\install\frcUserProgram\windowsx86-64\release\lib\frcUserProgram.exe
+```
+
+How to read the list:
+
+| Path contains | What it is | Use for Fleet? |
+|---|---|---|
+| `install\...\windowsx86-64\release\lib\` | Release sim exe with its DLLs beside it | **Yes — first choice** |
+| `exe\...\windowsx86-64\release\` | Same Release exe, DLLs elsewhere in `build` | Yes, second choice |
+| `windowsx86-64\debug` | Debug build (what VS Code Build/Simulate usually makes) | Avoid: much slower, and its DLLs are the debug variants (names end in `d`, e.g. `wpilibcd.dll`). Never mix a release exe with debug DLLs or vice versa |
+| `linuxathena` | roboRIO build | Never — cannot run on your PC |
+| `frcUserProgramTest` | Unit-test program, not robot code | Never |
+
+If the list has **no `release` line at all**, Release has never
+been built — go back to Step 1. If it has release lines but the
+`install\...\release\lib` folder is missing, the exe was built
+without installing its DLLs — also Step 1, which produces both.
+
+**Step 4 — check the timestamp before trusting it.** In File
+Explorer, look at the exe's **Date modified**, or in the terminal:
+
+```bat
+dir "<full path to frcUserProgram.exe>"
+```
+
+The timestamp must be from **after your last robot-code change**
+(ideally minutes ago, from the Step 1 build). If it says days ago,
+that copy is stale no matter how correct the path looks — you
+built a different copy (usually debug) since then. Rebuild with
+Step 1 and check again. Fleet runs the `.exe` on disk exactly as
+it is, so a stale exe silently tests stale code.
+
+**Step 5 — paste the path into Fleet.** Paste the full path into
+**Robot exe**. Spaces in the path are fine; do not add quotes
+around it. Leave **Robot args** empty — normal WPILib robot code
+takes no command-line arguments. And repeat Step 1 after every
+robot-code change before pressing Start, then re-check the
+timestamp (Step 4) if anything looks off.
 
 Java robot code has no `.exe` — it builds a `.jar` under
 `build\libs\`. Fleet's Robot exe field expects a directly launchable
@@ -159,9 +240,9 @@ environment itself, derived from the Robot exe path you picked:
   worker dies with exit code `-1073741515` (`0xC0000135`, DLL not
   found). If `wpilibc.dll` is nowhere in the build tree, Start
   fails immediately naming the searched tree instead of spawning
-  doomed workers: run **WPILib: Simulate Robot Code** once (or
-  build the install task) so Gradle extracts the DLLs, then Start
-  again. Fleet also suppresses the missing-DLL dialogs, so a
+  doomed workers: run `.\gradlew.bat simulateNativeRelease` at the
+  robot project root so Gradle builds the Release exe and installs
+  its DLLs (see "Building the robot exe" above), then Start again. Fleet also suppresses the missing-DLL dialogs, so a
   still-broken launch exits visibly in the status table instead
   of popping one modal per worker.
 - **`HALSIM_EXTENSIONS`**: the `halsim_bananasim.dll` Fleet finds
@@ -278,7 +359,7 @@ Every field in the left-hand config panel, top to bottom:
 | Speed (x) | Requested sim speed, 1–20×. Achieved speed in the status table is what you really got |
 | Duration (sim s) | How many sim seconds each worker runs before finishing (e.g. 15 for an auto) |
 | Headless exe | Pre-filled with the `FRCBananaSimHeadless.exe` next to `Fleet.exe`. Leave it unless you moved the files |
-| Robot exe | Full path to your built robot code `.exe` (see "Finding the robot exe"). Empty = headless-only free-running workers with no robot code and no lockstep — only useful for physics/benchmark smoke tests |
+| Robot exe | Full path to your Release robot code `.exe`, normally `build\install\frcUserProgram\windowsx86-64\release\lib\frcUserProgram.exe` in the robot project (see "Building the robot exe and finding the right one"). Empty = headless-only free-running workers with no robot code and no lockstep — only useful for physics/benchmark smoke tests |
 | Robot args | Command-line arguments for robot code. Normally empty |
 | Robot profile | Dropdown of the robot profiles discovered under `Resources/Robots/` (folders with `sidecar.json`/`manifest.json`, e.g. `Robot Comp 2`, `Reference2026`) — pick one, no typing. "(default from banana_sim.cfg)" uses the configured default robot. A profile labeled "(no manifest.json)" is missing its CAD manifest on this PC and workers will fail to load it until the manifest is present |
 | Discovered packs / Field pack | Pick a discovered field pack from the dropdown, or type a pack name/path. This is the field the workers load |
@@ -419,8 +500,12 @@ vision-enabled fleet at the same time.
   genuinely orphaned workers, that is a bug worth reporting with the
   worker count and speed you used.
 - **Robot code never connects / connect timeout.** Check, in order:
-  the Robot exe path points at a current `windowsx86-64\release`
-  sim build (not `linuxathena`, not a stale build);
+  the Robot exe path points at a current Release sim build —
+  `build\install\frcUserProgram\windowsx86-64\release\lib\frcUserProgram.exe`
+  (not `linuxathena`, not `debug`) with a **Date modified** after
+  your last code change; if the timestamp is old, rebuild with
+  `.\gradlew.bat simulateNativeRelease` (see "Building the robot
+  exe" above);
   `halsim_bananasim.dll` was recopied with
   `build_dll.bat` after updating BananaSim (a stale DLL fails
   visibly at connect instead of dropping frames). The worker log
@@ -430,11 +515,14 @@ vision-enabled fleet at the same time.
   (`-1073741515`).** Read the Worker log's `dll candidate` /
   `dll dir` / `PATH dirs added` lines: they name every folder
   checked, whether it exists, and where `wpilibc.dll` was (or was
-  not) found in the project `build` tree. If it was not found,
-  run **WPILib: Simulate Robot Code** once so Gradle extracts the
-  DLLs, make sure the Robot exe is the `windowsx86-64\release`
-  build (not `debug`, whose DLLs carry a `d` suffix), and Start
-  again.
+  not) found in the project `build` tree. Usual cause: only the
+  Debug build exists (VS Code Build/Simulate), so the release exe
+  is stale and its release DLLs were never installed. Fix: run
+  `.\gradlew.bat simulateNativeRelease` at the robot project root,
+  point **Robot exe** at
+  `build\install\frcUserProgram\windowsx86-64\release\lib\frcUserProgram.exe`,
+  confirm its Date modified is fresh, and Start again (see
+  "Building the robot exe" above).
 - **Workers run but the robot never moves / never enables.** The
   Driver Station was not set to the right mode and Enabled before
   Start, or `halsim_ds_socket.dll` is missing from the robot
