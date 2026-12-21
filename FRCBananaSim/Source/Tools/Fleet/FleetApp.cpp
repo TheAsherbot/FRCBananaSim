@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <stdexcept>
 
 namespace FRCBananaSim::Tools::Fleet
 {
@@ -74,6 +75,79 @@ namespace FRCBananaSim::Tools::Fleet
         {
             ImGui::TextDisabled("%s", text);
         }
+
+        void HelpTextWrapped(const char* text)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", text);
+            ImGui::PopStyleColor();
+        }
+
+        // Tolerant last-run JSON readers: a missing or wrong-typed
+        // key leaves the current (default/profile-seeded) value
+        // alone instead of failing the whole restore, so an old
+        // or hand-edited file still restores what it can.
+        bool JsonString(const nlohmann::json& j, const char* key, std::string& out)
+        {
+            if (!j.is_object() || !j.contains(key) || !j[key].is_string())
+                return false;
+            out = j[key].get<std::string>();
+            return true;
+        }
+
+        bool JsonDouble(const nlohmann::json& j, const char* key, double& out)
+        {
+            if (!j.is_object() || !j.contains(key) || !j[key].is_number())
+                return false;
+            out = j[key].get<double>();
+            return std::isfinite(out);
+        }
+
+        bool JsonInt(const nlohmann::json& j, const char* key, int& out)
+        {
+            double v = 0.0;
+            if (!JsonDouble(j, key, v)) return false;
+            out = static_cast<int>(v);
+            return true;
+        }
+
+        bool JsonBool(const nlohmann::json& j, const char* key, bool& out)
+        {
+            if (!j.is_object() || !j.contains(key) || !j[key].is_boolean())
+                return false;
+            out = j[key].get<bool>();
+            return true;
+        }
+
+        bool JsonUInt64(const nlohmann::json& j, const char* key, uint64_t& out)
+        {
+            if (!j.is_object() || !j.contains(key)) return false;
+            const nlohmann::json& v = j[key];
+            if (v.is_number_unsigned())
+            {
+                out = v.get<uint64_t>();
+                return true;
+            }
+            if (v.is_number_integer() && v.get<int64_t>() >= 0)
+            {
+                out = static_cast<uint64_t>(v.get<int64_t>());
+                return true;
+            }
+            return false;
+        }
+
+        // Dropdowns persist as their label strings ("full",
+        // "analytical", ...), not indices, so reordering a
+        // dropdown later cannot silently restore a different
+        // selection. Unknown label keeps the fallback.
+        int IndexOfLabel(const char* const* labels, int count,
+                         const std::string& value, int fallback)
+        {
+            for (int i = 0; i < count; ++i)
+                if (value == labels[i]) return i;
+            return fallback;
+        }
     } // namespace
 
     FleetApp::FleetApp(fs::path exeDir)
@@ -85,6 +159,7 @@ namespace FRCBananaSim::Tools::Fleet
             : m_exeDir / "FRCBananaSimHeadless.exe";
         CopyToBuf(m_headlessExeBuf, sizeof(m_headlessExeBuf), sibling.string());
         m_profilePath = ResolveProfilePath();
+        m_lastRunPath = LastRunPathFromProfile();
     }
 
     FleetApp::~FleetApp()
@@ -97,12 +172,26 @@ namespace FRCBananaSim::Tools::Fleet
         DiscoverFieldPacks();
         DiscoverRobotProfiles();
         m_profilePath = ResolveProfilePath();
+        m_lastRunPath = LastRunPathFromProfile();
+        // Profile first (benchmark overrides seed worker/speed/
+        // watch), then the last run over it: the exact GUI state
+        // from last time always wins, so nothing needs retyping.
         LoadProfileFromDisk();
+        LoadLastRunFromDisk();
+        m_lastRunSavedJson = SerializeLastRun();
+        m_lastRunPendingJson = m_lastRunSavedJson;
+        m_lastRunPendingSinceS = m_elapsedS;
+        m_lastRunTracking = true;
         RefreshFieldDimsIfNeeded();
     }
 
     void FleetApp::Shutdown()
     {
+        // Flush any debounced last-run change before closing, so
+        // quitting right after an edit still remembers it.
+        if (m_lastRunTracking &&
+            SerializeLastRun() != m_lastRunSavedJson)
+            SaveLastRunNow();
         m_benchCancel.store(true);
         if (m_benchThread.joinable()) m_benchThread.join();
         m_benchRunning.store(false);
@@ -277,6 +366,251 @@ namespace FRCBananaSim::Tools::Fleet
     }
 
     // ------------------------------------------------------------------
+    // Last-run persistence (Saved/fleet_last_run.json)
+    // ------------------------------------------------------------------
+
+    fs::path FleetApp::LastRunPathFromProfile() const
+    {
+        // Same Saved folder the profile resolved to, so the two
+        // per-machine files always sit side by side wherever
+        // Fleet was launched from.
+        const fs::path parent = m_profilePath.parent_path();
+        return parent.empty() ? fs::path("Saved/fleet_last_run.json")
+                              : parent / "fleet_last_run.json";
+    }
+
+    std::string FleetApp::SerializeLastRun() const
+    {
+        nlohmann::json j;
+        j["version"] = 1;
+        j["workers"] = m_workerCount;
+        j["speedX"] = m_speedX;
+        j["durationSimS"] = m_durationSimS;
+        j["headlessExe"] = m_headlessExeBuf;
+        j["robotExe"] = m_robotExeBuf;
+        j["robotArgs"] = m_robotArgsBuf;
+        j["robotProfile"] = m_robotFolderBuf;
+        j["fieldPack"] = m_fieldPackBuf;
+        j["environment"] = {
+            { "field", kFieldExtentLabels[std::clamp(m_fieldExtentIdx, 0, 3)] },
+            { "balls", kBallLabels[std::clamp(m_ballsIdx, 0, 3)] },
+            { "limelight", kLimelightLabels[std::clamp(m_limelightIdx, 0, 2)] },
+            { "robotsPerWorker", (m_robotsPerWorkerIdx == 1) ? 6 : 1 },
+            { "mechanisms", m_mechanisms },
+            { "phase", kPhaseLabels[std::clamp(m_phaseIdx, 0, 2)] },
+            { "poseJitterPosM", m_poseJitterPosM },
+            { "poseJitterHeadingDeg", m_poseJitterHeadingDeg },
+            { "seed", m_seedBase },
+            { "battery", kBatteryLabels[std::clamp(m_batteryIdx, 0, 1)] },
+            { "sensorNoise", m_sensorNoise },
+        };
+        j["sweep"] = {
+            { "envVar", m_sweepEnvVarBuf },
+            { "ntTopic", m_sweepNtTopicBuf },
+            { "values", m_sweepValuesBuf },
+        };
+        j["watch"] = {
+            { "enabled", m_watchEnabled },
+            { "index", m_watchIndex },
+            { "renderFps", m_watchRenderFps },
+        };
+        j["benchmark"] = {
+            { "minAcceptableSpeedX", m_benchMinAcceptableSpeedX },
+            { "maxProbe", m_benchMaxProbe },
+            { "trialDurationSimS", m_benchTrialDurationSimS },
+        };
+        return j.dump(2) + "\n";
+    }
+
+    void FleetApp::LoadLastRunFromDisk()
+    {
+        std::error_code ec;
+        if (!fs::is_regular_file(m_lastRunPath, ec))
+        {
+            m_lastRunStatusText =
+                "Settings auto-save to Saved/fleet_last_run.json and "
+                "restore on launch.";
+            return;
+        }
+        std::ifstream in(m_lastRunPath);
+        nlohmann::json j;
+        try
+        {
+            if (!in) throw std::runtime_error("cannot open file");
+            in >> j;
+            if (!j.is_object()) throw std::runtime_error("not a JSON object");
+        }
+        catch (const std::exception& ex)
+        {
+            // Keep defaults/profile seeding and do not overwrite
+            // the unreadable file until the user actually changes
+            // a setting or presses Start (baseline is set by the
+            // caller from the un-restored state).
+            m_lastRunStatusText =
+                std::string("Could not restore last run from ") +
+                m_lastRunPath.string() + " (" + ex.what() +
+                "); using defaults. It will be overwritten when "
+                "settings change or on Start.";
+            return;
+        }
+
+        std::string s;
+        double d = 0.0;
+        int i = 0;
+        bool b = false;
+        if (JsonInt(j, "workers", i))
+            m_workerCount = std::clamp(i, 1, kMaxWorkers);
+        if (JsonDouble(j, "speedX", d))
+            m_speedX = static_cast<float>(std::clamp(d, 1.0, 20.0));
+        if (JsonDouble(j, "durationSimS", d))
+            m_durationSimS = std::max(0.1f, static_cast<float>(d));
+        if (JsonString(j, "headlessExe", s))
+            CopyToBuf(m_headlessExeBuf, sizeof(m_headlessExeBuf), s);
+        if (JsonString(j, "robotExe", s))
+            CopyToBuf(m_robotExeBuf, sizeof(m_robotExeBuf), s);
+        if (JsonString(j, "robotArgs", s))
+            CopyToBuf(m_robotArgsBuf, sizeof(m_robotArgsBuf), s);
+        if (JsonString(j, "robotProfile", s))
+            CopyToBuf(m_robotFolderBuf, sizeof(m_robotFolderBuf), s);
+        if (JsonString(j, "fieldPack", s))
+            CopyToBuf(m_fieldPackBuf, sizeof(m_fieldPackBuf), s);
+
+        if (j.contains("environment") && j["environment"].is_object())
+        {
+            const nlohmann::json& e = j["environment"];
+            if (JsonString(e, "field", s))
+                m_fieldExtentIdx = IndexOfLabel(kFieldExtentLabels, 4, s, m_fieldExtentIdx);
+            if (JsonString(e, "balls", s))
+                m_ballsIdx = IndexOfLabel(kBallLabels, 4, s, m_ballsIdx);
+            if (JsonString(e, "limelight", s))
+                m_limelightIdx = IndexOfLabel(kLimelightLabels, 3, s, m_limelightIdx);
+            if (JsonInt(e, "robotsPerWorker", i))
+                m_robotsPerWorkerIdx = (i == 6) ? 1 : 0;
+            if (JsonBool(e, "mechanisms", b)) m_mechanisms = b;
+            if (JsonString(e, "phase", s))
+                m_phaseIdx = IndexOfLabel(kPhaseLabels, 3, s, m_phaseIdx);
+            if (JsonDouble(e, "poseJitterPosM", d))
+                m_poseJitterPosM = std::max(0.0f, static_cast<float>(d));
+            if (JsonDouble(e, "poseJitterHeadingDeg", d))
+                m_poseJitterHeadingDeg = std::max(0.0f, static_cast<float>(d));
+            JsonUInt64(e, "seed", m_seedBase);
+            if (JsonString(e, "battery", s))
+                m_batteryIdx = IndexOfLabel(kBatteryLabels, 2, s, m_batteryIdx);
+            if (JsonBool(e, "sensorNoise", b)) m_sensorNoise = b;
+        }
+        if (j.contains("sweep") && j["sweep"].is_object())
+        {
+            const nlohmann::json& sw = j["sweep"];
+            if (JsonString(sw, "envVar", s))
+                CopyToBuf(m_sweepEnvVarBuf, sizeof(m_sweepEnvVarBuf), s);
+            if (JsonString(sw, "ntTopic", s))
+                CopyToBuf(m_sweepNtTopicBuf, sizeof(m_sweepNtTopicBuf), s);
+            if (JsonString(sw, "values", s))
+                CopyToBuf(m_sweepValuesBuf, sizeof(m_sweepValuesBuf), s);
+        }
+        if (j.contains("watch") && j["watch"].is_object())
+        {
+            const nlohmann::json& w = j["watch"];
+            if (JsonBool(w, "enabled", b)) m_watchEnabled = b;
+            if (JsonInt(w, "index", i))
+                m_watchIndex = std::clamp(i, 0, kMaxWorkers - 1);
+            if (JsonDouble(w, "renderFps", d))
+                m_watchRenderFps = static_cast<float>(std::clamp(d, 1.0, 120.0));
+        }
+        if (j.contains("benchmark") && j["benchmark"].is_object())
+        {
+            const nlohmann::json& bn = j["benchmark"];
+            if (JsonDouble(bn, "minAcceptableSpeedX", d))
+                m_benchMinAcceptableSpeedX =
+                    static_cast<float>(std::clamp(d, 0.1, 20.0));
+            if (JsonInt(bn, "maxProbe", i))
+                m_benchMaxProbe = std::clamp(i, 1, kMaxWorkers);
+            if (JsonDouble(bn, "trialDurationSimS", d))
+                m_benchTrialDurationSimS = std::max(0.1f, static_cast<float>(d));
+        }
+        m_lastRunStatusText =
+            "Restored last run settings from Saved/fleet_last_run.json "
+            "(auto-saves on change and on Start).";
+    }
+
+    bool FleetApp::SaveLastRunToDisk(std::string& error)
+    {
+        std::error_code ec;
+        const fs::path parent = m_lastRunPath.parent_path();
+        if (!parent.empty()) fs::create_directories(parent, ec);
+        if (ec)
+        {
+            error = "cannot create " + parent.string() + ": " + ec.message();
+            return false;
+        }
+        // Write to a temp sibling, then rename over the target,
+        // so a crash mid-write cannot leave a truncated file
+        // that the next launch would fail to restore.
+        const fs::path tmpPath = m_lastRunPath.string() + ".tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::trunc);
+            if (!out)
+            {
+                error = "cannot write " + tmpPath.string();
+                return false;
+            }
+            out << SerializeLastRun();
+            out.flush();
+            if (!out)
+            {
+                error = "cannot write " + tmpPath.string();
+                return false;
+            }
+        }
+        fs::rename(tmpPath, m_lastRunPath, ec);
+        if (ec)
+        {
+            // Windows rename does not replace an existing file;
+            // remove the target and retry once.
+            std::error_code removeEc;
+            fs::remove(m_lastRunPath, removeEc);
+            ec.clear();
+            fs::rename(tmpPath, m_lastRunPath, ec);
+        }
+        if (ec)
+        {
+            error = "cannot replace " + m_lastRunPath.string() + ": " +
+                    ec.message();
+            return false;
+        }
+        m_lastRunSavedJson = SerializeLastRun();
+        m_lastRunPendingJson = m_lastRunSavedJson;
+        m_lastRunStatusText =
+            "Saved last run settings to Saved/fleet_last_run.json.";
+        return true;
+    }
+
+    void FleetApp::SaveLastRunNow()
+    {
+        if (!m_lastRunTracking) return;
+        std::string error;
+        if (!SaveLastRunToDisk(error))
+            m_lastRunStatusText = "Last run auto-save failed: " + error;
+    }
+
+    void FleetApp::TrackLastRunChanges()
+    {
+        if (!m_lastRunTracking) return;
+        const std::string current = SerializeLastRun();
+        if (current != m_lastRunPendingJson)
+        {
+            // Still being edited (typing, slider drag): restart
+            // the debounce window instead of writing per frame.
+            m_lastRunPendingJson = current;
+            m_lastRunPendingSinceS = m_elapsedS;
+            return;
+        }
+        if (current != m_lastRunSavedJson &&
+            m_elapsedS - m_lastRunPendingSinceS >= 0.5)
+            SaveLastRunNow();
+    }
+
+    // ------------------------------------------------------------------
     // Config assembly
     // ------------------------------------------------------------------
 
@@ -329,6 +663,9 @@ namespace FRCBananaSim::Tools::Fleet
     void FleetApp::StartFleet()
     {
         m_errorText.clear();
+        // Remember exactly what was started (even if validation
+        // then rejects it, it is still the last configuration).
+        SaveLastRunNow();
         const FleetConfig config = BuildConfig();
         std::string error;
         if (!ValidateFleetConfig(config, error))
@@ -355,6 +692,7 @@ namespace FRCBananaSim::Tools::Fleet
     void FleetApp::Tick(double dt)
     {
         m_elapsedS += dt;
+        TrackLastRunChanges();
         if (m_fleetStarted) m_coordinator.Poll();
         ReapBenchmarkIfDone();
 
@@ -396,6 +734,7 @@ namespace FRCBananaSim::Tools::Fleet
     {
         if (m_benchRunning.load()) return;
         m_errorText.clear();
+        SaveLastRunNow();
         const FleetConfig config = BuildConfig();
         std::string error;
         if (!ValidateFleetConfig(config, error))
@@ -692,6 +1031,12 @@ namespace FRCBananaSim::Tools::Fleet
         HelpText("2D watched view refreshes at this rate, independent of sim speed.");
 
         ImGui::EndDisabled();
+
+        if (!m_lastRunStatusText.empty())
+        {
+            ImGui::Separator();
+            HelpTextWrapped(m_lastRunStatusText.c_str());
+        }
     }
 
     void FleetApp::RenderRunPanel()

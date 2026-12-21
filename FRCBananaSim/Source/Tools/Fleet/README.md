@@ -85,6 +85,14 @@ folder. It loads on startup (saved worker/speed/watch overrides
 seed the controls) and is written after a benchmark or via "Save
 overrides".
 
+Every GUI field also persists to `Saved/fleet_last_run.json`, in
+the same `Saved` folder as the profile. It auto-saves on change
+(debounced), immediately on Start / Run benchmark, and on close,
+and is restored on startup over the profile seeding, so the window
+reopens exactly as it was left. Dropdowns are stored as label
+strings, and a missing/corrupt file falls back to defaults without
+being overwritten until a setting changes.
+
 ## Watched view
 
 A 2D top-down canvas (ImGui draw list), labeled as such — it is

@@ -73,6 +73,18 @@ at 20× requested), which makes every fleet number meaningless.
    should climb, and **achieved speed** tells you what you really
    got. **Pause/Resume/Stop** control the whole fleet.
 
+You only type all of that once. Fleet remembers every field in the
+window — workers, speed, duration, the exe paths, robot profile,
+field pack, the whole environment, sweep, watched member, and the
+benchmark fields — in `Saved/fleet_last_run.json` (git-ignored, in
+the same `Saved` folder as the benchmark profile). It auto-saves
+whenever you change a setting and again when you press **Start** or
+**Run benchmark**, and the next launch restores it all, so reopening
+Fleet puts you right back at your last run. The note at the bottom
+of the left panel says whether settings were restored or saved. To
+start over from defaults, close Fleet and delete
+`Saved/fleet_last_run.json`.
+
 ## What your robot code needs
 
 Fleet launches your robot code itself, so it needs a **robot code

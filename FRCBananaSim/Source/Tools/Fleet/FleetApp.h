@@ -40,8 +40,9 @@ namespace FRCBananaSim::Tools::Fleet
         FleetApp(const FleetApp&) = delete;
         FleetApp& operator=(const FleetApp&) = delete;
 
-        /// Discover field packs and load Saved/fleet_profile.json
-        /// if present. Call once before the render loop.
+        /// Discover field packs, load Saved/fleet_profile.json
+        /// if present, then restore Saved/fleet_last_run.json
+        /// (every GUI field) over it. Call once before the loop.
         void Initialize();
         /// Stop the fleet and join the benchmark thread.
         void Shutdown();
@@ -54,6 +55,9 @@ namespace FRCBananaSim::Tools::Fleet
         FRCBananaSim::Fleet::FleetConfig BuildConfig() const;
         /// Resolved Saved/fleet_profile.json path.
         const std::filesystem::path& ProfilePath() const { return m_profilePath; }
+        /// Resolved Saved/fleet_last_run.json path (sibling of
+        /// the profile, so both live in the same Saved folder).
+        const std::filesystem::path& LastRunPath() const { return m_lastRunPath; }
 
     private:
         void DiscoverFieldPacks();
@@ -62,6 +66,17 @@ namespace FRCBananaSim::Tools::Fleet
         void LoadProfileFromDisk();
         bool SaveProfileToDisk(std::string& error);
         void ApplyOverridesToProfile();
+
+        // Last-run persistence: every GUI field, auto-saved to
+        // Saved/fleet_last_run.json on change (debounced in
+        // Tick), immediately on Start / Run benchmark, and
+        // flushed on Shutdown; auto-loaded in Initialize.
+        std::filesystem::path LastRunPathFromProfile() const;
+        std::string SerializeLastRun() const;
+        void LoadLastRunFromDisk();
+        bool SaveLastRunToDisk(std::string& error);
+        void SaveLastRunNow();
+        void TrackLastRunChanges();
 
         void StartFleet();
         void StartBenchmark();
@@ -76,6 +91,17 @@ namespace FRCBananaSim::Tools::Fleet
 
         std::filesystem::path m_exeDir;
         std::filesystem::path m_profilePath;
+        std::filesystem::path m_lastRunPath;
+        std::string m_lastRunStatusText;
+        // Serialized snapshots for change detection: pending is
+        // the latest GUI state, saved is what is on disk. A
+        // pending != saved state is written once it has been
+        // stable for the debounce interval (typing/dragging
+        // does not rewrite the file every frame).
+        std::string m_lastRunSavedJson;
+        std::string m_lastRunPendingJson;
+        double m_lastRunPendingSinceS = 0.0;
+        bool m_lastRunTracking = false; ///< Set by Initialize.
 
         // --- Fleet configuration (UI state) ---
         int m_workerCount = 4;              ///< 1..50.
