@@ -144,3 +144,24 @@ Key observations:
 - **QA:**
   - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.45 s`).
   - Lockstep determinism verified at `10x` and `20x` (`finalPose=(3.246,4.014,-0.003deg)` identical).
+
+### Trial 2 — Level 1B: `OptimizeBroadPhase()` After Batch Ball Spawns (**REVERTED**)
+- **Change:** Called `joltContext_.OptimizeBroadPhase()` after `SpawnManagedPieceEntities()` in [SimulationWorld.cpp](FRCBananaSim/Source/Core/SimulationWorld.cpp) and after `--extra-balls` in [HeadlessRunnerMain.cpp](FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp).
+- **Why Reverted:** No speedup (and slightly slower across active ball runs: `drive-into-balls` 408 balls `1.088 s -> 1.102 s`, `--profile-slices` `1.090 s -> 1.129 s`, 500 balls `1.167 s -> 1.196 s`, `intake-drive` `1.022 s -> 1.052 s`).
+
+### Trial 3 — Level 1B: Aggressive Jolt Sleep Thresholds (**REVERTED**)
+- **Change:** Set `mTimeBeforeSleep = 0.25f` and `mPointVelocitySleepThreshold = 0.045f` in [JoltContext.cpp](FRCBananaSim/Source/Physics/JoltContext.cpp).
+- **Why Reverted:** Floor balls already `spawnAsleep = true`, and in active robot collision scenarios (`drive-into-balls`, `intake-drive`) no speedup was observed (`1.087 s` uninst, `1.157 s` profiled 408 balls, `1.218 s` profiled 500 balls). Reverted to preserve Jolt's default slow-roll threshold (`0.5 s / 0.03 m/s`).
+
+### Trial 4 — Level 1B: Solver Iteration Tuning (`6` velocity / `2` position) (**KEPT**)
+- **Change:** Reduced `PhysicsConfig::defaultVelocitySteps` (`10 -> 6`) and `PhysicsConfig::defaultPositionSteps` (`4 -> 2`) in [PhysicsConfig.h](FRCBananaSim/Source/Physics/PhysicsConfig.h).
+- **A/B Benchmark Results (vs. Trial 1 Level 1A):**
+  - `drive-into-balls` (408 balls, 5 sim-s, uninstrumented): `1.088 s` -> **`1.024 s` (1.06× faster vs. 1A; 2.05× vs. Step 0)**
+  - `drive-into-balls` (408 balls, 5 sim-s, `--profile-slices`): `1.090 s` (`4.589x`) -> **`1.025 s` (`4.880x`)** (`PhysicsFixedUpdate: 440.68 ms`, `physicsSystem->Update: 378.84 ms`)
+  - `drive-into-balls` (500 balls, `--extra-balls 92`, 5 sim-s): `1.167 s` (`4.284x`) -> **`1.125 s` (`4.444x`)** (`physicsSystem->Update: 419.59 ms`)
+  - `intake-drive` (408 balls, 5 sim-s): `1.022 s` (`4.892x`) -> **`0.963 s` (`5.195x`)** (`PhysicsFixedUpdate: 434.32 ms`, `physicsSystem->Update: 373.44 ms`)
+  - `halsim` 1-robot MT / ST Lockstep (`20x`, idle): `0.516 s` (`9.689x`) / `0.416 s` (`12.024x`)
+  - `Fleet.exe --benchmark` (3 sim-s, 408 balls): `1w=9.708x`, `2w=19.001x`, `4w=36.138x`, `6w=48.500x`, `10w=67.337x`, `12w=75.570x`, `16w=87.801 agg sim-s/wall-s` (`minSpeedX=5.114x`)
+- **QA:**
+  - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.47 s`).
+  - Lockstep repeatability verified identical at `10x` and `20x` (`finalPose=(3.246,4.014,0.002deg)`).
