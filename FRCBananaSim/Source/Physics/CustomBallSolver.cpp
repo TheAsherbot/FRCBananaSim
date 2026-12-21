@@ -690,7 +690,6 @@ namespace FRCBananaSim::Physics
                         bi.RemoveBody(rb->bodyID);
                     }
                 }
-                rb->hybridDemoted = true;
                 rb->syncedSleepingPose = b.sleeping;
                 b.linearDamping = rb->linearDamping;
                 b.angularDamping = rb->angularDamping;
@@ -712,7 +711,6 @@ namespace FRCBananaSim::Physics
             b.ownerRobotSlot = gp.ownerRobotSlot;
             b.muzzleMaskTicks = gp.muzzleCollisionMaskTicks;
 
-            gp.hybridDemoted = true;
             gp.customSolverManaged = true;
             gp.linearVelocity = b.vel;
             gp.angularVelocity = b.omega;
@@ -744,7 +742,6 @@ namespace FRCBananaSim::Physics
 
                 if (gp)
                 {
-                    gp->hybridDemoted = false;
                     gp->customSolverManaged = false;
                     gp->customRollerPending = false;
                     gp->customAnalyticApplied = false;
@@ -755,7 +752,6 @@ namespace FRCBananaSim::Physics
                 }
                 if (rb)
                 {
-                    rb->hybridDemoted = false;
                     rb->syncedSleepingPose = false;
                     rb->linearVelocity = b.vel;
                     rb->angularVelocity = b.omega;
@@ -820,10 +816,8 @@ namespace FRCBananaSim::Physics
             {
                 jolt.GetBodyInterface().RemoveBody(rb->bodyID);
             }
-            rb->hybridDemoted = true;
             rb->syncedSleepingPose = b.sleeping;
         }
-        gp->hybridDemoted = true;
         gp->customSolverManaged = true;
 
         if (e < entityToBallIdx_.size() && entityToBallIdx_[e] >= 0)

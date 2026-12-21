@@ -2595,6 +2595,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 ?ImGuiTabItemFlags_SetSelected:0)){
         ImGui::TextWrapped("Piece configuration lives in the field pack. "
             "Calibrate mass/friction/restitution in the calibration app.");
+        ImGui::Checkbox("Use Custom Sphere Solver (Level 3)", &m.customSpherePhysics);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Optimized spatial-hash sphere physics for games with many balls (100-500+). Off = default Jolt physics.");
         ExpandCollapseButtons(ui.forcePieces);
         ImGui::SameLine();
         ImGui::TextDisabled("%zu piece types, %zu spawns",

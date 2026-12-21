@@ -495,6 +495,9 @@ struct FieldManifest {
     // loads. Default on; FieldBuilder can turn it off for packs
     // used as bare geometry (tests/demos spawn their own).
     bool spawnPiecesOnLoad=true;
+    // Enable custom lightweight spatial-hash sphere solver (Level 3) when loading
+    // this field pack (recommended for games with 100+ spherical game pieces).
+    bool customSpherePhysics=false;
     MatchTiming matchTiming;
     std::vector<Collider> colliders;
     std::vector<PieceType> pieceTypes;

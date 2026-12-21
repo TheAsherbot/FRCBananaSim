@@ -90,14 +90,9 @@ namespace FRCBananaSim::Interaction::Systems
                 piece->bodyID = actualBodyID;
             }
 
-            // Fast-path Level 2/3 demoted or custom-solver balls
-            if (piece->customSolverManaged || piece->hybridDemoted || (pieceRb && pieceRb->hybridDemoted))
+            // Fast-path Level 3 custom-solver balls
+            if (piece->customSolverManaged)
             {
-                if (!piece->customSolverManaged)
-                {
-                    piece->linearVelocity = glm::vec3(0.0f);
-                    piece->angularVelocity = glm::vec3(0.0f);
-                }
                 return;
             }
 

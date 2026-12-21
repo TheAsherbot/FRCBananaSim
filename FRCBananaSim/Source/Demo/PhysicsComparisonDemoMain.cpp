@@ -93,10 +93,9 @@ namespace
         ImVec4 accentColor;
     };
 
-    constexpr std::array<TierMetadata, 3> kTiers = { {
+    constexpr std::array<TierMetadata, 2> kTiers = { {
         { "Level 1: Jolt Tuned (Ref)", "demo_lvl1", Physics::BallPhysicsMode::JoltLevel1, ImVec4(0.35f, 0.78f, 1.0f, 1.0f) },
-        { "Level 2: Hybrid Tiered", "demo_lvl2", Physics::BallPhysicsMode::HybridLevel2, ImVec4(0.95f, 0.78f, 0.25f, 1.0f) },
-        { "Level 3: Custom Solver", "demo_lvl3", Physics::BallPhysicsMode::CustomSolverLevel3, ImVec4(0.35f, 0.92f, 0.52f, 1.0f) }
+        { "Level 3: Custom Sphere Solver", "demo_lvl3", Physics::BallPhysicsMode::CustomSolverLevel3, ImVec4(0.35f, 0.92f, 0.52f, 1.0f) }
     } };
 
     void GlfwErrorCallback(int error, const char* description)
@@ -297,7 +296,7 @@ namespace
             simStepIndex_ = 0;
             lastError_.clear();
 
-            for (size_t i = 0; i < 3; ++i)
+            for (size_t i = 0; i < 2; ++i)
             {
                 auto& t = tiers_[i];
                 t.renderSystem.reset();
@@ -375,7 +374,6 @@ namespace
             if (syncCameras_)
             {
                 tiers_[1].camera.SyncFrom(tiers_[0].camera);
-                tiers_[2].camera.SyncFrom(tiers_[0].camera);
             }
             UpdateVisibilityMode();
             UpdateMetricsAndSubmissions();
@@ -388,7 +386,7 @@ namespace
             Control::SimInputs inputs{};
             BuildScenarioInputs(currentScenario_, simStepIndex_, inputs);
 
-            for (size_t i = 0; i < 3; ++i)
+            for (size_t i = 0; i < 2; ++i)
             {
                 auto& t = tiers_[i];
                 if (!t.world) continue;
@@ -473,7 +471,7 @@ namespace
         }
 
         DemoScenario CurrentScenario() const { return currentScenario_; }
-        const std::array<TierInstance, 3>& Tiers() const { return tiers_; }
+        const std::array<TierInstance, 2>& Tiers() const { return tiers_; }
         const std::string& LastError() const { return lastError_; }
 
     private:
@@ -743,7 +741,7 @@ namespace
 
         void UpdateMetricsAndSubmissions()
         {
-            for (size_t i = 0; i < 3; ++i)
+            for (size_t i = 0; i < 2; ++i)
             {
                 auto& t = tiers_[i];
                 if (!t.world || !t.renderSystem) continue;
@@ -765,7 +763,7 @@ namespace
             const glm::dvec3 refRobotPos = GetRobotPosNwu(*ref.world, 0);
             const double refRobotHdg = GetRobotHeadingDeg(*ref.world, 0);
 
-            for (size_t i = 0; i < 3; ++i)
+            for (size_t i = 0; i < 2; ++i)
             {
                 auto& t = tiers_[i];
                 ParityMetrics m{};
@@ -839,9 +837,9 @@ namespace
             ImGui::SliderFloat("Speed", &simSpeed_, 0.1f, 2.0f, "%.2fx");
             ImGui::SameLine();
 
-            const char* layoutNames[] = { "Side-by-Side (L1 | L2 | L3)", "Focus: Level 1", "Focus: Level 2", "Focus: Level 3" };
+            const char* layoutNames[] = { "Side-by-Side (L1 | L3)", "Focus: Level 1", "Focus: Level 3" };
             ImGui::SetNextItemWidth(205.0f);
-            ImGui::Combo("##Layout", &layoutMode_, layoutNames, 4);
+            ImGui::Combo("##Layout", &layoutMode_, layoutNames, 3);
             ImGui::SameLine();
 
             if (ImGui::Checkbox("Sync Cams", &syncCameras_))
@@ -849,7 +847,6 @@ namespace
                 if (syncCameras_)
                 {
                     tiers_[1].camera.SyncFrom(tiers_[0].camera);
-                    tiers_[2].camera.SyncFrom(tiers_[0].camera);
                 }
             }
             ImGui::SameLine();
@@ -875,7 +872,7 @@ namespace
             baseOpt.shadowsEnabled = true;
             baseOpt.gridHalfExtentM = hasBlockField_ ? static_cast<float>(blockFieldManifest_.fieldLengthM * 0.6) : 10.0f;
 
-            const int numShown = (layoutMode_ == 0) ? 3 : 1;
+            const int numShown = (layoutMode_ == 0) ? 2 : 1;
             const float availW = ImGui::GetContentRegionAvail().x;
             const float paneW = std::max(160.0f, (availW - ImGui::GetStyle().ItemSpacing.x * (numShown - 1)) / numShown);
 
@@ -891,8 +888,8 @@ namespace
                 const float speedup = (tierIdx > 0 && t.emaStepWallMs > 1e-6 && tiers_[0].emaStepWallMs > 1e-6)
                     ? static_cast<float>(tiers_[0].emaStepWallMs / t.emaStepWallMs)
                     : 1.0f;
-                ImGui::TextColored(meta.accentColor, "%s  |  %.2f ms/step (%.2fx vs L1)  |  Custom=%u  Cold=%u",
-                    meta.title, t.emaStepWallMs, speedup, t.stats.customSolverBalls, t.stats.hybridColdBalls);
+                ImGui::TextColored(meta.accentColor, "%s  |  %.2f ms/step (%.2fx vs L1)  |  Custom=%u",
+                    meta.title, t.emaStepWallMs, speedup, t.stats.customSolverBalls);
 
                 const ImVec2 imgSz = ImGui::GetContentRegionAvail();
                 const int w = std::max(64, static_cast<int>(imgSz.x));
@@ -914,7 +911,7 @@ namespace
                         ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
                     if (t.camera.HandleImGuiInput(ImGui::IsItemHovered()) && syncCameras_)
                     {
-                        for (size_t j = 0; j < 3; ++j)
+                        for (size_t j = 0; j < 2; ++j)
                         {
                             if (j != tierIdx) tiers_[j].camera.SyncFrom(t.camera);
                         }
@@ -931,7 +928,7 @@ namespace
 
             ImGui::BeginChild("##ComparisonTablePane", ImVec2(tableW, hudH), true);
             ImGui::Text("Scenario: %s   (Balls = %u)", ScenarioLabel(currentScenario_), tiers_[0].stats.totalBalls);
-            if (ImGui::BeginTable("##TierComparison", 10, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+            if (ImGui::BeginTable("##TierComparison", 9, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
             {
                 ImGui::TableSetupColumn("Tier");
                 ImGui::TableSetupColumn("EMA ms");
@@ -939,13 +936,12 @@ namespace
                 ImGui::TableSetupColumn("Low");
                 ImGui::TableSetupColumn("Speedup");
                 ImGui::TableSetupColumn("JoltAct / Slp");
-                ImGui::TableSetupColumn("Cold / Cust");
+                ImGui::TableSetupColumn("Custom");
                 ImGui::TableSetupColumn("Ball RMS mm");
                 ImGui::TableSetupColumn("Ball Max mm");
-                ImGui::TableSetupColumn("Robot dPos");
                 ImGui::TableHeadersRow();
 
-                for (size_t i = 0; i < 3; ++i)
+                for (size_t i = 0; i < 2; ++i)
                 {
                     const auto& t = tiers_[i];
                     const auto& meta = kTiers[i];
@@ -959,10 +955,9 @@ namespace
                     ImGui::TableSetColumnIndex(3); ImGui::Text("%.3f", (t.minStepWallMs < 1e8) ? t.minStepWallMs : t.emaStepWallMs);
                     ImGui::TableSetColumnIndex(4); ImGui::Text("%.2fx", ratio);
                     ImGui::TableSetColumnIndex(5); ImGui::Text("%u / %u", t.stats.joltActiveBalls, t.stats.joltSleepingBalls);
-                    ImGui::TableSetColumnIndex(6); ImGui::Text("%u / %u", t.stats.hybridColdBalls, t.stats.customSolverBalls);
+                    ImGui::TableSetColumnIndex(6); ImGui::Text("%u", t.stats.customSolverBalls);
                     ImGui::TableSetColumnIndex(7); ImGui::Text("%.1f", t.parity.rmsPosDeltaMm);
                     ImGui::TableSetColumnIndex(8); ImGui::Text("%.1f", t.parity.maxPosDeltaMm);
-                    ImGui::TableSetColumnIndex(9); ImGui::Text("%.1f mm", t.parity.robotPosDeltaMm);
                 }
                 ImGui::EndTable();
             }
@@ -978,7 +973,7 @@ namespace
             if (ImPlot::BeginPlot("Step Wall Time (ms per 5 ms physics tick)", ImVec2(-1.0f, -1.0f), ImPlotFlags_NoMenus))
             {
                 ImPlot::SetupAxes("Step Window", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-                for (size_t i = 0; i < 3; ++i)
+                for (size_t i = 0; i < 2; ++i)
                 {
                     const auto& t = tiers_[i];
                     if (t.historyCount > 0)
@@ -1009,7 +1004,7 @@ namespace
         std::string lastError_;
 
         DemoScenario currentScenario_ = DemoScenario::BallToRobotExterior;
-        std::array<TierInstance, 3> tiers_;
+        std::array<TierInstance, 2> tiers_;
         uint64_t simStepIndex_ = 0;
         double accumulatorS_ = 0.0;
         float simSpeed_ = 1.0f;
@@ -1177,8 +1172,8 @@ int main(int argc, char* argv[])
                     {
                         const auto& t = app.Tiers();
                         std::cout << "[PhysicsComparisonDemo] Smoke completed (" << frameCounter << " frames) "
-                                  << "L1=" << t[0].emaStepWallMs << "ms L2=" << t[1].emaStepWallMs
-                                  << "ms L3=" << t[2].emaStepWallMs << "ms balls=" << t[0].stats.totalBalls << "\n";
+                                  << "L1=" << t[0].emaStepWallMs << "ms L3=" << t[1].emaStepWallMs
+                                  << "ms balls=" << t[0].stats.totalBalls << "\n";
                         break;
                     }
                 }

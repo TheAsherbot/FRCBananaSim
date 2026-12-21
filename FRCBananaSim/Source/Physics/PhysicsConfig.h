@@ -62,13 +62,12 @@ namespace FRCBananaSim::Physics
 
     /**
      * @enum BallPhysicsMode
-     * @brief Selectable ball simulation tier for Level 1 (Jolt), Level 2 (Hybrid), and Level 3 (Custom).
+     * @brief Selectable ball simulation tier for Level 1 (Jolt) and Level 3 (Custom Sphere Solver).
      */
     enum class BallPhysicsMode : uint8_t
     {
         JoltLevel1 = 0,
-        HybridLevel2 = 1,
-        CustomSolverLevel3 = 2
+        CustomSolverLevel3 = 1
     };
 
     inline const char* ToString(BallPhysicsMode mode)
@@ -76,7 +75,6 @@ namespace FRCBananaSim::Physics
         switch (mode)
         {
         case BallPhysicsMode::JoltLevel1: return "jolt";
-        case BallPhysicsMode::HybridLevel2: return "hybrid";
         case BallPhysicsMode::CustomSolverLevel3: return "custom";
         default: return "unknown";
         }
@@ -87,7 +85,6 @@ namespace FRCBananaSim::Physics
         uint32_t totalBalls = 0;
         uint32_t joltActiveBalls = 0;
         uint32_t joltSleepingBalls = 0;
-        uint32_t hybridColdBalls = 0;
         uint32_t customSolverBalls = 0;
     };
 }

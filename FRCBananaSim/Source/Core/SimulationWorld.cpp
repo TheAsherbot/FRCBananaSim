@@ -95,10 +95,7 @@ namespace FRCBananaSim::Core
         }
 
         simTimeS_ = 0.0;
-        hybridWarmupDone_ = false;
-        hybridBallListDirty_ = true;
-        hybridDemotedCount_ = 0;
-        hybridDemoteTickDiv_ = 0;
+        ballModeOverridden_ = false;
         customFieldBuilt_ = false;
         customBallSolver_.Reset();
         initialized_ = true;
@@ -368,11 +365,14 @@ namespace FRCBananaSim::Core
         };
 
         SpawnManagedPieceEntities();
-        hybridWarmupDone_ = false;
-        hybridBallListDirty_ = true;
-        hybridDemotedCount_ = 0;
-        hybridDemoteTickDiv_ = 0;
         customFieldBuilt_ = false;
+        if (!ballModeOverridden_)
+        {
+            const Physics::BallPhysicsMode fieldDesired = manifest.customSpherePhysics
+                ? Physics::BallPhysicsMode::CustomSolverLevel3
+                : Physics::BallPhysicsMode::JoltLevel1;
+            ApplyBallPhysicsMode(fieldDesired);
+        }
         if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
         {
             customBallSolver_.BuildFieldColliders(fieldManifest_);
@@ -544,24 +544,7 @@ namespace FRCBananaSim::Core
             {
                 auto& bi = joltContext_.GetBodyInterface();
                 const JPH::RVec3 joltPos(posEngine.x, posEngine.y, posEngine.z);
-                if (rb->hybridDemoted)
-                {
-                    if (!bi.IsAdded(rb->bodyID))
-                    {
-                        bi.SetPositionAndRotation(rb->bodyID, joltPos, JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
-                        bi.SetLinearAndAngularVelocity(rb->bodyID, JPH::Vec3::sZero(), JPH::Vec3::sZero());
-                        bi.SetMotionQuality(rb->bodyID, JPH::EMotionQuality::Discrete);
-                        bi.AddBody(rb->bodyID, JPH::EActivation::Activate);
-                    }
-                    rb->hybridDemoted = false;
-                    if (auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(entity))
-                    {
-                        gp->hybridDemoted = false;
-                    }
-                    if (hybridDemotedCount_ > 0) --hybridDemotedCount_;
-                    hybridBallListDirty_ = true;
-                }
-                else if (bi.IsAdded(rb->bodyID))
+                if (bi.IsAdded(rb->bodyID))
                 {
                     bi.SetPositionAndRotation(
                         rb->bodyID,
@@ -605,15 +588,11 @@ namespace FRCBananaSim::Core
             else
                 managedPieceEntities_[ev.pieceIndex] = e;
         }
-        hybridBallListDirty_ = true;
         return static_cast<int>(events.size());
     }
 
     void SimulationWorld::ResetFieldPieces()
     {
-        hybridWarmupDone_ = false;
-        hybridBallListDirty_ = true;
-        hybridDemoteTickDiv_ = 0;
         if (pieceManager_)
         {
             pieceManager_->ResetToStartingLayout();
@@ -651,7 +630,6 @@ namespace FRCBananaSim::Core
         if (e != ECS::Core::invalidEntity)
         {
             freePieceEntities_.push_back(e);
-            hybridBallListDirty_ = true;
             if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
             {
                 customBallSolver_.AddOrSyncBallEntity(e, scene_, joltContext_);
@@ -684,13 +662,6 @@ namespace FRCBananaSim::Core
         {
             destroyList(managedPieceEntities_);
         }
-        hybridWarmupDone_ = false;
-        hybridBallListDirty_ = true;
-        hybridDemotedCount_ = 0;
-        hybridDemoteTickDiv_ = 0;
-        hybridBalls_.clear();
-        hybridHotIndices_.clear();
-        hybridColdIndices_.clear();
         if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
         {
             customBallSolver_.ActivateForScene(scene_, joltContext_);
@@ -1258,13 +1229,9 @@ namespace FRCBananaSim::Core
             effectiveInputs[i] = Session::ApplyEnableGate(slot.inputs);
         }
 
-        // 1. Reset shared game-piece roller contact telemetry & promote Level 2 balls entering ROI
+        // 1. Reset shared game-piece roller contact telemetry
         if (physicsDtS > 0.0)
         {
-            if (ballPhysicsMode_ == Physics::BallPhysicsMode::HybridLevel2 && hybridWarmupDone_)
-            {
-                UpdateHybridBallPromotion(physicsDtS);
-            }
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.rollerBeginTickNs);
             Interaction::Systems::RollerContactSystem::BeginTick(scene_);
         }
@@ -1336,13 +1303,8 @@ namespace FRCBananaSim::Core
                         auto& mp = pieceManager_->Pieces()[idx];
                         ECS::Core::Entity e = managedPieceEntities_[idx];
                         auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-                        if (!rb || rb->bodyID.IsInvalid() || rb->hybridDemoted)
+                        if (!rb || rb->bodyID.IsInvalid())
                         {
-                            if (rb && rb->hybridDemoted)
-                            {
-                                mp.speedMps = 0.0;
-                                rb->useCCD = false;
-                            }
                             continue;
                         }
                         if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
@@ -1362,7 +1324,7 @@ namespace FRCBananaSim::Core
             }
         }
 
-        // 5. Single shared Jolt physics step across all robots, field colliders, and (Level 1/2) pieces
+        // 5. Single shared Jolt physics step across all robots, field colliders, and Level 1 pieces
         if (physicsSystem_ && physicsDtS > 0.0)
         {
             {
@@ -1373,13 +1335,6 @@ namespace FRCBananaSim::Core
                     std::array<Physics::CustomRobotSlotDesc, kMaxRobots> descs{};
                     BuildCustomRobotDescs(descs);
                     customBallSolver_.Step(physicsDtS, scene_, joltContext_, descs);
-                }
-            }
-            if (ballPhysicsMode_ == Physics::BallPhysicsMode::HybridLevel2)
-            {
-                if (!hybridWarmupDone_ || ((hybridDemoteTickDiv_++ & 3u) == 0u))
-                {
-                    UpdateHybridBallDemotion(physicsDtS);
                 }
             }
         }
@@ -1531,25 +1486,7 @@ namespace FRCBananaSim::Core
                     {
                         auto& bi = joltContext_.GetBodyInterface();
                         const JPH::RVec3 jpos(newPosEngine.x, newPosEngine.y, newPosEngine.z);
-                        if (rb->hybridDemoted)
-                        {
-                            bi.SetPosition(rb->bodyID, jpos, JPH::EActivation::DontActivate);
-                            if (!bi.IsAdded(rb->bodyID))
-                            {
-                                bi.AddBody(rb->bodyID, JPH::EActivation::Activate);
-                            }
-                            rb->hybridDemoted = false;
-                            if (auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
-                            {
-                                gp->hybridDemoted = false;
-                            }
-                            if (hybridDemotedCount_ > 0) --hybridDemotedCount_;
-                            hybridBallListDirty_ = true;
-                        }
-                        else
-                        {
-                            bi.SetPosition(rb->bodyID, jpos, JPH::EActivation::Activate);
-                        }
+                        bi.SetPosition(rb->bodyID, jpos, JPH::EActivation::Activate);
                         rb->syncedSleepingPose = false;
                     }
                 }
@@ -1642,22 +1579,21 @@ namespace FRCBananaSim::Core
 
     void SimulationWorld::SetBallPhysicsMode(Physics::BallPhysicsMode mode)
     {
+        ballModeOverridden_ = true;
+        ApplyBallPhysicsMode(mode);
+    }
+
+    void SimulationWorld::ApplyBallPhysicsMode(Physics::BallPhysicsMode mode)
+    {
         if (ballPhysicsMode_ == mode)
         {
             return;
         }
-        if (ballPhysicsMode_ == Physics::BallPhysicsMode::HybridLevel2)
-        {
-            RestoreAllHybridBalls();
-        }
-        else if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
         {
             customBallSolver_.RestoreToJolt(scene_, joltContext_);
         }
         ballPhysicsMode_ = mode;
-        hybridWarmupDone_ = false;
-        hybridBallListDirty_ = true;
-        hybridDemoteTickDiv_ = 0;
         if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
         {
             if (hasFieldManifest_ && !customFieldBuilt_)
@@ -1751,11 +1687,6 @@ namespace FRCBananaSim::Core
                 return;
             }
             const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-            if ((rb && rb->hybridDemoted) || gp.hybridDemoted)
-            {
-                ++stats.hybridColdBalls;
-                return;
-            }
             if (lockIface && rb && !rb->bodyID.IsInvalid())
             {
                 if (const JPH::Body* b = lockIface->TryGetBody(rb->bodyID))
@@ -1772,358 +1703,4 @@ namespace FRCBananaSim::Core
         return stats;
     }
 
-    void SimulationWorld::StampHybridGrid(float cx, float cz, float radiusM)
-    {
-        const int ix0 = std::clamp(
-            static_cast<int>(std::floor((cx - radiusM - kHybridGridMinM) * kHybridGridInvCell)),
-            0, kHybridGridN - 1);
-        const int ix1 = std::clamp(
-            static_cast<int>(std::floor((cx + radiusM - kHybridGridMinM) * kHybridGridInvCell)),
-            0, kHybridGridN - 1);
-        const int iz0 = std::clamp(
-            static_cast<int>(std::floor((cz - radiusM - kHybridGridMinM) * kHybridGridInvCell)),
-            0, kHybridGridN - 1);
-        const int iz1 = std::clamp(
-            static_cast<int>(std::floor((cz + radiusM - kHybridGridMinM) * kHybridGridInvCell)),
-            0, kHybridGridN - 1);
-        const size_t span = static_cast<size_t>(ix1 - ix0 + 1);
-        for (int gz = iz0; gz <= iz1; ++gz)
-        {
-            std::memset(&hybridActiveCells_[static_cast<size_t>(gz) * kHybridGridN + ix0], 1, span);
-        }
-    }
-
-    uint16_t SimulationWorld::ComputeHybridCell(float x, float z, bool& outInBounds) const
-    {
-        if (x < kHybridGridMinM || x >= -kHybridGridMinM ||
-            z < kHybridGridMinM || z >= -kHybridGridMinM)
-        {
-            outInBounds = false;
-            return 0;
-        }
-        outInBounds = true;
-        const int ix = std::clamp(
-            static_cast<int>(std::floor((x - kHybridGridMinM) * kHybridGridInvCell)),
-            0, kHybridGridN - 1);
-        const int iz = std::clamp(
-            static_cast<int>(std::floor((z - kHybridGridMinM) * kHybridGridInvCell)),
-            0, kHybridGridN - 1);
-        return static_cast<uint16_t>(iz * kHybridGridN + ix);
-    }
-
-    void SimulationWorld::RefreshHybridBallEntities()
-    {
-        hybridBalls_.clear();
-        hybridHotIndices_.clear();
-        hybridColdIndices_.clear();
-        hybridDemotedCount_ = 0;
-
-        const_cast<ECS::Core::Scene&>(scene_).Each<Interaction::Components::GamePieceComponent>(
-            [&](ECS::Core::Entity e, const Interaction::Components::GamePieceComponent& gp)
-        {
-            const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-            if (!rb || !rb->isCreated || rb->bodyID.IsInvalid())
-            {
-                return;
-            }
-            const auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e);
-            HybridBallEntry entry;
-            entry.entity = e;
-            entry.bodyID = rb->bodyID;
-            entry.x = t ? t->position.x : 0.0f;
-            entry.z = t ? t->position.z : 0.0f;
-            entry.radiusM = static_cast<float>(gp.spec.outerRadiusM);
-            entry.cellIdx = ComputeHybridCell(entry.x, entry.z, entry.inBounds);
-            entry.demoted = rb->hybridDemoted;
-
-            const uint32_t idx = static_cast<uint32_t>(hybridBalls_.size());
-            hybridBalls_.push_back(entry);
-            if (entry.demoted)
-            {
-                hybridColdIndices_.push_back(idx);
-                ++hybridDemotedCount_;
-            }
-            else
-            {
-                hybridHotIndices_.push_back(idx);
-            }
-        });
-        hybridBallListDirty_ = false;
-    }
-
-    void SimulationWorld::CollectRobotHybridGrid(float padRadiusM)
-    {
-        hybridActiveCells_.fill(0);
-        for (uint32_t i = 0; i < kMaxRobots; ++i)
-        {
-            const RobotSlot& slot = slots_[i];
-            if (!slot.active)
-            {
-                continue;
-            }
-            const ECS::Core::Entity chassisEnt =
-                (slot.robot.chassisEntity != ECS::Core::invalidEntity)
-                ? slot.robot.chassisEntity
-                : slot.robot.rootLinkEntity;
-            const auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(chassisEnt);
-            if (!t)
-            {
-                continue;
-            }
-            const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(chassisEnt);
-            const glm::vec3 vel = rb ? rb->linearVelocity : glm::vec3(0.0f);
-            const float speedXZ = std::sqrt(vel.x * vel.x + vel.z * vel.z);
-            const float r = 1.35f + speedXZ * 0.08f + padRadiusM;
-            StampHybridGrid(t->position.x + vel.x * 0.04f, t->position.z + vel.z * 0.04f, r);
-        }
-    }
-
-    void SimulationWorld::UpdateHybridBallPromotion(double physicsDtS)
-    {
-        if (hybridDemotedCount_ == 0 || !joltContext_.IsInitialized())
-        {
-            return;
-        }
-        if (hybridBallListDirty_)
-        {
-            RefreshHybridBallEntities();
-        }
-        if (hybridColdIndices_.empty())
-        {
-            return;
-        }
-
-        CollectRobotHybridGrid(0.0f);
-
-        const auto& lockIface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
-        for (uint32_t idx : hybridHotIndices_)
-        {
-            const HybridBallEntry& entry = hybridBalls_[idx];
-            const JPH::Body* b = lockIface.TryGetBody(entry.bodyID);
-            if (!b || !b->IsInBroadPhase() || !b->IsActive())
-            {
-                continue;
-            }
-            const JPH::RVec3 jp = b->GetPosition();
-            const JPH::Vec3 jv = b->GetLinearVelocity();
-            const float speedXZ = std::sqrt(jv.GetX() * jv.GetX() + jv.GetZ() * jv.GetZ());
-            const float r = std::max(0.35f,
-                entry.radiusM * 2.5f + speedXZ * static_cast<float>(physicsDtS) * 4.0f);
-            StampHybridGrid(
-                static_cast<float>(jp.GetX()) + jv.GetX() * 0.02f,
-                static_cast<float>(jp.GetZ()) + jv.GetZ() * 0.02f,
-                r);
-        }
-
-        auto& bi = joltContext_.GetBodyInterface();
-        size_t i = 0;
-        while (i < hybridColdIndices_.size())
-        {
-            const uint32_t idx = hybridColdIndices_[i];
-            HybridBallEntry& entry = hybridBalls_[idx];
-            if (entry.inBounds && hybridActiveCells_[entry.cellIdx] == 0)
-            {
-                ++i;
-                continue;
-            }
-
-            if (!bi.IsAdded(entry.bodyID))
-            {
-                bi.AddBody(entry.bodyID, JPH::EActivation::DontActivate);
-            }
-            entry.demoted = false;
-            if (scene_.IsEntityValid(entry.entity))
-            {
-                if (auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(entry.entity))
-                {
-                    rb->hybridDemoted = false;
-                    rb->syncedSleepingPose = false;
-                }
-                if (auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(entry.entity))
-                {
-                    gp->hybridDemoted = false;
-                }
-            }
-            hybridHotIndices_.push_back(idx);
-            hybridColdIndices_[i] = hybridColdIndices_.back();
-            hybridColdIndices_.pop_back();
-            if (hybridDemotedCount_ > 0)
-            {
-                --hybridDemotedCount_;
-            }
-        }
-    }
-
-    void SimulationWorld::UpdateHybridBallDemotion(double physicsDtS)
-    {
-        if (!joltContext_.IsInitialized())
-        {
-            return;
-        }
-        if (hybridBallListDirty_)
-        {
-            RefreshHybridBallEntities();
-        }
-        if (hybridHotIndices_.empty())
-        {
-            hybridWarmupDone_ = true;
-            return;
-        }
-
-        CollectRobotHybridGrid(0.35f);
-
-        const auto& lockIface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
-        for (uint32_t idx : hybridHotIndices_)
-        {
-            HybridBallEntry& entry = hybridBalls_[idx];
-            const JPH::Body* b = lockIface.TryGetBody(entry.bodyID);
-            if (!b || !b->IsInBroadPhase())
-            {
-                continue;
-            }
-            const JPH::RVec3 jp = b->GetPosition();
-            entry.x = static_cast<float>(jp.GetX());
-            entry.z = static_cast<float>(jp.GetZ());
-            entry.cellIdx = ComputeHybridCell(entry.x, entry.z, entry.inBounds);
-
-            bool activeBall = b->IsActive();
-            if (!activeBall && scene_.IsEntityValid(entry.entity))
-            {
-                if (const auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(entry.entity))
-                {
-                    activeBall = (gp->state != Interaction::Components::GamePieceState::Free ||
-                                  gp->muzzleCollisionMaskTicks > 0);
-                }
-            }
-            if (activeBall)
-            {
-                const JPH::Vec3 jv = b->GetLinearVelocity();
-                const float speedXZ = std::sqrt(jv.GetX() * jv.GetX() + jv.GetZ() * jv.GetZ());
-                const float r = std::max(0.55f,
-                    entry.radiusM * 2.5f + speedXZ * static_cast<float>(physicsDtS) * 4.0f + 0.20f);
-                StampHybridGrid(
-                    entry.x + jv.GetX() * 0.02f,
-                    entry.z + jv.GetZ() * 0.02f,
-                    r);
-            }
-        }
-
-        auto& bi = joltContext_.GetBodyInterface();
-        size_t i = 0;
-        while (i < hybridHotIndices_.size())
-        {
-            const uint32_t idx = hybridHotIndices_[i];
-            HybridBallEntry& entry = hybridBalls_[idx];
-            if (!entry.inBounds || hybridActiveCells_[entry.cellIdx] != 0)
-            {
-                ++i;
-                continue;
-            }
-
-            const JPH::Body* b = lockIface.TryGetBody(entry.bodyID);
-            if (!b || !b->IsInBroadPhase() || b->IsActive())
-            {
-                ++i;
-                continue;
-            }
-
-            if (scene_.IsEntityValid(entry.entity))
-            {
-                auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(entry.entity);
-                if (gp && (gp->state != Interaction::Components::GamePieceState::Free ||
-                           gp->muzzleCollisionMaskTicks > 0))
-                {
-                    ++i;
-                    continue;
-                }
-                auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(entry.entity);
-                if (rb && !rb->syncedSleepingPose)
-                {
-                    const JPH::RVec3 jp = b->GetPosition();
-                    const JPH::Quat jr = b->GetRotation();
-                    const glm::vec3 worldPos(
-                        static_cast<float>(jp.GetX()),
-                        static_cast<float>(jp.GetY()),
-                        static_cast<float>(jp.GetZ()));
-                    const glm::quat worldRot(jr.GetW(), jr.GetX(), jr.GetY(), jr.GetZ());
-                    if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(entry.entity))
-                    {
-                        t->position = worldPos;
-                        t->rotation = worldRot;
-                    }
-                    if (auto* wt = scene_.GetComponent<ECS::Components::WorldTransformComponent>(entry.entity))
-                    {
-                        wt->worldPosition = worldPos;
-                        wt->worldRotation = worldRot;
-                    }
-                }
-                if (rb)
-                {
-                    rb->linearVelocity = glm::vec3(0.0f);
-                    rb->angularVelocity = glm::vec3(0.0f);
-                    rb->useCCD = false;
-                    if (rb->appliedUseCCD)
-                    {
-                        bi.SetMotionQuality(entry.bodyID, JPH::EMotionQuality::Discrete);
-                        rb->appliedUseCCD = false;
-                    }
-                    rb->hybridDemoted = true;
-                    rb->syncedSleepingPose = true;
-                }
-                if (gp)
-                {
-                    gp->linearVelocity = glm::vec3(0.0f);
-                    gp->angularVelocity = glm::vec3(0.0f);
-                    gp->hybridDemoted = true;
-                }
-            }
-
-            if (bi.IsAdded(entry.bodyID))
-            {
-                bi.RemoveBody(entry.bodyID);
-            }
-            entry.demoted = true;
-            hybridColdIndices_.push_back(idx);
-            hybridHotIndices_[i] = hybridHotIndices_.back();
-            hybridHotIndices_.pop_back();
-            ++hybridDemotedCount_;
-        }
-
-        hybridWarmupDone_ = true;
-    }
-
-    void SimulationWorld::RestoreAllHybridBalls()
-    {
-        if (!joltContext_.IsInitialized())
-        {
-            hybridDemotedCount_ = 0;
-            return;
-        }
-        auto& bi = joltContext_.GetBodyInterface();
-        scene_.Each<Interaction::Components::GamePieceComponent>(
-            [&](ECS::Core::Entity e, Interaction::Components::GamePieceComponent& gp)
-        {
-            auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-            if (rb && rb->hybridDemoted && rb->isCreated && !rb->bodyID.IsInvalid())
-            {
-                if (!bi.IsAdded(rb->bodyID))
-                {
-                    bi.AddBody(rb->bodyID, JPH::EActivation::DontActivate);
-                }
-                rb->hybridDemoted = false;
-                rb->syncedSleepingPose = false;
-            }
-            gp.hybridDemoted = false;
-        });
-        hybridDemotedCount_ = 0;
-        hybridWarmupDone_ = false;
-        hybridBallListDirty_ = true;
-        hybridBalls_.clear();
-        hybridHotIndices_.clear();
-        hybridColdIndices_.clear();
-        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
-        {
-            customBallSolver_.ActivateForScene(scene_, joltContext_);
-        }
-    }
 }

@@ -537,7 +537,6 @@ namespace FRCBananaSim::Interaction::Systems
             if (piece->ownerRobotSlot >= 0 && piece->ownerRobotSlot != robotSlot) return;
 
             auto* pieceRb = scene.GetComponent<RigidBodyComponent>(pEntity);
-            if (!piece->customSolverManaged && (piece->hybridDemoted || (pieceRb && pieceRb->hybridDemoted))) return;
 
             NearbyPiece np;
             np.entity = pEntity;
