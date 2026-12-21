@@ -272,3 +272,17 @@ Measured prior to Trial 7A:
 | `drive-into-balls` 1 kHz Robot Pipeline | `387.17 ms` (`39.1%`) | **`292.85 ms` (`31.7%`)** | **`-24.4%` CPU** |
 | `halsim` ST Lockstep (`20x`, 5s) | `0.406 s` (`12.309x`, `1.623 ms/step`) | **`0.382 s` (`13.075x`, `1.527 ms/step`)** | **`+6.2%` speed, bit-exact pose** |
 | `Fleet` 1-worker / 12-worker throughput | `9.402x` / `75.091 aggSimS/wallS` | **`12.259x` / `85.622 aggSimS/wallS`** | **`+30.4%` (1w) / `+14.0%` (12w)** |
+
+---
+
+## Optimization #2 — ECS & Per-Tick Heap Allocations
+
+### Trial 8A — Flat `ComponentTypeId<T>()` Array Lookup & Optimized `Scene::Each` / `QueryInto` (**KEPT**)
+- **Hypothesis:** `Scene::GetStorage`, `GetStorageConst`, and `GetOrCreateStorage` constructed `std::type_index(typeid(T))` and hashed into `std::unordered_map` on every single `GetComponent`, `HasComponent`, `Query`, and `Each` call across the `1 kHz` / `200 Hz` loops. Replacing `storagesRaw` with a flat `std::vector<std::unique_ptr<IComponentStorage>> storages` indexed by a thread-safe atomic `ComponentTypeId<T>()` (plus eliminating double `Has` + `Get` lookups inside `Each`, skipping redundant `firstStorage->Has(e)` inside `Query`/`QueryInto`, and adding `const Each` / `QueryInto`) removes the dominant ECS lookup overhead.
+- **Files Changed:** [Scene.h](FRCBananaSim/Source/Core/ECS/Core/Scene.h), [Scene.cpp](FRCBananaSim/Source/Core/ECS/Core/Scene.cpp)
+- **A/B Results (vs. Post-Trial 7C):**
+  - `balls-idle` (`Block_Field`, 3s): `wallS=0.1351` (vs `0.2556`, **`22.204x` vs `11.739x`, +89.1% faster**), `avgMs=0.2252` (vs `0.4259`), `peak3Ms=0.3329` (vs `0.5720`), `lowMs=0.1790` (vs `0.3396`); **`1 kHz Robot Pipeline` = `61.11 ms` (vs `115.36 ms`, -47.0%)**, **`200 Hz Sim Overhead` = `11.63 ms` (vs `59.77 ms`, -80.5%)**, `CreatePendingBodies` = `4.19 ms` (vs `16.09 ms`)
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.689s` (**`7.260x` vs `5.081x`, +42.9% faster**), `avgMs=0.6816` (vs `0.9241`), `lowMs=0.2339` (vs `0.4030`); **`1 kHz Robot Pipeline` = `191.61 ms` (vs `292.85 ms`, -34.6%)**, `200 Hz Sim Overhead` = `55.61 ms` (vs `141.38 ms`, -60.7%); `--ball-mode custom` `wallS=0.417s` (`avgMs=0.4110` vs `0.6382`, **+66.2%**)
+  - `halsim` ST Lockstep (`20x`, 5s): `wallTimeS=0.273s` (**`18.285x` vs `13.075x`, +39.8% faster**), `cpuMsPerStep=0.849` (vs `1.527`), **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match!)**, `1 kHz Robot Pipeline` = `123.12 ms` (vs `192.64 ms`), `200 Hz Sim Overhead` = `19.20 ms` (vs `105.50 ms`)
+  - `Fleet.exe --benchmark --workers 16 --seconds 3`: **`1w=19.562x` (vs `12.259x`, +59.6%), `2w=39.119`, `4w=73.882`, `6w=106.323`, `8w=130.090`, `10w=147.023`, `12w=155.151`, `16w=185.614 aggSimS/wallS (minSpeedX=10.599x, recommended 16 workers @ 10.5x)`** (vs `16w=75.690 / 4.523x`, **2.45× aggregate 16-worker throughput!**)
+  - **QA:** **`22 / 22`** CTest physics, ball, roller, aero, swerve/joint/mechanism, endurance, lockstep, fleet, and `PhysicsComparisonDemoSmokeTest` passed (`21.05 s`); `balls-idle`, `drive-into-balls`, `halsim` (`20x` & `10x`), `all`, `funnel-trace`, and `--ball-mode custom` passed.

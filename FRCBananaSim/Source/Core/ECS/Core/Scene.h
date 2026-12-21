@@ -6,11 +6,10 @@
 #pragma once
 
 #include <vector>
-#include <unordered_map>
-#include <typeindex>
 #include <tuple>
 #include <memory>
 #include <limits>
+#include <utility>
 
 #include "Entity.h"
 #include "IComponentStorage.h"
@@ -18,6 +17,18 @@
 
 namespace FRCBananaSim::Core::ECS::Core
 {
+    namespace detail
+    {
+        std::size_t NextComponentTypeId() noexcept;
+
+        template<typename T>
+        inline std::size_t ComponentTypeId() noexcept
+        {
+            static const std::size_t id = NextComponentTypeId();
+            return id;
+        }
+    }
+
     class ISystem;
 
     /**
@@ -134,6 +145,12 @@ namespace FRCBananaSim::Core::ECS::Core
         std::vector<Entity> Query() const;
 
         /**
+         * @brief Populates an existing vector with entities matching Ts..., reusing its heap capacity.
+         */
+        template<typename... Ts>
+        void QueryInto(std::vector<Entity>& out) const;
+
+        /**
          * @brief Iterates over all entities possessing all requested component types without allocating a vector.
          * @tparam First The primary component type whose dense array drives iteration (specify the rarest component first).
          * @tparam Rest Additional required component types.
@@ -142,6 +159,10 @@ namespace FRCBananaSim::Core::ECS::Core
          */
         template<typename First, typename... Rest, typename Func>
         void Each(Func&& func);
+
+        /** @brief Const overload of Scene::Each for read-only iteration. */
+        template<typename First, typename... Rest, typename Func>
+        void Each(Func&& func) const;
 
         /**
          * @brief Adds and transfers ownership of an ISystem to the scene.
@@ -207,7 +228,7 @@ namespace FRCBananaSim::Core::ECS::Core
         double deltaTime{ 0.0 };
         double fixedDeltaTime{ 0.0 };
 
-        std::unordered_map<std::type_index, std::unique_ptr<IComponentStorage>> storagesRaw;
+        std::vector<std::unique_ptr<IComponentStorage>> storages;
         std::vector<std::unique_ptr<ISystem>> systems;
 
         template<typename T>
@@ -277,43 +298,57 @@ namespace FRCBananaSim::Core::ECS::Core
     }
 
     template<typename... Ts>
-    std::vector<Entity> Scene::Query() const
+    void Scene::QueryInto(std::vector<Entity>& out) const
     {
-        std::vector<Entity> result;
+        out.clear();
 
         if constexpr (sizeof...(Ts) == 0)
         {
-            return result;
+            return;
         }
-
-        std::tuple<const ComponentStorage<Ts>*...> storages{ GetStorageConst<Ts>()... };
-
-        bool allValid = std::apply([](auto*... s)
-            {
-                return ((s != nullptr) && ...);
-            }, storages);
-
-        if (!allValid)
+        else
         {
-            return result;
-        }
+            std::tuple<const ComponentStorage<Ts>*...> storages{ GetStorageConst<Ts>()... };
 
-        const auto* firstStorage = std::get<0>(storages);
-        const auto& baseEntities = firstStorage->GetEntities();
-
-        for (Entity e : baseEntities)
-        {
-            bool match = std::apply([e](auto*... s)
+            bool allValid = std::apply([](auto*... s)
                 {
-                    return (s->Has(e) && ...);
+                    return ((s != nullptr) && ...);
                 }, storages);
 
-            if (match)
+            if (!allValid)
             {
-                result.push_back(e);
+                return;
+            }
+
+            const auto* firstStorage = std::get<0>(storages);
+            const auto& baseEntities = firstStorage->GetEntities();
+
+            if constexpr (sizeof...(Ts) == 1)
+            {
+                out.assign(baseEntities.begin(), baseEntities.end());
+            }
+            else
+            {
+                [&]<std::size_t... Is>(std::index_sequence<Is...>)
+                {
+                    for (Entity e : baseEntities)
+                    {
+                        bool match = ((Is == 0 ? true : std::get<Is>(storages)->Has(e)) && ...);
+                        if (match)
+                        {
+                            out.push_back(e);
+                        }
+                    }
+                }(std::make_index_sequence<sizeof...(Ts)>{});
             }
         }
+    }
 
+    template<typename... Ts>
+    std::vector<Entity> Scene::Query() const
+    {
+        std::vector<Entity> result;
+        QueryInto<Ts...>(result);
         return result;
     }
 
@@ -325,27 +360,76 @@ namespace FRCBananaSim::Core::ECS::Core
         {
             return;
         }
-        std::tuple<ComponentStorage<Rest>*...> restStorages{ GetStorage<Rest>()... };
-        bool allValid = std::apply([](auto*... s)
+        const auto& entities = firstStorage->GetEntities();
+        auto& firstComponents = firstStorage->GetComponents();
+
+        if constexpr (sizeof...(Rest) == 0)
+        {
+            for (std::size_t i = 0; i < entities.size(); ++i)
             {
-                return ((s != nullptr) && ...);
-            }, restStorages);
-        if (!allValid)
+                func(entities[i], firstComponents[i]);
+            }
+        }
+        else
+        {
+            std::tuple<ComponentStorage<Rest>*...> restStorages{ GetStorage<Rest>()... };
+            bool allValid = std::apply([](auto*... s)
+                {
+                    return ((s != nullptr) && ...);
+                }, restStorages);
+            if (!allValid)
+            {
+                return;
+            }
+            for (std::size_t i = 0; i < entities.size(); ++i)
+            {
+                Entity e = entities[i];
+                std::tuple<Rest*...> ptrs{ std::get<ComponentStorage<Rest>*>(restStorages)->Get(e)... };
+                if (std::apply([](auto*... p) { return ((p != nullptr) && ...); }, ptrs))
+                {
+                    std::apply([&](auto*... p) { func(e, firstComponents[i], *p...); }, ptrs);
+                }
+            }
+        }
+    }
+
+    template<typename First, typename... Rest, typename Func>
+    void Scene::Each(Func&& func) const
+    {
+        const auto* firstStorage = GetStorageConst<First>();
+        if (!firstStorage)
         {
             return;
         }
         const auto& entities = firstStorage->GetEntities();
-        auto& firstComponents = firstStorage->GetComponents();
-        for (std::size_t i = 0; i < entities.size(); ++i)
+        const auto& firstComponents = firstStorage->GetComponents();
+
+        if constexpr (sizeof...(Rest) == 0)
         {
-            Entity e = entities[i];
-            bool match = std::apply([e](auto*... s)
-                {
-                    return (s->Has(e) && ...);
-                }, restStorages);
-            if (match)
+            for (std::size_t i = 0; i < entities.size(); ++i)
             {
-                func(e, firstComponents[i], *std::get<ComponentStorage<Rest>*>(restStorages)->Get(e)...);
+                func(entities[i], firstComponents[i]);
+            }
+        }
+        else
+        {
+            std::tuple<const ComponentStorage<Rest>*...> restStorages{ GetStorageConst<Rest>()... };
+            bool allValid = std::apply([](auto*... s)
+                {
+                    return ((s != nullptr) && ...);
+                }, restStorages);
+            if (!allValid)
+            {
+                return;
+            }
+            for (std::size_t i = 0; i < entities.size(); ++i)
+            {
+                Entity e = entities[i];
+                std::tuple<const Rest*...> ptrs{ std::get<const ComponentStorage<Rest>*>(restStorages)->Get(e)... };
+                if (std::apply([](auto*... p) { return ((p != nullptr) && ...); }, ptrs))
+                {
+                    std::apply([&](auto*... p) { func(e, firstComponents[i], *p...); }, ptrs);
+                }
             }
         }
     }
@@ -353,40 +437,39 @@ namespace FRCBananaSim::Core::ECS::Core
     template<typename T>
     ComponentStorage<T>* Scene::GetStorage()
     {
-        std::type_index type = std::type_index(typeid(T));
-        auto it = storagesRaw.find(type);
-        if (it == storagesRaw.end())
+        const std::size_t typeId = detail::ComponentTypeId<T>();
+        if (typeId >= storages.size())
         {
             return nullptr;
         }
-        return static_cast<ComponentStorage<T>*>(it->second.get());
+        return static_cast<ComponentStorage<T>*>(storages[typeId].get());
     }
 
     template<typename T>
     const ComponentStorage<T>* Scene::GetStorageConst() const
     {
-        std::type_index type = std::type_index(typeid(T));
-        auto it = storagesRaw.find(type);
-        if (it == storagesRaw.end())
+        const std::size_t typeId = detail::ComponentTypeId<T>();
+        if (typeId >= storages.size())
         {
             return nullptr;
         }
-        return static_cast<const ComponentStorage<T>*>(it->second.get());
+        return static_cast<const ComponentStorage<T>*>(storages[typeId].get());
     }
 
     template<typename T>
     ComponentStorage<T>* Scene::GetOrCreateStorage()
     {
-        std::type_index type = std::type_index(typeid(T));
-        auto it = storagesRaw.find(type);
-        if (it == storagesRaw.end())
+        const std::size_t typeId = detail::ComponentTypeId<T>();
+        if (typeId >= storages.size())
         {
-            auto storage = std::make_unique<ComponentStorage<T>>();
-            auto* ptr = storage.get();
-            storagesRaw[type] = std::move(storage);
-            return ptr;
+            storages.resize(typeId + 1);
         }
-        return static_cast<ComponentStorage<T>*>(it->second.get());
+        auto& slot = storages[typeId];
+        if (!slot)
+        {
+            slot = std::make_unique<ComponentStorage<T>>();
+        }
+        return static_cast<ComponentStorage<T>*>(slot.get());
     }
 }
 
