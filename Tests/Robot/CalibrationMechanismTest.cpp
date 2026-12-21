@@ -546,8 +546,11 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, backups.size() == 1 && backups[0].runFileCount == 1);
 
             size_t restoredCount = 0;
-            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::RestoreBackupBatch(
-                                  tempRob, backups[0].timestampId, "", &restoredCount));
+            // Guard the index: a failed expectation above must report, not
+            // abort the whole test binary on a vector subscript assertion.
+            TEST_EXPECT_TRUE(ctx, !backups.empty() &&
+                                  Calibration::CalibrationRunArchive::RestoreBackupBatch(
+                                      tempRob, backups[0].timestampId, "", &restoredCount));
             TEST_EXPECT_TRUE(ctx, restoredCount == 1);
             TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Shooter").size() == 1);
             TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListBackups(tempRob).size() == 1);
