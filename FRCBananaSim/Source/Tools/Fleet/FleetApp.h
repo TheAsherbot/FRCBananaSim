@@ -98,6 +98,7 @@ namespace FRCBananaSim::Tools::Fleet
         int m_batteryIdx = 0;               ///< Fresh.
         bool m_sensorNoise = false;
         char m_sweepEnvVarBuf[128]{};
+        char m_sweepNtTopicBuf[256]{};
         char m_sweepValuesBuf[512]{};
         bool m_watchEnabled = false;
         int m_watchIndex = 0;

@@ -4,6 +4,11 @@
  */
 #include "Fleet/FleetCoordinator.h"
 
+#include <networktables/DoubleTopic.h>
+#include <networktables/IntegerTopic.h>
+#include <networktables/NetworkTableInstance.h>
+#include <networktables/StringTopic.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -89,9 +94,16 @@ namespace FRCBananaSim::Fleet
             error = "watched render FPS must be 1..240";
             return false;
         }
-        if (!c.sweepEnvVar.empty() && c.sweepValues.empty())
+        if ((!c.sweepEnvVar.empty() || !c.sweepNtTopic.empty()) &&
+            c.sweepValues.empty())
         {
-            error = "sweep variable set but no sweep values given";
+            error = "sweep variable/topic set but no sweep values given";
+            return false;
+        }
+        if (!c.sweepNtTopic.empty() &&
+            NormalizeSweepNtTopic(c.sweepNtTopic).size() < 2)
+        {
+            error = "sweep NT topic must name a topic, e.g. /BananaSim/Fleet/SweepValue";
             return false;
         }
         // Environment validation, with per-worker fields overridden
@@ -111,6 +123,18 @@ namespace FRCBananaSim::Fleet
         return true;
     }
 
+    std::string NormalizeSweepNtTopic(const std::string& topic)
+    {
+        std::string t = topic;
+        const size_t b = t.find_first_not_of(" \t");
+        if (b == std::string::npos) return {};
+        const size_t e = t.find_last_not_of(" \t");
+        t = t.substr(b, e - b + 1);
+        if (t.empty() || t.front() != '/') t = "/" + t;
+        while (t.size() > 1 && t.back() == '/') t.pop_back();
+        return t;
+    }
+
     std::vector<WorkerAllocation> AllocateWorkers(const FleetConfig& c)
     {
         std::vector<WorkerAllocation> out;
@@ -124,7 +148,8 @@ namespace FRCBananaSim::Fleet
             a.nt4Port = 5900 + i;
             a.limelightPortBase = 6800 + 100 * i; // clear of NT4 5900+i
             a.seed = c.seedBase + static_cast<uint64_t>(i);
-            if (!c.sweepEnvVar.empty() && !c.sweepValues.empty())
+            if ((!c.sweepEnvVar.empty() || !c.sweepNtTopic.empty()) &&
+                !c.sweepValues.empty())
                 a.sweepValue = c.sweepValues[static_cast<size_t>(i) % c.sweepValues.size()];
             out.push_back(std::move(a));
         }
@@ -320,6 +345,75 @@ namespace FRCBananaSim::Fleet
         std::vector<WorkerStatus> statuses;
         std::vector<ChildProcess> headless;
         std::vector<ChildProcess> robot;
+        // One NT4 client per worker when NT sweep delivery is on.
+        // Created and set BEFORE robot code spawns: ntcore queues
+        // the retained value and sends it the moment the worker's
+        // NT server appears, i.e. before enable; Poll republishes.
+        struct NtSweepClient
+        {
+            nt::NetworkTableInstance inst;
+            nt::StringPublisher valuePub;
+            nt::DoublePublisher numericPub;
+            nt::IntegerPublisher indexPub;
+            nt::IntegerPublisher seedPub;
+            std::string value;
+            bool hasNumeric = false;
+            double numeric = 0.0;
+            int64_t index = 0;
+            int64_t seed = 0;
+            void Publish()
+            {
+                if (!inst) return;
+                valuePub.Set(value);
+                if (hasNumeric) numericPub.Set(numeric);
+                indexPub.Set(index);
+                seedPub.Set(seed);
+            }
+            void Close()
+            {
+                if (!inst) return;
+                inst.StopClient();
+                nt::NetworkTableInstance::Destroy(inst);
+                inst = nt::NetworkTableInstance{};
+            }
+        };
+        std::vector<NtSweepClient> ntSweep;
+
+        void StartNtSweep(const FleetConfig& c,
+                          const std::vector<WorkerAllocation>& allocs)
+        {
+            ntSweep.clear();
+            const std::string topic = NormalizeSweepNtTopic(c.sweepNtTopic);
+            if (topic.empty()) return;
+            ntSweep.resize(allocs.size());
+            for (size_t i = 0; i < allocs.size(); ++i)
+            {
+                auto& cl = ntSweep[i];
+                cl.inst = nt::NetworkTableInstance::Create();
+                cl.inst.StartClient4("BananaSimFleet");
+                cl.inst.SetServer("127.0.0.1",
+                                  static_cast<unsigned int>(allocs[i].nt4Port));
+                nt::PubSubOptions opts;
+                opts.periodic = 0.02;
+                opts.keepDuplicates = true;
+                cl.valuePub = cl.inst.GetStringTopic(topic).Publish(opts);
+                cl.numericPub = cl.inst.GetDoubleTopic(topic + "Numeric").Publish(opts);
+                cl.indexPub = cl.inst.GetIntegerTopic("/BananaSim/Fleet/WorkerIndex").Publish(opts);
+                cl.seedPub = cl.inst.GetIntegerTopic("/BananaSim/Fleet/Seed").Publish(opts);
+                cl.value = allocs[i].sweepValue;
+                char* end = nullptr;
+                cl.numeric = std::strtod(cl.value.c_str(), &end);
+                cl.hasNumeric = end != cl.value.c_str() && end && *end == '\0';
+                cl.index = allocs[i].index;
+                cl.seed = static_cast<int64_t>(allocs[i].seed);
+                cl.Publish();
+            }
+        }
+        void CloseNtSweep()
+        {
+            for (auto& cl : ntSweep) cl.Close();
+            ntSweep.clear();
+        }
         bool paused = false;
         bool stopped = false;
 #if defined(_WIN32)
@@ -558,6 +652,7 @@ namespace FRCBananaSim::Fleet
 
         void Teardown()
         {
+            CloseNtSweep();
 #if defined(_WIN32)
             // Closing the job handle kills every assigned child
             // (KILL_ON_JOB_CLOSE) — the zero-orphan guarantee.
@@ -614,6 +709,10 @@ namespace FRCBananaSim::Fleet
                                     &info, sizeof(info));
         }
 #endif
+        // NT sweep clients first, values already set, so each
+        // worker's robot code sees its sweep value as soon as its
+        // NT server comes up -- before any enable.
+        m_impl->StartNtSweep(config, allocs);
         for (size_t i = 0; i < allocs.size(); ++i)
         {
             auto args = BuildHeadlessArgs(config, allocs[i]);
@@ -672,7 +771,11 @@ namespace FRCBananaSim::Fleet
 
     void FleetCoordinator::Stop()
     {
-        if (m_impl->headless.empty() && m_impl->robot.empty()) return;
+        if (m_impl->headless.empty() && m_impl->robot.empty())
+        {
+            m_impl->CloseNtSweep();
+            return;
+        }
         if (m_impl->paused)
         {
             for (auto& ch : m_impl->headless) m_impl->Suspend(ch, false);
@@ -687,6 +790,14 @@ namespace FRCBananaSim::Fleet
 
     void FleetCoordinator::Poll()
     {
+        for (size_t i = 0; i < m_impl->ntSweep.size() &&
+                            i < m_impl->statuses.size(); ++i)
+        {
+            m_impl->ntSweep[i].Publish();
+            m_impl->statuses[i].sweepNtConnected =
+                m_impl->ntSweep[i].inst &&
+                m_impl->ntSweep[i].inst.IsConnected();
+        }
         for (size_t i = 0; i < m_impl->statuses.size(); ++i)
         {
             auto& st = m_impl->statuses[i];

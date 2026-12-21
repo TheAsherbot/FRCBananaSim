@@ -291,6 +291,25 @@ void RunFleetCoordinatorTest(TestContext& ctx)
             plainEnv.find("BANANASIM_AUTO_VARIANT") == plainEnv.end());
     }
 
+    // ---- NT sweep delivery config (topic normalize + allocation). ----
+    {
+        TEST_EXPECT_EQ(ctx, NormalizeSweepNtTopic("BananaSim/Fleet/SweepValue"),
+                       std::string("/BananaSim/Fleet/SweepValue"));
+        TEST_EXPECT_EQ(ctx, NormalizeSweepNtTopic(" /A/B/ "), std::string("/A/B"));
+        TEST_EXPECT_TRUE(ctx, NormalizeSweepNtTopic("  ").empty());
+        FleetConfig c = ValidConfig();
+        c.workerCount = 4;
+        c.sweepNtTopic = "/BananaSim/Fleet/SweepValue"; // NT only, no env var
+        c.sweepValues = {"1.5", "2.5"};
+        std::string err;
+        TEST_EXPECT_TRUE(ctx, ValidateFleetConfig(c, err));
+        const auto allocs = AllocateWorkers(c);
+        TEST_EXPECT_EQ(ctx, allocs[0].sweepValue, std::string("1.5"));
+        TEST_EXPECT_EQ(ctx, allocs[3].sweepValue, std::string("2.5"));
+        c.sweepValues.clear();
+        TEST_EXPECT_FALSE(ctx, ValidateFleetConfig(c, err));
+    }
+
     // ---- Telemetry / result line parsing (runner's format). ----
     {
         WorkerStatus s;

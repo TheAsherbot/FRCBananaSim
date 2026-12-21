@@ -48,6 +48,13 @@ namespace FRCBananaSim::Fleet
         // Optional per-worker sweep variable (never required):
         // env var name + values; worker i gets values[i % size].
         std::string sweepEnvVar;
+        // Optional NT delivery of the same sweep value: topic the
+        // coordinator publishes (string) to each worker's NT4
+        // server (127.0.0.1:nt4Port) before robot code spawns,
+        // retained/republished for the whole run. Numeric values
+        // also publish as double at <topic>Numeric. Either or
+        // both delivery paths may be set; both empty = sweep off.
+        std::string sweepNtTopic;
         std::vector<std::string> sweepValues;
         bool watchEnabled = false;
         int watchIndex = 0;
@@ -83,6 +90,7 @@ namespace FRCBananaSim::Fleet
         bool headlessExited = false;
         bool robotExited = false;
         std::string lastLine;
+        bool sweepNtConnected = false; ///< NT sweep client connected to worker NT server.
     };
 
     const char* ToString(WorkerState s);
@@ -106,6 +114,10 @@ namespace FRCBananaSim::Fleet
 
     /// Parse one [HeadlessTelemetry]/[HeadlessResult] line into
     /// status. Returns true when the line was telemetry/result.
+    /// Normalized sweep NT topic (leading '/', no trailing '/'),
+    /// or empty when NT sweep delivery is off. Pure.
+    std::string NormalizeSweepNtTopic(const std::string& topic);
+
     bool ParseTelemetryLine(const std::string& line, WorkerStatus& status);
 
     class FleetCoordinator

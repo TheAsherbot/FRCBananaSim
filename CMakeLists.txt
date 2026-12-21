@@ -524,7 +524,7 @@ set(FLEET_SOURCES
 add_executable(Fleet ${FLEET_SOURCES})
 target_include_directories(Fleet PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
 target_link_directories(Fleet PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
-target_link_libraries(Fleet PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
+target_link_libraries(Fleet PRIVATE FRCBananaNT4 FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
 
 # Target 3: Headless CTest Executable
 enable_testing()

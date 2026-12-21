@@ -253,7 +253,8 @@ namespace FRCBananaSim::Tools::Fleet
         c.lockstep = !c.robotExe.empty();
         c.seedBase = m_seedBase;
         c.sweepEnvVar = Trim(m_sweepEnvVarBuf);
-        c.sweepValues = c.sweepEnvVar.empty()
+        c.sweepNtTopic = Trim(m_sweepNtTopicBuf);
+        c.sweepValues = (c.sweepEnvVar.empty() && c.sweepNtTopic.empty())
             ? std::vector<std::string>{}
             : SplitCommaList(m_sweepValuesBuf);
         c.watchEnabled = m_watchEnabled;
@@ -603,8 +604,9 @@ namespace FRCBananaSim::Tools::Fleet
 
         ImGui::SeparatorText("Per-worker sweep (optional)");
         ImGui::InputText("Sweep env var", m_sweepEnvVarBuf, sizeof(m_sweepEnvVarBuf));
+        ImGui::InputText("Sweep NT topic", m_sweepNtTopicBuf, sizeof(m_sweepNtTopicBuf));
         ImGui::InputText("Sweep values (comma list)", m_sweepValuesBuf, sizeof(m_sweepValuesBuf));
-        HelpText("Worker i gets values[i % count]. Empty env var = sweep off.");
+        HelpText("Worker i gets values[i % count] via env var and/or NT topic (e.g. /BananaSim/Fleet/SweepValue, published to each worker NT server before enable; numeric values also at <topic>Numeric). Both empty = sweep off.");
 
         ImGui::SeparatorText("Watched member");
         ImGui::Checkbox("Watch enabled", &m_watchEnabled);

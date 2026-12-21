@@ -88,8 +88,21 @@ worker got is recorded next to its result. Your robot code reads the
 variable at startup (for example `System.getenv("AUTO_VARIANT")` in
 Java) and decides what it means — Fleet only delivers it.
 
-The sweep variable is **optional and never required**. Leave it unset
-and every worker runs identical robot code, which is the default.
+The same value can also (or instead) be delivered over
+**NetworkTables**: set a Sweep NT topic, e.g.
+`/BananaSim/Fleet/SweepValue`, and Fleet runs one NT4 client per
+worker, connected to that worker's NT server (`127.0.0.1`, port
+`5900 + i` — your robot code's NT server must listen there; Fleet
+passes it as the `NT4_PORT` environment variable). The value is set
+before robot code spawns and republished for the whole run, so it is
+there before enable; read it with a normal NT subscriber/string
+entry. Values that parse as numbers are also published as a double
+at `<topic>Numeric`, and every NT-sweep worker also gets
+`/BananaSim/Fleet/WorkerIndex` and `/BananaSim/Fleet/Seed`.
+
+The sweep variable is **optional and never required**. Leave both
+the env var and the NT topic unset and every worker runs identical
+robot code, which is the default.
 
 ## Choosing the environment
 
