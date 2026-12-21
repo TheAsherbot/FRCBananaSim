@@ -2704,16 +2704,21 @@ namespace FRCBananaSim::Robot
 
         // Stage 7.5: JointKinematicsSystem again so links follow the chassis
         // pose Jolt just integrated; what you see is the mechanism state.
-        if (robot.jointKinematicsSystem)
+        // Only needed when Jolt stepped this substep (finalizeRollers == true);
+        // on non-Jolt substeps, StepPrePhysicsPipeline just computed these transforms.
+        if (finalizeRollers)
         {
-            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postJointKinematics2Ns);
-            robot.jointKinematicsSystem->FixedUpdate(dt);
-        }
+            if (robot.jointKinematicsSystem)
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postJointKinematics2Ns);
+                robot.jointKinematicsSystem->FixedUpdate(dt);
+            }
 
-        // Keep net visuals glued to the rendered link poses.
-        {
-            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postNetTransforms2Ns);
-            UpdateNetTransforms(robot);
+            // Keep net visuals glued to the rendered link poses.
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postNetTransforms2Ns);
+                UpdateNetTransforms(robot);
+            }
         }
 
         // Stage 8: SensorSystem (Joint telemetry, noisy IMU, debounce beam breaks -> SimOutputs)
