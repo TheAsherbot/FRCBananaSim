@@ -1,0 +1,140 @@
+/**
+ * @file FleetCoordinator.h
+ * @brief Block 8C-3: spawn/control 1..50 lockstep worker pairs.
+ *
+ * Each worker is one FRCBananaSimHeadless process plus (optionally)
+ * one robot-code process. The coordinator owns every child: on
+ * Windows all children join a Job Object with
+ * JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, so Stop, coordinator exit,
+ * or a coordinator crash leaves zero orphans. Pause suspends the
+ * headless processes, which stops lockstep pulsing and therefore
+ * holds every robot clock; Resume releases them. Per-worker SHM
+ * name / WS / NT4 / Limelight ports are allocated collision-free
+ * (base + index) and checked at launch. Worker stdout telemetry
+ * ([HeadlessTelemetry]/[HeadlessResult]) is parsed into live
+ * status without throttling the workers.
+ *
+ * CMake-only: never linked into Main (VS project).
+ */
+#pragma once
+
+#include "Headless/HeadlessEnvironment.h"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace FRCBananaSim::Fleet
+{
+    inline constexpr int kMaxWorkers = 50;
+
+    struct FleetConfig
+    {
+        int workerCount = 4;              ///< 1..50 (cap; benchmark only recommends).
+        double speedX = 10.0;             ///< 1..20.
+        double durationSimS = 15.0;       ///< Per-worker sim duration.
+        std::string headlessExe = "FRCBananaSimHeadless.exe";
+        std::string headlessExtraArgs;    ///< Appended verbatim (tests/advanced).
+        std::string robotExe;             ///< Empty = headless-only (synthetic/benchmark).
+        std::string robotArgs;            ///< Arguments for robotExe, verbatim.
+        std::string robotFolder;          ///< Passed as --robot when non-empty.
+        std::string fieldPack = "Block_Field"; ///< --field value (name or path).
+        std::string workingDirectory;     ///< Empty = inherit.
+        bool lockstep = true;             ///< Requires robotExe (client must ack).
+        Headless::EnvironmentOptions env; ///< Environment selection (all workers).
+        uint64_t seedBase = 2352;         ///< Worker i seed = seedBase + i.
+        // Optional per-worker sweep variable (never required):
+        // env var name + values; worker i gets values[i % size].
+        std::string sweepEnvVar;
+        std::vector<std::string> sweepValues;
+        bool watchEnabled = false;
+        int watchIndex = 0;
+        double watchRenderFps = 30.0;     ///< Independent of sim speed.
+    };
+
+    struct WorkerAllocation
+    {
+        int index = 0;
+        std::string shmName;              ///< Local\BananaSimSharedStateV4_fleet_<i>
+        int wsPort = 0;                   ///< 3400+i
+        int nt4Port = 0;                  ///< 5900+i
+        int limelightPortBase = 0;        ///< 6800 + 100*i (HTTP/web/REST offsets inside)
+        uint64_t seed = 0;
+        std::string sweepValue;           ///< Empty when sweep unused.
+    };
+
+    enum class WorkerState { Idle, Running, Paused, Finished, Failed, Stopped };
+
+    struct WorkerStatus
+    {
+        WorkerAllocation alloc;
+        WorkerState state = WorkerState::Idle;
+        double simTimeS = 0.0;
+        double achievedSpeedX = 0.0;
+        double cpuMsPerStep = 0.0;
+        double ackWaitMsPerStep = 0.0;
+        double posXM = 0.0, posYM = 0.0, headingDeg = 0.0;
+        bool hasPose = false;
+        int blueScore = 0, redScore = 0;
+        bool hasResult = false;
+        int exitCode = 0;
+        bool headlessExited = false;
+        bool robotExited = false;
+        std::string lastLine;
+    };
+
+    const char* ToString(WorkerState s);
+
+    /// Strict validation; out-of-range is an error, never clamped.
+    bool ValidateFleetConfig(const FleetConfig& c, std::string& error);
+
+    /// Collision-free per-worker allocation (pure; unit-tested).
+    std::vector<WorkerAllocation> AllocateWorkers(const FleetConfig& c);
+
+    /// Headless argv (without exe) for one worker (pure).
+    std::vector<std::string> BuildHeadlessArgs(const FleetConfig& c,
+                                               const WorkerAllocation& a);
+
+    /// Environment for the robot-code process (pure). Includes
+    /// BANANASIM_LOCKSTEP/SHM, ports, seed, optional sweep value.
+    /// Recorder stays off by default: nothing here enables it, and
+    /// each worker's distinct NT4 port keeps streams separate.
+    std::map<std::string, std::string> BuildRobotEnv(const FleetConfig& c,
+                                                     const WorkerAllocation& a);
+
+    /// Parse one [HeadlessTelemetry]/[HeadlessResult] line into
+    /// status. Returns true when the line was telemetry/result.
+    bool ParseTelemetryLine(const std::string& line, WorkerStatus& status);
+
+    class FleetCoordinator
+    {
+    public:
+        FleetCoordinator();
+        ~FleetCoordinator();
+        FleetCoordinator(const FleetCoordinator&) = delete;
+        FleetCoordinator& operator=(const FleetCoordinator&) = delete;
+
+        /// Spawn all worker pairs. On any spawn failure, tears
+        /// down everything already started and returns false.
+        bool Start(const FleetConfig& config, std::string& error);
+        /// Suspend headless workers (lockstep stops pulsing, robot
+        /// clocks held). No-op unless running.
+        void Pause();
+        void Resume();
+        /// Terminate every child (Job Object / process group).
+        void Stop();
+        /// Drain worker stdout, refresh states/exit codes.
+        void Poll();
+
+        bool IsRunning() const;   ///< Any worker still alive.
+        bool IsPaused() const;
+        const FleetConfig& Config() const;
+        const std::vector<WorkerStatus>& Statuses() const;
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> m_impl;
+    };
+}

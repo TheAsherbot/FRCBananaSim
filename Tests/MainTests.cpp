@@ -4,6 +4,10 @@
  */
 
 #include "TestFramework.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
 #include "Core/UnitsTest.h"
 #include "Core/ParameterStoreTest.h"
 #include "Physics/PhysicsDeterminismTest.h"
@@ -21,6 +25,8 @@
 #include "Bridge/SimDeviceLockstepTest.h"
 #include "Bridge/SharedMemoryBridgeTest.h"
 #include "Bridge/LockstepEndToEndTest.h"
+#include "Fleet/FleetCoordinatorTest.h"
+#include "Fleet/FleetBenchmarkTest.h"
 #include "Field/FieldTest.h"
 #include "Robot/RobotAssemblerTest.h"
 #include "Integration/FullRobotEnduranceTest.h"
@@ -133,9 +139,34 @@ using FRCBananaSim::Tests::RunBlock10CameraTests;
 using FRCBananaSim::Tests::RunCameraSchemaAndLinterTests;
 using FRCBananaSim::Tests::RunLimelightBackendAndNT4Tests;
 using FRCBananaSim::Tests::RunBlock11PixelVisionTests;
+using FRCBananaSim::Tests::RunFleetCoordinatorTest;
+using FRCBananaSim::Tests::RunFleetBenchmarkTest;
 
 int main(int argc, char* argv[])
 {
+
+    // Fleet test fake worker: coordinator spawns this exe as a
+    // synthetic headless worker (telemetry -> sleep -> result).
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::string(argv[i]) == "--fleet-fake-worker")
+        {
+            const double seconds = (i + 1 < argc) ? std::atof(argv[i + 1]) : 0.2;
+            std::printf("[HeadlessTelemetry] simTimeS=1.000 achievedSpeedX=6.200 "
+                        "requestedSpeedX=20.000 cpuMsPerStep=2.140 "
+                        "ackWaitMsPerStep=1.050 enabled=1 pos=(3.246,4.014)\n");
+            std::fflush(stdout);
+            std::this_thread::sleep_for(
+                std::chrono::duration<double>(seconds));
+            std::printf("[HeadlessResult] simTimeS=15.000 achievedSpeedX=6.225 "
+                        "requestedSpeedX=20.000 cpuMsPerStep=2.143 "
+                        "ackWaitMsPerStep=1.049 slices=750 "
+                        "finalPose=(3.246,4.014,-0.003deg) blueScore=3 "
+                        "redScore=1 seed=2352\n");
+            std::fflush(stdout);
+            return 0;
+        }
+    }
     std::cout << "======================================\n";
     std::cout << " FRC Banana Simulator - Headless Tests\n";
     std::cout << "======================================\n";
@@ -228,6 +259,16 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunLockstepEndToEndTest(ctx);
+        }
+        else if (arg == "--fleet")
+        {
+            runAll = false;
+            RunFleetCoordinatorTest(ctx);
+        }
+        else if (arg == "--fleet-benchmark")
+        {
+            runAll = false;
+            RunFleetBenchmarkTest(ctx);
         }
         else if (arg == "--simdevice-lockstep")
         {

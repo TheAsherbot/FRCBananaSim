@@ -1,0 +1,918 @@
+/**
+ * @file FleetApp.cpp
+ * @brief Block 8C-3/8C-4: Fleet GUI (config, run control,
+ *        benchmark/profile, 2D watched view).
+ */
+#include "FleetApp.h"
+
+#include <imgui.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+
+namespace FRCBananaSim::Tools::Fleet
+{
+    namespace
+    {
+        using namespace FRCBananaSim::Fleet;
+        namespace Headless = FRCBananaSim::Headless;
+        namespace fs = std::filesystem;
+
+        const char* kFieldExtentLabels[] = { "none", "quarter", "half", "full" };
+        const char* kBallLabels[] = { "none", "few", "half", "full" };
+        const char* kLimelightLabels[] = { "none", "analytical", "full" };
+        const char* kRobotsPerWorkerLabels[] = { "1", "6" };
+        const char* kPhaseLabels[] = { "auto", "teleop", "full" };
+        const char* kBatteryLabels[] = { "fresh", "sagging" };
+        const char* kOnOffLabels[] = { "off", "on" };
+
+        void CopyToBuf(char* buf, size_t bufSize, const std::string& s)
+        {
+            std::snprintf(buf, bufSize, "%s", s.c_str());
+        }
+
+        std::string Trim(const std::string& s)
+        {
+            const size_t b = s.find_first_not_of(" \t\r\n");
+            if (b == std::string::npos) return {};
+            const size_t e = s.find_last_not_of(" \t\r\n");
+            return s.substr(b, e - b + 1);
+        }
+
+        std::vector<std::string> SplitCommaList(const char* text)
+        {
+            std::vector<std::string> out;
+            std::string cur;
+            for (const char* p = text; ; ++p)
+            {
+                if (*p == ',' || *p == '\0')
+                {
+                    std::string v = Trim(cur);
+                    if (!v.empty()) out.push_back(v);
+                    cur.clear();
+                    if (*p == '\0') break;
+                }
+                else
+                {
+                    cur += *p;
+                }
+            }
+            return out;
+        }
+
+        bool Combo(const char* label, int& idx, const char* const* items, int count)
+        {
+            idx = std::clamp(idx, 0, count - 1);
+            return ImGui::Combo(label, &idx, items, count);
+        }
+
+        void HelpText(const char* text)
+        {
+            ImGui::TextDisabled("%s", text);
+        }
+    } // namespace
+
+    FleetApp::FleetApp(fs::path exeDir)
+        : m_exeDir(std::move(exeDir))
+    {
+        // Default headless exe: sibling of the Fleet exe.
+        const fs::path sibling = m_exeDir.empty()
+            ? fs::path("FRCBananaSimHeadless.exe")
+            : m_exeDir / "FRCBananaSimHeadless.exe";
+        CopyToBuf(m_headlessExeBuf, sizeof(m_headlessExeBuf), sibling.string());
+        m_profilePath = ResolveProfilePath();
+    }
+
+    FleetApp::~FleetApp()
+    {
+        Shutdown();
+    }
+
+    void FleetApp::Initialize()
+    {
+        DiscoverFieldPacks();
+        m_profilePath = ResolveProfilePath();
+        LoadProfileFromDisk();
+        RefreshFieldDimsIfNeeded();
+    }
+
+    void FleetApp::Shutdown()
+    {
+        m_benchCancel.store(true);
+        if (m_benchThread.joinable()) m_benchThread.join();
+        m_benchRunning.store(false);
+        if (m_fleetStarted)
+        {
+            m_coordinator.Stop();
+            m_fleetStarted = false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Paths, field packs, profile
+    // ------------------------------------------------------------------
+
+    fs::path FleetApp::ResolveProfilePath() const
+    {
+        // FRCBananaSim/Saved under the cwd, or under exeDir/...
+        // (exe usually lives in a build dir next to the repo root).
+        std::error_code ec;
+        const fs::path cwd = fs::current_path(ec);
+        std::vector<fs::path> candidates;
+        if (!cwd.empty())
+        {
+            candidates.push_back(cwd / "FRCBananaSim" / "Saved" / "fleet_profile.json");
+            candidates.push_back(cwd / "Saved" / "fleet_profile.json");
+        }
+        if (!m_exeDir.empty())
+        {
+            candidates.push_back(m_exeDir / ".." / "FRCBananaSim" / "Saved" / "fleet_profile.json");
+            candidates.push_back(m_exeDir / ".." / ".." / "FRCBananaSim" / "Saved" / "fleet_profile.json");
+            candidates.push_back(m_exeDir / "Saved" / "fleet_profile.json");
+        }
+        // Prefer the first candidate whose FRCBananaSim (or Saved
+        // parent) directory already exists; otherwise the first
+        // candidate (SaveProfileToDisk creates the directory).
+        for (const auto& c : candidates)
+        {
+            const fs::path root = c.parent_path().parent_path();
+            if (fs::is_directory(root, ec)) return c.lexically_normal();
+        }
+        return candidates.empty() ? fs::path("Saved/fleet_profile.json")
+                                  : candidates.front().lexically_normal();
+    }
+
+    void FleetApp::DiscoverFieldPacks()
+    {
+        m_fieldPacks.clear();
+        std::error_code ec;
+        const fs::path cwd = fs::current_path(ec);
+        std::vector<fs::path> roots;
+        if (!cwd.empty())
+        {
+            roots.push_back(cwd / "FRCBananaSim" / "Resources" / "Fields");
+            roots.push_back(cwd / "Resources" / "Fields");
+        }
+        if (!m_exeDir.empty())
+        {
+            roots.push_back(m_exeDir / ".." / "FRCBananaSim" / "Resources" / "Fields");
+            roots.push_back(m_exeDir / ".." / ".." / "FRCBananaSim" / "Resources" / "Fields");
+            roots.push_back(m_exeDir / "Resources" / "Fields");
+        }
+        for (const auto& root : roots)
+        {
+            if (!fs::is_directory(root, ec)) continue;
+            for (const auto& entry : fs::directory_iterator(root, ec))
+            {
+                if (!entry.is_directory(ec)) continue;
+                if (!fs::is_regular_file(entry.path() / "field.json", ec)) continue;
+                const std::string name = entry.path().filename().string();
+                const bool seen = std::any_of(m_fieldPacks.begin(), m_fieldPacks.end(),
+                    [&](const auto& p) { return p.first == name; });
+                if (!seen) m_fieldPacks.push_back({ name, entry.path() });
+            }
+        }
+        std::sort(m_fieldPacks.begin(), m_fieldPacks.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+
+    void FleetApp::LoadProfileFromDisk()
+    {
+        m_hasProfile = false;
+        std::error_code ec;
+        if (!fs::is_regular_file(m_profilePath, ec))
+        {
+            m_profileStatusText = "No profile at " + m_profilePath.string() +
+                                  " (run the benchmark to create one).";
+            return;
+        }
+        std::string error;
+        FleetProfile loaded;
+        if (!LoadProfile(m_profilePath.string(), loaded, error))
+        {
+            m_profileStatusText = "Profile load failed: " + error;
+            return;
+        }
+        m_profile = loaded;
+        m_hasProfile = true;
+        // User overrides from the profile seed the controls; the
+        // recommendation itself is only applied on request.
+        m_workerCount = std::clamp(m_profile.configuredInstances, 1, kMaxWorkers);
+        m_speedX = static_cast<float>(std::clamp(m_profile.configuredSpeedX, 1.0, 20.0));
+        m_watchEnabled = m_profile.watchEnabled;
+        m_watchRenderFps = static_cast<float>(std::clamp(m_profile.watchRenderFps, 1.0, 120.0));
+        m_profileStatusText = "Loaded profile from " + m_profilePath.string();
+    }
+
+    void FleetApp::ApplyOverridesToProfile()
+    {
+        m_profile.configuredInstances = m_workerCount;
+        m_profile.configuredSpeedX = m_speedX;
+        m_profile.watchEnabled = m_watchEnabled;
+        m_profile.watchRenderFps = m_watchRenderFps;
+    }
+
+    bool FleetApp::SaveProfileToDisk(std::string& error)
+    {
+        std::error_code ec;
+        const fs::path parent = m_profilePath.parent_path();
+        if (!parent.empty()) fs::create_directories(parent, ec);
+        if (ec)
+        {
+            error = "cannot create " + parent.string() + ": " + ec.message();
+            return false;
+        }
+        ApplyOverridesToProfile();
+        if (!SaveProfile(m_profilePath.string(), m_profile, error)) return false;
+        m_hasProfile = true;
+        m_profileStatusText = "Saved profile to " + m_profilePath.string();
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Config assembly
+    // ------------------------------------------------------------------
+
+    FleetConfig FleetApp::BuildConfig() const
+    {
+        FleetConfig c;
+        c.workerCount = m_workerCount;
+        c.speedX = m_speedX;
+        c.durationSimS = m_durationSimS;
+        c.headlessExe = Trim(m_headlessExeBuf);
+        c.robotExe = Trim(m_robotExeBuf);
+        c.robotArgs = m_robotArgsBuf;
+        c.robotFolder = Trim(m_robotFolderBuf);
+        c.fieldPack = Trim(m_fieldPackBuf);
+        // Lockstep needs a robot-code client to ack each slice;
+        // headless-only runs (synthetic/benchmark) free-run.
+        c.lockstep = !c.robotExe.empty();
+        c.seedBase = m_seedBase;
+        c.sweepEnvVar = Trim(m_sweepEnvVarBuf);
+        c.sweepValues = c.sweepEnvVar.empty()
+            ? std::vector<std::string>{}
+            : SplitCommaList(m_sweepValuesBuf);
+        c.watchEnabled = m_watchEnabled;
+        c.watchIndex = m_watchIndex;
+        c.watchRenderFps = m_watchRenderFps;
+
+        Headless::EnvironmentOptions& env = c.env;
+        env.lockstep = c.lockstep;
+        env.speedX = c.speedX;
+        env.fieldExtent = static_cast<Headless::FieldExtent>(m_fieldExtentIdx);
+        env.balls = static_cast<Headless::BallCount>(m_ballsIdx);
+        env.limelight = static_cast<Headless::LimelightMode>(m_limelightIdx);
+        env.robotsPerWorker = (m_robotsPerWorkerIdx == 1) ? 6 : 1;
+        env.mechanisms = m_mechanisms;
+        env.phase = static_cast<Headless::MatchPhase>(m_phaseIdx);
+        env.phaseExplicit = true;
+        env.poseJitterPosM = m_poseJitterPosM;
+        env.poseJitterHeadingDeg = m_poseJitterHeadingDeg;
+        env.seed = m_seedBase;
+        env.battery = static_cast<Headless::BatteryMode>(m_batteryIdx);
+        env.sensorNoise = m_sensorNoise;
+        return c;
+    }
+
+    // ------------------------------------------------------------------
+    // Run control
+    // ------------------------------------------------------------------
+
+    void FleetApp::StartFleet()
+    {
+        m_errorText.clear();
+        const FleetConfig config = BuildConfig();
+        std::string error;
+        if (!ValidateFleetConfig(config, error))
+        {
+            m_errorText = error;
+            m_statusText = "Not started: invalid configuration.";
+            return;
+        }
+        if (!m_coordinator.Start(config, error))
+        {
+            m_errorText = error;
+            m_statusText = "Start failed (all workers torn down).";
+            m_fleetStarted = false;
+            return;
+        }
+        m_fleetStarted = true;
+        m_watchTrail.clear();
+        m_watchHasPose = false;
+        m_lastWatchSampleS = -1e9;
+        m_statusText = "Running " + std::to_string(config.workerCount) +
+                       " worker(s) at " + std::to_string(config.speedX) + "x.";
+    }
+
+    void FleetApp::Tick(double dt)
+    {
+        m_elapsedS += dt;
+        if (m_fleetStarted) m_coordinator.Poll();
+        ReapBenchmarkIfDone();
+
+        // Watched-pose sampling is throttled to the watch render
+        // rate, independent of sim speed and of the GUI frame rate.
+        if (m_watchEnabled && m_fleetStarted)
+        {
+            const double interval = 1.0 / std::max(1.0f, m_watchRenderFps);
+            if (m_elapsedS - m_lastWatchSampleS >= interval)
+            {
+                m_lastWatchSampleS = m_elapsedS;
+                const auto& statuses = m_coordinator.Statuses();
+                if (m_watchIndex >= 0 &&
+                    m_watchIndex < static_cast<int>(statuses.size()) &&
+                    statuses[static_cast<size_t>(m_watchIndex)].hasPose)
+                {
+                    const WorkerStatus& s = statuses[static_cast<size_t>(m_watchIndex)];
+                    m_watchHasPose = true;
+                    m_watchPosXM = s.posXM;
+                    m_watchPosYM = s.posYM;
+                    m_watchHeadingDeg = s.headingDeg;
+                    if (m_watchTrail.empty() ||
+                        std::hypot(s.posXM - m_watchTrail.back().first,
+                                   s.posYM - m_watchTrail.back().second) > 0.02)
+                    {
+                        m_watchTrail.push_back({ s.posXM, s.posYM });
+                        while (m_watchTrail.size() > 2000) m_watchTrail.pop_front();
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Benchmark (worker thread; progress via mutex/atomic)
+    // ------------------------------------------------------------------
+
+    void FleetApp::StartBenchmark()
+    {
+        if (m_benchRunning.load()) return;
+        m_errorText.clear();
+        const FleetConfig config = BuildConfig();
+        std::string error;
+        if (!ValidateFleetConfig(config, error))
+        {
+            m_errorText = error;
+            m_statusText = "Benchmark not started: invalid configuration.";
+            return;
+        }
+        const std::vector<int> probes = DefaultProbeCounts(
+            std::clamp(m_benchMaxProbe, 1, kMaxWorkers));
+        const double trialDuration = m_benchTrialDurationSimS;
+        const double minAcceptable = m_benchMinAcceptableSpeedX;
+
+        {
+            std::lock_guard<std::mutex> lock(m_benchMutex);
+            m_benchTrials.clear();
+            m_benchResultError.clear();
+            m_benchResultOk = false;
+        }
+        m_benchCancel.store(false);
+        m_benchDone.store(false);
+        m_benchRunning.store(true);
+        m_statusText = "Benchmark running (" + std::to_string(probes.size()) +
+                       " probe count(s))...";
+
+        m_benchThread = std::thread([this, config, probes, trialDuration, minAcceptable]()
+        {
+            FleetProfile profile;
+            std::string benchError;
+            const bool ok = RunBenchmark(
+                config, probes, trialDuration, minAcceptable,
+                [this](const BenchmarkTrial& trial)
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(m_benchMutex);
+                        m_benchTrials.push_back(trial);
+                    }
+                    return !m_benchCancel.load();
+                },
+                profile, benchError);
+            {
+                std::lock_guard<std::mutex> lock(m_benchMutex);
+                m_benchResultProfile = profile;
+                m_benchResultError = benchError;
+                m_benchResultOk = ok;
+            }
+            m_benchDone.store(true);
+            m_benchRunning.store(false);
+        });
+    }
+
+    void FleetApp::ReapBenchmarkIfDone()
+    {
+        if (!m_benchDone.load() || !m_benchThread.joinable()) return;
+        m_benchThread.join();
+        m_benchDone.store(false);
+
+        FleetProfile result;
+        std::string benchError;
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(m_benchMutex);
+            result = m_benchResultProfile;
+            benchError = m_benchResultError;
+            ok = m_benchResultOk;
+        }
+        if (m_benchCancel.load())
+        {
+            m_statusText = "Benchmark cancelled; profile not updated.";
+            return;
+        }
+        if (!ok)
+        {
+            m_errorText = benchError.empty() ? "Benchmark failed." : benchError;
+            m_statusText = "Benchmark failed; profile not updated.";
+            return;
+        }
+        m_profile = result;
+        m_hasProfile = true;
+        std::string saveError;
+        if (!SaveProfileToDisk(saveError))
+        {
+            m_errorText = "Benchmark done, but profile save failed: " + saveError;
+        }
+        m_statusText = "Benchmark done: recommended " +
+                       std::to_string(m_profile.recommendedInstances) +
+                       " worker(s) at " +
+                       std::to_string(m_profile.recommendedSpeedX) +
+                       "x for: " + m_profile.environmentLabel;
+    }
+
+    // ------------------------------------------------------------------
+    // Watched-view field dimensions (field.json read-only)
+    // ------------------------------------------------------------------
+
+    void FleetApp::RefreshFieldDimsIfNeeded()
+    {
+        const std::string pack = Trim(m_fieldPackBuf);
+        if (pack == m_fieldDimsPackKey) return;
+        m_fieldDimsPackKey = pack;
+        m_fieldLengthM = 16.0;
+        m_fieldWidthM = 8.0;
+        m_fieldDimsFromPack = false;
+
+        // Resolve the pack directory: direct path, or a discovered
+        // pack by name. field.json is only ever read here.
+        std::error_code ec;
+        fs::path fieldJson;
+        const fs::path asPath(pack);
+        if (fs::is_regular_file(asPath / "field.json", ec))
+            fieldJson = asPath / "field.json";
+        else if (fs::is_regular_file(asPath, ec) && asPath.filename() == "field.json")
+            fieldJson = asPath;
+        else
+        {
+            for (const auto& p : m_fieldPacks)
+            {
+                if (p.first == pack)
+                {
+                    fieldJson = p.second / "field.json";
+                    break;
+                }
+            }
+        }
+        if (fieldJson.empty()) return;
+
+        std::ifstream in(fieldJson);
+        if (!in) return;
+        try
+        {
+            nlohmann::json j;
+            in >> j;
+            const double length = j.value("fieldLengthM", 0.0);
+            const double width = j.value("fieldWidthM", 0.0);
+            if (length > 0.0 && width > 0.0)
+            {
+                m_fieldLengthM = length;
+                m_fieldWidthM = width;
+                m_fieldDimsFromPack = true;
+            }
+        }
+        catch (const std::exception&)
+        {
+            // Unreadable pack: keep the generic 2:1 rectangle and
+            // say so in the watched view label.
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // UI
+    // ------------------------------------------------------------------
+
+    void FleetApp::RenderUI()
+    {
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(viewport->WorkPos);
+        ImGui::SetNextWindowSize(viewport->WorkSize);
+        ImGui::Begin("Fleet", nullptr,
+                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+
+        ImGui::BeginChild("FleetConfig", ImVec2(470.0f, 0.0f), true);
+        RenderConfigPanel();
+        ImGui::EndChild();
+
+        ImGui::SameLine();
+        ImGui::BeginChild("FleetRun", ImVec2(0.0f, 0.0f), false);
+        RenderRunPanel();
+        ImGui::Separator();
+        RenderBenchmarkPanel();
+        ImGui::Separator();
+        if (m_watchEnabled) RenderWatchedView();
+        RenderStatusTables();
+        ImGui::EndChild();
+
+        ImGui::End();
+    }
+
+    void FleetApp::RenderConfigPanel()
+    {
+        const bool busy = m_coordinator.IsRunning() || m_benchRunning.load();
+        ImGui::BeginDisabled(busy);
+
+        ImGui::TextUnformatted("Fleet");
+        ImGui::SliderInt("Workers", &m_workerCount, 1, kMaxWorkers);
+        ImGui::SliderFloat("Speed (x)", &m_speedX, 1.0f, 20.0f, "%.1f");
+        ImGui::InputFloat("Duration (sim s)", &m_durationSimS, 1.0f, 15.0f, "%.1f");
+        m_durationSimS = std::max(0.1f, m_durationSimS);
+
+        ImGui::SeparatorText("Processes");
+        ImGui::InputText("Headless exe", m_headlessExeBuf, sizeof(m_headlessExeBuf));
+        ImGui::InputText("Robot exe", m_robotExeBuf, sizeof(m_robotExeBuf));
+        HelpText("Empty robot exe = headless-only (free-running, no lockstep).");
+        ImGui::InputText("Robot args", m_robotArgsBuf, sizeof(m_robotArgsBuf));
+        ImGui::InputText("Robot folder", m_robotFolderBuf, sizeof(m_robotFolderBuf));
+
+        ImGui::SeparatorText("Field pack");
+        if (!m_fieldPacks.empty())
+        {
+            const std::string current = Trim(m_fieldPackBuf);
+            int selected = -1;
+            for (int i = 0; i < static_cast<int>(m_fieldPacks.size()); ++i)
+                if (m_fieldPacks[static_cast<size_t>(i)].first == current) selected = i;
+            const char* preview = selected >= 0
+                ? m_fieldPacks[static_cast<size_t>(selected)].first.c_str()
+                : "(custom, see text below)";
+            if (ImGui::BeginCombo("Discovered packs", preview))
+            {
+                for (int i = 0; i < static_cast<int>(m_fieldPacks.size()); ++i)
+                {
+                    const bool isSelected = (i == selected);
+                    if (ImGui::Selectable(m_fieldPacks[static_cast<size_t>(i)].first.c_str(), isSelected))
+                        CopyToBuf(m_fieldPackBuf, sizeof(m_fieldPackBuf),
+                                  m_fieldPacks[static_cast<size_t>(i)].first);
+                    if (isSelected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+        }
+        else
+        {
+            HelpText("No field packs discovered under Resources/Fields near the cwd or exe.");
+        }
+        ImGui::InputText("Field pack (name or path)", m_fieldPackBuf, sizeof(m_fieldPackBuf));
+
+        ImGui::SeparatorText("Environment");
+        Combo("Field", m_fieldExtentIdx, kFieldExtentLabels, 4);
+        Combo("Balls", m_ballsIdx, kBallLabels, 4);
+        Combo("Limelight", m_limelightIdx, kLimelightLabels, 3);
+        if (m_limelightIdx == 2)
+            HelpText("Limelight full needs a GL renderer; headless workers will reject it.");
+        Combo("Robots per worker", m_robotsPerWorkerIdx, kRobotsPerWorkerLabels, 2);
+        {
+            int idx = m_mechanisms ? 1 : 0;
+            if (Combo("Mechanisms", idx, kOnOffLabels, 2)) m_mechanisms = (idx == 1);
+        }
+        Combo("Phase", m_phaseIdx, kPhaseLabels, 3);
+        ImGui::InputFloat("Pose jitter pos (+/- m)", &m_poseJitterPosM, 0.01f, 0.1f, "%.3f");
+        m_poseJitterPosM = std::max(0.0f, m_poseJitterPosM);
+        ImGui::InputFloat("Pose jitter heading (+/- deg)", &m_poseJitterHeadingDeg, 0.5f, 5.0f, "%.1f");
+        m_poseJitterHeadingDeg = std::max(0.0f, m_poseJitterHeadingDeg);
+        ImGui::InputScalar("Seed (worker i = seed + i)", ImGuiDataType_U64, &m_seedBase);
+        Combo("Battery", m_batteryIdx, kBatteryLabels, 2);
+        {
+            int idx = m_sensorNoise ? 1 : 0;
+            if (Combo("Sensor noise", idx, kOnOffLabels, 2)) m_sensorNoise = (idx == 1);
+        }
+
+        ImGui::SeparatorText("Per-worker sweep (optional)");
+        ImGui::InputText("Sweep env var", m_sweepEnvVarBuf, sizeof(m_sweepEnvVarBuf));
+        ImGui::InputText("Sweep values (comma list)", m_sweepValuesBuf, sizeof(m_sweepValuesBuf));
+        HelpText("Worker i gets values[i % count]. Empty env var = sweep off.");
+
+        ImGui::SeparatorText("Watched member");
+        ImGui::Checkbox("Watch enabled", &m_watchEnabled);
+        ImGui::InputInt("Watch index", &m_watchIndex);
+        m_watchIndex = std::clamp(m_watchIndex, 0, kMaxWorkers - 1);
+        ImGui::SliderFloat("Watch render FPS", &m_watchRenderFps, 1.0f, 120.0f, "%.0f");
+        HelpText("2D watched view refreshes at this rate, independent of sim speed.");
+
+        ImGui::EndDisabled();
+    }
+
+    void FleetApp::RenderRunPanel()
+    {
+        const bool running = m_coordinator.IsRunning();
+        const bool paused = m_coordinator.IsPaused();
+        const bool bench = m_benchRunning.load();
+
+        ImGui::BeginDisabled(running || bench);
+        if (ImGui::Button("Start")) StartFleet();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!running || paused);
+        if (ImGui::Button("Pause"))
+        {
+            m_coordinator.Pause();
+            m_statusText = "Paused (headless workers suspended; robot clocks held).";
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!running || !paused);
+        if (ImGui::Button("Resume"))
+        {
+            m_coordinator.Resume();
+            m_statusText = "Resumed.";
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!m_fleetStarted);
+        if (ImGui::Button("Stop"))
+        {
+            m_coordinator.Stop();
+            m_statusText = "Stopped.";
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        ImGui::TextUnformatted(m_statusText.c_str());
+        if (!m_errorText.empty())
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", m_errorText.c_str());
+    }
+
+    void FleetApp::RenderBenchmarkPanel()
+    {
+        ImGui::SeparatorText("Benchmark");
+        const bool bench = m_benchRunning.load();
+        const bool running = m_coordinator.IsRunning();
+
+        ImGui::BeginDisabled(bench || running);
+        ImGui::InputFloat("Min acceptable speed (x)", &m_benchMinAcceptableSpeedX, 0.5f, 1.0f, "%.1f");
+        m_benchMinAcceptableSpeedX = std::clamp(m_benchMinAcceptableSpeedX, 0.1f, 20.0f);
+        ImGui::InputInt("Max probe (workers)", &m_benchMaxProbe);
+        m_benchMaxProbe = std::clamp(m_benchMaxProbe, 1, kMaxWorkers);
+        ImGui::InputFloat("Trial duration (sim s)", &m_benchTrialDurationSimS, 1.0f, 5.0f, "%.1f");
+        m_benchTrialDurationSimS = std::max(0.1f, m_benchTrialDurationSimS);
+        if (ImGui::Button("Run benchmark")) StartBenchmark();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!bench);
+        if (ImGui::Button("Cancel benchmark")) m_benchCancel.store(true);
+        ImGui::EndDisabled();
+        if (bench) ImGui::SameLine(), ImGui::TextUnformatted("Benchmark running...");
+        HelpText("Sweep runs the environment exactly as selected above; the "
+                 "recommendation is labeled with that selection.");
+
+        // Live/final trial table (snapshot under the mutex).
+        std::vector<BenchmarkTrial> trials;
+        {
+            std::lock_guard<std::mutex> lock(m_benchMutex);
+            trials = m_benchTrials;
+        }
+        if (trials.empty() && m_hasProfile) trials = m_profile.trials;
+        if (!trials.empty() &&
+            ImGui::BeginTable("BenchTrials", 6,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                              ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("Workers");
+            ImGui::TableSetupColumn("Wall s");
+            ImGui::TableSetupColumn("Sim s / worker");
+            ImGui::TableSetupColumn("Aggregate sim s / wall s");
+            ImGui::TableSetupColumn("Min achieved (x)");
+            ImGui::TableSetupColumn("Status");
+            ImGui::TableHeadersRow();
+            for (const auto& t : trials)
+            {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::Text("%d", t.instances);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", t.wallS);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", t.simSPerInstance);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", t.aggregateSimSPerWallS);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", t.minAchievedSpeedX);
+                ImGui::TableNextColumn();
+                if (t.ok) ImGui::TextUnformatted("ok");
+                else ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s", t.error.c_str());
+            }
+            ImGui::EndTable();
+        }
+
+        // Recommendation, labeled with the measured environment.
+        if (!m_profileStatusText.empty()) HelpText(m_profileStatusText.c_str());
+        if (m_hasProfile && m_profile.recommendedInstances > 0)
+        {
+            const FleetConfig config = BuildConfig();
+            if (ProfileMatchesEnvironment(m_profile, config))
+            {
+                ImGui::Text("Recommended: %d worker(s) at %.1fx",
+                            m_profile.recommendedInstances, m_profile.recommendedSpeedX);
+                ImGui::TextWrapped("Measured under: %s", m_profile.environmentLabel.c_str());
+                if (!m_profile.cpuBrand.empty())
+                    HelpText((m_profile.cpuBrand + ", " +
+                              std::to_string(m_profile.coreCount) + " cores, " +
+                              std::to_string(m_profile.ramGB) + " GB RAM, " +
+                              m_profile.timestampUtc).c_str());
+                ImGui::BeginDisabled(running || bench);
+                if (ImGui::Button("Apply recommendation"))
+                {
+                    m_workerCount = std::clamp(m_profile.recommendedInstances, 1, kMaxWorkers);
+                    m_speedX = static_cast<float>(
+                        std::clamp(m_profile.recommendedSpeedX, 1.0, 20.0));
+                    m_statusText = "Applied benchmark recommendation (override any time).";
+                }
+                ImGui::EndDisabled();
+            }
+            else
+            {
+                ImGui::TextWrapped("not benchmarked for this environment "
+                                   "(profile was measured under: %s)",
+                                   m_profile.environmentLabel.c_str());
+            }
+        }
+        else if (m_hasProfile)
+        {
+            HelpText("Profile has no recommendation yet; run the benchmark.");
+        }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Save overrides"))
+        {
+            std::string error;
+            if (!SaveProfileToDisk(error))
+                m_errorText = "Profile save failed: " + error;
+            else
+                m_statusText = "Saved worker/speed/watch overrides to profile.";
+        }
+        HelpText("Overrides always win over the recommendation; cap stays 50.");
+    }
+
+    void FleetApp::RenderWatchedView()
+    {
+        RefreshFieldDimsIfNeeded();
+        ImGui::SeparatorText("Watched member (2D top-down)");
+        ImGui::Text("Worker %d, refresh %.0f FPS (independent of sim speed)%s",
+                    m_watchIndex, m_watchRenderFps,
+                    m_fieldDimsFromPack ? "" : " - generic 2:1 field (pack field.json not found)");
+
+        const float availW = ImGui::GetContentRegionAvail().x;
+        const float aspect = static_cast<float>(m_fieldLengthM / m_fieldWidthM);
+        const float canvasW = std::max(200.0f, availW);
+        const float canvasH = std::clamp(canvasW / aspect, 120.0f, 420.0f);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("WatchedCanvas", ImVec2(canvasW, canvasH));
+
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImVec2 rectMin = origin;
+        const ImVec2 rectMax(origin.x + canvasW, origin.y + canvasH);
+        draw->AddRectFilled(rectMin, rectMax, IM_COL32(24, 42, 32, 255));
+        draw->AddRect(rectMin, rectMax, IM_COL32(200, 210, 200, 255), 0.0f, 0, 2.0f);
+        // Center line + quarter lines for orientation.
+        for (int i = 1; i < 4; ++i)
+        {
+            const float x = origin.x + canvasW * (0.25f * static_cast<float>(i));
+            draw->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + canvasH),
+                          IM_COL32(120, 140, 120, i == 2 ? 200 : 90), 1.0f);
+        }
+        draw->AddText(ImVec2(origin.x + 6.0f, origin.y + 4.0f),
+                      IM_COL32(200, 210, 200, 255), "Blue");
+        draw->AddText(ImVec2(rectMax.x - 34.0f, origin.y + 4.0f),
+                      IM_COL32(200, 210, 200, 255), "Red");
+
+        auto toCanvas = [&](double posXM, double posYM)
+        {
+            const double fx = std::clamp(posXM / m_fieldLengthM, 0.0, 1.0);
+            const double fy = std::clamp(posYM / m_fieldWidthM, 0.0, 1.0);
+            return ImVec2(origin.x + static_cast<float>(fx) * canvasW,
+                          origin.y + (1.0f - static_cast<float>(fy)) * canvasH);
+        };
+
+        if (m_watchTrail.size() > 1)
+        {
+            for (size_t i = 1; i < m_watchTrail.size(); ++i)
+            {
+                draw->AddLine(toCanvas(m_watchTrail[i - 1].first, m_watchTrail[i - 1].second),
+                              toCanvas(m_watchTrail[i].first, m_watchTrail[i].second),
+                              IM_COL32(90, 180, 255, 160), 2.0f);
+            }
+        }
+
+        if (m_watchHasPose)
+        {
+            const ImVec2 dot = toCanvas(m_watchPosXM, m_watchPosYM);
+            const double headingRad = m_watchHeadingDeg * 3.141592653589793 / 180.0;
+            const ImVec2 nose(dot.x + static_cast<float>(std::cos(headingRad)) * 16.0f,
+                              dot.y - static_cast<float>(std::sin(headingRad)) * 16.0f);
+            draw->AddLine(dot, nose, IM_COL32(255, 220, 90, 255), 3.0f);
+            draw->AddCircleFilled(dot, 7.0f, IM_COL32(255, 220, 90, 255));
+            draw->AddCircle(dot, 7.0f, IM_COL32(40, 40, 40, 255), 0, 2.0f);
+            ImGui::Text("Pose: x %.2f m, y %.2f m, heading %.1f deg",
+                        m_watchPosXM, m_watchPosYM, m_watchHeadingDeg);
+        }
+        else
+        {
+            ImGui::TextUnformatted(m_fleetStarted
+                ? "No pose telemetry from the watched worker yet."
+                : "Start the fleet to watch this worker.");
+        }
+    }
+
+    void FleetApp::RenderStatusTables()
+    {
+        const auto& statuses = m_coordinator.Statuses();
+        ImGui::SeparatorText("Workers");
+        if (statuses.empty())
+        {
+            HelpText("No workers yet. Configure on the left, then Start.");
+            return;
+        }
+        if (ImGui::BeginTable("WorkerStatus", 10,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                              ImGuiTableFlags_SizingStretchProp |
+                              ImGuiTableFlags_ScrollY, ImVec2(0.0f, 260.0f)))
+        {
+            ImGui::TableSetupColumn("#");
+            ImGui::TableSetupColumn("State");
+            ImGui::TableSetupColumn("Sim s");
+            ImGui::TableSetupColumn("Achieved (x)");
+            ImGui::TableSetupColumn("CPU ms/step");
+            ImGui::TableSetupColumn("Ack ms/step");
+            ImGui::TableSetupColumn("Pose (x, y, deg)");
+            ImGui::TableSetupColumn("Score B-R");
+            ImGui::TableSetupColumn("Seed");
+            ImGui::TableSetupColumn("Sweep");
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableHeadersRow();
+            for (const auto& s : statuses)
+            {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::Text("%d", s.alloc.index);
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(ToString(s.state));
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", s.simTimeS);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", s.achievedSpeedX);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", s.cpuMsPerStep);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", s.ackWaitMsPerStep);
+                ImGui::TableNextColumn();
+                if (s.hasPose) ImGui::Text("%.2f, %.2f, %.0f", s.posXM, s.posYM, s.headingDeg);
+                else ImGui::TextUnformatted("-");
+                ImGui::TableNextColumn(); ImGui::Text("%d-%d", s.blueScore, s.redScore);
+                ImGui::TableNextColumn(); ImGui::Text("%llu",
+                    static_cast<unsigned long long>(s.alloc.seed));
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(s.alloc.sweepValue.empty() ? "-" : s.alloc.sweepValue.c_str());
+            }
+            ImGui::EndTable();
+        }
+
+        ImGui::SeparatorText("Results");
+        bool anyResult = false;
+        for (const auto& s : statuses)
+            anyResult = anyResult || s.hasResult || s.headlessExited;
+        if (!anyResult)
+        {
+            HelpText("No finished workers yet.");
+            return;
+        }
+        if (ImGui::BeginTable("WorkerResults", 7,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                              ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("#");
+            ImGui::TableSetupColumn("State");
+            ImGui::TableSetupColumn("Exit code");
+            ImGui::TableSetupColumn("Sim s");
+            ImGui::TableSetupColumn("Achieved (x)");
+            ImGui::TableSetupColumn("Score B-R");
+            ImGui::TableSetupColumn("Last line");
+            ImGui::TableHeadersRow();
+            for (const auto& s : statuses)
+            {
+                if (!s.hasResult && !s.headlessExited) continue;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::Text("%d", s.alloc.index);
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(ToString(s.state));
+                ImGui::TableNextColumn(); ImGui::Text("%d", s.exitCode);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", s.simTimeS);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", s.achievedSpeedX);
+                ImGui::TableNextColumn(); ImGui::Text("%d-%d", s.blueScore, s.redScore);
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(s.lastLine.c_str());
+            }
+            ImGui::EndTable();
+        }
+    }
+}

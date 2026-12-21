@@ -505,6 +505,27 @@ target_link_libraries(MatchRecorder PRIVATE
     FRCBananaPlant
 )
 
+
+# Target: Fleet GUI App (Block 8C-3/8C-4, own executable, CMake-only;
+# never added to the VS Main project)
+set(FLEET_SOURCES
+    FRCBananaSim/Source/Fleet/FleetCoordinator.cpp
+    FRCBananaSim/Source/Fleet/FleetBenchmark.cpp
+    FRCBananaSim/Source/Tools/Fleet/FleetMain.cpp
+    FRCBananaSim/Source/Tools/Fleet/FleetApp.cpp
+    External/glad/src/glad.c
+    External/imgui/include/imgui/imgui.cpp
+    External/imgui/include/imgui/imgui_draw.cpp
+    External/imgui/include/imgui/imgui_tables.cpp
+    External/imgui/include/imgui/imgui_widgets.cpp
+    External/imgui/include/imgui/backend/imgui_impl_glfw.cpp
+    External/imgui/include/imgui/backend/imgui_impl_opengl3.cpp
+)
+add_executable(Fleet ${FLEET_SOURCES})
+target_include_directories(Fleet PRIVATE ${ENGINE_EXTERNAL_INCLUDES})
+target_link_directories(Fleet PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/External/glfw/bin/$<CONFIG>)
+target_link_libraries(Fleet PRIVATE FRCBananaPlant glfw3 opengl32 gdi32 shell32 ole32)
+
 # Target 3: Headless CTest Executable
 enable_testing()
 
@@ -529,6 +550,10 @@ set(TEST_SOURCES
     Tests/Bridge/SimDeviceLockstepTest.cpp
     Tests/Bridge/SharedMemoryBridgeTest.cpp
     Tests/Bridge/LockstepEndToEndTest.cpp
+    Tests/Fleet/FleetCoordinatorTest.cpp
+    Tests/Fleet/FleetBenchmarkTest.cpp
+    FRCBananaSim/Source/Fleet/FleetCoordinator.cpp
+    FRCBananaSim/Source/Fleet/FleetBenchmark.cpp
     FRCBananaSim/Source/Headless/PacingWaiter.cpp
     Tests/Field/FieldTest.cpp
     FRCBananaSim/Source/Tools/FieldBuilder/FieldBuilderState.cpp
@@ -623,6 +648,9 @@ add_test(NAME SensorSuiteTest COMMAND FRCBananaSim_Tests --sensors)
 add_test(NAME SimDeviceLockstepTest COMMAND FRCBananaSim_Tests --simdevice-lockstep)
 add_test(NAME SharedMemoryBridgeTest COMMAND FRCBananaSim_Tests --shared-memory)
 add_test(NAME LockstepEndToEndTest COMMAND FRCBananaSim_Tests --lockstep-e2e)
+add_test(NAME FleetCoordinatorTest COMMAND FRCBananaSim_Tests --fleet)
+add_test(NAME FleetBenchmarkTest COMMAND FRCBananaSim_Tests --fleet-benchmark)
+add_test(NAME FleetSmokeTest COMMAND Fleet --smoke-test)
 add_test(NAME RobotAssemblerTest COMMAND FRCBananaSim_Tests --robot-assembler)
 add_test(NAME MultiRobotWorldTest COMMAND FRCBananaSim_Tests --multi-robot)
 add_test(NAME FullRobotEnduranceTest COMMAND FRCBananaSim_Tests --full-robot-endurance)

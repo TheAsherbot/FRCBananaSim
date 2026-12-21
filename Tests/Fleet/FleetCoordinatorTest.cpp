@@ -1,0 +1,402 @@
+/**
+ * @file FleetCoordinatorTest.cpp
+ * @brief Block 8C-3: FleetCoordinator validation, allocation,
+ *        argv/env construction, telemetry parsing, lifecycle.
+ *
+ * Pure parts (validation / AllocateWorkers / BuildHeadlessArgs /
+ * BuildRobotEnv / ParseTelemetryLine) run anywhere. The lifecycle
+ * part spawns two fake workers: the headless exe is this test
+ * binary itself, re-invoked with --fleet-fake-worker (handled in
+ * MainTests), so spawn/pause/resume/stop and stdout telemetry
+ * draining are exercised without a robot or a field pack.
+ */
+#include "Fleet/FleetCoordinatorTest.h"
+#include "Fleet/FleetCoordinator.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <limits.h>
+#include <unistd.h>
+#endif
+
+namespace FRCBananaSim::Tests
+{
+namespace
+{
+    using namespace FRCBananaSim::Fleet;
+
+    // A config that passes validation; tests mutate one field.
+    FleetConfig ValidConfig()
+    {
+        FleetConfig c;
+        c.workerCount = 4;
+        c.speedX = 10.0;
+        c.durationSimS = 15.0;
+        c.lockstep = true;
+        c.robotExe = "robot-sim.exe";
+        return c;
+    }
+
+    // Value following `flag` in argv, or "" when absent. Also
+    // accepts the "--flag=value" spelling.
+    std::string ArgValue(const std::vector<std::string>& args,
+                         const std::string& flag)
+    {
+        for (size_t i = 0; i < args.size(); ++i)
+        {
+            if (args[i] == flag && i + 1 < args.size()) return args[i + 1];
+            if (args[i].rfind(flag + "=", 0) == 0)
+                return args[i].substr(flag.size() + 1);
+        }
+        return "";
+    }
+
+    bool HasArg(const std::vector<std::string>& args, const std::string& flag)
+    {
+        return std::find(args.begin(), args.end(), flag) != args.end();
+    }
+
+    bool ArgNear(const std::vector<std::string>& args,
+                 const std::string& flag, double expected)
+    {
+        const std::string v = ArgValue(args, flag);
+        if (v.empty()) return false;
+        try { return std::abs(std::stod(v) - expected) < 1e-9; }
+        catch (...) { return false; }
+    }
+
+    // Path of the currently running test executable, so the fake
+    // workers are this same binary re-invoked.
+    std::string CurrentExePath()
+    {
+#if defined(_WIN32)
+        char buf[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) return std::string(buf, n);
+        return "";
+#else
+        char buf[PATH_MAX] = {};
+        const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (n > 0) return std::string(buf, static_cast<size_t>(n));
+        return "";
+#endif
+    }
+}
+
+void RunFleetCoordinatorTest(TestContext& ctx)
+{
+    std::cout << "[TEST] FleetCoordinatorTest: validation, allocation, "
+                 "args/env, telemetry, fake-worker lifecycle\n";
+
+    // ---- Validation: out of range is an error, never clamped. ----
+    {
+        std::string error;
+        TEST_EXPECT_TRUE(ctx, ValidateFleetConfig(ValidConfig(), error));
+
+        FleetConfig c = ValidConfig();
+        c.workerCount = 0;
+        TEST_EXPECT_FALSE(ctx, ValidateFleetConfig(c, error));
+        TEST_EXPECT_FALSE(ctx, error.empty());
+
+        c = ValidConfig();
+        c.workerCount = kMaxWorkers + 1; // 51: cap is 50
+        TEST_EXPECT_FALSE(ctx, ValidateFleetConfig(c, error));
+        TEST_EXPECT_FALSE(ctx, error.empty());
+
+        c = ValidConfig();
+        c.workerCount = 1;
+        TEST_EXPECT_TRUE(ctx, ValidateFleetConfig(c, error));
+        c.workerCount = kMaxWorkers;
+        TEST_EXPECT_TRUE(ctx, ValidateFleetConfig(c, error));
+
+        c = ValidConfig();
+        c.speedX = 0.5;
+        TEST_EXPECT_FALSE(ctx, ValidateFleetConfig(c, error));
+        c.speedX = 20.5;
+        TEST_EXPECT_FALSE(ctx, ValidateFleetConfig(c, error));
+        c.speedX = 1.0;
+        TEST_EXPECT_TRUE(ctx, ValidateFleetConfig(c, error));
+        c.speedX = 20.0;
+        TEST_EXPECT_TRUE(ctx, ValidateFleetConfig(c, error));
+
+        // Lockstep needs a robot process to ack slices; without
+        // one it must fail validation, not hang at runtime.
+        c = ValidConfig();
+        c.lockstep = true;
+        c.robotExe.clear();
+        TEST_EXPECT_FALSE(ctx, ValidateFleetConfig(c, error));
+        TEST_EXPECT_FALSE(ctx, error.empty());
+        // Headless-only (synthetic/benchmark) is fine unlocked.
+        c.lockstep = false;
+        TEST_EXPECT_TRUE(ctx, ValidateFleetConfig(c, error));
+    }
+
+    // ---- Allocation: 50 workers, everything collision-free. ----
+    {
+        FleetConfig c = ValidConfig();
+        c.workerCount = kMaxWorkers;
+        c.seedBase = 1000;
+        c.sweepEnvVar = "BANANASIM_AUTO_VARIANT";
+        c.sweepValues = {"left", "center", "right"};
+
+        const auto allocs = AllocateWorkers(c);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(allocs.size()), kMaxWorkers);
+
+        std::set<std::string> shmNames;
+        std::set<int> wsPorts, nt4Ports, limelightBases;
+        std::set<uint64_t> seeds;
+        for (int i = 0; i < kMaxWorkers; ++i)
+        {
+            const auto& a = allocs[static_cast<size_t>(i)];
+            TEST_EXPECT_EQ(ctx, a.index, i);
+            TEST_EXPECT_EQ(ctx, a.wsPort, 3400 + i);
+            TEST_EXPECT_EQ(ctx, a.nt4Port, 5900 + i);
+            TEST_EXPECT_EQ(ctx, a.limelightPortBase, 6800 + 100 * i);
+            TEST_EXPECT_TRUE(ctx, a.seed == 1000ULL + static_cast<uint64_t>(i));
+            TEST_EXPECT_TRUE(ctx,
+                a.shmName.find("fleet_" + std::to_string(i)) !=
+                std::string::npos);
+            // Sweep values cycle in order across workers.
+            TEST_EXPECT_EQ(ctx, a.sweepValue, c.sweepValues[i % 3]);
+            shmNames.insert(a.shmName);
+            wsPorts.insert(a.wsPort);
+            nt4Ports.insert(a.nt4Port);
+            limelightBases.insert(a.limelightPortBase);
+            seeds.insert(a.seed);
+        }
+        TEST_EXPECT_EQ(ctx, static_cast<int>(shmNames.size()), kMaxWorkers);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(wsPorts.size()), kMaxWorkers);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(nt4Ports.size()), kMaxWorkers);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(limelightBases.size()),
+                       kMaxWorkers);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(seeds.size()), kMaxWorkers);
+
+        // No sweep configured -> no sweep value on any worker.
+        FleetConfig plain = ValidConfig();
+        plain.workerCount = 3;
+        for (const auto& a : AllocateWorkers(plain))
+            TEST_EXPECT_TRUE(ctx, a.sweepValue.empty());
+    }
+
+    // ---- Headless argv: lockstep/speed/ports/env flags/seed. ----
+    {
+        FleetConfig c = ValidConfig();
+        c.workerCount = 4;
+        c.speedX = 10.0;
+        c.durationSimS = 15.0;
+        c.fieldPack = "Block_Field";
+        c.seedBase = 2352;
+        c.env.fieldExtent = Headless::FieldExtent::Half;
+        c.env.balls = Headless::BallCount::Few;
+        c.env.limelight = Headless::LimelightMode::Analytical;
+        c.env.robotsPerWorker = 6;
+        c.env.mechanisms = false;
+        c.env.phase = Headless::MatchPhase::Auto;
+        c.env.battery = Headless::BatteryMode::Sagging;
+        c.env.sensorNoise = true;
+
+        const auto allocs = AllocateWorkers(c);
+        const auto& a = allocs[2]; // worker 2: distinct ports/seed
+        const auto args = BuildHeadlessArgs(c, a);
+
+        TEST_EXPECT_TRUE(ctx, HasArg(args, "--lockstep"));
+        TEST_EXPECT_TRUE(ctx, ArgNear(args, "--speed", 10.0));
+        TEST_EXPECT_TRUE(ctx, ArgNear(args, "--exit-after-sim-s", 15.0));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--shm-name"), a.shmName);
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--ws-port"),
+                       std::to_string(a.wsPort));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--nt4-port"),
+                       std::to_string(a.nt4Port));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--field"), c.fieldPack);
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--field-extent"),
+                       std::string(Headless::ToString(c.env.fieldExtent)));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--balls"),
+                       std::string(Headless::ToString(c.env.balls)));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--limelight"),
+                       std::string(Headless::ToString(c.env.limelight)));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--robots-per-worker"),
+                       std::string("6"));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--mechanisms"),
+                       std::string("off"));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--phase"),
+                       std::string(Headless::ToString(c.env.phase)));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--battery"),
+                       std::string(Headless::ToString(c.env.battery)));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--sensor-noise"),
+                       std::string("on"));
+        TEST_EXPECT_EQ(ctx, ArgValue(args, "--seed"),
+                       std::to_string(a.seed));
+
+        // Unlocked headless-only run must not claim lockstep.
+        FleetConfig unlocked = c;
+        unlocked.lockstep = false;
+        unlocked.robotExe.clear();
+        TEST_EXPECT_FALSE(ctx,
+            HasArg(BuildHeadlessArgs(unlocked, a), "--lockstep"));
+    }
+
+    // ---- Robot env: lockstep + SHM + ports/seed + sweep. ----
+    {
+        FleetConfig c = ValidConfig();
+        c.workerCount = 4;
+        c.sweepEnvVar = "BANANASIM_AUTO_VARIANT";
+        c.sweepValues = {"left", "center", "right"};
+        const auto allocs = AllocateWorkers(c);
+        const auto& a = allocs[1];
+
+        const auto env = BuildRobotEnv(c, a);
+        auto get = [&](const std::string& key) -> std::string
+        {
+            const auto it = env.find(key);
+            return it == env.end() ? std::string() : it->second;
+        };
+        TEST_EXPECT_EQ(ctx, get("BANANASIM_LOCKSTEP"), std::string("1"));
+        TEST_EXPECT_EQ(ctx, get("BANANASIM_SHM_NAME"), a.shmName);
+        TEST_EXPECT_EQ(ctx, get("BANANASIM_AUTO_VARIANT"), a.sweepValue);
+        // Ports and seed ride along under some key; the values
+        // must be this worker's, not a shared default.
+        bool hasWs = false, hasNt4 = false, hasSeed = false;
+        for (const auto& [key, value] : env)
+        {
+            hasWs |= value == std::to_string(a.wsPort);
+            hasNt4 |= value == std::to_string(a.nt4Port);
+            hasSeed |= value == std::to_string(a.seed);
+        }
+        TEST_EXPECT_TRUE(ctx, hasWs);
+        TEST_EXPECT_TRUE(ctx, hasNt4);
+        TEST_EXPECT_TRUE(ctx, hasSeed);
+
+        // No sweep configured -> sweep variable is not invented.
+        FleetConfig plain = ValidConfig();
+        const auto plainEnv =
+            BuildRobotEnv(plain, AllocateWorkers(plain)[0]);
+        TEST_EXPECT_TRUE(ctx,
+            plainEnv.find("BANANASIM_AUTO_VARIANT") == plainEnv.end());
+    }
+
+    // ---- Telemetry / result line parsing (runner's format). ----
+    {
+        WorkerStatus s;
+        TEST_EXPECT_TRUE(ctx, ParseTelemetryLine(
+            "[HeadlessTelemetry] simTimeS=7.500 achievedSpeedX=9.812 "
+            "requestedSpeedX=10.000 cpuMsPerStep=0.421 "
+            "ackWaitMsPerStep=0.103 enabled=1 pos=(3.250,1.500)", s));
+        TEST_EXPECT_NEAR(ctx, s.simTimeS, 7.5, 1e-9);
+        TEST_EXPECT_NEAR(ctx, s.achievedSpeedX, 9.812, 1e-9);
+        TEST_EXPECT_NEAR(ctx, s.cpuMsPerStep, 0.421, 1e-9);
+        TEST_EXPECT_NEAR(ctx, s.ackWaitMsPerStep, 0.103, 1e-9);
+        TEST_EXPECT_TRUE(ctx, s.hasPose);
+        TEST_EXPECT_NEAR(ctx, s.posXM, 3.25, 1e-9);
+        TEST_EXPECT_NEAR(ctx, s.posYM, 1.5, 1e-9);
+        TEST_EXPECT_FALSE(ctx, s.hasResult);
+
+        TEST_EXPECT_TRUE(ctx, ParseTelemetryLine(
+            "[HeadlessResult] simTimeS=15.000 achievedSpeedX=9.900 "
+            "requestedSpeedX=10.000 cpuMsPerStep=0.400 "
+            "ackWaitMsPerStep=0.100 slices=750 "
+            "finalPose=(4.000,2.000,90.000deg) blueScore=12 "
+            "redScore=7 seed=2354", s));
+        TEST_EXPECT_TRUE(ctx, s.hasResult);
+        TEST_EXPECT_NEAR(ctx, s.simTimeS, 15.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx, s.posXM, 4.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx, s.posYM, 2.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx, s.headingDeg, 90.0, 1e-9);
+        TEST_EXPECT_EQ(ctx, s.blueScore, 12);
+        TEST_EXPECT_EQ(ctx, s.redScore, 7);
+
+        // Ordinary chatter is not telemetry and changes nothing.
+        WorkerStatus untouched;
+        TEST_EXPECT_FALSE(ctx, ParseTelemetryLine(
+            "[Lockstep] client(s) connected, clock paused", untouched));
+        TEST_EXPECT_NEAR(ctx, untouched.simTimeS, 0.0, 1e-12);
+        TEST_EXPECT_FALSE(ctx, ParseTelemetryLine("", untouched));
+    }
+
+    // ---- Lifecycle: 2 fake workers (this exe, --fleet-fake-worker).
+    {
+        const std::string exe = CurrentExePath();
+        TEST_EXPECT_FALSE(ctx, exe.empty());
+        if (exe.empty()) return;
+
+        FleetConfig c;
+        c.workerCount = 2;
+        c.speedX = 1.0;
+        c.durationSimS = 30.0;
+        c.headlessExe = exe;
+        c.headlessExtraArgs = "--fleet-fake-worker 30";
+        c.lockstep = false;   // no robot process in this test
+        c.robotExe.clear();
+
+        FleetCoordinator coordinator;
+        std::string error;
+        const bool started = coordinator.Start(c, error);
+        if (!started)
+            std::cerr << "  [FAIL] FleetCoordinator::Start: " << error
+                      << "\n";
+        TEST_EXPECT_TRUE(ctx, started);
+        if (!started) return;
+        TEST_EXPECT_TRUE(ctx, coordinator.IsRunning());
+        TEST_EXPECT_EQ(ctx,
+            static_cast<int>(coordinator.Statuses().size()), 2);
+
+        // Poll until both workers report telemetry (bounded).
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::seconds(15);
+        bool bothReporting = false;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            coordinator.Poll();
+            bothReporting =
+                coordinator.Statuses().size() == 2 &&
+                coordinator.Statuses()[0].simTimeS > 0.0 &&
+                coordinator.Statuses()[1].simTimeS > 0.0;
+            if (bothReporting) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        TEST_EXPECT_TRUE(ctx, bothReporting);
+
+        // Pause holds the workers: no sim time may advance.
+        coordinator.Pause();
+        TEST_EXPECT_TRUE(ctx, coordinator.IsPaused());
+        coordinator.Poll();
+        const double pausedT0 = coordinator.Statuses()[0].simTimeS;
+        const double pausedT1 = coordinator.Statuses()[1].simTimeS;
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        coordinator.Poll();
+        TEST_EXPECT_NEAR(ctx, coordinator.Statuses()[0].simTimeS,
+                         pausedT0, 1e-9);
+        TEST_EXPECT_NEAR(ctx, coordinator.Statuses()[1].simTimeS,
+                         pausedT1, 1e-9);
+        TEST_EXPECT_TRUE(ctx, coordinator.IsRunning());
+
+        coordinator.Resume();
+        TEST_EXPECT_FALSE(ctx, coordinator.IsPaused());
+
+        coordinator.Stop();
+        coordinator.Poll();
+        TEST_EXPECT_FALSE(ctx, coordinator.IsRunning());
+        for (const auto& s : coordinator.Statuses())
+        {
+            TEST_EXPECT_TRUE(ctx, s.state != WorkerState::Running &&
+                                  s.state != WorkerState::Paused);
+        }
+    }
+}
+}

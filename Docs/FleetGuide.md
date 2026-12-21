@@ -1,0 +1,248 @@
+# Fleet Guide (Block 8C-3/8C-4)
+
+**Fleet** runs many copies of your robot simulation at the same time —
+1 to 50 workers, each at 1× to 20× sim speed — from one window, so you
+can test an autonomous routine (or a whole match) dozens of times in
+the time one run used to take, instead of opening instances by hand.
+Fleet is its own app (the `Fleet` executable), separate from BananaSim
+Main. This guide explains what it does, what your robot code needs,
+every setting, and what to check when something does not start.
+
+Two words first, because everything else builds on them:
+
+- A **worker** is one pair of programs: one headless BananaSim
+  (`FRCBananaSimHeadless`, the sim with no window) plus one copy of
+  your robot code running in WPILib simulation mode. Fleet starts,
+  pauses, and stops all the pairs together. You never open them
+  yourself.
+- **Lockstep** means the robot code's clock is paused and only
+  advances when the sim tells it to: the sim pulses one 20 ms
+  robot-loop slice, the robot code runs one loop and publishes its
+  motor commands, and only then does physics advance by that slice.
+  Because the slice size and order never change, a run at 1×, 10×, or
+  20× produces identical results — speed only changes how long the
+  sim sleeps between slices. (Single-worker details and the exact
+  handshake are in [HeadlessLockstepGuide.md](HeadlessLockstepGuide.md);
+  Fleet just automates running many of those workers at once.)
+
+## Build
+
+From a terminal at the FRCBananaSim repo root:
+
+```bat
+cmake --build build_rel --config Release --parallel --target Fleet FRCBananaSimHeadless
+```
+
+That builds both executables Fleet needs: `Fleet` (the GUI) and
+`FRCBananaSimHeadless` (the worker sim it spawns). Fleet is a
+CMake-only target — it is not part of the Visual Studio Main project,
+so building Main in VS does not build Fleet. If you use a different
+build folder, swap `build_rel` for yours.
+
+## What your robot code needs
+
+Fleet launches your robot code itself, so it needs a **robot code
+executable**: the built WPILib simulation program for your robot
+project (the `.exe` your sim build produces), picked in the Fleet
+window along with the robot folder. Prerequisites:
+
+- The `halsim_bananasim` extension is already set up in your robot
+  project (the `HALSIM_EXTENSIONS` lines in `build.gradle`), exactly
+  as for normal BananaSim use — see
+  [SharedMemoryTransport.md](SharedMemoryTransport.md). After updating
+  BananaSim, recopy the extension DLL into the robot project
+  (`build_dll.bat`); a stale DLL fails visibly at connect time instead
+  of silently dropping lockstep frames.
+- Build your robot code before pressing Start, so workers are not
+  sitting idle waiting on a compile.
+
+You do **not** put any Fleet settings in robot code. For each worker,
+Fleet starts the robot process with these **environment variables**
+(settings passed to a program when it starts) already set:
+
+| Variable | Value (worker `i`, counting from 0) | Meaning |
+|---|---|---|
+| `BANANASIM_LOCKSTEP` | `1` | Pause the robot clock; only advance when the sim pulses a slice |
+| `BANANASIM_SHM_NAME` | `Local\BananaSimSharedStateV4_fleet_<i>` | Shared-memory name pairing this robot code with its own sim worker — each worker gets a different one so pairs never cross-talk |
+| `HALSIMWS_PORT` | `3400 + i` | HALSim WebSocket port for this worker |
+| `NT4_PORT` | `5900 + i` | NetworkTables port for this worker, so each worker's NT data (including analytical Limelight) stays separate |
+
+Fleet also passes each worker its seed (worker `i` gets
+`seedBase + i`; the seed is shown with the results, so a failing run
+reproduces exactly). Because the variables are set by Fleet per
+process, you do **not** need the `build.gradle` / `launch.json`
+lockstep lines from the single-worker guide for Fleet runs — and you
+should remove those lines if you added them earlier, or normal
+BananaSim (Main) runs will look frozen (the robot clock stays paused
+waiting for a lockstep sim that is not there).
+
+### Optional: per-worker sweep variable
+
+If you want each worker to test a slightly different variant — say 20
+workers trying 20 auto routines, or 20 shooter speeds — Fleet can
+deliver a different value to each worker through one environment
+variable **you name**. Set the variable name and a list of values in
+the Fleet window; worker `i` receives `values[i mod count]` (the list
+cycles if there are more workers than values), and the value each
+worker got is recorded next to its result. Your robot code reads the
+variable at startup (for example `System.getenv("AUTO_VARIANT")` in
+Java) and decides what it means — Fleet only delivers it.
+
+The sweep variable is **optional and never required**. Leave it unset
+and every worker runs identical robot code, which is the default.
+
+## Choosing the environment
+
+Every worker in a run uses the same environment selection (except
+start-pose jitter and the sweep variable). Nothing is forced: cheaper
+selections run faster and fit more workers, so pick only what your
+test actually needs. Fractions are derived from the loaded field
+pack — its dimensions, colliders, and piece layout — never hardcoded
+to one season, so the same settings work every year.
+
+| Setting | Choices | Meaning |
+|---|---|---|
+| Field pack | pack name/path | Which field to load (e.g. `Block_Field`) |
+| Field extent | None / ¼ / ½ / Full | Kept fraction of the pack's field, Blue side: ½ = Blue half, ¼ = Blue quarter-length strip. Colliders/zones/spawners/pieces outside the kept part are dropped **in memory only** — `field.json` is never edited. None loads no field at all (flat floor) |
+| Balls | None / Few / Half / Full | Kept fraction of the pack's placed pieces (Few = ⅛), spread evenly through the layout; spawner stock scales too, None disables spawners |
+| Limelight | None / Analytical / Full | None (default) binds no vision. Analytical is the explicit opt-in for headless workers and publishes botpose over that worker's NT4 port. Full is Block 11 pixel vision, which needs a GL renderer and **cannot run in a headless worker** — it fails visibly rather than silently running without vision; use Main (or watch one member, below) for pixel vision |
+| Robots per worker | 1 / 6 | 1 = just your robot. 6 = a full match in each worker (Blue 1–3 / Red 1–3 slots, station start poses from the pack) |
+| Mechanisms | On / Off | Off = drive-only testing: mechanism/flywheel/roller stages are skipped, links hold pose, mass still counts. Much cheaper when you only care about driving |
+| Match phase | Auto / Teleop / Full | Which phase to run; duration comes from the pack's own match timing, capped by the run duration you set |
+| Start-pose jitter | position (m) ±, heading (°) ± | Seeded random offset to each worker's start pose, so a routine that only works from one perfect spot gets caught. The seed and exact jittered pose are recorded, so any failure reproduces |
+| Battery | Fresh / Sagging | Fresh = the sidecar/calibrated model as-is. Sagging = a labeled preset derived from it (lower voltage, higher resistance) to catch routines that only work at full voltage |
+| Sensor noise | Off / On | Seeded IMU gyro/accel noise (encoder noise is quantization only). Default Off for determinism |
+
+The selected environment is printed at worker startup, including
+kept/total collider and piece counts, so a result always says what
+it was measured under.
+
+## Running a fleet
+
+Set the worker count (1–50), sim speed (1×–20×), run duration,
+environment, and robot executable, then **Start**. Fleet spawns every
+worker pair, and the status table fills in per worker: state
+(running/paused/finished/failed), sim time, achieved speed (what you
+actually got — if the PC cannot keep up, this reads lower than
+requested; the results are still correct, just slower), CPU and
+ack-wait per step, pose, and score. When a worker finishes, its final
+pose, scores, seed, and sweep value land in the results table.
+
+- **Pause** suspends the headless sim processes. Because lockstep
+  stops pulsing, every robot clock is held too — the whole fleet
+  freezes mid-run, exactly where it is. **Resume** releases it and
+  the run continues from the same slice; pausing changes nothing
+  about the results, only wall-clock time.
+- **Stop** terminates every child process. On Windows all workers
+  belong to a Job Object with kill-on-close, so Stop, closing Fleet,
+  or even Fleet crashing leaves **zero orphan processes** behind.
+- Out-of-range settings (0 or 51 workers, speed above 20×, lockstep
+  with no robot executable) are rejected with a message, never
+  silently clamped to something you did not ask for.
+
+### Watched member
+
+You can pick **one** worker to watch live while the rest run
+headless. The watched member runs the identical physics and lockstep
+as every other worker; it just also draws. Its render rate is
+independent of sim speed — 30 FPS render at 20× sim speed shows one
+frame per ~0.67 s of sim time, so motion looks steppy at high speed
+even though the sim itself is exact. Lower the speed (or raise the
+render FPS) if you want to follow the motion closely.
+
+Honest limitation: the watched view is a **2D top-down view** (pose,
+heading, score, status), not the full 3D renderer from Main, and it
+does not give you Block 11 pixel-vision camera feeds. It answers
+"where is the robot and what is it doing" at fleet scale; for 3D
+visuals or real camera pipelines, run that one robot in Main.
+
+## Benchmark and the machine profile
+
+How many workers your PC can actually run depends on your CPU and on
+the environment you selected, so Fleet can measure it: **Run
+Benchmark** probes several worker counts under **the environment
+exactly as you selected it** — it never forces full field, all balls,
+or full vision to make a worst case. For each probe it records wall
+time, per-worker achieved speed, and aggregate throughput (total sim
+seconds per wall second), then recommends the count at the throughput
+knee: the highest total throughput where every worker still achieves
+at least the minimum acceptable speed. Past the knee, more workers
+only add contention.
+
+The recommendation is saved to `Saved/fleet_profile.json`
+(git-ignored, per-machine) together with your CPU, core count, RAM,
+the probe table, and — importantly — a **label naming the environment
+it was measured under**, e.g. "8 workers @ 10× — Field half, Balls
+few, Limelight analytical, 1 robot/worker, mechanisms on, phase auto,
+battery fresh, noise off, pack Block_Field". That label is the
+contract:
+
+- If your current selection matches the label, Fleet defaults the
+  worker count/speed from the profile.
+- If you change the environment, the old number is **not** silently
+  reused — the GUI shows "not benchmarked for this environment" until
+  you re-run the benchmark under the new selection. A count measured
+  with no balls says nothing about a full-field run.
+- The recommendation is advice only. The cap stays 50, and your
+  override always wins: set 50 workers on a machine benchmarked for 8
+  and Fleet will run 50 (achieved speed will just read lower).
+  Overrides are saved in the profile too, so they persist.
+
+## Ports and names (per worker)
+
+Worker `i` (0-based) gets collision-free resources, checked at
+launch, so 50 workers never fight over a port:
+
+| Resource | Worker `i` | Worker 0 example |
+|---|---|---|
+| Shared-memory name | `Local\BananaSimSharedStateV4_fleet_<i>` | `Local\BananaSimSharedStateV4_fleet_0` |
+| HALSim WebSocket port | `3400 + i` | 3400 |
+| NT4 port | `5900 + i` | 5900 |
+| Limelight port base | `6800 + 100·i` (HTTP/web/REST offsets inside that block; clear of the NT4 range) | 6800 |
+| Seed | `seedBase + i` | 2352 (default base) |
+
+Limelight ports are only bound when Limelight is Analytical or Full;
+None binds no vision ports. Note the fleet ranges sit away from the
+single-instance defaults (WS 3300, NT4 5810, Limelight 5800), so a
+Main session and a fleet can coexist — except worker 0's Limelight
+base, which is why you should not run a Main Limelight web UI and a
+vision-enabled fleet at the same time.
+
+## Troubleshooting
+
+- **Workers fail immediately / "port in use".** Something else is
+  holding a fleet port: a previous Fleet or headless worker still
+  running, or another app on the same port. Stop the other
+  program and Start again. Fleet checks allocations at launch and
+  tears down everything it already started if any worker fails to
+  spawn, so a half-started fleet is never left behind.
+- **Leftover processes after closing Fleet.** By design there should
+  be none: the Windows Job Object kills every child when Fleet exits
+  or crashes. If you do see stray `FRCBananaSimHeadless` or robot
+  processes in Task Manager, they came from something else (a manual
+  headless run, a VS Code sim launch) — end those, and if a Fleet run
+  genuinely orphaned workers, that is a bug worth reporting with the
+  worker count and speed you used.
+- **Robot code never connects / connect timeout.** Check, in order:
+  the robot executable path points at a current sim build; the robot
+  code was built before Start; `halsim_bananasim.dll` was recopied
+  with `build_dll.bat` after updating BananaSim (a stale DLL fails
+  visibly at connect instead of dropping frames). The worker log
+  names the SHM name it is waiting on — it must match the
+  `BANANASIM_SHM_NAME` Fleet set for that worker.
+- **Robot code frozen in normal Main sim.** Lockstep variables from
+  the single-worker setup are still set in `build.gradle` or
+  `launch.json`. Fleet sets its own per process, so remove those
+  lines (see "What your robot code needs").
+- **Achieved speed far below requested.** The PC is saturated:
+  fewer workers, a cheaper environment (fewer balls, mechanisms off,
+  field extent ½), or run the benchmark and use its recommendation
+  for that environment. Results stay deterministic — only wall time
+  suffers.
+- **`--limelight full` rejected.** Pixel vision needs a GL renderer
+  and cannot run in headless workers. Use Analytical for the fleet,
+  or Main for full vision.
+- **A worker failed mid-run.** Its row shows the failure and last log
+  line; the rest of the fleet keeps running. The recorded seed (and
+  sweep value) reproduces that worker exactly — re-run it alone at
+  1×, or in Main, to debug.

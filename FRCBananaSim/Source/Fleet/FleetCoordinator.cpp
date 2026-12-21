@@ -1,0 +1,733 @@
+/**
+ * @file FleetCoordinator.cpp
+ * @brief Block 8C-3 worker orchestration. See header.
+ */
+#include "Fleet/FleetCoordinator.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <set>
+#include <sstream>
+#include <thread>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
+
+namespace FRCBananaSim::Fleet
+{
+    const char* ToString(WorkerState s)
+    {
+        switch (s)
+        {
+        case WorkerState::Running: return "RUNNING";
+        case WorkerState::Paused: return "PAUSED";
+        case WorkerState::Finished: return "FINISHED";
+        case WorkerState::Failed: return "FAILED";
+        case WorkerState::Stopped: return "STOPPED";
+        default: return "IDLE";
+        }
+    }
+
+    bool ValidateFleetConfig(const FleetConfig& c, std::string& error)
+    {
+        if (c.workerCount < 1 || c.workerCount > kMaxWorkers)
+        {
+            error = "worker count must be 1..50 (got " +
+                    std::to_string(c.workerCount) + ")";
+            return false;
+        }
+        if (!std::isfinite(c.speedX) || c.speedX < Headless::kMinSpeedX ||
+            c.speedX > Headless::kMaxSpeedX)
+        {
+            error = "speed must be within 1..20x";
+            return false;
+        }
+        if (!std::isfinite(c.durationSimS) || c.durationSimS <= 0.0)
+        {
+            error = "duration must be > 0 sim seconds";
+            return false;
+        }
+        if (c.headlessExe.empty())
+        {
+            error = "headless exe path is empty";
+            return false;
+        }
+        if (c.lockstep && c.robotExe.empty())
+        {
+            error = "lockstep needs a robot code exe (the client that acks); "
+                    "set robot exe or turn lockstep off for a synthetic run";
+            return false;
+        }
+        if (c.watchEnabled && (c.watchIndex < 0 || c.watchIndex >= c.workerCount))
+        {
+            error = "watched worker index out of range";
+            return false;
+        }
+        if (c.watchEnabled && (!std::isfinite(c.watchRenderFps) ||
+                               c.watchRenderFps < 1.0 || c.watchRenderFps > 240.0))
+        {
+            error = "watched render FPS must be 1..240";
+            return false;
+        }
+        if (!c.sweepEnvVar.empty() && c.sweepValues.empty())
+        {
+            error = "sweep variable set but no sweep values given";
+            return false;
+        }
+        // Environment validation, with per-worker fields overridden
+        // at launch; validate a copy carrying fleet speed/duration.
+        Headless::EnvironmentOptions env = c.env;
+        env.speedX = c.speedX;
+        env.exitAfterSimS = c.durationSimS;
+        if (!Headless::ValidateEnvironmentOptions(env, error))
+            return false;
+        // Port headroom: highest allocated port must fit.
+        const int hi = 6800 + 100 * (c.workerCount - 1) + 7;
+        if (hi > 65535)
+        {
+            error = "worker count overflows Limelight port allocation";
+            return false;
+        }
+        return true;
+    }
+
+    std::vector<WorkerAllocation> AllocateWorkers(const FleetConfig& c)
+    {
+        std::vector<WorkerAllocation> out;
+        out.reserve(static_cast<size_t>(std::max(0, c.workerCount)));
+        for (int i = 0; i < c.workerCount; ++i)
+        {
+            WorkerAllocation a;
+            a.index = i;
+            a.shmName = "Local\\BananaSimSharedStateV4_fleet_" + std::to_string(i);
+            a.wsPort = 3400 + i;
+            a.nt4Port = 5900 + i;
+            a.limelightPortBase = 6800 + 100 * i; // clear of NT4 5900+i
+            a.seed = c.seedBase + static_cast<uint64_t>(i);
+            if (!c.sweepEnvVar.empty() && !c.sweepValues.empty())
+                a.sweepValue = c.sweepValues[static_cast<size_t>(i) % c.sweepValues.size()];
+            out.push_back(std::move(a));
+        }
+        return out;
+    }
+
+    namespace
+    {
+        std::string Num(double v)
+        {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.6g", v);
+            return buf;
+        }
+    }
+
+    std::vector<std::string> BuildHeadlessArgs(const FleetConfig& c,
+                                               const WorkerAllocation& a)
+    {
+        const Headless::EnvironmentOptions& e = c.env;
+        std::vector<std::string> args;
+        auto add = [&](const std::string& flag, const std::string& value) {
+            args.push_back(flag);
+            args.push_back(value);
+        };
+        if (c.lockstep) args.push_back("--lockstep");
+        add("--scenario", "halsim");
+        add("--speed", Num(c.speedX));
+        add("--exit-after-sim-s", Num(c.durationSimS));
+        add("--shm-name", a.shmName);
+        add("--ws-port", std::to_string(a.wsPort));
+        add("--nt4-port", std::to_string(a.nt4Port));
+        add("--field", c.fieldPack.empty() ? "none" : c.fieldPack);
+        add("--field-extent", Headless::ToString(e.fieldExtent));
+        add("--balls", Headless::ToString(e.balls));
+        add("--limelight", Headless::ToString(e.limelight));
+        add("--robots-per-worker", std::to_string(e.robotsPerWorker));
+        add("--mechanisms", e.mechanisms ? "on" : "off");
+        add("--phase", Headless::ToString(e.phase));
+        if (e.poseJitterPosM > 0.0 || e.poseJitterHeadingDeg > 0.0)
+            add("--pose-jitter", Num(e.poseJitterPosM) + "," + Num(e.poseJitterHeadingDeg));
+        add("--seed", std::to_string(a.seed));
+        add("--battery", Headless::ToString(e.battery));
+        add("--sensor-noise", e.sensorNoise ? "on" : "off");
+        if (e.hasPose)
+            add("--pose", Num(e.poseXM) + "," + Num(e.poseYM) + "," + Num(e.poseHeadingDeg));
+        add("--lockstep-ack-timeout-ms", std::to_string(e.lockstepAckTimeoutMs));
+        add("--lockstep-connect-timeout-s", Num(e.lockstepConnectTimeoutS));
+        if (!c.robotFolder.empty())
+            add("--robot", c.robotFolder);
+        return args;
+    }
+
+    std::map<std::string, std::string> BuildRobotEnv(const FleetConfig& c,
+                                                     const WorkerAllocation& a)
+    {
+        std::map<std::string, std::string> env;
+        env["BANANASIM_LOCKSTEP"] = c.lockstep ? "1" : "0";
+        env["BANANASIM_SHM_NAME"] = a.shmName;
+        env["HALSIMWS_PORT"] = std::to_string(a.wsPort);
+        env["NT4_PORT"] = std::to_string(a.nt4Port);
+        env["BANANASIM_FLEET_WORKER"] = std::to_string(a.index);
+        env["BANANASIM_FLEET_SEED"] = std::to_string(a.seed);
+        if (c.env.limelight != Headless::LimelightMode::None)
+        {
+            env["BANANASIM_LIMELIGHT_HTTP_PORT"] = std::to_string(a.limelightPortBase);
+            env["BANANASIM_LIMELIGHT_WEB_PORT"] = std::to_string(a.limelightPortBase + 1);
+            env["BANANASIM_LIMELIGHT_REST_PORT"] = std::to_string(a.limelightPortBase + 7);
+        }
+        if (!c.sweepEnvVar.empty())
+            env[c.sweepEnvVar] = a.sweepValue;
+        return env;
+    }
+
+    namespace
+    {
+        bool ExtractDouble(const std::string& line, const char* key, double& out)
+        {
+            const std::string needle = std::string(key) + "=";
+            const size_t pos = line.find(needle);
+            if (pos == std::string::npos) return false;
+            const char* begin = line.c_str() + pos + needle.size();
+            char* end = nullptr;
+            const double v = std::strtod(begin, &end);
+            if (end == begin) return false;
+            out = v;
+            return true;
+        }
+        bool ExtractInt(const std::string& line, const char* key, int& out)
+        {
+            double v = 0.0;
+            if (!ExtractDouble(line, key, v)) return false;
+            out = static_cast<int>(v);
+            return true;
+        }
+    }
+
+    bool ParseTelemetryLine(const std::string& line, WorkerStatus& st)
+    {
+        const bool isTelemetry = line.find("[HeadlessTelemetry]") != std::string::npos;
+        const bool isResult = line.find("[HeadlessResult]") != std::string::npos;
+        if (!isTelemetry && !isResult) return false;
+        ExtractDouble(line, "simTimeS", st.simTimeS);
+        ExtractDouble(line, "achievedSpeedX", st.achievedSpeedX);
+        ExtractDouble(line, "cpuMsPerStep", st.cpuMsPerStep);
+        ExtractDouble(line, "ackWaitMsPerStep", st.ackWaitMsPerStep);
+        if (isTelemetry)
+        {
+            const size_t pos = line.find("pos=(");
+            if (pos != std::string::npos)
+            {
+                double x = 0.0, y = 0.0;
+                if (std::sscanf(line.c_str() + pos, "pos=(%lf,%lf)", &x, &y) == 2)
+                {
+                    st.posXM = x; st.posYM = y; st.hasPose = true;
+                }
+            }
+        }
+        if (isResult)
+        {
+            st.hasResult = true;
+            ExtractInt(line, "blueScore", st.blueScore);
+            ExtractInt(line, "redScore", st.redScore);
+            const size_t pos = line.find("finalPose=(");
+            if (pos != std::string::npos)
+            {
+                double x = 0.0, y = 0.0, h = 0.0;
+                if (std::sscanf(line.c_str() + pos, "finalPose=(%lf,%lf,%lfdeg)",
+                                &x, &y, &h) == 3)
+                {
+                    st.posXM = x; st.posYM = y; st.headingDeg = h; st.hasPose = true;
+                }
+            }
+        }
+        return true;
+    }
+
+    // ---- process layer -------------------------------------------------
+    namespace
+    {
+        struct ChildProcess
+        {
+            bool started = false;
+            bool exited = false;
+            int exitCode = 0;
+            std::string partialLine;
+#if defined(_WIN32)
+            HANDLE process = nullptr;
+            HANDLE stdoutRead = nullptr;
+#else
+            pid_t pid = -1;
+            int stdoutFd = -1;
+#endif
+        };
+
+        std::string QuoteArg(const std::string& a)
+        {
+            if (a.find_first_of(" \t\"") == std::string::npos && !a.empty())
+                return a;
+            std::string out = "\"";
+            for (char ch : a)
+            {
+                if (ch == '"') out += '\\';
+                out += ch;
+            }
+            out += '"';
+            return out;
+        }
+
+        std::vector<std::string> SplitArgs(const std::string& s)
+        {
+            std::vector<std::string> out;
+            std::string cur;
+            bool inQuote = false;
+            for (char ch : s)
+            {
+                if (ch == '"') { inQuote = !inQuote; continue; }
+                if (!inQuote && (ch == ' ' || ch == '\t'))
+                {
+                    if (!cur.empty()) { out.push_back(cur); cur.clear(); }
+                    continue;
+                }
+                cur += ch;
+            }
+            if (!cur.empty()) out.push_back(cur);
+            return out;
+        }
+    }
+
+    struct FleetCoordinator::Impl
+    {
+        FleetConfig config;
+        std::vector<WorkerStatus> statuses;
+        std::vector<ChildProcess> headless;
+        std::vector<ChildProcess> robot;
+        bool paused = false;
+        bool stopped = false;
+#if defined(_WIN32)
+        HANDLE job = nullptr;
+#endif
+
+        bool Spawn(const std::string& exe, const std::vector<std::string>& args,
+                   const std::map<std::string, std::string>& extraEnv,
+                   ChildProcess& child, std::string& error)
+        {
+#if defined(_WIN32)
+            SECURITY_ATTRIBUTES sa{};
+            sa.nLength = sizeof(sa);
+            sa.bInheritHandle = TRUE;
+            HANDLE readPipe = nullptr, writePipe = nullptr;
+            if (!CreatePipe(&readPipe, &writePipe, &sa, 0))
+            {
+                error = "CreatePipe failed for " + exe;
+                return false;
+            }
+            SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+            // Environment block: inherited + overrides.
+            std::map<std::string, std::string> env;
+            if (LPCH block = GetEnvironmentStringsA())
+            {
+                for (const char* p = block; *p; p += std::strlen(p) + 1)
+                {
+                    const std::string entry = p;
+                    const size_t eq = entry.find('=');
+                    if (eq != std::string::npos && eq > 0)
+                        env[entry.substr(0, eq)] = entry.substr(eq + 1);
+                }
+                FreeEnvironmentStringsA(block);
+            }
+            for (const auto& [k, v] : extraEnv) env[k] = v;
+            std::string envBlock;
+            for (const auto& [k, v] : env)
+            {
+                envBlock += k + "=" + v;
+                envBlock.push_back('\0');
+            }
+            envBlock.push_back('\0');
+
+            std::string cmd = QuoteArg(exe);
+            for (const auto& a : args) cmd += " " + QuoteArg(a);
+            std::vector<char> cmdBuf(cmd.begin(), cmd.end());
+            cmdBuf.push_back('\0');
+
+            STARTUPINFOA si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdOutput = writePipe;
+            si.hStdError = writePipe;
+            si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            PROCESS_INFORMATION pi{};
+            const char* cwd = config.workingDirectory.empty()
+                                  ? nullptr : config.workingDirectory.c_str();
+            const BOOL ok = CreateProcessA(
+                nullptr, cmdBuf.data(), nullptr, nullptr, TRUE,
+                CREATE_NO_WINDOW, envBlock.data(), cwd, &si, &pi);
+            CloseHandle(writePipe);
+            if (!ok)
+            {
+                error = "failed to launch " + exe + " (Win32 error " +
+                        std::to_string(GetLastError()) + ")";
+                CloseHandle(readPipe);
+                return false;
+            }
+            CloseHandle(pi.hThread);
+            child.process = pi.hProcess;
+            child.stdoutRead = readPipe;
+            if (job)
+                AssignProcessToJobObject(job, pi.hProcess);
+            child.started = true;
+            return true;
+#else
+            int pipeFds[2];
+            if (pipe(pipeFds) != 0)
+            {
+                error = "pipe() failed for " + exe;
+                return false;
+            }
+            const pid_t pid = fork();
+            if (pid < 0)
+            {
+                error = "fork() failed for " + exe;
+                close(pipeFds[0]); close(pipeFds[1]);
+                return false;
+            }
+            if (pid == 0)
+            {
+                setpgid(0, 0);
+                dup2(pipeFds[1], STDOUT_FILENO);
+                dup2(pipeFds[1], STDERR_FILENO);
+                close(pipeFds[0]); close(pipeFds[1]);
+                if (!config.workingDirectory.empty())
+                    (void)chdir(config.workingDirectory.c_str());
+                for (const auto& [k, v] : extraEnv)
+                    setenv(k.c_str(), v.c_str(), 1);
+                std::vector<std::string> all;
+                all.push_back(exe);
+                all.insert(all.end(), args.begin(), args.end());
+                std::vector<char*> argv;
+                for (auto& s : all) argv.push_back(s.data());
+                argv.push_back(nullptr);
+                execvp(exe.c_str(), argv.data());
+                _exit(127);
+            }
+            close(pipeFds[1]);
+            fcntl(pipeFds[0], F_SETFL, O_NONBLOCK);
+            child.pid = pid;
+            child.stdoutFd = pipeFds[0];
+            child.started = true;
+            return true;
+#endif
+        }
+
+        void Drain(ChildProcess& child, WorkerStatus* status)
+        {
+            if (!child.started) return;
+            char buf[4096];
+            for (;;)
+            {
+                int n = 0;
+#if defined(_WIN32)
+                DWORD avail = 0;
+                if (!child.stdoutRead ||
+                    !PeekNamedPipe(child.stdoutRead, nullptr, 0, nullptr, &avail, nullptr) ||
+                    avail == 0)
+                    break;
+                DWORD read = 0;
+                if (!ReadFile(child.stdoutRead, buf,
+                              std::min<DWORD>(avail, sizeof(buf)), &read, nullptr) ||
+                    read == 0)
+                    break;
+                n = static_cast<int>(read);
+#else
+                if (child.stdoutFd < 0) break;
+                const ssize_t r = read(child.stdoutFd, buf, sizeof(buf));
+                if (r <= 0) break;
+                n = static_cast<int>(r);
+#endif
+                child.partialLine.append(buf, buf + n);
+                size_t nl;
+                while ((nl = child.partialLine.find('\n')) != std::string::npos)
+                {
+                    std::string line = child.partialLine.substr(0, nl);
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    child.partialLine.erase(0, nl + 1);
+                    if (status && !line.empty())
+                    {
+                        status->lastLine = line;
+                        ParseTelemetryLine(line, *status);
+                    }
+                }
+            }
+        }
+
+        void CheckExit(ChildProcess& child)
+        {
+            if (!child.started || child.exited) return;
+#if defined(_WIN32)
+            DWORD code = 0;
+            if (child.process && GetExitCodeProcess(child.process, &code) &&
+                code != STILL_ACTIVE)
+            {
+                child.exited = true;
+                child.exitCode = static_cast<int>(code);
+            }
+#else
+            int status = 0;
+            const pid_t r = waitpid(child.pid, &status, WNOHANG);
+            if (r == child.pid)
+            {
+                child.exited = true;
+                child.exitCode = WIFEXITED(status) ? WEXITSTATUS(status)
+                                 : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+            }
+#endif
+        }
+
+        void Suspend(ChildProcess& child, bool suspend)
+        {
+            if (!child.started || child.exited) return;
+#if defined(_WIN32)
+            // Suspend/resume every thread of the process.
+            const DWORD pid = GetProcessId(child.process);
+            HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if (snap == INVALID_HANDLE_VALUE) return;
+            THREADENTRY32 te{};
+            te.dwSize = sizeof(te);
+            if (Thread32First(snap, &te))
+            {
+                do
+                {
+                    if (te.th32OwnerProcessID == pid)
+                    {
+                        if (HANDLE th = OpenThread(THREAD_SUSPEND_RESUME, FALSE,
+                                                   te.th32ThreadID))
+                        {
+                            if (suspend) SuspendThread(th);
+                            else ResumeThread(th);
+                            CloseHandle(th);
+                        }
+                    }
+                } while (Thread32Next(snap, &te));
+            }
+            CloseHandle(snap);
+#else
+            kill(child.pid, suspend ? SIGSTOP : SIGCONT);
+#endif
+        }
+
+        void Terminate(ChildProcess& child)
+        {
+            if (!child.started || child.exited) return;
+#if defined(_WIN32)
+            if (child.process) TerminateProcess(child.process, 1);
+#else
+            kill(-child.pid, SIGTERM);
+            kill(child.pid, SIGTERM);
+#endif
+        }
+
+        void CloseChild(ChildProcess& child)
+        {
+#if defined(_WIN32)
+            if (child.stdoutRead) { CloseHandle(child.stdoutRead); child.stdoutRead = nullptr; }
+            if (child.process) { CloseHandle(child.process); child.process = nullptr; }
+#else
+            if (child.stdoutFd >= 0) { close(child.stdoutFd); child.stdoutFd = -1; }
+#endif
+            child.started = false;
+        }
+
+        void Teardown()
+        {
+#if defined(_WIN32)
+            // Closing the job handle kills every assigned child
+            // (KILL_ON_JOB_CLOSE) — the zero-orphan guarantee.
+            if (job) { CloseHandle(job); job = nullptr; }
+#endif
+            for (auto& ch : headless) Terminate(ch);
+            for (auto& ch : robot) Terminate(ch);
+            // Brief grace, then force.
+            for (int i = 0; i < 50; ++i)
+            {
+                bool allDone = true;
+                for (auto& ch : headless) { CheckExit(ch); allDone &= (!ch.started || ch.exited); }
+                for (auto& ch : robot) { CheckExit(ch); allDone &= (!ch.started || ch.exited); }
+                if (allDone) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+#if !defined(_WIN32)
+            for (auto& ch : headless) if (ch.started && !ch.exited) kill(-ch.pid, SIGKILL);
+            for (auto& ch : robot) if (ch.started && !ch.exited) kill(-ch.pid, SIGKILL);
+            for (auto& ch : headless) if (ch.started && !ch.exited) { int s; waitpid(ch.pid, &s, 0); ch.exited = true; }
+            for (auto& ch : robot) if (ch.started && !ch.exited) { int s; waitpid(ch.pid, &s, 0); ch.exited = true; }
+#endif
+            for (auto& ch : headless) CloseChild(ch);
+            for (auto& ch : robot) CloseChild(ch);
+        }
+    };
+
+    FleetCoordinator::FleetCoordinator() : m_impl(std::make_unique<Impl>()) {}
+    FleetCoordinator::~FleetCoordinator() { Stop(); }
+
+    bool FleetCoordinator::Start(const FleetConfig& config, std::string& error)
+    {
+        Stop();
+        if (!ValidateFleetConfig(config, error)) return false;
+        m_impl->config = config;
+        m_impl->paused = false;
+        m_impl->stopped = false;
+        const auto allocs = AllocateWorkers(config);
+        m_impl->statuses.assign(allocs.size(), WorkerStatus{});
+        m_impl->headless.assign(allocs.size(), ChildProcess{});
+        m_impl->robot.assign(allocs.size(), ChildProcess{});
+        for (size_t i = 0; i < allocs.size(); ++i)
+        {
+            m_impl->statuses[i].alloc = allocs[i];
+            m_impl->statuses[i].state = WorkerState::Running;
+        }
+#if defined(_WIN32)
+        m_impl->job = CreateJobObjectA(nullptr, nullptr);
+        if (m_impl->job)
+        {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(m_impl->job, JobObjectExtendedLimitInformation,
+                                    &info, sizeof(info));
+        }
+#endif
+        for (size_t i = 0; i < allocs.size(); ++i)
+        {
+            auto args = BuildHeadlessArgs(config, allocs[i]);
+            if (!config.headlessExtraArgs.empty())
+            {
+                auto extra = SplitArgs(config.headlessExtraArgs);
+                args.insert(args.end(), extra.begin(), extra.end());
+            }
+            if (!m_impl->Spawn(config.headlessExe, args,
+                               BuildRobotEnv(config, allocs[i]),
+                               m_impl->headless[i], error))
+            {
+                error = "worker " + std::to_string(i) + " headless: " + error;
+                m_impl->Teardown();
+                for (auto& st : m_impl->statuses) st.state = WorkerState::Failed;
+                return false;
+            }
+            if (!config.robotExe.empty())
+            {
+                // Headless first: it waits (bounded) for the lockstep
+                // client, so robot code can start right after.
+                if (!m_impl->Spawn(config.robotExe, SplitArgs(config.robotArgs),
+                                   BuildRobotEnv(config, allocs[i]),
+                                   m_impl->robot[i], error))
+                {
+                    error = "worker " + std::to_string(i) + " robot code: " + error;
+                    m_impl->Teardown();
+                    for (auto& st : m_impl->statuses) st.state = WorkerState::Failed;
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    void FleetCoordinator::Pause()
+    {
+        if (m_impl->paused || !IsRunning()) return;
+        // Suspending headless stops lockstep pulses; robot clocks
+        // stay held by the extension. Robot processes keep running
+        // but their paused clock means no loop progress.
+        for (auto& ch : m_impl->headless) m_impl->Suspend(ch, true);
+        m_impl->paused = true;
+        for (auto& st : m_impl->statuses)
+            if (st.state == WorkerState::Running) st.state = WorkerState::Paused;
+    }
+
+    void FleetCoordinator::Resume()
+    {
+        if (!m_impl->paused) return;
+        for (auto& ch : m_impl->headless) m_impl->Suspend(ch, false);
+        m_impl->paused = false;
+        for (auto& st : m_impl->statuses)
+            if (st.state == WorkerState::Paused) st.state = WorkerState::Running;
+    }
+
+    void FleetCoordinator::Stop()
+    {
+        if (m_impl->headless.empty() && m_impl->robot.empty()) return;
+        if (m_impl->paused)
+        {
+            for (auto& ch : m_impl->headless) m_impl->Suspend(ch, false);
+            m_impl->paused = false;
+        }
+        m_impl->Teardown();
+        m_impl->stopped = true;
+        for (auto& st : m_impl->statuses)
+            if (st.state == WorkerState::Running || st.state == WorkerState::Paused)
+                st.state = WorkerState::Stopped;
+    }
+
+    void FleetCoordinator::Poll()
+    {
+        for (size_t i = 0; i < m_impl->statuses.size(); ++i)
+        {
+            auto& st = m_impl->statuses[i];
+            if (i < m_impl->headless.size())
+            {
+                m_impl->Drain(m_impl->headless[i], &st);
+                m_impl->CheckExit(m_impl->headless[i]);
+                st.headlessExited = m_impl->headless[i].exited;
+                if (st.headlessExited) st.exitCode = m_impl->headless[i].exitCode;
+            }
+            if (i < m_impl->robot.size() && m_impl->robot[i].started)
+            {
+                m_impl->Drain(m_impl->robot[i], nullptr);
+                m_impl->CheckExit(m_impl->robot[i]);
+                st.robotExited = m_impl->robot[i].exited;
+            }
+            if (st.headlessExited &&
+                (st.state == WorkerState::Running || st.state == WorkerState::Paused))
+            {
+                st.state = (st.exitCode == 0 && st.hasResult)
+                               ? WorkerState::Finished
+                               : WorkerState::Failed;
+                // Headless done: its robot code has nothing to ack.
+                if (i < m_impl->robot.size())
+                    m_impl->Terminate(m_impl->robot[i]);
+            }
+        }
+    }
+
+    bool FleetCoordinator::IsRunning() const
+    {
+        for (size_t i = 0; i < m_impl->headless.size(); ++i)
+            if (m_impl->headless[i].started && !m_impl->headless[i].exited)
+                return true;
+        return false;
+    }
+
+    bool FleetCoordinator::IsPaused() const { return m_impl->paused; }
+    const FleetConfig& FleetCoordinator::Config() const { return m_impl->config; }
+    const std::vector<WorkerStatus>& FleetCoordinator::Statuses() const
+    {
+        return m_impl->statuses;
+    }
+}
