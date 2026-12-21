@@ -91,6 +91,7 @@ namespace
         bool profileSlices = false;
         bool syntheticLockstep = false;
         int extraBalls = 0;
+        Physics::BallPhysicsMode ballMode = Physics::BallPhysicsMode::JoltLevel1;
         bool helpRequested = false;
         std::vector<char*> robotArgv;
     };
@@ -130,6 +131,7 @@ namespace
             << "  --profile-slices         Print per-stage slice breakdown (Jolt/contact/1kHz/SHM/lockstep)\n"
             << "  --synthetic-lockstep     Spawn in-process SHM lockstep client for slot 0 (with --lockstep)\n"
             << "  --extra-balls <N>        Spawn N extra floor balls (e.g. 92 on Block_Field = 500 total)\n"
+            << "  --ball-mode <mode>       Ball solver tier: jolt (Level 1), hybrid (Level 2), custom (Level 3)\n"
             << "  --verbose                Print per-50ms physics & ball telemetry\n"
             << "  --help, -h               Show this help\n";
     }
@@ -354,6 +356,14 @@ namespace
                     return false;
                 }
                 opts.extraBalls = static_cast<int>(nb);
+            }
+            else if (!valueFor("--ball-mode", v, m)) return false;
+            else if (m)
+            {
+                if (v == "jolt" || v == "level1") opts.ballMode = Physics::BallPhysicsMode::JoltLevel1;
+                else if (v == "hybrid" || v == "level2") opts.ballMode = Physics::BallPhysicsMode::HybridLevel2;
+                else if (v == "custom" || v == "level3") opts.ballMode = Physics::BallPhysicsMode::CustomSolverLevel3;
+                else return badEnum("--ball-mode", "jolt|hybrid|custom");
             }
             else
             {
@@ -587,6 +597,7 @@ namespace
             outError = "Failed to initialize SimulationWorld";
             return false;
         }
+        outWorld.SetBallPhysicsMode(opts.ballMode);
 
         // Field + environment selection. The pack manifest is
         // transformed in memory only; field.json is never edited.
@@ -934,6 +945,13 @@ namespace
                   << "wallS=" << wallS << "\n";
         if (Telemetry::SliceProfiler::IsEnabled())
         {
+            const auto bs = world.GetBallSolverStats();
+            std::cout << "[BallMode] mode=" << Physics::ToString(world.GetBallPhysicsMode())
+                      << " total=" << bs.totalBalls
+                      << " joltActive=" << bs.joltActiveBalls
+                      << " joltSleeping=" << bs.joltSleepingBalls
+                      << " hybridCold=" << bs.hybridColdBalls
+                      << " custom=" << bs.customSolverBalls << "\n";
             Telemetry::SliceProfiler::PrintSliceReport(std::cout, totalSteps * 0.005, wallS);
             Telemetry::SliceProfiler::Reset();
         }
@@ -1066,6 +1084,13 @@ namespace
                   << " wallS=" << wallS << "\n";
         if (Telemetry::SliceProfiler::IsEnabled())
         {
+            const auto bs = world.GetBallSolverStats();
+            std::cout << "[BallMode] mode=" << Physics::ToString(world.GetBallPhysicsMode())
+                      << " total=" << bs.totalBalls
+                      << " joltActive=" << bs.joltActiveBalls
+                      << " joltSleeping=" << bs.joltSleepingBalls
+                      << " hybridCold=" << bs.hybridColdBalls
+                      << " custom=" << bs.customSolverBalls << "\n";
             Telemetry::SliceProfiler::PrintSliceReport(std::cout, totalSteps * 0.005, wallS);
             Telemetry::SliceProfiler::Reset();
         }
@@ -1677,6 +1702,13 @@ namespace
                   << " seed=" << env.seed << "\n";
         if (Telemetry::SliceProfiler::IsEnabled())
         {
+            const auto bs = world.GetBallSolverStats();
+            std::cout << "[BallMode] mode=" << Physics::ToString(world.GetBallPhysicsMode())
+                      << " total=" << bs.totalBalls
+                      << " joltActive=" << bs.joltActiveBalls
+                      << " joltSleeping=" << bs.joltSleepingBalls
+                      << " hybridCold=" << bs.hybridColdBalls
+                      << " custom=" << bs.customSolverBalls << "\n";
             Telemetry::SliceProfiler::PrintSliceReport(std::cout, telemetry.simTimeS, telemetry.wallTimeS);
             Telemetry::SliceProfiler::Reset();
         }

@@ -733,7 +733,7 @@ namespace FRCBananaSim::Physics::Systems
         {
             if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) return;
             auto* rigidBody = &rbRef;
-            if (!rigidBody->isCreated)
+            if (!rigidBody->isCreated || rigidBody->hybridDemoted)
             {
                 return;
             }
@@ -782,7 +782,7 @@ namespace FRCBananaSim::Physics::Systems
         {
             if (!ownedEntities.contains(entity) && !externalEntities.contains(entity)) return;
             auto* rigidBody = &rbRef;
-            if (!rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
+            if (!rigidBody->isCreated || rigidBody->hybridDemoted || rigidBody->motionType != BodyMotionType::Dynamic)
             {
                 return;
             }

@@ -59,4 +59,35 @@ namespace FRCBananaSim::Physics
         static constexpr uint32_t maxContactConstraints = 10240;        ///< Narrowphase contact constraint capacity.
         static constexpr uint32_t tempAllocatorBytes = 16 * 1024 * 1024; ///< 16 MB per-thread temp allocation pool.
     };
+
+    /**
+     * @enum BallPhysicsMode
+     * @brief Selectable ball simulation tier for Level 1 (Jolt), Level 2 (Hybrid), and Level 3 (Custom).
+     */
+    enum class BallPhysicsMode : uint8_t
+    {
+        JoltLevel1 = 0,
+        HybridLevel2 = 1,
+        CustomSolverLevel3 = 2
+    };
+
+    inline const char* ToString(BallPhysicsMode mode)
+    {
+        switch (mode)
+        {
+        case BallPhysicsMode::JoltLevel1: return "jolt";
+        case BallPhysicsMode::HybridLevel2: return "hybrid";
+        case BallPhysicsMode::CustomSolverLevel3: return "custom";
+        default: return "unknown";
+        }
+    }
+
+    struct BallSolverStats
+    {
+        uint32_t totalBalls = 0;
+        uint32_t joltActiveBalls = 0;
+        uint32_t joltSleepingBalls = 0;
+        uint32_t hybridColdBalls = 0;
+        uint32_t customSolverBalls = 0;
+    };
 }

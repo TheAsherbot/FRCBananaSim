@@ -90,6 +90,14 @@ namespace FRCBananaSim::Interaction::Systems
                 piece->bodyID = actualBodyID;
             }
 
+            // Fast-path Level 2 demoted balls (removed from Jolt broadphase while resting outside ROI)
+            if (piece->hybridDemoted || (pieceRb && pieceRb->hybridDemoted))
+            {
+                piece->linearVelocity = glm::vec3(0.0f);
+                piece->angularVelocity = glm::vec3(0.0f);
+                return;
+            }
+
             // 1. Muzzle collision masking countdown (3 ticks = 15 ms at 200 Hz)
             if (piece->muzzleCollisionMaskTicks > 0)
             {

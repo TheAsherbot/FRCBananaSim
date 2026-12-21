@@ -62,6 +62,7 @@ namespace FRCBananaSim::Physics::Components
         bool useCCD{ false }; ///< Speed-gated LinearCast CCD (game pieces).                                               ///< Whether Jolt can put the body to sleep when stationary (false for chassis).
         bool appliedUseCCD{ false }; ///< Cached last motion-quality state pushed to Jolt.
         bool syncedSleepingPose{ false }; ///< True once a sleeping body's pose/vel has been pulled to ECS.
+        bool hybridDemoted{ false }; ///< True when temporarily removed from Jolt broadphase by Level 2 hybrid tiering.
         bool hasCustomInertia{ false };                                           ///< Whether custom rotational inertia tensor override is provided.
         glm::mat3 inertiaTensor{ 1.0f };                                          ///< Custom 3x3 rotational inertia tensor in local body frame (kg*m^2).
         bool hasCustomCenterOfMass{ false };                                      ///< Whether custom center-of-mass offset override is provided.

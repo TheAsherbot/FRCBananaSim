@@ -165,3 +165,17 @@ Key observations:
 - **QA:**
   - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.47 s`).
   - Lockstep repeatability verified identical at `10x` and `20x` (`finalPose=(3.246,4.014,0.002deg)`).
+
+### Trial 5 — Level 2: Tiered / Hybrid Ball Simulation (`BallPhysicsMode::HybridLevel2`) (**KEPT**)
+- **Change:** Added selectable `BallPhysicsMode` (`JoltLevel1`, `HybridLevel2`, `CustomSolverLevel3`) in [PhysicsConfig.h](FRCBananaSim/Source/Physics/PhysicsConfig.h), `SimulationWorld::SetBallPhysicsMode` / `GetBallSolverStats` in [SimulationWorld.h](FRCBananaSim/Source/Core/SimulationWorld.h) & [SimulationWorld.cpp](FRCBananaSim/Source/Core/SimulationWorld.cpp), `hybridDemoted` fast-paths in [PhysicsSystem.cpp](FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp), [FlightAerodynamicsSystem.cpp](FRCBananaSim/Source/Interaction/Systems/FlightAerodynamicsSystem.cpp), and [RollerContactSystem.cpp](FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp), plus `--ball-mode hybrid` in [HeadlessRunnerMain.cpp](FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp).
+  - Resting `Free` balls outside robot (`1.35 m` + speed lookahead) and active-ball ROIs are removed from Jolt broadphase via `RemoveBody`, tracked in compact hot/cold index arrays, and promoted in O(1) via a 4 KB spatial cell bitmap (`0.5 m` cells) before `RollerContactSystem`.
+- **A/B Benchmark Results (`--ball-mode hybrid` vs. Trial 4 Level 1B `jolt`):**
+  - `halsim` 1-robot Lockstep ST (`20x`, idle, 408 balls): `0.416 s` (`12.024x`) -> **`0.381 s` (`13.118x`, +9.1% faster; `hybridCold=408/408`, `physicsSystem->Update`: `22.95 -> 9.60 ms`, 2.39× faster Jolt step)**
+  - `halsim` 1-robot MT (`20x`, idle, 408 balls): `0.516 s` (`9.689x`) -> **`0.503 s` (`9.935x`, `hybridCold=408/408`, `physicsSystem->Update`: `85.33 -> 79.04 ms`)**
+  - `drive-into-balls` (408 balls, 5 sim-s, `--profile-slices`): `1.053 s` (`4.750x`, `joltActive=313, joltSleeping=47, hybridCold=48`, vs `1.025 s` Level 1B — driving straight through the central ball grid wakes ~360 balls into ROI)
+  - `drive-into-balls` (500 balls, `--extra-balls 92`, 5 sim-s): `1.128 s` (`4.432x`, `joltActive=417, joltSleeping=35, hybridCold=48`, vs `1.125 s` Level 1B)
+  - `intake-drive` (408 balls, 5 sim-s): `0.984 s` (`5.083x`, `joltActive=302, joltSleeping=58, hybridCold=48`, vs `0.963 s` Level 1B)
+- **QA:**
+  - `FRCBananaSimHeadless --scenario all --field Block_Field --seconds 3 --ball-mode hybrid` passed all scenarios (`drive-into-balls`, `field-centric`, `intake-drive`, `funnel-trace`).
+  - **17 / 17** physics, ball, roller, aero, endurance, lockstep, and fleet CTest suites passed (`100%` in `14.78 s`).
+  - Lockstep repeatability verified identical at `10x` and `20x` under `--ball-mode hybrid` (`finalPose=(3.246,4.014,0.002deg)`).

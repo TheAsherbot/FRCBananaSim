@@ -7,6 +7,7 @@
 
 #include "Core/ECS/Core/Entity.h"
 #include "Core/ECS/Core/Scene.h"
+#include "Physics/PhysicsConfig.h"
 #include "Physics/JoltContext.h"
 #include "Physics/FieldColliderBodies.h"
 #include "Physics/Systems/PhysicsSystem.h"
@@ -179,6 +180,11 @@ namespace FRCBananaSim::Core
         void StepSubstep(double subDtS, bool pollTransports = true,
                          double physicsDtS = 0.0);
 
+        /** Configures Level 1 (Jolt), Level 2 (Hybrid), or Level 3 (Custom) ball physics solver. */
+        void SetBallPhysicsMode(Physics::BallPhysicsMode mode);
+        Physics::BallPhysicsMode GetBallPhysicsMode() const { return ballPhysicsMode_; }
+        Physics::BallSolverStats GetBallSolverStats() const;
+
         // Accessors
         ECS::Core::Scene& GetScene() { return scene_; }
         const ECS::Core::Scene& GetScene() const { return scene_; }
@@ -226,6 +232,13 @@ namespace FRCBananaSim::Core
             const glm::dvec3& velNwu);
         void SyncManagedPieceStates(double dtS);
         void SyncPieceBodyToManaged(Field::ManagedPiece& mp, ECS::Core::Entity entity);
+        void CollectRobotHybridGrid(float padRadiusM);
+        void StampHybridGrid(float cx, float cz, float radiusM);
+        uint16_t ComputeHybridCell(float x, float z, bool& outInBounds) const;
+        void RefreshHybridBallEntities();
+        void UpdateHybridBallPromotion(double physicsDtS);
+        void UpdateHybridBallDemotion(double physicsDtS);
+        void RestoreAllHybridBalls();
         void ApplySetupCollisionToSlot(RobotSlot& slot);
         void UpdateSlotTransportsPoll(RobotSlot& slot);
         void StartSlotTransports(RobotSlot& slot);
@@ -251,5 +264,30 @@ namespace FRCBananaSim::Core
 
         std::array<RobotSlot, kMaxRobots> slots_{};
         double simTimeS_ = 0.0;
+
+        Physics::BallPhysicsMode ballPhysicsMode_ = Physics::BallPhysicsMode::JoltLevel1;
+        bool hybridWarmupDone_ = false;
+        bool hybridBallListDirty_ = true;
+        uint32_t hybridDemotedCount_ = 0;
+        uint32_t hybridDemoteTickDiv_ = 0;
+
+        static constexpr int kHybridGridN = 64;
+        static constexpr float kHybridGridMinM = -16.0f;
+        static constexpr float kHybridGridInvCell = 2.0f; // 0.5 m cells covering [-16m, +16m]
+        std::array<uint8_t, kHybridGridN * kHybridGridN> hybridActiveCells_{};
+        struct HybridBallEntry
+        {
+            ECS::Core::Entity entity = ECS::Core::invalidEntity;
+            JPH::BodyID bodyID;
+            float x = 0.0f;
+            float z = 0.0f;
+            float radiusM = 0.0762f;
+            uint16_t cellIdx = 0;
+            bool inBounds = true;
+            bool demoted = false;
+        };
+        std::vector<HybridBallEntry> hybridBalls_;
+        std::vector<uint32_t> hybridHotIndices_;
+        std::vector<uint32_t> hybridColdIndices_;
     };
 }

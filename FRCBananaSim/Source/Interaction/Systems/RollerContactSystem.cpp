@@ -532,6 +532,7 @@ namespace FRCBananaSim::Interaction::Systems
             if (piece->ownerRobotSlot >= 0 && piece->ownerRobotSlot != robotSlot) return;
 
             auto* pieceRb = scene.GetComponent<RigidBodyComponent>(pEntity);
+            if (piece->hybridDemoted || (pieceRb && pieceRb->hybridDemoted)) return;
             JPH::BodyID ballBodyID = !piece->bodyID.IsInvalid() ? piece->bodyID
                 : (pieceRb && !pieceRb->bodyID.IsInvalid() ? pieceRb->bodyID : JPH::BodyID());
             if (ballBodyID.IsInvalid()) return;
