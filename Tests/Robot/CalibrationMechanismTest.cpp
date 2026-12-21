@@ -23,7 +23,9 @@
 #include <functional>
 #include <iostream>
 #include <random>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace FRCBananaSim::Tests
 {
@@ -640,16 +642,24 @@ namespace FRCBananaSim::Tests
                             TEST_EXPECT_TRUE(ctx, pi >= 1 && pi <= 3);
                         }
                     }
-                    int expectedVision = 0;
+                    // Expected Vision titles derive from the sidecar camera
+                    // list (names are the robot owner's to rename, e.g.
+                    // limelight-side/limelight-main) -- never hardcode them.
+                    std::vector<std::string> expectedVisionTitles;
                     for (const auto& cam : side.cameras)
-                        if (!cam.name.empty() && cam.cameraKind != "driver_usb") ++expectedVision;
-                    TEST_EXPECT_EQ(ctx, visionCount, expectedVision);
-                    if (dirStr.find("Robot Comp 2") != std::string::npos)
+                        if (!cam.name.empty() && cam.cameraKind != "driver_usb")
+                            expectedVisionTitles.push_back("Vision: " + cam.name);
+                    TEST_EXPECT_EQ(ctx, visionCount,
+                                   static_cast<int>(expectedVisionTitles.size()));
+                    // Vision pages sit immediately after Electrical, in
+                    // sidecar camera order.
+                    TEST_EXPECT_TRUE(ctx, !pages.empty() &&
+                        pages[0].kind == Calibration::CalibrationPageKind::Electrical);
+                    for (size_t vi = 0; vi < expectedVisionTitles.size(); ++vi)
                     {
-                        TEST_EXPECT_EQ(ctx, visionCount, 2); // limelight + limelight_1
-                        TEST_EXPECT_TRUE(ctx, pages.size() > 2 &&
-                            pages[1].title == "Vision: limelight" &&
-                            pages[2].title == "Vision: limelight_1");
+                        TEST_EXPECT_TRUE(ctx, pages.size() > 1 + vi &&
+                            pages[1 + vi].kind == Calibration::CalibrationPageKind::CameraVision &&
+                            pages[1 + vi].title == expectedVisionTitles[vi]);
                     }
                 }
                 if (!side.swerve.modules.empty())
