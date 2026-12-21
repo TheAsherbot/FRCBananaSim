@@ -206,6 +206,9 @@ namespace FRCBananaSim::Robot
         bool collisionEnabled = true;
         bool usesExternalPhysics = false;
         bool usesExternalFlightAero = false;
+        // True after Assemble() or after a Jolt physics step so CompositeMassSystem
+        // refreshes once per Jolt update rather than re-reading frozen bodies at 1 kHz.
+        bool compositeMassNeedsRefresh = true;
 
         bool isSuccess = false;
 

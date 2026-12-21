@@ -2559,9 +2559,13 @@ namespace FRCBananaSim::Robot
             }
         }
 
+        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
+        const bool joltStepActive = (effectiveRollerDt > 0.0);
+
         // Stage 3c: JointKinematicsSystem (place link visuals/colliders from
-        // ODE mechanism state before roller contact and composite mass)
-        if (robot.jointKinematicsSystem)
+        // ODE mechanism state before roller contact, subshape sync, and Jolt push).
+        // Only needed when Jolt will step this substep (or in standalone StepPipeline).
+        if (joltStepActive && robot.jointKinematicsSystem)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preJointKinematics1Ns);
             robot.jointKinematicsSystem->FixedUpdate(dt);
@@ -2569,6 +2573,7 @@ namespace FRCBananaSim::Robot
 
         // Nets follow their anchor links immediately after FK so the
         // kinematic segment bodies Jolt pushes this step are current.
+        if (joltStepActive)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preNetTransforms1Ns);
             UpdateNetTransforms(robot);
@@ -2576,7 +2581,7 @@ namespace FRCBananaSim::Robot
 
         // Keep child-link and net subshapes inside the chassis MutableCompoundShape synchronized
         // with their forward-kinematic transforms in base_link local coordinates.
-        if (robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
+        if (joltStepActive && robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preAttachedSubShapesNs);
             auto* chassisRb = robot.scene->GetComponent<Physics::Components::RigidBodyComponent>(robot.chassisEntity);
@@ -2610,15 +2615,16 @@ namespace FRCBananaSim::Robot
                     if (moved)
                     {
                         updates.push_back({ entry.subShapeIndex, localPos, localRot });
-                        if (dt > 1e-7)
+                        if (effectiveRollerDt > 1e-7)
                         {
-                            const glm::vec3 vRel = dPos / static_cast<float>(dt);
+                            const float invSubshapeDt = 1.0f / static_cast<float>(effectiveRollerDt);
+                            const glm::vec3 vRel = dPos * invSubshapeDt;
                             glm::vec3 wRel(0.0f);
                             const glm::vec3 dqVec(dq.x, dq.y, dq.z);
                             const float vecLen = glm::length(dqVec);
                             if (vecLen > 1e-6f && angleRad > 1e-6f)
                             {
-                                wRel = (dqVec / vecLen) * (angleRad / static_cast<float>(dt));
+                                wRel = (dqVec / vecLen) * (angleRad * invSubshapeDt);
                             }
                             joltCtx.UpdateSubShapeMotion(
                                 chassisRb->bodyID, entry.subShapeTag,
@@ -2650,8 +2656,7 @@ namespace FRCBananaSim::Robot
         // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque).
         // Only runs when Jolt will step this substep (effectiveRollerDt > 0), preventing
         // multiple Jolt AddForce accumulations across 1 kHz plant substeps.
-        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
-        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && effectiveRollerDt > 0.0)
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && joltStepActive)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preRollerUpdateNs);
             Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
@@ -2664,11 +2669,14 @@ namespace FRCBananaSim::Robot
             robot.flywheelSystem->FixedUpdate(dt);
         }
 
-        // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model)
-        if (robot.compositeMassSystem)
+        // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model).
+        // Reads Jolt body poses updated on the previous outer Jolt step (or initial spawn), so refreshing
+        // more than once per Jolt step only re-reads frozen poses.
+        if (robot.compositeMassNeedsRefresh && robot.compositeMassSystem)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preCompositeMassNs);
             robot.compositeMassSystem->FixedUpdate(dt);
+            robot.compositeMassNeedsRefresh = false;
         }
 
         // Stage 6: SwerveDriveSystem (6-DOF analytic swerve solver and midpoint velocity handoff)
@@ -2726,6 +2734,11 @@ namespace FRCBananaSim::Robot
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postSensorsNs);
             robot.sensorSystem->FixedUpdate(dt, finalizeRollers);
+        }
+
+        if (finalizeRollers)
+        {
+            robot.compositeMassNeedsRefresh = true;
         }
     }
 

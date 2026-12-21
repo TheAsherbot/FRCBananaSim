@@ -249,3 +249,26 @@ Measured prior to Trial 7A:
   - `halsim` ST Lockstep (`20x`, 5s): `finalPose=(3.246,4.014,0.002deg)` (exact match); **`JointKinematics #2` = `14.61 ms` (`4.2%` vs. `16.5%`), `UpdateNetTransforms #2` = `5.48 ms` (`1.6%` vs. `6.5%`), `StepPostPhysicsPipeline` = `40.82 ms` (`11.7%` vs. `27.6%`)**
   - `Fleet.exe --benchmark --workers 16 --seconds 3`: **`1w=9.880x` (vs `9.415x` 7A / `9.402x` baseline, +5.1%), `2w=19.178`, `12w=69.486 aggSimS/wallS (minSpeedX=5.721x)`**, `16w=60.195` (`cpu=91.7%`)
   - **QA:** **`22 / 22`** CTest physics, ball, roller, aero, swerve/joint/mechanism, endurance, lockstep, fleet, and `PhysicsComparisonDemoSmokeTest` suites passed (`26.92 s`); `balls-idle`, `drive-into-balls`, `halsim` (`20x` & `10x`), `all`, `funnel-trace`, and `--ball-mode custom` passed.
+
+### Trial 7C — Gate Pre-Physics `JointKinematics #1`, `UpdateNetTransforms #1`, `AttachedChassisSubShapes`, and `CompositeMassSystem` to 200 Hz (**KEPT**)
+- **Hypothesis:** `JointKinematics #1`, `UpdateNetTransforms #1`, and `attachedChassisSubShapes` exist to prepare ECS/Jolt poses right before `RollerContactUpdate` and `PhysicsSystem::FixedUpdate` (`200 Hz`). On the 4 non-Jolt substeps (`rollerDt == 0.0`), skipping them and scaling subshape relative velocities `vRel` / `wRel` by `effectiveRollerDt` eliminates `80%` of pre-physics FK/net/subshape work. Meanwhile `CompositeMassSystem` reads Jolt body poses (updated at `200 Hz`), so refreshing only once at spawn and once after each Jolt step (`compositeMassNeedsRefresh`) eliminates `80%` of redundant Jolt body-lock queries and parallel-axis tensor math while `1 kHz` ODE systems (`Elevator`, `Mechanism`, `Differential`, `Flywheel`, `SwerveDriveSystem`, `ElectricalSystem`) continue at full `1 kHz`.
+- **Files Changed:** [RobotAssembler.h](FRCBananaSim/Source/Robot/RobotAssembler.h), [RobotAssembler.cpp](FRCBananaSim/Source/Robot/RobotAssembler.cpp)
+- **A/B Results (vs. Clean Post-`ea40763` Baseline):**
+  - `balls-idle` (`Block_Field`, 3s): `wallS=0.2556` (vs `0.3144`, **+23.0% faster / `11.739x`**), `avgMs=0.4259` (vs `0.5240`), `peak3Ms=0.5720` (vs `0.8412`), `lowMs=0.3396` (vs `0.4699`); **`1 kHz Robot Pipeline` = `115.36 ms` (`43.4%` vs `58.2%`, -39.2% CPU)**:
+    - `JointKinematics #1/#2`: `27.23 / 28.86 ms -> 6.31 / 7.79 ms` (`-76.8% / -73.0%`)
+    - `UpdateNetTransforms #1/#2`: `11.57 / 12.50 ms -> 2.53 / 2.72 ms` (`-78.1% / -78.2%`)
+    - `AttachedChassisSubShapes`: `4.44 -> 0.99 ms` (`-77.7%`)
+    - `CompositeMassSystem`: `10.51 -> 3.06 ms` (`-70.9%`)
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.984s` (`5.081x`, vs `1.046s / 4.781x`), `avgMs=0.9241` (vs `0.9899`), `peak3Ms=1.2358` (vs `1.3363`), `lowMs=0.4030` (vs `0.4916`); **`1 kHz Robot Pipeline` = `292.85 ms` (`31.7%` vs `39.1%`, -24.4% CPU)**; `--ball-mode custom` `wallS=0.693s` (`avgMs=0.6382` vs `0.7929`)
+  - `halsim` ST Lockstep (`20x`, 5s): `wallTimeS=0.382s` (`13.075x`, vs `0.406s / 12.309x`, **+6.2%**), `cpuMsPerStep=1.527` (vs `1.623`), **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match!)**, **`1 kHz Robot Pipeline` = `192.64 ms` (`50.4%` vs `64.7%`, -26.7% CPU)**
+  - `Fleet.exe --benchmark --workers 16 --seconds 3`: **`1w=12.259x` (vs `9.402x`, +30.4%), `2w=23.522`, `4w=42.127`, `6w=55.555`, `8w=70.142`, `10w=81.014`, `12w=85.622 aggSimS/wallS (minSpeedX=7.033x, vs 75.091 / 5.112x)`**, `16w=75.690` (`cpu=91.4%`)
+  - **QA:** **`22 / 22`** CTest physics, ball, roller, aero, swerve/joint/mechanism, endurance, lockstep, fleet, and `PhysicsComparisonDemoSmokeTest` suites passed (`24.89 s`); `balls-idle`, `drive-into-balls`, `halsim` (`20x` & `10x`), `all`, `funnel-trace`, and `--ball-mode custom` passed.
+
+### Optimization #1 Summary (Combined Trials 7A + 7B + 7C vs. `ea40763` Baseline)
+| Metric | Clean Baseline (`ea40763`) | Combined 7A+7B+7C | Delta |
+|---|---|---|---|
+| `balls-idle` (`Block_Field`, 3s) | `0.3144 s` (`avgMs=0.5240`, `lowMs=0.4699`) | **`0.2556 s` (`avgMs=0.4259`, `lowMs=0.3396`)** | **`11.739x` (+23.0% speed)** |
+| `balls-idle` 1 kHz Robot Pipeline | `189.68 ms` (`58.2%`) | **`115.36 ms` (`43.4%`)** | **`-39.2%` CPU** |
+| `drive-into-balls` 1 kHz Robot Pipeline | `387.17 ms` (`39.1%`) | **`292.85 ms` (`31.7%`)** | **`-24.4%` CPU** |
+| `halsim` ST Lockstep (`20x`, 5s) | `0.406 s` (`12.309x`, `1.623 ms/step`) | **`0.382 s` (`13.075x`, `1.527 ms/step`)** | **`+6.2%` speed, bit-exact pose** |
+| `Fleet` 1-worker / 12-worker throughput | `9.402x` / `75.091 aggSimS/wallS` | **`12.259x` / `85.622 aggSimS/wallS`** | **`+30.4%` (1w) / `+14.0%` (12w)** |
