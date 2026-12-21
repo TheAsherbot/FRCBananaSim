@@ -17,6 +17,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <set>
 #include <string>
@@ -295,16 +297,20 @@ void RunFleetCoordinatorTest(TestContext& ctx)
     {
         FleetConfig c = ValidConfig();
         c.headlessExe = "C:\\Game Dev\\C++\\Projects\\FRCBananaSim\\build_rel\\FRCBananaSimHeadless.exe";
-        c.robotExe = "C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\build\\exe\\frcUserProgram\\windowsx86-64\\release\\frcUserProgram.exe";
+        // Asher's real layout: robot project is the "Swerve Drive"
+        // subfolder, so root/build derive under it, spaces intact.
+        c.robotExe = "C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\Swerve Drive\\build\\exe\\frcUserProgram\\windowsx86-64\\release\\frcUserProgram.exe";
         const auto plan = DeriveRobotLaunchPlan(c);
         TEST_EXPECT_EQ(ctx, plan.workingDirectory,
-                       std::string("C:\\Rototics\\FRC\\2026\\2026_SeasonCode"));
+                       std::string("C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\Swerve Drive"));
+        TEST_EXPECT_EQ(ctx, plan.buildDir,
+                       std::string("C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\Swerve Drive\\build"));
         bool hasInstallLib = false;
         for (const auto& d : plan.dllSearchDirs)
-            hasInstallLib |= d == "C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\build\\install\\frcUserProgram\\windowsx86-64\\release\\lib";
+            hasInstallLib |= d == "C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\Swerve Drive\\build\\install\\frcUserProgram\\windowsx86-64\\release\\lib";
         TEST_EXPECT_TRUE(ctx, hasInstallLib);
         TEST_EXPECT_EQ(ctx, plan.dsSocketDll,
-            std::string("C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\build\\install\\frcUserProgram\\windowsx86-64\\release\\lib\\halsim_ds_socket.dll"));
+            std::string("C:\\Rototics\\FRC\\2026\\2026_SeasonCode\\Swerve Drive\\build\\install\\frcUserProgram\\windowsx86-64\\release\\lib\\halsim_ds_socket.dll"));
         bool hasStableCopy = false;
         for (const auto& d : plan.bananasimDllCandidates)
             hasStableCopy |= d == "C:\\Rototics\\FRC\\Libs\\halsim_bananasim.dll";
@@ -319,6 +325,54 @@ void RunFleetCoordinatorTest(TestContext& ctx)
         const std::string ext = env.at("HALSIM_EXTENSIONS");
         TEST_EXPECT_TRUE(ctx, ext.find("halsim_gui") == std::string::npos);
         TEST_EXPECT_TRUE(ctx, ext.find("halsim_ds_socket.dll") != std::string::npos);
+    }
+
+    // ---- DLL discovery: search the build tree, don't assume. ----
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path root = fs::temp_directory_path(ec) /
+            "bananasim_fleet_dll_discovery_test" / "Swerve Drive";
+        fs::remove_all(root.parent_path(), ec);
+        auto touch = [&](const fs::path& p) {
+            fs::create_directories(p.parent_path(), ec);
+            std::ofstream(p) << "x";
+        };
+        // Exe in standard layout, but NO install/lib: DLLs live
+        // under jni + a vendor tmp dir (the 0xC0000135 case).
+        touch(root / "build/exe/frcUserProgram/windowsx86-64/release/frcUserProgram.exe");
+        touch(root / "build/jni/release/wpilibc.dll");
+        touch(root / "build/jni/release/wpiHal.dll");
+        touch(root / "build/jni/release/halsim_ds_socket.dll");
+        touch(root / "build/tmp/vendor/windowsx86-64/release/CTRE_Phoenix6_WPISim.dll");
+        touch(root / "build/jni/debug/wpilibcd.dll"); // must rank below release
+
+        FleetConfig c = ValidConfig();
+        c.robotExe = (root / "build/exe/frcUserProgram/windowsx86-64/release/frcUserProgram.exe").string();
+        const auto disc = DiscoverRobotDllDirs(c);
+        TEST_EXPECT_TRUE(ctx, disc.foundWpilibc);
+        TEST_EXPECT_FALSE(ctx, disc.dirs.empty());
+        TEST_EXPECT_TRUE(ctx, disc.dirs.front().find("jni") != std::string::npos);
+        TEST_EXPECT_TRUE(ctx, disc.dirs.front().find("release") != std::string::npos);
+        bool hasVendor = false, logMissingInstall = false, logFound = false;
+        for (const auto& d : disc.dirs)
+            hasVendor |= d.find("vendor") != std::string::npos;
+        for (const auto& line : disc.logLines)
+        {
+            logMissingInstall |= line.find("install") != std::string::npos &&
+                                 line.find("[MISSING]") != std::string::npos;
+            logFound |= line.find("wpilibc.dll found") != std::string::npos;
+        }
+        TEST_EXPECT_TRUE(ctx, hasVendor);
+        TEST_EXPECT_TRUE(ctx, logMissingInstall);
+        TEST_EXPECT_TRUE(ctx, logFound);
+        TEST_EXPECT_TRUE(ctx, disc.dsSocketDll.find("halsim_ds_socket.dll") !=
+                                  std::string::npos);
+        // Discovered dirs lead PATH in the robot env.
+        const auto env = BuildRobotEnv(c, AllocateWorkers(c)[0],
+                                       "C:\\Windows\\system32", "", disc.dirs);
+        TEST_EXPECT_TRUE(ctx, env.at("PATH").rfind(disc.dirs.front(), 0) == 0);
+        fs::remove_all(root.parent_path(), ec);
     }
 
     // ---- NT sweep delivery config (topic normalize + allocation). ----

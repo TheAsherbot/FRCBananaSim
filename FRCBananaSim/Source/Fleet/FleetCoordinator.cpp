@@ -248,7 +248,11 @@ namespace FRCBananaSim::Fleet
         {
             const auto parts = PathParts(path);
             if (parts.size() < 2) return {};
-            return JoinParts(parts, parts.size() - 1);
+            std::string dir = JoinParts(parts, parts.size() - 1);
+            // PathParts drops a leading '/' (POSIX absolute path);
+            // Windows drive paths keep "C:" as first component.
+            if (!path.empty() && path.front() == '/') dir = "/" + dir;
+            return dir;
         }
         void AddUnique(std::vector<std::string>& v, const std::string& s)
         {
@@ -300,10 +304,16 @@ namespace FRCBananaSim::Fleet
             Lower(parts[n - 5]) == "exe" &&
             Lower(parts[n - 4]) == "frcuserprogram")
         {
-            const std::string root = JoinParts(parts, n - 6);
+            std::string root = JoinParts(parts, n - 6);
+            if (!c.robotExe.empty() && c.robotExe.front() == '/')
+                root = "/" + root;
             const std::string arch = parts[n - 3];
             const std::string cfg = parts[n - 2];
             plan.workingDirectory = root;
+            plan.projectRoot = root;
+            plan.buildDir = root + "\\build";
+            plan.arch = arch;
+            plan.config = cfg;
             const std::string installBase = root + "\\build\\install\\frcUserProgram\\" + arch + "\\" + cfg;
             AddUnique(plan.dllSearchDirs, installBase + "\\lib");
             AddUnique(plan.dllSearchDirs, installBase + "\\bin");
@@ -337,10 +347,166 @@ namespace FRCBananaSim::Fleet
         return plan;
     }
 
+    namespace
+    {
+        // Filesystem form of a derived Windows-style path (the
+        // derivation joins with '\\' on every platform so tests
+        // can assert exact strings; only Windows accepts that).
+        std::string FsPath(std::string p)
+        {
+#if !defined(_WIN32)
+            for (auto& ch : p) if (ch == '\\') ch = '/';
+#endif
+            return p;
+        }
+        bool IsKnownRobotDll(const std::string& lowerName)
+        {
+            static const char* const kNames[] = {
+                "wpilibc.dll", "wpilibcd.dll", "wpihal.dll", "wpihald.dll",
+                "ntcore.dll", "ntcored.dll", "wpiutil.dll", "wpiutild.dll",
+                "wpinet.dll", "wpinetd.dll", "wpimath.dll", "wpimathd.dll",
+                "cscore.dll", "cscored.dll", "cameraserver.dll",
+                "cameraserverd.dll", "apriltag.dll", "apriltagd.dll",
+                "ctre_phoenix6_wpisim.dll", "ctre_phoenix6_wpisimd.dll",
+                "ctre_phoenix6.dll", "ctre_phoenix6d.dll",
+                "revlib.dll", "revlibd.dll", "halsim_ds_socket.dll",
+                "halsim_ds_socketd.dll", "halsim_bananasim.dll",
+            };
+            for (const char* n : kNames) if (lowerName == n) return true;
+            return false;
+        }
+    }
+
+    RobotDllDiscovery DiscoverRobotDllDirs(const FleetConfig& c)
+    {
+        RobotDllDiscovery out;
+        if (c.robotExe.empty()) return out;
+        const RobotLaunchPlan plan = DeriveRobotLaunchPlan(c);
+        std::error_code ec;
+
+        // Derived candidates first in the log, existence named:
+        // this is the line that tells the user whether the
+        // assumed install/lib folder is even there.
+        for (const auto& dir : plan.dllSearchDirs)
+        {
+            const bool exists = std::filesystem::is_directory(FsPath(dir), ec);
+            out.logLines.push_back("dll candidate " + dir +
+                                   (exists ? " [exists]" : " [MISSING]"));
+        }
+
+        // Search roots: the project build tree (standard layout),
+        // else the nearest ancestor folder named "build", else
+        // the exe's own folder.
+        std::vector<std::string> roots;
+        if (!plan.buildDir.empty()) AddUnique(roots, plan.buildDir);
+        else
+        {
+            const auto parts = PathParts(c.robotExe);
+            for (size_t i = parts.size(); i-- > 0;)
+                if (Lower(parts[i]) == "build")
+                {
+                    std::string root = JoinParts(parts, i + 1);
+                    if (!c.robotExe.empty() && c.robotExe.front() == '/')
+                        root = "/" + root;
+                    AddUnique(roots, root);
+                    break;
+                }
+            if (roots.empty()) AddUnique(roots, DirOf(c.robotExe));
+        }
+        out.searchRoot = roots.empty() ? std::string() : roots.front();
+
+        struct FoundDir { std::string dir; std::vector<std::string> dlls; int score = 0; };
+        std::map<std::string, FoundDir> found; // lower dir -> entry
+        const std::string wantCfg = Lower(plan.config);
+        const std::string wantArch = Lower(plan.arch);
+        size_t scanned = 0;
+        for (const auto& root : roots)
+        {
+            const std::string fsRoot = FsPath(root);
+            if (!std::filesystem::is_directory(fsRoot, ec))
+            {
+                out.logLines.push_back("dll search root " + root + " [MISSING]");
+                continue;
+            }
+            out.logLines.push_back("dll search root " + root + " [exists]");
+            std::filesystem::recursive_directory_iterator it(
+                fsRoot, std::filesystem::directory_options::skip_permission_denied, ec);
+            const std::filesystem::recursive_directory_iterator end;
+            for (; !ec && it != end; it.increment(ec))
+            {
+                if (++scanned > 60000) break; // bounded: build trees can be huge
+                if (it.depth() > 10) { it.disable_recursion_pending(); continue; }
+                std::error_code fec;
+                if (!it->is_regular_file(fec)) continue;
+                const std::string name = Lower(it->path().filename().string());
+                if (!IsKnownRobotDll(name)) continue;
+                const std::string dir = it->path().parent_path().string();
+                auto& fd = found[Lower(dir)];
+                if (fd.dir.empty()) fd.dir = dir;
+                AddUnique(fd.dlls, name);
+                if (name == "wpilibc.dll" || name == "wpilibcd.dll")
+                    out.foundWpilibc = true;
+                if ((name == "halsim_ds_socket.dll" ||
+                     name == "halsim_ds_socketd.dll") &&
+                    out.dsSocketDll.empty())
+                    out.dsSocketDll = it->path().string();
+            }
+        }
+
+        std::vector<FoundDir> ranked;
+        for (auto& [key, fd] : found)
+        {
+            const std::string lowerDir = Lower(fd.dir);
+            int score = static_cast<int>(fd.dlls.size()) * 10;
+            for (const auto& d : fd.dlls)
+                if (d == "wpilibc.dll" || d == "wpilibcd.dll") score += 100;
+            if (!wantCfg.empty() && lowerDir.find(wantCfg) != std::string::npos)
+                score += 40;
+            if (!wantArch.empty() && lowerDir.find(wantArch) != std::string::npos)
+                score += 20;
+            if (lowerDir.find("install") != std::string::npos) score += 15;
+            if (lowerDir.find("jni") != std::string::npos) score += 10;
+            // Wrong-config / roboRIO folders must not shadow the
+            // desktop release DLLs the exe actually links.
+            if (wantCfg == "release" && lowerDir.find("debug") != std::string::npos)
+                score -= 60;
+            if (wantCfg == "debug" && lowerDir.find("release") != std::string::npos)
+                score -= 60;
+            if (lowerDir.find("linuxathena") != std::string::npos ||
+                lowerDir.find("roborio") != std::string::npos)
+                score -= 100;
+            fd.score = score;
+            ranked.push_back(std::move(fd));
+        }
+        std::sort(ranked.begin(), ranked.end(),
+                  [](const FoundDir& a, const FoundDir& b) {
+                      if (a.score != b.score) return a.score > b.score;
+                      return a.dir < b.dir;
+                  });
+        for (const auto& fd : ranked)
+        {
+            std::string dllList;
+            for (const auto& d : fd.dlls)
+            {
+                if (!dllList.empty()) dllList += ",";
+                dllList += d;
+            }
+            out.logLines.push_back("dll dir [exists] " + fd.dir +
+                                   " contains " + dllList);
+            if (out.dirs.size() < 12) out.dirs.push_back(fd.dir);
+        }
+        out.logLines.push_back(
+            std::string("dll search scanned ") + std::to_string(scanned) +
+            " entries; wpilibc.dll " +
+            (out.foundWpilibc ? "found" : "NOT FOUND in build tree"));
+        return out;
+    }
+
     std::map<std::string, std::string> BuildRobotEnv(
         const FleetConfig& c, const WorkerAllocation& a,
         const std::string& inheritedPath,
-        const std::string& inheritedHalsimExtensions)
+        const std::string& inheritedHalsimExtensions,
+        const std::vector<std::string>& discoveredDllDirs)
     {
         std::map<std::string, std::string> env;
         env["BANANASIM_LOCKSTEP"] = c.lockstep ? "1" : "0";
@@ -362,9 +528,13 @@ namespace FRCBananaSim::Fleet
         // socket extension (Start prepends the resolved
         // halsim_bananasim.dll). halsim_gui is always dropped.
         const RobotLaunchPlan plan = DeriveRobotLaunchPlan(c);
-        if (!plan.dllSearchDirs.empty())
+        if (!plan.dllSearchDirs.empty() || !discoveredDllDirs.empty())
         {
-            std::vector<std::string> path = plan.dllSearchDirs;
+            // Discovered (actually contain the DLLs) first, then
+            // derived candidates, then inherited PATH.
+            std::vector<std::string> path;
+            for (const auto& e : discoveredDllDirs) AddUnique(path, e);
+            for (const auto& e : plan.dllSearchDirs) AddUnique(path, e);
             for (const auto& e : SplitSemi(inheritedPath)) AddUnique(path, e);
             env["PATH"] = JoinSemi(path);
         }
@@ -1021,6 +1191,14 @@ namespace FRCBananaSim::Fleet
         // with the fix named instead of spawning workers that
         // die with missing-DLL dialogs.
         const RobotLaunchPlan launchPlan = DeriveRobotLaunchPlan(config);
+        // Search the actual build tree for the DLL folders:
+        // the derived install/lib path may not exist (only the
+        // exe built) or Gradle may have put the DLLs under
+        // jni/tmp/vendor dirs. Discovery results go to every
+        // worker log with existence named per dir.
+        const RobotDllDiscovery dllDiscovery =
+            config.robotExe.empty() ? RobotDllDiscovery{}
+                                    : DiscoverRobotDllDirs(config);
         const char* inheritedPathC = std::getenv("PATH");
         const char* inheritedHalsimC = std::getenv("HALSIM_EXTENSIONS");
         const std::string inheritedPath = inheritedPathC ? inheritedPathC : "";
@@ -1043,6 +1221,8 @@ namespace FRCBananaSim::Fleet
 #endif
             for (const auto& e : launchPlan.bananasimDllCandidates)
                 AddUnique(candidates, e);
+            for (const auto& dir : dllDiscovery.dirs)
+                AddUnique(candidates, dir + "\\halsim_bananasim.dll");
             std::error_code ec;
             for (const auto& e : candidates)
                 if (std::filesystem::is_regular_file(e, ec)) { bananasimDll = e; break; }
@@ -1061,8 +1241,67 @@ namespace FRCBananaSim::Fleet
                 return false;
             }
         }
+        // A real WPILib exe links wpilibc.dll; if it is in none
+        // of the discovered/derived/inherited PATH dirs, every
+        // worker would die 0xC0000135. Fail at Start naming the
+        // searched tree instead of spawning doomed workers.
+        if (!config.robotExe.empty() && !dllDiscovery.foundWpilibc &&
+            EndsWithCI(config.robotExe, "frcUserProgram.exe"))
+        {
+            std::error_code ec;
+            bool onPath = false;
+            std::vector<std::string> checkDirs = launchPlan.dllSearchDirs;
+            for (const auto& e : SplitSemi(inheritedPath))
+                AddUnique(checkDirs, e);
+            for (const auto& dir : checkDirs)
+                for (const char* dll : {"wpilibc.dll", "wpilibcd.dll"})
+                    onPath |= std::filesystem::is_regular_file(
+                        FsPath(dir) + "/" + dll, ec);
+            if (!onPath)
+            {
+                error = "wpilibc.dll not found anywhere Fleet can put on PATH "
+                        "(searched build tree " +
+                        (dllDiscovery.searchRoot.empty()
+                             ? std::string("(none derived)")
+                             : dllDiscovery.searchRoot) +
+                        " plus derived/inherited PATH dirs; see worker log). "
+                        "Run WPILib: Simulate Robot Code once (or build the "
+                        "install task) so Gradle extracts the DLLs, then Start again.";
+                for (auto& st : m_impl->statuses)
+                {
+                    st.state = WorkerState::Failed;
+                    st.failureReason = error;
+                    st.detail = error;
+                    for (const auto& line : dllDiscovery.logLines)
+                        AppendWorkerLogLine(st, "fleet", line);
+                    AppendWorkerLogLine(st, "fleet", error);
+                }
+                return false;
+            }
+        }
         auto robotEnvFor = [&](const WorkerAllocation& a) {
-            auto env = BuildRobotEnv(config, a, inheritedPath, inheritedHalsim);
+            auto env = BuildRobotEnv(config, a, inheritedPath, inheritedHalsim,
+                                     dllDiscovery.dirs);
+            // Prefer a ds_socket that actually exists over the
+            // derived candidate when the derived one is missing.
+            if (!dllDiscovery.dsSocketDll.empty())
+            {
+                std::error_code ec;
+                const bool derivedExists =
+                    !launchPlan.dsSocketDll.empty() &&
+                    std::filesystem::is_regular_file(
+                        FsPath(launchPlan.dsSocketDll), ec);
+                if (!derivedExists)
+                {
+                    std::vector<std::string> ext;
+                    for (const auto& e : SplitSemi(env["HALSIM_EXTENSIONS"]))
+                        if (!EndsWithCI(e, "halsim_ds_socket.dll") &&
+                            !EndsWithCI(e, "halsim_ds_socketd.dll"))
+                            AddUnique(ext, e);
+                    AddUnique(ext, dllDiscovery.dsSocketDll);
+                    env["HALSIM_EXTENSIONS"] = JoinSemi(ext);
+                }
+            }
             if (!bananasimDll.empty())
             {
                 std::vector<std::string> ext{bananasimDll};
@@ -1145,6 +1384,19 @@ namespace FRCBananaSim::Fleet
                     return it == robotEnv.end() ? std::string("(unset)")
                                                : it->second;
                 };
+                for (const auto& line : dllDiscovery.logLines)
+                    AppendWorkerLogLine(st, "fleet", line);
+                {
+                    std::string added;
+                    for (const auto& dir : dllDiscovery.dirs)
+                    {
+                        if (!added.empty()) added += ";";
+                        added += dir;
+                    }
+                    AppendWorkerLogLine(st, "fleet",
+                        "PATH dirs added (discovered): " +
+                        (added.empty() ? std::string("(none)") : added));
+                }
                 AppendWorkerLogLine(st, "fleet",
                     "robot: " + config.robotExe +
                     (config.robotArgs.empty() ? "" : " " + config.robotArgs) +

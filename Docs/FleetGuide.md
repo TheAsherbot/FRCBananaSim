@@ -145,15 +145,25 @@ launches the sim. Fleet launches the `.exe` directly, so
 `build.gradle` is never read.** Fleet therefore builds the launch
 environment itself, derived from the Robot exe path you picked:
 
-- **DLL search path (`PATH`)**: the robot exe's folder plus your
-  robot project's
-  `build\install\frcUserProgram\windowsx86-64\release\lib` —
-  where Gradle installs `wpilibc.dll`, `wpiHal.dll`, `ntcore.dll`,
-  and the vendor DLLs (`CTRE_Phoenix6_WPISim.dll`, ...). Without
-  this, a directly launched robot exe dies instantly with
-  "wpilibc.dll was not found" dialogs; Fleet also suppresses those
-  dialogs, so a still-broken launch exits visibly in the status
-  table instead of popping one modal per worker.
+- **DLL search path (`PATH`)**: Fleet searches your robot
+  project's whole `build` tree for `wpilibc.dll`, `wpiHal.dll`,
+  `ntcore.dll`, and the vendor DLLs (`CTRE_Phoenix6_WPISim.dll`,
+  ...) — Gradle puts them in different places depending on the
+  project (`build\install\...\lib`, `build\jni\release`, vendor
+  extraction folders), and the install folder may not exist if
+  only the exe was built. Every folder that actually contains
+  them goes on the worker's `PATH`, best match first, plus the
+  derived candidates. The Worker log lists each candidate folder
+  with `[exists]`/`[MISSING]`, each folder found and the DLLs in
+  it, and the `PATH` dirs added — read those lines first when a
+  worker dies with exit code `-1073741515` (`0xC0000135`, DLL not
+  found). If `wpilibc.dll` is nowhere in the build tree, Start
+  fails immediately naming the searched tree instead of spawning
+  doomed workers: run **WPILib: Simulate Robot Code** once (or
+  build the install task) so Gradle extracts the DLLs, then Start
+  again. Fleet also suppresses the missing-DLL dialogs, so a
+  still-broken launch exits visibly in the status table instead
+  of popping one modal per worker.
 - **`HALSIM_EXTENSIONS`**: the `halsim_bananasim.dll` Fleet finds
   on disk (beside `Fleet.exe`/`FRCBananaSimHeadless.exe`, in the
   BananaSim build outputs, at `C:\Rototics\FRC\Libs` or
@@ -416,15 +426,15 @@ vision-enabled fleet at the same time.
   visibly at connect instead of dropping frames). The worker log
   names the SHM name it is waiting on — it must match the
   `BANANASIM_SHM_NAME` Fleet set for that worker.
-- **Worker robot code exits instantly / missing DLL.** Fleet puts
-  the robot project's
-  `build\install\frcUserProgram\windowsx86-64\release\lib` on the
-  worker's `PATH` itself and suppresses the missing-DLL dialogs,
-  so this now means that folder does not contain the DLLs: rebuild
-  robot code in WPILib VS Code (Build or Simulate once) so Gradle
-  installs them, make sure the Robot exe is the
-  `windowsx86-64\release` build (not `debug`, whose DLLs carry a
-  `d` suffix), and Start again.
+- **Worker robot code exits instantly / missing DLL
+  (`-1073741515`).** Read the Worker log's `dll candidate` /
+  `dll dir` / `PATH dirs added` lines: they name every folder
+  checked, whether it exists, and where `wpilibc.dll` was (or was
+  not) found in the project `build` tree. If it was not found,
+  run **WPILib: Simulate Robot Code** once so Gradle extracts the
+  DLLs, make sure the Robot exe is the `windowsx86-64\release`
+  build (not `debug`, whose DLLs carry a `d` suffix), and Start
+  again.
 - **Workers run but the robot never moves / never enables.** The
   Driver Station was not set to the right mode and Enabled before
   Start, or `halsim_ds_socket.dll` is missing from the robot

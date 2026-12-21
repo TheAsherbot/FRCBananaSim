@@ -149,11 +149,38 @@ namespace FRCBananaSim::Fleet
     struct RobotLaunchPlan
     {
         std::string workingDirectory;
+        std::string projectRoot; ///< Robot project root (standard layout only).
+        std::string buildDir;    ///< <projectRoot>\build (standard layout only).
+        std::string arch;        ///< e.g. windowsx86-64 (standard layout only).
+        std::string config;      ///< e.g. release/debug (standard layout only).
         std::vector<std::string> dllSearchDirs;
         std::string dsSocketDll; ///< Derived halsim_ds_socket candidate (may be empty).
         std::vector<std::string> bananasimDllCandidates;
     };
     RobotLaunchPlan DeriveRobotLaunchPlan(const FleetConfig& c);
+
+    /// Filesystem discovery of the robot code's DLL folders.
+    /// The derived install/lib path is only where Gradle
+    /// *usually* puts wpilibc/wpiHal/ntcore/vendor DLLs; real
+    /// projects also scatter them under build/jni, build/tmp,
+    /// vendor extraction dirs, etc., and the install folder may
+    /// not exist at all if only the exe was built. So Start()
+    /// searches the project build tree (bounded) for the known
+    /// DLL names and prepends every folder that actually
+    /// contains them to PATH, best match first (release/arch
+    /// match, wpilibc present). logLines name every candidate
+    /// dir checked and whether it exists, for the worker log:
+    /// a missing-DLL exit (0xC0000135) must be diagnosable from
+    /// the log alone, never a bare exit code.
+    struct RobotDllDiscovery
+    {
+        std::vector<std::string> dirs;     ///< Existing dirs with known DLLs, ranked.
+        std::vector<std::string> logLines; ///< Searched root, per-dir existence, finds.
+        std::string searchRoot;            ///< Build tree searched (may be empty).
+        bool foundWpilibc = false;         ///< wpilibc(d).dll in some dir above.
+        std::string dsSocketDll;           ///< halsim_ds_socket(d).dll found, if any.
+    };
+    RobotDllDiscovery DiscoverRobotDllDirs(const FleetConfig& c);
 
     /// Environment for the robot-code process (pure). Includes
     /// BANANASIM_LOCKSTEP/SHM, ports, seed, optional sweep value,
@@ -170,7 +197,8 @@ namespace FRCBananaSim::Fleet
     std::map<std::string, std::string> BuildRobotEnv(
         const FleetConfig& c, const WorkerAllocation& a,
         const std::string& inheritedPath = "",
-        const std::string& inheritedHalsimExtensions = "");
+        const std::string& inheritedHalsimExtensions = "",
+        const std::vector<std::string>& discoveredDllDirs = {});
 
     /// Parse one [HeadlessTelemetry]/[HeadlessResult] line into
     /// status. Returns true when the line was telemetry/result.
