@@ -55,7 +55,8 @@ namespace
         BallToField = 1,
         BallToRobotExterior = 2,
         BallToRobotInterior = 3,
-        Count = 4
+        BallsIdle = 4,
+        Count = 5
     };
 
     const char* ScenarioLabel(DemoScenario sc)
@@ -66,6 +67,7 @@ namespace
         case DemoScenario::BallToField: return "2. Ball-to-Field Contact (Block_Field, ~500 Balls)";
         case DemoScenario::BallToRobotExterior: return "3. Ball-to-Exterior Robot Geometry (~500 Balls)";
         case DemoScenario::BallToRobotInterior: return "4. Ball-to-Interior Robot (Intake + Hopper + Shooter)";
+        case DemoScenario::BallsIdle: return "5. Balls Idle (~500 Settled Balls)";
         default: return "Unknown";
         }
     }
@@ -78,6 +80,7 @@ namespace
         case DemoScenario::BallToField: return "2: Ball-Field";
         case DemoScenario::BallToRobotExterior: return "3: Robot Exterior";
         case DemoScenario::BallToRobotInterior: return "4: Robot Interior";
+        case DemoScenario::BallsIdle: return "5: Balls Idle";
         default: return "?";
         }
     }
@@ -219,6 +222,10 @@ namespace
 
         double lastStepWallMs = 0.0;
         double emaStepWallMs = 0.0;
+        double minStepWallMs = 1e9;
+        double peak3StepWallMs = 0.0;
+        double prev1Ms = 0.0;
+        double prev2Ms = 0.0;
         double totalStepWallS = 0.0;
         uint64_t stepCount = 0;
 
@@ -228,6 +235,13 @@ namespace
 
         void PushHistory(float stepMs)
         {
+            if (stepCount >= 3)
+            {
+                minStepWallMs = std::min(minStepWallMs, static_cast<double>(stepMs));
+                peak3StepWallMs = std::max(peak3StepWallMs, (prev2Ms + prev1Ms + static_cast<double>(stepMs)) / 3.0);
+            }
+            prev2Ms = prev1Ms;
+            prev1Ms = static_cast<double>(stepMs);
             stepMsHistory[static_cast<size_t>(historyWriteIdx)] = stepMs;
             historyWriteIdx = (historyWriteIdx + 1) % kHistoryCap;
             historyCount = std::min(historyCount + 1, kHistoryCap);
@@ -301,6 +315,10 @@ namespace
                 t.parity = {};
                 t.lastStepWallMs = 0.0;
                 t.emaStepWallMs = 0.0;
+                t.minStepWallMs = 1e9;
+                t.peak3StepWallMs = 0.0;
+                t.prev1Ms = 0.0;
+                t.prev2Ms = 0.0;
                 t.totalStepWallS = 0.0;
                 t.stepCount = 0;
                 t.historyWriteIdx = 0;
@@ -315,7 +333,7 @@ namespace
                 t.world->SetBallPhysicsMode(kTiers[i].mode);
                 t.renderSystem = std::make_unique<Renderer::Systems::RenderSystem>(t.world->GetScene(), *renderer_);
 
-                if ((sc == DemoScenario::BallToField || sc == DemoScenario::BallToRobotExterior) && hasBlockField_)
+                if ((sc == DemoScenario::BallToField || sc == DemoScenario::BallToRobotExterior || sc == DemoScenario::BallsIdle) && hasBlockField_)
                 {
                     if (!t.world->LoadField(blockFieldManifest_))
                     {
@@ -344,6 +362,10 @@ namespace
                 else if (sc == DemoScenario::BallToRobotInterior)
                 {
                     if (!PopulateRobotInteriorScenario(*t.world, t)) return false;
+                }
+                else if (sc == DemoScenario::BallsIdle)
+                {
+                    PopulateBallsIdleScenario(*t.world);
                 }
 
                 t.stats = t.world->GetBallSolverStats();
@@ -504,6 +526,20 @@ namespace
                 spawned += 2;
             }
             (void)spawned;
+        }
+
+        void PopulateBallsIdleScenario(Core::SimulationWorld& world)
+        {
+            auto params = DefaultDemoBallParams();
+            params.spawnAsleep = true;
+            for (int i = 0; i < 500; ++i)
+            {
+                const int col = i % 25;
+                const int row = i / 25;
+                const double xNwu = 2.0 + row * 0.25;
+                const double yNwu = 1.0 + col * 0.25;
+                world.SpawnFreeGamePiece(WorldNwuToEngine(world, { xNwu, yNwu, 0.076 }), glm::vec3(0.0f), params);
+            }
         }
 
         void PopulateBallToFieldScenario(Core::SimulationWorld& world)
@@ -895,10 +931,12 @@ namespace
 
             ImGui::BeginChild("##ComparisonTablePane", ImVec2(tableW, hudH), true);
             ImGui::Text("Scenario: %s   (Balls = %u)", ScenarioLabel(currentScenario_), tiers_[0].stats.totalBalls);
-            if (ImGui::BeginTable("##TierComparison", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+            if (ImGui::BeginTable("##TierComparison", 10, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
             {
                 ImGui::TableSetupColumn("Tier");
-                ImGui::TableSetupColumn("ms / 5ms Step");
+                ImGui::TableSetupColumn("EMA ms");
+                ImGui::TableSetupColumn("Peak (3f)");
+                ImGui::TableSetupColumn("Low");
                 ImGui::TableSetupColumn("Speedup");
                 ImGui::TableSetupColumn("JoltAct / Slp");
                 ImGui::TableSetupColumn("Cold / Cust");
@@ -916,13 +954,15 @@ namespace
 
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0); ImGui::TextColored(meta.accentColor, "%s", meta.title);
-                    ImGui::TableSetColumnIndex(1); ImGui::Text("%.3f ms", t.emaStepWallMs);
-                    ImGui::TableSetColumnIndex(2); ImGui::Text("%.2fx", ratio);
-                    ImGui::TableSetColumnIndex(3); ImGui::Text("%u / %u", t.stats.joltActiveBalls, t.stats.joltSleepingBalls);
-                    ImGui::TableSetColumnIndex(4); ImGui::Text("%u / %u", t.stats.hybridColdBalls, t.stats.customSolverBalls);
-                    ImGui::TableSetColumnIndex(5); ImGui::Text("%.1f", t.parity.rmsPosDeltaMm);
-                    ImGui::TableSetColumnIndex(6); ImGui::Text("%.1f", t.parity.maxPosDeltaMm);
-                    ImGui::TableSetColumnIndex(7); ImGui::Text("%.1f mm", t.parity.robotPosDeltaMm);
+                    ImGui::TableSetColumnIndex(1); ImGui::Text("%.3f", t.emaStepWallMs);
+                    ImGui::TableSetColumnIndex(2); ImGui::Text("%.3f", t.peak3StepWallMs);
+                    ImGui::TableSetColumnIndex(3); ImGui::Text("%.3f", (t.minStepWallMs < 1e8) ? t.minStepWallMs : t.emaStepWallMs);
+                    ImGui::TableSetColumnIndex(4); ImGui::Text("%.2fx", ratio);
+                    ImGui::TableSetColumnIndex(5); ImGui::Text("%u / %u", t.stats.joltActiveBalls, t.stats.joltSleepingBalls);
+                    ImGui::TableSetColumnIndex(6); ImGui::Text("%u / %u", t.stats.hybridColdBalls, t.stats.customSolverBalls);
+                    ImGui::TableSetColumnIndex(7); ImGui::Text("%.1f", t.parity.rmsPosDeltaMm);
+                    ImGui::TableSetColumnIndex(8); ImGui::Text("%.1f", t.parity.maxPosDeltaMm);
+                    ImGui::TableSetColumnIndex(9); ImGui::Text("%.1f mm", t.parity.robotPosDeltaMm);
                 }
                 ImGui::EndTable();
             }

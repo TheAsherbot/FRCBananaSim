@@ -103,7 +103,7 @@ namespace
             << Session::RobotSelectionUsage() << "\n"
             << "Headless runner options:\n"
             << "  --field <name|path>      Field pack name or field.json (default: Block_Field, 'none' to skip)\n"
-            << "  --scenario <name>        Scenario: all | drive-into-balls | field-centric | intake-drive | funnel-trace | halsim\n"
+            << "  --scenario <name>        Scenario: all | drive-into-balls | field-centric | intake-drive | funnel-trace | balls-idle | halsim\n"
             << "  --seconds <T>            Scenario/HALSim duration in seconds (default: 3.0)\n"
             << "  --drive-voltage <V>      Drive test voltage (default: 8.0)\n"
             << "  --ball-speed-limit <mps> Failure threshold for ball launch speed on bumper impact (default: 8.0)\n"
@@ -830,6 +830,40 @@ namespace
         return SetupWorld(robotPaths, noField, false, outWorld, outError);
     }
 
+    struct StepTimingTracker
+    {
+        double minMs = 1e9;
+        double peak3Ms = 0.0;
+        double sumMs = 0.0;
+        double prev1 = 0.0;
+        double prev2 = 0.0;
+        int count = 0;
+
+        void Record(double ms)
+        {
+            if (count >= 2)
+            {
+                minMs = std::min(minMs, ms);
+                const double avg3 = (prev2 + prev1 + ms) / 3.0;
+                peak3Ms = std::max(peak3Ms, avg3);
+            }
+            prev2 = prev1;
+            prev1 = ms;
+            sumMs += ms;
+            ++count;
+        }
+
+        void Print(const char* label) const
+        {
+            const double avg = (count > 0) ? (sumMs / count) : 0.0;
+            const double lo = (minMs < 1e8) ? minMs : avg;
+            std::cout << std::fixed << std::setprecision(4)
+                      << "  [StepTiming:" << label << "] avgMs=" << avg
+                      << " peak3Ms=" << peak3Ms
+                      << " lowMs=" << lo << "\n";
+        }
+    };
+
     bool RunDriveIntoBallsScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
     {
         std::cout << "\n=== Scenario: drive-into-balls ===\n";
@@ -892,9 +926,13 @@ namespace
         std::vector<PrevBall> prevBalls;
 
         const auto tStart = std::chrono::steady_clock::now();
+        StepTimingTracker timing;
         for (int s = 0; s < totalSteps; ++s)
         {
+            const auto st0 = std::chrono::steady_clock::now();
             world.Step(0.005);
+            const auto st1 = std::chrono::steady_clock::now();
+            timing.Record(std::chrono::duration<double, std::milli>(st1 - st0).count());
             const auto* chassisRb = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(
                 world.GetSlot(0)->robot.chassisEntity);
             const double robotSpeed = chassisRb ? glm::length(chassisRb->linearVelocity) : 0.0;
@@ -965,6 +1003,7 @@ namespace
                   << "maxBallHeight=" << overallMaxBallHeight << " m, "
                   << "maxBallOmega=" << overallMaxBallOmega << " rad/s, "
                   << "wallS=" << wallS << "\n";
+        timing.Print("drive-into-balls");
         if (Telemetry::SliceProfiler::IsEnabled())
         {
             const auto bs = world.GetBallSolverStats();
@@ -1079,10 +1118,14 @@ namespace
         const int totalSteps = std::max(1, static_cast<int>(std::lround(opts.durationS * 200.0)));
         double maxBallSpeed = 0.0;
         const auto tStart = std::chrono::steady_clock::now();
+        StepTimingTracker intakeTiming;
         for (int s = 0; s < totalSteps; ++s)
         {
             world.SetSlotDirectInputs(0, inputs);
+            const auto st0 = std::chrono::steady_clock::now();
             world.Step(0.005);
+            const auto st1 = std::chrono::steady_clock::now();
+            intakeTiming.Record(std::chrono::duration<double, std::milli>(st1 - st0).count());
             maxBallSpeed = std::max(maxBallSpeed, SampleBalls(world).maxSpeedMps);
         }
         const double wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
@@ -1117,7 +1160,74 @@ namespace
             Telemetry::SliceProfiler::Reset();
         }
         std::cout << (pass ? "[PASS]" : "[FAIL]") << " intake-drive\n";
+        intakeTiming.Print("intake-drive");
         return pass;
+    }
+
+    bool RunBallsIdleScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
+    {
+        std::cout << "\n=== Scenario: balls-idle ===\n";
+        Core::SimulationWorld world;
+        std::string err;
+        if (!SetupWorld(robotPaths, opts, false, world, err))
+        {
+            std::cerr << "[FAIL] Setup error: " << err << "\n";
+            return false;
+        }
+        if (opts.fieldArg == "Block_Field")
+        {
+            world.TeleportRobot(0, glm::dvec3(3.246, 4.014, 0.002), 0.0, true);
+        }
+
+        Control::SimInputs inputs{};
+        inputs.robotEnabled = false;
+        world.SetSlotDirectInputs(0, inputs);
+
+        // Settle 20 steps before timing so all balls are truly idle/asleep
+        for (int w = 0; w < 20; ++w)
+        {
+            world.Step(0.005);
+        }
+
+        const int totalSteps = std::max(1, static_cast<int>(std::lround(opts.durationS * 200.0)));
+        double minMs = 1e9, peak3Ms = 0.0, sumMs = 0.0, prev1 = 0.0, prev2 = 0.0;
+        const auto tStart = std::chrono::steady_clock::now();
+        for (int s = 0; s < totalSteps; ++s)
+        {
+            const auto st0 = std::chrono::steady_clock::now();
+            world.Step(0.005);
+            const auto st1 = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(st1 - st0).count();
+            if (s >= 2)
+            {
+                minMs = std::min(minMs, ms);
+                peak3Ms = std::max(peak3Ms, (prev2 + prev1 + ms) / 3.0);
+            }
+            prev2 = prev1;
+            prev1 = ms;
+            sumMs += ms;
+        }
+        const double wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+        const double avgMs = sumMs / totalSteps;
+        std::cout << std::fixed << std::setprecision(4)
+                  << "  [StepTiming:balls-idle] wallS=" << wallS
+                  << " avgMs=" << avgMs
+                  << " peak3Ms=" << peak3Ms
+                  << " lowMs=" << (minMs < 1e8 ? minMs : avgMs) << "\n";
+        if (Telemetry::SliceProfiler::IsEnabled())
+        {
+            const auto bs = world.GetBallSolverStats();
+            std::cout << "[BallMode] mode=" << Physics::ToString(world.GetBallPhysicsMode())
+                      << " total=" << bs.totalBalls
+                      << " joltActive=" << bs.joltActiveBalls
+                      << " joltSleeping=" << bs.joltSleepingBalls
+                      << " hybridCold=" << bs.hybridColdBalls
+                      << " custom=" << bs.customSolverBalls << "\n";
+            Telemetry::SliceProfiler::PrintSliceReport(std::cout, totalSteps * 0.005, wallS);
+            Telemetry::SliceProfiler::Reset();
+        }
+        std::cout << "[PASS] balls-idle\n";
+        return true;
     }
 
     bool RunFunnelTraceScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
@@ -1822,6 +1932,10 @@ int main(int argc, char* argv[])
     if (opts.scenario == "halsim")
     {
         allPass &= RunHalSimServerScenario(robotSelection.paths, opts);
+    }
+    if (opts.scenario == "balls-idle")
+    {
+        allPass &= RunBallsIdleScenario(robotSelection.paths, opts);
     }
 
     return allPass ? 0 : 1;
