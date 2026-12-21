@@ -1029,6 +1029,354 @@ int main(int argc, char* argv[])
         return true;
     };
 
+    // Effective roster start pose in NWU meters/degrees.
+    // Station mode is only known when the pack defines that
+    // station's pose; otherwise the generic spawn spot is
+    // unknown here and pose warnings are skipped rather than
+    // guessed. Slider/Custom modes use the entry fields.
+    auto rosterEffectivePose = [&](uint32_t slotIdx, double& outX,
+                                   double& outY,
+                                   double& outHeading) -> bool
+    {
+        const RosterEntry& entry = roster[slotIdx];
+        if (entry.poseMode == 0)
+        {
+            if (!world.HasFieldManifest()) return false;
+            auto it = world.GetFieldManifest().allianceStations.find(
+                kRosterStationLabels[entry.stationIdx]);
+            if (it == world.GetFieldManifest().allianceStations.end() ||
+                !it->second.hasStartPose)
+                return false;
+            outX = it->second.xM;
+            outY = it->second.yM;
+            outHeading = it->second.headingDeg;
+            return true;
+        }
+        outX = entry.xM;
+        outY = entry.yM;
+        outHeading = entry.headingDeg;
+        return true;
+    };
+
+    // Live-move an already-assembled robot to its roster pose
+    // while configuring match start. EVERY start-position edit
+    // goes through here (sliders, typed X/Y/heading, station
+    // and pose-mode changes, station-pose button, slot 0 too),
+    // so setup mode (collision off) is always on before the
+    // robot moves and overlapping poses cannot push/explode.
+    // Collision returns on START MATCH / Restart / Reset.
+    auto liveMoveRosterSlot = [&](uint32_t slotIdx)
+    {
+        setRosterSetupMode(true);
+        double xM = 0.0, yM = 0.0, headingDeg = 0.0;
+        if (!rosterEffectivePose(slotIdx, xM, yM, headingDeg))
+            return;
+        if (auto* slot = world.GetSlot(slotIdx);
+            slot && slot->active)
+            world.TeleportRobot(slotIdx,
+                glm::dvec3(xM, yM, 0.002),
+                headingDeg * 3.141592653589793 / 180.0, true);
+        if (slotIdx == 0)
+        {
+            // Sync slot 0's config so Reset respawns it at the
+            // pose being configured, not the launch pose.
+            slot0Config.allianceStation =
+                kRosterStations[roster[0].stationIdx];
+            slot0Config.hasExplicitStartPose =
+                roster[0].poseMode != 0;
+            slot0Config.startXM = xM;
+            slot0Config.startYM = yM;
+            slot0Config.startHeadingDeg = headingDeg;
+        }
+    };
+
+    // Start-pose warnings for one roster slot: clipping inside
+    // field/robot geometry, outside the field, not on the
+    // start line, and start-zone rule violations. Geometry is
+    // the robot footprint OBB (module extent + bumper margin,
+    // same model as the start-line slider) tested with 2D SAT
+    // against field collider footprints (hull/compound vertex
+    // projections, not just bounding boxes) and other active
+    // robots' roster footprints. Touching (<=1 cm overlap) is
+    // not clipping; floor tape/markings under 10 cm tall and
+    // geometry above robot height are ignored.
+    auto rosterPoseWarnings = [&](uint32_t slotIdx)
+        -> std::vector<std::string>
+    {
+        std::vector<std::string> warnings;
+        double xM = 0.0, yM = 0.0, headingDeg = 0.0;
+        if (!rosterEffectivePose(slotIdx, xM, yM, headingDeg))
+            return warnings;
+        const RosterEntry& entry = roster[slotIdx];
+        const double kDeg = 3.141592653589793 / 180.0;
+        auto obbCorners = [&](glm::dvec2 center, double heading,
+                              glm::dvec2 footprint)
+        {
+            const double c = std::cos(heading * kDeg);
+            const double sn = std::sin(heading * kDeg);
+            std::vector<glm::dvec2> pts;
+            for (double sx : { -1.0, 1.0 })
+                for (double sy : { -1.0, 1.0 })
+                {
+                    const glm::dvec2 local{
+                        sx * footprint.x * 0.5,
+                        sy * footprint.y * 0.5 };
+                    pts.push_back(center + glm::dvec2{
+                        c * local.x - sn * local.y,
+                        sn * local.x + c * local.y });
+                }
+            return pts;
+        };
+        // SAT overlap depth of two point sets (m); <=0 when
+        // separated. Hull vertex order is not guaranteed, so
+        // each set is first reduced to its 2D convex hull
+        // (monotone chain) and SAT runs on hull edges.
+        auto overlapDepth = [](const std::vector<glm::dvec2>& aIn,
+                               const std::vector<glm::dvec2>& bIn)
+        {
+            auto hull2d = [](std::vector<glm::dvec2> pts)
+            {
+                std::sort(pts.begin(), pts.end(),
+                    [](const glm::dvec2& p, const glm::dvec2& q)
+                    {
+                        return p.x != q.x ? p.x < q.x : p.y < q.y;
+                    });
+                pts.erase(std::unique(pts.begin(), pts.end(),
+                    [](const glm::dvec2& p, const glm::dvec2& q)
+                    {
+                        return std::abs(p.x - q.x) < 1e-9 &&
+                               std::abs(p.y - q.y) < 1e-9;
+                    }), pts.end());
+                if (pts.size() < 3) return pts;
+                auto cross = [](glm::dvec2 o, glm::dvec2 p,
+                                glm::dvec2 q)
+                {
+                    return (p.x - o.x) * (q.y - o.y) -
+                           (p.y - o.y) * (q.x - o.x);
+                };
+                std::vector<glm::dvec2> hull;
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    const size_t base = hull.size();
+                    for (auto& pt : pts)
+                    {
+                        while (hull.size() >= base + 2 &&
+                               cross(hull[hull.size() - 2],
+                                     hull.back(), pt) <= 1e-12)
+                            hull.pop_back();
+                        hull.push_back(pt);
+                    }
+                    hull.pop_back();
+                    std::reverse(pts.begin(), pts.end());
+                }
+                return hull;
+            };
+            const auto a = hull2d(aIn);
+            const auto b = hull2d(bIn);
+            if (a.size() < 3 || b.size() < 3) return -1.0;
+            double depth = 1e9;
+            for (const auto* poly : { &a, &b })
+                for (size_t e = 0; e < poly->size(); ++e)
+                {
+                    const glm::dvec2 edge =
+                        (*poly)[(e + 1) % poly->size()] - (*poly)[e];
+                    glm::dvec2 axis{ -edge.y, edge.x };
+                    const double len = glm::length(axis);
+                    if (len < 1e-9) continue;
+                    axis /= len;
+                    double aMin = 1e9, aMax = -1e9;
+                    double bMin = 1e9, bMax = -1e9;
+                    for (auto& pt : a)
+                    {
+                        const double d = glm::dot(pt, axis);
+                        aMin = std::min(aMin, d);
+                        aMax = std::max(aMax, d);
+                    }
+                    for (auto& pt : b)
+                    {
+                        const double d = glm::dot(pt, axis);
+                        bMin = std::min(bMin, d);
+                        bMax = std::max(bMax, d);
+                    }
+                    depth = std::min(depth,
+                        std::min(aMax, bMax) - std::max(aMin, bMin));
+                    if (depth <= 0.0) return depth;
+                }
+            return depth;
+        };
+        const glm::dvec2 footprint = rosterFootprintM(slotIdx);
+        const auto robotPoly =
+            obbCorners({ xM, yM }, headingDeg, footprint);
+        char buf[256];
+
+        if (world.HasFieldManifest())
+        {
+            const auto& m = world.GetFieldManifest();
+            for (auto& pt : robotPoly)
+                if (pt.x < -0.01 || pt.y < -0.01 ||
+                    pt.x > m.fieldLengthM + 0.01 ||
+                    pt.y > m.fieldWidthM + 0.01)
+                {
+                    warnings.push_back(
+                        "Clipping outside the field boundary.");
+                    break;
+                }
+            // Field colliders.
+            std::vector<std::string> clipped;
+            for (const auto& col : m.colliders)
+            {
+                if (col.hidden) continue;
+                // World points of one local point set under
+                // R = Rz(yaw) * Ry(-pitch) * Rx(roll).
+                auto worldPoints =
+                    [&](const std::vector<glm::dvec3>& local)
+                {
+                    const double cy = std::cos(col.yawDeg * kDeg);
+                    const double sy = std::sin(col.yawDeg * kDeg);
+                    const double cp = std::cos(-col.pitchDeg * kDeg);
+                    const double sp = std::sin(-col.pitchDeg * kDeg);
+                    const double cr = std::cos(col.rollDeg * kDeg);
+                    const double sr = std::sin(col.rollDeg * kDeg);
+                    std::vector<glm::dvec3> out;
+                    for (auto& v : local)
+                    {
+                        glm::dvec3 p{ v.x,
+                                      cr * v.y - sr * v.z,
+                                      sr * v.y + cr * v.z };
+                        p = { cp * p.x + sp * p.z, p.y,
+                              -sp * p.x + cp * p.z };
+                        p = { cy * p.x - sy * p.y,
+                              sy * p.x + cy * p.y, p.z };
+                        out.push_back(col.centerM + p);
+                    }
+                    return out;
+                };
+                std::vector<std::vector<glm::dvec3>> parts;
+                if (!col.subHullsM.empty())
+                    parts = col.subHullsM;
+                else if (!col.hullVerticesM.empty())
+                    parts = { col.hullVerticesM };
+                else
+                {
+                    std::vector<glm::dvec3> box;
+                    for (double sx : { -1.0, 1.0 })
+                        for (double sy2 : { -1.0, 1.0 })
+                            for (double sz : { -1.0, 1.0 })
+                                box.push_back({
+                                    sx * col.halfExtentsM.x,
+                                    sy2 * col.halfExtentsM.y,
+                                    sz * col.halfExtentsM.z });
+                    parts = { box };
+                }
+                for (auto& part : parts)
+                {
+                    const auto wp = worldPoints(part);
+                    double minZ = 1e9, maxZ = -1e9;
+                    std::vector<glm::dvec2> poly;
+                    for (auto& pt : wp)
+                    {
+                        minZ = std::min(minZ, pt.z);
+                        maxZ = std::max(maxZ, pt.z);
+                        poly.push_back({ pt.x, pt.y });
+                    }
+                    // Floor tape/markings and overhead geometry
+                    // are not robot clipping.
+                    if (maxZ < 0.10 || minZ > 1.22) continue;
+                    if (overlapDepth(robotPoly, poly) > 0.01)
+                    {
+                        clipped.push_back(col.name);
+                        break;
+                    }
+                }
+            }
+            if (!clipped.empty())
+            {
+                std::string msg = "Clipping inside field geometry: ";
+                for (size_t k = 0; k < clipped.size() && k < 3; ++k)
+                    msg += (k ? ", " : "") + clipped[k];
+                if (clipped.size() > 3)
+                    msg += " (+" +
+                        std::to_string(clipped.size() - 3) + " more)";
+                warnings.push_back(msg + ".");
+            }
+            // Start-zone rules (fully-inside / must-touch edge)
+            // from the pack, for this robot alone.
+            if (entry.stationIdx >= 1 && entry.stationIdx <= 6)
+            {
+                FRCBananaSim::Field::RobotStartPose rp;
+                rp.alliance = entry.stationIdx <= 3 ? "Blue" : "Red";
+                rp.label = kRosterStationLabels[entry.stationIdx];
+                rp.centerM = { xM, yM };
+                rp.headingDeg = headingDeg;
+                rp.lengthM = footprint.x;
+                rp.widthM = footprint.y;
+                for (const auto& w :
+                     FRCBananaSim::Field::CheckStartZones(m, { rp }))
+                    warnings.push_back("Start zone: " + w);
+            }
+        }
+        // Other active robots' start footprints.
+        for (uint32_t j = 0; j < roster.size(); ++j)
+        {
+            if (j == slotIdx) continue;
+            auto* other = world.GetSlot(j);
+            if (!other || !other->active) continue;
+            double ox = 0.0, oy = 0.0, oh = 0.0;
+            if (!rosterEffectivePose(j, ox, oy, oh)) continue;
+            const auto otherPoly = obbCorners({ ox, oy }, oh,
+                                              rosterFootprintM(j));
+            if (overlapDepth(robotPoly, otherPoly) > 0.01)
+                warnings.push_back(
+                    "Clipping inside slot " + std::to_string(j) +
+                    " (" + kRosterStationLabels[roster[j].stationIdx] +
+                    ") at its start pose.");
+        }
+        // On the start line? Bumper on the line (thin zone) or
+        // center on it (area zone / station-pose line), within
+        // the line extent, facing field center.
+        const auto line = deriveStartLine(entry.stationIdx);
+        if (line.valid)
+        {
+            const glm::dvec2 forward{
+                std::cos(line.headingDeg * kDeg),
+                std::sin(line.headingDeg * kDeg) };
+            const double backOff =
+                line.thinLine ? footprint.x * 0.5 : 0.0;
+            const glm::dvec2 base = line.center - forward * backOff;
+            const glm::dvec2 rel{ xM - base.x, yM - base.y };
+            const double fwdM = glm::dot(rel, forward);
+            const double alongM = glm::dot(rel, line.axis);
+            if (std::abs(fwdM) > 0.02)
+            {
+                std::snprintf(buf, sizeof(buf),
+                    "Not on the start line: %s is %.2f m %s the line.",
+                    line.thinLine ? "front bumper" : "robot center",
+                    std::abs(fwdM),
+                    fwdM > 0.0 ? "past" : "behind");
+                warnings.push_back(buf);
+            }
+            const double usableHalf = std::max(0.0,
+                line.halfLengthM - footprint.y * 0.5);
+            if (std::abs(alongM) > usableHalf + 0.02)
+            {
+                std::snprintf(buf, sizeof(buf),
+                    "Not on the start line: %.2f m past the end of "
+                    "the line.", std::abs(alongM) - usableHalf);
+                warnings.push_back(buf);
+            }
+            double headingDiff = std::fmod(
+                headingDeg - line.headingDeg + 540.0, 360.0) - 180.0;
+            if (std::abs(headingDiff) > 2.0)
+            {
+                std::snprintf(buf, sizeof(buf),
+                    "Not facing field center from the start line "
+                    "(heading off by %.0f deg).", headingDiff);
+                warnings.push_back(buf);
+            }
+        }
+        return warnings;
+    };
+
     // Initialize Block 11 VisionSystem & Embedded Limelight Web UI (:5801/5800/5807) from loaded sidecar.cameras[] + calibrated.json overlay
     visionSystem.ConfigureFromSidecar(
         loadedSidecar.cameras,
@@ -2528,7 +2876,9 @@ int main(int argc, char* argv[])
                             (active ? slot->config.paths.displayName
                                     : std::string("(empty)")) +
                             " - " + kRosterStationLabels[entry.stationIdx] +
-                            " " + badge;
+                            " " + badge +
+                            (rosterPoseWarnings(i).empty() ? ""
+                                                           : " [!]");
                         if (ImGui::CollapsingHeader(header.c_str(),
                                 i == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0))
                         {
@@ -2567,19 +2917,44 @@ int main(int argc, char* argv[])
                             }
                             {
                                 if (ImGui::Combo("Station", &entry.stationIdx,
-                                                 kRosterStationLabels, 7) &&
-                                    entry.poseMode == 1)
+                                                 kRosterStationLabels, 7))
                                 {
-                                    // New alliance = new start line;
-                                    // keep both slider offsets, re-pose.
-                                    const auto line =
-                                        deriveStartLine(entry.stationIdx);
-                                    if (line.valid)
-                                        entry.startLineOffsetM = startLinePose(
-                                            line, entry.startLineOffsetM,
-                                            entry.startLineForwardM, i,
-                                            entry.xM, entry.yM,
-                                            entry.headingDeg);
+                                    // Setting start position:
+                                    // collision off (setup mode).
+                                    setRosterSetupMode(true);
+                                    if (entry.poseMode == 1)
+                                    {
+                                        // New alliance = new start
+                                        // line; keep both slider
+                                        // offsets, re-pose.
+                                        const auto line =
+                                            deriveStartLine(entry.stationIdx);
+                                        if (line.valid)
+                                            entry.startLineOffsetM =
+                                                startLinePose(line,
+                                                    entry.startLineOffsetM,
+                                                    entry.startLineForwardM,
+                                                    i, entry.xM, entry.yM,
+                                                    entry.headingDeg);
+                                    }
+                                    else if (entry.poseMode == 0 &&
+                                             world.HasFieldManifest())
+                                    {
+                                        auto it = world.GetFieldManifest()
+                                            .allianceStations.find(
+                                                kRosterStationLabels[
+                                                    entry.stationIdx]);
+                                        if (it != world.GetFieldManifest()
+                                                      .allianceStations.end() &&
+                                            it->second.hasStartPose)
+                                        {
+                                            entry.xM = it->second.xM;
+                                            entry.yM = it->second.yM;
+                                            entry.headingDeg =
+                                                it->second.headingDeg;
+                                        }
+                                    }
+                                    liveMoveRosterSlot(i);
                                 }
                                 // Duplicate-station warning (both directions).
                                 if (entry.stationIdx != 0)
@@ -2599,10 +2974,51 @@ int main(int argc, char* argv[])
                                 static const char* kPoseModes[3] = {
                                     "Station pose", "Start line (slider)",
                                     "Custom pose" };
-                                ImGui::Combo("Start pose", &entry.poseMode,
-                                             kPoseModes, 3);
                                 const auto startLine =
                                     deriveStartLine(entry.stationIdx);
+                                if (ImGui::Combo("Start pose",
+                                                 &entry.poseMode,
+                                                 kPoseModes, 3))
+                                {
+                                    // Setting start position:
+                                    // collision off (setup mode),
+                                    // seed the new mode from the
+                                    // current/station pose, and
+                                    // live-move the robot there.
+                                    setRosterSetupMode(true);
+                                    if (entry.poseMode == 1 &&
+                                        startLine.valid)
+                                    {
+                                        projectOntoStartLine(startLine, i,
+                                            glm::dvec2(entry.xM, entry.yM),
+                                            entry.startLineOffsetM,
+                                            entry.startLineForwardM);
+                                        entry.startLineOffsetM =
+                                            startLinePose(startLine,
+                                                entry.startLineOffsetM,
+                                                entry.startLineForwardM,
+                                                i, entry.xM, entry.yM,
+                                                entry.headingDeg);
+                                    }
+                                    else if (entry.poseMode == 0 &&
+                                             world.HasFieldManifest())
+                                    {
+                                        auto it = world.GetFieldManifest()
+                                            .allianceStations.find(
+                                                kRosterStationLabels[
+                                                    entry.stationIdx]);
+                                        if (it != world.GetFieldManifest()
+                                                      .allianceStations.end() &&
+                                            it->second.hasStartPose)
+                                        {
+                                            entry.xM = it->second.xM;
+                                            entry.yM = it->second.yM;
+                                            entry.headingDeg =
+                                                it->second.headingDeg;
+                                        }
+                                    }
+                                    liveMoveRosterSlot(i);
+                                }
                                 if (ImGui::Button("Use start-line slider"))
                                 {
                                     if (startLine.valid)
@@ -2633,7 +3049,7 @@ int main(int argc, char* argv[])
                                                 entry.startLineForwardM,
                                                 i, entry.xM, entry.yM,
                                                 entry.headingDeg);
-                                        setRosterSetupMode(true);
+                                        liveMoveRosterSlot(i);
                                         entry.status =
                                             "Start line from " +
                                             startLine.source +
@@ -2679,7 +3095,6 @@ int main(int argc, char* argv[])
                                                 "forward/back %+.2f m");
                                         if (alongDragged || forwardDragged)
                                         {
-                                            setRosterSetupMode(true);
                                             entry.startLineForwardM =
                                                 forwardF;
                                             entry.startLineOffsetM =
@@ -2687,38 +3102,10 @@ int main(int argc, char* argv[])
                                                     offsetF, forwardF, i,
                                                     entry.xM, entry.yM,
                                                     entry.headingDeg);
-                                            // Live-move the robot while
-                                            // dragging (collision is off
-                                            // in setup mode). Slot 0
-                                            // included; its config is
-                                            // synced so Reset respawns
-                                            // at the dragged pose.
-                                            if (active)
-                                                world.TeleportRobot(i,
-                                                    glm::dvec3(entry.xM,
-                                                               entry.yM,
-                                                               0.002),
-                                                    entry.headingDeg *
-                                                        3.141592653589793 /
-                                                        180.0,
-                                                    true);
-                                            if (i == 0)
-                                            {
-                                                slot0Config
-                                                    .allianceStation =
-                                                    kRosterStations[
-                                                        entry.stationIdx];
-                                                slot0Config
-                                                    .hasExplicitStartPose =
-                                                    true;
-                                                slot0Config.startXM =
-                                                    entry.xM;
-                                                slot0Config.startYM =
-                                                    entry.yM;
-                                                slot0Config
-                                                    .startHeadingDeg =
-                                                    entry.headingDeg;
-                                            }
+                                            // Collision off + live-move
+                                            // while dragging (slot 0
+                                            // included, config synced).
+                                            liveMoveRosterSlot(i);
                                         }
                                         ImGui::TextDisabled(
                                             "Drag along the %s start line "
@@ -2763,17 +3150,23 @@ int main(int argc, char* argv[])
                                     ImGui::InputDouble("Heading (deg)",
                                                        &entry.headingDeg);
                                 ImGui::EndDisabled();
-                                if (numericEdited && entry.poseMode == 1 &&
-                                    startLine.valid)
+                                if (numericEdited)
                                 {
-                                    // Keep both sliders synced to
-                                    // the typed pose's projection
-                                    // (next drag snaps back onto
-                                    // the slider pose).
-                                    projectOntoStartLine(startLine, i,
-                                        glm::dvec2(entry.xM, entry.yM),
-                                        entry.startLineOffsetM,
-                                        entry.startLineForwardM);
+                                    // Typed start position:
+                                    // collision off (setup mode)
+                                    // and live-move, slot 0 too.
+                                    if (entry.poseMode == 1 &&
+                                        startLine.valid)
+                                        // Keep both sliders synced
+                                        // to the typed pose's
+                                        // projection (next drag
+                                        // snaps back onto the
+                                        // slider pose).
+                                        projectOntoStartLine(startLine, i,
+                                            glm::dvec2(entry.xM, entry.yM),
+                                            entry.startLineOffsetM,
+                                            entry.startLineForwardM);
+                                    liveMoveRosterSlot(i);
                                 }
                                 if (ImGui::Button("Use station pose values") &&
                                     world.HasFieldManifest())
@@ -2795,6 +3188,7 @@ int main(int argc, char* argv[])
                                                               entry.yM),
                                                 entry.startLineOffsetM,
                                                 entry.startLineForwardM);
+                                        liveMoveRosterSlot(i);
                                         entry.status = "Pose fields set from " +
                                             key + " station pose.";
                                     }
@@ -2824,6 +3218,11 @@ int main(int argc, char* argv[])
                                     }
                                     ImGui::EndDisabled();
                                 }
+                                for (const auto& w :
+                                     rosterPoseWarnings(i))
+                                    ImGui::TextColored(
+                                        ImVec4(1.0f, 0.45f, 0.25f, 1.0f),
+                                        "Warning: %s", w.c_str());
                                 if (!entry.status.empty())
                                     ImGui::TextWrapped("%s",
                                                        entry.status.c_str());
