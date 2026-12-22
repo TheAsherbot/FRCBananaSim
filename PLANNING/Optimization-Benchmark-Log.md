@@ -801,3 +801,29 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
     - `1R` Free-Running (`50w`, `3s`): **`734.792 agg` (`min 9.054x`, `1.062s`)** vs `557.862` default (**`+31.7%` aggregate, `+65.4%` min worker, `-20.6%` wall**).
     - `1R` Synthetic-Lockstep (`32w`, `6s`): **`600.653 agg` (`min 16.287x`, `0.883s`)** vs `198.849` default (**`3.02×` aggregate, `3.36×` min worker, `-45.2%` wall**).
     - `6R` Match (`1..12w`, `3s`): `1w=17.44x`, `4w=67.19`, **`6w=86.78 (14.23x)`**, `8w=94.02 (11.55x)`, `10w=98.55`, **`12w=104.77 (8.56x, 0.633s)`** (**`+24.5%` to `+28.5%`** at `6–12w` vs `HeadlessDefault`).
+
+---
+
+## Optimization #13: Build & Compiler Configuration (`HEAD = 7b2e265`)
+
+### Build Audit Findings
+- `External/jolt/` ships prebuilt `bin/release/Jolt.lib` (`82.4 MB`) and `bin/debug/Jolt.lib` (`67.4 MB`) plus headers only (`0` `.cpp` files in repo; external `C:\Users\AsherJordan\Downloads\JoltPhysics-5.6.0` build dir absent).
+- Inspection of `release/Jolt.lib` confirmed all `148` members were compiled externally with **MSVC `14.51.36231`**, **`/GL`**, **`/O2`**, **`/MT`**, and **`/arch:AVX2`** (enabling `JPH_USE_AVX2`, `JPH_USE_F16C`, `JPH_USE_LZCNT`, `JPH_USE_TZCNT`, `JPH_USE_FMADD`), plus `JPH_PROFILE_ENABLED`, `JPH_DEBUG_RENDERER`, `JPH_OBJECT_STREAM`, and `JPH_FLOATING_POINT_EXCEPTIONS_ENABLED`.
+- Meanwhile `FRCBananaSim` compiled with MSVC **`14.52.37025`** without `/arch:AVX2` (SSE2-only inline Jolt headers vs AVX2+FMA `Jolt.lib`) and without `/GL`. Because Jolt `.cpp` sources are not present in the workspace, stripping those 4 `JPH_*` defines without rebuilding `Jolt.lib` would break ABI.
+
+### Trial 20A: Target `/arch:AVX2` in `CMakeLists.txt` (`e2aa629`) — **KEPT**
+- **Target:** `CMakeLists.txt` (`add_compile_options(... /arch:AVX2 ...)`)
+- **Measured Effect:**
+  - Aligns Jolt inline headers (`JPH_USE_AVX2`, `JPH_USE_FMADD`, `JPH_USE_F16C`, `JPH_USE_LZCNT`, `JPH_USE_TZCNT`) with `release/Jolt.lib` and enables AVX2/FMA codegen across plant, swerve, aero, custom ball solver, vision, and renderer TUs.
+  - On battery (`BatteryStatus = 1`), `Fleet --benchmark` `6R` improved at `8w` (`65.030 agg` vs `46.265`, `+40.6%`) and `12w` (`69.357 agg / 0.876s` vs `51.677 / 1.235s`, `+34.2%`), and `inprocess-bench 16w` peaked at `844.61 agg` (vs `810.66`); deterministic physics results shifted slightly to consistent AVX2/FMA fixed values (`drive-into-balls maxBallSpeed=3.268 m/s` bit-identical across all runs; `6R finalPose=(2.990,1.990,-178.270deg)`).
+  - Post-restore QA on AC (`BatteryStatus = 2`): `63/63` non-excluded CTests passed (`CalibrationConfiguratorSmokeTest`, `MatchRecorderSmokeTest`, `PhysicsComparisonDemoSmokeTest` also `3/3` passed), `--scenario all`, `--scenario funnel-trace`, `halsim 6R` (`15.119x`, `0.198s`), and `1R lockstep` (`20.017x`, `0.250s`) passed.
+
+### Trial 20B: Whole-Program Optimization (`/GL` + `/LTCG`) — **BLOCKED (`C1047`)**
+- **Attempt:** Added Release `/GL` compile flag + `/LTCG` static/link flags across CMake targets.
+- **Result:** Clean build failed at link (`FRCBananaSimHeadless.vcxproj`):
+  `LINK : fatal error C1047: The object or library file 'External\jolt\bin\Release\Jolt.lib' was created by a different version of the compiler than other objects like 'HeadlessRunnerMain.obj'` (`14.51` `/GL` inside `Jolt.lib` vs `14.52` `/GL` in host build). Reverted `/GL` + `/LTCG`.
+
+### Trial 20C: Remove `/d2:-ssa-patterns-vect-` Link Flag — **REVERTED (Broken Quaternion Codegen)**
+- **Attempt:** Removed `/d2:-ssa-patterns-vect-` from `CMakeLists.txt` while keeping `/arch:AVX2` against prebuilt `release/Jolt.lib`.
+- **Result:** **Failed QA (`13/68` CTests failed, `[FAIL] field-centric`, `[FAIL] funnel-trace`)**:
+  - `SwerveAdapterTest`, `SimDeviceLockstepTest`, `RobotAssemblerTest`, `MultiRobotWorldTest`, `RoundTripPipelineTest`, `BallChassisContactTest`, etc. failed with tilted/wrong orientations (`gyroPitch=-65.47deg`, `drive-into-balls maxBallSpeed=0.000 m/s`, `6R finalPose=(3.401,2.123,-7.498deg)`). Confirms `/d2:-ssa-patterns-vect-` remains mandatory as long as `14.51 /GL` `Jolt.lib` is linked by MSVC `14.52`. Reverted immediately.
