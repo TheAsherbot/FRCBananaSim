@@ -14,9 +14,11 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <glm/vec3.hpp>
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Schema
 {
@@ -189,6 +191,18 @@ namespace FRCBananaSim::Physics
 
         /** BodyIDs transitioned from active to asleep during the most recent Step(). */
         const std::vector<JPH::BodyID>& LastDeactivatedBodies() const;
+
+        /**
+         * @brief Line-of-sight occlusion raycast for Hybrid Vision mode.
+         *        Tests NonMoving, Moving, and Ground layers (ignoring BroadPhaseLayers::Sensor,
+         *        any sensor bodies, and the camera's own robot BodyIDs). Pulls endpoint back
+         *        along the ray by pullbackM so wall-mounted AprilTags don't self-hit.
+         */
+        bool IsRayOccludedForVision(
+            const glm::vec3& originEngine,
+            const glm::vec3& targetEngine,
+            const std::vector<JPH::BodyID>& ignoredBodies,
+            float pullbackM = 0.06f) const;
 
     private:
         bool isInitialized;

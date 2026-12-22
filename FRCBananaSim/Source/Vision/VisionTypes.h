@@ -16,6 +16,23 @@
 
 namespace FRCBananaSim::Vision
 {
+    enum class VisionPipelineMode
+    {
+        FastAnalytical = 0, // Zero GL render, zero detector, zero occlusion raycast (100% precision)
+        HybridRaycast  = 1, // Zero GL render, zero detector, Jolt occlusion raycast per tag/piece
+        VisionOnly     = 2  // Async GL offscreen render + PBO readback + real AprilTag/Color/ONNX
+    };
+
+    inline const char* ToString(VisionPipelineMode mode)
+    {
+        switch (mode)
+        {
+        case VisionPipelineMode::FastAnalytical: return "fast";
+        case VisionPipelineMode::HybridRaycast:  return "hybrid";
+        default:                                 return "vision";
+        }
+    }
+
     using OcclusionRayFn = std::function<bool(const glm::vec3& originEngine, const glm::vec3& targetEngine)>;
 
     struct LiveGamePiece

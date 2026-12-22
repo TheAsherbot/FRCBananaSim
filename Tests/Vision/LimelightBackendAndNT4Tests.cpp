@@ -6,10 +6,16 @@
 #include "Vision/LimelightBackendAndNT4Tests.h"
 
 #include "Field/FieldSchema.h"
+#include "Headless/HeadlessEnvironment.h"
+#include "Physics/JoltContext.h"
+#include "Physics/PhysicsConfig.h"
 #include "Vision/LimelightHttpServer.h"
 #include "Vision/LimelightNT4Bridge.h"
 #include "Vision/LimelightProfileStore.h"
 #include "Vision/VisionSystem.h"
+
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -466,5 +472,113 @@ namespace FRCBananaSim::Tests
             std::filesystem::remove(tmpStore, ec);
         }
 
+        // 6. Three Limelight Modes (Fast, Hybrid Raycast+Analytical, VisionOnly) & Jolt Occlusion
+        {
+            using namespace FRCBananaSim::Headless;
+            LimelightMode mode = LimelightMode::None;
+            TEST_EXPECT_TRUE(ctx, ParseLimelightMode("fast", mode) && mode == LimelightMode::Analytical);
+            TEST_EXPECT_TRUE(ctx, ParseLimelightMode("analytical", mode) && mode == LimelightMode::Analytical);
+            TEST_EXPECT_TRUE(ctx, ParseLimelightMode("hybrid", mode) && mode == LimelightMode::Hybrid);
+            TEST_EXPECT_TRUE(ctx, ParseLimelightMode("vision", mode) && mode == LimelightMode::Full);
+            TEST_EXPECT_TRUE(ctx, ParseLimelightMode("vision-only", mode) && mode == LimelightMode::Full);
+            TEST_EXPECT_TRUE(ctx, ParseLimelightMode("full", mode) && mode == LimelightMode::Full);
+
+            EnvironmentOptions eo;
+            std::string errMsg;
+            eo.limelight = LimelightMode::Analytical;
+            TEST_EXPECT_TRUE(ctx, ValidateEnvironmentOptions(eo, errMsg));
+            eo.limelight = LimelightMode::Hybrid;
+            TEST_EXPECT_TRUE(ctx, ValidateEnvironmentOptions(eo, errMsg));
+            eo.limelight = LimelightMode::Full;
+            TEST_EXPECT_FALSE(ctx, ValidateEnvironmentOptions(eo, errMsg));
+
+            FRCBananaSim::Physics::JoltContext jolt;
+            TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+            auto& bi = jolt.GetPhysicsSystem().GetBodyInterface();
+
+            const double fieldL = 16.54, fieldW = 8.21;
+            const glm::dvec3 robotNwu(5.0, 4.0, 0.0);
+            const glm::vec3 camEng = Field::FieldCoords::WpiNwuToEngine(glm::dvec3(5.0, 4.0, 0.35), fieldL, fieldW);
+            const glm::vec3 tag7Eng = Field::FieldCoords::WpiNwuToEngine(glm::dvec3(8.5, 4.35, 0.65), fieldL, fieldW);
+            const glm::vec3 tag8Eng = Field::FieldCoords::WpiNwuToEngine(glm::dvec3(8.5, 3.65, 0.65), fieldL, fieldW);
+
+            // Solid wall halfway between camera and Tag 7 only
+            const glm::vec3 wallPos = 0.5f * (camEng + tag7Eng);
+            JPH::Ref<JPH::BoxShape> wallShape = new JPH::BoxShape(JPH::Vec3(0.25f, 0.5f, 0.1f));
+            JPH::BodyCreationSettings wallCfg(wallShape, JPH::RVec3(wallPos.x, wallPos.y, wallPos.z), JPH::Quat::sIdentity(),
+                JPH::EMotionType::Static, FRCBananaSim::Physics::ObjectLayers::NonMoving);
+            JPH::BodyID wallId = bi.CreateAndAddBody(wallCfg, JPH::EActivation::DontActivate);
+
+            // Self-robot body overlapping camera origin (must be ignored via ignoredBodies)
+            JPH::Ref<JPH::BoxShape> selfShape = new JPH::BoxShape(JPH::Vec3(0.35f, 0.35f, 0.35f));
+            JPH::BodyCreationSettings selfCfg(selfShape, JPH::RVec3(camEng.x, camEng.y, camEng.z), JPH::Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, FRCBananaSim::Physics::ObjectLayers::Moving);
+            JPH::BodyID selfId = bi.CreateAndAddBody(selfCfg, JPH::EActivation::DontActivate);
+
+            // Trigger/Sensor body in front of Tag 8 (must NOT occlude)
+            const glm::vec3 sensPos = 0.5f * (camEng + tag8Eng);
+            JPH::Ref<JPH::BoxShape> sensShape = new JPH::BoxShape(JPH::Vec3(0.3f, 0.5f, 0.1f));
+            JPH::BodyCreationSettings sensCfg(sensShape, JPH::RVec3(sensPos.x, sensPos.y, sensPos.z), JPH::Quat::sIdentity(),
+                JPH::EMotionType::Static, FRCBananaSim::Physics::ObjectLayers::Sensor);
+            sensCfg.mIsSensor = true;
+            JPH::BodyID sensId = bi.CreateAndAddBody(sensCfg, JPH::EActivation::DontActivate);
+
+            jolt.GetPhysicsSystem().OptimizeBroadPhase();
+
+            std::vector<JPH::BodyID> ignored = { selfId };
+            TEST_EXPECT_TRUE(ctx, jolt.IsRayOccludedForVision(camEng, tag7Eng, ignored, 0.06f));
+            TEST_EXPECT_FALSE(ctx, jolt.IsRayOccludedForVision(camEng, tag8Eng, ignored, 0.06f));
+
+            const std::vector<Field::AprilTag> hybridTags = {
+                { 7, glm::dvec3(8.5, 4.35, 0.65), 180.0 },
+                { 8, glm::dvec3(8.5, 3.65, 0.65), 180.0 }
+            };
+            LimelightProfileStore emptyStore;
+            VisionSystem vs;
+            RobotCameraConfig cam;
+            cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
+            cam.mountOffsetM = { 0.0, 0.0, 0.35 };
+            cam.optics.sensorNoiseStdDev = 0.0;
+            ApplyCameraHardwarePreset(cam, "limelight_3g");
+            VisionPipelineConfig p0; p0.index = 0; p0.type = "apriltag";
+            cam.pipelines = { p0 };
+            vs.ConfigureFromSidecar({ cam }, emptyStore, "hybridtest");
+            vs.SetAllowAnalyticalHeadless(true);
+            vs.SetCameraActive(0, true);
+            vs.UpdateCpuBudget(0.02);
+            vs.UpdateCameraPoseAndMotion(
+                0,
+                Field::FieldCoords::WpiNwuToEngine(robotNwu, fieldL, fieldW),
+                glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                glm::vec3(0.0f), glm::vec3(0.0f),
+                robotNwu, 0.0, 0.0, 0.0, fieldL, fieldW);
+
+            // Fast mode (no raycast): both tags visible
+            vs.EvaluateCamera(0, hybridTags, fieldL, fieldW, nullptr);
+            {
+                const auto fastSnap = vs.SnapshotCameras();
+                TEST_EXPECT_TRUE(ctx, fastSnap[0].result.valid);
+                TEST_EXPECT_EQ(ctx, fastSnap[0].result.rawfiducials.size(), size_t(14));
+            }
+
+            // Hybrid mode (Jolt raycast): Tag 7 occluded by wall, Tag 8 visible through sensor + self-body
+            vs.EvaluateCamera(0, hybridTags, fieldL, fieldW, nullptr,
+                [&](const glm::vec3& orig, const glm::vec3& tgt)
+                {
+                    return jolt.IsRayOccludedForVision(orig, tgt, ignored, 0.06f);
+                });
+            {
+                const auto hybridSnap = vs.SnapshotCameras();
+                const auto& hr = hybridSnap[0].result;
+                TEST_EXPECT_TRUE(ctx, hr.valid);
+                TEST_EXPECT_EQ(ctx, hr.rawfiducials.size(), size_t(7));
+                TEST_EXPECT_EQ(ctx, static_cast<int>(std::lround(hr.tid)), 8);
+            }
+
+            bi.RemoveBody(wallId); bi.DestroyBody(wallId);
+            bi.RemoveBody(selfId); bi.DestroyBody(selfId);
+            bi.RemoveBody(sensId); bi.DestroyBody(sensId);
+            jolt.Shutdown();
+        }
     }
 }

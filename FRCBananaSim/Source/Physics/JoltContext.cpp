@@ -23,7 +23,10 @@
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Body/BodyActivationListener.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 
 #include <atomic>
 #include <array>
@@ -1895,5 +1898,70 @@ namespace FRCBananaSim::Physics
         if (!contactListener) return {};
         std::lock_guard<std::mutex> lock(contactListener->diagMutex);
         return contactListener->diagLatest;
+    }
+
+    bool JoltContext::IsRayOccludedForVision(
+        const glm::vec3& originEngine,
+        const glm::vec3& targetEngine,
+        const std::vector<JPH::BodyID>& ignoredBodies,
+        float pullbackM) const
+    {
+        if (!isInitialized || !physicsSystem) return false;
+        const glm::vec3 diff = targetEngine - originEngine;
+        const float dist = glm::length(diff);
+        const float pull = std::max(0.0f, pullbackM);
+        if (dist <= pull + 0.02f) return false;
+
+        const glm::vec3 dir = diff * ((dist - pull) / dist);
+        const JPH::RRayCast ray(
+            JPH::RVec3(originEngine.x, originEngine.y, originEngine.z),
+            JPH::Vec3(dir.x, dir.y, dir.z));
+
+        class VisionBPLayerFilter final : public JPH::BroadPhaseLayerFilter
+        {
+        public:
+            bool ShouldCollide(JPH::BroadPhaseLayer inLayer) const override
+            {
+                return inLayer != BroadPhaseLayers::Sensor;
+            }
+        } bpFilter;
+
+        class VisionObjLayerFilter final : public JPH::ObjectLayerFilter
+        {
+        public:
+            bool ShouldCollide(JPH::ObjectLayer inLayer) const override
+            {
+                return inLayer == ObjectLayers::NonMoving
+                    || inLayer == ObjectLayers::Moving
+                    || inLayer == ObjectLayers::Ground;
+            }
+        } objFilter;
+
+        class VisionBodyFilter final : public JPH::BodyFilter
+        {
+        public:
+            VisionBodyFilter(const JPH::BodyID* ignored, size_t count)
+                : ignored_(ignored), count_(count) {}
+            bool ShouldCollide(const JPH::BodyID& inBodyID) const override
+            {
+                for (size_t i = 0; i < count_; ++i)
+                {
+                    if (ignored_[i] == inBodyID) return false;
+                }
+                return true;
+            }
+            bool ShouldCollideLocked(const JPH::Body& inBody) const override
+            {
+                return !inBody.IsSensor();
+            }
+        private:
+            const JPH::BodyID* ignored_ = nullptr;
+            size_t count_ = 0;
+        } bodyFilter(ignoredBodies.empty() ? nullptr : ignoredBodies.data(), ignoredBodies.size());
+
+        JPH::RayCastResult hit;
+        const bool hitAny = physicsSystem->GetNarrowPhaseQueryNoLock().CastRay(
+            ray, hit, bpFilter, objFilter, bodyFilter);
+        return hitAny && hit.mFraction <= 1.0f;
     }
 }

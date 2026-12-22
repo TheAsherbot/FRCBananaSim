@@ -25,7 +25,7 @@ namespace FRCBananaSim::Tools::Fleet
 
         const char* kFieldExtentLabels[] = { "none", "quarter", "half", "full" };
         const char* kBallLabels[] = { "none", "few", "half", "full" };
-        const char* kLimelightLabels[] = { "none", "analytical", "full" };
+        const char* kLimelightLabels[] = { "none", "analytical", "hybrid", "full" };
         const char* kRobotsPerWorkerLabels[] = { "1", "6" };
         const char* kPhaseLabels[] = { "auto", "teleop", "full" };
         const char* kBatteryLabels[] = { "fresh", "sagging" };
@@ -394,7 +394,7 @@ namespace FRCBananaSim::Tools::Fleet
         j["environment"] = {
             { "field", kFieldExtentLabels[std::clamp(m_fieldExtentIdx, 0, 3)] },
             { "balls", kBallLabels[std::clamp(m_ballsIdx, 0, 3)] },
-            { "limelight", kLimelightLabels[std::clamp(m_limelightIdx, 0, 2)] },
+            { "limelight", kLimelightLabels[std::clamp(m_limelightIdx, 0, 3)] },
             { "robotsPerWorker", (m_robotsPerWorkerIdx == 1) ? 6 : 1 },
             { "mechanisms", m_mechanisms },
             { "phase", kPhaseLabels[std::clamp(m_phaseIdx, 0, 2)] },
@@ -484,7 +484,7 @@ namespace FRCBananaSim::Tools::Fleet
             if (JsonString(e, "balls", s))
                 m_ballsIdx = IndexOfLabel(kBallLabels, 4, s, m_ballsIdx);
             if (JsonString(e, "limelight", s))
-                m_limelightIdx = IndexOfLabel(kLimelightLabels, 3, s, m_limelightIdx);
+                m_limelightIdx = (s == "fast") ? 1 : ((s == "vision" || s == "vision-only") ? 3 : IndexOfLabel(kLimelightLabels, 4, s, m_limelightIdx));
             if (JsonInt(e, "robotsPerWorker", i))
                 m_robotsPerWorkerIdx = (i == 6) ? 1 : 0;
             if (JsonBool(e, "mechanisms", b)) m_mechanisms = b;
@@ -1006,8 +1006,10 @@ namespace FRCBananaSim::Tools::Fleet
         ImGui::SeparatorText("Environment");
         Combo("Field", m_fieldExtentIdx, kFieldExtentLabels, 4);
         Combo("Balls", m_ballsIdx, kBallLabels, 4);
-        Combo("Limelight", m_limelightIdx, kLimelightLabels, 3);
+        Combo("Limelight", m_limelightIdx, kLimelightLabels, 4);
         if (m_limelightIdx == 2)
+            HelpText("Hybrid uses Jolt raycast occlusion against field walls & robots + analytical pose.");
+        else if (m_limelightIdx == 3)
             HelpText("Limelight full needs a GL renderer; headless workers will reject it.");
         Combo("Robots per worker", m_robotsPerWorkerIdx, kRobotsPerWorkerLabels, 2);
         {

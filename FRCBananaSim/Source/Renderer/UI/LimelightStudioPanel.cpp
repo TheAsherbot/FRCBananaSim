@@ -109,7 +109,7 @@ namespace FRCBananaSim::Renderer::UI
         bool& ioNt4ServerMode,
         std::string& ioNt4Host,
         uint16_t& ioNt4Port,
-        bool& ioOcclusionRaycast,
+        Vision::VisionPipelineMode& ioVisionMode,
         bool* outNt4ConfigChanged)
     {
         if (!open_) return;
@@ -176,6 +176,26 @@ namespace FRCBananaSim::Renderer::UI
             {
                 ImGui::TextDisabled("Web UI Off (--no-vision-web)");
             }
+        }
+
+        // Vision pipeline fidelity / performance mode selector
+        {
+            static constexpr const char* kVisionModeLabels[] = {
+                "Fast (Analytical Ground Truth)",
+                "Hybrid (Raycast + Analytical)",
+                "Vision Only (Real Pixels)"
+            };
+            int vMode = std::clamp(static_cast<int>(ioVisionMode), 0, 2);
+            ImGui::SetNextItemWidth(260.0f);
+            if (ImGui::Combo("Vision Mode", &vMode, kVisionModeLabels, 3))
+            {
+                ioVisionMode = static_cast<Vision::VisionPipelineMode>(vMode);
+            }
+            ImGui::SameLine();
+            HelpTooltip(
+                "Fast: Analytical ground-truth pose/targets, zero GL render, zero detector, no occlusion raycast.\n"
+                "Hybrid: Jolt physics raycast per AprilTag/piece + analytical pose solve, zero GL render, zero detector.\n"
+                "Vision Only: Async GPU offscreen optics render + PBO readback + real AprilTag/Color/ONNX pipeline.");
         }
 
         // Limelight power: every camera starts inactive; turn each one on individually.
@@ -303,14 +323,21 @@ namespace FRCBananaSim::Renderer::UI
                 ImGui::SameLine();
                 ImGui::Checkbox("3D Ghost Robot Pose", &showGhostPose_);
                 HelpTooltip("Renders cyan (MT1) and green (MT2) wireframe robot silhouettes in the 3D arena viewport.");
-                ImGui::SameLine();
-                ImGui::Checkbox("Jolt Occlusion (Headless Only)", &ioOcclusionRaycast);
 
-                const uint32_t texId = st.runtimeActive ? renderer.GetCameraOutputTexture(st.renderConfig.name) : 0u;
+                const uint32_t texId = (st.runtimeActive && (ioVisionMode == Vision::VisionPipelineMode::VisionOnly || st.config.cameraKind == "driver_usb"))
+                    ? renderer.GetCameraOutputTexture(st.renderConfig.name)
+                    : 0u;
                 if (!st.runtimeActive)
                 {
                     ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.25f, 1.0f),
                         "%s is OFF (inactive). Press Turn On above to start capture/detect/publish.", st.config.name.c_str());
+                }
+                else if (ioVisionMode != Vision::VisionPipelineMode::VisionOnly && st.config.cameraKind != "driver_usb")
+                {
+                    ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
+                        "%s running in %s mode (zero GL pixel render).",
+                        st.config.name.c_str(),
+                        ioVisionMode == Vision::VisionPipelineMode::FastAnalytical ? "Fast (Analytical)" : "Hybrid (Raycast + Analytical)");
                 }
                 const float availW = std::max(240.0f, ImGui::GetContentRegionAvail().x);
                 const float aspect = static_cast<float>(std::max(1, st.renderConfig.intrinsics.height))

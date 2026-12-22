@@ -577,6 +577,7 @@ int main(int argc, char* argv[])
     bool enableVisionWeb = true;
     bool profileFrames = false;
     bool activateLimelights = false;
+    FRCBananaSim::Vision::VisionPipelineMode visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::VisionOnly;
     double exitAfterSimS = 0.0;
     uint64_t exitAfterFrames = 0;
     std::string fieldOverride;
@@ -601,6 +602,36 @@ int main(int argc, char* argv[])
         else if (arg == "--activate-limelights")
         {
             activateLimelights = true;
+        }
+        else if (arg == "--limelight" && i + 1 < argc)
+        {
+            const std::string modeStr = argv[++i] ? argv[i] : "";
+            if (modeStr == "fast" || modeStr == "analytical")
+                visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::FastAnalytical;
+            else if (modeStr == "hybrid")
+                visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::HybridRaycast;
+            else if (modeStr == "vision" || modeStr == "vision-only" || modeStr == "full")
+                visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::VisionOnly;
+            else
+            {
+                std::cerr << "Unknown --limelight mode '" << modeStr << "' (expected fast|analytical|hybrid|vision|full)\n";
+                return 2;
+            }
+        }
+        else if (arg.rfind("--limelight=", 0) == 0)
+        {
+            const std::string modeStr = arg.substr(12);
+            if (modeStr == "fast" || modeStr == "analytical")
+                visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::FastAnalytical;
+            else if (modeStr == "hybrid")
+                visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::HybridRaycast;
+            else if (modeStr == "vision" || modeStr == "vision-only" || modeStr == "full")
+                visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::VisionOnly;
+            else
+            {
+                std::cerr << "Unknown --limelight mode '" << modeStr << "' (expected fast|analytical|hybrid|vision|full)\n";
+                return 2;
+            }
         }
         else if (arg == "--exit-after-sim-s" && i + 1 < argc)
         {
@@ -665,6 +696,7 @@ int main(int argc, char* argv[])
                   << "  --nt4-port <port>    NT4 port (default: 5810)\n"
 
                   << "  --nt4-server         Run embedded standalone NT4 server instead of client\n"
+                  << "  --limelight <mode>   Limelight mode: fast|analytical|hybrid|vision|full (default: vision)\n"
                   << "  --no-vision-web      Disable embedded Limelight Web UI (:5801) / MJPEG (:5800) / REST (:5807)\n";
 
         return 0;
@@ -736,7 +768,9 @@ int main(int argc, char* argv[])
     FRCBananaSim::Vision::LimelightNT4Bridge limelightNt4;
     FRCBananaSim::Vision::LimelightHttpServer limelightHttp;
 
-    bool visionOcclusionRaycast = true;
+    visionSystem.SetAllowAnalyticalHeadless(
+        visionPipelineMode != FRCBananaSim::Vision::VisionPipelineMode::VisionOnly);
+
     auto syncLimelightNt4 = [&]()
     {
         if (nt4ServerMode)
@@ -756,6 +790,22 @@ int main(int argc, char* argv[])
     const glm::vec3 robotSpawnPos(0.0f, 0.002f, 0.0f);
     FRCBananaSim::Core::RobotSlot* slot0 = world.GetSlot(0);
     FRCBananaSim::Robot::AssembledRobot& robot = slot0->robot;
+    std::vector<JPH::BodyID> visionSelfIgnoreBodies;
+    auto rebuildVisionSelfIgnoreBodies = [&]()
+    {
+        visionSelfIgnoreBodies.clear();
+        auto addEnt = [&](Entity ent)
+        {
+            if (ent == FRCBananaSim::Core::ECS::invalidEntity || !scene.IsAlive(ent)) return;
+            if (auto* rb = scene.GetComponent<FRCBananaSim::Physics::Components::RigidBodyComponent>(ent))
+            {
+                if (!rb->bodyID.IsInvalid()) visionSelfIgnoreBodies.push_back(rb->bodyID);
+            }
+        };
+        addEnt(robot.chassisEntity);
+        for (const auto& [name, ent] : robot.linkEntities) addEnt(ent);
+    };
+    rebuildVisionSelfIgnoreBodies();
     FRCBananaSim::Robot::Schema::RobotSidecar& loadedSidecar = slot0->loadedSidecar;
     SimInputs& robotInputs = slot0->inputs;
     SimOutputs& robotOutputs = slot0->outputs;
@@ -2190,11 +2240,22 @@ int main(int argc, char* argv[])
             scene.RenderUpdateSystems();
         }
 
-        // B2. Block 11 Pixel-Only Vision: Async Double-Buffered PBO Readback -> Pixel Solvers -> LatencyRingBuffer -> NT4
+        // B2. Limelight Vision (3 modes: FastAnalytical | HybridRaycast | VisionOnly)
         {
             FRCBananaSim::Telemetry::SliceProfiler::ScopedNs llScope(frameProf, profStats.renderLimelightNs);
             static double s_prevVisionSimTimeS = 0.0;
             static double s_monotonicVisionSimS = 0.0;
+            static FRCBananaSim::Vision::VisionPipelineMode s_lastVisionMode = visionPipelineMode;
+            if (visionPipelineMode != s_lastVisionMode)
+            {
+                if (s_lastVisionMode == FRCBananaSim::Vision::VisionPipelineMode::VisionOnly)
+                {
+                    visionSystem.WaitForAsyncIdle();
+                }
+                visionSystem.SetAllowAnalyticalHeadless(
+                    visionPipelineMode != FRCBananaSim::Vision::VisionPipelineMode::VisionOnly);
+                s_lastVisionMode = visionPipelineMode;
+            }
             if (simTimeS < s_prevVisionSimTimeS)
             {
                 s_prevVisionSimTimeS = simTimeS;
@@ -2209,6 +2270,8 @@ int main(int argc, char* argv[])
 
             const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
 
+            if (visionPipelineMode == FRCBananaSim::Vision::VisionPipelineMode::VisionOnly)
+            {
             // 1. Consume completed async PBO frames from previous renders (zero GPU stall)
             static std::shared_ptr<const std::vector<FRCBananaSim::Field::AprilTag>> s_sharedAprilTags;
             static size_t s_sharedTagsCount = static_cast<size_t>(-1);
@@ -2353,6 +2416,86 @@ int main(int argc, char* argv[])
                     }
                 }
             }
+            } // end VisionOnly
+            else
+            {
+                // Fast (Analytical) or Hybrid (Jolt Raycast + Analytical): zero GL render, zero pixel detector.
+                const bool useHybridRay = (visionPipelineMode == FRCBananaSim::Vision::VisionPipelineMode::HybridRaycast);
+                if (useHybridRay && visionSelfIgnoreBodies.empty())
+                {
+                    rebuildVisionSelfIgnoreBodies();
+                }
+                const FRCBananaSim::Vision::OcclusionRayFn rayFn = useHybridRay
+                    ? FRCBananaSim::Vision::OcclusionRayFn([&](const glm::vec3& originEng, const glm::vec3& targetEng) -> bool
+                    {
+                        return joltContext.IsRayOccludedForVision(originEng, targetEng, visionSelfIgnoreBodies, 0.06f);
+                    })
+                    : FRCBananaSim::Vision::OcclusionRayFn{};
+
+                const auto camsDueSnap = visionSystem.SnapshotCameras();
+                bool anyEval = false;
+                for (const auto& c : camsDueSnap)
+                {
+                    if (c.config.enabled && c.runtimeActive && c.dueThisStep && c.config.cameraKind != "driver_usb")
+                    {
+                        anyEval = true;
+                        break;
+                    }
+                }
+                if (anyEval)
+                {
+                    const auto chassisWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, robot.chassisEntity, &joltContext);
+                    const glm::dvec3 robotPosNwu = FRCBananaSim::Field::FieldCoords::EngineToWpiNwu(
+                        glm::dvec3(chassisWorld.position), fieldLenM, fieldWidM);
+                    const glm::dquat robotQuatNwu = FRCBananaSim::Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisWorld.rotation);
+                    const glm::dvec3 robotEulerNwu = glm::eulerAngles(robotQuatNwu);
+                    const double robotRollDeg = glm::degrees(robotEulerNwu.x);
+                    const double robotPitchDeg = glm::degrees(robotEulerNwu.y);
+                    const double robotYawDeg = glm::degrees(robotEulerNwu.z);
+
+                    for (size_t ci = 0; ci < camsDueSnap.size(); ++ci)
+                    {
+                        const auto& camStCopy = camsDueSnap[ci];
+                        if (!camStCopy.config.enabled || !camStCopy.runtimeActive || !camStCopy.dueThisStep
+                            || camStCopy.config.cameraKind == "driver_usb")
+                        {
+                            continue;
+                        }
+                        Entity mountEntity = robot.chassisEntity;
+                        if (!camStCopy.config.parentLink.empty())
+                        {
+                            auto lit = robot.linkEntities.find(camStCopy.config.parentLink);
+                            if (lit != robot.linkEntities.end()) mountEntity = lit->second;
+                        }
+                        const auto linkWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, mountEntity, &joltContext);
+                        visionSystem.UpdateCameraPoseAndMotion(
+                            ci,
+                            linkWorld.position,
+                            linkWorld.rotation,
+                            linkWorld.linearVelocity,
+                            linkWorld.angularVelocity,
+                            robotPosNwu,
+                            robotRollDeg,
+                            robotPitchDeg,
+                            robotYawDeg,
+                            fieldLenM,
+                            fieldWidM);
+                        visionSystem.EvaluateCamera(
+                            ci,
+                            fieldAprilTags,
+                            fieldLenM,
+                            fieldWidM,
+                            world.GetPieceManager(),
+                            rayFn);
+                    }
+                }
+                if (limelightNt4.IsRunning())
+                {
+                    FRCBananaSim::Telemetry::SliceProfiler::ScopedNs nt4Scope(frameProf, profStats.limelightNt4Ns);
+                    limelightNt4.Publish(visionSystem, s_monotonicVisionSimS);
+                    if (anyEval) limelightNt4.Flush();
+                }
+            }
         }
 
         // C. Immediate-mode debug wireframes (queued lines, flushed
@@ -2436,7 +2579,7 @@ int main(int argc, char* argv[])
                 nt4ServerMode,
                 nt4Host,
                 nt4Port,
-                visionOcclusionRaycast,
+                visionPipelineMode,
                 &nt4Changed);
             if (nt4Changed) syncLimelightNt4();
         }

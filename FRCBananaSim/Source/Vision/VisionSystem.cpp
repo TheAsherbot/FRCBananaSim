@@ -1737,7 +1737,14 @@ namespace FRCBananaSim::Vision
                 double cd = 0.0;
                 if (!intr.ProjectWorldPoint(pose.viewMatrix, mp.centerEng, centerPx, cd, false)) continue;
                 if (!inCrop(centerPx.x, centerPx.y)) continue;
-                if (occlusionRay && occlusionRay(pose.worldPosEngine, mp.centerEng)) continue;
+                if (occlusionRay)
+                {
+                    const float pull = static_cast<float>(mp.radiusM + 0.03);
+                    const glm::vec3 diff = mp.centerEng - pose.worldPosEngine;
+                    const float d = glm::length(diff);
+                    const glm::vec3 checkPt = (d > pull + 0.02f) ? (mp.centerEng - diff * (pull / d)) : mp.centerEng;
+                    if (occlusionRay(pose.worldPosEngine, checkPt)) continue;
+                }
 
                 const double halfPxW = (mp.radiusM / std::max(0.1, cd)) * intr.fx;
                 const double halfPxH = (mp.radiusM / std::max(0.1, cd)) * intr.fy;

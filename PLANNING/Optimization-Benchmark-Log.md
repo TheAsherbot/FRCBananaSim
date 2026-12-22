@@ -631,3 +631,29 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
     - `[sub] PBO Map+Flip+Copy` = **`0.303 ms/frame`** at 300f (`0.856 ms` per PBO readback vs `2.46 ms` in 16B — **`-94.0%`** amortized, **`2.87×` faster per readback**)
     - `RenderSimCamera + AsyncDMA` = **`0.365 ms/frame`** at 300f (vs `1.768 ms` in 16B)
   - **QA:** **`5 / 5`** Vision & Camera CTest suites passed (`LimelightFetchTest`, `OffscreenViewportTest`, `Block10CameraTest`, `LimelightBackendAndNT4Test`, `Block11PixelVisionTest` in `6.60 s`).
+
+### Trial 16D — Three Limelight Modes (`Fast`, `Hybrid`, `VisionOnly`) Across Main, Headless/Fleet, & UI (**KEPT**)
+- **Hypothesis:** Users need three distinct speed/fidelity operating modes for Limelights across interactive GUI and headless/Fleet workflows:
+  1. **Fast (`Analytical`)**: Zero GL render, zero pixel detector, zero raycast — exact analytical ground-truth solve (`Main` + `Headless` + `Fleet`).
+  2. **Hybrid (`Raycast + Analytical`)**: Zero GL render, zero pixel detector — Jolt physics raycast per camera-frustum AprilTag and game piece against `ObjectLayers::NonMoving`, `Moving`, and `Ground` (ignoring `BroadPhaseLayers::Sensor`, sensor triggers, and self-robot `BodyID`s; pulling back `0.06 m` from AprilTag walls / `radius + 0.03 m` from game pieces), dropping occluded targets and analytically solving from visible targets (`Main` + `Headless` + `Fleet`).
+  3. **Vision Only (`Full`)**: Async GL optics render + GPU `R8`/PBO readback + async AprilTag/Color/ONNX/JPEG pipeline (`Main` interactive only; rejected fail-closed in `FRCBananaSimHeadless` with exit code `2`).
+- **Files Changed:** [VisionTypes.h](FRCBananaSim/Source/Vision/VisionTypes.h), [VisionSystem.cpp](FRCBananaSim/Source/Vision/VisionSystem.cpp), [JoltContext.h](FRCBananaSim/Source/Physics/JoltContext.h), [JoltContext.cpp](FRCBananaSim/Source/Physics/JoltContext.cpp), [HeadlessEnvironment.h](FRCBananaSim/Source/Headless/HeadlessEnvironment.h), [HeadlessRunnerMain.cpp](FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp), [FleetApp.cpp](FRCBananaSim/Source/Tools/Fleet/FleetApp.cpp), [LimelightStudioPanel.h](FRCBananaSim/Source/Renderer/UI/LimelightStudioPanel.h), [LimelightStudioPanel.cpp](FRCBananaSim/Source/Renderer/UI/LimelightStudioPanel.cpp), [Main.cpp](FRCBananaSim/Source/Main.cpp), [LimelightBackendAndNT4Tests.cpp](Tests/Vision/LimelightBackendAndNT4Tests.cpp)
+- **A/B Results (All 3 Modes, 2× AprilTag Limelights Active, `300` frames on `FRCBananaSim.exe`):**
+  - **Mode 1 — Fast (`--limelight fast`):** **`avgFps = 920.34 FPS` (`avgFrameMs = 1.09 ms/frame`)**, `achievedSpeedX = 0.992x`, `Limelight Vision = 0.020 ms/frame`, `RenderSimCamera = 0`, `PBO = 0`
+  - **Mode 2 — Hybrid (`--limelight hybrid`):** **`avgFps = 913.55 FPS` (`avgFrameMs = 1.09 ms/frame`)**, `achievedSpeedX = 0.993x`, `Limelight Vision = 0.021 ms/frame`, `RenderSimCamera = 0`, `PBO = 0`
+  - **Mode 3 — Vision Only (`--limelight vision`):** **`avgFps = 635.44 FPS` (`avgFrameMs = 1.57 ms/frame`)**, `achievedSpeedX = 0.990x`, `Limelight Vision = 0.553 ms/frame` (`PBO Map+Flip+Copy = 0.311 ms`, `ProcessCameraPixels = 0.000 ms`, `RenderSimCamera = 107`, `PBO = 106`)
+  - **Headless `halsim` (`20x`, 5s, `--profile-slices --synthetic-lockstep`):**
+    - `--limelight fast`: **`19.868x`** (`cpuMsPerStep = 0.308`, `Analytical Vision = 0.1018 ms/slice`, `finalPose = (3.246,4.014,0.002deg)`)
+    - `--limelight hybrid`: **`20.035x`** (`cpuMsPerStep = 0.266`, `Analytical Vision = 0.0870 ms/slice`, `finalPose = (3.246,4.014,0.002deg)`)
+    - `--limelight full` / `vision`: rejected fail-closed (`exit code 2`)
+  - **QA:** **`8 / 8`** Vision/Render/Fleet CTests passed (`LimelightFetchTest`, `OffscreenViewportTest`, `Block9RenderTest`, `Block10CameraTest`, `LimelightBackendAndNT4Test` w/ Jolt Hybrid wall/self/sensor occlusion test, `Block11PixelVisionTest`, `FleetCoordinatorTest`, `FleetBenchmarkTest` in `12.73 s`), **`64 / 64`** non-excluded CTest suites passed (`8` pre-existing excluded targets unchanged), `Headless --scenario all` passed (`drive-into-balls avgMs=0.5255`, `intake-drive avgMs=0.4908`), `Fleet.exe --benchmark --benchmark-workers 1,4,8,16 --benchmark-seconds 3` passed (`1w=20.046x`, `4w=80.082x`, `8w=158.622x`, `16w=313.467 aggSimS/wallS`).
+
+### Optimization #9 Session Summary (UI / Renderer & Limelight Vision: Step 0 `b90e6c9` -> Trial 16D)
+| Metric | Step 0 UI Baseline (`b90e6c9`) | Final (Trial 16D) | Delta |
+|---|---:|---:|---:|
+| Interactive Idle (`No Limelights`, `200f`/`500f`) | `462.74 FPS` (`2.16 ms/frame`) | **`538.46–588.98 FPS` (`1.86–1.70 ms`)** | **`+16.4%` to `+27.3%` FPS** (`PreSync -77%`) |
+| Active Limelights (`Vision Only`, `300f`) | `7.35 FPS` (`135.98 ms`, `0.288x RT`) | **`635.44 FPS` (`1.57 ms`, `0.990x RT`)** | **`86.5×` higher FPS (`-98.8%` frame time!)** |
+| Active Limelights (`Hybrid: Raycast + Analytical`) | N/A | **`913.55 FPS` (`1.09 ms` Main / `20.035x` Headless)** | **Zero GL, Jolt occlusion** |
+| Active Limelights (`Fast: Analytical`) | N/A | **`920.34 FPS` (`1.09 ms` Main / `19.868x` Headless)** | **Zero GL, exact truth** |
+| Main-Thread `ProcessCameraPixels` (`Vision Only`) | `123.931 ms/frame` (`91.1%`) | **`0.000 ms/frame`** (async worker) | **`-100%` main-thread stall** |
+| `PBO Map+Flip+Copy` (`Vision Only`) | `5.061 ms/frame` | **`0.311 ms/frame`** (`GPU R8 Luma + 3-PBO`) | **`-93.9%`** |

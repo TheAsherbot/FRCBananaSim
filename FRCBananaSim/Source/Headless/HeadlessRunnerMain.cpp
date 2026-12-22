@@ -119,7 +119,7 @@ namespace
             << "  --pose <x,y,headingDeg>  Start pose, WPILib NWU meters/degrees\n"
             << "  --field-extent none|quarter|half|full   Kept fraction of the pack field (Blue side)\n"
             << "  --balls none|few|half|full              Kept fraction of pack pieces (few=1/8)\n"
-            << "  --limelight none|analytical|full        full=pixel vision, needs GL (fails here)\n"
+            << "  --limelight none|fast|analytical|hybrid|vision|full  fast/analytical/hybrid run here; vision/full need GL\n"
             << "  --robots-per-worker 1|6  Robots in this worker (6 = full match slots)\n"
             << "  --mechanisms on|off      off = drive-only (mechanism stages skipped)\n"
             << "  --phase auto|teleop|full Match phase (duration from pack timing; DS via WS)\n"
@@ -287,7 +287,7 @@ namespace
             else if (m)
             {
                 if (!Headless::ParseLimelightMode(v, opts.env.limelight))
-                    return badEnum("--limelight", "none|analytical|full");
+                    return badEnum("--limelight", "none|fast|analytical|hybrid|vision|full");
                 opts.limelightExplicit = true;
             }
             else if (!valueFor("--robots-per-worker", v, m)) return false;
@@ -1473,7 +1473,8 @@ namespace
     bool RunHalSimServerScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
     {
         const auto& env = opts.env;
-        const bool analytical = env.limelight == Headless::LimelightMode::Analytical;
+        const bool hybridOcclusion = (env.limelight == Headless::LimelightMode::Hybrid);
+        const bool analytical = (env.limelight == Headless::LimelightMode::Analytical || hybridOcclusion);
 
         // Duration: --exit-after-sim-s wins, then explicit phase
         // duration from the pack's match timing, then --seconds.
@@ -1571,7 +1572,8 @@ namespace
                 for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
                     visionSystem.SetCameraActive(ci, true);
                 limelightNt4.StartClient("127.0.0.1", env.nt4Port);
-                std::cout << "  Headless analytical vision ENABLED (--limelight analytical) for "
+                std::cout << "  Headless " << (hybridOcclusion ? "hybrid (raycast + analytical)" : "fast analytical")
+                          << " vision ENABLED (--limelight " << Headless::ToString(env.limelight) << ") for "
                           << visionSystem.GetCameraCount() << " camera(s), NT4 port "
                           << env.nt4Port << ".\n";
             }
@@ -1583,22 +1585,47 @@ namespace
         }
         else if (analytical)
         {
-            std::cout << "  WARNING: --limelight analytical but robot sidecar declares "
-                         "no cameras; vision has no effect.\n";
+            std::cout << "  WARNING: --limelight " << Headless::ToString(env.limelight)
+                      << " but robot sidecar declares no cameras; vision has no effect.\n";
+        }
+
+        std::vector<JPH::BodyID> visionSelfIgnoreBodies;
+        if (hybridOcclusion && slot)
+        {
+            auto addEnt = [&](Core::ECS::Core::Entity ent)
+            {
+                if (ent == Core::ECS::Core::invalidEntity || !world.GetScene().IsAlive(ent)) return;
+                if (auto* rb = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(ent))
+                {
+                    if (!rb->bodyID.IsInvalid()) visionSelfIgnoreBodies.push_back(rb->bodyID);
+                }
+            };
+            addEnt(slot->robot.chassisEntity);
+            for (const auto& [name, ent] : slot->robot.linkEntities) addEnt(ent);
         }
 
         auto updateVision = [&]()
         {
             if (!analytical || !slot || visionSystem.GetCameraCount() == 0) return;
+            const bool prof = Telemetry::SliceProfiler::IsEnabled();
+            Telemetry::SliceProfiler::ScopedNs visionScope(prof, Telemetry::SliceProfiler::Mutable().visionAnalyticalNs);
+            const Vision::OcclusionRayFn rayFn = hybridOcclusion
+                ? Vision::OcclusionRayFn([&](const glm::vec3& originEng, const glm::vec3& targetEng) -> bool
+                {
+                    return world.GetJoltContext().IsRayOccludedForVision(
+                        originEng, targetEng, visionSelfIgnoreBodies, 0.06f);
+                })
+                : Vision::OcclusionRayFn{};
             visionSystem.UpdateCpuBudget(0.005);
             if (limelightNt4.IsRunning()) limelightNt4.PollSubscribers(visionSystem);
             const auto chassisW = Robot::LinkFrame::GetWorld(world.GetScene(), slot->robot.chassisEntity, &world.GetJoltContext());
             const glm::dvec3 rNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(chassisW.position), fieldLenM, fieldWidM);
             const glm::dquat rQ = Robot::Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(chassisW.rotation);
             const glm::dvec3 rEul = glm::eulerAngles(rQ);
-            for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+            const auto camsSnap = visionSystem.SnapshotCameras();
+            for (size_t ci = 0; ci < camsSnap.size(); ++ci)
             {
-                const auto& camSt = visionSystem.GetCameras()[ci];
+                const auto& camSt = camsSnap[ci];
                 if (!camSt.config.enabled || !camSt.runtimeActive || !camSt.dueThisStep) continue;
                 Core::ECS::Core::Entity mountEnt = slot->robot.chassisEntity;
                 if (!camSt.config.parentLink.empty())
@@ -1610,7 +1637,7 @@ namespace
                 visionSystem.UpdateCameraPoseAndMotion(
                     ci, linkW.position, linkW.rotation, linkW.linearVelocity, linkW.angularVelocity,
                     rNwu, glm::degrees(rEul.x), glm::degrees(rEul.y), glm::degrees(rEul.z), fieldLenM, fieldWidM);
-                visionSystem.EvaluateCamera(ci, fieldTags, fieldLenM, fieldWidM, world.GetPieceManager());
+                visionSystem.EvaluateCamera(ci, fieldTags, fieldLenM, fieldWidM, world.GetPieceManager(), rayFn);
             }
             if (limelightNt4.IsRunning())
             {
