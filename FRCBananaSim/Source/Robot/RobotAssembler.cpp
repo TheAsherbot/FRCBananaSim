@@ -2732,7 +2732,7 @@ namespace FRCBananaSim::Robot
         if (robot.mechanismsEnabled && robot.flywheelSystem)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preFlywheelNs);
-            robot.flywheelSystem->FixedUpdate(dt);
+            robot.flywheelSystem->FixedUpdate(dt, joltStepActive);
         }
 
         // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model).

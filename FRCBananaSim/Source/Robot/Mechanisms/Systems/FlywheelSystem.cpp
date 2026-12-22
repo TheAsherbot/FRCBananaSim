@@ -35,7 +35,31 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
     FlywheelSystem::~FlywheelSystem()
     {}
 
+    void FlywheelSystem::RefreshFlywheelCacheIfNeeded()
+    {
+        const std::size_t count = scene.GetComponentCount<FlywheelComponent>();
+        if (!flywheelCacheDirty && count == cachedFlywheelCount)
+        {
+            return;
+        }
+        cachedFlywheelCount = count;
+        ownedFlywheels.clear();
+        scene.Each<FlywheelComponent>([&](Core::ECS::Core::Entity entity, FlywheelComponent&)
+        {
+            if (IsEntityOwned(entity))
+            {
+                ownedFlywheels.push_back(entity);
+            }
+        });
+        flywheelCacheDirty = false;
+    }
+
     void FlywheelSystem::FixedUpdate(double dt)
+    {
+        FixedUpdate(dt, true);
+    }
+
+    void FlywheelSystem::FixedUpdate(double dt, bool syncVisual)
     {
         SIM_PROFILE_SCOPE("FlywheelSystem::FixedUpdate");
 
@@ -44,11 +68,15 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        scene.Each<FlywheelComponent>([&](Core::ECS::Core::Entity entity, FlywheelComponent& flywheel)
+        RefreshFlywheelCacheIfNeeded();
+
+        for (Core::ECS::Core::Entity entity : ownedFlywheels)
         {
-            if (!IsEntityOwned(entity)) return;
-            UpdateFlywheel(flywheel, dt);
-        });
+            if (auto* flywheel = scene.GetComponent<FlywheelComponent>(entity))
+            {
+                UpdateFlywheel(*flywheel, dt, syncVisual);
+            }
+        }
     }
 
     void FlywheelSystem::RenderUpdate()
@@ -119,7 +147,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         });
     }
 
-    void FlywheelSystem::UpdateFlywheel(FlywheelComponent& flywheel, double dt)
+    void FlywheelSystem::UpdateFlywheel(FlywheelComponent& flywheel, double dt, bool syncVisual)
     {
         Model::FlywheelPlantParams params;
         params.motor = flywheel.motorModel;
@@ -167,13 +195,15 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         const double recoilTorque = -accelTorque;
         flywheel.recoilTorqueNm = recoilTorque;
 
-        if (flywheel.parentEntity != invalidEntity && joltContext && joltContext->IsInitialized())
+        const bool joltReady = (joltContext && joltContext->IsInitialized());
+        if (flywheel.parentEntity != invalidEntity && joltReady && std::abs(recoilTorque) > 1e-4)
         {
             auto* parentRb = scene.GetComponent<RigidBodyComponent>(flywheel.parentEntity);
-            if (parentRb && !parentRb->bodyID.IsInvalid() && std::abs(recoilTorque) > 1e-4)
+            if (parentRb && !parentRb->bodyID.IsInvalid() &&
+                parentRb->motionType == Physics::Components::BodyMotionType::Dynamic)
             {
-                JPH::BodyInterface& bi = joltContext->GetBodyInterface();
-                if (bi.GetMotionType(parentRb->bodyID) == JPH::EMotionType::Dynamic)
+                JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
+                if (bi.IsAdded(parentRb->bodyID))
                 {
                     JPH::RMat44 com = bi.GetCenterOfMassTransform(parentRb->bodyID);
 
@@ -188,12 +218,37 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
         }
 
-        // 7. Synchronize Visual Link Pose with Parent Body
-        if (flywheel.visualEntity != invalidEntity && flywheel.parentEntity != invalidEntity)
+        // 7. Synchronize Visual Link Pose with Parent Body (only needed at 200 Hz before Jolt step)
+        if (syncVisual && flywheel.visualEntity != invalidEntity && flywheel.parentEntity != invalidEntity)
         {
-            auto linkPose = LinkFrame::GetWorld(scene, flywheel.parentEntity, joltContext);
-            glm::vec3 parentPos = linkPose.position;
-            glm::quat parentRot = linkPose.rotation;
+            glm::vec3 parentPos(0.0f);
+            glm::quat parentRot(1.0f, 0.0f, 0.0f, 0.0f);
+            auto* parentRb = scene.GetComponent<RigidBodyComponent>(flywheel.parentEntity);
+            const bool ecsIsTruth = !parentRb ||
+                parentRb->motionType == Physics::Components::BodyMotionType::Kinematic ||
+                parentRb->motionType == Physics::Components::BodyMotionType::Static;
+
+            if (!ecsIsTruth && parentRb && !parentRb->bodyID.IsInvalid() && joltReady)
+            {
+                const JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
+                if (bi.IsAdded(parentRb->bodyID))
+                {
+                    JPH::RVec3 jp = bi.GetPosition(parentRb->bodyID);
+                    JPH::Quat jq = bi.GetRotation(parentRb->bodyID);
+                    parentPos = glm::vec3(static_cast<float>(jp.GetX()), static_cast<float>(jp.GetY()), static_cast<float>(jp.GetZ()));
+                    parentRot = glm::quat(jq.GetW(), jq.GetX(), jq.GetY(), jq.GetZ());
+                }
+            }
+            else if (auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel.parentEntity))
+            {
+                parentPos = wt->worldPosition;
+                parentRot = wt->worldRotation;
+            }
+            else if (auto* pt = scene.GetComponent<TransformComponent>(flywheel.parentEntity))
+            {
+                parentPos = pt->position;
+                parentRot = pt->rotation;
+            }
 
             {
                 glm::vec3 axis = glm::normalize(flywheel.spinAxis);
@@ -215,12 +270,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                     wt->worldRotation = worldRot;
                 }
 
-                if (joltContext && joltContext->IsInitialized())
+                if (joltReady)
                 {
                     auto* visRb = scene.GetComponent<RigidBodyComponent>(flywheel.visualEntity);
                     if (visRb && !visRb->bodyID.IsInvalid())
                     {
-                        JPH::BodyInterface& bi = joltContext->GetBodyInterface();
+                        JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
                         bi.SetPositionAndRotation(
                             visRb->bodyID,
                             JPH::RVec3(worldPos.x, worldPos.y, worldPos.z),

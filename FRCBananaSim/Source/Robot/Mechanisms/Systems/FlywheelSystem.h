@@ -38,6 +38,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          * @param dt Timestep duration in seconds (typically 0.005 s).
          */
         virtual void FixedUpdate(double dt) override;
+        void FixedUpdate(double dt, bool syncVisual);
 
         /**
          * @brief Synchronizes flywheel visual rotation quaternion in RenderUpdate.
@@ -59,6 +60,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             {
                 ownedMask[e] = 1;
             }
+            flywheelCacheDirty = true;
         }
 
     private:
@@ -67,13 +69,14 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
         }
 
+        void RefreshFlywheelCacheIfNeeded();
+
         std::vector<std::uint8_t> ownedMask;
-        /**
-         * @brief Solves 1D semi-implicit rotational ODE across sub-steps for a single flywheel instance.
-         * @param flywheel Mutable reference to FlywheelComponent.
-         * @param dt Timestep duration in seconds.
-         */
-        void UpdateFlywheel(Components::FlywheelComponent& flywheel, double dt);
+        std::vector<Core::ECS::Core::Entity> ownedFlywheels;
+        std::size_t cachedFlywheelCount = 0;
+        bool flywheelCacheDirty = true;
+
+        void UpdateFlywheel(Components::FlywheelComponent& flywheel, double dt, bool syncVisual);
 
         Physics::JoltContext* joltContext;
     };
