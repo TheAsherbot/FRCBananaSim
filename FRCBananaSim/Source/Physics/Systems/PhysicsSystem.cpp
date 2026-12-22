@@ -585,6 +585,7 @@ namespace FRCBananaSim::Physics::Systems
             JPH::Quat joltRot(spawnRot.x, spawnRot.y, spawnRot.z, spawnRot.w);
 
             JPH::BodyCreationSettings bodySettings(shape, joltPos, joltRot, motionType, layer);
+            bodySettings.mUserData = static_cast<JPH::uint64>(entity) + 1ULL;
             bodySettings.mFriction = rigidBody->friction;
             bodySettings.mRestitution = rigidBody->restitution;
             bodySettings.mLinearDamping = rigidBody->linearDamping;

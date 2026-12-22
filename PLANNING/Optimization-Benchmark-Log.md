@@ -345,3 +345,22 @@ Measured prior to Trial 7A:
   - `halsim` ST Lockstep (`20x`, 5s): **`cpuMsPerStep=0.566` (vs `0.626`, -9.6%)**, `wallTimeS=0.257s`, **`finalPose=(3.246,4.014,0.002deg)` (bit-exact)**, **`SyncManagedPieceStates` = `4.12 ms` (vs `7.88 ms`, -47.7%)**, `1 kHz Robot Pipeline` = `66.80 ms` (vs `71.23 ms`)
   - `Fleet.exe --workers 16 --seconds 3`: `1w=20.018x` (`cpu=25.8%` host background variance during multi-worker sweep)
   - **QA:** **`38 / 38`** CTest suites passed (`23.82 s`); `funnel-trace`, `all`, and `--ball-mode custom` (`wallS=0.332s`) passed.
+
+### Trial 9D — `RollerContactSystem` Jolt `BroadPhaseQuery::CollideAABox` ROI, Lock-Free `BodyInterface`, Cached Roller Geometry & Active-Channel `Finalize` Gate (**KEPT**)
+- **Hypothesis:** `RollerContactSystem::UpdateRollerContacts` scanned all `408` ECS `GamePieceComponent` entities twice per tick (`hasAnyPieces` + full ROI loop with `TryGetBody` per piece), computed `glm::normalize`/`glm::length` per roller×piece check, resolved `resolveDynamicReactionBody` inside contact reaction loops, acquired `GetBodyInterface()` locks, and `FinalizeAnalyticContacts` scanned all 408 pieces at 200 Hz even when zero balls entered an analytic channel. Storing `entity + 1` in `BodyCreationSettings::mUserData`, querying Jolt's `BroadPhaseQuery::CollideAABox` for `ObjectLayers::GamePiece` (with deterministic `entity` sort), switching to `GetBodyInterfaceNoLock()`, precomputing `axisD`/`velMagMps`/`halfLengthM`/`reactionBodyID` on `ActiveRoller`, and short-circuiting `FinalizeAnalyticContacts` when `anyAnalyticChannelSet == false` removes the 408-piece scan tax cleanly while preserving exact ROI/reach bounds (`0.75 m` / `0.05 + 0.02 m`). *(Note: an intermediate sub-experiment tightening ROI `0.75 -> 0.40 m` and reach `0.05 -> 0.025 m` saved further ms in `drive-into-balls` (`57.21 ms`) but clipped marginal ball pickup in `funnel-trace` / `MR9` and was restored to exact bounds.)*
+- **Files Changed:** [PhysicsSystem.cpp](FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp), [RollerContactSystem.cpp](FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp)
+- **A/B Results (vs. Trial 9C):**
+  - `balls-idle` (`Block_Field`, 3s): **`wallS=0.0960` (`31.238x`, vs `0.1035 / 0.0995`), `avgMs=0.1600`, `peak3Ms=0.1994`, `lowMs=0.1227`**; **`RollerContactUpdate` = `2.16 ms` (vs `6.03 ms`, -64.2%)**, **`RollerFinalize` = `0.13 ms` (vs `1.29 ms`)**, **`1 kHz Robot Pipeline` = `26.21 ms` (`26.1%`, vs `33.82 ms`, -22.5%)**
+  - `drive-into-balls` (`Block_Field`, 5s): `RollerContactUpdate` = `77.46 ms` (vs `83.92 ms`), `RollerFinalize` = `1.81 ms`, `1 kHz Robot Pipeline` = `140.95 ms`; `--ball-mode custom` `avgMs=0.3272`, `peak3Ms=0.7774`
+  - `halsim` ST Lockstep (`20x`, 5s): `wallTimeS=0.255s` (`19.596x`, `cpuMsPerStep=0.607`), **`finalPose=(3.246,4.014,0.002deg)` (bit-exact)**; **`RollerContactUpdate` = `5.15 ms` (vs `12.45 ms`, -58.6%)**, **`RollerFinalize` = `0.11 ms` (vs `1.34 ms`, -91.8%)**, `1 kHz Robot Pipeline` = `65.34 ms` (`43.0%`)
+  - `Fleet.exe --workers 16 --seconds 3`: `1w=19.587x`, `4w=79.050`, `16w=235.810 aggSimS/wallS (minSpeedX=12.994x, cpu=88.9%)`
+  - **QA:** **`38 / 38`** targeted CTest physics/ball/roller/aero/swerve/joint/mechanism/servo/sensor/endurance/lockstep/fleet/`PhysicsComparisonDemoSmokeTest` suites passed (`23.79 s`), all 5 Release targets (`FRCBananaSim` GUI, `FRCBananaSimHeadless`, `Fleet`, `FRCBananaSim_Tests`, `PhysicsComparisonDemo`) built cleanly, and `funnel-trace` / `all` / `--ball-mode custom` passed.
+
+### Optimization #3 Session Summary (Post-8C `721b99e` -> Trial 9D)
+| Metric | Pre-9A (`721b99e` / 8C) | Final 9D | Delta |
+|---|---|---|---|
+| `balls-idle` (`Block_Field`, 3s) | `0.0995 s` (`30.137x`, `avgMs=0.1659`) | **`0.0960 s` (`31.238x`, `avgMs=0.1600`)** | **`+3.7%` faster**, `peak3Ms 0.2447 -> 0.1994` |
+| `balls-idle` 1 kHz Robot Pipeline | `31.26 ms` (`29.9%`) | **`26.21 ms` (`26.1%`)** | **`-16.2%` CPU** (`RollerContactUpdate 5.64 -> 2.16 ms`) |
+| `drive-into-balls` `FlightAero + CCD` | `26.18 ms` | **`18.76 ms`** | **`-28.3%` CPU** |
+| `halsim` ST Lockstep (`20x`, 5s) | `0.258 s` (`0.641 ms/step`) | **`0.255 s` (`0.607 ms/step`)** | **`-5.3%` CPU/step**, bit-exact pose |
+| `halsim` `RollerContactUpdate` / `SyncManaged` | `13.31 ms` / `8.17 ms` | **`5.15 ms` / `4.61 ms`** | **`-61.3%` / `-43.6%` CPU** |
