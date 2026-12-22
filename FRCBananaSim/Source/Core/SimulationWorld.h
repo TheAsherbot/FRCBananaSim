@@ -267,11 +267,23 @@ namespace FRCBananaSim::Core
         Physics::CustomBallSolver customBallSolver_;
         bool customFieldBuilt_ = false;
 
+        void UpdateManagedPieceTrackerLayout();
+        void MarkManagedPieceActive(size_t idx);
+        void SyncOneManagedPieceCcd(size_t idx,
+            const JPH::BodyLockInterface& lockInterface,
+            JPH::BodyInterface& bodyInterface,
+            bool aeroUpdated);
+
         // Reusable per-tick scratch containers for 1 kHz / 200 Hz hot paths.
         std::array<Control::SimInputs, kMaxRobots> effectiveInputsScratch_{};
         std::array<Physics::CustomRobotSlotDesc, kMaxRobots> customRobotDescs_{};
         std::vector<Field::PieceState> evalPiecesScratch_;
         std::vector<size_t> evalIndicesScratch_;
         std::vector<Field::RobotState> robotStatesScratch_;
+        std::vector<int32_t> entityToPieceIdx_;
+        size_t trackedPieceLayoutCount_ = 0;
+        std::vector<size_t> activePieceIndices_;
+        std::vector<uint8_t> pieceTrackedMask_;
+        bool activePieceSeeded_ = false;
     };
 }

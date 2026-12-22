@@ -10,6 +10,9 @@
 #include "Physics/JoltContext.h"
 
 #include <glm/vec3.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace FRCBananaSim::Interaction::Systems
 {
@@ -62,5 +65,9 @@ namespace FRCBananaSim::Interaction::Systems
 
     private:
         Physics::JoltContext* joltContext;
+        size_t lastPieceCount_ = static_cast<size_t>(-1);
+        std::vector<Core::ECS::Core::Entity> trackedSpecialEntities_;
+        std::vector<uint8_t> processedMask_;
+        std::vector<Core::ECS::Core::Entity> clearedProcessed_;
     };
 }

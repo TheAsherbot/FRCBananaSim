@@ -1308,59 +1308,47 @@ namespace FRCBananaSim::Core
                     const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
                     JPH::BodyInterface& bodyInterface = joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock();
                     const bool aeroUpdated = (flightAeroSystem_ != nullptr);
-                    for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
+                    UpdateManagedPieceTrackerLayout();
+                    JPH::PhysicsSystem& joltPs = joltContext_.GetPhysicsSystem();
+                    const uint32_t numActive = joltPs.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+                    if (activePieceSeeded_ && pieceManager_->Pieces().size() > 32 && numActive <= 64)
                     {
-                        auto& mp = pieceManager_->Pieces()[idx];
-                        ECS::Core::Entity e = managedPieceEntities_[idx];
-                        auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-                        if (!rb || rb->bodyID.IsInvalid())
+                        const JPH::BodyID* activeIds = joltPs.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+                        for (uint32_t i = 0; i < numActive; ++i)
                         {
-                            continue;
-                        }
-                        if (aeroUpdated)
-                        {
-                            if (const auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
+                            const JPH::Body* body = lockInterface.TryGetBody(activeIds[i]);
+                            if (!body) continue;
+                            const uint64_t ud = body->GetUserData();
+                            if (ud == 0) continue;
+                            const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
+                            if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
                             {
-                                const glm::vec3 v = gp->linearVelocity;
-                                const double speedSq = static_cast<double>(v.x) * v.x +
-                                                       static_cast<double>(v.y) * v.y +
-                                                       static_cast<double>(v.z) * v.z;
-                                mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
-                                rb->useCCD = pieceManager_->NeedsCcd(mp);
-                                if (rb->appliedUseCCD != rb->useCCD)
-                                {
-                                    bodyInterface.SetMotionQuality(rb->bodyID,
-                                        rb->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
-                                    rb->appliedUseCCD = rb->useCCD;
-                                }
-                                continue;
+                                MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
                             }
                         }
-                        if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
+                        for (const JPH::BodyID& deactId : joltContext_.LastDeactivatedBodies())
                         {
-                            if (!b->IsActive())
+                            const JPH::Body* body = lockInterface.TryGetBody(deactId);
+                            if (!body) continue;
+                            const uint64_t ud = body->GetUserData();
+                            if (ud == 0) continue;
+                            const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
+                            if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
                             {
-                                mp.speedMps = 0.0;
-                                rb->useCCD = false;
-                                if (rb->appliedUseCCD)
-                                {
-                                    bodyInterface.SetMotionQuality(rb->bodyID, JPH::EMotionQuality::Discrete);
-                                    rb->appliedUseCCD = false;
-                                }
-                                continue;
+                                MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
                             }
-                            const JPH::Vec3 v = b->GetLinearVelocity();
-                            const double speedSq = static_cast<double>(v.GetX()) * v.GetX() +
-                                                   static_cast<double>(v.GetY()) * v.GetY() +
-                                                   static_cast<double>(v.GetZ()) * v.GetZ();
-                            mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
                         }
-                        rb->useCCD = pieceManager_->NeedsCcd(mp);
-                        if (rb->appliedUseCCD != rb->useCCD)
+                        for (size_t idx : activePieceIndices_)
                         {
-                            bodyInterface.SetMotionQuality(rb->bodyID,
-                                rb->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
-                            rb->appliedUseCCD = rb->useCCD;
+                            SyncOneManagedPieceCcd(idx, lockInterface, bodyInterface, aeroUpdated);
+                        }
+                    }
+                    else
+                    {
+                        activePieceSeeded_ = false;
+                        for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
+                        {
+                            SyncOneManagedPieceCcd(idx, lockInterface, bodyInterface, aeroUpdated);
                         }
                     }
                 }
@@ -1411,6 +1399,97 @@ namespace FRCBananaSim::Core
         }
     }
 
+    void SimulationWorld::UpdateManagedPieceTrackerLayout()
+    {
+        if (!pieceManager_) return;
+        const size_t n = std::min(pieceManager_->Pieces().size(), managedPieceEntities_.size());
+        if (n == trackedPieceLayoutCount_ && pieceTrackedMask_.size() == n)
+            return;
+        trackedPieceLayoutCount_ = n;
+        pieceTrackedMask_.assign(n, 0);
+        activePieceIndices_.clear();
+        activePieceSeeded_ = false;
+        ECS::Core::Entity maxEnt = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (managedPieceEntities_[i] > maxEnt)
+                maxEnt = managedPieceEntities_[i];
+        }
+        entityToPieceIdx_.assign(static_cast<size_t>(maxEnt) + 1, -1);
+        for (size_t i = 0; i < n; ++i)
+        {
+            entityToPieceIdx_[managedPieceEntities_[i]] = static_cast<int32_t>(i);
+        }
+    }
+
+    void SimulationWorld::MarkManagedPieceActive(size_t idx)
+    {
+        if (idx < pieceTrackedMask_.size() && !pieceTrackedMask_[idx])
+        {
+            pieceTrackedMask_[idx] = 1;
+            activePieceIndices_.push_back(idx);
+        }
+    }
+
+    void SimulationWorld::SyncOneManagedPieceCcd(size_t idx,
+        const JPH::BodyLockInterface& lockInterface,
+        JPH::BodyInterface& bodyInterface,
+        bool aeroUpdated)
+    {
+        auto& mp = pieceManager_->Pieces()[idx];
+        const ECS::Core::Entity e = managedPieceEntities_[idx];
+        auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+        if (!rb || rb->bodyID.IsInvalid())
+        {
+            return;
+        }
+        if (aeroUpdated)
+        {
+            if (const auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
+            {
+                const glm::vec3 v = gp->linearVelocity;
+                const double speedSq = static_cast<double>(v.x) * v.x +
+                                       static_cast<double>(v.y) * v.y +
+                                       static_cast<double>(v.z) * v.z;
+                mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
+                rb->useCCD = pieceManager_->NeedsCcd(mp);
+                if (rb->appliedUseCCD != rb->useCCD)
+                {
+                    bodyInterface.SetMotionQuality(rb->bodyID,
+                        rb->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
+                    rb->appliedUseCCD = rb->useCCD;
+                }
+                return;
+            }
+        }
+        if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
+        {
+            if (!b->IsActive())
+            {
+                mp.speedMps = 0.0;
+                rb->useCCD = false;
+                if (rb->appliedUseCCD)
+                {
+                    bodyInterface.SetMotionQuality(rb->bodyID, JPH::EMotionQuality::Discrete);
+                    rb->appliedUseCCD = false;
+                }
+                return;
+            }
+            const JPH::Vec3 v = b->GetLinearVelocity();
+            const double speedSq = static_cast<double>(v.GetX()) * v.GetX() +
+                                   static_cast<double>(v.GetY()) * v.GetY() +
+                                   static_cast<double>(v.GetZ()) * v.GetZ();
+            mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
+        }
+        rb->useCCD = pieceManager_->NeedsCcd(mp);
+        if (rb->appliedUseCCD != rb->useCCD)
+        {
+            bodyInterface.SetMotionQuality(rb->bodyID,
+                rb->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
+            rb->appliedUseCCD = rb->useCCD;
+        }
+    }
+
     void SimulationWorld::SyncManagedPieceStates(double dtS)
     {
         if (!pieceManager_ || !matchController_)
@@ -1422,15 +1501,17 @@ namespace FRCBananaSim::Core
         // skipping stationary sleeping pieces avoids copying/scanning 400+ Field::PieceStates per tick.
         evalPiecesScratch_.clear();
         evalIndicesScratch_.clear();
+        UpdateManagedPieceTrackerLayout();
 
-        for (size_t idx = 0; idx < pieceManager_->Pieces().size(); ++idx)
+        auto syncSinglePiece = [&](size_t idx) -> bool
         {
             auto& mp = pieceManager_->Pieces()[idx];
             mp.state.prevPos = mp.state.pos;
+            const Physics::Components::RigidBodyComponent* rb = nullptr;
             if (idx < managedPieceEntities_.size())
             {
-                ECS::Core::Entity e = managedPieceEntities_[idx];
-                const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                const ECS::Core::Entity e = managedPieceEntities_[idx];
+                rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
                 if (!rb || !rb->syncedSleepingPose)
                 {
                     if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
@@ -1454,37 +1535,112 @@ namespace FRCBananaSim::Core
                     }
                 }
             }
-            if (mp.state.active && mp.state.pos != mp.state.prevPos)
+            const bool moved = (mp.state.pos != mp.state.prevPos);
+            if (mp.state.active && moved)
             {
                 evalPiecesScratch_.push_back(mp.state);
                 evalIndicesScratch_.push_back(idx);
             }
+            return !rb || !rb->syncedSleepingPose || moved ||
+                   mp.launched || mp.intaking || mp.stored ||
+                   mp.speedMps > 0.0 || rb->useCCD || rb->appliedUseCCD;
+        };
+
+        const bool canUseTrackedFastPath =
+            ballPhysicsMode_ == Physics::BallPhysicsMode::JoltLevel1 &&
+            joltContext_.IsInitialized() &&
+            pieceManager_->Pieces().size() > 32 &&
+            pieceManager_->Pieces().size() == managedPieceEntities_.size() &&
+            joltContext_.GetPhysicsSystem().GetNumActiveBodies(JPH::EBodyType::RigidBody) <= 64;
+
+        if (canUseTrackedFastPath && activePieceSeeded_)
+        {
+            JPH::PhysicsSystem& joltPs = joltContext_.GetPhysicsSystem();
+            const auto& lockInterface = joltPs.GetBodyLockInterfaceNoLock();
+            const uint32_t numActive = joltPs.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+            const JPH::BodyID* activeIds = joltPs.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+            for (uint32_t i = 0; i < numActive; ++i)
+            {
+                const JPH::Body* body = lockInterface.TryGetBody(activeIds[i]);
+                if (!body) continue;
+                const uint64_t ud = body->GetUserData();
+                if (ud == 0) continue;
+                const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
+                if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
+                {
+                    MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
+                }
+            }
+            for (const JPH::BodyID& deactId : joltContext_.LastDeactivatedBodies())
+            {
+                const JPH::Body* body = lockInterface.TryGetBody(deactId);
+                if (!body) continue;
+                const uint64_t ud = body->GetUserData();
+                if (ud == 0) continue;
+                const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
+                if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
+                {
+                    MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
+                }
+            }
+            for (size_t k = 0; k < activePieceIndices_.size();)
+            {
+                const size_t idx = activePieceIndices_[k];
+                if (!syncSinglePiece(idx))
+                {
+                    pieceTrackedMask_[idx] = 0;
+                    activePieceIndices_[k] = activePieceIndices_.back();
+                    activePieceIndices_.pop_back();
+                }
+                else
+                {
+                    ++k;
+                }
+            }
+        }
+        else
+        {
+            activePieceIndices_.clear();
+            std::fill(pieceTrackedMask_.begin(), pieceTrackedMask_.end(), 0);
+            for (size_t idx = 0; idx < pieceManager_->Pieces().size(); ++idx)
+            {
+                if (syncSinglePiece(idx) && idx < pieceTrackedMask_.size())
+                {
+                    pieceTrackedMask_[idx] = 1;
+                    activePieceIndices_.push_back(idx);
+                }
+            }
+            activePieceSeeded_ = (ballPhysicsMode_ == Physics::BallPhysicsMode::JoltLevel1 &&
+                                  pieceManager_->Pieces().size() == managedPieceEntities_.size());
         }
 
         robotStatesScratch_.clear();
-        for (uint32_t i = 0; i < kMaxRobots; ++i)
+        if (matchController_->Scoring().HasRobotZones())
         {
-            const RobotSlot& slot = slots_[i];
-            if (!slot.active)
+            for (uint32_t i = 0; i < kMaxRobots; ++i)
             {
-                continue;
-            }
-            const std::string alliance = AllianceName(slot.config.allianceStation);
-            if (alliance.empty())
-            {
-                continue;
-            }
-            const ECS::Core::Entity chassisEnt =
-                (slot.robot.chassisEntity != ECS::Core::invalidEntity)
-                ? slot.robot.chassisEntity
-                : slot.robot.rootLinkEntity;
-            if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(chassisEnt))
-            {
-                Field::RobotState rs;
-                rs.alliance = alliance;
-                rs.center = EngineToWorldNwu(t->position);
-                rs.lowestZ = rs.center.z;
-                robotStatesScratch_.push_back(std::move(rs));
+                const RobotSlot& slot = slots_[i];
+                if (!slot.active)
+                {
+                    continue;
+                }
+                const std::string alliance = AllianceName(slot.config.allianceStation);
+                if (alliance.empty())
+                {
+                    continue;
+                }
+                const ECS::Core::Entity chassisEnt =
+                    (slot.robot.chassisEntity != ECS::Core::invalidEntity)
+                    ? slot.robot.chassisEntity
+                    : slot.robot.rootLinkEntity;
+                if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(chassisEnt))
+                {
+                    Field::RobotState rs;
+                    rs.alliance = alliance;
+                    rs.center = EngineToWorldNwu(t->position);
+                    rs.lowestZ = rs.center.z;
+                    robotStatesScratch_.push_back(std::move(rs));
+                }
             }
         }
 
@@ -1509,37 +1665,40 @@ namespace FRCBananaSim::Core
         matchController_->Update(dtS, dsState);
 
         const double matchTimeS = matchController_->MatchElapsedS();
-        matchController_->Scoring().Update(
-            simTimeS_, matchTimeS, dsState.autonomous, evalPiecesScratch_, robotStatesScratch_);
-
-        for (size_t eIdx = 0; eIdx < evalIndicesScratch_.size(); ++eIdx)
+        if (matchController_->Scoring().UpdateNoAlloc(
+                simTimeS_, matchTimeS, dsState.autonomous, evalPiecesScratch_, robotStatesScratch_))
         {
-            const size_t idx = evalIndicesScratch_[eIdx];
-            auto& mp = pieceManager_->Pieces()[idx];
-            const bool posTeleported = glm::distance(evalPiecesScratch_[eIdx].pos, mp.state.pos) > 1e-4;
-            mp.state = evalPiecesScratch_[eIdx];
-            if (posTeleported && idx < managedPieceEntities_.size())
+            for (size_t eIdx = 0; eIdx < evalIndicesScratch_.size(); ++eIdx)
             {
-                const glm::vec3 newPosEngine = WorldNwuToEngine(mp.state.pos);
-                ECS::Core::Entity e = managedPieceEntities_[idx];
-                if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
+                const size_t idx = evalIndicesScratch_[eIdx];
+                auto& mp = pieceManager_->Pieces()[idx];
+                const glm::dvec3 delta = evalPiecesScratch_[eIdx].pos - mp.state.pos;
+                const bool posTeleported = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z) > 1e-8;
+                mp.state = evalPiecesScratch_[eIdx];
+                if (posTeleported && idx < managedPieceEntities_.size())
                 {
-                    t->position = newPosEngine;
-                }
-                if (auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e))
-                {
-                    if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+                    const glm::vec3 newPosEngine = WorldNwuToEngine(mp.state.pos);
+                    ECS::Core::Entity e = managedPieceEntities_[idx];
+                    if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
                     {
-                        customBallSolver_.TeleportBall(e, newPosEngine, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
-                        rb->syncedSleepingPose = false;
+                        t->position = newPosEngine;
                     }
-                    else if (!rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
+                    if (auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e))
                     {
-                        auto& bi = joltContext_.GetBodyInterface();
-                        const JPH::RVec3 jpos(newPosEngine.x, newPosEngine.y, newPosEngine.z);
-                        bi.SetPosition(rb->bodyID, jpos, JPH::EActivation::Activate);
-                        rb->syncedSleepingPose = false;
+                        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+                        {
+                            customBallSolver_.TeleportBall(e, newPosEngine, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+                            rb->syncedSleepingPose = false;
+                        }
+                        else if (!rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
+                        {
+                            auto& bi = joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock();
+                            const JPH::RVec3 jpos(newPosEngine.x, newPosEngine.y, newPosEngine.z);
+                            bi.SetPosition(rb->bodyID, jpos, JPH::EActivation::Activate);
+                            rb->syncedSleepingPose = false;
+                        }
                     }
+                    MarkManagedPieceActive(idx);
                 }
             }
         }
