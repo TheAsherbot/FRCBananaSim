@@ -845,9 +845,11 @@ int main(int argc, char* argv[])
     std::array<std::vector<RollerVisualBinding>, 6> slotRollerVisuals;
 
     RobotVisualSets& robotVisualSets = slotVisualSets[0];
+
     std::vector<RollerVisualBinding>& rollerVisuals = slotRollerVisuals[0];
 
     // Visual debug options
+
     bool showColliders = false;
     bool showWheelContacts = true;
     bool showBeamBreakLasers = true;
@@ -858,13 +860,16 @@ int main(int argc, char* argv[])
     bool hideSolidMeshes = false;
     bool showAprilTags = false;
 
+
     world.onRobotAssembled = [&](uint32_t slotIdx, FRCBananaSim::Robot::AssembledRobot& assembled)
     {
         if (slotIdx >= slotVisualSets.size()) return;
         // Visuals come from that slot's own robot folder (GLB meshes
         // beside its manifest), so roster robots render like slot 0.
         std::filesystem::path dir = robotDir;
+
         if (auto* slot = world.GetSlot(slotIdx);
+
             slot && !slot->config.paths.manifestPath.empty())
 
             dir = std::filesystem::path(slot->config.paths.manifestPath).parent_path();
