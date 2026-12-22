@@ -329,3 +329,19 @@ Measured prior to Trial 7A:
   - `halsim` ST Lockstep (`20x`, 5s): **`wallTimeS=0.254s` (`cpuMsPerStep=0.626` vs `0.641`)**, **`finalPose=(3.246,4.014,0.002deg)` (bit-exact)**, `PhysicsFixedUpdate` = `46.80 ms` (vs `47.36 ms`)
   - `Fleet.exe --benchmark --workers 16 --seconds 3`: `1w=20.002x` (vs `19.652x`), `12w=222.259` (vs `211.538`, +5.1%), `16w=272.888 aggSimS/wallS`
   - **QA:** **`38 / 38`** targeted CTest physics/ball/roller/aero/swerve/joint/mechanism/servo/sensor/endurance/lockstep/fleet/`PhysicsComparisonDemoSmokeTest` suites passed (`23.61 s`); `funnel-trace`, `all`, and `--ball-mode custom` passed.
+
+### Trial 9B — `PhysicsSystem` Active-Body `PullSimulatedTransforms` & Stationary Kinematic Skip (**REVERTED**)
+- **Hypothesis:** Replacing the 500-entity `scene.Each` in `PullSimulatedTransforms` with Jolt's `GetActiveBodiesUnsafe` + `BodyActivationListener` (`deactivatedBodies`) and tracking `kinematicEntries` with stationary `MoveKinematic` skip would cut `Pull`/`Push` sync overhead on sleeping scenes (`balls-idle`, `halsim`).
+- **A/B Results (vs. Trial 9A):**
+  - `balls-idle`: `PullSimulatedTransforms` dropped `2.64 ms -> 0.41 ms`, `halsim` dropped `4.12 ms -> 0.27 ms`, **but** `PushKinematicTransforms` regressed (`1.60 -> 2.04 ms`, `3.59 -> 5.22 ms`), `drive-into-balls` `PullSimulatedTransforms` regressed (`8.40 -> 10.89 ms` from random-order `Entity` lookups vs. dense archetype iteration), net `wallS` regressed (`drive-into-balls 0.629s vs 0.621s`, `halsim 0.264s / 0.660 ms/step vs 0.254s / 0.626`), and `funnel-trace` failed (`drive_floor_4balls` `ball#1` stalled at `moving_hood`).
+  - **Outcome:** Reverted cleanly back to `2e42689`.
+
+### Trial 9C — Lock-Free `FlightAerodynamicsSystem`, Shared-Aero CCD Velocity Reuse & `SyncManagedPieceStates` Sleeping Fast-Out (**KEPT**)
+- **Hypothesis:** `FlightAerodynamicsSystem::FixedUpdate` called locking `joltContext->GetBodyInterface()` (`IsActive`, `AddForce`, `AddTorque`) and fetched `RigidBodyComponent` for every sleeping/free ball; `SimulationWorld` then re-locked/queried `TryGetBody` + `IsActive` + `sqrt` a second time for all 408 balls in its CCD check right below it; and `SyncManagedPieceStates` fetched `TransformComponent` + `GamePieceComponent` on sleeping pieces before checking `rb->syncedSleepingPose`.
+- **Files Changed:** [FlightAerodynamicsSystem.cpp](FRCBananaSim/Source/Interaction/Systems/FlightAerodynamicsSystem.cpp), [SimulationWorld.cpp](FRCBananaSim/Source/Core/SimulationWorld.cpp)
+- **A/B Results (vs. Trial 9A):**
+  - `balls-idle` (`Block_Field`, 3s): `SyncManagedPieceStates` = **`3.68 ms` (vs `5.46 ms`, -32.6%)** (`wallS=0.1035`)
+  - `drive-into-balls` (`Block_Field`, 5s): **`FlightAero + CCD Check` = `19.32 ms` (vs `27.00 ms`, -28.4%)** (`unprofiled --scenario all` `drive-into-balls` `avgMs=0.6137`), `SyncManagedPieceStates` = `17.29 ms`
+  - `halsim` ST Lockstep (`20x`, 5s): **`cpuMsPerStep=0.566` (vs `0.626`, -9.6%)**, `wallTimeS=0.257s`, **`finalPose=(3.246,4.014,0.002deg)` (bit-exact)**, **`SyncManagedPieceStates` = `4.12 ms` (vs `7.88 ms`, -47.7%)**, `1 kHz Robot Pipeline` = `66.80 ms` (vs `71.23 ms`)
+  - `Fleet.exe --workers 16 --seconds 3`: `1w=20.018x` (`cpu=25.8%` host background variance during multi-worker sweep)
+  - **QA:** **`38 / 38`** CTest suites passed (`23.82 s`); `funnel-trace`, `all`, and `--ball-mode custom` (`wallS=0.332s`) passed.

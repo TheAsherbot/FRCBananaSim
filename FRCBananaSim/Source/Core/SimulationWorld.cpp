@@ -1298,6 +1298,7 @@ namespace FRCBananaSim::Core
                 if (pieceManager_ && joltContext_.IsInitialized())
                 {
                     const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                    const bool aeroUpdated = (flightAeroSystem_ != nullptr);
                     for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
                     {
                         auto& mp = pieceManager_->Pieces()[idx];
@@ -1306,6 +1307,19 @@ namespace FRCBananaSim::Core
                         if (!rb || rb->bodyID.IsInvalid())
                         {
                             continue;
+                        }
+                        if (aeroUpdated)
+                        {
+                            if (const auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
+                            {
+                                const glm::vec3 v = gp->linearVelocity;
+                                const double speedSq = static_cast<double>(v.x) * v.x +
+                                                       static_cast<double>(v.y) * v.y +
+                                                       static_cast<double>(v.z) * v.z;
+                                mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
+                                rb->useCCD = pieceManager_->NeedsCcd(mp);
+                                continue;
+                            }
                         }
                         if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
                         {
@@ -1316,7 +1330,10 @@ namespace FRCBananaSim::Core
                                 continue;
                             }
                             const JPH::Vec3 v = b->GetLinearVelocity();
-                            mp.speedMps = std::sqrt(v.GetX() * v.GetX() + v.GetY() * v.GetY() + v.GetZ() * v.GetZ());
+                            const double speedSq = static_cast<double>(v.GetX()) * v.GetX() +
+                                                   static_cast<double>(v.GetY()) * v.GetY() +
+                                                   static_cast<double>(v.GetZ()) * v.GetZ();
+                            mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
                         }
                         rb->useCCD = pieceManager_->NeedsCcd(mp);
                     }
@@ -1387,19 +1404,28 @@ namespace FRCBananaSim::Core
             if (idx < managedPieceEntities_.size())
             {
                 ECS::Core::Entity e = managedPieceEntities_[idx];
-                if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
+                const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                if (!rb || !rb->syncedSleepingPose)
                 {
-                    const auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-                    if (!rb || !rb->syncedSleepingPose)
+                    if (auto* t = scene_.GetComponent<ECS::Components::TransformComponent>(e))
                     {
                         mp.state.pos = EngineToWorldNwu(t->position);
                     }
+                    if (auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
+                    {
+                        mp.launched = (gp->state == Interaction::Components::GamePieceState::Launched);
+                        mp.intaking = (gp->state == Interaction::Components::GamePieceState::Intaking);
+                        mp.stored = (gp->state == Interaction::Components::GamePieceState::Stored);
+                    }
                 }
-                if (auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
+                else if (mp.launched || mp.intaking || mp.stored)
                 {
-                    mp.launched = (gp->state == Interaction::Components::GamePieceState::Launched);
-                    mp.intaking = (gp->state == Interaction::Components::GamePieceState::Intaking);
-                    mp.stored = (gp->state == Interaction::Components::GamePieceState::Stored);
+                    if (auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e))
+                    {
+                        mp.launched = (gp->state == Interaction::Components::GamePieceState::Launched);
+                        mp.intaking = (gp->state == Interaction::Components::GamePieceState::Intaking);
+                        mp.stored = (gp->state == Interaction::Components::GamePieceState::Stored);
+                    }
                 }
             }
             if (mp.state.active && mp.state.pos != mp.state.prevPos)

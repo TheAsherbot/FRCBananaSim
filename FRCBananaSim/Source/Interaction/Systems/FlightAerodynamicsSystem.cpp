@@ -76,24 +76,31 @@ namespace FRCBananaSim::Interaction::Systems
         const JPH::BodyLockInterface* lockIface = nullptr;
         if (joltContext && joltContext->IsInitialized())
         {
-            bi = &joltContext->GetBodyInterface();
+            bi = &joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
             lockIface = &joltContext->GetPhysicsSystem().GetBodyLockInterfaceNoLock();
         }
 
         scene.Each<GamePieceComponent>([&](Core::ECS::Core::Entity entity, GamePieceComponent& gpRef)
         {
             auto* piece = &gpRef;
-            auto* pieceRb = scene.GetComponent<RigidBodyComponent>(entity);
-            JPH::BodyID actualBodyID = (!piece->bodyID.IsInvalid()) ? piece->bodyID : (pieceRb ? pieceRb->bodyID : JPH::BodyID());
-            if (piece->bodyID.IsInvalid() && !actualBodyID.IsInvalid())
-            {
-                piece->bodyID = actualBodyID;
-            }
 
             // Fast-path Level 3 custom-solver balls
             if (piece->customSolverManaged)
             {
                 return;
+            }
+
+            JPH::BodyID actualBodyID = piece->bodyID;
+            if (actualBodyID.IsInvalid())
+            {
+                if (auto* pieceRb = scene.GetComponent<RigidBodyComponent>(entity))
+                {
+                    actualBodyID = pieceRb->bodyID;
+                    if (!actualBodyID.IsInvalid())
+                    {
+                        piece->bodyID = actualBodyID;
+                    }
+                }
             }
 
             // 1. Muzzle collision masking countdown (3 ticks = 15 ms at 200 Hz)
@@ -108,7 +115,7 @@ namespace FRCBananaSim::Interaction::Systems
                         bi->SetCollisionGroup(actualBodyID, JPH::CollisionGroup());
                     }
 
-                    if (pieceRb)
+                    if (auto* pieceRb = scene.GetComponent<RigidBodyComponent>(entity))
                     {
                         pieceRb->collisionGroupID = 0;
                         pieceRb->collisionSubGroupID = 0;
@@ -120,25 +127,40 @@ namespace FRCBananaSim::Interaction::Systems
             const JPH::Body* joltBody = (lockIface && !actualBodyID.IsInvalid())
                 ? lockIface->TryGetBody(actualBodyID)
                 : nullptr;
-            if (joltBody && joltBody->IsInBroadPhase())
+            const bool hasJoltBody = (joltBody && joltBody->IsInBroadPhase());
+            const bool joltActive = hasJoltBody && joltBody->IsActive();
+            if (hasJoltBody && !joltActive)
             {
-                if (!joltBody->IsActive() && piece->state == GamePieceState::Free)
+                piece->linearVelocity = glm::vec3(0.0f);
+                piece->angularVelocity = glm::vec3(0.0f);
+                if (piece->state == GamePieceState::Free)
                 {
-                    piece->linearVelocity = glm::vec3(0.0f);
-                    piece->angularVelocity = glm::vec3(0.0f);
                     return;
                 }
+                // Sleeping non-Free pieces cannot receive forces (Jolt Don'tActivate), only advance rest timer.
+                JPH::RVec3 jp = joltBody->GetPosition();
+                const glm::vec3 worldPos(
+                    static_cast<float>(jp.GetX()),
+                    static_cast<float>(jp.GetY()),
+                    static_cast<float>(jp.GetZ()));
+                piece->stateTimer += dt;
+                const float groundRestThreshold = static_cast<float>(piece->spec.thicknessM * 1.5);
+                if ((worldPos.y <= groundRestThreshold && piece->stateTimer > 0.15) ||
+                    (piece->stateTimer > 0.5))
+                {
+                    piece->state = GamePieceState::Free;
+                    piece->stateTimer = 0.0;
+                }
+                return;
             }
 
             // 3. Synchronize kinematics from Jolt if body exists
             glm::vec3 linVel = piece->linearVelocity;
             glm::vec3 angVel = piece->angularVelocity;
             glm::vec3 worldPos(0.0f);
-            bool hasJoltBody = false;
 
-            if (joltBody && joltBody->IsInBroadPhase())
+            if (hasJoltBody)
             {
-                hasJoltBody = true;
                 JPH::Vec3 jv = joltBody->GetLinearVelocity();
                 JPH::Vec3 ja = joltBody->GetAngularVelocity();
                 JPH::RVec3 jp = joltBody->GetPosition();
@@ -180,21 +202,18 @@ namespace FRCBananaSim::Interaction::Systems
 
             glm::vec3 F_aero = F_drag + F_magnus;
 
-            // 4. Apply Forces (only to awake bodies so resting pieces stay asleep)
+            // 4. Apply Forces (body is guaranteed active here when Jolt-backed; lock-free outside Step())
             if (hasJoltBody && bi)
             {
-                if (bi->IsActive(actualBodyID))
+                if (glm::dot(F_aero, F_aero) > 1e-12f)
                 {
-                    if (glm::dot(F_aero, F_aero) > 1e-12f)
-                    {
-                        bi->AddForce(actualBodyID, JPH::Vec3(F_aero.x, F_aero.y, F_aero.z), JPH::EActivation::DontActivate);
-                    }
+                    bi->AddForce(actualBodyID, JPH::Vec3(F_aero.x, F_aero.y, F_aero.z), JPH::EActivation::DontActivate);
+                }
 
-                    // Aerodynamic skin-friction spin decay (realistic spin damping in air)
-                    if (glm::dot(angVel, angVel) > 1e-12f)
-                    {
-                        bi->AddTorque(actualBodyID, JPH::Vec3(-0.005f * angVel.x, -0.005f * angVel.y, -0.005f * angVel.z), JPH::EActivation::DontActivate);
-                    }
+                // Aerodynamic skin-friction spin decay (realistic spin damping in air)
+                if (glm::dot(angVel, angVel) > 1e-12f)
+                {
+                    bi->AddTorque(actualBodyID, JPH::Vec3(-0.005f * angVel.x, -0.005f * angVel.y, -0.005f * angVel.z), JPH::EActivation::DontActivate);
                 }
             }
             else
