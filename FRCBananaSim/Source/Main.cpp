@@ -241,6 +241,7 @@ namespace
         bi.pszDisplayName = displayName;
         bi.lpszTitle = "Select Robot Folder (manifest.json + sidecar.json)";
         bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+
         bi.lpfn = RosterBrowseCallback;
         bi.lParam = reinterpret_cast<LPARAM>(defaultDir.c_str());
         LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
@@ -248,6 +249,7 @@ namespace
         char path[MAX_PATH]{};
         const bool ok = SHGetPathFromIDListA(pidl, path) != FALSE;
         CoTaskMemFree(pidl);
+
         return ok ? std::string(path) : std::string{};
     }
 #endif
@@ -271,19 +273,24 @@ namespace
 
 
         FRCBananaSim::Utils::DebugDraw::Line(c[0], c[1], color, depthTest);
+
         FRCBananaSim::Utils::DebugDraw::Line(c[1], c[2], color, depthTest);
+
         FRCBananaSim::Utils::DebugDraw::Line(c[2], c[3], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[3], c[0], color, depthTest);
 
         FRCBananaSim::Utils::DebugDraw::Line(c[4], c[5], color, depthTest);
+        
         FRCBananaSim::Utils::DebugDraw::Line(c[5], c[6], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[6], c[7], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[7], c[4], color, depthTest);
 
         FRCBananaSim::Utils::DebugDraw::Line(c[0], c[4], color, depthTest);
+        
         FRCBananaSim::Utils::DebugDraw::Line(c[1], c[5], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[2], c[6], color, depthTest);
         FRCBananaSim::Utils::DebugDraw::Line(c[3], c[7], color, depthTest);
+
     }
 
     void RenderSceneDebugDraw(
@@ -306,12 +313,14 @@ namespace
             {
                 auto* col = scene.GetComponent<ColliderComponent>(e);
                 auto* t = scene.GetComponent<TransformComponent>(e);
+
                 if (!col || !t) continue;
 
                 glm::vec3 center = t->position + (t->rotation * col->localOffset);
                 glm::quat rot = t->rotation * col->localRotation;
 
                 glm::vec3 color(0.2f, 0.9f, 0.3f);
+
                 if (e == robot.chassisEntity)
                 {
                     color = glm::vec3(0.2f, 0.5f, 1.0f);
@@ -325,10 +334,13 @@ namespace
                     break;
                 case ColliderShape::Sphere:
                     FRCBananaSim::Utils::DebugDraw::Sphere(center, col->radius, color, 16, depthTest);
+
                     break;
                 case ColliderShape::Cylinder:
+
                 case ColliderShape::Capsule:
                     FRCBananaSim::Utils::DebugDraw::Cylinder(center, rot, col->radius, col->halfHeight, color, 16, depthTest);
+
                     break;
                 default:
                     break;
@@ -346,6 +358,7 @@ namespace
                     const glm::vec3 center(static_cast<float>(engD.x), static_cast<float>(engD.y), static_cast<float>(engD.z));
 
                     const glm::quat rot = FieldColliderEngineRotation(c);
+
                     const glm::vec3 color = c.oneWay
                         ? glm::vec3(0.25f, 0.85f, 0.95f)
                         : glm::vec3(0.90f, 0.65f, 0.25f);
@@ -620,14 +633,18 @@ int main(int argc, char* argv[])
         else if (arg.rfind("--nt4-host=", 0) == 0)
         {
             nt4Host = arg.substr(11);
+
         }
         else if (arg == "--nt4-port" && i + 1 < argc)
         {
+
             nt4Port = static_cast<uint16_t>(std::clamp(std::atoi(argv[++i]), 1024, 65535));
+
         }
         else if (arg.rfind("--nt4-port=", 0) == 0)
         {
             nt4Port = static_cast<uint16_t>(std::clamp(std::atoi(arg.substr(11).c_str()), 1024, 65535));
+
         }
         else
         {
@@ -646,6 +663,7 @@ int main(int argc, char* argv[])
                   << "\nVision / NT4 options (Block 10):\n"
                   << "  --nt4-host <ip>      Robot NT4 server IP in client mode (default: 127.0.0.1)\n"
                   << "  --nt4-port <port>    NT4 port (default: 5810)\n"
+
                   << "  --nt4-server         Run embedded standalone NT4 server instead of client\n"
                   << "  --no-vision-web      Disable embedded Limelight Web UI (:5801) / MJPEG (:5800) / REST (:5807)\n";
 
@@ -655,6 +673,7 @@ int main(int argc, char* argv[])
     if (!robotSelection.ok)
     {
         std::cerr << robotSelection.error;
+
         return 2;
     }
     const std::string robotDisplayName = robotSelection.paths.displayName;
@@ -662,9 +681,11 @@ int main(int argc, char* argv[])
 
     // 1. Initialize Telemetry & Profiler Subsystems
     FRCBananaSim::Telemetry::TelemetryManager::Get().Initialize();
+
     FRCBananaSim::Telemetry::TelemetryManager::Get().SetMode(FRCBananaSim::Telemetry::TelemetryMode::Minimal);
 
     FRCBananaSim::Telemetry::TelemetryOverlay telemetryOverlay;
+
     FRCBananaSim::Telemetry::ProfilerWindow profilerWindow;
 
 
@@ -680,12 +701,14 @@ int main(int argc, char* argv[])
         return -1;
     }
 
+
     // 3. Multi-Robot SimulationWorld (owns Scene, JoltContext, shared PhysicsSystem, Field, & Slots 0..5)
 
     FRCBananaSim::Core::SimulationWorld world;
     if (!world.Initialize(true))
     {
         SIM_LOG_FATAL("Failed to initialize SimulationWorld");
+
         return -1;
     }
 
@@ -698,6 +721,7 @@ int main(int argc, char* argv[])
     auto renderSysPtrStorage = std::make_unique<FRCBananaSim::Renderer::Systems::RenderSystem>(scene, renderer);
     auto* renderSystemPtr = renderSysPtrStorage.get();
     renderSystemPtr->SetExtraTriangles(&sceneExtraTriangles);
+
     renderSystemPtr->SetAprilTagQuads(&sceneAprilTagQuads);
     scene.AddSystem(std::move(renderSysPtrStorage));
 
@@ -705,10 +729,13 @@ int main(int argc, char* argv[])
     const std::filesystem::path limelightProfilePath = FRCBananaSim::Vision::LimelightProfileStore::ResolveDefaultPath();
     FRCBananaSim::Vision::LimelightProfileStore limelightProfileStore;
     limelightProfileStore.LoadFromFile(limelightProfilePath);
+
     FRCBananaSim::Vision::VisionSystem visionSystem;
     FRCBananaSim::Renderer::UI::LimelightStudioPanel limelightStudioPanel;
+
     FRCBananaSim::Vision::LimelightNT4Bridge limelightNt4;
     FRCBananaSim::Vision::LimelightHttpServer limelightHttp;
+
     bool visionOcclusionRaycast = true;
     auto syncLimelightNt4 = [&]()
     {
@@ -720,8 +747,10 @@ int main(int argc, char* argv[])
         {
             limelightNt4.StartClient(nt4Host, nt4Port);
         }
+
     };
     syncLimelightNt4();
+
 
     // 4. Robot Slot 0 References & Visual Bindings
     const glm::vec3 robotSpawnPos(0.0f, 0.002f, 0.0f);
@@ -735,6 +764,7 @@ int main(int argc, char* argv[])
 
     std::array<RobotVisualSets, 6> slotVisualSets;
     std::array<std::vector<RollerVisualBinding>, 6> slotRollerVisuals;
+
     RobotVisualSets& robotVisualSets = slotVisualSets[0];
     std::vector<RollerVisualBinding>& rollerVisuals = slotRollerVisuals[0];
 
@@ -742,8 +772,10 @@ int main(int argc, char* argv[])
     bool showColliders = false;
     bool showWheelContacts = true;
     bool showBeamBreakLasers = true;
+
     bool showTrajectoryTrails = true;
     bool debugDrawAlwaysOnTop = false;
+
     bool hideSolidMeshes = false;
     bool showAprilTags = false;
 
@@ -755,6 +787,7 @@ int main(int argc, char* argv[])
         std::filesystem::path dir = robotDir;
         if (auto* slot = world.GetSlot(slotIdx);
             slot && !slot->config.paths.manifestPath.empty())
+
             dir = std::filesystem::path(slot->config.paths.manifestPath).parent_path();
         BuildAutoVisualsForRobot(
             scene,
@@ -783,10 +816,12 @@ int main(int argc, char* argv[])
     FRCBananaSim::Core::RobotSlotConfig slot0Config;
     slot0Config.enabled = true;
     slot0Config.paths = robotSelection.paths;
+
     slot0Config.startXM = 0.0;
     slot0Config.startYM = 0.0;
     slot0Config.startHeadingDeg = 0.0;
     slot0Config.hasExplicitStartPose = false; // field/station pose, else quarter-field
+
     slot0Config.enableTransports = true;
 
 
@@ -1074,6 +1109,7 @@ int main(int argc, char* argv[])
         return true;
     };
 
+
     // Effective roster start pose in NWU meters/degrees.
     // Station mode is only known when the pack defines that
     // station's pose; otherwise the generic spawn spot is
@@ -1096,6 +1132,7 @@ int main(int argc, char* argv[])
             outY = it->second.yM;
             outHeading = it->second.headingDeg;
             return true;
+
         }
         outX = entry.xM;
         outY = entry.yM;
@@ -1108,6 +1145,7 @@ int main(int argc, char* argv[])
     // goes through here (sliders, typed X/Y/heading, station
     // and pose-mode changes, station-pose button, slot 0 too),
     // so setup mode (collision off) is always on before the
+    // 
     // robot moves and overlapping poses cannot push/explode.
     // Collision returns on START MATCH / Restart / Reset.
     auto liveMoveRosterSlot = [&](uint32_t slotIdx)
@@ -1116,15 +1154,19 @@ int main(int argc, char* argv[])
         double xM = 0.0, yM = 0.0, headingDeg = 0.0;
         if (!rosterEffectivePose(slotIdx, xM, yM, headingDeg))
             return;
+
         if (auto* slot = world.GetSlot(slotIdx);
             slot && slot->active)
+
             world.TeleportRobot(slotIdx,
                 glm::dvec3(xM, yM, 0.002),
                 headingDeg * 3.141592653589793 / 180.0, true);
+
         if (slotIdx == 0)
         {
             // Sync slot 0's config so Reset respawns it at the
             // pose being configured, not the launch pose.
+
             slot0Config.allianceStation =
                 kRosterStations[roster[0].stationIdx];
             slot0Config.hasExplicitStartPose =
@@ -1155,18 +1197,23 @@ int main(int argc, char* argv[])
         const RosterEntry& entry = roster[slotIdx];
         const double kDeg = 3.141592653589793 / 180.0;
         auto obbCorners = [&](glm::dvec2 center, double heading,
+
                               glm::dvec2 footprint)
         {
             const double c = std::cos(heading * kDeg);
+
             const double sn = std::sin(heading * kDeg);
             std::vector<glm::dvec2> pts;
             for (double sx : { -1.0, 1.0 })
                 for (double sy : { -1.0, 1.0 })
                 {
                     const glm::dvec2 local{
+
                         sx * footprint.x * 0.5,
+
                         sy * footprint.y * 0.5 };
                     pts.push_back(center + glm::dvec2{
+
                         c * local.x - sn * local.y,
                         sn * local.x + c * local.y });
                 }
@@ -2105,10 +2152,17 @@ int main(int argc, char* argv[])
                     const auto& camSt = visionSystem.GetCameras()[ci];
                     // Always consume so a frame rendered just before turn-off is drained
                     // and discarded instead of being detected after the next turn-on.
-                    if (renderer.ConsumeCompletedCameraReadback(camSt.renderConfig.name, completedFrame, false))
+                    bool gotFrame = false;
                     {
+                        FRCBananaSim::Telemetry::SliceProfiler::ScopedNs pboScope(frameProf, profStats.limelightPboConsumeNs);
+                        gotFrame = renderer.ConsumeCompletedCameraReadback(camSt.renderConfig.name, completedFrame, false);
+                    }
+                    if (gotFrame)
+                    {
+                        if (frameProf) ++profStats.limelightPboFrames;
                         if (camSt.config.enabled && camSt.runtimeActive && camSt.config.cameraKind != "driver_usb")
                         {
+                            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs pxScope(frameProf, profStats.limelightProcessPixelsNs);
                             FRCBananaSim::Vision::CapturedCameraFrame cap;
                             cap.width = completedFrame.width;
 
@@ -2123,23 +2177,29 @@ int main(int argc, char* argv[])
                             visionSystem.ProcessCameraPixels(ci, cap, fieldAprilTags, fieldLenM, fieldWidM);
                         }
                         if (camSt.config.enabled && camSt.runtimeActive && visionSystem.HasMjpegSubscribers(ci)
-                            && !completedFrame.rgba8TopToBottom.empty()
-                            && FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
-                                completedFrame.width, completedFrame.height,
-                                completedFrame.rgba8TopToBottom.data(), 80, jpegTmp))
+                            && !completedFrame.rgba8TopToBottom.empty())
                         {
-                            visionSystem.SetJpegFrame(ci, std::move(jpegTmp));
+                            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs jpegScope(frameProf, profStats.limelightJpegNs);
+                            if (FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
+                                    completedFrame.width, completedFrame.height,
+                                    completedFrame.rgba8TopToBottom.data(), 80, jpegTmp))
+                            {
+                                visionSystem.SetJpegFrame(ci, std::move(jpegTmp));
+                            }
                         }
                     }
                 }
             }
 
             // 2. Flush ready LatencyRingBuffer packets up to current simTimeS -> NT4 (also handles reconnect/disable)
-            const bool anyVisionPublished = visionSystem.FlushReadyResults(simTimeS);
-            if (limelightNt4.IsRunning())
             {
-                limelightNt4.Publish(visionSystem, s_monotonicVisionSimS);
-                if (anyVisionPublished) limelightNt4.Flush();
+                FRCBananaSim::Telemetry::SliceProfiler::ScopedNs nt4Scope(frameProf, profStats.limelightNt4Ns);
+                const bool anyVisionPublished = visionSystem.FlushReadyResults(simTimeS);
+                if (limelightNt4.IsRunning())
+                {
+                    limelightNt4.Publish(visionSystem, s_monotonicVisionSimS);
+                    if (anyVisionPublished) limelightNt4.Flush();
+                }
             }
 
             // 3. Always-on offscreen camera render + async PBO DMA kick for due vision cameras

@@ -589,3 +589,19 @@ Measured prior to Trial 7A:
 | `halsim` `cpuMsPerStep` | `0.385 ms` | **`0.315 ms`** | **`-18.2%` (`-80.6%` vs Step 0!)** |
 | `balls-idle` (`Block_Field`, 3s) | `0.0722s` (`41.547x`, `avgMs=0.1203`) | **`0.0709s` (`42.296x`, `avgMs=0.1182`)** | **`+1.8%` (`42.3x` RT, all-time record)** |
 | `Fleet` 16-worker throughput (3s) | `276.078 aggSimS/wallS` | **`315.363 aggSimS/wallS (minSpeedX=18.883x)`** | **`+14.2%` (+39.3 aggSimS/wallS, all-time record)** |
+
+---
+
+## Optimization #9 — Vision & UI Pipeline (Step 0 UI Baseline, Renderer, Async Limelight & 3 Modes)
+
+### Step 0 UI & Limelight Vision Baseline (`FRCBananaSim.exe --profile-frames`)
+Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+Copy` vs `ProcessCameraPixels` vs `JPEG Encode`), `limelightNt4Ns`, and `presentEndFrameNs` (`ImGui RenderDrawData` vs `glfwSwapBuffers`) in [SliceProfileStats.h](FRCBananaSim/Source/Telemetry/SliceProfileStats.h), [SliceProfileStats.cpp](FRCBananaSim/Source/Telemetry/SliceProfileStats.cpp), [Renderer.cpp](FRCBananaSim/Source/Renderer/Renderer.cpp), and [Main.cpp](FRCBananaSim/Source/Main.cpp).
+- **UI Baseline (No active Limelights, `--profile-frames --no-vision-web --exit-after-frames 200`):**
+  - **`avgFps = 462.74 FPS` (`avgFrameMs = 2.16 ms/frame`)**
+  - `Render (total) = 1.514 ms/frame (70.1%)`: `Main Pass = 0.855 ms`, `CPU Prep (lights/GLB/inst) = 0.280 ms`, `PreSync = 0.206 ms`, `ImGui Build = 0.093 ms`, `BuildSubmission #1 = 0.026 ms`, `DebugDraw = 0.024 ms`
+  - `Physics = 0.269 ms/frame (12.4%)`, `Update = 0.152 ms/frame (7.0%)`, `Present = 0.226 ms/frame (10.5%)` (`ImGui RenderDrawData = 0.172 ms`, `glfwSwapBuffers = 0.054 ms`)
+- **UI + Active Pixel Limelights (2× AprilTag 1280×800 `decimate=1.0`, `--profile-frames --no-vision-web --activate-limelights --exit-after-frames 100`):**
+  - **`avgFps = 7.35 FPS` (`avgFrameMs = 135.98 ms/frame` — -98.4% FPS collapse!)** (`RenderSimCamera calls = 188`, `PBO frames = 185`, `simTimeS = 3.925`, `wallTimeS = 13.610`, `0.288x RT`)
+  - **`[sub] ProcessCameraPixels` = `123.931 ms/frame` (`91.1%` of frame!)** (single-threaded CPU `apriltag_detector_detect` running synchronously on the GL/main thread)
+  - **`[sub] PBO Map+Flip+Copy` = `5.061 ms/frame` (`3.7%`)** (WC PBO map + CPU vertical flip + duplicate RGBA->Gray8 + copy)
+  - `RenderSimCamera + AsyncDMA` = `2.368 ms/frame` (`1.7%`), `Main Pass = 1.435 ms`, `Present = 0.634 ms` (`glfwSwapBuffers = 0.567 ms`), `BuildSubmission #2 = 0.048 ms`, `NT4 Flush+Publish = 0.032 ms`.

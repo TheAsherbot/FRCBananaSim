@@ -250,13 +250,20 @@ namespace FRCBananaSim::Telemetry
         printFrameRow("      [sub] Post Process", s.rendererPostNs, s.frameTotalNs);
         printFrameRow("  Limelight Vision (total)", s.renderLimelightNs, s.frameTotalNs);
         printFrameRow("    ConsumeReadback + Pixels", s.limelightReadbackNs, s.frameTotalNs);
+        printFrameRow("      [sub] PBO Map+Flip+Copy", s.limelightPboConsumeNs, s.frameTotalNs);
+        printFrameRow("      [sub] ProcessCameraPixels", s.limelightProcessPixelsNs, s.frameTotalNs);
+        printFrameRow("      [sub] JPEG Encode", s.limelightJpegNs, s.frameTotalNs);
+        printFrameRow("    NT4 Flush + Publish", s.limelightNt4Ns, s.frameTotalNs);
         printFrameRow("    BuildSubmission #2", s.limelightBuildSubmission2Ns, s.frameTotalNs);
         printFrameRow("    RenderSimCamera + AsyncDMA", s.limelightRenderSimCamNs, s.frameTotalNs);
         printFrameRow("  DebugDraw + Flush", s.renderDebugDrawNs, s.frameTotalNs);
         printFrameRow("  ImGui Build", s.renderImGuiBuildNs, s.frameTotalNs);
         printFrameRow("Present (EndFrame + Swap)", s.framePresentNs, s.frameTotalNs);
         printFrameRow("  [sub] EndFrame", s.presentEndFrameNs, s.frameTotalNs);
+        printFrameRow("    [sub] ImGui RenderDrawData", s.presentImGuiDrawNs, s.frameTotalNs);
+        printFrameRow("    [sub] glfwSwapBuffers", s.presentSwapBuffersNs, s.frameTotalNs);
         printFrameRow("Wait (FrameLimiter)", s.frameWaitNs, s.frameTotalNs);
-        os << "  Limelight RenderSimCamera calls=" << s.limelightCameraRenderCalls << "\n";
+        os << "  Limelight RenderSimCamera calls=" << s.limelightCameraRenderCalls
+           << " PBO frames=" << s.limelightPboFrames << "\n";
     }
 }

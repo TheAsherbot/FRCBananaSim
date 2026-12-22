@@ -106,6 +106,11 @@ namespace FRCBananaSim::Telemetry
 
         uint64_t renderLimelightNs = 0;
         uint64_t limelightReadbackNs = 0;
+        uint64_t limelightPboConsumeNs = 0;
+        uint64_t limelightProcessPixelsNs = 0;
+        uint64_t limelightJpegNs = 0;
+        uint64_t limelightNt4Ns = 0;
+        uint64_t limelightPboFrames = 0;
         uint64_t limelightBuildSubmission2Ns = 0;
         uint64_t limelightRenderSimCamNs = 0;
         uint64_t limelightCameraRenderCalls = 0;
@@ -113,6 +118,8 @@ namespace FRCBananaSim::Telemetry
         uint64_t renderDebugDrawNs = 0;
         uint64_t renderImGuiBuildNs = 0;
         uint64_t presentEndFrameNs = 0;
+        uint64_t presentImGuiDrawNs = 0;
+        uint64_t presentSwapBuffersNs = 0;
     };
 
     class SliceProfiler

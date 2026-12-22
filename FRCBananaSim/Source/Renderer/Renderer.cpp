@@ -3237,8 +3237,16 @@ namespace FRCBananaSim::Renderer
     void Renderer::EndFrame()
     {
         if (!impl->valid || !impl->ownsContext) return;
-        ImGui::Render();
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        glfwSwapBuffers(impl->window);
+        const bool frameProf = Telemetry::SliceProfiler::IsFrameEnabled();
+        auto& fs = Telemetry::SliceProfiler::Mutable();
+        {
+            Telemetry::SliceProfiler::ScopedNs imguiScope(frameProf, fs.presentImGuiDrawNs);
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        }
+        {
+            Telemetry::SliceProfiler::ScopedNs swapScope(frameProf, fs.presentSwapBuffersNs);
+            glfwSwapBuffers(impl->window);
+        }
     }
 } // namespace FRCBananaSim::Renderer
