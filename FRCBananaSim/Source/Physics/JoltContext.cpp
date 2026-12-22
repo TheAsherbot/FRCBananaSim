@@ -294,49 +294,80 @@ namespace FRCBananaSim::Physics
             float restitutionE = 0.0f;
         };
 
-        struct BodyContactSlot
+        std::atomic<uint32_t> compliantPieceCount{0};
+
+        static constexpr uint8_t kSlotFlagOneWayGate = 1u << 0;
+        static constexpr uint8_t kSlotFlagGamePieceProps = 1u << 1;
+        static constexpr uint8_t kSlotFlagSubShapes = 1u << 2;
+
+        // Hot per-body contact metadata (8 bytes/slot -> 80 KB total, L1/L2 friendly).
+        struct HotBodySlot
         {
             uint32_t bodyIdVal = 0xFFFFFFFFu;
             uint16_t materialId = 0;
-            bool hasOneWayGate = false;
+            uint8_t flags = 0;
+            uint8_t pad = 0;
+        };
+
+        // Cold per-body contact metadata (accessed only when corresponding hot flag bit is set).
+        struct ColdBodySlot
+        {
             OneWayGate oneWayGate{};
             GamePieceContactProps gamePieceProps{};
             std::vector<SubShapeFlatOverride> subShapes;
         };
-        std::vector<BodyContactSlot> bodySlots{ PhysicsConfig::maxBodies };
 
-        BodyContactSlot& EnsureBodySlot(JPH::BodyID bodyId)
+        std::vector<HotBodySlot> hotBodySlots{ PhysicsConfig::maxBodies };
+        std::vector<ColdBodySlot> coldBodySlots{ PhysicsConfig::maxBodies };
+
+        HotBodySlot& EnsureHotSlot(JPH::BodyID bodyId, ColdBodySlot*& outCold)
         {
             const uint32_t idx = bodyId.GetIndex();
             const uint32_t idVal = bodyId.GetIndexAndSequenceNumber();
-            BodyContactSlot& slot = bodySlots[idx];
+            HotBodySlot& slot = hotBodySlots[idx];
+            ColdBodySlot& cold = coldBodySlots[idx];
             if (slot.bodyIdVal != idVal)
             {
+                if (slot.flags & kSlotFlagGamePieceProps)
+                {
+                    compliantPieceCount.fetch_sub(1, std::memory_order_relaxed);
+                }
                 slot.bodyIdVal = idVal;
                 slot.materialId = 0;
-                slot.hasOneWayGate = false;
-                slot.oneWayGate = OneWayGate{};
-                slot.gamePieceProps = GamePieceContactProps{};
-                slot.subShapes.clear();
+                slot.flags = 0;
+                cold.oneWayGate = OneWayGate{};
+                cold.gamePieceProps = GamePieceContactProps{};
+                cold.subShapes.clear();
             }
+            outCold = &cold;
             return slot;
         }
 
-        const BodyContactSlot* FindBodySlot(const JPH::Body& body) const noexcept
+        const HotBodySlot* FindHotSlot(const JPH::Body& body) const noexcept
         {
             const JPH::BodyID id = body.GetID();
             const uint32_t idx = id.GetIndex();
-            if (idx >= bodySlots.size()) return nullptr;
-            const BodyContactSlot& slot = bodySlots[idx];
+            if (idx >= hotBodySlots.size()) return nullptr;
+            const HotBodySlot& slot = hotBodySlots[idx];
             return (slot.bodyIdVal == id.GetIndexAndSequenceNumber()) ? &slot : nullptr;
         }
 
-        BodyContactSlot* FindBodySlotMutable(JPH::BodyID id) noexcept
+        HotBodySlot* FindHotSlotMutable(JPH::BodyID id, ColdBodySlot*& outCold) noexcept
         {
             const uint32_t idx = id.GetIndex();
-            if (idx >= bodySlots.size()) return nullptr;
-            BodyContactSlot& slot = bodySlots[idx];
-            return (slot.bodyIdVal == id.GetIndexAndSequenceNumber()) ? &slot : nullptr;
+            if (idx >= hotBodySlots.size())
+            {
+                outCold = nullptr;
+                return nullptr;
+            }
+            HotBodySlot& slot = hotBodySlots[idx];
+            if (slot.bodyIdVal != id.GetIndexAndSequenceNumber())
+            {
+                outCold = nullptr;
+                return nullptr;
+            }
+            outCold = &coldBodySlots[idx];
+            return &slot;
         }
 
         struct CompliantContactKey
@@ -454,6 +485,24 @@ namespace FRCBananaSim::Physics
             for (uint32_t s = 0; s < shardCount; ++s)
             {
                 const auto& shard = workerShards[s];
+                for (const auto& entry : shard.compliantContacts)
+                {
+                    auto [it, inserted] = compliantPairIndex.emplace(entry.key, compliantContacts.size());
+                    if (inserted)
+                    {
+                        compliantContacts.push_back(entry);
+                    }
+                    else
+                    {
+                        compliantContacts[it->second] = entry;
+                    }
+                }
+            }
+
+            const bool hasCompliant = !compliantContacts.empty();
+            for (uint32_t s = 0; s < shardCount; ++s)
+            {
+                const auto& shard = workerShards[s];
                 for (const auto& sn : shard.supportNormals)
                 {
                     const uint32_t gpIdx = sn.gpBodyId.GetIndex();
@@ -462,6 +511,16 @@ namespace FRCBananaSim::Physics
                     {
                         dst.bodyId = sn.gpBodyId;
                         currSupportActiveIndices.push_back(gpIdx);
+                        if (!hasCompliant)
+                        {
+                            // Mark seen so BeginCompliantStep clears curr/prevSupportFlag; normals aren't used without compliant contacts.
+                            dst.count = 1;
+                            continue;
+                        }
+                    }
+                    else if (!hasCompliant)
+                    {
+                        continue;
                     }
                     bool duplicate = false;
                     for (uint8_t k = 0; k < dst.count; ++k)
@@ -477,45 +536,35 @@ namespace FRCBananaSim::Physics
                         dst.normals[dst.count++] = sn.intoGp;
                     }
                 }
-                for (const auto& entry : shard.compliantContacts)
-                {
-                    auto [it, inserted] = compliantPairIndex.emplace(entry.key, compliantContacts.size());
-                    if (inserted)
-                    {
-                        compliantContacts.push_back(entry);
-                    }
-                    else
-                    {
-                        compliantContacts[it->second] = entry;
-                    }
-                }
             }
         }
 
         const SubShapeFlatOverride* FindSubShapeOverride(
-            const BodyContactSlot* slot,
+            const HotBodySlot* slot,
             const JPH::Body& body,
             const JPH::SubShapeID& subId) const noexcept
         {
-            if (!slot || slot->subShapes.empty()) return nullptr;
+            if (!slot || !(slot->flags & kSlotFlagSubShapes)) return nullptr;
+            const size_t idx = static_cast<size_t>(slot - hotBodySlots.data());
+            const auto& subShapes = coldBodySlots[idx].subShapes;
             const uint64_t ud = body.GetShape()->GetSubShapeUserData(subId);
             const uint16_t tag = Components::UnpackSubShapeTag(ud);
-            if (tag == 0 || tag >= slot->subShapes.size()) return nullptr;
-            const auto& entry = slot->subShapes[tag];
+            if (tag == 0 || tag >= subShapes.size()) return nullptr;
+            const auto& entry = subShapes[tag];
             return entry.valid ? &entry : nullptr;
         }
 
         bool HandleCompliantOrSupport(
             const JPH::Body& inBody1,
             const JPH::Body& inBody2,
-            const BodyContactSlot* slot1,
-            const BodyContactSlot* slot2,
+            const HotBodySlot* slot1,
+            const HotBodySlot* slot2,
             const SubShapeFlatOverride* ov1,
             const SubShapeFlatOverride* ov2,
             const JPH::ContactManifold& inManifold,
             JPH::ContactSettings& ioSettings)
         {
-            if (ioSettings.mIsSensor) return false;
+            if (ioSettings.mIsSensor || compliantPieceCount.load(std::memory_order_relaxed) == 0) return false;
             const JPH::ObjectLayer l1 = inBody1.GetObjectLayer();
             const JPH::ObjectLayer l2 = inBody2.GetObjectLayer();
             const bool gp1 = (l1 == ObjectLayers::GamePiece);
@@ -526,14 +575,21 @@ namespace FRCBananaSim::Physics
             const JPH::Body& otherBody = gp1 ? inBody2 : inBody1;
             const JPH::ObjectLayer otherLayer = otherBody.GetObjectLayer();
             const uint32_t gpIdx = gpBody.GetID().GetIndex();
+            const HotBodySlot* gpSlot = gp1 ? slot1 : slot2;
+            if (!gpSlot || !(gpSlot->flags & kSlotFlagGamePieceProps) || gpIdx >= PhysicsConfig::maxBodies)
+            {
+                return false;
+            }
 
             if (otherLayer == ObjectLayers::Ground || otherLayer == ObjectLayers::NonMoving)
             {
-                if (inManifold.mPenetrationDepth >= -0.002f && gpIdx < PhysicsConfig::maxBodies)
+                if (inManifold.mPenetrationDepth >= -0.002f)
                 {
-                    const JPH::Vec3 intoGp = (gp1 ? -inManifold.mWorldSpaceNormal : inManifold.mWorldSpaceNormal)
-                        .NormalizedOr(JPH::Vec3::sAxisY());
-                    currSupportFlag[gpIdx].store(1, std::memory_order_relaxed);
+                    const JPH::Vec3 intoGp = gp1 ? -inManifold.mWorldSpaceNormal : inManifold.mWorldSpaceNormal;
+                    if (currSupportFlag[gpIdx].load(std::memory_order_relaxed) == 0)
+                    {
+                        currSupportFlag[gpIdx].store(1, std::memory_order_relaxed);
+                    }
                     GetThreadShard().supportNormals.push_back({ gpBody.GetID(), intoGp });
                 }
                 return false;
@@ -548,12 +604,11 @@ namespace FRCBananaSim::Physics
                 return false;
             }
 
-            const BodyContactSlot* gpSlot = gp1 ? slot1 : slot2;
-            if (!gpSlot || gpSlot->gamePieceProps.complianceK <= 0.0f || gpIdx >= PhysicsConfig::maxBodies)
+            const GamePieceContactProps& props = coldBodySlots[static_cast<size_t>(gpSlot - hotBodySlots.data())].gamePieceProps;
+            if (props.complianceK <= 0.0f)
             {
                 return false;
             }
-            const GamePieceContactProps props = gpSlot->gamePieceProps;
 
             // Only pieces backed by immovable Ground/NonMoving supports can pinch/vault
             // the 0-gravity Jolt chassis; lifted/basket/shooter pieces must keep Jolt's
@@ -689,8 +744,8 @@ namespace FRCBananaSim::Physics
 
         void RecordContact(const JPH::Body& inBody1,
                            const JPH::Body& inBody2,
-                           const BodyContactSlot* slot1,
-                           const BodyContactSlot* slot2,
+                           const HotBodySlot* slot1,
+                           const HotBodySlot* slot2,
                            const SubShapeFlatOverride* ov1,
                            const SubShapeFlatOverride* ov2,
                            const JPH::ContactManifold& inManifold,
@@ -836,15 +891,16 @@ namespace FRCBananaSim::Physics
         // If exactly one body is a one-way gate and the other
         // body is in the gate's scope, fill gate/other and
         // return true. Caller holds materialMutex.
-        static bool FindOneWayGate(
+        bool FindOneWayGate(
             const JPH::Body& b1, const JPH::Body& b2,
-            const BodyContactSlot* slot1, const BodyContactSlot* slot2,
-            OneWayGate& outGate, const JPH::Body*& outOther) noexcept
+            const HotBodySlot* slot1, const HotBodySlot* slot2,
+            OneWayGate& outGate, const JPH::Body*& outOther) const noexcept
         {
-            const bool g1 = (slot1 != nullptr && slot1->hasOneWayGate);
-            const bool g2 = (slot2 != nullptr && slot2->hasOneWayGate);
+            const bool g1 = (slot1 != nullptr && (slot1->flags & kSlotFlagOneWayGate));
+            const bool g2 = (slot2 != nullptr && (slot2->flags & kSlotFlagOneWayGate));
             if (g1 == g2) return false;
-            outGate = g1 ? slot1->oneWayGate : slot2->oneWayGate;
+            const HotBodySlot* gateSlot = g1 ? slot1 : slot2;
+            outGate = coldBodySlots[static_cast<size_t>(gateSlot - hotBodySlots.data())].oneWayGate;
             outOther = g1 ? &b2 : &b1;
             const JPH::ObjectLayer ol = outOther->GetObjectLayer();
             if (ol == ObjectLayers::GamePiece) return true;
@@ -890,8 +946,8 @@ namespace FRCBananaSim::Physics
         void ApplyMaterialPairSettings(
             const JPH::Body& inBody1,
             const JPH::Body& inBody2,
-            const BodyContactSlot* slot1,
-            const BodyContactSlot* slot2,
+            const HotBodySlot* slot1,
+            const HotBodySlot* slot2,
             const SubShapeFlatOverride* ov1,
             const SubShapeFlatOverride* ov2,
             const JPH::ContactManifold& inManifold,
@@ -914,11 +970,26 @@ namespace FRCBananaSim::Physics
 
             const FlatContactPairProps& props = pairPropsTable[matId1 * materialStride + matId2];
 
-            // Use static friction near zero tangential slip and dynamic friction once sliding
-            const JPH::Vec3 relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
-            const JPH::Vec3 normalVel = relVel.Dot(inManifold.mWorldSpaceNormal) * inManifold.mWorldSpaceNormal;
-            const float tangentSpeed = (relVel - normalVel).Length();
-            const float mu = (tangentSpeed < 0.05f) ? props.staticFriction : props.dynamicFriction;
+            // Use static friction near zero tangential slip and dynamic friction once sliding.
+            float mu;
+            if (std::abs(props.staticFriction - props.dynamicFriction) <= 1e-6f)
+            {
+                mu = props.staticFriction;
+            }
+            else
+            {
+                const JPH::Vec3 relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
+                if (relVel.LengthSq() < 0.0025f)
+                {
+                    mu = props.staticFriction;
+                }
+                else
+                {
+                    const float vn = relVel.Dot(inManifold.mWorldSpaceNormal);
+                    const float tangentSpeedSq = (relVel - vn * inManifold.mWorldSpaceNormal).LengthSq();
+                    mu = (tangentSpeedSq < 0.0025f) ? props.staticFriction : props.dynamicFriction;
+                }
+            }
 
             ioSettings.mCombinedFriction = std::max(0.0f, mu);
             ioSettings.mCombinedRestitution = props.restitution;
@@ -934,8 +1005,8 @@ namespace FRCBananaSim::Physics
                 Telemetry::SliceProfiler::IsEnabled(),
                 Telemetry::SliceProfiler::Mutable().contactAddedNs,
                 &Telemetry::SliceProfiler::Mutable().contactAddedCalls);
-            const BodyContactSlot* slot1 = FindBodySlot(inBody1);
-            const BodyContactSlot* slot2 = FindBodySlot(inBody2);
+            const HotBodySlot* slot1 = FindHotSlot(inBody1);
+            const HotBodySlot* slot2 = FindHotSlot(inBody2);
             const SubShapeFlatOverride* ov1 = FindSubShapeOverride(slot1, inBody1, inManifold.mSubShapeID1);
             const SubShapeFlatOverride* ov2 = FindSubShapeOverride(slot2, inBody2, inManifold.mSubShapeID2);
 
@@ -945,7 +1016,7 @@ namespace FRCBananaSim::Physics
                 inBody1, inBody2, slot1, slot2, ov1, ov2, inManifold, ioSettings);
             RecordContact(inBody1, inBody2, slot1, slot2, ov1, ov2, inManifold, ioSettings, compliantHandled);
 
-            if ((slot1 && slot1->hasOneWayGate) || (slot2 && slot2->hasOneWayGate))
+            if (((slot1 ? slot1->flags : 0u) | (slot2 ? slot2->flags : 0u)) & kSlotFlagOneWayGate)
             {
                 OneWayGate gate; const JPH::Body* other = nullptr;
                 if (FindOneWayGate(inBody1, inBody2, slot1, slot2, gate, other))
@@ -968,15 +1039,15 @@ namespace FRCBananaSim::Physics
                 Telemetry::SliceProfiler::IsEnabled(),
                 Telemetry::SliceProfiler::Mutable().contactPersistedNs,
                 &Telemetry::SliceProfiler::Mutable().contactPersistedCalls);
-            const BodyContactSlot* slot1 = FindBodySlot(inBody1);
-            const BodyContactSlot* slot2 = FindBodySlot(inBody2);
+            const HotBodySlot* slot1 = FindHotSlot(inBody1);
+            const HotBodySlot* slot2 = FindHotSlot(inBody2);
             const SubShapeFlatOverride* ov1 = FindSubShapeOverride(slot1, inBody1, inManifold.mSubShapeID1);
             const SubShapeFlatOverride* ov2 = FindSubShapeOverride(slot2, inBody2, inManifold.mSubShapeID2);
 
             ApplyMaterialPairSettings(inBody1, inBody2, slot1, slot2, ov1, ov2, inManifold, ioSettings);
             ApplyMovingSubShapeSurfaceVelocity(inBody1, inBody2, ov1, ov2, inManifold, ioSettings);
 
-            if ((slot1 && slot1->hasOneWayGate) || (slot2 && slot2->hasOneWayGate))
+            if (((slot1 ? slot1->flags : 0u) | (slot2 ? slot2->flags : 0u)) & kSlotFlagOneWayGate)
             {
                 OneWayGate gate; const JPH::Body* other = nullptr;
                 if (FindOneWayGate(inBody1, inBody2, slot1, slot2, gate, other))
@@ -1031,9 +1102,9 @@ namespace FRCBananaSim::Physics
             // allowed direction, collide moving against it.
             // A latched blocking pair stays solid until
             // separation, whatever the rebound velocity.
-            const BodyContactSlot* slot1 = FindBodySlot(inBody1);
-            const BodyContactSlot* slot2 = FindBodySlot(inBody2);
-            if ((slot1 && slot1->hasOneWayGate) || (slot2 && slot2->hasOneWayGate))
+            const HotBodySlot* slot1 = FindHotSlot(inBody1);
+            const HotBodySlot* slot2 = FindHotSlot(inBody2);
+            if (((slot1 ? slot1->flags : 0u) | (slot2 ? slot2->flags : 0u)) & kSlotFlagOneWayGate)
             {
                 OneWayGate gate; const JPH::Body* other = nullptr;
                 if (FindOneWayGate(inBody1, inBody2, slot1, slot2, gate, other))
@@ -1427,13 +1498,20 @@ namespace FRCBananaSim::Physics
                 if (dyn2) b2->AddImpulse(jTotal, c.contactPoint);
             }
 
-            // Prevent post-Update compliant forces from pushing grounded balls through Floor/Field supports.
-            for (const uint32_t gpIdx : contactListener->currSupportActiveIndices)
+            // Prevent post-Update compliant forces from pushing grounded bodies through Floor/Field supports
+            // without scanning all sleeping/unaffected balls (only clamp bodies touched by compliant impulses).
+            std::vector<uint32_t> clampedIndices;
+            clampedIndices.reserve(contactListener->compliantContacts.size() * 2);
+            auto clampBodySupport = [&](JPH::BodyID bid)
             {
-                const auto& sup = contactListener->currSupportNormals[gpIdx];
-                if (sup.count == 0 || sup.bodyId.IsInvalid()) continue;
+                const uint32_t idx = bid.GetIndex();
+                if (idx >= PhysicsConfig::maxBodies) return;
+                const auto& sup = contactListener->currSupportNormals[idx];
+                if (sup.count == 0 || sup.bodyId != bid) return;
+                if (std::find(clampedIndices.begin(), clampedIndices.end(), idx) != clampedIndices.end()) return;
+                clampedIndices.push_back(idx);
                 JPH::Body* gpBody = lockInterface.TryGetBody(sup.bodyId);
-                if (!gpBody || !gpBody->IsDynamic()) continue;
+                if (!gpBody || !gpBody->IsDynamic()) return;
                 JPH::Vec3 v = gpBody->GetLinearVelocity();
                 bool changed = false;
                 for (int iter = 0; iter < 2; ++iter)
@@ -1452,6 +1530,11 @@ namespace FRCBananaSim::Physics
                 {
                     gpBody->SetLinearVelocity(v);
                 }
+            };
+            for (const auto& c : contactListener->compliantContacts)
+            {
+                clampBodySupport(c.body1);
+                clampBodySupport(c.body2);
             }
         }
 
@@ -1575,14 +1658,16 @@ namespace FRCBananaSim::Physics
     void JoltContext::RegisterBodyMaterial(JPH::BodyID bodyId, const std::string& materialName)
     {
         if (!contactListener || bodyId.IsInvalid() || materialName.empty()) return;
-        auto& slot = contactListener->EnsureBodySlot(bodyId);
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        auto& slot = contactListener->EnsureHotSlot(bodyId, cold);
         slot.materialId = contactListener->InternMaterial(materialName);
     }
 
     void JoltContext::UnregisterBodyMaterial(JPH::BodyID bodyId)
     {
         if (!contactListener || bodyId.IsInvalid()) return;
-        if (auto* slot = contactListener->FindBodySlotMutable(bodyId))
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        if (auto* slot = contactListener->FindHotSlotMutable(bodyId, cold))
         {
             slot->materialId = 0;
         }
@@ -1597,20 +1682,22 @@ namespace FRCBananaSim::Physics
         if (!contactListener || bodyId.IsInvalid()) return;
         const float len = allowedDirEngine.Length();
         if (len < 1e-6f) return;
-        auto& slot = contactListener->EnsureBodySlot(bodyId);
-        slot.hasOneWayGate = true;
-        slot.oneWayGate = { allowedDirEngine / len, centerEngine, piecesOnly, startOpen };
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        auto& slot = contactListener->EnsureHotSlot(bodyId, cold);
+        slot.flags |= ContactListenerImpl::kSlotFlagOneWayGate;
+        cold->oneWayGate = { allowedDirEngine / len, centerEngine, piecesOnly, startOpen };
     }
 
     void JoltContext::SetOneWayBodyOpen(JPH::BodyID bodyId,
                                         bool open)
     {
         if (!contactListener || bodyId.IsInvalid()) return;
-        if (auto* slot = contactListener->FindBodySlotMutable(bodyId))
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        if (auto* slot = contactListener->FindHotSlotMutable(bodyId, cold))
         {
-            if (slot->hasOneWayGate)
+            if (slot->flags & ContactListenerImpl::kSlotFlagOneWayGate)
             {
-                slot->oneWayGate.open = open;
+                cold->oneWayGate.open = open;
             }
         }
     }
@@ -1618,9 +1705,10 @@ namespace FRCBananaSim::Physics
     void JoltContext::UnregisterOneWayBody(JPH::BodyID bodyId)
     {
         if (!contactListener || bodyId.IsInvalid()) return;
-        if (auto* slot = contactListener->FindBodySlotMutable(bodyId))
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        if (auto* slot = contactListener->FindHotSlotMutable(bodyId, cold))
         {
-            slot->hasOneWayGate = false;
+            slot->flags &= ~ContactListenerImpl::kSlotFlagOneWayGate;
         }
         std::lock_guard<std::mutex> lock(contactListener->oneWayPairsMutex);
         const uint32_t id = bodyId.GetIndexAndSequenceNumber();
@@ -1677,12 +1765,14 @@ namespace FRCBananaSim::Physics
         JPH::BodyID bodyId, uint16_t tag, const SubShapeOverride& info)
     {
         if (!contactListener || bodyId.IsInvalid() || tag == 0) return;
-        auto& slot = contactListener->EnsureBodySlot(bodyId);
-        if (slot.subShapes.size() <= tag)
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        auto& slot = contactListener->EnsureHotSlot(bodyId, cold);
+        slot.flags |= ContactListenerImpl::kSlotFlagSubShapes;
+        if (cold->subShapes.size() <= tag)
         {
-            slot.subShapes.resize(static_cast<size_t>(tag) + 1);
+            cold->subShapes.resize(static_cast<size_t>(tag) + 1);
         }
-        auto& entry = slot.subShapes[tag];
+        auto& entry = cold->subShapes[tag];
         entry.valid = true;
         entry.kind = info.kind;
         entry.robotSlot = info.robotSlot;
@@ -1701,11 +1791,13 @@ namespace FRCBananaSim::Physics
         JPH::Vec3 relAngularVelLocal)
     {
         if (!contactListener || bodyId.IsInvalid() || tag == 0) return;
-        if (auto* slot = contactListener->FindBodySlotMutable(bodyId))
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        if (auto* slot = contactListener->FindHotSlotMutable(bodyId, cold))
         {
-            if (tag < slot->subShapes.size() && slot->subShapes[tag].valid)
+            if ((slot->flags & ContactListenerImpl::kSlotFlagSubShapes) &&
+                tag < cold->subShapes.size() && cold->subShapes[tag].valid)
             {
-                auto& entry = slot->subShapes[tag];
+                auto& entry = cold->subShapes[tag];
                 entry.localOrigin = localOrigin;
                 entry.relLinearVelLocal = relLinearVelLocal;
                 entry.relAngularVelLocal = relAngularVelLocal;
@@ -1716,17 +1808,25 @@ namespace FRCBananaSim::Physics
     void JoltContext::UnregisterBodySubShapeOverrides(JPH::BodyID bodyId)
     {
         if (!contactListener || bodyId.IsInvalid()) return;
-        if (auto* slot = contactListener->FindBodySlotMutable(bodyId))
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        if (auto* slot = contactListener->FindHotSlotMutable(bodyId, cold))
         {
-            slot->subShapes.clear();
+            slot->flags &= ~ContactListenerImpl::kSlotFlagSubShapes;
+            cold->subShapes.clear();
         }
     }
 
     void JoltContext::RegisterGamePieceProps(JPH::BodyID bodyId, float complianceK, float restitutionE)
     {
         if (!contactListener || bodyId.IsInvalid() || complianceK <= 0.0f) return;
-        auto& slot = contactListener->EnsureBodySlot(bodyId);
-        slot.gamePieceProps = {
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        auto& slot = contactListener->EnsureHotSlot(bodyId, cold);
+        if (!(slot.flags & ContactListenerImpl::kSlotFlagGamePieceProps))
+        {
+            slot.flags |= ContactListenerImpl::kSlotFlagGamePieceProps;
+            contactListener->compliantPieceCount.fetch_add(1, std::memory_order_relaxed);
+        }
+        cold->gamePieceProps = {
             complianceK,
             std::clamp(restitutionE, 0.0f, 1.0f)
         };
@@ -1735,9 +1835,15 @@ namespace FRCBananaSim::Physics
     void JoltContext::UnregisterGamePieceProps(JPH::BodyID bodyId)
     {
         if (!contactListener || bodyId.IsInvalid()) return;
-        if (auto* slot = contactListener->FindBodySlotMutable(bodyId))
+        ContactListenerImpl::ColdBodySlot* cold = nullptr;
+        if (auto* slot = contactListener->FindHotSlotMutable(bodyId, cold))
         {
-            slot->gamePieceProps = {};
+            if (slot->flags & ContactListenerImpl::kSlotFlagGamePieceProps)
+            {
+                slot->flags &= ~ContactListenerImpl::kSlotFlagGamePieceProps;
+                contactListener->compliantPieceCount.fetch_sub(1, std::memory_order_relaxed);
+            }
+            cold->gamePieceProps = {};
         }
         const uint32_t idx = bodyId.GetIndex();
         if (idx < PhysicsConfig::maxBodies)

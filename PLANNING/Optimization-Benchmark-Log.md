@@ -315,3 +315,17 @@ Measured prior to Trial 7A:
 | `drive-into-balls` (`--ball-mode custom`) | `0.693 s` (`avgMs=0.6382`) | **`0.334 s` (`avgMs=0.3273`)** | **2.07× faster** |
 | `halsim` ST Lockstep (`20x`, 5s) | `0.382 s` (`13.075x`, `1.527 ms/step`) | **`0.258 s` (`19.368x`, `0.641 ms/step`)** | **`2.38×` lower CPU/step**, bit-exact pose |
 | `Fleet` 16-worker throughput | `75.690 aggSimS/wallS` (`min 4.523x`) | **`288.456 aggSimS/wallS` (`min 16.472x`)** | **3.81× aggregate throughput** (3.25× vs `ea40763`!) |
+
+---
+
+## Optimization #3 — Broad Physics & ECS Discovery Trials
+
+### Trial 9A — `ContactListenerImpl` Hot/Cold Slot Split, Static-Equal Friction Short-Circuit & Compliant Support Fast-Out (**KEPT**)
+- **Hypothesis:** `BodyContactSlot` (~96–112 B/slot, >1 MB across `10,240` bodies) polluted L1/L2 cache on every `OnContactAdded`/`OnContactPersisted` lookup (~835k persisted callbacks in `drive-into-balls`), `ApplyMaterialPairSettings` computed `Length()` (`sqrt`) + linear velocity reads unnecessarily when `staticFriction == dynamicFriction` or `||relVel||^2 < 0.0025`, and `HandleCompliantOrSupport` normalized manifold normals, wrote `currSupportFlag` unconditionally, merged `supportNormals` `Dot` loops even when `compliantContacts` was empty, and scanned all grounded balls in `Step()` instead of only bodies touched by compliant impulses.
+- **Files Changed:** [JoltContext.cpp](FRCBananaSim/Source/Physics/JoltContext.cpp)
+- **A/B Results (vs. Post-Trial 8C):**
+  - `balls-idle` (`Block_Field`, 3s): `wallS=0.0998` (`avgMs=0.1663`, `peak3Ms=0.2149`, `lowMs=0.1341`); `PhysicsFixedUpdate` = `57.57 ms` (vs `58.23 ms`)
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.621s` (`avgMs=0.6130`, `lowMs=0.1694`); `ApplyMaterialPair` = **`24.85 ms` (vs `27.65 ms`, -10.1%)**, `PhysicsFixedUpdate` = `416.19 ms` (vs `421.69 ms`), `JoltContext::Step` = `402.68 ms` (vs `409.30 ms`)
+  - `halsim` ST Lockstep (`20x`, 5s): **`wallTimeS=0.254s` (`cpuMsPerStep=0.626` vs `0.641`)**, **`finalPose=(3.246,4.014,0.002deg)` (bit-exact)**, `PhysicsFixedUpdate` = `46.80 ms` (vs `47.36 ms`)
+  - `Fleet.exe --benchmark --workers 16 --seconds 3`: `1w=20.002x` (vs `19.652x`), `12w=222.259` (vs `211.538`, +5.1%), `16w=272.888 aggSimS/wallS`
+  - **QA:** **`38 / 38`** targeted CTest physics/ball/roller/aero/swerve/joint/mechanism/servo/sensor/endurance/lockstep/fleet/`PhysicsComparisonDemoSmokeTest` suites passed (`23.61 s`); `funnel-trace`, `all`, and `--ball-mode custom` passed.
