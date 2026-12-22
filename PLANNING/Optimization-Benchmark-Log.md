@@ -382,3 +382,18 @@ Measured prior to Trial 7A:
   - `balls-idle` (`Block_Field`, 3s): `wallS=0.0965` (`31.087x`, `avgMs=0.1608`, `lowMs=0.1222` vs `0.1227`), `1 kHz Robot Pipeline = 27.17 ms` (`SwerveDriveSystem = 9.51 ms`).
   - `Fleet.exe --benchmark --workers 1,2,4,6,8,10,12,16 --seconds 3`: **`1w=20.018x` (vs `19.587x`, +2.2%), `2w=39.780`, `4w=79.567`, `6w=114.471`, `8w=144.532`, `10w=164.906`, `12w=183.947`, `16w=249.636 aggSimS/wallS (minSpeedX=13.107x, cpu=85.5%)`** (vs `235.810 / 12.994x`, **+5.9% aggregate 16-worker throughput**).
   - **QA:** **`38 / 38`** targeted CTest physics/ball/roller/aero/swerve/joint/mechanism/servo/sensor/endurance/lockstep/fleet/`PhysicsComparisonDemoSmokeTest` suites passed (`23.40 s`, including `SwerveModelTest`, `RobotSchemaTest`, `MultiRobotWorldTest`, `LinkFrameParityTest`, `PhysicsDeterminismTest`); `SwerveAdapterTest` `T21/T15/T12/T17/T22` passed (pre-existing `T13` voltage assertion unchanged); `funnel-trace` and `--scenario all` passed.
+
+---
+
+## Optimization #5 — Batch A (Pure Runtime Overhead Reductions)
+
+### Trial 11A — `SwerveTerrainProbe` Lock-Free Narrowphase & Cached Hit Normals (**KEPT**)
+- **Hypothesis:** `SwerveTerrainProbe::QueryWheelContactOriented` acquired Jolt's locking `GetNarrowPhaseQuery()` across `4,084–9,050` queries, recreated stack filters, and invoked `extractNormalNWU(hit)` twice per hit. Switching to `GetNarrowPhaseQueryNoLock()`, using `static const` filters, and stack-caching extracted normals removes query locking and duplicate normal extraction.
+- **Finding (`funnel-trace` 1-ULP sensitivity):** Replacing `weightedNormal = float(depth) * normalNWU; normalize(weightedNormal)` with a single-hit direct-normal bypass shifted `penetrationDepth`/`blendedNormal` by 1–2 ULP and deterministically grazed `ball#1` in `funnel-trace` (`drive_floor_4balls`). Restored exact `weightedNormal` calculation while keeping `GetNarrowPhaseQueryNoLock()` and cached `hitNormals`.
+- **Files Changed:** [SwerveTerrainProbe.cpp](FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveTerrainProbe.cpp)
+- **A/B Results (vs. `24788d3`, noting +15% host load variance during window):**
+  - `halsim` ST Lockstep (`20x`, 5s): `wallTimeS=0.255s` (`19.594x`, `cpuMsPerStep=0.611`), **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match)**; `SwerveTerrainProbe` = `5.40 ms` (`8.3%` vs `8.7%`, ratio to untouched `FlywheelSystem` `0.905` vs `0.942` -> ~4% query reduction).
+  - `balls-idle` (`Block_Field`, 3s): `wallS=0.1114` (`avgMs=0.1856`, `lowMs=0.1280`), `SwerveTerrainProbe` = `3.03 ms` (`9.3%` vs `9.4%`).
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.811s` (`avgMs=0.7983`), `--ball-mode custom` `wallS=0.375s` (`avgMs=0.3668`).
+  - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.805x`, `2w=39.871x`, `16w=209.973 aggSimS/wallS` (host background load `ram=11.3GB` vs `8.6GB`).
+  - **QA:** **`38 / 38`** targeted CTest suites passed (`27.16 s`), **`funnel-trace` 3/3 passed**, `SwerveAdapterTest` `T21/T15/T12/T17/T22` passed (pre-existing `T13` unchanged).

@@ -13,7 +13,9 @@
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <glm/geometric.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Drivetrain::Systems
 {
@@ -121,9 +123,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         settings.mMaxSeparationDistance = maxSeparationDistance;
         settings.mActiveEdgeMode = JPH::EActiveEdgeMode::CollideOnlyWithActive;
 
-        StaticBroadPhaseLayerFilter broadphaseFilter;
-        StaticObjectLayerFilter objectFilter;
-        JPH::IgnoreSingleBodyFilter bodyFilter(ignoredBodyID);
+        static const StaticBroadPhaseLayerFilter broadphaseFilter;
+        static const StaticObjectLayerFilter objectFilter;
+        static const JPH::BodyFilter defaultBodyFilter;
+        const JPH::IgnoreSingleBodyFilter ignoredBodyFilter(ignoredBodyID);
+        const JPH::BodyFilter& activeBodyFilter = ignoredBodyID.IsInvalid() ? defaultBodyFilter : static_cast<const JPH::BodyFilter&>(ignoredBodyFilter);
 
         auto& collector = collectorScratch_;
         collector.Reset();
@@ -133,7 +137,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             auto& profStats = Telemetry::SliceProfiler::Mutable();
             if (prof) ++profStats.swerveTerrainProbeCalls;
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.swerveTerrainProbeNs);
-            context.GetPhysicsSystem().GetNarrowPhaseQuery().CollideShape(
+            context.GetPhysicsSystem().GetNarrowPhaseQueryNoLock().CollideShape(
                 wheelShape.GetPtr(),
                 JPH::Vec3::sReplicate(1.0f),
                 queryTransform,
@@ -142,7 +146,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 collector,
                 broadphaseFilter,
                 objectFilter,
-                bodyFilter
+                activeBodyFilter
             );
         }
 
@@ -161,16 +165,27 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 return (len > 1e-5f) ? (normalNWU / len) : glm::vec3(0.0f, 0.0f, 1.0f);
             };
 
+            const size_t hitCount = collector.mHits.size();
+            std::array<glm::vec3, 16> stackNormals;
+            std::vector<glm::vec3> heapNormals;
+            if (hitCount > stackNormals.size())
+            {
+                heapNormals.resize(hitCount);
+            }
+            glm::vec3* hitNormals = (hitCount <= stackNormals.size()) ? stackNormals.data() : heapNormals.data();
+
             glm::vec3 weightedNormal(0.0f);
             glm::vec3 firstPositiveNormal(0.0f, 0.0f, 1.0f);
             bool hasPositive = false;
             double bestSepDepth = -1e9;
             glm::vec3 bestSepNormal(0.0f, 0.0f, 1.0f);
 
-            for (const auto& hit : collector.mHits)
+            for (size_t idx = 0; idx < hitCount; ++idx)
             {
+                const auto& hit = collector.mHits[idx];
                 const double depth = static_cast<double>(hit.mPenetrationDepth);
                 const glm::vec3 normalNWU = extractNormalNWU(hit);
+                hitNormals[idx] = normalNWU;
                 if (depth > 1e-6)
                 {
                     if (!hasPositive)
@@ -192,13 +207,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 float wLen = glm::length(weightedNormal);
                 glm::vec3 blendedNormal = (wLen > 1e-5f) ? (weightedNormal / wLen) : firstPositiveNormal;
                 double effectiveDepth = 0.0;
-                for (const auto& hit : collector.mHits)
+                for (size_t idx = 0; idx < hitCount; ++idx)
                 {
-                    const double depth = static_cast<double>(hit.mPenetrationDepth);
+                    const double depth = static_cast<double>(collector.mHits[idx].mPenetrationDepth);
                     if (depth > 1e-6)
                     {
-                        const glm::vec3 normalNWU = extractNormalNWU(hit);
-                        double proj = depth * std::max(0.0, static_cast<double>(glm::dot(normalNWU, blendedNormal)));
+                        double proj = depth * std::max(0.0, static_cast<double>(glm::dot(hitNormals[idx], blendedNormal)));
                         effectiveDepth = std::max(effectiveDepth, proj);
                     }
                 }
