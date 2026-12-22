@@ -93,6 +93,8 @@ namespace
         bool enableWebSocket = false;
         int extraBalls = 0;
         int joltThreads = -1;
+        int inprocessWorkers = 4;
+        bool inprocessUncapped = false;
         Physics::BallPhysicsMode ballMode = Physics::BallPhysicsMode::JoltLevel1;
         bool ballModeExplicit = false;
         bool helpRequested = false;
@@ -221,6 +223,7 @@ namespace
             else if (arg == "--profile-slices") opts.profileSlices = true;
             else if (arg == "--synthetic-lockstep") opts.syntheticLockstep = true;
             else if (arg == "--enable-ws") opts.enableWebSocket = true;
+            else if (arg == "--inprocess-uncapped") opts.inprocessUncapped = true;
             else if (arg == "--verbose") opts.verbose = true;
             else if (arg == "--allow-analytical-vision-headless")
             {
@@ -378,6 +381,14 @@ namespace
                 if (!parseLong("--jolt-threads", v, jt)) return false;
                 if (jt < 1 || jt > 64) { outError = "--jolt-threads must be 1..64"; return false; }
                 opts.joltThreads = static_cast<int>(jt);
+            }
+            else if (!valueFor("--inprocess-workers", v, m)) return false;
+            else if (m)
+            {
+                long long iw = 0;
+                if (!parseLong("--inprocess-workers", v, iw)) return false;
+                if (iw < 1 || iw > 64) { outError = "--inprocess-workers must be 1..64"; return false; }
+                opts.inprocessWorkers = static_cast<int>(iw);
             }
             else
             {
@@ -1952,6 +1963,100 @@ namespace
         return true;
     }
 
+    bool RunInProcessBenchScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
+    {
+        if (Telemetry::SliceProfiler::IsEnabled())
+            Telemetry::SliceProfiler::SetEnabled(false); // Thread-safety: global s_stats is disabled across concurrent worlds.
+
+        const int workers = std::clamp(opts.inprocessWorkers, 1, 64);
+        const double durationS = (opts.env.exitAfterSimS > 0.0) ? opts.env.exitAfterSimS : opts.durationS;
+        const int slices = std::max(1, static_cast<int>(std::llround(durationS / Headless::kRobotLoopSliceS)));
+        const double totalSimS = static_cast<double>(slices) * Headless::kRobotLoopSliceS;
+
+        std::vector<std::unique_ptr<Core::SimulationWorld>> worlds(static_cast<size_t>(workers));
+        std::vector<RunnerOptions> workerOpts(static_cast<size_t>(workers), opts);
+        const auto initStart = std::chrono::steady_clock::now();
+        for (int i = 0; i < workers; ++i)
+        {
+            workerOpts[i].env.seed = opts.env.seed + static_cast<uint64_t>(i);
+            worlds[i] = std::make_unique<Core::SimulationWorld>();
+            std::string err;
+            if (!SetupWorld(robotPaths, workerOpts[i], /*enableTransports=*/false, *worlds[i], err))
+            {
+                std::cerr << "[FAIL] inprocess-bench worker " << i << " setup failed: " << err << "\n";
+                return false;
+            }
+        }
+        const double initWallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - initStart).count();
+
+        std::atomic<int> readyCount{0};
+        std::atomic<bool> go{false};
+        std::vector<double> workerWallS(static_cast<size_t>(workers), 0.0);
+        std::vector<std::thread> threads;
+        threads.reserve(static_cast<size_t>(workers));
+
+        const auto runStart = std::chrono::steady_clock::now();
+        for (int i = 0; i < workers; ++i)
+        {
+            threads.emplace_back([&, i]()
+            {
+                Core::SimulationWorld& world = *worlds[i];
+                const double speedX = opts.inprocessUncapped ? 0.0 : std::max(1.0, opts.env.speedX);
+                Headless::PacingWaiter pacer;
+                readyCount.fetch_add(1, std::memory_order_release);
+                while (!go.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+
+                const auto wStart = std::chrono::steady_clock::now();
+                const auto paceOrigin = wStart;
+                for (int s = 0; s < slices; ++s)
+                {
+                    world.Step(Headless::kRobotLoopSliceS);
+                    if (speedX > 0.0)
+                    {
+                        const double targetWallS = ((s + 1) * Headless::kRobotLoopSliceS) / speedX;
+                        const auto deadline = paceOrigin + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(targetWallS));
+                        pacer.WaitUntil(deadline);
+                    }
+                }
+                workerWallS[static_cast<size_t>(i)] =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - wStart).count();
+            });
+        }
+        while (readyCount.load(std::memory_order_acquire) < workers)
+            std::this_thread::yield();
+        const auto stepStart = std::chrono::steady_clock::now();
+        go.store(true, std::memory_order_release);
+        for (auto& t : threads) t.join();
+        const double stepWallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - stepStart).count();
+        const double totalWallS = initWallS + stepWallS;
+
+        double minSpeed = 0.0, sumAgg = 0.0;
+        for (int i = 0; i < workers; ++i)
+        {
+            const double w = std::max(1e-6, workerWallS[static_cast<size_t>(i)]);
+            const double sp = totalSimS / w;
+            if (i == 0 || sp < minSpeed) minSpeed = sp;
+            sumAgg += sp;
+        }
+        const double aggStep = (static_cast<double>(workers) * totalSimS) / std::max(1e-6, stepWallS);
+        const double aggTotal = (static_cast<double>(workers) * totalSimS) / std::max(1e-6, totalWallS);
+        std::cout << std::fixed << std::setprecision(3)
+                  << "[InProcessBench] workers=" << workers
+                  << " joltThreads=" << opts.joltThreads
+                  << " uncapped=" << (opts.inprocessUncapped ? 1 : 0)
+                  << " simS=" << totalSimS
+                  << " initS=" << initWallS
+                  << " stepWallS=" << stepWallS
+                  << " totalWallS=" << totalWallS
+                  << " minSpeedX=" << minSpeed
+                  << " stepAggSimS/wallS=" << aggStep
+                  << " totalAggSimS/wallS=" << aggTotal
+                  << "\n";
+        return true;
+    }
+
 }
 
 int main(int argc, char* argv[])
@@ -2018,6 +2123,10 @@ int main(int argc, char* argv[])
     if (opts.scenario == "balls-idle")
     {
         allPass &= RunBallsIdleScenario(robotSelection.paths, opts);
+    }
+    if (opts.scenario == "inprocess-bench")
+    {
+        allPass &= RunInProcessBenchScenario(robotSelection.paths, opts);
     }
 
     return allPass ? 0 : 1;

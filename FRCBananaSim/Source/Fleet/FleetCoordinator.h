@@ -30,6 +30,23 @@ namespace FRCBananaSim::Fleet
 {
     inline constexpr int kMaxWorkers = 50;
 
+    enum class ThreadingStrategy
+    {
+        Auto,            ///< Adaptive: 1T for 1R lockstep / >hw/2 workers; floor(hw/W) otherwise.
+        CoreBudget,      ///< Adaptive budget: allocate floor(hw / workerCount) Jolt threads per worker (min 1, max 8).
+        SingleThread,    ///< Force --jolt-threads 1 per worker (zero Jolt thread-pool overhead).
+        HeadlessDefault, ///< Let FRCBananaSimHeadless decide (1T lockstep 1R, 8T free-running/6R).
+        Fixed            ///< Force --jolt-threads joltThreads (1..64) per worker.
+    };
+
+    enum class AffinityMode
+    {
+        Auto,            ///< Pin PhysicalFirst when 1R single-thread workers >= hw; Unpinned otherwise.
+        Unpinned,        ///< Default OS scheduler (all logical CPUs allowed).
+        PhysicalFirst,   ///< Pin worker i to 1 logical CPU, physical cores first before SMT siblings.
+        CorePair         ///< Pin worker i to one physical core's SMT pair {2c, 2c+1} round-robin.
+    };
+
     struct FleetConfig
     {
         int workerCount = 4;              ///< 1..50 (cap; benchmark only recommends).
@@ -45,6 +62,10 @@ namespace FRCBananaSim::Fleet
         bool lockstep = true;             ///< Requires robotExe (client must ack).
         Headless::EnvironmentOptions env; ///< Environment selection (all workers).
         uint64_t seedBase = 2352;         ///< Worker i seed = seedBase + i.
+        ThreadingStrategy threadingStrategy = ThreadingStrategy::Auto;
+        int joltThreads = 0;              ///< Used when threadingStrategy == Fixed (0 = unset, 1..64).
+        AffinityMode affinityMode = AffinityMode::Auto;
+        bool belowNormalPriority = false; ///< Launch workers at BELOW_NORMAL priority on Windows.
         // Optional per-worker sweep variable (never required):
         // env var name + values; worker i gets values[i % size].
         std::string sweepEnvVar;
@@ -125,6 +146,14 @@ namespace FRCBananaSim::Fleet
                                      double lockstepConnectTimeoutS);
 
     const char* ToString(WorkerState s);
+    const char* ToString(ThreadingStrategy s);
+    const char* ToString(AffinityMode m);
+    bool ParseThreadingStrategy(const std::string& s, ThreadingStrategy& out);
+    bool ParseAffinityMode(const std::string& s, AffinityMode& out);
+    /// Resolve per-worker --jolt-threads value from strategy/workerCount/hw (0 = omit flag / headless default).
+    int ResolveJoltThreads(const FleetConfig& c, int hwConcurrency = 0);
+    /// Resolve effective AffinityMode (resolving Auto from workerCount/robotsPerWorker/joltThreads/hw).
+    AffinityMode ResolveAffinityMode(const FleetConfig& c, int hwConcurrency = 0);
 
     /// Strict validation; out-of-range is an error, never clamped.
     bool ValidateFleetConfig(const FleetConfig& c, std::string& error);

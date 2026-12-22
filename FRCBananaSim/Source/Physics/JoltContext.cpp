@@ -1362,15 +1362,13 @@ namespace FRCBananaSim::Physics
 
         SIM_PROFILE_SCOPE("JoltContext::Initialize");
 
-        // 1. Install callbacks
-        JPH::Trace = JoltTraceCallback;
-        JPH_IF_ENABLE_ASSERTS(JPH::AssertFailed = JoltAssertCallback;)
-
-        // 2. Global allocation & type registrations (ref-counted across JoltContext instances)
+        // 1. Global allocation, callbacks, & type registrations (ref-counted across JoltContext instances)
         {
             std::lock_guard<std::mutex> lock(g_joltGlobalMutex);
             if (g_joltGlobalRefCount == 0)
             {
+                JPH::Trace = JoltTraceCallback;
+                JPH_IF_ENABLE_ASSERTS(JPH::AssertFailed = JoltAssertCallback;)
                 if (!g_joltAllocatorRegistered)
                 {
                     JPH::RegisterDefaultAllocator();

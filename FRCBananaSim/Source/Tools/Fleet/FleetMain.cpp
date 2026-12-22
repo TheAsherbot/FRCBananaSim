@@ -133,6 +133,12 @@ namespace
         double minAcceptableSpeedX = 1.0;
         int robotsPerWorker = 1;
         std::string balls = "full";
+        FRCBananaSim::Fleet::ThreadingStrategy strategy = FRCBananaSim::Fleet::ThreadingStrategy::Auto;
+        int joltThreads = 0;
+        FRCBananaSim::Fleet::AffinityMode affinity = FRCBananaSim::Fleet::AffinityMode::Auto;
+        bool belowNormal = false;
+        bool syntheticLockstep = false;
+        std::string extraArgs;
         std::vector<int> probeCounts = { 1, 2, 4, 6, 8, 10, 12, 16 };
         for (int i = 1; i < argc; ++i)
         {
@@ -148,6 +154,39 @@ namespace
             else if (a == "--benchmark-balls" && i + 1 < argc)
             {
                 balls = argv[++i];
+            }
+            else if (a == "--benchmark-strategy" && i + 1 < argc)
+            {
+                if (!FRCBananaSim::Fleet::ParseThreadingStrategy(argv[++i], strategy))
+                {
+                    std::fprintf(stderr, "Unknown --benchmark-strategy (use auto|default|budget|single|fixed)\n");
+                    return 2;
+                }
+            }
+            else if (a == "--benchmark-jolt-threads" && i + 1 < argc)
+            {
+                joltThreads = std::clamp(std::atoi(argv[++i]), 1, 64);
+                strategy = FRCBananaSim::Fleet::ThreadingStrategy::Fixed;
+            }
+            else if (a == "--benchmark-affinity" && i + 1 < argc)
+            {
+                if (!FRCBananaSim::Fleet::ParseAffinityMode(argv[++i], affinity))
+                {
+                    std::fprintf(stderr, "Unknown --benchmark-affinity (use auto|none|logical|core-pair)\n");
+                    return 2;
+                }
+            }
+            else if (a == "--benchmark-below-normal")
+            {
+                belowNormal = true;
+            }
+            else if (a == "--benchmark-synthetic-lockstep")
+            {
+                syntheticLockstep = true;
+            }
+            else if (a == "--benchmark-extra" && i + 1 < argc)
+            {
+                extraArgs = argv[++i];
             }
             else if (a == "--benchmark-workers" && i + 1 < argc)
             {
@@ -182,14 +221,32 @@ namespace
             config.lockstep = false;
             config.env.lockstep = false;
             config.env.robotsPerWorker = robotsPerWorker;
+            config.threadingStrategy = strategy;
+            config.joltThreads = joltThreads;
+            config.affinityMode = affinity;
+            config.belowNormalPriority = belowNormal;
+            if (syntheticLockstep)
+            {
+                config.headlessExtraArgs = "--lockstep --synthetic-lockstep";
+            }
+            if (!extraArgs.empty())
+            {
+                if (!config.headlessExtraArgs.empty()) config.headlessExtraArgs += " ";
+                config.headlessExtraArgs += extraArgs;
+            }
             FRCBananaSim::Headless::ParseBallCount(balls, config.env.balls);
 
-            std::printf("[FleetBenchmark] headlessExe='%s' field='%s' balls=%s robotsPerWorker=%d trialSimS=%.2f\n",
+            std::printf("[FleetBenchmark] headlessExe='%s' field='%s' balls=%s robotsPerWorker=%d trialSimS=%.2f strategy=%s jolt=%d affinity=%s prio=%s%s\n",
                         config.headlessExe.c_str(),
                         config.fieldPack.c_str(),
                         FRCBananaSim::Headless::ToString(config.env.balls),
                         config.env.robotsPerWorker,
-                        trialSimS);
+                        trialSimS,
+                        FRCBananaSim::Fleet::ToString(config.threadingStrategy),
+                        config.joltThreads,
+                        FRCBananaSim::Fleet::ToString(config.affinityMode),
+                        config.belowNormalPriority ? "below-normal" : "normal",
+                        syntheticLockstep ? " synthetic-lockstep=on" : "");
 
             FRCBananaSim::Fleet::FleetProfile profile;
             std::string error;

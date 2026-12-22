@@ -769,3 +769,35 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
 | `1-Robot Ball Determinism` (`drive-into-balls`, MT vs `T=1`) | Non-deterministic (`3.228–3.814 m/s`) | **Bit-identical `3.149 m/s` across `T=1,4,6,8`** | **100% deterministic MT Jolt** |
 | `1-Robot Lockstep` (`5s`, capped at `20x`) | `19.550x` (`0.256s`) | **`20.021x`** (`0.250s`, hits `20x` cap) | **`+2.4%` (`-2.3%` wall)** |
 | `Fleet.exe --benchmark 16w` (`3s`) | `317.931 agg` (`0.631s` Tr.17C) | **`318.033 agg`** (`0.549s`) | **No regression (`-13.0%` wall)** |
+
+---
+
+## Optimization #12: Fleet Threading Strategies (`HEAD = 38a8a0e`, AC Power, i7-11800H 8C/16T)
+
+### Step 0 Strategy A/B Matrix (`38a8a0e`)
+- **Targets Added / Audited:** `FRCBananaSim/Source/Physics/JoltContext.cpp` (moved `JPH::Trace` / `JPH::AssertFailed` initialization inside `g_joltGlobalMutex`), `FRCBananaSim/Source/Fleet/FleetCoordinator.h/.cpp`, `FRCBananaSim/Source/Tools/Fleet/FleetMain.cpp`, `FRCBananaSim/Source/Tools/Fleet/FleetApp.h/.cpp`, `FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp` (`--scenario inprocess-bench`), `Tests/Fleet/FleetCoordinatorTest.cpp`, `docs/FleetGuide.md`, `FRCBananaSim/Source/Tools/Fleet/README.md`.
+- **1-Robot Free-Running (`1..50` workers, `3s`, `Block_Field` `balls=full`):**
+  - `HeadlessDefault` (`8` Jolt threads/worker unpinned -> up to `350` extra Jolt worker threads): `32w = 449.45 agg (min 7.758x, 0.945s)`, `40w = 529.94 agg (min 5.892x, 1.052s)`, `50w = 557.86 agg (min 5.474x, 1.338s)`.
+  - `SingleThread` (`--jolt-threads 1`, unpinned): cuts startup/barrier wall by up to `-32.5%` (`32w = 0.701s / 486.19 agg`, `50w = 0.903s / 482.21 agg`), `below-normal` priority neutral-to-slightly better (`50w = 537.78 agg, 0.976s`).
+  - `SingleThread + PhysicalFirst` (`logical` affinity, physical cores before SMT siblings): `32w = 539.55 agg (13.210x, 0.662s)`, `40w = 659.17 agg (12.253x, 0.840s)`, **`50w = 717.83 agg (min 8.230x)`** (**`+28.7%` aggregate vs default, `+48.9%` vs unpinned 1T**).
+- **1-Robot Active Synthetic-Lockstep (`12..32` workers, `6s`, driving + SHM loop):**
+  - `HeadlessDefault` (`1T` unpinned): `12w = 240.02 agg (19.845x, 0.641s)` -> collapses at oversubscription (`16w = 236.34 / 14.484x`, `24w = 199.67 / 7.119x`, **`32w = 198.85 agg / min 4.851x / 1.610s`**).
+  - `SingleThread + PhysicalFirst`: scales linearly past 16T (`16w = 308.71 / 17.617x / 0.612s`, `24w = 464.59 / 17.845x / 0.781s`, **`32w = 597.33 agg / min 15.173x / 0.888s`** -> **`3.00×` aggregate throughput, `3.13×` min worker, `-44.8%` wall**).
+- **6-Robot Match Fleet (`1..12` workers, `3s`, `Block_Field` `balls=full`):**
+  - `SingleThread + PhysicalFirst` (`affinity=logical`) hurts low worker counts (`1w = 14.58x`, `2w = 28.05 agg`, `4w = 54.74 agg`) by starving `SlotWorkerPool` onto 1 logical core.
+  - `CoreBudget` (`--jolt-threads clamp(floor(hw / W), 1, 8)`, unpinned): beats `HeadlessDefault` across the board (`1w = 17.51x`, `4w = 62.66 agg`, `6w = 85.03 agg vs 67.56` [`+25.9%`], `8w = 99.28 agg vs 80.91` [`+22.7%`], `10w = 105.15 agg vs 87.35`, **`12w = 106.75 agg / 8.673x vs 84.16 / 6.729x` [`+26.8%` agg, `+28.9%` min]**).
+- **Packing Density & In-Process (`--scenario inprocess-bench`, `1..32` threads):**
+  - `8 × 6R` (`48` robots): `0.500–0.530s` (`11.55–12.05x`) vs `50 × 1R`: `1.062–1.125s` (`8.23–9.05x`).
+  - `1 process × 32 world threads` (`jolt=1`): `20x`-capped hits **`635.3 agg (19.930x, stepWall=0.151s)`** and uncapped hits **`1,504.5 agg sim-s/wall-s` (`stepWall=0.064s`)**, though sequential world init takes `1.84s` (and external WPILib EXEs require OS processes due to HAL statics).
+
+### Trial 19: Ship Adaptive `Auto` Fleet Threading Strategy + GUI & Docs — **KEPT**
+- **Adaptive `Auto` Rules (`FleetCoordinator::ResolveJoltThreads` / `ResolveAffinityMode`, default):**
+  1. `Jolt threads`: `1` when `1R` lockstep, `1R` with `workerCount > hw / 2`, or `Balls == none`; otherwise `clamp(floor(hw / workerCount), 1, clamp(hw/2, 2, 8))`.
+  2. `CPU affinity`: `PhysicalFirst` when `robotsPerWorker <= 1 && resolvedJoltThreads == 1 && workerCount >= hw`; `Unpinned` otherwise (preserves `SlotWorkerPool` / MT Jolt parallelism on `6R` and small `1R` fleets).
+- **Verification (Post-Final Edit, AC Power):**
+  - `ctest --test-dir build -C Release -E "^(SwerveAdapterTest|RobotAssemblerTest|ConfiguratorTest|PassageClearanceTest|RobotAcceptanceTest|ArcRampTest|FieldTest|AllTests)$"`: **`64/64` passed (`100%`)**, including `FleetCoordinatorTest`, `FleetBenchmarkTest`, and `FleetSmokeTest`.
+  - `--scenario all` & `--scenario funnel-trace`: passed.
+  - `Fleet.exe --benchmark` (`Auto` default):
+    - `1R` Free-Running (`50w`, `3s`): **`734.792 agg` (`min 9.054x`, `1.062s`)** vs `557.862` default (**`+31.7%` aggregate, `+65.4%` min worker, `-20.6%` wall**).
+    - `1R` Synthetic-Lockstep (`32w`, `6s`): **`600.653 agg` (`min 16.287x`, `0.883s`)** vs `198.849` default (**`3.02×` aggregate, `3.36×` min worker, `-45.2%` wall**).
+    - `6R` Match (`1..12w`, `3s`): `1w=17.44x`, `4w=67.19`, **`6w=86.78 (14.23x)`**, `8w=94.02 (11.55x)`, `10w=98.55`, **`12w=104.77 (8.56x, 0.633s)`** (**`+24.5%` to `+28.5%`** at `6–12w` vs `HeadlessDefault`).

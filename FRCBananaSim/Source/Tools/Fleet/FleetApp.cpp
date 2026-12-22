@@ -30,6 +30,14 @@ namespace FRCBananaSim::Tools::Fleet
         const char* kPhaseLabels[] = { "auto", "teleop", "full" };
         const char* kBatteryLabels[] = { "fresh", "sagging" };
         const char* kOnOffLabels[] = { "off", "on" };
+        const char* kThreadingLabels[] = {
+            "Auto (recommended)", "Core budget (hw/W)", "1 thread/worker", "Headless default"
+        };
+        const char* kThreadingKeys[] = { "auto", "budget", "single", "default" };
+        const char* kAffinityLabels[] = {
+            "Auto (pin >= hw)", "Unpinned", "Physical-first", "Core-pair (SMT)"
+        };
+        const char* kAffinityKeys[] = { "auto", "none", "logical", "core-pair" };
 
         void CopyToBuf(char* buf, size_t bufSize, const std::string& s)
         {
@@ -420,6 +428,11 @@ namespace FRCBananaSim::Tools::Fleet
             { "maxProbe", m_benchMaxProbe },
             { "trialDurationSimS", m_benchTrialDurationSimS },
         };
+        j["scheduling"] = {
+            { "threading", kThreadingKeys[std::clamp(m_threadingStrategyIdx, 0, 3)] },
+            { "affinity", kAffinityKeys[std::clamp(m_affinityModeIdx, 0, 3)] },
+            { "belowNormalPriority", m_belowNormalPriority },
+        };
         return j.dump(2) + "\n";
     }
 
@@ -529,6 +542,22 @@ namespace FRCBananaSim::Tools::Fleet
                 m_benchMaxProbe = std::clamp(i, 1, kMaxWorkers);
             if (JsonDouble(bn, "trialDurationSimS", d))
                 m_benchTrialDurationSimS = std::max(0.1f, static_cast<float>(d));
+        }
+        if (j.contains("scheduling") && j["scheduling"].is_object())
+        {
+            const nlohmann::json& sc = j["scheduling"];
+            if (JsonString(sc, "threading", s))
+            {
+                for (int k = 0; k < 4; ++k)
+                    if (s == kThreadingKeys[k]) m_threadingStrategyIdx = k;
+            }
+            if (JsonString(sc, "affinity", s))
+            {
+                for (int k = 0; k < 4; ++k)
+                    if (s == kAffinityKeys[k]) m_affinityModeIdx = k;
+            }
+            if (JsonBool(sc, "belowNormalPriority", b))
+                m_belowNormalPriority = b;
         }
         m_lastRunStatusText =
             "Restored last run settings from Saved/fleet_last_run.json "
@@ -656,6 +685,21 @@ namespace FRCBananaSim::Tools::Fleet
         env.battery = static_cast<Headless::BatteryMode>(m_batteryIdx);
         env.sensorNoise = m_sensorNoise;
         env.sensorNoiseScale = m_sensorNoiseScale;
+        switch (std::clamp(m_threadingStrategyIdx, 0, 3))
+        {
+        case 1: c.threadingStrategy = ThreadingStrategy::CoreBudget; break;
+        case 2: c.threadingStrategy = ThreadingStrategy::SingleThread; break;
+        case 3: c.threadingStrategy = ThreadingStrategy::HeadlessDefault; break;
+        default: c.threadingStrategy = ThreadingStrategy::Auto; break;
+        }
+        switch (std::clamp(m_affinityModeIdx, 0, 3))
+        {
+        case 1: c.affinityMode = AffinityMode::Unpinned; break;
+        case 2: c.affinityMode = AffinityMode::PhysicalFirst; break;
+        case 3: c.affinityMode = AffinityMode::CorePair; break;
+        default: c.affinityMode = AffinityMode::Auto; break;
+        }
+        c.belowNormalPriority = m_belowNormalPriority;
         return c;
     }
 
@@ -1028,6 +1072,12 @@ namespace FRCBananaSim::Tools::Fleet
             if (Combo("Sensor noise", idx, kOnOffLabels, 2)) m_sensorNoise = (idx == 1);
         }
         ImGui::SliderFloat("Noise scale", &m_sensorNoiseScale, 0.0f, 2.0f, "%.2fx");
+
+        ImGui::SeparatorText("Threading & CPU scheduling");
+        Combo("Jolt threads", m_threadingStrategyIdx, kThreadingLabels, 4);
+        Combo("CPU affinity", m_affinityModeIdx, kAffinityLabels, 4);
+        ImGui::Checkbox("Below-normal worker priority", &m_belowNormalPriority);
+        HelpText("Auto uses 1T Jolt for 1R lockstep or >hw/2 workers, scales hw/W for 6R matches, and pins physical cores first once workers >= hw.");
 
         ImGui::SeparatorText("Per-worker sweep (optional)");
         ImGui::InputText("Sweep env var", m_sweepEnvVarBuf, sizeof(m_sweepEnvVarBuf));
