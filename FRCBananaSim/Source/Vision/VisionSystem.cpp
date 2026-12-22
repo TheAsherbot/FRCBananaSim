@@ -124,9 +124,8 @@ namespace FRCBananaSim::Vision
             out.gtMt2ErrorYawDeg = 0.0;
         }
 
-        std::string BuildResultsJsonInternal(const CameraRuntimeState& st)
+        std::string BuildResultsJsonInternal(const LimelightVisionResult& r)
         {
-            const auto& r = st.result;
             nlohmann::json root;
             nlohmann::json res;
             res["pID"] = r.activePipeline;
@@ -197,7 +196,10 @@ namespace FRCBananaSim::Vision
     } // namespace
 
     VisionSystem::VisionSystem() = default;
-    VisionSystem::~VisionSystem() = default;
+    VisionSystem::~VisionSystem()
+    {
+        StopAsyncWorker();
+    }
 
     void VisionSystem::RefreshCameraFpsCap(CameraRuntimeState& st) const
     {
@@ -310,7 +312,13 @@ namespace FRCBananaSim::Vision
         const Calibration::CalibrationOverlay* calibrationOverlay,
         const Calibration::CalibrationSourceHashes* sourceHashes)
     {
+        WaitForAsyncIdle();
         std::lock_guard<std::mutex> lock(mutex_);
+        {
+            std::lock_guard<std::mutex> aLock(asyncMutex_);
+            pendingAsyncJobs_.clear();
+            asyncCursor_ = 0;
+        }
         robotKey_ = robotKey.empty() ? "default" : robotKey;
         cameras_.clear();
         solverContexts_.clear();
@@ -353,7 +361,7 @@ namespace FRCBananaSim::Vision
                 ClearResultFields(st.result, pipe ? pipe->index : st.config.activePipeline, pipe ? pipe->type : "apriltag");
                 st.result.cl = 0.0;
                 st.result.tl = 0.0;
-                st.result.jsonDump = BuildResultsJsonInternal(st);
+                st.result.jsonDump = BuildResultsJsonInternal(st.result);
             }
             if (sidecarCameras.size() > 1)
             {
@@ -369,11 +377,16 @@ namespace FRCBananaSim::Vision
             ctx.onnxDetector = std::make_unique<OnnxObjectDetector>();
             ctx.latencyRing = std::make_unique<LatencyRingBuffer>();
             ctx.latencyRing->Reset(0xB11CA3u + static_cast<uint32_t>(idx * 97u));
+            ctx.solveMutex = std::make_unique<std::mutex>();
 
             cameras_.push_back(std::move(st));
             solverContexts_.push_back(std::move(ctx));
             jpegBuffers_.emplace_back();
             mjpegSubscriberCounts_.push_back(0);
+        }
+        {
+            std::lock_guard<std::mutex> aLock(asyncMutex_);
+            pendingAsyncJobs_.resize(cameras_.size());
         }
     }
 
@@ -392,6 +405,7 @@ namespace FRCBananaSim::Vision
 
     void VisionSystem::EnableVirtualFallbackCamera(bool enable)
     {
+        if (!enable) WaitForAsyncIdle();
         std::lock_guard<std::mutex> lock(mutex_);
         if (enable && cameras_.empty())
         {
@@ -419,18 +433,23 @@ namespace FRCBananaSim::Vision
             ClearResultFields(st.result, 0, "apriltag");
             st.result.cl = 0.0;
             st.result.tl = 0.0;
-            st.result.jsonDump = BuildResultsJsonInternal(st);
+            st.result.jsonDump = BuildResultsJsonInternal(st.result);
 
             CameraSolverContext ctx;
             ctx.aprilTagSolver = std::make_unique<AprilTagPnPSolver>();
             ctx.onnxDetector = std::make_unique<OnnxObjectDetector>();
             ctx.latencyRing = std::make_unique<LatencyRingBuffer>();
             ctx.latencyRing->Reset(0xB11CA3u);
+            ctx.solveMutex = std::make_unique<std::mutex>();
 
             cameras_.push_back(std::move(st));
             solverContexts_.push_back(std::move(ctx));
             jpegBuffers_.emplace_back();
             mjpegSubscriberCounts_.push_back(0);
+            {
+                std::lock_guard<std::mutex> aLock(asyncMutex_);
+                pendingAsyncJobs_.resize(cameras_.size());
+            }
             virtualFallbackActive_ = true;
         }
         else if (!enable && virtualFallbackActive_)
@@ -439,6 +458,10 @@ namespace FRCBananaSim::Vision
             solverContexts_.clear();
             jpegBuffers_.clear();
             mjpegSubscriberCounts_.clear();
+            {
+                std::lock_guard<std::mutex> aLock(asyncMutex_);
+                pendingAsyncJobs_.clear();
+            }
             virtualFallbackActive_ = false;
         }
     }
@@ -453,7 +476,7 @@ namespace FRCBananaSim::Vision
         st.result.cl = 0.0;
         st.result.tl = 0.0;
         st.result.actualPublishFps = 0.0;
-        st.result.jsonDump = BuildResultsJsonInternal(st);
+        st.result.jsonDump = BuildResultsJsonInternal(st.result);
         if (camIndex < solverContexts_.size() && solverContexts_[camIndex].latencyRing)
         {
             solverContexts_[camIndex].latencyRing->Reset(0xB11CA3u + static_cast<uint32_t>(camIndex * 97u));
@@ -487,8 +510,20 @@ namespace FRCBananaSim::Vision
 
     bool VisionSystem::SetCameraActive(size_t camIndex, bool active)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return SetCameraActiveLocked(camIndex, active);
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ok = SetCameraActiveLocked(camIndex, active);
+        }
+        if (ok && !active)
+        {
+            std::lock_guard<std::mutex> aLock(asyncMutex_);
+            if (camIndex < pendingAsyncJobs_.size())
+            {
+                pendingAsyncJobs_[camIndex].hasPending = false;
+            }
+        }
+        return ok;
     }
 
     bool VisionSystem::IsCameraActive(size_t camIndex) const
@@ -589,6 +624,45 @@ namespace FRCBananaSim::Vision
         }
     }
 
+    size_t VisionSystem::GetCameraCount() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cameras_.size();
+    }
+
+    std::vector<CameraRuntimeState> VisionSystem::SnapshotCameras() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cameras_;
+    }
+
+    void VisionSystem::NeedCameraReadbackPlanes(size_t camIndex, bool hasMjpeg, bool& outNeedRgba, bool& outNeedGray) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        outNeedRgba = false;
+        outNeedGray = false;
+        if (camIndex >= cameras_.size()) return;
+        const auto& st = cameras_[camIndex];
+        if (!st.config.enabled || !st.runtimeActive) return;
+        if (st.config.cameraKind == "driver_usb")
+        {
+            outNeedRgba = hasMjpeg;
+            return;
+        }
+        const auto* pipe = ResolveActivePipeline(st);
+        const std::string pipeType = pipe ? pipe->type : "apriltag";
+        if (pipeType == "apriltag")
+        {
+            outNeedGray = true;
+            outNeedRgba = hasMjpeg;
+        }
+        else
+        {
+            outNeedRgba = true;
+            outNeedGray = false;
+        }
+    }
+
     CameraRuntimeState* VisionSystem::FindCameraByName(const std::string& name)
     {
         for (auto& cam : cameras_)
@@ -670,280 +744,505 @@ namespace FRCBananaSim::Vision
         const CapturedCameraFrame& frame,
         const std::vector<Field::AprilTag>& aprilTags,
         double fieldLengthM,
-        double fieldWidthM)
+        double fieldWidthM,
+        int detectorThreads)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (camIndex >= cameras_.size() || camIndex >= solverContexts_.size()) return;
-        auto& st = cameras_[camIndex];
-        auto& ctx = solverContexts_[camIndex];
+        thread_local std::vector<uint8_t> s_unusedRgbScratch;
+        ProcessFrameImpl(
+            camIndex, frame, aprilTags, fieldLengthM, fieldWidthM,
+            detectorThreads, false, 80, nullptr, s_unusedRgbScratch);
+    }
 
-        if (!st.config.enabled || !st.runtimeActive || st.config.cameraKind == "driver_usb")
+    void VisionSystem::SubmitAsyncCameraFrame(AsyncFrameSubmission&& job)
+    {
+        if (job.width <= 0 || job.height <= 0) return;
+        EnsureAsyncWorkerStarted();
         {
-            return; // inactive: no detection; result already cleared on turn-off/configure
+            std::lock_guard<std::mutex> aLock(asyncMutex_);
+            if (job.camIndex >= pendingAsyncJobs_.size())
+            {
+                pendingAsyncJobs_.resize(job.camIndex + 1);
+            }
+            pendingAsyncJobs_[job.camIndex].hasPending = true;
+            pendingAsyncJobs_[job.camIndex].job = std::move(job);
         }
+        asyncCv_.notify_one();
+    }
+
+    void VisionSystem::EnsureAsyncWorkerStarted()
+    {
+        std::lock_guard<std::mutex> aLock(asyncMutex_);
+        if (workerStarted_) return;
+        stopWorker_ = false;
+        workerStarted_ = true;
+        asyncWorker_ = std::thread(&VisionSystem::AsyncWorkerLoop, this);
+    }
+
+    void VisionSystem::StopAsyncWorker()
+    {
+        {
+            std::lock_guard<std::mutex> aLock(asyncMutex_);
+            if (!workerStarted_) return;
+            stopWorker_ = true;
+            for (auto& slot : pendingAsyncJobs_) slot.hasPending = false;
+        }
+        asyncCv_.notify_all();
+        if (asyncWorker_.joinable()) asyncWorker_.join();
+        std::lock_guard<std::mutex> aLock(asyncMutex_);
+        workerStarted_ = false;
+    }
+
+    void VisionSystem::WaitForAsyncIdle()
+    {
+        std::unique_lock<std::mutex> aLock(asyncMutex_);
+        if (!workerStarted_) return;
+        asyncIdleCv_.wait(aLock, [&]()
+        {
+            if (workerBusy_) return false;
+            for (const auto& s : pendingAsyncJobs_)
+            {
+                if (s.hasPending) return false;
+            }
+            return true;
+        });
+    }
+
+    void VisionSystem::AsyncWorkerLoop()
+    {
+        std::vector<uint8_t> scratchRgb;
+        while (true)
+        {
+            AsyncFrameSubmission job;
+            bool gotJob = false;
+            {
+                std::unique_lock<std::mutex> aLock(asyncMutex_);
+                asyncCv_.wait(aLock, [&]()
+                {
+                    if (stopWorker_) return true;
+                    for (const auto& s : pendingAsyncJobs_)
+                    {
+                        if (s.hasPending) return true;
+                    }
+                    return false;
+                });
+                if (stopWorker_) break;
+
+                const size_t n = pendingAsyncJobs_.size();
+                for (size_t k = 0; k < n; ++k)
+                {
+                    const size_t idx = (asyncCursor_ + k) % n;
+                    if (pendingAsyncJobs_[idx].hasPending)
+                    {
+                        job = std::move(pendingAsyncJobs_[idx].job);
+                        pendingAsyncJobs_[idx].hasPending = false;
+                        asyncCursor_ = (idx + 1) % n;
+                        workerBusy_ = true;
+                        gotJob = true;
+                        break;
+                    }
+                }
+            }
+
+            if (gotJob)
+            {
+                CapturedCameraFrame cap;
+                cap.width = job.width;
+                cap.height = job.height;
+                cap.captureSimTimeS = job.captureSimTimeS;
+                cap.pboReadbackMs = job.pboReadbackMs;
+                cap.rgbaTopToBottom = job.rgbaTopToBottom.empty() ? nullptr : job.rgbaTopToBottom.data();
+                cap.grayTopToBottom = job.grayTopToBottom.empty() ? nullptr : job.grayTopToBottom.data();
+                cap.rgbaSizeBytes = job.rgbaTopToBottom.size();
+                cap.graySizeBytes = job.grayTopToBottom.size();
+                cap.generateDebugMask = job.generateDebugMask;
+
+                static const std::vector<Field::AprilTag> kEmptyTags;
+                const std::vector<Field::AprilTag>& tags = job.aprilTags ? *job.aprilTags : kEmptyTags;
+                ProcessFrameImpl(
+                    job.camIndex,
+                    cap,
+                    tags,
+                    job.fieldLengthM,
+                    job.fieldWidthM,
+                    job.detectorThreads,
+                    job.encodeJpeg,
+                    job.jpegQuality,
+                    job.jpegEncoder,
+                    scratchRgb);
+
+                {
+                    std::lock_guard<std::mutex> aLock(asyncMutex_);
+                    workerBusy_ = false;
+                }
+                asyncIdleCv_.notify_all();
+            }
+        }
+    }
+
+    void VisionSystem::ProcessFrameImpl(
+        size_t camIndex,
+        const CapturedCameraFrame& frame,
+        const std::vector<Field::AprilTag>& aprilTags,
+        double fieldLengthM,
+        double fieldWidthM,
+        int detectorThreads,
+        bool encodeJpeg,
+        int jpegQuality,
+        JpegEncodeFn jpegEncoder,
+        std::vector<uint8_t>& scratchRgb)
+    {
         if (frame.width <= 0 || frame.height <= 0 || (!frame.grayTopToBottom && !frame.rgbaTopToBottom))
         {
             return;
         }
 
-        const auto* pipe = ResolveActivePipeline(st);
-        const Robot::Schema::VisionPipelineConfig defaultPipe;
-        const auto& activePipe = pipe ? *pipe : defaultPipe;
-        const std::string& pipeType = activePipe.type;
+        // 1. Brief lock: snapshot solver inputs & solver pointers
+        Robot::Schema::RobotCameraConfig configSnap;
+        Renderer::SimCameraConfig renderConfigSnap;
+        Robot::Schema::VisionPipelineConfig activePipe;
+        std::string pipeType = "apriltag";
+        int activePipeIdx = 0;
+        std::array<double, 4> crop{ -1.0, 1.0, -1.0, 1.0 };
+        std::vector<int> fiducialIdFiltersSnap;
+        std::vector<double> camPoseRobotSpaceSnap;
+        bool freshOrientation = false;
+        std::array<double, 6> robotOriSnap{};
+        bool hasLastGt = false;
+        glm::dvec3 lastGtPos{ 0.0 };
+        double lastGtYaw = 0.0;
+        double effectiveFpsSnap = 30.0;
+        double pipelineFpsCapSnap = 30.0;
+        bool hasCalCap = false;
+        double calCapMs = 0.0;
+        bool hasCalPipe = false;
+        double calPipeMs = 0.0;
+        double sysPenaltySnap = 0.0;
+        bool wantMask = false;
+        bool shouldRunVision = false;
+        uint64_t nextHb = 0;
 
-        LimelightVisionResult out;
-        ClearResultFields(out, activePipe.index, pipeType);
-        out.camerapose_robotspace = st.result.camerapose_robotspace;
-        ++st.frameCounter;
-        out.hb = st.frameCounter;
+        AprilTagPnPSolver* aprilSolver = nullptr;
+        OnnxObjectDetector* onnxSolver = nullptr;
+        std::mutex* solveMtx = nullptr;
 
-        const std::array<double, 4> crop = st.hasNtCrop ? st.ntCrop : activePipe.cropRect;
-        double pipeComputeMs = 0.0;
-
-        const bool freshOrientation = st.hasRobotOrientation
-            && (st.robotOrientationSetSimTimeS < -1e8
-                || (st.currentSimTimeS - st.robotOrientationSetSimTimeS) <= 1.0);
-        if (st.hasRobotOrientation && !freshOrientation)
         {
-            st.hasRobotOrientation = false;
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (camIndex >= cameras_.size() || camIndex >= solverContexts_.size()) return;
+            auto& st = cameras_[camIndex];
+            auto& ctx = solverContexts_[camIndex];
+            if (!st.config.enabled || !st.runtimeActive) return;
+
+            shouldRunVision = (st.config.cameraKind != "driver_usb");
+            if (shouldRunVision)
+            {
+                const auto* pipePtr = ResolveActivePipeline(st);
+                if (pipePtr) activePipe = *pipePtr;
+                pipeType = activePipe.type;
+                activePipeIdx = activePipe.index;
+                crop = st.hasNtCrop ? st.ntCrop : activePipe.cropRect;
+                fiducialIdFiltersSnap = st.fiducialIdFilters;
+                camPoseRobotSpaceSnap = st.result.camerapose_robotspace;
+                freshOrientation = st.hasRobotOrientation
+                    && (st.robotOrientationSetSimTimeS < -1e8
+                        || (st.currentSimTimeS - st.robotOrientationSetSimTimeS) <= 1.0);
+                if (st.hasRobotOrientation && !freshOrientation)
+                {
+                    st.hasRobotOrientation = false;
+                }
+                robotOriSnap = st.robotOrientationSet;
+                hasLastGt = st.hasLastGtPose;
+                lastGtPos = st.lastGtRobotPosBlueM;
+                lastGtYaw = st.lastGtRobotYawDeg;
+                effectiveFpsSnap = st.effectiveFps;
+                pipelineFpsCapSnap = st.pipelineFpsCap;
+                hasCalCap = st.hasCalibratedCaptureLatency;
+                calCapMs = st.calibratedCaptureLatencyMs;
+                hasCalPipe = st.hasCalibratedPipelineLatency;
+                calPipeMs = st.calibratedPipelineLatencyMs;
+                sysPenaltySnap = (st.config.cameraKind == "systemcore_usb" && st.config.optics.latencyPreset != "ideal_zero")
+                    ? cpuStats_.latencyPenaltyMs
+                    : 0.0;
+                configSnap = st.config;
+                renderConfigSnap = st.renderConfig;
+                wantMask = ctx.generateDebugMask || frame.generateDebugMask;
+                aprilSolver = ctx.aprilTagSolver.get();
+                onnxSolver = ctx.onnxDetector.get();
+                solveMtx = ctx.solveMutex.get();
+                ++st.frameCounter;
+                nextHb = st.frameCounter;
+            }
         }
 
-        if (pipeType == "apriltag" && frame.grayTopToBottom)
+        // Optional background MJPEG compression (runs without holding mutex_)
+        std::vector<uint8_t> encodedJpeg;
+        bool hasNewJpeg = false;
+        if (encodeJpeg && jpegEncoder && frame.rgbaTopToBottom)
         {
-            const AprilTagSolveOutput solve = ctx.aprilTagSolver->DetectAndSolve(
-                frame.grayTopToBottom,
-                frame.width,
-                frame.height,
-                st.renderConfig,
-                activePipe,
-                crop,
-                st.fiducialIdFilters,
-                aprilTags,
-                fieldLengthM,
-                fieldWidthM,
-                freshOrientation,
-                st.robotOrientationSet,
-                0.1651);
-            (void)solve.computeMs;
+            hasNewJpeg = jpegEncoder(
+                frame.width, frame.height, frame.rgbaTopToBottom, jpegQuality, encodedJpeg, scratchRgb);
+        }
 
-            if (solve.valid && !solve.detections.empty())
+        if (!shouldRunVision)
+        {
+            if (hasNewJpeg)
             {
-                const auto& best = solve.detections[0];
-                out.valid = true;
-                out.tv = 1.0;
-                out.tx = best.txDeg;
-                out.ty = best.tyDeg;
-                out.txnc = best.txncDeg;
-                out.tync = best.tyncDeg;
-                out.ta = best.taPct;
-                out.tid = static_cast<double>(best.id);
-
-                double avgDist = 0.0, avgArea = 0.0;
-                double minDist = std::numeric_limits<double>::max(), maxDist = 0.0;
-                for (const auto& d : solve.detections)
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (camIndex < cameras_.size() && cameras_[camIndex].runtimeActive && camIndex < jpegBuffers_.size())
                 {
-                    avgDist += d.distToCamM;
-                    avgArea += d.taPct;
-                    minDist = std::min(minDist, d.distToCamM);
-                    maxDist = std::max(maxDist, d.distToCamM);
+                    jpegBuffers_[camIndex] = std::move(encodedJpeg);
+                }
+            }
+            return;
+        }
 
-                    out.rawfiducials.push_back(static_cast<double>(d.id));
-                    out.rawfiducials.push_back(d.txncDeg);
-                    out.rawfiducials.push_back(d.tyncDeg);
-                    out.rawfiducials.push_back(d.taPct);
-                    out.rawfiducials.push_back(d.distToCamM);
-                    out.rawfiducials.push_back(d.distToRobotM);
-                    out.rawfiducials.push_back(d.ambiguity);
+        // 2. Run pixel solver + JSON dump completely WITHOUT holding VisionSystem::mutex_
+        LimelightVisionResult out;
+        ClearResultFields(out, activePipeIdx, pipeType);
+        out.camerapose_robotspace = std::move(camPoseRobotSpaceSnap);
+        out.hb = nextHb;
 
-                    for (const auto& c : d.cornersDistortedPx)
+        std::vector<uint8_t> debugMaskOut;
+        int debugMaskW = 0;
+        int debugMaskH = 0;
+        bool updateDebugMask = false;
+
+        {
+            std::unique_lock<std::mutex> solveLock;
+            if (solveMtx) solveLock = std::unique_lock<std::mutex>(*solveMtx);
+
+            if (pipeType == "apriltag" && frame.grayTopToBottom && aprilSolver)
+            {
+                const AprilTagSolveOutput solve = aprilSolver->DetectAndSolve(
+                    frame.grayTopToBottom,
+                    frame.width,
+                    frame.height,
+                    renderConfigSnap,
+                    activePipe,
+                    crop,
+                    fiducialIdFiltersSnap,
+                    aprilTags,
+                    fieldLengthM,
+                    fieldWidthM,
+                    freshOrientation,
+                    robotOriSnap,
+                    0.1651,
+                    detectorThreads);
+                if (solve.valid && !solve.detections.empty())
+                {
+                    const auto& best = solve.detections[0];
+                    out.valid = true;
+                    out.tv = 1.0;
+                    out.tx = best.txDeg;
+                    out.ty = best.tyDeg;
+                    out.txnc = best.txncDeg;
+                    out.tync = best.tyncDeg;
+                    out.ta = best.taPct;
+                    out.tid = static_cast<double>(best.id);
+
+                    double avgDist = 0.0, avgArea = 0.0;
+                    double minDist = std::numeric_limits<double>::max(), maxDist = 0.0;
+                    for (const auto& d : solve.detections)
                     {
-                        out.tcornxy.push_back(c.x);
-                        out.tcornxy.push_back(c.y);
+                        avgDist += d.distToCamM;
+                        avgArea += d.taPct;
+                        minDist = std::min(minDist, d.distToCamM);
+                        maxDist = std::max(maxDist, d.distToCamM);
+
+                        out.rawfiducials.push_back(static_cast<double>(d.id));
+                        out.rawfiducials.push_back(d.txncDeg);
+                        out.rawfiducials.push_back(d.tyncDeg);
+                        out.rawfiducials.push_back(d.taPct);
+                        out.rawfiducials.push_back(d.distToCamM);
+                        out.rawfiducials.push_back(d.distToRobotM);
+                        out.rawfiducials.push_back(d.ambiguity);
+
+                        for (const auto& c : d.cornersDistortedPx)
+                        {
+                            out.tcornxy.push_back(c.x);
+                            out.tcornxy.push_back(c.y);
+                        }
+
+                        VisionOverlayBox box;
+                        box.label = "ID " + std::to_string(d.id);
+                        box.kind = "apriltag";
+                        box.id = d.id;
+                        box.cornersPx = d.cornersDistortedPx;
+                        box.tx = d.txDeg;
+                        box.ty = d.tyDeg;
+                        box.ta = d.taPct;
+                        box.distM = d.distToCamM;
+                        out.overlays.push_back(std::move(box));
                     }
 
-                    VisionOverlayBox box;
-                    box.label = "ID " + std::to_string(d.id);
-                    box.kind = "apriltag";
-                    box.id = d.id;
-                    box.cornersPx = d.cornersDistortedPx;
-                    box.tx = d.txDeg;
-                    box.ty = d.tyDeg;
-                    box.ta = d.taPct;
-                    box.distM = d.distToCamM;
-                    out.overlays.push_back(std::move(box));
-                }
+                    const double tagCnt = static_cast<double>(solve.detections.size());
+                    avgDist /= tagCnt;
+                    avgArea /= tagCnt;
+                    const double tagSpan = (solve.detections.size() >= 2) ? (maxDist - minDist) : 0.0;
 
-                const double tagCnt = static_cast<double>(solve.detections.size());
-                avgDist /= tagCnt;
-                avgArea /= tagCnt;
-                const double tagSpan = (solve.detections.size() >= 2) ? (maxDist - minDist) : 0.0;
+                    auto fillPose11 = [&](std::vector<double>& vec, const glm::dvec3& posBlue, const glm::dvec3& rpyDeg)
+                    {
+                        vec = { posBlue.x, posBlue.y, posBlue.z, rpyDeg.x, rpyDeg.y, rpyDeg.z, 0.0, tagCnt, tagSpan, avgDist, avgArea };
+                    };
 
-                auto fillPose11 = [&](std::vector<double>& vec, const glm::dvec3& posBlue, const glm::dvec3& rpyDeg)
-                {
-                    vec = { posBlue.x, posBlue.y, posBlue.z, rpyDeg.x, rpyDeg.y, rpyDeg.z, 0.0, tagCnt, tagSpan, avgDist, avgArea };
-                };
-
-                if (solve.hasMt1)
-                {
-                    fillPose11(out.botpose_wpiblue, solve.mt1RobotPosBlueM, solve.mt1RobotRpyDeg);
-                    const glm::dvec3 redPos(fieldLengthM - solve.mt1RobotPosBlueM.x, fieldWidthM - solve.mt1RobotPosBlueM.y, solve.mt1RobotPosBlueM.z);
-                    fillPose11(out.botpose_wpired, redPos, { solve.mt1RobotRpyDeg.x, solve.mt1RobotRpyDeg.y, WrapDeg180(solve.mt1RobotRpyDeg.z + 180.0) });
-                    const glm::dvec3 ctrPos(solve.mt1RobotPosBlueM.x - fieldLengthM * 0.5, solve.mt1RobotPosBlueM.y - fieldWidthM * 0.5, solve.mt1RobotPosBlueM.z);
-                    fillPose11(out.botpose, ctrPos, solve.mt1RobotRpyDeg);
-                }
-                if (solve.hasMt2)
-                {
-                    fillPose11(out.botpose_orb_wpiblue, solve.mt2RobotPosBlueM, solve.mt2RobotRpyDeg);
-                    const glm::dvec3 redPos(fieldLengthM - solve.mt2RobotPosBlueM.x, fieldWidthM - solve.mt2RobotPosBlueM.y, solve.mt2RobotPosBlueM.z);
-                    fillPose11(out.botpose_orb_wpired, redPos, { solve.mt2RobotRpyDeg.x, solve.mt2RobotRpyDeg.y, WrapDeg180(solve.mt2RobotRpyDeg.z + 180.0) });
-                    const glm::dvec3 ctrPos(solve.mt2RobotPosBlueM.x - fieldLengthM * 0.5, solve.mt2RobotPosBlueM.y - fieldWidthM * 0.5, solve.mt2RobotPosBlueM.z);
-                    fillPose11(out.botpose_orb, ctrPos, solve.mt2RobotRpyDeg);
-                }
-
-                for (size_t k = 0; k < 12; ++k) out.stddevs[k] = solve.stddevs[k];
-
-                out.t2d = {
-                    1.0, tagCnt, 0.0,
-                    out.tx, out.ty, out.txnc, out.tync, out.ta,
-                    out.tid, static_cast<double>(best.id), 0.1651, 0.1651,
-                    best.cornersDistortedPx[0].x, best.cornersDistortedPx[0].y,
-                    best.cornersDistortedPx[2].x, best.cornersDistortedPx[2].y,
-                    best.distToCamM
-                };
-
-                if (st.hasLastGtPose && (solve.hasMt1 || solve.hasMt2))
-                {
-                    out.hasGtError = true;
                     if (solve.hasMt1)
                     {
-                        out.gtMt1ErrorPosM = glm::length(glm::dvec2(
-                            solve.mt1RobotPosBlueM.x - st.lastGtRobotPosBlueM.x,
-                            solve.mt1RobotPosBlueM.y - st.lastGtRobotPosBlueM.y));
-                        out.gtMt1ErrorYawDeg = std::abs(WrapDeg180(solve.mt1RobotRpyDeg.z - st.lastGtRobotYawDeg));
+                        fillPose11(out.botpose_wpiblue, solve.mt1RobotPosBlueM, solve.mt1RobotRpyDeg);
+                        const glm::dvec3 redPos(fieldLengthM - solve.mt1RobotPosBlueM.x, fieldWidthM - solve.mt1RobotPosBlueM.y, solve.mt1RobotPosBlueM.z);
+                        fillPose11(out.botpose_wpired, redPos, { solve.mt1RobotRpyDeg.x, solve.mt1RobotRpyDeg.y, WrapDeg180(solve.mt1RobotRpyDeg.z + 180.0) });
+                        const glm::dvec3 ctrPos(solve.mt1RobotPosBlueM.x - fieldLengthM * 0.5, solve.mt1RobotPosBlueM.y - fieldWidthM * 0.5, solve.mt1RobotPosBlueM.z);
+                        fillPose11(out.botpose, ctrPos, solve.mt1RobotRpyDeg);
                     }
                     if (solve.hasMt2)
                     {
-                        out.gtMt2ErrorPosM = glm::length(glm::dvec2(
-                            solve.mt2RobotPosBlueM.x - st.lastGtRobotPosBlueM.x,
-                            solve.mt2RobotPosBlueM.y - st.lastGtRobotPosBlueM.y));
-                        out.gtMt2ErrorYawDeg = std::abs(WrapDeg180(solve.mt2RobotRpyDeg.z - st.lastGtRobotYawDeg));
+                        fillPose11(out.botpose_orb_wpiblue, solve.mt2RobotPosBlueM, solve.mt2RobotRpyDeg);
+                        const glm::dvec3 redPos(fieldLengthM - solve.mt2RobotPosBlueM.x, fieldWidthM - solve.mt2RobotPosBlueM.y, solve.mt2RobotPosBlueM.z);
+                        fillPose11(out.botpose_orb_wpired, redPos, { solve.mt2RobotRpyDeg.x, solve.mt2RobotRpyDeg.y, WrapDeg180(solve.mt2RobotRpyDeg.z + 180.0) });
+                        const glm::dvec3 ctrPos(solve.mt2RobotPosBlueM.x - fieldLengthM * 0.5, solve.mt2RobotPosBlueM.y - fieldWidthM * 0.5, solve.mt2RobotPosBlueM.z);
+                        fillPose11(out.botpose_orb, ctrPos, solve.mt2RobotRpyDeg);
                     }
-                }
-            }
-        }
-        else if (pipeType == "color" && frame.rgbaTopToBottom)
-        {
-            const bool wantMask = ctx.generateDebugMask || frame.generateDebugMask;
-            const ColorContourOutput cco = ColorContourSolver::Solve(
-                frame.rgbaTopToBottom, frame.width, frame.height,
-                st.renderConfig.intrinsics, activePipe, crop, wantMask);
-            pipeComputeMs = cco.computeMs;
-            if (wantMask)
-            {
-                ctx.debugMaskRgba = cco.debugMaskRgba;
-                ctx.debugMaskWidth = cco.maskWidth;
-                ctx.debugMaskHeight = cco.maskHeight;
-            }
-            if (cco.valid && !cco.blobs.empty())
-            {
-                const auto& best = cco.blobs[0];
-                out.valid = true;
-                out.tv = 1.0;
-                out.tx = best.txDeg;
-                out.ty = best.tyDeg;
-                out.txnc = best.txncDeg;
-                out.tync = best.tyncDeg;
-                out.ta = best.taPct;
-                out.tclass = "color";
-                for (const auto& b : cco.blobs)
-                {
-                    for (const auto& c : b.cornersPx)
+
+                    for (size_t k = 0; k < 12; ++k) out.stddevs[k] = solve.stddevs[k];
+
+                    out.t2d = {
+                        1.0, tagCnt, 0.0,
+                        out.tx, out.ty, out.txnc, out.tync, out.ta,
+                        out.tid, static_cast<double>(best.id), 0.1651, 0.1651,
+                        best.cornersDistortedPx[0].x, best.cornersDistortedPx[0].y,
+                        best.cornersDistortedPx[2].x, best.cornersDistortedPx[2].y,
+                        best.distToCamM
+                    };
+
+                    if (hasLastGt && (solve.hasMt1 || solve.hasMt2))
                     {
-                        out.tcornxy.push_back(c.x);
-                        out.tcornxy.push_back(c.y);
+                        out.hasGtError = true;
+                        if (solve.hasMt1)
+                        {
+                            out.gtMt1ErrorPosM = glm::length(glm::dvec2(
+                                solve.mt1RobotPosBlueM.x - lastGtPos.x,
+                                solve.mt1RobotPosBlueM.y - lastGtPos.y));
+                            out.gtMt1ErrorYawDeg = std::abs(WrapDeg180(solve.mt1RobotRpyDeg.z - lastGtYaw));
+                        }
+                        if (solve.hasMt2)
+                        {
+                            out.gtMt2ErrorPosM = glm::length(glm::dvec2(
+                                solve.mt2RobotPosBlueM.x - lastGtPos.x,
+                                solve.mt2RobotPosBlueM.y - lastGtPos.y));
+                            out.gtMt2ErrorYawDeg = std::abs(WrapDeg180(solve.mt2RobotRpyDeg.z - lastGtYaw));
+                        }
                     }
-                    VisionOverlayBox box;
-                    box.label = "Color";
-                    box.kind = "color";
-                    box.id = b.id;
-                    box.cornersPx = b.cornersPx;
-                    box.tx = b.txDeg;
-                    box.ty = b.tyDeg;
-                    box.ta = b.taPct;
-                    out.overlays.push_back(std::move(box));
                 }
-                out.t2d = {
-                    1.0, static_cast<double>(cco.blobs.size()), 0.0,
-                    out.tx, out.ty, out.txnc, out.tync, out.ta,
-                    0.0, 0.0, 0.0, 0.0,
-                    best.cornersPx[0].x, best.cornersPx[0].y, best.cornersPx[2].x, best.cornersPx[2].y, 0.0
-                };
             }
-        }
-        else if ((pipeType == "detector" || pipeType == "classifier") && frame.rgbaTopToBottom)
-        {
-            const bool wantMask = ctx.generateDebugMask || frame.generateDebugMask;
-            const ObjectDetectOutput odo = ctx.onnxDetector->Detect(
-                frame.rgbaTopToBottom, frame.width, frame.height,
-                st.renderConfig.intrinsics, activePipe, crop, wantMask);
-            pipeComputeMs = odo.computeMs;
-            if (wantMask && !odo.debugMaskRgba.empty())
+            else if (pipeType == "color" && frame.rgbaTopToBottom)
             {
-                ctx.debugMaskRgba = odo.debugMaskRgba;
-                ctx.debugMaskWidth = odo.maskWidth;
-                ctx.debugMaskHeight = odo.maskHeight;
-            }
-            if (odo.valid && !odo.detections.empty())
-            {
-                const auto& best = odo.detections[0];
-                out.valid = true;
-                out.tv = 1.0;
-                out.tx = best.txDeg;
-                out.ty = best.tyDeg;
-                out.txnc = best.txncDeg;
-                out.tync = best.tyncDeg;
-                out.ta = best.taPct;
-                out.tclass = best.className;
-                for (const auto& d : odo.detections)
+                ColorContourOutput cco = ColorContourSolver::Solve(
+                    frame.rgbaTopToBottom, frame.width, frame.height,
+                    renderConfigSnap.intrinsics, activePipe, crop, wantMask);
+                if (wantMask)
                 {
-                    out.rawdetections.push_back(static_cast<double>(d.classId));
-                    out.rawdetections.push_back(d.txncDeg);
-                    out.rawdetections.push_back(d.tyncDeg);
-                    out.rawdetections.push_back(d.taPct);
-                    for (const auto& c : d.cornersPx)
-                    {
-                        out.rawdetections.push_back(c.x);
-                        out.rawdetections.push_back(c.y);
-                        out.tcornxy.push_back(c.x);
-                        out.tcornxy.push_back(c.y);
-                    }
-                    VisionOverlayBox box;
-                    box.label = d.className;
-                    box.kind = pipeType;
-                    box.id = d.classId;
-                    box.cornersPx = d.cornersPx;
-                    box.tx = d.txDeg;
-                    box.ty = d.tyDeg;
-                    box.ta = d.taPct;
-                    box.confidence = d.confidence;
-                    out.overlays.push_back(std::move(box));
+                    debugMaskOut = std::move(cco.debugMaskRgba);
+                    debugMaskW = cco.maskWidth;
+                    debugMaskH = cco.maskHeight;
+                    updateDebugMask = true;
                 }
-                out.t2d = {
-                    1.0, static_cast<double>(odo.detections.size()), 0.0,
-                    out.tx, out.ty, out.txnc, out.tync, out.ta,
-                    0.0, 0.0, 0.15, 0.15,
-                    best.cornersPx[0].x, best.cornersPx[0].y, best.cornersPx[2].x, best.cornersPx[2].y, 0.0
-                };
+                if (cco.valid && !cco.blobs.empty())
+                {
+                    const auto& best = cco.blobs[0];
+                    out.valid = true;
+                    out.tv = 1.0;
+                    out.tx = best.txDeg;
+                    out.ty = best.tyDeg;
+                    out.txnc = best.txncDeg;
+                    out.tync = best.tyncDeg;
+                    out.ta = best.taPct;
+                    out.tclass = "color";
+                    for (const auto& b : cco.blobs)
+                    {
+                        for (const auto& c : b.cornersPx)
+                        {
+                            out.tcornxy.push_back(c.x);
+                            out.tcornxy.push_back(c.y);
+                        }
+                        VisionOverlayBox box;
+                        box.label = "Color";
+                        box.kind = "color";
+                        box.id = b.id;
+                        box.cornersPx = b.cornersPx;
+                        box.tx = b.txDeg;
+                        box.ty = b.tyDeg;
+                        box.ta = b.taPct;
+                        out.overlays.push_back(std::move(box));
+                    }
+                    out.t2d = {
+                        1.0, static_cast<double>(cco.blobs.size()), 0.0,
+                        out.tx, out.ty, out.txnc, out.tync, out.ta,
+                        0.0, 0.0, 0.0, 0.0,
+                        best.cornersPx[0].x, best.cornersPx[0].y, best.cornersPx[2].x, best.cornersPx[2].y, 0.0
+                    };
+                }
+            }
+            else if ((pipeType == "detector" || pipeType == "classifier") && frame.rgbaTopToBottom && onnxSolver)
+            {
+                ObjectDetectOutput odo = onnxSolver->Detect(
+                    frame.rgbaTopToBottom, frame.width, frame.height,
+                    renderConfigSnap.intrinsics, activePipe, crop, wantMask);
+                if (wantMask && !odo.debugMaskRgba.empty())
+                {
+                    debugMaskOut = std::move(odo.debugMaskRgba);
+                    debugMaskW = odo.maskWidth;
+                    debugMaskH = odo.maskHeight;
+                    updateDebugMask = true;
+                }
+                if (odo.valid && !odo.detections.empty())
+                {
+                    const auto& best = odo.detections[0];
+                    out.valid = true;
+                    out.tv = 1.0;
+                    out.tx = best.txDeg;
+                    out.ty = best.tyDeg;
+                    out.txnc = best.txncDeg;
+                    out.tync = best.tyncDeg;
+                    out.ta = best.taPct;
+                    out.tclass = best.className;
+                    for (const auto& d : odo.detections)
+                    {
+                        out.rawdetections.push_back(static_cast<double>(d.classId));
+                        out.rawdetections.push_back(d.txncDeg);
+                        out.rawdetections.push_back(d.tyncDeg);
+                        out.rawdetections.push_back(d.taPct);
+                        for (const auto& c : d.cornersPx)
+                        {
+                            out.rawdetections.push_back(c.x);
+                            out.rawdetections.push_back(c.y);
+                            out.tcornxy.push_back(c.x);
+                            out.tcornxy.push_back(c.y);
+                        }
+                        VisionOverlayBox box;
+                        box.label = d.className;
+                        box.kind = pipeType;
+                        box.id = d.classId;
+                        box.cornersPx = d.cornersPx;
+                        box.tx = d.txDeg;
+                        box.ty = d.tyDeg;
+                        box.ta = d.taPct;
+                        box.confidence = d.confidence;
+                        out.overlays.push_back(std::move(box));
+                    }
+                    out.t2d = {
+                        1.0, static_cast<double>(odo.detections.size()), 0.0,
+                        out.tx, out.ty, out.txnc, out.tync, out.ta,
+                        0.0, 0.0, 0.15, 0.15,
+                        best.cornersPx[0].x, best.cornersPx[0].y, best.cornersPx[2].x, best.cornersPx[2].y, 0.0
+                    };
+                }
             }
         }
 
         LatencyModelConfig latCfg;
-        latCfg.effectiveFpsCap = st.effectiveFps;
+        latCfg.effectiveFpsCap = effectiveFpsSnap;
         latCfg.seedBase = 0xB11CA3u + static_cast<uint32_t>(camIndex * 1009u);
-        // Deterministic hardware capture & DSP compute times so lockstep determinism does not depend on host PC speed
         double captureLatencyMs = 0.0;
         double detPipeCostMs = 0.0;
-        if (st.config.optics.latencyPreset == "ideal_zero")
+        if (configSnap.optics.latencyPreset == "ideal_zero")
         {
             latCfg.extraCaptureDelayMs = 0.0;
             latCfg.extraPipelineDelayMs = 0.0;
@@ -958,42 +1257,51 @@ namespace FRCBananaSim::Vision
             else if (pipeType == "classifier") detPipeCostMs = 7.0;
             else detPipeCostMs = 2.0;
 
-            captureLatencyMs = 0.5 * std::max(0.0, static_cast<double>(st.config.optics.exposureTimeMs)) + 1.5;
-            latCfg.extraCaptureDelayMs = (st.config.cameraKind == "systemcore_usb") ? 5.0 : 2.5;
-            const double minBudgetMs = (st.pipelineFpsCap < 90.0) ? (0.55 * (1000.0 / std::max(4.0, st.effectiveFps))) : 0.0;
-            latCfg.extraPipelineDelayMs = std::max(st.config.optics.extraPipelineDelayMs, std::max(0.0, minBudgetMs - detPipeCostMs));
-            // Measured cl/tl from calibrated.json seed the model directly:
-            // cl = captureLatencyMs + extraCapture, tl = detPipeCost + extraPipeline (+jitter).
-            if (st.hasCalibratedCaptureLatency)
+            captureLatencyMs = 0.5 * std::max(0.0, static_cast<double>(configSnap.optics.exposureTimeMs)) + 1.5;
+            latCfg.extraCaptureDelayMs = (configSnap.cameraKind == "systemcore_usb") ? 5.0 : 2.5;
+            const double minBudgetMs = (pipelineFpsCapSnap < 90.0) ? (0.55 * (1000.0 / std::max(4.0, effectiveFpsSnap))) : 0.0;
+            latCfg.extraPipelineDelayMs = std::max(configSnap.optics.extraPipelineDelayMs, std::max(0.0, minBudgetMs - detPipeCostMs));
+            if (hasCalCap)
             {
-                captureLatencyMs = st.calibratedCaptureLatencyMs;
+                captureLatencyMs = calCapMs;
                 latCfg.extraCaptureDelayMs = 0.0;
             }
-            if (st.hasCalibratedPipelineLatency)
+            if (hasCalPipe)
             {
-                latCfg.extraPipelineDelayMs = std::max(0.0, st.calibratedPipelineLatencyMs - detPipeCostMs);
+                latCfg.extraPipelineDelayMs = std::max(0.0, calPipeMs - detPipeCostMs);
             }
-            latCfg.latencyJitterMs = st.config.optics.latencyJitterMs;
-            latCfg.frameDropPct = st.config.optics.frameDropPct;
+            latCfg.latencyJitterMs = configSnap.optics.latencyJitterMs;
+            latCfg.frameDropPct = configSnap.optics.frameDropPct;
         }
-
-        const double sysPenalty = (st.config.cameraKind == "systemcore_usb" && st.config.optics.latencyPreset != "ideal_zero")
-            ? cpuStats_.latencyPenaltyMs
-            : 0.0;
 
         if (activePipe.jsonDumpEnabled)
         {
-            CameraRuntimeState tmp = st;
-            tmp.result = out;
-            out.jsonDump = BuildResultsJsonInternal(tmp);
+            out.jsonDump = BuildResultsJsonInternal(out);
         }
 
+        // 3. Brief lock: commit LatencyRingBuffer + debug mask + encoded JPEG
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camIndex >= cameras_.size() || camIndex >= solverContexts_.size()) return;
+        auto& st = cameras_[camIndex];
+        auto& ctx = solverContexts_[camIndex];
+        if (!st.runtimeActive) return;
+
+        if (updateDebugMask)
+        {
+            ctx.debugMaskRgba = std::move(debugMaskOut);
+            ctx.debugMaskWidth = debugMaskW;
+            ctx.debugMaskHeight = debugMaskH;
+        }
+        if (hasNewJpeg && camIndex < jpegBuffers_.size())
+        {
+            jpegBuffers_[camIndex] = std::move(encodedJpeg);
+        }
         ctx.latencyRing->PushFrame(
             std::move(out),
             frame.captureSimTimeS,
             captureLatencyMs,
             detPipeCostMs,
-            sysPenalty,
+            sysPenaltySnap,
             latCfg);
     }
 
@@ -1012,9 +1320,7 @@ namespace FRCBananaSim::Vision
                 const auto* pipe = ResolveActivePipeline(st);
                 if (!pipe || pipe->jsonDumpEnabled)
                 {
-                    CameraRuntimeState tmp = st;
-                    tmp.result = ready;
-                    ready.jsonDump = BuildResultsJsonInternal(tmp);
+                    ready.jsonDump = BuildResultsJsonInternal(ready);
                 }
                 st.result = std::move(ready);
                 anyUpdated = true;
@@ -1149,7 +1455,7 @@ namespace FRCBananaSim::Vision
             const double maxBlurDropoutPx = 28.0 / std::sqrt(dec);
             if (blurPx > maxBlurDropoutPx)
             {
-                if (!pipe || pipe->jsonDumpEnabled) out.jsonDump = BuildResultsJsonInternal(st);
+                if (!pipe || pipe->jsonDumpEnabled) out.jsonDump = BuildResultsJsonInternal(out);
                 return;
             }
 
@@ -1497,7 +1803,7 @@ namespace FRCBananaSim::Vision
 
         if (!pipe || pipe->jsonDumpEnabled)
         {
-            out.jsonDump = BuildResultsJsonInternal(st);
+            out.jsonDump = BuildResultsJsonInternal(out);
         }
     }
 
@@ -1604,7 +1910,7 @@ namespace FRCBananaSim::Vision
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (camIndex >= cameras_.size()) return "{}";
-        return BuildResultsJsonInternal(cameras_[camIndex]);
+        return BuildResultsJsonInternal(cameras_[camIndex].result);
     }
 
     std::string VisionSystem::BuildConfigJson(size_t camIndex) const

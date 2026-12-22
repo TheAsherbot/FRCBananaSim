@@ -2210,13 +2210,21 @@ int main(int argc, char* argv[])
             const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
 
             // 1. Consume completed async PBO frames from previous renders (zero GPU stall)
+            static std::shared_ptr<const std::vector<FRCBananaSim::Field::AprilTag>> s_sharedAprilTags;
+            static size_t s_sharedTagsCount = static_cast<size_t>(-1);
+            if (!s_sharedAprilTags || s_sharedTagsCount != fieldAprilTags.size())
+            {
+                s_sharedAprilTags = std::make_shared<const std::vector<FRCBananaSim::Field::AprilTag>>(fieldAprilTags);
+                s_sharedTagsCount = fieldAprilTags.size();
+            }
+
             {
                 FRCBananaSim::Telemetry::SliceProfiler::ScopedNs rbScope(frameProf, profStats.limelightReadbackNs);
                 FRCBananaSim::Renderer::CompletedCameraFrame completedFrame;
-                std::vector<uint8_t> jpegTmp;
-                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+                const auto camsSnap = visionSystem.SnapshotCameras();
+                for (size_t ci = 0; ci < camsSnap.size(); ++ci)
                 {
-                    const auto& camSt = visionSystem.GetCameras()[ci];
+                    const auto& camSt = camsSnap[ci];
                     // Always consume so a frame rendered just before turn-off is drained
                     // and discarded instead of being detected after the next turn-on.
                     bool gotFrame = false;
@@ -2227,32 +2235,31 @@ int main(int argc, char* argv[])
                     if (gotFrame)
                     {
                         if (frameProf) ++profStats.limelightPboFrames;
-                        if (camSt.config.enabled && camSt.runtimeActive && camSt.config.cameraKind != "driver_usb")
+                        const bool hasMjpeg = visionSystem.HasMjpegSubscribers(ci);
+                        const bool runVision = camSt.config.enabled && camSt.runtimeActive && camSt.config.cameraKind != "driver_usb";
+                        const bool encodeJpeg = camSt.config.enabled && camSt.runtimeActive && hasMjpeg
+                            && !completedFrame.rgba8TopToBottom.empty();
+                        if (runVision || encodeJpeg)
                         {
-                            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs pxScope(frameProf, profStats.limelightProcessPixelsNs);
-                            FRCBananaSim::Vision::CapturedCameraFrame cap;
-                            cap.width = completedFrame.width;
-
-                            cap.height = completedFrame.height;
-                            cap.captureSimTimeS = completedFrame.captureSimTimeS;
-                            cap.pboReadbackMs = completedFrame.readbackMs;
-                            cap.rgbaTopToBottom = completedFrame.rgba8TopToBottom.data();
-
-                            cap.grayTopToBottom = completedFrame.gray8TopToBottom.data();
-                            cap.rgbaSizeBytes = completedFrame.rgba8TopToBottom.size();
-                            cap.graySizeBytes = completedFrame.gray8TopToBottom.size();
-                            visionSystem.ProcessCameraPixels(ci, cap, fieldAprilTags, fieldLenM, fieldWidM);
-                        }
-                        if (camSt.config.enabled && camSt.runtimeActive && visionSystem.HasMjpegSubscribers(ci)
-                            && !completedFrame.rgba8TopToBottom.empty())
-                        {
-                            FRCBananaSim::Telemetry::SliceProfiler::ScopedNs jpegScope(frameProf, profStats.limelightJpegNs);
-                            if (FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
-                                    completedFrame.width, completedFrame.height,
-                                    completedFrame.rgba8TopToBottom.data(), 80, jpegTmp))
-                            {
-                                visionSystem.SetJpegFrame(ci, std::move(jpegTmp));
-                            }
+                            FRCBananaSim::Vision::VisionSystem::AsyncFrameSubmission job;
+                            job.camIndex = ci;
+                            job.width = completedFrame.width;
+                            job.height = completedFrame.height;
+                            job.captureSimTimeS = completedFrame.captureSimTimeS;
+                            job.pboReadbackMs = completedFrame.readbackMs;
+                            job.rgbaTopToBottom = std::move(completedFrame.rgba8TopToBottom);
+                            job.grayTopToBottom = std::move(completedFrame.gray8TopToBottom);
+                            job.aprilTags = s_sharedAprilTags;
+                            job.fieldLengthM = fieldLenM;
+                            job.fieldWidthM = fieldWidM;
+                            job.detectorThreads = 2;
+                            job.encodeJpeg = encodeJpeg;
+                            job.jpegQuality = 80;
+                            job.jpegEncoder = encodeJpeg
+                                ? static_cast<FRCBananaSim::Vision::VisionSystem::JpegEncodeFn>(
+                                    &FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg)
+                                : nullptr;
+                            visionSystem.SubmitAsyncCameraFrame(std::move(job));
                         }
                     }
                 }
@@ -2270,10 +2277,11 @@ int main(int argc, char* argv[])
             }
 
             // 3. Always-on offscreen camera render + async PBO DMA kick for due vision cameras
+            const auto camsDueSnap = visionSystem.SnapshotCameras();
             bool anyGpuRenderNeeded = false;
-            for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+            for (size_t ci = 0; ci < camsDueSnap.size(); ++ci)
             {
-                const auto& camSt = visionSystem.GetCameras()[ci];
+                const auto& camSt = camsDueSnap[ci];
                 if (!camSt.config.enabled || !camSt.runtimeActive || !camSt.dueThisStep) continue;
                 if (camSt.config.cameraKind != "driver_usb"
                     || limelightStudioPanel.IsOpen()
@@ -2298,13 +2306,14 @@ int main(int argc, char* argv[])
                 const double robotPitchDeg = glm::degrees(robotEulerNwu.y);
                 const double robotYawDeg = glm::degrees(robotEulerNwu.z);
 
-                for (size_t ci = 0; ci < visionSystem.GetCameraCount(); ++ci)
+                for (size_t ci = 0; ci < camsDueSnap.size(); ++ci)
                 {
-                    const auto& camStCopy = visionSystem.GetCameras()[ci];
+                    const auto& camStCopy = camsDueSnap[ci];
                     if (!camStCopy.config.enabled || !camStCopy.runtimeActive || !camStCopy.dueThisStep) continue;
+                    const bool hasMjpeg = visionSystem.HasMjpegSubscribers(ci);
                     const bool wantGpu = (camStCopy.config.cameraKind != "driver_usb")
                         || limelightStudioPanel.IsOpen()
-                        || visionSystem.HasMjpegSubscribers(ci);
+                        || hasMjpeg;
                     if (!wantGpu) continue;
 
                     Entity mountEntity = robot.chassisEntity;
@@ -2327,12 +2336,20 @@ int main(int argc, char* argv[])
                         fieldLenM,
                         fieldWidM);
 
-                    const auto& updatedCam = visionSystem.GetCameras()[ci];
-                    FRCBananaSim::Telemetry::SliceProfiler::ScopedNs camRenderScope(frameProf, profStats.limelightRenderSimCamNs);
-                    if (frameProf) ++profStats.limelightCameraRenderCalls;
-                    if (renderer.RenderSimCamera(updatedCam.renderConfig, updatedCam.worldPose, camSubmission))
+                    const auto updatedCams = visionSystem.SnapshotCameras();
+                    if (ci < updatedCams.size())
                     {
-                        renderer.BeginAsyncCameraReadback(updatedCam.renderConfig.name, simTimeS);
+                        const auto& updatedCam = updatedCams[ci];
+                        bool needRgba = false;
+                        bool needGray = false;
+                        visionSystem.NeedCameraReadbackPlanes(ci, hasMjpeg, needRgba, needGray);
+                        FRCBananaSim::Telemetry::SliceProfiler::ScopedNs camRenderScope(frameProf, profStats.limelightRenderSimCamNs);
+                        if (frameProf) ++profStats.limelightCameraRenderCalls;
+                        if (renderer.RenderSimCamera(updatedCam.renderConfig, updatedCam.worldPose, camSubmission)
+                            && (needRgba || needGray))
+                        {
+                            renderer.BeginAsyncCameraReadback(updatedCam.renderConfig.name, simTimeS, needRgba, needGray);
+                        }
                     }
                 }
             }
@@ -2370,10 +2387,13 @@ int main(int argc, char* argv[])
             if (limelightStudioPanel.IsOpen() && limelightStudioPanel.ShowGhostRobotPose()
                 && visionSystem.GetCameraCount() > 0)
             {
+                const auto ghostCams = visionSystem.SnapshotCameras();
+                if (!ghostCams.empty())
+                {
                 const size_t selIdx = static_cast<size_t>(std::clamp(
                     limelightStudioPanel.SelectedCameraIndex(), 0,
-                    static_cast<int>(visionSystem.GetCameraCount()) - 1));
-                const auto& r = visionSystem.GetCameras()[selIdx].result;
+                    static_cast<int>(ghostCams.size()) - 1));
+                const auto& r = ghostCams[selIdx].result;
                 const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
                 const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
                 auto drawGhost = [&](const std::vector<double>& bp, const glm::vec3& col, float yOff)
@@ -2389,6 +2409,7 @@ int main(int argc, char* argv[])
                 };
                 drawGhost(r.botpose_wpiblue, glm::vec3(0.15f, 0.85f, 1.0f), 0.24f);
                 drawGhost(r.botpose_orb_wpiblue, glm::vec3(0.25f, 1.0f, 0.45f), 0.26f);
+                }
             }
 
             // D. Flush Line Buffer to GPU

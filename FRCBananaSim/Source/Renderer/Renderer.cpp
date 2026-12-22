@@ -522,13 +522,18 @@ namespace FRCBananaSim::Renderer
             uint32_t width = 0;
             uint32_t height = 0;
             size_t capacityBytes = 0;
+            size_t readByteCount = 0;
             double captureSimTimeS = 0.0;
             uint64_t seq = 0;
+            bool isGrayOnly = false;
+            bool hasRgba = false;
+            bool hasGray = false;
             bool pending = false;
         };
 
         struct CameraGpuTarget
         {
+            static constexpr int kPboSlotCount = 3;
             int outWidth = 0;
             int outHeight = 0;
             int osWidth = 0;
@@ -554,11 +559,14 @@ namespace FRCBananaSim::Renderer
             GLuint outColorTex = 0;
             GLuint outDepthRbo = 0; // for explicit-Legacy direct geometry render into outFbo
 
-            AsyncPboSlot pboSlots[2];
+            GLuint lumaFbo = 0;
+            GLuint lumaTex = 0;
+            int lumaWidth = 0;
+            int lumaHeight = 0;
+
+            AsyncPboSlot pboSlots[kPboSlotCount];
             int pboWriteIdx = 0;
             uint64_t pboNextSeq = 1;
-            std::vector<uint8_t> lastCompletedRgba;
-            std::vector<uint8_t> lastCompletedGray;
         };
         std::unordered_map<std::string, CameraGpuTarget> camTargets;
 
@@ -733,24 +741,25 @@ namespace FRCBananaSim::Renderer
             delTex(t.velTileTex);
             delTex(t.velMaxTex);
             delTex(t.outColorTex);
+            delTex(t.lumaTex);
             if (t.hdrDepthRbo) { glDeleteRenderbuffers(1, &t.hdrDepthRbo); t.hdrDepthRbo = 0; }
             if (t.outDepthRbo) { glDeleteRenderbuffers(1, &t.outDepthRbo); t.outDepthRbo = 0; }
             delFbo(t.hdrFbo);
             delFbo(t.bloomFbo);
             delFbo(t.velFbo);
             delFbo(t.outFbo);
+            delFbo(t.lumaFbo);
             for (auto& slot : t.pboSlots)
             {
                 if (slot.fence) { glDeleteSync(slot.fence); slot.fence = nullptr; }
                 if (slot.pbo) { glDeleteBuffers(1, &slot.pbo); slot.pbo = 0; }
                 slot.width = slot.height = 0;
                 slot.capacityBytes = 0;
+                slot.readByteCount = 0;
                 slot.pending = false;
             }
             t.pboWriteIdx = 0;
-            t.lastCompletedRgba.clear();
-            t.lastCompletedGray.clear();
-            t.outWidth = t.outHeight = t.osWidth = t.osHeight = t.bloomWidth = t.bloomHeight = t.velTileW = t.velTileH = 0;
+            t.outWidth = t.outHeight = t.osWidth = t.osHeight = t.bloomWidth = t.bloomHeight = t.velTileW = t.velTileH = t.lumaWidth = t.lumaHeight = 0;
         }
 
         CameraGpuTarget& EnsureCameraTarget(const std::string& name, int outW, int outH, int osW, int osH)
@@ -2918,9 +2927,12 @@ namespace FRCBananaSim::Renderer
 
     bool Renderer::BeginAsyncCameraReadback(
         const std::string& cameraName,
-        double captureSimTimeS)
+        double captureSimTimeS,
+        bool needRgba,
+        bool needGray)
     {
         if (!impl->valid) return false;
+        if (!needRgba && !needGray) return false;
         const std::string key = cameraName.empty() ? "limelight" : cameraName;
         auto it = impl->camTargets.find(key);
         if (it == impl->camTargets.end() || !it->second.outFbo) return false;
@@ -2928,8 +2940,25 @@ namespace FRCBananaSim::Renderer
         auto& t = it->second;
         if (t.outWidth <= 0 || t.outHeight <= 0) return false;
 
-        const size_t byteCount = static_cast<size_t>(t.outWidth) * static_cast<size_t>(t.outHeight) * 4u;
-        auto& slot = t.pboSlots[t.pboWriteIdx];
+        const GLuint lumaProg = (!needRgba && needGray) ? impl->shaders.GetLumaFlipProgram() : 0u;
+        const bool grayOnlyGpu = (!needRgba && needGray && lumaProg != 0u);
+        const size_t byteCount = static_cast<size_t>(t.outWidth) * static_cast<size_t>(t.outHeight)
+            * (grayOnlyGpu ? 1u : 4u);
+
+        // Prefer a free (non-pending) slot in the 3-slot ring; otherwise evict the next sequential slot.
+        int slotIdx = -1;
+        for (int k = 0; k < Impl::CameraGpuTarget::kPboSlotCount; ++k)
+        {
+            const int candidate = (t.pboWriteIdx + k) % Impl::CameraGpuTarget::kPboSlotCount;
+            if (!t.pboSlots[candidate].pending)
+            {
+                slotIdx = candidate;
+                break;
+            }
+        }
+        if (slotIdx < 0) slotIdx = t.pboWriteIdx;
+
+        auto& slot = t.pboSlots[slotIdx];
         if (slot.fence)
         {
             glDeleteSync(slot.fence);
@@ -2940,31 +2969,71 @@ namespace FRCBananaSim::Renderer
             glGenBuffers(1, &slot.pbo);
         }
 
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
-        if (slot.capacityBytes != byteCount)
+        if (grayOnlyGpu)
         {
-            glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
-            slot.capacityBytes = byteCount;
-        }
-        else
-        {
-            // Orphan previous buffer storage to avoid driver stall if still in flight
-            glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
+            if (t.lumaFbo == 0 || t.lumaWidth != t.outWidth || t.lumaHeight != t.outHeight)
+            {
+                if (t.lumaTex) { glDeleteTextures(1, &t.lumaTex); t.lumaTex = 0; }
+                if (t.lumaFbo) { glDeleteFramebuffers(1, &t.lumaFbo); t.lumaFbo = 0; }
+                glGenFramebuffers(1, &t.lumaFbo);
+                glBindFramebuffer(GL_FRAMEBUFFER, t.lumaFbo);
+                glGenTextures(1, &t.lumaTex);
+                glBindTexture(GL_TEXTURE_2D, t.lumaTex);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, t.outWidth, t.outHeight, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.lumaTex, 0);
+                t.lumaWidth = t.outWidth;
+                t.lumaHeight = t.outHeight;
+            }
+            else
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, t.lumaFbo);
+            }
+            glViewport(0, 0, t.outWidth, t.outHeight);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_BLEND);
+            glUseProgram(lumaProg);
+            glUniform1i(impl->shaders.GetCommonUniformLocs().lumaSourceTex, 0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, t.outColorTex);
+            glBindVertexArray(impl->postQuadVao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray(0);
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND);
+            glViewport(0, 0, impl->fbWidth, impl->fbHeight);
         }
 
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, t.outFbo);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+        // Orphan previous buffer storage to avoid driver stall if still in flight
+        glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
+        slot.capacityBytes = byteCount;
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, grayOnlyGpu ? t.lumaFbo : t.outFbo);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, t.outWidth, t.outHeight, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glReadPixels(
+            0, 0, t.outWidth, t.outHeight,
+            grayOnlyGpu ? GL_RED : GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            nullptr);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 
         slot.width = static_cast<uint32_t>(t.outWidth);
         slot.height = static_cast<uint32_t>(t.outHeight);
+        slot.readByteCount = byteCount;
         slot.captureSimTimeS = captureSimTimeS;
         slot.seq = t.pboNextSeq++;
         slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        slot.isGrayOnly = grayOnlyGpu;
+        slot.hasRgba = needRgba;
+        slot.hasGray = needGray;
         slot.pending = true;
-        t.pboWriteIdx ^= 1;
+        t.pboWriteIdx = (slotIdx + 1) % Impl::CameraGpuTarget::kPboSlotCount;
         return true;
     }
 
@@ -2981,7 +3050,7 @@ namespace FRCBananaSim::Renderer
         auto& t = it->second;
         int bestSlot = -1;
         uint64_t oldestSeq = UINT64_MAX;
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < Impl::CameraGpuTarget::kPboSlotCount; ++i)
         {
             if (t.pboSlots[i].pending && t.pboSlots[i].seq < oldestSeq)
             {
@@ -3007,7 +3076,8 @@ namespace FRCBananaSim::Renderer
         const auto tStart = std::chrono::steady_clock::now();
         const int w = static_cast<int>(slot.width);
         const int h = static_cast<int>(slot.height);
-        const size_t byteCount = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+        const size_t pxCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+        const size_t byteCount = slot.isGrayOnly ? pxCount : (pxCount * 4u);
 
         glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
         const uint8_t* mapped = static_cast<const uint8_t*>(
@@ -3019,22 +3089,78 @@ namespace FRCBananaSim::Renderer
             return false;
         }
 
-        t.lastCompletedRgba.resize(byteCount);
-        t.lastCompletedGray.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
-        const size_t rowBytes = static_cast<size_t>(w) * 4u;
-        for (int y = 0; y < h; ++y)
+        if (slot.isGrayOnly)
         {
-            const int srcY = h - 1 - y;
-            const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
-            uint8_t* dstRgba = t.lastCompletedRgba.data() + static_cast<size_t>(y) * rowBytes;
-            uint8_t* dstGray = t.lastCompletedGray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
-            std::memcpy(dstRgba, srcRow, rowBytes);
-            for (int x = 0; x < w; ++x)
+            outFrame.rgba8TopToBottom.clear();
+            outFrame.gray8TopToBottom.resize(pxCount);
+            std::memcpy(outFrame.gray8TopToBottom.data(), mapped, pxCount);
+        }
+        else
+        {
+            const size_t rowBytes = static_cast<size_t>(w) * 4u;
+            if (slot.hasRgba)
             {
-                const uint32_t r = srcRow[x * 4 + 0];
-                const uint32_t g = srcRow[x * 4 + 1];
-                const uint32_t b = srcRow[x * 4 + 2];
-                dstGray[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
+                outFrame.rgba8TopToBottom.resize(byteCount);
+            }
+            else
+            {
+                outFrame.rgba8TopToBottom.clear();
+            }
+            if (slot.hasGray)
+            {
+                outFrame.gray8TopToBottom.resize(pxCount);
+            }
+            else
+            {
+                outFrame.gray8TopToBottom.clear();
+            }
+
+            if (slot.hasRgba && slot.hasGray)
+            {
+                for (int y = 0; y < h; ++y)
+                {
+                    const int srcY = h - 1 - y;
+                    const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
+                    uint8_t* dstRgba = outFrame.rgba8TopToBottom.data() + static_cast<size_t>(y) * rowBytes;
+                    uint8_t* dstGray = outFrame.gray8TopToBottom.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+                    // Copy from Write-Combined PBO into cached RAM once, then read cached dstRgba for luma.
+                    std::memcpy(dstRgba, srcRow, rowBytes);
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const uint32_t r = dstRgba[x * 4 + 0];
+                        const uint32_t g = dstRgba[x * 4 + 1];
+                        const uint32_t b = dstRgba[x * 4 + 2];
+                        dstGray[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
+                    }
+                }
+            }
+            else if (slot.hasRgba)
+            {
+                for (int y = 0; y < h; ++y)
+                {
+                    const int srcY = h - 1 - y;
+                    const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
+                    uint8_t* dstRgba = outFrame.rgba8TopToBottom.data() + static_cast<size_t>(y) * rowBytes;
+                    std::memcpy(dstRgba, srcRow, rowBytes);
+                }
+            }
+            else if (slot.hasGray)
+            {
+                std::vector<uint8_t> rowBuf(rowBytes);
+                for (int y = 0; y < h; ++y)
+                {
+                    const int srcY = h - 1 - y;
+                    const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
+                    std::memcpy(rowBuf.data(), srcRow, rowBytes);
+                    uint8_t* dstGray = outFrame.gray8TopToBottom.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const uint32_t r = rowBuf[x * 4 + 0];
+                        const uint32_t g = rowBuf[x * 4 + 1];
+                        const uint32_t b = rowBuf[x * 4 + 2];
+                        dstGray[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
+                    }
+                }
             }
         }
 
@@ -3048,8 +3174,6 @@ namespace FRCBananaSim::Renderer
         outFrame.height = h;
         outFrame.captureSimTimeS = slot.captureSimTimeS;
         outFrame.readbackMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-        outFrame.rgba8TopToBottom = t.lastCompletedRgba;
-        outFrame.gray8TopToBottom = t.lastCompletedGray;
         return true;
     }
 

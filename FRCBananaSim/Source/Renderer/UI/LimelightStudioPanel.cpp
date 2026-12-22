@@ -127,7 +127,7 @@ namespace FRCBananaSim::Renderer::UI
             return;
         }
 
-        const auto& cams = visionSystem.GetCameras();
+        const auto cams = visionSystem.SnapshotCameras();
         if (cams.empty())
         {
             ImGui::TextWrapped("Robot sidecar defines no entries in cameras[]. Add cameras in SidecarConfigurator or enable a virtual camera for testing:");

@@ -202,6 +202,9 @@ namespace FRCBananaSim::Renderer
         GLint optToneMapMode = -1;
         GLint optBloomIntensity = -1;
         GLint optGamma = -1;
+
+        // lumaFlip
+        GLint lumaSourceTex = -1;
     };
 
     struct ShadowUniformLocs
@@ -250,6 +253,7 @@ namespace FRCBananaSim::Renderer
         GLuint GetBloomBlurProgram() const { return bloomBlurProgram_; }
         GLuint GetPostCompositeProgram() const { return postCompositeProgram_; }
         GLuint GetDebugLineProgram() const { return debugLineProgram_; }
+        GLuint GetLumaFlipProgram() const { return lumaFlipProgram_; }
         const CommonUniformLocs& GetCommonUniformLocs() const { return commonUniforms_; }
 
         size_t CachedPbrProgramCount() const { return pbrCache_.size(); }
@@ -284,6 +288,7 @@ namespace FRCBananaSim::Renderer
         GLuint bloomBlurProgram_ = 0;
         GLuint postCompositeProgram_ = 0;
         GLuint debugLineProgram_ = 0;
+        GLuint lumaFlipProgram_ = 0;
         CommonUniformLocs commonUniforms_{};
 
         std::string lastError_;

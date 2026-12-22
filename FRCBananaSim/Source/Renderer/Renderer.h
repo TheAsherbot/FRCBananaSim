@@ -180,7 +180,9 @@ namespace FRCBananaSim::Renderer
             const RenderFrameSubmission& submission);
         bool BeginAsyncCameraReadback(
             const std::string& cameraName,
-            double captureSimTimeS);
+            double captureSimTimeS,
+            bool needRgba = true,
+            bool needGray = true);
         bool ConsumeCompletedCameraReadback(
             const std::string& cameraName,
             CompletedCameraFrame& outFrame,

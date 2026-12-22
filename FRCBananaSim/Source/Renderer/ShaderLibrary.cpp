@@ -799,6 +799,18 @@ void main()
 }
 )";
 
+    const char* kLumaFlipFrag = R"(
+#version 330 core
+in vec2 vUv;
+out float FragLuma;
+uniform sampler2D uSourceTex;
+void main()
+{
+    vec3 rgb = texture(uSourceTex, vec2(vUv.x, 1.0 - vUv.y)).rgb;
+    FragLuma = dot(rgb, vec3(77.0 / 256.0, 150.0 / 256.0, 29.0 / 256.0));
+}
+)";
+
     // Shadow depth shaders
     std::string BuildShadowVert(bool instanced)
     {
@@ -1739,6 +1751,7 @@ bool ShaderLibrary::InitializeCoreShaders()
     bloomBlurProgram_ = CompileProgram(kFullscreenQuadVert, kBloomBlurFrag, "bloom_blur");
     postCompositeProgram_ = CompileProgram(kFullscreenQuadVert, kPostCompositeFrag, "post_composite");
     debugLineProgram_ = CompileProgram(kDebugLineVert, kDebugLineFrag, "debug_line");
+    lumaFlipProgram_ = CompileProgram(kFullscreenQuadVert, kLumaFlipFrag, "luma_flip");
 
     for (int inst = 0; inst < 2; ++inst)
     {
@@ -1759,7 +1772,7 @@ bool ShaderLibrary::InitializeCoreShaders()
         && irradianceConvProgram_ && prefilterEnvProgram_ && brdfLutProgram_
         && skyboxProgram_ && skyboxVelProgram_ && sceneTriProgram_ && sceneTriVelProgram_
         && cameraOpticsProgram_ && velTileProgram_ && velNeighborMaxProgram_ && bloomExtractProgram_ && bloomBlurProgram_
-        && postCompositeProgram_ && debugLineProgram_))
+        && postCompositeProgram_ && debugLineProgram_ && lumaFlipProgram_))
     {
         return false;
     }
@@ -1832,6 +1845,8 @@ bool ShaderLibrary::InitializeCoreShaders()
     u.optBloomIntensity = glGetUniformLocation(cameraOpticsProgram_, "uBloomIntensity");
     u.optGamma = glGetUniformLocation(cameraOpticsProgram_, "uGamma");
 
+    u.lumaSourceTex = glGetUniformLocation(lumaFlipProgram_, "uSourceTex");
+
     return true;
 }
 
@@ -1872,6 +1887,7 @@ void ShaderLibrary::Shutdown()
     del(bloomBlurProgram_);
     del(postCompositeProgram_);
     del(debugLineProgram_);
+    del(lumaFlipProgram_);
 }
 
 GLuint ShaderLibrary::GetShadowDepthProgram(bool instanced, bool vsmMoments, bool linearDistance)

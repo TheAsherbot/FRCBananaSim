@@ -16,11 +16,13 @@
 #include "Vision/VisionTypes.h"
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace FRCBananaSim::Vision
@@ -157,12 +159,15 @@ namespace FRCBananaSim::Vision
         void UpdateCpuBudget(double simDtS);
         const SystemCoreCpuStats& GetCpuStats() const { return cpuStats_; }
 
-        size_t GetCameraCount() const { return cameras_.size(); }
+        size_t GetCameraCount() const;
+        std::vector<CameraRuntimeState> SnapshotCameras() const;
         const std::vector<CameraRuntimeState>& GetCameras() const { return cameras_; }
         std::vector<CameraRuntimeState>& GetCameras() { return cameras_; }
         CameraRuntimeState* FindCameraByName(const std::string& name);
         CameraRuntimeState* FindCameraByTable(const std::string& ntTable);
         std::string GetPreferredAprilTagFamily() const;
+
+        void NeedCameraReadbackPlanes(size_t camIndex, bool hasMjpeg, bool& outNeedRgba, bool& outNeedGray) const;
 
         /** Updates world pose + motion for a single camera from its parent link Engine pose & velocities. */
         void UpdateCameraPoseAndMotion(
@@ -187,7 +192,41 @@ namespace FRCBananaSim::Vision
             const CapturedCameraFrame& frame,
             const std::vector<Field::AprilTag>& aprilTags,
             double fieldLengthM,
-            double fieldWidthM);
+            double fieldWidthM,
+            int detectorThreads = 1);
+
+        using JpegEncodeFn = bool(*)(
+            int width,
+            int height,
+            const uint8_t* rgbaTopToBottom,
+            int quality,
+            std::vector<uint8_t>& outJpeg,
+            std::vector<uint8_t>& scratchRgb);
+
+        struct AsyncFrameSubmission
+        {
+            size_t camIndex = 0;
+            int width = 0;
+            int height = 0;
+            double captureSimTimeS = 0.0;
+            double pboReadbackMs = 0.0;
+            std::vector<uint8_t> rgbaTopToBottom;
+            std::vector<uint8_t> grayTopToBottom;
+            std::shared_ptr<const std::vector<Field::AprilTag>> aprilTags;
+            double fieldLengthM = 16.54;
+            double fieldWidthM = 8.21;
+            int detectorThreads = 2;
+            bool encodeJpeg = false;
+            int jpegQuality = 80;
+            JpegEncodeFn jpegEncoder = nullptr;
+            bool generateDebugMask = false;
+        };
+
+        /** Enqueues a completed PBO frame onto the async vision worker (latest-frame-wins per camera, zero blocking). */
+        void SubmitAsyncCameraFrame(AsyncFrameSubmission&& job);
+
+        /** Blocks until all queued/running async pixel solves complete (for cleanup / deterministic tests). */
+        void WaitForAsyncIdle();
 
         /**
          * @brief Flushes ready LatencyRingBuffer packets up to currentSimTimeS into camera results.
@@ -241,11 +280,33 @@ namespace FRCBananaSim::Vision
             std::unique_ptr<AprilTagPnPSolver> aprilTagSolver;
             std::unique_ptr<OnnxObjectDetector> onnxDetector;
             std::unique_ptr<LatencyRingBuffer> latencyRing;
+            std::unique_ptr<std::mutex> solveMutex;
             bool generateDebugMask = false;
             std::vector<uint8_t> debugMaskRgba;
             int debugMaskWidth = 0;
             int debugMaskHeight = 0;
         };
+
+        struct PendingAsyncJob
+        {
+            bool hasPending = false;
+            AsyncFrameSubmission job;
+        };
+
+        void EnsureAsyncWorkerStarted();
+        void StopAsyncWorker();
+        void AsyncWorkerLoop();
+        void ProcessFrameImpl(
+            size_t camIndex,
+            const CapturedCameraFrame& frame,
+            const std::vector<Field::AprilTag>& aprilTags,
+            double fieldLengthM,
+            double fieldWidthM,
+            int detectorThreads,
+            bool encodeJpeg,
+            int jpegQuality,
+            JpegEncodeFn jpegEncoder,
+            std::vector<uint8_t>& scratchRgb);
 
         const Robot::Schema::VisionPipelineConfig* ResolveActivePipeline(const CameraRuntimeState& cam) const;
         bool SetCameraActiveLocked(size_t camIndex, bool active);
@@ -279,5 +340,15 @@ namespace FRCBananaSim::Vision
         double sensorNoiseScale_ = 1.0;
         uint32_t sensorNoiseRobotSlot_ = 0;
         std::string robotKey_ = "default";
+
+        mutable std::mutex asyncMutex_;
+        std::condition_variable asyncCv_;
+        std::condition_variable asyncIdleCv_;
+        std::vector<PendingAsyncJob> pendingAsyncJobs_;
+        size_t asyncCursor_ = 0;
+        bool workerStarted_ = false;
+        bool stopWorker_ = false;
+        bool workerBusy_ = false;
+        std::thread asyncWorker_;
     };
 }

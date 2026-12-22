@@ -456,10 +456,12 @@ namespace FRCBananaSim::Vision
     AprilTagPnPSolver::AprilTagPnPSolver(AprilTagPnPSolver&& other) noexcept
         : detector_(other.detector_)
         , family_(other.family_)
+        , cachedImage_(other.cachedImage_)
         , activeFamilyName_(std::move(other.activeFamilyName_))
     {
         other.detector_ = nullptr;
         other.family_ = nullptr;
+        other.cachedImage_ = nullptr;
     }
 
     AprilTagPnPSolver& AprilTagPnPSolver::operator=(AprilTagPnPSolver&& other) noexcept
@@ -469,15 +471,22 @@ namespace FRCBananaSim::Vision
             DestroyDetector();
             detector_ = other.detector_;
             family_ = other.family_;
+            cachedImage_ = other.cachedImage_;
             activeFamilyName_ = std::move(other.activeFamilyName_);
             other.detector_ = nullptr;
             other.family_ = nullptr;
+            other.cachedImage_ = nullptr;
         }
         return *this;
     }
 
     void AprilTagPnPSolver::DestroyDetector()
     {
+        if (cachedImage_)
+        {
+            image_u8_destroy(cachedImage_);
+            cachedImage_ = nullptr;
+        }
         if (detector_)
         {
             apriltag_detector_destroy(detector_);
@@ -491,8 +500,9 @@ namespace FRCBananaSim::Vision
         activeFamilyName_.clear();
     }
 
-    void AprilTagPnPSolver::EnsureDetector(const std::string& familyName, double decimate)
+    void AprilTagPnPSolver::EnsureDetector(const std::string& familyName, double decimate, int detectorThreads)
     {
+        const int clampedThreads = std::max(1, detectorThreads);
         const std::string norm = NormalizeFamily(familyName);
         if (!detector_ || activeFamilyName_ != norm)
         {
@@ -509,13 +519,13 @@ namespace FRCBananaSim::Vision
 
             activeFamilyName_ = norm;
             apriltag_detector_add_family_bits(detector_, family_, 2);
-            detector_->nthreads = 1; // deterministic single-thread execution
+            detector_->nthreads = clampedThreads;
             detector_->quad_sigma = 0.0f;
             detector_->refine_edges = true;
             detector_->decode_sharpening = 0.25;
         }
 
-        detector_->nthreads = 1;
+        detector_->nthreads = clampedThreads;
         detector_->quad_decimate = static_cast<float>(std::clamp(decimate, 1.0, 8.0));
     }
 
@@ -934,7 +944,8 @@ namespace FRCBananaSim::Vision
         double fieldWidthM,
         bool hasRobotOrientation,
         const std::array<double, 6>& robotOrientationSet,
-        double tagSizeM)
+        double tagSizeM,
+        int detectorThreads)
     {
         const auto tStart = std::chrono::steady_clock::now();
         AprilTagSolveOutput out;
@@ -945,7 +956,7 @@ namespace FRCBananaSim::Vision
             return out;
         }
 
-        EnsureDetector(pipe.tagFamily, pipe.decimate);
+        EnsureDetector(pipe.tagFamily, pipe.decimate, detectorThreads);
         if (!detector_) return out;
 
         // Map normalized crop [-1, 1] to pixel bounding box
@@ -963,7 +974,13 @@ namespace FRCBananaSim::Vision
         const int roiH = v1 - v0;
         if (roiW < 16 || roiH < 16) return out;
 
-        image_u8_t* im = image_u8_create(roiW, roiH);
+        if (!cachedImage_ || cachedImage_->width != roiW || cachedImage_->height != roiH)
+        {
+            if (cachedImage_) image_u8_destroy(cachedImage_);
+            cachedImage_ = image_u8_create(roiW, roiH);
+        }
+        image_u8_t* im = cachedImage_;
+        if (!im) return out;
         for (int y = 0; y < roiH; ++y)
         {
             const uint8_t* src = grayTopToBottom + static_cast<size_t>(v0 + y) * static_cast<size_t>(width) + static_cast<size_t>(u0);
@@ -971,11 +988,24 @@ namespace FRCBananaSim::Vision
         }
 
         zarray_t* detections = apriltag_detector_detect(detector_, im);
-        image_u8_destroy(im);
 
-        std::unordered_map<int, const Field::AprilTag*> tagMap;
-        tagMap.reserve(aprilTags.size());
-        for (const auto& t : aprilTags) tagMap[t.id] = &t;
+        std::array<const Field::AprilTag*, 64> flatTagLut{};
+        bool anyOutOfRangeTagId = false;
+        for (const auto& t : aprilTags)
+        {
+            if (t.id >= 0 && t.id < 64) flatTagLut[static_cast<size_t>(t.id)] = &t;
+            else anyOutOfRangeTagId = true;
+        }
+        auto findFieldTag = [&](int id) -> const Field::AprilTag*
+        {
+            if (id >= 0 && id < 64) return flatTagLut[static_cast<size_t>(id)];
+            if (!anyOutOfRangeTagId) return nullptr;
+            for (const auto& t : aprilTags)
+            {
+                if (t.id == id) return &t;
+            }
+            return nullptr;
+        };
 
         const Renderer::CameraIntrinsics& intr = camConfig.intrinsics;
         const double totalAreaPx = std::max(1.0, static_cast<double>(width) * static_cast<double>(height));
@@ -1070,10 +1100,9 @@ namespace FRCBananaSim::Vision
                 cand.det.ambiguity = ippe.ambiguity;
             }
 
-            auto mapIt = tagMap.find(det->id);
-            if (mapIt != tagMap.end())
+            if (const Field::AprilTag* matchedTag = findFieldTag(det->id))
             {
-                cand.fieldTag = mapIt->second;
+                cand.fieldTag = matchedTag;
                 glm::dvec3 centerEng, rEng, uEng, nEng;
                 ComputeTagWorldCornersEng(*cand.fieldTag, tagSizeM, fieldLengthM, fieldWidthM,
                     cand.cornersWorldEng, centerEng, rEng, uEng, nEng);
