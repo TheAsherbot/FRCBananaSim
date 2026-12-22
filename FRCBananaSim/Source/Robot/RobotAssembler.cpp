@@ -2596,53 +2596,48 @@ namespace FRCBananaSim::Robot
         }
     }
 
-    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt)
+    void RobotAssembler::StepPrePhysicsIsolatedPlant(AssembledRobot& robot, double dt, bool includeJointAndNetFk)
     {
-        SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
-
         const bool prof = Telemetry::SliceProfiler::IsEnabled();
         auto& profStats = Telemetry::SliceProfiler::Mutable();
 
-        // Stage 2: ElevatorSystem (Linear motor forces, Coulomb friction stick, cascade/continuous rigging)
+        // Stage 2: ElevatorSystem, MechanismSystem, DifferentialMechanismSystem
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preElevMechDiffNs);
             if (robot.mechanismsEnabled && robot.elevatorSystem)
             {
                 robot.elevatorSystem->FixedUpdate(dt);
             }
-
-            // Stage 3: MechanismSystem (Arm hinge torques, Coulomb stick latching, four-bar loop closure, couplings)
             if (robot.mechanismsEnabled && robot.mechanismSystem)
             {
                 robot.mechanismSystem->FixedUpdate(dt);
             }
-
-            // Stage 3b: DifferentialMechanismSystem (Coupled 2-DOF semi-implicit differential drives)
             if (robot.mechanismsEnabled && robot.differentialSystem)
             {
                 robot.differentialSystem->FixedUpdate(dt);
             }
         }
 
-        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
-        const bool joltStepActive = (effectiveRollerDt > 0.0);
-
-        // Stage 3c: JointKinematicsSystem (place link visuals/colliders from
-        // ODE mechanism state before roller contact, subshape sync, and Jolt push).
-        // Only needed when Jolt will step this substep (or in standalone StepPipeline).
-        if (joltStepActive && robot.jointKinematicsSystem)
+        // Stage 3c: JointKinematicsSystem & net visuals when Jolt will step.
+        if (includeJointAndNetFk && robot.jointKinematicsSystem)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preJointKinematics1Ns);
             robot.jointKinematicsSystem->FixedUpdate(dt);
         }
-
-        // Nets follow their anchor links immediately after FK so the
-        // kinematic segment bodies Jolt pushes this step are current.
-        if (joltStepActive)
+        if (includeJointAndNetFk)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preNetTransforms1Ns);
             UpdateNetTransforms(robot);
         }
+    }
+
+    void RobotAssembler::StepPrePhysicsRollersAndDynamics(AssembledRobot& robot, double dt, double rollerDt)
+    {
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+
+        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
+        const bool joltStepActive = (effectiveRollerDt > 0.0);
 
         // Keep child-link and net subshapes inside the chassis MutableCompoundShape synchronized
         // with their forward-kinematic transforms in base_link local coordinates.
@@ -2778,50 +2773,64 @@ namespace FRCBananaSim::Robot
         }
     }
 
-    void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers)
+    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt)
     {
-        SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
+        SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
+        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
+        const bool joltStepActive = (effectiveRollerDt > 0.0);
+        StepPrePhysicsIsolatedPlant(robot, dt, joltStepActive);
+        StepPrePhysicsRollersAndDynamics(robot, dt, rollerDt);
+    }
 
-        const bool prof = Telemetry::SliceProfiler::IsEnabled();
-        auto& profStats = Telemetry::SliceProfiler::Mutable();
-
-        // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
-        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && finalizeRollers)
+    void RobotAssembler::FinalizeAnalyticRollers(AssembledRobot& robot)
+    {
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene)
         {
+            const bool prof = Telemetry::SliceProfiler::IsEnabled();
+            auto& profStats = Telemetry::SliceProfiler::Mutable();
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postRollerFinalizeNs);
             Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
         }
+    }
 
-        // Stage 7.5: JointKinematicsSystem again so links follow the chassis
-        // pose Jolt just integrated; what you see is the mechanism state.
-        // Only needed when Jolt stepped this substep (finalizeRollers == true);
-        // on non-Jolt substeps, StepPrePhysicsPipeline just computed these transforms.
-        if (finalizeRollers)
+    void RobotAssembler::StepPostPhysicsIsolated(AssembledRobot& robot, double dt, bool runPostJoltFk)
+    {
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+
+        if (runPostJoltFk)
         {
             if (robot.jointKinematicsSystem)
             {
                 Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postJointKinematics2Ns);
                 robot.jointKinematicsSystem->FixedUpdate(dt);
             }
-
-            // Keep net visuals glued to the rendered link poses.
             {
                 Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postNetTransforms2Ns);
                 UpdateNetTransforms(robot);
             }
         }
 
-        // Stage 8: SensorSystem (Joint telemetry, noisy IMU, debounce beam breaks -> SimOutputs)
         if (robot.sensorSystem)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postSensorsNs);
-            robot.sensorSystem->FixedUpdate(dt, finalizeRollers);
+            robot.sensorSystem->FixedUpdate(dt, runPostJoltFk);
         }
 
-        if (finalizeRollers)
+        if (runPostJoltFk)
         {
             robot.compositeMassNeedsRefresh = true;
         }
+    }
+
+    void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers)
+    {
+        SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
+        if (finalizeRollers)
+        {
+            FinalizeAnalyticRollers(robot);
+        }
+        StepPostPhysicsIsolated(robot, dt, finalizeRollers);
     }
 
     void RobotAssembler::StepPipeline(AssembledRobot& robot, double dt)

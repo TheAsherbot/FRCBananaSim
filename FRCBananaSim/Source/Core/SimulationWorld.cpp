@@ -1344,6 +1344,96 @@ namespace FRCBananaSim::Core
         }
     }
 
+    void SimulationWorld::StepFlightAeroAndCcd(double physicsDtS)
+    {
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            // Level 3 handles aero + tunneling-free substepping inline without Jolt bodies.
+            if (pieceManager_)
+            {
+                for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
+                {
+                    auto& mp = pieceManager_->Pieces()[idx];
+                    ECS::Core::Entity e = managedPieceEntities_[idx];
+                    auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
+                    auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e);
+                    if (rb)
+                    {
+                        rb->useCCD = false;
+                        if (rb->appliedUseCCD && rb->isCreated && !rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
+                        {
+                            joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock().SetMotionQuality(
+                                rb->bodyID, JPH::EMotionQuality::Discrete);
+                            rb->appliedUseCCD = false;
+                        }
+                    }
+                    if (gp)
+                    {
+                        const glm::vec3 v = gp->linearVelocity;
+                        mp.speedMps = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+                    }
+                }
+            }
+            return;
+        }
+
+        if (flightAeroSystem_)
+        {
+            flightAeroSystem_->FixedUpdate(physicsDtS);
+        }
+
+        // Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
+        if (pieceManager_ && joltContext_.IsInitialized())
+        {
+            const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+            JPH::BodyInterface& bodyInterface = joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock();
+            const bool aeroUpdated = (flightAeroSystem_ != nullptr);
+            UpdateManagedPieceTrackerLayout();
+            JPH::PhysicsSystem& joltPs = joltContext_.GetPhysicsSystem();
+            const uint32_t numActive = joltPs.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+            if (activePieceSeeded_ && pieceManager_->Pieces().size() > 32 && numActive <= 64)
+            {
+                const JPH::BodyID* activeIds = joltPs.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+                for (uint32_t i = 0; i < numActive; ++i)
+                {
+                    const JPH::Body* body = lockInterface.TryGetBody(activeIds[i]);
+                    if (!body) continue;
+                    const uint64_t ud = body->GetUserData();
+                    if (ud == 0) continue;
+                    const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
+                    if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
+                    {
+                        MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
+                    }
+                }
+                for (const JPH::BodyID& deactId : joltContext_.LastDeactivatedBodies())
+                {
+                    const JPH::Body* body = lockInterface.TryGetBody(deactId);
+                    if (!body) continue;
+                    const uint64_t ud = body->GetUserData();
+                    if (ud == 0) continue;
+                    const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
+                    if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
+                    {
+                        MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
+                    }
+                }
+                for (size_t idx : activePieceIndices_)
+                {
+                    SyncOneManagedPieceCcd(idx, lockInterface, bodyInterface, aeroUpdated);
+                }
+            }
+            else
+            {
+                activePieceSeeded_ = false;
+                for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
+                {
+                    SyncOneManagedPieceCcd(idx, lockInterface, bodyInterface, aeroUpdated);
+                }
+            }
+        }
+    }
+
     void SimulationWorld::StepSubstep(double subDtS, bool pollTransports,
                                       double physicsDtS)
     {
@@ -1412,93 +1502,7 @@ namespace FRCBananaSim::Core
         if (physicsDtS > 0.0)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.flightAeroCcdNs);
-            if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
-            {
-                // Level 3 handles aero + tunneling-free substepping inline without Jolt bodies.
-                if (pieceManager_)
-                {
-                    for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
-                    {
-                        auto& mp = pieceManager_->Pieces()[idx];
-                        ECS::Core::Entity e = managedPieceEntities_[idx];
-                        auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
-                        auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e);
-                        if (rb)
-                        {
-                            rb->useCCD = false;
-                            if (rb->appliedUseCCD && rb->isCreated && !rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
-                            {
-                                joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock().SetMotionQuality(
-                                    rb->bodyID, JPH::EMotionQuality::Discrete);
-                                rb->appliedUseCCD = false;
-                            }
-                        }
-                        if (gp)
-                        {
-                            const glm::vec3 v = gp->linearVelocity;
-                            mp.speedMps = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-                        }
-                    }
-                }
-            }
-            else
-            {
-                if (flightAeroSystem_)
-                {
-                    flightAeroSystem_->FixedUpdate(physicsDtS);
-                }
-
-                // 4. Sync speed-gated LinearCast CCD flag before PhysicsSystem::FixedUpdate
-                if (pieceManager_ && joltContext_.IsInitialized())
-                {
-                    const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
-                    JPH::BodyInterface& bodyInterface = joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock();
-                    const bool aeroUpdated = (flightAeroSystem_ != nullptr);
-                    UpdateManagedPieceTrackerLayout();
-                    JPH::PhysicsSystem& joltPs = joltContext_.GetPhysicsSystem();
-                    const uint32_t numActive = joltPs.GetNumActiveBodies(JPH::EBodyType::RigidBody);
-                    if (activePieceSeeded_ && pieceManager_->Pieces().size() > 32 && numActive <= 64)
-                    {
-                        const JPH::BodyID* activeIds = joltPs.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
-                        for (uint32_t i = 0; i < numActive; ++i)
-                        {
-                            const JPH::Body* body = lockInterface.TryGetBody(activeIds[i]);
-                            if (!body) continue;
-                            const uint64_t ud = body->GetUserData();
-                            if (ud == 0) continue;
-                            const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
-                            if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
-                            {
-                                MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
-                            }
-                        }
-                        for (const JPH::BodyID& deactId : joltContext_.LastDeactivatedBodies())
-                        {
-                            const JPH::Body* body = lockInterface.TryGetBody(deactId);
-                            if (!body) continue;
-                            const uint64_t ud = body->GetUserData();
-                            if (ud == 0) continue;
-                            const ECS::Core::Entity e = static_cast<ECS::Core::Entity>(ud - 1ULL);
-                            if (e < entityToPieceIdx_.size() && entityToPieceIdx_[e] >= 0)
-                            {
-                                MarkManagedPieceActive(static_cast<size_t>(entityToPieceIdx_[e]));
-                            }
-                        }
-                        for (size_t idx : activePieceIndices_)
-                        {
-                            SyncOneManagedPieceCcd(idx, lockInterface, bodyInterface, aeroUpdated);
-                        }
-                    }
-                    else
-                    {
-                        activePieceSeeded_ = false;
-                        for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
-                        {
-                            SyncOneManagedPieceCcd(idx, lockInterface, bodyInterface, aeroUpdated);
-                        }
-                    }
-                }
-            }
+            StepFlightAeroAndCcd(physicsDtS);
         }
 
         // 5. Single shared Jolt physics step across all robots, field colliders, and Level 1 pieces
@@ -1900,6 +1904,9 @@ namespace FRCBananaSim::Core
             }
             std::array<Telemetry::SliceProfileStats, kMaxRobots> workerProf{};
             const int plantOnlySubsteps = substeps - 1;
+            // Dispatch 1: all plant-only 1 kHz substeps (0..N-2) PLUS isolated pre-physics
+            // stages (ClosedLoop, ApplyInputs, Elev/Mech/Diff, JointKinematics#1, NetTransforms#1)
+            // of the final 200 Hz substep in a single barrier wakeup.
             slotWorkerPool_->ParallelFor(activeCount, [&](size_t taskIdx)
             {
                 Telemetry::SliceProfiler::WorkerStatsScope profGuard(prof, workerProf[taskIdx]);
@@ -1933,11 +1940,30 @@ namespace FRCBananaSim::Core
                         Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
                     }
                 }
+
+                // Substep N-1 isolated pre-physics prefix (Stage 1..3c)
+                {
+                    Control::SimInputs eff = baseEff;
+                    if (slot.robot.dispatcher)
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.closedLoopNs);
+                        slot.robot.dispatcher->StepClosedLoopControllers(eff, slot.outputs, subDt);
+                    }
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.applyInputsNs);
+                        Robot::RobotAssembler::ApplyInputs(slot.robot, eff, scene_);
+                    }
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.prePhysicsNs);
+                        Robot::RobotAssembler::StepPrePhysicsIsolatedPlant(slot.robot, subDt, true);
+                    }
+                }
             });
 
             if (prof)
             {
-                profStats.substepCount += static_cast<uint64_t>(plantOnlySubsteps);
+                profStats.substepCount += static_cast<uint64_t>(substeps);
+                profStats.physicsStepCalls += 1;
                 for (size_t k = 0; k < activeCount; ++k)
                 {
                     Telemetry::SliceProfiler::MergeThreadStats(workerProf[k]);
@@ -1945,8 +1971,69 @@ namespace FRCBananaSim::Core
             }
             simTimeS_ += static_cast<double>(plantOnlySubsteps) * subDt;
 
-            // Final 200 Hz substep steps shared RollerContact, FlightAero, and Jolt.
-            StepSubstep(subDt, false, outerDtS);
+            // Final 200 Hz substep: shared-scene RollerContact, attached subshapes, Jolt writes,
+            // FlightAero, and Jolt::Step, followed by parallel isolated post-physics & outputs.
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.rollerBeginTickNs);
+                Interaction::Systems::RollerContactSystem::BeginTick(scene_);
+            }
+            for (size_t k = 0; k < activeCount; ++k)
+            {
+                RobotSlot& slot = slots_[activeSlotIndices[k]];
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.prePhysicsNs);
+                Robot::RobotAssembler::StepPrePhysicsRollersAndDynamics(slot.robot, subDt, outerDtS);
+            }
+
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.flightAeroCcdNs);
+                StepFlightAeroAndCcd(outerDtS);
+            }
+
+            if (physicsSystem_)
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.physicsFixedUpdateNs);
+                physicsSystem_->FixedUpdate(outerDtS);
+                if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+                {
+                    BuildCustomRobotDescs(customRobotDescs_);
+                    customBallSolver_.Step(outerDtS, scene_, joltContext_, customRobotDescs_);
+                }
+            }
+
+            for (size_t k = 0; k < activeCount; ++k)
+            {
+                Robot::RobotAssembler::FinalizeAnalyticRollers(slots_[activeSlotIndices[k]].robot);
+            }
+
+            std::array<Telemetry::SliceProfileStats, kMaxRobots> workerProfPost{};
+            // Dispatch 2: isolated post-physics (JointKinematics#2, NetTransforms#2, SensorSystem raycasts) & outputs.
+            slotWorkerPool_->ParallelFor(activeCount, [&](size_t taskIdx)
+            {
+                Telemetry::SliceProfiler::WorkerStatsScope profGuard(prof, workerProfPost[taskIdx]);
+                RobotSlot& slot = slots_[activeSlotIndices[taskIdx]];
+                auto& localStats = Telemetry::SliceProfiler::Mutable();
+                {
+                    Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.postPhysicsNs);
+                    Robot::RobotAssembler::StepPostPhysicsIsolated(slot.robot, subDt, true);
+                }
+                {
+                    Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.assembleOutputsNs);
+                    Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
+                }
+            });
+            if (prof)
+            {
+                for (size_t k = 0; k < activeCount; ++k)
+                {
+                    Telemetry::SliceProfiler::MergeThreadStats(workerProfPost[k]);
+                }
+            }
+
+            if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+            {
+                customBallSolver_.PullAnalyticPostStep(scene_);
+            }
+            simTimeS_ += subDt;
         }
         else
         {

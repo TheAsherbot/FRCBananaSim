@@ -744,3 +744,28 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
 - **Verification:** `12/12` targeted CTests passed (`PhysicsDeterminismTest`, `MultiRobotWorldTest`, `FullRobotEnduranceTest`, `LockstepEndToEndTest`, `BallChassisContactTest`, `RollerContactSpikeTest`, `ElevatorMechanismTest`, `ArmFourBarFlywheelTest`, `DifferentialMechanismTest`, `ServoMechanismTest`, `SensorSuiteTest`, `JointStabilityTest`). `drive-into-balls` (`avgMs=0.5209`, `3.149 m/s`), `intake-drive` (`avgMs=0.4752`), and `1R lockstep` (`19.993x`, `finalPose=(3.246,4.014,0.002deg)`) unchanged/clean.
 - **Timed 6-Robot Result (`--scenario halsim --robots-per-worker 6 --speed 20 --seconds 3`, 3 runs):**
   - `17.645x` (`16.431–17.773x`), **`wallTimeS = 0.169–0.170s`** (`0.183s` Run 3), **`cpuMsPerStep = 1.124–1.132 ms`** (vs Trial 18A `14.515x / 0.207s / 1.376 ms` and Step 0 `14.138x / 0.212s / 1.413 ms` -> **`+25.7%` speed / `-20.3%` wall time vs Step 0**), `finalPose=(3.164,2.000,-178.288deg)` bit-identical.
+
+### Trial 18C: Parallelize 200 Hz (`s = 4`) Pre/Post-Physics & Output Pipelines Across Robot Slots — **KEPT**
+- **Targets:** `FRCBananaSim/Source/Robot/RobotAssembler.h`, `FRCBananaSim/Source/Robot/RobotAssembler.cpp`, `FRCBananaSim/Source/Core/SimulationWorld.h`, `FRCBananaSim/Source/Core/SimulationWorld.cpp`
+- **Changes:**
+  1. Split `RobotAssembler::StepPrePhysics` into `StepPrePhysicsIsolatedPlant()` (per-slot `StepClosedLoopControllers`, `ApplyInputs`, `Elevator`/`Mechanism`/`Differential`, `JointKinematicsSystem`, `UpdateNetTransforms`) and `StepPrePhysicsRollersAndDynamics()` (`SwerveDriveSystem`, `FlywheelSystem`, `RollerContactSystem`, `attachedChassisSubShapes` shape refresh), plus `FinalizeAnalyticRollers()` and `StepPostPhysicsIsolated()`.
+  2. Extracted `SimulationWorld::StepFlightAeroAndCcd()` to eliminate outer/substep duplication.
+  3. On `s = substeps - 1` (`200 Hz` physics substep) when `activeCount >= 2 && !onSubstepComplete`: dispatched `StepPrePhysicsIsolatedPlant` across active slots in parallel (`Dispatch 1`), ran shared Jolt body mutations/rollers serially (`StepPrePhysicsRollersAndDynamics`), ran deterministic MT `Jolt::Step` (`8` threads), finalized analytic rollers serially, and dispatched `StepPostPhysicsIsolated` + `AssembleOutputs` across active slots in parallel (`Dispatch 2`).
+- **Verification (Full QA Suite after final edit, AC power):**
+  - `ctest --test-dir build -C Release -E "^(SwerveAdapterTest|RobotAssemblerTest|ConfiguratorTest|PassageClearanceTest|RobotAcceptanceTest|ArcRampTest|FieldTest|AllTests)$"`: **`64/64` passed (`100%`)**.
+  - `--scenario all` passed (`drive-into-balls avgMs=0.5167`, `field-centric`, `intake-drive avgMs=0.4756`), `--scenario funnel-trace` passed.
+  - `3× drive-into-balls` repeatability: bit-identical `maxRobotSpeed=2.777 m/s, maxBallSpeed=3.149 m/s (at t=2.070s), maxBallHeight=0.409 m, maxBallOmega=36.190 rad/s` (`wallS=0.318–0.320s`, `avgMs=0.5221–0.5252`).
+  - `1-Robot Lockstep` (`--lockstep --synthetic-lockstep --speed 20 --seconds 5`): **`20.021x`** (hits 20x speed cap), `wallTimeS=0.250s`, `cpuMsPerStep=0.330`, `finalPose=(3.246,4.014,0.002deg)` identical.
+  - `Fleet.exe --benchmark --benchmark-workers 1,4,8,16 --benchmark-seconds 3`: `1w=19.881x (0.308s)`, `4w=80.117 agg (0.315s)`, `8w=160.276 agg (0.384s)`, `16w=318.033 agg / 19.003x min (0.549s)` — zero multi-process regression.
+- **Timed 6-Robot Result (`--scenario halsim --robots-per-worker 6 --speed 20 --seconds 3`, 3 runs):**
+  - Runs: `18.813x` (`0.159s`, `cpuMs=1.058`), `17.296x` (`0.173s`, `cpuMs=1.148`), `18.217x` (`0.165s`, `cpuMs=1.078`); `finalPose=(3.164,2.000,-178.288deg)` bit-identical across all runs.
+  - Median **`18.217x`** (`wallTimeS = 0.165s`, `cpuMsPerStep = 1.078`), peak **`18.813x`** (`wallTimeS = 0.159s`, `cpuMsPerStep = 1.058`).
+
+### Optimization #11 Session Summary (Multithreading for a Single Instance: `6441754` -> Trial 18C, AC Power)
+| Metric | Step 0 Baseline (`6441754`) | Final (Trial 18C) | Delta |
+|---|---:|---:|---:|
+| `6-Robot` (`halsim --robots-per-worker 6`) Median | `14.138x` (`0.212s`, `1.413 ms/step`) | **`18.217x`** (`0.165s`, `1.078 ms/step`; peak `18.813x / 0.159s`) | **`+28.9%` speed (`+33.1%` peak), `-22.2%` wall** |
+| `6-Robot` Default MT (`T=8`) vs `--jolt-threads 1` (Trial 18C) | `16.018x` (`0.187s`, `74.48 ms` Jolt) | **`18.217x`** (`0.165s`, `66.49 ms` Jolt) | **`+13.7%` speed, `-10.7%` Jolt time (deterministic MT unlocked)** |
+| `1-Robot Ball Determinism` (`drive-into-balls`, MT vs `T=1`) | Non-deterministic (`3.228–3.814 m/s`) | **Bit-identical `3.149 m/s` across `T=1,4,6,8`** | **100% deterministic MT Jolt** |
+| `1-Robot Lockstep` (`5s`, capped at `20x`) | `19.550x` (`0.256s`) | **`20.021x`** (`0.250s`, hits `20x` cap) | **`+2.4%` (`-2.3%` wall)** |
+| `Fleet.exe --benchmark 16w` (`3s`) | `317.931 agg` (`0.631s` Tr.17C) | **`318.033 agg`** (`0.549s`) | **No regression (`-13.0%` wall)** |

@@ -272,6 +272,7 @@ namespace FRCBananaSim::Core
 
         void UpdateManagedPieceTrackerLayout();
         void MarkManagedPieceActive(size_t idx);
+        void StepFlightAeroAndCcd(double physicsDtS);
         void SyncOneManagedPieceCcd(size_t idx,
             const JPH::BodyLockInterface& lockInterface,
             JPH::BodyInterface& bodyInterface,

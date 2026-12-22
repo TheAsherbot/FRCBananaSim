@@ -372,8 +372,20 @@ namespace FRCBananaSim::Robot
          *  rollerDt < 0 defaults to dt. */
         static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt = -1.0);
 
+        /** Stage 2..3c isolated pre-physics (Elev/Mech/Diff and optional JointKinematics + NetTransforms FK). */
+        static void StepPrePhysicsIsolatedPlant(AssembledRobot& robot, double dt, bool includeJointAndNetFk);
+
+        /** Stage 3c..6a shared-scene/Jolt pre-physics (attached subshapes, rollers, flywheel recoil, composite mass, swerve, electrical). */
+        static void StepPrePhysicsRollersAndDynamics(AssembledRobot& robot, double dt, double rollerDt);
+
         /** Advances stages 7b..8 (analytic roller finalization, post-Jolt joint FK, sensors). */
         static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers = true);
+
+        /** Stage 7b shared-scene analytic roller finalization. */
+        static void FinalizeAnalyticRollers(AssembledRobot& robot);
+
+        /** Stage 7.5..8 isolated post-physics (post-Jolt JointKinematics + NetTransforms FK, sensors, refresh flag). */
+        static void StepPostPhysicsIsolated(AssembledRobot& robot, double dt, bool runPostJoltFk);
 
 
 
