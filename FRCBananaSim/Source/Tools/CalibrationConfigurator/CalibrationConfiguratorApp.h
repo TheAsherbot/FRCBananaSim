@@ -410,6 +410,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             char labelBuf[128] = "";
             bool labelDirty = false;
             bool confirmDelete = false;
+            bool collapsed = true; ///< List shows only the name until expanded.
             // Per-mechanism fit-gate reasons (empty = passes), cached.
             std::unordered_map<std::string, std::vector<std::string>> gateReasons;
             size_t gateFrameCount = static_cast<size_t>(-1);

@@ -2176,8 +2176,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             if (anySelected)
             {
-                std::string msg = "No recording passed the fit gates.";
-                for (const auto& e : exclusions) msg += " " + e;
+                std::string msg = "No recording passed the fit gates (" +
+                                  std::to_string(exclusions.size()) +
+                                  " exclusion(s); expand Details or a recording for reasons).";
+                for (const auto& e : exclusions) msg += "\n" + e;
                 m_statusBanner = msg;
                 if (outError) *outError = msg;
                 return;
@@ -3843,19 +3845,39 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return;
         }
         RefreshFitGateNotes();
-        const float listH = std::min(360.0f, 108.0f * static_cast<float>(m_recordings.size()) + 8.0f);
+        // Collapsed recordings are one line each; the list grows with the
+        // window instead of capping at a small fixed height.
+        const float availH = ImGui::GetContentRegionAvail().y;
+        const float listH = std::clamp(availH * 0.55f, 160.0f, 720.0f);
         ImGui::BeginChild("##RecordingsList", ImVec2(-1.0f, listH), true);
         int deleteIdx = -1;
         for (size_t i = 0; i < m_recordings.size(); ++i)
         {
             auto& entry = m_recordings[i];
             ImGui::PushID(static_cast<int>(i));
+            // Header row: expand/collapse, include-in-fit, name. Collapsed
+            // recordings show only this row.
+            if (ImGui::SmallButton(entry.collapsed ? ">" : "v"))
+            {
+                entry.collapsed = !entry.collapsed;
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("##include", &entry.includeInFit);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("include in fit");
+            ImGui::SameLine();
             if (entry.live)
             {
                 ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "LIVE");
                 ImGui::SameLine();
             }
-            ImGui::Checkbox("include in fit", &entry.includeInFit);
+            ImGui::TextUnformatted(entry.labelBuf[0] ? entry.labelBuf
+                                                    : entry.recording.label.c_str());
+            if (entry.collapsed)
+            {
+                ImGui::PopID();
+                continue;
+            }
+            ImGui::Indent();
             ImGui::SetNextItemWidth(-1.0f);
             if (ImGui::InputText("##label", entry.labelBuf, sizeof(entry.labelBuf)))
             {
@@ -3997,6 +4019,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     }
                 }
             }
+            ImGui::Unindent();
             ImGui::Separator();
             ImGui::PopID();
         }
@@ -5462,7 +5485,21 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         if (ImGui::Begin("##CalibrationConfiguratorRoot", nullptr, rootFlags))
         {
             ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "FRC BananaSim Calibration Configurator");
-            ImGui::TextWrapped("%s", m_statusBanner.c_str());
+            // Status stays one short line; long detail (e.g. every fit-gate
+            // exclusion) hides behind a toggle instead of eating the screen.
+            {
+                const size_t nl = m_statusBanner.find('\n');
+                std::string firstLine = m_statusBanner.substr(0, nl);
+                const bool longBanner = firstLine.size() > 160 || nl != std::string::npos;
+                if (firstLine.size() > 160) firstLine = firstLine.substr(0, 157) + "...";
+                ImGui::TextWrapped("%s", firstLine.c_str());
+                if (longBanner && ImGui::CollapsingHeader("Details##StatusBanner"))
+                {
+                    ImGui::BeginChild("##StatusBannerDetails", ImVec2(-1.0f, 120.0f), true);
+                    ImGui::TextWrapped("%s", m_statusBanner.c_str());
+                    ImGui::EndChild();
+                }
+            }
             ImGui::Separator();
 
             const float availW = ImGui::GetContentRegionAvail().x;
