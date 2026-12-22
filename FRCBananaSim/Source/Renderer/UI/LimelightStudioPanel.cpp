@@ -110,6 +110,7 @@ namespace FRCBananaSim::Renderer::UI
         std::string& ioNt4Host,
         uint16_t& ioNt4Port,
         Vision::VisionPipelineMode& ioVisionMode,
+        Vision::VisionThreadingMode& ioThreadingMode,
         bool* outNt4ConfigChanged)
     {
         if (!open_) return;
@@ -196,6 +197,23 @@ namespace FRCBananaSim::Renderer::UI
                 "Fast: Analytical ground-truth pose/targets, zero GL render, zero detector, no occlusion raycast.\n"
                 "Hybrid: Jolt physics raycast per AprilTag/piece + analytical pose solve, zero GL render, zero detector.\n"
                 "Vision Only: Async GPU offscreen optics render + PBO readback + real AprilTag/Color/ONNX pipeline.");
+
+            static constexpr const char* kThreadingModeLabels[] = {
+                "Multithreaded (Async Worker)",
+                "Main Thread Only (Async GPU, No Worker)"
+            };
+            int tMode = (ioThreadingMode == Vision::VisionThreadingMode::MainThreadOnly) ? 1 : 0;
+            ImGui::SetNextItemWidth(260.0f);
+            if (ImGui::Combo("Limelight Threading", &tMode, kThreadingModeLabels, 2))
+            {
+                ioThreadingMode = (tMode == 1)
+                    ? Vision::VisionThreadingMode::MainThreadOnly
+                    : Vision::VisionThreadingMode::Multithreaded;
+            }
+            ImGui::SameLine();
+            HelpTooltip(
+                "Multithreaded (default): Async PBO readback + background Vision worker thread (apriltag nthreads=2) + async MJPEG.\n"
+                "Main Thread Only: Async GPU submit while physics continues; non-blocking PBO collect + single-threaded solve on the main thread (zero worker threads).");
         }
 
         // Limelight power: every camera starts inactive; turn each one on individually.

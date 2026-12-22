@@ -228,6 +228,16 @@ namespace FRCBananaSim::Vision
         /** Blocks until all queued/running async pixel solves complete (for cleanup / deterministic tests). */
         void WaitForAsyncIdle();
 
+        /** Stops and joins the async vision worker thread (e.g. when switching to Main Thread Only mode). */
+        void StopAsyncWorker();
+
+        /** Returns true while the background Vision worker thread is alive. */
+        bool IsAsyncWorkerRunning() const
+        {
+            std::lock_guard<std::mutex> aLock(asyncMutex_);
+            return workerStarted_;
+        }
+
         /**
          * @brief Flushes ready LatencyRingBuffer packets up to currentSimTimeS into camera results.
          * @return True if at least one camera updated its published result.
@@ -294,7 +304,6 @@ namespace FRCBananaSim::Vision
         };
 
         void EnsureAsyncWorkerStarted();
-        void StopAsyncWorker();
         void AsyncWorkerLoop();
         void ProcessFrameImpl(
             size_t camIndex,

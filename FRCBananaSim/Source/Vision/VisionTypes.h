@@ -33,6 +33,21 @@ namespace FRCBananaSim::Vision
         }
     }
 
+    enum class VisionThreadingMode
+    {
+        Multithreaded  = 0, // Background VisionSystem worker + apriltag nthreads=2 (default)
+        MainThreadOnly = 1  // Async GPU submit + non-blocking PBO collect + main-thread pixel solve (0 worker threads)
+    };
+
+    inline const char* ToString(VisionThreadingMode mode)
+    {
+        switch (mode)
+        {
+        case VisionThreadingMode::MainThreadOnly: return "main-thread";
+        default:                                  return "multithreaded";
+        }
+    }
+
     using OcclusionRayFn = std::function<bool(const glm::vec3& originEngine, const glm::vec3& targetEngine)>;
 
     struct LiveGamePiece

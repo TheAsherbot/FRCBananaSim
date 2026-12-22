@@ -578,6 +578,7 @@ int main(int argc, char* argv[])
     bool profileFrames = false;
     bool activateLimelights = false;
     FRCBananaSim::Vision::VisionPipelineMode visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::VisionOnly;
+    FRCBananaSim::Vision::VisionThreadingMode visionThreadingMode = FRCBananaSim::Vision::VisionThreadingMode::Multithreaded;
     double exitAfterSimS = 0.0;
     uint64_t exitAfterFrames = 0;
     std::string fieldOverride;
@@ -630,6 +631,32 @@ int main(int argc, char* argv[])
             else
             {
                 std::cerr << "Unknown --limelight mode '" << modeStr << "' (expected fast|analytical|hybrid|vision|full)\n";
+                return 2;
+            }
+        }
+        else if (arg == "--limelight-threads" && i + 1 < argc)
+        {
+            const std::string thrStr = argv[++i] ? argv[i] : "";
+            if (thrStr == "multithreaded" || thrStr == "mt" || thrStr == "multi")
+                visionThreadingMode = FRCBananaSim::Vision::VisionThreadingMode::Multithreaded;
+            else if (thrStr == "main" || thrStr == "main-thread" || thrStr == "single" || thrStr == "st")
+                visionThreadingMode = FRCBananaSim::Vision::VisionThreadingMode::MainThreadOnly;
+            else
+            {
+                std::cerr << "Unknown --limelight-threads mode '" << thrStr << "' (expected multithreaded|main-thread)\n";
+                return 2;
+            }
+        }
+        else if (arg.rfind("--limelight-threads=", 0) == 0)
+        {
+            const std::string thrStr = arg.substr(20);
+            if (thrStr == "multithreaded" || thrStr == "mt" || thrStr == "multi")
+                visionThreadingMode = FRCBananaSim::Vision::VisionThreadingMode::Multithreaded;
+            else if (thrStr == "main" || thrStr == "main-thread" || thrStr == "single" || thrStr == "st")
+                visionThreadingMode = FRCBananaSim::Vision::VisionThreadingMode::MainThreadOnly;
+            else
+            {
+                std::cerr << "Unknown --limelight-threads mode '" << thrStr << "' (expected multithreaded|main-thread)\n";
                 return 2;
             }
         }
@@ -697,6 +724,7 @@ int main(int argc, char* argv[])
 
                   << "  --nt4-server         Run embedded standalone NT4 server instead of client\n"
                   << "  --limelight <mode>   Limelight mode: fast|analytical|hybrid|vision|full (default: vision)\n"
+                  << "  --limelight-threads <mode>  Vision threading: multithreaded|main-thread (default: multithreaded)\n"
                   << "  --no-vision-web      Disable embedded Limelight Web UI (:5801) / MJPEG (:5800) / REST (:5807)\n";
 
         return 0;
@@ -809,6 +837,7 @@ int main(int argc, char* argv[])
     FRCBananaSim::Robot::Schema::RobotSidecar& loadedSidecar = slot0->loadedSidecar;
     SimInputs& robotInputs = slot0->inputs;
     SimOutputs& robotOutputs = slot0->outputs;
+
     FRCBananaSim::Renderer::UI::VisualStudioPanel visualStudioPanel;
     const std::filesystem::path robotDir = std::filesystem::path(robotSelection.paths.manifestPath).parent_path();
 
@@ -2246,6 +2275,7 @@ int main(int argc, char* argv[])
             static double s_prevVisionSimTimeS = 0.0;
             static double s_monotonicVisionSimS = 0.0;
             static FRCBananaSim::Vision::VisionPipelineMode s_lastVisionMode = visionPipelineMode;
+            static FRCBananaSim::Vision::VisionThreadingMode s_lastThreadingMode = visionThreadingMode;
             if (visionPipelineMode != s_lastVisionMode)
             {
                 if (s_lastVisionMode == FRCBananaSim::Vision::VisionPipelineMode::VisionOnly)
@@ -2255,6 +2285,15 @@ int main(int argc, char* argv[])
                 visionSystem.SetAllowAnalyticalHeadless(
                     visionPipelineMode != FRCBananaSim::Vision::VisionPipelineMode::VisionOnly);
                 s_lastVisionMode = visionPipelineMode;
+            }
+            if (visionThreadingMode != s_lastThreadingMode)
+            {
+                if (visionThreadingMode == FRCBananaSim::Vision::VisionThreadingMode::MainThreadOnly)
+                {
+                    visionSystem.WaitForAsyncIdle();
+                    visionSystem.StopAsyncWorker();
+                }
+                s_lastThreadingMode = visionThreadingMode;
             }
             if (simTimeS < s_prevVisionSimTimeS)
             {
@@ -2304,25 +2343,58 @@ int main(int argc, char* argv[])
                             && !completedFrame.rgba8TopToBottom.empty();
                         if (runVision || encodeJpeg)
                         {
-                            FRCBananaSim::Vision::VisionSystem::AsyncFrameSubmission job;
-                            job.camIndex = ci;
-                            job.width = completedFrame.width;
-                            job.height = completedFrame.height;
-                            job.captureSimTimeS = completedFrame.captureSimTimeS;
-                            job.pboReadbackMs = completedFrame.readbackMs;
-                            job.rgbaTopToBottom = std::move(completedFrame.rgba8TopToBottom);
-                            job.grayTopToBottom = std::move(completedFrame.gray8TopToBottom);
-                            job.aprilTags = s_sharedAprilTags;
-                            job.fieldLengthM = fieldLenM;
-                            job.fieldWidthM = fieldWidM;
-                            job.detectorThreads = 2;
-                            job.encodeJpeg = encodeJpeg;
-                            job.jpegQuality = 80;
-                            job.jpegEncoder = encodeJpeg
-                                ? static_cast<FRCBananaSim::Vision::VisionSystem::JpegEncodeFn>(
-                                    &FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg)
-                                : nullptr;
-                            visionSystem.SubmitAsyncCameraFrame(std::move(job));
+                            if (visionThreadingMode == FRCBananaSim::Vision::VisionThreadingMode::Multithreaded)
+                            {
+                                FRCBananaSim::Vision::VisionSystem::AsyncFrameSubmission job;
+                                job.camIndex = ci;
+                                job.width = completedFrame.width;
+                                job.height = completedFrame.height;
+                                job.captureSimTimeS = completedFrame.captureSimTimeS;
+                                job.pboReadbackMs = completedFrame.readbackMs;
+                                job.rgbaTopToBottom = std::move(completedFrame.rgba8TopToBottom);
+                                job.grayTopToBottom = std::move(completedFrame.gray8TopToBottom);
+                                job.aprilTags = s_sharedAprilTags;
+                                job.fieldLengthM = fieldLenM;
+                                job.fieldWidthM = fieldWidM;
+                                job.detectorThreads = 2;
+                                job.encodeJpeg = encodeJpeg;
+                                job.jpegQuality = 80;
+                                job.jpegEncoder = encodeJpeg
+                                    ? static_cast<FRCBananaSim::Vision::VisionSystem::JpegEncodeFn>(
+                                        &FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg)
+                                    : nullptr;
+                                visionSystem.SubmitAsyncCameraFrame(std::move(job));
+                            }
+                            else
+                            {
+                                // Main Thread Only: GPU render & PBO readback remain async and non-blocking
+                                // while physics continues; pixel solve + optional JPEG run on main thread with 0 worker threads.
+                                if (runVision)
+                                {
+                                    FRCBananaSim::Telemetry::SliceProfiler::ScopedNs pxScope(frameProf, profStats.limelightProcessPixelsNs);
+                                    FRCBananaSim::Vision::CapturedCameraFrame cap;
+                                    cap.width = completedFrame.width;
+                                    cap.height = completedFrame.height;
+                                    cap.captureSimTimeS = completedFrame.captureSimTimeS;
+                                    cap.pboReadbackMs = completedFrame.readbackMs;
+                                    cap.rgbaTopToBottom = completedFrame.rgba8TopToBottom.empty() ? nullptr : completedFrame.rgba8TopToBottom.data();
+                                    cap.grayTopToBottom = completedFrame.gray8TopToBottom.empty() ? nullptr : completedFrame.gray8TopToBottom.data();
+                                    cap.rgbaSizeBytes = completedFrame.rgba8TopToBottom.size();
+                                    cap.graySizeBytes = completedFrame.gray8TopToBottom.size();
+                                    visionSystem.ProcessCameraPixels(ci, cap, fieldAprilTags, fieldLenM, fieldWidM, 1);
+                                }
+                                if (encodeJpeg)
+                                {
+                                    static thread_local std::vector<uint8_t> s_mainJpegTmp;
+                                    FRCBananaSim::Telemetry::SliceProfiler::ScopedNs jpegScope(frameProf, profStats.limelightJpegNs);
+                                    if (FRCBananaSim::Vision::LimelightHttpServer::EncodeRgbaToJpeg(
+                                            completedFrame.width, completedFrame.height,
+                                            completedFrame.rgba8TopToBottom.data(), 80, s_mainJpegTmp))
+                                    {
+                                        visionSystem.SetJpegFrame(ci, std::move(s_mainJpegTmp));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2580,6 +2652,7 @@ int main(int argc, char* argv[])
                 nt4Host,
                 nt4Port,
                 visionPipelineMode,
+                visionThreadingMode,
                 &nt4Changed);
             if (nt4Changed) syncLimelightNt4();
         }

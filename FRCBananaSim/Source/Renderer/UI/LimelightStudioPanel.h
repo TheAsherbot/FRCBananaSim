@@ -46,6 +46,7 @@ namespace FRCBananaSim::Renderer::UI
             std::string& ioNt4Host,
             uint16_t& ioNt4Port,
             Vision::VisionPipelineMode& ioVisionMode,
+            Vision::VisionThreadingMode& ioThreadingMode,
             bool* outNt4ConfigChanged = nullptr);
 
     private:

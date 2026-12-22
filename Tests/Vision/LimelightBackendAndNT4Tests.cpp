@@ -580,5 +580,49 @@ namespace FRCBananaSim::Tests
             bi.RemoveBody(sensId); bi.DestroyBody(sensId);
             jolt.Shutdown();
         }
+
+        // 7. VisionThreadingMode (Multithreaded worker vs Main Thread Only synchronous stop)
+        {
+            TEST_EXPECT_EQ(ctx, std::string(ToString(VisionThreadingMode::Multithreaded)), std::string("multithreaded"));
+            TEST_EXPECT_EQ(ctx, std::string(ToString(VisionThreadingMode::MainThreadOnly)), std::string("main-thread"));
+
+            LimelightProfileStore emptyStore;
+            VisionSystem vs;
+            RobotCameraConfig cam;
+            cam.name = "limelight"; cam.cameraKind = "limelight_hw"; cam.ntTableName = "limelight";
+            ApplyCameraHardwarePreset(cam, "limelight_3g");
+            VisionPipelineConfig p0; p0.index = 0; p0.type = "apriltag";
+            cam.pipelines = { p0 };
+            vs.ConfigureFromSidecar({ cam }, emptyStore, "threadtest");
+            vs.SetCameraActive(0, true);
+            vs.UpdateCpuBudget(0.02);
+
+            TEST_EXPECT_FALSE(ctx, vs.IsAsyncWorkerRunning());
+
+            VisionSystem::AsyncFrameSubmission job;
+            job.camIndex = 0;
+            job.width = 64;
+            job.height = 64;
+            job.captureSimTimeS = 0.02;
+            job.grayTopToBottom.assign(64u * 64u, 128u);
+            job.detectorThreads = 2;
+            vs.SubmitAsyncCameraFrame(std::move(job));
+            vs.WaitForAsyncIdle();
+            TEST_EXPECT_TRUE(ctx, vs.IsAsyncWorkerRunning());
+
+            // Switching to MainThreadOnly stops the worker cleanly and continues solving on caller thread.
+            vs.StopAsyncWorker();
+            TEST_EXPECT_FALSE(ctx, vs.IsAsyncWorkerRunning());
+
+            std::vector<uint8_t> gray(64u * 64u, 128u);
+            CapturedCameraFrame cap;
+            cap.width = 64;
+            cap.height = 64;
+            cap.captureSimTimeS = 0.04;
+            cap.grayTopToBottom = gray.data();
+            cap.graySizeBytes = gray.size();
+            vs.ProcessCameraPixels(0, cap, {}, 16.54, 8.21, 1);
+            TEST_EXPECT_FALSE(ctx, vs.IsAsyncWorkerRunning());
+        }
     }
 }
