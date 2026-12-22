@@ -66,7 +66,7 @@ namespace FRCBananaSim::Core
         Shutdown();
     }
 
-    bool SimulationWorld::Initialize(bool createDefaultGround, bool deterministicPhysics, bool attachVisuals)
+    bool SimulationWorld::Initialize(bool createDefaultGround, bool deterministicPhysics, bool attachVisuals, int joltTotalThreads)
     {
         if (initialized_)
         {
@@ -74,7 +74,7 @@ namespace FRCBananaSim::Core
         }
 
         attachVisuals_ = attachVisuals;
-        if (!joltContext_.Initialize(deterministicPhysics))
+        if (!joltContext_.Initialize(deterministicPhysics, joltTotalThreads))
         {
             SIM_LOG_FATAL("SimulationWorld: Failed to initialize Jolt Physics Context.");
             return false;

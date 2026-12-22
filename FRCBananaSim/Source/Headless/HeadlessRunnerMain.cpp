@@ -92,6 +92,7 @@ namespace
         bool syntheticLockstep = false;
         bool enableWebSocket = false;
         int extraBalls = 0;
+        int joltThreads = -1;
         Physics::BallPhysicsMode ballMode = Physics::BallPhysicsMode::JoltLevel1;
         bool ballModeExplicit = false;
         bool helpRequested = false;
@@ -134,6 +135,7 @@ namespace
             << "  --profile-slices         Print per-stage slice breakdown (Jolt/contact/1kHz/SHM/lockstep)\n"
             << "  --synthetic-lockstep     Spawn in-process SHM lockstep client for slot 0 (with --lockstep)\n"
             << "  --extra-balls <N>        Spawn N extra floor balls (e.g. 92 on Block_Field = 500 total)\n"
+            << "  --jolt-threads <N>       Override Jolt thread count (1=single-threaded, >=2=thread pool)\n"
             << "  --ball-mode <mode>       Ball solver tier: jolt (Level 1 default), custom (Level 3 sphere solver)\n"
             << "  --verbose                Print per-50ms physics & ball telemetry\n"
             << "  --help, -h               Show this help\n";
@@ -368,6 +370,14 @@ namespace
                 if (v == "jolt" || v == "level1") opts.ballMode = Physics::BallPhysicsMode::JoltLevel1;
                 else if (v == "custom" || v == "level3") opts.ballMode = Physics::BallPhysicsMode::CustomSolverLevel3;
                 else return badEnum("--ball-mode", "jolt|custom");
+            }
+            else if (!valueFor("--jolt-threads", v, m)) return false;
+            else if (m)
+            {
+                long long jt = 0;
+                if (!parseLong("--jolt-threads", v, jt)) return false;
+                if (jt < 1 || jt > 64) { outError = "--jolt-threads must be 1..64"; return false; }
+                opts.joltThreads = static_cast<int>(jt);
             }
             else
             {
@@ -612,13 +622,11 @@ namespace
         std::string& outError)
     {
         const auto& env = opts.env;
-        // Lockstep workers run deterministic single-thread Jolt:
-        // multithreaded contact/island ordering varies run-to-run,
-        // which would make fleet results irreproducible across
-        // speeds/machines. Parallelism comes from many workers,
-        // not threads inside one worker. Non-lockstep headless
-        // keeps the multithreaded pool for raw speed.
-        if (!outWorld.Initialize(true, env.lockstep, /*attachVisuals=*/false))
+        // Single-robot lockstep uses SingleThreaded Jolt (fastest for sleeping balls and
+        // 16-worker Fleet processes); multi-robot matches unlock deterministic MT Jolt.
+        const bool singleThreadJolt = (opts.joltThreads == 1) ||
+            (opts.joltThreads <= 0 && env.lockstep && env.robotsPerWorker <= 1);
+        if (!outWorld.Initialize(true, singleThreadJolt, /*attachVisuals=*/false, opts.joltThreads))
         {
             outError = "Failed to initialize SimulationWorld";
             return false;
@@ -1524,10 +1532,13 @@ namespace
             durationS = env.exitAfterSimS;
             durationSource = "--exit-after-sim-s";
         }
+        const bool singleThreadJolt = (opts.joltThreads == 1) ||
+            (opts.joltThreads <= 0 && env.lockstep && env.robotsPerWorker <= 1);
         std::cout << "\n=== Scenario: halsim (live SHM + WS server) ===\n"
                   << "[HeadlessEnv] lockstep=" << (env.lockstep ? "on" : "off")
-                  << " physics=" << (env.lockstep
-                        ? "deterministic-single-thread" : "multithreaded")
+                  << " physics=" << (singleThreadJolt
+                        ? "deterministic-single-thread"
+                        : ("deterministic-multithreaded(" + (opts.joltThreads > 0 ? std::to_string(opts.joltThreads) : std::string("auto")) + ")"))
                   << " speedX=" << env.speedX
                   << " robotsPerWorker=" << env.robotsPerWorker
                   << " phase=" << Headless::ToString(env.phase)

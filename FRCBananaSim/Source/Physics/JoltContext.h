@@ -77,7 +77,7 @@ namespace FRCBananaSim::Physics
          *  identical inputs can diverge run-to-run; deterministic
          *  mode is required for lockstep/fleet reproducibility and
          *  for physics tests asserting exact transit outcomes. */
-        bool Initialize(bool deterministicSingleThread = false);
+        bool Initialize(bool deterministicSingleThread = false, int joltTotalThreads = -1);
 
         /**
          * @brief Shuts down the physics world and deallocates Jolt resources.

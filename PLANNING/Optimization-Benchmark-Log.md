@@ -708,3 +708,29 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
 | `Fleet 16w` (`aggSimS/wallS` / `minSpeedX` / `wallS`) | `262.135` / `12.955x` (`1.229s`) | **`317.931`** / **`19.422x`** (`0.631s`) | **`+21.3%` throughput, `-48.7%` wall time** |
 | `Headless --scenario halsim` Cold Total Wall (`5s`) | `441.0 ms` (`cpuMs=0.616`) | **`406.2 ms`** (`350.0–485.7 ms`, `cpuMs=0.310`) | **`-7.9%` wall, `-49.7%` slice CPU** |
 | `Headless --scenario balls-idle` Cold Total Wall (`3s`) | `357.8 ms` (`wallS=0.1708`, `avg=0.2846`) | **`149.6 ms`** (`wallS=0.0687`, `avg=0.1145`) | **`-58.2%` wall (`2.39×`), `-59.8%` step avg** |
+
+---
+
+## Optimization #11: Multithreading for a Single Instance
+
+### Step 0 Baseline (`HEAD = 6441754`, AC Power)
+- `1-Robot Lockstep` (`--scenario halsim --lockstep --synthetic-lockstep --speed 20 --seconds 5 --profile-slices`):
+  - `achievedSpeedX = 19.550x`, `cpuMsPerStep = 0.266`, `wallTimeS = 0.256s`, `PhysicsFixedUpdate = 26.04 ms` (`JoltUpdate = 24.56 ms`), `1 kHz Robot Pipeline = 36.63 ms`.
+- `1-Robot Ball Scenarios` (`T=16` workers default MT Jolt):
+  - `drive-into-balls`: `wallS = 0.303s`, `avgMs = 0.4979`, `peak3Ms = 1.0417` (non-deterministic across MT runs before 18A fix: `maxBallSpeed` varied `3.228–3.814 m/s`).
+  - `intake-drive`: `wallS = 0.282s`, `avgMs = 0.4614`, `peak3Ms = 0.6737`.
+- `6-Robot Single Instance` (`--scenario halsim --robots-per-worker 6 --speed 20 --seconds 3 --profile-slices`):
+  - `achievedSpeedX = 14.138x`, `cpuMsPerStep = 1.413`, `wallTimeS = 0.212s` (`1 kHz Robot Pipeline = 113.61 ms [53.6%]`, `PhysicsFixedUpdate = 82.27 ms [38.8%]`, `physicsSystem->Update = 75.36 ms`, `SwerveDriveSystem = 57.46 ms`, `ElectricalSystem = 5.39 ms`).
+
+### Trial 18A: Lock-Free Deterministic `ContactListenerImpl` + Deterministic `BodyActivationListenerImpl` + Optimal Jolt Thread Scaling — **KEPT**
+- **Targets:** `FRCBananaSim/Source/Physics/JoltContext.h`, `FRCBananaSim/Source/Physics/JoltContext.cpp`, `FRCBananaSim/Source/Core/SimulationWorld.h`, `FRCBananaSim/Source/Core/SimulationWorld.cpp`, `FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp`
+- **Changes:**
+  1. Eliminated `oneWayPairsMutex` during `PhysicsSystem::Update()` callbacks by reading `oneWayBlockedPairs` (`std::unordered_set`) lock-free and buffering thread-shard `OneWayEvent`s applied in deterministic sorted order in `FinalizeCompliantStep()`.
+  2. Eliminated `BodyActivationListenerImpl::deactivatedMutex` via thread shards merged and sorted by `BodyID::GetIndexAndSequenceNumber()` in `FinishStep()`.
+  3. Sorted `compliantContacts` (by `CompliantContactKey`) and `supportNormals` (by `BodyID`, normal) deterministically in `FinalizeCompliantStep()`, removed the `currSupportFlag` concurrent read/write race inside `HandleCompliantOrSupport()` (using strictly read-only `prevSupportFlag`), and removed `compliantPairIndex` `unordered_map`.
+  4. Added `--jolt-threads` override and capped default MT Jolt total concurrency at `clamp(hw/2, 2, 8)` (`8` threads instead of `16`, eliminating 16-thread SMT/barrier overhead while saturating active-ball/6-robot workloads). Unlocked deterministic MT Jolt for `--robots-per-worker > 1` even when `--lockstep` is active (`1-robot` lockstep keeps `SingleThreaded` for `16`-worker Fleet efficiency).
+- **Determinism & Sweep Proof:**
+  - Before fix: `T=8` `drive-into-balls` varied `maxBallSpeed = 3.228–3.413 m/s` across runs.
+  - After fix: `T=1`, `T=4`, `T=6`, `T=8` all produced identical `maxRobotSpeed=2.777 m/s, maxBallSpeed=3.149 m/s (at t=2.070s), maxBallHeight=0.409 m, maxBallOmega=36.190 rad/s`; `6-robot` produced identical `finalPose=(3.164,2.000,-178.288deg)` across all thread counts.
+  - `6/6` targeted CTests passed (`FullRobotEnduranceTest 4.35s`, `PhysicsDeterminismTest 0.13s`, `MultiRobotWorldTest 0.73s`, `LockstepEndToEndTest 0.72s`, `BallChassisContactTest 1.58s`, `RollerContactSpikeTest 0.04s`), `--scenario all` passed (`drive-into-balls avgMs=0.5046`, `intake-drive avgMs=0.4825`), `--scenario funnel-trace` passed.
+  - `6-robot` (`halsim --robots-per-worker 6`): `14.515–15.026x` (`physicsSystem->Update = 67.18–70.66 ms` vs `75.36 ms` baseline; 6-robot `--lockstep` jumped from `9.255x` / `111.70 ms` to deterministic MT `~14.5x`).
