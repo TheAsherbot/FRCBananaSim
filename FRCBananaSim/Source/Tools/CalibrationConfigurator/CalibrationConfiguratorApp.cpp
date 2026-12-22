@@ -3600,7 +3600,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     void CalibrationConfiguratorApp::RenderConnectionCard()
     {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "CONNECTION");
+        if (!ImGui::CollapsingHeader("CONNECTION", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            return;
+        }
         ImGui::Checkbox("Connect by Team #", &m_useTeamNumber);
         if (m_useTeamNumber)
         {
@@ -3711,8 +3714,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return;
         }
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
-                           "MECHANISM CHECK (report only)");
+        if (!ImGui::CollapsingHeader("MECHANISM CHECK (report only)",
+                                     ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            return;
+        }
         const auto schema = m_streamClient.GetSchema();
         for (const auto& mech : schema.mechanisms)
         {
@@ -3835,8 +3841,13 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
     void CalibrationConfiguratorApp::RenderRecordingsList()
     {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
-                           "RECORDINGS (%zu)", m_recordings.size());
+        char header[64];
+        std::snprintf(header, sizeof(header), "RECORDINGS (%zu)###RecordingsHeader",
+                      m_recordings.size());
+        if (!ImGui::CollapsingHeader(header, ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            return;
+        }
         if (m_recordings.empty())
         {
             ImGui::TextWrapped("No recordings yet. Enable Test mode on the robot; "
@@ -3855,24 +3866,19 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         {
             auto& entry = m_recordings[i];
             ImGui::PushID(static_cast<int>(i));
-            // Header row: expand/collapse, include-in-fit, name. Collapsed
-            // recordings show only this row.
-            if (ImGui::SmallButton(entry.collapsed ? ">" : "v"))
-            {
-                entry.collapsed = !entry.collapsed;
-            }
-            ImGui::SameLine();
+            // Sidecar-style card: CollapsingHeader with the recording name,
+            // closed by default so the list is just names. The include-in-fit
+            // checkbox sits on the header row.
+            const std::string name = entry.labelBuf[0] ? entry.labelBuf
+                                                       : entry.recording.label;
+            const std::string headerLabel =
+                (entry.live ? "LIVE  " : "") + name + "###recording";
+            const bool open = ImGui::CollapsingHeader(headerLabel.c_str(),
+                                                      ImGuiTreeNodeFlags_None);
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x - 24.0f);
             ImGui::Checkbox("##include", &entry.includeInFit);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("include in fit");
-            ImGui::SameLine();
-            if (entry.live)
-            {
-                ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "LIVE");
-                ImGui::SameLine();
-            }
-            ImGui::TextUnformatted(entry.labelBuf[0] ? entry.labelBuf
-                                                    : entry.recording.label.c_str());
-            if (entry.collapsed)
+            if (!open)
             {
                 ImGui::PopID();
                 continue;
@@ -4073,8 +4079,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             return;
         }
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f),
-                           "FIT GROUPING (by active mechanism)");
+        if (!ImGui::CollapsingHeader("FIT GROUPING (by active mechanism)",
+                                     ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            return;
+        }
         for (const auto& mech : mechs)
         {
             int& policyIdx = m_replayPolicyIdx[mech];
