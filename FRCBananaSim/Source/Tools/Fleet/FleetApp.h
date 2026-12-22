@@ -126,6 +126,9 @@ namespace FRCBananaSim::Tools::Fleet
         int m_batteryIdx = 0;               ///< Fresh.
         bool m_sensorNoise = false;
         float m_sensorNoiseScale = 1.0f;
+        int m_threadingStrategyIdx = 0;     ///< Auto.
+        int m_affinityModeIdx = 0;          ///< Auto.
+        bool m_belowNormalPriority = false;
         char m_sweepEnvVarBuf[128]{};
         char m_sweepNtTopicBuf[256]{};
         char m_sweepValuesBuf[512]{};

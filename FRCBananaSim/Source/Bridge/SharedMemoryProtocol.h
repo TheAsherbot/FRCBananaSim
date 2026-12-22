@@ -26,6 +26,7 @@
 // instead of silently never commanding motors; rebuild/recopy the DLL
 // (build_dll.bat) together with BananaSim.
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -141,21 +142,29 @@ struct State {
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
 template <typename Frame>
 inline void Publish(std::atomic<uint64_t>& sequence, Frame& slot, const Frame& frame) {
+    const size_t entryCount = frame.count <= kMaxDevices ? static_cast<size_t>(frame.count) : 0U;
+    const size_t copyBytes = offsetof(Frame, entries) + entryCount * sizeof(frame.entries[0]);
     sequence.fetch_add(1, std::memory_order_acq_rel); // odd: writing
     std::atomic_thread_fence(std::memory_order_release);
-    std::memcpy(&slot, &frame, sizeof(Frame));
+    std::memcpy(&slot, &frame, copyBytes);
     std::atomic_thread_fence(std::memory_order_release);
     sequence.fetch_add(1, std::memory_order_release); // even: complete
 }
 template <typename Frame>
 inline bool Read(const std::atomic<uint64_t>& sequence, const Frame& slot, Frame& out, uint64_t& seen) {
+    constexpr size_t headerBytes = offsetof(Frame, entries);
     for (int attempt = 0; attempt < 100; ++attempt) {
         uint64_t before = sequence.load(std::memory_order_acquire);
         if (before == seen || (before & 1ULL)) {
             if (before == seen) return false;
             continue;
         }
-        std::memcpy(&out, &slot, sizeof(Frame));
+        std::memcpy(&out, &slot, headerBytes);
+        const uint32_t count = out.count;
+        if (count > 0 && count <= kMaxDevices) {
+            std::memcpy(out.entries, slot.entries,
+                static_cast<size_t>(count) * sizeof(out.entries[0]));
+        }
         std::atomic_thread_fence(std::memory_order_acquire);
         uint64_t after = sequence.load(std::memory_order_acquire);
         if (before == after) { seen = after; return true; }

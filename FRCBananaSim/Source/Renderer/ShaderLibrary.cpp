@@ -799,6 +799,18 @@ void main()
 }
 )";
 
+    const char* kLumaFlipFrag = R"(
+#version 330 core
+in vec2 vUv;
+out float FragLuma;
+uniform sampler2D uSourceTex;
+void main()
+{
+    vec3 rgb = texture(uSourceTex, vec2(vUv.x, 1.0 - vUv.y)).rgb;
+    FragLuma = dot(rgb, vec3(77.0 / 256.0, 150.0 / 256.0, 29.0 / 256.0));
+}
+)";
+
     // Shadow depth shaders
     std::string BuildShadowVert(bool instanced)
     {
@@ -1739,6 +1751,7 @@ bool ShaderLibrary::InitializeCoreShaders()
     bloomBlurProgram_ = CompileProgram(kFullscreenQuadVert, kBloomBlurFrag, "bloom_blur");
     postCompositeProgram_ = CompileProgram(kFullscreenQuadVert, kPostCompositeFrag, "post_composite");
     debugLineProgram_ = CompileProgram(kDebugLineVert, kDebugLineFrag, "debug_line");
+    lumaFlipProgram_ = CompileProgram(kFullscreenQuadVert, kLumaFlipFrag, "luma_flip");
 
     for (int inst = 0; inst < 2; ++inst)
     {
@@ -1755,11 +1768,86 @@ bool ShaderLibrary::InitializeCoreShaders()
         }
     }
 
-    return vsmBlurProgram_ && arenaEnvProgram_ && equirectToCubeProgram_
+    if (!(vsmBlurProgram_ && arenaEnvProgram_ && equirectToCubeProgram_
         && irradianceConvProgram_ && prefilterEnvProgram_ && brdfLutProgram_
         && skyboxProgram_ && skyboxVelProgram_ && sceneTriProgram_ && sceneTriVelProgram_
         && cameraOpticsProgram_ && velTileProgram_ && velNeighborMaxProgram_ && bloomExtractProgram_ && bloomBlurProgram_
-        && postCompositeProgram_ && debugLineProgram_;
+        && postCompositeProgram_ && debugLineProgram_ && lumaFlipProgram_))
+    {
+        return false;
+    }
+
+    auto& u = commonUniforms_;
+    u = CommonUniformLocs{};
+    u.vsmSourceTex = glGetUniformLocation(vsmBlurProgram_, "uSourceTex");
+    u.vsmTileRect = glGetUniformLocation(vsmBlurProgram_, "uTileRect");
+    u.vsmTexelOffset = glGetUniformLocation(vsmBlurProgram_, "uTexelOffset");
+
+    u.skyboxRotViewProj = glGetUniformLocation(skyboxProgram_, "uRotViewProj");
+    u.skyboxExposure = glGetUniformLocation(skyboxProgram_, "uExposure");
+    u.skyboxEnvMap = glGetUniformLocation(skyboxProgram_, "uEnvMap");
+    u.skyboxVelRotViewProj = glGetUniformLocation(skyboxVelProgram_, "uRotViewProj");
+    u.skyboxVelPrevRotViewProj = glGetUniformLocation(skyboxVelProgram_, "uPrevRotViewProj");
+    u.skyboxVelExposure = glGetUniformLocation(skyboxVelProgram_, "uExposure");
+    u.skyboxVelEnvMap = glGetUniformLocation(skyboxVelProgram_, "uEnvMap");
+
+    u.sceneTriViewProj = glGetUniformLocation(sceneTriProgram_, "uViewProj");
+    u.sceneTriVelViewProj = glGetUniformLocation(sceneTriVelProgram_, "uViewProj");
+    u.sceneTriVelPrevViewProj = glGetUniformLocation(sceneTriVelProgram_, "uPrevViewProj");
+
+    u.debugLineView = glGetUniformLocation(debugLineProgram_, "uView");
+    u.debugLineProjection = glGetUniformLocation(debugLineProgram_, "uProjection");
+
+    u.bloomExtractHdrColor = glGetUniformLocation(bloomExtractProgram_, "uHdrColor");
+    u.bloomExtractThreshold = glGetUniformLocation(bloomExtractProgram_, "uThreshold");
+    u.bloomBlurSource = glGetUniformLocation(bloomBlurProgram_, "uSource");
+    u.bloomBlurTexelOffset = glGetUniformLocation(bloomBlurProgram_, "uTexelOffset");
+
+    u.postHdrColor = glGetUniformLocation(postCompositeProgram_, "uHdrColor");
+    u.postBloomColor = glGetUniformLocation(postCompositeProgram_, "uBloomColor");
+    u.postToneMapMode = glGetUniformLocation(postCompositeProgram_, "uToneMapMode");
+    u.postExposure = glGetUniformLocation(postCompositeProgram_, "uExposure");
+    u.postBloomIntensity = glGetUniformLocation(postCompositeProgram_, "uBloomIntensity");
+    u.postGamma = glGetUniformLocation(postCompositeProgram_, "uGamma");
+
+    u.velTileVelocityTex = glGetUniformLocation(velTileProgram_, "uVelocityTex");
+    u.velTileInputSize = glGetUniformLocation(velTileProgram_, "uInputSize");
+    u.velNbTileTex = glGetUniformLocation(velNeighborMaxProgram_, "uVelTileTex");
+    u.velNbTileSize = glGetUniformLocation(velNeighborMaxProgram_, "uTileSize");
+
+    u.optHdrColor = glGetUniformLocation(cameraOpticsProgram_, "uHdrColor");
+    u.optVelocityTex = glGetUniformLocation(cameraOpticsProgram_, "uVelocityTex");
+    u.optBloomColor = glGetUniformLocation(cameraOpticsProgram_, "uBloomColor");
+    u.optVelMaxTex = glGetUniformLocation(cameraOpticsProgram_, "uVelMaxTex");
+    u.optResolution = glGetUniformLocation(cameraOpticsProgram_, "uResolution");
+    u.optOverscanSize = glGetUniformLocation(cameraOpticsProgram_, "uOverscanSize");
+    u.optFocal = glGetUniformLocation(cameraOpticsProgram_, "uFocal");
+    u.optPrincipal = glGetUniformLocation(cameraOpticsProgram_, "uPrincipal");
+    u.optOverscanPrincipal = glGetUniformLocation(cameraOpticsProgram_, "uOverscanPrincipal");
+    u.optDistK123 = glGetUniformLocation(cameraOpticsProgram_, "uDistK123");
+    u.optDistP12 = glGetUniformLocation(cameraOpticsProgram_, "uDistP12");
+    u.optEnableDistortion = glGetUniformLocation(cameraOpticsProgram_, "uEnableDistortion");
+    u.optEnableMotionBlur = glGetUniformLocation(cameraOpticsProgram_, "uEnableMotionBlur");
+    u.optMotionBlurSamples = glGetUniformLocation(cameraOpticsProgram_, "uMotionBlurSamples");
+    u.optRollingShutterEnabled = glGetUniformLocation(cameraOpticsProgram_, "uRollingShutterEnabled");
+    u.optRollingShutterReadoutMs = glGetUniformLocation(cameraOpticsProgram_, "uRollingShutterReadoutMs");
+    u.optExposureMs = glGetUniformLocation(cameraOpticsProgram_, "uExposureMs");
+    u.optAutoNormalizeExposure = glGetUniformLocation(cameraOpticsProgram_, "uAutoNormalizeExposure");
+    u.optReferenceExposureMs = glGetUniformLocation(cameraOpticsProgram_, "uReferenceExposureMs");
+    u.optExposureCompEv = glGetUniformLocation(cameraOpticsProgram_, "uExposureCompEv");
+    u.optGainDb = glGetUniformLocation(cameraOpticsProgram_, "uGainDb");
+    u.optBlackLevel = glGetUniformLocation(cameraOpticsProgram_, "uBlackLevel");
+    u.optShotNoiseStrength = glGetUniformLocation(cameraOpticsProgram_, "uShotNoiseStrength");
+    u.optSensorNoiseStdDev = glGetUniformLocation(cameraOpticsProgram_, "uSensorNoiseStdDev");
+    u.optMonochromeNoise = glGetUniformLocation(cameraOpticsProgram_, "uMonochromeNoise");
+    u.optNoiseSeed = glGetUniformLocation(cameraOpticsProgram_, "uNoiseSeed");
+    u.optToneMapMode = glGetUniformLocation(cameraOpticsProgram_, "uToneMapMode");
+    u.optBloomIntensity = glGetUniformLocation(cameraOpticsProgram_, "uBloomIntensity");
+    u.optGamma = glGetUniformLocation(cameraOpticsProgram_, "uGamma");
+
+    u.lumaSourceTex = glGetUniformLocation(lumaFlipProgram_, "uSourceTex");
+
+    return true;
 }
 
 void ShaderLibrary::Shutdown()
@@ -1799,6 +1887,7 @@ void ShaderLibrary::Shutdown()
     del(bloomBlurProgram_);
     del(postCompositeProgram_);
     del(debugLineProgram_);
+    del(lumaFlipProgram_);
 }
 
 GLuint ShaderLibrary::GetShadowDepthProgram(bool instanced, bool vsmMoments, bool linearDistance)

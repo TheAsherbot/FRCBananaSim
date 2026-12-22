@@ -8,22 +8,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Link against static CRT (/MT in Release, /MTd in Debug) to match Jolt.lib
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib
+# Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in Release Jolt builds
 # (folds _mm_set_ps(-0.0f,0,0,0) in Quat::operator* into Vec4::SinCos's all-lanes -0.0f mask).
 if (MSVC)
     add_link_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<NOT:$<CONFIG:Debug>>>:/d2:-ssa-patterns-vect->)
 endif()
 
-# Jolt Physics ABI configuration flags
-add_compile_definitions(
-    JPH_PROFILE_ENABLED
-    JPH_DEBUG_RENDERER
-    JPH_FLOATING_POINT_EXCEPTIONS_ENABLED
-    JPH_OBJECT_STREAM
-)
+# Jolt Physics v5.6.0 is built cleanly without profiler/debug-renderer/object-stream/FPE defines.
 
 if (MSVC)
-    add_compile_options(/MP /W3 /permissive- /utf-8 "$<$<CONFIG:Release>:/Zi>")
+    add_compile_options(/MP /W3 /permissive- /utf-8 /arch:AVX2 "$<$<CONFIG:Release>:/Zi>")
     add_link_options("$<$<CONFIG:Release>:/DEBUG>" "$<$<CONFIG:Release>:/OPT:REF>" "$<$<CONFIG:Release>:/OPT:ICF>")
 endif()
 
@@ -90,6 +84,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Robot/Schema/RobotSidecarSerializer.cpp
     FRCBananaSim/Source/Control/OnControllerPIDModel.cpp
     FRCBananaSim/Source/Telemetry/DrivetrainLogger.cpp
+    FRCBananaSim/Source/Telemetry/SliceProfileStats.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/MemoryTracker.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryManager.cpp
     FRCBananaSim/Source/Telemetry/TelemeteryViewer/TelemetryTimer.cpp
@@ -248,6 +243,7 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Core/ECS/Systems/TransformPropagationSystem.cpp
     FRCBananaSim/Source/Physics/JoltContext.cpp
     FRCBananaSim/Source/Physics/FieldColliderBodies.cpp
+    FRCBananaSim/Source/Physics/CustomBallSolver.cpp
     FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp
     FRCBananaSim/Source/Physics/Systems/JointKinematicsSystem.cpp
     FRCBananaSim/Source/Utils/DebugDraw.cpp
@@ -507,6 +503,23 @@ target_link_libraries(MatchRecorder PRIVATE
     FRCBananaPlant
 )
 
+add_executable(PhysicsComparisonDemo
+    FRCBananaSim/Source/Demo/PhysicsComparisonDemoMain.cpp
+)
+
+target_compile_definitions(PhysicsComparisonDemo PRIVATE NO_PROTOBUF)
+
+target_include_directories(PhysicsComparisonDemo PRIVATE
+    ${NTCORE_INCLUDES}
+)
+
+target_link_libraries(PhysicsComparisonDemo PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
+    FRCBananaNT4
+    FRCBananaPlant
+)
+
 
 # Target: Fleet GUI App (Block 8C-3/8C-4, own executable, CMake-only;
 # never added to the VS Main project)
@@ -633,6 +646,7 @@ bananasim_copy_onnx_dll(Playground)
 bananasim_copy_onnx_dll(FRCBananaSimHeadless)
 bananasim_copy_onnx_dll(CalibrationConfigurator)
 bananasim_copy_onnx_dll(MatchRecorder)
+bananasim_copy_onnx_dll(PhysicsComparisonDemo)
 bananasim_copy_onnx_dll(FRCBananaSim_Tests)
 
 add_test(NAME UnitsTest COMMAND FRCBananaSim_Tests --units)
@@ -697,6 +711,7 @@ endif()
 add_test(NAME CalibrationSplitViewTest COMMAND FRCBananaSim_Tests --calibration-split-view)
 add_test(NAME CalibrationConfiguratorSmokeTest COMMAND CalibrationConfigurator --smoke-test)
 add_test(NAME MatchRecorderSmokeTest COMMAND MatchRecorder --smoke-test)
+add_test(NAME PhysicsComparisonDemoSmokeTest COMMAND PhysicsComparisonDemo --smoke-test)
 add_test(NAME DeviceSlotMapTest COMMAND FRCBananaSim_Tests --device-slot-map)
 add_test(NAME ShooterSqueezeTest COMMAND FRCBananaSim_Tests --shooter-squeeze)
 add_test(NAME FlightAeroTest COMMAND FRCBananaSim_Tests --flight-aero)

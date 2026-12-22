@@ -254,6 +254,46 @@ void RunFleetCoordinatorTest(TestContext& ctx)
             HasArg(BuildHeadlessArgs(unlocked, a), "--lockstep"));
     }
 
+    // ---- Adaptive threading strategy & affinity resolution. ----
+    {
+        FleetConfig c = ValidConfig();
+        c.threadingStrategy = ThreadingStrategy::Auto;
+        c.affinityMode = AffinityMode::Auto;
+
+        // 16-thread CPU assumptions via explicit hwConcurrency=16:
+        c.env.robotsPerWorker = 1;
+        c.lockstep = true;
+        c.workerCount = 4;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 1);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(ResolveAffinityMode(c, 16)),
+                       static_cast<int>(AffinityMode::Unpinned));
+
+        c.workerCount = 16;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 1);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(ResolveAffinityMode(c, 16)),
+                       static_cast<int>(AffinityMode::PhysicalFirst));
+
+        c.lockstep = false;
+        c.robotExe.clear();
+        c.workerCount = 4;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 4);
+        c.workerCount = 12;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 1);
+
+        // 6-robot match scales floor(hw / workerCount) and stays unpinned for SlotWorkerPool.
+        c.env.robotsPerWorker = 6;
+        c.workerCount = 1;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 8);
+        c.workerCount = 4;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 4);
+        c.workerCount = 8;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 2);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(ResolveAffinityMode(c, 16)),
+                       static_cast<int>(AffinityMode::Unpinned));
+        c.workerCount = 12;
+        TEST_EXPECT_EQ(ctx, ResolveJoltThreads(c, 16), 1);
+    }
+
     // ---- Robot env: lockstep + SHM + ports/seed + sweep. ----
     {
         FleetConfig c = ValidConfig();

@@ -6,6 +6,7 @@
 #include "Core/Engine.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Utils/FixedTimestep.h"
 #include "Utils/Log.h"
 
@@ -209,6 +210,18 @@ namespace FRCBananaSim::Core
 
             auto frameEnd = std::chrono::high_resolution_clock::now();
             double totalFrameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+
+            if (Telemetry::SliceProfiler::IsFrameEnabled())
+            {
+                auto& fs = Telemetry::SliceProfiler::Mutable();
+                ++fs.frameCount;
+                fs.frameTotalNs += static_cast<uint64_t>(std::llround(totalFrameMs * 1e6));
+                fs.framePhysicsNs += static_cast<uint64_t>(std::llround(physicsMs * 1e6));
+                fs.frameUpdateNs += static_cast<uint64_t>(std::llround(updateMs * 1e6));
+                fs.frameRenderNs += static_cast<uint64_t>(std::llround(renderMs * 1e6));
+                fs.framePresentNs += static_cast<uint64_t>(std::llround(presentMs * 1e6));
+                fs.frameWaitNs += static_cast<uint64_t>(std::llround(waitMs * 1e6));
+            }
 
             Telemetry::TelemetryManager::Get().PushFrameSummary({ totalFrameMs, physicsMs, updateMs, renderMs, presentMs, waitMs });
         }

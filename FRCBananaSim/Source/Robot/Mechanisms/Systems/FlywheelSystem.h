@@ -9,7 +9,7 @@
 #include "Core/ECS/Core/Entity.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Physics/JoltContext.h"
-#include <unordered_set>
+#include <cstdint>
 #include <vector>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
@@ -38,6 +38,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          * @param dt Timestep duration in seconds (typically 0.005 s).
          */
         virtual void FixedUpdate(double dt) override;
+        void FixedUpdate(double dt, bool syncVisual, bool applyRecoilToJolt = true);
 
         /**
          * @brief Synchronizes flywheel visual rotation quaternion in RenderUpdate.
@@ -46,17 +47,41 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask.size())
+            {
+                ownedMask.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                if (ownedMask[e] == 0)
+                {
+                    ownedMask[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
+            }
+            flywheelCacheDirty = true;
         }
 
     private:
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
-        /**
-         * @brief Solves 1D semi-implicit rotational ODE across sub-steps for a single flywheel instance.
-         * @param flywheel Mutable reference to FlywheelComponent.
-         * @param dt Timestep duration in seconds.
-         */
-        void UpdateFlywheel(Components::FlywheelComponent& flywheel, double dt);
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
+        }
+
+        void RefreshFlywheelCacheIfNeeded();
+
+        std::vector<std::uint8_t> ownedMask;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
+        std::vector<Core::ECS::Core::Entity> ownedFlywheels;
+        std::size_t cachedFlywheelCount = 0;
+        bool flywheelCacheDirty = true;
+
+        void UpdateFlywheel(Components::FlywheelComponent& flywheel, double dt, bool syncVisual, bool applyRecoilToJolt);
 
         Physics::JoltContext* joltContext;
     };

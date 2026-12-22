@@ -996,6 +996,7 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         RecordRecentRobot(robotDir);
         RefreshDynamicPages();
         RefreshArchiveList();
+        AutoLoadRecordings(dir);
 
         m_simSession.SetRobotDirectory(dir);
         m_simSession.SetVisualVisibility(false, m_showCadMeshes, m_showBumpers);
@@ -1121,6 +1122,48 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                          std::to_string(rec.gaps.size()) + " gap span(s), bundle " +
                          (rec.bundleVerified ? "verified" : "UNVERIFIED") + ").";
         return true;
+    }
+
+    void CalibrationConfiguratorApp::AutoLoadRecordings(const std::filesystem::path& robotDir)
+    {
+        const std::filesystem::path base = robotDir / "calibration_runs";
+        std::error_code ec;
+        if (!std::filesystem::is_directory(base, ec)) return;
+        std::vector<std::filesystem::path> dirs;
+        for (const auto& entry : std::filesystem::directory_iterator(base, ec))
+        {
+            if (!entry.is_directory(ec)) continue;
+            if (entry.path().filename() == "backups") continue;
+            if (!std::filesystem::exists(entry.path() / "recording.json", ec)) continue;
+            dirs.push_back(entry.path());
+        }
+        std::sort(dirs.begin(), dirs.end());
+        int loaded = 0;
+        for (const auto& dir : dirs)
+        {
+            const std::string dirStr = dir.string();
+            bool already = false;
+            for (const auto& existing : m_recordings)
+            {
+                if (existing.savedDir == dirStr) { already = true; break; }
+            }
+            if (already) continue;
+            Recording::Recording rec;
+            std::string err;
+            if (!Recording::LoadRecording(dirStr, rec, &err)) continue;
+            RecordingEntry entry;
+            entry.recording = rec;
+            entry.savedDir = dirStr;
+            entry.includeInFit = true;
+            std::snprintf(entry.labelBuf, sizeof(entry.labelBuf), "%s", rec.label.c_str());
+            m_recordings.push_back(std::move(entry));
+            ++loaded;
+        }
+        if (loaded > 0)
+        {
+            RefreshDynamicPages();
+            RefreshFitGateNotes();
+        }
     }
 
     void CalibrationConfiguratorApp::LoadBundle(Calibration::CalibrationLogBundle bundle)
@@ -3135,7 +3178,34 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         std::filesystem::path dir;
         if (!entry.savedDir.empty())
         {
-            dir = entry.savedDir; // rename/re-save in place
+            dir = entry.savedDir;
+            // Rename also renames the folder to match the label, keeping the
+            // trailing timestamp suffix when the folder has one.
+            const std::string folderName = dir.filename().string();
+            const std::string wantedPrefix = SanitizeLabelForPath(entry.recording.label);
+            if (folderName.rfind(wantedPrefix + "_", 0) != 0 && folderName != wantedPrefix)
+            {
+                std::string suffix;
+                // Keep a trailing _YYYYMMDD_HHMMSSZ timestamp when present.
+                if (folderName.size() > 17)
+                {
+                    const std::string tail = folderName.substr(folderName.size() - 17);
+                    bool stamp = tail[0] == '_' && tail[9] == '_' && tail[16] == 'Z';
+                    for (size_t i = 1; stamp && i < 16; ++i)
+                        if (i != 9 && (tail[i] < '0' || tail[i] > '9')) stamp = false;
+                    if (stamp) suffix = tail;
+                }
+                std::filesystem::path target = dir.parent_path() / (wantedPrefix + suffix);
+                std::error_code ec;
+                int disambig = 2;
+                while (std::filesystem::exists(target, ec))
+                {
+                    target = dir.parent_path() /
+                             (wantedPrefix + suffix + "_" + std::to_string(disambig++));
+                }
+                std::filesystem::rename(dir, target, ec);
+                if (!ec) dir = target;
+            }
         }
         else
         {

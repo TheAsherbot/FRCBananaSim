@@ -28,6 +28,9 @@ namespace FRCBananaSim::Renderer::Systems
         /** Builds the current frame's RenderFrameSubmission (including entity velocities and extra triangles). */
         void BuildSubmission(RenderFrameSubmission& outSubmission);
 
+        /** Returns the most recent submission built by RenderUpdate(). */
+        const RenderFrameSubmission& GetLastSubmission() const { return lastSubmission_; }
+
         /** Optional pointer to caller-managed extra triangles (indicator lights, nets) rendered inside the HDR/camera passes. */
         void SetExtraTriangles(const std::vector<SceneTriangleBatch>* tris) { extraTriangles_ = tris; }
 
@@ -49,5 +52,6 @@ namespace FRCBananaSim::Renderer::Systems
         std::vector<DrawEntry> translucentGlbs_;
         const std::vector<SceneTriangleBatch>* extraTriangles_ = nullptr;
         const std::vector<AprilTagQuadSubmission>* aprilTagQuads_ = nullptr;
+        RenderFrameSubmission lastSubmission_;
     };
 }

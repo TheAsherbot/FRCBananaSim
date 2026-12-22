@@ -22,6 +22,7 @@
 
 struct apriltag_detector;
 struct apriltag_family;
+struct image_u8;
 
 namespace FRCBananaSim::Vision
 {
@@ -106,7 +107,8 @@ namespace FRCBananaSim::Vision
             double fieldWidthM,
             bool hasRobotOrientation,
             const std::array<double, 6>& robotOrientationSet,
-            double tagSizeM = 0.1651);
+            double tagSizeM = 0.1651,
+            int detectorThreads = 1);
 
         /**
          * @brief Iterative Newton-Raphson inverse Brown-Conrady undistortion.
@@ -150,11 +152,12 @@ namespace FRCBananaSim::Vision
             double& outRmsePx);
 
     private:
-        void EnsureDetector(const std::string& familyName, double decimate);
+        void EnsureDetector(const std::string& familyName, double decimate, int detectorThreads = 1);
         void DestroyDetector();
 
         apriltag_detector* detector_ = nullptr;
         apriltag_family* family_ = nullptr;
+        image_u8* cachedImage_ = nullptr;
         std::string activeFamilyName_;
     };
 }

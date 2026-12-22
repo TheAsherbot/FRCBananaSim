@@ -43,8 +43,12 @@ namespace FRCBananaSim::Actuation
             }
             const double motorA = std::max(0.0, totalMotorSupplyCurrentA);
             const double target = model_.CalculateTerminalVoltage(motorA);
-            const double alpha = 1.0 - std::exp(-dt / 0.005);
-            terminalVoltage_ += alpha * (target - terminalVoltage_);
+            if (dt != lastAlphaDt_)
+            {
+                lastAlpha_ = 1.0 - std::exp(-dt / 0.005);
+                lastAlphaDt_ = dt;
+            }
+            terminalVoltage_ += lastAlpha_ * (target - terminalVoltage_);
             totalCurrentA_ = motorA + model_.GetQuiescentCurrent();
             brownedOut_ = model_.IsBrownoutCritical(terminalVoltage_);
         }
@@ -76,6 +80,8 @@ namespace FRCBananaSim::Actuation
         BatteryModel model_;
         double terminalVoltage_;
         double totalCurrentA_;
+        double lastAlphaDt_ = -1.0;
+        double lastAlpha_ = 0.0;
         bool brownedOut_ = false;
     };
 }

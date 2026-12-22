@@ -11,10 +11,8 @@
 #include "Core/ECS/Core/Scene.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 
-#include <glm/gtc/matrix_transform.hpp>
+#include <cmath>
 #include <glm/gtc/quaternion.hpp>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace FRCBananaSim::Physics::Components
 {
@@ -54,175 +52,237 @@ namespace FRCBananaSim::Physics::Systems
     using Core::ECS::Core::Entity;
     using Core::ECS::Core::invalidEntity;
 
-    namespace
-    {
-        glm::mat4 PoseMatrix(const glm::vec3& pos, const glm::quat& rot)
-        {
-            glm::mat4 m = glm::mat4_cast(glm::normalize(rot));
-            m[3] = glm::vec4(pos, 1.0f);
-            return m;
-        }
-    }
-
     JointKinematicsSystem::JointKinematicsSystem(Core::ECS::Core::Scene& scene)
         : ISystem(scene)
     {}
 
     JointKinematicsSystem::~JointKinematicsSystem() = default;
 
-    void JointKinematicsSystem::FixedUpdate(double /*dt*/)
+    void JointKinematicsSystem::BuildTopologicalCache()
     {
-        SIM_PROFILE_SCOPE("JointKinematicsSystem::FixedUpdate");
+        orderedJoints_.clear();
+        pendingScratch_.clear();
+        Entity maxChildEntity = 0;
 
-        struct PendingJoint
+        auto considerJoint = [&](Entity entity, JointComponent& joint)
         {
-            Entity jointEntity;
-            JointComponent* joint;
+            if (joint.isLoopClosure || joint.childEntity == invalidEntity)
+            {
+                return;
+            }
+            if (!scene.GetComponent<TransformComponent>(joint.childEntity))
+            {
+                return;
+            }
+            pendingScratch_.push_back({ entity, &joint });
+            if (joint.childEntity > maxChildEntity)
+            {
+                maxChildEntity = joint.childEntity;
+            }
         };
-        std::vector<PendingJoint> pending;
-        std::unordered_set<Entity> childEntities;
 
-        for (auto entity : scene.Query<JointComponent>())
+        if (!ownedEntities_.empty())
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity))
+            for (Entity entity : ownedEntities_)
             {
-                continue;
+                if (auto* joint = scene.GetComponent<JointComponent>(entity))
+                {
+                    considerJoint(entity, *joint);
+                }
             }
-            auto* joint = scene.GetComponent<JointComponent>(entity);
-            if (!joint || joint->isLoopClosure || joint->childEntity == invalidEntity)
+        }
+        else
+        {
+            scene.Each<JointComponent>([&](Entity entity, JointComponent& joint)
             {
-                continue;
-            }
-            if (!scene.GetComponent<TransformComponent>(joint->childEntity))
-            {
-                continue;
-            }
-            pending.push_back({ entity, joint });
-            childEntities.insert(joint->childEntity);
+                if (!IsEntityOwned(entity))
+                {
+                    return;
+                }
+                considerJoint(entity, joint);
+            });
+        }
+
+        const std::size_t maskSize = static_cast<std::size_t>(maxChildEntity) + 1;
+        childMask_.assign(maskSize, 0);
+        resolvedMask_.assign(maskSize, 0);
+        for (const auto& p : pendingScratch_)
+        {
+            childMask_[p.joint->childEntity] = 1;
         }
 
         // Capture rest poses once, at spawn state (q = restPosition).
-        for (auto& p : pending)
+        for (auto& p : pendingScratch_)
         {
             JointComponent& joint = *p.joint;
-            if (joint.restCaptured)
+            if (!joint.restCaptured)
             {
-                continue;
+                auto* childT = scene.GetComponent<TransformComponent>(joint.childEntity);
+                auto* parentT = joint.parentEntity != invalidEntity
+                    ? scene.GetComponent<TransformComponent>(joint.parentEntity) : nullptr;
+                joint.restChildPosition = childT->position;
+                joint.restChildRotation = childT->rotation;
+                joint.restParentPosition = parentT ? parentT->position : glm::vec3(0.0f);
+                joint.restParentRotation = parentT ? parentT->rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                joint.restAnchorWorld = joint.parentAnchor;
+                joint.restAxisWorld = glm::length(joint.parentAxis) > 1e-6f
+                    ? glm::normalize(joint.parentAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
+                joint.restPosition = joint.currentPosition;
+                joint.restCaptured = true;
             }
-            auto* childT = scene.GetComponent<TransformComponent>(joint.childEntity);
-            auto* parentT = joint.parentEntity != invalidEntity
-                ? scene.GetComponent<TransformComponent>(joint.parentEntity) : nullptr;
-            joint.restChildPosition = childT->position;
-            joint.restChildRotation = childT->rotation;
-            joint.restParentPosition = parentT ? parentT->position : glm::vec3(0.0f);
-            joint.restParentRotation = parentT ? parentT->rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-            joint.restAnchorWorld = joint.parentAnchor;
-            joint.restAxisWorld = glm::length(joint.parentAxis) > 1e-6f
-                ? glm::normalize(joint.parentAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
-            joint.restPosition = joint.currentPosition;
-            joint.restCaptured = true;
         }
 
-        // Resolve in tree order: a joint is ready once its parent link is not
-        // itself waiting on another joint this tick.
-        std::unordered_set<Entity> resolvedChildren;
-        for (size_t pass = 0; pass <= pending.size(); ++pass)
+        orderedJoints_.reserve(pendingScratch_.size());
+        for (size_t pass = 0; pass <= pendingScratch_.size(); ++pass)
         {
             bool progressed = false;
-            for (auto& p : pending)
+            for (auto& p : pendingScratch_)
             {
                 JointComponent& joint = *p.joint;
-                if (resolvedChildren.contains(joint.childEntity))
+                if (resolvedMask_[joint.childEntity] != 0)
                 {
                     continue;
                 }
                 const bool parentPending = joint.parentEntity != invalidEntity &&
-                    childEntities.contains(joint.parentEntity) &&
-                    !resolvedChildren.contains(joint.parentEntity);
+                    joint.parentEntity < childMask_.size() &&
+                    childMask_[joint.parentEntity] != 0 &&
+                    resolvedMask_[joint.parentEntity] == 0;
                 if (parentPending)
                 {
                     continue;
                 }
 
-                auto* childT = scene.GetComponent<TransformComponent>(joint.childEntity);
-                auto* parentT = joint.parentEntity != invalidEntity
-                    ? scene.GetComponent<TransformComponent>(joint.parentEntity) : nullptr;
-                const glm::vec3 parentPos = parentT ? parentT->position : glm::vec3(0.0f);
-                const glm::quat parentRot = parentT ? parentT->rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                const glm::quat rParentNorm = glm::normalize(joint.restParentRotation);
+                const glm::quat rParentInv = glm::inverse(rParentNorm);
+                const glm::quat rChildNorm = glm::normalize(joint.restChildRotation);
+                const glm::vec3 axisNorm = glm::length(joint.restAxisWorld) > 1e-6f
+                    ? glm::normalize(joint.restAxisWorld) : glm::vec3(0.0f, 1.0f, 0.0f);
 
-                const float q = joint.currentPosition - joint.restPosition;
-                glm::mat4 motion(1.0f);
-                if (joint.type == JointType::Hinge && std::abs(q) > 1e-9f)
-                {
-                    motion = glm::translate(glm::mat4(1.0f), joint.restAnchorWorld) *
-                             glm::mat4_cast(glm::angleAxis(q, joint.restAxisWorld)) *
-                             glm::translate(glm::mat4(1.0f), -joint.restAnchorWorld);
-                }
-                else if (joint.type == JointType::Slider && std::abs(q) > 1e-9f)
-                {
-                    motion = glm::translate(glm::mat4(1.0f), joint.restAxisWorld * q);
-                }
+                OrderedJointEntry entry;
+                entry.jointEntity = p.jointEntity;
+                entry.childEntity = joint.childEntity;
+                entry.parentEntity = joint.parentEntity;
+                entry.restParentRelChildPos = rParentInv * (joint.restChildPosition - joint.restParentPosition);
+                entry.restParentRelChildRot = glm::normalize(rParentInv * rChildNorm);
+                entry.restLocalAnchor = rParentInv * (joint.restAnchorWorld - joint.restParentPosition);
+                entry.restLocalAxis = rParentInv * axisNorm;
+                orderedJoints_.push_back(entry);
 
-                const glm::mat4 childWorld =
-                    PoseMatrix(parentPos, parentRot) *
-                    glm::inverse(PoseMatrix(joint.restParentPosition, joint.restParentRotation)) *
-                    motion *
-                    PoseMatrix(joint.restChildPosition, joint.restChildRotation);
-
-                const glm::vec3 childPos(childWorld[3]);
-                const glm::quat childRot = glm::normalize(glm::quat_cast(glm::mat3(childWorld)));
-                childT->position = childPos;
-                childT->rotation = childRot;
-                if (auto* wt = scene.GetComponent<WorldTransformComponent>(joint.childEntity))
-                {
-                    wt->worldPosition = childPos;
-                    wt->worldRotation = childRot;
-                }
-
-                // Link velocity from parent motion plus joint rate, for
-                // roller/sensor point-velocity queries. The Jolt body is a
-                // kinematic collider pushed to this pose by PhysicsSystem.
-                if (auto* rb = scene.GetComponent<RigidBodyComponent>(joint.childEntity))
-                {
-                    rb->motionType = BodyMotionType::Kinematic;
-                    glm::vec3 parentLinVel(0.0f);
-                    glm::vec3 parentAngVel(0.0f);
-                    if (joint.parentEntity != invalidEntity)
-                    {
-                        if (auto* parentRb = scene.GetComponent<RigidBodyComponent>(joint.parentEntity))
-                        {
-                            parentLinVel = parentRb->linearVelocity;
-                            parentAngVel = parentRb->angularVelocity;
-                        }
-                    }
-                    const glm::quat parentDeltaRot =
-                        glm::normalize(parentRot * glm::inverse(joint.restParentRotation));
-                    const glm::vec3 axisWorld = parentDeltaRot * joint.restAxisWorld;
-                    const glm::vec3 anchorWorld = parentPos +
-                        parentDeltaRot * (joint.restAnchorWorld - joint.restParentPosition);
-                    const float dq = joint.currentVelocity;
-
-                    glm::vec3 linVel = parentLinVel + glm::cross(parentAngVel, childPos - parentPos);
-                    glm::vec3 angVel = parentAngVel;
-                    if (joint.type == JointType::Hinge)
-                    {
-                        angVel += axisWorld * dq;
-                        linVel += glm::cross(axisWorld * dq, childPos - anchorWorld);
-                    }
-                    else if (joint.type == JointType::Slider)
-                    {
-                        linVel += axisWorld * dq;
-                    }
-                    rb->linearVelocity = linVel;
-                    rb->angularVelocity = angVel;
-                }
-
-                resolvedChildren.insert(joint.childEntity);
+                resolvedMask_[joint.childEntity] = 1;
                 progressed = true;
             }
             if (!progressed)
             {
                 break;
+            }
+        }
+
+        cachedJointComponentCount_ = scene.GetComponentCount<JointComponent>();
+        topoCacheValid_ = true;
+    }
+
+    void JointKinematicsSystem::FixedUpdate(double /*dt*/)
+    {
+        SIM_PROFILE_SCOPE("JointKinematicsSystem::FixedUpdate");
+
+        const std::size_t currentJointCount = scene.GetComponentCount<JointComponent>();
+        if (!topoCacheValid_ || currentJointCount != cachedJointComponentCount_)
+        {
+            BuildTopologicalCache();
+        }
+
+        for (size_t idx = 0; idx < orderedJoints_.size(); ++idx)
+        {
+            OrderedJointEntry& oj = orderedJoints_[idx];
+            JointComponent* jointPtr = scene.GetComponent<JointComponent>(oj.jointEntity);
+            if (!jointPtr || jointPtr->isLoopClosure || jointPtr->childEntity != oj.childEntity ||
+                jointPtr->parentEntity != oj.parentEntity)
+            {
+                BuildTopologicalCache();
+                break;
+            }
+            JointComponent& joint = *jointPtr;
+            if (!joint.restCaptured)
+            {
+                BuildTopologicalCache();
+                break;
+            }
+        }
+
+        for (const auto& oj : orderedJoints_)
+        {
+            JointComponent* jointPtr = scene.GetComponent<JointComponent>(oj.jointEntity);
+            auto* childT = scene.GetComponent<TransformComponent>(oj.childEntity);
+            if (!jointPtr || !childT)
+            {
+                continue;
+            }
+            const JointComponent& joint = *jointPtr;
+
+            auto* parentT = (oj.parentEntity != invalidEntity)
+                ? scene.GetComponent<TransformComponent>(oj.parentEntity) : nullptr;
+            const glm::vec3 parentPos = parentT ? parentT->position : glm::vec3(0.0f);
+            const glm::quat parentRotNorm = parentT
+                ? glm::normalize(parentT->rotation)
+                : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+
+            const float q = joint.currentPosition - joint.restPosition;
+            glm::vec3 localChildPos = oj.restParentRelChildPos;
+            glm::quat localChildRot = oj.restParentRelChildRot;
+            if (joint.type == JointType::Hinge && std::abs(q) > 1e-9f)
+            {
+                const glm::quat qRot = glm::angleAxis(q, oj.restLocalAxis);
+                localChildRot = qRot * localChildRot;
+                localChildPos = oj.restLocalAnchor + (qRot * (localChildPos - oj.restLocalAnchor));
+            }
+            else if (joint.type == JointType::Slider && std::abs(q) > 1e-9f)
+            {
+                localChildPos += oj.restLocalAxis * q;
+            }
+
+            const glm::vec3 childPos = parentPos + (parentRotNorm * localChildPos);
+            const glm::quat childRot = glm::normalize(parentRotNorm * localChildRot);
+            childT->position = childPos;
+            childT->rotation = childRot;
+            if (auto* wt = scene.GetComponent<WorldTransformComponent>(oj.childEntity))
+            {
+                wt->worldPosition = childPos;
+                wt->worldRotation = childRot;
+            }
+
+            // Link velocity from parent motion plus joint rate, for
+            // roller/sensor point-velocity queries. The Jolt body is a
+            // kinematic collider pushed to this pose by PhysicsSystem.
+            if (auto* rb = scene.GetComponent<RigidBodyComponent>(oj.childEntity))
+            {
+                rb->motionType = BodyMotionType::Kinematic;
+                glm::vec3 parentLinVel(0.0f);
+                glm::vec3 parentAngVel(0.0f);
+                if (oj.parentEntity != invalidEntity)
+                {
+                    if (auto* parentRb = scene.GetComponent<RigidBodyComponent>(oj.parentEntity))
+                    {
+                        parentLinVel = parentRb->linearVelocity;
+                        parentAngVel = parentRb->angularVelocity;
+                    }
+                }
+                const float dq = joint.currentVelocity;
+                glm::vec3 linVel = parentLinVel + glm::cross(parentAngVel, childPos - parentPos);
+                glm::vec3 angVel = parentAngVel;
+                if (joint.type == JointType::Hinge && std::abs(dq) > 1e-9f)
+                {
+                    const glm::vec3 axisWorld = parentRotNorm * oj.restLocalAxis;
+                    const glm::vec3 anchorWorld = parentPos + (parentRotNorm * oj.restLocalAnchor);
+                    angVel += axisWorld * dq;
+                    linVel += glm::cross(axisWorld * dq, childPos - anchorWorld);
+                }
+                else if (joint.type == JointType::Slider && std::abs(dq) > 1e-9f)
+                {
+                    const glm::vec3 axisWorld = parentRotNorm * oj.restLocalAxis;
+                    linVel += axisWorld * dq;
+                }
+                rb->linearVelocity = linVel;
+                rb->angularVelocity = angVel;
             }
         }
     }

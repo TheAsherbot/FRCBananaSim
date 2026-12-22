@@ -50,6 +50,14 @@ directly), then Start.
   auto/teleop/full, seeded pose jitter (position/heading), seed
   (worker *i* gets `seed + i`), battery fresh/sagging, sensor
   noise off/on.
+- Threading & CPU scheduling: Jolt threads (`Auto`, `Core budget`,
+  `1 thread/worker`, `Headless default`), CPU affinity (`Auto`,
+  `Unpinned`, `Physical-first`, `Core-pair`), and optional
+  below-normal worker priority. `Auto` uses 1T Jolt for 1R lockstep
+  or `workerCount > hw/2`, scales `floor(hw/W)` Jolt threads unpinned
+  for 6-robot matches (`+20-27%` at 6-12 workers), and pins 1R workers
+  physical-core-first once `workerCount >= hw` (`3.0x` throughput at
+  32 active lockstep workers on 8C/16T).
 - Optional per-worker sweep variable: an environment-variable name
   plus a comma-separated value list; worker *i* gets
   `values[i % count]`. Off by default.

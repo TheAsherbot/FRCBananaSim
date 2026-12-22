@@ -49,6 +49,7 @@ public:
     uint64_t ClientAmbiguousDevices() const;
     Shared::State* StateForTest() { return state_; }
 private:
+    bool IsClientConnectedAt(uint64_t nowNs) const;
     std::string name_;
     Shared::State* state_ = nullptr;
     void* mapping_ = nullptr;
@@ -60,6 +61,8 @@ private:
     Control::AllianceStation allianceStation_ = Control::AllianceStation::Unknown;
     Control::MatchType matchType_ = Control::MatchType::None;
     std::string gameSpecificMessage_;
+    Shared::CommandFrame commandFrameScratch_{};
+    Shared::FeedbackFrame feedbackFrameScratch_{};
     // Mutable: heartbeat transitions are detected in the const
     // IsClientConnected() so PollTransports sees the new epoch
     // before polling fresh commands into cleared inputs.

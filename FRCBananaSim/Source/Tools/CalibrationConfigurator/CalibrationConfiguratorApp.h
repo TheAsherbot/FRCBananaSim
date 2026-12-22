@@ -176,6 +176,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void AdvanceRecordingPipeline();
         void StartGroupedFit(bool synchronous, std::string* outError);
         bool LoadRecordingDirectory(const std::string& dir, std::string* outError);
+        // Auto-load every v3 recording folder under <robotDir>/calibration_runs
+        // (skips backups/ and per-target archive folders without recording.json,
+        // and folders already in the list). Called when a robot folder loads.
+        void AutoLoadRecordings(const std::filesystem::path& robotDir);
         void RefreshFitGateNotes();
         std::string SaveRecordingEntry(size_t entryIdx, std::string* outError);
         void RefreshArchiveList();

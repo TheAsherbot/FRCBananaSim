@@ -455,6 +455,18 @@ contract:
   and Fleet will run 50 (achieved speed will just read lower).
   Overrides are saved in the profile too, so they persist.
 
+## Threading & CPU Scheduling Guidance (Measured on 8C/16T)
+
+Under **Threading & CPU scheduling**, Fleet defaults both **Jolt threads** and **CPU affinity** to **Auto**:
+
+- **1-Robot Workers (`1 robot/worker`):** Lockstep workers and fleets larger than half your hardware threads (`workerCount > hw / 2`, or Balls `none`) automatically force `--jolt-threads 1`. At saturation (`workerCount >= hw`), `Auto` also pins single-thread workers **physical-core-first** before SMT siblings, avoiding Windows cross-core migration and straggler starvation without choking multi-threaded pools on low worker counts. Measured gains vs. unpinned headless default (`8` Jolt threads/worker):
+  - **Active synthetic lockstep (`32` workers, `6 s`):** `597.3 agg sim-s/wall-s` (`15.17x` slowest worker, `0.888 s` wall) vs. `198.8 agg` (`4.85x`, `1.610 s`) unpinned (**3.0× aggregate throughput, 3.1× slowest-worker speed**).
+  - **Free-running full-ball (`50` workers, `3 s`):** `717.8 agg sim-s/wall-s` (`8.23x` min) vs. `557.9` default (`-32%` process startup wall when cutting unused Jolt thread pools).
+- **6-Robot Match Workers (`6 robots/worker`):** Multi-robot worlds run a per-slot worker pool alongside deterministic MT Jolt. Never pin `1..6` `6-robot` workers to single logical cores; instead `Auto` / `Core budget` splits `--jolt-threads = clamp(floor(hw / workerCount), 1, 8)` unpinned (`8, 8, 4, 2, 1` threads across `1, 2, 4, 8, 12` workers on 16T). At `6–12` `6-robot` workers, `Core budget` improves throughput by **`+20.4%` to `+26.8%`** (`106.8 agg`, `8.67x` min at `12` workers = 72 simultaneous robots) over fixed `8`-thread workers.
+- **Packing Density (`1` vs `6` robots/worker):** When simulations do not require isolated robot fields, packing `8 × 6-robot` workers (48 robots total) completes in `0.500 s` (`12.05x` min) vs. `1.125 s` for `50 × 1-robot` (`8.23x` min).
+- **Multi-Process Fleet vs. In-Process Threads:** External WPILib robot binaries (`frcUserProgram.exe`) carry process-global HAL statics and require separate OS processes (`FleetCoordinator`). For pure C++ headless sweeps with no external robot process (`FRCBananaSimHeadless --scenario inprocess-bench`), independent `SimulationWorld` instances on `32` threads scale to `1,504 agg sim-s/wall-s` uncapped (`19.93x` paced at `20x`).
+- **Priority (`Below-normal`):** Optional checkbox for background runs so interactive desktop/IDE work stays responsive without measurable throughput loss.
+
 ## Ports and names (per worker)
 
 Worker `i` (0-based) gets collision-free resources, checked at

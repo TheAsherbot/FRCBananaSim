@@ -7,7 +7,9 @@
 
 #include "Core/ECS/Core/Entity.h"
 #include "Core/ECS/Core/Scene.h"
+#include "Physics/PhysicsConfig.h"
 #include "Physics/JoltContext.h"
+#include "Physics/CustomBallSolver.h"
 #include "Physics/FieldColliderBodies.h"
 #include "Physics/Systems/PhysicsSystem.h"
 #include "Interaction/Systems/FlightAerodynamicsSystem.h"
@@ -53,6 +55,7 @@ namespace FRCBananaSim::Core
         std::string shmMappingName; ///< Empty = V4 default for slot 0, "_slot<N>" for slots 1..5.
         uint16_t wsPort = 0;        ///< 0 = 3300 + slotIndex.
         bool enableTransports = true;
+        bool enableWebSocket = true; ///< Skippable in SHM-only headless/Fleet runs.
         bool rezeroGyroOnTeleport = true;
     };
 
@@ -95,7 +98,7 @@ namespace FRCBananaSim::Core
         SimulationWorld& operator=(const SimulationWorld&) = delete;
 
         /** Initializes Jolt, ECS Scene, TransformPropagationSystem, shared PhysicsSystem, and FlightAerodynamicsSystem. */
-        bool Initialize(bool createDefaultGround = true, bool deterministicPhysics = false);
+        bool Initialize(bool createDefaultGround = true, bool deterministicPhysics = false, bool attachVisuals = true, int joltTotalThreads = -1);
 
         /** Tears down all robots, pieces, field bodies, and physics resources. */
         void Shutdown();
@@ -179,6 +182,11 @@ namespace FRCBananaSim::Core
         void StepSubstep(double subDtS, bool pollTransports = true,
                          double physicsDtS = 0.0);
 
+        /** Configures Level 1 (Jolt) or Level 3 (Custom Sphere Solver) ball physics solver. */
+        void SetBallPhysicsMode(Physics::BallPhysicsMode mode);
+        Physics::BallPhysicsMode GetBallPhysicsMode() const { return ballPhysicsMode_; }
+        Physics::BallSolverStats GetBallSolverStats() const;
+
         // Accessors
         ECS::Core::Scene& GetScene() { return scene_; }
         const ECS::Core::Scene& GetScene() const { return scene_; }
@@ -223,9 +231,13 @@ namespace FRCBananaSim::Core
         void SpawnManagedPieceEntities();
         ECS::Core::Entity SpawnManagedPieceEntity(
             const Field::ManagedPiece& piece,
-            const glm::dvec3& velNwu);
+            const glm::dvec3& velNwu,
+            bool createBodyNow = true);
         void SyncManagedPieceStates(double dtS);
         void SyncPieceBodyToManaged(Field::ManagedPiece& mp, ECS::Core::Entity entity);
+        void ApplyBallPhysicsMode(Physics::BallPhysicsMode mode);
+        void BuildCustomRobotDescs(std::array<Physics::CustomRobotSlotDesc, kMaxRobots>& outDescs) const;
+        void ApplyCustomSolverHooks();
         void ApplySetupCollisionToSlot(RobotSlot& slot);
         void UpdateSlotTransportsPoll(RobotSlot& slot);
         void StartSlotTransports(RobotSlot& slot);
@@ -234,6 +246,7 @@ namespace FRCBananaSim::Core
         glm::vec3 WorldNwuToEngine(const glm::dvec3& pNwu) const;
 
         bool initialized_ = false;
+        bool attachVisuals_ = true;
         bool setupCollisionMode_ = false;
         ECS::Core::Scene scene_;
         Physics::JoltContext joltContext_;
@@ -251,5 +264,32 @@ namespace FRCBananaSim::Core
 
         std::array<RobotSlot, kMaxRobots> slots_{};
         double simTimeS_ = 0.0;
+
+        Physics::BallPhysicsMode ballPhysicsMode_ = Physics::BallPhysicsMode::JoltLevel1;
+        bool ballModeOverridden_ = false;
+        Physics::CustomBallSolver customBallSolver_;
+        bool customFieldBuilt_ = false;
+
+        void UpdateManagedPieceTrackerLayout();
+        void MarkManagedPieceActive(size_t idx);
+        void StepFlightAeroAndCcd(double physicsDtS);
+        void SyncOneManagedPieceCcd(size_t idx,
+            const JPH::BodyLockInterface& lockInterface,
+            JPH::BodyInterface& bodyInterface,
+            bool aeroUpdated);
+
+        // Reusable per-tick scratch containers for 1 kHz / 200 Hz hot paths.
+        std::array<Control::SimInputs, kMaxRobots> effectiveInputsScratch_{};
+        std::array<Physics::CustomRobotSlotDesc, kMaxRobots> customRobotDescs_{};
+        std::vector<Field::PieceState> evalPiecesScratch_;
+        std::vector<size_t> evalIndicesScratch_;
+        std::vector<Field::RobotState> robotStatesScratch_;
+        std::vector<int32_t> entityToPieceIdx_;
+        size_t trackedPieceLayoutCount_ = 0;
+        std::vector<size_t> activePieceIndices_;
+        std::vector<uint8_t> pieceTrackedMask_;
+        bool activePieceSeeded_ = false;
+        struct SlotWorkerPool;
+        std::unique_ptr<SlotWorkerPool> slotWorkerPool_;
     };
 }

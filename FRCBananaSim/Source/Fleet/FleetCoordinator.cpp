@@ -55,6 +55,97 @@ namespace FRCBananaSim::Fleet
         }
     }
 
+    const char* ToString(ThreadingStrategy s)
+    {
+        switch (s)
+        {
+        case ThreadingStrategy::Auto: return "auto";
+        case ThreadingStrategy::CoreBudget: return "budget";
+        case ThreadingStrategy::SingleThread: return "single";
+        case ThreadingStrategy::Fixed: return "fixed";
+        default: return "default";
+        }
+    }
+
+    const char* ToString(AffinityMode m)
+    {
+        switch (m)
+        {
+        case AffinityMode::Auto: return "auto";
+        case AffinityMode::PhysicalFirst: return "logical";
+        case AffinityMode::CorePair: return "core-pair";
+        default: return "none";
+        }
+    }
+
+    bool ParseThreadingStrategy(const std::string& s, ThreadingStrategy& out)
+    {
+        if (s == "auto") { out = ThreadingStrategy::Auto; return true; }
+        if (s == "default" || s == "headless") { out = ThreadingStrategy::HeadlessDefault; return true; }
+        if (s == "budget" || s == "adaptive") { out = ThreadingStrategy::CoreBudget; return true; }
+        if (s == "single" || s == "1") { out = ThreadingStrategy::SingleThread; return true; }
+        if (s == "fixed") { out = ThreadingStrategy::Fixed; return true; }
+        return false;
+    }
+
+    bool ParseAffinityMode(const std::string& s, AffinityMode& out)
+    {
+        if (s == "auto") { out = AffinityMode::Auto; return true; }
+        if (s == "none" || s == "unpinned") { out = AffinityMode::Unpinned; return true; }
+        if (s == "logical" || s == "physical-first") { out = AffinityMode::PhysicalFirst; return true; }
+        if (s == "core-pair" || s == "pair") { out = AffinityMode::CorePair; return true; }
+        return false;
+    }
+
+    int ResolveJoltThreads(const FleetConfig& c, int hwConcurrency)
+    {
+        if (c.threadingStrategy == ThreadingStrategy::SingleThread)
+            return 1;
+        if (c.threadingStrategy == ThreadingStrategy::Fixed)
+            return (c.joltThreads > 0) ? std::clamp(c.joltThreads, 1, 64) : 0;
+        if (c.threadingStrategy == ThreadingStrategy::HeadlessDefault)
+            return 0;
+
+        const int hw = std::max(1, hwConcurrency > 0
+            ? hwConcurrency
+            : static_cast<int>(std::thread::hardware_concurrency()));
+        const int workers = std::max(1, c.workerCount);
+        if (c.threadingStrategy == ThreadingStrategy::Auto)
+        {
+            const bool lockstepSingle =
+                (c.env.robotsPerWorker <= 1) &&
+                (c.lockstep || c.headlessExtraArgs.find("--lockstep") != std::string::npos);
+            if (lockstepSingle ||
+                (c.env.robotsPerWorker <= 1 &&
+                 (workers > hw / 2 || c.env.balls == Headless::BallCount::None)))
+            {
+                return 1;
+            }
+        }
+        const int budget = hw / workers;
+        if (budget <= 1) return 1;
+        const int joltCap = std::clamp(hw / 2, 2, 8);
+        return std::min(budget, joltCap);
+    }
+
+    AffinityMode ResolveAffinityMode(const FleetConfig& c, int hwConcurrency)
+    {
+        if (c.affinityMode != AffinityMode::Auto)
+            return c.affinityMode;
+        const int hw = std::max(1, hwConcurrency > 0
+            ? hwConcurrency
+            : static_cast<int>(std::thread::hardware_concurrency()));
+        // Pin single-threaded 1R workers physical-core-first when saturating all hw threads
+        // (avoids cross-core migration and straggler starvation without starving MT/6R pools).
+        if (c.env.robotsPerWorker <= 1 &&
+            ResolveJoltThreads(c, hw) == 1 &&
+            c.workerCount >= hw)
+        {
+            return AffinityMode::PhysicalFirst;
+        }
+        return AffinityMode::Unpinned;
+    }
+
     bool ValidateFleetConfig(const FleetConfig& c, std::string& error)
     {
         if (c.workerCount < 1 || c.workerCount > kMaxWorkers)
@@ -94,6 +185,17 @@ namespace FRCBananaSim::Fleet
                                c.watchRenderFps < 1.0 || c.watchRenderFps > 240.0))
         {
             error = "watched render FPS must be 1..240";
+            return false;
+        }
+        if (c.threadingStrategy == ThreadingStrategy::Fixed &&
+            (c.joltThreads < 1 || c.joltThreads > 64))
+        {
+            error = "fixed threading strategy requires joltThreads in 1..64";
+            return false;
+        }
+        if (c.joltThreads < 0 || c.joltThreads > 64)
+        {
+            error = "joltThreads must be 0..64";
             return false;
         }
         if ((!c.sweepEnvVar.empty() || !c.sweepNtTopic.empty()) &&
@@ -201,6 +303,9 @@ namespace FRCBananaSim::Fleet
             add("--pose", Num(e.poseXM) + "," + Num(e.poseYM) + "," + Num(e.poseHeadingDeg));
         add("--lockstep-ack-timeout-ms", std::to_string(e.lockstepAckTimeoutMs));
         add("--lockstep-connect-timeout-s", Num(e.lockstepConnectTimeoutS));
+        const int joltThreads = ResolveJoltThreads(c);
+        if (joltThreads > 0)
+            add("--jolt-threads", std::to_string(joltThreads));
         if (!c.robotFolder.empty())
             add("--robot", c.robotFolder);
         return args;
@@ -395,6 +500,73 @@ namespace FRCBananaSim::Fleet
                                    (exists ? " [exists]" : " [MISSING]"));
         }
 
+        // Fast-path: check derived/exe directories directly first (1 level deep).
+        // Only fall back to a bounded recursive build-tree scan if wpilibc.dll
+        // or a ds_socket extension is still unresolved.
+        struct FoundDir { std::string dir; std::vector<std::string> dlls; int score = 0; };
+        std::map<std::string, FoundDir> found; // lower dir -> entry
+        const std::string wantCfg = Lower(plan.config);
+        const std::string wantArch = Lower(plan.arch);
+        size_t scanned = 0;
+        auto recordDllFile = [&](const std::filesystem::path& p) {
+            const std::string name = Lower(p.filename().string());
+            if (!IsKnownRobotDll(name)) return;
+            const std::string dir = p.parent_path().string();
+            auto& fd = found[Lower(dir)];
+            if (fd.dir.empty()) fd.dir = dir;
+            AddUnique(fd.dlls, name);
+            if (name == "wpilibc.dll" || name == "wpilibcd.dll")
+                out.foundWpilibc = true;
+            if ((name == "halsim_ds_socket.dll" ||
+                 name == "halsim_ds_socketd.dll") &&
+                out.dsSocketDll.empty())
+                out.dsSocketDll = p.string();
+        };
+
+        std::vector<std::string> fastDirs;
+        if (!plan.buildDir.empty() && !plan.arch.empty() && !plan.config.empty())
+        {
+            const std::string installBase =
+                plan.buildDir + "\\install\\frcUserProgram\\" + plan.arch + "\\" + plan.config;
+            AddUnique(fastDirs, installBase + "\\lib");
+            AddUnique(fastDirs, installBase + "\\bin");
+        }
+        const std::string exeDir = DirOf(c.robotExe);
+        if (!exeDir.empty()) AddUnique(fastDirs, exeDir);
+        bool fastHasWpilibc = false;
+        std::string fastDsSocket;
+        for (const auto& dir : fastDirs)
+        {
+            const std::string fsDir = FsPath(dir);
+            if (!std::filesystem::is_directory(fsDir, ec)) continue;
+            std::filesystem::directory_iterator it(
+                fsDir, std::filesystem::directory_options::skip_permission_denied, ec);
+            for (const auto& entry : it)
+            {
+                if (ec) break;
+                ++scanned;
+                std::error_code fec;
+                if (!entry.is_regular_file(fec)) continue;
+                recordDllFile(entry.path());
+                const std::string name = Lower(entry.path().filename().string());
+                if (name == "wpilibc.dll" || name == "wpilibcd.dll")
+                    fastHasWpilibc = true;
+                if ((name == "halsim_ds_socket.dll" ||
+                     name == "halsim_ds_socketd.dll") &&
+                    fastDsSocket.empty())
+                    fastDsSocket = entry.path().string();
+            }
+        }
+
+        const bool derivedDsExists =
+            !plan.dsSocketDll.empty() &&
+            std::filesystem::is_regular_file(FsPath(plan.dsSocketDll), ec);
+        // Only skip the build-tree scan when the self-contained install/lib or
+        // exe dir already bundles both wpilibc and ds_socket (not jni-only fallback
+        // where vendor DLLs still live in tmp/vendor).
+        const bool fastPathComplete =
+            fastHasWpilibc && (!fastDsSocket.empty() || derivedDsExists);
+
         // Search roots: the project build tree (standard layout),
         // else the nearest ancestor folder named "build", else
         // the exe's own folder.
@@ -412,45 +584,44 @@ namespace FRCBananaSim::Fleet
                     AddUnique(roots, root);
                     break;
                 }
-            if (roots.empty()) AddUnique(roots, DirOf(c.robotExe));
+            if (roots.empty()) AddUnique(roots, exeDir);
         }
         out.searchRoot = roots.empty() ? std::string() : roots.front();
 
-        struct FoundDir { std::string dir; std::vector<std::string> dlls; int score = 0; };
-        std::map<std::string, FoundDir> found; // lower dir -> entry
-        const std::string wantCfg = Lower(plan.config);
-        const std::string wantArch = Lower(plan.arch);
-        size_t scanned = 0;
-        for (const auto& root : roots)
+        if (!fastPathComplete)
         {
-            const std::string fsRoot = FsPath(root);
-            if (!std::filesystem::is_directory(fsRoot, ec))
+            for (const auto& root : roots)
             {
-                out.logLines.push_back("dll search root " + root + " [MISSING]");
-                continue;
-            }
-            out.logLines.push_back("dll search root " + root + " [exists]");
-            std::filesystem::recursive_directory_iterator it(
-                fsRoot, std::filesystem::directory_options::skip_permission_denied, ec);
-            const std::filesystem::recursive_directory_iterator end;
-            for (; !ec && it != end; it.increment(ec))
-            {
-                if (++scanned > 60000) break; // bounded: build trees can be huge
-                if (it.depth() > 10) { it.disable_recursion_pending(); continue; }
-                std::error_code fec;
-                if (!it->is_regular_file(fec)) continue;
-                const std::string name = Lower(it->path().filename().string());
-                if (!IsKnownRobotDll(name)) continue;
-                const std::string dir = it->path().parent_path().string();
-                auto& fd = found[Lower(dir)];
-                if (fd.dir.empty()) fd.dir = dir;
-                AddUnique(fd.dlls, name);
-                if (name == "wpilibc.dll" || name == "wpilibcd.dll")
-                    out.foundWpilibc = true;
-                if ((name == "halsim_ds_socket.dll" ||
-                     name == "halsim_ds_socketd.dll") &&
-                    out.dsSocketDll.empty())
-                    out.dsSocketDll = it->path().string();
+                const std::string fsRoot = FsPath(root);
+                if (!std::filesystem::is_directory(fsRoot, ec))
+                {
+                    out.logLines.push_back("dll search root " + root + " [MISSING]");
+                    continue;
+                }
+                out.logLines.push_back("dll search root " + root + " [exists]");
+                std::filesystem::recursive_directory_iterator it(
+                    fsRoot, std::filesystem::directory_options::skip_permission_denied, ec);
+                const std::filesystem::recursive_directory_iterator end;
+                for (; !ec && it != end; it.increment(ec))
+                {
+                    if (++scanned > 60000) break; // bounded: build trees can be huge
+                    if (it.depth() > 10) { it.disable_recursion_pending(); continue; }
+                    std::error_code fec;
+                    if (!it->is_regular_file(fec))
+                    {
+                        const std::string dname = Lower(it->path().filename().string());
+                        if (dname == "cmakefiles" || dname == ".git" || dname == ".vs" ||
+                            dname == "obj" || dname == "linuxathena" || dname == "roborio" ||
+                            EndsWithCI(dname, ".dir") ||
+                            (wantCfg == "release" && dname == "debug") ||
+                            (wantCfg == "debug" && dname == "release"))
+                        {
+                            it.disable_recursion_pending();
+                        }
+                        continue;
+                    }
+                    recordDllFile(it->path());
+                }
             }
         }
 
@@ -822,12 +993,79 @@ namespace FRCBananaSim::Fleet
         std::chrono::steady_clock::time_point startedAt{};
 #if defined(_WIN32)
         HANDLE job = nullptr;
+        // Cached lower(name) -> {origName, value} populated once per Start().
+        std::map<std::string, std::pair<std::string, std::string>> cachedBaseEnv;
+        void RefreshBaseEnvCache()
+        {
+            cachedBaseEnv.clear();
+            if (LPCH block = GetEnvironmentStringsA())
+            {
+                for (const char* p = block; *p; p += std::strlen(p) + 1)
+                {
+                    const std::string entry = p;
+                    const size_t eq = entry.find('=');
+                    if (eq != std::string::npos && eq > 0)
+                    {
+                        const std::string key = entry.substr(0, eq);
+                        cachedBaseEnv[Lower(key)] = { key, entry.substr(eq + 1) };
+                    }
+                }
+                FreeEnvironmentStringsA(block);
+            }
+        }
 #endif
+
+        static uint64_t ComputeWorkerAffinityMask(AffinityMode mode, int workerIdx)
+        {
+#if defined(_WIN32)
+            if (mode == AffinityMode::Unpinned || workerIdx < 0) return 0;
+            DWORD_PTR procMask = 0, sysMask = 0;
+            if (!GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask) || procMask == 0)
+                return 0;
+            std::vector<int> evenCpus, oddCpus, allCpus;
+            for (int bit = 0; bit < static_cast<int>(sizeof(DWORD_PTR) * 8); ++bit)
+            {
+                if ((procMask & (DWORD_PTR(1) << bit)) != 0)
+                {
+                    allCpus.push_back(bit);
+                    if ((bit & 1) == 0) evenCpus.push_back(bit);
+                    else oddCpus.push_back(bit);
+                }
+            }
+            if (allCpus.empty()) return 0;
+            if (mode == AffinityMode::PhysicalFirst)
+            {
+                std::vector<int> ordered = evenCpus;
+                ordered.insert(ordered.end(), oddCpus.begin(), oddCpus.end());
+                const int cpu = ordered[static_cast<size_t>(workerIdx) % ordered.size()];
+                return static_cast<uint64_t>(DWORD_PTR(1) << cpu);
+            }
+            if (mode == AffinityMode::CorePair)
+            {
+                if (evenCpus.empty())
+                    return static_cast<uint64_t>(DWORD_PTR(1) << allCpus[static_cast<size_t>(workerIdx) % allCpus.size()]);
+                const int evenBit = evenCpus[static_cast<size_t>(workerIdx) % evenCpus.size()];
+                DWORD_PTR mask = (DWORD_PTR(1) << evenBit);
+                if (evenBit + 1 < static_cast<int>(sizeof(DWORD_PTR) * 8) &&
+                    (procMask & (DWORD_PTR(1) << (evenBit + 1))) != 0)
+                {
+                    mask |= (DWORD_PTR(1) << (evenBit + 1));
+                }
+                return static_cast<uint64_t>(mask);
+            }
+#else
+            (void)mode;
+            (void)workerIdx;
+#endif
+            return 0;
+        }
 
         bool Spawn(const std::string& exe, const std::vector<std::string>& args,
                    const std::map<std::string, std::string>& extraEnv,
                    ChildProcess& child, std::string& error,
-                   const std::string& cwdOverride = "")
+                   const std::string& cwdOverride = "",
+                   uint64_t affinityMask = 0,
+                   bool belowNormalPriority = false)
         {
 #if defined(_WIN32)
             SECURITY_ATTRIBUTES sa{};
@@ -841,35 +1079,19 @@ namespace FRCBananaSim::Fleet
             }
             SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
 
-            // Environment block: inherited + overrides.
-            std::map<std::string, std::string> env;
-            if (LPCH block = GetEnvironmentStringsA())
-            {
-                for (const char* p = block; *p; p += std::strlen(p) + 1)
-                {
-                    const std::string entry = p;
-                    const size_t eq = entry.find('=');
-                    if (eq != std::string::npos && eq > 0)
-                        env[entry.substr(0, eq)] = entry.substr(eq + 1);
-                }
-                FreeEnvironmentStringsA(block);
-            }
-            // Case-insensitive override: inherited "Path" must not
-            // survive next to our "PATH" (Windows would keep both
-            // and the child could read either).
+            if (cachedBaseEnv.empty()) RefreshBaseEnvCache();
+            auto merged = cachedBaseEnv;
             for (const auto& [k, v] : extraEnv)
             {
-                for (auto it = env.begin(); it != env.end();)
-                {
-                    if (Lower(it->first) == Lower(k)) it = env.erase(it);
-                    else ++it;
-                }
-                env[k] = v;
+                merged[Lower(k)] = { k, v };
             }
             std::string envBlock;
-            for (const auto& [k, v] : env)
+            envBlock.reserve(8192);
+            for (const auto& [lk, kv] : merged)
             {
-                envBlock += k + "=" + v;
+                envBlock += kv.first;
+                envBlock.push_back('=');
+                envBlock += kv.second;
                 envBlock.push_back('\0');
             }
             envBlock.push_back('\0');
@@ -889,9 +1111,11 @@ namespace FRCBananaSim::Fleet
             const std::string cwdStr = !cwdOverride.empty() ? cwdOverride
                                        : config.workingDirectory;
             const char* cwd = cwdStr.empty() ? nullptr : cwdStr.c_str();
+            DWORD flags = CREATE_NO_WINDOW;
+            if (belowNormalPriority) flags |= BELOW_NORMAL_PRIORITY_CLASS;
             const BOOL ok = CreateProcessA(
                 nullptr, cmdBuf.data(), nullptr, nullptr, TRUE,
-                CREATE_NO_WINDOW, envBlock.data(), cwd, &si, &pi);
+                flags, envBlock.data(), cwd, &si, &pi);
             CloseHandle(writePipe);
             if (!ok)
             {
@@ -900,6 +1124,8 @@ namespace FRCBananaSim::Fleet
                 CloseHandle(readPipe);
                 return false;
             }
+            if (affinityMask != 0)
+                SetProcessAffinityMask(pi.hProcess, static_cast<DWORD_PTR>(affinityMask));
             CloseHandle(pi.hThread);
             child.process = pi.hProcess;
             child.stdoutRead = readPipe;
@@ -908,6 +1134,8 @@ namespace FRCBananaSim::Fleet
             child.started = true;
             return true;
 #else
+            (void)affinityMask;
+            (void)belowNormalPriority;
             int pipeFds[2];
             if (pipe(pipeFds) != 0)
             {
@@ -1312,6 +1540,34 @@ namespace FRCBananaSim::Fleet
             }
             return env;
         };
+        // Precompute shared base env templates once per Start() so the worker spawn
+        // loop avoids repeated DeriveRobotLaunchPlan + O(N^2) PATH splitting.
+        const auto staticHeadlessEnv = allocs.empty()
+            ? std::map<std::string, std::string>{}
+            : BuildRobotEnv(config, allocs[0]);
+        const auto staticRobotEnv = (config.robotExe.empty() || allocs.empty())
+            ? std::map<std::string, std::string>{}
+            : robotEnvFor(allocs[0]);
+        auto patchWorkerEnv = [&](std::map<std::string, std::string> env,
+                                  const WorkerAllocation& a) {
+            env["BANANASIM_SHM_NAME"] = a.shmName;
+            env["HALSIMWS_PORT"] = std::to_string(a.wsPort);
+            env["NT4_PORT"] = std::to_string(a.nt4Port);
+            env["BANANASIM_FLEET_WORKER"] = std::to_string(a.index);
+            env["BANANASIM_FLEET_SEED"] = std::to_string(a.seed);
+            if (config.env.limelight != Headless::LimelightMode::None)
+            {
+                env["BANANASIM_LIMELIGHT_HTTP_PORT"] = std::to_string(a.limelightPortBase);
+                env["BANANASIM_LIMELIGHT_WEB_PORT"] = std::to_string(a.limelightPortBase + 1);
+                env["BANANASIM_LIMELIGHT_REST_PORT"] = std::to_string(a.limelightPortBase + 7);
+            }
+            if (!config.sweepEnvVar.empty())
+                env[config.sweepEnvVar] = a.sweepValue;
+            return env;
+        };
+#if defined(_WIN32)
+        m_impl->RefreshBaseEnvCache();
+#endif
 #if defined(_WIN32)
         // Children inherit the error mode: a robot exe that still
         // cannot find a DLL must exit nonzero, not pop a modal
@@ -1364,9 +1620,14 @@ namespace FRCBananaSim::Fleet
             std::string cmd = config.headlessExe;
             for (const auto& a : args) cmd += " " + a;
             AppendWorkerLogLine(st, "fleet", "headless: " + cmd);
+            auto headlessEnv = patchWorkerEnv(staticHeadlessEnv, allocs[i]);
+            const AffinityMode effectiveAffinity = ResolveAffinityMode(config);
+            const uint64_t affinityMask =
+                m_impl->ComputeWorkerAffinityMask(effectiveAffinity, static_cast<int>(i));
             if (!m_impl->Spawn(config.headlessExe, args,
-                               BuildRobotEnv(config, allocs[i]),
-                               m_impl->headless[i], error))
+                               headlessEnv,
+                               m_impl->headless[i], error,
+                               "", affinityMask, config.belowNormalPriority))
             {
                 error = "worker " + std::to_string(i) + " headless: " + error;
                 m_impl->Teardown();
@@ -1375,7 +1636,7 @@ namespace FRCBananaSim::Fleet
             }
             if (!config.robotExe.empty())
             {
-                const auto robotEnv = robotEnvFor(allocs[i]);
+                const auto robotEnv = patchWorkerEnv(staticRobotEnv, allocs[i]);
                 const std::string robotCwd =
                     config.workingDirectory.empty()
                         ? launchPlan.workingDirectory
@@ -1411,7 +1672,8 @@ namespace FRCBananaSim::Fleet
                                    robotEnv,
                                    m_impl->robot[i], error,
                                    config.workingDirectory.empty()
-                                       ? launchPlan.workingDirectory : ""))
+                                       ? launchPlan.workingDirectory : "",
+                                   affinityMask, config.belowNormalPriority))
                 {
                     error = "worker " + std::to_string(i) + " robot code: " + error;
                     m_impl->Teardown();

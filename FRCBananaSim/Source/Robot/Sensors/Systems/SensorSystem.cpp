@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Sensors/Systems/SensorSystem.h"
+#include "Physics/CustomBallSolver.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
@@ -17,6 +18,7 @@
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -41,6 +43,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
     void SensorSystem::SetOutputs(Control::SimOutputs* outputs)
     {
         externalOutputs = outputs;
+        nonMotorOutputsClearedOnce = false;
     }
 
     const Control::SimOutputs& SensorSystem::GetOutputs() const
@@ -61,24 +64,97 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         previousPlantLinearVelocityNWU = glm::dvec3(0.0);
 
         Control::SimOutputs& out = (externalOutputs != nullptr) ? *externalOutputs : currentOutputs;
-        for (auto entity : scene.Query<Components::IMUComponent>())
+        scene.Each<Components::IMUComponent>([&](Core::ECS::Core::Entity entity, Components::IMUComponent& imu)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* imu = scene.GetComponent<Components::IMUComponent>(entity);
-            if (!imu) continue;
-            imu->model.Reset(chassisOrientationNWU, rezeroGyro);
-            if (imu->isPrimary)
+            if (!IsEntityOwned(entity)) return;
+            imu.model.Reset(chassisOrientationNWU, rezeroGyro);
+            if (imu.isPrimary)
             {
-                out.gyroYaw = imu->model.GetYawRad();
-                out.gyroPitch = imu->model.GetPitchRad();
-                out.gyroRoll = imu->model.GetRollRad();
-                out.gyroYawRate = imu->model.GetYawRateRadPerSec();
-                out.accelSpecificForceMetersPerSec2 = imu->model.GetSpecificForceMetersPerSec2();
+                out.gyroYaw = imu.model.GetYawRad();
+                out.gyroPitch = imu.model.GetPitchRad();
+                out.gyroRoll = imu.model.GetRollRad();
+                out.gyroYawRate = imu.model.GetYawRateRadPerSec();
+                out.accelSpecificForceMetersPerSec2 = imu.model.GetSpecificForceMetersPerSec2();
             }
-        }
+        });
     }
 
     void SensorSystem::FixedUpdate(double dt)
+    {
+        FixedUpdate(dt, true);
+    }
+
+    void SensorSystem::RefreshSensorEntityCacheIfNeeded()
+    {
+        const std::size_t elevCount = scene.GetComponentCount<Mechanisms::Components::ElevatorComponent>();
+        const std::size_t armCount = scene.GetComponentCount<Mechanisms::Components::ArmComponent>();
+        const std::size_t flyCount = scene.GetComponentCount<Mechanisms::Components::FlywheelComponent>();
+        const std::size_t diffCount = scene.GetComponentCount<Robot::Mechanisms::Components::DifferentialComponent>();
+        const std::size_t encCount = scene.GetComponentCount<Components::EncoderComponent>();
+        const std::size_t imuCount = scene.GetComponentCount<Components::IMUComponent>();
+        const std::size_t limCount = scene.GetComponentCount<Components::LimitSwitchComponent>();
+        const std::size_t beamCount = scene.GetComponentCount<Components::BeamBreakComponent>();
+        const std::size_t anaCount = scene.GetComponentCount<Components::AnalogInputComponent>();
+
+        if (!sensorCacheDirty &&
+            elevCount == cachedElevatorCount &&
+            armCount == cachedArmCount &&
+            flyCount == cachedFlywheelCount &&
+            diffCount == cachedDiffCount &&
+            encCount == cachedEncoderCount &&
+            imuCount == cachedIMUCount &&
+            limCount == cachedLimitCount &&
+            beamCount == cachedBeamCount &&
+            anaCount == cachedAnalogCount)
+        {
+            return;
+        }
+
+        cachedElevatorCount = elevCount;
+        cachedArmCount = armCount;
+        cachedFlywheelCount = flyCount;
+        cachedDiffCount = diffCount;
+        cachedEncoderCount = encCount;
+        cachedIMUCount = imuCount;
+        cachedLimitCount = limCount;
+        cachedBeamCount = beamCount;
+        cachedAnalogCount = anaCount;
+
+        auto collect = [&]<typename CompT>(std::vector<Core::ECS::Core::Entity>& dst)
+        {
+            dst.clear();
+            if (!ownedEntities_.empty())
+            {
+                for (Core::ECS::Core::Entity e : ownedEntities_)
+                {
+                    if (scene.GetComponent<CompT>(e)) dst.push_back(e);
+                }
+            }
+            else
+            {
+                scene.Each<CompT>([&](Core::ECS::Core::Entity e, CompT&)
+                {
+                    if (IsEntityOwned(e)) dst.push_back(e);
+                });
+            }
+        };
+
+        collect.template operator()<Mechanisms::Components::ElevatorComponent>(ownedElevators);
+        collect.template operator()<Mechanisms::Components::ArmComponent>(ownedArms);
+        collect.template operator()<Mechanisms::Components::FlywheelComponent>(ownedFlywheels);
+        collect.template operator()<Robot::Mechanisms::Components::DifferentialComponent>(ownedDiffs);
+        collect.template operator()<Components::EncoderComponent>(ownedEncoders);
+        collect.template operator()<Components::IMUComponent>(ownedIMUs);
+        collect.template operator()<Components::LimitSwitchComponent>(ownedLimits);
+        collect.template operator()<Components::BeamBreakComponent>(ownedBeams);
+        collect.template operator()<Components::AnalogInputComponent>(ownedAnalogs);
+        collect.template operator()<Drivetrain::Components::SwerveChassisComponent>(ownedChassis);
+
+        sensorCacheDirty = false;
+        nonMotorOutputsClearedOnce = false;
+    }
+
+    void SensorSystem::FixedUpdate(double dt, bool allowRayQueries)
     {
         SIM_PROFILE_SCOPE("SensorSystem::FixedUpdate");
 
@@ -87,71 +163,86 @@ namespace FRCBananaSim::Robot::Sensors::Systems
             return;
         }
 
+        RefreshSensorEntityCacheIfNeeded();
+
         Control::SimOutputs& out = (externalOutputs != nullptr) ? *externalOutputs : currentOutputs;
-        // Reset every field this system owns so removed/stale producers
-        // cannot persist. Swerve steer/drive slots are overwritten by
-        // AssembleOutputs; gyro/accel below are written only here.
-        out.encoderPositions.fill(0.0); out.encoderVelocities.fill(0.0);
-        out.rotorPositionsRot.fill(0.0); out.rotorVelocitiesRps.fill(0.0);
-        out.motorCurrents.fill(0.0);
-        out.cancoderPositionsRot.fill(0.0); out.cancoderVelocitiesRps.fill(0.0);
-        out.dutyCyclePositionsRot.fill(0.0);
-        out.forwardLimitTriggered.fill(false); out.reverseLimitTriggered.fill(false);
-        out.digitalInputs = 0; out.analogInputs.fill(0.0);
-        out.gyroYaw = out.gyroPitch = out.gyroRoll = out.gyroYawRate = 0.0;
-        out.accelSpecificForceMetersPerSec2 = {0.0, 0.0, 0.0};
+        // Reset active producer arrays so removed/stale producers cannot persist.
+        const bool hasMotorSlots = !ownedElevators.empty() || !ownedArms.empty() ||
+            !ownedFlywheels.empty() || !ownedDiffs.empty() || !ownedEncoders.empty();
+        if (hasMotorSlots || !nonMotorOutputsClearedOnce)
+        {
+            out.encoderPositions.fill(0.0);
+            out.encoderVelocities.fill(0.0);
+            out.rotorPositionsRot.fill(0.0);
+            out.rotorVelocitiesRps.fill(0.0);
+            out.motorCurrents.fill(0.0);
+        }
+        if (!ownedEncoders.empty() || !nonMotorOutputsClearedOnce)
+        {
+            out.cancoderPositionsRot.fill(0.0);
+            out.cancoderVelocitiesRps.fill(0.0);
+            out.dutyCyclePositionsRot.fill(0.0);
+        }
+        if (!ownedLimits.empty() || !ownedBeams.empty() || !nonMotorOutputsClearedOnce)
+        {
+            out.forwardLimitTriggered.fill(false);
+            out.reverseLimitTriggered.fill(false);
+            out.digitalInputs = 0;
+        }
+        if (!ownedAnalogs.empty() || !nonMotorOutputsClearedOnce)
+        {
+            out.analogInputs.fill(0.0);
+        }
+        if (ownedIMUs.empty() && !nonMotorOutputsClearedOnce)
+        {
+            out.gyroYaw = out.gyroPitch = out.gyroRoll = out.gyroYawRate = 0.0;
+            out.accelSpecificForceMetersPerSec2 = {0.0, 0.0, 0.0};
+        }
+        nonMotorOutputsClearedOnce = true;
 
         // 1. Process Elevators -> Motor Slots Feedback
-        auto elevatorEntities = scene.Query<Mechanisms::Components::ElevatorComponent>();
-        for (auto entity : elevatorEntities)
+        for (Core::ECS::Core::Entity entity : ownedElevators)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* elevator = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity);
-            if (!elevator)
-            {
-                continue;
-            }
+            auto* elevatorPtr = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity);
+            if (!elevatorPtr) continue;
+            auto& elevator = *elevatorPtr;
 
-            double drumCircumference = 2.0 * std::numbers::pi * elevator->drumRadiusM;
-            double drumRevs = (drumCircumference > 1e-6) ? (elevator->totalCarriageHeightM / drumCircumference) : 0.0;
-            double drumRps = (drumCircumference > 1e-6) ? (elevator->totalCarriageVelocityMps / drumCircumference) : 0.0;
-            double perMotorCurrent = elevator->statorCurrentA / static_cast<double>(std::max(1u, elevator->motorCount));
+            double drumCircumference = 2.0 * std::numbers::pi * elevator.drumRadiusM;
+            double drumRevs = (drumCircumference > 1e-6) ? (elevator.totalCarriageHeightM / drumCircumference) : 0.0;
+            double drumRps = (drumCircumference > 1e-6) ? (elevator.totalCarriageVelocityMps / drumCircumference) : 0.0;
+            double perMotorCurrent = elevator.statorCurrentA / static_cast<double>(std::max(1u, elevator.motorCount));
 
-            for (uint32_t slot : elevator->motorSlots)
+            for (uint32_t slot : elevator.motorSlots)
             {
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    out.encoderPositions[slot] = elevator->totalCarriageHeightM;
-                    out.encoderVelocities[slot] = elevator->totalCarriageVelocityMps;
-                    out.rotorPositionsRot[slot] = drumRevs * elevator->gearRatio;
-                    out.rotorVelocitiesRps[slot] = drumRps * elevator->gearRatio;
+                    out.encoderPositions[slot] = elevator.totalCarriageHeightM;
+                    out.encoderVelocities[slot] = elevator.totalCarriageVelocityMps;
+                    out.rotorPositionsRot[slot] = drumRevs * elevator.gearRatio;
+                    out.rotorVelocitiesRps[slot] = drumRps * elevator.gearRatio;
                     out.motorCurrents[slot] = perMotorCurrent;
                 }
             }
         }
 
         // 2. Process Arms -> Motor Slots Feedback
-        auto armEntities = scene.Query<Mechanisms::Components::ArmComponent>();
-        for (auto entity : armEntities)
+        for (Core::ECS::Core::Entity entity : ownedArms)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* arm = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity);
-            if (!arm)
-            {
-                continue;
-            }
+            auto* armPtr = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity);
+            if (!armPtr) continue;
+            auto& arm = *armPtr;
 
             constexpr double invTwoPi = 1.0 / (2.0 * std::numbers::pi);
-            double rotorRot = arm->currentAngleRad * invTwoPi * arm->gearRatio;
-            double rotorRps = arm->currentVelocityRadPerSec * invTwoPi * arm->gearRatio;
-            double perMotorCurrent = arm->statorCurrentA / static_cast<double>(std::max(1u, arm->motorCount));
+            double rotorRot = arm.currentAngleRad * invTwoPi * arm.gearRatio;
+            double rotorRps = arm.currentVelocityRadPerSec * invTwoPi * arm.gearRatio;
+            double perMotorCurrent = arm.statorCurrentA / static_cast<double>(std::max(1u, arm.motorCount));
 
-            for (uint32_t slot : arm->motorSlots)
+            for (uint32_t slot : arm.motorSlots)
             {
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    out.encoderPositions[slot] = arm->currentAngleRad;
-                    out.encoderVelocities[slot] = arm->currentVelocityRadPerSec;
+                    out.encoderPositions[slot] = arm.currentAngleRad;
+                    out.encoderVelocities[slot] = arm.currentVelocityRadPerSec;
                     out.rotorPositionsRot[slot] = rotorRot;
                     out.rotorVelocitiesRps[slot] = rotorRps;
                     out.motorCurrents[slot] = perMotorCurrent;
@@ -160,27 +251,23 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         }
 
         // 3. Process Flywheels -> Motor Slots Feedback
-        auto flywheelEntities = scene.Query<Mechanisms::Components::FlywheelComponent>();
-        for (auto entity : flywheelEntities)
+        for (Core::ECS::Core::Entity entity : ownedFlywheels)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* flywheel = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity);
-            if (!flywheel)
-            {
-                continue;
-            }
+            auto* flywheelPtr = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity);
+            if (!flywheelPtr) continue;
+            auto& flywheel = *flywheelPtr;
 
             constexpr double invTwoPi = 1.0 / (2.0 * std::numbers::pi);
-            double rotorRot = flywheel->angularPositionRad * invTwoPi * flywheel->gearRatio;
-            double rotorRps = flywheel->angularVelocityRadPerSec * invTwoPi * flywheel->gearRatio;
-            double perMotorCurrent = flywheel->statorCurrentA / static_cast<double>(std::max(1u, flywheel->motorCount));
+            double rotorRot = flywheel.angularPositionRad * invTwoPi * flywheel.gearRatio;
+            double rotorRps = flywheel.angularVelocityRadPerSec * invTwoPi * flywheel.gearRatio;
+            double perMotorCurrent = flywheel.statorCurrentA / static_cast<double>(std::max(1u, flywheel.motorCount));
 
-            for (uint32_t slot : flywheel->motorSlots)
+            for (uint32_t slot : flywheel.motorSlots)
             {
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    out.encoderPositions[slot] = flywheel->angularPositionRad;
-                    out.encoderVelocities[slot] = flywheel->angularVelocityRadPerSec;
+                    out.encoderPositions[slot] = flywheel.angularPositionRad;
+                    out.encoderVelocities[slot] = flywheel.angularVelocityRadPerSec;
                     out.rotorPositionsRot[slot] = rotorRot;
                     out.rotorVelocitiesRps[slot] = rotorRps;
                     out.motorCurrents[slot] = perMotorCurrent;
@@ -189,52 +276,47 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         }
 
         // 3b. Process Differential Mechanism Rotors & Joint Coordinates
-        auto diffEntities = scene.Query<Robot::Mechanisms::Components::DifferentialComponent>();
-        for (auto entity : diffEntities)
+        for (Core::ECS::Core::Entity entity : ownedDiffs)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* diff = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
-            if (!diff) { continue; }
+            auto* diffPtr = scene.GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(entity);
+            if (!diffPtr) continue;
+            auto& diff = *diffPtr;
 
             constexpr double invTwoPi = 1.0 / (2.0 * std::numbers::pi);
 
             // Motor A (Pitch Joint Angle & Motor A Rotor)
-            if (diff->motorSlotA < Control::MAX_MOTOR_SLOTS)
+            if (diff.motorSlotA < Control::MAX_MOTOR_SLOTS)
             {
-                out.encoderPositions[diff->motorSlotA] = diff->jointPositionsRad.x;
-                out.encoderVelocities[diff->motorSlotA] = diff->jointVelocitiesRadS.x;
-                out.rotorPositionsRot[diff->motorSlotA] = diff->motorRotorAnglesRad.x * invTwoPi;
-                out.rotorVelocitiesRps[diff->motorSlotA] = diff->motorRotorSpeedsRadS.x * invTwoPi;
-                out.motorCurrents[diff->motorSlotA] = diff->motorStatorCurrentsA.x;
+                out.encoderPositions[diff.motorSlotA] = diff.jointPositionsRad.x;
+                out.encoderVelocities[diff.motorSlotA] = diff.jointVelocitiesRadS.x;
+                out.rotorPositionsRot[diff.motorSlotA] = diff.motorRotorAnglesRad.x * invTwoPi;
+                out.rotorVelocitiesRps[diff.motorSlotA] = diff.motorRotorSpeedsRadS.x * invTwoPi;
+                out.motorCurrents[diff.motorSlotA] = diff.motorStatorCurrentsA.x;
             }
 
             // Motor B (Roll Joint Angle & Motor B Rotor)
-            if (diff->motorSlotB < Control::MAX_MOTOR_SLOTS)
+            if (diff.motorSlotB < Control::MAX_MOTOR_SLOTS)
             {
-                out.encoderPositions[diff->motorSlotB] = diff->jointPositionsRad.y;
-                out.encoderVelocities[diff->motorSlotB] = diff->jointVelocitiesRadS.y;
-                out.rotorPositionsRot[diff->motorSlotB] = diff->motorRotorAnglesRad.y * invTwoPi;
-                out.rotorVelocitiesRps[diff->motorSlotB] = diff->motorRotorSpeedsRadS.y * invTwoPi;
-                out.motorCurrents[diff->motorSlotB] = diff->motorStatorCurrentsA.y;
+                out.encoderPositions[diff.motorSlotB] = diff.jointPositionsRad.y;
+                out.encoderVelocities[diff.motorSlotB] = diff.jointVelocitiesRadS.y;
+                out.rotorPositionsRot[diff.motorSlotB] = diff.motorRotorAnglesRad.y * invTwoPi;
+                out.rotorVelocitiesRps[diff.motorSlotB] = diff.motorRotorSpeedsRadS.y * invTwoPi;
+                out.motorCurrents[diff.motorSlotB] = diff.motorStatorCurrentsA.y;
             }
         }
 
         // 4. Process Standalone Encoders & CANcoders
-        auto encoderEntities = scene.Query<Components::EncoderComponent>();
-        for (auto entity : encoderEntities)
+        for (Core::ECS::Core::Entity entity : ownedEncoders)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* enc = scene.GetComponent<Components::EncoderComponent>(entity);
-            if (!enc)
-            {
-                continue;
-            }
+            auto* encPtr = scene.GetComponent<Components::EncoderComponent>(entity);
+            if (!encPtr) continue;
+            auto& enc = *encPtr;
 
             double jointPos = 0.0;
             double jointVel = 0.0;
-            if (enc->targetJoint != Core::ECS::Core::invalidEntity)
+            if (enc.targetJoint != Core::ECS::Core::invalidEntity)
             {
-                auto* joint = scene.GetComponent<Physics::Components::JointComponent>(enc->targetJoint);
+                auto* joint = scene.GetComponent<Physics::Components::JointComponent>(enc.targetJoint);
                 if (joint)
                 {
                     jointPos = joint->currentPosition;
@@ -242,161 +324,172 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 }
             }
 
-            enc->model.Update(jointPos, jointVel, dt);
+            enc.model.Update(jointPos, jointVel, dt);
 
-            if (enc->bindingType == Components::EncoderBindingType::CANcoder)
+            if (enc.bindingType == Components::EncoderBindingType::CANcoder)
             {
-                if (enc->slot < Control::MAX_CANCODER_SLOTS)
+                if (enc.slot < Control::MAX_CANCODER_SLOTS)
                 {
-                    out.cancoderPositionsRot[enc->slot] = enc->model.GetPositionRotations();
-                    out.cancoderVelocitiesRps[enc->slot] = enc->model.GetVelocityRps();
+                    out.cancoderPositionsRot[enc.slot] = enc.model.GetPositionRotations();
+                    out.cancoderVelocitiesRps[enc.slot] = enc.model.GetVelocityRps();
                 }
             }
-            else if (enc->bindingType == Components::EncoderBindingType::MotorRotor)
+            else if (enc.bindingType == Components::EncoderBindingType::MotorRotor)
             {
-                if (enc->slot < Control::MAX_MOTOR_SLOTS)
+                if (enc.slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    out.rotorPositionsRot[enc->slot] = enc->model.GetPositionRotations();
-                    out.rotorVelocitiesRps[enc->slot] = enc->model.GetVelocityRps();
+                    out.rotorPositionsRot[enc.slot] = enc.model.GetPositionRotations();
+                    out.rotorVelocitiesRps[enc.slot] = enc.model.GetVelocityRps();
                 }
             }
-            else if (enc->bindingType == Components::EncoderBindingType::DutyCycle)
+            else if (enc.bindingType == Components::EncoderBindingType::DutyCycle)
             {
                 // Duty-cycle encoders report absolute position in [0, 1) rotations.
-                const double posRot = enc->model.GetPositionRotations();
+                const double posRot = enc.model.GetPositionRotations();
                 const double wrappedRot = posRot - std::floor(posRot);
-                if (enc->slot < Control::MAX_DUTY_CYCLE_ENCODERS)
+                if (enc.slot < Control::MAX_DUTY_CYCLE_ENCODERS)
                 {
-                    out.dutyCyclePositionsRot[enc->slot] = wrappedRot;
+                    out.dutyCyclePositionsRot[enc.slot] = wrappedRot;
                 }
             }
         }
 
-        // 5. Process 6-Axis IMUs (Pigeon 2 / navX). Single gyro producer:
-        // the primary IMU model below. When a swerve plant exists it is fed
-        // plant orientation/angular velocity/linear accel (the same state
-        // that drives the chassis), not the Jolt body's half-step-lagged
-        // pose; yaw/pitch/roll/rate/accel therefore agree by construction.
-        bool hasPlantFeed = false;
-        glm::dvec3 plantBodyAngularVelocityNWU(0.0);
-        glm::dvec3 plantWorldLinearAccelNWU(0.0);
-        glm::dquat plantOrientationNWU(1.0, 0.0, 0.0, 0.0);
-        for (auto chassisEntity : scene.Query<Drivetrain::Components::SwerveChassisComponent>())
+        // 5. Process 6-Axis IMUs (Pigeon 2 / navX)
+        if (!ownedIMUs.empty())
         {
-            if (boundChassisEntity != Core::ECS::Core::invalidEntity && chassisEntity != boundChassisEntity) continue;
-            if (!IsEntityOwned(chassisEntity)) continue;
-            auto* chassis = scene.GetComponent<Drivetrain::Components::SwerveChassisComponent>(chassisEntity);
-            if (!chassis || !chassis->drivetrainModel) continue;
-            const auto& motion = chassis->drivetrainModel->GetChassisState();
-            plantOrientationNWU = glm::normalize(glm::dquat(
-                motion.orientation.w, motion.orientation.x,
-                motion.orientation.y, motion.orientation.z));
-            // Plant angular velocity is world NWU; the IMU model takes
-            // chassis-body NWU.
-            plantBodyAngularVelocityNWU =
-                glm::transpose(glm::mat3_cast(plantOrientationNWU)) *
-                glm::dvec3(motion.angularVelocity);
-            const glm::dvec3 plantLinearVelocityNWU(motion.linearVelocity);
-            if (hasPreviousPlantLinearVelocity)
+            bool hasPlantFeed = false;
+            glm::dvec3 plantBodyAngularVelocityNWU(0.0);
+            glm::dvec3 plantWorldLinearAccelNWU(0.0);
+            glm::dquat plantOrientationNWU(1.0, 0.0, 0.0, 0.0);
+            auto feedFromChassis = [&](Core::ECS::Core::Entity chassisEntity, const Drivetrain::Components::SwerveChassisComponent& chassis)
             {
-                plantWorldLinearAccelNWU =
-                    (plantLinearVelocityNWU - previousPlantLinearVelocityNWU) / dt;
+                if (hasPlantFeed || !IsEntityOwned(chassisEntity) || !chassis.drivetrainModel) return;
+                const auto& motion = chassis.drivetrainModel->GetChassisState();
+                plantOrientationNWU = glm::normalize(glm::dquat(
+                    motion.orientation.w, motion.orientation.x,
+                    motion.orientation.y, motion.orientation.z));
+                plantBodyAngularVelocityNWU =
+                    glm::transpose(glm::mat3_cast(plantOrientationNWU)) *
+                    glm::dvec3(motion.angularVelocity);
+                const glm::dvec3 plantLinearVelocityNWU(motion.linearVelocity);
+                if (hasPreviousPlantLinearVelocity)
+                {
+                    plantWorldLinearAccelNWU =
+                        (plantLinearVelocityNWU - previousPlantLinearVelocityNWU) / dt;
+                }
+                previousPlantLinearVelocityNWU = plantLinearVelocityNWU;
+                hasPreviousPlantLinearVelocity = true;
+                hasPlantFeed = true;
+            };
+            if (boundChassisEntity != Core::ECS::Core::invalidEntity)
+            {
+                if (const auto* chassis = scene.GetComponent<Drivetrain::Components::SwerveChassisComponent>(boundChassisEntity))
+                {
+                    feedFromChassis(boundChassisEntity, *chassis);
+                }
             }
-            previousPlantLinearVelocityNWU = plantLinearVelocityNWU;
-            hasPreviousPlantLinearVelocity = true;
-            hasPlantFeed = true;
-            break;
-        }
-        if (!hasPlantFeed) hasPreviousPlantLinearVelocity = false;
-
-        auto imuEntities = scene.Query<Components::IMUComponent>();
-        for (auto entity : imuEntities)
-        {
-            if (!IsEntityOwned(entity)) continue;
-            auto* imu = scene.GetComponent<Components::IMUComponent>(entity);
-            if (!imu)
+            else if (!ownedEntities_.empty())
             {
-                continue;
-            }
-
-            if (imu->useKinematicOverride)
-            {
-                imu->model.Update(imu->overrideAngularVelocityNWU,
-                    imu->overrideLinearAccelNWU,
-                    imu->overrideOrientationNWU,
-                    dt);
-            }
-            else if (hasPlantFeed)
-            {
-                imu->model.Update(plantBodyAngularVelocityNWU,
-                    plantWorldLinearAccelNWU,
-                    plantOrientationNWU,
-                    dt);
+                for (Core::ECS::Core::Entity chassisEntity : ownedChassis)
+                {
+                    if (const auto* chassis = scene.GetComponent<Drivetrain::Components::SwerveChassisComponent>(chassisEntity))
+                    {
+                        feedFromChassis(chassisEntity, *chassis);
+                    }
+                }
             }
             else
             {
-                glm::dvec3 angularVelNWU(0.0);
-                glm::dvec3 linearAccelNWU(0.0);
-                glm::dquat orientationNWU(1.0, 0.0, 0.0, 0.0);
-
-                if (imu->parentChassis != Core::ECS::Core::invalidEntity && joltContext && joltContext->IsInitialized())
+                scene.Each<Drivetrain::Components::SwerveChassisComponent>(
+                    [&](Core::ECS::Core::Entity chassisEntity, const Drivetrain::Components::SwerveChassisComponent& chassis)
                 {
-                    auto* rb = scene.GetComponent<Physics::Components::RigidBodyComponent>(imu->parentChassis);
-                    if (rb && !rb->bodyID.IsInvalid())
+                    feedFromChassis(chassisEntity, chassis);
+                });
+            }
+            if (!hasPlantFeed) hasPreviousPlantLinearVelocity = false;
+
+            for (Core::ECS::Core::Entity entity : ownedIMUs)
+            {
+                auto* imuPtr = scene.GetComponent<Components::IMUComponent>(entity);
+                if (!imuPtr) continue;
+                auto& imu = *imuPtr;
+
+                if (imu.useKinematicOverride)
+                {
+                    imu.model.Update(imu.overrideAngularVelocityNWU,
+                        imu.overrideLinearAccelNWU,
+                        imu.overrideOrientationNWU,
+                        dt);
+                }
+                else if (hasPlantFeed)
+                {
+                    imu.model.Update(plantBodyAngularVelocityNWU,
+                        plantWorldLinearAccelNWU,
+                        plantOrientationNWU,
+                        dt);
+                }
+                else
+                {
+                    glm::dvec3 angularVelNWU(0.0);
+                    glm::dvec3 linearAccelNWU(0.0);
+                    glm::dquat orientationNWU(1.0, 0.0, 0.0, 0.0);
+
+                    if (imu.parentChassis != Core::ECS::Core::invalidEntity && joltContext && joltContext->IsInitialized())
                     {
-                        JPH::BodyInterface& bi = joltContext->GetBodyInterface();
-                        JPH::Vec3 joltAngVel = bi.GetAngularVelocity(rb->bodyID);
-                        JPH::Vec3 joltLinVel = bi.GetLinearVelocity(rb->bodyID);
-                        JPH::Quat joltRot = bi.GetRotation(rb->bodyID);
-
-                        glm::vec3 engineAngVel(joltAngVel.GetX(), joltAngVel.GetY(), joltAngVel.GetZ());
-                        glm::vec3 engineLinVel(joltLinVel.GetX(), joltLinVel.GetY(), joltLinVel.GetZ());
-                        glm::quat engineRot(joltRot.GetW(), joltRot.GetX(), joltRot.GetY(), joltRot.GetZ());
-
-                        glm::vec3 engineLinAccel(0.0f);
-                        if (hasPreviousChassisVelocity)
+                        auto* rb = scene.GetComponent<Physics::Components::RigidBodyComponent>(imu.parentChassis);
+                        if (rb && !rb->bodyID.IsInvalid())
                         {
-                            engineLinAccel = (engineLinVel - previousChassisVelocity) / static_cast<float>(dt);
-                        }
-                        previousChassisVelocity = engineLinVel;
-                        hasPreviousChassisVelocity = true;
+                            const JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
+                            JPH::Vec3 joltAngVel = bi.GetAngularVelocity(rb->bodyID);
+                            JPH::Vec3 joltLinVel = bi.GetLinearVelocity(rb->bodyID);
+                            JPH::Quat joltRot = bi.GetRotation(rb->bodyID);
 
-                        // Jolt angular velocity is world-frame; the IMU
-                        // model takes chassis-body NWU (accel stays world,
-                        // the model rotates it into the body frame).
-                        orientationNWU = Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(engineRot);
-                        angularVelNWU = glm::transpose(glm::mat3_cast(orientationNWU)) *
-                            glm::dvec3(Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineAngVel));
-                        linearAccelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineLinAccel);
+                            glm::vec3 engineAngVel(joltAngVel.GetX(), joltAngVel.GetY(), joltAngVel.GetZ());
+                            glm::vec3 engineLinVel(joltLinVel.GetX(), joltLinVel.GetY(), joltLinVel.GetZ());
+                            glm::quat engineRot(joltRot.GetW(), joltRot.GetX(), joltRot.GetY(), joltRot.GetZ());
+
+                            glm::vec3 engineLinAccel(0.0f);
+                            if (hasPreviousChassisVelocity)
+                            {
+                                engineLinAccel = (engineLinVel - previousChassisVelocity) / static_cast<float>(dt);
+                            }
+                            previousChassisVelocity = engineLinVel;
+                            hasPreviousChassisVelocity = true;
+
+                            orientationNWU = Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(engineRot);
+                            angularVelNWU = glm::transpose(glm::mat3_cast(orientationNWU)) *
+                                glm::dvec3(Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineAngVel));
+                            linearAccelNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engineLinAccel);
+                        }
                     }
+
+                    imu.model.Update(angularVelNWU, linearAccelNWU, orientationNWU, dt);
                 }
 
-                imu->model.Update(angularVelNWU, linearAccelNWU, orientationNWU, dt);
+                if (!imu.isPrimary) continue;
+                out.gyroYaw = imu.model.GetYawRad();
+                out.gyroPitch = imu.model.GetPitchRad();
+                out.gyroRoll = imu.model.GetRollRad();
+                out.gyroYawRate = imu.model.GetYawRateRadPerSec();
+                out.accelSpecificForceMetersPerSec2 = imu.model.GetSpecificForceMetersPerSec2();
             }
-
-            if (!imu->isPrimary) continue;
-            out.gyroYaw = imu->model.GetYawRad();
-            out.gyroPitch = imu->model.GetPitchRad();
-            out.gyroRoll = imu->model.GetRollRad();
-            out.gyroYawRate = imu->model.GetYawRateRadPerSec();
-            out.accelSpecificForceMetersPerSec2 = imu->model.GetSpecificForceMetersPerSec2();
+        }
+        else
+        {
+            hasPreviousPlantLinearVelocity = false;
         }
 
         // 6. Process Limit Switches
-        auto limitEntities = scene.Query<Components::LimitSwitchComponent>();
-        for (auto entity : limitEntities)
+        for (Core::ECS::Core::Entity entity : ownedLimits)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* limit = scene.GetComponent<Components::LimitSwitchComponent>(entity);
-            if (!limit)
-            {
-                continue;
-            }
+            auto* limitPtr = scene.GetComponent<Components::LimitSwitchComponent>(entity);
+            if (!limitPtr) continue;
+            auto& limit = *limitPtr;
 
             double jointPos = 0.0;
-            if (limit->targetJoint != Core::ECS::Core::invalidEntity)
+            if (limit.targetJoint != Core::ECS::Core::invalidEntity)
             {
-                auto* joint = scene.GetComponent<Physics::Components::JointComponent>(limit->targetJoint);
+                auto* joint = scene.GetComponent<Physics::Components::JointComponent>(limit.targetJoint);
                 if (joint)
                 {
                     jointPos = joint->currentPosition;
@@ -404,76 +497,85 @@ namespace FRCBananaSim::Robot::Sensors::Systems
             }
 
             // Hysteresis trip band evaluation
-            if (limit->isTriggered)
+            if (limit.isTriggered)
             {
-                if (jointPos < (limit->triggerMin - limit->hysteresis) || jointPos >(limit->triggerMax + limit->hysteresis))
+                if (jointPos < (limit.triggerMin - limit.hysteresis) || jointPos >(limit.triggerMax + limit.hysteresis))
                 {
-                    limit->isTriggered = false;
+                    limit.isTriggered = false;
                 }
             }
             else
             {
-                if (jointPos >= limit->triggerMin && jointPos <= limit->triggerMax)
+                if (jointPos >= limit.triggerMin && jointPos <= limit.triggerMax)
                 {
-                    limit->isTriggered = true;
+                    limit.isTriggered = true;
                 }
             }
 
-            limit->dioState = limit->normallyClosed ? !limit->isTriggered : limit->isTriggered;
+            limit.dioState = limit.normallyClosed ? !limit.isTriggered : limit.isTriggered;
 
-            if (limit->dioChannel < Control::MAX_DIO_CHANNELS)
+            if (limit.dioChannel < Control::MAX_DIO_CHANNELS)
             {
-                if (limit->dioState)
+                if (limit.dioState)
                 {
-                    out.digitalInputs |= (1u << limit->dioChannel);
+                    out.digitalInputs |= (1u << limit.dioChannel);
                 }
                 else
                 {
-                    out.digitalInputs &= ~(1u << limit->dioChannel);
+                    out.digitalInputs &= ~(1u << limit.dioChannel);
                 }
             }
 
-            if (limit->attachToMotorSlot && *limit->attachToMotorSlot < Control::MAX_MOTOR_SLOTS)
+            if (limit.attachToMotorSlot && *limit.attachToMotorSlot < Control::MAX_MOTOR_SLOTS)
             {
-                if (limit->direction == Components::LimitSwitchDirection::Forward)
+                if (limit.direction == Components::LimitSwitchDirection::Forward)
                 {
-                    out.forwardLimitTriggered[*limit->attachToMotorSlot] = limit->isTriggered;
+                    out.forwardLimitTriggered[*limit.attachToMotorSlot] = limit.isTriggered;
                 }
-                else if (limit->direction == Components::LimitSwitchDirection::Reverse)
+                else if (limit.direction == Components::LimitSwitchDirection::Reverse)
                 {
-                    out.reverseLimitTriggered[*limit->attachToMotorSlot] = limit->isTriggered;
+                    out.reverseLimitTriggered[*limit.attachToMotorSlot] = limit.isTriggered;
                 }
             }
         }
 
         // 7. Process Beam Breaks
-        auto beamEntities = scene.Query<Components::BeamBreakComponent>();
-        for (auto entity : beamEntities)
+        for (Core::ECS::Core::Entity entity : ownedBeams)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* beam = scene.GetComponent<Components::BeamBreakComponent>(entity);
-            if (!beam)
-            {
-                continue;
-            }
+            auto* beamPtr = scene.GetComponent<Components::BeamBreakComponent>(entity);
+            if (!beamPtr) continue;
+            auto& beam = *beamPtr;
 
-            bool isBroken = beam->isBroken;
+            bool isBroken = beam.isBroken;
 
-            // A. Physical Optical Ray Cast in Jolt Physics
-            if (joltContext && joltContext->IsInitialized())
+            // A. Physical Optical Ray Cast in Jolt Physics (200 Hz when allowRayQueries is true)
+            if (allowRayQueries && joltContext && joltContext->IsInitialized())
             {
-                JPH::BodyID parentBodyID;
-                if (beam->parentLink != Core::ECS::Core::invalidEntity)
+                if (beamFilterDirty || cachedBeamFilterParent != beam.parentLink)
                 {
-                    auto* rb = scene.GetComponent<Physics::Components::RigidBodyComponent>(beam->parentLink);
-                    if (rb && !rb->bodyID.IsInvalid() && joltContext->GetBodyInterface().IsAdded(rb->bodyID))
+                    cachedBeamFilter.Clear();
+                    if (beam.parentLink != Core::ECS::Core::invalidEntity)
                     {
-                        parentBodyID = rb->bodyID;
+                        auto* rb = scene.GetComponent<Physics::Components::RigidBodyComponent>(beam.parentLink);
+                        if (rb && !rb->bodyID.IsInvalid() && joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock().IsAdded(rb->bodyID))
+                        {
+                            cachedBeamFilter.IgnoreBody(rb->bodyID);
+                        }
                     }
+                    for (auto linkEnt : mRobotLinks)
+                    {
+                        auto* rbLink = scene.GetComponent<Physics::Components::RigidBodyComponent>(linkEnt);
+                        if (rbLink && !rbLink->bodyID.IsInvalid())
+                        {
+                            cachedBeamFilter.IgnoreBody(rbLink->bodyID);
+                        }
+                    }
+                    cachedBeamFilterParent = beam.parentLink;
+                    beamFilterDirty = false;
                 }
 
-                auto pEmitter = Robot::LinkFrame::GetWorld(scene, beam->parentLink, beam->emitterLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltContext).position;
-                auto pReceiver = Robot::LinkFrame::GetWorld(scene, beam->parentLink, beam->receiverLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltContext).position;
+                auto pEmitter = Robot::LinkFrame::GetWorld(scene, beam.parentLink, beam.emitterLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltContext).position;
+                auto pReceiver = Robot::LinkFrame::GetWorld(scene, beam.parentLink, beam.receiverLocalPosM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltContext).position;
                 glm::vec3 rayDir = pReceiver - pEmitter;
                 float rayLen = glm::length(rayDir);
 
@@ -483,91 +585,84 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                                       JPH::Vec3(rayDir.x, rayDir.y, rayDir.z));
                     JPH::RayCastResult hit;
 
-                    JPH::IgnoreMultipleBodiesFilter filter;
-                    if (!parentBodyID.IsInvalid())
+                    bool isOccluded = false;
                     {
-                        filter.IgnoreBody(parentBodyID);
+                        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+                        auto& profStats = Telemetry::SliceProfiler::Mutable();
+                        if (prof) ++profStats.beamBreakRaycastCalls;
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.beamBreakRaycastNs);
+                        isOccluded = joltContext->GetPhysicsSystem().GetNarrowPhaseQueryNoLock().CastRay(ray, hit, {}, {}, cachedBeamFilter);
                     }
-                    for (auto linkEnt : mRobotLinks)
-                    {
-                        auto* rbLink = scene.GetComponent<Physics::Components::RigidBodyComponent>(linkEnt);
-                        if (rbLink && !rbLink->bodyID.IsInvalid())
-                        {
-                            filter.IgnoreBody(rbLink->bodyID);
-                        }
-                    }
-
-                    bool isOccluded = joltContext->GetPhysicsSystem().GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter);
                     isBroken = (isOccluded && hit.mFraction <= 1.0f);
+                    if (!isBroken && customBallSolver)
+                    {
+                        isBroken = customBallSolver->RaycastAny(pEmitter, rayDir / rayLen, rayLen);
+                    }
                 }
             }
 
-            beam->isBroken = isBroken;
+            beam.isBroken = isBroken;
 
-            bool physicalActive = beam->normallyClosed ? !beam->isBroken : beam->isBroken;
+            bool physicalActive = beam.normallyClosed ? !beam.isBroken : beam.isBroken;
 
-            if (physicalActive != beam->dioState)
+            if (physicalActive != beam.dioState)
             {
-                beam->debounceTimerS += dt;
-                if (beam->debounceTimerS >= beam->debounceTimeS)
+                beam.debounceTimerS += dt;
+                if (beam.debounceTimerS >= beam.debounceTimeS)
                 {
-                    beam->dioState = physicalActive;
-                    beam->debounceTimerS = 0.0;
+                    beam.dioState = physicalActive;
+                    beam.debounceTimerS = 0.0;
                 }
             }
             else
             {
-                beam->debounceTimerS = 0.0;
+                beam.debounceTimerS = 0.0;
             }
 
-            if (beam->dioChannel < Control::MAX_DIO_CHANNELS)
+            if (beam.dioChannel < Control::MAX_DIO_CHANNELS)
             {
-                if (beam->dioState)
+                if (beam.dioState)
                 {
-                    out.digitalInputs |= (1u << beam->dioChannel);
+                    out.digitalInputs |= (1u << beam.dioChannel);
                 }
                 else
                 {
-                    out.digitalInputs &= ~(1u << beam->dioChannel);
+                    out.digitalInputs &= ~(1u << beam.dioChannel);
                 }
             }
         }
 
         // 8. Process Analog Inputs
-        auto analogEntities = scene.Query<Components::AnalogInputComponent>();
-        for (auto entity : analogEntities)
+        for (Core::ECS::Core::Entity entity : ownedAnalogs)
         {
-            if (!IsEntityOwned(entity)) continue;
-            auto* analog = scene.GetComponent<Components::AnalogInputComponent>(entity);
-            if (!analog)
-            {
-                continue;
-            }
+            auto* analogPtr = scene.GetComponent<Components::AnalogInputComponent>(entity);
+            if (!analogPtr) continue;
+            auto& analog = *analogPtr;
 
-            if (analog->mode == Components::AnalogInputMode::JointPosition)
+            if (analog.mode == Components::AnalogInputMode::JointPosition)
             {
                 double jointPos = 0.0;
-                if (analog->targetJoint != Core::ECS::Core::invalidEntity)
+                if (analog.targetJoint != Core::ECS::Core::invalidEntity)
                 {
-                    auto* joint = scene.GetComponent<Physics::Components::JointComponent>(analog->targetJoint);
+                    auto* joint = scene.GetComponent<Physics::Components::JointComponent>(analog.targetJoint);
                     if (joint)
                     {
                         jointPos = joint->currentPosition;
                     }
                 }
 
-                double span = analog->maxInputValue - analog->minInputValue;
-                double t = (std::abs(span) > 1e-9) ? std::clamp((jointPos - analog->minInputValue) / span, 0.0, 1.0) : 0.0;
-                analog->voltage = std::clamp(analog->minVoltage + t * (analog->maxVoltage - analog->minVoltage), 0.0, 5.0);
+                double span = analog.maxInputValue - analog.minInputValue;
+                double t = (std::abs(span) > 1e-9) ? std::clamp((jointPos - analog.minInputValue) / span, 0.0, 1.0) : 0.0;
+                analog.voltage = std::clamp(analog.minVoltage + t * (analog.maxVoltage - analog.minVoltage), 0.0, 5.0);
             }
-            else if (analog->mode == Components::AnalogInputMode::CustomVoltage)
+            else if (analog.mode == Components::AnalogInputMode::CustomVoltage)
             {
-                analog->voltage = std::clamp(analog->voltage, 0.0, 5.0);
+                analog.voltage = std::clamp(analog.voltage, 0.0, 5.0);
             }
 
-            if (analog->analogChannel < Control::MAX_ANALOG_INPUTS)
+            if (analog.analogChannel < Control::MAX_ANALOG_INPUTS)
             {
-                out.analogInputs[analog->analogChannel] = analog->voltage;
+                out.analogInputs[analog.analogChannel] = analog.voltage;
             }
         }
     }

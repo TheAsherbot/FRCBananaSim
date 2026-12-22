@@ -70,6 +70,11 @@
 
 
 
+namespace FRCBananaSim::Interaction::Systems
+{
+    struct RollerContactScratch;
+}
+
 namespace FRCBananaSim::Robot
 
 {
@@ -171,6 +176,18 @@ namespace FRCBananaSim::Robot
         std::optional<DeviceSlotMap> deviceSlotMap;
         std::vector<Core::ECS::Core::Entity> ownedEntities; ///< Every entity Assemble created.
 
+        // Lazy-cached component entity sublists for zero-allocation 1 kHz ApplyInputs.
+        std::vector<Core::ECS::Core::Entity> cachedInputElevators;
+        std::vector<Core::ECS::Core::Entity> cachedInputArms;
+        std::vector<Core::ECS::Core::Entity> cachedInputDifferentials;
+        std::vector<Core::ECS::Core::Entity> cachedInputServos;
+        std::vector<Core::ECS::Core::Entity> cachedInputFlywheels;
+        std::size_t cachedInputOwnedCount = 0;
+
+        // Per-robot scratch storage for zero-alloc 200 Hz subshape & roller updates.
+        std::vector<Physics::Systems::PhysicsSystem::MutableSubShapePoseUpdate> scratchSubShapeUpdates;
+        std::shared_ptr<Interaction::Systems::RollerContactScratch> rollerScratch;
+
 
 
         // System Pointers in 8-Stage Order
@@ -206,6 +223,9 @@ namespace FRCBananaSim::Robot
         bool collisionEnabled = true;
         bool usesExternalPhysics = false;
         bool usesExternalFlightAero = false;
+        // True after Assemble() or after a Jolt physics step so CompositeMassSystem
+        // refreshes once per Jolt update rather than re-reading frozen bodies at 1 kHz.
+        bool compositeMassNeedsRefresh = true;
 
         bool isSuccess = false;
 
@@ -352,8 +372,20 @@ namespace FRCBananaSim::Robot
          *  rollerDt < 0 defaults to dt. */
         static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt = -1.0);
 
+        /** Stage 2..3c isolated pre-physics (Elev/Mech/Diff and optional JointKinematics + NetTransforms FK). */
+        static void StepPrePhysicsIsolatedPlant(AssembledRobot& robot, double dt, bool includeJointAndNetFk);
+
+        /** Stage 3c..6a shared-scene/Jolt pre-physics (attached subshapes, rollers, flywheel recoil, composite mass, swerve, electrical). */
+        static void StepPrePhysicsRollersAndDynamics(AssembledRobot& robot, double dt, double rollerDt);
+
         /** Advances stages 7b..8 (analytic roller finalization, post-Jolt joint FK, sensors). */
         static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers = true);
+
+        /** Stage 7b shared-scene analytic roller finalization. */
+        static void FinalizeAnalyticRollers(AssembledRobot& robot);
+
+        /** Stage 7.5..8 isolated post-physics (post-Jolt JointKinematics + NetTransforms FK, sensors, refresh flag). */
+        static void StepPostPhysicsIsolated(AssembledRobot& robot, double dt, bool runPostJoltFk);
 
 
 
