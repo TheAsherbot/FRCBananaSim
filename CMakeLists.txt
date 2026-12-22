@@ -23,7 +23,7 @@ add_compile_definitions(
 )
 
 if (MSVC)
-    add_compile_options(/MP /W3 /permissive- /utf-8 "$<$<CONFIG:Release>:/Zi>")
+    add_compile_options(/MP /W3 /permissive- /utf-8 /arch:AVX2 "$<$<CONFIG:Release>:/Zi>")
     add_link_options("$<$<CONFIG:Release>:/DEBUG>" "$<$<CONFIG:Release>:/OPT:REF>" "$<$<CONFIG:Release>:/OPT:ICF>")
 endif()
 
