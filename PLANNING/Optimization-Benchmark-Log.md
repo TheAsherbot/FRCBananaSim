@@ -451,3 +451,21 @@ Measured prior to Trial 7A:
   - `drive-into-balls` (`Block_Field`, 5s): **`CompositeMassSystem` = `2.02 ms` (vs `4.23 ms`, -52.2% CPU)**, **`wallTimeS=0.670s` (`7.463x`, `avgMs=0.6605`)** (vs `0.691s / 0.6819`); `--ball-mode custom` `wallS=0.326s`, `avgMs=0.3189`.
   - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.874x`, `2w=40.013x`, `4w=79.474x`, `16w=238.858 aggSimS/wallS`.
   - **QA:** **`38 / 38`** targeted CTest suites passed (`23.39 s`, including `ArmFourBarFlywheelTest::TA5`), `SwerveAdapterTest` `T21/T15/T12/T17/T22` passed (pre-existing `T13` unchanged), `funnel-trace` **`4/5`** passed under multi-thread `JobSystemThreadPool` (Run 3 grazed `drive_floor_4balls`).
+
+---
+
+## Optimization #6 — Batch B (SHM / Dispatcher Transport Hot Path)
+
+### Trial 13A — Sorted Dispatcher Binding Caches, Direct `BuildSharedFeedback` Packing, Reusable Scratch Frames & Partial SHM Copy (**KEPT**)
+- **Hypothesis:** At `200 Hz` feedback / `50 Hz` command lockstep, `BuildSharedFeedback` called `BuildCanonicalFeedbackLocked` — heap-allocating 3 temporary pointer vectors, `std::sort`ing with `std::string` comparisons, building a full `CanonicalFeedbackSet` of `std::string`-owning entries, and default-zeroing all `15,376 B` (`kMaxDevices = 128`) of `FeedbackFrame` every tick. Meanwhile `Shared::Publish` and `Shared::Read` `memcpy`'d the entire `sizeof(Frame)` (`15,376 B` / `9,264 B`) instead of `offsetof(Frame, entries) + count * sizeof(entry)`, `SharedMemoryBridge` stack-allocated & zero-initialized both frame structs every tick while calling `NowNs()` twice per `UpdateInputs`/`SendOutputs`, and `ClaimTransportLocked` called `steady_clock::now()` unconditionally. Maintaining pre-sorted pointer caches on binding mutations, packing directly into `Shared::FeedbackFrame`, reusing member scratch frames on `SharedMemoryBridge`, deduplicating `NowNs()`, and safely copying header + active `count` entries in `Shared::Publish`/`Read` cuts `SHM / Dispatcher` overhead cleanly.
+- **Files Changed:** [SharedMemoryProtocol.h](FRCBananaSim/Source/Bridge/SharedMemoryProtocol.h), [SharedMemoryBridge.h](FRCBananaSim/Source/Bridge/SharedMemoryBridge.h), [SharedMemoryBridge.cpp](FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp), [SimDeviceDispatcher.h](FRCBananaSim/Source/Bridge/SimDeviceDispatcher.h), [SimDeviceDispatcher.cpp](FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp), [SharedMemoryBridgeTest.cpp](Tests/Bridge/SharedMemoryBridgeTest.cpp)
+- **A/B Results (vs. `5c5a19f` / Trial 12B Baseline):**
+  - `halsim` ST Lockstep (`20x`, 5s):
+    - **`SHM / Dispatcher (poll + send)` = `2.06 ms` (`1.6%`) vs `10.17 ms` (`7.3%`) baseline (-79.7% / -8.11 ms)**
+    - **`TransportSend` = `0.95 ms` (`0.7%`) vs `8.60 ms` (-89.0%)**: **`Dispatcher::BuildFeedback` = `0.69 ms` vs `7.30 ms` (-90.5%)**, **`SHM Publish` = `0.13 ms` vs `0.43 ms` (-69.8%)**
+    - `TransportPoll` = `1.11 ms` vs `1.57 ms` (`SHM Read+Unpack = 0.10 ms` vs `0.24 ms`, **-58.3%**)
+    - **`wallTimeS=0.250s` (`20.011x`), `cpuMsPerStep=0.508` (vs `0.556`, -8.6%), `finalPose=(3.246,4.014,0.002deg)` (bit-exact match)**
+  - `balls-idle` (`Block_Field`, 3s): `wallS=0.1313` (`avgMs=0.2188`, `lowMs=0.0918`)
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.854s` (`avgMs=0.8413`, `maxBallSpeed=3.236 m/s`); `--ball-mode custom` `wallS=0.382s` (`avgMs=0.3736`, `lowMs=0.1777`); `--scenario all` passed
+  - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.985x`, `2w=39.690`, `4w=76.157`, `8w=123.566`, `16w=233.141 aggSimS/wallS`
+  - **QA:** **`64 / 64`** non-excluded CTest suites passed (all 4 bridge suites `HALSimBridgeTest`, `SimDeviceLockstepTest`, `SharedMemoryBridgeTest`, `LockstepEndToEndTest` passed; 8 pre-existing failing targets unchanged: `SwerveAdapterTest`, `RobotAssemblerTest`, `ConfiguratorTest`, `PassageClearanceTest`, `RobotAcceptanceTest`, `ArcRampTest`, `FieldTest`, `AllTests`), `funnel-trace` passed, `--scenario all` passed.

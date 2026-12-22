@@ -108,7 +108,6 @@ namespace FRCBananaSim::Bridge
 
     bool SimDeviceDispatcher::ClaimTransportLocked(Transport transport)
     {
-        const auto now = std::chrono::steady_clock::now();
         if (transport == Transport::None)
         {
             if (activeTransport_ != Transport::None)
@@ -122,13 +121,13 @@ namespace FRCBananaSim::Bridge
             if (activeTransport_ != Transport::SharedMemory)
                 ResetSessionStateLocked();
             activeTransport_ = Transport::SharedMemory;
-            lastSharedActivity_ = now;
+            lastSharedActivity_ = std::chrono::steady_clock::now();
             return true;
         }
         // WebSocket: claim only from None/WebSocket, or after the
         // shared-memory lease expires with no shared activity.
         if (activeTransport_ == Transport::SharedMemory &&
-            now - lastSharedActivity_ < kSharedLeaseTimeout)
+            std::chrono::steady_clock::now() - lastSharedActivity_ < kSharedLeaseTimeout)
         {
             NoteErrorLocked(&DispatcherDiagnostics::transportRejected,
                 "WebSocket route/publish/reset rejected while shared memory owns the dispatcher");
@@ -202,6 +201,7 @@ namespace FRCBananaSim::Bridge
             motorContributionsByKey.clear();
             cancodersByKey.clear();
             imuBindings.clear();
+            RebuildSortedBindingsLocked();
             NoteErrorLocked(counter, message);
             return false;
         };
@@ -284,7 +284,43 @@ namespace FRCBananaSim::Bridge
         cancodersByKey = std::move(cancoders);
         imuBindings = std::move(imus);
         motorContributionsByKey.clear();
+        RebuildSortedBindingsLocked();
         return true;
+    }
+
+    void SimDeviceDispatcher::RebuildSortedBindingsLocked()
+    {
+        sortedMotors_.clear();
+        sortedMotors_.reserve(motorsByKey.size());
+        for (const auto& [key, binding] : motorsByKey)
+            sortedMotors_.push_back(&binding);
+        std::sort(sortedMotors_.begin(), sortedMotors_.end(),
+            [](const MotorBinding* a, const MotorBinding* b) {
+                if (a->canBus != b->canBus) return a->canBus < b->canBus;
+                if (a->type != b->type) return a->type < b->type;
+                return a->canId < b->canId;
+            });
+
+        sortedCancoders_.clear();
+        sortedCancoders_.reserve(cancodersByKey.size());
+        for (const auto& [key, binding] : cancodersByKey)
+            sortedCancoders_.push_back(&binding);
+        std::sort(sortedCancoders_.begin(), sortedCancoders_.end(),
+            [](const CANcoderBinding* a, const CANcoderBinding* b) {
+                if (a->canBus != b->canBus) return a->canBus < b->canBus;
+                return a->canId < b->canId;
+            });
+
+        sortedImus_.clear();
+        sortedImus_.reserve(imuBindings.size());
+        for (const auto& binding : imuBindings)
+            sortedImus_.push_back(&binding);
+        std::sort(sortedImus_.begin(), sortedImus_.end(),
+            [](const IMUBinding* a, const IMUBinding* b) {
+                if (a->canBus != b->canBus) return a->canBus < b->canBus;
+                if (a->type != b->type) return a->type < b->type;
+                return a->canId < b->canId;
+            });
     }
 
     void SimDeviceDispatcher::SeedInputLimitsLocked(Control::SimInputs& inputs) const
@@ -343,6 +379,7 @@ namespace FRCBananaSim::Bridge
                 "Duplicate motor binding " + key);
             return false;
         }
+        RebuildSortedBindingsLocked();
         return true;
     }
 
@@ -387,6 +424,7 @@ namespace FRCBananaSim::Bridge
                 "Duplicate motor binding " + key);
             return false;
         }
+        RebuildSortedBindingsLocked();
         return true;
     }
 
@@ -427,6 +465,7 @@ namespace FRCBananaSim::Bridge
                 "Duplicate CANcoder binding " + key);
             return false;
         }
+        RebuildSortedBindingsLocked();
         return true;
     }
 
@@ -456,6 +495,7 @@ namespace FRCBananaSim::Bridge
             }
         }
         imuBindings.push_back(binding);
+        RebuildSortedBindingsLocked();
         return true;
     }
 
@@ -761,15 +801,8 @@ namespace FRCBananaSim::Bridge
         set.batteryVoltage = outputs.batteryTerminalVoltage;
         constexpr double radToDeg = 180.0 / std::numbers::pi;
 
-        std::vector<const MotorBinding*> motors;
-        for (const auto& [key, binding] : motorsByKey) motors.push_back(&binding);
-        std::sort(motors.begin(), motors.end(),
-            [](const MotorBinding* a, const MotorBinding* b) {
-                if (a->canBus != b->canBus) return a->canBus < b->canBus;
-                if (a->type != b->type) return a->type < b->type;
-                return a->canId < b->canId;
-            });
-        for (const MotorBinding* binding : motors)
+        set.motors.reserve(sortedMotors_.size());
+        for (const MotorBinding* binding : sortedMotors_)
         {
             if (binding->motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
             const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
@@ -786,14 +819,8 @@ namespace FRCBananaSim::Bridge
             set.motors.push_back(std::move(entry));
         }
 
-        std::vector<const CANcoderBinding*> cancoders;
-        for (const auto& [key, binding] : cancodersByKey) cancoders.push_back(&binding);
-        std::sort(cancoders.begin(), cancoders.end(),
-            [](const CANcoderBinding* a, const CANcoderBinding* b) {
-                if (a->canBus != b->canBus) return a->canBus < b->canBus;
-                return a->canId < b->canId;
-            });
-        for (const CANcoderBinding* binding : cancoders)
+        set.cancoders.reserve(sortedCancoders_.size());
+        for (const CANcoderBinding* binding : sortedCancoders_)
         {
             if (binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS) continue;
             CanonicalCancoderFeedback entry;
@@ -807,15 +834,8 @@ namespace FRCBananaSim::Bridge
             set.cancoders.push_back(std::move(entry));
         }
 
-        std::vector<const IMUBinding*> imus;
-        for (const auto& binding : imuBindings) imus.push_back(&binding);
-        std::sort(imus.begin(), imus.end(),
-            [](const IMUBinding* a, const IMUBinding* b) {
-                if (a->canBus != b->canBus) return a->canBus < b->canBus;
-                if (a->type != b->type) return a->type < b->type;
-                return a->canId < b->canId;
-            });
-        for (const IMUBinding* binding : imus)
+        set.imus.reserve(sortedImus_.size());
+        for (const IMUBinding* binding : sortedImus_)
         {
             CanonicalImuFeedback entry;
             entry.kind = ToCanonicalKind(binding->type);
@@ -833,6 +853,7 @@ namespace FRCBananaSim::Bridge
             set.imus.push_back(std::move(entry));
         }
 
+        set.dutyCycleEncoders.reserve(Control::MAX_DUTY_CYCLE_ENCODERS);
         for (uint32_t channel = 0; channel < Control::MAX_DUTY_CYCLE_ENCODERS; ++channel)
         {
             CanonicalDutyCycleFeedback entry;
@@ -1182,74 +1203,90 @@ namespace FRCBananaSim::Bridge
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ClaimTransportLocked(Transport::SharedMemory); // preempts WebSocket
-        const CanonicalFeedbackSet set = BuildCanonicalFeedbackLocked(outputs);
-        frame = Shared::FeedbackFrame{};
-        frame.batteryVoltage = set.batteryVoltage;
-        auto push = [&](const Shared::FeedbackEntry& entry) {
+        frame.count = 0;
+        frame.droppedCount = 0;
+        frame.batteryVoltage = outputs.batteryTerminalVoltage;
+        constexpr double radToDeg = 180.0 / std::numbers::pi;
+        const double invGravity = 1.0 / 9.80665;
+        const double yawDeg = outputs.gyroYaw * radToDeg;
+        const double pitchDeg = outputs.gyroPitch * radToDeg;
+        const double rollDeg = outputs.gyroRoll * radToDeg;
+        const double yawRateDegS = outputs.gyroYawRate * radToDeg;
+        const double accelXG = outputs.accelSpecificForceMetersPerSec2.x * invGravity;
+        const double accelYG = outputs.accelSpecificForceMetersPerSec2.y * invGravity;
+        const double accelZG = (outputs.accelSpecificForceMetersPerSec2.z - 9.80665) * invGravity;
+
+        auto nextSlot = [&]() -> Shared::FeedbackEntry* {
             if (frame.count < Shared::kMaxDevices)
-                frame.entries[frame.count++] = entry;
-            else
             {
-                ++frame.droppedCount;
-                NoteErrorLocked(&DispatcherDiagnostics::droppedFeedbackOverflow,
-                    "Shared feedback overflow past protocol maximum; entry dropped and counted");
+                Shared::FeedbackEntry& entry = frame.entries[frame.count++];
+                entry = Shared::FeedbackEntry{};
+                return &entry;
             }
+            ++frame.droppedCount;
+            NoteErrorLocked(&DispatcherDiagnostics::droppedFeedbackOverflow,
+                "Shared feedback overflow past protocol maximum; entry dropped and counted");
+            return nullptr;
         };
-        for (const auto& motor : set.motors)
+
+        for (const MotorBinding* binding : sortedMotors_)
         {
-            Shared::FeedbackEntry entry;
-            entry.kind = ToSharedKind(motor.kind);
-            entry.id = motor.id;
-            Shared::WriteBus(entry.bus, motor.bus);
-            entry.flags = Shared::kFeedbackPresent |
-                (motor.forwardLimit ? Shared::kFeedbackForwardLimit : 0U) |
-                (motor.reverseLimit ? Shared::kFeedbackReverseLimit : 0U);
-            entry.supplyVoltage = motor.supplyVoltage;
-            entry.rawPositionRot = motor.rotorPositionRot;
-            entry.velocityRps = motor.rotorVelocityRps;
-            entry.currentA = motor.currentA;
-            push(entry);
+            if (binding->motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
+            Shared::FeedbackEntry* entry = nextSlot();
+            if (!entry) continue;
+            const MotorFeedback fb = binding->frame.Feedback(outputs, binding->motorSlot);
+            entry->kind = ToSharedKind(ToCanonicalKind(binding->type));
+            entry->id = binding->canId;
+            Shared::WriteBus(entry->bus, binding->canBus);
+            entry->flags = Shared::kFeedbackPresent |
+                (fb.forwardLimit ? Shared::kFeedbackForwardLimit : 0U) |
+                (fb.reverseLimit ? Shared::kFeedbackReverseLimit : 0U);
+            entry->supplyVoltage = outputs.batteryTerminalVoltage;
+            entry->rawPositionRot = fb.rotorPositionRot;
+            entry->velocityRps = fb.rotorVelocityRps;
+            entry->currentA = fb.torqueCurrentA;
         }
-        for (const auto& cancoder : set.cancoders)
+        for (const CANcoderBinding* binding : sortedCancoders_)
         {
-            Shared::FeedbackEntry entry;
-            entry.kind = Shared::DeviceKind::CANcoder;
-            entry.id = cancoder.id;
-            Shared::WriteBus(entry.bus, cancoder.bus);
-            entry.flags = Shared::kFeedbackPresent;
-            entry.supplyVoltage = cancoder.supplyVoltage;
-            entry.rawPositionRot = cancoder.rawPositionRot;
-            entry.velocityRps = cancoder.velocityRps;
-            push(entry);
+            if (binding->cancoderSlot >= Control::MAX_CANCODER_SLOTS) continue;
+            Shared::FeedbackEntry* entry = nextSlot();
+            if (!entry) continue;
+            entry->kind = Shared::DeviceKind::CANcoder;
+            entry->id = binding->canId;
+            Shared::WriteBus(entry->bus, binding->canBus);
+            entry->flags = Shared::kFeedbackPresent;
+            entry->supplyVoltage = outputs.batteryTerminalVoltage;
+            entry->rawPositionRot = binding->frame.PositionRot(
+                outputs.cancoderPositionsRot[binding->cancoderSlot]);
+            entry->velocityRps = binding->frame.VelocityRps(
+                outputs.cancoderVelocitiesRps[binding->cancoderSlot]);
         }
-        for (const auto& imu : set.imus)
+        for (const IMUBinding* binding : sortedImus_)
         {
-            Shared::FeedbackEntry entry;
-            entry.kind = ToSharedKind(imu.kind);
-            entry.id = imu.id;
-            Shared::WriteBus(entry.bus, imu.bus);
-            entry.flags = Shared::kFeedbackPresent |
-                (imu.connected ? Shared::kFeedbackConnected : 0U);
-            entry.supplyVoltage = imu.supplyVoltage;
-            entry.yawDeg = imu.yawDeg;
-            entry.pitchDeg = imu.pitchDeg;
-            entry.rollDeg = imu.rollDeg;
-            entry.yawRateDegS = imu.yawRateDegS;
-            entry.accelXG = imu.accelXG;
-            entry.accelYG = imu.accelYG;
-            entry.accelZG = imu.accelZG;
-            push(entry);
+            Shared::FeedbackEntry* entry = nextSlot();
+            if (!entry) continue;
+            entry->kind = ToSharedKind(ToCanonicalKind(binding->type));
+            entry->id = binding->canId;
+            Shared::WriteBus(entry->bus, binding->canBus);
+            entry->flags = Shared::kFeedbackPresent | Shared::kFeedbackConnected;
+            entry->supplyVoltage = outputs.batteryTerminalVoltage;
+            entry->yawDeg = yawDeg;
+            entry->pitchDeg = pitchDeg;
+            entry->rollDeg = rollDeg;
+            entry->yawRateDegS = yawRateDegS;
+            entry->accelXG = accelXG;
+            entry->accelYG = accelYG;
+            entry->accelZG = accelZG;
         }
-        for (const auto& duty : set.dutyCycleEncoders)
+        for (uint32_t channel = 0; channel < Control::MAX_DUTY_CYCLE_ENCODERS; ++channel)
         {
-            Shared::FeedbackEntry entry;
-            entry.kind = Shared::DeviceKind::DutyCycleEncoder;
-            entry.id = duty.channel;
-            entry.flags = Shared::kFeedbackPresent |
-                (duty.connected ? Shared::kFeedbackConnected : 0U);
-            entry.supplyVoltage = set.batteryVoltage;
-            entry.rawPositionRot = duty.positionRot;
-            push(entry);
+            Shared::FeedbackEntry* entry = nextSlot();
+            if (!entry) continue;
+            entry->kind = Shared::DeviceKind::DutyCycleEncoder;
+            entry->id = channel;
+            entry->flags = Shared::kFeedbackPresent | Shared::kFeedbackConnected;
+            entry->supplyVoltage = outputs.batteryTerminalVoltage;
+            entry->rawPositionRot = outputs.dutyCyclePositionsRot[channel];
         }
     }
 

@@ -75,15 +75,18 @@ void SharedMemoryBridge::Stop() {
     state_ = nullptr;
     creator_ = false;
 }
-bool SharedMemoryBridge::IsClientConnected() const {
+bool SharedMemoryBridge::IsClientConnectedAt(uint64_t nowNs) const {
     bool connected = false;
     if (state_) {
         uint64_t heartbeat = state_->clientHeartbeatNs.load(std::memory_order_acquire);
-        connected = heartbeat != 0 && NowNs() - heartbeat < 250'000'000ULL;
+        connected = heartbeat != 0 && nowNs >= heartbeat && nowNs - heartbeat < 250'000'000ULL;
     }
     if (wasConnected_.exchange(connected) != connected)
         ++sessionEpoch_; // new session, or old one went silent
     return connected;
+}
+bool SharedMemoryBridge::IsClientConnected() const {
+    return IsClientConnectedAt(NowNs());
 }
 uint64_t SharedMemoryBridge::ClientDroppedCommands() const {
     return state_ ? state_->clientDroppedCommands.load(std::memory_order_acquire) : 0;
@@ -93,8 +96,9 @@ uint64_t SharedMemoryBridge::ClientAmbiguousDevices() const {
 }
 bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
     if (!state_ || !dispatcher_) return false;
-    state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
-    const bool connected = IsClientConnected();
+    const uint64_t nowNs = NowNs();
+    state_->serverHeartbeatNs.store(nowNs, std::memory_order_release);
+    const bool connected = IsClientConnectedAt(nowNs);
     if (sessionEpoch_.load() != lastEpochSeen_) {
         // New extension session (or the old one went silent): retained
         // demands from the previous session are stale by definition.
@@ -112,22 +116,21 @@ bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
     // Live client owns the dispatcher; this preempts WebSocket and
     // refreshes the shared lease even between command frames.
     dispatcher_->SetActiveTransport(Transport::SharedMemory);
-    Shared::CommandFrame frame;
     const bool prof = Telemetry::SliceProfiler::IsEnabled();
     auto& profStats = Telemetry::SliceProfiler::Mutable();
     {
         Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.shmReadNs);
-        if (!Shared::Read(state_->commandSequence, state_->commands, frame, seenCommandSequence_))
+        if (!Shared::Read(state_->commandSequence, state_->commands, commandFrameScratch_, seenCommandSequence_))
             return true; // connected, no new frame this tick
-        dsFlags_ = frame.dsFlags;
-        matchTime_ = frame.matchTime;
-        allianceStation_ = frame.allianceStation <= 5
-            ? static_cast<Control::AllianceStation>(frame.allianceStation)
+        dsFlags_ = commandFrameScratch_.dsFlags;
+        matchTime_ = commandFrameScratch_.matchTime;
+        allianceStation_ = commandFrameScratch_.allianceStation <= 5
+            ? static_cast<Control::AllianceStation>(commandFrameScratch_.allianceStation)
             : Control::AllianceStation::Unknown;
-        matchType_ = frame.matchType <= 3 ? static_cast<Control::MatchType>(frame.matchType)
+        matchType_ = commandFrameScratch_.matchType <= 3 ? static_cast<Control::MatchType>(commandFrameScratch_.matchType)
                                            : Control::MatchType::None;
-        gameSpecificMessage_.assign(frame.gameSpecificMessage,
-            strnlen(frame.gameSpecificMessage, sizeof(frame.gameSpecificMessage)));
+        gameSpecificMessage_.assign(commandFrameScratch_.gameSpecificMessage,
+            strnlen(commandFrameScratch_.gameSpecificMessage, sizeof(commandFrameScratch_.gameSpecificMessage)));
         inputs.testMode = TestMode(); inputs.eStopped = EStopped();
         inputs.dsAttached = DriverStationAttached(); inputs.fmsAttached = FmsAttached();
         inputs.matchTimeValid = MatchTimeValid();
@@ -136,7 +139,7 @@ bool SharedMemoryBridge::UpdateInputs(Control::SimInputs& inputs) {
         inputs.gameSpecificMessage = gameSpecificMessage_;
     }
     Telemetry::SliceProfiler::ScopedNs applyScope(prof, profStats.dispatcherApplyCmdsNs);
-    return dispatcher_->ApplySharedCommands(frame, inputs);
+    return dispatcher_->ApplySharedCommands(commandFrameScratch_, inputs);
 }
 bool SharedMemoryBridge::IsClientLockstepEnabled() const {
     return state_ && state_->lockstepEnabled.load(std::memory_order_acquire) != 0;
@@ -156,18 +159,18 @@ void SharedMemoryBridge::SendOutputs(const Control::SimOutputs& outputs) {
     if (!state_ || !dispatcher_) return;
     // Publish only for a live client; a stale/absent extension must
     // not preempt or reset the WebSocket transport.
-    if (!IsClientConnected()) return;
-    state_->serverHeartbeatNs.store(NowNs(), std::memory_order_release);
-    Shared::FeedbackFrame frame;
+    const uint64_t nowNs = NowNs();
+    if (!IsClientConnectedAt(nowNs)) return;
+    state_->serverHeartbeatNs.store(nowNs, std::memory_order_release);
     const bool prof = Telemetry::SliceProfiler::IsEnabled();
     auto& profStats = Telemetry::SliceProfiler::Mutable();
     {
         Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.dispatcherBuildFeedbackNs);
-        dispatcher_->BuildSharedFeedback(outputs, frame); // claims/preempts
+        dispatcher_->BuildSharedFeedback(outputs, feedbackFrameScratch_); // claims/preempts
     }
     {
         Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.shmPublishNs);
-        Shared::Publish(state_->feedbackSequence, state_->feedback, frame);
+        Shared::Publish(state_->feedbackSequence, state_->feedback, feedbackFrameScratch_);
     }
 }
 }

@@ -254,5 +254,71 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
         }
         TEST_EXPECT_TRUE(ctx, foundPigeon24);
     }
+
+    // Partial-frame Publish/Read and reused FeedbackFrame scratch must
+    // neither truncate active entries nor leak stale entries when the
+    // entry count shrinks or overflows malformed bounds.
+    {
+        Bridge::Shared::State state{};
+        uint64_t seenCmd = 0;
+
+        Bridge::Shared::CommandFrame cmdOut{};
+        cmdOut.count = 2;
+        cmdOut.dsFlags = Bridge::Shared::kDsEnabled;
+        cmdOut.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmdOut.entries[0].id = 3;
+        cmdOut.entries[0].motorVoltage = 4.25;
+        cmdOut.entries[1].kind = Bridge::Shared::DeviceKind::Pwm;
+        cmdOut.entries[1].id = 7;
+        cmdOut.entries[1].pwmSpeed = -0.5;
+        Bridge::Shared::Publish(state.commandSequence, state.commands, cmdOut);
+
+        Bridge::Shared::CommandFrame dirtyCmd{};
+        dirtyCmd.count = 10;
+        dirtyCmd.entries[0].motorVoltage = 99.0;
+        dirtyCmd.entries[5].id = 777;
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::Read(state.commandSequence, state.commands, dirtyCmd, seenCmd));
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyCmd.count), 2);
+        TEST_EXPECT_NEAR(ctx, dirtyCmd.entries[0].motorVoltage, 4.25, 1e-9);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyCmd.entries[1].id), 7);
+        TEST_EXPECT_NEAR(ctx, dirtyCmd.entries[1].pwmSpeed, -0.5, 1e-9);
+
+        // Malformed count (> kMaxDevices) still transfers cleanly so callers reject whole.
+        Bridge::Shared::CommandFrame badCmd{};
+        badCmd.count = Bridge::Shared::kMaxDevices + 5;
+        Bridge::Shared::Publish(state.commandSequence, state.commands, badCmd);
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::Read(state.commandSequence, state.commands, dirtyCmd, seenCmd));
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyCmd.count),
+            static_cast<int>(Bridge::Shared::kMaxDevices + 5));
+
+        Bridge::SimDeviceDispatcher reuseDisp;
+        TEST_EXPECT_TRUE(ctx, reuseDisp.RegisterMotor(2, 0, "talonfx", "rio", false));
+        Bridge::Shared::FeedbackFrame reusedFeedback{};
+        reusedFeedback.count = 120;
+        reusedFeedback.droppedCount = 9;
+        reusedFeedback.entries[0].yawDeg = 999.0;
+        reusedFeedback.entries[0].currentA = 88.0;
+        Bridge::Shared::WriteBus(reusedFeedback.entries[0].bus, "stalebus");
+        Control::SimOutputs out{};
+        out.rotorPositionsRot[0] = 1.5;
+        reuseDisp.BuildSharedFeedback(out, reusedFeedback);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(reusedFeedback.droppedCount), 0);
+        TEST_EXPECT_TRUE(ctx, reusedFeedback.count == 1 + Control::MAX_DUTY_CYCLE_ENCODERS);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(reusedFeedback.entries[0].kind),
+            static_cast<int>(Bridge::Shared::DeviceKind::TalonFX));
+        TEST_EXPECT_NEAR(ctx, reusedFeedback.entries[0].yawDeg, 0.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx, reusedFeedback.entries[0].rawPositionRot, 1.5, 1e-9);
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::ReadBus(reusedFeedback.entries[0].bus) == "rio");
+
+        // Publish + Read feedback frame partial copy verification.
+        uint64_t seenFb = 0;
+        Bridge::Shared::Publish(state.feedbackSequence, state.feedback, reusedFeedback);
+        Bridge::Shared::FeedbackFrame dirtyFb{};
+        dirtyFb.count = 99;
+        dirtyFb.entries[0].rawPositionRot = -123.0;
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::Read(state.feedbackSequence, state.feedback, dirtyFb, seenFb));
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyFb.count), static_cast<int>(reusedFeedback.count));
+        TEST_EXPECT_NEAR(ctx, dirtyFb.entries[0].rawPositionRot, 1.5, 1e-9);
+    }
 }
 }

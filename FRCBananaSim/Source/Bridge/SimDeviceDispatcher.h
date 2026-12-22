@@ -317,6 +317,7 @@ namespace FRCBananaSim::Bridge
         bool ApplyCanonicalMotorCommandLocked(const CanonicalMotorCommand& cmd,
             Control::SimInputs& inputs);
         CanonicalFeedbackSet BuildCanonicalFeedbackLocked(const Control::SimOutputs& outputs) const;
+        void RebuildSortedBindingsLocked();
         void NoteErrorLocked(uint64_t DispatcherDiagnostics::*counter, std::string message) const;
 
         mutable std::mutex mutex_;
@@ -330,6 +331,11 @@ namespace FRCBananaSim::Bridge
         std::unordered_map<std::string, MotorCommandContribution> motorContributionsByKey;
         std::unordered_map<std::string, CANcoderBinding> cancodersByKey;
         std::vector<IMUBinding> imuBindings;
+
+        // Pre-sorted binding caches maintained on every configuration/registration change.
+        std::vector<const MotorBinding*> sortedMotors_;
+        std::vector<const CANcoderBinding*> sortedCancoders_;
+        std::vector<const IMUBinding*> sortedImus_;
 
         std::array<Control::OnControllerPIDModel, Control::MAX_MOTOR_SLOTS> pidControllers;
     };
