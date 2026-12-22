@@ -827,3 +827,28 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
 - **Attempt:** Removed `/d2:-ssa-patterns-vect-` from `CMakeLists.txt` while keeping `/arch:AVX2` against prebuilt `release/Jolt.lib`.
 - **Result:** **Failed QA (`13/68` CTests failed, `[FAIL] field-centric`, `[FAIL] funnel-trace`)**:
   - `SwerveAdapterTest`, `SimDeviceLockstepTest`, `RobotAssemblerTest`, `MultiRobotWorldTest`, `RoundTripPipelineTest`, `BallChassisContactTest`, etc. failed with tilted/wrong orientations (`gyroPitch=-65.47deg`, `drive-into-balls maxBallSpeed=0.000 m/s`, `6R finalPose=(3.401,2.123,-7.498deg)`). Confirms `/d2:-ssa-patterns-vect-` remains mandatory as long as `14.51 /GL` `Jolt.lib` is linked by MSVC `14.52`. Reverted immediately.
+
+### Trial 21A: Rebuild `Jolt.lib` (v5.6.0, MSVC `14.52`, `/arch:AVX2`) + Strip `JPH_PROFILE_ENABLED` / `JPH_DEBUG_RENDERER` / `JPH_FLOATING_POINT_EXCEPTIONS_ENABLED` / `JPH_OBJECT_STREAM` — **KEPT**
+- **Targets:** `External/jolt/bin/release/Jolt.lib`, `External/jolt/bin/debug/Jolt.lib`, `CMakeLists.txt`, `FRCBananaSim/FRCBananaSim.vcxproj`, `FRCBananaSim/Playground.vcxproj`, `FRCBananaSim/ProfilerViewer.vcxproj`.
+- **Clean Jolt Build Finding (LTCG vs Non-LTCG inside `Jolt.lib`):**
+  - Building `Jolt.lib` (`v5.6.0`, commit `e77f175`) with `INTERPROCEDURAL_OPTIMIZATION=OFF` (COFF objs without `/d2:-ssa-patterns-vect-`) hit an MSVC `14.52` `c2.dll` codegen bug (`BallChassisContactTest` chassis tilted `76.5deg` and fell `-22.6m`, `MultiRobotWorldTest` and `FullRobotEnduranceTest` failed).
+  - Building `Release` `Jolt.lib` with `INTERPROCEDURAL_OPTIMIZATION=ON` (`/GL`, `/O2`, `/fp:fast`, `/arch:AVX2`, `/MT`, and stripped `PROFILER_IN_DEBUG_AND_RELEASE=OFF`, `DEBUG_RENDERER_IN_DEBUG_AND_RELEASE=OFF`, `FLOATING_POINT_EXCEPTIONS_ENABLED=OFF`, `ENABLE_OBJECT_STREAM=OFF`, `JPH_USE_DX12=OFF`, `JPH_USE_VK=OFF`, `JPH_USE_CPU_COMPUTE=OFF`) relies on `/d2:-ssa-patterns-vect-` at link time and passes cleanly:
+    - `External/jolt/bin/release/Jolt.lib`: `58,524,184` bytes (down from `82,407,504` bytes, **`-29.0%`**).
+    - `External/jolt/bin/debug/Jolt.lib`: `46,341,100` bytes (down from `67,364,030` bytes, **`-31.2%`**).
+- **Clean Build Time (`Release` headless + tests + Fleet, AC):** `265.06 s`.
+- **Post-Sync Verification (`64/64` non-excluded CTests + scenarios, AC `BatteryStatus=2`):**
+  - `ctest --test-dir build -C Release -E "^(SwerveAdapterTest|RobotAssemblerTest|ConfiguratorTest|PassageClearanceTest|RobotAcceptanceTest|ArcRampTest|FieldTest|AllTests)$"`: **`64/64` passed (`100%`)**, including `CalibrationConfiguratorSmokeTest`, `MatchRecorderSmokeTest`, `PhysicsComparisonDemoSmokeTest`, and `FullRobotEnduranceTest`.
+  - `--scenario all`, `--scenario funnel-trace`, `halsim 6R` (`14.841–15.319x`, `physicsSystem->Update=85.46–87.96 ms`, `finalPose=(2.997,1.989,-178.271deg)` bit-identical across runs), `1R lockstep` (`20.017x`, `cpuMsPerStep=0.340`), `drive-into-balls` (`maxBallSpeed=3.730 m/s` bit-identical across 3 runs, `0.424–0.452s`), `inprocess-bench 16w` (`805.8–878.5 agg` warm; `1,096.8–1,131.1 agg` cooled), `Fleet` (`1R 50w=472.51 agg / 4.899x`, `6R 12w=61.35 agg / 5.001x` warm).
+
+### Trial 21B: Host Whole-Program Optimization (`/GL` + `/LTCG`) with Matching MSVC `14.52` `Jolt.lib` — **REVERTED (2× Build Cost, Runtime Wash)**
+- **Attempt:** Added Release `/GL` compile flag and `/LTCG` static/link flags across all CMake targets alongside matching `14.52` `Jolt.lib`.
+- **Build Result:** Clean link succeeded (no `C1047`), but clean build time doubled from **`265.06 s` to `540.73 s` (`+104%`)** and broke incremental linking.
+- **Interleaved A/B (`Headless_21A.exe` vs `Headless_21B.exe`, alternating `A/B` 3×, AC `BatteryStatus=2`):**
+  - `halsim 6R` median: `21A` **`9.150x`** (`physicsSystem->Update=138.05 ms`) vs `21B` **`9.095x`** (`143.45 ms`).
+  - `drive-into-balls` (cooled iter 3): `21A` **`0.8748 ms/step`** (`peak3=1.5847`) vs `21B` **`0.8748 ms/step`** (`peak3=1.4318`; shifted physics `maxBallSpeed=4.038 m/s` from `/fp:fast` + host `/fp:precise` cross-module inlining).
+  - `inprocess-bench 16w`: `21A` median `stepWallS = 0.105 s` (`0.098–0.106 s`) vs `21B` median `0.103 s` (`0.096–0.113 s`).
+- **Decision:** Reverted host `/GL` (`21A` kept — no runtime win, `+104%` clean build slowdown).
+
+### Trial 21C: Remove `/d2:-ssa-patterns-vect-` with Rebuilt MSVC `14.52` `Jolt.lib` — **REVERTED (MSVC `14.52` Backend Bug Persists)**
+- **Attempt:** Removed `/d2:-ssa-patterns-vect-` from `CMakeLists.txt` when linking against rebuilt `14.52` `/GL` `Jolt.lib`.
+- **Result:** `PhysicsDeterminismTest`, `BallChassisContactTest`, `MultiRobotWorldTest`, `--scenario all`, and `--scenario funnel-trace` passed, **but** deterministic poses/velocities shifted silently (`6R finalPose=(2.986,1.971,-177.686deg)` vs `(2.997,1.989,-178.271deg)`, `drive-into-balls maxBallSpeed=3.261 m/s` vs `3.730 m/s`) and `SwerveAdapterTest:371` failed (`30/31`). Confirms the MSVC `14.52` `ssa-patterns-vect` backend bug still alters Jolt quaternion/vector codegen unless `/d2:-ssa-patterns-vect-` is supplied. Reverted (flag kept on MSVC Release/non-Debug links).

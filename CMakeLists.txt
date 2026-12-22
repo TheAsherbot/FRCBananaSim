@@ -8,19 +8,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Link against static CRT (/MT in Release, /MTd in Debug) to match Jolt.lib
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in prebuilt Release Jolt.lib
+# Work around MSVC 14.52 /LTCG ssa-patterns-vect codegen bug in Release Jolt builds
 # (folds _mm_set_ps(-0.0f,0,0,0) in Quat::operator* into Vec4::SinCos's all-lanes -0.0f mask).
 if (MSVC)
     add_link_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<NOT:$<CONFIG:Debug>>>:/d2:-ssa-patterns-vect->)
 endif()
 
-# Jolt Physics ABI configuration flags
-add_compile_definitions(
-    JPH_PROFILE_ENABLED
-    JPH_DEBUG_RENDERER
-    JPH_FLOATING_POINT_EXCEPTIONS_ENABLED
-    JPH_OBJECT_STREAM
-)
+# Jolt Physics v5.6.0 is built cleanly without profiler/debug-renderer/object-stream/FPE defines.
 
 if (MSVC)
     add_compile_options(/MP /W3 /permissive- /utf-8 /arch:AVX2 "$<$<CONFIG:Release>:/Zi>")
