@@ -2487,45 +2487,110 @@ namespace FRCBananaSim::Robot
         Core::ECS::Core::Scene& scene = *robot.scene;
         const glm::dvec3 downEngine(0.0, -1.0, 0.0);
 
+        struct CachedLinkPose
+        {
+            Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+            glm::vec3 pos{ 0.0f };
+            glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        };
+
+        std::array<CachedLinkPose, 8> linkCache;
+        size_t linkCacheCount = 0;
+
+        auto anchorWorld = [&](const NetAnchorRuntime& anchor) -> glm::dvec3 {
+            const auto e = anchor.linkEntity;
+            if (e == Core::ECS::Core::invalidEntity)
+            {
+                return glm::dvec3(anchor.localOffsetEngine);
+            }
+            for (size_t i = 0; i < linkCacheCount; ++i)
+            {
+                if (linkCache[i].entity == e)
+                {
+                    return glm::dvec3(linkCache[i].pos + (linkCache[i].rot * anchor.localOffsetEngine));
+                }
+            }
+            glm::vec3 pos(0.0f);
+            glm::quat rot(1.0f, 0.0f, 0.0f, 0.0f);
+            if (scene.IsEntityValid(e))
+            {
+                if (const auto* wt = scene.GetComponent<Core::ECS::Components::WorldTransformComponent>(e))
+                {
+                    pos = wt->worldPosition;
+                    rot = wt->worldRotation;
+                }
+                else if (const auto* tc = scene.GetComponent<Core::ECS::Components::TransformComponent>(e))
+                {
+                    pos = tc->position;
+                    rot = tc->rotation;
+                }
+            }
+            if (linkCacheCount < linkCache.size())
+            {
+                linkCache[linkCacheCount++] = { e, pos, rot };
+            }
+            return glm::dvec3(pos + (rot * anchor.localOffsetEngine));
+        };
+
+        std::array<Schema::NetGeometry::StationEdge, 32> stationStack;
+        std::vector<Schema::NetGeometry::StationEdge> stationHeap;
+
         for (const auto& net : robot.nets)
         {
-            if (net.stations.size() < 2) continue;
-            auto anchorWorld = [&](const NetAnchorRuntime& anchor) {
-                // ECS transforms after joint FK are the truth for kinematic
-                // links and for the chassis handoff, same source the link
-                // colliders are pushed from.
-                return glm::dvec3(LinkFrame::GetWorld(
-                    scene, anchor.linkEntity, anchor.localOffsetEngine,
-                    glm::quat(1.0f, 0.0f, 0.0f, 0.0f), nullptr).position);
-            };
+            const size_t stationCount = net.stations.size();
+            if (stationCount < 2) continue;
 
-            // Segments are stored span-major, so cache the current span's
-            // station edges instead of allocating per call.
+            Schema::NetGeometry::StationEdge* stationEdges = stationStack.data();
+            if (stationCount > stationStack.size())
+            {
+                stationHeap.resize(stationCount);
+                stationEdges = stationHeap.data();
+            }
+            for (size_t s = 0; s < stationCount; ++s)
+            {
+                stationEdges[s] = { anchorWorld(net.stations[s].left), anchorWorld(net.stations[s].right) };
+            }
+
+            const double sagM = net.config.sagM;
+            const int segsPerSpan = net.config.segmentsPerSpan > 0 ? net.config.segmentsPerSpan : 1;
+            const double invN = 1.0 / static_cast<double>(segsPerSpan);
+
             int cachedSpan = -1;
-            Schema::NetGeometry::StationEdge edgeA, edgeB;
+            int expectedNextSeg = -1;
+            Schema::NetGeometry::StationEdge edgeA, edgeB, prevEndEdge;
+
             for (const auto& segment : net.segments)
             {
                 if (segment.spanIndex != cachedSpan)
                 {
                     cachedSpan = segment.spanIndex;
-                    const auto& a = net.stations[static_cast<size_t>(cachedSpan)];
-                    const auto& b = net.stations[static_cast<size_t>(cachedSpan) + 1];
-                    edgeA = { anchorWorld(a.left), anchorWorld(a.right) };
-                    edgeB = { anchorWorld(b.left), anchorWorld(b.right) };
+                    edgeA = stationEdges[static_cast<size_t>(cachedSpan)];
+                    edgeB = stationEdges[static_cast<size_t>(cachedSpan) + 1];
+                    expectedNextSeg = -1;
                 }
-                const auto pose = Schema::NetGeometry::SegmentPoseAt(
-                    edgeA, edgeB, segment.segmentIndex, net.config.segmentsPerSpan,
-                    net.config.sagM, downEngine);
+
+                const int idx = segment.segmentIndex;
+                const Schema::NetGeometry::StationEdge e0 = (idx == expectedNextSeg)
+                    ? prevEndEdge
+                    : Schema::NetGeometry::EdgeAt(edgeA, edgeB, static_cast<double>(idx) * invN, sagM, downEngine);
+                const Schema::NetGeometry::StationEdge e1 = Schema::NetGeometry::EdgeAt(
+                    edgeA, edgeB, static_cast<double>(idx + 1) * invN, sagM, downEngine);
+                prevEndEdge = e1;
+                expectedNextSeg = idx + 1;
+
+                const auto pose = Schema::NetGeometry::PoseBetweenEdges(e0, e1);
+                const glm::vec3 centerF(pose.center);
+                const glm::quat rotF(pose.rotation);
 
                 if (auto* tc = scene.GetComponent<Core::ECS::Components::TransformComponent>(segment.entity))
                 {
-                    tc->position = glm::vec3(pose.center);
-                    tc->rotation = glm::quat(pose.rotation);
+                    tc->position = centerF;
+                    tc->rotation = rotF;
                 }
                 if (auto* wt = scene.GetComponent<Core::ECS::Components::WorldTransformComponent>(segment.entity))
                 {
-                    wt->worldPosition = glm::vec3(pose.center);
-                    wt->worldRotation = glm::quat(pose.rotation);
+                    wt->worldPosition = centerF;
+                    wt->worldRotation = rotF;
                 }
             }
         }

@@ -17,6 +17,8 @@
 
 #include <cstdint>
 #include <vector>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/vec3.hpp>
 
 namespace FRCBananaSim::Physics::Systems
 {
@@ -44,6 +46,7 @@ namespace FRCBananaSim::Physics::Systems
             {
                 ownedMask_[e] = 1;
             }
+            topoCacheValid_ = false;
         }
 
     private:
@@ -58,9 +61,25 @@ namespace FRCBananaSim::Physics::Systems
             Components::JointComponent* joint;
         };
 
+        struct OrderedJointEntry
+        {
+            Core::ECS::Core::Entity jointEntity = Core::ECS::Core::invalidEntity;
+            Core::ECS::Core::Entity childEntity = Core::ECS::Core::invalidEntity;
+            Core::ECS::Core::Entity parentEntity = Core::ECS::Core::invalidEntity;
+            glm::vec3 restParentRelChildPos{ 0.0f };
+            glm::quat restParentRelChildRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3 restLocalAnchor{ 0.0f };
+            glm::vec3 restLocalAxis{ 0.0f, 1.0f, 0.0f };
+        };
+
+        void BuildTopologicalCache();
+
         std::vector<std::uint8_t> ownedMask_;
         std::vector<PendingJoint> pendingScratch_;
         std::vector<std::uint8_t> childMask_;
         std::vector<std::uint8_t> resolvedMask_;
+        std::vector<OrderedJointEntry> orderedJoints_;
+        std::size_t cachedJointComponentCount_ = 0;
+        bool topoCacheValid_ = false;
     };
 }

@@ -115,6 +115,9 @@ namespace FRCBananaSim::Core::ECS::Core
         template<typename T>
         const T* GetComponent(Entity entity) const;
 
+        template<typename T>
+        std::size_t GetComponentCount() const;
+
         /**
          * @brief Adds or replaces a component of type T on an entity.
          * @tparam T The component type.
@@ -443,6 +446,13 @@ namespace FRCBananaSim::Core::ECS::Core
             return nullptr;
         }
         return static_cast<ComponentStorage<T>*>(storages[typeId].get());
+    }
+
+    template<typename T>
+    std::size_t Scene::GetComponentCount() const
+    {
+        const auto* storage = GetStorageConst<T>();
+        return storage ? storage->GetEntities().size() : 0;
     }
 
     template<typename T>
