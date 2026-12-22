@@ -357,25 +357,54 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             // then finalize contact frame & drive stiffness with updated azimuth angle.
             double totalScrubYawTorque = 0.0;
             std::array<ResolvedDriveMotorStep, Control::SWERVE_MODULE_COUNT> resolvedDrives;
+            std::array<double, Control::SWERVE_MODULE_COUNT> preSolveLoadFactors{ 1.0, 1.0, 1.0, 1.0 };
             for (uint32_t i = 0; i < Control::SWERVE_MODULE_COUNT; ++i)
             {
+                const bool isGroundedPre = (preSolveNormalForces[i] > 1e-3);
+                const double loadFactor = isGroundedPre
+                    ? modules[i].GetTireModel().ComputeLoadFactor(preSolveNormalForces[i])
+                    : 1.0;
+                preSolveLoadFactors[i] = loadFactor;
+
                 modules[i].StepSteer(
                     steerCmds[i], terminalVoltage,
                     chassisMotion.angularVelocity.z, subDt,
                     preSolveNormalForces[i],
                     std::abs(modules[i].GetState().linearVelocity),
                     modules[i].GetState().contactState.saturationRatio,
-                    &driveCmds[i]);
+                    &driveCmds[i],
+                    loadFactor);
                 totalScrubYawTorque -= modules[i].GetState().lastScrubTorqueNm;
 
-                double cosA = std::cos(modules[i].GetState().steerAngle);
-                double sinA = std::sin(modules[i].GetState().steerAngle);
-                glm::vec3 localHeading(cosA, sinA, 0.0f);
+                const double steerAngle = modules[i].GetState().steerAngle;
+                if (!cachedSteerCosSinValid_[i] || cachedSteerAngles_[i] != steerAngle)
+                {
+                    cachedSteerAngles_[i] = steerAngle;
+                    cachedSteerCos_[i] = std::cos(steerAngle);
+                    cachedSteerSin_[i] = std::sin(steerAngle);
+                    cachedSteerCosSinValid_[i] = true;
+                }
+                glm::vec3 localHeading(cachedSteerCos_[i], cachedSteerSin_[i], 0.0f);
                 wheelContacts[i].wheelHeading = rotMatrix * localHeading;
 
                 if (wheelContacts[i].hasContact)
                 {
-                    const double loadFactor = modules[i].GetTireModel().ComputeLoadFactor(preSolveNormalForces[i]);
+                    // Precompute contact tangent basis once for both SolveStep and FinalizeDriveStep.
+                    glm::vec3 eX = wheelContacts[i].wheelHeading -
+                        (wheelContacts[i].surfaceNormal * glm::dot(wheelContacts[i].wheelHeading, wheelContacts[i].surfaceNormal));
+                    const float lenEx = glm::length(eX);
+                    if (lenEx > 1e-5f)
+                    {
+                        eX /= lenEx;
+                    }
+                    else
+                    {
+                        eX = glm::vec3(1.0f, 0.0f, 0.0f);
+                    }
+                    wheelContacts[i].tangentX = eX;
+                    wheelContacts[i].tangentY = glm::cross(wheelContacts[i].surfaceNormal, eX);
+                    wheelContacts[i].hasTangentBasis = true;
+
                     const double effectiveMu = modules[i].GetTireModel()
                         .CalculateEffectiveFrictionWithLoadFactor(
                             modules[i].GetState().contactState.saturationRatio * 0.08,
@@ -395,7 +424,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             glm::vec3 newLinVel{ 0.0f };
             glm::vec3 newAngVel{ 0.0f };
 
-            chassisSolver.SolveStep(chassisMotion, wheelContacts, subDt, newLinVel, newAngVel, totalScrubYawTorque);
+            chassisSolver.SolveStep(chassisMotion, wheelContacts, subDt, newLinVel, newAngVel, totalScrubYawTorque, &rotMatrix);
 
             chassisMotion.linearVelocity = newLinVel;
             chassisMotion.angularVelocity = newAngVel;
@@ -413,9 +442,14 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                         (config.tire.radialDamping * glm::dot(patchVel, wheelContacts[i].surfaceNormal));
                     normalForce = std::max(0.0, normalForce);
 
+                    const double reusedLoadFactor = (std::abs(normalForce - preSolveNormalForces[i]) == 0.0)
+                        ? preSolveLoadFactors[i]
+                        : -1.0;
+
                     modules[i].FinalizeDriveStep(driveCmds[i], terminalVoltage,
                         normalForce, patchVel, wheelContacts[i].surfaceNormal,
-                        wheelContacts[i].wheelHeading, subDt, &resolvedDrives[i]);
+                        wheelContacts[i].wheelHeading, subDt, &resolvedDrives[i],
+                        &wheelContacts[i].tangentX, &wheelContacts[i].tangentY, reusedLoadFactor);
                 }
                 else
                 {
@@ -651,6 +685,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         energyLedger.batteryEnergyDrawnJoules = snapshot.cumulativeEnergyJoules;
         terrainProbeCacheValid_ = false;
+        cachedSteerCosSinValid_.fill(false);
     }
 
 

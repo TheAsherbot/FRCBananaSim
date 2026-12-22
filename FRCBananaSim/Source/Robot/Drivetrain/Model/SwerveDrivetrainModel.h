@@ -158,5 +158,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         std::array<WheelContactProbe, Control::SWERVE_MODULE_COUNT> cachedTerrainProbes_{};
         std::array<glm::vec3, Control::SWERVE_MODULE_COUNT> cachedTerrainHubPositions_{};
         bool terrainProbeCacheValid_{ false };
+
+        std::array<double, Control::SWERVE_MODULE_COUNT> cachedSteerAngles_{};
+        std::array<double, Control::SWERVE_MODULE_COUNT> cachedSteerCos_{};
+        std::array<double, Control::SWERVE_MODULE_COUNT> cachedSteerSin_{};
+        std::array<bool, Control::SWERVE_MODULE_COUNT> cachedSteerCosSinValid_{ false, false, false, false };
     };
 }

@@ -43,7 +43,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             const TireContactModel& tireModel,
             std::array<glm::dvec2, 5>& ioDeflection,
             double& outNewVel,
-            double& outScrubTorque)
+            double& outScrubTorque,
+            double precomputedLoadFactor = -1.0)
         {
             if (normalForce <= 1e-3 || steerParams.scrubEffectiveRadius <= 1e-6)
             {
@@ -65,7 +66,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             const double rx = steerParams.scrubEffectiveRadius;
             const double ry = std::min(0.45 * std::max(0.005, tireModel.GetParams().wheelWidth), 1.1 * rx);
-            const double pts[4][2] = { { +rx, 0.0 }, { -rx, 0.0 }, { 0.0, +ry }, { 0.0, -ry } };
             constexpr double kOuterPointWeight = 0.20;
 
             const double decay = (std::abs(rollingSpeedMps) <= 1e-9)
@@ -78,8 +78,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             }
 
             const double driveSat = std::clamp(std::abs(driveTractionRatio), 0.0, 0.98);
-            const double orthoBudget = std::sqrt(std::max(0.0, 1.0 - driveSat * driveSat));
-            const double loadFactor = tireModel.ComputeLoadFactor(normalForce);
+            const double orthoBudget = (driveSat == 0.0) ? 1.0 : std::sqrt(std::max(0.0, 1.0 - driveSat * driveSat));
+            const double loadFactor = (precomputedLoadFactor >= 0.0)
+                ? precomputedLoadFactor
+                : tireModel.ComputeLoadFactor(normalForce);
             const double muKinetic = tireModel.CalculateEffectiveFrictionWithLoadFactor(1e6, loadFactor);
             const double staticRatio = std::max(0.1, steerParams.scrubStaticToKineticRatio);
             const double z0 = std::max(1e-5, tireModel.GetParams().preSlideDisplacement);
@@ -90,6 +92,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             const double baseFMaxOrtho = baseFMax * orthoBudget;
             auto evalAxisFMax = [&](double vMag) -> double
             {
+                if (vMag <= 1e-12)
+                {
+                    return std::max(1e-6, baseFMaxOrtho * staticRatio);
+                }
                 const double sr = vMag * invVStribeck;
                 const double srSq = sr * sr;
                 const double expTerm = (srSq > 64.0) ? 0.0 : std::exp(-srSq);
@@ -99,13 +105,29 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             const double rxSq = rx * rx;
             const double rySq = ry * ry;
+            double lastFMaxOmega = -1.0;
+            double lastFMaxX = 0.0;
+            double lastFMaxY = 0.0;
+            auto getFMaxPair = [&](double omegaRel, double& outFMaxX, double& outFMaxY)
+            {
+                const double absOmega = std::abs(omegaRel);
+                if (absOmega != lastFMaxOmega)
+                {
+                    lastFMaxOmega = absOmega;
+                    lastFMaxX = evalAxisFMax(absOmega * rx);
+                    lastFMaxY = evalAxisFMax(absOmega * ry);
+                }
+                outFMaxX = lastFMaxX;
+                outFMaxY = lastFMaxY;
+            };
+
             auto evalLinearizedScrub = [&](double omegaRelEst, double& outTau0, double& outKrot)
             {
                 outTau0 = 0.0;
                 outKrot = 0.0;
-                const double absOmega = std::abs(omegaRelEst);
-                const double fMaxX = evalAxisFMax(absOmega * rx);
-                const double fMaxY = evalAxisFMax(absOmega * ry);
+                double fMaxX = 0.0;
+                double fMaxY = 0.0;
+                getFMaxPair(omegaRelEst, fMaxX, fMaxY);
                 const double fMaxXSq = fMaxX * fMaxX;
                 const double fMaxYSq = fMaxY * fMaxY;
                 const double vyPos = omegaRelEst * rx;
@@ -154,6 +176,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             double omegaSteer = prevSteerVel;
             for (int pass = 0; pass < 2; ++pass)
             {
+                const double omegaBefore = omegaSteer;
                 double tau0 = 0.0;
                 double kRot = 0.0;
                 evalLinearizedScrub(omegaSteer + chassisYawRate, tau0, kRot);
@@ -168,6 +191,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     const double sgn = (freeVel > 0.0) ? 1.0 : -1.0;
                     omegaSteer = freeVel - (sgn * tauCoulomb / denom);
                 }
+                if (omegaSteer == omegaBefore)
+                {
+                    break;
+                }
             }
 
             outNewVel = omegaSteer;
@@ -175,9 +202,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             ioDeflection[0] = glm::dvec2(0.0);
             outScrubTorque = 0.0;
             {
-                const double absOmegaFinal = std::abs(omegaRelFinal);
-                const double fMaxX = evalAxisFMax(absOmegaFinal * rx);
-                const double fMaxY = evalAxisFMax(absOmegaFinal * ry);
+                double fMaxX = 0.0;
+                double fMaxY = 0.0;
+                getFMaxPair(omegaRelFinal, fMaxX, fMaxY);
                 const double fMaxXSq = fMaxX * fMaxX;
                 const double fMaxYSq = fMaxY * fMaxY;
                 const double vyPos = omegaRelFinal * rx;
@@ -261,7 +288,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     void SwerveModuleModel::StepSteer(const Control::MotorCommand& steerCommand, double busVoltage,
         double chassisYawRate, double deltaTime,
         double normalForce, double rollingSpeedMps, double driveTractionRatio,
-        const Control::MotorCommand* driveCommand)
+        const Control::MotorCommand* driveCommand,
+        double precomputedLoadFactor)
     {
         if (deltaTime <= 1e-7)
         {
@@ -289,7 +317,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             SolveSteerWithScrubBrush(
                 prevSteerVel, tauServo, jEff, steerParams.viscousDamping, steerParams.coulombFrictionTorque,
                 chassisYawRate, deltaTime, normalForce, rollingSpeedMps, driveTractionRatio,
-                steerParams, tireModel, state.scrubPatchDeflection, newSteerVel, scrubTorque);
+                steerParams, tireModel, state.scrubPatchDeflection, newSteerVel, scrubTorque, precomputedLoadFactor);
             state.steerVelocity = newSteerVel;
             state.lastScrubTorqueNm = scrubTorque;
             state.steerAppliedTorque = tauServo - (steerParams.viscousDamping * state.steerVelocity) - scrubTorque;
@@ -470,7 +498,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             previousSteerVelocity, affine.stallTorqueCommanded + tauCouple0, jEff, totalDamping,
             steerParams.coulombFrictionTorque, chassisYawRate, deltaTime,
             normalForce, rollingSpeedMps, driveTractionRatio,
-            steerParams, tireModel, state.scrubPatchDeflection, newSteerVel, scrubTorque);
+            steerParams, tireModel, state.scrubPatchDeflection, newSteerVel, scrubTorque, precomputedLoadFactor);
         state.steerVelocity = newSteerVel;
         state.lastScrubTorqueNm = scrubTorque;
         state.steerAppliedTorque = affine.stallTorqueCommanded + tauCouple0 - ((affine.electricalDamping + dCouple) * state.steerVelocity) - scrubTorque;
@@ -660,7 +688,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
     glm::vec3 SwerveModuleModel::FinalizeDriveStep(const Control::MotorCommand& driveCommand, double busVoltage,
         double normalForce, const glm::vec3& groundPatchVelocity,
         const glm::vec3& surfaceNormal, const glm::vec3& wheelHeadingWorld, double deltaTime,
-        const ResolvedDriveMotorStep* cachedDrive)
+        const ResolvedDriveMotorStep* cachedDrive,
+        const glm::vec3* precomputedEx,
+        const glm::vec3* precomputedEy,
+        double precomputedLoadFactor)
     {
         if (deltaTime <= 1e-7)
         {
@@ -668,17 +699,27 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         }
 
         // 1. Orthogonalize rolling axis along terrain surface normal in world NWU
-        glm::vec3 eX = wheelHeadingWorld - surfaceNormal * glm::dot(wheelHeadingWorld, surfaceNormal);
-        float lenEx = glm::length(eX);
-        if (lenEx > 1e-5f)
+        glm::vec3 eX;
+        glm::vec3 eY;
+        if (precomputedEx && precomputedEy)
         {
-            eX /= lenEx;
+            eX = *precomputedEx;
+            eY = *precomputedEy;
         }
         else
         {
-            eX = glm::vec3(1.0f, 0.0f, 0.0f);
+            eX = wheelHeadingWorld - surfaceNormal * glm::dot(wheelHeadingWorld, surfaceNormal);
+            float lenEx = glm::length(eX);
+            if (lenEx > 1e-5f)
+            {
+                eX /= lenEx;
+            }
+            else
+            {
+                eX = glm::vec3(1.0f, 0.0f, 0.0f);
+            }
+            eY = glm::cross(surfaceNormal, eX);
         }
-        glm::vec3 eY = glm::cross(surfaceNormal, eX);
 
         // 2. Project chassis contact velocity onto terrain tangent frame
         double patchUx = glm::dot(groundPatchVelocity, eX);
@@ -714,7 +755,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         const TireParams& tp = tireModel.GetParams();
         double r = tp.wheelRadius;
         const bool isGrounded = (normalForce > 1e-3);
-        const double loadFactor = isGrounded ? tireModel.ComputeLoadFactor(normalForce) : 1.0;
+        const double loadFactor = isGrounded
+            ? ((precomputedLoadFactor >= 0.0) ? precomputedLoadFactor : tireModel.ComputeLoadFactor(normalForce))
+            : 1.0;
 
         if (isAxleStick)
         {

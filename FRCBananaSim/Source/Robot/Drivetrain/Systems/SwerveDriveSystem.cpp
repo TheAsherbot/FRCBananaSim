@@ -18,7 +18,9 @@
 #include "Utils/Log.h"
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLockInterface.h>
 #include <algorithm>
 #include <cmath>
 
@@ -209,6 +211,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         if (defaultProbe && chassisRb)
         {
             defaultProbe->SetIgnoredBody(chassisRb->bodyID);
+            lastIgnoredBodyID_ = chassisRb->bodyID;
         }
 
         isInitialized = true;
@@ -253,16 +256,51 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         {
             if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
             {
-                if (defaultProbe)
+                if (defaultProbe && chassisRb->bodyID != lastIgnoredBodyID_)
                 {
                     defaultProbe->SetIgnoredBody(chassisRb->bodyID);
+                    lastIgnoredBodyID_ = chassisRb->bodyID;
                 }
 
-                LinkTransform linkPose = LinkFrame::GetWorld(scene, chassisEntity, joltContext);
-                glm::vec3 posEngine = linkPose.position;
-                glm::dquat rotEngine(linkPose.rotation.w, linkPose.rotation.x, linkPose.rotation.y, linkPose.rotation.z);
-                glm::vec3 linVelEngine = linkPose.linearVelocity;
-                glm::vec3 angVelEngine = linkPose.angularVelocity;
+                glm::vec3 posEngine{ 0.0f };
+                glm::quat rotEngineQuat{ 1.0f, 0.0f, 0.0f, 0.0f };
+                glm::vec3 linVelEngine{ 0.0f };
+                glm::vec3 angVelEngine{ 0.0f };
+
+                if (chassisRb->motionType == BodyMotionType::Kinematic ||
+                    chassisRb->motionType == BodyMotionType::Static)
+                {
+                    auto* wt = scene.GetComponent<WorldTransformComponent>(chassisEntity);
+                    posEngine = wt ? wt->worldPosition : chassisTransform->position;
+                    rotEngineQuat = wt ? wt->worldRotation : chassisTransform->rotation;
+                    linVelEngine = chassisRb->linearVelocity;
+                    angVelEngine = chassisRb->angularVelocity;
+                }
+                else
+                {
+                    const JPH::Body* body = joltContext->GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(chassisRb->bodyID);
+                    if (body && body->IsInBroadPhase())
+                    {
+                        const JPH::RVec3 jp = body->GetPosition();
+                        const JPH::Quat jq = body->GetRotation();
+                        const JPH::Vec3 jv = body->GetLinearVelocity();
+                        const JPH::Vec3 ja = body->GetAngularVelocity();
+                        posEngine = glm::vec3(
+                            static_cast<float>(jp.GetX()),
+                            static_cast<float>(jp.GetY()),
+                            static_cast<float>(jp.GetZ()));
+                        rotEngineQuat = glm::quat(jq.GetW(), jq.GetX(), jq.GetY(), jq.GetZ());
+                        linVelEngine = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
+                        angVelEngine = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
+                    }
+                    else
+                    {
+                        auto* wt = scene.GetComponent<WorldTransformComponent>(chassisEntity);
+                        posEngine = wt ? wt->worldPosition : chassisTransform->position;
+                        rotEngineQuat = wt ? wt->worldRotation : chassisTransform->rotation;
+                    }
+                }
+                glm::dquat rotEngine(rotEngineQuat.w, rotEngineQuat.x, rotEngineQuat.y, rotEngineQuat.z);
 
                 glm::vec3 posNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(posEngine);
                 glm::quat rotNWU = glm::quat(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(rotEngine));

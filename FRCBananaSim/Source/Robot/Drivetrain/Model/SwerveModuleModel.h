@@ -84,7 +84,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         void StepSteer(const Control::MotorCommand& steerCommand, double busVoltage,
             double chassisYawRate, double deltaTime,
             double normalForce = 0.0, double rollingSpeedMps = 0.0, double driveTractionRatio = 0.0,
-            const Control::MotorCommand* driveCommand = nullptr);
+            const Control::MotorCommand* driveCommand = nullptr,
+            double precomputedLoadFactor = -1.0);
 
         ResolvedDriveMotorStep ResolveDriveMotorStep(const Control::MotorCommand& driveCommand, double busVoltage) const;
 
@@ -115,7 +116,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         glm::vec3 FinalizeDriveStep(const Control::MotorCommand& driveCommand, double busVoltage,
             double normalForce, const glm::vec3& groundPatchVelocity,
             const glm::vec3& surfaceNormal, const glm::vec3& wheelHeadingWorld, double deltaTime,
-            const ResolvedDriveMotorStep* cachedDrive = nullptr);
+            const ResolvedDriveMotorStep* cachedDrive = nullptr,
+            const glm::vec3* precomputedEx = nullptr,
+            const glm::vec3* precomputedEy = nullptr,
+            double precomputedLoadFactor = -1.0);
 
         /**
          * @brief Retrieves live module runtime state.

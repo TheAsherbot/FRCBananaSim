@@ -104,10 +104,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         // Lateral (Y): match UpdateFrictionAndState's kBristleY = lateralFrictionRatio * kBristle
         // and cBristleY = sqrt(lateralFrictionRatio) * cBristle.
         const double latRatio = std::max(1e-3, params.lateralFrictionRatio);
-        const double kBristleY = kBristle * latRatio;
-        const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
-        result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
-        result.interceptForce.y = -kBristleY * bristleDeflection.y;
+        if (std::abs(latRatio - 1.0) <= 1e-12)
+        {
+            result.stiffnessY = kEff;
+            result.interceptForce.y = -kBristle * bristleDeflection.y;
+        }
+        else
+        {
+            const double kBristleY = kBristle * latRatio;
+            const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
+            result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
+            result.interceptForce.y = -kBristleY * bristleDeflection.y;
+        }
 
         return result;
     }
@@ -147,10 +155,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         result.interceptForce.x = -kBristle * bristleDeflection.x;
 
         const double latRatio = std::max(1e-3, params.lateralFrictionRatio);
-        const double kBristleY = kBristle * latRatio;
-        const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
-        result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
-        result.interceptForce.y = -kBristleY * bristleDeflection.y;
+        if (std::abs(latRatio - 1.0) <= 1e-12)
+        {
+            result.stiffnessY = kEff;
+            result.interceptForce.y = -kBristle * bristleDeflection.y;
+        }
+        else
+        {
+            const double kBristleY = kBristle * latRatio;
+            const double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
+            result.stiffnessY = (kBristleY * deltaTime) + cBristleY;
+            result.interceptForce.y = -kBristleY * bristleDeflection.y;
+        }
 
         return result;
     }
@@ -184,22 +200,32 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         inOutState.normalForce = normalForce;
         inOutState.isGrounded = true;
 
-        const double slipSpeed = glm::length(slipVelocity);
+        const bool zeroSlip = (slipVelocity.x == 0.0f && slipVelocity.y == 0.0f);
+        if (zeroSlip && inOutState.bristleDeflection.x == 0.0f && inOutState.bristleDeflection.y == 0.0f)
+        {
+            inOutState.saturationRatio = 0.0;
+            if (outSlipSpeed) *outSlipSpeed = 0.0;
+            return glm::vec2(0.0f);
+        }
+
+        const double slipSpeed = zeroSlip ? 0.0 : glm::length(slipVelocity);
         if (outSlipSpeed) *outSlipSpeed = slipSpeed;
         const double muX = CalculateEffectiveFrictionWithLoadFactor(slipSpeed, loadFactor);
-        const double muY = muX * params.lateralFrictionRatio;
+        const double invPreSlide = 1.0 / std::max(1e-5, params.preSlideDisplacement);
 
         // Bristle dynamic parameters
-        double kBristleX = (muX * normalForce) / std::max(1e-5, params.preSlideDisplacement);
-        double kBristleY = (muY * normalForce) / std::max(1e-5, params.preSlideDisplacement);
-
+        const double kBristleX = (muX * normalForce) * invPreSlide;
         const double effectiveQuarterMass = std::max(0.5, params.effectiveQuarterMass);
         constexpr double bristleZeta = 0.707;
-        double cBristleX = 2.0 * bristleZeta * std::sqrt(kBristleX * effectiveQuarterMass);
-        double cBristleY = 2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass);
+        const double cBristleX = 2.0 * bristleZeta * std::sqrt(kBristleX * effectiveQuarterMass);
+        const double kEffX = (kBristleX * deltaTime) + cBristleX;
 
-        double kEffX = (kBristleX * deltaTime) + cBristleX;
-        double kEffY = (kBristleY * deltaTime) + cBristleY;
+        const double latRatio = params.lateralFrictionRatio;
+        const bool isotropic = (std::abs(latRatio - 1.0) <= 1e-12);
+        const double muY = isotropic ? muX : (muX * latRatio);
+        const double kBristleY = isotropic ? kBristleX : ((muY * normalForce) * invPreSlide);
+        const double cBristleY = isotropic ? cBristleX : (2.0 * bristleZeta * std::sqrt(kBristleY * effectiveQuarterMass));
+        const double kEffY = isotropic ? kEffX : ((kBristleY * deltaTime) + cBristleY);
 
         // Trial elastic force (reaction force on robot, opposing slip)
         glm::vec2 trialForce;
@@ -207,8 +233,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         trialForce.y = -((kBristleY * inOutState.bristleDeflection.y) + (kEffY * slipVelocity.y));
 
         // Elliptical yield surface evaluation
-        double limitX = std::max(1e-3, muX * normalForce);
-        double limitY = std::max(1e-3, muY * normalForce);
+        const double limitX = std::max(1e-3, muX * normalForce);
+        const double limitY = isotropic ? limitX : std::max(1e-3, muY * normalForce);
 
         double normX = trialForce.x / limitX;
         double normY = trialForce.y / limitY;

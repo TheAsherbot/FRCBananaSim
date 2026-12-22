@@ -121,6 +121,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         glm::vec3 outerStartAngVelNWU{ 0.0f };
         bool awaitingJoltStep = false;
         bool isInitialized = false;
+        JPH::BodyID lastIgnoredBodyID_;
 
         void InitializeModel();
     };

@@ -118,7 +118,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double deltaTime,
         glm::vec3& outNewLinearVelocity,
         glm::vec3& outNewAngularVelocity,
-        double externalYawTorqueNm) const
+        double externalYawTorqueNm,
+        const glm::mat3* precomputedRotMatrix) const
     {
         if (deltaTime <= 1e-7)
         {
@@ -128,7 +129,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         }
 
         // 1. World-transformed inertia tensor: I_w = R * I_body * R^T
-        glm::mat3 rotMatrix = glm::mat3_cast(currentState.orientation);
+        const glm::mat3 rotMatrix = precomputedRotMatrix
+            ? *precomputedRotMatrix
+            : glm::mat3_cast(currentState.orientation);
         glm::mat3 worldInertia = rotMatrix * chassisParams.inertiaTensor * glm::transpose(rotMatrix);
 
         // 2. Linear and angular momentum terms: (M / dt) * v and (I_w / dt) * omega
@@ -178,18 +181,26 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             modSolves[i].r = wheelContacts[i].contactPoint - currentState.position;
             modSolves[i].eZ = wheelContacts[i].surfaceNormal;
 
-            glm::vec3 wheelHeading = wheelContacts[i].wheelHeading;
-            glm::vec3 eX = wheelHeading - (modSolves[i].eZ * glm::dot(wheelHeading, modSolves[i].eZ));
-            float len = glm::length(eX);
-            if (len > 1e-5f)
+            if (wheelContacts[i].hasTangentBasis)
             {
-                modSolves[i].eX = eX / len;
+                modSolves[i].eX = wheelContacts[i].tangentX;
+                modSolves[i].eY = wheelContacts[i].tangentY;
             }
             else
             {
-                modSolves[i].eX = glm::vec3(1.0f, 0.0f, 0.0f);
+                glm::vec3 wheelHeading = wheelContacts[i].wheelHeading;
+                glm::vec3 eX = wheelHeading - (modSolves[i].eZ * glm::dot(wheelHeading, modSolves[i].eZ));
+                float len = glm::length(eX);
+                if (len > 1e-5f)
+                {
+                    modSolves[i].eX = eX / len;
+                }
+                else
+                {
+                    modSolves[i].eX = glm::vec3(1.0f, 0.0f, 0.0f);
+                }
+                modSolves[i].eY = glm::cross(modSolves[i].eZ, modSolves[i].eX);
             }
-            modSolves[i].eY = glm::cross(modSolves[i].eZ, modSolves[i].eX);
 
             const glm::vec3 rxEx = glm::cross(modSolves[i].r, modSolves[i].eX);
             const glm::vec3 rxEy = glm::cross(modSolves[i].r, modSolves[i].eY);
@@ -219,34 +230,84 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         double x[6] = { 0.0 };
 
+        // Precompute invariant inertia + active normal (k=2) symmetric upper triangle & RHS.
+        double ABase[6][6] = { 0.0 };
+        double bBase[6] = { 0.0 };
+        auto rebuildBaseSystem = [&]()
+        {
+            for (int r = 0; r < 6; ++r)
+            {
+                for (int c = r; c < 6; ++c)
+                {
+                    ABase[r][c] = 0.0;
+                }
+            }
+            ABase[0][0] = massOverDt;
+            ABase[1][1] = massOverDt;
+            ABase[2][2] = massOverDt;
+            for (int r = 0; r < 3; ++r)
+            {
+                for (int c = r; c < 3; ++c)
+                {
+                    ABase[3 + r][3 + c] = inertiaOverDt[r][c];
+                }
+            }
+            bBase[0] = linMomentum.x;
+            bBase[1] = linMomentum.y;
+            bBase[2] = linMomentum.z;
+            bBase[3] = angMomentum.x;
+            bBase[4] = angMomentum.y;
+            bBase[5] = angMomentum.z;
+
+            for (uint32_t i = 0; i < 4; ++i)
+            {
+                if (!modSolves[i].active)
+                {
+                    continue;
+                }
+                const double K2 = modSolves[i].K[2];
+                const double f02 = modSolves[i].f0[2];
+                if (K2 <= 1e-6 && std::abs(f02) <= 1e-6)
+                {
+                    continue;
+                }
+                const double* J2 = modSolves[i].J[2];
+                for (int row = 0; row < 6; ++row)
+                {
+                    const double J2r = J2[row];
+                    const double J2rK = J2r * K2;
+                    for (int col = row; col < 6; ++col)
+                    {
+                        ABase[row][col] += J2rK * J2[col];
+                    }
+                    bBase[row] += J2r * f02;
+                }
+            }
+        };
+        rebuildBaseSystem();
+        bool baseDirty = false;
+
         // 4. Multi-pass active set iteration: reversible normal contact + trial-scale Coulomb saturation
         for (int pass = 0; pass < 8; ++pass)
         {
-            double A[6][6] = { 0.0 };
-            double b[6] = { 0.0 };
-
-            // Linear inertia diagonal block
-            A[0][0] += massOverDt;
-            A[1][1] += massOverDt;
-            A[2][2] += massOverDt;
-
-            // Angular inertia diagonal block
-            for (int r = 0; r < 3; ++r)
+            if (baseDirty)
             {
-                for (int c = 0; c < 3; ++c)
+                rebuildBaseSystem();
+                baseDirty = false;
+            }
+
+            double A[6][6];
+            double b[6];
+            for (int r = 0; r < 6; ++r)
+            {
+                b[r] = bBase[r];
+                for (int c = r; c < 6; ++c)
                 {
-                    A[3 + r][3 + c] += inertiaOverDt[r][c];
+                    A[r][c] = ABase[r][c];
                 }
             }
 
-            b[0] = linMomentum.x;
-            b[1] = linMomentum.y;
-            b[2] = linMomentum.z;
-            b[3] = angMomentum.x;
-            b[4] = angMomentum.y;
-            b[5] = angMomentum.z;
-
-            // Accumulate tire contacts into A and b
+            // Accumulate tangential tire contacts (k=0, 1) into upper triangle of A and b
             for (uint32_t i = 0; i < 4; ++i)
             {
                 if (!modSolves[i].active)
@@ -255,24 +316,34 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 }
 
                 const auto& J = modSolves[i].J;
-                for (int k = 0; k < 3; ++k)
+                for (int k = 0; k < 2; ++k)
                 {
-                    if (modSolves[i].K[k] <= 1e-6 && std::abs(modSolves[i].f0[k]) <= 1e-6)
+                    const double Kk = modSolves[i].K[k];
+                    const double f0k = modSolves[i].f0[k];
+                    if (Kk <= 1e-6 && std::abs(f0k) <= 1e-6)
                     {
                         continue;
                     }
 
-                    const double Kk = modSolves[i].K[k];
-                    const double f0k = modSolves[i].f0[k];
                     for (int row = 0; row < 6; ++row)
                     {
-                        const double JkrK = J[k][row] * Kk;
-                        for (int col = 0; col < 6; ++col)
+                        const double Jkr = J[k][row];
+                        const double JkrK = Jkr * Kk;
+                        for (int col = row; col < 6; ++col)
                         {
                             A[row][col] += JkrK * J[k][col];
                         }
-                        b[row] += J[k][row] * f0k;
+                        b[row] += Jkr * f0k;
                     }
+                }
+            }
+
+            // Mirror symmetric upper triangle to lower triangle before Gaussian elimination
+            for (int r = 1; r < 6; ++r)
+            {
+                for (int c = 0; c < r; ++c)
+                {
+                    A[r][c] = A[c][r];
                 }
             }
 
@@ -301,6 +372,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 if (shouldBeActive != modSolves[i].active)
                 {
                     modSolves[i].active = shouldBeActive;
+                    baseDirty = true;
                     if (pass < 7)
                     {
                         needsAnotherPass = true;
