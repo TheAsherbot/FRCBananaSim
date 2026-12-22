@@ -46,8 +46,127 @@ namespace FRCBananaSim::Interaction::Model
             return 0.0;
         }
 
-        double force = effectiveK * std::pow(penetrationM, 1.5) * dampingTerm;
+        double force = effectiveK * (penetrationM * std::sqrt(penetrationM)) * dampingTerm;
         return std::max(0.0, force);
+    }
+
+    RollerBallContactModel::PreparedRollerBall RollerBallContactModel::PrepareRollerBall(
+        const RollerSpec& roller,
+        const BallSpec& ball,
+        const glm::dvec3& unitAxis)
+    {
+        PreparedRollerBall prep;
+        const double lenSq = glm::dot(unitAxis, unitAxis);
+        prep.uAxis = (lenSq > 1e-8) ? (unitAxis / std::sqrt(lenSq)) : glm::dvec3(1.0, 0.0, 0.0);
+        prep.halfL = 0.5 * std::max(0.01, roller.lengthM);
+        prep.rollerRadiusM = roller.radiusM;
+        prep.ballRadiusM = ball.radiusM;
+        prep.rSum = roller.radiusM + ball.radiusM;
+        prep.kEff = CalculateEffectiveStiffness(ball.complianceK, roller.complianceK, roller.isRigidWheel);
+        const double rawE = roller.isRigidWheel ? ball.restitutionE : std::min(ball.restitutionE, roller.restitutionE);
+        const double eEff = std::clamp(rawE, 0.0, 1.0);
+        prep.alphaPrefactor = 1.5 * (1.0 - eEff);
+        const double rMu = roller.frictionMu > 0.01 ? roller.frictionMu : 0.70;
+        const double bMu = ball.surfaceFriction > 0.01 ? ball.surfaceFriction : 0.65;
+        prep.muEff = (roller.isPairResolvedFriction && bMu >= 0.50) ? rMu : std::min(rMu, bMu);
+        return prep;
+    }
+
+    bool RollerBallContactModel::EvaluateContactPrepared(
+        const PreparedRollerBall& prep,
+        const glm::dvec3& rollerCenter,
+        const glm::dvec3& rollerLinVel,
+        double rollerOmegaRadS,
+        const glm::dvec3& ballPos,
+        const glm::dvec3& ballLinVel,
+        const glm::dvec3& ballAngVel,
+        double& outPenetrationM,
+        double& outNormalForceN,
+        double& outTractionForceN,
+        double& outSlipPowerW,
+        double& outLoadTorqueNm,
+        glm::dvec3& outContactPoint,
+        glm::dvec3& outForceOnBall,
+        glm::dvec3& outTorqueOnBall)
+    {
+        const glm::dvec3 d0 = ballPos - rollerCenter;
+        const double s = glm::dot(d0, prep.uAxis);
+        if (std::abs(s) > prep.halfL)
+        {
+            return false;
+        }
+
+        const glm::dvec3 axisOff = prep.uAxis * s;
+        const glm::dvec3 axlePoint = rollerCenter + axisOff;
+        const glm::dvec3 dPerp = d0 - axisOff;
+        const double distSq = glm::dot(dPerp, dPerp);
+        double dist = 0.0;
+        glm::dvec3 normal;
+        if (distSq > 1e-12)
+        {
+            dist = std::sqrt(distSq);
+            normal = dPerp / dist;
+        }
+        else
+        {
+            const glm::dvec3 arbitrary = std::abs(prep.uAxis.y) < 0.9 ? glm::dvec3(0.0, 1.0, 0.0) : glm::dvec3(0.0, 0.0, 1.0);
+            normal = glm::normalize(glm::cross(prep.uAxis, arbitrary));
+        }
+
+        const double delta = prep.rSum - dist;
+        if (delta <= 1e-7)
+        {
+            return false;
+        }
+
+        outPenetrationM = delta;
+        outContactPoint = axlePoint + normal * (prep.rollerRadiusM - 0.5 * delta);
+
+        const glm::dvec3 omegaRollerVec = prep.uAxis * rollerOmegaRadS;
+        const glm::dvec3 rRollerContact = normal * prep.rollerRadiusM;
+        const glm::dvec3 vRollerSurf = rollerLinVel + glm::cross(omegaRollerVec, rRollerContact);
+
+        const glm::dvec3 rBallContact = -normal * prep.ballRadiusM;
+        const glm::dvec3 vBallSurf = ballLinVel + glm::cross(ballAngVel, rBallContact);
+
+        const glm::dvec3 vSlip = vRollerSurf - vBallSurf;
+        const double compressionRate = -glm::dot(ballLinVel - rollerLinVel, normal);
+
+        double fn = 0.0;
+        if (delta > 1e-9 && prep.kEff > 1e-9)
+        {
+            const double vApp = std::max(std::abs(rollerOmegaRadS * prep.rollerRadiusM), 0.50);
+            const double alpha = prep.alphaPrefactor / vApp;
+            const double dampingTerm = 1.0 + alpha * compressionRate;
+            if (dampingTerm > 0.0)
+            {
+                fn = std::max(0.0, prep.kEff * (delta * std::sqrt(delta)) * dampingTerm);
+            }
+        }
+        outNormalForceN = fn;
+
+        const glm::dvec3 vSlipTan = vSlip - normal * glm::dot(vSlip, normal);
+        const double slipSpeedSq = glm::dot(vSlipTan, vSlipTan);
+
+        glm::dvec3 ft(0.0);
+        double traction = 0.0;
+        double slipPower = 0.0;
+        if (slipSpeedSq > 1e-10 && fn > 1e-6)
+        {
+            const double slipSpeed = std::sqrt(slipSpeedSq);
+            const double tanhVal = (slipSpeed > 0.95) ? 1.0 : std::tanh(slipSpeed / 0.05);
+            const double ftMag = prep.muEff * fn * tanhVal;
+            ft = (vSlipTan / slipSpeed) * ftMag;
+            traction = ftMag;
+            slipPower = ftMag * slipSpeed;
+        }
+        outTractionForceN = traction;
+        outSlipPowerW = slipPower;
+
+        outForceOnBall = normal * fn + ft;
+        outTorqueOnBall = glm::cross(rBallContact, ft);
+        outLoadTorqueNm = glm::dot(glm::cross(rRollerContact, ft), prep.uAxis);
+        return true;
     }
 
     ContactResponse RollerBallContactModel::EvaluateContact(
@@ -143,7 +262,8 @@ namespace FRCBananaSim::Interaction::Model
         glm::vec3 ft(0.0f);
         if (slipSpeed > 1e-5f && fn > 1e-6)
         {
-            double ftMag = muEff * fn * std::tanh(static_cast<double>(slipSpeed) / 0.05);
+            const double tanhVal = (slipSpeed > 0.95f) ? 1.0 : std::tanh(static_cast<double>(slipSpeed) / 0.05);
+            double ftMag = muEff * fn * tanhVal;
             ft = (vSlipTan / slipSpeed) * static_cast<float>(ftMag);
             resp.tractionForceN = ftMag;
             resp.slipPowerW = ftMag * static_cast<double>(slipSpeed);
@@ -311,7 +431,8 @@ namespace FRCBananaSim::Interaction::Model
         glm::vec3 ft(0.0f);
         if (slipSpeed > 1e-5f && fn > 1e-6)
         {
-            double ftMag = muEff * fn * std::tanh(static_cast<double>(slipSpeed) / 0.05);
+            const double tanhVal = (slipSpeed > 0.95f) ? 1.0 : std::tanh(static_cast<double>(slipSpeed) / 0.05);
+            double ftMag = muEff * fn * tanhVal;
             ft = (vSlipTan / slipSpeed) * static_cast<float>(ftMag);
             resp.tractionForceN = ftMag;
             resp.slipPowerW = ftMag * static_cast<double>(slipSpeed);

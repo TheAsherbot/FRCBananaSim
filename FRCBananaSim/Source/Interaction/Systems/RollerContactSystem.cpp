@@ -152,6 +152,19 @@ namespace FRCBananaSim::Interaction::Systems
         glm::dvec3 reactionContactSum{ 0.0 };
         double reactionContactWeight = 0.0;
         bool hadContact = false;
+        Model::RollerBallContactModel::PreparedRollerBall prepared;
+    };
+
+    struct CachedLinkKin
+    {
+        Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+        JPH::BodyID bodyID;
+        JPH::BodyID reactionBodyID;
+        glm::vec3 pos{ 0.0f };
+        glm::vec3 comPos{ 0.0f };
+        glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3 linVel{ 0.0f };
+        glm::vec3 angVel{ 0.0f };
     };
 
     struct RollerContactScratch
@@ -159,6 +172,11 @@ namespace FRCBananaSim::Interaction::Systems
         std::size_t cachedOwnedCount = 0;
         std::vector<Core::ECS::Core::Entity> cachedRollerEntities;
         std::vector<Core::ECS::Core::Entity> cachedArcColliderEntities;
+        bool chassisRoiValid = false;
+        glm::vec3 chassisRoiExtent{ 0.0f };
+        std::string lastPieceSpecName;
+        bool lastPieceSpecIsDisk = false;
+        std::vector<CachedLinkKin> linkCache;
         std::vector<ActiveRoller> activeRollers;
         std::vector<ArcWorldPrimitive> arcPrimitives;
         std::vector<MergedArcTrack> arcTracks;
@@ -171,6 +189,7 @@ namespace FRCBananaSim::Interaction::Systems
         std::vector<ArcReactionAccum> arcReactions;
         std::vector<SubRollerState> candRollers;
         std::vector<JPH::BodyID> broadPhaseHits;
+        std::vector<Core::ECS::Core::Entity> touchedEntities;
     };
 
     struct ScenePieceSummary
@@ -178,6 +197,9 @@ namespace FRCBananaSim::Interaction::Systems
         bool hasAnyPieces = true;
         bool hasCustomPieces = true;
         bool anyAnalyticChannelSet = false;
+        bool layoutDirty = true;
+        std::size_t lastPieceCount = static_cast<std::size_t>(-1);
+        std::vector<Core::ECS::Core::Entity> touchedEntities;
     };
 
     std::mutex& SceneSummaryMutex()
@@ -196,19 +218,27 @@ namespace FRCBananaSim::Interaction::Systems
     {
         std::lock_guard<std::mutex> lock(SceneSummaryMutex());
         auto it = SceneSummaries().find(scene);
-        return (it != SceneSummaries().end()) ? it->second : ScenePieceSummary{};
+        if (it == SceneSummaries().end()) return ScenePieceSummary{};
+        ScenePieceSummary copy;
+        copy.hasAnyPieces = it->second.hasAnyPieces;
+        copy.hasCustomPieces = it->second.hasCustomPieces;
+        copy.anyAnalyticChannelSet = it->second.anyAnalyticChannelSet;
+        copy.layoutDirty = it->second.layoutDirty;
+        copy.lastPieceCount = it->second.lastPieceCount;
+        return copy;
     }
 
-    void SetSceneSummary(const Core::ECS::Core::Scene* scene, ScenePieceSummary summary)
+    void FlushSummaryTouches(const Core::ECS::Core::Scene* scene,
+        const std::vector<Core::ECS::Core::Entity>& touched,
+        bool analyticActive)
     {
+        if (touched.empty() && !analyticActive) return;
         std::lock_guard<std::mutex> lock(SceneSummaryMutex());
-        SceneSummaries()[scene] = summary;
-    }
-
-    void MarkAnalyticChannelActive(const Core::ECS::Core::Scene* scene)
-    {
-        std::lock_guard<std::mutex> lock(SceneSummaryMutex());
-        SceneSummaries()[scene].anyAnalyticChannelSet = true;
+        auto& s = SceneSummaries()[scene];
+        if (analyticActive)
+            s.anyAnalyticChannelSet = true;
+        for (Core::ECS::Core::Entity e : touched)
+            s.touchedEntities.push_back(e);
     }
 
     class GamePieceBpFilter final : public JPH::BroadPhaseLayerFilter
@@ -249,10 +279,9 @@ namespace FRCBananaSim::Interaction::Systems
             return angle;
         }
 
+        template <typename GetLinkKinFn>
         void AppendArcPrimitiveIfActive(
-            const Core::ECS::Core::Scene& scene,
-            const Physics::JoltContext* joltCtx,
-            const JPH::BodyInterface* bi,
+            const GetLinkKinFn& getLinkKin,
             Core::ECS::Core::Entity entity,
             const RigidBodyComponent* rb,
             float arcRadius,
@@ -283,11 +312,11 @@ namespace FRCBananaSim::Interaction::Systems
             glm::vec3 uLocal = glm::normalize(ref - glm::dot(ref, axisLocal) * axisLocal);
             glm::vec3 vLocal = glm::cross(axisLocal, uLocal);
 
-            auto pose = Robot::LinkFrame::GetWorld(scene, entity, joltCtx);
-            glm::quat qWorld = pose.rotation * localRotation;
+            const CachedLinkKin& lk = getLinkKin(entity);
+            glm::quat qWorld = lk.rot * localRotation;
 
             ArcWorldPrimitive prim;
-            prim.center = pose.position + pose.rotation * localOffset;
+            prim.center = lk.pos + lk.rot * localOffset;
             prim.U = glm::normalize(qWorld * uLocal);
             prim.V = glm::normalize(qWorld * vLocal);
             prim.Axis = glm::normalize(qWorld * axisLocal);
@@ -316,10 +345,7 @@ namespace FRCBananaSim::Interaction::Systems
             }
 
             prim.linkEntity = entity;
-            if (rb && !rb->bodyID.IsInvalid() && bi->IsAdded(rb->bodyID))
-            {
-                prim.bodyID = rb->bodyID;
-            }
+            prim.bodyID = lk.bodyID;
 
             out.push_back(prim);
         }
@@ -453,30 +479,62 @@ namespace FRCBananaSim::Interaction::Systems
         }
     }
 
+    void RollerContactSystem::NotifyPieceLayoutChanged(Core::ECS::Core::Scene& scene)
+    {
+        std::lock_guard<std::mutex> lock(SceneSummaryMutex());
+        SceneSummaries()[&scene].layoutDirty = true;
+    }
+
     void RollerContactSystem::BeginTick(Core::ECS::Core::Scene& scene)
     {
-        ScenePieceSummary summary{};
-        summary.hasAnyPieces = false;
-        summary.hasCustomPieces = false;
+        const size_t pieceCount = scene.GetComponentCount<GamePieceComponent>();
+        std::lock_guard<std::mutex> lock(SceneSummaryMutex());
+        ScenePieceSummary& summary = SceneSummaries()[&scene];
+        summary.hasAnyPieces = (pieceCount > 0);
         summary.anyAnalyticChannelSet = false;
-        scene.Each<GamePieceComponent>([&](Core::ECS::Core::Entity, GamePieceComponent& piece)
+
+        if (summary.layoutDirty || pieceCount != summary.lastPieceCount)
         {
-            summary.hasAnyPieces = true;
-            if (piece.customSolverManaged)
+            summary.layoutDirty = false;
+            summary.lastPieceCount = pieceCount;
+            summary.hasCustomPieces = false;
+            summary.touchedEntities.clear();
+            scene.Each<GamePieceComponent>([&](Core::ECS::Core::Entity, GamePieceComponent& piece)
             {
-                summary.hasCustomPieces = true;
+                if (piece.customSolverManaged)
+                {
+                    summary.hasCustomPieces = true;
+                }
+                piece.currentCompressionM = 0.0;
+                piece.currentNormalForceN = 0.0;
+                piece.currentTractionForceN = 0.0;
+                piece.hasAnalyticChannelState = false;
+                piece.customRollerPending = false;
+                piece.customAnalyticApplied = false;
+                piece.customPendingForce = glm::vec3(0.0f);
+                piece.customPendingTorque = glm::vec3(0.0f);
+                piece.customSecantVel = glm::vec3(0.0f);
+            });
+            return;
+        }
+
+        for (Core::ECS::Core::Entity e : summary.touchedEntities)
+        {
+            if (!scene.IsEntityValid(e)) continue;
+            if (auto* piece = scene.GetComponent<GamePieceComponent>(e))
+            {
+                piece->currentCompressionM = 0.0;
+                piece->currentNormalForceN = 0.0;
+                piece->currentTractionForceN = 0.0;
+                piece->hasAnalyticChannelState = false;
+                piece->customRollerPending = false;
+                piece->customAnalyticApplied = false;
+                piece->customPendingForce = glm::vec3(0.0f);
+                piece->customPendingTorque = glm::vec3(0.0f);
+                piece->customSecantVel = glm::vec3(0.0f);
             }
-            piece.currentCompressionM = 0.0;
-            piece.currentNormalForceN = 0.0;
-            piece.currentTractionForceN = 0.0;
-            piece.hasAnalyticChannelState = false;
-            piece.customRollerPending = false;
-            piece.customAnalyticApplied = false;
-            piece.customPendingForce = glm::vec3(0.0f);
-            piece.customPendingTorque = glm::vec3(0.0f);
-            piece.customSecantVel = glm::vec3(0.0f);
-        });
-        SetSceneSummary(&scene, summary);
+        }
+        summary.touchedEntities.clear();
     }
 
     void RollerContactSystem::UpdateRollerContacts(Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot, double dt)
@@ -519,32 +577,132 @@ namespace FRCBananaSim::Interaction::Systems
         }
         RollerContactScratch& scratch = *robot.rollerScratch;
         const int32_t robotSlot = static_cast<int32_t>(robot.slotIndex);
+        const JPH::BodyLockInterface& lockInterface = joltCtx->GetPhysicsSystem().GetBodyLockInterfaceNoLock();
 
         JPH::BodyID chassisBodyID;
-        if (robot.chassisEntity != Core::ECS::Core::invalidEntity)
+        bool chassisIsDynamic = false;
+        const Core::ECS::Core::Entity chassisEnt = robot.chassisEntity != Core::ECS::Core::invalidEntity
+            ? robot.chassisEntity : robot.rootLinkEntity;
+        if (chassisEnt != Core::ECS::Core::invalidEntity)
         {
-            if (auto* chassisRb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+            if (auto* chassisRb = scene.GetComponent<RigidBodyComponent>(chassisEnt))
             {
                 chassisBodyID = chassisRb->bodyID;
+                if (!chassisBodyID.IsInvalid() && bi->IsAdded(chassisBodyID))
+                {
+                    if (const JPH::Body* cb = lockInterface.TryGetBody(chassisBodyID))
+                    {
+                        chassisIsDynamic = cb->IsDynamic();
+                    }
+                }
             }
         }
-        // Kinematic mechanism links (e.g. intake arms, indexers) are bolted onto the dynamic chassis
-        // assembly; route their Newton-Third-Law contact reaction to the dynamic chassis body so
-        // internal forces close cleanly instead of vanishing into infinite kinematic mass.
-        auto resolveDynamicReactionBody = [&](const JPH::BodyID& preferredBodyID) -> JPH::BodyID
+
+        // Invalidate cached entity lists & conservative robot ROI if owned robot entities changed.
+        if (!robot.ownedEntities.empty() && scratch.cachedOwnedCount != robot.ownedEntities.size())
         {
-            if (!preferredBodyID.IsInvalid() && bi->IsAdded(preferredBodyID) &&
-                bi->GetMotionType(preferredBodyID) == JPH::EMotionType::Dynamic)
+            scratch.chassisRoiValid = false;
+        }
+
+        // Per-link kinematic cache for this tick (lock-free TryGetBody + ECS transforms).
+        auto& linkCache = scratch.linkCache;
+        linkCache.clear();
+        auto getLinkKin = [&](Core::ECS::Core::Entity linkEnt) -> const CachedLinkKin&
+        {
+            for (const auto& entry : linkCache)
             {
-                return preferredBodyID;
+                if (entry.entity == linkEnt) return entry;
             }
-            if (!chassisBodyID.IsInvalid() && bi->IsAdded(chassisBodyID) &&
-                bi->GetMotionType(chassisBodyID) == JPH::EMotionType::Dynamic)
+            CachedLinkKin kin;
+            kin.entity = linkEnt;
+            if (linkEnt != Core::ECS::Core::invalidEntity && scene.IsEntityValid(linkEnt))
             {
-                return chassisBodyID;
+                const auto* rb = scene.GetComponent<RigidBodyComponent>(linkEnt);
+                const auto* wt = scene.GetComponent<Core::ECS::Components::WorldTransformComponent>(linkEnt);
+                const auto* tc = scene.GetComponent<Core::ECS::Components::TransformComponent>(linkEnt);
+                if (rb && !rb->bodyID.IsInvalid() && bi->IsAdded(rb->bodyID))
+                {
+                    kin.bodyID = rb->bodyID;
+                    if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
+                    {
+                        kin.reactionBodyID = b->IsDynamic() ? rb->bodyID
+                            : (chassisIsDynamic ? chassisBodyID : JPH::BodyID());
+                    }
+                }
+                else if (chassisIsDynamic)
+                {
+                    kin.reactionBodyID = chassisBodyID;
+                }
+
+                const bool ecsIsTruth = !rb || rb->motionType == Physics::Components::BodyMotionType::Kinematic ||
+                    rb->motionType == Physics::Components::BodyMotionType::Static;
+                if (ecsIsTruth && (wt || tc))
+                {
+                    kin.pos = wt ? wt->worldPosition : tc->position;
+                    kin.comPos = kin.pos;
+                    kin.rot = wt ? wt->worldRotation : tc->rotation;
+                    if (rb)
+                    {
+                        kin.linVel = rb->linearVelocity;
+                        kin.angVel = rb->angularVelocity;
+                    }
+                }
+                else if (rb && !rb->bodyID.IsInvalid() && bi->IsAdded(rb->bodyID))
+                {
+                    if (const JPH::Body* b = lockInterface.TryGetBody(rb->bodyID))
+                    {
+                        const JPH::RVec3 jp = b->GetPosition();
+                        const JPH::RVec3 jcom = b->GetCenterOfMassPosition();
+                        const JPH::Quat jq = b->GetRotation();
+                        const JPH::Vec3 jv = b->GetLinearVelocity();
+                        const JPH::Vec3 ja = b->GetAngularVelocity();
+                        kin.pos = glm::vec3(static_cast<float>(jp.GetX()), static_cast<float>(jp.GetY()), static_cast<float>(jp.GetZ()));
+                        kin.comPos = glm::vec3(static_cast<float>(jcom.GetX()), static_cast<float>(jcom.GetY()), static_cast<float>(jcom.GetZ()));
+                        kin.rot = glm::quat(jq.GetW(), jq.GetX(), jq.GetY(), jq.GetZ());
+                        kin.linVel = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
+                        kin.angVel = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
+                    }
+                }
+                else if (wt)
+                {
+                    kin.pos = wt->worldPosition;
+                    kin.comPos = kin.pos;
+                    kin.rot = wt->worldRotation;
+                }
+                else if (tc)
+                {
+                    kin.pos = tc->position;
+                    kin.comPos = kin.pos;
+                    kin.rot = tc->rotation;
+                }
             }
-            return JPH::BodyID();
+            linkCache.push_back(kin);
+            return linkCache.back();
         };
+
+        // Pre-collection broadphase ROI gate: when no custom pieces exist and our
+        // rotation-invariant chassis ROI sees zero nearby GamePieces in Jolt's BVH,
+        // skip collecting rollers, arc colliders, and BuildMergedArcTracks completely.
+        bool alreadyQueriedBroadPhase = false;
+        if (!pieceSummary.hasCustomPieces && scratch.chassisRoiValid && chassisEnt != Core::ECS::Core::invalidEntity)
+        {
+            const glm::vec3 cPos = getLinkKin(chassisEnt).pos;
+            const glm::vec3 preMin = cPos - scratch.chassisRoiExtent;
+            const glm::vec3 preMax = cPos + scratch.chassisRoiExtent;
+            auto& bpHits = scratch.broadPhaseHits;
+            bpHits.clear();
+            const JPH::AABox preBox(JPH::Vec3(preMin.x, preMin.y, preMin.z),
+                                    JPH::Vec3(preMax.x, preMax.y, preMax.z));
+            GamePieceBpFilter bpFilter;
+            GamePieceOlFilter olFilter;
+            GamePieceBodyCollector collector(bpHits);
+            joltCtx->GetPhysicsSystem().GetBroadPhaseQuery().CollideAABox(preBox, collector, bpFilter, olFilter);
+            alreadyQueriedBroadPhase = true;
+            if (bpHits.empty())
+            {
+                return;
+            }
+        }
 
         auto& activeRollers = scratch.activeRollers;
         activeRollers.clear();
@@ -553,6 +711,9 @@ namespace FRCBananaSim::Interaction::Systems
 
         auto collectRoller = [&](Core::ECS::Core::Entity /*rEntity*/, const RollerComponent& roller)
         {
+            if (glm::length(roller.axisLocal) < 1e-4f || roller.radiusM <= 0.0 || roller.lengthM <= 0.0)
+                return; // invalid explicit roller; assembler validation reports it
+
             FlywheelComponent* fw = nullptr;
             if (roller.driverEntity != Core::ECS::Core::invalidEntity && scene.IsEntityValid(roller.driverEntity))
             {
@@ -568,24 +729,10 @@ namespace FRCBananaSim::Interaction::Systems
             }
 
             Core::ECS::Core::Entity parentLink = roller.linkEntity != Core::ECS::Core::invalidEntity
-                ? roller.linkEntity
-                : (robot.chassisEntity != Core::ECS::Core::invalidEntity ? robot.chassisEntity : robot.rootLinkEntity);
+                ? roller.linkEntity : chassisEnt;
 
-            JPH::BodyID parentBodyID;
-            if (parentLink != Core::ECS::Core::invalidEntity)
-            {
-                auto* parentRb = scene.GetComponent<RigidBodyComponent>(parentLink);
-                if (parentRb && !parentRb->bodyID.IsInvalid() && bi->IsAdded(parentRb->bodyID))
-                {
-                    parentBodyID = parentRb->bodyID;
-                }
-            }
-
-            auto rollerPose = Robot::LinkFrame::GetWorld(scene, parentLink, roller.centerLocalM, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), joltCtx);
-            auto linkBasePose = Robot::LinkFrame::GetWorld(scene, parentLink, joltCtx);
-
-            if (glm::length(roller.axisLocal) < 1e-4f || roller.radiusM <= 0.0 || roller.lengthM <= 0.0)
-                return; // invalid explicit roller; assembler validation reports it
+            const CachedLinkKin& lk = getLinkKin(parentLink);
+            const glm::vec3 worldCenter = lk.pos + (lk.rot * roller.centerLocalM);
 
             ActiveRoller ar;
             ar.spec.radiusM = roller.radiusM;
@@ -596,17 +743,17 @@ namespace FRCBananaSim::Interaction::Systems
             ar.spec.isRigidWheel = roller.rigid;
             ar.spec.isPairResolvedFriction = roller.isPairResolvedFriction;
 
-            ar.kin.center = rollerPose.position;
-            glm::vec3 localAxis = glm::normalize(roller.axisLocal);
-            ar.kin.axis = glm::normalize(linkBasePose.rotation * localAxis);
+            ar.kin.center = worldCenter;
+            const glm::vec3 localAxis = glm::normalize(roller.axisLocal);
+            ar.kin.axis = glm::normalize(lk.rot * localAxis);
             ar.axisD = glm::dvec3(ar.kin.axis);
             ar.halfLengthM = 0.5 * std::max(0.01, roller.lengthM);
-            double baseAngularVelocity = fw ? fw->angularVelocityRadPerSec : roller.angularVelocityRadPerSec;
+            const double baseAngularVelocity = fw ? fw->angularVelocityRadPerSec : roller.angularVelocityRadPerSec;
             ar.kin.angularVelocityRadS = baseAngularVelocity * roller.speedRatio * (roller.inverted ? -1.0 : 1.0);
-            ar.kin.linearVelocity = Robot::LinkFrame::GetPointVelocity(scene, parentLink, ar.kin.center, joltCtx);
+            ar.kin.linearVelocity = lk.linVel + glm::cross(lk.angVel, worldCenter - lk.comPos);
             ar.velMagMps = glm::length(glm::dvec3(ar.kin.linearVelocity));
-            ar.parentBodyID = parentBodyID;
-            ar.reactionBodyID = resolveDynamicReactionBody(parentBodyID);
+            ar.parentBodyID = lk.bodyID;
+            ar.reactionBodyID = lk.reactionBodyID;
             ar.fw = fw;
 
             activeRollers.push_back(ar);
@@ -616,7 +763,7 @@ namespace FRCBananaSim::Interaction::Systems
         {
             if (col.shape == ColliderShape::ArcRamp)
             {
-                AppendArcPrimitiveIfActive(scene, joltCtx, bi, colEntity, rb,
+                AppendArcPrimitiveIfActive(getLinkKin, colEntity, rb,
                     col.arcRadius, col.arcSweepAngleDeg, col.arcStartAngleDeg,
                     col.arcWidth, col.arcThickness, col.arcAxis,
                     col.localOffset, col.localRotation, col.GetEffectiveRoleFlags(),
@@ -626,7 +773,7 @@ namespace FRCBananaSim::Interaction::Systems
             {
                 if (sub.shape == ColliderShape::ArcRamp)
                 {
-                    AppendArcPrimitiveIfActive(scene, joltCtx, bi, colEntity, rb,
+                    AppendArcPrimitiveIfActive(getLinkKin, colEntity, rb,
                         sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg,
                         sub.arcWidth, sub.arcThickness, sub.arcAxis,
                         sub.localOffset, sub.localRotation, sub.GetEffectiveRoleFlags(),
@@ -728,7 +875,15 @@ namespace FRCBananaSim::Interaction::Systems
             roiMax = glm::max(roiMax, tr.center + ext);
         }
 
-        const JPH::BodyLockInterface& lockInterface = joltCtx->GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+        if (!scratch.chassisRoiValid && chassisEnt != Core::ECS::Core::invalidEntity)
+        {
+            const glm::vec3 cPos = getLinkKin(chassisEnt).pos;
+            const glm::vec3 ext = glm::max(glm::abs(roiMin - cPos), glm::abs(roiMax - cPos));
+            const float maxComp = std::max({ ext.x, ext.y, ext.z }) + 0.50f;
+            scratch.chassisRoiExtent = glm::vec3(maxComp);
+            scratch.chassisRoiValid = true;
+        }
+
         auto& nearbyPieces = scratch.nearbyPieces;
         nearbyPieces.clear();
 
@@ -755,11 +910,23 @@ namespace FRCBananaSim::Interaction::Systems
             np.vel = b->GetLinearVelocity();
             np.angVel = b->GetAngularVelocity();
             np.rot = b->GetRotation();
-            np.isDisk = (piece->spec.innerRadiusM > 0.01 ||
-                         piece->spec.name.find("Note") != std::string::npos ||
-                         piece->spec.name.find("Disk") != std::string::npos) &&
-                        (piece->spec.name.find("Ball") == std::string::npos &&
-                         piece->spec.name.find("Sphere") == std::string::npos);
+            if (piece->spec.name == scratch.lastPieceSpecName && piece->spec.innerRadiusM <= 0.01)
+            {
+                np.isDisk = scratch.lastPieceSpecIsDisk;
+            }
+            else
+            {
+                np.isDisk = (piece->spec.innerRadiusM > 0.01 ||
+                             piece->spec.name.find("Note") != std::string::npos ||
+                             piece->spec.name.find("Disk") != std::string::npos) &&
+                            (piece->spec.name.find("Ball") == std::string::npos &&
+                             piece->spec.name.find("Sphere") == std::string::npos);
+                if (piece->spec.innerRadiusM <= 0.01)
+                {
+                    scratch.lastPieceSpecName = piece->spec.name;
+                    scratch.lastPieceSpecIsDisk = np.isDisk;
+                }
+            }
             nearbyPieces.push_back(np);
         };
 
@@ -767,14 +934,17 @@ namespace FRCBananaSim::Interaction::Systems
         if (!pieceSummary.hasCustomPieces)
         {
             auto& bpHits = scratch.broadPhaseHits;
-            bpHits.clear();
-            const JPH::AABox roiBox(
-                JPH::Vec3(roiMin.x, roiMin.y, roiMin.z),
-                JPH::Vec3(roiMax.x, roiMax.y, roiMax.z));
-            GamePieceBpFilter bpFilter;
-            GamePieceOlFilter olFilter;
-            GamePieceBodyCollector collector(bpHits);
-            joltCtx->GetPhysicsSystem().GetBroadPhaseQuery().CollideAABox(roiBox, collector, bpFilter, olFilter);
+            if (!alreadyQueriedBroadPhase)
+            {
+                bpHits.clear();
+                const JPH::AABox roiBox(
+                    JPH::Vec3(roiMin.x, roiMin.y, roiMin.z),
+                    JPH::Vec3(roiMax.x, roiMax.y, roiMax.z));
+                GamePieceBpFilter bpFilter;
+                GamePieceOlFilter olFilter;
+                GamePieceBodyCollector collector(bpHits);
+                joltCtx->GetPhysicsSystem().GetBroadPhaseQuery().CollideAABox(roiBox, collector, bpFilter, olFilter);
+            }
 
             usedBroadPhase = true;
             for (const JPH::BodyID bid : bpHits)
@@ -880,6 +1050,8 @@ namespace FRCBananaSim::Interaction::Systems
         const size_t numRollers = activeRollers.size();
         auto& rollerHandled = scratch.rollerHandled;
         rollerHandled.assign(nearbyPieces.size() * numRollers, 0);
+        scratch.touchedEntities.clear();
+        bool anyAnalyticChannelSet = false;
 
             // 3. Evaluate Continuous 3D Compliant Merged Arc-Ramp & Paired Roller Channels per Spherical GamePiece
         for (size_t pIdx = 0; pIdx < nearbyPieces.size(); ++pIdx)
@@ -1162,9 +1334,10 @@ namespace FRCBananaSim::Interaction::Systems
                         multipleTrackAxes = true;
                     }
 
-                    glm::dvec3 contactWorld = p3d - nWall * rBall;
-                    glm::vec3 cwFloat(static_cast<float>(contactWorld.x), static_cast<float>(contactWorld.y), static_cast<float>(contactWorld.z));
-                    glm::dvec3 vWall(Robot::LinkFrame::GetPointVelocity(scene, wallEnt, cwFloat, joltCtx));
+                    const CachedLinkKin& wallLk = getLinkKin(wallEnt);
+                    const glm::dvec3 contactWorld = p3d - nWall * rBall;
+                    const glm::vec3 cwFloat(static_cast<float>(contactWorld.x), static_cast<float>(contactWorld.y), static_cast<float>(contactWorld.z));
+                    const glm::dvec3 vWall(wallLk.linVel + glm::cross(wallLk.angVel, cwFloat - wallLk.comPos));
 
                     double compRateArc = -glm::dot(v3d - vWall, nWall);
                     double eArc = std::min(ballSpec.restitutionE, arcRest);
@@ -1266,7 +1439,8 @@ namespace FRCBananaSim::Interaction::Systems
             }
 
             piece->hasAnalyticChannelState = true;
-            MarkAnalyticChannelActive(&scene);
+            anyAnalyticChannelSet = true;
+            scratch.touchedEntities.push_back(np.entity);
             piece->analyticExpectedPos = glm::vec3(static_cast<float>(p3d.x), static_cast<float>(p3d.y), static_cast<float>(p3d.z));
             piece->analyticEndVel = glm::vec3(static_cast<float>(v3d.x), static_cast<float>(v3d.y), static_cast<float>(v3d.z));
             piece->analyticEndAngularVel = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
@@ -1295,8 +1469,19 @@ namespace FRCBananaSim::Interaction::Systems
             }
             for (const auto& rec : arcReactions)
             {
-                const JPH::BodyID targetBodyID = resolveDynamicReactionBody(rec.bodyID);
-                if (!targetBodyID.IsInvalid() && glm::length(rec.impulse) > 1e-7)
+                JPH::BodyID targetBodyID;
+                if (!rec.bodyID.IsInvalid() && bi->IsAdded(rec.bodyID))
+                {
+                    if (const JPH::Body* wb = lockInterface.TryGetBody(rec.bodyID))
+                    {
+                        if (wb->IsDynamic()) targetBodyID = rec.bodyID;
+                    }
+                }
+                if (targetBodyID.IsInvalid() && chassisIsDynamic)
+                {
+                    targetBodyID = chassisBodyID;
+                }
+                if (!targetBodyID.IsInvalid() && glm::dot(rec.impulse, rec.impulse) > 1e-14)
                 {
                     glm::vec3 avgArcForce = glm::vec3(rec.impulse / dt);
                     glm::dvec3 cp = rec.weight > 1e-9 ? (rec.contactSum / rec.weight) : ballPos0;
@@ -1328,9 +1513,14 @@ namespace FRCBananaSim::Interaction::Systems
             const glm::dvec3 p0(static_cast<double>(np.pos.GetX()), static_cast<double>(np.pos.GetY()), static_cast<double>(np.pos.GetZ()));
             const glm::dvec3 v0(static_cast<double>(np.vel.GetX()), static_cast<double>(np.vel.GetY()), static_cast<double>(np.vel.GetZ()));
             const glm::dvec3 w0(static_cast<double>(np.angVel.GetX()), static_cast<double>(np.angVel.GetY()), static_cast<double>(np.angVel.GetZ()));
-            const glm::quat qDisk(np.rot.GetW(), np.rot.GetX(), np.rot.GetY(), np.rot.GetZ());
-            const glm::vec3 diskNormal = qDisk * glm::vec3(0.0f, 1.0f, 0.0f);
-            const double reachMargin = glm::length(v0) * dt + 0.05;
+
+            BallSpec ballSpec;
+            ballSpec.radiusM = piece->spec.outerRadiusM;
+            ballSpec.massKg = piece->spec.massKg;
+            ballSpec.momentOfInertiaKgm2 = IBall;
+            ballSpec.complianceK = piece->spec.complianceK;
+            ballSpec.restitutionE = piece->spec.restitutionE;
+            ballSpec.surfaceFriction = piece->spec.surfaceFriction;
 
             auto& candRollers = scratch.candRollers;
             candRollers.clear();
@@ -1338,12 +1528,18 @@ namespace FRCBananaSim::Interaction::Systems
             {
                 if (rollerHandled[pIdx * numRollers + rIdx]) continue;
                 const auto& ar = activeRollers[rIdx];
-                const double rReach = ar.spec.radiusM + rBall + reachMargin + ar.velMagMps * dt + 0.02;
                 const glm::dvec3 rc(ar.kin.center);
                 const glm::dvec3& ra = ar.axisD;
+                const glm::dvec3 vRel = v0 - glm::dvec3(ar.kin.linearVelocity);
+                const double vRelMag = glm::length(vRel);
+                const double axialMargin = std::abs(glm::dot(vRel, ra)) * dt + 0.015;
                 const glm::dvec3 rel = p0 - rc;
-                const double sClamped = std::clamp(glm::dot(rel, ra), -ar.halfLengthM, ar.halfLengthM);
+                const double axialDist = glm::dot(rel, ra);
+                if (!np.isDisk && std::abs(axialDist) > ar.halfLengthM + axialMargin) continue;
+
+                const double sClamped = std::clamp(axialDist, -ar.halfLengthM, ar.halfLengthM);
                 const glm::dvec3 dVec = p0 - (rc + ra * sClamped);
+                const double rReach = ar.spec.radiusM + rBall + vRelMag * dt + 0.015;
                 const double distSq = glm::dot(dVec, dVec);
                 if (distSq > rReach * rReach) continue;
 
@@ -1358,21 +1554,20 @@ namespace FRCBananaSim::Interaction::Systems
                     sr.invInertia = 1.0 / effI;
                     sr.motorTorqueApprox = ar.fw->motorTorqueNm;
                 }
+                if (!np.isDisk)
+                {
+                    sr.prepared = RollerBallContactModel::PrepareRollerBall(ar.spec, ballSpec, ra);
+                }
                 candRollers.push_back(sr);
             }
             if (candRollers.empty()) continue;
 
-            BallSpec ballSpec;
-            ballSpec.radiusM = piece->spec.outerRadiusM;
-            ballSpec.massKg = piece->spec.massKg;
-            ballSpec.momentOfInertiaKgm2 = IBall;
-            ballSpec.complianceK = piece->spec.complianceK;
-            ballSpec.restitutionE = piece->spec.restitutionE;
-            ballSpec.surfaceFriction = piece->spec.surfaceFriction;
-
             Model::DiskSpec diskSpec;
+            glm::vec3 diskNormal(0.0f, 1.0f, 0.0f);
             if (np.isDisk)
             {
+                const glm::quat qDisk(np.rot.GetW(), np.rot.GetX(), np.rot.GetY(), np.rot.GetZ());
+                diskNormal = qDisk * glm::vec3(0.0f, 1.0f, 0.0f);
                 diskSpec.outerRadiusM = piece->spec.outerRadiusM;
                 diskSpec.innerRadiusM = piece->spec.innerRadiusM;
                 diskSpec.thicknessM = piece->spec.thicknessM;
@@ -1397,37 +1592,66 @@ namespace FRCBananaSim::Interaction::Systems
 
             for (int k = 0; k < kSubSteps; ++k)
             {
-                const float tStep = static_cast<float>(k * h);
+                const double tStep = k * h;
                 glm::dvec3 stepForce(0.0);
                 glm::dvec3 stepTorque(0.0);
 
                 for (auto& sr : candRollers)
                 {
                     const auto& ar = activeRollers[sr.rollerIdx];
-                    Model::RollerKinematics rKin = ar.kin;
-                    rKin.center = ar.kin.center + ar.kin.linearVelocity * tStep;
-                    rKin.angularVelocityRadS = sr.omegaW;
-
-                    Model::ContactResponse resp;
                     if (np.isDisk)
                     {
+                        Model::RollerKinematics rKin = ar.kin;
+                        rKin.center = ar.kin.center + ar.kin.linearVelocity * static_cast<float>(tStep);
+                        rKin.angularVelocityRadS = sr.omegaW;
+
                         Model::DiskKinematics diskKin;
                         diskKin.position = glm::vec3(static_cast<float>(p3d.x), static_cast<float>(p3d.y), static_cast<float>(p3d.z));
                         diskKin.planeNormal = diskNormal;
                         diskKin.linearVelocity = glm::vec3(static_cast<float>(v3d.x), static_cast<float>(v3d.y), static_cast<float>(v3d.z));
                         diskKin.angularVelocity = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
-                        resp = RollerBallContactModel::EvaluateDiskContact(ar.spec, diskSpec, rKin, diskKin);
-                    }
-                    else
-                    {
-                        BallKinematics ballKin;
-                        ballKin.position = glm::vec3(static_cast<float>(p3d.x), static_cast<float>(p3d.y), static_cast<float>(p3d.z));
-                        ballKin.linearVelocity = glm::vec3(static_cast<float>(v3d.x), static_cast<float>(v3d.y), static_cast<float>(v3d.z));
-                        ballKin.angularVelocity = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
-                        resp = RollerBallContactModel::EvaluateContact(ar.spec, ballSpec, rKin, ballKin);
+                        const Model::ContactResponse resp = RollerBallContactModel::EvaluateDiskContact(ar.spec, diskSpec, rKin, diskKin);
+                        if (!resp.hasContact)
+                        {
+                            sr.omegaW += sr.motorTorqueApprox * sr.invInertia * h;
+                            continue;
+                        }
+
+                        anyContact = true;
+                        sr.hadContact = true;
+                        const glm::dvec3 fBall(resp.forceOnBallN);
+                        const glm::dvec3 tBall(resp.torqueOnBallNm);
+                        stepForce += fBall;
+                        stepTorque += tBall;
+                        sr.reactionForceSum += glm::dvec3(resp.forceOnRollerAxleN);
+                        {
+                            const double wgt = glm::length(glm::dvec3(resp.forceOnRollerAxleN));
+                            sr.reactionContactSum += glm::dvec3(resp.contactPointWorld) * wgt;
+                            sr.reactionContactWeight += wgt;
+                        }
+                        sr.loadTorqueSum += resp.loadTorqueOnMotorNm;
+                        sr.omegaW += (sr.motorTorqueApprox - resp.loadTorqueOnMotorNm) * sr.invInertia * h;
+
+                        maxPenetrationM = std::max(maxPenetrationM, resp.penetrationM);
+                        avgNormalForceN += resp.normalForceN / static_cast<double>(kSubSteps);
+                        avgTractionForceN += resp.tractionForceN / static_cast<double>(kSubSteps);
+                        workJ += resp.slipPowerW * h;
+                        continue;
                     }
 
-                    if (!resp.hasContact)
+                    const glm::dvec3 rCenter = glm::dvec3(ar.kin.center) + glm::dvec3(ar.kin.linearVelocity) * tStep;
+                    double penM = 0.0, fnN = 0.0, ftN = 0.0, slipW = 0.0, loadTau = 0.0;
+                    glm::dvec3 cpWorld(0.0), fBall(0.0), tBall(0.0);
+                    if (!RollerBallContactModel::EvaluateContactPrepared(
+                            sr.prepared,
+                            rCenter,
+                            glm::dvec3(ar.kin.linearVelocity),
+                            sr.omegaW,
+                            p3d,
+                            v3d,
+                            w3d,
+                            penM, fnN, ftN, slipW, loadTau,
+                            cpWorld, fBall, tBall))
                     {
                         sr.omegaW += sr.motorTorqueApprox * sr.invInertia * h;
                         continue;
@@ -1435,23 +1659,22 @@ namespace FRCBananaSim::Interaction::Systems
 
                     anyContact = true;
                     sr.hadContact = true;
-                    const glm::dvec3 fBall(resp.forceOnBallN);
-                    const glm::dvec3 tBall(resp.torqueOnBallNm);
                     stepForce += fBall;
                     stepTorque += tBall;
-                    sr.reactionForceSum += glm::dvec3(resp.forceOnRollerAxleN);
+                    const glm::dvec3 fReact = -fBall;
+                    sr.reactionForceSum += fReact;
                     {
-                        const double wgt = glm::length(glm::dvec3(resp.forceOnRollerAxleN));
-                        sr.reactionContactSum += glm::dvec3(resp.contactPointWorld) * wgt;
+                        const double wgt = glm::length(fReact);
+                        sr.reactionContactSum += cpWorld * wgt;
                         sr.reactionContactWeight += wgt;
                     }
-                    sr.loadTorqueSum += resp.loadTorqueOnMotorNm;
-                    sr.omegaW += (sr.motorTorqueApprox - resp.loadTorqueOnMotorNm) * sr.invInertia * h;
+                    sr.loadTorqueSum += loadTau;
+                    sr.omegaW += (sr.motorTorqueApprox - loadTau) * sr.invInertia * h;
 
-                    maxPenetrationM = std::max(maxPenetrationM, resp.penetrationM);
-                    avgNormalForceN += resp.normalForceN / static_cast<double>(kSubSteps);
-                    avgTractionForceN += resp.tractionForceN / static_cast<double>(kSubSteps);
-                    workJ += resp.slipPowerW * h;
+                    maxPenetrationM = std::max(maxPenetrationM, penM);
+                    avgNormalForceN += fnN * (1.0 / static_cast<double>(kSubSteps));
+                    avgTractionForceN += ftN * (1.0 / static_cast<double>(kSubSteps));
+                    workJ += slipW * h;
                 }
 
                 v3d += (stepForce / mBall) * h;
@@ -1521,8 +1744,10 @@ namespace FRCBananaSim::Interaction::Systems
                 piece->currentNormalForceN += avgNormalForceN;
                 piece->currentTractionForceN += avgTractionForceN;
                 piece->cumulativeWorkJ += workJ;
+                scratch.touchedEntities.push_back(np.entity);
             }
         }
+        FlushSummaryTouches(&scene, scratch.touchedEntities, anyAnalyticChannelSet);
     }
 
     void RollerContactSystem::FinalizeAnalyticContacts(Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot)

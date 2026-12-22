@@ -522,3 +522,28 @@ Measured prior to Trial 7A:
   - `drive-into-balls` (`Block_Field`, 5s): **`SyncManagedPieceStates = 13.36 ms` (vs `17.49 ms`, -23.6%)**, `wallTimeS=0.623s` (`8.023x`, `avgMs=0.6140`); `--ball-mode custom` `wallS=0.321s` (`15.583x`, `avgMs=0.3135`)
   - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.866x`, `2w=40.033x`, `4w=80.011x`, `6w=119.685x`, **`16w=286.977 aggSimS/wallS (minSpeedX=15.955x)`**
   - **QA:** **`64 / 64`** non-excluded CTest suites passed (8 pre-existing failing targets unchanged), **`funnel-trace` passed**, **`--scenario all` passed**.
+
+### Trial 14C — `RollerContactSystem` Touched-Only `BeginTick`, Pre-Collection BroadPhase Gate, Lock-Free Per-Link Cache & Prepared `RollerBallContactModel` (**KEPT**)
+- **Hypothesis:** `RollerContactSystem::BeginTick` scanned all `408` balls at `200 Hz` (`2.35–3.24 ms`); `UpdateRollerContacts` rebuilt all `11` rollers, `4` arc colliders (`LinkFrame::GetWorld` / `GetPointVelocity` locking calls), and `BuildMergedArcTracks` *before* querying `BroadPhaseQuery::CollideAABox`; `EvaluateContact` inside the `kSubSteps = 24` loop recomputed invariant stiffness/friction/restitution terms, performed `float <-> double` conversions, called `std::pow(penetrationM, 1.5)`, and ran `std::tanh(slipSpeed / 0.05)` without saturating fast path, while a bloated `+0.07 m` candidate reach margin dragged non-contacting balls into 24 substeps and line `1167` locked `BodyInterface` 24× per ball in curved arc channels. Adding touched-only reset in `BeginTick` (`NotifyPieceLayoutChanged` invalidation on solver switch), pre-collection rotation-invariant chassis ROI broadphase gate, `NoLock` per-link pose/COM velocity cache (including inside `kSubSteps = 24` arc channels), `spec.name` disk caching, tighter axial/radial swept-approach culling (`0.015 m` margin), `PrepareRollerBall`/`EvaluateContactPrepared` double-precision evaluation with `x * std::sqrt(x)` and `slipSpeed > 0.95` `tanh` fast-path cuts roller & 200 Hz overhead across both idle and active ball scenarios.
+- **Files Changed:** [RollerBallContactModel.h](FRCBananaSim/Source/Interaction/Model/RollerBallContactModel.h), [RollerBallContactModel.cpp](FRCBananaSim/Source/Interaction/Model/RollerBallContactModel.cpp), [RollerContactSystem.h](FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.h), [RollerContactSystem.cpp](FRCBananaSim/Source/Interaction/Systems/RollerContactSystem.cpp), [SimulationWorld.cpp](FRCBananaSim/Source/Core/SimulationWorld.cpp)
+- **A/B Results (vs. `3b4b47c` / Trial 14B):**
+  - `halsim` ST Lockstep (`20x`, 5s):
+    - **`RollerContactUpdate` = `0.63 ms` (`1.4%`) vs `4.19 ms` (-85.0%)**, **`RollerBeginTick` = `0.20 ms` vs `2.35 ms` (-91.5%)**
+    - **`200 Hz Sim Overhead` = `1.28 ms` (`1.3%`) vs `3.27 ms` (-60.9%)**
+    - `wallTimeS=0.249s` (`20.046x`), `cpuMsPerStep=0.385`, **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match)**
+  - `balls-idle` (`Block_Field`, 3s): **`wallS=0.0722` (`41.547x`, `avgMs=0.1203`, `lowMs=0.0914`, vs `0.0762 / 0.1270`, +5.5% faster — new all-time fastest)**, **`RollerContactUpdate` = `0.37 ms` (vs `2.15 ms`, -82.8%)**, **`RollerBeginTick` = `0.12 ms` (vs `3.24 ms`, -96.3%)**, **`200 Hz Sim Overhead` = `0.69 ms` (`0.9%`)**
+  - `drive-into-balls` (`Block_Field`, 5s): **`RollerContactUpdate` = `61.89 ms` (vs `78.60 ms`, -21.3% / -16.71 ms)**, **`RollerBeginTick` = `0.41 ms` (vs `3.24 ms`, -87.3%)**; `--ball-mode custom` **`RollerContactUpdate` = `25.44 ms` (vs `37.51 ms`, -32.2%)**, **`wallS=0.292s` (`17.128x`, `avgMs=0.2857`, vs `0.321s / 15.583x`, +9.9% faster — new all-time fastest)**
+  - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.987x`, `4w=79.969`, `8w=158.835`, `10w=193.072`, `12w=229.187`, `16w=276.078 aggSimS/wallS`
+  - **QA:** **`64 / 64`** non-excluded CTest suites passed (8 pre-existing failing targets unchanged), **`funnel-trace` passed**, **`--scenario all` passed**.
+
+### Optimization #7 Session Summary (Batch C: `2538840` -> Trial 14C)
+| Metric | Pre-Batch C (`2538840`) | Trial 14C | Delta |
+|---|---:|---:|---:|
+| `halsim` `PhysicsFixedUpdate` | `52.85 ms` (`40.6%`) | **`45.20 ms`** (`Push=1.34`, `Pull=0.37`, `Create=0.19`) | **`-14.5%`** (`Create -94%`, `Pull -91%`, `Push -61%`) |
+| `halsim` `200 Hz Sim Overhead` | `18.47 ms` (`14.2%`) | **`1.28 ms` (`1.3%`)** | **`-93.1%` (`-17.19 ms`)** |
+| `halsim` `RollerContactUpdate` | `4.73 ms` | **`0.63 ms`** | **`-86.7%`** |
+| `halsim` `cpuMsPerStep` | `0.520 ms` | **`0.385 ms`** | **`-26.0%`** |
+| `balls-idle` (`Block_Field`, 3s) | `0.0936s` (`32.064x`, `avgMs=0.1559`) | **`0.0722s` (`41.547x`, `avgMs=0.1203`)** | **`+29.6%` speedup** (`41.5x` RT!) |
+| `drive-into-balls` `RollerContactUpdate` | `86.66 ms` | **`61.89 ms`** | **`-28.6%` (`-24.77 ms`)** |
+| `drive-into-balls` (`--ball-mode custom`) | `0.335s` (`14.947x`, `avgMs=0.3272`) | **`0.292s` (`17.128x`, `avgMs=0.2857`)** | **`+14.7%` faster** (`17.1x` RT!) |
+| `Fleet` 16-worker throughput (3s) | `238.249 aggSimS/wallS` | **`276.078` (`289.446` at 14A)** | **`+15.9%–21.5%`** |

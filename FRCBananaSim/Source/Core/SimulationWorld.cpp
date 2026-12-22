@@ -1822,6 +1822,7 @@ namespace FRCBananaSim::Core
                 }
             }
         }
+        Interaction::Systems::RollerContactSystem::NotifyPieceLayoutChanged(scene_);
         ApplyCustomSolverHooks();
     }
 
