@@ -395,6 +395,73 @@ namespace FRCBananaSim::Fleet
                                    (exists ? " [exists]" : " [MISSING]"));
         }
 
+        // Fast-path: check derived/exe directories directly first (1 level deep).
+        // Only fall back to a bounded recursive build-tree scan if wpilibc.dll
+        // or a ds_socket extension is still unresolved.
+        struct FoundDir { std::string dir; std::vector<std::string> dlls; int score = 0; };
+        std::map<std::string, FoundDir> found; // lower dir -> entry
+        const std::string wantCfg = Lower(plan.config);
+        const std::string wantArch = Lower(plan.arch);
+        size_t scanned = 0;
+        auto recordDllFile = [&](const std::filesystem::path& p) {
+            const std::string name = Lower(p.filename().string());
+            if (!IsKnownRobotDll(name)) return;
+            const std::string dir = p.parent_path().string();
+            auto& fd = found[Lower(dir)];
+            if (fd.dir.empty()) fd.dir = dir;
+            AddUnique(fd.dlls, name);
+            if (name == "wpilibc.dll" || name == "wpilibcd.dll")
+                out.foundWpilibc = true;
+            if ((name == "halsim_ds_socket.dll" ||
+                 name == "halsim_ds_socketd.dll") &&
+                out.dsSocketDll.empty())
+                out.dsSocketDll = p.string();
+        };
+
+        std::vector<std::string> fastDirs;
+        if (!plan.buildDir.empty() && !plan.arch.empty() && !plan.config.empty())
+        {
+            const std::string installBase =
+                plan.buildDir + "\\install\\frcUserProgram\\" + plan.arch + "\\" + plan.config;
+            AddUnique(fastDirs, installBase + "\\lib");
+            AddUnique(fastDirs, installBase + "\\bin");
+        }
+        const std::string exeDir = DirOf(c.robotExe);
+        if (!exeDir.empty()) AddUnique(fastDirs, exeDir);
+        bool fastHasWpilibc = false;
+        std::string fastDsSocket;
+        for (const auto& dir : fastDirs)
+        {
+            const std::string fsDir = FsPath(dir);
+            if (!std::filesystem::is_directory(fsDir, ec)) continue;
+            std::filesystem::directory_iterator it(
+                fsDir, std::filesystem::directory_options::skip_permission_denied, ec);
+            for (const auto& entry : it)
+            {
+                if (ec) break;
+                ++scanned;
+                std::error_code fec;
+                if (!entry.is_regular_file(fec)) continue;
+                recordDllFile(entry.path());
+                const std::string name = Lower(entry.path().filename().string());
+                if (name == "wpilibc.dll" || name == "wpilibcd.dll")
+                    fastHasWpilibc = true;
+                if ((name == "halsim_ds_socket.dll" ||
+                     name == "halsim_ds_socketd.dll") &&
+                    fastDsSocket.empty())
+                    fastDsSocket = entry.path().string();
+            }
+        }
+
+        const bool derivedDsExists =
+            !plan.dsSocketDll.empty() &&
+            std::filesystem::is_regular_file(FsPath(plan.dsSocketDll), ec);
+        // Only skip the build-tree scan when the self-contained install/lib or
+        // exe dir already bundles both wpilibc and ds_socket (not jni-only fallback
+        // where vendor DLLs still live in tmp/vendor).
+        const bool fastPathComplete =
+            fastHasWpilibc && (!fastDsSocket.empty() || derivedDsExists);
+
         // Search roots: the project build tree (standard layout),
         // else the nearest ancestor folder named "build", else
         // the exe's own folder.
@@ -412,45 +479,44 @@ namespace FRCBananaSim::Fleet
                     AddUnique(roots, root);
                     break;
                 }
-            if (roots.empty()) AddUnique(roots, DirOf(c.robotExe));
+            if (roots.empty()) AddUnique(roots, exeDir);
         }
         out.searchRoot = roots.empty() ? std::string() : roots.front();
 
-        struct FoundDir { std::string dir; std::vector<std::string> dlls; int score = 0; };
-        std::map<std::string, FoundDir> found; // lower dir -> entry
-        const std::string wantCfg = Lower(plan.config);
-        const std::string wantArch = Lower(plan.arch);
-        size_t scanned = 0;
-        for (const auto& root : roots)
+        if (!fastPathComplete)
         {
-            const std::string fsRoot = FsPath(root);
-            if (!std::filesystem::is_directory(fsRoot, ec))
+            for (const auto& root : roots)
             {
-                out.logLines.push_back("dll search root " + root + " [MISSING]");
-                continue;
-            }
-            out.logLines.push_back("dll search root " + root + " [exists]");
-            std::filesystem::recursive_directory_iterator it(
-                fsRoot, std::filesystem::directory_options::skip_permission_denied, ec);
-            const std::filesystem::recursive_directory_iterator end;
-            for (; !ec && it != end; it.increment(ec))
-            {
-                if (++scanned > 60000) break; // bounded: build trees can be huge
-                if (it.depth() > 10) { it.disable_recursion_pending(); continue; }
-                std::error_code fec;
-                if (!it->is_regular_file(fec)) continue;
-                const std::string name = Lower(it->path().filename().string());
-                if (!IsKnownRobotDll(name)) continue;
-                const std::string dir = it->path().parent_path().string();
-                auto& fd = found[Lower(dir)];
-                if (fd.dir.empty()) fd.dir = dir;
-                AddUnique(fd.dlls, name);
-                if (name == "wpilibc.dll" || name == "wpilibcd.dll")
-                    out.foundWpilibc = true;
-                if ((name == "halsim_ds_socket.dll" ||
-                     name == "halsim_ds_socketd.dll") &&
-                    out.dsSocketDll.empty())
-                    out.dsSocketDll = it->path().string();
+                const std::string fsRoot = FsPath(root);
+                if (!std::filesystem::is_directory(fsRoot, ec))
+                {
+                    out.logLines.push_back("dll search root " + root + " [MISSING]");
+                    continue;
+                }
+                out.logLines.push_back("dll search root " + root + " [exists]");
+                std::filesystem::recursive_directory_iterator it(
+                    fsRoot, std::filesystem::directory_options::skip_permission_denied, ec);
+                const std::filesystem::recursive_directory_iterator end;
+                for (; !ec && it != end; it.increment(ec))
+                {
+                    if (++scanned > 60000) break; // bounded: build trees can be huge
+                    if (it.depth() > 10) { it.disable_recursion_pending(); continue; }
+                    std::error_code fec;
+                    if (!it->is_regular_file(fec))
+                    {
+                        const std::string dname = Lower(it->path().filename().string());
+                        if (dname == "cmakefiles" || dname == ".git" || dname == ".vs" ||
+                            dname == "obj" || dname == "linuxathena" || dname == "roborio" ||
+                            EndsWithCI(dname, ".dir") ||
+                            (wantCfg == "release" && dname == "debug") ||
+                            (wantCfg == "debug" && dname == "release"))
+                        {
+                            it.disable_recursion_pending();
+                        }
+                        continue;
+                    }
+                    recordDllFile(it->path());
+                }
             }
         }
 
@@ -822,6 +888,26 @@ namespace FRCBananaSim::Fleet
         std::chrono::steady_clock::time_point startedAt{};
 #if defined(_WIN32)
         HANDLE job = nullptr;
+        // Cached lower(name) -> {origName, value} populated once per Start().
+        std::map<std::string, std::pair<std::string, std::string>> cachedBaseEnv;
+        void RefreshBaseEnvCache()
+        {
+            cachedBaseEnv.clear();
+            if (LPCH block = GetEnvironmentStringsA())
+            {
+                for (const char* p = block; *p; p += std::strlen(p) + 1)
+                {
+                    const std::string entry = p;
+                    const size_t eq = entry.find('=');
+                    if (eq != std::string::npos && eq > 0)
+                    {
+                        const std::string key = entry.substr(0, eq);
+                        cachedBaseEnv[Lower(key)] = { key, entry.substr(eq + 1) };
+                    }
+                }
+                FreeEnvironmentStringsA(block);
+            }
+        }
 #endif
 
         bool Spawn(const std::string& exe, const std::vector<std::string>& args,
@@ -841,35 +927,19 @@ namespace FRCBananaSim::Fleet
             }
             SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
 
-            // Environment block: inherited + overrides.
-            std::map<std::string, std::string> env;
-            if (LPCH block = GetEnvironmentStringsA())
-            {
-                for (const char* p = block; *p; p += std::strlen(p) + 1)
-                {
-                    const std::string entry = p;
-                    const size_t eq = entry.find('=');
-                    if (eq != std::string::npos && eq > 0)
-                        env[entry.substr(0, eq)] = entry.substr(eq + 1);
-                }
-                FreeEnvironmentStringsA(block);
-            }
-            // Case-insensitive override: inherited "Path" must not
-            // survive next to our "PATH" (Windows would keep both
-            // and the child could read either).
+            if (cachedBaseEnv.empty()) RefreshBaseEnvCache();
+            auto merged = cachedBaseEnv;
             for (const auto& [k, v] : extraEnv)
             {
-                for (auto it = env.begin(); it != env.end();)
-                {
-                    if (Lower(it->first) == Lower(k)) it = env.erase(it);
-                    else ++it;
-                }
-                env[k] = v;
+                merged[Lower(k)] = { k, v };
             }
             std::string envBlock;
-            for (const auto& [k, v] : env)
+            envBlock.reserve(8192);
+            for (const auto& [lk, kv] : merged)
             {
-                envBlock += k + "=" + v;
+                envBlock += kv.first;
+                envBlock.push_back('=');
+                envBlock += kv.second;
                 envBlock.push_back('\0');
             }
             envBlock.push_back('\0');
@@ -1312,6 +1382,34 @@ namespace FRCBananaSim::Fleet
             }
             return env;
         };
+        // Precompute shared base env templates once per Start() so the worker spawn
+        // loop avoids repeated DeriveRobotLaunchPlan + O(N^2) PATH splitting.
+        const auto staticHeadlessEnv = allocs.empty()
+            ? std::map<std::string, std::string>{}
+            : BuildRobotEnv(config, allocs[0]);
+        const auto staticRobotEnv = (config.robotExe.empty() || allocs.empty())
+            ? std::map<std::string, std::string>{}
+            : robotEnvFor(allocs[0]);
+        auto patchWorkerEnv = [&](std::map<std::string, std::string> env,
+                                  const WorkerAllocation& a) {
+            env["BANANASIM_SHM_NAME"] = a.shmName;
+            env["HALSIMWS_PORT"] = std::to_string(a.wsPort);
+            env["NT4_PORT"] = std::to_string(a.nt4Port);
+            env["BANANASIM_FLEET_WORKER"] = std::to_string(a.index);
+            env["BANANASIM_FLEET_SEED"] = std::to_string(a.seed);
+            if (config.env.limelight != Headless::LimelightMode::None)
+            {
+                env["BANANASIM_LIMELIGHT_HTTP_PORT"] = std::to_string(a.limelightPortBase);
+                env["BANANASIM_LIMELIGHT_WEB_PORT"] = std::to_string(a.limelightPortBase + 1);
+                env["BANANASIM_LIMELIGHT_REST_PORT"] = std::to_string(a.limelightPortBase + 7);
+            }
+            if (!config.sweepEnvVar.empty())
+                env[config.sweepEnvVar] = a.sweepValue;
+            return env;
+        };
+#if defined(_WIN32)
+        m_impl->RefreshBaseEnvCache();
+#endif
 #if defined(_WIN32)
         // Children inherit the error mode: a robot exe that still
         // cannot find a DLL must exit nonzero, not pop a modal
@@ -1364,8 +1462,9 @@ namespace FRCBananaSim::Fleet
             std::string cmd = config.headlessExe;
             for (const auto& a : args) cmd += " " + a;
             AppendWorkerLogLine(st, "fleet", "headless: " + cmd);
+            auto headlessEnv = patchWorkerEnv(staticHeadlessEnv, allocs[i]);
             if (!m_impl->Spawn(config.headlessExe, args,
-                               BuildRobotEnv(config, allocs[i]),
+                               headlessEnv,
                                m_impl->headless[i], error))
             {
                 error = "worker " + std::to_string(i) + " headless: " + error;
@@ -1375,7 +1474,7 @@ namespace FRCBananaSim::Fleet
             }
             if (!config.robotExe.empty())
             {
-                const auto robotEnv = robotEnvFor(allocs[i]);
+                const auto robotEnv = patchWorkerEnv(staticRobotEnv, allocs[i]);
                 const std::string robotCwd =
                     config.workingDirectory.empty()
                         ? launchPlan.workingDirectory

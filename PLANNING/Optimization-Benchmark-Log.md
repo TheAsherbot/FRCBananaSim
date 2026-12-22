@@ -687,3 +687,24 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
   3. Updated `SimulationWorld::AssembleRobotSlotFromData()` to copy `loadedCalibrationOverlay` and `loadedSourceHashes`, and updated `HeadlessRunnerMain::SetupWorld()` to parse Schema v1 files + SHA-256 hashes once when `robotCount > 1` instead of `N` times.
 - **Verification (Battery Power, 2304 MHz):** `11/12` targeted CTests passed (`PhysicsDeterminismTest`, `HALSimBridgeTest`, `SimDeviceLockstepTest`, `SharedMemoryBridgeTest`, `LockstepEndToEndTest`, `FleetCoordinatorTest`, `FleetBenchmarkTest`, `FleetSmokeTest`, `MultiRobotWorldTest`, `RollerContactSpikeTest`, `BallChassisContactTest`). Only `FullRobotEnduranceTest` failed its AC timing assertion (`meanStepUs=545.713 < 350.0`) under 2.3 GHz battery throttling while physics drift (`0.000430073 mm`), battery voltage, and current all matched. `finalPose=(3.246,4.014,0.002deg)` identical.
 - **Timed Battery Metrics:** `balls-idle` `wallS=0.3816s` (`avgMs=0.6358`, `TotalWallMs=734.7 ms` vs 17A `0.4007–0.4017s`, `746.9–756.4 ms`); `halsim` `wallTimeS=0.297s` (`HeadlessTotalWallMs=670.2 ms` vs 17A `682.5–701.0 ms`); `Fleet 16w` `minSpeedX=5.943x`, `aggSimS/wallS=115.108`, `TotalWallMs=4968.9 ms`.
+
+### Trial 17C: `DiscoverRobotDllDirs` Fast-Path + Subtree Pruning & Spawn Environment Caching — **KEPT**
+- **Targets:** `FRCBananaSim/Source/Fleet/FleetCoordinator.cpp`
+- **Changes:**
+  1. `DiscoverRobotDllDirs()` now scans derived `install/lib`, `install/bin`, and `DirOf(robotExe)` 1 level deep first; when `wpilibc(d).dll` and `halsim_ds_socket(d).dll` are both resolved inside those self-contained directories, it skips the `60,000`-entry `recursive_directory_iterator` scan cleanly. On fallback (e.g., `jni` + `tmp/vendor` builds without `install/lib`), recursive traversal prunes `CMakeFiles`, `.git`, `.vs`, `obj`, `linuxathena`, `roborio`, `*.dir`, and mismatched debug/release subtrees.
+  2. Cached the Win32 inherited `GetEnvironmentStringsA()` base map once per `FleetCoordinator::Start()` (`RefreshBaseEnvCache()`) instead of re-reading and scanning every key with `Lower()` per worker process spawn.
+  3. Precomputed static `Headless` and `Robot` environment templates once per `Start()`, patching only per-worker variables (`BANANASIM_SHM_NAME`, `HALSIMWS_PORT`, `NT4_PORT`, `BANANASIM_FLEET_WORKER`, `BANANASIM_FLEET_SEED`, Limelight ports, and sweep var) instead of re-running `DeriveRobotLaunchPlan` and `O(N²)` `PATH` splitting twice per worker.
+- **QA (AC Power):**
+  - **`64 / 64`** non-excluded CTest suites passed (`69.02 s`, 8 pre-existing excluded targets unchanged), including `FullRobotEnduranceTest` (`6.30 s`), `PhysicsDeterminismTest` (`0.10 s`), `MultiRobotWorldTest` (`0.78 s`), `FleetCoordinatorTest` (`0.76 s`), `FleetBenchmarkTest` (`0.02 s`), `FleetSmokeTest` (`0.02 s`), `Block9RenderTest` (`33.96 s`), `Block11PixelVisionTest` (`5.90 s`).
+  - `FRCBananaSimHeadless.exe --scenario all` passed (`drive-into-balls avgMs=0.5813`, `field-centric`, `intake-drive avgMs=0.5184`).
+  - `FRCBananaSimHeadless.exe --scenario funnel-trace` passed (`6wide_basket` + `drive_floor_4balls`).
+
+### Optimization #10 Session Summary (Headless / Fleet Overhead: `e86a659` -> Trial 17C, AC Power)
+| Metric | Step 0 Baseline (`e86a659`) | Final (Trial 17C, 3-run median) | Delta |
+|---|---:|---:|---:|
+| `Fleet.exe --benchmark` Total Wall (`1,4,8,16w`) | `3677.0 ms` | **`1661.1 ms`** (`1584.4–1665.2 ms`) | **`-54.8%` (`2.21×` faster)** |
+| `Fleet 1w` (`minSpeedX` / `wallS`) | `13.526x` (`0.607s`) | **`20.010x`** (`0.283s`) | **`-53.4%` wall time, hits 20x cap** |
+| `Fleet 8w` (`aggSimS/wallS` / `wallS`) | `138.773` (`0.671s`) | **`160.187`** (`0.382s`) | **`-43.1%` wall time, `+15.4%` throughput** |
+| `Fleet 16w` (`aggSimS/wallS` / `minSpeedX` / `wallS`) | `262.135` / `12.955x` (`1.229s`) | **`317.931`** / **`19.422x`** (`0.631s`) | **`+21.3%` throughput, `-48.7%` wall time** |
+| `Headless --scenario halsim` Cold Total Wall (`5s`) | `441.0 ms` (`cpuMs=0.616`) | **`406.2 ms`** (`350.0–485.7 ms`, `cpuMs=0.310`) | **`-7.9%` wall, `-49.7%` slice CPU** |
+| `Headless --scenario balls-idle` Cold Total Wall (`3s`) | `357.8 ms` (`wallS=0.1708`, `avg=0.2846`) | **`149.6 ms`** (`wallS=0.0687`, `avg=0.1145`) | **`-58.2%` wall (`2.39×`), `-59.8%` step avg** |
