@@ -152,6 +152,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             double f0Orig[2];
             double K[3];
             double f0[3];
+            double J[3][6];
             double scale;
             glm::vec3 eX;
             glm::vec3 eY;
@@ -189,6 +190,16 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 modSolves[i].eX = glm::vec3(1.0f, 0.0f, 0.0f);
             }
             modSolves[i].eY = glm::cross(modSolves[i].eZ, modSolves[i].eX);
+
+            const glm::vec3 rxEx = glm::cross(modSolves[i].r, modSolves[i].eX);
+            const glm::vec3 rxEy = glm::cross(modSolves[i].r, modSolves[i].eY);
+            const glm::vec3 rxEz = glm::cross(modSolves[i].r, modSolves[i].eZ);
+            modSolves[i].J[0][0] = modSolves[i].eX.x; modSolves[i].J[0][1] = modSolves[i].eX.y; modSolves[i].J[0][2] = modSolves[i].eX.z;
+            modSolves[i].J[0][3] = rxEx.x;            modSolves[i].J[0][4] = rxEx.y;            modSolves[i].J[0][5] = rxEx.z;
+            modSolves[i].J[1][0] = modSolves[i].eY.x; modSolves[i].J[1][1] = modSolves[i].eY.y; modSolves[i].J[1][2] = modSolves[i].eY.z;
+            modSolves[i].J[1][3] = rxEy.x;            modSolves[i].J[1][4] = rxEy.y;            modSolves[i].J[1][5] = rxEy.z;
+            modSolves[i].J[2][0] = modSolves[i].eZ.x; modSolves[i].J[2][1] = modSolves[i].eZ.y; modSolves[i].J[2][2] = modSolves[i].eZ.z;
+            modSolves[i].J[2][3] = rxEz.x;            modSolves[i].J[2][4] = rxEz.y;            modSolves[i].J[2][5] = rxEz.z;
 
             modSolves[i].KOrig[0] = wheelContacts[i].tangentialStiffness.stiffnessX;
             modSolves[i].KOrig[1] = wheelContacts[i].tangentialStiffness.stiffnessY;
@@ -243,16 +254,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     continue;
                 }
 
-                glm::vec3 rxEx = glm::cross(modSolves[i].r, modSolves[i].eX);
-                glm::vec3 rxEy = glm::cross(modSolves[i].r, modSolves[i].eY);
-                glm::vec3 rxEz = glm::cross(modSolves[i].r, modSolves[i].eZ);
-
-                double J[3][6] = {
-                    { modSolves[i].eX.x, modSolves[i].eX.y, modSolves[i].eX.z, rxEx.x, rxEx.y, rxEx.z },
-                    { modSolves[i].eY.x, modSolves[i].eY.y, modSolves[i].eY.z, rxEy.x, rxEy.y, rxEy.z },
-                    { modSolves[i].eZ.x, modSolves[i].eZ.y, modSolves[i].eZ.z, rxEz.x, rxEz.y, rxEz.z }
-                };
-
+                const auto& J = modSolves[i].J;
                 for (int k = 0; k < 3; ++k)
                 {
                     if (modSolves[i].K[k] <= 1e-6 && std::abs(modSolves[i].f0[k]) <= 1e-6)
@@ -260,13 +262,16 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                         continue;
                     }
 
+                    const double Kk = modSolves[i].K[k];
+                    const double f0k = modSolves[i].f0[k];
                     for (int row = 0; row < 6; ++row)
                     {
+                        const double JkrK = J[k][row] * Kk;
                         for (int col = 0; col < 6; ++col)
                         {
-                            A[row][col] += J[k][row] * modSolves[i].K[k] * J[k][col];
+                            A[row][col] += JkrK * J[k][col];
                         }
-                        b[row] += J[k][row] * modSolves[i].f0[k];
+                        b[row] += J[k][row] * f0k;
                     }
                 }
             }
@@ -316,15 +321,20 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
                 double normX = fxTrial / limitX;
                 double normY = fyTrial / limitY;
-                double satTrial = std::sqrt(normX * normX + normY * normY);
+                const double satTrialSq = normX * normX + normY * normY;
+                const double targetScale = (satTrialSq > 1.0) ? (1.0 / std::sqrt(satTrialSq)) : 1.0;
 
-                double targetScale = (satTrial > 1.0) ? (1.0 / satTrial) : 1.0;
+                if (satTrialSq <= 1.0 && modSolves[i].scale == 1.0)
+                {
+                    continue;
+                }
+
                 double fxApplied = modSolves[i].f0[0] - (modSolves[i].K[0] * ux);
                 double fyApplied = modSolves[i].f0[1] - (modSolves[i].K[1] * uy);
-                double satApplied = std::sqrt((fxApplied / limitX) * (fxApplied / limitX) +
-                                              (fyApplied / limitY) * (fyApplied / limitY));
+                const double satAppliedSq = (fxApplied / limitX) * (fxApplied / limitX) +
+                                            (fyApplied / limitY) * (fyApplied / limitY);
 
-                bool needsScaleUpdate = (satApplied > 1.01) ||
+                bool needsScaleUpdate = (satAppliedSq > (1.01 * 1.01)) ||
                     (std::abs(targetScale - modSolves[i].scale) > 0.01 * std::max(targetScale, modSolves[i].scale));
                 if (needsScaleUpdate && pass < 7)
                 {

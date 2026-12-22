@@ -39,6 +39,16 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double lastScrubTorqueNm = 0.0;    ///< Last resolved ground scrub resistance torque opposing +omega_rel (N*m).
     };
 
+    struct ResolvedDriveMotorStep
+    {
+        Actuation::AffineMotorTorque affine{};
+        double netAppliedVolts = 0.0;
+        double coupledEmfV = 0.0;
+        double jAxle = 0.0;
+        bool isCoast = false;
+        bool valid = false;
+    };
+
     /**
      * @class SwerveModuleModel
      * @brief High-fidelity simulation for one swerve module.
@@ -76,6 +86,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             double normalForce = 0.0, double rollingSpeedMps = 0.0, double driveTractionRatio = 0.0,
             const Control::MotorCommand* driveCommand = nullptr);
 
+        ResolvedDriveMotorStep ResolveDriveMotorStep(const Control::MotorCommand& driveCommand, double busVoltage) const;
+
         /**
          * @brief Computes effective linearized contact stiffness and intercept force for the 6x6 chassis solve.
          * @param driveCommand Drive motor control demand.
@@ -85,7 +97,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          * @return EffectiveTireStiffness struct holding Kx, Ky, and f0.
          */
         EffectiveTireStiffness ComputeTangentialStiffness(const Control::MotorCommand& driveCommand,
-            double busVoltage, double normalForce, double deltaTime) const;
+            double busVoltage, double normalForce, double deltaTime,
+            ResolvedDriveMotorStep* outResolvedDrive = nullptr,
+            double precomputedLoadFactor = -1.0) const;
 
         /**
          * @brief Finalizes drive wheel rotation and updates bristle state based on resolved chassis velocity.
@@ -100,7 +114,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          */
         glm::vec3 FinalizeDriveStep(const Control::MotorCommand& driveCommand, double busVoltage,
             double normalForce, const glm::vec3& groundPatchVelocity,
-            const glm::vec3& surfaceNormal, const glm::vec3& wheelHeadingWorld, double deltaTime);
+            const glm::vec3& surfaceNormal, const glm::vec3& wheelHeadingWorld, double deltaTime,
+            const ResolvedDriveMotorStep* cachedDrive = nullptr);
 
         /**
          * @brief Retrieves live module runtime state.

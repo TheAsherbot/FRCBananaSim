@@ -32,22 +32,44 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         return std::max(0.0, normalForce);
     }
 
-    double TireContactModel::CalculateEffectiveFrictionCoefficient(double slipSpeed, double normalForce) const
+    double TireContactModel::ComputeLoadFactor(double normalForce) const
     {
-        // 1. Stribeck curve: transition from static mu to kinetic mu
-        double stribeckRatio = std::abs(slipSpeed) / std::max(1e-4, params.stribeckVelocity);
-        double decay = std::exp(-stribeckRatio * stribeckRatio);
-        double muVelocity = params.muKinetic + (params.muStatic - params.muKinetic) * decay;
-
-        // 2. Normal load sensitivity: mu(N) = mu0 * (N / N_ref)^(-beta)
+        if (std::abs(params.loadSensitivityBeta) <= 1e-9)
+        {
+            return 1.0;
+        }
         const double referenceLoad = std::max(1.0, params.referenceNormalLoad);
-        double normalizedLoad = std::max(1.0, normalForce) / referenceLoad;
-        double loadFactor = std::pow(normalizedLoad, -params.loadSensitivityBeta);
+        const double normalizedLoad = std::max(1.0, normalForce) / referenceLoad;
+        return std::pow(normalizedLoad, -params.loadSensitivityBeta);
+    }
 
+    double TireContactModel::CalculateEffectiveFrictionWithLoadFactor(double slipSpeed, double loadFactor) const
+    {
+        double muVelocity;
+        if (std::abs(params.muStatic - params.muKinetic) <= 1e-9)
+        {
+            muVelocity = params.muKinetic;
+        }
+        else if (slipSpeed == 0.0)
+        {
+            muVelocity = params.muStatic;
+        }
+        else
+        {
+            const double stribeckRatio = std::abs(slipSpeed) / std::max(1e-4, params.stribeckVelocity);
+            const double srSq = stribeckRatio * stribeckRatio;
+            const double decay = (srSq > 64.0) ? 0.0 : std::exp(-srSq);
+            muVelocity = params.muKinetic + (params.muStatic - params.muKinetic) * decay;
+        }
         return std::clamp(muVelocity * loadFactor, 0.1, 2.5);
     }
 
-    EffectiveTireStiffness TireContactModel::CalculateEffectiveTangentialStiffness(double normalForce,
+    double TireContactModel::CalculateEffectiveFrictionCoefficient(double slipSpeed, double normalForce) const
+    {
+        return CalculateEffectiveFrictionWithLoadFactor(slipSpeed, ComputeLoadFactor(normalForce));
+    }
+
+    EffectiveTireStiffness TireContactModel::CalculateEffectiveTangentialStiffnessWithMu(double normalForce, double mu,
         double wheelAxleInertia, double driveElectricalDamping, double driveStallTorqueOffset,
         double currentWheelSpin, const glm::vec2& bristleDeflection, double deltaTime) const
     {
@@ -58,7 +80,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             return result;
         }
 
-        double mu = CalculateEffectiveFrictionCoefficient(0.0, normalForce);
         double kBristle = (mu * normalForce) / std::max(1e-5, params.preSlideDisplacement);
 
         // Critical damping for bristle: c = 2 * zeta * sqrt(k * m_eff)
@@ -91,7 +112,21 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         return result;
     }
 
-    EffectiveTireStiffness TireContactModel::CalculateLockedTangentialStiffness(double normalForce,
+    EffectiveTireStiffness TireContactModel::CalculateEffectiveTangentialStiffness(double normalForce,
+        double wheelAxleInertia, double driveElectricalDamping, double driveStallTorqueOffset,
+        double currentWheelSpin, const glm::vec2& bristleDeflection, double deltaTime) const
+    {
+        if (normalForce <= 1e-3 || deltaTime <= 1e-7)
+        {
+            return EffectiveTireStiffness{};
+        }
+        return CalculateEffectiveTangentialStiffnessWithMu(normalForce,
+            CalculateEffectiveFrictionCoefficient(0.0, normalForce),
+            wheelAxleInertia, driveElectricalDamping, driveStallTorqueOffset,
+            currentWheelSpin, bristleDeflection, deltaTime);
+    }
+
+    EffectiveTireStiffness TireContactModel::CalculateLockedTangentialStiffnessWithMu(double normalForce, double mu,
         const glm::vec2& bristleDeflection, double deltaTime) const
     {
         EffectiveTireStiffness result;
@@ -101,7 +136,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             return result;
         }
 
-        double mu = CalculateEffectiveFrictionCoefficient(0.0, normalForce);
         double kBristle = (mu * normalForce) / std::max(1e-5, params.preSlideDisplacement);
 
         const double effectiveQuarterMass = std::max(0.5, params.effectiveQuarterMass);
@@ -121,8 +155,21 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         return result;
     }
 
-    glm::vec2 TireContactModel::UpdateFrictionAndState(double normalForce, const glm::vec2& slipVelocity,
-        double deltaTime, TireContactState& inOutState) const
+    EffectiveTireStiffness TireContactModel::CalculateLockedTangentialStiffness(double normalForce,
+        const glm::vec2& bristleDeflection, double deltaTime) const
+    {
+        if (normalForce <= 1e-3 || deltaTime <= 1e-7)
+        {
+            return EffectiveTireStiffness{};
+        }
+        return CalculateLockedTangentialStiffnessWithMu(normalForce,
+            CalculateEffectiveFrictionCoefficient(0.0, normalForce),
+            bristleDeflection, deltaTime);
+    }
+
+    glm::vec2 TireContactModel::UpdateFrictionAndStateWithPrecomputed(double normalForce, double loadFactor,
+        const glm::vec2& slipVelocity, double deltaTime, TireContactState& inOutState,
+        double* outSlipSpeed) const
     {
         if (normalForce <= 1e-3 || deltaTime <= 1e-7)
         {
@@ -130,15 +177,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             inOutState.isGrounded = false;
             inOutState.saturationRatio = 0.0;
             inOutState.bristleDeflection = glm::vec2(0.0);
+            if (outSlipSpeed) *outSlipSpeed = 0.0;
             return glm::vec2(0.0);
         }
 
         inOutState.normalForce = normalForce;
         inOutState.isGrounded = true;
 
-        double slipSpeed = glm::length(slipVelocity);
-        double muX = CalculateEffectiveFrictionCoefficient(slipSpeed, normalForce);
-        double muY = muX * params.lateralFrictionRatio;
+        const double slipSpeed = glm::length(slipVelocity);
+        if (outSlipSpeed) *outSlipSpeed = slipSpeed;
+        const double muX = CalculateEffectiveFrictionWithLoadFactor(slipSpeed, loadFactor);
+        const double muY = muX * params.lateralFrictionRatio;
 
         // Bristle dynamic parameters
         double kBristleX = (muX * normalForce) / std::max(1e-5, params.preSlideDisplacement);
@@ -191,6 +240,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         }
 
         return finalForce;
+    }
+
+    glm::vec2 TireContactModel::UpdateFrictionAndState(double normalForce, const glm::vec2& slipVelocity,
+        double deltaTime, TireContactState& inOutState) const
+    {
+        return UpdateFrictionAndStateWithPrecomputed(
+            normalForce,
+            (normalForce > 1e-3) ? ComputeLoadFactor(normalForce) : 1.0,
+            slipVelocity, deltaTime, inOutState, nullptr);
     }
 
     const TireParams& TireContactModel::GetParams() const

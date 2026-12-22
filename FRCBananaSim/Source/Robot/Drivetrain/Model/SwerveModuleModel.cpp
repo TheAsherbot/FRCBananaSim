@@ -68,7 +68,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             const double pts[4][2] = { { +rx, 0.0 }, { -rx, 0.0 }, { 0.0, +ry }, { 0.0, -ry } };
             constexpr double kOuterPointWeight = 0.20;
 
-            const double decay = std::exp(-std::abs(rollingSpeedMps) * deltaTime / std::max(1e-4, 2.0 * rx));
+            const double decay = (std::abs(rollingSpeedMps) <= 1e-9)
+                ? 1.0
+                : std::exp(-std::abs(rollingSpeedMps) * deltaTime / std::max(1e-4, 2.0 * rx));
             std::array<glm::dvec2, 4> baseZ;
             for (int p = 0; p < 4; ++p)
             {
@@ -77,45 +79,74 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             const double driveSat = std::clamp(std::abs(driveTractionRatio), 0.0, 0.98);
             const double orthoBudget = std::sqrt(std::max(0.0, 1.0 - driveSat * driveSat));
-            const double muKinetic = tireModel.CalculateEffectiveFrictionCoefficient(1e6, normalForce);
+            const double loadFactor = tireModel.ComputeLoadFactor(normalForce);
+            const double muKinetic = tireModel.CalculateEffectiveFrictionWithLoadFactor(1e6, loadFactor);
             const double staticRatio = std::max(0.1, steerParams.scrubStaticToKineticRatio);
             const double z0 = std::max(1e-5, tireModel.GetParams().preSlideDisplacement);
-            const double vStribeck = std::max(1e-4, tireModel.GetParams().stribeckVelocity);
+            const double invVStribeck = 1.0 / std::max(1e-4, tireModel.GetParams().stribeckVelocity);
 
             const double baseFMax = std::max(1e-6, muKinetic * normalForce * kOuterPointWeight);
             const double kBase = baseFMax / z0;
-            auto evalPointParams = [&](double vMag) -> std::pair<double, double>
+            const double baseFMaxOrtho = baseFMax * orthoBudget;
+            auto evalAxisFMax = [&](double vMag) -> double
             {
-                const double sr = vMag / vStribeck;
-                const double muFactor = (1.0 + (staticRatio - 1.0) * std::exp(-(sr * sr))) * orthoBudget;
-                return { std::max(1e-6, baseFMax * muFactor), kBase };
+                const double sr = vMag * invVStribeck;
+                const double srSq = sr * sr;
+                const double expTerm = (srSq > 64.0) ? 0.0 : std::exp(-srSq);
+                const double muFactor = 1.0 + (staticRatio - 1.0) * expTerm;
+                return std::max(1e-6, baseFMaxOrtho * muFactor);
             };
 
+            const double rxSq = rx * rx;
+            const double rySq = ry * ry;
             auto evalLinearizedScrub = [&](double omegaRelEst, double& outTau0, double& outKrot)
             {
                 outTau0 = 0.0;
                 outKrot = 0.0;
-                for (int p = 0; p < 4; ++p)
+                const double absOmega = std::abs(omegaRelEst);
+                const double fMaxX = evalAxisFMax(absOmega * rx);
+                const double fMaxY = evalAxisFMax(absOmega * ry);
+                const double fMaxXSq = fMaxX * fMaxX;
+                const double fMaxYSq = fMaxY * fMaxY;
+                const double vyPos = omegaRelEst * rx;
+                const double vxPos = -omegaRelEst * ry;
+
+                // Points 0, 1: (+/-rx, 0) where vx = 0, vy = +/-omegaRelEst*rx
+                for (int sgnIdx = 0; sgnIdx < 2; ++sgnIdx)
                 {
-                    const double px = pts[p][0];
-                    const double py = pts[p][1];
-                    const double vx = -omegaRelEst * py;
-                    const double vy = omegaRelEst * px;
-                    const auto [fMax, k] = evalPointParams(std::hypot(vx, vy));
-                    const double zxTrial = baseZ[p].x + deltaTime * vx;
-                    const double zyTrial = baseZ[p].y + deltaTime * vy;
-                    const double fxTrial = -k * zxTrial;
-                    const double fyTrial = -k * zyTrial;
-                    const double fMag = std::hypot(fxTrial, fyTrial);
-                    if (fMag <= fMax)
+                    const double px = (sgnIdx == 0) ? +rx : -rx;
+                    const double vy = (sgnIdx == 0) ? +vyPos : -vyPos;
+                    const double fxTrial = -kBase * baseZ[sgnIdx].x;
+                    const double fyTrial = -kBase * (baseZ[sgnIdx].y + deltaTime * vy);
+                    const double fSq = fxTrial * fxTrial + fyTrial * fyTrial;
+                    if (fSq <= fMaxXSq)
                     {
-                        outTau0 += k * (px * baseZ[p].y - py * baseZ[p].x);
-                        outKrot += k * deltaTime * (px * px + py * py);
+                        outTau0 += kBase * (px * baseZ[sgnIdx].y);
+                        outKrot += kBase * deltaTime * rxSq;
                     }
                     else
                     {
-                        const double scale = fMax / fMag;
-                        outTau0 += -(px * (fyTrial * scale) - py * (fxTrial * scale));
+                        const double scale = fMaxX / std::sqrt(fSq);
+                        outTau0 += -(px * (fyTrial * scale));
+                    }
+                }
+                // Points 2, 3: (0, +/-ry) where vy = 0, vx = -/+omegaRelEst*ry
+                for (int sgnIdx = 0; sgnIdx < 2; ++sgnIdx)
+                {
+                    const double py = (sgnIdx == 0) ? +ry : -ry;
+                    const double vx = (sgnIdx == 0) ? +vxPos : -vxPos;
+                    const double fxTrial = -kBase * (baseZ[2 + sgnIdx].x + deltaTime * vx);
+                    const double fyTrial = -kBase * baseZ[2 + sgnIdx].y;
+                    const double fSq = fxTrial * fxTrial + fyTrial * fyTrial;
+                    if (fSq <= fMaxYSq)
+                    {
+                        outTau0 += kBase * (-py * baseZ[2 + sgnIdx].x);
+                        outKrot += kBase * deltaTime * rySq;
+                    }
+                    else
+                    {
+                        const double scale = fMaxY / std::sqrt(fSq);
+                        outTau0 += -(-py * (fxTrial * scale));
                     }
                 }
             };
@@ -143,28 +174,56 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             const double omegaRelFinal = omegaSteer + chassisYawRate;
             ioDeflection[0] = glm::dvec2(0.0);
             outScrubTorque = 0.0;
-            for (int p = 0; p < 4; ++p)
             {
-                const double px = pts[p][0];
-                const double py = pts[p][1];
-                const double vx = -omegaRelFinal * py;
-                const double vy = omegaRelFinal * px;
-                const auto [fMax, k] = evalPointParams(std::hypot(vx, vy));
-                double zx = baseZ[p].x + deltaTime * vx;
-                double zy = baseZ[p].y + deltaTime * vy;
-                double fx = -k * zx;
-                double fy = -k * zy;
-                const double fMag = std::hypot(fx, fy);
-                if (fMag > fMax)
+                const double absOmegaFinal = std::abs(omegaRelFinal);
+                const double fMaxX = evalAxisFMax(absOmegaFinal * rx);
+                const double fMaxY = evalAxisFMax(absOmegaFinal * ry);
+                const double fMaxXSq = fMaxX * fMaxX;
+                const double fMaxYSq = fMaxY * fMaxY;
+                const double vyPos = omegaRelFinal * rx;
+                const double vxPos = -omegaRelFinal * ry;
+                const double invKBase = 1.0 / kBase;
+
+                for (int sgnIdx = 0; sgnIdx < 2; ++sgnIdx)
                 {
-                    const double scale = fMax / fMag;
-                    fx *= scale;
-                    fy *= scale;
-                    zx = -fx / k;
-                    zy = -fy / k;
+                    const double px = (sgnIdx == 0) ? +rx : -rx;
+                    const double vy = (sgnIdx == 0) ? +vyPos : -vyPos;
+                    double zx = baseZ[sgnIdx].x;
+                    double zy = baseZ[sgnIdx].y + deltaTime * vy;
+                    double fx = -kBase * zx;
+                    double fy = -kBase * zy;
+                    const double fSq = fx * fx + fy * fy;
+                    if (fSq > fMaxXSq)
+                    {
+                        const double scale = fMaxX / std::sqrt(fSq);
+                        fx *= scale;
+                        fy *= scale;
+                        zx = -fx * invKBase;
+                        zy = -fy * invKBase;
+                    }
+                    ioDeflection[sgnIdx + 1] = glm::dvec2(zx, zy);
+                    outScrubTorque += -(px * fy);
                 }
-                ioDeflection[p + 1] = glm::dvec2(zx, zy);
-                outScrubTorque += -(px * fy - py * fx);
+                for (int sgnIdx = 0; sgnIdx < 2; ++sgnIdx)
+                {
+                    const double py = (sgnIdx == 0) ? +ry : -ry;
+                    const double vx = (sgnIdx == 0) ? +vxPos : -vxPos;
+                    double zx = baseZ[2 + sgnIdx].x + deltaTime * vx;
+                    double zy = baseZ[2 + sgnIdx].y;
+                    double fx = -kBase * zx;
+                    double fy = -kBase * zy;
+                    const double fSq = fx * fx + fy * fy;
+                    if (fSq > fMaxYSq)
+                    {
+                        const double scale = fMaxY / std::sqrt(fSq);
+                        fx *= scale;
+                        fy *= scale;
+                        zx = -fx * invKBase;
+                        zy = -fy * invKBase;
+                    }
+                    ioDeflection[2 + sgnIdx + 1] = glm::dvec2(zx, zy);
+                    outScrubTorque += -(-py * fx);
+                }
             }
         }
     }
@@ -481,25 +540,15 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
 
 
-    EffectiveTireStiffness SwerveModuleModel::ComputeTangentialStiffness(const Control::MotorCommand& driveCommand,
-
-        double busVoltage, double normalForce, double deltaTime) const
-
+    ResolvedDriveMotorStep SwerveModuleModel::ResolveDriveMotorStep(const Control::MotorCommand& driveCommand, double busVoltage) const
     {
-
+        ResolvedDriveMotorStep out{};
         const Actuation::DCMotorModel& driveMotor = (driveParams.actuatorType == ModuleActuatorType::Servo)
-
             ? driveParams.servo.GetInternalMotor()
-
             : driveParams.motor;
-
         double effectiveBusVolts = (driveParams.actuatorType == ModuleActuatorType::Servo)
-
             ? driveParams.servo.GetSupplyVoltage()
-
             : busVoltage;
-
-
 
         const double cEff = (driveParams.actuatorType == ModuleActuatorType::DCMotor && std::abs(steerParams.coupleRatio) > 1e-6)
             ? ((placement.driveMotorInverted ? -1.0 : 1.0) * steerParams.coupleRatio)
@@ -507,45 +556,25 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         const double coupledEmfV = driveMotor.GetBackEmfConstantKe() * cEff * state.steerVelocity;
 
         double appliedVolts = 0.0;
-
         switch (driveCommand.mode)
-
         {
-
         case Control::MotorControlMode::Voltage:
-
             appliedVolts = std::clamp(driveCommand.demand, -effectiveBusVolts, effectiveBusVolts);
-
             break;
-
         case Control::MotorControlMode::DutyCycle:
-
             appliedVolts = std::clamp(driveCommand.demand, -1.0, 1.0) * effectiveBusVolts;
-
             break;
-
         case Control::MotorControlMode::TorqueCurrent:
-
         {
-
             double r = driveMotor.GetResistance();
-
             double ke = driveMotor.GetBackEmfConstantKe();
-
             double motorRadps = state.wheelVelocity * driveMotor.GetGearRatio() + cEff * state.steerVelocity;
-
             appliedVolts = std::clamp(driveCommand.demand * r + ke * motorRadps, -effectiveBusVolts, effectiveBusVolts);
-
             break;
-
         }
-
         case Control::MotorControlMode::Disabled:
-
             appliedVolts = 0.0;
-
             break;
-
         }
 
         if (driveCommand.mode == Control::MotorControlMode::Voltage ||
@@ -554,300 +583,181 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             appliedVolts = ApplyVoltageDeadband(appliedVolts, driveParams.voltageDeadbandV);
         }
 
-        Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts - coupledEmfV);
-
+        const double netVolts = appliedVolts - coupledEmfV;
+        Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(netVolts);
         affine = driveMotor.ApplyStatorCurrentLimit(affine, state.wheelVelocity, driveCommand.statorCurrentLimit);
 
-
-
         if (driveCommand.mode == Control::MotorControlMode::Disabled &&
-
             driveCommand.neutralMode == Control::NeutralMode::Coast)
-
         {
-
             affine.electricalDamping = 0.0;
             affine.stallTorqueCommanded = 0.0;
-
+            out.isCoast = true;
         }
 
+        out.affine = affine;
+        out.netAppliedVolts = netVolts;
+        out.coupledEmfV = coupledEmfV;
+        out.jAxle = tireModel.GetParams().wheelAxleInertia +
+            (driveMotor.GetRotorInertia() * driveMotor.GetGearRatio() * driveMotor.GetGearRatio());
+        out.valid = true;
+        return out;
+    }
 
+    EffectiveTireStiffness SwerveModuleModel::ComputeTangentialStiffness(const Control::MotorCommand& driveCommand,
+        double busVoltage, double normalForce, double deltaTime,
+        ResolvedDriveMotorStep* outResolvedDrive, double precomputedLoadFactor) const
+    {
+        ResolvedDriveMotorStep resolved = ResolveDriveMotorStep(driveCommand, busVoltage);
+        if (outResolvedDrive)
+        {
+            *outResolvedDrive = resolved;
+        }
+
+        if (normalForce <= 1e-3 || deltaTime <= 1e-7)
+        {
+            return EffectiveTireStiffness{};
+        }
+
+        const double muStatic = (precomputedLoadFactor >= 0.0)
+            ? tireModel.CalculateEffectiveFrictionWithLoadFactor(0.0, precomputedLoadFactor)
+            : tireModel.CalculateEffectiveFrictionCoefficient(0.0, normalForce);
 
         // Locked axle stick check: when motor demand is zero and neutral mode is Brake at near-zero velocity
-
         if (std::abs(driveCommand.demand) < 1e-4 && driveCommand.neutralMode == Control::NeutralMode::Brake &&
-
-            std::abs(state.wheelVelocity) < 0.05 && std::abs(coupledEmfV) < 0.05)
-
+            std::abs(state.wheelVelocity) < 0.05 && std::abs(resolved.coupledEmfV) < 0.05)
         {
-
-            return tireModel.CalculateLockedTangentialStiffness(normalForce, state.contactState.bristleDeflection, deltaTime);
-
+            return tireModel.CalculateLockedTangentialStiffnessWithMu(normalForce, muStatic,
+                state.contactState.bristleDeflection, deltaTime);
         }
 
-
-
-        double jAxle = tireModel.GetParams().wheelAxleInertia +
-            (driveMotor.GetRotorInertia() * driveMotor.GetGearRatio() * driveMotor.GetGearRatio());
-
-        double totalDriveDamping = affine.electricalDamping + std::max(0.0, driveParams.viscousDamping);
-        double tauRolling = (normalForce > 1e-3)
-            ? (std::max(0.0, tireModel.GetParams().rollingResistance) * normalForce * tireModel.GetParams().wheelRadius)
-            : 0.0;
+        double totalDriveDamping = resolved.affine.electricalDamping + std::max(0.0, driveParams.viscousDamping);
+        double tauRolling = std::max(0.0, tireModel.GetParams().rollingResistance) * normalForce * tireModel.GetParams().wheelRadius;
         double tauCoulombDrive = std::max(0.0, driveParams.coulombFrictionTorque) + tauRolling;
 
-        double effectiveStallTorque = affine.stallTorqueCommanded;
+        double effectiveStallTorque = resolved.affine.stallTorqueCommanded;
         if (std::abs(state.wheelVelocity) > 1e-3)
         {
             effectiveStallTorque -= (state.wheelVelocity > 0.0 ? 1.0 : -1.0) * tauCoulombDrive;
         }
-        else if (std::abs(affine.stallTorqueCommanded) <= tauCoulombDrive)
+        else if (std::abs(resolved.affine.stallTorqueCommanded) <= tauCoulombDrive)
         {
-            return tireModel.CalculateLockedTangentialStiffness(normalForce, state.contactState.bristleDeflection, deltaTime);
+            return tireModel.CalculateLockedTangentialStiffnessWithMu(normalForce, muStatic,
+                state.contactState.bristleDeflection, deltaTime);
         }
         else
         {
-            effectiveStallTorque -= (affine.stallTorqueCommanded > 0.0 ? 1.0 : -1.0) * tauCoulombDrive;
+            effectiveStallTorque -= (resolved.affine.stallTorqueCommanded > 0.0 ? 1.0 : -1.0) * tauCoulombDrive;
         }
 
-        return tireModel.CalculateEffectiveTangentialStiffness(normalForce, jAxle, totalDriveDamping,
-            effectiveStallTorque, state.wheelVelocity, state.contactState.bristleDeflection, deltaTime);
-
+        return tireModel.CalculateEffectiveTangentialStiffnessWithMu(normalForce, muStatic,
+            resolved.jAxle, totalDriveDamping, effectiveStallTorque,
+            state.wheelVelocity, state.contactState.bristleDeflection, deltaTime);
     }
 
 
 
     glm::vec3 SwerveModuleModel::FinalizeDriveStep(const Control::MotorCommand& driveCommand, double busVoltage,
-
         double normalForce, const glm::vec3& groundPatchVelocity,
-
-        const glm::vec3& surfaceNormal, const glm::vec3& wheelHeadingWorld, double deltaTime)
-
+        const glm::vec3& surfaceNormal, const glm::vec3& wheelHeadingWorld, double deltaTime,
+        const ResolvedDriveMotorStep* cachedDrive)
     {
-
         if (deltaTime <= 1e-7)
-
         {
-
             return glm::vec3(0.0f);
-
         }
-
-
 
         // 1. Orthogonalize rolling axis along terrain surface normal in world NWU
-
         glm::vec3 eX = wheelHeadingWorld - surfaceNormal * glm::dot(wheelHeadingWorld, surfaceNormal);
-
         float lenEx = glm::length(eX);
-
         if (lenEx > 1e-5f)
-
         {
-
             eX /= lenEx;
-
         }
-
         else
-
         {
-
             eX = glm::vec3(1.0f, 0.0f, 0.0f);
-
         }
-
         glm::vec3 eY = glm::cross(surfaceNormal, eX);
 
-
-
         // 2. Project chassis contact velocity onto terrain tangent frame
-
         double patchUx = glm::dot(groundPatchVelocity, eX);
-
         double patchUy = glm::dot(groundPatchVelocity, eY);
 
-
-
-        const Actuation::DCMotorModel& driveMotorRef = (driveParams.actuatorType == ModuleActuatorType::Servo)
+        const Actuation::DCMotorModel& driveMotor = (driveParams.actuatorType == ModuleActuatorType::Servo)
             ? driveParams.servo.GetInternalMotor()
             : driveParams.motor;
-        const double cEff = (driveParams.actuatorType == ModuleActuatorType::DCMotor && std::abs(steerParams.coupleRatio) > 1e-6)
-            ? ((placement.driveMotorInverted ? -1.0 : 1.0) * steerParams.coupleRatio)
-            : 0.0;
-        const double coupledEmfV = driveMotorRef.GetBackEmfConstantKe() * cEff * state.steerVelocity;
+
+        double coupledEmfV = 0.0;
+        if (cachedDrive && cachedDrive->valid)
+        {
+            coupledEmfV = cachedDrive->coupledEmfV;
+        }
+        else
+        {
+            const double cEff = (driveParams.actuatorType == ModuleActuatorType::DCMotor && std::abs(steerParams.coupleRatio) > 1e-6)
+                ? ((placement.driveMotorInverted ? -1.0 : 1.0) * steerParams.coupleRatio)
+                : 0.0;
+            coupledEmfV = driveMotor.GetBackEmfConstantKe() * cEff * state.steerVelocity;
+        }
 
         // 3. Locked axle stick check (grounded only; off-ground wheels coast/brake smoothly)
-
         bool isAxleStick = false;
-
         if (normalForce > 1e-3 &&
             std::abs(driveCommand.demand) < 1e-4 && driveCommand.neutralMode == Control::NeutralMode::Brake &&
             std::abs(coupledEmfV) < 0.05 &&
-
             (std::abs(state.wheelVelocity) < 0.05 || (std::abs(patchUx) < 0.02 && std::abs(state.wheelVelocity) < 0.15)))
-
         {
-
             isAxleStick = true;
-
         }
 
-
-
-        double r = tireModel.GetParams().wheelRadius;
-
-
+        const TireParams& tp = tireModel.GetParams();
+        double r = tp.wheelRadius;
+        const bool isGrounded = (normalForce > 1e-3);
+        const double loadFactor = isGrounded ? tireModel.ComputeLoadFactor(normalForce) : 1.0;
 
         if (isAxleStick)
-
         {
-
             state.wheelVelocity = 0.0;
-
             state.linearVelocity = 0.0;
 
-
-
             glm::vec2 slipVel(patchUx, patchUy);
-
-            glm::vec2 fTangential = tireModel.UpdateFrictionAndState(normalForce, slipVel, deltaTime, state.contactState);
-
-
+            glm::vec2 fTangential = tireModel.UpdateFrictionAndStateWithPrecomputed(
+                normalForce, loadFactor, slipVel, deltaTime, state.contactState);
 
             state.driveAppliedTorque = -r * fTangential.x;
-
             state.driveStatorCurrent = 0.0;
 
-
-
-            glm::vec3 worldForce = (eX * static_cast<float>(fTangential.x)) +
-
+            return (eX * static_cast<float>(fTangential.x)) +
                 (eY * static_cast<float>(fTangential.y)) +
-
                 (surfaceNormal * static_cast<float>(normalForce));
-
-            return worldForce;
-
         }
 
+        // 4. Commanded motor terms (reuse pre-solved step from ComputeTangentialStiffness when available)
+        const ResolvedDriveMotorStep resolved = (cachedDrive && cachedDrive->valid)
+            ? *cachedDrive
+            : ResolveDriveMotorStep(driveCommand, busVoltage);
+        const Actuation::AffineMotorTorque& affine = resolved.affine;
+        const double jAxle = resolved.jAxle;
 
-
-        // 4. Commanded motor voltage
-
-        const Actuation::DCMotorModel& driveMotor = (driveParams.actuatorType == ModuleActuatorType::Servo)
-
-            ? driveParams.servo.GetInternalMotor()
-
-            : driveParams.motor;
-
-        double effectiveBusVolts = (driveParams.actuatorType == ModuleActuatorType::Servo)
-
-            ? driveParams.servo.GetSupplyVoltage()
-
-            : busVoltage;
-
-
-
-        double appliedVolts = 0.0;
-
-        switch (driveCommand.mode)
-
-        {
-
-        case Control::MotorControlMode::Voltage:
-
-            appliedVolts = std::clamp(driveCommand.demand, -effectiveBusVolts, effectiveBusVolts);
-
-            break;
-
-        case Control::MotorControlMode::DutyCycle:
-
-            appliedVolts = std::clamp(driveCommand.demand, -1.0, 1.0) * effectiveBusVolts;
-
-            break;
-
-        case Control::MotorControlMode::TorqueCurrent:
-
-        {
-
-            double res = driveMotor.GetResistance();
-
-            double ke = driveMotor.GetBackEmfConstantKe();
-
-            double motorRadps = state.wheelVelocity * driveMotor.GetGearRatio() + cEff * state.steerVelocity;
-
-            appliedVolts = std::clamp(driveCommand.demand * res + ke * motorRadps, -effectiveBusVolts, effectiveBusVolts);
-
-            break;
-
-        }
-
-        case Control::MotorControlMode::Disabled:
-
-            appliedVolts = 0.0;
-
-            break;
-
-        }
-
-        if (driveCommand.mode == Control::MotorControlMode::Voltage ||
-            driveCommand.mode == Control::MotorControlMode::DutyCycle)
-        {
-            appliedVolts = ApplyVoltageDeadband(appliedVolts, driveParams.voltageDeadbandV);
-        }
-
-        Actuation::AffineMotorTorque affine = driveMotor.CalculateAffineTorqueTerms(appliedVolts - coupledEmfV);
-
-        affine = driveMotor.ApplyStatorCurrentLimit(affine, state.wheelVelocity, driveCommand.statorCurrentLimit);
-
-
-
-        if (driveCommand.mode == Control::MotorControlMode::Disabled &&
-
-            driveCommand.neutralMode == Control::NeutralMode::Coast)
-
-        {
-
-            affine.electricalDamping = 0.0;
-            affine.stallTorqueCommanded = 0.0;
-
-        }
-
-
-
-        double jAxle = tireModel.GetParams().wheelAxleInertia +
-
-            (driveMotor.GetRotorInertia() * driveMotor.GetGearRatio() * driveMotor.GetGearRatio());
-
-
-
-        double mu = (normalForce > 1e-3) ? tireModel.CalculateEffectiveFrictionCoefficient(0.0, normalForce) : 0.0;
-
-        double kBristle = (normalForce > 1e-3)
-            ? (mu * normalForce) / std::max(1e-5, tireModel.GetParams().preSlideDisplacement)
+        double mu = isGrounded ? tireModel.CalculateEffectiveFrictionWithLoadFactor(0.0, loadFactor) : 0.0;
+        double kBristle = isGrounded
+            ? (mu * normalForce) / std::max(1e-5, tp.preSlideDisplacement)
             : 0.0;
-
-        const double effectiveQuarterMass = std::max(0.5, tireModel.GetParams().effectiveQuarterMass);
-
+        const double effectiveQuarterMass = std::max(0.5, tp.effectiveQuarterMass);
         constexpr double bristleZeta = 0.707;
-
         double cBristle = 2.0 * bristleZeta * std::sqrt(kBristle * effectiveQuarterMass);
-
         double kEff = (kBristle * deltaTime) + cBristle;
 
         double totalDriveDamping = affine.electricalDamping + std::max(0.0, driveParams.viscousDamping);
-        double tauRolling = (normalForce > 1e-3)
-            ? (std::max(0.0, tireModel.GetParams().rollingResistance) * normalForce * r)
+        double tauRolling = isGrounded
+            ? (std::max(0.0, tp.rollingResistance) * normalForce * r)
             : 0.0;
         double tauCoulombDrive = std::max(0.0, driveParams.coulombFrictionTorque) + tauRolling;
 
         // 5. Implicit wheel axle velocity update with 1D Coulomb + rolling-resistance projection
-
         double lambda = (jAxle / deltaTime) + totalDriveDamping + (r * r * kEff);
-
         double numA = (jAxle * state.wheelVelocity / deltaTime) + affine.stallTorqueCommanded + (kBristle * r * state.contactState.bristleDeflection.x);
-
         double freeWheelVelocity = (numA / lambda) + ((r * kEff / lambda) * patchUx);
 
         const double previousWheelVelocity = state.wheelVelocity;
@@ -869,17 +779,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         // state integrate the same force (no phantom braking torque).
         const auto savedContactState = state.contactState;
         glm::vec2 fTangential(0.0f);
+        double rawSlipSpeed = 0.0;
         for (int iteration = 0; iteration < 4; ++iteration)
         {
             state.contactState = savedContactState;
             glm::vec2 slipVel(patchUx - (r * state.wheelVelocity), patchUy);
-            fTangential = tireModel.UpdateFrictionAndState(
-                normalForce, slipVel, deltaTime, state.contactState);
+            fTangential = tireModel.UpdateFrictionAndStateWithPrecomputed(
+                normalForce, loadFactor, slipVel, deltaTime, state.contactState, &rawSlipSpeed);
             if (iteration < 3 && state.contactState.saturationRatio > 1.0)
             {
                 // Exact directional derivative df_x/d(omega) of radial-return friction
                 // f_x = -mu*N * s_x / |s| is mu*N * r * s_y^2 / |s|^3 (zero in pure longitudinal slip).
-                const double slipSpeed = std::max(0.05, static_cast<double>(glm::length(slipVel)));
+                const double slipSpeed = std::max(0.05, rawSlipSpeed);
                 const double sy = static_cast<double>(slipVel.y);
                 const double kSlide = (mu * normalForce * sy * sy) / (slipSpeed * slipSpeed * slipSpeed);
                 const double satDenom = (jAxle / deltaTime) + totalDriveDamping + (r * r * kSlide);
@@ -907,39 +818,25 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         }
 
         state.driveAppliedTorque = affine.stallTorqueCommanded - (affine.electricalDamping * state.wheelVelocity) - (r * fTangential.x);
-
         state.wheelPosition += 0.5 * (previousWheelVelocity + state.wheelVelocity) * deltaTime;
-
         state.linearVelocity = state.wheelVelocity * r;
-
         state.distanceTraveled += state.linearVelocity * deltaTime;
 
-        if (driveCommand.mode == Control::MotorControlMode::Disabled &&
-            driveCommand.neutralMode == Control::NeutralMode::Coast)
+        if (resolved.isCoast)
         {
             state.driveStatorCurrent = 0.0;
         }
         else
         {
             state.driveStatorCurrent = Actuation::DCMotorModel::ClampStatorCurrent(
-                driveMotor.CalculateCurrent(appliedVolts - coupledEmfV, state.wheelVelocity),
+                driveMotor.CalculateCurrent(resolved.netAppliedVolts, state.wheelVelocity),
                 driveCommand.statorCurrentLimit);
         }
 
-
-
         // 7. Total 3D force delivered to chassis in world NWU coordinates
-
-        glm::vec3 worldForce = (eX * static_cast<float>(fTangential.x)) +
-
+        return (eX * static_cast<float>(fTangential.x)) +
             (eY * static_cast<float>(fTangential.y)) +
-
             (surfaceNormal * static_cast<float>(normalForce));
-
-
-
-        return worldForce;
-
     }
 
 

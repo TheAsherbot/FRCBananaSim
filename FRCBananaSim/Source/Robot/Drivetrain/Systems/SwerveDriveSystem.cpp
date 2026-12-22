@@ -313,7 +313,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
             if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
             {
-                JPH::BodyInterface& bodyInterface = joltContext->GetBodyInterface();
+                JPH::BodyInterface& bodyInterface = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
 
                 // Plant midpoint velocity is at the composite CG; Jolt
                 // SetLinearAndAngularVelocity expects the Jolt body COM
