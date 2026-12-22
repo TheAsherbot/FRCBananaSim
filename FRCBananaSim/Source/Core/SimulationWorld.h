@@ -231,7 +231,8 @@ namespace FRCBananaSim::Core
         void SpawnManagedPieceEntities();
         ECS::Core::Entity SpawnManagedPieceEntity(
             const Field::ManagedPiece& piece,
-            const glm::dvec3& velNwu);
+            const glm::dvec3& velNwu,
+            bool createBodyNow = true);
         void SyncManagedPieceStates(double dtS);
         void SyncPieceBodyToManaged(Field::ManagedPiece& mp, ECS::Core::Entity entity);
         void ApplyBallPhysicsMode(Physics::BallPhysicsMode mode);

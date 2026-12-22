@@ -14,6 +14,7 @@
 #include <glm/vec3.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <unordered_set>
 #include <vector>
@@ -182,5 +183,7 @@ namespace FRCBananaSim::Physics::Systems
         bool bodyScanDirty_ = true;
         size_t lastCheckedRbCount_ = SIZE_MAX;
         JPH::Ref<JPH::GroupFilterTable> groupFilterTable;
+        struct ShapeCache;
+        std::unique_ptr<ShapeCache> shapeCache_;
     };
 }

@@ -37,14 +37,15 @@ namespace FRCBananaSim::Core
             const glm::vec3& posEngine,
             const glm::vec3& velEngine,
             const Session::BallParams& params,
-            bool attachVisuals)
+            bool attachVisuals,
+            bool createBodyNow = true)
         {
             Robot::AssembledRobot dummy;
             dummy.physicsSystem = physicsSystem
                 ? std::shared_ptr<Physics::Systems::PhysicsSystem>(physicsSystem, [](Physics::Systems::PhysicsSystem*) {})
                 : nullptr;
             ECS::Core::Entity e = Session::SpawnGamePieceBall(scene, dummy, posEngine, velEngine, params, attachVisuals);
-            if (physicsSystem)
+            if (physicsSystem && createBodyNow)
             {
                 physicsSystem->CreateBodiesNow();
             }
@@ -457,12 +458,30 @@ namespace FRCBananaSim::Core
         for (const auto& piece : pieceManager_->Pieces())
         {
             managedPieceEntities_.push_back(
-                SpawnManagedPieceEntity(piece, glm::dvec3(0.0)));
+                SpawnManagedPieceEntity(piece, glm::dvec3(0.0), false));
+        }
+        if (physicsSystem_)
+        {
+            physicsSystem_->CreateBodiesNow();
+        }
+        if (joltContext_.IsInitialized())
+        {
+            joltContext_.GetPhysicsSystem().OptimizeBroadPhase();
+        }
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            for (ECS::Core::Entity e : managedPieceEntities_)
+            {
+                if (e != ECS::Core::invalidEntity)
+                {
+                    customBallSolver_.AddOrSyncBallEntity(e, scene_, joltContext_);
+                }
+            }
         }
     }
 
     ECS::Core::Entity SimulationWorld::SpawnManagedPieceEntity(
-        const Field::ManagedPiece& piece, const glm::dvec3& velNwu)
+        const Field::ManagedPiece& piece, const glm::dvec3& velNwu, bool createBodyNow)
     {
         {
             Session::BallParams params;
@@ -492,8 +511,8 @@ namespace FRCBananaSim::Core
                 static_cast<float>(velNwu.z),
                 static_cast<float>(velNwu.x));
             ECS::Core::Entity e = SpawnPieceEntity(
-                scene_, physicsSystem_.get(), posEngine, velEngine, params, attachVisuals_);
-            if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3 && e != ECS::Core::invalidEntity)
+                scene_, physicsSystem_.get(), posEngine, velEngine, params, attachVisuals_, createBodyNow);
+            if (createBodyNow && ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3 && e != ECS::Core::invalidEntity)
             {
                 customBallSolver_.AddOrSyncBallEntity(e, scene_, joltContext_);
             }
@@ -850,6 +869,8 @@ namespace FRCBananaSim::Core
         slot.config = cfg;
         slot.config.enabled = true;
         slot.loadedSidecar = sidecar;
+        slot.loadedCalibrationOverlay = calibration ? *calibration : Calibration::CalibrationOverlay{};
+        slot.loadedSourceHashes = sourceHashes ? *sourceHashes : Calibration::CalibrationSourceHashes{};
 
         glm::vec3 spawnPosEngine(0.0f, 0.002f, 0.0f);
         glm::quat spawnRotEngine(1.0f, 0.0f, 0.0f, 0.0f);

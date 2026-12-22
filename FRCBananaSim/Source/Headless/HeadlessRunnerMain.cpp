@@ -675,6 +675,23 @@ namespace
             Control::AllianceStation::Blue3, Control::AllianceStation::Red1,
             Control::AllianceStation::Red2, Control::AllianceStation::Red3 };
 
+        // Load Schema v1 files and calibration SHA-256 once when spawning multiple robots.
+        std::optional<Robot::Schema::RobotSchemaLoader> cachedRobotSchema;
+        if (robotCount > 1)
+        {
+            cachedRobotSchema.emplace();
+            if (!cachedRobotSchema->LoadRobot(
+                    robotPaths.manifestPath,
+                    robotPaths.sidecarPath,
+                    robotPaths.materialsPath))
+            {
+                outError = "Failed to load Schema v1 files";
+                for (const auto& e : cachedRobotSchema->GetErrors())
+                    outError += "\n - " + e;
+                return false;
+            }
+        }
+
         for (int slotIdx = 0; slotIdx < robotCount; ++slotIdx)
         {
             Core::RobotSlotConfig slotCfg;
@@ -746,9 +763,27 @@ namespace
                           << j.dHeadingDeg << "deg) seed=" << env.seed << "\n";
             }
 
-            if (!outWorld.ConfigureRobotSlot(
+            if (cachedRobotSchema)
+            {
+                const auto* calPtr = cachedRobotSchema->GetCalibrationOverlay().IsEmpty()
+                    ? nullptr
+                    : &cachedRobotSchema->GetCalibrationOverlay();
+                if (!outWorld.AssembleRobotSlotFromData(
+                        static_cast<uint32_t>(slotIdx),
+                        cachedRobotSchema->GetManifest(),
+                        cachedRobotSchema->GetSidecar(),
+                        cachedRobotSchema->GetMaterials(),
+                        slotCfg,
+                        outError,
+                        calPtr,
+                        &cachedRobotSchema->GetBaseSourceHashes()))
+                    return false;
+            }
+            else if (!outWorld.ConfigureRobotSlot(
                     static_cast<uint32_t>(slotIdx), slotCfg, outError))
+            {
                 return false;
+            }
 
             auto* slot = outWorld.GetSlot(static_cast<uint32_t>(slotIdx));
             slot->robot.mechanismsEnabled = env.mechanisms;
