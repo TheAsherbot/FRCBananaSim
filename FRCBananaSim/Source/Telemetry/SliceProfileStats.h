@@ -132,7 +132,33 @@ namespace FRCBananaSim::Telemetry
         static void SetFrameEnabled(bool enabled) noexcept { s_frameEnabled = enabled; }
         static void Reset() noexcept;
 
-        static inline SliceProfileStats& Mutable() noexcept { return s_stats; }
+        static inline SliceProfileStats& Mutable() noexcept
+        {
+            return t_workerStats ? *t_workerStats : s_stats;
+        }
+        static inline void SetThreadLocalStats(SliceProfileStats* stats) noexcept
+        {
+            t_workerStats = stats;
+        }
+        static void MergeThreadStats(const SliceProfileStats& src) noexcept;
+
+        struct WorkerStatsScope
+        {
+            WorkerStatsScope(bool active, SliceProfileStats& local) noexcept
+                : m_active(active), m_prev(active ? t_workerStats : nullptr)
+            {
+                if (m_active) t_workerStats = &local;
+            }
+            ~WorkerStatsScope() noexcept
+            {
+                if (m_active) t_workerStats = m_prev;
+            }
+            WorkerStatsScope(const WorkerStatsScope&) = delete;
+            WorkerStatsScope& operator=(const WorkerStatsScope&) = delete;
+        private:
+            bool m_active;
+            SliceProfileStats* m_prev;
+        };
 
         static void PrintSliceReport(std::ostream& os, double simTimeS, double wallTimeS);
         static void PrintFrameReport(std::ostream& os);
@@ -210,6 +236,7 @@ namespace FRCBananaSim::Telemetry
     private:
         static inline bool s_enabled = false;
         static inline bool s_frameEnabled = false;
+        static inline thread_local SliceProfileStats* t_workerStats = nullptr;
         static SliceProfileStats s_stats;
     };
 }

@@ -64,12 +64,8 @@ namespace FRCBananaSim::Physics::Systems
         pendingScratch_.clear();
         Entity maxChildEntity = 0;
 
-        scene.Each<JointComponent>([&](Entity entity, JointComponent& joint)
+        auto considerJoint = [&](Entity entity, JointComponent& joint)
         {
-            if (!IsEntityOwned(entity))
-            {
-                return;
-            }
             if (joint.isLoopClosure || joint.childEntity == invalidEntity)
             {
                 return;
@@ -83,7 +79,29 @@ namespace FRCBananaSim::Physics::Systems
             {
                 maxChildEntity = joint.childEntity;
             }
-        });
+        };
+
+        if (!ownedEntities_.empty())
+        {
+            for (Entity entity : ownedEntities_)
+            {
+                if (auto* joint = scene.GetComponent<JointComponent>(entity))
+                {
+                    considerJoint(entity, *joint);
+                }
+            }
+        }
+        else
+        {
+            scene.Each<JointComponent>([&](Entity entity, JointComponent& joint)
+            {
+                if (!IsEntityOwned(entity))
+                {
+                    return;
+                }
+                considerJoint(entity, joint);
+            });
+        }
 
         const std::size_t maskSize = static_cast<std::size_t>(maxChildEntity) + 1;
         childMask_.assign(maskSize, 0);

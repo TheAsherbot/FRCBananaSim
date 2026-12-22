@@ -44,7 +44,11 @@ namespace FRCBananaSim::Physics::Systems
             }
             for (auto e : entities)
             {
-                ownedMask_[e] = 1;
+                if (ownedMask_[e] == 0)
+                {
+                    ownedMask_[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
             }
             topoCacheValid_ = false;
         }
@@ -75,6 +79,7 @@ namespace FRCBananaSim::Physics::Systems
         void BuildTopologicalCache();
 
         std::vector<std::uint8_t> ownedMask_;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
         std::vector<PendingJoint> pendingScratch_;
         std::vector<std::uint8_t> childMask_;
         std::vector<std::uint8_t> resolvedMask_;

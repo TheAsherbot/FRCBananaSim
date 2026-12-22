@@ -94,7 +94,11 @@ namespace FRCBananaSim::Robot::Sensors::Systems
             }
             for (auto e : entities)
             {
-                ownedMask[e] = 1;
+                if (ownedMask[e] == 0)
+                {
+                    ownedMask[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
             }
             sensorCacheDirty = true;
         }
@@ -154,6 +158,8 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         std::vector<Core::ECS::Core::Entity> ownedLimits;
         std::vector<Core::ECS::Core::Entity> ownedBeams;
         std::vector<Core::ECS::Core::Entity> ownedAnalogs;
+        std::vector<Core::ECS::Core::Entity> ownedChassis;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
 
         bool beamFilterDirty = true;
         Core::ECS::Core::Entity cachedBeamFilterParent = Core::ECS::Core::invalidEntity;

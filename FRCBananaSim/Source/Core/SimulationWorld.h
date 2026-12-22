@@ -288,5 +288,7 @@ namespace FRCBananaSim::Core
         std::vector<size_t> activePieceIndices_;
         std::vector<uint8_t> pieceTrackedMask_;
         bool activePieceSeeded_ = false;
+        struct SlotWorkerPool;
+        std::unique_ptr<SlotWorkerPool> slotWorkerPool_;
     };
 }

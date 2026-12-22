@@ -123,10 +123,20 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         auto collect = [&]<typename CompT>(std::vector<Core::ECS::Core::Entity>& dst)
         {
             dst.clear();
-            scene.Each<CompT>([&](Core::ECS::Core::Entity e, CompT&)
+            if (!ownedEntities_.empty())
             {
-                if (IsEntityOwned(e)) dst.push_back(e);
-            });
+                for (Core::ECS::Core::Entity e : ownedEntities_)
+                {
+                    if (scene.GetComponent<CompT>(e)) dst.push_back(e);
+                }
+            }
+            else
+            {
+                scene.Each<CompT>([&](Core::ECS::Core::Entity e, CompT&)
+                {
+                    if (IsEntityOwned(e)) dst.push_back(e);
+                });
+            }
         };
 
         collect.template operator()<Mechanisms::Components::ElevatorComponent>(ownedElevators);
@@ -138,6 +148,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         collect.template operator()<Components::LimitSwitchComponent>(ownedLimits);
         collect.template operator()<Components::BeamBreakComponent>(ownedBeams);
         collect.template operator()<Components::AnalogInputComponent>(ownedAnalogs);
+        collect.template operator()<Drivetrain::Components::SwerveChassisComponent>(ownedChassis);
 
         sensorCacheDirty = false;
         nonMotorOutputsClearedOnce = false;
@@ -375,6 +386,16 @@ namespace FRCBananaSim::Robot::Sensors::Systems
                 if (const auto* chassis = scene.GetComponent<Drivetrain::Components::SwerveChassisComponent>(boundChassisEntity))
                 {
                     feedFromChassis(boundChassisEntity, *chassis);
+                }
+            }
+            else if (!ownedEntities_.empty())
+            {
+                for (Core::ECS::Core::Entity chassisEntity : ownedChassis)
+                {
+                    if (const auto* chassis = scene.GetComponent<Drivetrain::Components::SwerveChassisComponent>(chassisEntity))
+                    {
+                        feedFromChassis(chassisEntity, *chassis);
+                    }
                 }
             }
             else

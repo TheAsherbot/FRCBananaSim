@@ -98,6 +98,32 @@ namespace FRCBananaSim::Telemetry
         s_stats.presentEndFrameNs = 0;
     }
 
+    void SliceProfiler::MergeThreadStats(const SliceProfileStats& src) noexcept
+    {
+        s_stats.closedLoopNs += src.closedLoopNs;
+        s_stats.applyInputsNs += src.applyInputsNs;
+        s_stats.prePhysicsNs += src.prePhysicsNs;
+        s_stats.postPhysicsNs += src.postPhysicsNs;
+        s_stats.assembleOutputsNs += src.assembleOutputsNs;
+        s_stats.preElevMechDiffNs += src.preElevMechDiffNs;
+        s_stats.preJointKinematics1Ns += src.preJointKinematics1Ns;
+        s_stats.preNetTransforms1Ns += src.preNetTransforms1Ns;
+        s_stats.preAttachedSubShapesNs += src.preAttachedSubShapesNs;
+        s_stats.preRollerUpdateNs += src.preRollerUpdateNs;
+        s_stats.preFlywheelNs += src.preFlywheelNs;
+        s_stats.preCompositeMassNs += src.preCompositeMassNs;
+        s_stats.preSwerveNs += src.preSwerveNs;
+        s_stats.swerveTerrainProbeNs += src.swerveTerrainProbeNs;
+        s_stats.swerveTerrainProbeCalls += src.swerveTerrainProbeCalls;
+        s_stats.preElectricalNs += src.preElectricalNs;
+        s_stats.postRollerFinalizeNs += src.postRollerFinalizeNs;
+        s_stats.postJointKinematics2Ns += src.postJointKinematics2Ns;
+        s_stats.postNetTransforms2Ns += src.postNetTransforms2Ns;
+        s_stats.postSensorsNs += src.postSensorsNs;
+        s_stats.beamBreakRaycastNs += src.beamBreakRaycastNs;
+        s_stats.beamBreakRaycastCalls += src.beamBreakRaycastCalls;
+    }
+
     namespace
     {
         double NsToMs(uint64_t ns) noexcept

@@ -65,7 +65,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
             for (auto e : entities)
             {
-                ownedMask_[e] = 1;
+                if (ownedMask_[e] == 0)
+                {
+                    ownedMask_[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
             }
             compCacheDirty_ = true;
         }
@@ -110,6 +114,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         void RefreshCompCacheIfNeeded();
 
         std::vector<std::uint8_t> ownedMask_;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
         std::vector<Core::ECS::Core::Entity> ownedComponents_;
         std::size_t cachedCompCount_ = 0;
         bool compCacheDirty_ = true;

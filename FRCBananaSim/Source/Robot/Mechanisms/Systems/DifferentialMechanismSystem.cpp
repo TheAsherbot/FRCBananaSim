@@ -91,6 +91,30 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
+        if (!ownedEntities_.empty())
+        {
+            if (cacheDirty_)
+            {
+                cachedDiffs_.clear();
+                for (auto e : ownedEntities_)
+                {
+                    if (scene.GetComponent<DifferentialComponent>(e))
+                    {
+                        cachedDiffs_.push_back(e);
+                    }
+                }
+                cacheDirty_ = false;
+            }
+            for (auto e : cachedDiffs_)
+            {
+                if (auto* diff = scene.GetComponent<DifferentialComponent>(e))
+                {
+                    UpdateDifferential(*diff, dt);
+                }
+            }
+            return;
+        }
+
         scene.Each<DifferentialComponent>([&](Core::ECS::Core::Entity entity, DifferentialComponent& diff)
         {
             if (!IsEntityOwned(entity)) return;

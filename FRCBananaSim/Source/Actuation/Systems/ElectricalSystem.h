@@ -117,8 +117,13 @@ namespace FRCBananaSim::Actuation::Systems
             }
             for (auto e : entities)
             {
-                ownedMask[e] = 1;
+                if (ownedMask[e] == 0)
+                {
+                    ownedMask[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
             }
+            cacheDirty_ = true;
         }
 
     private:
@@ -132,6 +137,13 @@ namespace FRCBananaSim::Actuation::Systems
         FRCBananaSim::Robot::Drivetrain::Systems::SwerveDriveSystem* swerveSystem = nullptr;
         Control::SimOutputs* externalOutputs = nullptr;
         std::vector<std::uint8_t> ownedMask;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
+        std::vector<Core::ECS::Core::Entity> cachedElevators_;
+        std::vector<Core::ECS::Core::Entity> cachedArms_;
+        std::vector<Core::ECS::Core::Entity> cachedFlywheels_;
+        std::vector<Core::ECS::Core::Entity> cachedDiffs_;
+        std::vector<Core::ECS::Core::Entity> cachedServos_;
+        bool cacheDirty_ = true;
 
         std::shared_ptr<BatteryBus> batteryBus = std::make_shared<BatteryBus>();
         double currentTotalCurrent = 1.5;

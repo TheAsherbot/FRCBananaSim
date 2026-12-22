@@ -24,8 +24,12 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 namespace FRCBananaSim::Core
 {
@@ -106,12 +110,124 @@ namespace FRCBananaSim::Core
         return true;
     }
 
+    struct SimulationWorld::SlotWorkerPool
+    {
+        std::vector<std::thread> workers;
+        std::mutex mtx;
+        std::condition_variable cvWork;
+        std::condition_variable cvDone;
+        uint64_t generation = 0;
+        bool stopping = false;
+        std::atomic<size_t> nextTask{ 0 };
+        std::atomic<size_t> doneCount{ 0 };
+        size_t taskCount = 0;
+        const std::function<void(size_t)>* fn = nullptr;
+
+        ~SlotWorkerPool()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                stopping = true;
+                ++generation;
+            }
+            cvWork.notify_all();
+            for (auto& w : workers)
+            {
+                if (w.joinable()) w.join();
+            }
+        }
+
+        void EnsureWorkers(size_t count)
+        {
+            if (workers.size() >= count) return;
+            const size_t target = std::min<size_t>(count, kMaxRobots - 1);
+            while (workers.size() < target)
+            {
+                workers.emplace_back([this]() { WorkerLoop(); });
+            }
+        }
+
+        void WorkerLoop()
+        {
+            uint64_t seenGen = 0;
+            for (;;)
+            {
+                const std::function<void(size_t)>* localFn = nullptr;
+                size_t localCount = 0;
+                {
+                    std::unique_lock<std::mutex> lock(mtx);
+                    cvWork.wait(lock, [&]() { return stopping || generation != seenGen; });
+                    if (stopping) return;
+                    seenGen = generation;
+                    localFn = fn;
+                    localCount = taskCount;
+                }
+                for (;;)
+                {
+                    const size_t idx = nextTask.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= localCount) break;
+                    (*localFn)(idx);
+                }
+                if (doneCount.fetch_add(1, std::memory_order_acq_rel) + 1 == workers.size() + 1)
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    cvDone.notify_one();
+                }
+            }
+        }
+
+        template <typename Fn>
+        void ParallelFor(size_t count, Fn&& taskFn)
+        {
+            if (count == 0) return;
+            if (count == 1)
+            {
+                taskFn(0);
+                return;
+            }
+            const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+            const size_t maxDesiredWorkers = (hw > 1) ? std::min<size_t>(count - 1, hw - 1) : 0;
+            if (maxDesiredWorkers == 0)
+            {
+                for (size_t i = 0; i < count; ++i) taskFn(i);
+                return;
+            }
+            EnsureWorkers(maxDesiredWorkers);
+
+            std::function<void(size_t)> wrapper(std::forward<Fn>(taskFn));
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                fn = &wrapper;
+                taskCount = count;
+                nextTask.store(0, std::memory_order_relaxed);
+                doneCount.store(0, std::memory_order_relaxed);
+                ++generation;
+            }
+            cvWork.notify_all();
+
+            for (;;)
+            {
+                const size_t idx = nextTask.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= count) break;
+                wrapper(idx);
+            }
+            const size_t participants = workers.size() + 1;
+            if (doneCount.fetch_add(1, std::memory_order_acq_rel) + 1 < participants)
+            {
+                std::unique_lock<std::mutex> lock(mtx);
+                cvDone.wait(lock, [&]() { return doneCount.load(std::memory_order_acquire) >= participants; });
+            }
+        }
+    };
+
     void SimulationWorld::Shutdown()
     {
         if (!initialized_)
         {
             return;
         }
+
+        slotWorkerPool_.reset();
 
         for (uint32_t i = 0; i < kMaxRobots; ++i)
         {
@@ -1763,12 +1879,84 @@ namespace FRCBananaSim::Core
         const int substeps = std::max(1, static_cast<int>(std::lround(outerDtS * Session::kPlantStepHz)));
         const double subDt = outerDtS / static_cast<double>(substeps);
 
-        for (int s = 0; s < substeps; ++s)
+        std::array<uint32_t, kMaxRobots> activeSlotIndices{};
+        size_t activeCount = 0;
+        for (uint32_t i = 0; i < kMaxRobots; ++i)
         {
-            // Physics (Jolt/balls) steps once per outer step
-            // at 200 Hz; plant substeps run at 1 kHz.
-            StepSubstep(subDt, false,
-                        s == substeps - 1 ? outerDtS : 0.0);
+            if (slots_[i].active) activeSlotIndices[activeCount++] = i;
+        }
+
+        if (activeCount >= 2 && substeps > 1 && !onSubstepComplete)
+        {
+            for (size_t k = 0; k < activeCount; ++k)
+            {
+                const uint32_t idx = activeSlotIndices[k];
+                effectiveInputsScratch_[idx] = Session::ApplyEnableGate(slots_[idx].inputs);
+            }
+
+            if (!slotWorkerPool_)
+            {
+                slotWorkerPool_ = std::make_unique<SlotWorkerPool>();
+            }
+            std::array<Telemetry::SliceProfileStats, kMaxRobots> workerProf{};
+            const int plantOnlySubsteps = substeps - 1;
+            slotWorkerPool_->ParallelFor(activeCount, [&](size_t taskIdx)
+            {
+                Telemetry::SliceProfiler::WorkerStatsScope profGuard(prof, workerProf[taskIdx]);
+                const uint32_t slotIdx = activeSlotIndices[taskIdx];
+                RobotSlot& slot = slots_[slotIdx];
+                const Control::SimInputs& baseEff = effectiveInputsScratch_[slotIdx];
+                auto& localStats = Telemetry::SliceProfiler::Mutable();
+
+                for (int s = 0; s < plantOnlySubsteps; ++s)
+                {
+                    Control::SimInputs eff = baseEff;
+                    if (slot.robot.dispatcher)
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.closedLoopNs);
+                        slot.robot.dispatcher->StepClosedLoopControllers(eff, slot.outputs, subDt);
+                    }
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.applyInputsNs);
+                        Robot::RobotAssembler::ApplyInputs(slot.robot, eff, scene_);
+                    }
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.prePhysicsNs);
+                        Robot::RobotAssembler::StepPrePhysicsPipeline(slot.robot, subDt, 0.0);
+                    }
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.postPhysicsNs);
+                        Robot::RobotAssembler::StepPostPhysicsPipeline(slot.robot, subDt, false);
+                    }
+                    {
+                        Telemetry::SliceProfiler::ScopedNs scope(prof, localStats.assembleOutputsNs);
+                        Robot::RobotAssembler::AssembleOutputs(slot.robot, slot.outputs);
+                    }
+                }
+            });
+
+            if (prof)
+            {
+                profStats.substepCount += static_cast<uint64_t>(plantOnlySubsteps);
+                for (size_t k = 0; k < activeCount; ++k)
+                {
+                    Telemetry::SliceProfiler::MergeThreadStats(workerProf[k]);
+                }
+            }
+            simTimeS_ += static_cast<double>(plantOnlySubsteps) * subDt;
+
+            // Final 200 Hz substep steps shared RollerContact, FlightAero, and Jolt.
+            StepSubstep(subDt, false, outerDtS);
+        }
+        else
+        {
+            for (int s = 0; s < substeps; ++s)
+            {
+                // Physics (Jolt/balls) steps once per outer step
+                // at 200 Hz; plant substeps run at 1 kHz.
+                StepSubstep(subDt, false,
+                            s == substeps - 1 ? outerDtS : 0.0);
+            }
         }
 
         {

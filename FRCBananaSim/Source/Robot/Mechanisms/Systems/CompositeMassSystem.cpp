@@ -56,13 +56,26 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
         cachedCompCount_ = count;
         ownedComponents_.clear();
-        scene.Each<CompositeMassComponent>([&](Core::ECS::Core::Entity entity, CompositeMassComponent&)
+        if (!ownedEntities_.empty())
         {
-            if (IsEntityOwned(entity))
+            for (Core::ECS::Core::Entity entity : ownedEntities_)
             {
-                ownedComponents_.push_back(entity);
+                if (scene.GetComponent<CompositeMassComponent>(entity))
+                {
+                    ownedComponents_.push_back(entity);
+                }
             }
-        });
+        }
+        else
+        {
+            scene.Each<CompositeMassComponent>([&](Core::ECS::Core::Entity entity, CompositeMassComponent&)
+            {
+                if (IsEntityOwned(entity))
+                {
+                    ownedComponents_.push_back(entity);
+                }
+            });
+        }
         compCacheDirty_ = false;
     }
 

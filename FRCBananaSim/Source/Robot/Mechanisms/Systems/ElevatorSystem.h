@@ -46,8 +46,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
             for (auto e : entities)
             {
-                ownedMask[e] = 1;
+                if (ownedMask[e] == 0)
+                {
+                    ownedMask[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
             }
+            cacheDirty_ = true;
         }
 
     private:
@@ -59,6 +64,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         void UpdateElevator(Components::ElevatorComponent& elevator, double dt);
 
         std::vector<std::uint8_t> ownedMask;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
+        std::vector<Core::ECS::Core::Entity> cachedElevators_;
+        bool cacheDirty_ = true;
 
 
     };

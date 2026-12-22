@@ -48,8 +48,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
             for (auto e : entities)
             {
-                ownedMask[e] = 1;
+                if (ownedMask[e] == 0)
+                {
+                    ownedMask[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
             }
+            cacheDirty_ = true;
         }
 
     private:
@@ -59,6 +64,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
 
         std::vector<std::uint8_t> ownedMask;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
+        std::vector<Core::ECS::Core::Entity> cachedArms_;
+        std::vector<Core::ECS::Core::Entity> cachedFourBars_;
+        std::vector<Core::ECS::Core::Entity> cachedCouplings_;
+        bool cacheDirty_ = true;
         /**
          * @brief Evaluates semi-implicit motor torques, Coulomb stick, and limits for a single arm instance.
          * @param arm Mutable reference to ArmComponent.

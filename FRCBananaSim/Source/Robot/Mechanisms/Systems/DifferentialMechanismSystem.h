@@ -48,8 +48,13 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
             for (auto e : entities)
             {
-                ownedMask[e] = 1;
+                if (ownedMask[e] == 0)
+                {
+                    ownedMask[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
             }
+            cacheDirty_ = true;
         }
 
         /**
@@ -90,6 +95,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
 
         std::vector<std::uint8_t> ownedMask;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
+        std::vector<Core::ECS::Core::Entity> cachedDiffs_;
+        bool cacheDirty_ = true;
 
 
     };

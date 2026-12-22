@@ -44,13 +44,26 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
         cachedFlywheelCount = count;
         ownedFlywheels.clear();
-        scene.Each<FlywheelComponent>([&](Core::ECS::Core::Entity entity, FlywheelComponent&)
+        if (!ownedEntities_.empty())
         {
-            if (IsEntityOwned(entity))
+            for (Core::ECS::Core::Entity entity : ownedEntities_)
             {
-                ownedFlywheels.push_back(entity);
+                if (scene.GetComponent<FlywheelComponent>(entity))
+                {
+                    ownedFlywheels.push_back(entity);
+                }
             }
-        });
+        }
+        else
+        {
+            scene.Each<FlywheelComponent>([&](Core::ECS::Core::Entity entity, FlywheelComponent&)
+            {
+                if (IsEntityOwned(entity))
+                {
+                    ownedFlywheels.push_back(entity);
+                }
+            });
+        }
         flywheelCacheDirty = false;
     }
 
