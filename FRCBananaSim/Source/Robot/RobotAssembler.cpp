@@ -2655,7 +2655,7 @@ namespace FRCBananaSim::Robot
             {
                 const glm::vec3 basePos = chassisTc->position;
                 const glm::quat baseRot = chassisTc->rotation;
-                const glm::quat invBaseRot = glm::inverse(baseRot);
+                const glm::quat invBaseRot = glm::conjugate(baseRot);
                 auto& updates = robot.scratchSubShapeUpdates;
                 updates.clear();
                 Physics::JoltContext& joltCtx = robot.physicsSystem->GetJoltContext();
@@ -2672,10 +2672,22 @@ namespace FRCBananaSim::Robot
                         localRot = -localRot;
                     }
 
+                    if (localPos == entry.lastLocalPos && localRot == entry.lastLocalRot)
+                    {
+                        if (entry.hadMotionLastStep)
+                        {
+                            joltCtx.UpdateSubShapeMotion(
+                                chassisRb->bodyID, entry.subShapeTag,
+                                JPH::Vec3(localPos.x, localPos.y, localPos.z),
+                                JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                            entry.hadMotionLastStep = false;
+                        }
+                        continue;
+                    }
+
                     const glm::vec3 dPos = localPos - entry.lastLocalPos;
-                    const glm::quat dq = localRot * glm::inverse(entry.lastLocalRot);
-                    const float cosHalf = std::clamp(std::abs(dq.w), 0.0f, 1.0f);
-                    const float angleRad = 2.0f * std::acos(cosHalf);
+                    const float cosHalf = std::clamp(std::abs(glm::dot(localRot, entry.lastLocalRot)), 0.0f, 1.0f);
+                    const float angleRad = (cosHalf >= 1.0f) ? 0.0f : (2.0f * std::acos(cosHalf));
                     const bool moved = (glm::dot(dPos, dPos) > 1e-12f) || (angleRad > 1e-6f);
 
                     if (moved)
@@ -2686,11 +2698,15 @@ namespace FRCBananaSim::Robot
                             const float invSubshapeDt = 1.0f / static_cast<float>(effectiveRollerDt);
                             const glm::vec3 vRel = dPos * invSubshapeDt;
                             glm::vec3 wRel(0.0f);
-                            const glm::vec3 dqVec(dq.x, dq.y, dq.z);
-                            const float vecLen = glm::length(dqVec);
-                            if (vecLen > 1e-6f && angleRad > 1e-6f)
+                            if (angleRad > 1e-6f)
                             {
-                                wRel = (dqVec / vecLen) * (angleRad * invSubshapeDt);
+                                const glm::quat dq = localRot * glm::conjugate(entry.lastLocalRot);
+                                const glm::vec3 dqVec(dq.x, dq.y, dq.z);
+                                const float vecLen = glm::length(dqVec);
+                                if (vecLen > 1e-6f)
+                                {
+                                    wRel = (dqVec / vecLen) * (angleRad * invSubshapeDt);
+                                }
                             }
                             joltCtx.UpdateSubShapeMotion(
                                 chassisRb->bodyID, entry.subShapeTag,
@@ -2860,6 +2876,17 @@ namespace FRCBananaSim::Robot
             }
         };
 
+        auto resolveElevatorVoltage = [&](const Control::MotorCommand& cmd,
+            const Mechanisms::Components::ElevatorComponent& elev) -> double
+        {
+            if (cmd.mode == Control::MotorControlMode::TorqueCurrent)
+            {
+                const double drumRadS = elev.totalCarriageVelocityMps / std::max(1e-4, elev.drumRadiusM);
+                return resolveCommandVoltage(cmd, elev.motorModel, drumRadS * elev.gearRatio);
+            }
+            return resolveCommandVoltage(cmd, elev.motorModel, 0.0);
+        };
+
         // 1. Forward to Swerve Drivetrain System
         if (robot.swerveSystem)
         {
@@ -2896,9 +2923,7 @@ namespace FRCBananaSim::Robot
                 uint32_t slot = elev.GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    double drumRadS = elev.totalCarriageVelocityMps / std::max(1e-4, elev.drumRadiusM);
-                    double rotorRadS = drumRadS * elev.gearRatio;
-                    elev.commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], elev.motorModel, rotorRadS);
+                    elev.commandedVoltage = resolveElevatorVoltage(inputs.motorCommands[slot], elev);
                     elev.brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
                     elev.statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
                     elev.supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
@@ -2928,11 +2953,14 @@ namespace FRCBananaSim::Robot
                 uint32_t slot = arm.GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    double rotorRadS = arm.currentVelocityRadPerSec * arm.gearRatio;
-                    arm.commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], arm.motorModel, rotorRadS);
-                    arm.brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                    arm.statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                    arm.supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                    const auto& cmd = inputs.motorCommands[slot];
+                    const double rotorRadS = (cmd.mode == Control::MotorControlMode::TorqueCurrent)
+                        ? (arm.currentVelocityRadPerSec * arm.gearRatio)
+                        : 0.0;
+                    arm.commandedVoltage = resolveCommandVoltage(cmd, arm.motorModel, rotorRadS);
+                    arm.brakeMode = (cmd.neutralMode == Control::NeutralMode::Brake);
+                    arm.statorCurrentLimitA = cmd.statorCurrentLimit;
+                    arm.supplyCurrentLimitA = cmd.supplyCurrentLimit;
                 }
             }
         };
@@ -2991,11 +3019,14 @@ namespace FRCBananaSim::Robot
             uint32_t slot = fw.GetPrimaryMotorSlot();
             if (slot < Control::MAX_MOTOR_SLOTS)
             {
-                double rotorRadS = fw.angularVelocityRadPerSec * fw.gearRatio;
-                fw.commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], fw.motorModel, rotorRadS);
-                fw.brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                fw.statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                fw.supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                const auto& cmd = inputs.motorCommands[slot];
+                const double rotorRadS = (cmd.mode == Control::MotorControlMode::TorqueCurrent)
+                    ? (fw.angularVelocityRadPerSec * fw.gearRatio)
+                    : 0.0;
+                fw.commandedVoltage = resolveCommandVoltage(cmd, fw.motorModel, rotorRadS);
+                fw.brakeMode = (cmd.neutralMode == Control::NeutralMode::Brake);
+                fw.statorCurrentLimitA = cmd.statorCurrentLimit;
+                fw.supplyCurrentLimitA = cmd.supplyCurrentLimit;
             }
         };
 

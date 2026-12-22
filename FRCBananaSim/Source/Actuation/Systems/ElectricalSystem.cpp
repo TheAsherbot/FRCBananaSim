@@ -195,15 +195,10 @@ namespace FRCBananaSim::Actuation::Systems
 
 
         // 1. Swerve Drivetrain Supply Current Aggregation
-        double swerveSupplyAmps = 0.0;
-        if (swerveSystem)
+        auto* swerveModel = swerveSystem ? swerveSystem->GetModel() : nullptr;
+        if (swerveModel)
         {
-            auto* model = swerveSystem->GetModel();
-            if (model)
-            {
-                swerveSupplyAmps = model->GetTotalSupplyCurrent();
-                totalAmps += swerveSupplyAmps;
-            }
+            totalAmps += swerveModel->GetTotalSupplyCurrent();
         }
 
 
@@ -226,12 +221,14 @@ namespace FRCBananaSim::Actuation::Systems
             }
             else
             {
-                Actuation::DCMotorModel motor = elevator.motorModel.WithMotorCount(elevator.motorCount);
+                const double invCount = 1.0 / static_cast<double>(std::max<uint32_t>(1u, elevator.motorCount));
+                const double rScaled = elevator.motorModel.GetResistance() * invCount;
+                const double ke = elevator.motorModel.GetBackEmfConstantKe();
                 double rDrum = std::max(elevator.drumRadiusM, 1e-4);
                 double omegaRotor = (elevator.stages.empty() ? 0.0 : (elevator.stages[0].currentVelocityMps / rDrum)) * elevator.gearRatio;
                 double statorI = std::abs(elevator.statorCurrentA);
                 double vWinding = std::min(std::abs(elevator.appliedVoltage),
-                    (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
+                    (statorI * rScaled) + std::abs(ke * omegaRotor));
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
                 double supply = std::min(elevator.supplyCurrentLimitA, duty * statorI);
                 totalAmps += supply;
@@ -250,11 +247,13 @@ namespace FRCBananaSim::Actuation::Systems
             }
             else
             {
-                Actuation::DCMotorModel motor = arm.motorModel.WithMotorCount(arm.motorCount);
+                const double invCount = 1.0 / static_cast<double>(std::max<uint32_t>(1u, arm.motorCount));
+                const double rScaled = arm.motorModel.GetResistance() * invCount;
+                const double ke = arm.motorModel.GetBackEmfConstantKe();
                 double omegaRotor = arm.currentVelocityRadPerSec * arm.gearRatio;
                 double statorI = std::abs(arm.statorCurrentA);
                 double vWinding = std::min(std::abs(arm.appliedVoltage),
-                    (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
+                    (statorI * rScaled) + std::abs(ke * omegaRotor));
                 double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
                 double supply = std::min(arm.supplyCurrentLimitA, duty * statorI);
                 totalAmps += supply;
@@ -266,11 +265,13 @@ namespace FRCBananaSim::Actuation::Systems
             [&](Core::ECS::Core::Entity entity, Robot::Mechanisms::Components::FlywheelComponent& flywheel)
         {
             if (!IsEntityOwned(entity)) return;
-            Actuation::DCMotorModel motor = flywheel.motorModel.WithMotorCount(flywheel.motorCount);
+            const double invCount = 1.0 / static_cast<double>(std::max<uint32_t>(1u, flywheel.motorCount));
+            const double rScaled = flywheel.motorModel.GetResistance() * invCount;
+            const double ke = flywheel.motorModel.GetBackEmfConstantKe();
             double omegaRotor = flywheel.angularVelocityRadPerSec * flywheel.gearRatio;
             double statorI = std::abs(flywheel.statorCurrentA);
             double vWinding = std::min(std::abs(flywheel.appliedVoltage),
-                (statorI * motor.GetResistance()) + std::abs(motor.GetBackEmfConstantKe() * omegaRotor));
+                (statorI * rScaled) + std::abs(ke * omegaRotor));
             double duty = std::clamp(vWinding / std::max(1.0, currentTerminalVoltage), 0.0, 1.0);
             double supply = std::min(flywheel.supplyCurrentLimitA, duty * statorI);
             totalAmps += supply;
@@ -291,21 +292,25 @@ namespace FRCBananaSim::Actuation::Systems
             double vBus = std::max(1.0, currentTerminalVoltage);
 
             // Motor A (Left)
-            Actuation::DCMotorModel motorA = diff.motorModelA.WithMotorCount(diff.motorCountA);
+            const double invCountA = 1.0 / static_cast<double>(std::max<uint32_t>(1u, diff.motorCountA));
+            const double rScaledA = diff.motorModelA.GetResistance() * invCountA;
+            const double keA = diff.motorModelA.GetBackEmfConstantKe();
             double omegaA = diff.motorRotorSpeedsRadS.x;
             double statorIA = std::abs(diff.motorStatorCurrentsA.x);
             double vWindingA = std::min(std::abs(diff.commandedVoltageA),
-                (statorIA * motorA.GetResistance()) + std::abs(motorA.GetBackEmfConstantKe() * omegaA));
+                (statorIA * rScaledA) + std::abs(keA * omegaA));
             double dutyA = std::clamp(vWindingA / vBus, 0.0, 1.0);
             double supplyA = std::min(diff.supplyCurrentLimitA, dutyA * statorIA);
             totalAmps += supplyA;
 
             // Motor B (Right)
-            Actuation::DCMotorModel motorB = diff.motorModelB.WithMotorCount(diff.motorCountB);
+            const double invCountB = 1.0 / static_cast<double>(std::max<uint32_t>(1u, diff.motorCountB));
+            const double rScaledB = diff.motorModelB.GetResistance() * invCountB;
+            const double keB = diff.motorModelB.GetBackEmfConstantKe();
             double omegaB = diff.motorRotorSpeedsRadS.y;
             double statorIB = std::abs(diff.motorStatorCurrentsA.y);
             double vWindingB = std::min(std::abs(diff.commandedVoltageB),
-                (statorIB * motorB.GetResistance()) + std::abs(motorB.GetBackEmfConstantKe() * omegaB));
+                (statorIB * rScaledB) + std::abs(keB * omegaB));
             double dutyB = std::clamp(vWindingB / vBus, 0.0, 1.0);
             double supplyB = std::min(diff.supplyCurrentLimitB, dutyB * statorIB);
             totalAmps += supplyB;
@@ -321,43 +326,23 @@ namespace FRCBananaSim::Actuation::Systems
         });
 
         // Aggregate current from swerve modules using servo steering or drive
-
-        if (swerveSystem)
-
+        bool hasServoSwerve = false;
+        if (swerveModel)
         {
-
-            auto* model = swerveSystem->GetModel();
-
-            if (model)
-
+            for (uint32_t i = 0; i < 4; ++i)
             {
-
-                for (uint32_t i = 0; i < 4; ++i)
-
+                const auto& mod = swerveModel->GetModule(i);
+                if (mod.GetSteerParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
                 {
-
-                    const auto& mod = model->GetModule(i);
-
-                    if (mod.GetSteerParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
-
-                    {
-
-                        totalServoAmps += std::abs(mod.GetState().steerStatorCurrent);
-
-                    }
-
-                    if (mod.GetDriveParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
-
-                    {
-
-                        totalServoAmps += std::abs(mod.GetState().driveStatorCurrent);
-
-                    }
-
+                    totalServoAmps += std::abs(mod.GetState().steerStatorCurrent);
+                    hasServoSwerve = true;
                 }
-
+                if (mod.GetDriveParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
+                {
+                    totalServoAmps += std::abs(mod.GetState().driveStatorCurrent);
+                    hasServoSwerve = true;
+                }
             }
-
         }
 
 
@@ -439,42 +424,20 @@ namespace FRCBananaSim::Actuation::Systems
             });
         }
 
-        if (swerveSystem)
-
+        if (hasServoSwerve && swerveModel)
         {
-
-            auto* model = swerveSystem->GetModel();
-
-            if (model)
-
+            for (uint32_t i = 0; i < 4; ++i)
             {
-
-                for (uint32_t i = 0; i < 4; ++i)
-
+                auto& mod = swerveModel->GetModule(i);
+                if (mod.GetSteerParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
                 {
-
-                    auto& mod = model->GetModule(i);
-
-                    if (mod.GetSteerParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
-
-                    {
-
-                        mod.GetSteerParams().servo.SetSupplyVoltage(currentRegulatedRailVoltage);
-
-                    }
-
-                    if (mod.GetDriveParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
-
-                    {
-
-                        mod.GetDriveParams().servo.SetSupplyVoltage(currentRegulatedRailVoltage);
-
-                    }
-
+                    mod.GetSteerParams().servo.SetSupplyVoltage(currentRegulatedRailVoltage);
                 }
-
+                if (mod.GetDriveParams().actuatorType == Robot::Drivetrain::Model::ModuleActuatorType::Servo)
+                {
+                    mod.GetDriveParams().servo.SetSupplyVoltage(currentRegulatedRailVoltage);
+                }
             }
-
         }
 
 
@@ -495,15 +458,29 @@ namespace FRCBananaSim::Actuation::Systems
         // only writer. Swerve/mechanisms read this voltage next pipeline
         // step, so load changes couple with one step (1 ms) of latency in
         // both directions rather than each subsystem sagging separately.
-        bool foundBattery = false;
-        scene.Each<Components::BatteryComponent>(
-            [&](Core::ECS::Core::Entity entity, Components::BatteryComponent& battery)
+        if (cachedBatteryEntity_ != Core::ECS::Core::invalidEntity && scene.IsEntityValid(cachedBatteryEntity_))
         {
-            if (foundBattery || !IsEntityOwned(entity)) return;
-            if (battery.bus && battery.bus != batteryBus)
-                batteryBus = battery.bus;
-            foundBattery = true;
-        });
+            if (auto* battery = scene.GetComponent<Components::BatteryComponent>(cachedBatteryEntity_))
+            {
+                if (battery->bus && battery->bus != batteryBus)
+                    batteryBus = battery->bus;
+            }
+            else
+            {
+                cachedBatteryEntity_ = Core::ECS::Core::invalidEntity;
+            }
+        }
+        if (cachedBatteryEntity_ == Core::ECS::Core::invalidEntity)
+        {
+            scene.Each<Components::BatteryComponent>(
+                [&](Core::ECS::Core::Entity entity, Components::BatteryComponent& battery)
+            {
+                if (cachedBatteryEntity_ != Core::ECS::Core::invalidEntity || !IsEntityOwned(entity)) return;
+                if (battery.bus && battery.bus != batteryBus)
+                    batteryBus = battery.bus;
+                cachedBatteryEntity_ = entity;
+            });
+        }
         batteryBus->Update(dt, totalAmps);
 
         currentTotalCurrent = batteryBus->TotalCurrentA();

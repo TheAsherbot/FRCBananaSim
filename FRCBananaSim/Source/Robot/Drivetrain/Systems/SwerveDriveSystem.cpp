@@ -5,6 +5,7 @@
 
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
 #include "Robot/LinkFrame.h"
+#include "Robot/DeviceSlotMap.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
 #include "Robot/Drivetrain/Components/SwerveModuleComponent.h"
 #include "Robot/Mechanisms/Components/CompositeMassComponent.h"
@@ -49,7 +50,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
     void SwerveDriveSystem::SetInputs(const SimInputs& inputs)
     {
-        currentInputs = inputs;
+        currentInputs.robotEnabled = inputs.robotEnabled;
+        std::copy_n(inputs.motorCommands.data(), Robot::DeviceSlotMap::SwerveMotorSlotCount(),
+            currentInputs.motorCommands.data());
+        currentInputs.pwmCommands = inputs.pwmCommands;
     }
 
     const SimOutputs& SwerveDriveSystem::GetOutputs() const
@@ -213,6 +217,17 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             defaultProbe->SetIgnoredBody(chassisRb->bodyID);
             lastIgnoredBodyID_ = chassisRb->bodyID;
         }
+
+        hasAnyModuleEntities_ = false;
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            if (chassisComp->moduleEntities[i] != invalidEntity)
+            {
+                hasAnyModuleEntities_ = true;
+                break;
+            }
+        }
+        moduleEntitiesChecked_ = true;
 
         isInitialized = true;
     }
@@ -389,21 +404,37 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
 
         // Synchronize module telemetry
-        for (uint32_t i = 0; i < 4; ++i)
+        if (!moduleEntitiesChecked_)
         {
-            if (chassis->moduleEntities[i] != invalidEntity)
+            hasAnyModuleEntities_ = false;
+            for (uint32_t i = 0; i < 4; ++i)
             {
-                auto* mod = scene.GetComponent<SwerveModuleComponent>(chassis->moduleEntities[i]);
-                if (mod)
+                if (chassis->moduleEntities[i] != invalidEntity)
                 {
-                    const auto& modState = chassis->drivetrainModel->GetModule(i).GetState();
-                    mod->currentSteerAngle = modState.steerAngle;
-                    mod->currentSteerVelocity = modState.steerVelocity;
-                    mod->unwrappedSteerAngle = modState.unwrappedSteerAngle;
-                    mod->currentWheelPosition = modState.wheelPosition;
-                    mod->currentWheelVelocity = modState.wheelVelocity;
-                    mod->currentLinearVelocity = modState.wheelVelocity * mod->wheelRadius;
-                    mod->distanceTraveled = modState.wheelPosition * mod->wheelRadius;
+                    hasAnyModuleEntities_ = true;
+                    break;
+                }
+            }
+            moduleEntitiesChecked_ = true;
+        }
+        if (hasAnyModuleEntities_)
+        {
+            for (uint32_t i = 0; i < 4; ++i)
+            {
+                if (chassis->moduleEntities[i] != invalidEntity)
+                {
+                    auto* mod = scene.GetComponent<SwerveModuleComponent>(chassis->moduleEntities[i]);
+                    if (mod)
+                    {
+                        const auto& modState = chassis->drivetrainModel->GetModule(i).GetState();
+                        mod->currentSteerAngle = modState.steerAngle;
+                        mod->currentSteerVelocity = modState.steerVelocity;
+                        mod->unwrappedSteerAngle = modState.unwrappedSteerAngle;
+                        mod->currentWheelPosition = modState.wheelPosition;
+                        mod->currentWheelVelocity = modState.wheelVelocity;
+                        mod->currentLinearVelocity = modState.wheelVelocity * mod->wheelRadius;
+                        mod->distanceTraveled = modState.wheelPosition * mod->wheelRadius;
+                    }
                 }
             }
         }

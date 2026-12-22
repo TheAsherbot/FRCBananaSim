@@ -105,6 +105,7 @@ namespace FRCBananaSim::Actuation::Systems
         /** Restricts electrical aggregation to entities owned by this robot. */
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
+            cachedBatteryEntity_ = Core::ECS::Core::invalidEntity;
             Core::ECS::Core::Entity maxEntity = 0;
             for (auto e : entities)
             {
@@ -125,6 +126,8 @@ namespace FRCBananaSim::Actuation::Systems
         {
             return ownedMask.empty() || (entity < ownedMask.size() && ownedMask[entity] != 0);
         }
+
+        Core::ECS::Core::Entity cachedBatteryEntity_ = Core::ECS::Core::invalidEntity;
 
         FRCBananaSim::Robot::Drivetrain::Systems::SwerveDriveSystem* swerveSystem = nullptr;
         Control::SimOutputs* externalOutputs = nullptr;

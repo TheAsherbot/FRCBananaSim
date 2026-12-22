@@ -563,3 +563,29 @@ Measured prior to Trial 7A:
   - `balls-idle` (`Block_Field`, 3s): `wallS=0.0801` (`37.474x`, `avgMs=0.1334`, **`lowMs=0.0832` vs `0.0914`, -9.0% new lowest step**), `SwerveDriveSystem=11.00 ms` (`SwerveTerrainProbe=2.95 ms`)
   - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.641s` (`7.805x`, `avgMs=0.6305`), `SwerveDriveSystem=36.94 ms`; `--ball-mode custom` `wallTimeS=0.305s` (`16.410x`, `avgMs=0.2980`), `SwerveDriveSystem=28.22 ms`
   - **QA:** **`64 / 64`** non-excluded CTest suites passed (`82.44 s`), `SwerveAdapterTest` `30/31` (pre-existing `T13`; `T21/T15/T12/T17/T22` passed), **`--scenario all` passed**, `--scenario funnel-trace` passed (`3/3` standalone after an initial MT `JobSystemThreadPool` `ball#1` graze on combined run).
+
+### Trial 15B — `ElectricalSystem` / `BatteryBus`, `MechanismPlantModels`, `AttachedChassisSubShapes`, `ApplyInputs` & `SwerveDriveSystem::SetInputs` (**KEPT**)
+- **Hypothesis:** `ElectricalSystem::FixedUpdate` called `swerveSystem->GetModel()` (`3×`), constructed temporary `WithMotorCount(...)` `DCMotorModel` objects on every mechanism/differential motor at `1 kHz` just to read `R / N` and `Ke`, scanned `BatteryComponent` via `scene.Each` every `1 ms`, and `BatteryBus::Update` evaluated `std::exp(-dt / 0.005)` every tick; `MechanismPlantModels` (`BuildScaledMotor`, `ArmPlantModel::Step`, `DifferentialPlantModel::Step`) double-constructed `DCMotorModel`s and computed `std::cos` even when `gravityTorquePeakNm == 0.0`; `RobotAssembler`'s `AttachedChassisSubShapes` sync computed `glm::inverse` (`2×`) + `std::acos` even on stationary subshapes and `ApplyInputs` computed `rotorRadS` outside the `TorqueCurrent` branch; and `SwerveDriveSystem::SetInputs` copied the full `SimInputs` struct (`24` motor slots + `std::string gameSpecificMessage`) at `1 kHz` even though swerve only reads slots `[0..7]`, `pwmCommands`, and `robotEnabled`. Fixing each of these removes per-tick math, constructor, and memory-copy overhead across all remaining 1 kHz stages.
+- **Files Changed:** [BatteryBus.h](FRCBananaSim/Source/Actuation/BatteryBus.h), [ElectricalSystem.h](FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.h), [ElectricalSystem.cpp](FRCBananaSim/Source/Actuation/Systems/ElectricalSystem.cpp), [MechanismPlantModels.cpp](FRCBananaSim/Source/Robot/Mechanisms/Model/MechanismPlantModels.cpp), [RobotAssembler.cpp](FRCBananaSim/Source/Robot/RobotAssembler.cpp), [SwerveDriveSystem.h](FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.h), [SwerveDriveSystem.cpp](FRCBananaSim/Source/Robot/Drivetrain/Systems/SwerveDriveSystem.cpp)
+- **A/B Results (vs. `64c3d9e` / Trial 15A):**
+  - `halsim` ST Lockstep (`20x`, 5s):
+    - **`1 kHz Robot Pipeline = 41.41 ms` (vs `44.66 ms` in 15A / `45.95 ms` in 14C — -7.3% vs 15A / -9.9% vs 14C)**
+    - `ElectricalSystem = 1.48 ms` (vs `2.05 ms`, **-27.8%**), `Elev/Mech/Diff = 2.31 ms` (vs `2.65 ms`, **-12.8%**), `FlywheelSystem = 3.31 ms` (vs `3.84 ms`, **-13.8%**), `ApplyInputs = 1.08 ms` (vs `1.23 ms`, **-12.2%**), `AttachedChassisSubShapes = 0.73 ms` (vs `0.88 ms`, **-17.0%**), `SwerveDriveSystem = 20.82 ms` (vs `21.59 ms`)
+    - **`cpuMsPerStep = 0.315 ms` (vs `0.382 ms` in 15A — new all-time low, -80.6% vs Step 0 baseline `1.623 ms`)**, `wallTimeS=0.252s` (`19.844x`), **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match)**
+  - `balls-idle` (`Block_Field`, 3s): **`wallS=0.0709` (`42.296x`, `avgMs=0.1182`, `peak3Ms=0.1763`, `lowMs=0.0848` — new all-time fastest!)**, `1 kHz Robot Pipeline = 19.33 ms` (vs `24.01 ms`, **-19.5%**), `ElectricalSystem = 0.61 ms` (**-43.5%**), `AttachedChassisSubShapes = 0.29 ms` (**-37.0%**), `ApplyInputs = 0.43 ms` (**-33.8%**)
+  - `drive-into-balls` (`Block_Field`, 5s): Default `1 kHz Robot Pipeline = 123.09 ms` (vs `125.71 ms`), `wallTimeS=0.668s` (`avgMs=0.6573`); `--ball-mode custom` **`wallTimeS=0.294s` (`17.021x`, `avgMs=0.2875`, `peak3Ms=0.5236` vs `0.9057`)**, `1 kHz Robot Pipeline = 73.87 ms` (vs `77.53 ms`, **-4.7%**), `ElectricalSystem = 1.10 ms` (**-30.8%**)
+  - **`Fleet.exe --benchmark --benchmark-workers 1,4,8,10,12,16 --benchmark-seconds 3`**: `1w=20.026x` (`wallS=0.325`), `4w=80.031x`, `8w=159.792x`, `10w=199.037x`, `12w=235.337x`, **`16w=315.363 aggSimS/wallS (minSpeedX=18.883x, cpu=78.0%)`** (vs `303.100` in 15A / `276.078` in 14C — **+4.0% over 15A, +14.2% over 14C, all-time record!**)
+  - **QA:** **`64 / 64`** non-excluded CTest suites passed (`86.80 s`), `SwerveAdapterTest` `30/31` (pre-existing `T13`; `T21/T15/T12/T17/T22` passed), **`--scenario all` passed**, **`--scenario funnel-trace` passed (`2/2`)**.
+
+### Optimization #8 Session Summary (Batch D: `8d0d809` -> Trial 15B)
+| Metric | Pre-Batch D (`8d0d809`) | Trial 15B | Delta |
+|---|---:|---:|---:|
+| `halsim` `1 kHz Robot Pipeline` | `45.95 ms` | **`41.41 ms`** | **`-9.9%` (`-4.54 ms`)** |
+| `halsim` `SwerveDriveSystem` | `22.55 ms` (`probe=5.06`) | **`20.82 ms` (`probe=4.88`)** | **`-7.7%`** |
+| `halsim` `ElectricalSystem` | `2.13 ms` | **`1.48 ms`** | **`-30.5%`** |
+| `halsim` `Elev/Mech/Diff` | `2.64 ms` | **`2.31 ms`** | **`-12.5%`** |
+| `halsim` `AttachedChassisSubShapes` | `0.88 ms` | **`0.73 ms`** | **`-17.0%`** |
+| `halsim` `ApplyInputs` | `1.25 ms` | **`1.08 ms`** | **`-13.6%`** |
+| `halsim` `cpuMsPerStep` | `0.385 ms` | **`0.315 ms`** | **`-18.2%` (`-80.6%` vs Step 0!)** |
+| `balls-idle` (`Block_Field`, 3s) | `0.0722s` (`41.547x`, `avgMs=0.1203`) | **`0.0709s` (`42.296x`, `avgMs=0.1182`)** | **`+1.8%` (`42.3x` RT, all-time record)** |
+| `Fleet` 16-worker throughput (3s) | `276.078 aggSimS/wallS` | **`315.363 aggSimS/wallS (minSpeedX=18.883x)`** | **`+14.2%` (+39.3 aggSimS/wallS, all-time record)** |
