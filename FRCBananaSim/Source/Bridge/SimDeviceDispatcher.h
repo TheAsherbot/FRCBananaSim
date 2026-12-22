@@ -300,24 +300,27 @@ namespace FRCBananaSim::Bridge
             Control::MotorControlMode mode = Control::MotorControlMode::Voltage;
             double signedDemand = 0.0;
         };
+        struct IndexedMotor
+        {
+            const std::string* key = nullptr;
+            const MotorBinding* binding = nullptr;
+        };
 
         // All *Locked helpers require mutex_ held.
         bool ClaimTransportLocked(Transport transport);
         void ResetSessionStateLocked();
         void SeedInputLimitsLocked(Control::SimInputs& inputs) const;
-        void ApplySlotContributionLocked(const std::string& deviceKey, const MotorBinding& binding,
-            Control::MotorControlMode mode, double signedDemand, Control::SimInputs& inputs);
         // Recompute one slot from retained contributions; zero/disable
         // it when none remain (snapshot retirement).
-        void RecomputeSlotLocked(uint32_t slot, Control::SimInputs& inputs);
-        // Resolve a canonical command to its binding key without
+        void RecomputeSlotLocked(uint32_t slot, Control::SimInputs& inputs, bool seedLimits = true);
+        // Resolve a motor command to its indexedMotors_ slot without
         // applying it. countErrors=false for snapshot presence scans.
-        const MotorBinding* ResolveMotorBindingLocked(const CanonicalMotorCommand& cmd,
-            std::string& deviceKey, bool countErrors) const;
+        int32_t ResolveMotorIndexLocked(DeviceType type, uint32_t canId,
+            std::string_view bus, bool countErrors) const;
         bool ApplyCanonicalMotorCommandLocked(const CanonicalMotorCommand& cmd,
             Control::SimInputs& inputs);
         CanonicalFeedbackSet BuildCanonicalFeedbackLocked(const Control::SimOutputs& outputs) const;
-        void RebuildSortedBindingsLocked();
+        void RebuildSortedBindingsLocked(bool preserveContributions = false);
         void NoteErrorLocked(uint64_t DispatcherDiagnostics::*counter, std::string message) const;
 
         mutable std::mutex mutex_;
@@ -328,14 +331,25 @@ namespace FRCBananaSim::Bridge
 
         // Keyed by "bus|type|canId" (DeviceSlotMap identity).
         std::unordered_map<std::string, MotorBinding> motorsByKey;
-        std::unordered_map<std::string, MotorCommandContribution> motorContributionsByKey;
         std::unordered_map<std::string, CANcoderBinding> cancodersByKey;
         std::vector<IMUBinding> imuBindings;
 
-        // Pre-sorted binding caches maintained on every configuration/registration change.
+        // Pre-sorted binding caches & dense command indices maintained on
+        // every configuration/registration change.
+        static constexpr uint32_t kFastCanIdLimit = 64;
         std::vector<const MotorBinding*> sortedMotors_;
         std::vector<const CANcoderBinding*> sortedCancoders_;
         std::vector<const IMUBinding*> sortedImus_;
+        std::vector<IndexedMotor> indexedMotors_;
+        std::vector<MotorCommandContribution> motorContributions_;
+        std::vector<uint8_t> presentMotorScratch_;
+        std::array<std::vector<uint32_t>, Control::MAX_MOTOR_SLOTS> slotMotorIndices_;
+        std::array<double, Control::MAX_MOTOR_SLOTS> slotStatorLimitA_{};
+        std::array<double, Control::MAX_MOTOR_SLOTS> slotSupplyLimitA_{};
+        std::vector<uint32_t> activeLimitSlots_;
+        std::array<std::array<int32_t, kFastCanIdLimit>, 3> fastMotorIndexByTypeId_{};
+        std::unordered_map<uint64_t, int32_t> overflowMotorIndexByTypeId_;
+        std::unordered_map<std::string, uint32_t> motorIndexByKey_;
 
         std::array<Control::OnControllerPIDModel, Control::MAX_MOTOR_SLOTS> pidControllers;
     };

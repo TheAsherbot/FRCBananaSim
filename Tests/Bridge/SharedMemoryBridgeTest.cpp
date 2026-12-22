@@ -320,5 +320,48 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
         TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyFb.count), static_cast<int>(reusedFeedback.count));
         TEST_EXPECT_NEAR(ctx, dirtyFb.entries[0].rawPositionRot, 1.5, 1e-9);
     }
+
+    // Overflow CAN ID (>= 64), cross-bus ambiguity, leader+follower averaging,
+    // SeedInputLimits preservation, and StepClosedLoopControllers open/closed parity.
+    {
+        Bridge::SimDeviceDispatcher idxDisp;
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterMotor(72, 2, "talonfx", "rio", false));
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterFollower(73, 72, true)); // inverted follower on slot 2
+        // Cross-bus ambiguity on fast CAN id (< 64) when bus is omitted
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterMotor(5, 4, "talonfx", "rio", false));
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterMotor(5, 6, "talonfx", "canivore", false));
+
+        Control::SimInputs inputs{};
+        Bridge::Shared::CommandFrame cmd{};
+        cmd.count = 3;
+        cmd.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmd.entries[0].id = 72;
+        cmd.entries[0].flags = Bridge::Shared::kCommandPresent | Bridge::Shared::kCommandDemandValid;
+        cmd.entries[0].motorVoltage = 8.0;
+        cmd.entries[1].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmd.entries[1].id = 73;
+        cmd.entries[1].flags = Bridge::Shared::kCommandPresent | Bridge::Shared::kCommandDemandValid;
+        cmd.entries[1].motorVoltage = -2.0; // inverted => +2.0 physical, mean = (8 + 2)/2 = 5.0 V
+        cmd.entries[2].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmd.entries[2].id = 5; // ambiguous across rio & canivore when bus is empty
+        cmd.entries[2].flags = Bridge::Shared::kCommandPresent | Bridge::Shared::kCommandDemandValid;
+        cmd.entries[2].motorVoltage = 4.0;
+        TEST_EXPECT_TRUE(ctx, idxDisp.ApplySharedCommands(cmd, inputs));
+        TEST_EXPECT_NEAR(ctx, inputs.motorCommands[2].demand, 5.0, 1e-9);
+        TEST_EXPECT_TRUE(ctx, idxDisp.GetDiagnostics().ambiguousDevice >= 1);
+
+        // Open-loop step leaves demands untouched; closed-loop PositionVoltage computes PID voltage.
+        Control::SimOutputs out{};
+        out.rotorPositionsRot[3] = 0.0;
+        inputs.motorCommands[2].mode = Control::MotorControlMode::Voltage;
+        inputs.motorCommands[3].mode = Control::MotorControlMode::PositionVoltage;
+        inputs.motorCommands[3].demand = 1.0;
+        inputs.motorCommands[3].gains.kP = 6.0;
+        idxDisp.StepClosedLoopControllers(inputs, out, 0.001);
+        TEST_EXPECT_NEAR(ctx, inputs.motorCommands[2].demand, 5.0, 1e-9);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[3].mode),
+            static_cast<int>(Control::MotorControlMode::Voltage));
+        TEST_EXPECT_NEAR(ctx, inputs.motorCommands[3].demand, 6.0, 1e-9);
+    }
 }
 }

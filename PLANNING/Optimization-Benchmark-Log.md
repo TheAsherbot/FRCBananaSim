@@ -469,3 +469,28 @@ Measured prior to Trial 7A:
   - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.854s` (`avgMs=0.8413`, `maxBallSpeed=3.236 m/s`); `--ball-mode custom` `wallS=0.382s` (`avgMs=0.3736`, `lowMs=0.1777`); `--scenario all` passed
   - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.985x`, `2w=39.690`, `4w=76.157`, `8w=123.566`, `16w=233.141 aggSimS/wallS`
   - **QA:** **`64 / 64`** non-excluded CTest suites passed (all 4 bridge suites `HALSimBridgeTest`, `SimDeviceLockstepTest`, `SharedMemoryBridgeTest`, `LockstepEndToEndTest` passed; 8 pre-existing failing targets unchanged: `SwerveAdapterTest`, `RobotAssemblerTest`, `ConfiguratorTest`, `PassageClearanceTest`, `RobotAcceptanceTest`, `ArcRampTest`, `FieldTest`, `AllTests`), `funnel-trace` passed, `--scenario all` passed.
+
+### Trial 13B — Dense Motor Command Indexing, Zero-Alloc `ApplySharedCommands`, $O(1)$ Slot Recomputation & Lazy Lock in `StepClosedLoopControllers` (**KEPT**)
+- **Hypothesis:** `ApplySharedCommands` allocated two `std::unordered_set`s (`presentKeys`, `retiredSlots`), allocated `std::string` keys via `Shared::ReadBus(entry.bus)` twice per entry, resolved `ResolveMotorBindingLocked` twice per entry (linear-scanning `motorsByKey` when `bus` is empty), and called `SeedInputLimitsLocked` inside every `RecomputeSlotLocked` call ($O(M^2)$ over `motorsByKey`). Meanwhile `StepClosedLoopControllers` unconditionally locked `mutex_` across all `24` motor slots at `1 kHz` even when all motors run `Voltage`/`Disabled`. Replacing per-frame string-map lookups with pre-indexed `indexedMotors_` / `fastMotorIndexByTypeId_` (`canId < 64`) + overflow map + `slotMotorIndices_[slot]`, tracking frame presence in reusable `presentMotorScratch_`, batching dirty slot recomputation and `SeedInputLimitsLocked`, and acquiring `mutex_` lazily only when a slot uses `PositionVoltage`/`VelocityVoltage` eliminates `ApplySharedCommands` allocations and `1 kHz` uncontended mutex round-trips.
+- **Files Changed:** [SimDeviceDispatcher.h](FRCBananaSim/Source/Bridge/SimDeviceDispatcher.h), [SimDeviceDispatcher.cpp](FRCBananaSim/Source/Bridge/SimDeviceDispatcher.cpp), [SharedMemoryBridgeTest.cpp](Tests/Bridge/SharedMemoryBridgeTest.cpp)
+- **A/B Results (vs. `26fe1ee` / Trial 13A and `5c5a19f` Batch B Baseline):**
+  - `halsim` ST Lockstep (`20x`, 5s):
+    - **`Dispatcher::ApplySharedCmds` = `0.09 ms` (vs `0.56 ms` Trial 13A `-83.9%`, vs `0.45 ms` baseline `-80.0%`)**
+    - **`TransportPoll` = `0.58 ms` (vs `1.11 ms` Trial 13A `-47.7%`, vs `1.57 ms` baseline `-63.1%`)**
+    - **`SHM / Dispatcher (poll + send)` = `1.52 ms` (`1.2%`) (vs `2.06 ms` Trial 13A `-26.2%`, vs `10.17 ms / 7.3%` baseline `-85.1%` / `-8.65 ms`)**
+    - `StepClosedLoopControllers` = `0.34 ms` (vs `0.41 ms` Trial 13A, vs `0.48 ms` baseline)
+    - `wallTimeS=0.255s` (`19.629x`), `cpuMsPerStep=0.520`, **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match)**
+  - `balls-idle` (`Block_Field`, 3s): **`wallS=0.0936` (`32.064x`, `avgMs=0.1559`, new fastest)**, `StepClosedLoopControllers` = `0.17 ms` (vs `0.37 ms`), `1 kHz Robot Pipeline` = `22.94 ms`
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.671s` (`7.449x`, `avgMs=0.6619`), `StepClosedLoopControllers` = `0.35 ms` (vs `0.69 ms`); `--ball-mode custom` `wallS=0.335s` (`avgMs=0.3272`), `StepClosedLoopControllers` = `0.31 ms` (vs `0.51 ms`)
+  - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.874x`, `4w=77.341`, `8w=142.212`, `10w=165.024`, `12w=186.317`, `16w=238.249 aggSimS/wallS` (`minSpeedX=12.680x`, `cpu=85.5%`)
+  - **QA:** **`64 / 64`** non-excluded CTest suites passed (`83.33 s`, including `HALSimBridgeTest`, `SimDeviceLockstepTest`, `SharedMemoryBridgeTest`, `LockstepEndToEndTest` with CAN ID `>= 64`, cross-bus ambiguity, leader+follower averaging, and open/closed `StepClosedLoopControllers` parity checks; 8 pre-existing failing targets unchanged), `funnel-trace` passed, `--scenario all` passed.
+
+### Optimization #6 Session Summary (Batch B: `5c5a19f` -> Trial 13B)
+| Metric | Pre-Batch B (`5c5a19f`) | Trial 13B | Delta |
+|---|---|---|---|
+| `halsim` `SHM / Dispatcher (poll + send)` | `10.17 ms` (`7.3%`) | **`1.52 ms` (`1.2%`)** | **`-85.1%` (`-8.65 ms`)** |
+| `halsim` `Dispatcher::BuildFeedback` | `7.30 ms` | **`0.66 ms`** | **`-91.0%` (`11.1×` faster)** |
+| `halsim` `Dispatcher::ApplySharedCmds` | `0.45 ms` | **`0.09 ms`** | **`-80.0%` (`5.0×` faster)** |
+| `halsim` `SHM Read+Unpack` / `SHM Publish` | `0.24 ms` / `0.43 ms` | **`0.09 ms` / `0.15 ms`** | **`-62.5%` / `-65.1%`** |
+| `balls-idle` (`Block_Field`, 3s) | `0.0948 s` (`avgMs=0.1580`) | **`0.0936 s` (`avgMs=0.1559`)** | **`+1.3%` faster** (`32.064x`) |
+| `halsim` `StepClosedLoopControllers` | `0.48 ms` | **`0.34 ms`** | **`-29.2%`** (`0.69 -> 0.35 ms` in `drive-into-balls`) |

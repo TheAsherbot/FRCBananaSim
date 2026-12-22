@@ -83,6 +83,13 @@ namespace FRCBananaSim::Bridge
                 default: return Shared::DeviceKind::Unknown;
             }
         }
+        int MotorTypeBucket(DeviceType type)
+        {
+            if (type == DeviceType::TalonFX) return 0;
+            if (type == DeviceType::SparkMax) return 1;
+            if (type == DeviceType::SparkFlex) return 2;
+            return -1;
+        }
         std::string_view TrimAsciiWhitespace(std::string_view sv)
         {
             while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
@@ -93,7 +100,11 @@ namespace FRCBananaSim::Bridge
         }
     }
 
-    SimDeviceDispatcher::SimDeviceDispatcher() = default;
+    SimDeviceDispatcher::SimDeviceDispatcher()
+    {
+        for (auto& arr : fastMotorIndexByTypeId_)
+            arr.fill(-2);
+    }
     SimDeviceDispatcher::~SimDeviceDispatcher() = default;
 
     void SimDeviceDispatcher::NoteErrorLocked(
@@ -165,7 +176,8 @@ namespace FRCBananaSim::Bridge
 
     void SimDeviceDispatcher::ResetSessionStateLocked()
     {
-        motorContributionsByKey.clear();
+        std::fill(motorContributions_.begin(), motorContributions_.end(),
+            MotorCommandContribution{});
         ++sessionEpoch_;
     }
 
@@ -198,10 +210,10 @@ namespace FRCBananaSim::Bridge
 
         auto fail = [&](uint64_t DispatcherDiagnostics::*counter, const std::string& message) {
             motorsByKey.clear();
-            motorContributionsByKey.clear();
+            motorContributions_.clear();
             cancodersByKey.clear();
             imuBindings.clear();
-            RebuildSortedBindingsLocked();
+            RebuildSortedBindingsLocked(false);
             NoteErrorLocked(counter, message);
             return false;
         };
@@ -283,23 +295,96 @@ namespace FRCBananaSim::Bridge
         motorsByKey = std::move(motors);
         cancodersByKey = std::move(cancoders);
         imuBindings = std::move(imus);
-        motorContributionsByKey.clear();
-        RebuildSortedBindingsLocked();
+        motorContributions_.clear();
+        RebuildSortedBindingsLocked(false);
         return true;
     }
 
-    void SimDeviceDispatcher::RebuildSortedBindingsLocked()
+    void SimDeviceDispatcher::RebuildSortedBindingsLocked(bool preserveContributions)
     {
+        std::unordered_map<const std::string*, MotorCommandContribution> savedContribs;
+        if (preserveContributions)
+        {
+            savedContribs.reserve(indexedMotors_.size());
+            for (size_t i = 0; i < indexedMotors_.size() && i < motorContributions_.size(); ++i)
+            {
+                if (motorContributions_[i].hasCommand)
+                    savedContribs.emplace(indexedMotors_[i].key, motorContributions_[i]);
+            }
+        }
+
+        indexedMotors_.clear();
+        indexedMotors_.reserve(motorsByKey.size());
         sortedMotors_.clear();
         sortedMotors_.reserve(motorsByKey.size());
         for (const auto& [key, binding] : motorsByKey)
-            sortedMotors_.push_back(&binding);
-        std::sort(sortedMotors_.begin(), sortedMotors_.end(),
-            [](const MotorBinding* a, const MotorBinding* b) {
-                if (a->canBus != b->canBus) return a->canBus < b->canBus;
-                if (a->type != b->type) return a->type < b->type;
-                return a->canId < b->canId;
+            indexedMotors_.push_back(IndexedMotor{ &key, &binding });
+        std::sort(indexedMotors_.begin(), indexedMotors_.end(),
+            [](const IndexedMotor& a, const IndexedMotor& b) {
+                if (a.binding->canBus != b.binding->canBus) return a.binding->canBus < b.binding->canBus;
+                if (a.binding->type != b.binding->type) return a.binding->type < b.binding->type;
+                return a.binding->canId < b.binding->canId;
             });
+        for (const auto& im : indexedMotors_)
+            sortedMotors_.push_back(im.binding);
+
+        motorContributions_.assign(indexedMotors_.size(), MotorCommandContribution{});
+        presentMotorScratch_.assign(indexedMotors_.size(), 0);
+        if (preserveContributions && !savedContribs.empty())
+        {
+            for (size_t i = 0; i < indexedMotors_.size(); ++i)
+            {
+                auto it = savedContribs.find(indexedMotors_[i].key);
+                if (it != savedContribs.end())
+                    motorContributions_[i] = it->second;
+            }
+        }
+
+        for (auto& vec : slotMotorIndices_)
+            vec.clear();
+        slotStatorLimitA_.fill(0.0);
+        slotSupplyLimitA_.fill(0.0);
+        activeLimitSlots_.clear();
+        std::array<bool, Control::MAX_MOTOR_SLOTS> slotHasLimit{};
+        for (auto& arr : fastMotorIndexByTypeId_)
+            arr.fill(-2);
+        overflowMotorIndexByTypeId_.clear();
+        motorIndexByKey_.clear();
+        motorIndexByKey_.reserve(indexedMotors_.size());
+
+        for (uint32_t idx = 0; idx < static_cast<uint32_t>(indexedMotors_.size()); ++idx)
+        {
+            const MotorBinding& b = *indexedMotors_[idx].binding;
+            motorIndexByKey_.emplace(*indexedMotors_[idx].key, idx);
+            if (b.motorSlot < Control::MAX_MOTOR_SLOTS)
+            {
+                slotMotorIndices_[b.motorSlot].push_back(idx);
+                slotStatorLimitA_[b.motorSlot] += b.statorCurrentLimitA;
+                slotSupplyLimitA_[b.motorSlot] += b.supplyCurrentLimitA;
+                slotHasLimit[b.motorSlot] = true;
+            }
+            const int bucket = MotorTypeBucket(b.type);
+            if (bucket >= 0)
+            {
+                if (b.canId < kFastCanIdLimit)
+                {
+                    int32_t& entry = fastMotorIndexByTypeId_[static_cast<size_t>(bucket)][b.canId];
+                    entry = (entry == -2) ? static_cast<int32_t>(idx) : -1;
+                }
+                else
+                {
+                    const uint64_t k = (static_cast<uint64_t>(bucket) << 32) | b.canId;
+                    auto [it, inserted] = overflowMotorIndexByTypeId_.emplace(k, static_cast<int32_t>(idx));
+                    if (!inserted)
+                        it->second = -1;
+                }
+            }
+        }
+        for (uint32_t slot = 0; slot < Control::MAX_MOTOR_SLOTS; ++slot)
+        {
+            if (slotHasLimit[slot])
+                activeLimitSlots_.push_back(slot);
+        }
 
         sortedCancoders_.clear();
         sortedCancoders_.reserve(cancodersByKey.size());
@@ -325,21 +410,10 @@ namespace FRCBananaSim::Bridge
 
     void SimDeviceDispatcher::SeedInputLimitsLocked(Control::SimInputs& inputs) const
     {
-        std::array<double, Control::MAX_MOTOR_SLOTS> stator{};
-        std::array<double, Control::MAX_MOTOR_SLOTS> supply{};
-        std::array<bool, Control::MAX_MOTOR_SLOTS> seen{};
-        for (const auto& [key, binding] : motorsByKey)
+        for (uint32_t slot : activeLimitSlots_)
         {
-            if (binding.motorSlot >= Control::MAX_MOTOR_SLOTS) continue;
-            stator[binding.motorSlot] += binding.statorCurrentLimitA;
-            supply[binding.motorSlot] += binding.supplyCurrentLimitA;
-            seen[binding.motorSlot] = true;
-        }
-        for (size_t slot = 0; slot < Control::MAX_MOTOR_SLOTS; ++slot)
-        {
-            if (!seen[slot]) continue;
-            inputs.motorCommands[slot].statorCurrentLimit = stator[slot];
-            inputs.motorCommands[slot].supplyCurrentLimit = supply[slot];
+            inputs.motorCommands[slot].statorCurrentLimit = slotStatorLimitA_[slot];
+            inputs.motorCommands[slot].supplyCurrentLimit = slotSupplyLimitA_[slot];
         }
     }
 
@@ -379,7 +453,7 @@ namespace FRCBananaSim::Bridge
                 "Duplicate motor binding " + key);
             return false;
         }
-        RebuildSortedBindingsLocked();
+        RebuildSortedBindingsLocked(true);
         return true;
     }
 
@@ -424,7 +498,7 @@ namespace FRCBananaSim::Bridge
                 "Duplicate motor binding " + key);
             return false;
         }
-        RebuildSortedBindingsLocked();
+        RebuildSortedBindingsLocked(true);
         return true;
     }
 
@@ -465,7 +539,7 @@ namespace FRCBananaSim::Bridge
                 "Duplicate CANcoder binding " + key);
             return false;
         }
-        RebuildSortedBindingsLocked();
+        RebuildSortedBindingsLocked(true);
         return true;
     }
 
@@ -495,7 +569,7 @@ namespace FRCBananaSim::Bridge
             }
         }
         imuBindings.push_back(binding);
-        RebuildSortedBindingsLocked();
+        RebuildSortedBindingsLocked(true);
         return true;
     }
 
@@ -579,7 +653,7 @@ namespace FRCBananaSim::Bridge
     // --- Canonical command application ------------------------------------
 
     void SimDeviceDispatcher::RecomputeSlotLocked(uint32_t slot,
-        Control::SimInputs& inputs)
+        Control::SimInputs& inputs, bool seedLimits)
     {
         if (slot >= Control::MAX_MOTOR_SLOTS)
             return;
@@ -592,18 +666,17 @@ namespace FRCBananaSim::Bridge
         Control::MotorControlMode resolvedMode = Control::MotorControlMode::Voltage;
         bool hasLeaderMode = false;
 
-        for (const auto& [cid, b] : motorsByKey)
+        for (uint32_t idx : slotMotorIndices_[slot])
         {
-            if (b.motorSlot != slot)
+            const auto& contrib = motorContributions_[idx];
+            if (!contrib.hasCommand)
                 continue;
-            auto cIt = motorContributionsByKey.find(cid);
-            if (cIt == motorContributionsByKey.end() || !cIt->second.hasCommand)
-                continue;
-            sumDemand += cIt->second.signedDemand;
+            const MotorBinding& b = *indexedMotors_[idx].binding;
+            sumDemand += contrib.signedDemand;
             ++activeCount;
             if (!b.isFollower && !hasLeaderMode)
             {
-                resolvedMode = cIt->second.mode;
+                resolvedMode = contrib.mode;
                 hasLeaderMode = true;
             }
         }
@@ -621,77 +694,73 @@ namespace FRCBananaSim::Bridge
             combinedDemand = std::clamp(combinedDemand, -12.0, 12.0);
         inputs.motorCommands[slot].mode = resolvedMode;
         inputs.motorCommands[slot].demand = combinedDemand;
-        SeedInputLimitsLocked(inputs);
+        if (seedLimits)
+            SeedInputLimitsLocked(inputs);
     }
 
-    void SimDeviceDispatcher::ApplySlotContributionLocked(const std::string& deviceKey,
-        const MotorBinding& binding, Control::MotorControlMode mode, double signedDemand,
-        Control::SimInputs& inputs)
+    int32_t SimDeviceDispatcher::ResolveMotorIndexLocked(DeviceType type, uint32_t canId,
+        std::string_view bus, bool countErrors) const
     {
-        if (binding.motorSlot >= Control::MAX_MOTOR_SLOTS)
-            return;
-        motorContributionsByKey[deviceKey] = MotorCommandContribution{ true, mode, signedDemand };
-        RecomputeSlotLocked(binding.motorSlot, inputs);
-    }
-
-    const MotorBinding* SimDeviceDispatcher::ResolveMotorBindingLocked(
-        const CanonicalMotorCommand& cmd, std::string& deviceKey, bool countErrors) const
-    {
-        const auto type = FromCanonicalKind(cmd.kind);
-        if (!type || (*type != DeviceType::TalonFX && !IsSpark(*type)))
+        const int bucket = MotorTypeBucket(type);
+        if (bucket < 0)
         {
             if (countErrors)
                 NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
                     "Motor command for non-motor kind");
-            return nullptr;
+            return -1;
         }
 
         // Exact (bus,type,id) when the wire carries a bus; otherwise a
         // unique (type,id) match. Ambiguous cross-bus duplicates
         // without bus identity fail closed.
-        const MotorBinding* binding = nullptr;
-        if (!cmd.bus.empty())
+        int32_t idx = -2;
+        if (!bus.empty())
         {
-            deviceKey = DeviceKey(cmd.bus, *type, cmd.id);
-            auto it = motorsByKey.find(deviceKey);
-            if (it != motorsByKey.end())
-                binding = &it->second;
+            const std::string key = DeviceKey(std::string(bus), type, canId);
+            auto it = motorIndexByKey_.find(key);
+            if (it != motorIndexByKey_.end())
+                idx = static_cast<int32_t>(it->second);
+        }
+        else if (canId < kFastCanIdLimit)
+        {
+            idx = fastMotorIndexByTypeId_[static_cast<size_t>(bucket)][canId];
         }
         else
         {
-            for (const auto& [key, candidate] : motorsByKey)
-            {
-                if (candidate.type != *type || candidate.canId != cmd.id)
-                    continue;
-                if (binding)
-                {
-                    if (countErrors)
-                        NoteErrorLocked(&DispatcherDiagnostics::ambiguousDevice,
-                            "Motor CAN id " + std::to_string(cmd.id) +
-                            " exists on multiple buses and the wire form carries no bus");
-                    return nullptr;
-                }
-                binding = &candidate;
-                deviceKey = key;
-            }
+            const uint64_t k = (static_cast<uint64_t>(bucket) << 32) | canId;
+            auto it = overflowMotorIndexByTypeId_.find(k);
+            if (it != overflowMotorIndexByTypeId_.end())
+                idx = it->second;
         }
-        if (!binding || binding->motorSlot >= Control::MAX_MOTOR_SLOTS)
+
+        if (idx == -1)
+        {
+            if (countErrors)
+                NoteErrorLocked(&DispatcherDiagnostics::ambiguousDevice,
+                    "Motor CAN id " + std::to_string(canId) +
+                    " exists on multiple buses and the wire form carries no bus");
+            return -1;
+        }
+        if (idx < 0 || static_cast<size_t>(idx) >= indexedMotors_.size() ||
+            indexedMotors_[idx].binding->motorSlot >= Control::MAX_MOTOR_SLOTS)
         {
             if (countErrors)
                 NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
-                    "No motor binding for CAN id " + std::to_string(cmd.id));
-            return nullptr;
+                    "No motor binding for CAN id " + std::to_string(canId));
+            return -1;
         }
-        return binding;
+        return idx;
     }
 
     bool SimDeviceDispatcher::ApplyCanonicalMotorCommandLocked(
         const CanonicalMotorCommand& cmd, Control::SimInputs& inputs)
     {
-        std::string deviceKey;
-        const MotorBinding* binding = ResolveMotorBindingLocked(cmd, deviceKey, true);
-        if (!binding)
+        const auto type = FromCanonicalKind(cmd.kind);
+        const int32_t idx = ResolveMotorIndexLocked(
+            type ? *type : DeviceType::Unknown, cmd.id, cmd.bus, true);
+        if (idx < 0)
             return false;
+        const MotorBinding* binding = indexedMotors_[idx].binding;
 
         if (cmd.brakeValid)
         {
@@ -703,8 +772,10 @@ namespace FRCBananaSim::Bridge
         {
             const double signedDemand = std::clamp(
                 binding->frame.CommandToPhysical(cmd.deviceVoltage), -12.0, 12.0);
-            ApplySlotContributionLocked(deviceKey, *binding,
-                Control::MotorControlMode::Voltage, signedDemand, inputs);
+            motorContributions_[idx] = MotorCommandContribution{
+                true, Control::MotorControlMode::Voltage, signedDemand
+            };
+            RecomputeSlotLocked(binding->motorSlot, inputs, true);
         }
         return true;
     }
@@ -1076,11 +1147,16 @@ namespace FRCBananaSim::Bridge
         // frame has gone away, and its retained contribution and slot
         // demand are cleared instead of driving forever. PWM channels
         // absent from the snapshot are deactivated the same way.
+        std::array<int32_t, Shared::kMaxDevices> resolvedMotorIdx{};
+        std::array<bool, Control::MAX_MOTOR_SLOTS> dirtySlots{};
+        bool anySlotDirty = false;
+        bool needSeedLimits = false;
         {
-            std::unordered_set<std::string> presentKeys;
+            std::fill(presentMotorScratch_.begin(), presentMotorScratch_.end(), 0);
             std::array<bool, Control::MAX_PWM_CHANNELS> presentPwm{};
             for (uint32_t i = 0; i < frame.count; ++i)
             {
+                resolvedMotorIdx[i] = -1;
                 const auto& entry = frame.entries[i];
                 if (!(entry.flags & Shared::kCommandPresent)) continue;
                 if (entry.kind == Shared::DeviceKind::Pwm)
@@ -1089,40 +1165,46 @@ namespace FRCBananaSim::Bridge
                         presentPwm[entry.id] = true;
                     continue;
                 }
-                CanonicalMotorCommand probe;
-                probe.id = entry.id;
-                probe.bus = std::string(Shared::ReadBus(entry.bus));
+                DeviceType devType = DeviceType::Unknown;
                 switch (entry.kind)
                 {
-                    case Shared::DeviceKind::TalonFX:
-                        probe.kind = CanonicalDeviceKind::TalonFX; break;
-                    case Shared::DeviceKind::SparkMax:
-                        probe.kind = CanonicalDeviceKind::SparkMax; break;
-                    case Shared::DeviceKind::SparkFlex:
-                        probe.kind = CanonicalDeviceKind::SparkFlex; break;
-                    default:
-                        continue;
+                    case Shared::DeviceKind::TalonFX: devType = DeviceType::TalonFX; break;
+                    case Shared::DeviceKind::SparkMax: devType = DeviceType::SparkMax; break;
+                    case Shared::DeviceKind::SparkFlex: devType = DeviceType::SparkFlex; break;
+                    default: continue;
                 }
-                std::string key;
-                if (ResolveMotorBindingLocked(probe, key, false))
-                    presentKeys.insert(std::move(key));
-            }
-            std::unordered_set<uint32_t> retiredSlots;
-            for (auto it = motorContributionsByKey.begin();
-                 it != motorContributionsByKey.end();)
-            {
-                if (presentKeys.count(it->first))
+                const int32_t idx = ResolveMotorIndexLocked(
+                    devType, entry.id, Shared::ReadBus(entry.bus), false);
+                if (idx >= 0)
                 {
-                    ++it;
-                    continue;
+                    resolvedMotorIdx[i] = idx;
+                    presentMotorScratch_[static_cast<size_t>(idx)] = 1;
                 }
-                auto bindingIt = motorsByKey.find(it->first);
-                if (bindingIt != motorsByKey.end())
-                    retiredSlots.insert(bindingIt->second.motorSlot);
-                it = motorContributionsByKey.erase(it);
             }
-            for (uint32_t slot : retiredSlots)
-                RecomputeSlotLocked(slot, inputs);
+            for (size_t idx = 0; idx < motorContributions_.size(); ++idx)
+            {
+                if (!motorContributions_[idx].hasCommand || presentMotorScratch_[idx])
+                    continue;
+                motorContributions_[idx] = MotorCommandContribution{};
+                const uint32_t slot = indexedMotors_[idx].binding->motorSlot;
+                if (slot < Control::MAX_MOTOR_SLOTS)
+                {
+                    dirtySlots[slot] = true;
+                    anySlotDirty = true;
+                }
+            }
+            if (anySlotDirty)
+            {
+                for (uint32_t slot = 0; slot < Control::MAX_MOTOR_SLOTS; ++slot)
+                {
+                    if (!dirtySlots[slot]) continue;
+                    RecomputeSlotLocked(slot, inputs, false);
+                    if (inputs.motorCommands[slot].mode != Control::MotorControlMode::Disabled)
+                        needSeedLimits = true;
+                }
+                dirtySlots.fill(false);
+                anySlotDirty = false;
+            }
             for (size_t channel = 0; channel < Control::MAX_PWM_CHANNELS; ++channel)
             {
                 if (!presentPwm[channel])
@@ -1156,28 +1238,21 @@ namespace FRCBananaSim::Bridge
                         std::to_string(entry.id));
                 continue;
             }
-            CanonicalMotorCommand cmd;
-            cmd.id = entry.id;
-            cmd.bus = std::string(Shared::ReadBus(entry.bus));
-            cmd.brakeValid = (entry.flags & Shared::kCommandBrakeValid) != 0;
-            cmd.brake = (entry.flags & Shared::kCommandBrake) != 0;
-            // Brake-only discovery (no voltage seen yet) must not
-            // force 0 V over a live demand.
-            cmd.hasVoltageDemand =
-                (entry.flags & Shared::kCommandDemandValid) != 0;
+            DeviceType devType = DeviceType::Unknown;
+            double deviceVoltage = 0.0;
             switch (entry.kind)
             {
                 case Shared::DeviceKind::TalonFX:
-                    cmd.kind = CanonicalDeviceKind::TalonFX;
-                    cmd.deviceVoltage = entry.motorVoltage;
+                    devType = DeviceType::TalonFX;
+                    deviceVoltage = entry.motorVoltage;
                     break;
                 case Shared::DeviceKind::SparkMax:
-                    cmd.kind = CanonicalDeviceKind::SparkMax;
-                    cmd.deviceVoltage = std::clamp(entry.dutyCycle, -1.0, 1.0) * 12.0;
+                    devType = DeviceType::SparkMax;
+                    deviceVoltage = std::clamp(entry.dutyCycle, -1.0, 1.0) * 12.0;
                     break;
                 case Shared::DeviceKind::SparkFlex:
-                    cmd.kind = CanonicalDeviceKind::SparkFlex;
-                    cmd.deviceVoltage = std::clamp(entry.dutyCycle, -1.0, 1.0) * 12.0;
+                    devType = DeviceType::SparkFlex;
+                    deviceVoltage = std::clamp(entry.dutyCycle, -1.0, 1.0) * 12.0;
                     break;
                 default:
                     NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
@@ -1185,16 +1260,53 @@ namespace FRCBananaSim::Bridge
                         std::to_string(static_cast<uint32_t>(entry.kind)));
                     continue;
             }
-            if (!std::isfinite(cmd.deviceVoltage))
+            if (!std::isfinite(deviceVoltage))
             {
                 NoteErrorLocked(&DispatcherDiagnostics::unmatchedCommand,
                     "Shared motor command with non-finite demand for CAN id " +
                     std::to_string(entry.id));
                 continue;
             }
-            if (ApplyCanonicalMotorCommandLocked(cmd, inputs))
-                applied = true;
+            const int32_t idx = resolvedMotorIdx[i];
+            if (idx < 0)
+            {
+                (void)ResolveMotorIndexLocked(devType, entry.id, Shared::ReadBus(entry.bus), true);
+                continue;
+            }
+            const MotorBinding* binding = indexedMotors_[static_cast<size_t>(idx)].binding;
+            if ((entry.flags & Shared::kCommandBrakeValid) != 0)
+            {
+                inputs.motorCommands[binding->motorSlot].neutralMode =
+                    (entry.flags & Shared::kCommandBrake) != 0
+                        ? Control::NeutralMode::Brake
+                        : Control::NeutralMode::Coast;
+            }
+            // Brake-only discovery (no voltage seen yet) must not
+            // force 0 V over a live demand.
+            if ((entry.flags & Shared::kCommandDemandValid) != 0)
+            {
+                const double signedDemand = std::clamp(
+                    binding->frame.CommandToPhysical(deviceVoltage), -12.0, 12.0);
+                motorContributions_[static_cast<size_t>(idx)] = MotorCommandContribution{
+                    true, Control::MotorControlMode::Voltage, signedDemand
+                };
+                dirtySlots[binding->motorSlot] = true;
+                anySlotDirty = true;
+            }
+            applied = true;
         }
+        if (anySlotDirty)
+        {
+            for (uint32_t slot = 0; slot < Control::MAX_MOTOR_SLOTS; ++slot)
+            {
+                if (!dirtySlots[slot]) continue;
+                RecomputeSlotLocked(slot, inputs, false);
+                if (inputs.motorCommands[slot].mode != Control::MotorControlMode::Disabled)
+                    needSeedLimits = true;
+            }
+        }
+        if (needSeedLimits)
+            SeedInputLimitsLocked(inputs);
         return applied;
     }
 
@@ -1293,12 +1405,14 @@ namespace FRCBananaSim::Bridge
     void SimDeviceDispatcher::StepClosedLoopControllers(Control::SimInputs& inputs,
         const Control::SimOutputs& outputs, double dt)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
         for (size_t slot = 0; slot < Control::MAX_MOTOR_SLOTS; ++slot)
         {
             auto& cmd = inputs.motorCommands[slot];
             if (cmd.mode == Control::MotorControlMode::PositionVoltage)
             {
+                if (!lock.owns_lock())
+                    lock.lock();
                 pidControllers[slot].SetGains(cmd.gains);
                 double voltage = pidControllers[slot].Calculate(cmd.demand, outputs.rotorPositionsRot[slot], dt, false);
                 cmd.demand = voltage;
@@ -1306,6 +1420,8 @@ namespace FRCBananaSim::Bridge
             }
             else if (cmd.mode == Control::MotorControlMode::VelocityVoltage)
             {
+                if (!lock.owns_lock())
+                    lock.lock();
                 pidControllers[slot].SetGains(cmd.gains);
                 double voltage = pidControllers[slot].Calculate(cmd.demand, outputs.rotorVelocitiesRps[slot], dt, true);
                 cmd.demand = voltage;
