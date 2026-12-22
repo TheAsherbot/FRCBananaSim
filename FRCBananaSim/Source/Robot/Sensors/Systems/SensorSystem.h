@@ -14,6 +14,8 @@
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Components/AnalogInputComponent.h"
 #include "Physics/JoltContext.h"
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -72,7 +74,11 @@ namespace FRCBananaSim::Robot::Sensors::Systems
          * @brief Registers a robot link entity to be excluded from optical beam-break raycasts (prevent self-occlusion).
          * @param linkEntity ECS entity handle of the robot link.
          */
-        void AddRobotLink(Core::ECS::Core::Entity linkEntity) { mRobotLinks.push_back(linkEntity); }
+        void AddRobotLink(Core::ECS::Core::Entity linkEntity)
+        {
+            mRobotLinks.push_back(linkEntity);
+            beamFilterDirty = true;
+        }
 
         /** Restricts sensor evaluation to entities owned by this robot. */
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
@@ -90,6 +96,7 @@ namespace FRCBananaSim::Robot::Sensors::Systems
             {
                 ownedMask[e] = 1;
             }
+            sensorCacheDirty = true;
         }
 
         /** Binds this sensor system to its owning robot's chassis entity. */
@@ -123,5 +130,33 @@ namespace FRCBananaSim::Robot::Sensors::Systems
         // finite differencing when the plant feeds the primary IMU.
         glm::dvec3 previousPlantLinearVelocityNWU = { 0.0, 0.0, 0.0 };
         bool hasPreviousPlantLinearVelocity = false;
+
+        void RefreshSensorEntityCacheIfNeeded();
+
+        bool sensorCacheDirty = true;
+        bool nonMotorOutputsClearedOnce = false;
+        std::size_t cachedElevatorCount = 0;
+        std::size_t cachedArmCount = 0;
+        std::size_t cachedFlywheelCount = 0;
+        std::size_t cachedDiffCount = 0;
+        std::size_t cachedEncoderCount = 0;
+        std::size_t cachedIMUCount = 0;
+        std::size_t cachedLimitCount = 0;
+        std::size_t cachedBeamCount = 0;
+        std::size_t cachedAnalogCount = 0;
+
+        std::vector<Core::ECS::Core::Entity> ownedElevators;
+        std::vector<Core::ECS::Core::Entity> ownedArms;
+        std::vector<Core::ECS::Core::Entity> ownedFlywheels;
+        std::vector<Core::ECS::Core::Entity> ownedDiffs;
+        std::vector<Core::ECS::Core::Entity> ownedEncoders;
+        std::vector<Core::ECS::Core::Entity> ownedIMUs;
+        std::vector<Core::ECS::Core::Entity> ownedLimits;
+        std::vector<Core::ECS::Core::Entity> ownedBeams;
+        std::vector<Core::ECS::Core::Entity> ownedAnalogs;
+
+        bool beamFilterDirty = true;
+        Core::ECS::Core::Entity cachedBeamFilterParent = Core::ECS::Core::invalidEntity;
+        JPH::IgnoreMultipleBodiesFilter cachedBeamFilter;
     };
 }
