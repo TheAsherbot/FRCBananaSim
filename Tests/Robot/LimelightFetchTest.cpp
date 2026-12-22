@@ -51,6 +51,18 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, wrapped.fx, 700.0, 1e-9);
             TEST_EXPECT_EQ(ctx, wrapped.height, 480);
 
+            // Real Limelight .cal download shape (default.cal, LL4 2025.0).
+            Renderer::CameraIntrinsics calFile{};
+            const char* calDownload = R"({"DISPLAY_NAME":"","DISTORTION_COEFFICIENTS":[0.1330862707993348,-0.2113665466580202,-0.0002420671538952231,0.00046640587067764915,0.0562197447969295],"INTRINSICS_MATRIX":[733.9692008354544,0.0,633.4094257306177,0.0,733.4868038334221,416.25717401515607,0.0,0.0,1.0],"REPROJECTION_ERROR":0.0,"RES_X":1280.0,"RES_Y":800.0})";
+            TEST_EXPECT_TRUE(ctx, Renderer::ParseCameraCalibrationJson(calDownload, calFile, &err));
+            TEST_EXPECT_NEAR(ctx, calFile.fx, 733.9692008354544, 1e-9);
+            TEST_EXPECT_NEAR(ctx, calFile.cy, 416.25717401515607, 1e-9);
+            TEST_EXPECT_NEAR(ctx, calFile.k1, 0.1330862707993348, 1e-12);
+            TEST_EXPECT_NEAR(ctx, calFile.p1, -0.0002420671538952231, 1e-12);
+            TEST_EXPECT_NEAR(ctx, calFile.k3, 0.0562197447969295, 1e-12);
+            TEST_EXPECT_EQ(ctx, calFile.width, 1280);
+            TEST_EXPECT_EQ(ctx, calFile.height, 800);
+
             Renderer::CameraIntrinsics bad{};
             TEST_EXPECT_FALSE(ctx, Renderer::ParseCameraCalibrationJson("{\"nope\": 1}", bad, &err));
             TEST_EXPECT_FALSE(ctx, Renderer::ParseCameraCalibrationJson("not json", bad, &err));
