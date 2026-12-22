@@ -1214,7 +1214,6 @@ namespace FRCBananaSim::Core
             if (physicsDtS > 0.0) ++profStats.physicsStepCalls;
         }
 
-        std::array<Control::SimInputs, kMaxRobots> effectiveInputs{};
         for (uint32_t i = 0; i < kMaxRobots; ++i)
         {
             RobotSlot& slot = slots_[i];
@@ -1226,7 +1225,7 @@ namespace FRCBananaSim::Core
             {
                 UpdateSlotTransportsPoll(slot);
             }
-            effectiveInputs[i] = Session::ApplyEnableGate(slot.inputs);
+            effectiveInputsScratch_[i] = Session::ApplyEnableGate(slot.inputs);
         }
 
         // 1. Reset shared game-piece roller contact telemetry
@@ -1247,11 +1246,11 @@ namespace FRCBananaSim::Core
             if (slot.robot.dispatcher)
             {
                 Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.closedLoopNs);
-                slot.robot.dispatcher->StepClosedLoopControllers(effectiveInputs[i], slot.outputs, subDtS);
+                slot.robot.dispatcher->StepClosedLoopControllers(effectiveInputsScratch_[i], slot.outputs, subDtS);
             }
             {
                 Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.applyInputsNs);
-                Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputs[i], scene_);
+                Robot::RobotAssembler::ApplyInputs(slot.robot, effectiveInputsScratch_[i], scene_);
             }
             {
                 Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.prePhysicsNs);
@@ -1278,7 +1277,16 @@ namespace FRCBananaSim::Core
                         ECS::Core::Entity e = managedPieceEntities_[idx];
                         auto* rb = scene_.GetComponent<Physics::Components::RigidBodyComponent>(e);
                         auto* gp = scene_.GetComponent<Interaction::Components::GamePieceComponent>(e);
-                        if (rb) rb->useCCD = false;
+                        if (rb)
+                        {
+                            rb->useCCD = false;
+                            if (rb->appliedUseCCD && rb->isCreated && !rb->bodyID.IsInvalid() && joltContext_.IsInitialized())
+                            {
+                                joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock().SetMotionQuality(
+                                    rb->bodyID, JPH::EMotionQuality::Discrete);
+                                rb->appliedUseCCD = false;
+                            }
+                        }
                         if (gp)
                         {
                             const glm::vec3 v = gp->linearVelocity;
@@ -1298,6 +1306,7 @@ namespace FRCBananaSim::Core
                 if (pieceManager_ && joltContext_.IsInitialized())
                 {
                     const auto& lockInterface = joltContext_.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                    JPH::BodyInterface& bodyInterface = joltContext_.GetPhysicsSystem().GetBodyInterfaceNoLock();
                     const bool aeroUpdated = (flightAeroSystem_ != nullptr);
                     for (size_t idx = 0; idx < pieceManager_->Pieces().size() && idx < managedPieceEntities_.size(); ++idx)
                     {
@@ -1318,6 +1327,12 @@ namespace FRCBananaSim::Core
                                                        static_cast<double>(v.z) * v.z;
                                 mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
                                 rb->useCCD = pieceManager_->NeedsCcd(mp);
+                                if (rb->appliedUseCCD != rb->useCCD)
+                                {
+                                    bodyInterface.SetMotionQuality(rb->bodyID,
+                                        rb->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
+                                    rb->appliedUseCCD = rb->useCCD;
+                                }
                                 continue;
                             }
                         }
@@ -1327,6 +1342,11 @@ namespace FRCBananaSim::Core
                             {
                                 mp.speedMps = 0.0;
                                 rb->useCCD = false;
+                                if (rb->appliedUseCCD)
+                                {
+                                    bodyInterface.SetMotionQuality(rb->bodyID, JPH::EMotionQuality::Discrete);
+                                    rb->appliedUseCCD = false;
+                                }
                                 continue;
                             }
                             const JPH::Vec3 v = b->GetLinearVelocity();
@@ -1336,6 +1356,12 @@ namespace FRCBananaSim::Core
                             mp.speedMps = (speedSq > 0.0) ? std::sqrt(speedSq) : 0.0;
                         }
                         rb->useCCD = pieceManager_->NeedsCcd(mp);
+                        if (rb->appliedUseCCD != rb->useCCD)
+                        {
+                            bodyInterface.SetMotionQuality(rb->bodyID,
+                                rb->useCCD ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
+                            rb->appliedUseCCD = rb->useCCD;
+                        }
                     }
                 }
             }

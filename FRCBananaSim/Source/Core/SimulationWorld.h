@@ -267,7 +267,8 @@ namespace FRCBananaSim::Core
         Physics::CustomBallSolver customBallSolver_;
         bool customFieldBuilt_ = false;
 
-        // Reusable per-tick scratch containers for 200 Hz sync/custom-solver hot paths.
+        // Reusable per-tick scratch containers for 1 kHz / 200 Hz hot paths.
+        std::array<Control::SimInputs, kMaxRobots> effectiveInputsScratch_{};
         std::array<Physics::CustomRobotSlotDesc, kMaxRobots> customRobotDescs_{};
         std::vector<Field::PieceState> evalPiecesScratch_;
         std::vector<size_t> evalIndicesScratch_;

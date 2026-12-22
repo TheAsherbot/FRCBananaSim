@@ -66,6 +66,7 @@ namespace FRCBananaSim::Physics::Systems
             {
                 ownedMask[entity] = 1;
             }
+            bodyScanDirty_ = true;
         }
         /** Remove entities from the owned set (e.g. after tearing down one robot slot). */
         void UnregisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
@@ -77,6 +78,7 @@ namespace FRCBananaSim::Physics::Systems
                     ownedMask[entity] = 0;
                 }
             }
+            bodyScanDirty_ = true;
         }
         /** Pre-existing scene entities (e.g. ground) whose bodies this system
          * may create but must never destroy. */
@@ -95,6 +97,7 @@ namespace FRCBananaSim::Physics::Systems
             {
                 externalMask[entity] = 1;
             }
+            bodyScanDirty_ = true;
         }
         void UnregisterExternalEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
@@ -105,6 +108,7 @@ namespace FRCBananaSim::Physics::Systems
                     externalMask[entity] = 0;
                 }
             }
+            bodyScanDirty_ = true;
         }
         /** Create Jolt bodies immediately for any newly registered pending entities without stepping Jolt. */
         void CreateBodiesNow();
@@ -174,6 +178,9 @@ namespace FRCBananaSim::Physics::Systems
         std::vector<CreatedBody> createdBodies;
         std::vector<std::uint8_t> ownedMask;
         std::vector<std::uint8_t> externalMask;
+        std::vector<Core::ECS::Core::Entity> kinematicEntities_;
+        bool bodyScanDirty_ = true;
+        size_t lastCheckedRbCount_ = SIZE_MAX;
         JPH::Ref<JPH::GroupFilterTable> groupFilterTable;
     };
 }

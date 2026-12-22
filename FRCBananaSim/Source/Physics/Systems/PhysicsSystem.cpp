@@ -452,17 +452,35 @@ namespace FRCBananaSim::Physics::Systems
 
         rigidBody->isCreated = false;
         rigidBody->bodyID = JPH::BodyID();
+        bodyScanDirty_ = true;
     }
 
     void PhysicsSystem::CreatePendingBodies()
     {
-        JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
+        const size_t currentRbCount = scene.GetComponentCount<RigidBodyComponent>();
+        if (!bodyScanDirty_ && currentRbCount == lastCheckedRbCount_)
+        {
+            return;
+        }
+        bodyScanDirty_ = false;
+        lastCheckedRbCount_ = currentRbCount;
+        kinematicEntities_.clear();
+
+        JPH::BodyInterface& bodyInterface = joltContext.GetPhysicsSystem().GetBodyInterfaceNoLock();
         scene.Each<RigidBodyComponent, TransformComponent>(
             [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& tRef)
         {
             auto* rigidBody = &rbRef;
-            if (rigidBody->isCreated || !IsManagedEntity(entity))
+            if (!IsManagedEntity(entity))
             {
+                return;
+            }
+            if (rigidBody->isCreated)
+            {
+                if (rigidBody->motionType == BodyMotionType::Kinematic)
+                {
+                    kinematicEntities_.push_back(entity);
+                }
                 return;
             }
 
@@ -719,42 +737,38 @@ namespace FRCBananaSim::Physics::Systems
             rigidBody->appliedUseCCD = rigidBody->useCCD;
             rigidBody->syncedSleepingPose = spawnAsleep;
             rigidBody->isCreated = true;
+            if (rigidBody->motionType == BodyMotionType::Kinematic)
+            {
+                kinematicEntities_.push_back(entity);
+            }
             createdBodies.push_back({entity, scene.GetEntityGeneration(entity), rigidBody->bodyID});
         });
     }
 
     void PhysicsSystem::PushKinematicTransforms(double dt)
     {
-        JPH::BodyInterface& bodyInterface = joltContext.GetBodyInterface();
-
-        scene.Each<RigidBodyComponent, TransformComponent>(
-            [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& transformRef)
+        if (kinematicEntities_.empty())
         {
-            if (!IsManagedEntity(entity)) return;
-            auto* rigidBody = &rbRef;
-            if (!rigidBody->isCreated)
+            return;
+        }
+        JPH::BodyInterface& bodyInterface = joltContext.GetPhysicsSystem().GetBodyInterfaceNoLock();
+
+        for (Core::ECS::Core::Entity entity : kinematicEntities_)
+        {
+            if (!scene.IsEntityValid(entity) || !IsManagedEntity(entity))
             {
-                return;
+                continue;
             }
-            if (rigidBody->motionType == BodyMotionType::Dynamic)
+            auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
+            auto* transform = scene.GetComponent<TransformComponent>(entity);
+            if (!rigidBody || !transform || !rigidBody->isCreated ||
+                rigidBody->motionType != BodyMotionType::Kinematic)
             {
-                if (rigidBody->appliedUseCCD != rigidBody->useCCD)
-                {
-                    const JPH::EMotionQuality desiredQuality = rigidBody->useCCD
-                        ? JPH::EMotionQuality::LinearCast
-                        : JPH::EMotionQuality::Discrete;
-                    bodyInterface.SetMotionQuality(rigidBody->bodyID, desiredQuality);
-                    rigidBody->appliedUseCCD = rigidBody->useCCD;
-                }
-                return;
-            }
-            if (rigidBody->motionType != BodyMotionType::Kinematic)
-            {
-                return;
+                continue;
             }
 
-            const glm::vec3 pos = transformRef.position;
-            const glm::quat rot = transformRef.rotation;
+            const glm::vec3 pos = transform->position;
+            const glm::quat rot = transform->rotation;
 
             JPH::RVec3 joltPos(pos.x, pos.y, pos.z);
             JPH::Quat joltRot(rot.x, rot.y, rot.z, rot.w);
@@ -769,15 +783,87 @@ namespace FRCBananaSim::Physics::Systems
             {
                 bodyInterface.SetPositionAndRotation(rigidBody->bodyID, joltPos, joltRot, JPH::EActivation::Activate);
             }
-        });
+        }
     }
 
     void PhysicsSystem::PullSimulatedTransforms()
     {
-        const JPH::BodyLockInterface& lockInterface = joltContext.GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+        JPH::PhysicsSystem& joltPs = joltContext.GetPhysicsSystem();
+        const JPH::BodyLockInterface& lockInterface = joltPs.GetBodyLockInterfaceNoLock();
 
-        scene.Each<RigidBodyComponent, TransformComponent>(
-            [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef, TransformComponent& transformRef)
+        auto syncBodyToEcs = [&](Core::ECS::Core::Entity entity, RigidBodyComponent* rigidBody, const JPH::Body* body)
+        {
+            const JPH::RVec3 joltPos = body->GetPosition();
+            const JPH::Quat joltRot = body->GetRotation();
+
+            const glm::vec3 worldPos(
+                static_cast<float>(joltPos.GetX()),
+                static_cast<float>(joltPos.GetY()),
+                static_cast<float>(joltPos.GetZ())
+            );
+            const glm::quat worldRot(
+                joltRot.GetW(),
+                joltRot.GetX(),
+                joltRot.GetY(),
+                joltRot.GetZ()
+            );
+
+            if (auto* transform = scene.GetComponent<TransformComponent>(entity))
+            {
+                transform->position = worldPos;
+                transform->rotation = worldRot;
+            }
+
+            if (auto* wt = scene.GetComponent<WorldTransformComponent>(entity))
+            {
+                wt->worldPosition = worldPos;
+                wt->worldRotation = worldRot;
+            }
+
+            const JPH::Vec3 linearVel = body->GetLinearVelocity();
+            const JPH::Vec3 angularVel = body->GetAngularVelocity();
+
+            rigidBody->linearVelocity = glm::vec3(linearVel.GetX(), linearVel.GetY(), linearVel.GetZ());
+            rigidBody->angularVelocity = glm::vec3(angularVel.GetX(), angularVel.GetY(), angularVel.GetZ());
+        };
+
+        const uint32_t numActive = joltPs.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+        if (numActive <= 32)
+        {
+            const JPH::BodyID* activeIds = joltPs.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+            for (uint32_t i = 0; i < numActive; ++i)
+            {
+                const JPH::Body* body = lockInterface.TryGetBody(activeIds[i]);
+                if (!body) continue;
+                const uint64_t ud = body->GetUserData();
+                if (ud == 0) continue;
+                const Core::ECS::Core::Entity entity = static_cast<Core::ECS::Core::Entity>(ud - 1ULL);
+                if (!scene.IsEntityValid(entity) || !IsManagedEntity(entity)) continue;
+                auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
+                if (!rigidBody || !rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
+                    continue;
+                rigidBody->syncedSleepingPose = false;
+                syncBodyToEcs(entity, rigidBody, body);
+            }
+            for (const JPH::BodyID& deactId : joltContext.LastDeactivatedBodies())
+            {
+                const JPH::Body* body = lockInterface.TryGetBody(deactId);
+                if (!body || body->IsActive()) continue;
+                const uint64_t ud = body->GetUserData();
+                if (ud == 0) continue;
+                const Core::ECS::Core::Entity entity = static_cast<Core::ECS::Core::Entity>(ud - 1ULL);
+                if (!scene.IsEntityValid(entity) || !IsManagedEntity(entity)) continue;
+                auto* rigidBody = scene.GetComponent<RigidBodyComponent>(entity);
+                if (!rigidBody || !rigidBody->isCreated || rigidBody->motionType != BodyMotionType::Dynamic)
+                    continue;
+                rigidBody->syncedSleepingPose = true;
+                syncBodyToEcs(entity, rigidBody, body);
+            }
+            return;
+        }
+
+        scene.Each<RigidBodyComponent>(
+            [&](Core::ECS::Core::Entity entity, RigidBodyComponent& rbRef)
         {
             if (!IsManagedEntity(entity)) return;
             auto* rigidBody = &rbRef;
@@ -804,36 +890,7 @@ namespace FRCBananaSim::Physics::Systems
                 rigidBody->syncedSleepingPose = false;
             }
 
-            JPH::RVec3 joltPos = body->GetPosition();
-            JPH::Quat joltRot = body->GetRotation();
-
-            glm::vec3 worldPos(
-                static_cast<float>(joltPos.GetX()),
-                static_cast<float>(joltPos.GetY()),
-                static_cast<float>(joltPos.GetZ())
-            );
-            glm::quat worldRot(
-                joltRot.GetW(),
-                joltRot.GetX(),
-                joltRot.GetY(),
-                joltRot.GetZ()
-            );
-
-            transformRef.position = worldPos;
-            transformRef.rotation = worldRot;
-
-            auto* wt = scene.GetComponent<WorldTransformComponent>(entity);
-            if (wt)
-            {
-                wt->worldPosition = worldPos;
-                wt->worldRotation = worldRot;
-            }
-
-            JPH::Vec3 linearVel = body->GetLinearVelocity();
-            JPH::Vec3 angularVel = body->GetAngularVelocity();
-
-            rigidBody->linearVelocity = glm::vec3(linearVel.GetX(), linearVel.GetY(), linearVel.GetZ());
-            rigidBody->angularVelocity = glm::vec3(angularVel.GetX(), angularVel.GetY(), angularVel.GetZ());
+            syncBodyToEcs(entity, rigidBody, body);
         });
     }
 }

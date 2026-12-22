@@ -494,3 +494,19 @@ Measured prior to Trial 7A:
 | `halsim` `SHM Read+Unpack` / `SHM Publish` | `0.24 ms` / `0.43 ms` | **`0.09 ms` / `0.15 ms`** | **`-62.5%` / `-65.1%`** |
 | `balls-idle` (`Block_Field`, 3s) | `0.0948 s` (`avgMs=0.1580`) | **`0.0936 s` (`avgMs=0.1559`)** | **`+1.3%` faster** (`32.064x`) |
 | `halsim` `StepClosedLoopControllers` | `0.48 ms` | **`0.34 ms`** | **`-29.2%`** (`0.69 -> 0.35 ms` in `drive-into-balls`) |
+
+---
+
+## Optimization #7 — Batch C (Physics Sync, Aero/CCD, Scoring/Piece Sync & Rollers)
+
+### Trial 14A — `PhysicsSystem` Dirty Scan Gate, Cached Kinematic List, Hybrid Active-Body `PullSimulatedTransforms` & `effectiveInputsScratch_` (**KEPT**)
+- **Hypothesis:** `PhysicsSystem::CreatePendingBodies` acquired locking `GetBodyInterface()` and scanned all `~450` `<RigidBodyComponent, TransformComponent>` entities at `200 Hz` when 0 pending bodies existed; `PushKinematicTransforms` acquired locking `GetBodyInterface()` and scanned all `~450` bodies (mostly `408` balls checked only for `useCCD != appliedUseCCD`); `PullSimulatedTransforms` scanned all `~450` bodies before skipping sleeping balls; and `SimulationWorld::StepSubstep` stack-constructed `std::array<Control::SimInputs, 6>` (`~17.4 KB` + `6× std::string`) at `1 kHz`, while `JoltContext::Step` allocated `clampedIndices` on the heap. Adding a count/mutation dirty gate to `CreatePendingBodies` (`NoLock`), maintaining `kinematicEntities_` (`NoLock`), pushing `SetMotionQuality` directly from `SimulationWorld`'s `200 Hz` CCD loop (`NoLock`), adding a `BodyActivationListenerImpl` deactivation tracker for a `<= 32` active-body fast path in `PullSimulatedTransforms` (plus single-component `Each<RigidBodyComponent>` fallback above 32), and reusing `effectiveInputsScratch_` / `compliantClampedIndicesScratch_` eliminates locking and dormant scans without changing physics behavior.
+- **Files Changed:** [JoltContext.h](FRCBananaSim/Source/Physics/JoltContext.h), [JoltContext.cpp](FRCBananaSim/Source/Physics/JoltContext.cpp), [PhysicsSystem.h](FRCBananaSim/Source/Physics/Systems/PhysicsSystem.h), [PhysicsSystem.cpp](FRCBananaSim/Source/Physics/Systems/PhysicsSystem.cpp), [SimulationWorld.h](FRCBananaSim/Source/Core/SimulationWorld.h), [SimulationWorld.cpp](FRCBananaSim/Source/Core/SimulationWorld.cpp)
+- **A/B Results (vs. `2538840` / Trial 13B):**
+  - `halsim` ST Lockstep (`20x`, 5s):
+    - **`PhysicsFixedUpdate` = `45.49 ms` (`38.3%`) vs `52.85 ms` (`40.6%`) (-13.9% / -7.36 ms)**: `CreatePendingBodies = 0.17 ms` (vs `3.22 ms`, **-94.7%**), `PushKinematicTransforms = 1.50 ms` (vs `3.40 ms`, **-55.9%**), `PullSimulatedTransforms = 0.39 ms` (vs `4.01 ms`, **-90.3%**)
+    - **`cpuMsPerStep=0.474` (vs `0.520`, -8.8% — new low)**, `wallTimeS=0.253s` (`19.756x`), **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match)**
+  - `balls-idle` (`Block_Field`, 3s): **`wallS=0.0866` (`34.646x`, `avgMs=0.1443`, `lowMs=0.1089`, vs `0.0936 / 0.1559`, +8.1% faster — new best)**
+  - `drive-into-balls` (`Block_Field`, 5s): **`wallTimeS=0.616s` (`8.119x`, `avgMs=0.6070`, vs `0.671s / 0.6619`, +8.9% faster)**; `--ball-mode custom` **`wallS=0.310s` (`16.146x`, `avgMs=0.3028`, vs `0.335s / 0.3272`, +8.1% faster — new best)**
+  - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.856x`, `4w=79.875`, `8w=157.547`, `10w=195.067`, `12w=221.663`, **`16w=289.446 aggSimS/wallS (minSpeedX=15.829x, cpu=80.6%)`** (vs `238.249 / 12.680x`, **+21.5% aggregate throughput — new record**)
+  - **QA:** **`64 / 64`** non-excluded CTest suites passed (`78.63 s`, 8 pre-existing failing targets unchanged), `--scenario all` passed, `funnel-trace` **`4/5`** passed (Run 1 pre-existing multi-thread `JobSystemThreadPool` graze unchanged).

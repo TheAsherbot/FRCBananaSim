@@ -23,6 +23,7 @@
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Body/BodyActivationListener.h>
 
 #include <atomic>
 #include <array>
@@ -1189,6 +1190,33 @@ namespace FRCBananaSim::Physics
         }
     };
 
+    class BodyActivationListenerImpl final : public JPH::BodyActivationListener
+    {
+    public:
+        std::mutex deactivatedMutex;
+        std::vector<JPH::BodyID> deactivatedBodies;
+
+        void BeginStep()
+        {
+            std::lock_guard<std::mutex> lock(deactivatedMutex);
+            deactivatedBodies.clear();
+        }
+
+        void OnBodyActivated(const JPH::BodyID& /*inBodyID*/, JPH::uint64 /*inBodyUserData*/) override {}
+
+        void OnBodyDeactivated(const JPH::BodyID& inBodyID, JPH::uint64 /*inBodyUserData*/) override
+        {
+            std::lock_guard<std::mutex> lock(deactivatedMutex);
+            deactivatedBodies.push_back(inBodyID);
+        }
+    };
+
+    const std::vector<JPH::BodyID>& JoltContext::LastDeactivatedBodies() const
+    {
+        static const std::vector<JPH::BodyID> empty;
+        return bodyActivationListener ? bodyActivationListener->deactivatedBodies : empty;
+    }
+
     JoltContext::JoltContext()
         : isInitialized(false),
         tempAllocator(nullptr),
@@ -1279,6 +1307,8 @@ namespace FRCBananaSim::Physics
 
         contactListener = std::make_unique<ContactListenerImpl>();
         physicsSystem->SetContactListener(contactListener.get());
+        bodyActivationListener = std::make_unique<BodyActivationListenerImpl>();
+        physicsSystem->SetBodyActivationListener(bodyActivationListener.get());
 
         JPH::PhysicsSettings settings = physicsSystem->GetPhysicsSettings();
         settings.mNumVelocitySteps = PhysicsConfig::defaultVelocitySteps;
@@ -1303,8 +1333,10 @@ namespace FRCBananaSim::Physics
 
         if (physicsSystem)
         {
+            physicsSystem->SetBodyActivationListener(nullptr);
             physicsSystem->SetContactListener(nullptr);
         }
+        bodyActivationListener.reset();
         contactListener.reset();
         physicsSystem.reset();
         objectLayerPairFilter.reset();
@@ -1399,6 +1431,10 @@ namespace FRCBananaSim::Physics
         if (contactListener)
         {
             contactListener->BeginCompliantStep();
+        }
+        if (bodyActivationListener)
+        {
+            bodyActivationListener->BeginStep();
         }
 
         const bool prof = Telemetry::SliceProfiler::IsEnabled();
@@ -1500,16 +1536,15 @@ namespace FRCBananaSim::Physics
 
             // Prevent post-Update compliant forces from pushing grounded bodies through Floor/Field supports
             // without scanning all sleeping/unaffected balls (only clamp bodies touched by compliant impulses).
-            std::vector<uint32_t> clampedIndices;
-            clampedIndices.reserve(contactListener->compliantContacts.size() * 2);
+            compliantClampedIndicesScratch_.clear();
             auto clampBodySupport = [&](JPH::BodyID bid)
             {
                 const uint32_t idx = bid.GetIndex();
                 if (idx >= PhysicsConfig::maxBodies) return;
                 const auto& sup = contactListener->currSupportNormals[idx];
                 if (sup.count == 0 || sup.bodyId != bid) return;
-                if (std::find(clampedIndices.begin(), clampedIndices.end(), idx) != clampedIndices.end()) return;
-                clampedIndices.push_back(idx);
+                if (std::find(compliantClampedIndicesScratch_.begin(), compliantClampedIndicesScratch_.end(), idx) != compliantClampedIndicesScratch_.end()) return;
+                compliantClampedIndicesScratch_.push_back(idx);
                 JPH::Body* gpBody = lockInterface.TryGetBody(sup.bodyId);
                 if (!gpBody || !gpBody->IsDynamic()) return;
                 JPH::Vec3 v = gpBody->GetLinearVelocity();

@@ -40,6 +40,7 @@ namespace FRCBananaSim::Physics
     class ObjectVsBroadPhaseLayerFilterImpl;
     class ObjectLayerPairFilterImpl;
     class ContactListenerImpl;
+    class BodyActivationListenerImpl;
 
     /**
      * @class JoltContext
@@ -186,6 +187,9 @@ namespace FRCBananaSim::Physics
         /** Most recent completed physics step's contact sample. */
         ContactDiag::ContactStepSample GetLatestContactDiagnostics() const;
 
+        /** BodyIDs transitioned from active to asleep during the most recent Step(). */
+        const std::vector<JPH::BodyID>& LastDeactivatedBodies() const;
+
     private:
         bool isInitialized;
         std::unique_ptr<JPH::TempAllocator> tempAllocator;
@@ -194,6 +198,8 @@ namespace FRCBananaSim::Physics
         std::unique_ptr<ObjectVsBroadPhaseLayerFilterImpl> objectVsBroadPhaseLayerFilter;
         std::unique_ptr<ObjectLayerPairFilterImpl> objectLayerPairFilter;
         std::unique_ptr<ContactListenerImpl> contactListener;
+        std::unique_ptr<BodyActivationListenerImpl> bodyActivationListener;
         std::unique_ptr<JPH::PhysicsSystem> physicsSystem;
+        std::vector<uint32_t> compliantClampedIndicesScratch_;
     };
 }
