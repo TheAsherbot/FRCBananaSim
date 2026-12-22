@@ -10,8 +10,11 @@
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Physics/JoltContext.h"
 #include "Robot/Mechanisms/Components/CompositeMassComponent.h"
+#include <cstddef>
 #include <cstdint>
 #include <vector>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/vec3.hpp>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
 {
@@ -64,6 +67,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             {
                 ownedMask_[e] = 1;
             }
+            compCacheDirty_ = true;
         }
 
     private:
@@ -80,8 +84,38 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             glm::mat3 localInertia{ 0.0f };
         };
 
+        struct LinkKinPose
+        {
+            Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+            double mass = 0.0;
+            glm::vec3 relPos{ 0.0f };
+            glm::quat relRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3 comOffset{ 0.0f };
+            glm::mat3 localInertia{ 0.0f };
+        };
+
+        struct AssemblyRelCache
+        {
+            Core::ECS::Core::Entity chassisEntity = Core::ECS::Core::invalidEntity;
+            JPH::BodyID chassisBodyID{};
+            const Robot::Drivetrain::Model::SwerveDrivetrainModel* swerveModel = nullptr;
+            double chassisMass = 0.0;
+            glm::vec3 chassisComOffset{ 0.0f };
+            std::vector<glm::vec3> relPositions;
+            std::vector<glm::quat> relRotations;
+            std::vector<double> linkMasses;
+            bool valid = false;
+        };
+
+        void RefreshCompCacheIfNeeded();
+
         std::vector<std::uint8_t> ownedMask_;
+        std::vector<Core::ECS::Core::Entity> ownedComponents_;
+        std::size_t cachedCompCount_ = 0;
+        bool compCacheDirty_ = true;
         std::vector<LinkContribution> contributionsScratch_;
+        std::vector<LinkKinPose> linkPosesScratch_;
+        std::vector<AssemblyRelCache> assemblyCaches_;
         /**
          * @brief Calculates composite mass, CG, and Parallel Axis inertia for a single composite mass assembly.
          * @param comp Mutable reference to CompositeMassComponent.
