@@ -138,6 +138,18 @@ namespace FRCBananaSim::Renderer
         glm::vec3 colorOverride{ 1.0f };
         float intensityScale = 1.0f;
         bool castsShadow = true;
+
+        bool operator==(const LightIndividualOverride& o) const
+        {
+            return index == o.index
+                && enabled == o.enabled
+                && posOffset == o.posOffset
+                && aimOffset == o.aimOffset
+                && hasColorOverride == o.hasColorOverride
+                && colorOverride == o.colorOverride
+                && intensityScale == o.intensityScale
+                && castsShadow == o.castsShadow;
+        }
     };
 
     struct ArenaRigParams
@@ -155,6 +167,23 @@ namespace FRCBananaSim::Renderer
         float masterIntensity = 1.0f;
         float criTint = 0.0f;
         std::vector<LightIndividualOverride> individualOverrides;
+
+        bool operator==(const ArenaRigParams& o) const
+        {
+            return fixtureType == o.fixtureType
+                && arrangement == o.arrangement
+                && lightCount == o.lightCount
+                && ceilingHeightM == o.ceilingHeightM
+                && arenaLengthM == o.arenaLengthM
+                && arenaWidthM == o.arenaWidthM
+                && beamSpreadScale == o.beamSpreadScale
+                && kelvin == o.kelvin
+                && useCustomRgb == o.useCustomRgb
+                && customRgb == o.customRgb
+                && masterIntensity == o.masterIntensity
+                && criTint == o.criTint
+                && individualOverrides == o.individualOverrides;
+        }
     };
 
     struct ShadowSettings

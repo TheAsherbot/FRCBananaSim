@@ -91,14 +91,35 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        for (auto entity : scene.Query<DifferentialComponent>())
+        if (!ownedEntities_.empty())
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            if (auto* diff = scene.GetComponent<DifferentialComponent>(entity))
+            if (cacheDirty_)
             {
-                UpdateDifferential(*diff, dt);
+                cachedDiffs_.clear();
+                for (auto e : ownedEntities_)
+                {
+                    if (scene.GetComponent<DifferentialComponent>(e))
+                    {
+                        cachedDiffs_.push_back(e);
+                    }
+                }
+                cacheDirty_ = false;
             }
+            for (auto e : cachedDiffs_)
+            {
+                if (auto* diff = scene.GetComponent<DifferentialComponent>(e))
+                {
+                    UpdateDifferential(*diff, dt);
+                }
+            }
+            return;
         }
+
+        scene.Each<DifferentialComponent>([&](Core::ECS::Core::Entity entity, DifferentialComponent& diff)
+        {
+            if (!IsEntityOwned(entity)) return;
+            UpdateDifferential(diff, dt);
+        });
     }
 
     void DifferentialMechanismSystem::UpdateDifferential(DifferentialComponent& diff, double dt)

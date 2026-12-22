@@ -102,49 +102,67 @@ namespace FRCBananaSim::Robot::Sensors::Models
                                    stddev*Gauss(1,sampleIndex),
                                    stddev*Gauss(2,sampleIndex));
         }
-        const double scaleErr = 1.0 + sc * config.gyroScaleFactorErrorPpm * 1e-6;
-        glm::dvec3 noisyBodyOmega = trueAngularVelocityNWU * scaleErr + gyroBias + gyroNoise;
+        const glm::dvec3 scaleErrVec(1.0 + sc * config.gyroScaleFactorErrorPpm * 1e-6);
+        glm::dvec3 noisyBodyOmega = trueAngularVelocityNWU * scaleErrVec + gyroBias + gyroNoise;
+
+        const bool mountIsIdentity =
+            config.mountRotationQuat.x == 0.0 && config.mountRotationQuat.y == 0.0 &&
+            config.mountRotationQuat.z == 0.0 && std::abs(config.mountRotationQuat.w) == 1.0;
 
         // Transform angular velocity from body frame to sensor mounting frame
-        glm::dmat3 mountRotInv = glm::transpose(glm::mat3_cast(config.mountRotationQuat));
-        measuredAngularVelocity = mountRotInv * noisyBodyOmega;
+        glm::dmat3 mountRotInv(1.0);
+        if (!mountIsIdentity)
+        {
+            mountRotInv = glm::transpose(glm::mat3_cast(config.mountRotationQuat));
+            measuredAngularVelocity = mountRotInv * noisyBodyOmega;
+        }
+        else
+        {
+            measuredAngularVelocity = noisyBodyOmega;
+        }
 
-        // 3. Yaw anchored to true chassis orientation, unwrapped for
-        // continuity. Open-loop integration of angular velocity diverges
-        // permanently from plant heading whenever the kinematic chassis
-        // body and the swerve plant disagree (settle spin, contact torque,
-        // velocity handoff), which field-centric control then chases. The
-        // orientation passed in is ground truth (SensorSystem feeds the
-        // swerve plant orientation when a drivetrain is present); gyro
-        // rate/noise above still model the transducer output.
-        // Sensor-frame orientation: yaw/pitch/roll, rates, and accel all
-        // describe the same mounted sensor, so the mount rotation applies
-        // here exactly as it does to rates/accel above/below.
-        // Reported heading integrates noisy rate via error quaternion:
-        // bias/noise/scale error accumulate as real heading drift.
-        // Noise off => error identity => identical to true orientation.
+        // 3. Yaw anchored to true chassis orientation, unwrapped for continuity.
         if (sc > 0)
         {
             glm::dvec3 errRate = gyroBias + gyroNoise +
-                trueAngularVelocityNWU * (scaleErr - 1.0);
+                trueAngularVelocityNWU * (scaleErrVec.x - 1.0);
             glm::dquat omegaQ(0.0, errRate.x, errRate.y, errRate.z);
             glm::dquat dq = errorQuat * omegaQ;
             errorQuat = glm::normalize(glm::dquat(
                 errorQuat.w + 0.5*dt*dq.w, errorQuat.x + 0.5*dt*dq.x,
                 errorQuat.y + 0.5*dt*dq.y, errorQuat.z + 0.5*dt*dq.z));
         }
-        orientationQuat = glm::normalize(chassisOrientationNWU * config.mountRotationQuat * errorQuat);
+
+        const bool errorIsIdentity =
+            errorQuat.x == 0.0 && errorQuat.y == 0.0 && errorQuat.z == 0.0 && std::abs(errorQuat.w) == 1.0;
+        if (errorIsIdentity)
+        {
+            headingErrorRad = 0.0;
+        }
+        else
         {
             glm::dmat3 eMat = glm::mat3_cast(errorQuat);
             headingErrorRad = std::atan2(eMat[0][1], eMat[0][0]);
         }
+
+        const glm::dquat chassisQuatNorm = glm::normalize(chassisOrientationNWU);
+        if (mountIsIdentity && errorIsIdentity)
         {
-            glm::dmat3 oMat = glm::mat3_cast(orientationQuat);
+            orientationQuat = chassisQuatNorm;
+        }
+        else
+        {
+            orientationQuat = glm::normalize(chassisQuatNorm * config.mountRotationQuat * errorQuat);
+        }
+
+        const glm::dmat3 oMat = glm::mat3_cast(orientationQuat);
+        {
             const double orientationYawRad = std::atan2(oMat[0][1], oMat[0][0]);
             if (hasPreviousOrientationYaw)
             {
                 double deltaYaw = orientationYawRad - previousOrientationYawRad;
-                deltaYaw = std::atan2(std::sin(deltaYaw), std::cos(deltaYaw));
+                while (deltaYaw > std::numbers::pi) deltaYaw -= 2.0 * std::numbers::pi;
+                while (deltaYaw < -std::numbers::pi) deltaYaw += 2.0 * std::numbers::pi;
                 continuousYawRad += deltaYaw;
             }
             else
@@ -155,10 +173,9 @@ namespace FRCBananaSim::Robot::Sensors::Models
             previousOrientationYawRad = orientationYawRad;
         }
 
-        // Extract continuous Euler angles (Yaw, Pitch, Roll)
-        glm::dmat3 rMat = glm::mat3_cast(orientationQuat);
-        pitchRad = std::asin(std::clamp(-rMat[0][2], -1.0, 1.0));
-        rollRad = std::atan2(rMat[1][2], rMat[2][2]);
+        // Extract continuous Euler angles (Yaw, Pitch, Roll) reusing oMat
+        pitchRad = std::asin(std::clamp(-oMat[0][2], -1.0, 1.0));
+        rollRad = std::atan2(oMat[1][2], oMat[2][2]);
 
         // 4. Accelerometer Specific Force Calculation
         // World gravity vector in NWU (+Z is Up): g = (0, 0, -9.80665 m/s^2)
@@ -168,20 +185,22 @@ namespace FRCBananaSim::Robot::Sensors::Models
         glm::dvec3 specForceWorld = cgWorldAccelerationNWU - worldGravity;
 
         // Rotate into chassis body frame: a_spec_body = R_world_to_body * a_spec_world
-        glm::dmat3 chassisRotInv = glm::transpose(glm::mat3_cast(chassisOrientationNWU));
-        glm::dvec3 specForceBodyCG = chassisRotInv * specForceWorld;
+        const glm::dmat3 chassisRotInv = (mountIsIdentity && errorIsIdentity)
+            ? glm::transpose(oMat)
+            : glm::transpose(glm::mat3_cast(chassisQuatNorm));
+        glm::dvec3 totalBodySpecificForce = chassisRotInv * specForceWorld;
 
-        // Lever-arm tangential acceleration: a_tan = alpha x r
-        glm::dvec3 aTangential = glm::cross(angularAcceleration, config.mountOffsetM);
-
-        // Lever-arm centripetal acceleration: a_cent = omega x (omega x r)
-        glm::dvec3 aCentripetal = glm::cross(trueAngularVelocityNWU,
-            glm::cross(trueAngularVelocityNWU, config.mountOffsetM));
-
-        glm::dvec3 totalBodySpecificForce = specForceBodyCG + aTangential + aCentripetal;
+        if (config.mountOffsetM.x != 0.0 || config.mountOffsetM.y != 0.0 || config.mountOffsetM.z != 0.0)
+        {
+            // Lever-arm tangential + centripetal acceleration
+            glm::dvec3 aTangential = glm::cross(angularAcceleration, config.mountOffsetM);
+            glm::dvec3 aCentripetal = glm::cross(trueAngularVelocityNWU,
+                glm::cross(trueAngularVelocityNWU, config.mountOffsetM));
+            totalBodySpecificForce += aTangential + aCentripetal;
+        }
 
         // Transform into IMU mounting frame
-        glm::dvec3 mountSpecificForce = mountRotInv * totalBodySpecificForce;
+        glm::dvec3 mountSpecificForce = mountIsIdentity ? totalBodySpecificForce : (mountRotInv * totalBodySpecificForce);
 
         // Accelerometer white noise injection
         mountSpecificForce *= (1.0 + sc * config.accelScaleFactorErrorPpm * 1e-6);

@@ -45,7 +45,7 @@ namespace FRCBananaSim::Headless
 
     enum class FieldExtent { None, Quarter, Half, Full };
     enum class BallCount { None, Few, Half, Full };
-    enum class LimelightMode { None, Analytical, Full };
+    enum class LimelightMode { None, Analytical, Hybrid, Full };
     enum class MatchPhase { Auto, Teleop, Full };
     enum class BatteryMode { Fresh, Sagging };
 
@@ -91,8 +91,13 @@ namespace FRCBananaSim::Headless
     }
     inline const char* ToString(LimelightMode v)
     {
-        switch (v) { case LimelightMode::None: return "none";
-                     case LimelightMode::Analytical: return "analytical"; default: return "full"; }
+        switch (v)
+        {
+        case LimelightMode::None:       return "none";
+        case LimelightMode::Analytical: return "analytical";
+        case LimelightMode::Hybrid:     return "hybrid";
+        default:                        return "full";
+        }
     }
     inline const char* ToString(MatchPhase v)
     {
@@ -125,8 +130,9 @@ namespace FRCBananaSim::Headless
     inline bool ParseLimelightMode(const std::string& s, LimelightMode& out)
     {
         if (s == "none") out = LimelightMode::None;
-        else if (s == "analytical") out = LimelightMode::Analytical;
-        else if (s == "full") out = LimelightMode::Full;
+        else if (s == "analytical" || s == "fast") out = LimelightMode::Analytical;
+        else if (s == "hybrid") out = LimelightMode::Hybrid;
+        else if (s == "full" || s == "vision" || s == "vision-only") out = LimelightMode::Full;
         else return false;
         return true;
     }
@@ -194,9 +200,9 @@ namespace FRCBananaSim::Headless
             // Pixel vision renders camera frames on a GL context;
             // the headless worker has none. Fail visibly instead of
             // silently running without the selected vision.
-            error = "--limelight full (Block 11 pixel vision) needs a GL renderer and "
-                    "cannot run in FRCBananaSimHeadless; use --limelight analytical "
-                    "for headless workers or Main/watched member for full vision";
+            error = "--limelight full/vision (Block 11 pixel vision) needs a GL renderer and "
+                    "cannot run in FRCBananaSimHeadless; use --limelight fast|analytical or "
+                    "--limelight hybrid for headless workers, or Main/watched member for vision only";
             return false;
         }
         return true;

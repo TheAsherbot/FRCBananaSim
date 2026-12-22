@@ -18,16 +18,34 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             double efficiency,
             uint32_t motorCount)
         {
-            Actuation::DCMotorModel m(
+            const uint32_t n = std::max<uint32_t>(1u, motorCount);
+            if (baseMotor.GetGearRatio() == gearRatio &&
+                baseMotor.GetGearboxEfficiency() == efficiency)
+            {
+                return (n <= 1u) ? baseMotor : baseMotor.WithMotorCount(n);
+            }
+            if (n <= 1u)
+            {
+                return Actuation::DCMotorModel(
+                    baseMotor.GetNominalVoltage(),
+                    baseMotor.GetStallTorque(),
+                    baseMotor.GetStallCurrent(),
+                    baseMotor.GetFreeSpeed(),
+                    baseMotor.GetFreeCurrent(),
+                    baseMotor.GetRotorInertia(),
+                    gearRatio,
+                    efficiency);
+            }
+            const double nf = static_cast<double>(n);
+            return Actuation::DCMotorModel(
                 baseMotor.GetNominalVoltage(),
-                baseMotor.GetStallTorque(),
-                baseMotor.GetStallCurrent(),
+                baseMotor.GetStallTorque() * nf,
+                baseMotor.GetStallCurrent() * nf,
                 baseMotor.GetFreeSpeed(),
-                baseMotor.GetFreeCurrent(),
-                baseMotor.GetRotorInertia(),
+                baseMotor.GetFreeCurrent() * nf,
+                baseMotor.GetRotorInertia() * nf,
                 gearRatio,
                 efficiency);
-            return m.WithMotorCount(std::max<uint32_t>(1u, motorCount));
         }
 
         double ComputeCommandVoltage(
@@ -177,7 +195,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
             const double dElec = (brakeMode || std::abs(appliedV) > 1e-3) ? affine.electricalDamping : 0.0;
             const auto clamped = motor.ApplyStatorCurrentLimit({ affine.stallTorqueCommanded, dElec }, omega, limitA);
 
-            const double tauGrav = -params.gravityTorquePeakNm * std::cos(theta + params.comAngleOffsetRad);
+            const double tauGrav = (params.gravityTorquePeakNm == 0.0)
+                ? 0.0
+                : (-params.gravityTorquePeakNm * std::cos(theta + params.comAngleOffsetRad));
             const double tauSpring = params.useGasStrutCosine
                 ? (params.constantSpringPreloadNm * std::cos(theta - params.springZeroAngleRad))
                 : (params.constantSpringPreloadNm + params.springStiffnessNmPerRad * (params.springZeroAngleRad - theta));
@@ -391,8 +411,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Model
 
             const double tauCmdA = (t00 * affA.stallTorqueCommanded + t10 * affB.stallTorqueCommanded) * eff;
             const double tauCmdB = (t01 * affA.stallTorqueCommanded + t11 * affB.stallTorqueCommanded) * eff;
-            const double tauGravA = -params.gravityTorquePeakANm * std::cos(qA);
-            const double tauGravB = -params.gravityTorquePeakBNm * std::cos(qB);
+            const double tauGravA = (params.gravityTorquePeakANm == 0.0)
+                ? 0.0
+                : (-params.gravityTorquePeakANm * std::cos(qA));
+            const double tauGravB = (params.gravityTorquePeakBNm == 0.0)
+                ? 0.0
+                : (-params.gravityTorquePeakBNm * std::cos(qB));
 
             double tauDriveA = tauCmdA + tauGravA + externalJointTorqueANm - (d00 * dqA + d01 * dqB);
             double tauDriveB = tauCmdB + tauGravB + externalJointTorqueBNm - (d10 * dqA + d11 * dqB);

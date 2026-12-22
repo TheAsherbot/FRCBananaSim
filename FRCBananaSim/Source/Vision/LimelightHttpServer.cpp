@@ -311,15 +311,28 @@ setInterval(pollTelemetry, 200);
         int quality,
         std::vector<uint8_t>& outJpeg)
     {
+        thread_local std::vector<uint8_t> s_scratchRgb;
+        return EncodeRgbaToJpeg(width, height, rgbaTopToBottom, quality, outJpeg, s_scratchRgb);
+    }
+
+    bool LimelightHttpServer::EncodeRgbaToJpeg(
+        int width,
+        int height,
+        const uint8_t* rgbaTopToBottom,
+        int quality,
+        std::vector<uint8_t>& outJpeg,
+        std::vector<uint8_t>& scratchRgb)
+    {
         if (!rgbaTopToBottom || width <= 0 || height <= 0) return false;
         outJpeg.clear();
-        std::vector<uint8_t> rgb(static_cast<size_t>(width) * static_cast<size_t>(height) * 3u);
         const size_t pxCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        scratchRgb.resize(pxCount * 3u);
+        uint8_t* dst = scratchRgb.data();
         for (size_t i = 0; i < pxCount; ++i)
         {
-            rgb[i * 3 + 0] = rgbaTopToBottom[i * 4 + 0];
-            rgb[i * 3 + 1] = rgbaTopToBottom[i * 4 + 1];
-            rgb[i * 3 + 2] = rgbaTopToBottom[i * 4 + 2];
+            dst[i * 3 + 0] = rgbaTopToBottom[i * 4 + 0];
+            dst[i * 3 + 1] = rgbaTopToBottom[i * 4 + 1];
+            dst[i * 3 + 2] = rgbaTopToBottom[i * 4 + 2];
         }
         const int ok = stbi_write_jpg_to_func(
             StbiVecWrite,
@@ -327,7 +340,7 @@ setInterval(pollTelemetry, 200);
             width,
             height,
             3,
-            rgb.data(),
+            dst,
             std::clamp(quality, 10, 100));
         return ok != 0 && !outJpeg.empty();
     }

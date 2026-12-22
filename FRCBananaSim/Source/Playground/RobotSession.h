@@ -390,17 +390,17 @@ namespace FRCBananaSim::Session
     inline TransportState PollTransports(
         TransportSession& session,
         Bridge::SharedMemoryBridge& sharedBridge,
-        Bridge::HALSimWebSocketServer& wsServer,
+        Bridge::HALSimWebSocketServer* wsServer,
         Control::SimInputs& inputs)
     {
         TransportState state;
         const bool sharedConnected = sharedBridge.IsClientConnected();
-        const bool wsConnected = wsServer.IsClientConnected();
+        const bool wsConnected = wsServer ? wsServer->IsClientConnected() : false;
         state.active = sharedConnected ? ActiveTransport::SharedMemory
             : wsConnected ? ActiveTransport::WebSocket
             : ActiveTransport::None;
 
-        const uint64_t wsEpoch = wsServer.SessionEpoch();
+        const uint64_t wsEpoch = wsServer ? wsServer->SessionEpoch() : 0;
         const uint64_t sharedEpoch = sharedBridge.SessionEpoch();
         const bool sessionChanged = !session.initialized ||
             state.active != session.lastActive ||
@@ -428,17 +428,17 @@ namespace FRCBananaSim::Session
             state.autonomous = sharedBridge.Autonomous();
             state.testMode = sharedBridge.TestMode();
         }
-        else if (state.active == ActiveTransport::WebSocket)
+        else if (state.active == ActiveTransport::WebSocket && wsServer)
         {
-            wsServer.UpdateInputs(inputs);
-            state.stale = wsServer.IsInputStale();
-            state.eStopped = wsServer.IsEStopped();
+            wsServer->UpdateInputs(inputs);
+            state.stale = wsServer->IsInputStale();
+            state.eStopped = wsServer->IsEStopped();
             // No DriverStation packet yet means disabled; never force enabled.
             state.robotEnabled = !state.stale &&
-                wsServer.HasReceivedDriverStationState() &&
-                wsServer.IsDriverStationEnabled() && !state.eStopped;
-            state.autonomous = wsServer.IsAutonomous();
-            state.testMode = wsServer.IsTestMode();
+                wsServer->HasReceivedDriverStationState() &&
+                wsServer->IsDriverStationEnabled() && !state.eStopped;
+            state.autonomous = wsServer->IsAutonomous();
+            state.testMode = wsServer->IsTestMode();
             if (state.stale)
                 Control::ClearMotorDemands(inputs);
         }
@@ -456,15 +456,32 @@ namespace FRCBananaSim::Session
         return state;
     }
 
+    inline TransportState PollTransports(
+        TransportSession& session,
+        Bridge::SharedMemoryBridge& sharedBridge,
+        Bridge::HALSimWebSocketServer& wsServer,
+        Control::SimInputs& inputs)
+    {
+        return PollTransports(session, sharedBridge, &wsServer, inputs);
+    }
+
+    inline void SendTransportOutputs(const TransportState& state,
+        Bridge::SharedMemoryBridge& sharedBridge,
+        Bridge::HALSimWebSocketServer* wsServer,
+        const Control::SimOutputs& outputs)
+    {
+        if (state.active == ActiveTransport::SharedMemory)
+            sharedBridge.SendOutputs(outputs);
+        else if (state.active == ActiveTransport::WebSocket && wsServer)
+            wsServer->SendOutputs(outputs);
+    }
+
     inline void SendTransportOutputs(const TransportState& state,
         Bridge::SharedMemoryBridge& sharedBridge,
         Bridge::HALSimWebSocketServer& wsServer,
         const Control::SimOutputs& outputs)
     {
-        if (state.active == ActiveTransport::SharedMemory)
-            sharedBridge.SendOutputs(outputs);
-        else if (state.active == ActiveTransport::WebSocket)
-            wsServer.SendOutputs(outputs);
+        SendTransportOutputs(state, sharedBridge, &wsServer, outputs);
     }
 
     /**
@@ -554,7 +571,8 @@ namespace FRCBananaSim::Session
      */
     inline Core::ECS::Core::Entity CreateFieldGround(
         Core::ECS::Core::Scene& scene, const glm::vec3& centerXZ,
-        const glm::vec2& sizeXZ, const glm::vec3& color)
+        const glm::vec2& sizeXZ, const glm::vec3& color,
+        bool attachVisuals = true)
     {
         using namespace Physics::Components;
         auto ground = scene.CreateEntity();
@@ -562,10 +580,13 @@ namespace FRCBananaSim::Session
             glm::vec3(centerXZ.x, -0.05f, centerXZ.z),
             glm::vec3(sizeXZ.x, 0.10f, sizeXZ.y));
 
-        Renderer::Components::MeshComponent mesh;
-        mesh.shape = Renderer::Components::PrimitiveShape::Plane;
-        mesh.color = color;
-        scene.AddComponent(ground, mesh);
+        if (attachVisuals)
+        {
+            Renderer::Components::MeshComponent mesh;
+            mesh.shape = Renderer::Components::PrimitiveShape::Plane;
+            mesh.color = color;
+            scene.AddComponent(ground, mesh);
+        }
 
         RigidBodyComponent rb;
         rb.motionType = BodyMotionType::Static;
@@ -612,7 +633,8 @@ namespace FRCBananaSim::Session
     inline Core::ECS::Core::Entity SpawnGamePieceBall(
         Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot,
         const glm::vec3& pos, const glm::vec3& velocity,
-        const BallParams& params = BallParams{})
+        const BallParams& params = BallParams{},
+        bool attachVisuals = true)
     {
         using namespace Physics::Components;
         // Resolved NWU size; engine scale is (width, up, length).
@@ -625,14 +647,17 @@ namespace FRCBananaSim::Session
         AttachTransforms(scene, ball, pos,
                          glm::vec3(sizeNwu.y, sizeNwu.z, sizeNwu.x));
 
-        Renderer::Components::MeshComponent mesh;
-        mesh.shape = params.shape == "Box"
-            ? Renderer::Components::PrimitiveShape::Cube
-            : (params.shape == "Cylinder" || params.shape == "Capsule")
-            ? Renderer::Components::PrimitiveShape::Cylinder
-            : Renderer::Components::PrimitiveShape::Sphere;
-        mesh.color = params.colorRgb;
-        scene.AddComponent(ball, mesh);
+        if (attachVisuals)
+        {
+            Renderer::Components::MeshComponent mesh;
+            mesh.shape = params.shape == "Box"
+                ? Renderer::Components::PrimitiveShape::Cube
+                : (params.shape == "Cylinder" || params.shape == "Capsule")
+                ? Renderer::Components::PrimitiveShape::Cylinder
+                : Renderer::Components::PrimitiveShape::Sphere;
+            mesh.color = params.colorRgb;
+            scene.AddComponent(ball, mesh);
+        }
 
         RigidBodyComponent rb;
         rb.motionType = BodyMotionType::Dynamic;

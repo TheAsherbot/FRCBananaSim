@@ -305,6 +305,8 @@ static void RenderLeftPanel(FieldBuilderState& state,char* packPath,size_t packP
       if(ImGui::InputText("Season name",name,sizeof(name))) m.seasonName=name; }
     LabeledInputDouble("Field length X (m)",&m.fieldLengthM);
     LabeledInputDouble("Field width Y (m)",&m.fieldWidthM);
+    ImGui::Checkbox("Spawn pieces on load",&m.spawnPiecesOnLoad);
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Off: field loads with no game pieces (bare geometry). Default on.");
     { char glb[256]; std::snprintf(glb,sizeof(glb),"%s",m.visualGlb.c_str());
       if(ImGui::InputText("Visual GLB file",glb,sizeof(glb))) m.visualGlb=glb; }
     // Visual alignment nudge: automatic alignment centers the
@@ -2593,6 +2595,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 ?ImGuiTabItemFlags_SetSelected:0)){
         ImGui::TextWrapped("Piece configuration lives in the field pack. "
             "Calibrate mass/friction/restitution in the calibration app.");
+        ImGui::Checkbox("Use Custom Sphere Solver (Level 3)", &m.customSpherePhysics);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Optimized spatial-hash sphere physics for games with many balls (100-500+). Off = default Jolt physics.");
         ExpandCollapseButtons(ui.forcePieces);
         ImGui::SameLine();
         ImGui::TextDisabled("%zu piece types, %zu spawns",

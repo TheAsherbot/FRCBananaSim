@@ -28,6 +28,7 @@
 #include "Interaction/Systems/RollerContactSystem.h"
 #include "Actuation/Components/BatteryComponent.h"
 #include "Actuation/DCMotorModel.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include <unordered_set>
 #include <unordered_set>
@@ -2486,95 +2487,172 @@ namespace FRCBananaSim::Robot
         Core::ECS::Core::Scene& scene = *robot.scene;
         const glm::dvec3 downEngine(0.0, -1.0, 0.0);
 
+        struct CachedLinkPose
+        {
+            Core::ECS::Core::Entity entity = Core::ECS::Core::invalidEntity;
+            glm::vec3 pos{ 0.0f };
+            glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        };
+
+        std::array<CachedLinkPose, 8> linkCache;
+        size_t linkCacheCount = 0;
+
+        auto anchorWorld = [&](const NetAnchorRuntime& anchor) -> glm::dvec3 {
+            const auto e = anchor.linkEntity;
+            if (e == Core::ECS::Core::invalidEntity)
+            {
+                return glm::dvec3(anchor.localOffsetEngine);
+            }
+            for (size_t i = 0; i < linkCacheCount; ++i)
+            {
+                if (linkCache[i].entity == e)
+                {
+                    return glm::dvec3(linkCache[i].pos + (linkCache[i].rot * anchor.localOffsetEngine));
+                }
+            }
+            glm::vec3 pos(0.0f);
+            glm::quat rot(1.0f, 0.0f, 0.0f, 0.0f);
+            if (scene.IsEntityValid(e))
+            {
+                if (const auto* wt = scene.GetComponent<Core::ECS::Components::WorldTransformComponent>(e))
+                {
+                    pos = wt->worldPosition;
+                    rot = wt->worldRotation;
+                }
+                else if (const auto* tc = scene.GetComponent<Core::ECS::Components::TransformComponent>(e))
+                {
+                    pos = tc->position;
+                    rot = tc->rotation;
+                }
+            }
+            if (linkCacheCount < linkCache.size())
+            {
+                linkCache[linkCacheCount++] = { e, pos, rot };
+            }
+            return glm::dvec3(pos + (rot * anchor.localOffsetEngine));
+        };
+
+        std::array<Schema::NetGeometry::StationEdge, 32> stationStack;
+        std::vector<Schema::NetGeometry::StationEdge> stationHeap;
+
         for (const auto& net : robot.nets)
         {
-            if (net.stations.size() < 2) continue;
-            auto anchorWorld = [&](const NetAnchorRuntime& anchor) {
-                // ECS transforms after joint FK are the truth for kinematic
-                // links and for the chassis handoff, same source the link
-                // colliders are pushed from.
-                return glm::dvec3(LinkFrame::GetWorld(
-                    scene, anchor.linkEntity, anchor.localOffsetEngine,
-                    glm::quat(1.0f, 0.0f, 0.0f, 0.0f), nullptr).position);
-            };
+            const size_t stationCount = net.stations.size();
+            if (stationCount < 2) continue;
 
-            // Segments are stored span-major, so cache the current span's
-            // station edges instead of allocating per call.
+            Schema::NetGeometry::StationEdge* stationEdges = stationStack.data();
+            if (stationCount > stationStack.size())
+            {
+                stationHeap.resize(stationCount);
+                stationEdges = stationHeap.data();
+            }
+            for (size_t s = 0; s < stationCount; ++s)
+            {
+                stationEdges[s] = { anchorWorld(net.stations[s].left), anchorWorld(net.stations[s].right) };
+            }
+
+            const double sagM = net.config.sagM;
+            const int segsPerSpan = net.config.segmentsPerSpan > 0 ? net.config.segmentsPerSpan : 1;
+            const double invN = 1.0 / static_cast<double>(segsPerSpan);
+
             int cachedSpan = -1;
-            Schema::NetGeometry::StationEdge edgeA, edgeB;
+            int expectedNextSeg = -1;
+            Schema::NetGeometry::StationEdge edgeA, edgeB, prevEndEdge;
+
             for (const auto& segment : net.segments)
             {
                 if (segment.spanIndex != cachedSpan)
                 {
                     cachedSpan = segment.spanIndex;
-                    const auto& a = net.stations[static_cast<size_t>(cachedSpan)];
-                    const auto& b = net.stations[static_cast<size_t>(cachedSpan) + 1];
-                    edgeA = { anchorWorld(a.left), anchorWorld(a.right) };
-                    edgeB = { anchorWorld(b.left), anchorWorld(b.right) };
+                    edgeA = stationEdges[static_cast<size_t>(cachedSpan)];
+                    edgeB = stationEdges[static_cast<size_t>(cachedSpan) + 1];
+                    expectedNextSeg = -1;
                 }
-                const auto pose = Schema::NetGeometry::SegmentPoseAt(
-                    edgeA, edgeB, segment.segmentIndex, net.config.segmentsPerSpan,
-                    net.config.sagM, downEngine);
+
+                const int idx = segment.segmentIndex;
+                const Schema::NetGeometry::StationEdge e0 = (idx == expectedNextSeg)
+                    ? prevEndEdge
+                    : Schema::NetGeometry::EdgeAt(edgeA, edgeB, static_cast<double>(idx) * invN, sagM, downEngine);
+                const Schema::NetGeometry::StationEdge e1 = Schema::NetGeometry::EdgeAt(
+                    edgeA, edgeB, static_cast<double>(idx + 1) * invN, sagM, downEngine);
+                prevEndEdge = e1;
+                expectedNextSeg = idx + 1;
+
+                const auto pose = Schema::NetGeometry::PoseBetweenEdges(e0, e1);
+                const glm::vec3 centerF(pose.center);
+                const glm::quat rotF(pose.rotation);
 
                 if (auto* tc = scene.GetComponent<Core::ECS::Components::TransformComponent>(segment.entity))
                 {
-                    tc->position = glm::vec3(pose.center);
-                    tc->rotation = glm::quat(pose.rotation);
+                    tc->position = centerF;
+                    tc->rotation = rotF;
                 }
                 if (auto* wt = scene.GetComponent<Core::ECS::Components::WorldTransformComponent>(segment.entity))
                 {
-                    wt->worldPosition = glm::vec3(pose.center);
-                    wt->worldRotation = glm::quat(pose.rotation);
+                    wt->worldPosition = centerF;
+                    wt->worldRotation = rotF;
                 }
             }
         }
     }
 
-    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt)
+    void RobotAssembler::StepPrePhysicsIsolatedPlant(AssembledRobot& robot, double dt, bool includeJointAndNetFk)
     {
-        SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
 
-        // Stage 2: ElevatorSystem (Linear motor forces, Coulomb friction stick, cascade/continuous rigging)
-        if (robot.mechanismsEnabled && robot.elevatorSystem)
+        // Stage 2: ElevatorSystem, MechanismSystem, DifferentialMechanismSystem
         {
-            robot.elevatorSystem->FixedUpdate(dt);
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preElevMechDiffNs);
+            if (robot.mechanismsEnabled && robot.elevatorSystem)
+            {
+                robot.elevatorSystem->FixedUpdate(dt);
+            }
+            if (robot.mechanismsEnabled && robot.mechanismSystem)
+            {
+                robot.mechanismSystem->FixedUpdate(dt);
+            }
+            if (robot.mechanismsEnabled && robot.differentialSystem)
+            {
+                robot.differentialSystem->FixedUpdate(dt);
+            }
         }
 
-        // Stage 3: MechanismSystem (Arm hinge torques, Coulomb stick latching, four-bar loop closure, couplings)
-        if (robot.mechanismsEnabled && robot.mechanismSystem)
+        // Stage 3c: JointKinematicsSystem & net visuals when Jolt will step.
+        if (includeJointAndNetFk && robot.jointKinematicsSystem)
         {
-            robot.mechanismSystem->FixedUpdate(dt);
-        }
-
-        // Stage 3b: DifferentialMechanismSystem (Coupled 2-DOF semi-implicit differential drives)
-        if (robot.mechanismsEnabled && robot.differentialSystem)
-        {
-            robot.differentialSystem->FixedUpdate(dt);
-        }
-
-        // Stage 3c: JointKinematicsSystem (place link visuals/colliders from
-        // ODE mechanism state before roller contact and composite mass)
-        if (robot.jointKinematicsSystem)
-        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preJointKinematics1Ns);
             robot.jointKinematicsSystem->FixedUpdate(dt);
         }
+        if (includeJointAndNetFk)
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preNetTransforms1Ns);
+            UpdateNetTransforms(robot);
+        }
+    }
 
-        // Nets follow their anchor links immediately after FK so the
-        // kinematic segment bodies Jolt pushes this step are current.
-        UpdateNetTransforms(robot);
+    void RobotAssembler::StepPrePhysicsRollersAndDynamics(AssembledRobot& robot, double dt, double rollerDt)
+    {
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+
+        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
+        const bool joltStepActive = (effectiveRollerDt > 0.0);
 
         // Keep child-link and net subshapes inside the chassis MutableCompoundShape synchronized
         // with their forward-kinematic transforms in base_link local coordinates.
-        if (robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
+        if (joltStepActive && robot.scene && robot.physicsSystem && !robot.attachedChassisSubShapes.empty())
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preAttachedSubShapesNs);
             auto* chassisRb = robot.scene->GetComponent<Physics::Components::RigidBodyComponent>(robot.chassisEntity);
             auto* chassisTc = robot.scene->GetComponent<Core::ECS::Components::TransformComponent>(robot.chassisEntity);
             if (chassisRb && chassisTc && !chassisRb->bodyID.IsInvalid())
             {
                 const glm::vec3 basePos = chassisTc->position;
                 const glm::quat baseRot = chassisTc->rotation;
-                const glm::quat invBaseRot = glm::inverse(baseRot);
-                std::vector<Physics::Systems::PhysicsSystem::MutableSubShapePoseUpdate> updates;
+                const glm::quat invBaseRot = glm::conjugate(baseRot);
+                auto& updates = robot.scratchSubShapeUpdates;
+                updates.clear();
                 Physics::JoltContext& joltCtx = robot.physicsSystem->GetJoltContext();
 
                 for (auto& entry : robot.attachedChassisSubShapes)
@@ -2589,24 +2667,41 @@ namespace FRCBananaSim::Robot
                         localRot = -localRot;
                     }
 
+                    if (localPos == entry.lastLocalPos && localRot == entry.lastLocalRot)
+                    {
+                        if (entry.hadMotionLastStep)
+                        {
+                            joltCtx.UpdateSubShapeMotion(
+                                chassisRb->bodyID, entry.subShapeTag,
+                                JPH::Vec3(localPos.x, localPos.y, localPos.z),
+                                JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                            entry.hadMotionLastStep = false;
+                        }
+                        continue;
+                    }
+
                     const glm::vec3 dPos = localPos - entry.lastLocalPos;
-                    const glm::quat dq = localRot * glm::inverse(entry.lastLocalRot);
-                    const float cosHalf = std::clamp(std::abs(dq.w), 0.0f, 1.0f);
-                    const float angleRad = 2.0f * std::acos(cosHalf);
+                    const float cosHalf = std::clamp(std::abs(glm::dot(localRot, entry.lastLocalRot)), 0.0f, 1.0f);
+                    const float angleRad = (cosHalf >= 1.0f) ? 0.0f : (2.0f * std::acos(cosHalf));
                     const bool moved = (glm::dot(dPos, dPos) > 1e-12f) || (angleRad > 1e-6f);
 
                     if (moved)
                     {
                         updates.push_back({ entry.subShapeIndex, localPos, localRot });
-                        if (dt > 1e-7)
+                        if (effectiveRollerDt > 1e-7)
                         {
-                            const glm::vec3 vRel = dPos / static_cast<float>(dt);
+                            const float invSubshapeDt = 1.0f / static_cast<float>(effectiveRollerDt);
+                            const glm::vec3 vRel = dPos * invSubshapeDt;
                             glm::vec3 wRel(0.0f);
-                            const glm::vec3 dqVec(dq.x, dq.y, dq.z);
-                            const float vecLen = glm::length(dqVec);
-                            if (vecLen > 1e-6f && angleRad > 1e-6f)
+                            if (angleRad > 1e-6f)
                             {
-                                wRel = (dqVec / vecLen) * (angleRad / static_cast<float>(dt));
+                                const glm::quat dq = localRot * glm::conjugate(entry.lastLocalRot);
+                                const glm::vec3 dqVec(dq.x, dq.y, dq.z);
+                                const float vecLen = glm::length(dqVec);
+                                if (vecLen > 1e-6f)
+                                {
+                                    wRel = (dqVec / vecLen) * (angleRad * invSubshapeDt);
+                                }
                             }
                             joltCtx.UpdateSubShapeMotion(
                                 chassisRb->bodyID, entry.subShapeTag,
@@ -2638,27 +2733,33 @@ namespace FRCBananaSim::Robot
         // Stage 3c: RollerContactSystem (Physical compliant roller contact & signed motor load torque).
         // Only runs when Jolt will step this substep (effectiveRollerDt > 0), preventing
         // multiple Jolt AddForce accumulations across 1 kHz plant substeps.
-        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
-        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && effectiveRollerDt > 0.0)
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && joltStepActive)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preRollerUpdateNs);
             Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
         }
 
-        // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and body reaction recoil)
+        // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and 200 Hz accumulated body reaction recoil)
         if (robot.mechanismsEnabled && robot.flywheelSystem)
         {
-            robot.flywheelSystem->FixedUpdate(dt);
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preFlywheelNs);
+            robot.flywheelSystem->FixedUpdate(dt, joltStepActive, joltStepActive);
         }
 
-        // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model)
-        if (robot.compositeMassSystem)
+        // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model).
+        // Reads Jolt body poses updated on the previous outer Jolt step (or initial spawn), so refreshing
+        // more than once per Jolt step only re-reads frozen poses.
+        if (robot.compositeMassNeedsRefresh && robot.compositeMassSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preCompositeMassNs);
             robot.compositeMassSystem->FixedUpdate(dt);
+            robot.compositeMassNeedsRefresh = false;
         }
 
         // Stage 6: SwerveDriveSystem (6-DOF analytic swerve solver and midpoint velocity handoff)
         if (robot.swerveSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preSwerveNs);
             robot.swerveSystem->FixedUpdate(dt, rollerDt);
         }
 
@@ -2667,35 +2768,69 @@ namespace FRCBananaSim::Robot
         // Consumers read the new voltage next step (1 ms coupling latency).
         if (robot.electricalSystem)
         {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preElectricalNs);
             robot.electricalSystem->FixedUpdate(dt);
+        }
+    }
+
+    void RobotAssembler::StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt)
+    {
+        SIM_PROFILE_SCOPE("RobotAssembler::StepPrePhysicsPipeline");
+        const double effectiveRollerDt = (rollerDt < 0.0) ? dt : rollerDt;
+        const bool joltStepActive = (effectiveRollerDt > 0.0);
+        StepPrePhysicsIsolatedPlant(robot, dt, joltStepActive);
+        StepPrePhysicsRollersAndDynamics(robot, dt, rollerDt);
+    }
+
+    void RobotAssembler::FinalizeAnalyticRollers(AssembledRobot& robot)
+    {
+        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene)
+        {
+            const bool prof = Telemetry::SliceProfiler::IsEnabled();
+            auto& profStats = Telemetry::SliceProfiler::Mutable();
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postRollerFinalizeNs);
+            Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
+        }
+    }
+
+    void RobotAssembler::StepPostPhysicsIsolated(AssembledRobot& robot, double dt, bool runPostJoltFk)
+    {
+        const bool prof = Telemetry::SliceProfiler::IsEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+
+        if (runPostJoltFk)
+        {
+            if (robot.jointKinematicsSystem)
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postJointKinematics2Ns);
+                robot.jointKinematicsSystem->FixedUpdate(dt);
+            }
+            {
+                Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postNetTransforms2Ns);
+                UpdateNetTransforms(robot);
+            }
+        }
+
+        if (robot.sensorSystem)
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.postSensorsNs);
+            robot.sensorSystem->FixedUpdate(dt, runPostJoltFk);
+        }
+
+        if (runPostJoltFk)
+        {
+            robot.compositeMassNeedsRefresh = true;
         }
     }
 
     void RobotAssembler::StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::StepPostPhysicsPipeline");
-
-        // Stage 7b: Restore exact tangent velocities for analytically integrated curved-channel game pieces
-        if (robot.mechanismsEnabled && robot.collisionEnabled && robot.scene && finalizeRollers)
+        if (finalizeRollers)
         {
-            Interaction::Systems::RollerContactSystem::FinalizeAnalyticContacts(*robot.scene, robot);
+            FinalizeAnalyticRollers(robot);
         }
-
-        // Stage 7.5: JointKinematicsSystem again so links follow the chassis
-        // pose Jolt just integrated; what you see is the mechanism state.
-        if (robot.jointKinematicsSystem)
-        {
-            robot.jointKinematicsSystem->FixedUpdate(dt);
-        }
-
-        // Keep net visuals glued to the rendered link poses.
-        UpdateNetTransforms(robot);
-
-        // Stage 8: SensorSystem (Joint telemetry, noisy IMU, debounce beam breaks -> SimOutputs)
-        if (robot.sensorSystem)
-        {
-            robot.sensorSystem->FixedUpdate(dt);
-        }
+        StepPostPhysicsIsolated(robot, dt, finalizeRollers);
     }
 
     void RobotAssembler::StepPipeline(AssembledRobot& robot, double dt)
@@ -2750,8 +2885,16 @@ namespace FRCBananaSim::Robot
             }
         };
 
-        const std::unordered_set<Core::ECS::Core::Entity> ownedSet(
-            robot.ownedEntities.begin(), robot.ownedEntities.end());
+        auto resolveElevatorVoltage = [&](const Control::MotorCommand& cmd,
+            const Mechanisms::Components::ElevatorComponent& elev) -> double
+        {
+            if (cmd.mode == Control::MotorControlMode::TorqueCurrent)
+            {
+                const double drumRadS = elev.totalCarriageVelocityMps / std::max(1e-4, elev.drumRadiusM);
+                return resolveCommandVoltage(cmd, elev.motorModel, drumRadS * elev.gearRatio);
+            }
+            return resolveCommandVoltage(cmd, elev.motorModel, 0.0);
+        };
 
         // 1. Forward to Swerve Drivetrain System
         if (robot.swerveSystem)
@@ -2767,158 +2910,187 @@ namespace FRCBananaSim::Robot
             return;
         }
 
-        // 2. Elevators
-        auto elevatorEntities = scene.Query<Mechanisms::Components::ElevatorComponent>();
-        for (auto entity : elevatorEntities)
+        auto applyElevator = [&](Mechanisms::Components::ElevatorComponent& elev)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* elev = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity);
-            if (!elev) continue;
-
-            if (elev->actuatorType == Mechanisms::Components::ActuatorType::Servo)
+            if (elev.actuatorType == Mechanisms::Components::ActuatorType::Servo)
             {
-                if (elev->pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[elev->pwmChannel].isServo)
+                if (elev.pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[elev.pwmChannel].isServo)
                 {
-                    elev->servoModel.SetTargetNormalized(inputs.pwmCommands[elev->pwmChannel].position);
+                    elev.servoModel.SetTargetNormalized(inputs.pwmCommands[elev.pwmChannel].position);
                 }
                 else
                 {
-                    uint32_t slot = elev->GetPrimaryMotorSlot();
+                    uint32_t slot = elev.GetPrimaryMotorSlot();
                     if (slot < Control::MAX_MOTOR_SLOTS && inputs.motorCommands[slot].mode != Control::MotorControlMode::Disabled)
                     {
-                        elev->servoModel.SetTargetNormalized(0.5 + 0.5 * std::clamp(inputs.motorCommands[slot].demand / 12.0, -1.0, 1.0));
+                        elev.servoModel.SetTargetNormalized(0.5 + 0.5 * std::clamp(inputs.motorCommands[slot].demand / 12.0, -1.0, 1.0));
                     }
                 }
             }
             else
             {
-                uint32_t slot = elev->GetPrimaryMotorSlot();
+                uint32_t slot = elev.GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    double drumRadS = elev->totalCarriageVelocityMps / std::max(1e-4, elev->drumRadiusM);
-                    double rotorRadS = drumRadS * elev->gearRatio;
-                    elev->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], elev->motorModel, rotorRadS);
-                    elev->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                    elev->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                    elev->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                    elev.commandedVoltage = resolveElevatorVoltage(inputs.motorCommands[slot], elev);
+                    elev.brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
+                    elev.statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
+                    elev.supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
                 }
             }
-        }
+        };
 
-        // 3. Arms / Wrists
-        auto armEntities = scene.Query<Mechanisms::Components::ArmComponent>();
-        for (auto entity : armEntities)
+        auto applyArm = [&](Mechanisms::Components::ArmComponent& arm)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* arm = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity);
-            if (!arm) continue;
-
-            if (arm->actuatorType == Mechanisms::Components::ActuatorType::Servo)
+            if (arm.actuatorType == Mechanisms::Components::ActuatorType::Servo)
             {
-                if (arm->pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[arm->pwmChannel].isServo)
+                if (arm.pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[arm.pwmChannel].isServo)
                 {
-                    arm->servoModel.SetTargetNormalized(inputs.pwmCommands[arm->pwmChannel].position);
+                    arm.servoModel.SetTargetNormalized(inputs.pwmCommands[arm.pwmChannel].position);
                 }
                 else
                 {
-                    uint32_t slot = arm->GetPrimaryMotorSlot();
+                    uint32_t slot = arm.GetPrimaryMotorSlot();
                     if (slot < Control::MAX_MOTOR_SLOTS && inputs.motorCommands[slot].mode != Control::MotorControlMode::Disabled)
                     {
-                        arm->servoModel.SetTargetAngle(inputs.motorCommands[slot].demand);
+                        arm.servoModel.SetTargetAngle(inputs.motorCommands[slot].demand);
                     }
                 }
             }
             else
             {
-                uint32_t slot = arm->GetPrimaryMotorSlot();
+                uint32_t slot = arm.GetPrimaryMotorSlot();
                 if (slot < Control::MAX_MOTOR_SLOTS)
                 {
-                    double rotorRadS = arm->currentVelocityRadPerSec * arm->gearRatio;
-                    arm->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], arm->motorModel, rotorRadS);
-                    arm->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                    arm->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                    arm->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                    const auto& cmd = inputs.motorCommands[slot];
+                    const double rotorRadS = (cmd.mode == Control::MotorControlMode::TorqueCurrent)
+                        ? (arm.currentVelocityRadPerSec * arm.gearRatio)
+                        : 0.0;
+                    arm.commandedVoltage = resolveCommandVoltage(cmd, arm.motorModel, rotorRadS);
+                    arm.brakeMode = (cmd.neutralMode == Control::NeutralMode::Brake);
+                    arm.statorCurrentLimitA = cmd.statorCurrentLimit;
+                    arm.supplyCurrentLimitA = cmd.supplyCurrentLimit;
                 }
             }
-        }
+        };
 
-        // 4. Differential Mechanisms
-        auto diffEntities = scene.Query<Mechanisms::Components::DifferentialComponent>();
-        for (auto entity : diffEntities)
+        auto applyDifferential = [&](Mechanisms::Components::DifferentialComponent& diff)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* diff = scene.GetComponent<Mechanisms::Components::DifferentialComponent>(entity);
-            if (!diff) continue;
-
-            if (diff->actuatorType == Mechanisms::Components::ActuatorType::Servo)
+            if (diff.actuatorType == Mechanisms::Components::ActuatorType::Servo)
             {
-                if (diff->pwmChannelA < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff->pwmChannelA].isServo)
+                if (diff.pwmChannelA < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff.pwmChannelA].isServo)
                 {
-                    diff->servoModelA.SetTargetNormalized(inputs.pwmCommands[diff->pwmChannelA].position);
+                    diff.servoModelA.SetTargetNormalized(inputs.pwmCommands[diff.pwmChannelA].position);
                 }
-                if (diff->pwmChannelB < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff->pwmChannelB].isServo)
+                if (diff.pwmChannelB < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[diff.pwmChannelB].isServo)
                 {
-                    diff->servoModelB.SetTargetNormalized(inputs.pwmCommands[diff->pwmChannelB].position);
+                    diff.servoModelB.SetTargetNormalized(inputs.pwmCommands[diff.pwmChannelB].position);
                 }
             }
             else
             {
-                if (diff->motorSlotA < Control::MAX_MOTOR_SLOTS)
+                if (diff.motorSlotA < Control::MAX_MOTOR_SLOTS)
                 {
-                    diff->commandedVoltageA = resolveCommandVoltage(
-                        inputs.motorCommands[diff->motorSlotA], diff->motorModelA, diff->motorRotorSpeedsRadS.x);
-                    diff->brakeModeA = (inputs.motorCommands[diff->motorSlotA].neutralMode == Control::NeutralMode::Brake);
-                    diff->statorCurrentLimitA = inputs.motorCommands[diff->motorSlotA].statorCurrentLimit;
-                    diff->supplyCurrentLimitA = inputs.motorCommands[diff->motorSlotA].supplyCurrentLimit;
+                    diff.commandedVoltageA = resolveCommandVoltage(
+                        inputs.motorCommands[diff.motorSlotA], diff.motorModelA, diff.motorRotorSpeedsRadS.x);
+                    diff.brakeModeA = (inputs.motorCommands[diff.motorSlotA].neutralMode == Control::NeutralMode::Brake);
+                    diff.statorCurrentLimitA = inputs.motorCommands[diff.motorSlotA].statorCurrentLimit;
+                    diff.supplyCurrentLimitA = inputs.motorCommands[diff.motorSlotA].supplyCurrentLimit;
                 }
-                if (diff->motorSlotB < Control::MAX_MOTOR_SLOTS)
+                if (diff.motorSlotB < Control::MAX_MOTOR_SLOTS)
                 {
-                    diff->commandedVoltageB = resolveCommandVoltage(
-                        inputs.motorCommands[diff->motorSlotB], diff->motorModelB, diff->motorRotorSpeedsRadS.y);
-                    diff->brakeModeB = (inputs.motorCommands[diff->motorSlotB].neutralMode == Control::NeutralMode::Brake);
-                    diff->statorCurrentLimitB = inputs.motorCommands[diff->motorSlotB].statorCurrentLimit;
-                    diff->supplyCurrentLimitB = inputs.motorCommands[diff->motorSlotB].supplyCurrentLimit;
+                    diff.commandedVoltageB = resolveCommandVoltage(
+                        inputs.motorCommands[diff.motorSlotB], diff.motorModelB, diff.motorRotorSpeedsRadS.y);
+                    diff.brakeModeB = (inputs.motorCommands[diff.motorSlotB].neutralMode == Control::NeutralMode::Brake);
+                    diff.statorCurrentLimitB = inputs.motorCommands[diff.motorSlotB].statorCurrentLimit;
+                    diff.supplyCurrentLimitB = inputs.motorCommands[diff.motorSlotB].supplyCurrentLimit;
                 }
             }
-        }
+        };
 
-        // 5. Standalone Servos
-        auto servoEntities = scene.Query<Actuation::Components::ServoComponent>();
-        for (auto entity : servoEntities)
+        auto applyServo = [&](Actuation::Components::ServoComponent& servo)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity);
-            if (!servo) continue;
-
-            if (servo->pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[servo->pwmChannel].isServo)
+            if (servo.pwmChannel < Control::MAX_PWM_CHANNELS && inputs.pwmCommands[servo.pwmChannel].isServo)
             {
-                if (servo->servoModel.GetMode() == Actuation::ServoMode::Continuous)
+                if (servo.servoModel.GetMode() == Actuation::ServoMode::Continuous)
                 {
-                    servo->servoModel.SetSpeed(inputs.pwmCommands[servo->pwmChannel].speed);
+                    servo.servoModel.SetSpeed(inputs.pwmCommands[servo.pwmChannel].speed);
                 }
                 else
                 {
-                    servo->servoModel.SetTargetNormalized(inputs.pwmCommands[servo->pwmChannel].position);
+                    servo.servoModel.SetTargetNormalized(inputs.pwmCommands[servo.pwmChannel].position);
                 }
             }
-        }
+        };
 
-        // 6. Flywheels / Intakes
-        auto flywheelEntities = scene.Query<Mechanisms::Components::FlywheelComponent>();
-        for (auto entity : flywheelEntities)
+        auto applyFlywheel = [&](Mechanisms::Components::FlywheelComponent& fw)
         {
-            if (!ownedSet.empty() && !ownedSet.contains(entity)) continue;
-            auto* fw = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity);
-            if (!fw) continue;
-
-            uint32_t slot = fw->GetPrimaryMotorSlot();
+            uint32_t slot = fw.GetPrimaryMotorSlot();
             if (slot < Control::MAX_MOTOR_SLOTS)
             {
-                double rotorRadS = fw->angularVelocityRadPerSec * fw->gearRatio;
-                fw->commandedVoltage = resolveCommandVoltage(inputs.motorCommands[slot], fw->motorModel, rotorRadS);
-                fw->brakeMode = (inputs.motorCommands[slot].neutralMode == Control::NeutralMode::Brake);
-                fw->statorCurrentLimitA = inputs.motorCommands[slot].statorCurrentLimit;
-                fw->supplyCurrentLimitA = inputs.motorCommands[slot].supplyCurrentLimit;
+                const auto& cmd = inputs.motorCommands[slot];
+                const double rotorRadS = (cmd.mode == Control::MotorControlMode::TorqueCurrent)
+                    ? (fw.angularVelocityRadPerSec * fw.gearRatio)
+                    : 0.0;
+                fw.commandedVoltage = resolveCommandVoltage(cmd, fw.motorModel, rotorRadS);
+                fw.brakeMode = (cmd.neutralMode == Control::NeutralMode::Brake);
+                fw.statorCurrentLimitA = cmd.statorCurrentLimit;
+                fw.supplyCurrentLimitA = cmd.supplyCurrentLimit;
+            }
+        };
+
+        if (robot.ownedEntities.empty())
+        {
+            scene.Each<Mechanisms::Components::ElevatorComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::ElevatorComponent& elev) { applyElevator(elev); });
+            scene.Each<Mechanisms::Components::ArmComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::ArmComponent& arm) { applyArm(arm); });
+            scene.Each<Mechanisms::Components::DifferentialComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::DifferentialComponent& diff) { applyDifferential(diff); });
+            scene.Each<Actuation::Components::ServoComponent>(
+                [&](Core::ECS::Core::Entity, Actuation::Components::ServoComponent& servo) { applyServo(servo); });
+            scene.Each<Mechanisms::Components::FlywheelComponent>(
+                [&](Core::ECS::Core::Entity, Mechanisms::Components::FlywheelComponent& fw) { applyFlywheel(fw); });
+        }
+        else
+        {
+            if (robot.cachedInputOwnedCount != robot.ownedEntities.size())
+            {
+                robot.cachedInputElevators.clear();
+                robot.cachedInputArms.clear();
+                robot.cachedInputDifferentials.clear();
+                robot.cachedInputServos.clear();
+                robot.cachedInputFlywheels.clear();
+                for (auto entity : robot.ownedEntities)
+                {
+                    if (scene.HasComponent<Mechanisms::Components::ElevatorComponent>(entity)) robot.cachedInputElevators.push_back(entity);
+                    if (scene.HasComponent<Mechanisms::Components::ArmComponent>(entity)) robot.cachedInputArms.push_back(entity);
+                    if (scene.HasComponent<Mechanisms::Components::DifferentialComponent>(entity)) robot.cachedInputDifferentials.push_back(entity);
+                    if (scene.HasComponent<Actuation::Components::ServoComponent>(entity)) robot.cachedInputServos.push_back(entity);
+                    if (scene.HasComponent<Mechanisms::Components::FlywheelComponent>(entity)) robot.cachedInputFlywheels.push_back(entity);
+                }
+                robot.cachedInputOwnedCount = robot.ownedEntities.size();
+            }
+
+            for (auto entity : robot.cachedInputElevators)
+            {
+                if (auto* elev = scene.GetComponent<Mechanisms::Components::ElevatorComponent>(entity)) applyElevator(*elev);
+            }
+            for (auto entity : robot.cachedInputArms)
+            {
+                if (auto* arm = scene.GetComponent<Mechanisms::Components::ArmComponent>(entity)) applyArm(*arm);
+            }
+            for (auto entity : robot.cachedInputDifferentials)
+            {
+                if (auto* diff = scene.GetComponent<Mechanisms::Components::DifferentialComponent>(entity)) applyDifferential(*diff);
+            }
+            for (auto entity : robot.cachedInputServos)
+            {
+                if (auto* servo = scene.GetComponent<Actuation::Components::ServoComponent>(entity)) applyServo(*servo);
+            }
+            for (auto entity : robot.cachedInputFlywheels)
+            {
+                if (auto* fw = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(entity)) applyFlywheel(*fw);
             }
         }
     }
@@ -2993,6 +3165,8 @@ namespace FRCBananaSim::Robot
         {
             robot.physicsSystem->UnregisterOwnedEntities(robot.ownedEntities);
         }
+        robot.scratchSubShapeUpdates.clear();
+        robot.rollerScratch.reset();
         robot.physicsSystem.reset();
         robot.slotIndex = 0;
         robot.usesExternalPhysics = false;

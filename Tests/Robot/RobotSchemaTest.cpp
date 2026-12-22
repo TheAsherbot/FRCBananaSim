@@ -281,6 +281,63 @@ namespace FRCBananaSim::Tests
             glm::dvec3 rotatedBack = glm::mat3_cast(qRoundTripNWU) * glm::dvec3(1.0, 0.0, 0.0);
             TEST_EXPECT_NEAR(ctx, rotatedBack.x, 0.0, tolerance);
             TEST_EXPECT_NEAR(ctx, rotatedBack.y, 1.0, tolerance);
+
+            // Exhaustive 3D orientation / sign / non-unit matrix parity verification
+            const glm::dmat3 quatM = RobotSchemaLoader::GetNWUToEngineMatrix();
+            const glm::dmat3 quatMt = glm::transpose(quatM);
+            const glm::dmat3 quatMinv = RobotSchemaLoader::GetEngineToNWUMatrix();
+            const glm::dmat3 quatMinvt = glm::transpose(quatMinv);
+            const glm::dquat testQuats[] = {
+                glm::dquat(1.0, 0.0, 0.0, 0.0),
+                glm::dquat(-1.0, 0.0, 0.0, 0.0),
+                glm::angleAxis(halfPi, glm::dvec3(1.0, 0.0, 0.0)),
+                glm::angleAxis(-halfPi, glm::dvec3(0.0, 1.0, 0.0)),
+                glm::angleAxis(3.14159265358979323846, glm::dvec3(0.0, 0.0, 1.0)),
+                glm::angleAxis(1.1, glm::normalize(glm::dvec3(1.0, 2.0, -3.0))),
+                glm::angleAxis(-2.3, glm::normalize(glm::dvec3(-2.0, 0.5, 1.7))),
+                -glm::angleAxis(0.75, glm::normalize(glm::dvec3(-0.4, -1.2, 0.9))),
+                2.5 * glm::angleAxis(1.85, glm::normalize(glm::dvec3(0.8, -0.3, -1.1))),
+            };
+            const glm::dvec3 probeNWU(1.3, -0.7, 2.1);
+            const glm::dvec3 probeEng = RobotSchemaLoader::ConvertNWUVectorToEngine(probeNWU);
+            for (const glm::dquat& qRaw : testQuats)
+            {
+                const glm::dquat qUnit = glm::normalize(qRaw);
+                const glm::dquat qEng = RobotSchemaLoader::ConvertNWUQuatToEngine(qRaw);
+                TEST_EXPECT_NEAR(ctx, glm::length(qEng), 1.0, 1e-12);
+
+                const glm::dmat3 rNwu = glm::mat3_cast(qUnit);
+                const glm::dmat3 rEngExpected = quatM * rNwu * quatMt;
+                const glm::dmat3 rEngActual = glm::mat3_cast(qEng);
+                for (int r = 0; r < 3; ++r)
+                {
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        TEST_EXPECT_NEAR(ctx, rEngActual[c][r], rEngExpected[c][r], 1e-12);
+                    }
+                }
+
+                // Vector rotation equivariance: R_eng(q_eng) * M * v == M * R_nwu(q_nwu) * v
+                const glm::dvec3 lhsEng = rEngActual * probeEng;
+                const glm::dvec3 rhsEng = RobotSchemaLoader::ConvertNWUVectorToEngine(rNwu * probeNWU);
+                TEST_EXPECT_NEAR(ctx, lhsEng.x, rhsEng.x, 1e-12);
+                TEST_EXPECT_NEAR(ctx, lhsEng.y, rhsEng.y, 1e-12);
+                TEST_EXPECT_NEAR(ctx, lhsEng.z, rhsEng.z, 1e-12);
+
+                // Round-trip back to NWU matches both M^-1 * R_eng * M^-T and original rNwu
+                const glm::dquat qBack = RobotSchemaLoader::ConvertEngineQuatToNWU(qEng);
+                TEST_EXPECT_NEAR(ctx, std::abs(glm::dot(qBack, qUnit)), 1.0, 1e-12);
+                const glm::dmat3 rBackActual = glm::mat3_cast(qBack);
+                const glm::dmat3 rBackExpected = quatMinv * rEngActual * quatMinvt;
+                for (int r = 0; r < 3; ++r)
+                {
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        TEST_EXPECT_NEAR(ctx, rBackActual[c][r], rBackExpected[c][r], 1e-12);
+                        TEST_EXPECT_NEAR(ctx, rBackActual[c][r], rNwu[c][r], 1e-12);
+                    }
+                }
+            }
         }
 
         // =============================================================

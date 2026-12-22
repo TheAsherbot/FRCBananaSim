@@ -186,6 +186,46 @@ namespace FRCBananaSim::Interaction::Model
             const BallKinematics& ballKin);
 
         /**
+         * @struct PreparedRollerBall
+         * @brief Roller+ball invariant terms hoisted outside high-frequency substeps.
+         */
+        struct PreparedRollerBall
+        {
+            glm::dvec3 uAxis{ 1.0, 0.0, 0.0 };
+            double halfL = 0.15;
+            double rollerRadiusM = 0.0508;
+            double ballRadiusM = 0.0800;
+            double rSum = 0.1308;
+            double kEff = 35000.0;
+            double alphaPrefactor = 1.05; // 1.5 * (1 - eEff)
+            double muEff = 0.65;
+        };
+
+        /** Precompute invariant stiffness, friction, restitution, and geometry terms once per pair. */
+        static PreparedRollerBall PrepareRollerBall(
+            const RollerSpec& roller,
+            const BallSpec& ball,
+            const glm::dvec3& unitAxis);
+
+        /** Evaluate one substep directly in double precision using precomputed pair invariants. */
+        static bool EvaluateContactPrepared(
+            const PreparedRollerBall& prep,
+            const glm::dvec3& rollerCenter,
+            const glm::dvec3& rollerLinVel,
+            double rollerOmegaRadS,
+            const glm::dvec3& ballPos,
+            const glm::dvec3& ballLinVel,
+            const glm::dvec3& ballAngVel,
+            double& outPenetrationM,
+            double& outNormalForceN,
+            double& outTractionForceN,
+            double& outSlipPowerW,
+            double& outLoadTorqueNm,
+            glm::dvec3& outContactPoint,
+            glm::dvec3& outForceOnBall,
+            glm::dvec3& outTorqueOnBall);
+
+        /**
          * @brief Evaluates 3D compliant contact between a cylindrical roller and a planar disk/torus (e.g. 2024 Note).
          * @param roller Roller geometric and physical properties.
          * @param disk Disk geometric and physical properties.

@@ -137,5 +137,6 @@ namespace FRCBananaSim::Utils
          * @return Populated DebugDrawData structure containing accumulated segments.
          */
         static DebugDrawData TakeLines();
+        static void SwapLines(DebugDrawData& out);
     };
 }

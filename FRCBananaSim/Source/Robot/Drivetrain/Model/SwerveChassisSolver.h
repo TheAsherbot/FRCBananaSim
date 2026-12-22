@@ -41,6 +41,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         EffectiveTireStiffness tangentialStiffness;  ///< Kx, Ky, and intercept force vector f0.
         double muX = 1.20;                           ///< Longitudinal friction coefficient.
         double muY = 1.20;                           ///< Lateral friction coefficient.
+        glm::vec3 tangentX{ 1.0f, 0.0f, 0.0f };      ///< Precomputed contact tangent X (rolling dir).
+        glm::vec3 tangentY{ 0.0f, 1.0f, 0.0f };      ///< Precomputed contact tangent Y (lateral dir).
+        bool hasTangentBasis = false;                ///< True if tangentX/tangentY are already valid.
         bool hasContact = false;                     ///< True if wheel is touching terrain.
     };
 
@@ -76,7 +79,8 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             double deltaTime,
             glm::vec3& outNewLinearVelocity,
             glm::vec3& outNewAngularVelocity,
-            double externalYawTorqueNm = 0.0) const;
+            double externalYawTorqueNm = 0.0,
+            const glm::mat3* precomputedRotMatrix = nullptr) const;
 
         /**
          * @brief Updates chassis mass and geometric inertia properties.

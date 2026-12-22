@@ -70,6 +70,12 @@ namespace FRCBananaSim::Interaction::Components
 
         // Internal per-step state for native 200Hz curved-channel velocity continuity across Jolt step
         bool hasAnalyticChannelState = false;
+        bool customSolverManaged = false;
+        bool customRollerPending = false;
+        bool customAnalyticApplied = false;
+        glm::vec3 customPendingForce = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 customPendingTorque = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 customSecantVel = { 0.0f, 0.0f, 0.0f };
         glm::vec3 analyticExpectedPos = { 0.0f, 0.0f, 0.0f };
         glm::vec3 analyticEndVel = { 0.0f, 0.0f, 0.0f };
         glm::vec3 analyticEndAngularVel = { 0.0f, 0.0f, 0.0f };

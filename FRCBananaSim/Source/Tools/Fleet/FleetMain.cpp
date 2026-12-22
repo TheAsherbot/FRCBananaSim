@@ -20,6 +20,8 @@
 #include <cstring>
 #include <filesystem>
 #include <set>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -124,6 +126,158 @@ namespace
         std::printf("Fleet smoke test passed.\n");
         return 0;
     }
+
+    int RunCliBenchmark(const char* argv0, int argc, char** argv)
+    {
+        double trialSimS = 3.0;
+        double minAcceptableSpeedX = 1.0;
+        int robotsPerWorker = 1;
+        std::string balls = "full";
+        FRCBananaSim::Fleet::ThreadingStrategy strategy = FRCBananaSim::Fleet::ThreadingStrategy::Auto;
+        int joltThreads = 0;
+        FRCBananaSim::Fleet::AffinityMode affinity = FRCBananaSim::Fleet::AffinityMode::Auto;
+        bool belowNormal = false;
+        bool syntheticLockstep = false;
+        std::string extraArgs;
+        std::vector<int> probeCounts = { 1, 2, 4, 6, 8, 10, 12, 16 };
+        for (int i = 1; i < argc; ++i)
+        {
+            const std::string a = argv[i];
+            if (a == "--benchmark-seconds" && i + 1 < argc)
+            {
+                trialSimS = std::max(0.5, std::atof(argv[++i]));
+            }
+            else if (a == "--benchmark-robots" && i + 1 < argc)
+            {
+                robotsPerWorker = (std::atoi(argv[++i]) == 6) ? 6 : 1;
+            }
+            else if (a == "--benchmark-balls" && i + 1 < argc)
+            {
+                balls = argv[++i];
+            }
+            else if (a == "--benchmark-strategy" && i + 1 < argc)
+            {
+                if (!FRCBananaSim::Fleet::ParseThreadingStrategy(argv[++i], strategy))
+                {
+                    std::fprintf(stderr, "Unknown --benchmark-strategy (use auto|default|budget|single|fixed)\n");
+                    return 2;
+                }
+            }
+            else if (a == "--benchmark-jolt-threads" && i + 1 < argc)
+            {
+                joltThreads = std::clamp(std::atoi(argv[++i]), 1, 64);
+                strategy = FRCBananaSim::Fleet::ThreadingStrategy::Fixed;
+            }
+            else if (a == "--benchmark-affinity" && i + 1 < argc)
+            {
+                if (!FRCBananaSim::Fleet::ParseAffinityMode(argv[++i], affinity))
+                {
+                    std::fprintf(stderr, "Unknown --benchmark-affinity (use auto|none|logical|core-pair)\n");
+                    return 2;
+                }
+            }
+            else if (a == "--benchmark-below-normal")
+            {
+                belowNormal = true;
+            }
+            else if (a == "--benchmark-synthetic-lockstep")
+            {
+                syntheticLockstep = true;
+            }
+            else if (a == "--benchmark-extra" && i + 1 < argc)
+            {
+                extraArgs = argv[++i];
+            }
+            else if (a == "--benchmark-workers" && i + 1 < argc)
+            {
+                probeCounts.clear();
+                std::string list = argv[++i];
+                size_t start = 0;
+                while (start < list.size())
+                {
+                    size_t comma = list.find(',', start);
+                    std::string tok = (comma == std::string::npos) ? list.substr(start) : list.substr(start, comma - start);
+                    int v = std::atoi(tok.c_str());
+                    if (v > 0) probeCounts.push_back(v);
+                    if (comma == std::string::npos) break;
+                    start = comma + 1;
+                }
+            }
+        }
+        if (probeCounts.empty()) probeCounts = { 1, 2, 4, 6, 8, 12, 16 };
+
+        IMGUI_CHECKVERSION();
+        ImGuiContext* imguiCtx = ImGui::CreateContext();
+        if (!imguiCtx)
+        {
+            std::fprintf(stderr, "Fleet CLI benchmark failed: ImGui init failed.\n");
+            return 1;
+        }
+
+        int exitCode = 0;
+        {
+            FRCBananaSim::Tools::Fleet::FleetApp app(ExeDirFromArgv0(argv0));
+            FRCBananaSim::Fleet::FleetConfig config = app.BuildConfig();
+            config.lockstep = false;
+            config.env.lockstep = false;
+            config.env.robotsPerWorker = robotsPerWorker;
+            config.threadingStrategy = strategy;
+            config.joltThreads = joltThreads;
+            config.affinityMode = affinity;
+            config.belowNormalPriority = belowNormal;
+            if (syntheticLockstep)
+            {
+                config.headlessExtraArgs = "--lockstep --synthetic-lockstep";
+            }
+            if (!extraArgs.empty())
+            {
+                if (!config.headlessExtraArgs.empty()) config.headlessExtraArgs += " ";
+                config.headlessExtraArgs += extraArgs;
+            }
+            FRCBananaSim::Headless::ParseBallCount(balls, config.env.balls);
+
+            std::printf("[FleetBenchmark] headlessExe='%s' field='%s' balls=%s robotsPerWorker=%d trialSimS=%.2f strategy=%s jolt=%d affinity=%s prio=%s%s\n",
+                        config.headlessExe.c_str(),
+                        config.fieldPack.c_str(),
+                        FRCBananaSim::Headless::ToString(config.env.balls),
+                        config.env.robotsPerWorker,
+                        trialSimS,
+                        FRCBananaSim::Fleet::ToString(config.threadingStrategy),
+                        config.joltThreads,
+                        FRCBananaSim::Fleet::ToString(config.affinityMode),
+                        config.belowNormalPriority ? "below-normal" : "normal",
+                        syntheticLockstep ? " synthetic-lockstep=on" : "");
+
+            FRCBananaSim::Fleet::FleetProfile profile;
+            std::string error;
+            const bool ok = FRCBananaSim::Fleet::RunBenchmark(
+                config, probeCounts, trialSimS, minAcceptableSpeedX,
+                [](const FRCBananaSim::Fleet::BenchmarkTrial& tr)
+                {
+                    std::printf("  [Trial] workers=%2d wallS=%6.3f simS/inst=%5.2f minSpeedX=%6.3f aggSimS/wallS=%7.3f cpu=%5.1f%% ram=%.0fMB\n",
+                                tr.instances, tr.wallS, tr.simSPerInstance,
+                                tr.minAchievedSpeedX, tr.aggregateSimSPerWallS,
+                                tr.hostCpuPercent, tr.hostRamUsedMB);
+                    std::fflush(stdout);
+                    return true;
+                },
+                profile, error);
+            if (!ok)
+            {
+                std::fprintf(stderr, "[FleetBenchmark] FAILED: %s\n", error.c_str());
+                exitCode = 1;
+            }
+            else
+            {
+                std::printf("[FleetBenchmark] Recommended: %d worker(s) @ %.1fx (env=%s)\n",
+                            profile.recommendedInstances,
+                            profile.recommendedSpeedX,
+                            profile.environmentLabel.c_str());
+            }
+        }
+        ImGui::DestroyContext(imguiCtx);
+        return exitCode;
+    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -133,6 +287,10 @@ int main(int argc, char** argv)
         if (std::strcmp(argv[i], "--smoke-test") == 0)
         {
             return RunSmokeTest();
+        }
+        if (std::strcmp(argv[i], "--benchmark") == 0)
+        {
+            return RunCliBenchmark(argc > 0 ? argv[0] : nullptr, argc, argv);
         }
     }
 

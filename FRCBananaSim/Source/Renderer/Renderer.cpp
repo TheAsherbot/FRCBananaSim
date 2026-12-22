@@ -11,6 +11,7 @@
 #include "Renderer/ShadowSystem.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
 
@@ -341,28 +342,32 @@ namespace FRCBananaSim::Renderer
             return mesh;
         }
 
-        void UploadPrimitiveInstances(PrimitiveMesh& mesh, const PrimitiveInstance* instances, size_t count)
+        void UploadPrimitiveInstances(
+            PrimitiveMesh& mesh,
+            const PrimitiveInstance* instances,
+            size_t count,
+            std::vector<MeshInstanceGpu>& scratch)
         {
             if (!instances || count == 0)
             {
                 mesh.uploadedInstanceCount = 0;
                 return;
             }
-            std::vector<MeshInstanceGpu> gpuInst(count);
+            scratch.resize(count);
             for (size_t i = 0; i < count; ++i)
             {
-                gpuInst[i].model = instances[i].model;
-                gpuInst[i].normalMatrix = instances[i].normalMatrix;
-                gpuInst[i].colorTint = instances[i].color;
+                scratch[i].model = instances[i].model;
+                scratch[i].normalMatrix = instances[i].normalMatrix;
+                scratch[i].colorTint = instances[i].color;
             }
-            const size_t bytes = gpuInst.size() * sizeof(MeshInstanceGpu);
+            const size_t bytes = count * sizeof(MeshInstanceGpu);
             glBindBuffer(GL_ARRAY_BUFFER, mesh.instanceVbo);
             if (bytes > mesh.instanceCapacityBytes)
             {
                 mesh.instanceCapacityBytes = std::max(bytes, mesh.instanceCapacityBytes * 2);
                 glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.instanceCapacityBytes), nullptr, GL_STREAM_DRAW);
             }
-            glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes), gpuInst.data());
+            glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes), scratch.data());
             mesh.uploadedInstanceCount = static_cast<GLsizei>(count);
         }
 
@@ -420,6 +425,7 @@ namespace FRCBananaSim::Renderer
         std::string activeRobotKey;
 
         std::vector<ArenaLight> arenaLights;
+        ArenaRigParams lastLightsRig{};
         bool lightsDirty = true;
         glm::vec3 keyLightDir{ -0.26f, -0.94f, -0.20f };
         glm::vec3 keyLightColor{ 1.0f };
@@ -482,6 +488,28 @@ namespace FRCBananaSim::Renderer
         GLuint prevModelsUbo = 0;
         uint32_t camNoiseFrame = 0;
 
+        struct TransBatchRef
+        {
+            GlbCachedEntry* entry = nullptr;
+            const StaticMaterialBatch* batch = nullptr;
+            glm::mat4 rootModel{ 1.0f };
+            glm::mat4 prevRootModel{ 1.0f };
+            glm::mat3 rootNorm{ 1.0f };
+            glm::vec4 tint{ 1.0f };
+            float distSq = 0.0f;
+        };
+
+        std::vector<GlbCachedEntry*> opaqueGlbEntriesScratch;
+        std::vector<GlbCachedEntry*> transGlbEntriesScratch;
+        std::vector<MeshInstanceGpu> instanceUploadScratch;
+        std::vector<glm::mat4> prevModelsScratch;
+        std::vector<TransBatchRef> sortedTransScratch;
+        std::vector<DebugLineVertex> extraTriVertsScratch;
+        std::vector<DebugLineVertex> gridVertsScratch;
+        std::vector<DebugLineVertex> triangleDrawVertsScratch;
+        std::vector<GLuint> aprilTagTexScratch{ 0u };
+        Utils::DebugDrawData debugDrawScratch;
+
         AprilTagTextureAtlas aprilTagAtlas;
         GLuint aprilTagQuadVao = 0;
         GLuint aprilTagQuadVbo = 0;
@@ -494,13 +522,18 @@ namespace FRCBananaSim::Renderer
             uint32_t width = 0;
             uint32_t height = 0;
             size_t capacityBytes = 0;
+            size_t readByteCount = 0;
             double captureSimTimeS = 0.0;
             uint64_t seq = 0;
+            bool isGrayOnly = false;
+            bool hasRgba = false;
+            bool hasGray = false;
             bool pending = false;
         };
 
         struct CameraGpuTarget
         {
+            static constexpr int kPboSlotCount = 3;
             int outWidth = 0;
             int outHeight = 0;
             int osWidth = 0;
@@ -526,11 +559,14 @@ namespace FRCBananaSim::Renderer
             GLuint outColorTex = 0;
             GLuint outDepthRbo = 0; // for explicit-Legacy direct geometry render into outFbo
 
-            AsyncPboSlot pboSlots[2];
+            GLuint lumaFbo = 0;
+            GLuint lumaTex = 0;
+            int lumaWidth = 0;
+            int lumaHeight = 0;
+
+            AsyncPboSlot pboSlots[kPboSlotCount];
             int pboWriteIdx = 0;
             uint64_t pboNextSeq = 1;
-            std::vector<uint8_t> lastCompletedRgba;
-            std::vector<uint8_t> lastCompletedGray;
         };
         std::unordered_map<std::string, CameraGpuTarget> camTargets;
 
@@ -648,8 +684,8 @@ namespace FRCBananaSim::Renderer
             const float limit = static_cast<float>(count) * step;
             const float y = 0.002f;
 
-            std::vector<DebugLineVertex> verts;
-            verts.reserve(static_cast<size_t>((count * 2 + 1) * 4 + 6));
+            gridVertsScratch.clear();
+            gridVertsScratch.reserve(static_cast<size_t>((count * 2 + 1) * 4 + 6));
             const glm::vec3 minorCol(0.32f, 0.36f, 0.42f);
             const glm::vec3 majorCol(0.45f, 0.50f, 0.58f);
 
@@ -657,29 +693,30 @@ namespace FRCBananaSim::Renderer
             {
                 const float c = static_cast<float>(i) * step;
                 const glm::vec3 col = (i == 0) ? majorCol : minorCol;
-                verts.push_back({ { -limit, y, c }, col });
-                verts.push_back({ {  limit, y, c }, col });
-                verts.push_back({ { c, y, -limit }, col });
-                verts.push_back({ { c, y,  limit }, col });
+                gridVertsScratch.push_back({ { -limit, y, c }, col });
+                gridVertsScratch.push_back({ {  limit, y, c }, col });
+                gridVertsScratch.push_back({ { c, y, -limit }, col });
+                gridVertsScratch.push_back({ { c, y,  limit }, col });
             }
 
             // World origin axes triad (+X Left/Red, +Y Up/Green, +Z Forward/Blue)
-            verts.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.90f, 0.20f, 0.20f } });
-            verts.push_back({ { 0.6f, y + 0.002f, 0.0f }, { 0.90f, 0.20f, 0.20f } });
-            verts.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.20f, 0.85f, 0.25f } });
-            verts.push_back({ { 0.0f, 0.602f,     0.0f }, { 0.20f, 0.85f, 0.25f } });
-            verts.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.25f, 0.45f, 0.95f } });
-            verts.push_back({ { 0.0f, y + 0.002f, 0.6f }, { 0.25f, 0.45f, 0.95f } });
+            gridVertsScratch.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.90f, 0.20f, 0.20f } });
+            gridVertsScratch.push_back({ { 0.6f, y + 0.002f, 0.0f }, { 0.90f, 0.20f, 0.20f } });
+            gridVertsScratch.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.20f, 0.85f, 0.25f } });
+            gridVertsScratch.push_back({ { 0.0f, 0.602f,     0.0f }, { 0.20f, 0.85f, 0.25f } });
+            gridVertsScratch.push_back({ { 0.0f, y + 0.002f, 0.0f }, { 0.25f, 0.45f, 0.95f } });
+            gridVertsScratch.push_back({ { 0.0f, y + 0.002f, 0.6f }, { 0.25f, 0.45f, 0.95f } });
 
+            const auto& cu = shaders.GetCommonUniformLocs();
             glUseProgram(lineProg);
-            glUniformMatrix4fv(glGetUniformLocation(lineProg, "uView"), 1, GL_FALSE, glm::value_ptr(viewMat));
-            glUniformMatrix4fv(glGetUniformLocation(lineProg, "uProjection"), 1, GL_FALSE, glm::value_ptr(projMat));
+            glUniformMatrix4fv(cu.debugLineView, 1, GL_FALSE, glm::value_ptr(viewMat));
+            glUniformMatrix4fv(cu.debugLineProjection, 1, GL_FALSE, glm::value_ptr(projMat));
 
             glBindVertexArray(debugLineVao);
             glBindBuffer(GL_ARRAY_BUFFER, debugLineVbo);
             glBufferData(GL_ARRAY_BUFFER,
-                static_cast<GLsizeiptr>(verts.size() * sizeof(DebugLineVertex)),
-                verts.data(), GL_DYNAMIC_DRAW);
+                static_cast<GLsizeiptr>(gridVertsScratch.size() * sizeof(DebugLineVertex)),
+                gridVertsScratch.data(), GL_DYNAMIC_DRAW);
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, position)));
             glEnableVertexAttribArray(1);
@@ -687,7 +724,7 @@ namespace FRCBananaSim::Renderer
 
             glEnable(GL_DEPTH_TEST);
             glDepthMask(GL_FALSE);
-            glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(verts.size()));
+            glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(gridVertsScratch.size()));
             glDepthMask(GL_TRUE);
             glBindVertexArray(0);
             glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -704,24 +741,25 @@ namespace FRCBananaSim::Renderer
             delTex(t.velTileTex);
             delTex(t.velMaxTex);
             delTex(t.outColorTex);
+            delTex(t.lumaTex);
             if (t.hdrDepthRbo) { glDeleteRenderbuffers(1, &t.hdrDepthRbo); t.hdrDepthRbo = 0; }
             if (t.outDepthRbo) { glDeleteRenderbuffers(1, &t.outDepthRbo); t.outDepthRbo = 0; }
             delFbo(t.hdrFbo);
             delFbo(t.bloomFbo);
             delFbo(t.velFbo);
             delFbo(t.outFbo);
+            delFbo(t.lumaFbo);
             for (auto& slot : t.pboSlots)
             {
                 if (slot.fence) { glDeleteSync(slot.fence); slot.fence = nullptr; }
                 if (slot.pbo) { glDeleteBuffers(1, &slot.pbo); slot.pbo = 0; }
                 slot.width = slot.height = 0;
                 slot.capacityBytes = 0;
+                slot.readByteCount = 0;
                 slot.pending = false;
             }
             t.pboWriteIdx = 0;
-            t.lastCompletedRgba.clear();
-            t.lastCompletedGray.clear();
-            t.outWidth = t.outHeight = t.osWidth = t.osHeight = t.bloomWidth = t.bloomHeight = t.velTileW = t.velTileH = 0;
+            t.outWidth = t.outHeight = t.osWidth = t.osHeight = t.bloomWidth = t.bloomHeight = t.velTileW = t.velTileH = t.lumaWidth = t.lumaHeight = 0;
         }
 
         CameraGpuTarget& EnsureCameraTarget(const std::string& name, int outW, int outH, int osW, int osH)
@@ -905,9 +943,14 @@ namespace FRCBananaSim::Renderer
 
         void EnsureLights()
         {
+            if (!lightsDirty && !(profileStore.globalProfile.rig == lastLightsRig))
+            {
+                lightsDirty = true;
+            }
             if (!lightsDirty) return;
             arenaLights = ArenaLightingRig::GenerateArenaLights(profileStore.globalProfile.rig);
             ArenaLightingRig::ComputePrimaryKeyDirection(arenaLights, keyLightDir, keyLightColor);
+            lastLightsRig = profileStore.globalProfile.rig;
             lightsDirty = false;
         }
 
@@ -1329,6 +1372,7 @@ namespace FRCBananaSim::Renderer
             const std::vector<GlbCachedEntry*>& opaqueGlbEntries,
             const std::vector<GlbCachedEntry*>& transGlbEntries,
             const RenderProfile& profile,
+            ShadowProjectionMode effectiveShadowProj,
             RenderFidelityTier effectiveTier,
             const glm::mat4& viewMat,
             const glm::mat4& viewProjMat,
@@ -1339,7 +1383,7 @@ namespace FRCBananaSim::Renderer
             bool countStats)
         {
             const bool legacyFast = (effectiveTier == RenderFidelityTier::LowLegacy);
-            const ShadowProjectionMode shadowProj = profile.shadows.projectionMode;
+            const ShadowProjectionMode shadowProj = effectiveShadowProj;
             const ShadowFilterMode shadowFilter = profile.shadows.filterMode;
 
             glEnable(GL_DEPTH_TEST);
@@ -1357,17 +1401,17 @@ namespace FRCBananaSim::Renderer
                 if (instances && count > 0 && prevModelsUbo != 0)
                 {
                     const size_t n = std::min<size_t>(count, 256);
-                    std::vector<glm::mat4> prevMats(n);
+                    prevModelsScratch.resize(n);
                     for (size_t i = 0; i < n; ++i)
                     {
-                        prevMats[i] = ComputePrevModel(
+                        prevModelsScratch[i] = ComputePrevModel(
                             instances[i].model,
                             instances[i].linearVelocity,
                             instances[i].angularVelocity,
                             exposureS);
                     }
                     glBindBuffer(GL_UNIFORM_BUFFER, prevModelsUbo);
-                    glBufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(n * sizeof(glm::mat4)), prevMats.data());
+                    glBufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(n * sizeof(glm::mat4)), prevModelsScratch.data());
                     glBindBufferBase(GL_UNIFORM_BUFFER, 0, prevModelsUbo);
                     if (loc.uHasPrevModels >= 0) glUniform1i(loc.uHasPrevModels, 1);
                 }
@@ -1468,7 +1512,6 @@ namespace FRCBananaSim::Renderer
                     if (shadowProj != ShadowProjectionMode::Off) shadowSystem.BindForPbrPass(loc, profile.shadows);
 
                     glBindVertexArray(aprilTagQuadVao);
-                    std::vector<GLuint> tagTexVec(1, 0u);
                     for (const auto& q : *submission.aprilTagQuads)
                     {
                         const auto* texEntry = aprilTagAtlas.GetOrCreateTexture(q.family, q.tagId);
@@ -1499,8 +1542,8 @@ namespace FRCBananaSim::Renderer
                         rm.wearCategory = WearCategory::None;
                         rm.doubleSided = false;
                         rm.baseColorTexture.textureIndex = 0;
-                        tagTexVec[0] = texEntry->textureId;
-                        BindMaterialUniforms(loc, rm, tagTexVec, legacyFast);
+                        aprilTagTexScratch[0] = texEntry->textureId;
+                        BindMaterialUniforms(loc, rm, aprilTagTexScratch, legacyFast);
 
                         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
                         if (countStats)
@@ -1519,40 +1562,45 @@ namespace FRCBananaSim::Renderer
                 const GLuint triProg = shaders.GetSceneTriProgram(writeVelocity);
                 if (triProg)
                 {
+                    const auto& cu = shaders.GetCommonUniformLocs();
                     glUseProgram(triProg);
-                    glUniformMatrix4fv(glGetUniformLocation(triProg, "uViewProj"), 1, GL_FALSE, glm::value_ptr(viewProjMat));
                     if (writeVelocity)
                     {
-                        glUniformMatrix4fv(glGetUniformLocation(triProg, "uPrevViewProj"), 1, GL_FALSE, glm::value_ptr(prevViewProjMat));
+                        glUniformMatrix4fv(cu.sceneTriVelViewProj, 1, GL_FALSE, glm::value_ptr(viewProjMat));
+                        glUniformMatrix4fv(cu.sceneTriVelPrevViewProj, 1, GL_FALSE, glm::value_ptr(prevViewProjMat));
+                    }
+                    else
+                    {
+                        glUniformMatrix4fv(cu.sceneTriViewProj, 1, GL_FALSE, glm::value_ptr(viewProjMat));
                     }
                     glDisable(GL_CULL_FACE);
                     glBindVertexArray(debugLineVao);
                     glBindBuffer(GL_ARRAY_BUFFER, debugLineVbo);
 
-                    std::vector<DebugLineVertex> verts;
+                    extraTriVertsScratch.clear();
                     for (const auto& tb : *submission.extraTriangles)
                     {
                         if (tb.positions.size() < 3) continue;
-                        verts.reserve(verts.size() + tb.positions.size());
+                        extraTriVertsScratch.reserve(extraTriVertsScratch.size() + tb.positions.size());
                         for (const auto& p : tb.positions)
                         {
-                            verts.push_back({ p, tb.color });
+                            extraTriVertsScratch.push_back({ p, tb.color });
                         }
                     }
-                    if (!verts.empty())
+                    if (!extraTriVertsScratch.empty())
                     {
                         glBufferData(GL_ARRAY_BUFFER,
-                            static_cast<GLsizeiptr>(verts.size() * sizeof(DebugLineVertex)),
-                            verts.data(), GL_DYNAMIC_DRAW);
+                            static_cast<GLsizeiptr>(extraTriVertsScratch.size() * sizeof(DebugLineVertex)),
+                            extraTriVertsScratch.data(), GL_DYNAMIC_DRAW);
                         glEnableVertexAttribArray(0);
                         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, position)));
                         glEnableVertexAttribArray(1);
                         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, color)));
-                        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size()));
+                        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(extraTriVertsScratch.size()));
                         if (countStats)
                         {
                             ++frameStats.drawCalls;
-                            frameStats.trianglesSubmitted += static_cast<uint64_t>(verts.size() / 3);
+                            frameStats.trianglesSubmitted += static_cast<uint64_t>(extraTriVertsScratch.size() / 3);
                         }
                     }
                     glBindVertexArray(0);
@@ -1580,7 +1628,7 @@ namespace FRCBananaSim::Renderer
                     {
                         auto pit = primitives.find(pv.shape);
                         if (pit == primitives.end() || !pv.instances || pv.count == 0) continue;
-                        UploadPrimitiveInstances(pit->second, pv.instances, pv.count);
+                        UploadPrimitiveInstances(pit->second, pv.instances, pv.count, instanceUploadScratch);
                         uploadPrevModels(pv.instances, pv.count, loc);
                         glBindVertexArray(pit->second.vao);
                         glDrawArraysInstanced(GL_TRIANGLES, 0, pit->second.vertexCount, pit->second.uploadedInstanceCount);
@@ -1596,17 +1644,7 @@ namespace FRCBananaSim::Renderer
 
             if (!submission.opaqueGlbs.empty() || !submission.translucentGlbs.empty())
             {
-                struct TransBatchRef
-                {
-                    GlbCachedEntry* entry = nullptr;
-                    const StaticMaterialBatch* batch = nullptr;
-                    glm::mat4 rootModel{ 1.0f };
-                    glm::mat4 prevRootModel{ 1.0f };
-                    glm::mat3 rootNorm{ 1.0f };
-                    glm::vec4 tint{ 1.0f };
-                    float distSq = 0.0f;
-                };
-                std::vector<TransBatchRef> sortedTrans;
+                sortedTransScratch.clear();
                 auto collect = [&](GlbCachedEntry* entry, const GlbSubmission& sub, bool includeOpaque)
                 {
                     if (!entry) return;
@@ -1623,14 +1661,14 @@ namespace FRCBananaSim::Renderer
                         {
                             const glm::vec3 worldCtr = glm::vec3(rootModel * glm::vec4(batch.localCenter, 1.0f));
                             const glm::vec3 diff = worldCtr - camPos;
-                            sortedTrans.push_back({ entry, &batch, rootModel, prevRootModel, rootNorm, sub.tint, glm::dot(diff, diff) });
+                            sortedTransScratch.push_back({ entry, &batch, rootModel, prevRootModel, rootNorm, sub.tint, glm::dot(diff, diff) });
                         }
                     }
                     for (const auto& batch : entry->staticTranslucentBatches)
                     {
                         const glm::vec3 worldCtr = glm::vec3(rootModel * glm::vec4(batch.localCenter, 1.0f));
                         const glm::vec3 diff = worldCtr - camPos;
-                        sortedTrans.push_back({ entry, &batch, rootModel, prevRootModel, rootNorm, sub.tint, glm::dot(diff, diff) });
+                        sortedTransScratch.push_back({ entry, &batch, rootModel, prevRootModel, rootNorm, sub.tint, glm::dot(diff, diff) });
                     }
                 };
                 for (size_t gi = 0; gi < submission.opaqueGlbs.size(); ++gi)
@@ -1638,9 +1676,9 @@ namespace FRCBananaSim::Renderer
                 for (size_t gi = 0; gi < submission.translucentGlbs.size(); ++gi)
                     collect(transGlbEntries[gi], submission.translucentGlbs[gi], true);
 
-                if (!sortedTrans.empty())
+                if (!sortedTransScratch.empty())
                 {
-                    std::sort(sortedTrans.begin(), sortedTrans.end(), [](const TransBatchRef& a, const TransBatchRef& b)
+                    std::sort(sortedTransScratch.begin(), sortedTransScratch.end(), [](const TransBatchRef& a, const TransBatchRef& b)
                     {
                         return a.distSq > b.distSq;
                     });
@@ -1655,7 +1693,7 @@ namespace FRCBananaSim::Renderer
                         if (!legacyFast) iblEnvironment.BindForPbrPass();
                         if (shadowProj != ShadowProjectionMode::Off) shadowSystem.BindForPbrPass(loc, profile.shadows);
 
-                        for (const auto& tb : sortedTrans)
+                        for (const auto& tb : sortedTransScratch)
                         {
                             if (tb.batch->indexCount == 0) continue;
                             const auto& rm = tb.entry->resolvedMaterials[tb.batch->resolvedMaterialIndex];
@@ -1868,34 +1906,35 @@ namespace FRCBananaSim::Renderer
             float gridStepM)
         {
             frameStats = GpuFrameStats{};
-            RenderProfile profile = profileStore.globalProfile;
-            if (!shadowsEnabled)
-            {
-                profile.shadows.projectionMode = ShadowProjectionMode::Off;
-            }
-            lightsDirty = true;
+            const bool frameProf = Telemetry::SliceProfiler::IsFrameEnabled();
+            const auto tPrepStart = frameProf ? std::chrono::high_resolution_clock::now()
+                                              : std::chrono::high_resolution_clock::time_point{};
+            const RenderProfile& profile = profileStore.globalProfile;
+            const ShadowProjectionMode effectiveShadowProj = shadowsEnabled
+                ? profile.shadows.projectionMode
+                : ShadowProjectionMode::Off;
             EnsureLights();
 
             const RenderFidelityTier effectiveTier = (profile.diagnosticMode != DiagnosticChannelMode::None)
                 ? RenderFidelityTier::DiagnosticClay
                 : profile.fidelityTier;
 
-            std::vector<GlbCachedEntry*> opaqueGlbEntries(submission.opaqueGlbs.size(), nullptr);
+            opaqueGlbEntriesScratch.resize(submission.opaqueGlbs.size());
             for (size_t i = 0; i < submission.opaqueGlbs.size(); ++i)
             {
-                opaqueGlbEntries[i] = LoadOrGetGlbModel(submission.opaqueGlbs[i].path, submission.opaqueGlbs[i].scopeKey);
+                opaqueGlbEntriesScratch[i] = LoadOrGetGlbModel(submission.opaqueGlbs[i].path, submission.opaqueGlbs[i].scopeKey);
             }
-            std::vector<GlbCachedEntry*> transGlbEntries(submission.translucentGlbs.size(), nullptr);
+            transGlbEntriesScratch.resize(submission.translucentGlbs.size());
             for (size_t i = 0; i < submission.translucentGlbs.size(); ++i)
             {
-                transGlbEntries[i] = LoadOrGetGlbModel(submission.translucentGlbs[i].path, submission.translucentGlbs[i].scopeKey);
+                transGlbEntriesScratch[i] = LoadOrGetGlbModel(submission.translucentGlbs[i].path, submission.translucentGlbs[i].scopeKey);
             }
 
             for (auto& [shape, mesh] : primitives) mesh.uploadedInstanceCount = 0;
             for (const auto& pv : submission.opaquePrimitives)
             {
                 auto pit = primitives.find(pv.shape);
-                if (pit != primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count);
+                if (pit != primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count, instanceUploadScratch);
             }
 
             if (effectiveTier == RenderFidelityTier::Ultra || effectiveTier == RenderFidelityTier::High)
@@ -1907,11 +1946,16 @@ namespace FRCBananaSim::Renderer
             const glm::mat4 viewProjMat = projMat * viewMat;
 
             const auto tShadowStart = std::chrono::high_resolution_clock::now();
-            if (shadowsEnabled)
+            if (frameProf)
+            {
+                Telemetry::SliceProfiler::Mutable().rendererPrepNs += static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(tShadowStart - tPrepStart).count());
+            }
+            if (effectiveShadowProj != ShadowProjectionMode::Off)
             {
                 RenderShadowPassForView(
                     submission,
-                    opaqueGlbEntries,
+                    opaqueGlbEntriesScratch,
                     profile,
                     viewMat,
                     fovDeg,
@@ -1920,7 +1964,7 @@ namespace FRCBananaSim::Renderer
             }
             const auto tShadowEnd = std::chrono::high_resolution_clock::now();
             frameStats.shadowMs = std::chrono::duration<double, std::milli>(tShadowEnd - tShadowStart).count();
-            frameStats.shadowPasses = shadowsEnabled ? shadowSystem.GetLastPassCount() : 0;
+            frameStats.shadowPasses = (effectiveShadowProj != ShadowProjectionMode::Off) ? shadowSystem.GetLastPassCount() : 0;
 
             const bool useHdrPipeline = (effectiveTier != RenderFidelityTier::LowLegacy
                 && effectiveTier != RenderFidelityTier::DiagnosticClay);
@@ -1947,9 +1991,10 @@ namespace FRCBananaSim::Renderer
 
             RenderGeometryPass(
                 submission,
-                opaqueGlbEntries,
-                transGlbEntries,
+                opaqueGlbEntriesScratch,
+                transGlbEntriesScratch,
                 profile,
+                effectiveShadowProj,
                 effectiveTier,
                 viewMat,
                 viewProjMat,
@@ -1971,6 +2016,7 @@ namespace FRCBananaSim::Renderer
             if (useHdrPipeline)
             {
                 const bool doBloom = profile.postProcess.bloomEnabled && targetBloomFbo != 0;
+                const auto& cu = shaders.GetCommonUniformLocs();
                 if (doBloom)
                 {
                     glBindFramebuffer(GL_FRAMEBUFFER, targetBloomFbo);
@@ -1980,8 +2026,8 @@ namespace FRCBananaSim::Renderer
 
                     const GLuint extractProg = shaders.GetBloomExtractProgram();
                     glUseProgram(extractProg);
-                    glUniform1i(glGetUniformLocation(extractProg, "uHdrColor"), 0);
-                    glUniform1f(glGetUniformLocation(extractProg, "uThreshold"), profile.postProcess.bloomThreshold);
+                    glUniform1i(cu.bloomExtractHdrColor, 0);
+                    glUniform1f(cu.bloomExtractThreshold, profile.postProcess.bloomThreshold);
                     glActiveTexture(GL_TEXTURE0);
                     glBindTexture(GL_TEXTURE_2D, targetHdrColorTex);
                     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, targetBloomTex0, 0);
@@ -1990,7 +2036,7 @@ namespace FRCBananaSim::Renderer
 
                     const GLuint blurProg = shaders.GetBloomBlurProgram();
                     glUseProgram(blurProg);
-                    glUniform1i(glGetUniformLocation(blurProg, "uSource"), 0);
+                    glUniform1i(cu.bloomBlurSource, 0);
                     GLuint bloomPair[2] = { targetBloomTex0, targetBloomTex1 };
                     for (int iter = 0; iter < 4; ++iter)
                     {
@@ -1999,7 +2045,7 @@ namespace FRCBananaSim::Renderer
                         const glm::vec2 off = (iter % 2 == 0)
                             ? glm::vec2(1.0f / targetBloomW, 0.0f)
                             : glm::vec2(0.0f, 1.0f / targetBloomH);
-                        glUniform2fv(glGetUniformLocation(blurProg, "uTexelOffset"), 1, glm::value_ptr(off));
+                        glUniform2fv(cu.bloomBlurTexelOffset, 1, glm::value_ptr(off));
                         glBindTexture(GL_TEXTURE_2D, bloomPair[srcIdx]);
                         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloomPair[dstIdx], 0);
                         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -2013,12 +2059,12 @@ namespace FRCBananaSim::Renderer
 
                 const GLuint postProg = shaders.GetPostCompositeProgram();
                 glUseProgram(postProg);
-                glUniform1i(glGetUniformLocation(postProg, "uHdrColor"), 0);
-                glUniform1i(glGetUniformLocation(postProg, "uBloomColor"), 1);
-                glUniform1i(glGetUniformLocation(postProg, "uToneMapMode"), static_cast<int>(profile.postProcess.toneMapMode));
-                glUniform1f(glGetUniformLocation(postProg, "uExposure"), profile.postProcess.exposureEv);
-                glUniform1f(glGetUniformLocation(postProg, "uBloomIntensity"), doBloom ? profile.postProcess.bloomIntensity : 0.0f);
-                glUniform1f(glGetUniformLocation(postProg, "uGamma"), profile.postProcess.gamma);
+                glUniform1i(cu.postHdrColor, 0);
+                glUniform1i(cu.postBloomColor, 1);
+                glUniform1i(cu.postToneMapMode, static_cast<int>(profile.postProcess.toneMapMode));
+                glUniform1f(cu.postExposure, profile.postProcess.exposureEv);
+                glUniform1f(cu.postBloomIntensity, doBloom ? profile.postProcess.bloomIntensity : 0.0f);
+                glUniform1f(cu.postGamma, profile.postProcess.gamma);
 
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, targetHdrColorTex);
@@ -2043,6 +2089,13 @@ namespace FRCBananaSim::Renderer
             const auto tPostEnd = std::chrono::high_resolution_clock::now();
             frameStats.postMs = std::chrono::duration<double, std::milli>(tPostEnd - tPostStart).count();
             frameStats.cachedPbrShaders = shaders.CachedPbrProgramCount();
+            if (frameProf)
+            {
+                auto& fs = Telemetry::SliceProfiler::Mutable();
+                fs.rendererShadowNs += static_cast<uint64_t>(std::llround(frameStats.shadowMs * 1e6));
+                fs.rendererMainPassNs += static_cast<uint64_t>(std::llround(frameStats.mainPassMs * 1e6));
+                fs.rendererPostNs += static_cast<uint64_t>(std::llround(frameStats.postMs * 1e6));
+            }
         }
     };
 
@@ -2607,21 +2660,21 @@ namespace FRCBananaSim::Renderer
             profile.shadows.projectionMode != ShadowProjectionMode::Off);
         const RenderFidelityTier camTier = plan.tier;
 
-        std::vector<Impl::GlbCachedEntry*> opaqueGlbEntries(submission.opaqueGlbs.size(), nullptr);
+        impl->opaqueGlbEntriesScratch.resize(submission.opaqueGlbs.size());
         for (size_t i = 0; i < submission.opaqueGlbs.size(); ++i)
         {
-            opaqueGlbEntries[i] = impl->LoadOrGetGlbModel(submission.opaqueGlbs[i].path, submission.opaqueGlbs[i].scopeKey);
+            impl->opaqueGlbEntriesScratch[i] = impl->LoadOrGetGlbModel(submission.opaqueGlbs[i].path, submission.opaqueGlbs[i].scopeKey);
         }
-        std::vector<Impl::GlbCachedEntry*> transGlbEntries(submission.translucentGlbs.size(), nullptr);
+        impl->transGlbEntriesScratch.resize(submission.translucentGlbs.size());
         for (size_t i = 0; i < submission.translucentGlbs.size(); ++i)
         {
-            transGlbEntries[i] = impl->LoadOrGetGlbModel(submission.translucentGlbs[i].path, submission.translucentGlbs[i].scopeKey);
+            impl->transGlbEntriesScratch[i] = impl->LoadOrGetGlbModel(submission.translucentGlbs[i].path, submission.translucentGlbs[i].scopeKey);
         }
         for (auto& [shape, mesh] : impl->primitives) mesh.uploadedInstanceCount = 0;
         for (const auto& pv : submission.opaquePrimitives)
         {
             auto pit = impl->primitives.find(pv.shape);
-            if (pit != impl->primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count);
+            if (pit != impl->primitives.end()) UploadPrimitiveInstances(pit->second, pv.instances, pv.count, impl->instanceUploadScratch);
         }
 
         if (plan.iblUpdate)
@@ -2635,7 +2688,7 @@ namespace FRCBananaSim::Renderer
             const float vfov = static_cast<float>(cam.intrinsics.VerticalFovDeg());
             impl->RenderShadowPassForView(
                 submission,
-                opaqueGlbEntries,
+                impl->opaqueGlbEntriesScratch,
                 profile,
                 camPose.viewMatrix,
                 vfov,
@@ -2659,13 +2712,12 @@ namespace FRCBananaSim::Renderer
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             const glm::mat4 proj = cam.intrinsics.BuildOpenGLProjectionMatrix(1.0f);
             const glm::mat4 viewProj = proj * camPose.viewMatrix;
-            RenderProfile camProfile = profile;
-            camProfile.shadows.projectionMode = ShadowProjectionMode::Off;
             impl->RenderGeometryPass(
                 submission,
-                opaqueGlbEntries,
-                transGlbEntries,
-                camProfile,
+                impl->opaqueGlbEntriesScratch,
+                impl->transGlbEntriesScratch,
+                profile,
+                ShadowProjectionMode::Off,
                 camTier,
                 camPose.viewMatrix,
                 viewProj,
@@ -2700,18 +2752,17 @@ namespace FRCBananaSim::Renderer
             impl->shaders);
 
         const float exposureS = std::max(0.0f, cam.optics.exposureTimeMs * 0.001f);
-        RenderProfile camProfile = profile;
-        if (camTier != RenderFidelityTier::Ultra)
-        {
-            // Non-Ultra cameras skip RenderShadowPassForView, so disable shadow map sampling
-            // instead of reading a stale shadow map from another view/pass.
-            camProfile.shadows.projectionMode = ShadowProjectionMode::Off;
-        }
+        // Non-Ultra cameras skip RenderShadowPassForView, so disable shadow map sampling
+        // instead of reading a stale shadow map from another view/pass.
+        const ShadowProjectionMode camShadowProj = (camTier == RenderFidelityTier::Ultra)
+            ? profile.shadows.projectionMode
+            : ShadowProjectionMode::Off;
         impl->RenderGeometryPass(
             submission,
-            opaqueGlbEntries,
-            transGlbEntries,
-            camProfile,
+            impl->opaqueGlbEntriesScratch,
+            impl->transGlbEntriesScratch,
+            profile,
+            camShadowProj,
             camTier,
             camPose.viewMatrix,
             camPose.viewProjMatrix,
@@ -2722,6 +2773,7 @@ namespace FRCBananaSim::Renderer
             false);
 
         const bool doBloom = plan.bloom;
+        const auto& cu = impl->shaders.GetCommonUniformLocs();
         if (doBloom)
         {
             glBindFramebuffer(GL_FRAMEBUFFER, target.bloomFbo);
@@ -2733,8 +2785,8 @@ namespace FRCBananaSim::Renderer
 
             const GLuint extractProg = impl->shaders.GetBloomExtractProgram();
             glUseProgram(extractProg);
-            glUniform1i(glGetUniformLocation(extractProg, "uHdrColor"), 0);
-            glUniform1f(glGetUniformLocation(extractProg, "uThreshold"), cam.optics.bloomThreshold);
+            glUniform1i(cu.bloomExtractHdrColor, 0);
+            glUniform1f(cu.bloomExtractThreshold, cam.optics.bloomThreshold);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, target.hdrColorTex);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.bloomTex[0], 0);
@@ -2743,7 +2795,7 @@ namespace FRCBananaSim::Renderer
 
             const GLuint blurProg = impl->shaders.GetBloomBlurProgram();
             glUseProgram(blurProg);
-            glUniform1i(glGetUniformLocation(blurProg, "uSource"), 0);
+            glUniform1i(cu.bloomBlurSource, 0);
             for (int iter = 0; iter < 4; ++iter)
             {
                 const int srcIdx = (iter % 2 == 0) ? 0 : 1;
@@ -2751,7 +2803,7 @@ namespace FRCBananaSim::Renderer
                 const glm::vec2 off = (iter % 2 == 0)
                     ? glm::vec2(1.0f / target.bloomWidth, 0.0f)
                     : glm::vec2(0.0f, 1.0f / target.bloomHeight);
-                glUniform2fv(glGetUniformLocation(blurProg, "uTexelOffset"), 1, glm::value_ptr(off));
+                glUniform2fv(cu.bloomBlurTexelOffset, 1, glm::value_ptr(off));
                 glBindTexture(GL_TEXTURE_2D, target.bloomTex[srcIdx]);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.bloomTex[dstIdx], 0);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -2770,8 +2822,8 @@ namespace FRCBananaSim::Renderer
 
             const GLuint tileProg = impl->shaders.GetVelTileProgram();
             glUseProgram(tileProg);
-            glUniform1i(glGetUniformLocation(tileProg, "uVelocityTex"), 0);
-            glUniform2i(glGetUniformLocation(tileProg, "uInputSize"), target.osWidth, target.osHeight);
+            glUniform1i(cu.velTileVelocityTex, 0);
+            glUniform2i(cu.velTileInputSize, target.osWidth, target.osHeight);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, target.hdrVelTex);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.velTileTex, 0);
@@ -2780,8 +2832,8 @@ namespace FRCBananaSim::Renderer
 
             const GLuint nbProg = impl->shaders.GetVelNeighborMaxProgram();
             glUseProgram(nbProg);
-            glUniform1i(glGetUniformLocation(nbProg, "uVelTileTex"), 0);
-            glUniform2i(glGetUniformLocation(nbProg, "uTileSize"), target.velTileW, target.velTileH);
+            glUniform1i(cu.velNbTileTex, 0);
+            glUniform2i(cu.velNbTileSize, target.velTileW, target.velTileH);
             glBindTexture(GL_TEXTURE_2D, target.velTileTex);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.velMaxTex, 0);
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -2802,42 +2854,42 @@ namespace FRCBananaSim::Renderer
             const float cyOs = static_cast<float>(cam.intrinsics.cy + (target.osHeight - target.outHeight) * 0.5);
 
             glUseProgram(opticsProg);
-            glUniform1i(glGetUniformLocation(opticsProg, "uHdrColor"), 0);
-            glUniform1i(glGetUniformLocation(opticsProg, "uVelocityTex"), 1);
-            glUniform1i(glGetUniformLocation(opticsProg, "uBloomColor"), 2);
-            glUniform1i(glGetUniformLocation(opticsProg, "uVelMaxTex"), 3);
+            glUniform1i(cu.optHdrColor, 0);
+            glUniform1i(cu.optVelocityTex, 1);
+            glUniform1i(cu.optBloomColor, 2);
+            glUniform1i(cu.optVelMaxTex, 3);
 
-            glUniform2f(glGetUniformLocation(opticsProg, "uResolution"), static_cast<float>(target.outWidth), static_cast<float>(target.outHeight));
-            glUniform2f(glGetUniformLocation(opticsProg, "uOverscanSize"), static_cast<float>(target.osWidth), static_cast<float>(target.osHeight));
-            glUniform2f(glGetUniformLocation(opticsProg, "uFocal"), static_cast<float>(cam.intrinsics.fx), static_cast<float>(cam.intrinsics.fy));
-            glUniform2f(glGetUniformLocation(opticsProg, "uPrincipal"), static_cast<float>(cam.intrinsics.cx), static_cast<float>(cam.intrinsics.cy));
-            glUniform2f(glGetUniformLocation(opticsProg, "uOverscanPrincipal"), cxOs, cyOs);
-            glUniform3f(glGetUniformLocation(opticsProg, "uDistK123"),
+            glUniform2f(cu.optResolution, static_cast<float>(target.outWidth), static_cast<float>(target.outHeight));
+            glUniform2f(cu.optOverscanSize, static_cast<float>(target.osWidth), static_cast<float>(target.osHeight));
+            glUniform2f(cu.optFocal, static_cast<float>(cam.intrinsics.fx), static_cast<float>(cam.intrinsics.fy));
+            glUniform2f(cu.optPrincipal, static_cast<float>(cam.intrinsics.cx), static_cast<float>(cam.intrinsics.cy));
+            glUniform2f(cu.optOverscanPrincipal, cxOs, cyOs);
+            glUniform3f(cu.optDistK123,
                 static_cast<float>(cam.intrinsics.k1),
                 static_cast<float>(cam.intrinsics.k2),
                 static_cast<float>(cam.intrinsics.k3));
-            glUniform2f(glGetUniformLocation(opticsProg, "uDistP12"),
+            glUniform2f(cu.optDistP12,
                 static_cast<float>(cam.intrinsics.p1),
                 static_cast<float>(cam.intrinsics.p2));
 
-            glUniform1i(glGetUniformLocation(opticsProg, "uEnableDistortion"), cam.optics.enableDistortion ? 1 : 0);
-            glUniform1i(glGetUniformLocation(opticsProg, "uEnableMotionBlur"), cam.optics.enableMotionBlur ? 1 : 0);
-            glUniform1i(glGetUniformLocation(opticsProg, "uMotionBlurSamples"), cam.optics.motionBlurSamples);
-            glUniform1i(glGetUniformLocation(opticsProg, "uRollingShutterEnabled"), cam.optics.rollingShutterEnabled ? 1 : 0);
-            glUniform1f(glGetUniformLocation(opticsProg, "uRollingShutterReadoutMs"), cam.optics.rollingShutterReadoutMs);
-            glUniform1f(glGetUniformLocation(opticsProg, "uExposureMs"), cam.optics.exposureTimeMs);
-            glUniform1i(glGetUniformLocation(opticsProg, "uAutoNormalizeExposure"), cam.optics.autoNormalizeExposure ? 1 : 0);
-            glUniform1f(glGetUniformLocation(opticsProg, "uReferenceExposureMs"), cam.optics.referenceExposureMs);
-            glUniform1f(glGetUniformLocation(opticsProg, "uExposureCompEv"), cam.optics.exposureCompensationEv);
-            glUniform1f(glGetUniformLocation(opticsProg, "uGainDb"), cam.optics.gainDb);
-            glUniform1f(glGetUniformLocation(opticsProg, "uBlackLevel"), cam.optics.blackLevel);
-            glUniform1f(glGetUniformLocation(opticsProg, "uShotNoiseStrength"), cam.optics.shotNoiseStrength);
-            glUniform1f(glGetUniformLocation(opticsProg, "uSensorNoiseStdDev"), cam.optics.sensorNoiseStdDev);
-            glUniform1i(glGetUniformLocation(opticsProg, "uMonochromeNoise"), cam.optics.monochromeNoise ? 1 : 0);
-            glUniform1f(glGetUniformLocation(opticsProg, "uNoiseSeed"), static_cast<float>((++impl->camNoiseFrame) % 1024));
-            glUniform1i(glGetUniformLocation(opticsProg, "uToneMapMode"), static_cast<int>(cam.optics.toneMapMode));
-            glUniform1f(glGetUniformLocation(opticsProg, "uBloomIntensity"), doBloom ? cam.optics.bloomIntensity : 0.0f);
-            glUniform1f(glGetUniformLocation(opticsProg, "uGamma"), cam.optics.gamma);
+            glUniform1i(cu.optEnableDistortion, cam.optics.enableDistortion ? 1 : 0);
+            glUniform1i(cu.optEnableMotionBlur, cam.optics.enableMotionBlur ? 1 : 0);
+            glUniform1i(cu.optMotionBlurSamples, cam.optics.motionBlurSamples);
+            glUniform1i(cu.optRollingShutterEnabled, cam.optics.rollingShutterEnabled ? 1 : 0);
+            glUniform1f(cu.optRollingShutterReadoutMs, cam.optics.rollingShutterReadoutMs);
+            glUniform1f(cu.optExposureMs, cam.optics.exposureTimeMs);
+            glUniform1i(cu.optAutoNormalizeExposure, cam.optics.autoNormalizeExposure ? 1 : 0);
+            glUniform1f(cu.optReferenceExposureMs, cam.optics.referenceExposureMs);
+            glUniform1f(cu.optExposureCompEv, cam.optics.exposureCompensationEv);
+            glUniform1f(cu.optGainDb, cam.optics.gainDb);
+            glUniform1f(cu.optBlackLevel, cam.optics.blackLevel);
+            glUniform1f(cu.optShotNoiseStrength, cam.optics.shotNoiseStrength);
+            glUniform1f(cu.optSensorNoiseStdDev, cam.optics.sensorNoiseStdDev);
+            glUniform1i(cu.optMonochromeNoise, cam.optics.monochromeNoise ? 1 : 0);
+            glUniform1f(cu.optNoiseSeed, static_cast<float>((++impl->camNoiseFrame) % 1024));
+            glUniform1i(cu.optToneMapMode, static_cast<int>(cam.optics.toneMapMode));
+            glUniform1f(cu.optBloomIntensity, doBloom ? cam.optics.bloomIntensity : 0.0f);
+            glUniform1f(cu.optGamma, cam.optics.gamma);
 
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, target.hdrColorTex);
@@ -2875,9 +2927,12 @@ namespace FRCBananaSim::Renderer
 
     bool Renderer::BeginAsyncCameraReadback(
         const std::string& cameraName,
-        double captureSimTimeS)
+        double captureSimTimeS,
+        bool needRgba,
+        bool needGray)
     {
         if (!impl->valid) return false;
+        if (!needRgba && !needGray) return false;
         const std::string key = cameraName.empty() ? "limelight" : cameraName;
         auto it = impl->camTargets.find(key);
         if (it == impl->camTargets.end() || !it->second.outFbo) return false;
@@ -2885,8 +2940,25 @@ namespace FRCBananaSim::Renderer
         auto& t = it->second;
         if (t.outWidth <= 0 || t.outHeight <= 0) return false;
 
-        const size_t byteCount = static_cast<size_t>(t.outWidth) * static_cast<size_t>(t.outHeight) * 4u;
-        auto& slot = t.pboSlots[t.pboWriteIdx];
+        const GLuint lumaProg = (!needRgba && needGray) ? impl->shaders.GetLumaFlipProgram() : 0u;
+        const bool grayOnlyGpu = (!needRgba && needGray && lumaProg != 0u);
+        const size_t byteCount = static_cast<size_t>(t.outWidth) * static_cast<size_t>(t.outHeight)
+            * (grayOnlyGpu ? 1u : 4u);
+
+        // Prefer a free (non-pending) slot in the 3-slot ring; otherwise evict the next sequential slot.
+        int slotIdx = -1;
+        for (int k = 0; k < Impl::CameraGpuTarget::kPboSlotCount; ++k)
+        {
+            const int candidate = (t.pboWriteIdx + k) % Impl::CameraGpuTarget::kPboSlotCount;
+            if (!t.pboSlots[candidate].pending)
+            {
+                slotIdx = candidate;
+                break;
+            }
+        }
+        if (slotIdx < 0) slotIdx = t.pboWriteIdx;
+
+        auto& slot = t.pboSlots[slotIdx];
         if (slot.fence)
         {
             glDeleteSync(slot.fence);
@@ -2897,31 +2969,71 @@ namespace FRCBananaSim::Renderer
             glGenBuffers(1, &slot.pbo);
         }
 
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
-        if (slot.capacityBytes != byteCount)
+        if (grayOnlyGpu)
         {
-            glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
-            slot.capacityBytes = byteCount;
-        }
-        else
-        {
-            // Orphan previous buffer storage to avoid driver stall if still in flight
-            glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
+            if (t.lumaFbo == 0 || t.lumaWidth != t.outWidth || t.lumaHeight != t.outHeight)
+            {
+                if (t.lumaTex) { glDeleteTextures(1, &t.lumaTex); t.lumaTex = 0; }
+                if (t.lumaFbo) { glDeleteFramebuffers(1, &t.lumaFbo); t.lumaFbo = 0; }
+                glGenFramebuffers(1, &t.lumaFbo);
+                glBindFramebuffer(GL_FRAMEBUFFER, t.lumaFbo);
+                glGenTextures(1, &t.lumaTex);
+                glBindTexture(GL_TEXTURE_2D, t.lumaTex);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, t.outWidth, t.outHeight, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.lumaTex, 0);
+                t.lumaWidth = t.outWidth;
+                t.lumaHeight = t.outHeight;
+            }
+            else
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, t.lumaFbo);
+            }
+            glViewport(0, 0, t.outWidth, t.outHeight);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_BLEND);
+            glUseProgram(lumaProg);
+            glUniform1i(impl->shaders.GetCommonUniformLocs().lumaSourceTex, 0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, t.outColorTex);
+            glBindVertexArray(impl->postQuadVao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray(0);
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND);
+            glViewport(0, 0, impl->fbWidth, impl->fbHeight);
         }
 
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, t.outFbo);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+        // Orphan previous buffer storage to avoid driver stall if still in flight
+        glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(byteCount), nullptr, GL_STREAM_READ);
+        slot.capacityBytes = byteCount;
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, grayOnlyGpu ? t.lumaFbo : t.outFbo);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, t.outWidth, t.outHeight, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glReadPixels(
+            0, 0, t.outWidth, t.outHeight,
+            grayOnlyGpu ? GL_RED : GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            nullptr);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 
         slot.width = static_cast<uint32_t>(t.outWidth);
         slot.height = static_cast<uint32_t>(t.outHeight);
+        slot.readByteCount = byteCount;
         slot.captureSimTimeS = captureSimTimeS;
         slot.seq = t.pboNextSeq++;
         slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        slot.isGrayOnly = grayOnlyGpu;
+        slot.hasRgba = needRgba;
+        slot.hasGray = needGray;
         slot.pending = true;
-        t.pboWriteIdx ^= 1;
+        t.pboWriteIdx = (slotIdx + 1) % Impl::CameraGpuTarget::kPboSlotCount;
         return true;
     }
 
@@ -2938,7 +3050,7 @@ namespace FRCBananaSim::Renderer
         auto& t = it->second;
         int bestSlot = -1;
         uint64_t oldestSeq = UINT64_MAX;
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < Impl::CameraGpuTarget::kPboSlotCount; ++i)
         {
             if (t.pboSlots[i].pending && t.pboSlots[i].seq < oldestSeq)
             {
@@ -2964,7 +3076,8 @@ namespace FRCBananaSim::Renderer
         const auto tStart = std::chrono::steady_clock::now();
         const int w = static_cast<int>(slot.width);
         const int h = static_cast<int>(slot.height);
-        const size_t byteCount = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+        const size_t pxCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+        const size_t byteCount = slot.isGrayOnly ? pxCount : (pxCount * 4u);
 
         glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
         const uint8_t* mapped = static_cast<const uint8_t*>(
@@ -2976,22 +3089,78 @@ namespace FRCBananaSim::Renderer
             return false;
         }
 
-        t.lastCompletedRgba.resize(byteCount);
-        t.lastCompletedGray.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
-        const size_t rowBytes = static_cast<size_t>(w) * 4u;
-        for (int y = 0; y < h; ++y)
+        if (slot.isGrayOnly)
         {
-            const int srcY = h - 1 - y;
-            const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
-            uint8_t* dstRgba = t.lastCompletedRgba.data() + static_cast<size_t>(y) * rowBytes;
-            uint8_t* dstGray = t.lastCompletedGray.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
-            std::memcpy(dstRgba, srcRow, rowBytes);
-            for (int x = 0; x < w; ++x)
+            outFrame.rgba8TopToBottom.clear();
+            outFrame.gray8TopToBottom.resize(pxCount);
+            std::memcpy(outFrame.gray8TopToBottom.data(), mapped, pxCount);
+        }
+        else
+        {
+            const size_t rowBytes = static_cast<size_t>(w) * 4u;
+            if (slot.hasRgba)
             {
-                const uint32_t r = srcRow[x * 4 + 0];
-                const uint32_t g = srcRow[x * 4 + 1];
-                const uint32_t b = srcRow[x * 4 + 2];
-                dstGray[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
+                outFrame.rgba8TopToBottom.resize(byteCount);
+            }
+            else
+            {
+                outFrame.rgba8TopToBottom.clear();
+            }
+            if (slot.hasGray)
+            {
+                outFrame.gray8TopToBottom.resize(pxCount);
+            }
+            else
+            {
+                outFrame.gray8TopToBottom.clear();
+            }
+
+            if (slot.hasRgba && slot.hasGray)
+            {
+                for (int y = 0; y < h; ++y)
+                {
+                    const int srcY = h - 1 - y;
+                    const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
+                    uint8_t* dstRgba = outFrame.rgba8TopToBottom.data() + static_cast<size_t>(y) * rowBytes;
+                    uint8_t* dstGray = outFrame.gray8TopToBottom.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+                    // Copy from Write-Combined PBO into cached RAM once, then read cached dstRgba for luma.
+                    std::memcpy(dstRgba, srcRow, rowBytes);
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const uint32_t r = dstRgba[x * 4 + 0];
+                        const uint32_t g = dstRgba[x * 4 + 1];
+                        const uint32_t b = dstRgba[x * 4 + 2];
+                        dstGray[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
+                    }
+                }
+            }
+            else if (slot.hasRgba)
+            {
+                for (int y = 0; y < h; ++y)
+                {
+                    const int srcY = h - 1 - y;
+                    const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
+                    uint8_t* dstRgba = outFrame.rgba8TopToBottom.data() + static_cast<size_t>(y) * rowBytes;
+                    std::memcpy(dstRgba, srcRow, rowBytes);
+                }
+            }
+            else if (slot.hasGray)
+            {
+                std::vector<uint8_t> rowBuf(rowBytes);
+                for (int y = 0; y < h; ++y)
+                {
+                    const int srcY = h - 1 - y;
+                    const uint8_t* srcRow = mapped + static_cast<size_t>(srcY) * rowBytes;
+                    std::memcpy(rowBuf.data(), srcRow, rowBytes);
+                    uint8_t* dstGray = outFrame.gray8TopToBottom.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const uint32_t r = rowBuf[x * 4 + 0];
+                        const uint32_t g = rowBuf[x * 4 + 1];
+                        const uint32_t b = rowBuf[x * 4 + 2];
+                        dstGray[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
+                    }
+                }
             }
         }
 
@@ -3005,8 +3174,6 @@ namespace FRCBananaSim::Renderer
         outFrame.height = h;
         outFrame.captureSimTimeS = slot.captureSimTimeS;
         outFrame.readbackMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
-        outFrame.rgba8TopToBottom = t.lastCompletedRgba;
-        outFrame.gray8TopToBottom = t.lastCompletedGray;
         return true;
     }
 
@@ -3135,7 +3302,7 @@ namespace FRCBananaSim::Renderer
         impl->UploadFrameUniforms(loc, profile, impl->cachedView, impl->cachedViewProj, impl->camera.position, impl->cachedViewProj);
         impl->BindDefaultPrimitiveMaterial(loc);
 
-        UploadPrimitiveInstances(it->second, instances, count);
+        UploadPrimitiveInstances(it->second, instances, count, impl->instanceUploadScratch);
         if (!depthWrite) glDepthMask(GL_FALSE);
         glBindVertexArray(it->second.vao);
         glDrawArraysInstanced(GL_TRIANGLES, 0, it->second.vertexCount, it->second.uploadedInstanceCount);
@@ -3149,23 +3316,24 @@ namespace FRCBananaSim::Renderer
         const GLuint lineProg = impl->shaders.GetDebugLineProgram();
         if (!lineProg) return;
 
-        std::vector<DebugLineVertex> verts;
-        verts.reserve(positions.size());
-        for (const auto& p : positions) verts.push_back({ p, color });
+        impl->triangleDrawVertsScratch.clear();
+        impl->triangleDrawVertsScratch.reserve(positions.size());
+        for (const auto& p : positions) impl->triangleDrawVertsScratch.push_back({ p, color });
 
+        const auto& cu = impl->shaders.GetCommonUniformLocs();
         glUseProgram(lineProg);
-        glUniformMatrix4fv(glGetUniformLocation(lineProg, "uView"), 1, GL_FALSE, glm::value_ptr(impl->cachedView));
-        glUniformMatrix4fv(glGetUniformLocation(lineProg, "uProjection"), 1, GL_FALSE, glm::value_ptr(impl->cachedProj));
+        glUniformMatrix4fv(cu.debugLineView, 1, GL_FALSE, glm::value_ptr(impl->cachedView));
+        glUniformMatrix4fv(cu.debugLineProjection, 1, GL_FALSE, glm::value_ptr(impl->cachedProj));
 
         glBindVertexArray(impl->debugLineVao);
         glBindBuffer(GL_ARRAY_BUFFER, impl->debugLineVbo);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(DebugLineVertex)), verts.data(), GL_DYNAMIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(impl->triangleDrawVertsScratch.size() * sizeof(DebugLineVertex)), impl->triangleDrawVertsScratch.data(), GL_DYNAMIC_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, position)));
         glEnableVertexAttribArray(1);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, color)));
         glDisable(GL_CULL_FACE);
-        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size()));
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(impl->triangleDrawVertsScratch.size()));
         glBindVertexArray(0);
     }
 
@@ -3175,12 +3343,14 @@ namespace FRCBananaSim::Renderer
         const GLuint lineProg = impl->shaders.GetDebugLineProgram();
         if (!lineProg) return;
 
-        DebugDrawData debugData = DebugDraw::TakeLines();
+        auto& debugData = impl->debugDrawScratch;
+        DebugDraw::SwapLines(debugData);
         if (debugData.depthTestedLines.empty() && debugData.alwaysOnTopLines.empty()) return;
 
+        const auto& cu = impl->shaders.GetCommonUniformLocs();
         glUseProgram(lineProg);
-        glUniformMatrix4fv(glGetUniformLocation(lineProg, "uView"), 1, GL_FALSE, glm::value_ptr(impl->cachedView));
-        glUniformMatrix4fv(glGetUniformLocation(lineProg, "uProjection"), 1, GL_FALSE, glm::value_ptr(impl->cachedProj));
+        glUniformMatrix4fv(cu.debugLineView, 1, GL_FALSE, glm::value_ptr(impl->cachedView));
+        glUniformMatrix4fv(cu.debugLineProjection, 1, GL_FALSE, glm::value_ptr(impl->cachedProj));
 
         glBindVertexArray(impl->debugLineVao);
         glBindBuffer(GL_ARRAY_BUFFER, impl->debugLineVbo);
@@ -3221,8 +3391,16 @@ namespace FRCBananaSim::Renderer
     void Renderer::EndFrame()
     {
         if (!impl->valid || !impl->ownsContext) return;
-        ImGui::Render();
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        glfwSwapBuffers(impl->window);
+        const bool frameProf = Telemetry::SliceProfiler::IsFrameEnabled();
+        auto& fs = Telemetry::SliceProfiler::Mutable();
+        {
+            Telemetry::SliceProfiler::ScopedNs imguiScope(frameProf, fs.presentImGuiDrawNs);
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        }
+        {
+            Telemetry::SliceProfiler::ScopedNs swapScope(frameProf, fs.presentSwapBuffersNs);
+            glfwSwapBuffers(impl->window);
+        }
     }
 } // namespace FRCBananaSim::Renderer
