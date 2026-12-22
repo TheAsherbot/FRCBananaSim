@@ -144,8 +144,12 @@ namespace FRCBananaSim::Renderer::Systems
             }
         });
 
-        submission = RenderFrameSubmission{};
+        submission.opaquePrimitives.clear();
+        submission.translucentPrimitives.clear();
+        submission.opaqueGlbs.clear();
+        submission.translucentGlbs.clear();
         submission.extraTriangles = extraTriangles_;
+        submission.aprilTagQuads = aprilTagQuads_;
         for (size_t i = 0; i < opaqueBuckets_.size(); ++i)
         {
             if (!opaqueBuckets_[i].empty())
@@ -200,14 +204,13 @@ namespace FRCBananaSim::Renderer::Systems
         SIM_PROFILE_SCOPE("RenderSystem::RenderUpdate");
         const bool prof = Telemetry::SliceProfiler::IsFrameEnabled();
         auto& profStats = Telemetry::SliceProfiler::Mutable();
-        RenderFrameSubmission submission;
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.renderBuildSubmission1Ns);
-            BuildSubmission(submission);
+            BuildSubmission(lastSubmission_);
         }
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.renderSceneFrameNs);
-            renderer.RenderSceneFrame(submission);
+            renderer.RenderSceneFrame(lastSubmission_);
         }
     }
 }

@@ -811,6 +811,7 @@ int main(int argc, char* argv[])
         }
         slotVisualSets[slotIdx] = RobotVisualSets{};
         slotRollerVisuals[slotIdx].clear();
+
     };
 
     FRCBananaSim::Core::RobotSlotConfig slot0Config;
@@ -2008,111 +2009,177 @@ int main(int argc, char* argv[])
             if (robot.swerveSystem) robot.swerveSystem->RenderUpdate();
 
             // Sync active alliance & match clock into Block 9 Renderer (for emissive panels)
+            static const std::string kBlueAlliance = "Blue";
+            static const std::string kRedAlliance = "Red";
             if (auto* matchCtl = world.GetMatchController())
             {
-
                 const auto& pose = matchCtl->PracticePose();
-
-                const std::string activeAlliance =
-                    (pose.xM < world.GetFieldManifest().fieldLengthM * 0.5) ? "Blue" : "Red";
+                const std::string& activeAlliance =
+                    (pose.xM < world.GetFieldManifest().fieldLengthM * 0.5) ? kBlueAlliance : kRedAlliance;
                 renderer.SyncAllianceState(activeAlliance, matchCtl->MatchElapsedS());
             }
             else
             {
-                renderer.SyncAllianceState("Blue", simTimeS);
+                renderer.SyncAllianceState(kBlueAlliance, simTimeS);
             }
-
 
             // Build extra scene triangles (indicator faces, nets, AprilTags) BEFORE scene.RenderUpdateSystems()
             // so both the main viewport and offscreen Limelight cameras see them inside the HDR/velocity pass.
-            sceneExtraTriangles.clear();
+            struct CachedIndicatorTriBatch
+            {
+                size_t lightIndex = 0;
+                FRCBananaSim::Renderer::SceneTriangleBatch batch;
+            };
+            static std::vector<CachedIndicatorTriBatch> s_cachedIndicatorBatches;
+            static size_t s_cachedIndicatorCount = SIZE_MAX;
+            static double s_cachedIndLen = -1.0, s_cachedIndWid = -1.0;
 
-            sceneAprilTagQuads.clear();
+            struct CachedNetSegQuads
+            {
+                Entity entity = invalidEntity;
+                std::vector<std::array<glm::dvec3, 4>> quads;
+            };
+            static std::vector<CachedNetSegQuads> s_cachedNetQuads;
+            static size_t s_cachedNetSegmentCount = SIZE_MAX;
+            static FRCBananaSim::Renderer::SceneTriangleBatch s_netBatchScratch;
+
+            sceneExtraTriangles.clear();
             if (world.HasFieldManifest())
             {
-            
                 const auto& manifest = world.GetFieldManifest();
-                auto* matchCtl = world.GetMatchController();
-                double t = matchCtl ? matchCtl->MatchElapsedS() : 0.0;
-                for (auto& o : manifest.indicatorLights)
+                if (s_cachedIndicatorCount != manifest.indicatorLights.size()
+                    || s_cachedIndLen != manifest.fieldLengthM
+                    || s_cachedIndWid != manifest.fieldWidthM)
                 {
-                    if (!o.enabled || o.faceTrianglesM.empty()) continue;
-                    bool lit = !matchCtl || matchCtl->Scoring().IndicatorLit(o, t);
-                    glm::vec3 base = o.alliance == "Red" ? glm::vec3(1.0f, 0.15f, 0.15f)
-                                                         : glm::vec3(0.15f, 0.35f, 1.0f);
-                    FRCBananaSim::Renderer::SceneTriangleBatch batch;
-
-                    batch.color = lit ? base : base * 0.12f;
-                    batch.positions.reserve(o.faceTrianglesM.size());
-                    for (auto& v : o.faceTrianglesM)
+                    s_cachedIndicatorBatches.clear();
+                    for (size_t li = 0; li < manifest.indicatorLights.size(); ++li)
                     {
-                        auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                            v, manifest.fieldLengthM, manifest.fieldWidthM);
-
-                        batch.positions.push_back({ (float)e.x, (float)e.y + 0.002f, (float)e.z });
+                        const auto& o = manifest.indicatorLights[li];
+                        if (!o.enabled || o.faceTrianglesM.empty()) continue;
+                        CachedIndicatorTriBatch cb;
+                        cb.lightIndex = li;
+                        cb.batch.positions.reserve(o.faceTrianglesM.size());
+                        for (const auto& v : o.faceTrianglesM)
+                        {
+                            const auto e = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                                v, manifest.fieldLengthM, manifest.fieldWidthM);
+                            cb.batch.positions.push_back({ (float)e.x, (float)e.y + 0.002f, (float)e.z });
+                        }
+                        s_cachedIndicatorBatches.push_back(std::move(cb));
                     }
-                    sceneExtraTriangles.push_back(std::move(batch));
+                    s_cachedIndicatorCount = manifest.indicatorLights.size();
+                    s_cachedIndLen = manifest.fieldLengthM;
+                    s_cachedIndWid = manifest.fieldWidthM;
+                }
+
+                auto* matchCtl = world.GetMatchController();
+                const double t = matchCtl ? matchCtl->MatchElapsedS() : 0.0;
+                for (auto& cb : s_cachedIndicatorBatches)
+                {
+                    const auto& o = manifest.indicatorLights[cb.lightIndex];
+                    const bool lit = !matchCtl || matchCtl->Scoring().IndicatorLit(o, t);
+                    const glm::vec3 base = (o.alliance == "Red")
+                        ? glm::vec3(1.0f, 0.15f, 0.15f)
+                        : glm::vec3(0.15f, 0.35f, 1.0f);
+                    cb.batch.color = lit ? base : base * 0.12f;
+                    sceneExtraTriangles.push_back(cb.batch);
                 }
             }
 
             if (!robot.nets.empty())
             {
-                FRCBananaSim::Renderer::SceneTriangleBatch netBatch;
-
-                netBatch.color = glm::vec3(0.02f, 0.02f, 0.02f);
-                for (const auto& net : robot.nets)
+                size_t totalSegs = 0;
+                for (const auto& net : robot.nets) totalSegs += net.segments.size();
+                if (s_cachedNetSegmentCount != totalSegs ||
+                    (totalSegs > 0 && s_cachedNetQuads.empty()) ||
+                    (!s_cachedNetQuads.empty() && !robot.nets[0].segments.empty() &&
+                     s_cachedNetQuads[0].entity != robot.nets[0].segments[0].entity))
                 {
-                    for (const auto& segment : net.segments)
+                    s_cachedNetQuads.clear();
+                    s_cachedNetQuads.reserve(totalSegs);
+                    for (const auto& net : robot.nets)
                     {
-                        auto* tc = scene.GetComponent<TransformComponent>(segment.entity);
-                        if (!tc) continue;
-                        const auto quads = FRCBananaSim::Robot::Schema::NetGeometry::StrandQuadsLocal(
-                            glm::dvec3(segment.halfExtents), 0.045, 0.0025);
-
-                        for (const auto& quad : quads)
+                        for (const auto& segment : net.segments)
                         {
-                            glm::vec3 w[4];
-
-                            for (int i = 0; i < 4; ++i)
-                                w[i] = tc->position + tc->rotation * glm::vec3(quad[static_cast<size_t>(i)]);
-                            netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[1]); netBatch.positions.push_back(w[2]);
-
-                            netBatch.positions.push_back(w[0]); netBatch.positions.push_back(w[2]); netBatch.positions.push_back(w[3]);
+                            CachedNetSegQuads c;
+                            c.entity = segment.entity;
+                            c.quads = FRCBananaSim::Robot::Schema::NetGeometry::StrandQuadsLocal(
+                                glm::dvec3(segment.halfExtents), 0.045, 0.0025);
+                            s_cachedNetQuads.push_back(std::move(c));
                         }
+                    }
+                    s_cachedNetSegmentCount = totalSegs;
+                }
 
+                s_netBatchScratch.color = glm::vec3(0.02f, 0.02f, 0.02f);
+                s_netBatchScratch.positions.clear();
+                for (const auto& segCache : s_cachedNetQuads)
+                {
+                    auto* tc = scene.GetComponent<TransformComponent>(segCache.entity);
+                    if (!tc) continue;
+                    for (const auto& quad : segCache.quads)
+                    {
+                        const glm::vec3 w0 = tc->position + tc->rotation * glm::vec3(quad[0]);
+                        const glm::vec3 w1 = tc->position + tc->rotation * glm::vec3(quad[1]);
+                        const glm::vec3 w2 = tc->position + tc->rotation * glm::vec3(quad[2]);
+                        const glm::vec3 w3 = tc->position + tc->rotation * glm::vec3(quad[3]);
+                        s_netBatchScratch.positions.push_back(w0);
+                        s_netBatchScratch.positions.push_back(w1);
+                        s_netBatchScratch.positions.push_back(w2);
+                        s_netBatchScratch.positions.push_back(w0);
+                        s_netBatchScratch.positions.push_back(w2);
+                        s_netBatchScratch.positions.push_back(w3);
                     }
                 }
-                if (!netBatch.positions.empty())
+                if (!s_netBatchScratch.positions.empty())
                 {
-
-                    sceneExtraTriangles.push_back(std::move(netBatch));
+                    sceneExtraTriangles.push_back(s_netBatchScratch);
                 }
             }
 
-
-            if (world.HasFieldManifest() && !fieldAprilTags.empty())
+            static size_t s_cachedTagCount = SIZE_MAX;
+            static std::string s_cachedTagFamily;
+            static double s_cachedTagFieldLen = -1.0, s_cachedTagFieldWid = -1.0;
+            if (!world.HasFieldManifest() || fieldAprilTags.empty())
+            {
+                if (!sceneAprilTagQuads.empty())
+                {
+                    sceneAprilTagQuads.clear();
+                    s_cachedTagCount = SIZE_MAX;
+                }
+            }
+            else
             {
                 const auto& manifest = world.GetFieldManifest();
                 const std::string activeFamily = visionSystem.GetPreferredAprilTagFamily();
-
-                for (const auto& tag : fieldAprilTags)
+                if (s_cachedTagCount != fieldAprilTags.size()
+                    || s_cachedTagFamily != activeFamily
+                    || s_cachedTagFieldLen != manifest.fieldLengthM
+                    || s_cachedTagFieldWid != manifest.fieldWidthM)
                 {
-                    const double yaw = tag.yawDeg * 3.14159265358979323846 / 180.0;
-                    const glm::dvec3 centerEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
-                        tag.pos, manifest.fieldLengthM, manifest.fieldWidthM);
-                    FRCBananaSim::Renderer::AprilTagQuadSubmission quad;
-
-                    quad.centerEngine = glm::vec3(centerEng);
-
-                    quad.normalEngine = glm::vec3(static_cast<float>(std::sin(yaw)), 0.0f, static_cast<float>(std::cos(yaw)));
-                    quad.rightEngine = glm::vec3(static_cast<float>(std::cos(yaw)), 0.0f, static_cast<float>(-std::sin(yaw)));
-                    quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
-                    quad.tagSizeM = 0.1651f;
-                    quad.tagId = tag.id;
-                    quad.family = activeFamily;
-                    quad.roughness = 0.42f;
-                    quad.metallic = 0.0f;
-                    sceneAprilTagQuads.push_back(std::move(quad));
+                    sceneAprilTagQuads.clear();
+                    sceneAprilTagQuads.reserve(fieldAprilTags.size());
+                    for (const auto& tag : fieldAprilTags)
+                    {
+                        const double yaw = tag.yawDeg * 3.14159265358979323846 / 180.0;
+                        const glm::dvec3 centerEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                            tag.pos, manifest.fieldLengthM, manifest.fieldWidthM);
+                        FRCBananaSim::Renderer::AprilTagQuadSubmission quad;
+                        quad.centerEngine = glm::vec3(centerEng);
+                        quad.normalEngine = glm::vec3(static_cast<float>(std::sin(yaw)), 0.0f, static_cast<float>(std::cos(yaw)));
+                        quad.rightEngine = glm::vec3(static_cast<float>(std::cos(yaw)), 0.0f, static_cast<float>(-std::sin(yaw)));
+                        quad.upEngine = glm::vec3(0.0f, 1.0f, 0.0f);
+                        quad.tagSizeM = 0.1651f;
+                        quad.tagId = tag.id;
+                        quad.family = activeFamily;
+                        quad.roughness = 0.42f;
+                        quad.metallic = 0.0f;
+                        sceneAprilTagQuads.push_back(std::move(quad));
+                    }
+                    s_cachedTagCount = fieldAprilTags.size();
+                    s_cachedTagFamily = activeFamily;
+                    s_cachedTagFieldLen = manifest.fieldLengthM;
+                    s_cachedTagFieldWid = manifest.fieldWidthM;
                 }
             }
         }
@@ -2219,12 +2286,8 @@ int main(int argc, char* argv[])
 
             if (anyGpuRenderNeeded)
             {
-                FRCBananaSim::Renderer::RenderFrameSubmission camSubmission;
-
-                {
-                    FRCBananaSim::Telemetry::SliceProfiler::ScopedNs sub2Scope(frameProf, profStats.limelightBuildSubmission2Ns);
-                    renderSystemPtr->BuildSubmission(camSubmission);
-                }
+                const FRCBananaSim::Renderer::RenderFrameSubmission& camSubmission =
+                    renderSystemPtr->GetLastSubmission();
                 const auto chassisWorld = FRCBananaSim::Robot::LinkFrame::GetWorld(scene, robot.chassisEntity, &joltContext);
                 const glm::dvec3 robotPosNwu = FRCBananaSim::Field::FieldCoords::EngineToWpiNwu(
 
@@ -2788,7 +2851,7 @@ int main(int argc, char* argv[])
                     ImGui::Separator();
                     ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "FLOOR BALLS & SHOT TELEMETRY");
                     ImGui::Text("Active Balls: %zu (Total Spawned: %d)",
-                        scene.Query<GamePieceComponent>().size(), totalBallsSpawned);
+                        scene.GetComponentCount<GamePieceComponent>(), totalBallsSpawned);
 
                     if (!shotRecords.empty())
                     {
@@ -3034,13 +3097,14 @@ int main(int argc, char* argv[])
                         ImGui::PushID(static_cast<int>(i));
                         ImVec4 badgeColor;
                         const std::string badge = dsBadge(slot, badgeColor);
+                        const std::vector<std::string> warnings = rosterPoseWarnings(i);
                         std::string header = "Slot " + std::to_string(i) + " - " +
                             (active ? slot->config.paths.displayName
                                     : std::string("(empty)")) +
                             " - " + kRosterStationLabels[entry.stationIdx] +
                             " " + badge +
-                            (rosterPoseWarnings(i).empty() ? ""
-                                                           : " [!]");
+                            (warnings.empty() ? ""
+                                              : " [!]");
                         if (ImGui::CollapsingHeader(header.c_str(),
                                 i == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0))
                         {
@@ -3380,8 +3444,7 @@ int main(int argc, char* argv[])
                                     }
                                     ImGui::EndDisabled();
                                 }
-                                for (const auto& w :
-                                     rosterPoseWarnings(i))
+                                for (const auto& w : warnings)
                                     ImGui::TextColored(
                                         ImVec4(1.0f, 0.45f, 0.25f, 1.0f),
                                         "Warning: %s", w.c_str());
@@ -3400,14 +3463,20 @@ int main(int argc, char* argv[])
                     ImGui::Text("Field: %s (%s)", fieldStatus.c_str(),
                                 loadedFieldPack.c_str());
                     {
-                        std::vector<std::string> packs;
-                        for (auto root : {"FRCBananaSim/Resources",
-                                          "Resources",
-                                          "../FRCBananaSim/Resources",
-                                          "../../FRCBananaSim/Resources"}) {
-                            packs = FRCBananaSim::Field::ListFieldPacks(root);
-                            if (!packs.empty()) break;
+                        static std::vector<std::string> s_cachedPacks;
+                        static bool s_packsScanned = false;
+                        if (!s_packsScanned)
+                        {
+                            for (auto root : {"FRCBananaSim/Resources",
+                                              "Resources",
+                                              "../FRCBananaSim/Resources",
+                                              "../../FRCBananaSim/Resources"}) {
+                                s_cachedPacks = FRCBananaSim::Field::ListFieldPacks(root);
+                                if (!s_cachedPacks.empty()) break;
+                            }
+                            s_packsScanned = true;
                         }
+                        const auto& packs = s_cachedPacks;
                         static int packIdx = 0;
                         for (size_t pi = 0; pi < packs.size(); ++pi)
                             if (packs[pi] == loadedFieldPack)

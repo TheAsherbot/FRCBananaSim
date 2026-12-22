@@ -127,6 +127,83 @@ namespace FRCBananaSim::Renderer
         GLint uVsmBleedReduction = -1;
     };
 
+    struct CommonUniformLocs
+    {
+        // vsmBlur
+        GLint vsmSourceTex = -1;
+        GLint vsmTileRect = -1;
+        GLint vsmTexelOffset = -1;
+
+        // skybox & skyboxVel
+        GLint skyboxRotViewProj = -1;
+        GLint skyboxExposure = -1;
+        GLint skyboxEnvMap = -1;
+        GLint skyboxVelRotViewProj = -1;
+        GLint skyboxVelPrevRotViewProj = -1;
+        GLint skyboxVelExposure = -1;
+        GLint skyboxVelEnvMap = -1;
+
+        // sceneTri & sceneTriVel
+        GLint sceneTriViewProj = -1;
+        GLint sceneTriVelViewProj = -1;
+        GLint sceneTriVelPrevViewProj = -1;
+
+        // debugLine
+        GLint debugLineView = -1;
+        GLint debugLineProjection = -1;
+
+        // bloomExtract & bloomBlur
+        GLint bloomExtractHdrColor = -1;
+        GLint bloomExtractThreshold = -1;
+        GLint bloomBlurSource = -1;
+        GLint bloomBlurTexelOffset = -1;
+
+        // postComposite
+        GLint postHdrColor = -1;
+        GLint postBloomColor = -1;
+        GLint postToneMapMode = -1;
+        GLint postExposure = -1;
+        GLint postBloomIntensity = -1;
+        GLint postGamma = -1;
+
+        // velTile & velNeighborMax
+        GLint velTileVelocityTex = -1;
+        GLint velTileInputSize = -1;
+        GLint velNbTileTex = -1;
+        GLint velNbTileSize = -1;
+
+        // cameraOptics
+        GLint optHdrColor = -1;
+        GLint optVelocityTex = -1;
+        GLint optBloomColor = -1;
+        GLint optVelMaxTex = -1;
+        GLint optResolution = -1;
+        GLint optOverscanSize = -1;
+        GLint optFocal = -1;
+        GLint optPrincipal = -1;
+        GLint optOverscanPrincipal = -1;
+        GLint optDistK123 = -1;
+        GLint optDistP12 = -1;
+        GLint optEnableDistortion = -1;
+        GLint optEnableMotionBlur = -1;
+        GLint optMotionBlurSamples = -1;
+        GLint optRollingShutterEnabled = -1;
+        GLint optRollingShutterReadoutMs = -1;
+        GLint optExposureMs = -1;
+        GLint optAutoNormalizeExposure = -1;
+        GLint optReferenceExposureMs = -1;
+        GLint optExposureCompEv = -1;
+        GLint optGainDb = -1;
+        GLint optBlackLevel = -1;
+        GLint optShotNoiseStrength = -1;
+        GLint optSensorNoiseStdDev = -1;
+        GLint optMonochromeNoise = -1;
+        GLint optNoiseSeed = -1;
+        GLint optToneMapMode = -1;
+        GLint optBloomIntensity = -1;
+        GLint optGamma = -1;
+    };
+
     struct ShadowUniformLocs
     {
         GLint uModel = -1;
@@ -173,6 +250,7 @@ namespace FRCBananaSim::Renderer
         GLuint GetBloomBlurProgram() const { return bloomBlurProgram_; }
         GLuint GetPostCompositeProgram() const { return postCompositeProgram_; }
         GLuint GetDebugLineProgram() const { return debugLineProgram_; }
+        const CommonUniformLocs& GetCommonUniformLocs() const { return commonUniforms_; }
 
         size_t CachedPbrProgramCount() const { return pbrCache_.size(); }
         const std::string& LastError() const { return lastError_; }
@@ -206,6 +284,7 @@ namespace FRCBananaSim::Renderer
         GLuint bloomBlurProgram_ = 0;
         GLuint postCompositeProgram_ = 0;
         GLuint debugLineProgram_ = 0;
+        CommonUniformLocs commonUniforms_{};
 
         std::string lastError_;
     };

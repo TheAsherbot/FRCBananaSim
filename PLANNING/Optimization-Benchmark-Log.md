@@ -605,3 +605,17 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
   - **`[sub] ProcessCameraPixels` = `123.931 ms/frame` (`91.1%` of frame!)** (single-threaded CPU `apriltag_detector_detect` running synchronously on the GL/main thread)
   - **`[sub] PBO Map+Flip+Copy` = `5.061 ms/frame` (`3.7%`)** (WC PBO map + CPU vertical flip + duplicate RGBA->Gray8 + copy)
   - `RenderSimCamera + AsyncDMA` = `2.368 ms/frame` (`1.7%`), `Main Pass = 1.435 ms`, `Present = 0.634 ms` (`glfwSwapBuffers = 0.567 ms`), `BuildSubmission #2 = 0.048 ms`, `NT4 Flush+Publish = 0.032 ms`.
+
+### Trial 16B — Main Viewport Renderer, `PreSync`, & UI Panel Optimizations (**KEPT**)
+- **Hypothesis:** Each interactive frame redundantly built a full `RenderFrameSubmission` (`BuildSubmission #2`), forced `lightsDirty = true` unconditionally in `RenderSceneInternal`, copied `RenderProfile` values into geometry/shadow passes, called `glGetUniformLocation` every frame across non-PBR shaders (`vsmBlur`, `skybox`, `sceneTri`, `debugLine`, bloom/Composite/velocity, `cameraOptics`), allocated/cleared scratch vectors and copied `DebugDraw` lines each frame, and recomputed HUD indicator batches, net geometry, AprilTag quads, and `ListFieldPacks` every frame in `Main.cpp`. Eliminating those per-frame allocations, driver string lookups, and redundant rebuilds cuts interactive render and UI frame time.
+- **Files Changed:** [ShaderLibrary.h](FRCBananaSim/Source/Renderer/ShaderLibrary.h), [ShaderLibrary.cpp](FRCBananaSim/Source/Renderer/ShaderLibrary.cpp), [IblEnvironment.cpp](FRCBananaSim/Source/Renderer/IblEnvironment.cpp), [ShadowSystem.cpp](FRCBananaSim/Source/Renderer/ShadowSystem.cpp), [RenderSettings.h](FRCBananaSim/Source/Renderer/RenderSettings.h), [DebugDraw.h](FRCBananaSim/Source/Utils/DebugDraw.h), [DebugDraw.cpp](FRCBananaSim/Source/Utils/DebugDraw.cpp), [RenderSystem.h](FRCBananaSim/Source/Renderer/Systems/RenderSystem.h), [RenderSystem.cpp](FRCBananaSim/Source/Renderer/Systems/RenderSystem.cpp), [Renderer.cpp](FRCBananaSim/Source/Renderer/Renderer.cpp), [Main.cpp](FRCBananaSim/Source/Main.cpp)
+- **A/B Results (vs. `b90e6c9` / Step 0 UI Baseline):**
+  - **No active Limelights (`FRCBananaSim.exe --profile-frames --no-vision-web --exit-after-frames 200` / `500`):**
+    - **`200` frames: `avgFps = 538.46 FPS` (`avgFrameMs = 1.86 ms/frame`)** vs `462.74 FPS` (`2.16 ms`) — **`+16.4%` FPS / `-13.9%` frame time!** (`500` frames: **`588.98 FPS` / `1.70 ms/frame`**)
+    - `PreSync` = **`0.048 ms/frame`** vs `0.206 ms` (**`-76.7%`**, `4.3x` faster)
+    - `Main Pass` = **`0.772 ms/frame`** (`0.546 ms` at 500f) vs `0.855 ms` (**`-9.7%` to `-36.1%`**)
+    - `BuildSubmission #1` = **`0.024 ms/frame`**, `BuildSubmission #2` = **`0.000 ms/frame`** (eliminated!)
+    - `Render (total)` = **`1.258 ms/frame`** (`1.076 ms` at 500f) vs `1.514 ms` (**`-16.9%` to `-28.9%`**)
+  - **Active Pixel Limelights (`--activate-limelights --exit-after-frames 100`):**
+    - `avgFps = 7.98 FPS` (`avgFrameMs = 125.27 ms`) vs `7.35 FPS` (`135.98 ms`) — **`-7.9%` frame time** (with `CPU Prep = 0.034 ms` vs `0.280 ms`, `PreSync = 0.083 ms`, `ImGui RenderDrawData = 0.067 ms`; pixel detection still synchronous at `114.841 ms/frame`).
+  - **QA:** **`6 / 6`** Render/Vision CTest suites passed (`LimelightFetchTest`, `OffscreenViewportTest`, `Block9RenderTest`, `Block10CameraTest`, `LimelightBackendAndNT4Test`, `Block11PixelVisionTest`); Release `FRCBananaSim`, `FRCBananaSim_Tests`, `FRCBananaSimHeadless` built cleanly.
