@@ -2728,11 +2728,11 @@ namespace FRCBananaSim::Robot
             Interaction::Systems::RollerContactSystem::UpdateRollerContacts(*robot.scene, robot, effectiveRollerDt);
         }
 
-        // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and body reaction recoil)
+        // Stage 4: FlywheelSystem (Sub-stepped 1D rotational ODEs and 200 Hz accumulated body reaction recoil)
         if (robot.mechanismsEnabled && robot.flywheelSystem)
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.preFlywheelNs);
-            robot.flywheelSystem->FixedUpdate(dt, joltStepActive);
+            robot.flywheelSystem->FixedUpdate(dt, joltStepActive, joltStepActive);
         }
 
         // Stage 5: CompositeMassSystem (Dynamic CoM and Parallel Axis Theorem handoff to swerve model).

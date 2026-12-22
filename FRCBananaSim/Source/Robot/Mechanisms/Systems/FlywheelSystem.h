@@ -38,7 +38,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
          * @param dt Timestep duration in seconds (typically 0.005 s).
          */
         virtual void FixedUpdate(double dt) override;
-        void FixedUpdate(double dt, bool syncVisual);
+        void FixedUpdate(double dt, bool syncVisual, bool applyRecoilToJolt = true);
 
         /**
          * @brief Synchronizes flywheel visual rotation quaternion in RenderUpdate.
@@ -76,7 +76,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         std::size_t cachedFlywheelCount = 0;
         bool flywheelCacheDirty = true;
 
-        void UpdateFlywheel(Components::FlywheelComponent& flywheel, double dt, bool syncVisual);
+        void UpdateFlywheel(Components::FlywheelComponent& flywheel, double dt, bool syncVisual, bool applyRecoilToJolt);
 
         Physics::JoltContext* joltContext;
     };

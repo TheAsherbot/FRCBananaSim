@@ -427,3 +427,17 @@ Measured prior to Trial 7A:
   - `drive-into-balls` (`Block_Field`, 5s): **`FlywheelSystem` = `3.88 ms` (vs `5.83 ms`, -33.4%)**, `wallTimeS=0.675s` (`7.408x` vs `0.721s / 6.938x`); `--ball-mode custom` **`wallS=0.319`, `avgMs=0.3126`, `lowMs=0.1777`** (new low).
   - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.978x`, `4w=79.730`, `8w=151.253`, `16w=245.657 aggSimS/wallS (minSpeedX=13.325x)` (vs `227.339 / 10.972x`).
   - **QA:** **`38 / 38`** targeted CTest suites passed (`22.03 s`), **`funnel-trace` 3/3 passed**, `SwerveAdapterTest` `T21/T15/T12/T17/T22` passed (pre-existing `T13` unchanged).
+
+---
+
+## Optimization #5 — Flagged Behavior-Changing Fixes (Pending User Drive-Check)
+
+### Trial 12A — `[FLAGGED BEHAVIOR CHANGE]` `FlywheelSystem` 200 Hz Accumulated Recoil Torque (`5× -> 1×` Impulse Fix) (**PENDING DRIVE-CHECK**)
+- **Behavior Difference:** Previously `FlywheelSystem::UpdateFlywheel` called `bi.AddTorque(parentRb->bodyID, recoilTorqueVec)` on all `5` `1 kHz` substeps while Jolt integrates & clears accumulated torques at `200 Hz`, multiplying recoil impulse by `5×` on `base_link`-mounted flywheels/intakes (`Funnel`). Accumulating angular impulse (`recoilTorque * dt`) across `1 kHz` substeps and applying average torque once on `joltStepActive` (`200 Hz`) delivers exact `1×` physical recoil impulse while eliminating 80% of recoil Jolt torque calls.
+- **Files Changed:** [FlywheelComponent.h](FRCBananaSim/Source/Robot/Mechanisms/Components/FlywheelComponent.h), [FlywheelSystem.h](FRCBananaSim/Source/Robot/Mechanisms/Systems/FlywheelSystem.h), [FlywheelSystem.cpp](FRCBananaSim/Source/Robot/Mechanisms/Systems/FlywheelSystem.cpp), [RobotAssembler.cpp](FRCBananaSim/Source/Robot/RobotAssembler.cpp)
+- **A/B Results (vs. `c83501d` / Trial 11D):**
+  - `balls-idle` (`Block_Field`, 3s): **`wallS=0.0944` (`31.779x`, `avgMs=0.1573`, `lowMs=0.1148`)**, `1 kHz Robot Pipeline` = `23.88 ms`.
+  - `halsim` ST Lockstep (`20x`, 5s): `wallTimeS=0.255s` (`19.576x`, `cpuMsPerStep=0.557`), **`finalPose=(3.246,4.014,0.002deg)` (bit-exact match)** (`Robot Comp 2` flywheels stay idle in lockstep test; main benefit + 1× recoil accuracy applies whenever flywheels/intakes spin up/down).
+  - `drive-into-balls` (`Block_Field`, 5s): `wallTimeS=0.691s` (`7.236x`, `avgMs=0.6819`), `FlywheelSystem` = `3.53 ms` (vs `3.88 ms`); `--ball-mode custom` `wallS=0.327s`, `avgMs=0.3195`.
+  - `Fleet.exe --workers 1..16 --seconds 3`: `1w=19.999x`, `8w=148.893`, `16w=250.408 aggSimS/wallS (minSpeedX=12.879x)` (vs `245.657`).
+  - **QA:** **`38 / 38`** targeted CTest suites passed (`24.14 s`, including `ArmFourBarFlywheelTest`), **`funnel-trace` 3/3 passed**, `SwerveAdapterTest` `T21/T15/T12/T17/T22` passed (pre-existing `T13` unchanged).

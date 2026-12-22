@@ -56,10 +56,10 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
     void FlywheelSystem::FixedUpdate(double dt)
     {
-        FixedUpdate(dt, true);
+        FixedUpdate(dt, true, true);
     }
 
-    void FlywheelSystem::FixedUpdate(double dt, bool syncVisual)
+    void FlywheelSystem::FixedUpdate(double dt, bool syncVisual, bool applyRecoilToJolt)
     {
         SIM_PROFILE_SCOPE("FlywheelSystem::FixedUpdate");
 
@@ -74,7 +74,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         {
             if (auto* flywheel = scene.GetComponent<FlywheelComponent>(entity))
             {
-                UpdateFlywheel(*flywheel, dt, syncVisual);
+                UpdateFlywheel(*flywheel, dt, syncVisual, applyRecoilToJolt);
             }
         }
     }
@@ -147,7 +147,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         });
     }
 
-    void FlywheelSystem::UpdateFlywheel(FlywheelComponent& flywheel, double dt, bool syncVisual)
+    void FlywheelSystem::UpdateFlywheel(FlywheelComponent& flywheel, double dt, bool syncVisual, bool applyRecoilToJolt)
     {
         Model::FlywheelPlantParams params;
         params.motor = flywheel.motorModel;
@@ -190,30 +190,43 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         flywheel.statorCurrentA = st.statorCurrentA;
 
         // 6. Newton's Third Law Recoil Torque Applied to Parent Rigid Body
+        // Accumulate across 1 kHz substeps and apply average torque once per 200 Hz Jolt step
+        // so the parent body receives 1x physical impulse instead of 5x (Jolt clears torque at 200 Hz).
         const double deltaOmega = st.angularVelocityRadps - initialOmega;
         const double accelTorque = st.totalInertiaKgm2 * (deltaOmega / dt);
         const double recoilTorque = -accelTorque;
         flywheel.recoilTorqueNm = recoilTorque;
+        flywheel.pendingRecoilImpulseNmS += recoilTorque * dt;
+        flywheel.pendingRecoilDtS += dt;
 
         const bool joltReady = (joltContext && joltContext->IsInitialized());
-        if (flywheel.parentEntity != invalidEntity && joltReady && std::abs(recoilTorque) > 1e-4)
+        if (applyRecoilToJolt)
         {
-            auto* parentRb = scene.GetComponent<RigidBodyComponent>(flywheel.parentEntity);
-            if (parentRb && !parentRb->bodyID.IsInvalid() &&
-                parentRb->motionType == Physics::Components::BodyMotionType::Dynamic)
+            const double joltRecoilTorqueNm = (flywheel.pendingRecoilDtS > 1e-9)
+                ? (flywheel.pendingRecoilImpulseNmS / flywheel.pendingRecoilDtS)
+                : recoilTorque;
+            flywheel.pendingRecoilImpulseNmS = 0.0;
+            flywheel.pendingRecoilDtS = 0.0;
+
+            if (flywheel.parentEntity != invalidEntity && joltReady && std::abs(joltRecoilTorqueNm) > 1e-4)
             {
-                JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
-                if (bi.IsAdded(parentRb->bodyID))
+                auto* parentRb = scene.GetComponent<RigidBodyComponent>(flywheel.parentEntity);
+                if (parentRb && !parentRb->bodyID.IsInvalid() &&
+                    parentRb->motionType == Physics::Components::BodyMotionType::Dynamic)
                 {
-                    JPH::RMat44 com = bi.GetCenterOfMassTransform(parentRb->bodyID);
+                    JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
+                    if (bi.IsAdded(parentRb->bodyID))
+                    {
+                        JPH::RMat44 com = bi.GetCenterOfMassTransform(parentRb->bodyID);
 
-                    // Transform spin axis from parent local space to world space
-                    glm::vec3 localAxis = glm::normalize(flywheel.spinAxis);
-                    JPH::Vec3 worldAxis = com.Multiply3x3(JPH::Vec3(localAxis.x, localAxis.y, localAxis.z)).Normalized();
-                    JPH::Vec3 recoilTorqueVec = worldAxis * static_cast<float>(recoilTorque);
+                        // Transform spin axis from parent local space to world space
+                        glm::vec3 localAxis = glm::normalize(flywheel.spinAxis);
+                        JPH::Vec3 worldAxis = com.Multiply3x3(JPH::Vec3(localAxis.x, localAxis.y, localAxis.z)).Normalized();
+                        JPH::Vec3 recoilTorqueVec = worldAxis * static_cast<float>(joltRecoilTorqueNm);
 
-                    bi.AddTorque(parentRb->bodyID, recoilTorqueVec);
-                    bi.ActivateBody(parentRb->bodyID);
+                        bi.AddTorque(parentRb->bodyID, recoilTorqueVec);
+                        bi.ActivateBody(parentRb->bodyID);
+                    }
                 }
             }
         }
