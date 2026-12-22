@@ -657,3 +657,24 @@ Instrumented `SliceProfileStats` to split `limelightReadbackNs` (`PBO Map+Flip+C
 | Active Limelights (`Fast: Analytical`) | N/A | **`920.34 FPS` (`1.09 ms` Main / `19.868x` Headless)** | **Zero GL, exact truth** |
 | Main-Thread `ProcessCameraPixels` (`Vision Only`) | `123.931 ms/frame` (`91.1%`) | **`0.000 ms/frame`** (async worker) | **`-100%` main-thread stall** |
 | `PBO Map+Flip+Copy` (`Vision Only`) | `5.061 ms/frame` | **`0.311 ms/frame`** (`GPU R8 Luma + 3-PBO`) | **`-93.9%`** |
+
+---
+
+## Optimization #10: Headless / Fleet Overhead
+
+### Step 0 Baseline (`HEAD = e86a659`, AC Power)
+- `Fleet.exe --benchmark --benchmark-workers 1,4,8,16 --benchmark-seconds 3`:
+  - `1w = 13.526x (wallS=0.607)`, `4w = 70.276x (wallS=0.486)`, `8w = 138.773x (wallS=0.671)`, `16w = 262.135 aggSimS/wallS (minSpeedX=12.955x, wallS=1.229, cpu=89.6%)`, `TotalWallMs = 3677.0 ms`.
+- `FRCBananaSimHeadless.exe --scenario halsim --lockstep --synthetic-lockstep --speed 20 --seconds 5 --profile-slices`:
+  - `achievedSpeedX = 19.957x`, `cpuMsPerStep = 0.616`, `wallTimeS = 0.251s`, `HeadlessTotalWallMs = 441.0 ms`.
+- `FRCBananaSimHeadless.exe --scenario balls-idle --seconds 3`:
+  - `wallS = 0.1708s` (`avgMs = 0.2846`), `BallsIdleTotalWallMs = 357.8 ms`.
+
+### Trial 17A: Skip Unused WS Thread/Socket, Headless `MeshComponent`, & `--limelight none` Vision Assets — **KEPT**
+- **Targets:** `FRCBananaSim/Source/Playground/RobotSession.h`, `FRCBananaSim/Source/Core/SimulationWorld.h`, `FRCBananaSim/Source/Core/SimulationWorld.cpp`, `FRCBananaSim/Source/Headless/HeadlessRunnerMain.cpp`
+- **Changes:**
+  1. Gated `HALSimWebSocketServer` allocation/thread startup off by default in `--scenario halsim` when SharedMemory is active (opt-in via `--enable-ws`).
+  2. Added `bool attachVisuals = true` to `SimulationWorld::Initialize`, `CreateFieldGround`, and `SpawnGamePieceBall`; headless passes `false` so ground and 408 game-piece entities skip visual `MeshComponent` attachments.
+  3. Gated `LimelightProfileStore::LoadFromFile` and `Field::LoadAprilTags` in `HeadlessRunnerMain` behind active analytical/vision usage, and removed duplicate inner `visionScope` timer inside `updateVision()`.
+- **Verification:** `9/9` targeted CTests passed (`PhysicsDeterminismTest`, `HALSimBridgeTest`, `SimDeviceLockstepTest`, `SharedMemoryBridgeTest`, `LockstepEndToEndTest`, `FleetCoordinatorTest`, `FleetBenchmarkTest`, `FleetSmokeTest`, `MultiRobotWorldTest`). `finalPose=(3.246,4.014,0.002deg)` identical to baseline.
+- **Note on Power State:** System switched to battery (`BatteryStatus=1`, CPU capped at 2304 MHz base clock). Same-state (`--enable-ws` vs `WS=off`) median across 3 runs: `660.7 ms` -> `652.2 ms` (`WS=off`, eliminating listening socket/thread & unused 408 `MeshComponent`s & startup AprilTag/Limelight loads). Timed battery metrics: `Fleet 16w = 136.3–140.1 aggSimS/wallS (TotalWallMs=4779.9–5076.3 ms)`, `halsim wallS=0.282–0.294s (HeadlessTotalWallMs=682.5–701.0 ms)`, `balls-idle wallS=0.4007–0.4017s (BallsIdleTotalWallMs=746.9–756.4 ms)`.

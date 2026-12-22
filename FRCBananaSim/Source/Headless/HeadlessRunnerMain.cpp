@@ -90,6 +90,7 @@ namespace
         bool verbose = false;
         bool profileSlices = false;
         bool syntheticLockstep = false;
+        bool enableWebSocket = false;
         int extraBalls = 0;
         Physics::BallPhysicsMode ballMode = Physics::BallPhysicsMode::JoltLevel1;
         bool ballModeExplicit = false;
@@ -113,7 +114,8 @@ namespace
             << "  --lockstep               Pulse 20 ms robot-loop slices, wait for client ack (robot code: BANANASIM_LOCKSTEP=1)\n"
             << "  --speed <1..20>          Sim speed multiplier (pacing only; deterministic at any speed)\n"
             << "  --shm-name <name>        Shared-memory name for slot 0 (robot code: BANANASIM_SHM_NAME)\n"
-            << "  --ws-port <port>         HALSim WebSocket port for slot 0 (default 3300)\n"
+            << "  --ws-port <port>         HALSim WebSocket port for slot 0 (default 3300; requires --enable-ws)\n"
+            << "  --enable-ws              Start HALSim WebSocket server in headless mode (off by default when SHM is active)\n"
             << "  --nt4-port <port>        NT4 port for analytical Limelight publish (default 5810)\n"
             << "  --exit-after-sim-s <s>   Stop after this many sim seconds (overrides --seconds/phase)\n"
             << "  --pose <x,y,headingDeg>  Start pose, WPILib NWU meters/degrees\n"
@@ -216,6 +218,7 @@ namespace
             else if (arg == "--lockstep") opts.env.lockstep = true;
             else if (arg == "--profile-slices") opts.profileSlices = true;
             else if (arg == "--synthetic-lockstep") opts.syntheticLockstep = true;
+            else if (arg == "--enable-ws") opts.enableWebSocket = true;
             else if (arg == "--verbose") opts.verbose = true;
             else if (arg == "--allow-analytical-vision-headless")
             {
@@ -615,7 +618,7 @@ namespace
         // speeds/machines. Parallelism comes from many workers,
         // not threads inside one worker. Non-lockstep headless
         // keeps the multithreaded pool for raw speed.
-        if (!outWorld.Initialize(true, env.lockstep))
+        if (!outWorld.Initialize(true, env.lockstep, /*attachVisuals=*/false))
         {
             outError = "Failed to initialize SimulationWorld";
             return false;
@@ -678,6 +681,7 @@ namespace
             slotCfg.enabled = true;
             slotCfg.paths = robotPaths;
             slotCfg.enableTransports = enableTransports;
+            slotCfg.enableWebSocket = opts.enableWebSocket;
             if (robotCount == 6)
                 slotCfg.allianceStation = kStations[slotIdx];
             // Per-slot transports: slot 0 takes the CLI names/ports,
@@ -1527,35 +1531,37 @@ namespace
             const uint16_t ws = env.wsPort != 0
                 ? static_cast<uint16_t>(env.wsPort + i)
                 : Core::SimulationWorld::DefaultWsPortForSlot(static_cast<uint32_t>(i));
-            std::cout << "  slot=" << i << " SHM='" << shm << "' WS port " << ws << "\n";
+            std::cout << "  slot=" << i << " SHM='" << shm << "' "
+                      << (opts.enableWebSocket ? ("WS port " + std::to_string(ws)) : "WS=off (SHM-only)")
+                      << "\n";
         }
 
         Vision::LimelightProfileStore profileStore;
-        profileStore.LoadFromFile(Vision::LimelightProfileStore::ResolveDefaultPath());
         Vision::VisionSystem visionSystem;
-        // Analytical vision is fail-closed opt-in only: enabled
-        // exactly when --limelight analytical (or its legacy alias)
-        // was selected, never by default.
         visionSystem.SetAllowAnalyticalHeadless(analytical);
         Vision::LimelightNT4Bridge limelightNt4;
         std::vector<Field::AprilTag> fieldTags;
-        if (world.HasFieldManifest() && opts.fieldArg != "none")
+        if (analytical)
         {
-            const auto fieldJson = ResolveFieldJson(opts.fieldArg);
-            if (!fieldJson.empty())
+            profileStore.LoadFromFile(Vision::LimelightProfileStore::ResolveDefaultPath());
+            if (world.HasFieldManifest() && opts.fieldArg != "none")
             {
-                const auto tagJson = fieldJson.parent_path() / "apriltags.json";
-                if (std::filesystem::is_regular_file(tagJson))
+                const auto fieldJson = ResolveFieldJson(opts.fieldArg);
+                if (!fieldJson.empty())
                 {
-                    std::string tagErr;
-                    Field::LoadAprilTags(tagJson, fieldTags, tagErr);
+                    const auto tagJson = fieldJson.parent_path() / "apriltags.json";
+                    if (std::filesystem::is_regular_file(tagJson))
+                    {
+                        std::string tagErr;
+                        Field::LoadAprilTags(tagJson, fieldTags, tagErr);
+                    }
                 }
             }
         }
         const double fieldLenM = world.HasFieldManifest() ? world.GetFieldManifest().fieldLengthM : 16.54;
         const double fieldWidM = world.HasFieldManifest() ? world.GetFieldManifest().fieldWidthM : 8.21;
 
-        if (slot && !slot->loadedSidecar.cameras.empty())
+        if (analytical && slot && !slot->loadedSidecar.cameras.empty())
         {
             visionSystem.ConfigureFromSidecar(
                 slot->loadedSidecar.cameras,
@@ -1588,6 +1594,11 @@ namespace
             std::cout << "  WARNING: --limelight " << Headless::ToString(env.limelight)
                       << " but robot sidecar declares no cameras; vision has no effect.\n";
         }
+        else
+        {
+            std::cout << "  Limelight none: vision disabled (fail-closed default), "
+                         "no NT4 vision publish.\n";
+        }
 
         std::vector<JPH::BodyID> visionSelfIgnoreBodies;
         if (hybridOcclusion && slot)
@@ -1607,8 +1618,6 @@ namespace
         auto updateVision = [&]()
         {
             if (!analytical || !slot || visionSystem.GetCameraCount() == 0) return;
-            const bool prof = Telemetry::SliceProfiler::IsEnabled();
-            Telemetry::SliceProfiler::ScopedNs visionScope(prof, Telemetry::SliceProfiler::Mutable().visionAnalyticalNs);
             const Vision::OcclusionRayFn rayFn = hybridOcclusion
                 ? Vision::OcclusionRayFn([&](const glm::vec3& originEng, const glm::vec3& targetEng) -> bool
                 {

@@ -36,13 +36,14 @@ namespace FRCBananaSim::Core
             Physics::Systems::PhysicsSystem* physicsSystem,
             const glm::vec3& posEngine,
             const glm::vec3& velEngine,
-            const Session::BallParams& params)
+            const Session::BallParams& params,
+            bool attachVisuals)
         {
             Robot::AssembledRobot dummy;
             dummy.physicsSystem = physicsSystem
                 ? std::shared_ptr<Physics::Systems::PhysicsSystem>(physicsSystem, [](Physics::Systems::PhysicsSystem*) {})
                 : nullptr;
-            ECS::Core::Entity e = Session::SpawnGamePieceBall(scene, dummy, posEngine, velEngine, params);
+            ECS::Core::Entity e = Session::SpawnGamePieceBall(scene, dummy, posEngine, velEngine, params, attachVisuals);
             if (physicsSystem)
             {
                 physicsSystem->CreateBodiesNow();
@@ -64,13 +65,14 @@ namespace FRCBananaSim::Core
         Shutdown();
     }
 
-    bool SimulationWorld::Initialize(bool createDefaultGround, bool deterministicPhysics)
+    bool SimulationWorld::Initialize(bool createDefaultGround, bool deterministicPhysics, bool attachVisuals)
     {
         if (initialized_)
         {
             return true;
         }
 
+        attachVisuals_ = attachVisuals;
         if (!joltContext_.Initialize(deterministicPhysics))
         {
             SIM_LOG_FATAL("SimulationWorld: Failed to initialize Jolt Physics Context.");
@@ -89,7 +91,8 @@ namespace FRCBananaSim::Core
                 scene_,
                 glm::vec3(0.0f, 0.0f, 0.0f),
                 glm::vec2(28.0f, 18.0f),
-                glm::vec3(0.18f, 0.45f, 0.22f));
+                glm::vec3(0.18f, 0.45f, 0.22f),
+                attachVisuals_);
             physicsSystem_->RegisterExternalEntities({ groundEntity_ });
             physicsSystem_->CreateBodiesNow();
         }
@@ -489,7 +492,7 @@ namespace FRCBananaSim::Core
                 static_cast<float>(velNwu.z),
                 static_cast<float>(velNwu.x));
             ECS::Core::Entity e = SpawnPieceEntity(
-                scene_, physicsSystem_.get(), posEngine, velEngine, params);
+                scene_, physicsSystem_.get(), posEngine, velEngine, params, attachVisuals_);
             if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3 && e != ECS::Core::invalidEntity)
             {
                 customBallSolver_.AddOrSyncBallEntity(e, scene_, joltContext_);
@@ -626,7 +629,7 @@ namespace FRCBananaSim::Core
         {
             return ECS::Core::invalidEntity;
         }
-        ECS::Core::Entity e = SpawnPieceEntity(scene_, physicsSystem_.get(), posEngine, velEngine, params);
+        ECS::Core::Entity e = SpawnPieceEntity(scene_, physicsSystem_.get(), posEngine, velEngine, params, attachVisuals_);
         if (e != ECS::Core::invalidEntity)
         {
             freePieceEntities_.push_back(e);
@@ -1004,22 +1007,28 @@ namespace FRCBananaSim::Core
         const std::string shmName = slot.config.shmMappingName.empty()
             ? DefaultShmNameForSlot(slot.slotIndex)
             : slot.config.shmMappingName;
-        const uint16_t wsPort = (slot.config.wsPort != 0)
-            ? slot.config.wsPort
-            : DefaultWsPortForSlot(slot.slotIndex);
-
-        Bridge::BridgeConfig wsCfg;
-        wsCfg.port = wsPort;
-        slot.wsServer = std::make_unique<Bridge::HALSimWebSocketServer>(wsCfg);
         slot.sharedBridge = std::make_unique<Bridge::SharedMemoryBridge>(shmName);
+
+        if (slot.config.enableWebSocket)
+        {
+            const uint16_t wsPort = (slot.config.wsPort != 0)
+                ? slot.config.wsPort
+                : DefaultWsPortForSlot(slot.slotIndex);
+            Bridge::BridgeConfig wsCfg;
+            wsCfg.port = wsPort;
+            slot.wsServer = std::make_unique<Bridge::HALSimWebSocketServer>(wsCfg);
+            if (slot.robot.dispatcher)
+            {
+                slot.wsServer->SetDispatcher(slot.robot.dispatcher);
+            }
+            slot.wsServer->Start();
+        }
 
         if (slot.robot.dispatcher)
         {
-            slot.wsServer->SetDispatcher(slot.robot.dispatcher);
             slot.sharedBridge->SetDispatcher(slot.robot.dispatcher);
         }
 
-        slot.wsServer->Start();
         slot.sharedBridge->Start();
     }
 
@@ -1185,10 +1194,10 @@ namespace FRCBananaSim::Core
             slot.lastTransportState = Session::TransportState{};
             return;
         }
-        if (slot.sharedBridge && slot.wsServer)
+        if (slot.sharedBridge)
         {
             slot.lastTransportState = Session::PollTransports(
-                slot.transportSession, *slot.sharedBridge, *slot.wsServer, slot.inputs);
+                slot.transportSession, *slot.sharedBridge, slot.wsServer.get(), slot.inputs);
         }
         else
         {
@@ -1755,10 +1764,10 @@ namespace FRCBananaSim::Core
                 {
                     continue;
                 }
-                if (slot.sharedBridge && slot.wsServer)
+                if (slot.sharedBridge)
                 {
                     Session::SendTransportOutputs(
-                        slot.lastTransportState, *slot.sharedBridge, *slot.wsServer, slot.outputs);
+                        slot.lastTransportState, *slot.sharedBridge, slot.wsServer.get(), slot.outputs);
                 }
             }
         }

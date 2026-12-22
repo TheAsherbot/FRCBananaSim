@@ -55,6 +55,7 @@ namespace FRCBananaSim::Core
         std::string shmMappingName; ///< Empty = V4 default for slot 0, "_slot<N>" for slots 1..5.
         uint16_t wsPort = 0;        ///< 0 = 3300 + slotIndex.
         bool enableTransports = true;
+        bool enableWebSocket = true; ///< Skippable in SHM-only headless/Fleet runs.
         bool rezeroGyroOnTeleport = true;
     };
 
@@ -97,7 +98,7 @@ namespace FRCBananaSim::Core
         SimulationWorld& operator=(const SimulationWorld&) = delete;
 
         /** Initializes Jolt, ECS Scene, TransformPropagationSystem, shared PhysicsSystem, and FlightAerodynamicsSystem. */
-        bool Initialize(bool createDefaultGround = true, bool deterministicPhysics = false);
+        bool Initialize(bool createDefaultGround = true, bool deterministicPhysics = false, bool attachVisuals = true);
 
         /** Tears down all robots, pieces, field bodies, and physics resources. */
         void Shutdown();
@@ -244,6 +245,7 @@ namespace FRCBananaSim::Core
         glm::vec3 WorldNwuToEngine(const glm::dvec3& pNwu) const;
 
         bool initialized_ = false;
+        bool attachVisuals_ = true;
         bool setupCollisionMode_ = false;
         ECS::Core::Scene scene_;
         Physics::JoltContext joltContext_;
