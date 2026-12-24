@@ -655,7 +655,12 @@ namespace FRCBananaSim::Tools::MechanismBench
                 {
                     if (const auto* rc = scene.GetComponent<RollerComponent>(rEnt))
                     {
-                        const double surfMps = rc->angularVelocityRadPerSec * rc->radiusM;
+                        // RollerComponent omega is not written back by the
+                        // contact system; read the driver's live omega.
+                        double omega = rc->angularVelocityRadPerSec;
+                        if (const auto* fw = scene.GetComponent<FlywheelComponent>(rc->driverEntity))
+                            omega = fw->angularVelocityRadPerSec * rc->speedRatio * (rc->inverted ? -1.0 : 1.0);
+                        const double surfMps = omega * rc->radiusM;
                         ImGui::BulletText("%s (%s): %.2f m/s (r=%.1f mm)",
                             rName.c_str(), rc->driverMechanism.c_str(), surfMps, rc->radiusM * 1000.0);
                     }

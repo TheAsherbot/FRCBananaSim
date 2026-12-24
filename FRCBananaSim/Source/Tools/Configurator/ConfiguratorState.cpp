@@ -978,6 +978,11 @@ namespace FRCBananaSim::Tools::Configurator
             mech.targetJoint = joint.name;
             mech.parentLink = joint.parentLink;
             mech.name = joint.name;
+            // The CAD joint axis is the roller's real spin axis. Seeding
+            // the schema default instead made rollers whose shaft is not
+            // along NWU +Y spin around the wrong axis (visual + contact).
+            if (glm::length(joint.axis) > 1e-4)
+                mech.spinAxis = glm::normalize(joint.axis);
 
             if (nextCanId >= 20 && nextCanId <= 25)
             {
