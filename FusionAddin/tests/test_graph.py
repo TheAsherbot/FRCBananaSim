@@ -258,6 +258,34 @@ class TestGraph(unittest.TestCase):
         self.assertNotEqual(res.occ_to_link["New FRC Turret:1+Moving Hood:1"], "base_link")
         self.assertNotEqual(res.occ_to_link["Intake:1+HexShafts:1+Shaft:1"], "base_link")
 
+    def test_inferred_grounded_hub_mechanism_assembly(self):
+        # Shooter Sim Test (2026-12-24): Component3:1 shows grounded in the
+        # Fusion browser but isGrounded read False, so both rollers merged
+        # into base_link and the plate became the only joint child. The
+        # plate is shared by both revolute joints, so it is inferred as
+        # the grounded frame and each roller stays its own link.
+        occs = [
+            RawOccurrence(name="Shooter Sim Test", parent_name=None, is_grounded=True),
+            RawOccurrence(name="Bottom Roller:1", parent_name="Shooter Sim Test"),
+            RawOccurrence(name="Top Roller:1", parent_name="Shooter Sim Test"),
+            RawOccurrence(name="Component3:1", parent_name="Shooter Sim Test"),
+        ]
+        joints = [
+            RawJoint(name="Revolute 1", joint_type="revolute",
+                     occ1_name="Component3:1", occ2_name="Top Roller:1"),
+            RawJoint(name="Revolute 2", joint_type="revolute",
+                     occ1_name="Component3:1", occ2_name="Bottom Roller:1"),
+        ]
+        collector = DiagnosticCollector()
+        res = build_kinematic_graph(occs, joints, [], {}, collector)
+        self.assertFalse(collector.has_errors)
+        self.assertEqual(res.occ_to_link["Component3:1"], "base_link")
+        self.assertNotEqual(res.occ_to_link["Top Roller:1"], "base_link")
+        self.assertNotEqual(res.occ_to_link["Bottom Roller:1"], "base_link")
+        self.assertNotEqual(res.occ_to_link["Top Roller:1"],
+                            res.occ_to_link["Bottom Roller:1"])
+        self.assertEqual(len(res.tree_joints), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

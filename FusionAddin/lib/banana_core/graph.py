@@ -245,6 +245,44 @@ def build_kinematic_graph(
             movable_pairs.add((r2, r1))
             moving_child_clusters.add(r1)
 
+    # Grounded-hub inference: Fusion sometimes reports isGrounded=False for
+    # an occurrence the browser shows grounded (seen 2026-12-24 on a small
+    # mechanism assembly: W230, both rollers merged into base_link, frame
+    # plate left as the only joint child). When no real occurrence is
+    # grounded, the occurrence shared by the most movable joints is the
+    # frame everything else spins on, so treat it as grounded and treat
+    # the other side of each of its joints as the moving child.
+    inferred_hub = None
+    real_grounded = [occ for occ in occurrences if occ.is_grounded and occ.parent_name is not None]
+    if not real_grounded:
+        participation: Dict[str, int] = {}
+        for j in joints:
+            if j.is_suppressed:
+                continue
+            is_folded = any(fnmatch.fnmatch(j.name, pat) for pat in fold_patterns)
+            if j.joint_type.lower() in ("rigid", "rigidjointtype") or is_folded:
+                continue
+            for occ_name in (j.occ1_name, j.occ2_name):
+                participation[occ_name] = participation.get(occ_name, 0) + 1
+        if participation:
+            ranked = sorted(participation.items(), key=lambda kv: -kv[1])
+            if ranked[0][1] >= 2 and (len(ranked) == 1 or ranked[1][1] < ranked[0][1]):
+                inferred_hub = ranked[0][0]
+                for occ in occurrences:
+                    if occ.name == inferred_hub:
+                        occ.is_grounded = True
+                collector.warn(
+                    "W231",
+                    f"No grounded occurrence was visible to the exporter; inferred '{inferred_hub}' "
+                    f"as the grounded frame because it is shared by {ranked[0][1]} movable joints.",
+                )
+                for j in joints:
+                    if j.is_suppressed:
+                        continue
+                    if inferred_hub in (j.occ1_name, j.occ2_name):
+                        other = j.occ2_name if j.occ1_name == inferred_hub else j.occ1_name
+                        moving_child_clusters.add(uf.find(other))
+
     grounded_names = {occ.name for occ in occurrences if occ.is_grounded}
     occ_by_name: Dict[str, RawOccurrence] = {occ.name: occ for occ in occurrences}
 
