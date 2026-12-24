@@ -70,8 +70,9 @@ namespace
         if (preset == "NEO1" || preset == "NEO") return DCMotorModel::NEO1(gearRatio, efficiency);
         if (preset == "NEO2")        return DCMotorModel::NEO2(gearRatio, efficiency);
         if (preset == "NEO550")      return DCMotorModel::NEO550(gearRatio, efficiency);
-        if (preset == "NEOVortex")   return DCMotorModel::NEOVortex(gearRatio, efficiency);
+        if (preset == "NEOVortex" || preset == "NEO_Vortex") return DCMotorModel::NEOVortex(gearRatio, efficiency);
         if (preset == "Minion")      return DCMotorModel::Minion(gearRatio, efficiency);
+        if (preset == "GoBilda5202") return DCMotorModel::GoBilda5202(gearRatio, efficiency);
         if (preset != "KrakenX60")
             SIM_LOG_WARN("Unknown motor preset '" + preset + "'; using KrakenX60. Fix the sidecar preset.");
         return DCMotorModel::KrakenX60(gearRatio, efficiency);
