@@ -770,23 +770,29 @@ namespace FRCBananaSim::Tools::MechanismBench
 
     void MechanismBenchApp::UpdateRollerVisuals(double dt)
     {
+        (void)dt;
         if (!scene_) return;
         for (const auto& rv : rollerVisuals_)
         {
             if (rv.visualEntity == Core::ECS::Core::invalidEntity || rv.driverEntity == Core::ECS::Core::invalidEntity)
                 continue;
-            double omega = 0.0;
+            // Absolute spin angle about the link-frame axis, premultiplied
+            // onto the cylinder alignment rotation, exactly like Main.
+            // Accumulating tc->rotation * angleAxis(axis) instead rotates
+            // about the cylinder's local frame and tumbles the visual
+            // whenever the roller axis is not local +Y.
+            double angle = 0.0;
             if (const auto* fw = scene_->GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(rv.driverEntity))
-                omega = fw->angularVelocityRadPerSec;
+                angle = fw->angularPositionRad;
             else if (const auto* arm = scene_->GetComponent<Robot::Mechanisms::Components::ArmComponent>(rv.driverEntity))
-                omega = arm->currentVelocityRadPerSec;
+                angle = arm->currentAngleRad;
+            else
+                continue;
 
-            if (std::abs(omega) < 1e-4) continue;
             if (auto* tc = scene_->GetComponent<Core::ECS::Components::TransformComponent>(rv.visualEntity))
             {
-                const float sign = rv.inverted ? -1.0f : 1.0f;
-                const float dAngle = static_cast<float>(omega * rv.speedRatio * dt) * sign;
-                tc->rotation = tc->rotation * glm::angleAxis(dAngle, rv.spinAxisLocal);
+                const float spin = static_cast<float>(angle * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
+                tc->rotation = glm::angleAxis(spin, rv.spinAxisLocal) * rv.baseLocalRot;
             }
         }
     }
