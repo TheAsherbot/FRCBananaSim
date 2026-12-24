@@ -1398,7 +1398,9 @@ namespace FRCBananaSim::Tools::MechanismBench
             showActiveRollers_,
             hideSolidMeshes_,
             showGlbMeshes_,
-            ctrlCb);
+            ctrlCb,
+            fieldLoaded_ ? fieldManifest_.fieldLengthM : 0.0,
+            fieldLoaded_ ? fieldManifest_.fieldWidthM : 0.0);
 
         SpawnerCallbacks spCb;
         spCb.spawnOne = [this](const SpawnerConfig& sp) { SpawnFromConfig(sp); };

@@ -125,7 +125,9 @@ namespace FRCBananaSim::Tools::MechanismBench
             bool& showActiveRollers,
             bool& hideSolidMeshes,
             bool& showGlbMeshes,
-            const BenchAppCallbacks& callbacks);
+            const BenchAppCallbacks& callbacks,
+            double fieldLengthM = 0.0,
+            double fieldWidthM = 0.0);
 
         const std::vector<MechControlEntry>& Entries() const { return entries_; }
 

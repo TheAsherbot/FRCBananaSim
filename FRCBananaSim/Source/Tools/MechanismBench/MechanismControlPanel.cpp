@@ -291,7 +291,9 @@ namespace FRCBananaSim::Tools::MechanismBench
         bool& showActiveRollers,
         bool& hideSolidMeshes,
         bool& showGlbMeshes,
-        const BenchAppCallbacks& callbacks)
+        const BenchAppCallbacks& callbacks,
+        double fieldLengthM,
+        double fieldWidthM)
     {
         ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(390.0f, 872.0f), ImGuiCond_FirstUseEver);
@@ -490,7 +492,18 @@ namespace FRCBananaSim::Tools::MechanismBench
                 if (callbacks.toggleCarpetFloor) callbacks.toggleCarpetFloor();
             }
             ImGui::PushItemWidth(availW * 0.55f);
-            Widgets::SliderFloat3WithDirectInput("Mount Offset XYZ (m)", &mountOffsetEngine.x, -1.0f, 2.0f, "%.3f");
+            {
+                // Slider travel spans the loaded field (engine X = field
+                // width, Z = field length, centered on the bench origin);
+                // no field loaded falls back to a full FRC field. Typed
+                // entry may go further by hand.
+                const float halfW = static_cast<float>((fieldWidthM > 0.1 ? fieldWidthM : 8.03) * 0.5);
+                const float halfL = static_cast<float>((fieldLengthM > 0.1 ? fieldLengthM : 16.51) * 0.5);
+                const float mins[3] = { -halfW, 0.0f, -halfL };
+                const float maxs[3] = { halfW, 3.0f, halfL };
+                Widgets::SliderFloat3WithDirectInput("Mount Offset XYZ (m)", &mountOffsetEngine.x,
+                    -halfL, halfL, "%.3f", 72.0f, mins, maxs, -50.0f, 50.0f);
+            }
             Widgets::SliderFloat3WithDirectInput("Mount Tilt Y/P/R (deg)", &mountTiltDeg.x, -90.0f, 90.0f, "%.1f");
             ImGui::PopItemWidth();
             if (ImGui::SmallButton("Reset Mount"))

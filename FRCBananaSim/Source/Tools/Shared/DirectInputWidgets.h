@@ -222,7 +222,7 @@ namespace FRCBananaSim::Tools::Widgets
      */
     inline bool SliderWithDirectInput(const char* label, float* val, float vMin, float vMax,
         const char* format = "%.2f", float sliderWidth = 95.0f, float unusedInputWidth = 0.0f,
-        bool showLabel = true)
+        bool showLabel = true, float typedVMin = 0.0f, float typedVMax = 0.0f)
     {
         static std::unordered_map<ImGuiID, DirectInputState> s_inputStates;
         bool changed = false;
@@ -251,9 +251,14 @@ namespace FRCBananaSim::Tools::Widgets
                 float parsedVal = *val;
                 if (ParseUnitExpression(state.buffer, label, parsedVal))
                 {
-                    if (vMin < vMax)
+                    // Typed entry may exceed the slider range when the
+                    // caller gives a wider typed range (e.g. mount travel
+                    // across a whole field, typed further by hand).
+                    const float lo = (typedVMin < typedVMax) ? typedVMin : vMin;
+                    const float hi = (typedVMin < typedVMax) ? typedVMax : vMax;
+                    if (lo < hi)
                     {
-                        parsedVal = std::clamp(parsedVal, vMin, vMax);
+                        parsedVal = std::clamp(parsedVal, lo, hi);
                     }
                     *val = parsedVal;
                     changed = true;
@@ -335,7 +340,9 @@ namespace FRCBananaSim::Tools::Widgets
      *        same right-click typed entry as SliderWithDirectInput.
      */
     inline bool SliderFloat3WithDirectInput(const char* label, float* vals, float vMin, float vMax,
-        const char* format = "%.3f", float componentWidth = 72.0f)
+        const char* format = "%.3f", float componentWidth = 72.0f,
+        const float* compMins = nullptr, const float* compMaxs = nullptr,
+        float typedVMin = 0.0f, float typedVMax = 0.0f)
     {
         bool changed = false;
         ImGui::PushID(label);
@@ -346,7 +353,9 @@ namespace FRCBananaSim::Tools::Widgets
             snprintf(compLabel, sizeof(compLabel), "%s##comp%d", label, i);
             // Full label (with unit) feeds typed-entry conversion; visible
             // text is drawn once after the three components.
-            changed |= SliderWithDirectInput(compLabel, &vals[i], vMin, vMax, format, componentWidth, 0.0f, false);
+            changed |= SliderWithDirectInput(compLabel, &vals[i],
+                compMins ? compMins[i] : vMin, compMaxs ? compMaxs[i] : vMax,
+                format, componentWidth, 0.0f, false, typedVMin, typedVMax);
         }
         ImGui::SameLine(0.0f, 8.0f);
         const char* hashPos = std::strstr(label, "##");
